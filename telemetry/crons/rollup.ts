@@ -12,10 +12,14 @@ export default defineScheduled(async (controller, env, ctx) => {
 		writeRecentRollups(env, previousUtcDay(controller.scheduledTime), now),
 		writePublicDownloads(env.ROLLUPS, fetch, now),
 	]);
-	await purgePublicStatsCache(ctx.cache);
-	const failures = results.flatMap((result) =>
+	const failures: unknown[] = results.flatMap((result) =>
 		result.status === 'rejected' ? [result.reason] : [],
 	);
+	try {
+		await purgePublicStatsCache(ctx.cache);
+	} catch (error) {
+		failures.push(error);
+	}
 	if (failures.length > 0) {
 		throw new AggregateError(
 			failures,
