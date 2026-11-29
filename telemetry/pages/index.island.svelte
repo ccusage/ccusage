@@ -2,16 +2,18 @@
 	import faviconUrl from '../../docs/public/favicon.svg?url';
 	import '../src/global.css';
 	import ActivityChart from '../src/components/ActivityChart.svelte' with { island: 'load' };
+	import DownloadsChart from '../src/components/DownloadsChart.svelte' with { island: 'visible' };
 	import ShareHistory from '../src/components/ShareHistory.svelte' with { island: 'visible' };
 	import ShareSummary from '../src/components/ShareSummary.svelte';
 	import SiteNav from '../src/components/SiteNav.svelte';
 	import StatCard from '../src/components/StatCard.svelte';
 	import ThemeToggle from '../src/components/ThemeToggle.svelte' with { island: 'load' };
+	import { binaryShareView, trailingTotal } from '../src/dashboard/downloads.ts';
 	import { DAY_MS, numberFormat, trailingDates, utcDay } from '../src/dashboard/format.ts';
 	import { shareView } from '../src/dashboard/share.ts';
 	import type { Props } from './index.server.ts';
 
-	let { stats, unavailable, now }: Props = $props();
+	let { stats, unavailable, downloads, downloadsUnavailable, now }: Props = $props();
 
 	const days = $derived(stats?.days ?? []);
 	const latest = $derived(days.at(-1));
@@ -55,6 +57,20 @@
 	const shareDates = $derived(latest ? trailingDates(latest.date, 30) : []);
 	const platforms = $derived(shareView(days, 'platform', shareDates));
 	const versions = $derived(shareView(days, 'version', shareDates));
+	const npm = $derived(downloads?.npm ?? null);
+	const homebrew = $derived(downloads?.homebrew ?? null);
+	const condaForge = $derived(downloads?.condaForge ?? null);
+	const npmDays = $derived(npm?.days ?? []);
+	const binaries = $derived(binaryShareView(npm));
+	const downloadsStatus = $derived(
+		downloadsUnavailable
+			? 'Download counts could not be loaded. Please try again later.'
+			: downloads === null
+				? 'Download counts will appear after the next daily update.'
+				: null,
+	);
+	const fetchedOn = (source: { fetchedAt: string } | null) =>
+		source ? `Fetched ${source.fetchedAt.slice(0, 10)}` : 'Not available';
 </script>
 
 <svelte:head>
@@ -129,6 +145,79 @@
 			</section>
 		</div>
 	</section>
+	<section class="downloads" aria-labelledby="downloads-title">
+		<h2 id="downloads-title">Downloads</h2>
+		<p class="meta">
+			Public counts from package registries, updated daily. Each registry counts differently, so
+			the figures are not added together.
+		</p>
+		{#if downloadsStatus}
+			<div class="notice" role="status">{downloadsStatus}</div>
+		{/if}
+		<div class="cards">
+			<StatCard
+				title="npm downloads"
+				value={npm ? count(trailingTotal(npmDays, 30)) : '—'}
+				caption={npm ? `ccusage package · 30 days to ${npm.end}` : 'ccusage package · 30 days'}
+			/>
+			<StatCard
+				title="Homebrew installs"
+				value={count(homebrew?.installs30d)}
+				caption={`ccusage formula · 30 days · ${fetchedOn(homebrew)}`}
+			/>
+			<StatCard
+				title="conda-forge downloads"
+				value={count(condaForge?.totalDownloads)}
+				caption={`ccusage package · all time · ${fetchedOn(condaForge)}`}
+			/>
+		</div>
+		<DownloadsChart days={npmDays} />
+		<div class="split">
+			<section class="panel" aria-labelledby="binaries-title">
+				<h2 id="binaries-title">npm binaries by platform</h2>
+				<p class="meta">
+					{npm
+						? `Platform binary packages · ${npm.binaries.start} to ${npm.binaries.end}`
+						: 'Platform binary packages · last 30 days'}
+				</p>
+				<ShareSummary view={binaries} emptyLabel="No npm download counts yet." />
+			</section>
+			<section class="panel" aria-labelledby="registries-title">
+				<h2 id="registries-title">All registries</h2>
+				<p class="meta">Totals over each registry's own window</p>
+				<div class="table-scroll">
+					<table>
+						<thead>
+							<tr>
+								<th scope="col">Registry</th>
+								<th scope="col">30 days</th>
+								<th scope="col">90 days</th>
+								<th scope="col">365 days</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<th scope="row">npm (downloads)</th>
+								<td>{npm ? count(trailingTotal(npmDays, 30)) : '—'}</td>
+								<td>{npm ? count(trailingTotal(npmDays, 90)) : '—'}</td>
+								<td>{npm ? count(trailingTotal(npmDays, 365)) : '—'}</td>
+							</tr>
+							<tr>
+								<th scope="row">Homebrew (installs)</th>
+								<td>{count(homebrew?.installs30d)}</td>
+								<td>{count(homebrew?.installs90d)}</td>
+								<td>{count(homebrew?.installs365d)}</td>
+							</tr>
+							<tr>
+								<th scope="row">conda-forge (downloads)</th>
+								<td colspan="3">{count(condaForge?.totalDownloads)} all time</td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+			</section>
+		</div>
+	</section>
 	<section class="method" aria-labelledby="method-title">
 		<h2 id="method-title">What these numbers mean</h2>
 		<p>
@@ -146,6 +235,12 @@
 			and command name. Nothing from usage logs, prompts or costs is sent. This page publishes
 			aggregate counts only, never installation IDs. Command breakdowns are omitted because the
 			first command of the day does not represent all command usage.
+		</p>
+		<p>
+			Download counts come from the public npm, Homebrew and conda-forge APIs, not from telemetry.
+			npm counts registry downloads, including <code>npx</code>, <code>bunx</code>,
+			<code>pnpm dlx</code>, CI and mirrors. Homebrew counts installs reported by its analytics,
+			which users can turn off. conda-forge publishes only an all-time total.
 		</p>
 		<p>
 			Aggregates are generated daily after 00:15 UTC. This page and the public API are cached at
@@ -193,6 +288,27 @@
 		grid-template-columns: 1fr 1fr;
 		gap: 16px;
 		margin: 16px 0;
+	}
+	.downloads {
+		margin-top: 40px;
+	}
+	.table-scroll {
+		overflow-x: auto;
+	}
+	table {
+		border-collapse: collapse;
+		width: 100%;
+		font-size: 13px;
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+	}
+	th,
+	td {
+		padding: 10px 12px;
+		border-bottom: 1px solid var(--border);
+	}
+	th:first-child {
+		text-align: left;
 	}
 	.method {
 		margin-top: 40px;
