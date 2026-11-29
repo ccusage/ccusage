@@ -7,7 +7,7 @@ export function trailingTotal(days: readonly DownloadDay[], count: number): numb
 	return days.slice(-count).reduce((sum, day) => sum + day.downloads, 0);
 }
 
-// NOTE(2026-11-29): Platform binaries are separate npm packages counted over npm's last month, which does not match the launcher's downloads, so their shares are of the binaries' own total.
+// NOTE(2026-11-29): Platform binaries are separate npm packages counted over npm's last month. Their downloads do not match the launcher's, so shares are of the binaries' own total.
 export function binaryShareView(npm: NpmDownloads | null): ShareView {
 	if (!npm) return { keys: [], latest: null, rows: [], dates: [] };
 	const date = npm.binaries.end;
