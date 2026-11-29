@@ -239,8 +239,8 @@
 		<p>
 			Download counts come from the public npm, Homebrew and conda-forge APIs, not from telemetry.
 			npm counts registry downloads, including <code>npx</code>, <code>bunx</code>,
-			<code>pnpm dlx</code>, CI and mirrors. Homebrew counts installs reported by its opt-in
-			analytics. conda-forge publishes only an all-time total.
+			<code>pnpm dlx</code>, CI and mirrors. Homebrew counts installs reported by its analytics,
+			which users can turn off. conda-forge publishes only an all-time total.
 		</p>
 		<p>
 			Aggregates are generated daily after 00:15 UTC. This page and the public API are cached at
