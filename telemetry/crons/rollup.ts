@@ -1,13 +1,22 @@
 import { defineScheduled } from 'void';
 
+import { writePublicDownloads } from '../src/downloads.ts';
 import { previousUtcDay, ROLLUP_CRON, writeRecentRollups } from '../src/rollup.ts';
 import { purgePublicStatsCache } from '../src/stats.ts';
 
 export const cron = '15 0 * * *';
 
 export default defineScheduled(async (controller, env, ctx) => {
-	await writeRecentRollups(env, previousUtcDay(controller.scheduledTime), new Date());
+	const now = new Date();
+	const results = await Promise.allSettled([
+		writeRecentRollups(env, previousUtcDay(controller.scheduledTime), now),
+		writePublicDownloads(env.ROLLUPS, fetch, now),
+	]);
 	await purgePublicStatsCache(ctx.cache);
+	const failures = results.flatMap((result) =>
+		result.status === 'rejected' ? [result.reason] : [],
+	);
+	if (failures.length > 0) throw new AggregateError(failures, 'The scheduled rollup failed');
 });
 
 if (import.meta.vitest) {
