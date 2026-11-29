@@ -95,20 +95,31 @@ export async function readPublicDownloads(store: Pick<DownloadsStore, 'get'>) {
 	return stored === null ? null : parsePublicDownloads(stored);
 }
 
-// NOTE(2026-11-29): A source that fails keeps its previous value with its own fetchedAt, so one registry outage does not erase the others or blank the dashboard. The run still rejects afterwards so the failure shows in the Cron Trigger's past events.
+function parsePreviousDownloads(stored: string | null): PublicDownloads | null {
+	if (stored === null) return null;
+	try {
+		return parsePublicDownloads(stored);
+	} catch {
+		return null;
+	}
+}
+
+// NOTE(2026-11-29): A source that fails keeps its previous value with its own fetchedAt, so one registry outage does not erase the others or blank the dashboard. The run still rejects afterwards so the failure shows in the Cron Trigger's past events. A failed KV read rejects before writing, because the retained values are unknown.
 export async function writePublicDownloads(
 	store: DownloadsStore,
 	fetcher: Fetcher,
 	now: Date,
 ): Promise<PublicDownloads> {
 	const fetchedAt = now.toISOString();
-	const [previous, ...results] = await Promise.allSettled([
-		readPublicDownloads(store),
-		fetchNpm(fetcher, fetchedAt),
-		fetchHomebrew(fetcher, fetchedAt),
-		fetchCondaForge(fetcher, fetchedAt),
+	const [previous, results] = await Promise.all([
+		store.get(PUBLIC_DOWNLOADS_KEY),
+		Promise.allSettled([
+			fetchNpm(fetcher, fetchedAt),
+			fetchHomebrew(fetcher, fetchedAt),
+			fetchCondaForge(fetcher, fetchedAt),
+		]),
 	]);
-	const stored = previous.status === 'fulfilled' ? previous.value : null;
+	const stored = parsePreviousDownloads(previous);
 	const sources = ['npm', 'homebrew', 'condaForge'] as const satisfies readonly Source[];
 	const [npm, homebrew, condaForge] = sources.map((source, index) => {
 		const result = results[index];
@@ -158,6 +169,9 @@ async function fetchNpm(fetcher: Fetcher, fetchedAt: string): Promise<NpmDownloa
 	]);
 	const first = points[0];
 	if (!first) throw new Error('npm returned no binary package counts');
+	if (points.some(({ start, end }) => start !== first.start || end !== first.end)) {
+		throw new Error('npm binary package counts cover different windows');
+	}
 	return {
 		fetchedAt,
 		package: range.package,
@@ -202,6 +216,13 @@ async function fetchCondaForge(fetcher: Fetcher, fetchedAt: string): Promise<Con
 }
 
 if (import.meta.vitest) {
+	const npmPoint = (name: string, downloads: number, end = '2026-11-28') =>
+		({
+			start: '2026-10-30',
+			end,
+			package: name,
+			downloads,
+		}) satisfies z.input<typeof npmPointSchema>;
 	const responses = new Map<string, unknown>([
 		[
 			'https://api.npmjs.org/downloads/range/last-year/ccusage',
@@ -213,19 +234,35 @@ if (import.meta.vitest) {
 					{ day: '2026-11-27', downloads: 21423 },
 					{ day: '2026-11-28', downloads: 12875 },
 				],
-			},
+			} satisfies z.input<typeof npmRangeSchema>,
 		],
-		...NPM_BINARY_PACKAGES.map(
-			({ name }, index) =>
-				[
-					`https://api.npmjs.org/downloads/point/last-month/${name}`,
-					{ start: '2026-10-30', end: '2026-11-28', package: name, downloads: index + 1 },
-				] as const,
-		),
+		[
+			'https://api.npmjs.org/downloads/point/last-month/@ccusage/ccusage-darwin-arm64',
+			npmPoint('@ccusage/ccusage-darwin-arm64', 1),
+		],
+		[
+			'https://api.npmjs.org/downloads/point/last-month/@ccusage/ccusage-darwin-x64',
+			npmPoint('@ccusage/ccusage-darwin-x64', 2),
+		],
+		[
+			'https://api.npmjs.org/downloads/point/last-month/@ccusage/ccusage-linux-arm64',
+			npmPoint('@ccusage/ccusage-linux-arm64', 3),
+		],
+		[
+			'https://api.npmjs.org/downloads/point/last-month/@ccusage/ccusage-linux-x64',
+			npmPoint('@ccusage/ccusage-linux-x64', 4),
+		],
+		[
+			'https://api.npmjs.org/downloads/point/last-month/@ccusage/ccusage-win32-arm64',
+			npmPoint('@ccusage/ccusage-win32-arm64', 5),
+		],
+		[
+			'https://api.npmjs.org/downloads/point/last-month/@ccusage/ccusage-win32-x64',
+			npmPoint('@ccusage/ccusage-win32-x64', 6),
+		],
 		[
 			'https://formulae.brew.sh/api/formula/ccusage.json',
 			{
-				name: 'ccusage',
 				analytics: {
 					install: {
 						'30d': { ccusage: 2497, 'ccusage --HEAD': 4 },
@@ -233,11 +270,11 @@ if (import.meta.vitest) {
 						'365d': { ccusage: 14086 },
 					},
 				},
-			},
+			} satisfies z.input<typeof homebrewFormulaSchema>,
 		],
 		[
 			'https://api.anaconda.org/package/conda-forge/ccusage',
-			{ name: 'ccusage', ndownloads: 15123 },
+			{ ndownloads: 15123 } satisfies z.input<typeof condaForgePackageSchema>,
 		],
 	]);
 	const fetcher = vi.fn<Fetcher>(async (url) =>
@@ -245,25 +282,16 @@ if (import.meta.vitest) {
 			? Response.json(responses.get(url))
 			: new Response('not found', { status: 404 }),
 	);
-	const memoryStore = (initial?: string) => {
-		const values = new Map<string, string>(
-			initial === undefined ? [] : [[PUBLIC_DOWNLOADS_KEY, initial]],
-		);
-		return {
-			values,
-			store: {
-				get: async (key: string) => values.get(key) ?? null,
-				put: async (key: string, value: string) => {
-					values.set(key, value);
-				},
-			} satisfies DownloadsStore,
-		};
-	};
 	const now = new Date('2026-11-29T00:15:00Z');
+	const later = new Date('2026-11-30T00:15:00Z');
 
 	describe('writePublicDownloads', () => {
 		it('stores npm, Homebrew and conda-forge counts with a generic user agent', async () => {
-			const { store, values } = memoryStore();
+			const values = new Map<string, string>();
+			const store = {
+				get: async (key: string) => values.get(key) ?? null,
+				put: async (key: string, value: string) => void values.set(key, value),
+			} satisfies DownloadsStore;
 
 			const snapshot = await writePublicDownloads(store, fetcher, now);
 
@@ -282,11 +310,18 @@ if (import.meta.vitest) {
 					binaries: {
 						start: '2026-10-30',
 						end: '2026-11-28',
-						packages: NPM_BINARY_PACKAGES.map(({ name, platform }, index) => ({
-							package: name,
-							platform,
-							downloads: index + 1,
-						})),
+						packages: [
+							{ package: '@ccusage/ccusage-darwin-arm64', platform: 'macOS / arm64', downloads: 1 },
+							{ package: '@ccusage/ccusage-darwin-x64', platform: 'macOS / x64', downloads: 2 },
+							{ package: '@ccusage/ccusage-linux-arm64', platform: 'Linux / arm64', downloads: 3 },
+							{ package: '@ccusage/ccusage-linux-x64', platform: 'Linux / x64', downloads: 4 },
+							{
+								package: '@ccusage/ccusage-win32-arm64',
+								platform: 'Windows / arm64',
+								downloads: 5,
+							},
+							{ package: '@ccusage/ccusage-win32-x64', platform: 'Windows / x64', downloads: 6 },
+						],
 					},
 				},
 				homebrew: {
@@ -309,10 +344,17 @@ if (import.meta.vitest) {
 		});
 
 		it('keeps the previous value of a failing source and still rejects', async () => {
-			const previous = await writePublicDownloads(memoryStore().store, fetcher, now);
-			const { store, values } = memoryStore(JSON.stringify(previous));
-			const later = new Date('2026-11-30T00:15:00Z');
-			const failingHomebrew = vi.fn(async (url: string, init?: RequestInit) =>
+			const previous = await writePublicDownloads(
+				{ get: async () => null, put: async () => {} },
+				fetcher,
+				now,
+			);
+			const values = new Map([[PUBLIC_DOWNLOADS_KEY, JSON.stringify(previous)]]);
+			const store = {
+				get: async (key: string) => values.get(key) ?? null,
+				put: async (key: string, value: string) => void values.set(key, value),
+			} satisfies DownloadsStore;
+			const failingHomebrew = vi.fn<Fetcher>(async (url, init) =>
 				url.startsWith('https://formulae.brew.sh/')
 					? new Response('unavailable', { status: 503 })
 					: fetcher(url, init),
@@ -328,9 +370,39 @@ if (import.meta.vitest) {
 			expect(stored.npm?.fetchedAt).toBe('2026-11-30T00:15:00.000Z');
 		});
 
+		it('keeps the previous npm counts when binary packages cover different windows', async () => {
+			const previous = await writePublicDownloads(
+				{ get: async () => null, put: async () => {} },
+				fetcher,
+				now,
+			);
+			const values = new Map([[PUBLIC_DOWNLOADS_KEY, JSON.stringify(previous)]]);
+			const store = {
+				get: async (key: string) => values.get(key) ?? null,
+				put: async (key: string, value: string) => void values.set(key, value),
+			} satisfies DownloadsStore;
+			const straddling = vi.fn<Fetcher>(async (url, init) =>
+				url.endsWith('/@ccusage/ccusage-win32-x64')
+					? Response.json(npmPoint('@ccusage/ccusage-win32-x64', 7, '2026-11-29'))
+					: fetcher(url, init),
+			);
+
+			await expect(writePublicDownloads(store, straddling, later)).rejects.toThrow(
+				'npm binary package counts cover different windows',
+			);
+
+			const stored = parsePublicDownloads(values.get(PUBLIC_DOWNLOADS_KEY) ?? '');
+			expect(stored.npm).toEqual(previous.npm);
+			expect(stored.homebrew?.fetchedAt).toBe('2026-11-30T00:15:00.000Z');
+		});
+
 		it('publishes the sources that succeed when the stored snapshot is corrupt', async () => {
-			const { store, values } = memoryStore('{');
-			const failingConda = vi.fn(async (url: string, init?: RequestInit) =>
+			const values = new Map([[PUBLIC_DOWNLOADS_KEY, '{']]);
+			const store = {
+				get: async (key: string) => values.get(key) ?? null,
+				put: async (key: string, value: string) => void values.set(key, value),
+			} satisfies DownloadsStore;
+			const failingConda = vi.fn<Fetcher>(async (url, init) =>
 				url.startsWith('https://api.anaconda.org/') ? new Response('{}') : fetcher(url, init),
 			);
 
@@ -339,6 +411,20 @@ if (import.meta.vitest) {
 			const stored = parsePublicDownloads(values.get(PUBLIC_DOWNLOADS_KEY) ?? '');
 			expect(stored.condaForge).toBeNull();
 			expect(stored.homebrew?.installs30d).toBe(2497);
+		});
+
+		it('writes nothing when the stored snapshot cannot be read', async () => {
+			const put = vi.fn<DownloadsStore['put']>(async () => {});
+
+			await expect(
+				writePublicDownloads(
+					{ get: vi.fn().mockRejectedValue(new Error('KV unavailable')), put },
+					fetcher,
+					now,
+				),
+			).rejects.toThrow('KV unavailable');
+
+			expect(put).not.toHaveBeenCalled();
 		});
 	});
 }
