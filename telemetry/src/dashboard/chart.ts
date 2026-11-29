@@ -184,3 +184,61 @@ export function createShareDefinition(
 		},
 	});
 }
+
+export type DownloadPoint = { date: Date; value: number };
+
+export function createDownloadsDefinition(
+	days: readonly { date: string; downloads: number }[],
+	colors: ChartColors,
+) {
+	const points = days.map(({ date, downloads }) => ({
+		date: new Date(utcDay(date)),
+		value: downloads,
+	}));
+	const first = days.at(0);
+	const last = days.at(-1);
+	const end = new Date(last ? utcDay(last.date) : 0);
+	const start = new Date(first ? utcDay(first.date) : 0);
+	return defineChart({
+		marks: [
+			lineY(points, {
+				x: 'date',
+				y: 'value',
+				id: 'npm',
+				stroke: colors.daily,
+				strokeWidth: 2,
+				points: days.length <= 90,
+			}),
+		],
+		theme: {
+			foreground: colors.muted,
+			muted: colors.muted,
+			grid: colors.border,
+			background: colors.background,
+			palette: [colors.daily],
+		},
+		scales: {
+			x: {
+				scale: scaleUtc().domain([start, end]),
+				grid: { stroke: colors.border, strokeOpacity: 0.65 },
+				axis: {
+					ticks: { count: 5, format: (value) => dateFormat.format(value) },
+					tickLabels: { fontSize: 12, thin: { priority: 'ends' } },
+				},
+			},
+			y: {
+				scale: scaleLinear().domain([0, Math.max(1, ...points.map(({ value }) => value))]),
+				grid: { stroke: colors.border, strokeOpacity: 0.65 },
+				axis: {
+					ticks: { format: (value) => numberFormat.format(value) },
+					tickLabels: { fontSize: 12 },
+				},
+			},
+		},
+		tooltip: {
+			use: tooltip,
+			format: (point) =>
+				`${dateFormat.format(point.xValue)} · ${numberFormat.format(point.yValue)} downloads`,
+		},
+	});
+}

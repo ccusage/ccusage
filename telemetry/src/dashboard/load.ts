@@ -2,10 +2,18 @@ import type { Context } from 'hono';
 import { Hono } from 'hono';
 import type { CloudEnv } from 'void';
 
+import type { PublicDownloads } from '../downloads.ts';
+import { PUBLIC_DOWNLOADS_KEY, readPublicDownloads } from '../downloads.ts';
 import type { PublicStats } from '../rollup.ts';
 import { cachePublicStats, readPublicStats } from '../stats.ts';
 
-export type Props = { stats: PublicStats | null; unavailable: boolean; now: number };
+export type Props = {
+	stats: PublicStats | null;
+	unavailable: boolean;
+	downloads: PublicDownloads | null;
+	downloadsUnavailable: boolean;
+	now: number;
+};
 
 const CONTENT_SECURITY_POLICY =
 	"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -15,14 +23,22 @@ export async function loadDashboard(c: Context): Promise<Props> {
 	c.header('Content-Security-Policy', CONTENT_SECURITY_POLICY);
 	c.header('X-Content-Type-Options', 'nosniff');
 	c.header('Referrer-Policy', 'no-referrer');
-	try {
-		const stats = await readPublicStats(c.env.ROLLUPS, now);
-		cachePublicStats(c, stats, now);
-		return { stats, unavailable: false, now };
-	} catch {
+	const [stats, downloads] = await Promise.allSettled([
+		readPublicStats(c.env.ROLLUPS, now),
+		readPublicDownloads(c.env.ROLLUPS),
+	]);
+	const downloadCounts = {
+		downloads: downloads.status === 'fulfilled' ? downloads.value : null,
+		downloadsUnavailable: downloads.status === 'rejected',
+	};
+	if (stats.status === 'rejected' || downloads.status === 'rejected') {
 		c.header('Cache-Control', 'no-store');
-		return { stats: null, unavailable: true, now };
+	} else {
+		cachePublicStats(c, stats.value, now);
 	}
+	return stats.status === 'fulfilled'
+		? { stats: stats.value, unavailable: false, ...downloadCounts, now }
+		: { stats: null, unavailable: true, ...downloadCounts, now };
 }
 
 if (import.meta.vitest) {
@@ -37,6 +53,18 @@ if (import.meta.vitest) {
 		});
 
 		it('loads the snapshot with restrictive headers and the same edge lifetime as the API', async () => {
+			const downloads = {
+				generatedAt: '2026-11-25T00:15:42Z',
+				npm: null,
+				homebrew: {
+					fetchedAt: '2026-11-25T00:15:42Z',
+					formula: 'ccusage',
+					installs30d: 1,
+					installs90d: 2,
+					installs365d: 3,
+				},
+				condaForge: null,
+			};
 			const stored = {
 				generatedAt: '2026-11-25T00:15:42Z',
 				days: [
@@ -56,7 +84,12 @@ if (import.meta.vitest) {
 			const response = await app.request(
 				'/',
 				{},
-				{ ROLLUPS: { get: async () => JSON.stringify(stored) } },
+				{
+					ROLLUPS: {
+						get: async (key: string) =>
+							key === PUBLIC_DOWNLOADS_KEY ? JSON.stringify(downloads) : JSON.stringify(stored),
+					},
+				},
 			);
 
 			expect(response.status).toBe(200);
@@ -81,6 +114,8 @@ if (import.meta.vitest) {
 					],
 				},
 				unavailable: false,
+				downloads,
+				downloadsUnavailable: false,
 				now: Date.parse('2026-11-25T12:00:00Z'),
 			});
 		});
@@ -93,6 +128,8 @@ if (import.meta.vitest) {
 			expect(await response.json()).toEqual({
 				stats: null,
 				unavailable: true,
+				downloads: null,
+				downloadsUnavailable: true,
 				now: Date.parse('2026-11-25T12:00:00Z'),
 			});
 		});
