@@ -16,7 +16,12 @@ export default defineScheduled(async (controller, env, ctx) => {
 	const failures = results.flatMap((result) =>
 		result.status === 'rejected' ? [result.reason] : [],
 	);
-	if (failures.length > 0) throw new AggregateError(failures, 'The scheduled rollup failed');
+	if (failures.length > 0) {
+		throw new AggregateError(
+			failures,
+			`The scheduled rollup failed: ${failures.map(String).join('; ')}`,
+		);
+	}
 });
 
 if (import.meta.vitest) {
