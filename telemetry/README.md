@@ -45,7 +45,7 @@ The rollup reads the dataset through an Analytics SQL binding, so it needs no AP
 
 ## Download counts
 
-The same Cron Trigger fetches public download counts and writes them to `public-downloads.json` in the KV namespace: the `ccusage` npm package's daily downloads over npm's `last-year` period and each platform binary package's `last-month` total, the Homebrew formula's 30, 90 and 365-day install analytics, and the conda-forge package's all-time total. npm's named periods end at its latest complete day, because an explicit range ending yesterday reports uncounted days as zero. A source that fails keeps its previous value and `fetchedAt`, and the run still rejects so the failure appears in Cron Trigger Past Events. The rollup and the download fetch run independently; the cache purge runs after both.
+The same Cron Trigger fetches public download counts and writes them to `public-downloads.json` in the KV namespace: the `ccusage` npm package's daily downloads over npm's `last-year` period and each platform binary package's `last-month` total, the Homebrew formula's 30, 90 and 365-day install analytics, and the conda-forge package's all-time total. npm's named periods end at its latest complete day, because an explicit range ending yesterday reports uncounted days as zero. Each registry request times out after 10 seconds. A source that fails, including a timeout, keeps its previous value and `fetchedAt`, and the run still rejects so the failure appears in Cron Trigger Past Events. The rollup and the download fetch run independently; the cache purge runs after both.
 
 ## Recipes
 

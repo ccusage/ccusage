@@ -14,6 +14,7 @@ const NPM_BINARY_PACKAGES = [
 const HOMEBREW_FORMULA = 'ccusage';
 const CONDA_FORGE_PACKAGE = 'ccusage';
 const USER_AGENT = 'ccusage-telemetry (+https://github.com/ccusage/ccusage)';
+const FETCH_TIMEOUT_MS = 10_000;
 
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const timestamp = z.iso.datetime({ offset: true });
@@ -133,6 +134,7 @@ export async function writePublicDownloads(
 async function fetchJson<T>(fetcher: Fetcher, url: string, schema: z.ZodType<T>): Promise<T> {
 	const response = await fetcher(url, {
 		headers: { accept: 'application/json', 'user-agent': USER_AGENT },
+		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 	});
 	if (!response.ok) throw new Error(`${url} responded with ${response.status}`);
 	return schema.parse(await response.json());
@@ -302,6 +304,7 @@ if (import.meta.vitest) {
 			});
 			expect(fetcher.mock.calls[0]?.[1]).toEqual({
 				headers: { accept: 'application/json', 'user-agent': USER_AGENT },
+				signal: expect.any(AbortSignal),
 			});
 		});
 
