@@ -60,6 +60,7 @@ export default defineConfig({
 			{ text: 'Guide', link: '/guide/' },
 			{ text: 'Blog', link: '/blog/' },
 			{ text: 'Statistics', link: 'https://telemetry.ccusage.com/' },
+			{ text: 'Sponsor', link: 'https://github.com/sponsors/ryoppippi' },
 			{
 				text: 'Links',
 				items: [
@@ -68,7 +69,6 @@ export default defineConfig({
 					{ text: 'Changelog', link: 'https://github.com/ryoppippi/ccusage/releases' },
 					{ text: 'DeepWiki', link: 'https://deepwiki.com/ryoppippi/ccusage' },
 					{ text: 'Package Stats', link: 'https://tanstack.com/ccusage?npmPackage=ccusage' },
-					{ text: 'Sponsor', link: 'https://github.com/sponsors/ryoppippi' },
 				],
 			},
 		],
