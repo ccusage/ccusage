@@ -60,6 +60,7 @@ export default defineConfig({
 			{ text: 'Guide', link: '/guide/' },
 			{ text: 'Blog', link: '/blog/' },
 			{ text: 'Statistics', link: 'https://telemetry.ccusage.com/' },
+			{ text: 'Sponsors', link: '/guide/sponsors' },
 			{
 				text: 'Links',
 				items: [
