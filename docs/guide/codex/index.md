@@ -38,7 +38,7 @@ Codex weekly reports start on Monday by default. Set [`startOfWeek`](/guide/conf
 Codex | Today: 1,050 tokens | Est. $0.00
 ```
 
-Use `--id <session-id>` to show one full session, or `--since` and `--until` to select a date range. `--last` is only available for period reports. The command also supports `--timezone`, `--speed`, `--no-cost`, `--json`, `--jq`, and the [`pricingOverrides` setting](/guide/config-files#pricing-overrides). Use `--no-offline` to fetch current pricing. The JSON summary includes token totals such as `inputTokens`, `cacheReadTokens`, and `outputTokens`, plus `costUSD`, `scope` (`today`, `range`, or `session`), optional `sessionId`, and `unpricedModels` when applicable.
+Use `--id <session-id>` to show one full session, or `--since` and `--until` to select a date range. A `since` or `until` set in a [configuration file](/guide/config-files) bounds the preview as well, so a saved window makes it report `scope` `range` by default instead of `today`. `--last` is only available for period reports. The command also supports `--timezone`, `--speed`, `--no-cost`, `--json`, `--jq`, and the [`pricingOverrides` setting](/guide/config-files#pricing-overrides). Use `--no-offline` to fetch current pricing. The JSON summary includes token totals such as `inputTokens`, `cacheReadTokens`, and `outputTokens`, plus `costUSD`, `scope` (`today`, `range`, or `session`), optional `sessionId`, and `unpricedModels` when applicable.
 
 ```bash
 ccusage codex statusline
