@@ -181,7 +181,7 @@ catalogs:
       version: 1.15.0
   telemetry:
     '@cloudflare/workers-types':
-      specifier: ^5.20261127.1
+      specifier: ^5.20261128.1
       version: 5.20261128.1
     '@hono/zod-validator':
       specifier: ^0.9.1
