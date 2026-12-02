@@ -153,7 +153,7 @@ pub fn date_range_bounds_ms(
 fn start_of_day_ms(date: IsoDate, timezone: &JiffTimeZone) -> Option<i64> {
     Some(
         date.civil()?
-            .to_zoned(timezone.clone())
+            .to_zoned_datetime(timezone.clone())
             .ok()?
             .timestamp()
             .as_millisecond(),
