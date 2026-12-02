@@ -166,6 +166,7 @@ in
               nu scripts/check-nushell.test.nu
               nu apps/ccusage/scripts/verify-native-package.test.nu
               nu .github/scripts/contribution-gate.test.nu
+              nu .github/scripts/check-live-pricing.test.nu
               nu .github/scripts/pricing-lock.test.nu
               nu .github/scripts/upsert-pr-comment.test.nu
               nu .github/scripts/check-links.test.nu

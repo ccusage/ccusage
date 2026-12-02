@@ -46,7 +46,11 @@ cp rust/crates/ccusage-pricing-snapshots/src/models-dev-*.json rust/crates/ccusa
 ```
 
 The build script still validates the live snapshots whenever it embeds them,
-so `nix flake check` and every release build check the live data.
+so `nix flake check` and every release build check the live data. After
+regenerating, the update-pricing workflow also runs
+`.github/scripts/check-live-pricing.nu` against the live release binary, which
+fails when the live snapshot stops pricing a model that offline reports rely
+on.
 
 ## Build layer
 

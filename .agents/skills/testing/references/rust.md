@@ -56,6 +56,8 @@ expected costs come from that frozen data. The guarantee comes from
 `[dev-dependencies]` (workspace-inherited, never as a normal dependency). Never
 make a test depend on the live snapshots, and never refresh `test-data/` as
 part of a snapshot update; the crate README says when and how to refresh it.
+A model the live snapshot must keep pricing belongs in
+`.github/scripts/check-live-pricing.nu`, not in a test.
 
 Use model IDs that resolve in the embedded snapshots, matching the forms the
 tests in `rust/crates/ccusage-core/src/pricing/tests/` already cover (dated
