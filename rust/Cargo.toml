@@ -38,7 +38,11 @@ ccusage-environment = { path = "crates/ccusage-environment" }
 ccusage-pricing-snapshots = { path = "crates/ccusage-pricing-snapshots" }
 ccusage-telemetry = { path = "crates/ccusage-telemetry" }
 ccusage-terminal = { path = "crates/ccusage-terminal" }
-ccusage-test-support = { path = "crates/ccusage-test-support", features = ["test-environment"] }
+ccusage-test-support = { path = "crates/ccusage-test-support", features = [
+	"frozen-pricing",
+	"resolver-trace",
+	"test-environment",
+] }
 ccusage-zstd = { path = "crates/ccusage-zstd" }
 assert_fs = "1.1.4"
 compact_str = "0.10.0"

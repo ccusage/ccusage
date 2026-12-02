@@ -49,6 +49,32 @@ in
           passthru = { inherit clippyArgs; };
         }
       );
+      ccusage-test-only-features = craneLib.mkCargoDerivation (
+        commonArgs
+        // testArtifacts.consumerArgs
+        // {
+          pname = "ccusage-test-only-features";
+          src = rustSrc;
+          sourceRoot = "source/rust";
+          cargoLock = root + /rust/Cargo.lock;
+          cargoArtifacts = null;
+          buildPhaseCargoCommand = ''
+            cargo tree --workspace --edges normal,build --target all --prefix none --format '{p}|{f}' \
+              | awk -F '|' '{ sub(/ \(\*\)$/, "", $2); split($1, package, " "); n = split($2, features, ","); for (i = 1; i <= n; i++) print package[1], features[i] }' \
+              | sort -u > features
+            if ! grep -qx 'ccusage-adapter-common sqlite' features; then
+              echo "cargo tree output format not understood: ccusage-adapter-common's sqlite feature, active in every release build, is missing" >&2
+              exit 1
+            fi
+            if grep -E ' (frozen-test-data|resolver-trace|test-environment)$' features > leaks; then
+              echo "test-only features reach a non-test build:" >&2
+              cat leaks >&2
+              exit 1
+            fi
+          '';
+          installPhaseCommand = "touch $out";
+        }
+      );
       ccusage-hawk = craneLib.mkCargoDerivation (
         commonArgs
         // testArtifacts.consumerArgs
@@ -146,6 +172,7 @@ in
               nu scripts/check-nushell.test.nu
               nu apps/ccusage/scripts/verify-native-package.test.nu
               nu .github/scripts/contribution-gate.test.nu
+              nu .github/scripts/check-live-pricing.test.nu
               nu .github/scripts/pricing-lock.test.nu
               nu .github/scripts/upsert-pr-comment.test.nu
               nu .github/scripts/check-links.test.nu
@@ -159,6 +186,7 @@ in
           ccusage-clippy
           ccusage-fmt
           ccusage-hawk
+          ccusage-test-only-features
           ccusage-unsafe-code
           ;
         oxlint = mkRepoCheck "oxlint-check" [ config.packages.oxlint ] ''

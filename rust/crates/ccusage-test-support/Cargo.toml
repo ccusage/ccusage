@@ -5,11 +5,13 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
+frozen-pricing = ["ccusage-pricing-snapshots/frozen-test-data"]
+resolver-trace = ["ccusage-core/resolver-trace"]
 test-environment = ["ccusage-core/test-environment"]
 
 [dependencies]
 assert_fs.workspace = true
-ccusage-core = { workspace = true, features = ["resolver-trace"] }
+ccusage-core.workspace = true
 ccusage-pricing-snapshots.workspace = true
 jiff.workspace = true
 

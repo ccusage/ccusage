@@ -95,7 +95,7 @@
       (system/run-checked ["git" "worktree" "add" "--detach" "--quiet" worktree commit] {:dir repo} "git worktree add"))
     (system/run-checked ["git" "-C" worktree "checkout" "--detach" "--quiet" commit] {} "git checkout")
     (system/write-progress (str "building " (build-key (data/format-sha commit) features)))
-    (system/run-checked (cond-> ["cargo" "build" "--manifest-path" (system/path worktree "rust" "Cargo.toml") "--release" "--bin" "ccusage"]
+    (system/run-checked (cond-> ["cargo" "build" "--manifest-path" (system/path worktree "rust" "Cargo.toml") "--release" "-p" "ccusage" "--bin" "ccusage"]
                    (seq features) (into ["--features" (str/join "," features)]))
                  {:env {"CARGO_TARGET_DIR" (system/path cache "target")}} (str "cargo build " (data/format-sha commit)))
     (fs/create-dirs (fs/parent bin))

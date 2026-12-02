@@ -57,6 +57,7 @@ jobs:
         if: steps.update.outputs.changed == 'true'
         run: |
           nix flake check
+          .github/scripts/check-live-pricing.nu "$(nix build .#ccusage --no-link --print-out-paths)/bin/ccusage"
           nix profile install --inputs-from . .#pnpm nixpkgs#nodejs nixpkgs#just nixpkgs#bun
           just install
           just test-node

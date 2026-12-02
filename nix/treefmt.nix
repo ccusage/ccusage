@@ -124,6 +124,7 @@ in
 
         settings.global.excludes = [
           ".github/tagpr-template.md"
+          "rust/crates/ccusage-pricing-snapshots/test-data/*"
           "nix/tools/*/bun.lock"
           "nix/tools/*/bun.nix"
         ];

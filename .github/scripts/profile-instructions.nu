@@ -47,7 +47,7 @@ def "main build" [ref: string, --out: path]: nothing -> nothing {
         cd $source
         (
             run-checked 'build' nix develop $"git+file://($repo)?rev=($sha)" --command
-            cargo build --manifest-path rust/Cargo.toml --release --locked --bin ccusage
+            cargo build --manifest-path rust/Cargo.toml --release --locked -p ccusage --bin ccusage
         )
     }
     mkdir $out
