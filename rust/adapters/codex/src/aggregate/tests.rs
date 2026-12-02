@@ -2907,3 +2907,38 @@ fn tier_breakdowns_ignore_a_copy_that_cannot_name_its_request() {
         }
     }
 }
+
+#[test]
+fn tier_breakdowns_list_a_recorded_tier_whose_request_reported_no_token_counts() {
+    ccusage_test_support::install_pricing_snapshots();
+    let fixture = fs_fixture!({
+        "sessions/reasoning-only.jsonl": [
+            service_tier_line("2026-05-29T08:00:00.000Z", "priority"),
+            token_count_line(
+                "2026-05-29T08:01:00.000Z",
+                "gpt-5.2",
+                json!({ "reasoning_output_tokens": 5, "total_tokens": 5 }),
+            ),
+        ]
+        .join("\n"),
+    });
+    let source = directory_source(&fixture.path("sessions"));
+
+    for single_thread in [true, false] {
+        for groups in load_both_paths(
+            std::slice::from_ref(&source),
+            AgentReportKind::Daily,
+            single_thread,
+        ) {
+            assert_eq!(
+                groups["2026-05-29"].models["gpt-5.2"].reasoning_output_tokens,
+                5
+            );
+            assert_eq!(
+                model_tier_breakdowns(&groups, AgentReportKind::Daily, "gpt-5.2"),
+                [json!([tier_json("fast", 0, 0, 0)])],
+                "single_thread={single_thread}"
+            );
+        }
+    }
+}

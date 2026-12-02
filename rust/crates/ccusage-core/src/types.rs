@@ -153,7 +153,7 @@ impl TierBreakdown {
             && self.cache_read_tokens == 0
     }
 
-    /// Keeps the non-empty tiers, merged by name and sorted by name.
+    /// Merges the tiers by name and sorts them by name.
     pub fn normalize(breakdowns: impl IntoIterator<Item = Self>) -> Vec<Self> {
         let mut merged = Vec::<Self>::new();
         for breakdown in breakdowns {
@@ -162,7 +162,6 @@ impl TierBreakdown {
                 None => merged.push(breakdown),
             }
         }
-        merged.retain(|item| !item.is_empty());
         merged.sort_by_key(|item| item.tier);
         merged
     }
@@ -213,21 +212,26 @@ impl ModelBreakdown {
         let mine = self
             .tier_breakdowns
             .take()
-            .unwrap_or_else(|| vec![self.unknown_tier()]);
+            .unwrap_or_else(|| self.untiered_usage());
         let theirs = other
             .tier_breakdowns
             .clone()
-            .unwrap_or_else(|| vec![other.unknown_tier()]);
+            .unwrap_or_else(|| other.untiered_usage());
         self.tier_breakdowns = Some(TierBreakdown::normalize(mine.into_iter().chain(theirs)));
     }
 
-    fn unknown_tier(&self) -> TierBreakdown {
-        TierBreakdown {
+    fn untiered_usage(&self) -> Vec<TierBreakdown> {
+        let unknown = TierBreakdown {
             tier: TierBreakdown::UNKNOWN,
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_creation_tokens: self.cache_creation_tokens,
             cache_read_tokens: self.cache_read_tokens,
+        };
+        if unknown.is_empty() {
+            Vec::new()
+        } else {
+            vec![unknown]
         }
     }
 
@@ -503,6 +507,14 @@ mod tests {
             merged.tier_breakdowns,
             Some(vec![tier("fast", 500, 50), tier("unknown", 107, 11)])
         );
+    }
+
+    #[test]
+    fn merging_keeps_a_listed_tier_without_tokens() {
+        let mut merged = ModelBreakdown::default();
+        merged.merge(&model(0, 0, Some(vec![tier("fast", 0, 0)])));
+
+        assert_eq!(merged.tier_breakdowns, Some(vec![tier("fast", 0, 0)]));
     }
 
     #[test]

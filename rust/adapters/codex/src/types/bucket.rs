@@ -107,19 +107,23 @@ impl CodexServiceTier {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RecordedTierUsage {
     tiers: TierBuckets,
+    recorded: [bool; 4],
     unrecorded: CodexUsageBucket,
 }
 
 impl RecordedTierUsage {
     pub(crate) fn add(&mut self, tier: Option<CodexServiceTier>, usage: CodexUsageBucket) {
         match tier {
-            Some(tier) => self.tiers[tier] += usage,
+            Some(tier) => {
+                self.tiers[tier] += usage;
+                self.recorded[tier.index()] = true;
+            }
             None => self.unrecorded += usage,
         }
     }
 
     pub(crate) fn has_recorded(&self) -> bool {
-        self.tiers != TierBuckets::default()
+        self.recorded.contains(&true)
     }
 
     pub(crate) fn iter(
@@ -127,8 +131,11 @@ impl RecordedTierUsage {
     ) -> impl Iterator<Item = (Option<CodexServiceTier>, CodexUsageBucket)> {
         CodexServiceTier::ALL
             .into_iter()
+            .filter(|tier| self.recorded[tier.index()])
             .map(|tier| (Some(tier), self.tiers[tier]))
-            .chain(std::iter::once((None, self.unrecorded)))
+            .chain(
+                (self.unrecorded != CodexUsageBucket::default()).then_some((None, self.unrecorded)),
+            )
     }
 }
 
