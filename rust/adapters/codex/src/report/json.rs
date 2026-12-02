@@ -11,7 +11,7 @@ use crate::{
 
 use super::{
     calculate_group_cost, codex_model_estimated, codex_model_missing_pricing,
-    non_cached_input_tokens,
+    non_cached_input_tokens, recorded_tier_breakdowns,
 };
 
 pub(super) fn rows_key(kind: AgentReportKind) -> &'static str {
@@ -79,7 +79,7 @@ pub(super) fn group_json(
 }
 
 fn model_usage_json(usage: &CodexModelUsage) -> Value {
-    json!({
+    let mut value = json!({
         "inputTokens": non_cached_input_tokens(
             usage.usage.input_tokens,
             usage.usage.cached_input_tokens,
@@ -91,7 +91,11 @@ fn model_usage_json(usage: &CodexModelUsage) -> Value {
         "reasoningOutputTokens": usage.reasoning_output_tokens,
         "totalTokens": usage.total_tokens,
         "isFallback": usage.is_fallback,
-    })
+    });
+    if let Some(tiers) = recorded_tier_breakdowns(usage) {
+        value["tierBreakdowns"] = json!(tiers);
+    }
+    value
 }
 
 pub(super) fn totals_json<'a>(

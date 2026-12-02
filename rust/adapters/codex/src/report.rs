@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use ccusage_core::TierBreakdown;
 use serde_json::{Value, json};
 
 use crate::{
@@ -75,6 +76,23 @@ pub(super) fn non_cached_input_tokens(
     cache_creation_tokens: u64,
 ) -> u64 {
     input_tokens.saturating_sub(cached_input_tokens.saturating_add(cache_creation_tokens))
+}
+
+pub(crate) fn recorded_tier_breakdowns(usage: &CodexModelUsage) -> Option<Vec<TierBreakdown>> {
+    let recorded = &usage.recorded_tier_usage;
+    recorded.has_recorded().then(|| {
+        TierBreakdown::normalize(recorded.iter().map(|(tier, usage)| TierBreakdown {
+            tier: tier.map_or(TierBreakdown::UNKNOWN, crate::CodexServiceTier::name),
+            input_tokens: non_cached_input_tokens(
+                usage.input_tokens,
+                usage.cached_input_tokens,
+                usage.cache_creation_tokens,
+            ),
+            output_tokens: usage.output_tokens,
+            cache_creation_tokens: usage.cache_creation_tokens,
+            cache_read_tokens: usage.cached_input_tokens,
+        }))
+    })
 }
 
 pub(super) fn calculate_codex_model_cost(

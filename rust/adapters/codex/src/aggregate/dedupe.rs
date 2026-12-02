@@ -102,6 +102,10 @@ impl CodexAttribution {
         (tier, candidates)
     }
 
+    pub(super) const fn recorded_tier(&self) -> Option<CodexServiceTier> {
+        self.service_tier
+    }
+
     fn merge(&mut self, mut incoming: Self) -> bool {
         self.service_tier = merge_codex_service_tiers(self.service_tier, incoming.service_tier);
         self.configured_tiers.merge(incoming.configured_tiers);

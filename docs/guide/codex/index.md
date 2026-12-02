@@ -145,6 +145,8 @@ ccusage codex session --json
 
 Session JSON includes per-model breakdowns, cached token counts, `lastActivity`, and `isFallback` flags for events that required either the legacy `gpt-5` pricing fallback or the manually curated `codex-auto-review` timeline.
 
+When Codex recorded a service tier for at least one request, a model entry also carries `tierBreakdowns`, which splits its tokens by the recorded tier. Usage without a recorded tier is listed as `unknown`, even when [speed pricing](#speed-pricing) bills it at the `config.toml` tier. See [Codex service tiers](/guide/json-output#codex-service-tiers) for the field reference.
+
 Have feedback or ideas? [Open an issue](https://github.com/ccusage/ccusage/issues/new) so we can improve Codex support.
 
 ## Troubleshooting

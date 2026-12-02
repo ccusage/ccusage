@@ -63,6 +63,29 @@ exit: 0
           "isFallback": false,
           "outputTokens": 610,
           "reasoningOutputTokens": 60,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 1100,
+              "inputTokens": 1400,
+              "outputTokens": 350,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 200,
+              "inputTokens": 800,
+              "outputTokens": 100,
+              "tier": "standard"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 600,
+              "inputTokens": 1000,
+              "outputTokens": 160,
+              "tier": "unknown"
+            }
+          ],
           "totalTokens": 5710
         },
         "gpt-6.1-sol": {
@@ -72,6 +95,15 @@ exit: 0
           "isFallback": false,
           "outputTokens": 57,
           "reasoningOutputTokens": 5,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 50,
+              "inputTokens": 520,
+              "outputTokens": 57,
+              "tier": "ultrafast"
+            }
+          ],
           "totalTokens": 627
         }
       },
@@ -153,6 +185,22 @@ exit: 0
           "isFallback": true,
           "outputTokens": 710,
           "reasoningOutputTokens": 0,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 4000,
+              "inputTokens": 1000,
+              "outputTokens": 500,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 500,
+              "inputTokens": 1600,
+              "outputTokens": 210,
+              "tier": "unknown"
+            }
+          ],
           "totalTokens": 7810
         }
       },
@@ -201,6 +249,15 @@ exit: 0
           "isFallback": false,
           "outputTokens": 21,
           "reasoningOutputTokens": 0,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 10,
+              "inputTokens": 200,
+              "outputTokens": 21,
+              "tier": "standard"
+            }
+          ],
           "totalTokens": 231
         }
       },
@@ -225,6 +282,15 @@ exit: 0
           "isFallback": false,
           "outputTokens": 50,
           "reasoningOutputTokens": 0,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 100,
+              "inputTokens": 400,
+              "outputTokens": 50,
+              "tier": "flex"
+            }
+          ],
           "totalTokens": 550
         }
       },
@@ -249,6 +315,15 @@ exit: 0
           "isFallback": false,
           "outputTokens": 75,
           "reasoningOutputTokens": 5,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 150,
+              "inputTokens": 600,
+              "outputTokens": 75,
+              "tier": "flex"
+            }
+          ],
           "totalTokens": 825
         }
       },

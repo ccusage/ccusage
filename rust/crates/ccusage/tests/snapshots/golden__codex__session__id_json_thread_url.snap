@@ -18,6 +18,15 @@ exit: 0
       "isFallback": false,
       "outputTokens": 50,
       "reasoningOutputTokens": 0,
+      "tierBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 100,
+          "inputTokens": 400,
+          "outputTokens": 50,
+          "tier": "flex"
+        }
+      ],
       "totalTokens": 550
     }
   },

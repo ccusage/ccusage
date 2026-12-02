@@ -344,6 +344,7 @@ mod tests {
                     missing_pricing: false,
                     stored_cost: None,
                     estimated_pricing: false,
+                    tier_breakdowns: None,
                 },
                 ModelBreakdown {
                     model_name: "model-b".to_string(),
@@ -357,6 +358,7 @@ mod tests {
                     missing_pricing: false,
                     stored_cost: None,
                     estimated_pricing: false,
+                    tier_breakdowns: None,
                 },
             ],
             project: None,

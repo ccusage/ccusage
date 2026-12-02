@@ -309,7 +309,23 @@ exit: 0
           "cost": 0.04335,
           "inputTokens": 1800,
           "modelName": "gpt-5.5",
-          "outputTokens": 400
+          "outputTokens": 400,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 1000,
+              "inputTokens": 1000,
+              "outputTokens": 300,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 200,
+              "inputTokens": 800,
+              "outputTokens": 100,
+              "tier": "standard"
+            }
+          ]
         },
         {
           "cacheCreationTokens": 100,
@@ -502,7 +518,23 @@ exit: 0
           "cost": 0.01025,
           "inputTokens": 700,
           "modelName": "gpt-5.5",
-          "outputTokens": 90
+          "outputTokens": 90,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 100,
+              "inputTokens": 400,
+              "outputTokens": 50,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 100,
+              "inputTokens": 300,
+              "outputTokens": 40,
+              "tier": "unknown"
+            }
+          ]
         },
         {
           "cacheCreationTokens": 0,
@@ -510,7 +542,16 @@ exit: 0
           "cost": 0.00969,
           "inputTokens": 520,
           "modelName": "gpt-6.1-sol",
-          "outputTokens": 57
+          "outputTokens": 57,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 50,
+              "inputTokens": 520,
+              "outputTokens": 57,
+              "tier": "ultrafast"
+            }
+          ]
         },
         {
           "cacheCreationTokens": 20,
@@ -730,7 +771,23 @@ exit: 0
           "inputTokens": 10070,
           "modelName": "gpt-5",
           "outputTokens": 2225,
-          "storedCost": 0.5
+          "storedCost": 0.5,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 10,
+              "inputTokens": 200,
+              "outputTokens": 21,
+              "tier": "standard"
+            },
+            {
+              "cacheCreationTokens": 300,
+              "cacheReadTokens": 29645,
+              "inputTokens": 9870,
+              "outputTokens": 2204,
+              "tier": "unknown"
+            }
+          ]
         },
         {
           "cacheCreationTokens": 0,
@@ -839,7 +896,30 @@ exit: 0
           "cost": 0.01594125,
           "inputTokens": 4100,
           "modelName": "gpt-5-codex",
-          "outputTokens": 1007
+          "outputTokens": 1007,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 4000,
+              "inputTokens": 1000,
+              "outputTokens": 500,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 250,
+              "inputTokens": 1000,
+              "outputTokens": 125,
+              "tier": "flex"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 1720,
+              "inputTokens": 2100,
+              "outputTokens": 382,
+              "tier": "unknown"
+            }
+          ]
         },
         {
           "cacheCreationTokens": 0,
