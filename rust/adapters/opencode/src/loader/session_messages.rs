@@ -12,14 +12,14 @@ use std::{
 };
 
 use super::{
-    COLUMN_READ_FAILED, DatabaseLoadContext, DateWindow, EntryCollector, LinkedEntry, TableSchema,
-    UnreadableRow, bind_window, pushdown_condition, record_missing_timestamp, record_rows_failure,
-    row_diagnostics, scan_rows, sqlite_rows_failure, sqlite_setup_failure,
+    COLUMN_READ_FAILED, DatabaseLoadContext, DateWindow, EntryCollector, TableSchema,
+    UnreadableRow, bind_window, parts::PartLinks, pushdown_condition, record_missing_timestamp,
+    record_rows_failure, row_diagnostics, scan_rows, sqlite_rows_failure, sqlite_setup_failure,
 };
 use crate::{
-    debug_log,
+    LoadedEntry, debug_log,
     parser::{
-        SessionMessageError, SessionMessageKind, SessionMessageRow,
+        NativeLink, SessionMessageError, SessionMessageKind, SessionMessageRow,
         session_message_value_to_entry_checked,
     },
 };
@@ -81,7 +81,7 @@ impl PendingRow {
 }
 
 enum RowOutcome {
-    Entry(SessionMessageKind, Box<LinkedEntry>),
+    Entry(SessionMessageKind, Box<LoadedEntry>, NativeLink),
     Skipped,
     Unreadable,
     MissingTimestamp,
@@ -159,6 +159,7 @@ fn load_rows_in_order(
         }
     };
     let mut entries = 0;
+    let mut part_links = PartLinks::new(connection);
     let diagnostics = context.diagnostics.for_table(schema.table.name());
     let rows = scan_rows(
         statement,
@@ -180,6 +181,7 @@ fn load_rows_in_order(
                 &|| row_diagnostics(statement, &diagnostics),
                 context,
                 collector,
+                &mut part_links,
                 &mut entries,
             );
         },
@@ -203,6 +205,7 @@ fn load_rows_in_parallel(
     }
     let (scan, lanes) = pin_snapshots(context.db_path, workers, open)?;
     let mut statement = prepare_session_message_query(&scan, schema, window, "rowid").ok()?;
+    let mut part_links = PartLinks::new(&scan);
     let diagnostics = context.diagnostics.for_table(schema.table.name());
     let round_rows = lanes.len() * PENDING_BATCH_ROWS;
     let mut round = Vec::with_capacity(round_rows);
@@ -239,6 +242,7 @@ fn load_rows_in_parallel(
                     &diagnostics,
                     context,
                     collector,
+                    &mut part_links,
                     &mut entries,
                 )
             {
@@ -333,6 +337,7 @@ fn apply_round(
     diagnostics: &Diagnostics,
     context: &DatabaseLoadContext<'_>,
     collector: &mut EntryCollector,
+    part_links: &mut PartLinks<'_>,
     entries: &mut u32,
 ) -> std::result::Result<(), (u32, sqlite::Error)> {
     let mut read = map_parallel(lanes, false, Split::ByCount, |(lane, connection)| {
@@ -374,6 +379,7 @@ fn apply_round(
                 &|| diagnostics.for_row(Some(&pending.meta.id)),
                 context,
                 collector,
+                part_links,
                 entries,
             ),
             Some(Err(error)) => return Err((pending.row - 1, error)),
@@ -404,7 +410,7 @@ fn parse_row(
         context.mode,
         context.pricing,
     ) {
-        Ok(Some(linked)) => RowOutcome::Entry(kind, Box::new(linked)),
+        Ok(Some((entry, link))) => RowOutcome::Entry(kind, Box::new(entry), link),
         Ok(None) => RowOutcome::Skipped,
         Err(SessionMessageError::MissingTimestamp) => RowOutcome::MissingTimestamp,
         Err(SessionMessageError::Decode(error)) => {
@@ -424,15 +430,18 @@ fn apply_outcome(
     row_diagnostics: &dyn Fn() -> Diagnostics,
     context: &DatabaseLoadContext<'_>,
     collector: &mut EntryCollector,
+    part_links: &mut PartLinks<'_>,
     entries: &mut u32,
 ) {
     let skip = match outcome {
-        RowOutcome::Entry(kind, linked) => {
+        RowOutcome::Entry(kind, entry, link) => {
             *entries += 1;
+            let native_session = part_links.resolve(link, entry.message_id.as_deref());
+            let linked = (*entry, native_session);
             if kind == SessionMessageKind::Compaction {
-                collector.push_compaction(*linked);
+                collector.push_compaction(linked);
             } else {
-                collector.push_message(*linked);
+                collector.push_message(linked);
             }
             return;
         }
