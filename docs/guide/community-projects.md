@@ -21,6 +21,7 @@ These projects are maintained independently and are not affiliated with the ccus
 
 - [scx](https://github.com/yamamuteki/scx) - Convert ccusage USD output from stdin into a local currency
 - [cachemiss](https://github.com/CedricConday/cachemiss) - Lists every prompt-cache rebuild in your Claude Code transcripts with its reason (from `message.diagnostics.cache_miss_reason` when the field is present, otherwise inferred and marked as such), the tokens rewritten, and the write premium over a cache read, per session, agent, and model
+- [ccusage-reprice](https://github.com/xiaodilj-dev/ccusage-reprice) - Applies one or two user-supplied flat token rate cards to a `ccusage claude daily --json` export for a single model, pricing cache writes of unknown lifetime as a range (maintained by the Qianliu API gateway)
 
 ## Web Applications
 
