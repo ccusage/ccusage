@@ -51,6 +51,7 @@ fn all_report_totals_list_unpriced_models_only_when_present() {
                     missing_pricing: true,
                     stored_cost: None,
                     estimated_pricing: false,
+                    tier_breakdowns: None,
                 },
                 ModelBreakdown {
                     model_name: "gpt-5".to_string(),
@@ -64,6 +65,7 @@ fn all_report_totals_list_unpriced_models_only_when_present() {
                     missing_pricing: false,
                     stored_cost: None,
                     estimated_pricing: false,
+                    tier_breakdowns: None,
                 },
             ],
         },
@@ -489,6 +491,7 @@ fn all_report_totals_list_estimated_models_only_when_present() {
         missing_pricing: false,
         stored_cost: None,
         estimated_pricing,
+        tier_breakdowns: None,
     };
     let row = |breakdowns| {
         ReportRow::Period(PeriodRow {

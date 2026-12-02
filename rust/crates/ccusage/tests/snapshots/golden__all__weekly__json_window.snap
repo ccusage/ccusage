@@ -132,7 +132,23 @@ exit: 0
           "inputTokens": 13020,
           "modelName": "gpt-5",
           "outputTokens": 2798,
-          "storedCost": 0.53
+          "storedCost": 0.53,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 10,
+              "inputTokens": 200,
+              "outputTokens": 21,
+              "tier": "standard"
+            },
+            {
+              "cacheCreationTokens": 300,
+              "cacheReadTokens": 30675,
+              "inputTokens": 12820,
+              "outputTokens": 2777,
+              "tier": "unknown"
+            }
+          ]
         },
         {
           "cacheCreationTokens": 250,
@@ -233,7 +249,23 @@ exit: 0
           "cost": 0.017600000000000005,
           "inputTokens": 2100,
           "modelName": "gpt-5.5",
-          "outputTokens": 330
+          "outputTokens": 330,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 100,
+              "inputTokens": 400,
+              "outputTokens": 50,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 1100,
+              "inputTokens": 1700,
+              "outputTokens": 280,
+              "tier": "unknown"
+            }
+          ]
         },
         {
           "cacheCreationTokens": 0,
@@ -249,7 +281,30 @@ exit: 0
           "cost": 0.015941250000000004,
           "inputTokens": 4100,
           "modelName": "gpt-5-codex",
-          "outputTokens": 1007
+          "outputTokens": 1007,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 4000,
+              "inputTokens": 1000,
+              "outputTokens": 500,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 250,
+              "inputTokens": 1000,
+              "outputTokens": 125,
+              "tier": "flex"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 1720,
+              "inputTokens": 2100,
+              "outputTokens": 382,
+              "tier": "unknown"
+            }
+          ]
         },
         {
           "cacheCreationTokens": 400,

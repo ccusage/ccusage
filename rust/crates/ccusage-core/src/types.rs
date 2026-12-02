@@ -116,6 +116,55 @@ pub struct ModelBreakdown {
     /// Subset of `cost` taken from stored `costUSD` values in `auto` mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_cost: Option<f64>,
+    /// Token counts split by the service tier the agent recorded, sorted by tier name.
+    /// `None` means that no entry recorded a tier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier_breakdowns: Option<Vec<TierBreakdown>>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TierBreakdown {
+    pub tier: &'static str,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub cache_read_tokens: u64,
+}
+
+impl TierBreakdown {
+    pub const UNKNOWN: &'static str = "unknown";
+
+    fn merge(&mut self, other: &Self) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cache_creation_tokens = self
+            .cache_creation_tokens
+            .saturating_add(other.cache_creation_tokens);
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(other.cache_read_tokens);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.input_tokens == 0
+            && self.output_tokens == 0
+            && self.cache_creation_tokens == 0
+            && self.cache_read_tokens == 0
+    }
+
+    /// Merges the tiers by name and sorts them by name.
+    pub fn normalize(breakdowns: impl IntoIterator<Item = Self>) -> Vec<Self> {
+        let mut merged = Vec::<Self>::new();
+        for breakdown in breakdowns {
+            match merged.iter_mut().find(|item| item.tier == breakdown.tier) {
+                Some(item) => item.merge(&breakdown),
+                None => merged.push(breakdown),
+            }
+        }
+        merged.sort_by_key(|item| item.tier);
+        merged
+    }
 }
 
 impl ModelBreakdown {
@@ -136,6 +185,7 @@ impl ModelBreakdown {
     }
 
     pub fn merge(&mut self, other: &Self) {
+        self.merge_tier_breakdowns(other);
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
         self.cache_creation_tokens = self
@@ -152,6 +202,37 @@ impl ModelBreakdown {
         self.missing_pricing |= other.missing_pricing;
         self.estimated_pricing |= other.estimated_pricing;
         self.add_stored_cost(other.stored_cost);
+    }
+
+    // NOTE(2026-12-02, #2546): Tier sums must stay equal to the model's token counts. A side without recorded tiers therefore joins as `unknown`.
+    fn merge_tier_breakdowns(&mut self, other: &Self) {
+        if self.tier_breakdowns.is_none() && other.tier_breakdowns.is_none() {
+            return;
+        }
+        let mine = self
+            .tier_breakdowns
+            .take()
+            .unwrap_or_else(|| self.untiered_usage());
+        let theirs = other
+            .tier_breakdowns
+            .clone()
+            .unwrap_or_else(|| other.untiered_usage());
+        self.tier_breakdowns = Some(TierBreakdown::normalize(mine.into_iter().chain(theirs)));
+    }
+
+    fn untiered_usage(&self) -> Vec<TierBreakdown> {
+        let unknown = TierBreakdown {
+            tier: TierBreakdown::UNKNOWN,
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_creation_tokens: self.cache_creation_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+        };
+        if unknown.is_empty() {
+            Vec::new()
+        } else {
+            vec![unknown]
+        }
     }
 
     fn add_cache_creation_1h_tokens(&mut self, tokens: Option<u64>) {
@@ -372,6 +453,83 @@ impl AdditionalTokens {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tier(tier: &'static str, input_tokens: u64, output_tokens: u64) -> TierBreakdown {
+        TierBreakdown {
+            tier,
+            input_tokens,
+            output_tokens,
+            ..TierBreakdown::default()
+        }
+    }
+
+    fn model(
+        input_tokens: u64,
+        output_tokens: u64,
+        tiers: Option<Vec<TierBreakdown>>,
+    ) -> ModelBreakdown {
+        ModelBreakdown {
+            model_name: "gpt-5.5".to_string(),
+            input_tokens,
+            output_tokens,
+            tier_breakdowns: tiers,
+            ..ModelBreakdown::default()
+        }
+    }
+
+    #[test]
+    fn merging_tiered_breakdowns_adds_matching_tiers_in_name_order() {
+        let mut merged = model(
+            30,
+            3,
+            Some(vec![tier("standard", 10, 1), tier("unknown", 20, 2)]),
+        );
+        merged.merge(&model(500, 50, Some(vec![tier("fast", 500, 50)])));
+
+        assert_eq!(
+            merged.tier_breakdowns,
+            Some(vec![
+                tier("fast", 500, 50),
+                tier("standard", 10, 1),
+                tier("unknown", 20, 2),
+            ])
+        );
+    }
+
+    #[test]
+    fn merging_an_untiered_breakdown_counts_its_tokens_as_unknown() {
+        let mut merged = model(100, 10, None);
+        merged.merge(&model(500, 50, Some(vec![tier("fast", 500, 50)])));
+        merged.merge(&model(7, 1, None));
+
+        assert_eq!((merged.input_tokens, merged.output_tokens), (607, 61));
+        assert_eq!(
+            merged.tier_breakdowns,
+            Some(vec![tier("fast", 500, 50), tier("unknown", 107, 11)])
+        );
+    }
+
+    #[test]
+    fn merging_keeps_a_listed_tier_without_tokens() {
+        let mut merged = ModelBreakdown::default();
+        merged.merge(&model(0, 0, Some(vec![tier("fast", 0, 0)])));
+
+        assert_eq!(merged.tier_breakdowns, Some(vec![tier("fast", 0, 0)]));
+    }
+
+    #[test]
+    fn merging_untiered_breakdowns_keeps_tiers_absent() {
+        let mut merged = model(100, 10, None);
+        merged.merge(&model(5, 1, None));
+
+        assert_eq!(merged.tier_breakdowns, None);
+        assert!(
+            serde_json::to_value(&merged)
+                .unwrap()
+                .get("tierBreakdowns")
+                .is_none()
+        );
+    }
 
     #[test]
     fn saturates_token_count_accumulation_and_total() {

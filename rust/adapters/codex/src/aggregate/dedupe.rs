@@ -75,6 +75,7 @@ pub(super) struct CodexAttribution {
     pub(super) last_activity: CompactString,
     pub(super) is_fallback: bool,
     service_tier: Option<CodexServiceTier>,
+    reported_tier: Option<CodexServiceTier>,
     configured_tiers: ConfiguredTiers,
 }
 
@@ -91,6 +92,7 @@ impl CodexAttribution {
             last_activity: CompactString::new(&event.last_activity),
             is_fallback: event.is_fallback_model,
             service_tier: event.service_tier,
+            reported_tier: event.service_tier,
             configured_tiers: provenance.configured_tier.into(),
         }
     }
@@ -102,14 +104,24 @@ impl CodexAttribution {
         (tier, candidates)
     }
 
+    pub(super) const fn recorded_tier(&self) -> Option<CodexServiceTier> {
+        self.reported_tier
+    }
+
+    const fn report_tier_of(&mut self, copy: &Self) {
+        self.reported_tier = merge_codex_service_tiers(self.reported_tier, copy.reported_tier);
+    }
+
     fn merge(&mut self, mut incoming: Self) -> bool {
         self.service_tier = merge_codex_service_tiers(self.service_tier, incoming.service_tier);
+        self.report_tier_of(&incoming);
         self.configured_tiers.merge(incoming.configured_tiers);
         self.rollout_count = self.rollout_count.max(incoming.rollout_count);
         if incoming.file_index >= self.file_index {
             return false;
         }
         incoming.service_tier = self.service_tier;
+        incoming.reported_tier = self.reported_tier;
         incoming.configured_tiers = self.configured_tiers;
         incoming.rollout_count = self.rollout_count;
         *self = incoming;
@@ -232,12 +244,12 @@ impl CodexDedupeMap {
         let Self {
             mut usage,
             responses,
-            recorded,
+            mut recorded,
             mut other_sessions,
         } = self;
         let mut pairing_sessions = FxHashMap::<CodexUsageKey, Vec<StringId>>::default();
         // NOTE(2026-11-20, #2366): A recordless occurrence can only be a copy of a named request at the same fork depth. A fork's own request that shares a signature with an ancestor's recorded request is a separate request.
-        for (&signature, requests) in &recorded {
+        for (&signature, requests) in &mut recorded {
             let mut recordless = Vec::new();
             let mut stand_in = signature;
             while let Some(item) = usage.get(&stand_in) {
@@ -298,13 +310,35 @@ impl CodexDedupeMap {
                 let copy = |attribution: &CodexAttribution| {
                     depth_of.get(&attribution.session) == Some(&depth)
                 };
+                // NOTE(2026-12-02, #2546): With one named request at this depth, every paired copy is a copy of it. Its recorded tier then belongs in the report even though pricing keeps the named request's own attribution.
+                let mut named_request = (named == 1).then(|| {
+                    requests
+                        .iter_mut()
+                        .zip(named_depths)
+                        .find_map(|(request, level)| {
+                            (*level == depth).then_some(&mut request.attribution)
+                        })
+                });
+                let mut report_copy = |attribution: &CodexAttribution| {
+                    if let Some(Some(request)) = named_request.as_mut() {
+                        request.report_tier_of(attribution);
+                    }
+                };
                 for occurrence in 0..paired {
                     stand_in.occurrence = occurrence;
-                    if usage.get(&stand_in).is_some_and(copy) {
-                        usage.remove(&stand_in);
+                    if usage.get(&stand_in).is_some_and(copy)
+                        && let Some(attribution) = usage.remove(&stand_in)
+                    {
+                        report_copy(&attribution);
                     }
                     if let Some(sessions) = other_sessions.get_mut(&stand_in) {
-                        sessions.retain(|attribution| !copy(attribution));
+                        sessions.retain(|attribution| {
+                            let paired = copy(attribution);
+                            if paired {
+                                report_copy(attribution);
+                            }
+                            !paired
+                        });
                         if sessions.is_empty() {
                             other_sessions.remove(&stand_in);
                         }

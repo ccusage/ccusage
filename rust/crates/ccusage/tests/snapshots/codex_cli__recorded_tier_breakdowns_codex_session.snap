@@ -1,0 +1,88 @@
+---
+source: crates/ccusage/tests/codex_cli.rs
+expression: "serde_json::to_string_pretty(&report).unwrap()"
+---
+{
+  "sessions": [
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 300,
+      "costUSD": 0.02165,
+      "directory": "2026/10/27",
+      "inputTokens": 1600,
+      "lastActivity": "2026-10-27T10:00:04Z",
+      "models": {
+        "gpt-5.5": {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 300,
+          "inputTokens": 1600,
+          "isFallback": false,
+          "outputTokens": 120,
+          "reasoningOutputTokens": 0,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 200,
+              "inputTokens": 1000,
+              "outputTokens": 50,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 0,
+              "inputTokens": 300,
+              "outputTokens": 30,
+              "tier": "standard"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 100,
+              "inputTokens": 300,
+              "outputTokens": 40,
+              "tier": "unknown"
+            }
+          ],
+          "totalTokens": 2020
+        }
+      },
+      "outputTokens": 120,
+      "reasoningOutputTokens": 0,
+      "sessionFile": "recorded",
+      "sessionId": "2026/10/27/recorded",
+      "totalTokens": 2020
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "costUSD": 0.00072,
+      "directory": "2026/10/27",
+      "inputTokens": 90,
+      "lastActivity": "2026-10-27T11:00:00Z",
+      "models": {
+        "gpt-5.5": {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "inputTokens": 90,
+          "isFallback": false,
+          "outputTokens": 9,
+          "reasoningOutputTokens": 0,
+          "totalTokens": 99
+        }
+      },
+      "outputTokens": 9,
+      "reasoningOutputTokens": 0,
+      "sessionFile": "unrecorded",
+      "sessionId": "2026/10/27/unrecorded",
+      "totalTokens": 99
+    }
+  ],
+  "totals": {
+    "cacheCreationTokens": 0,
+    "cacheReadTokens": 300,
+    "costUSD": 0.02237,
+    "inputTokens": 1690,
+    "outputTokens": 129,
+    "reasoningOutputTokens": 0,
+    "totalTokens": 2119
+  }
+}

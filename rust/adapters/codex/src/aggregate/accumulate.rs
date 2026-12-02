@@ -150,6 +150,9 @@ fn accumulate_codex_usage_into_model_usage(
     let usage = CodexUsageBucket::from_usage(event, is_long_context);
     let (tier, configured_copy_tiers) = attribution.pricing_tiers();
     model_usage.add_usage(usage, tier);
+    model_usage
+        .recorded_tier_usage
+        .add(attribution.recorded_tier(), usage);
     if let Some(tiers) = configured_copy_tiers {
         *model_usage.configured_copy_usage.entry(tiers).or_default() += usage;
     }

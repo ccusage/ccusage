@@ -10,7 +10,7 @@ use crate::{
     CodexGroup,
     report::{
         calculate_codex_model_cost, calculate_group_cost, codex_model_estimated,
-        codex_model_missing_pricing, non_cached_input_tokens,
+        codex_model_missing_pricing, non_cached_input_tokens, recorded_tier_breakdowns,
     },
     resolve_codex_speed,
 };
@@ -98,6 +98,7 @@ pub fn unified_row_from_group(
                 estimated_pricing: mode != CostMode::Display
                     && codex_model_estimated(model, pricing),
                 stored_cost: None,
+                tier_breakdowns: recorded_tier_breakdowns(usage),
             }
         })
         .collect::<Vec<_>>();
@@ -135,6 +136,7 @@ mod diagnostic_tests {
     use super::*;
     use crate::aggregate::load_groups_with_diagnostics;
     use ccusage_adapter_common::source::{ProgressOwner, SourceOptions};
+    use ccusage_core::TierBreakdown;
     use ccusage_core::cli::{AgentReportKind, SharedArgs};
     use ccusage_test_support::{Environment, Fixture};
     use serde_json::json;
@@ -186,6 +188,60 @@ mod diagnostic_tests {
             })
             .unwrap()
             .rows
+    }
+
+    #[test]
+    fn unified_model_breakdowns_split_tokens_by_recorded_tier() {
+        ccusage_test_support::install_pricing_snapshots();
+        let fixture = Fixture::new();
+        fixture.write_file("config.toml", r#"service_tier = "fast""#);
+        fixture.write_file(
+            "sessions/recorded.jsonl",
+            [
+                r#"{"timestamp":"2026-01-02T00:00:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"default"}}}"#,
+                r#"{"timestamp":"2026-01-02T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10,"total_tokens":110}}}}"#,
+            ]
+            .join("\n"),
+        );
+        fixture.write_file("sessions/unrecorded.jsonl", r#"{"timestamp":"2026-01-02T00:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}}}}"#);
+        Environment::with_vars([
+            ("CODEX_HOME", Some(fixture.root().as_os_str().to_owned())),
+            ("LOG_LEVEL", Some("0".into())),
+        ])
+        .run(|| {
+            let shared = SharedArgs {
+                offline: true,
+                timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+                ..Default::default()
+            };
+            let tier = |tier, input_tokens, cache_read_tokens, output_tokens| TierBreakdown {
+                tier,
+                input_tokens,
+                output_tokens,
+                cache_creation_tokens: 0,
+                cache_read_tokens,
+            };
+
+            for (kind, expected) in [
+                (
+                    AgentReportKind::Daily,
+                    vec![vec![tier("standard", 60, 40, 10), tier("unknown", 7, 0, 3)]],
+                ),
+                (
+                    AgentReportKind::Session,
+                    vec![vec![tier("standard", 60, 40, 10)]],
+                ),
+            ] {
+                let rows = unified_codex_rows(&shared, kind);
+                let tiers = rows
+                    .iter()
+                    .flat_map(|row| &row.model_breakdowns)
+                    .filter_map(|breakdown| breakdown.tier_breakdowns.clone())
+                    .collect::<Vec<_>>();
+
+                assert_eq!(tiers, expected, "{kind:?}");
+            }
+        })
     }
 
     #[test]

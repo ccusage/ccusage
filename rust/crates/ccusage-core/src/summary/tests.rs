@@ -438,6 +438,7 @@ fn summary_row(fixture: SummaryFixture) -> UsageSummary {
             missing_pricing: false,
             stored_cost: None,
             estimated_pricing: false,
+            tier_breakdowns: None,
         }],
         project: None,
         versions: None,

@@ -5,8 +5,8 @@ use serde::Deserialize;
 mod bucket;
 mod wire;
 
-pub(crate) use bucket::ConfiguredTiers;
 pub use bucket::{CodexUsageBucket, TierBuckets};
+pub(crate) use bucket::{ConfiguredTiers, RecordedTierUsage};
 use wire::{DecodedField, LossyObject, LossyRawUsage, LossyString, LossyTimestamp, codex_record};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -130,6 +130,7 @@ pub(crate) struct CodexTimestampedUsage {
 pub struct CodexModelUsage {
     pub(crate) usage: CodexUsageBucket,
     pub(crate) tier_usage: TierBuckets,
+    pub(crate) recorded_tier_usage: RecordedTierUsage,
     pub(crate) configured_copy_usage: BTreeMap<ConfiguredTiers, CodexUsageBucket>,
     pub(crate) reasoning_output_tokens: u64,
     pub total_tokens: u64,

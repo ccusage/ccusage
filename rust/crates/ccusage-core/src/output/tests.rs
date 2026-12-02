@@ -146,6 +146,7 @@ fn breakdown(model: &str, missing_pricing: bool) -> ModelBreakdown {
         missing_pricing,
         stored_cost: None,
         estimated_pricing: false,
+        tier_breakdowns: None,
     }
 }
 
@@ -340,6 +341,7 @@ fn model_breakdown_total_includes_extra_tokens() {
         missing_pricing: false,
         stored_cost: None,
         estimated_pricing: false,
+        tier_breakdowns: None,
     };
 
     assert_eq!(breakdown.total_tokens(), 172);
@@ -379,6 +381,7 @@ fn snapshot_summary(period: &str, project: Option<&str>, credits: Option<f64>) -
                 missing_pricing: false,
                 stored_cost: None,
                 estimated_pricing: false,
+                tier_breakdowns: None,
             },
             ModelBreakdown {
                 model_name: "claude-sonnet-4-20250514".to_string(),
@@ -392,6 +395,7 @@ fn snapshot_summary(period: &str, project: Option<&str>, credits: Option<f64>) -
                 missing_pricing: false,
                 stored_cost: None,
                 estimated_pricing: false,
+                tier_breakdowns: None,
             },
         ],
         project: project.map(str::to_string),

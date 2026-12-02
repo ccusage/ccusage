@@ -141,6 +141,7 @@ mod tests {
                 missing_pricing: false,
                 stored_cost: None,
                 estimated_pricing: false,
+                tier_breakdowns: None,
             }],
             project: None,
             versions: Some(vec!["1.0.0".to_string()]),

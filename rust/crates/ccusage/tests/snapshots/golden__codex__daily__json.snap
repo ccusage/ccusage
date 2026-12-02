@@ -50,6 +50,22 @@ exit: 0
           "isFallback": false,
           "outputTokens": 400,
           "reasoningOutputTokens": 50,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 1000,
+              "inputTokens": 1000,
+              "outputTokens": 300,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 200,
+              "inputTokens": 800,
+              "outputTokens": 100,
+              "tier": "standard"
+            }
+          ],
           "totalTokens": 3400
         },
         "gpt-6.1-sol": {
@@ -59,6 +75,15 @@ exit: 0
           "isFallback": false,
           "outputTokens": 57,
           "reasoningOutputTokens": 5,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 50,
+              "inputTokens": 520,
+              "outputTokens": 57,
+              "tier": "ultrafast"
+            }
+          ],
           "totalTokens": 627
         }
       },
@@ -89,6 +114,22 @@ exit: 0
           "isFallback": true,
           "outputTokens": 680,
           "reasoningOutputTokens": 0,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 4000,
+              "inputTokens": 1000,
+              "outputTokens": 500,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 400,
+              "inputTokens": 1400,
+              "outputTokens": 180,
+              "tier": "unknown"
+            }
+          ],
           "totalTokens": 7480
         },
         "gpt-5.2-codex": {
@@ -107,6 +148,22 @@ exit: 0
           "isFallback": false,
           "outputTokens": 300,
           "reasoningOutputTokens": 30,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 100,
+              "inputTokens": 400,
+              "outputTokens": 50,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 1000,
+              "inputTokens": 1500,
+              "outputTokens": 250,
+              "tier": "unknown"
+            }
+          ],
           "totalTokens": 3300
         }
       },
@@ -138,6 +195,22 @@ exit: 0
           "isFallback": false,
           "outputTokens": 361,
           "reasoningOutputTokens": 59,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 10,
+              "inputTokens": 200,
+              "outputTokens": 21,
+              "tier": "standard"
+            },
+            {
+              "cacheCreationTokens": 300,
+              "cacheReadTokens": 2000,
+              "inputTokens": 1100,
+              "outputTokens": 340,
+              "tier": "unknown"
+            }
+          ],
           "totalTokens": 3971
         },
         "gpt-5-codex": {
@@ -147,6 +220,22 @@ exit: 0
           "isFallback": true,
           "outputTokens": 327,
           "reasoningOutputTokens": 5,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 250,
+              "inputTokens": 1000,
+              "outputTokens": 125,
+              "tier": "flex"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 1320,
+              "inputTokens": 700,
+              "outputTokens": 202,
+              "tier": "unknown"
+            }
+          ],
           "totalTokens": 3597
         },
         "gpt-5.5": {

@@ -362,6 +362,51 @@ In `auto` [cost mode](/guide/cost-modes), an entry's `cost` can add together cos
 }
 ```
 
+## Codex Service Tiers
+
+[Codex](/guide/codex/) records the service tier of a request when its settings change. Each Codex model entry where at least one request recorded a recognized tier carries `tierBreakdowns`: one item per tier, sorted by `tier`, with the same four token counts as the entry. The token counts of the items add up to the entry's own. A recorded tier whose requests reported no input, output, or cache tokens, such as reasoning-only usage, is still listed, with zero counts.
+
+`tier` is ccusage's name for the recorded tier, not the raw Codex value: `default` and `standard` become `standard`, `priority` and the legacy `fast` become `fast`, and `flex` and `ultrafast` keep their names. Requests with no recorded tier, or with a tier ccusage doesn't recognize, count as not recorded. In an entry that also has a recognized tier they are listed as `unknown`, even when [speed pricing](/guide/codex/#speed-pricing) bills them at the tier from `config.toml`, so `unknown` never means Standard. An entry whose requests recorded no recognized tier omits the key.
+
+The breakdown reports tokens only. Costs stay where they were: `costUSD` on each period row of a focused report, and `cost` on each unified `modelBreakdowns` entry. `tierBreakdowns` reports recorded tiers only and never drives cost; [speed pricing](/guide/codex/#speed-pricing) describes how cost picks a tier for each request. The two can differ: when ccusage merges copies of the same request, a tier recorded only on a copy can appear in `tierBreakdowns` while the request keeps its own pricing tier. An explicit `--speed` and `--mode display` likewise change costs but never `tierBreakdowns`.
+
+Focused `ccusage codex` reports add the key to each entry in a period's `models` map, and unified reports add it to the Codex entries of `modelBreakdowns`, including the per-agent rows from `--by-agent`. When a unified row merges a tiered Codex entry with other usage of the same model, that usage counts as `unknown`. Entries with no recorded tier, including every other agent, omit the key.
+
+```json
+{
+	"cacheCreationTokens": 0,
+	"cacheReadTokens": 300,
+	"inputTokens": 1690,
+	"isFallback": false,
+	"outputTokens": 129,
+	"reasoningOutputTokens": 0,
+	"tierBreakdowns": [
+		{
+			"cacheCreationTokens": 0,
+			"cacheReadTokens": 200,
+			"inputTokens": 1000,
+			"outputTokens": 50,
+			"tier": "fast"
+		},
+		{
+			"cacheCreationTokens": 0,
+			"cacheReadTokens": 0,
+			"inputTokens": 300,
+			"outputTokens": 30,
+			"tier": "standard"
+		},
+		{
+			"cacheCreationTokens": 0,
+			"cacheReadTokens": 100,
+			"inputTokens": 390,
+			"outputTokens": 49,
+			"tier": "unknown"
+		}
+	],
+	"totalTokens": 2119
+}
+```
+
 ## JSON Structure
 
 There are two families of shapes. The unified reports, `ccusage daily`, `weekly`, `monthly`, and `session`, use one row shape keyed by `period`. A focused report such as `ccusage claude daily` uses its source's shape, keyed by `date`, `week`, `month`, or `sessionId`. Most report shapes include a `totals` object; `blocks` and `session --id` do not, and a focused Qwen report with no rows emits `totals: null`.
@@ -676,7 +721,7 @@ ccusage claude daily --project my-frontend-app --json
 - `totalTokens`: All tokens, including any unexplained remainder in the source's recorded total
 - `totalCost`: Estimated cost in US dollars
 - `modelsUsed`: Names of the models used
-- `modelBreakdowns`: One entry per model with `modelName`, the four token counts, and `cost`, plus [`storedCost`](#stored-costs), [`cacheCreation1hTokens`](#cache-write-ttl-split), [`missingPricing`](#unpriced-models), and [`estimatedPricing`](#estimated-prices) when they apply
+- `modelBreakdowns`: One entry per model with `modelName`, the four token counts, and `cost`, plus [`storedCost`](#stored-costs), [`cacheCreation1hTokens`](#cache-write-ttl-split), [`tierBreakdowns`](#codex-service-tiers), [`missingPricing`](#unpriced-models), and [`estimatedPricing`](#estimated-prices) when they apply
 
 An unexplained remainder appears only in `totalTokens` and is excluded from [token-based cost calculations](/guide/cost-modes#token-based-calculation). The total can therefore exceed the sum of the displayed token categories.
 
@@ -847,6 +892,6 @@ projectCosts.forEach((project) => {
 
 JSON output is designed for programmatic consumption:
 
-- **Consistent structure**: Token and cost fields are always present (with 0 or empty values when not applicable), except that `--no-cost` removes cost fields. A few `modelBreakdowns` keys appear only when they apply: [`missingPricing`](#unpriced-models), [`storedCost`](#stored-costs), and [`cacheCreation1hTokens`](#cache-write-ttl-split)
+- **Consistent structure**: Token and cost fields are always present (with 0 or empty values when not applicable), except that `--no-cost` removes cost fields. A few `modelBreakdowns` keys appear only when they apply: [`missingPricing`](#unpriced-models), [`storedCost`](#stored-costs), [`cacheCreation1hTokens`](#cache-write-ttl-split), and [`tierBreakdowns`](#codex-service-tiers)
 - **Standard types**: Numbers for metrics, strings for identifiers, arrays for lists
 - **ISO timestamps**: Standardized date/time formats for reliable parsing

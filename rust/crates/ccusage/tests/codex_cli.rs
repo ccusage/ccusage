@@ -1295,3 +1295,61 @@ fn codex_command(mut command: std::process::Command, fixture: &Fixture) -> std::
         .env("COLUMNS", "240");
     command
 }
+
+#[test]
+fn json_reports_split_model_tokens_by_recorded_service_tier() {
+    let settings = |timestamp: &str, tier: &str| {
+        json!({
+            "timestamp": timestamp,
+            "type": "event_msg",
+            "payload": {
+                "type": "thread_settings_applied",
+                "thread_settings": { "service_tier": tier },
+            },
+        })
+        .to_string()
+    };
+    let request = |timestamp: &str, input: u64, cached: u64, output: u64| {
+        json!({
+            "timestamp": timestamp,
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "model": "gpt-5.5",
+                    "last_token_usage": {
+                        "input_tokens": input,
+                        "cached_input_tokens": cached,
+                        "output_tokens": output,
+                        "total_tokens": input + output,
+                    },
+                },
+            },
+        })
+        .to_string()
+    };
+    let fixture = fs_fixture!({
+        "codex/config.toml": r#"service_tier = "default""#,
+        "codex/sessions/2026/10/27/recorded.jsonl": [
+            request("2026-10-27T10:00:00Z", 400, 100, 40),
+            settings("2026-10-27T10:00:01Z", "priority"),
+            request("2026-10-27T10:00:02Z", 1200, 200, 50),
+            settings("2026-10-27T10:00:03Z", "default"),
+            request("2026-10-27T10:00:04Z", 300, 0, 30),
+        ]
+        .join("\n"),
+        "codex/sessions/2026/10/27/unrecorded.jsonl": request("2026-10-27T11:00:00Z", 90, 0, 9),
+    });
+
+    for (name, args) in [
+        ("codex_daily", &["codex", "daily", "--json"][..]),
+        ("codex_session", &["codex", "session", "--json"]),
+        ("all_daily_by_agent", &["daily", "--json", "--by-agent"]),
+    ] {
+        let report: Value = serde_json::from_str(&run_cli(&fixture, args)).unwrap();
+        insta::assert_snapshot!(
+            format!("recorded_tier_breakdowns_{name}"),
+            serde_json::to_string_pretty(&report).unwrap()
+        );
+    }
+}

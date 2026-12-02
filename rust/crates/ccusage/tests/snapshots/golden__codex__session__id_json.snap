@@ -37,6 +37,29 @@ exit: 0
       "isFallback": false,
       "outputTokens": 610,
       "reasoningOutputTokens": 60,
+      "tierBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 1100,
+          "inputTokens": 1400,
+          "outputTokens": 350,
+          "tier": "fast"
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 200,
+          "inputTokens": 800,
+          "outputTokens": 100,
+          "tier": "standard"
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 600,
+          "inputTokens": 1000,
+          "outputTokens": 160,
+          "tier": "unknown"
+        }
+      ],
       "totalTokens": 5710
     },
     "gpt-6.1-sol": {
@@ -46,6 +69,15 @@ exit: 0
       "isFallback": false,
       "outputTokens": 57,
       "reasoningOutputTokens": 5,
+      "tierBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 50,
+          "inputTokens": 520,
+          "outputTokens": 57,
+          "tier": "ultrafast"
+        }
+      ],
       "totalTokens": 627
     }
   },

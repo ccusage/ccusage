@@ -83,6 +83,8 @@ impl Add for CodexUsageBucket {
 pub struct TierBuckets([CodexUsageBucket; 4]);
 
 impl CodexServiceTier {
+    const ALL: [Self; 4] = [Self::Standard, Self::Fast, Self::Flex, Self::Ultrafast];
+
     const fn index(self) -> usize {
         match self {
             Self::Standard => 0,
@@ -91,21 +93,58 @@ impl CodexServiceTier {
             Self::Ultrafast => 3,
         }
     }
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Fast => "fast",
+            Self::Flex => "flex",
+            Self::Ultrafast => "ultrafast",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RecordedTierUsage {
+    tiers: TierBuckets,
+    recorded: [bool; 4],
+    unrecorded: CodexUsageBucket,
+}
+
+impl RecordedTierUsage {
+    pub(crate) fn add(&mut self, tier: Option<CodexServiceTier>, usage: CodexUsageBucket) {
+        match tier {
+            Some(tier) => {
+                self.tiers[tier] += usage;
+                self.recorded[tier.index()] = true;
+            }
+            None => self.unrecorded += usage,
+        }
+    }
+
+    pub(crate) fn has_recorded(&self) -> bool {
+        self.recorded.contains(&true)
+    }
+
+    pub(crate) fn iter(
+        &self,
+    ) -> impl Iterator<Item = (Option<CodexServiceTier>, CodexUsageBucket)> {
+        CodexServiceTier::ALL
+            .into_iter()
+            .filter(|tier| self.recorded[tier.index()])
+            .map(|tier| (Some(tier), self.tiers[tier]))
+            .chain(
+                (self.unrecorded != CodexUsageBucket::default()).then_some((None, self.unrecorded)),
+            )
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ConfiguredTiers(u8);
 
 impl ConfiguredTiers {
-    const TIERS: [CodexServiceTier; 4] = [
-        CodexServiceTier::Standard,
-        CodexServiceTier::Fast,
-        CodexServiceTier::Flex,
-        CodexServiceTier::Ultrafast,
-    ];
-
     pub(crate) fn single(self) -> Option<CodexServiceTier> {
-        (self.0.count_ones() == 1).then(|| Self::TIERS[self.0.trailing_zeros() as usize])
+        (self.0.count_ones() == 1).then(|| CodexServiceTier::ALL[self.0.trailing_zeros() as usize])
     }
 
     pub(crate) const fn is_mixed(self) -> bool {

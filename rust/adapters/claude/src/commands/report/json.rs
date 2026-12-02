@@ -133,6 +133,7 @@ mod tests {
                     missing_pricing: false,
                     stored_cost: None,
                     estimated_pricing: false,
+                    tier_breakdowns: None,
                 },
                 ModelBreakdown {
                     model_name: "claude-sonnet-4-20250514".to_string(),
@@ -146,6 +147,7 @@ mod tests {
                     missing_pricing: false,
                     stored_cost: None,
                     estimated_pricing: false,
+                    tier_breakdowns: None,
                 },
             ],
             project: project.map(str::to_string),

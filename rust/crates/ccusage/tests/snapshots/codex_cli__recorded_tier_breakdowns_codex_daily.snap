@@ -1,0 +1,61 @@
+---
+source: crates/ccusage/tests/codex_cli.rs
+expression: "serde_json::to_string_pretty(&report).unwrap()"
+---
+{
+  "daily": [
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 300,
+      "costUSD": 0.02237,
+      "date": "2026-10-27",
+      "inputTokens": 1690,
+      "models": {
+        "gpt-5.5": {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 300,
+          "inputTokens": 1690,
+          "isFallback": false,
+          "outputTokens": 129,
+          "reasoningOutputTokens": 0,
+          "tierBreakdowns": [
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 200,
+              "inputTokens": 1000,
+              "outputTokens": 50,
+              "tier": "fast"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 0,
+              "inputTokens": 300,
+              "outputTokens": 30,
+              "tier": "standard"
+            },
+            {
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 100,
+              "inputTokens": 390,
+              "outputTokens": 49,
+              "tier": "unknown"
+            }
+          ],
+          "totalTokens": 2119
+        }
+      },
+      "outputTokens": 129,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 2119
+    }
+  ],
+  "totals": {
+    "cacheCreationTokens": 0,
+    "cacheReadTokens": 300,
+    "costUSD": 0.02237,
+    "inputTokens": 1690,
+    "outputTokens": 129,
+    "reasoningOutputTokens": 0,
+    "totalTokens": 2119
+  }
+}
