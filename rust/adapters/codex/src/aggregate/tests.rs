@@ -2643,8 +2643,8 @@ fn load_both_paths(
 ) -> [std::collections::BTreeMap<String, crate::CodexGroup>; 2] {
     let shared = SharedArgs {
         single_thread,
-        since: Some("20260501".parse().unwrap()),
-        until: Some("20260630".parse().unwrap()),
+        since: Some("20260101".parse().unwrap()),
+        until: Some("20261231".parse().unwrap()),
         timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
         ..SharedArgs::default()
     };
@@ -2830,6 +2830,78 @@ fn tier_breakdowns_use_the_merged_recorded_tier_of_request_copies() {
                     model_tier_breakdowns(&groups, AgentReportKind::Daily, "gpt-5.2"),
                     [json!([tier_json(expected, 900, 100, 200)])],
                     "{first:?} + {second:?}, single_thread={single_thread}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn tier_breakdowns_take_the_recorded_tier_of_the_only_paired_copy() {
+    ccusage_test_support::install_pricing_snapshots();
+    let request = recorded_requests(None, &[Some("resp_a")]);
+    let copy = recorded_requests(Some("priority"), &[None]);
+
+    for files in [[&request, &copy], [&copy, &request]] {
+        let fixture = ccusage_test_support::Fixture::new();
+        for (index, contents) in files.iter().enumerate() {
+            fixture.write_file(format!("sessions/{index}-rollout.jsonl"), contents);
+        }
+        let source = directory_source(&fixture.path("sessions"));
+
+        for single_thread in [true, false] {
+            for groups in load_both_paths(
+                std::slice::from_ref(&source),
+                AgentReportKind::Daily,
+                single_thread,
+            ) {
+                let usage = &groups["2026-11-01"].models["gpt-5.2"];
+                assert_eq!(
+                    (
+                        usage.usage.input_tokens,
+                        usage.tier_usage[CodexServiceTier::Fast].input_tokens,
+                    ),
+                    (1_000, 0),
+                    "pricing keeps the request's own attribution"
+                );
+                assert_eq!(
+                    model_tier_breakdowns(&groups, AgentReportKind::Daily, "gpt-5.2"),
+                    [json!([tier_json("fast", 900, 100, 10)])],
+                    "request first={}, single_thread={single_thread}",
+                    std::ptr::eq(files[0], &request)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn tier_breakdowns_ignore_a_copy_that_cannot_name_its_request() {
+    ccusage_test_support::install_pricing_snapshots();
+    let fast = recorded_requests(Some("priority"), &[Some("resp_fast")]);
+    let unmarked = recorded_requests(None, &[Some("resp_unmarked")]);
+    let copy = recorded_requests(Some("priority"), &[None]);
+
+    for files in [[&fast, &unmarked, &copy], [&copy, &unmarked, &fast]] {
+        let fixture = ccusage_test_support::Fixture::new();
+        for (index, contents) in files.iter().enumerate() {
+            fixture.write_file(format!("sessions/{index}-rollout.jsonl"), contents);
+        }
+        let source = directory_source(&fixture.path("sessions"));
+
+        for single_thread in [true, false] {
+            for groups in load_both_paths(
+                std::slice::from_ref(&source),
+                AgentReportKind::Daily,
+                single_thread,
+            ) {
+                assert_eq!(
+                    model_tier_breakdowns(&groups, AgentReportKind::Daily, "gpt-5.2"),
+                    [json!([
+                        tier_json("fast", 900, 100, 10),
+                        tier_json("unknown", 900, 100, 10),
+                    ])],
+                    "single_thread={single_thread}"
                 );
             }
         }
