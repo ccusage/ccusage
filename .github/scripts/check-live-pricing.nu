@@ -1,9 +1,7 @@
 #!/usr/bin/env nix
 #! nix shell --inputs-from ../.. nixpkgs#nushell --command nu
 
-# Tests price against frozen data, so they cannot notice a live snapshot that
-# stops listing a model. Check that the live binary still prices these offline,
-# without asserting any rate.
+# NOTE(2026-12-02, #2625): Tests price against frozen data, so they cannot notice a live snapshot that stops listing a model. Check that the live binary still prices these offline, without asserting any rate.
 export const REQUIRED_MODELS = [
     claude-fable-5-1
     gpt-5.5
