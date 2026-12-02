@@ -2691,7 +2691,11 @@ fn model_tier_breakdowns(
         .as_array()
         .unwrap()
         .iter()
-        .map(|row| row["models"][model]["tierBreakdowns"].clone())
+        .map(|row| {
+            let entry = &row["models"][model];
+            assert!(entry.is_object(), "missing {model} entry in {row}");
+            entry["tierBreakdowns"].clone()
+        })
         .collect()
 }
 
