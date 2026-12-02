@@ -28,12 +28,14 @@ const SCHEMA: &str = "CREATE TABLE session_message (id TEXT PRIMARY KEY, session
                       type TEXT, seq INTEGER NOT NULL DEFAULT 0, time_created INTEGER, data TEXT)";
 
 fn database(journal_mode: &str, table_options: &str) -> ccusage_test_support::Fixture {
+    database_with_schema(journal_mode, &format!("{SCHEMA} {table_options}"))
+}
+
+fn database_with_schema(journal_mode: &str, schema: &str) -> ccusage_test_support::Fixture {
     let fixture = ccusage_test_support::Fixture::new();
     let db = sqlite::open(fixture.path("opencode.db")).unwrap();
-    db.execute(format!(
-        "PRAGMA journal_mode = {journal_mode}; {SCHEMA} {table_options}"
-    ))
-    .unwrap();
+    db.execute(format!("PRAGMA journal_mode = {journal_mode}; {schema}"))
+        .unwrap();
     drop(db);
     fill_session_messages(&fixture.path("opencode.db"), 700);
     fixture
@@ -287,12 +289,13 @@ fn a_without_rowid_table_applies_no_rows() {
 
 #[test]
 fn a_declared_rowid_column_leaves_the_rows_to_the_ordered_scan() {
-    let fixture = database("WAL", "");
+    let fixture = database_with_schema(
+        "WAL",
+        "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, \
+         seq INTEGER NOT NULL DEFAULT 0, time_created INTEGER, data TEXT, \
+         RowId INTEGER NOT NULL DEFAULT 1)",
+    );
     let path = fixture.path("opencode.db");
-    sqlite::open(&path)
-        .unwrap()
-        .execute("ALTER TABLE session_message ADD COLUMN RowId INTEGER NOT NULL DEFAULT 1")
-        .unwrap();
 
     let parallel = load(&path, Some(&|| open_read_only(&path)));
 
