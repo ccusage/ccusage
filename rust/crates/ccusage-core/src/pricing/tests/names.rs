@@ -193,7 +193,21 @@ fn an_alias_to_a_google_spelling_reaches_the_gemini_row_when_resolving_and_as_an
         "google/gemini-4-argon",
     )]);
     crate::test_support::install_pricing_snapshots();
-    let pricing = PricingMap::load_embedded();
+    let mut models_dev = PricingMap::default();
+    assert_eq!(
+        models_dev.load_models_dev_json_for_tests(
+            r#"{"google/gemini-4-argon":{"cost":{"input":7,"output":30},"provider":"kilo"}}"#
+        ),
+        Some(1)
+    );
+    let mut pricing = PricingMap::default();
+    assert_eq!(
+        pricing.load_json(
+            r#"{"gemini/gemini-4-argon":{"litellm_provider":"gemini","input_cost_per_token":3e-6,"output_cost_per_token":12e-6}}"#
+        ),
+        1
+    );
+    pricing.complete_layers(&models_dev);
 
     let resolved = pricing
         .find_at(
@@ -213,7 +227,7 @@ fn an_alias_to_a_google_spelling_reaches_the_gemini_row_when_resolving_and_as_an
         .with_user_overrides(overrides.iter())
         .find("private-model")
         .unwrap();
-    assert_eq!((overridden.input, overridden.output), (50e-6, 10e-6));
+    assert_eq!((overridden.input, overridden.output), (50e-6, 12e-6));
 }
 
 #[test]

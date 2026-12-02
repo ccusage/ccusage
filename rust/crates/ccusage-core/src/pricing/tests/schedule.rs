@@ -935,7 +935,24 @@ fn google_spellings_follow_the_announced_gemini_price_changes() {
 #[test]
 fn usage_billed_by_google_follows_the_gemini_price_change_and_foreign_hosts_stay_flat() {
     crate::test_support::install_pricing_snapshots();
-    let pricing = PricingMap::load_embedded();
+    let mut models_dev = PricingMap::default();
+    assert_eq!(
+        models_dev.load_models_dev_json_for_tests(
+            r#"{
+            "gemini-4-argon":{"cost":{"input":5,"output":25},"provider":"google"},
+            "google/gemini-4-argon":{"cost":{"input":7,"output":30},"provider":"kilo"}
+        }"#
+        ),
+        Some(2)
+    );
+    let mut pricing = PricingMap::default();
+    assert_eq!(
+        pricing.load_json(
+            r#"{"gemini/gemini-4-argon":{"litellm_provider":"gemini","input_cost_per_token":3e-6,"output_cost_per_token":12e-6}}"#
+        ),
+        1
+    );
+    pricing.complete_layers(&models_dev);
     let route = |provider| {
         super::super::direct_billing_vendor(provider)
             .map_or(BillingRoute::Foreign, BillingRoute::Direct)
@@ -944,7 +961,7 @@ fn usage_billed_by_google_follows_the_gemini_price_change_and_foreign_hosts_stay
         ("google", "2026-11-30T23:59:59Z", 2.0),
         ("google", "2026-12-01T00:00:00Z", 4.0),
         ("gemini", "2026-12-01T00:00:00Z", 4.0),
-        ("openrouter", "2026-12-01T00:00:00Z", 2.0),
+        ("openrouter", "2026-12-01T00:00:00Z", 3.0),
     ] {
         let candidates = [
             (format!("{provider}/gemini-4-argon"), MatchKind::Exact),

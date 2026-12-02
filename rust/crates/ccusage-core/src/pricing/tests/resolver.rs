@@ -1,3 +1,4 @@
+use super::scenarios::listed_row;
 use super::{BillingRoute, MatchKind, PricingMap, layered, timestamp};
 
 #[test]
@@ -433,57 +434,35 @@ fn free_vendor_row_behind_a_path_yields_to_the_ids_own_listing() {
     ];
     let found = pricing.explain(Some(model), &candidates).unwrap();
     assert_eq!((found.step, found.row_key), (ModelsDevIdentity, model));
+    let listed = listed_row(&pricing, &found, model).rates();
     let (_, rates) = pricing.resolve_at(Some(model), &candidates, None).unwrap();
-    assert!((rates.input - 0.0707e-6).abs() < 1e-15);
-    assert!((rates.output - 0.404e-6).abs() < 1e-15);
+    assert_eq!((rates.input, rates.output), (listed.input, listed.output));
 
-    for (model, input, output, step, row) in [
+    for (model, step, row) in [
         (
             "novita/glm-4.7-flash",
-            0.0707e-6,
-            0.404e-6,
             ModelsDevIdentity,
             "novita/glm-4.7-flash",
         ),
         (
             "z-ai/glm-4.7-flash",
-            0.13225e-6,
-            0.529e-6,
             ModelsDevIdentity,
             "z-ai/glm-4.7-flash",
         ),
         (
             "@cf/zai-org/glm-4.7-flash",
-            0.0605e-6,
-            0.4e-6,
             ModelsDevIdentity,
             "@cf/zai-org/glm-4.7-flash",
         ),
         (
             "openrouter/z-ai/glm-4.7-flash",
-            0.13225e-6,
-            0.529e-6,
             ModelsDevIdentity,
             "z-ai/glm-4.7-flash",
         ),
-        (
-            "kyma/glm-4.7-flash",
-            0.08e-6,
-            0.478e-6,
-            ModelsDevIdentity,
-            "glm-4.7-flash",
-        ),
-        (
-            "glm-4.7-flash",
-            0.0,
-            0.0,
-            AuthoritativeIdentity,
-            "zai/glm-4.7-flash",
-        ),
+        ("kyma/glm-4.7-flash", ModelsDevIdentity, "glm-4.7-flash"),
+        ("glm-4.7-flash", AuthoritativeIdentity, "zai/glm-4.7-flash"),
         (
             "zai/glm-4.7-flash",
-            0.0,
-            0.0,
             AuthoritativeIdentity,
             "zai/glm-4.7-flash",
         ),
@@ -493,15 +472,11 @@ fn free_vendor_row_behind_a_path_yields_to_the_ids_own_listing() {
             let (_, rate) = pricing.resolve_at(Some(model), &candidates, None).unwrap();
             let found = pricing.explain(Some(model), &candidates).unwrap();
             assert_eq!((found.step, found.row_key), (step, row), "{model} {kind:?}");
-            assert!(
-                (rate.input - input).abs() < 1e-15,
-                "{model} {kind:?}: {}",
-                rate.input
-            );
-            assert!(
-                (rate.output - output).abs() < 1e-15,
-                "{model} {kind:?}: {}",
-                rate.output
+            let listed = listed_row(&pricing, &found, model).rates();
+            assert_eq!(
+                (rate.input, rate.output),
+                (listed.input, listed.output),
+                "{model} {kind:?}"
             );
         }
     }
@@ -593,32 +568,36 @@ fn ordered_candidates_keep_free_prices_and_per_candidate_match_kinds() {
 fn respelled_adapter_ids_use_their_own_list_rates() {
     crate::test_support::install_pricing_snapshots();
     let pricing = PricingMap::load_embedded();
-    for (model, input, output) in [
-        ("gpt-5-1", 1.25, 10.0),
-        ("gpt-5-1-codex", 1.25, 10.0),
-        ("gpt-5-2", 1.75, 14.0),
-        ("gpt-5-4", 2.5, 15.0),
-        ("gpt-5-5", 5.0, 30.0),
-        ("gpt-5-6", 4.0, 20.0),
-        ("gpt-4-1", 2.0, 8.0),
-        ("gemini-2-5-flash", 0.3, 2.5),
-        ("gemini-3-5-flash", 1.5, 9.0),
-        ("glm-4-7", 0.6, 2.2),
-        ("deepseek/deepseek.v4.flash", 0.3, 1.2),
-        ("deepseek/deepseek.v4.pro", 1.32, 3.96),
+    for (model, row) in [
+        ("gpt-5-1", "gpt-5.1"),
+        ("gpt-5-1-codex", "gpt-5.1-codex"),
+        ("gpt-5-2", "gpt-5.2"),
+        ("gpt-5-4", "gpt-5.4"),
+        ("gpt-5-5", "gpt-5.5"),
+        ("gpt-5-6", "gpt-5.6"),
+        ("gpt-4-1", "gpt-4.1"),
+        ("gemini-2-5-flash", "gemini/gemini-2.5-flash"),
+        ("gemini-3-5-flash", "gemini/gemini-3.5-flash"),
+        ("glm-4-7", "glm-4.7"),
+        ("deepseek/deepseek.v4.flash", "deepseek/deepseek-v4-flash"),
+        ("deepseek/deepseek.v4.pro", "deepseek/deepseek-v4-pro"),
     ] {
-        let rates = pricing
-            .resolve_at(None, &[(model, super::super::MatchKind::Fuzzy)], None)
-            .unwrap()
-            .1;
+        let candidates = [(model, MatchKind::Fuzzy)];
+        let rates = pricing.resolve_at(None, &candidates, None).unwrap().1;
         let direct = pricing.find(model).unwrap();
         assert_eq!(
             (rates.input, rates.output),
             (direct.input, direct.output),
             "{model}"
         );
-        assert!((rates.input * 1e6 - input).abs() < 1e-9, "{model}");
-        assert!((rates.output * 1e6 - output).abs() < 1e-9, "{model}");
+        let found = pricing.explain(None, &candidates).unwrap();
+        assert_eq!(found.row_key, row, "{model}");
+        let listed = listed_row(&pricing, &found, model).rates();
+        assert_eq!(
+            (rates.input, rates.output),
+            (listed.input, listed.output),
+            "{model}"
+        );
     }
 }
 
@@ -1036,16 +1015,12 @@ fn a_router_path_reaches_the_models_dev_row_of_the_vendor_id_behind_it() {
 fn a_vendors_free_row_through_a_paid_host_bills_a_marked_estimate_of_the_paid_listing() {
     crate::test_support::install_pricing_snapshots();
     let pricing = PricingMap::load_embedded();
-    let resolve = |label, candidates: &[(&str, MatchKind)]| {
-        pricing
-            .resolve_at(Some(label), candidates, None)
-            .map(|(_, rates)| (rates.input * 1e6, rates.output * 1e6, rates.estimated))
-    };
-    for (label, candidates, expected) in [
+    for (label, candidates, row, estimated) in [
         (
             "kyma/glm-4.7-flash",
             &[("kyma/glm-4.7-flash", MatchKind::Fuzzy)][..],
-            (0.08, 0.478, true),
+            "glm-4.7-flash",
+            true,
         ),
         (
             "glm-4.7-flash",
@@ -1053,12 +1028,14 @@ fn a_vendors_free_row_through_a_paid_host_bills_a_marked_estimate_of_the_paid_li
                 ("glm-4.7-flash", MatchKind::Fuzzy),
                 ("openrouter/glm-4.7-flash", MatchKind::Exact),
             ][..],
-            (0.08, 0.478, true),
+            "glm-4.7-flash",
+            true,
         ),
         (
             "glm-4.7-flash",
             &[("glm-4.7-flash", MatchKind::Fuzzy)][..],
-            (0.0, 0.0, false),
+            "zai/glm-4.7-flash",
+            false,
         ),
         (
             "glm-4.5-flash",
@@ -1066,7 +1043,8 @@ fn a_vendors_free_row_through_a_paid_host_bills_a_marked_estimate_of_the_paid_li
                 ("glm-4.5-flash", MatchKind::Fuzzy),
                 ("zai_coding_plan/glm-4.5-flash", MatchKind::Exact),
             ][..],
-            (0.0, 0.0, false),
+            "zai/glm-4.5-flash",
+            false,
         ),
         (
             "glm-4-7-flash",
@@ -1074,15 +1052,19 @@ fn a_vendors_free_row_through_a_paid_host_bills_a_marked_estimate_of_the_paid_li
                 ("glm-4-7-flash", MatchKind::Fuzzy),
                 ("openrouter/zai/glm-4-7-flash", MatchKind::Fuzzy),
             ][..],
-            (0.0, 0.0, false),
+            "zai/glm-4.7-flash",
+            false,
         ),
     ] {
-        let (input, output, estimated) = resolve(label, candidates).unwrap();
-        assert!(
-            (input - expected.0).abs() < 1e-9 && (output - expected.1).abs() < 1e-9,
-            "{label} {candidates:?}: {input}/{output}"
+        let found = pricing.explain(Some(label), candidates).unwrap();
+        assert_eq!(found.row_key, row, "{label} {candidates:?}");
+        let listed = listed_row(&pricing, &found, label).rates();
+        let (_, rates) = pricing.resolve_at(Some(label), candidates, None).unwrap();
+        assert_eq!(
+            (rates.input, rates.output, rates.estimated),
+            (listed.input, listed.output, estimated),
+            "{label} {candidates:?}"
         );
-        assert_eq!(estimated, expected.2, "{label} {candidates:?}");
     }
 }
 

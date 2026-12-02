@@ -1034,9 +1034,15 @@ mod pricing_identity_tests {
     #[test]
     fn marks_a_free_vendor_model_through_its_logged_router_as_an_estimate() {
         ccusage_test_support::install_pricing_snapshots();
-        let pricing = ccusage_core::PricingMap::load_embedded();
+        let mut pricing = ccusage_core::PricingMap::default();
+        pricing.load_json(
+            r#"{
+                "zai/glm-4.7-flash": {"litellm_provider": "zai", "input_cost_per_token": 0, "output_cost_per_token": 0},
+                "kyma/glm-4.7-flash": {"litellm_provider": "kyma", "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}
+            }"#,
+        );
         for (provider, cost, estimated) in [
-            (Some("openrouter"), 0.000558, true),
+            (Some("openrouter"), 0.003, true),
             (Some("ollama"), 0.0, false),
             (None, 0.0, false),
         ] {

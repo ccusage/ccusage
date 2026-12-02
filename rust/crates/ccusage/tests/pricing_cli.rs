@@ -34,6 +34,16 @@ fn unified_calculate_uses_the_logged_host_listing_for_droid_and_hermes() {
              VALUES ('test', '{model}', 1794909600, 1, 1000000, 1000000);"
         ))
         .unwrap();
+    let config = root.join("ccusage.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({"defaults": {"pricingOverrides": {
+            model: {"inputCostPerToken": 1e-6, "outputCostPerToken": 2e-6},
+            "zai-org/GLM-4.7-Flash": {"inputCostPerToken": 5e-6, "outputCostPerToken": 7e-6}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
 
     let output = support::hermetic_command(root)
         .env("DROID_SESSIONS_DIR", droid)
@@ -45,6 +55,8 @@ fn unified_calculate_uses_the_logged_host_listing_for_droid_and_hermes() {
             "--mode",
             "calculate",
             "--by-agent",
+            "--config",
+            config.to_str().unwrap(),
         ])
         .output()
         .unwrap();
@@ -62,9 +74,9 @@ fn unified_calculate_uses_the_logged_host_listing_for_droid_and_hermes() {
         let row = rows.iter().find(|row| row["agent"] == agent).unwrap();
         let cost = row["totalCost"].as_f64().unwrap();
         assert!(
-            (cost - 0.46).abs() < 1e-12,
+            (cost - 3.0).abs() < 1e-12,
             "{agent} billed ${cost}: {report}"
         );
     }
-    assert!((total - 0.92).abs() < 1e-12, "{report}");
+    assert!((total - 6.0).abs() < 1e-12, "{report}");
 }

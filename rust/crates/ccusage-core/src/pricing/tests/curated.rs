@@ -188,8 +188,19 @@ fn online_and_offline_apply_the_same_cache_supplements() {
 #[test]
 fn cache_read_fallback_is_independent_of_cache_write_family() {
     crate::test_support::install_pricing_snapshots();
+    let mut models_dev = PricingMap::default();
+    assert_eq!(
+        models_dev.load_models_dev_json_for_tests(
+            r#"{
+            "gpt-5.3-codex-xhigh":{"cost":{"input":1.75,"output":14},"exactOnly":true,"provider":"abacus"},
+            "auto/openai/gpt-oss-120b":{"cost":{"input":0.1695,"output":0.6779},"provider":"lowrouter"}
+        }"#
+        ),
+        Some(2)
+    );
+    let pricing_map = layered(&PricingMap::default(), Some(&models_dev));
     for model in ["gpt-5.3-codex-xhigh", "auto/openai/gpt-oss-120b"] {
-        let pricing = PricingMap::load_embedded()
+        let pricing = pricing_map
             .resolve_at(None, &[(model, MatchKind::Exact)], None)
             .map(|(_, rates)| rates)
             .unwrap();

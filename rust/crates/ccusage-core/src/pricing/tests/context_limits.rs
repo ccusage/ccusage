@@ -1,4 +1,6 @@
-use super::{Lookup, MatchKind, PricingMap, layered};
+use super::{
+    Lookup, MatchKind, PricingMap, build_time_models_dev_json, build_time_pricing_json, layered,
+};
 
 #[test]
 fn reads_embedded_model_context_limits() {
@@ -101,10 +103,19 @@ fn a_router_path_to_an_exact_only_tier_does_not_take_the_base_models_limit() {
 fn context_limits_keep_their_pre_wave_exact_only_boundaries() {
     crate::test_support::install_pricing_snapshots();
     let map = PricingMap::load_embedded();
-    assert_eq!(map.context_limit("qwen_ai_platform/glm-5.1"), Some(200_000));
+    let litellm: serde_json::Value = serde_json::from_str(build_time_pricing_json()).unwrap();
+    let models_dev: serde_json::Value = serde_json::from_str(build_time_models_dev_json()).unwrap();
+    assert_eq!(
+        map.context_limit("qwen_ai_platform/glm-5.1"),
+        Some(litellm["zai/glm-5.1"]["max_input_tokens"].as_u64().unwrap())
+    );
     assert_eq!(
         map.context_limit("novita/zai-org/glm-5-turbo"),
-        Some(200_000)
+        Some(
+            models_dev["glm-5-turbo"]["limit"]["context"]
+                .as_u64()
+                .unwrap()
+        )
     );
 }
 

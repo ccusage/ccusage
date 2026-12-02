@@ -292,7 +292,11 @@ fn native_resource_refreshes_cached_cost_after_the_configured_tier_changes() {
         format!("codex/sessions/rollout-2000-01-01T12-00-00-{THREAD_UUID}.jsonl"),
         rollout(THREAD_UUID, timestamp, &[event]),
     );
-    let mut process = McpProcess::start(&fixture, &[]);
+    let config = fixture.write_file(
+        "ccusage.json",
+        r#"{"defaults":{"pricingOverrides":{"gpt-5.6-sol":{"inputCostPerToken":4e-6}}}}"#,
+    );
+    let mut process = McpProcess::start(&fixture, &["--config", config.to_str().unwrap()]);
     assert_eq!(
         process.read_resource_line(1, THREAD_UUID),
         "Codex | Est. $0.04 session / $0.00 today | 10,000 tokens"

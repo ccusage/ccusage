@@ -636,28 +636,80 @@ mod pricing_identity_tests {
     #[test]
     fn adapter_pricing_identity() {
         ccusage_test_support::install_pricing_snapshots();
-        let pricing = ccusage_core::PricingMap::load_embedded();
-        for (raw, normalized, input, output) in [
-            ("gpt-5.1", "gpt-5-1", 1.25, 10.0),
-            ("gpt-5.1-codex", "gpt-5-1-codex", 1.25, 10.0),
-            ("gpt-5.2", "gpt-5-2", 1.75, 14.0),
-            ("gpt-5.3-spark", "gpt-5-3-spark", 1.75, 14.0),
-            ("gpt-5.4", "gpt-5-4", 2.5, 15.0),
-            ("gpt-5.5", "gpt-5-5", 5.0, 30.0),
-            ("gpt-5.6", "gpt-5-6", 4.0, 20.0),
-            ("gpt-4.1", "gpt-4-1", 2.0, 8.0),
-            ("gemini-2.5-flash", "gemini-2-5-flash", 0.3, 2.5),
-            ("gemini-3.5-flash", "gemini-3-5-flash", 1.5, 9.0),
-            ("glm-4.7", "glm-4-7", 0.6, 2.2),
-            ("o1", "o1", 15.0, 60.0),
-            ("deepseek-v3.2", "deepseek-v3-2", 0.28, 0.42),
+        let cases = [
+            ("gpt-5.1", "gpt-5-1", "gpt-5.1", "openai", 1.0, 10.0),
+            (
+                "gpt-5.1-codex",
+                "gpt-5-1-codex",
+                "gpt-5.1-codex",
+                "openai",
+                2.0,
+                20.0,
+            ),
+            ("gpt-5.2", "gpt-5-2", "gpt-5.2", "openai", 3.0, 30.0),
+            (
+                "gpt-5.3-spark",
+                "gpt-5-3-spark",
+                "gpt-5.3-codex-spark",
+                "openai",
+                4.0,
+                40.0,
+            ),
+            ("gpt-5.4", "gpt-5-4", "gpt-5.4", "openai", 5.0, 50.0),
+            ("gpt-5.5", "gpt-5-5", "gpt-5.5", "openai", 6.0, 60.0),
+            ("gpt-5.6", "gpt-5-6", "gpt-5.6-sol", "openai", 7.0, 70.0),
+            ("gpt-4.1", "gpt-4-1", "gpt-4.1", "openai", 8.0, 80.0),
+            (
+                "gemini-2.5-flash",
+                "gemini-2-5-flash",
+                "gemini/gemini-2.5-flash",
+                "gemini",
+                0.3,
+                2.5,
+            ),
+            (
+                "gemini-3.5-flash",
+                "gemini-3-5-flash",
+                "gemini/gemini-3.5-flash",
+                "gemini",
+                10.0,
+                100.0,
+            ),
+            ("glm-4.7", "glm-4-7", "zai/glm-4.7", "zai", 11.0, 110.0),
+            ("o1", "o1", "o1", "openai", 12.0, 120.0),
+            (
+                "deepseek-v3.2",
+                "deepseek-v3-2",
+                "deepseek/deepseek-v3.2",
+                "deepseek",
+                13.0,
+                130.0,
+            ),
             (
                 "deepseek-v3-2-251201",
                 "deepseek-v3-2-251201",
-                0.28985507,
-                0.43478261,
+                "deepseek/deepseek-v3.2-251201",
+                "deepseek",
+                14.0,
+                140.0,
             ),
-        ] {
+        ];
+        let rows: serde_json::Map<_, _> = cases
+            .iter()
+            .map(|&(_, _, row, provider, input, output)| {
+                (
+                    row.to_owned(),
+                    serde_json::json!({
+                        "litellm_provider": provider,
+                        "input_cost_per_token": input / 1e6,
+                        "output_cost_per_token": output / 1e6,
+                    }),
+                )
+            })
+            .collect();
+        let mut pricing = ccusage_core::PricingMap::default();
+        pricing.load_json(&serde_json::Value::Object(rows).to_string());
+        for (raw, normalized, row, _, input, output) in cases {
             let fixture = ccusage_test_support::fs_fixture!({
                 "s.settings.json": serde_json::json!({"model":raw,"providerLockTimestamp":"2026-11-17T10:00:00Z","tokenUsage":{"inputTokens":1000,"outputTokens":1000}}).to_string()
             });
@@ -668,7 +720,7 @@ mod pricing_identity_tests {
             let (cost, missing, _) = price_droid(&entry, PriceTable::Calculate(&pricing));
             assert!(
                 (cost - (input + output) / 1000.0).abs() < 1e-12,
-                "{raw}: {cost}"
+                "{raw} should bill {row}: {cost}"
             );
             assert_eq!(missing, None);
         }

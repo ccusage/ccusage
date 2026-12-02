@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::process::Output;
+use std::{path::PathBuf, process::Output};
 
 use ccusage_test_support::{Fixture, fs_fixture};
 use serde_json::{Value, json};
@@ -882,10 +882,14 @@ fn prices_recorded_and_configured_ultrafast_usage() {
             "codex/config.toml": format!("service_tier = {configured_tier:?}"),
             "codex/sessions/2026/10/27/rollout.jsonl": rollout,
         });
+        let config = speed_tier_pricing_config(&fixture);
+        let config = config.to_str().unwrap();
 
         let daily: Value = serde_json::from_str(&run_cli(
             &fixture,
-            &["codex", "daily", "--speed", "auto", "--json"],
+            &[
+                "codex", "daily", "--speed", "auto", "--json", "--config", config,
+            ],
         ))
         .unwrap();
 
@@ -905,6 +909,8 @@ fn prices_recorded_and_configured_ultrafast_usage() {
                 "--until",
                 "20261027",
                 "--json",
+                "--config",
+                config,
             ],
         ))
         .unwrap();
@@ -953,6 +959,7 @@ fn assert_cross_home_rollout_copy_cost(first: Option<&str>, second: &str, model:
     if let Some(first) = first {
         fixture.write_file("codex/config.toml", format!("service_tier = {first:?}"));
     }
+    let config = speed_tier_pricing_config(&fixture);
     let homes = format!(
         "{},{}",
         fixture.path("codex").display(),
@@ -960,7 +967,8 @@ fn assert_cross_home_rollout_copy_cost(first: Option<&str>, second: &str, model:
     );
     let output = codex_command(support::hermetic_command(fixture.root()), &fixture)
         .env("CODEX_HOME", homes)
-        .args(["codex", "daily", "--json"])
+        .args(["codex", "daily", "--json", "--config"])
+        .arg(&config)
         .output()
         .unwrap();
     assert!(
@@ -1036,6 +1044,7 @@ fn assert_codex_home_costs<const N: usize>(tiers: (&str, &str), requests: [(&str
             .to_string(),
         );
     }
+    let config = speed_tier_pricing_config(&fixture);
     let homes = format!(
         "{},{}",
         fixture.path("codex").display(),
@@ -1045,6 +1054,8 @@ fn assert_codex_home_costs<const N: usize>(tiers: (&str, &str), requests: [(&str
         let output = codex_command(support::hermetic_command(fixture.root()), &fixture)
             .env("CODEX_HOME", &homes)
             .args(args)
+            .arg("--config")
+            .arg(&config)
             .output()
             .unwrap();
         assert!(
@@ -1065,6 +1076,22 @@ fn assert_codex_home_costs<const N: usize>(tiers: (&str, &str), requests: [(&str
         assert_eq!(statusline["totalTokens"], 1000);
         assert_eq!(statusline["costUSD"], cost, "{model} in {session}");
     }
+}
+
+fn speed_tier_pricing_config(fixture: &Fixture) -> PathBuf {
+    fixture.write_file(
+        "ccusage.json",
+        json!({ "defaults": { "pricingOverrides": {
+            "gpt-5.6-sol": { "inputCostPerToken": 4e-6 },
+            "gpt-5.5-pro": { "inputCostPerToken": 3e-5 },
+            "gpt-6.1-sol": {
+                "inputCostPerToken": 2e-6,
+                "outputCostPerToken": 1e-5,
+                "cacheReadInputTokenCost": 1e-7,
+            },
+        } } })
+        .to_string(),
+    )
 }
 
 #[test]

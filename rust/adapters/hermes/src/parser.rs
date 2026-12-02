@@ -957,7 +957,17 @@ mod pricing_identity_tests {
     #[test]
     fn prices_same_identity_and_overrides_in_provider_candidate_order() {
         ccusage_test_support::install_pricing_snapshots();
-        let pricing = ccusage_core::PricingMap::load_embedded();
+        let mut pricing = ccusage_core::PricingMap::default();
+        pricing.load_json(
+            r#"{
+                "deepseek/deepseek-v3.2": {"litellm_provider": "deepseek", "input_cost_per_token": 3e-7, "output_cost_per_token": 5e-7},
+                "deepseek/deepseek-v4-flash": {"litellm_provider": "deepseek", "input_cost_per_token": 9e-6, "output_cost_per_token": 9e-6},
+                "zai/glm-4.7": {"litellm_provider": "zai", "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6},
+                "zai/glm-4.7-flash": {"litellm_provider": "zai", "input_cost_per_token": 0, "output_cost_per_token": 0},
+                "novita/glm-4.7-flash": {"litellm_provider": "novita", "input_cost_per_token": 3e-6, "output_cost_per_token": 4e-6},
+                "z-ai/glm-4.7-flash": {"litellm_provider": "aimlapi", "input_cost_per_token": 5e-6, "output_cost_per_token": 6e-6}
+            }"#,
+        );
         let id = "glm-4.7".to_owned();
         let patch = ccusage_core::cli::PricingOverride {
             input_cost_per_token: Some(50e-6),
@@ -971,7 +981,7 @@ mod pricing_identity_tests {
                 "deepseek-v3.2",
                 "deepseek",
                 &pricing,
-                0.0007,
+                0.0008,
                 false,
             ),
             (
@@ -995,7 +1005,7 @@ mod pricing_identity_tests {
                 "novita/glm-4.7-flash",
                 "openrouter",
                 &pricing,
-                0.0004747,
+                0.007,
                 false,
             ),
             (
@@ -1003,7 +1013,7 @@ mod pricing_identity_tests {
                 "openrouter/z-ai/glm-4.7-flash",
                 "openrouter",
                 &pricing,
-                0.00066125,
+                0.011,
                 false,
             ),
             (
@@ -1011,7 +1021,7 @@ mod pricing_identity_tests {
                 "glm-4.7-flash",
                 "openrouter",
                 &pricing,
-                0.000558,
+                0.007,
                 true,
             ),
         ] {
