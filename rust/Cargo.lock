@@ -510,6 +510,7 @@ version = "0.0.0"
 dependencies = [
  "ccusage-core",
  "ccusage-environment",
+ "ccusage-pricing-snapshots",
  "miniz_oxide",
  "minreq",
  "serde_json",

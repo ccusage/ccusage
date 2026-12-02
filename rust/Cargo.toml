@@ -39,6 +39,7 @@ ccusage-pricing-snapshots = { path = "crates/ccusage-pricing-snapshots" }
 ccusage-telemetry = { path = "crates/ccusage-telemetry" }
 ccusage-terminal = { path = "crates/ccusage-terminal" }
 ccusage-test-support = { path = "crates/ccusage-test-support", features = [
+	"frozen-pricing",
 	"resolver-trace",
 	"test-environment",
 ] }

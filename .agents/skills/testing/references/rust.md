@@ -51,9 +51,11 @@ Use `PricingMap::load_embedded()` for tests that need offline pricing.
 
 Test builds embed the frozen pricing data in
 `rust/crates/ccusage-pricing-snapshots/test-data/`, not the live snapshots, so
-expected costs come from that frozen data. Never make a test depend on the live
-snapshots, and never refresh `test-data/` as part of a snapshot update; the
-crate README says when and how to refresh it.
+expected costs come from that frozen data. The guarantee comes from
+`ccusage-test-support`: a crate whose tests price usage lists it under
+`[dev-dependencies]` (workspace-inherited, never as a normal dependency). Never
+make a test depend on the live snapshots, and never refresh `test-data/` as
+part of a snapshot update; the crate README says when and how to refresh it.
 
 Use model IDs that resolve in the embedded snapshots, matching the forms the
 tests in `rust/crates/ccusage-core/src/pricing/tests/` already cover (dated

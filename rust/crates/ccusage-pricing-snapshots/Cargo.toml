@@ -18,6 +18,7 @@ minreq = { workspace = true, optional = true }
 serde_json.workspace = true
 
 [dev-dependencies]
+ccusage-pricing-snapshots = { workspace = true, features = ["frozen-test-data"] }
 ccusage-core.workspace = true
 serde_json.workspace = true
 

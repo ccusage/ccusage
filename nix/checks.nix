@@ -49,6 +49,26 @@ in
           passthru = { inherit clippyArgs; };
         }
       );
+      ccusage-test-only-features = craneLib.mkCargoDerivation (
+        commonArgs
+        // testArtifacts.consumerArgs
+        // {
+          pname = "ccusage-test-only-features";
+          src = rustSrc;
+          sourceRoot = "source/rust";
+          cargoLock = root + /rust/Cargo.lock;
+          cargoArtifacts = null;
+          buildPhaseCargoCommand = ''
+            tree="$(cargo tree --workspace --edges features,normal,build --target all --prefix none)"
+            if leaks="$(grep -oE '[^ ]+ feature "(frozen-test-data|resolver-trace|test-environment)"' <<<"$tree")"; then
+              echo "test-only features reach a non-test build:" >&2
+              sort -u <<<"$leaks" >&2
+              exit 1
+            fi
+          '';
+          installPhaseCommand = "touch $out";
+        }
+      );
       ccusage-hawk = craneLib.mkCargoDerivation (
         commonArgs
         // testArtifacts.consumerArgs
@@ -159,6 +179,7 @@ in
           ccusage-clippy
           ccusage-fmt
           ccusage-hawk
+          ccusage-test-only-features
           ccusage-unsafe-code
           ;
         oxlint = mkRepoCheck "oxlint-check" [ config.packages.oxlint ] ''
