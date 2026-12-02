@@ -87,7 +87,7 @@ just check
 just build
 
 # Build the native CLI in release mode
-cargo build --manifest-path rust/Cargo.toml --release --bin ccusage
+cargo build --manifest-path rust/Cargo.toml --release -p ccusage --bin ccusage
 ```
 
 You can also run the package directly from source:

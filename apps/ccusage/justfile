@@ -7,7 +7,7 @@ build:
     pnpm run build
 
 start *args:
-    cargo run --manifest-path ../../rust/Cargo.toml --bin ccusage -- {{args}}
+    cargo run --manifest-path ../../rust/Cargo.toml -p ccusage --bin ccusage -- {{args}}
 
 # Run focused tests for the Babashka performance harness.
 test-performance-harness:
@@ -22,7 +22,7 @@ test-statusline:
     for file in test/statusline-test-*.json; do echo "$file:"; just test-statusline-file "$file" --offline || exit 1; done
 
 test-statusline-file file *args:
-    cargo run --manifest-path ../../rust/Cargo.toml --bin ccusage -- statusline {{args}} < {{file}}
+    cargo run --manifest-path ../../rust/Cargo.toml -p ccusage --bin ccusage -- statusline {{args}} < {{file}}
 
 # Type-check the package through the root oxlint type-aware checker.
 typecheck:

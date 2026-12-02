@@ -51,7 +51,7 @@ runs:
       shell: bash
       env:
         RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.channel }}
-      run: cargo build --manifest-path rust/Cargo.toml --release --bin ccusage --features fetch-litellm-pricing
+      run: cargo build --manifest-path rust/Cargo.toml --release -p ccusage --bin ccusage --features fetch-litellm-pricing
 
     - name: Check Windows under the unsafe_code forbid
       shell: bash
