@@ -145,7 +145,7 @@ ccusage codex session --json
 
 Session JSON includes per-model breakdowns, cached token counts, `lastActivity`, and `isFallback` flags for events that required either the legacy `gpt-5` pricing fallback or the manually curated `codex-auto-review` timeline.
 
-When Codex recorded a recognized service tier for at least one request, a model entry also carries `tierBreakdowns`, which splits its tokens by the recorded tier, named `standard`, `fast`, `flex`, or `ultrafast` (`default` maps to `standard` and `priority` to `fast`). In such an entry, usage without a recognized recorded tier is listed as `unknown`, even when [speed pricing](#speed-pricing) bills it at the `config.toml` tier. `--speed` and `--mode` change costs only, not `tierBreakdowns`. See [Codex service tiers](/guide/json-output#codex-service-tiers) for the field reference.
+When Codex recorded a recognized service tier for at least one request, a model entry also carries `tierBreakdowns`, which splits its tokens by the recorded tier, named `standard`, `fast`, `flex`, or `ultrafast` (`default` maps to `standard` and `priority` to `fast`). In such an entry, usage without a recognized recorded tier is listed as `unknown`, even when [speed pricing](#speed-pricing) bills it at the `config.toml` tier. The breakdown never drives cost: speed pricing picks each request's tier on its own, and a tier recovered from a copy of the same request can appear in `tierBreakdowns` without changing cost. `--speed` and `--mode` change costs only, not `tierBreakdowns`. See [Codex service tiers](/guide/json-output#codex-service-tiers) for the field reference.
 
 Have feedback or ideas? [Open an issue](https://github.com/ccusage/ccusage/issues/new) so we can improve Codex support.
 
