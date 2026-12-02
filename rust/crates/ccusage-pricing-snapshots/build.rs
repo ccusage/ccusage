@@ -10,9 +10,10 @@ mod litellm_filter;
 
 const FLAKE_LOCK_JSON: &str = "../../../flake.lock";
 const OUT_PRICING_JSON: &str = "litellm-pricing.json.deflate";
-const MODELS_DEV_PRICING_JSON: &str = "src/models-dev-pricing.json";
+const FROZEN: bool = cfg!(feature = "frozen-test-data");
+const MODELS_DEV_PRICING_JSON: &str = "models-dev-pricing.json";
 const OUT_MODELS_DEV_PRICING_JSON: &str = "models-dev-pricing.json.deflate";
-const MODELS_DEV_CATALOG_RULES_JSON: &str = "src/models-dev-catalog-rules.json";
+const MODELS_DEV_CATALOG_RULES_JSON: &str = "models-dev-catalog-rules.json";
 const OUT_MODELS_DEV_CATALOG_RULES_JSON: &str = "models-dev-catalog-rules.json.deflate";
 const OUT_PRICING_TABLE: &str = "pricing-table.bin";
 const OUT_MODELS_DEV_TABLE: &str = "models-dev-table.bin";
@@ -27,17 +28,11 @@ fn main() -> Result<(), String> {
     println!("cargo:rerun-if-env-changed={PRICING_JSON_PATH_ENV}");
 
     let out_path = out_dir_path(OUT_PRICING_JSON)?;
-    let pricing_json = if let Some(path) = Environment::current().var_os(PRICING_JSON_PATH_ENV) {
-        let path = PathBuf::from(path);
-        println!("cargo:rerun-if-changed={}", path.display());
-        fs::read_to_string(path).map_err(|error| {
-            format!("read pricing snapshot from CCUSAGE_PRICING_JSON_PATH: {error}")
-        })?
-    } else {
-        println!("cargo:rerun-if-changed={FLAKE_LOCK_JSON}");
-        fetch_pricing_json()?
-    };
-    let models_dev_pricing = embed_snapshot(MODELS_DEV_PRICING_JSON, OUT_MODELS_DEV_PRICING_JSON)?;
+    let pricing_json = litellm_pricing_json()?;
+    let models_dev_pricing = embed_snapshot(
+        &snapshot_path(MODELS_DEV_PRICING_JSON),
+        OUT_MODELS_DEV_PRICING_JSON,
+    )?;
     let paid_hosts = litellm_filter::paid_host_providers(&pricing_json, &models_dev_pricing.json)
         .ok_or_else(|| "list paid hosts".to_string())?;
     let pricing_json = litellm_filter::filter_pricing_json(&pricing_json)
@@ -50,7 +45,7 @@ fn main() -> Result<(), String> {
 
     let litellm_sources = embed_litellm_sources(paid_hosts)?;
     let models_dev_catalog_rules = embed_snapshot(
-        MODELS_DEV_CATALOG_RULES_JSON,
+        &snapshot_path(MODELS_DEV_CATALOG_RULES_JSON),
         OUT_MODELS_DEV_CATALOG_RULES_JSON,
     )?;
 
@@ -69,14 +64,39 @@ fn main() -> Result<(), String> {
         .map_err(|error| format!("write {OUT_MODELS_DEV_TABLE}: {error}"))
 }
 
+fn snapshot_path(file_name: &str) -> String {
+    let dir = if FROZEN { "test-data" } else { "src" };
+    format!("{dir}/{file_name}")
+}
+
+fn litellm_pricing_json() -> Result<String, String> {
+    if FROZEN {
+        return read_source(&snapshot_path("litellm-pricing.json"));
+    }
+    if let Some(path) = Environment::current().var_os(PRICING_JSON_PATH_ENV) {
+        let path = PathBuf::from(path);
+        println!("cargo:rerun-if-changed={}", path.display());
+        fs::read_to_string(path).map_err(|error| {
+            format!("read pricing snapshot from CCUSAGE_PRICING_JSON_PATH: {error}")
+        })
+    } else {
+        println!("cargo:rerun-if-changed={FLAKE_LOCK_JSON}");
+        fetch_pricing_json()
+    }
+}
+
+fn read_source(source: &str) -> Result<String, String> {
+    println!("cargo:rerun-if-changed={source}");
+    fs::read_to_string(source).map_err(|error| format!("read {source}: {error}"))
+}
+
 struct Snapshot {
     json: String,
     deflated: Vec<u8>,
 }
 
 fn embed_snapshot(source: &str, out_name: &str) -> Result<Snapshot, String> {
-    println!("cargo:rerun-if-changed={source}");
-    let snapshot = fs::read_to_string(source).map_err(|error| format!("read {source}: {error}"))?;
+    let snapshot = read_source(source)?;
     let value = serde_json::from_str::<Value>(&snapshot)
         .map_err(|error| format!("parse {source}: {error}"))?;
     let json =

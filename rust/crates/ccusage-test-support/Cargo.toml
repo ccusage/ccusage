@@ -10,7 +10,7 @@ test-environment = ["ccusage-core/test-environment"]
 [dependencies]
 assert_fs.workspace = true
 ccusage-core = { workspace = true, features = ["resolver-trace"] }
-ccusage-pricing-snapshots.workspace = true
+ccusage-pricing-snapshots = { workspace = true, features = ["frozen-test-data"] }
 jiff.workspace = true
 
 [lints]
