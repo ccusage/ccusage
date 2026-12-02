@@ -75,7 +75,10 @@ pub fn set_modified(path: &Path, modified: Instant) {
         .write(true)
         .open(path)
         .expect("failed to open fixture file")
-        .set_modified(std::time::SystemTime::from(modified.0))
+        .set_modified(
+            std::time::SystemTime::try_from(modified.0)
+                .expect("fixture instant fits in SystemTime"),
+        )
         .expect("failed to set fixture file mtime");
 }
 
