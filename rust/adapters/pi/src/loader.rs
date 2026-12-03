@@ -90,9 +90,33 @@ struct PiReplayPlan {
 
 impl PiReplayPlan {
     fn new(files: &[PathBuf], loaded: &[Option<parser::PiSessionData>]) -> Self {
+        let normalized_files = files
+            .iter()
+            .map(|file| normalize_path(file))
+            .collect::<Vec<_>>();
         let mut files_by_path = HashMap::new();
-        for (index, file) in files.iter().enumerate() {
-            files_by_path.entry(normalize_path(file)).or_insert(index);
+        for (index, file) in normalized_files.iter().enumerate() {
+            files_by_path.entry(file.clone()).or_insert(index);
+        }
+        // NOTE(2026-12-03, #2629): omp names a fork's parent by session ID rather than file path. Index headers by ID and keep only IDs that identify a single file.
+        let mut files_by_session_id = HashMap::new();
+        for (index, data) in loaded.iter().enumerate() {
+            let Some(session_id) = data
+                .as_ref()
+                .and_then(|data| data.header.as_ref())
+                .and_then(|header| header.session_id.as_deref())
+            else {
+                continue;
+            };
+            let file_index = files_by_path[&normalized_files[index]];
+            files_by_session_id
+                .entry(session_id)
+                .and_modify(|parent_index| {
+                    if *parent_index != Some(file_index) {
+                        *parent_index = None;
+                    }
+                })
+                .or_insert(Some(file_index));
         }
 
         let mut invalid_lineage = HashSet::new();
@@ -111,14 +135,15 @@ impl PiReplayPlan {
             let Some(header) = data.as_ref().and_then(|data| data.header.as_ref()) else {
                 continue;
             };
-            let ParentSession::Path(parent_path) = &header.parent_session else {
+            let ParentSession::Path(parent_ref) = &header.parent_session else {
                 continue;
             };
             let Some(fork_timestamp) = header.timestamp else {
                 continue;
             };
             let Some(parent_index) =
-                resolve_parent_index(parent_path, &files[child_index], &files_by_path)
+                resolve_parent_index(parent_ref, &files[child_index], &files_by_path)
+                    .or_else(|| resolve_session_id(parent_ref, &files_by_session_id))
             else {
                 invalid_lineage.insert(child_index);
                 continue;
@@ -202,6 +227,19 @@ fn resolve_parent_index(
             .copied();
     }
     None
+}
+
+fn resolve_session_id(
+    parent_ref: &Path,
+    files_by_session_id: &HashMap<&str, Option<usize>>,
+) -> Option<usize> {
+    if parent_ref.is_absolute() || parent_ref.components().count() != 1 {
+        return None;
+    }
+    files_by_session_id
+        .get(parent_ref.to_str()?)
+        .copied()
+        .flatten()
 }
 
 fn is_subagent_artifact_transcript(path: &Path) -> bool {

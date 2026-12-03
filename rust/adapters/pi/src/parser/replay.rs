@@ -5,12 +5,21 @@ use crate::cli::CostMode;
 
 pub(super) fn matching_replay_prefix<'a>(
     child_usage: impl Iterator<Item = &'a PiUsageSignature>,
+    child_inherited_usage: usize,
     parent_usage: impl Iterator<Item = &'a PiUsageSignature>,
     fork_timestamp: crate::TimestampMs,
 ) -> usize {
     child_usage
         .zip(parent_usage.take_while(|usage| usage.timestamp <= fork_timestamp))
-        .take_while(|(child, parent)| child == parent)
+        .enumerate()
+        .take_while(|(index, (child, parent))| {
+            // NOTE(2026-12-03, omp 19.4.1, #2629): omp `/tan` zeroes the billed cost of every entry it copies from the parent. A copy inside the marked inherited prefix matches its paid original on everything but cost.
+            if *index < child_inherited_usage {
+                child.matches_ignoring_billed_cost(parent)
+            } else {
+                child == parent
+            }
+        })
         .count()
 }
 

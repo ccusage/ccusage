@@ -531,6 +531,50 @@ fn classifies_the_parent_session_of_a_header() {
 }
 
 #[test]
+fn reads_the_session_header_after_a_leading_title_line() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"title","v":1,"title":"repro","updatedAt":"2026-01-01T10:00:00.000Z","pad":"        "}"#,
+            r#"{"type":"session","version":3,"id":"session-a","timestamp":"2026-01-01T00:00:00.000Z","parentSession":"parent"}"#,
+            r#"{"type":"message","id":"u1","timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"hello"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","model":"test-model","usage":{"input":1000,"output":2000}}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+
+    let header = read_session_header(&file, &Diagnostics::new("pi"))
+        .unwrap()
+        .header
+        .unwrap();
+    assert_eq!(header.session_id.as_deref(), Some("session-a"));
+    assert_eq!(
+        header.parent_session,
+        ParentSession::Path(PathBuf::from("parent"))
+    );
+
+    let data = read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &JiffTimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "omp",
+        &Diagnostics::new("omp"),
+    )
+    .unwrap();
+    assert_eq!(
+        data.header.unwrap().parent_session,
+        ParentSession::Path(PathBuf::from("parent"))
+    );
+    assert!(matches!(
+        data.replay_usage_path,
+        PiReplayUsagePath::Active(_)
+    ));
+    assert_eq!(data.entries.len(), 1);
+}
+
+#[test]
 fn auto_recalculates_negative_but_keeps_zero_source_cost_for_default_and_named_stores() {
     let fixture = fs_fixture!({
         "sessions/project-a/agent_session-a.jsonl": [

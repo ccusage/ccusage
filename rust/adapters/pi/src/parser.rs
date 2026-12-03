@@ -39,9 +39,17 @@ struct PiHeaderLine {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     r#type: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+    id: Option<String>,
+    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     timestamp: Option<String>,
     #[serde(rename = "parentSession", default)]
     parent_session: ParentSession,
+    #[serde(
+        rename = "inheritedThroughEntryId",
+        default,
+        deserialize_with = "jsonl::non_empty_string"
+    )]
+    inherited_through_entry_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,6 +80,12 @@ struct PiEntryLink {
         deserialize_with = "jsonl::non_empty_string"
     )]
     parent_id: Option<String>,
+    #[serde(
+        rename = "customType",
+        default,
+        deserialize_with = "jsonl::non_empty_string"
+    )]
+    custom_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,8 +129,10 @@ struct PiCost {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PiSessionHeader {
+    pub(crate) session_id: Option<String>,
     pub(crate) parent_session: ParentSession,
     pub(crate) timestamp: Option<crate::TimestampMs>,
+    inherited_through_entry_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,9 +147,32 @@ struct PiUsageSignature {
     billed_cost_bits: Option<u64>,
 }
 
+impl PiUsageSignature {
+    fn matches_ignoring_billed_cost(&self, other: &Self) -> bool {
+        let Self {
+            timestamp,
+            model,
+            input_tokens,
+            output_tokens,
+            cache_creation_input_tokens,
+            cache_read_input_tokens,
+            effective_total_tokens,
+            billed_cost_bits: _,
+        } = self;
+        *timestamp == other.timestamp
+            && *model == other.model
+            && *input_tokens == other.input_tokens
+            && *output_tokens == other.output_tokens
+            && *cache_creation_input_tokens == other.cache_creation_input_tokens
+            && *cache_read_input_tokens == other.cache_read_input_tokens
+            && *effective_total_tokens == other.effective_total_tokens
+    }
+}
+
 struct PiUsageRecord {
     signature: PiUsageSignature,
     entry_id: Option<String>,
+    line_index: usize,
 }
 
 enum PiReplayUsagePath {
@@ -158,6 +197,7 @@ impl std::ops::Deref for PiLoadedEntry {
 pub(crate) struct PiSessionData {
     pub(crate) header: Option<PiSessionHeader>,
     usage: Vec<PiUsageRecord>,
+    inherited_usage: usize,
     replay_usage_path: PiReplayUsagePath,
     pub(crate) entries: Vec<PiLoadedEntry>,
 }
@@ -172,17 +212,27 @@ impl PiSessionData {
             return None;
         }
 
-        match &self.replay_usage_path {
-            PiReplayUsagePath::Linear => Some(matching_replay_prefix(
-                child.usage.iter().map(|usage| &usage.signature),
+        let child_usage = || child.usage.iter().map(|usage| &usage.signature);
+        let linear_prefix = || {
+            matching_replay_prefix(
+                child_usage(),
+                child.inherited_usage,
                 self.usage.iter().map(|usage| &usage.signature),
                 fork_timestamp,
-            )),
-            PiReplayUsagePath::Active(indices) => Some(matching_replay_prefix(
-                child.usage.iter().map(|usage| &usage.signature),
-                indices.iter().map(|&index| &self.usage[index].signature),
-                fork_timestamp,
-            )),
+            )
+        };
+        match &self.replay_usage_path {
+            PiReplayUsagePath::Linear => Some(linear_prefix()),
+            // NOTE(2026-12-03, omp 19.4.1, #2629): omp forks copy the whole parent file in order, abandoned branches included, while pi forks copy only the active branch. Both matches require every record up to the fork timestamp in order, so the longer one is the copied prefix.
+            PiReplayUsagePath::Active(indices) => Some(
+                matching_replay_prefix(
+                    child_usage(),
+                    child.inherited_usage,
+                    indices.iter().map(|&index| &self.usage[index].signature),
+                    fork_timestamp,
+                )
+                .max(linear_prefix()),
+            ),
             PiReplayUsagePath::Invalid => None,
         }
     }
@@ -214,15 +264,21 @@ pub(crate) fn read_session_header(
     path: &Path,
     diagnostics: &Diagnostics,
 ) -> std::result::Result<PiSessionData, UnitError> {
+    // NOTE(2026-12-03, #2629): omp writes a fixed-width title line before the session header. Reading only the first line would miss the header.
     let header = jsonl::read(
         path,
         Some(diagnostics),
         jsonl::ReadPolicy::PLAIN,
-        |line, _, _| ControlFlow::Break(parse_session_header(line.bytes())),
+        |line, _, _| match parse_session_header(line.bytes()) {
+            Some(header) => ControlFlow::Break(Some(header)),
+            None if is_title_line(line.bytes()) => ControlFlow::Continue(()),
+            None => ControlFlow::Break(None),
+        },
     )?;
     Ok(PiSessionData {
         header: header.flatten(),
         usage: Vec::new(),
+        inherited_usage: 0,
         replay_usage_path: PiReplayUsagePath::Linear,
         entries: Vec::new(),
     })
@@ -245,18 +301,43 @@ fn read_session_file_data_with_context(
     let project = extract_project_for_store(path, context.root);
     let session_id = extract_session_id(path);
     let mut header = None;
+    let mut leading = true;
     let mut links = Vec::new();
+    let mut inherited_marker_end = None;
+    let mut tan_boundary_line = None;
     let prefilter = LinePrefilter::all(&[br#""usage""#, br#""message""#]);
     let mut entries = Vec::new();
     let mut usage_records = Vec::new();
 
     jsonl::read_file(path, diagnostics, |line, diagnostics| {
-        if line.index == 0 {
-            header = parse_session_header(line.bytes());
+        // NOTE(2026-12-03, #2629): omp writes a fixed-width title line before the session header, so the header is not line 0. Skip leading title lines to find it, and keep the title slot out of the entry links.
+        if leading {
+            match parse_session_header(line.bytes()) {
+                Some(parsed) => {
+                    header = Some(parsed);
+                    leading = false;
+                }
+                None if is_title_line(line.bytes()) => {}
+                None => leading = false,
+            }
         }
         if let Ok(link) = line.decode::<PiEntryLink>()
-            && link.r#type.as_deref() != Some("session")
+            && !matches!(link.r#type.as_deref(), Some("session" | "title"))
         {
+            if link.r#type.as_deref() == Some("custom")
+                && link.custom_type.as_deref() == Some(TAN_FORK_BOUNDARY)
+            {
+                tan_boundary_line = Some(line.index);
+            }
+            if inherited_marker_end.is_none()
+                && let Some(id) = link.id.as_deref()
+                && header
+                    .as_ref()
+                    .and_then(|header| header.inherited_through_entry_id.as_deref())
+                    == Some(id)
+            {
+                inherited_marker_end = Some(line.index + 1);
+            }
             links.push(link);
         }
         if !line.selected(Some(&prefilter)) {
@@ -356,6 +437,7 @@ fn read_session_file_data_with_context(
                 billed_cost_bits: replay_billed_cost_bits(mode, cost),
             },
             entry_id: record.id.clone(),
+            line_index: line.index,
         });
         let missing_pricing_model = priced
             .missing_pricing
@@ -391,10 +473,22 @@ fn read_session_file_data_with_context(
             },
         });
     })?;
+    // NOTE(2026-12-03, omp 19.4.1, #2629): omp ignores a header marker that names no entry in the file and does not fall back to the legacy `/tan` boundary. Doing the same keeps those copies counted instead of suppressing calls the marker does not cover.
+    let inherited_end = match header
+        .as_ref()
+        .and_then(|header| header.inherited_through_entry_id.as_ref())
+    {
+        Some(_) => inherited_marker_end,
+        None => tan_boundary_line,
+    };
+    let inherited_usage = inherited_end.map_or(0, |end| {
+        usage_records.partition_point(|usage| usage.line_index < end)
+    });
     Ok(PiSessionData {
         header,
         replay_usage_path: replay_usage_path(links, &usage_records),
         usage: usage_records,
+        inherited_usage,
         entries,
     })
 }
@@ -402,12 +496,20 @@ fn read_session_file_data_with_context(
 fn parse_session_header(line: &[u8]) -> Option<PiSessionHeader> {
     let header = json::parse::<PiHeaderLine>(line).ok()?;
     (header.r#type.as_deref() == Some("session")).then(|| PiSessionHeader {
+        session_id: header.id,
         parent_session: header.parent_session,
+        inherited_through_entry_id: header.inherited_through_entry_id,
         timestamp: header
             .timestamp
             .as_deref()
             .and_then(crate::parse_ts_timestamp),
     })
+}
+
+const TAN_FORK_BOUNDARY: &str = "tan-fork-boundary";
+
+fn is_title_line(line: &[u8]) -> bool {
+    json::parse::<PiLine>(line).is_ok_and(|parsed| parsed.r#type.as_deref() == Some("title"))
 }
 
 fn is_pi_message_usage(record: &PiLine) -> bool {
