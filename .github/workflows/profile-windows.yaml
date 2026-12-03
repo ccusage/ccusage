@@ -157,17 +157,19 @@ jobs:
           }
           $trace = Join-Path $env:RUNNER_TEMP 'ccusage-heap.etl'
           $binary = Join-Path $env:RUNNER_TEMP 'ccusage-profile.exe'
+          $report = Join-Path $env:RUNNER_TEMP 'heap-profiled-report.json'
+          $process = $null
           wpr.exe -start Heap -filemode
           try {
-            & $binary daily --json --offline | Out-File -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'heap-profiled-report.json')
-            if ($LASTEXITCODE -ne 0) { throw 'heap profile run failed' }
+            $process = Start-Process -FilePath $binary -ArgumentList @('daily', '--json', '--offline') -Wait -PassThru -RedirectStandardOutput $report
+            if ($process.ExitCode -ne 0) { throw 'heap profile run failed' }
           } finally {
             wpr.exe -stop $trace 'ccusage heap allocation profile'
           }
           if ($xperf) {
             $summary = Join-Path $env:RUNNER_TEMP 'xperf-heap.txt'
             $diagnostics = Join-Path $env:RUNNER_TEMP 'xperf-heap-command.txt'
-            & $xperf.Source -i $trace -symbols -o $summary -a heap -stacks *> $diagnostics
+            & $xperf.Source -i $trace -symbols -o $summary -a heap -pid $process.Id -stacks st *> $diagnostics
             $xperfExitCode = $LASTEXITCODE
             "xperf heap exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
             if (Test-Path $diagnostics) { Get-Content $diagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
@@ -192,8 +194,15 @@ jobs:
           if (!(Test-Path $trace)) { throw 'WPR did not produce the I/O trace' }
           $xperf = Get-Command xperf.exe -ErrorAction SilentlyContinue
           if ($xperf) {
+            $profileHelp = Join-Path $env:RUNNER_TEMP 'xperf-profile-help.txt'
+            & $xperf.Source -help profile *> $profileHelp
+            $global:LASTEXITCODE = 0
+            $stackHelp = Join-Path $env:RUNNER_TEMP 'xperf-stack-help.txt'
+            & $xperf.Source -help stack *> $stackHelp
+            $global:LASTEXITCODE = 0
             foreach ($profile in @(
               @{ action = 'profile'; name = 'cpu' },
+              @{ action = 'stack'; name = 'stack' },
               @{ action = 'diskio'; name = 'diskio'; option = '-summary' },
               @{ action = 'filename'; name = 'filename' }
             )) {
