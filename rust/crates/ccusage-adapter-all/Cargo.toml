@@ -9,6 +9,7 @@ windows-large-buffer-profile = ["ccusage-adapter-common/windows-large-buffer-pro
 windows-small-file-buffer-profile = ["ccusage-adapter-common/windows-small-file-buffer-profile"]
 windows-zstd-metadata-profile = ["ccusage-adapter-common/windows-zstd-metadata-profile"]
 windows-parallel-limit-profile = ["ccusage-adapter-common/windows-parallel-limit-profile"]
+windows-io-oversubscribe-profile = ["ccusage-adapter-common/windows-io-oversubscribe-profile"]
 
 [dependencies]
 ccusage-adapter-amp.workspace = true

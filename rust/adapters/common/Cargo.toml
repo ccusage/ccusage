@@ -11,6 +11,7 @@ windows-large-buffer-profile = []
 windows-small-file-buffer-profile = []
 windows-zstd-metadata-profile = ["ccusage-zstd/windows-file-metadata-profile"]
 windows-parallel-limit-profile = []
+windows-io-oversubscribe-profile = []
 
 [dependencies]
 ccusage-core.workspace = true

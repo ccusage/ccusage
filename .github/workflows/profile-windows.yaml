@@ -77,6 +77,10 @@ jobs:
             --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
             --features windows-parallel-limit-profile,fetch-litellm-pricing
           cp "$RUNNER_TEMP/cargo-target-mimalloc/release/ccusage.exe" "$RUNNER_TEMP/ccusage-worker8.exe"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-mimalloc" cargo build \
+            --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
+            --features windows-io-oversubscribe-profile,fetch-litellm-pricing
+          cp "$RUNNER_TEMP/cargo-target-mimalloc/release/ccusage.exe" "$RUNNER_TEMP/ccusage-io-oversubscribe.exe"
       - name: Generate representative and many-small-files fixtures
         run: |
           node apps/ccusage/scripts/generate-large-fixture.ts \
@@ -507,30 +511,37 @@ jobs:
           Start-Sleep -Seconds 5
           $status = Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, OnAccessProtectionEnabled, AMRunningMode
           "Defender after: $($status | ConvertTo-Json -Compress)" | Add-Content $env:GITHUB_STEP_SUMMARY
-          $binaries = [ordered]@{
-            base = Join-Path $env:RUNNER_TEMP 'ccusage-base.exe'
-            mimalloc = Join-Path $env:RUNNER_TEMP 'ccusage-mimalloc.exe'
+          $base = Join-Path $env:RUNNER_TEMP 'ccusage-base.exe'
+          $arguments = @('claude', 'daily', '--json', '--offline')
+          $variants = [ordered]@{
+            base = @{ binary = $base; arguments = $arguments; settle = 0 }
+            oversubscribed = @{ binary = (Join-Path $env:RUNNER_TEMP 'ccusage-io-oversubscribe.exe'); arguments = $arguments; settle = 0 }
+            single_thread = @{ binary = $base; arguments = $arguments + '--single-thread'; settle = 0 }
+            settled_30s = @{ binary = $base; arguments = $arguments; settle = 30 }
           }
           $source = Join-Path $env:RUNNER_TEMP 'ccusage-many-files'
+          "Fixture files: $((Get-ChildItem -Recurse -File $source).Count)" | Add-Content $env:GITHUB_STEP_SUMMARY
           $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty-codex'
           New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
-          $arguments = @('claude', 'daily', '--json', '--offline')
           $samples = @{}
-          foreach ($label in $binaries.Keys) {
+          foreach ($label in $variants.Keys) {
             $samples["$label-cold"] = [System.Collections.Generic.List[double]]::new()
             $samples["$label-warm"] = [System.Collections.Generic.List[double]]::new()
           }
           $expectedHash = $null
-          for ($i = 0; $i -lt 8; $i++) {
-            $order = if ($i % 2 -eq 0) { @('base', 'mimalloc') } else { @('mimalloc', 'base') }
+          $labels = @($variants.Keys)
+          for ($i = 0; $i -lt 6; $i++) {
+            $order = if ($i % 2 -eq 0) { $labels } else { $labels[($labels.Count - 1)..0] }
             foreach ($label in $order) {
+              $variant = $variants[$label]
               $copy = Join-Path $env:RUNNER_TEMP "defender-$label-$i"
               Copy-Item -Recurse -Path $source -Destination $copy
+              if ($variant.settle -gt 0) { Start-Sleep -Seconds $variant.settle }
               $env:CLAUDE_CONFIG_DIR = $copy
               foreach ($phase in @('cold', 'warm')) {
                 $output = Join-Path $env:RUNNER_TEMP "defender-$label-$i-$phase.json"
                 $elapsed = Measure-Command {
-                  $process = Start-Process -FilePath $binaries[$label] -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
+                  $process = Start-Process -FilePath $variant.binary -ArgumentList $variant.arguments -Wait -PassThru -RedirectStandardOutput $output
                 }
                 if ($process.ExitCode -ne 0) { throw "$label $phase failed" }
                 $hash = (Get-FileHash -Algorithm SHA256 $output).Hash
@@ -543,7 +554,7 @@ jobs:
           }
           $results = foreach ($key in $samples.Keys) {
             $sorted = @($samples[$key] | Sort-Object)
-            [pscustomobject]@{ binary = $key; median_ms = [math]::Round(($sorted[3] + $sorted[4]) / 2, 2); samples_ms = @($samples[$key]) }
+            [pscustomobject]@{ binary = $key; median_ms = [math]::Round(($sorted[2] + $sorted[3]) / 2, 2); samples_ms = @($samples[$key]) }
           }
           @([pscustomobject]@{ fixture = 'many-files-defender'; results = @($results) }) | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'defender-comparison.json')
           Get-Content (Join-Path $env:RUNNER_TEMP 'defender-comparison.json') | Add-Content $env:GITHUB_STEP_SUMMARY

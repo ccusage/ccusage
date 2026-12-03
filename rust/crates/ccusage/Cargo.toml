@@ -17,6 +17,7 @@ windows-large-buffer-profile = ["ccusage-adapter-all/windows-large-buffer-profil
 windows-small-file-buffer-profile = ["ccusage-adapter-all/windows-small-file-buffer-profile"]
 windows-zstd-metadata-profile = ["ccusage-adapter-all/windows-zstd-metadata-profile"]
 windows-parallel-limit-profile = ["ccusage-adapter-all/windows-parallel-limit-profile"]
+windows-io-oversubscribe-profile = ["ccusage-adapter-all/windows-io-oversubscribe-profile"]
 fetch-litellm-pricing = ["ccusage-pricing-snapshots/fetch-litellm-pricing"]
 
 [dependencies]

@@ -103,7 +103,7 @@ fn read_discovered_in_parallel(
 ) {
     let parallelism = thread::available_parallelism().map_or(1, usize::from);
     let (workers, capacity) = match workload {
-        ReadWorkload::PlainPaths => (parallelism, PLAIN_PATH_BACKLOG),
+        ReadWorkload::PlainPaths => (plain_path_workers(parallelism), PLAIN_PATH_BACKLOG),
         ReadWorkload::GroupedFiles => {
             let workers = grouped_workers(parallelism);
             (workers, workers)
@@ -130,6 +130,16 @@ fn read_discovered_in_parallel(
             queue.push(file);
         });
     });
+}
+
+#[cfg(all(feature = "windows-io-oversubscribe-profile", target_os = "windows"))]
+const fn plain_path_workers(parallelism: usize) -> usize {
+    parallelism.saturating_mul(4)
+}
+
+#[cfg(not(all(feature = "windows-io-oversubscribe-profile", target_os = "windows")))]
+const fn plain_path_workers(parallelism: usize) -> usize {
+    parallelism
 }
 
 const GROUPED_EVERY_CORE_UP_TO: usize = 16;
