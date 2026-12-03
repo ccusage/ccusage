@@ -50,8 +50,10 @@ jobs:
           cp "$RUNNER_TEMP/cargo-target/release/ccusage.exe" "$RUNNER_TEMP/ccusage-candidate.exe"
           CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-profile" cargo build \
             --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
-            --features allocation-profile,fetch-litellm-pricing
+            --features allocation-profile,fetch-litellm-pricing \
+            --config profile.release.debug=1 --config profile.release.strip=none
           cp "$RUNNER_TEMP/cargo-target-profile/release/ccusage.exe" "$RUNNER_TEMP/ccusage-profile.exe"
+          cp "$RUNNER_TEMP/cargo-target-profile/release/ccusage.pdb" "$RUNNER_TEMP/ccusage-profile.pdb"
       - name: Generate representative and many-small-files fixtures
         run: |
           node apps/ccusage/scripts/generate-large-fixture.ts \
@@ -221,6 +223,7 @@ jobs:
             ${{ runner.temp }}/ccusage-heap.etl
             ${{ runner.temp }}/heap-profile-allocation.json
             ${{ runner.temp }}/heap-profiled-report.json
+            ${{ runner.temp }}/ccusage-profile.pdb
             ${{ runner.temp }}/xperf-*.txt
             ${{ runner.temp }}/xperf-*-command.txt
           if-no-files-found: warn
