@@ -62,7 +62,18 @@ pub fn worker_count(single_thread: bool, items: usize) -> usize {
     }
     thread::available_parallelism()
         .map_or(1, usize::from)
+        .min(windows_profile_worker_limit())
         .min(items)
+}
+
+#[cfg(all(feature = "windows-parallel-limit-profile", target_os = "windows"))]
+const fn windows_profile_worker_limit() -> usize {
+    8
+}
+
+#[cfg(not(all(feature = "windows-parallel-limit-profile", target_os = "windows")))]
+const fn windows_profile_worker_limit() -> usize {
+    usize::MAX
 }
 
 pub enum Split<I> {
