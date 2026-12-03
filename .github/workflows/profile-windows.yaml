@@ -167,7 +167,7 @@ jobs:
           if ($xperf) {
             $summary = Join-Path $env:RUNNER_TEMP 'xperf-heap.txt'
             $diagnostics = Join-Path $env:RUNNER_TEMP 'xperf-heap-command.txt'
-            & $xperf.Source -i $trace -o $summary -a heap -stacks *> $diagnostics
+            & $xperf.Source -i $trace -symbols -o $summary -a heap -stacks *> $diagnostics
             $xperfExitCode = $LASTEXITCODE
             "xperf heap exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
             if (Test-Path $diagnostics) { Get-Content $diagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
@@ -199,7 +199,7 @@ jobs:
             )) {
               $summary = Join-Path $env:RUNNER_TEMP "xperf-$($profile.name).txt"
               $diagnostics = Join-Path $env:RUNNER_TEMP "xperf-$($profile.name)-command.txt"
-              $arguments = @('-i', $trace, '-o', $summary, '-a', $profile.action)
+              $arguments = @('-i', $trace, '-symbols', '-o', $summary, '-a', $profile.action)
               if ($profile.option) { $arguments += $profile.option }
               & $xperf.Source @arguments *> $diagnostics
               $xperfExitCode = $LASTEXITCODE
