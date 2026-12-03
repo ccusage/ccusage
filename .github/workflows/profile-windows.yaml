@@ -83,28 +83,31 @@ jobs:
             foreach ($label in @('base', 'candidate')) {
               $binary = if ($label -eq 'base') { $base } else { $candidate }
               $output = Join-Path $env:RUNNER_TEMP "$fixture-$label.json"
-              $null = Start-Process -FilePath $binary -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
+              $process = Start-Process -FilePath $binary -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
+              if ($process.ExitCode -ne 0) { throw "$label warmup failed for $fixture" }
               $hashes[$label] = (Get-FileHash -Algorithm SHA256 $output).Hash
             }
             if ($hashes.base -ne $hashes.candidate) { throw "Output changed for fixture $fixture" }
-  $samplesByBinary = @{
-    base = [System.Collections.Generic.List[double]]::new()
-    candidate = [System.Collections.Generic.List[double]]::new()
-  }
-  for ($i = 0; $i -lt 8; $i++) {
-    $order = if ($i % 2 -eq 0) { @('base', 'candidate') } else { @('candidate', 'base') }
-    foreach ($label in $order) {
-      $binary = if ($label -eq 'base') { $base } else { $candidate }
+            $samplesByBinary = @{
+              base = [System.Collections.Generic.List[double]]::new()
+              candidate = [System.Collections.Generic.List[double]]::new()
+            }
+            for ($i = 0; $i -lt 8; $i++) {
+              $order = if ($i % 2 -eq 0) { @('base', 'candidate') } else { @('candidate', 'base') }
+              foreach ($label in $order) {
+                $binary = if ($label -eq 'base') { $base } else { $candidate }
                 $output = Join-Path $env:RUNNER_TEMP "$fixture-$label-$i.json"
                 $elapsed = Measure-Command {
                   $process = Start-Process -FilePath $binary -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
                 }
                 if ($process.ExitCode -ne 0) { throw "$label failed for $fixture" }
-      $samplesByBinary[$label].Add($elapsed.TotalMilliseconds)
+                $hash = (Get-FileHash -Algorithm SHA256 $output).Hash
+                if ($hash -ne $hashes[$label]) { throw "$label output changed between runs for $fixture" }
+                $samplesByBinary[$label].Add($elapsed.TotalMilliseconds)
               }
-  }
-  foreach ($label in @('base', 'candidate')) {
-    $samples = $samplesByBinary[$label]
+            }
+            foreach ($label in @('base', 'candidate')) {
+              $samples = $samplesByBinary[$label]
               $sorted = @($samples | Sort-Object)
               $median = ($sorted[3] + $sorted[4]) / 2
               $fixtureRuns.Add([pscustomobject]@{ binary = $label; median_ms = [math]::Round($median, 2); samples_ms = @($samples) })
