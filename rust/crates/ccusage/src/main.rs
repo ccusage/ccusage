@@ -22,10 +22,7 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-#[cfg(all(
-    feature = "allocation-profile",
-    target_os = "windows"
-))]
+#[cfg(all(feature = "allocation-profile", target_os = "windows"))]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> =
     &stats_alloc::INSTRUMENTED_SYSTEM;
