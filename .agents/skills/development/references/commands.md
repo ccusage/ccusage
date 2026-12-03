@@ -30,7 +30,7 @@ with `minimumReleaseAge` in `pnpm-workspace.yaml`.
 
 ## Validation
 
-Edit `nix/git-hooks.nix` to change Git hooks.
+Edit `nix/repo-hooks.nix` to change Git hooks.
 
 Let Git hooks and CI run the checks they enforce; do not repeat them manually
 as a routine prerequisite to committing or pushing. Choose focused local checks

@@ -40,4 +40,4 @@ Formatter-only changes are `chore: format`, or `chore(<scope>): format` when the
 
 Changes reach `main` through a PR, so commit on a feature branch; `references/push.md` has the branch and upstream checks.
 
-Push once every commit is in place and let the hooks in `nix/git-hooks.nix` run — treefmt and gitleaks on commit; treefmt, gitleaks, oxlint, `clippy -D warnings`, node test, and cargo test on push. Their failures are part of normal validation, so fix them in a new small commit.
+Push once every commit is in place and let the hooks in `nix/repo-hooks.nix` run — treefmt and gitleaks on commit; treefmt, gitleaks, oxlint, `clippy -D warnings`, node test, and cargo test on push. Their failures are part of normal validation, so fix them in a new small commit.
