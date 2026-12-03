@@ -2,14 +2,14 @@ name: Windows allocation profile
 
 on:
   push:
-    branches: [perf]
+    branches: ['perf/**']
   pull_request:
 
 permissions: {}
 
 defaults:
   run:
-    shell: pwsh
+    shell: bash
 
 jobs:
   profile:
@@ -24,45 +24,34 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: lts/*
-      - name: Build Windows binary
-        uses: ./.github/actions/build-windows-native-package
-        with:
-          arch: x64
-          binary: rust/target/release/ccusage.exe
-          save-cargo-cache: 'false'
+      - name: Install pinned Rust toolchain
+        run: |
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+      - name: Build allocation profiling binary
+        run: cargo build --manifest-path rust/Cargo.toml --release --locked --bin ccusage --features allocation-profile,fetch-litellm-pricing
       - name: Generate representative fixture
-        shell: bash
         run: |
           node apps/ccusage/scripts/generate-large-fixture.ts \
             --output-dir "$RUNNER_TEMP/ccusage-fixture" \
             --codex-output-dir "$RUNNER_TEMP/ccusage-codex-fixture" \
             --size-mib 64 --codex-size-mib 64
-      - name: Capture Windows heap allocation stacks
+      - name: Run Windows E2E and record allocator counters
         env:
-          FIXTURE: ${{ runner.temp }}\ccusage-fixture
-          CODEX_FIXTURE: ${{ runner.temp }}\ccusage-codex-fixture
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture
+          CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture
+          CCUSAGE_TELEMETRY_DISABLED: '1'
+          CCUSAGE_ALLOCATION_PROFILE: ${{ runner.temp }}\allocation-profile.json
         run: |
-          $binary = Join-Path $env:GITHUB_WORKSPACE 'rust/target/release/ccusage.exe'
-          $trace = Join-Path $env:RUNNER_TEMP 'ccusage-heap.etl'
-          $env:CLAUDE_CONFIG_DIR = $env:FIXTURE
-          $env:CODEX_HOME = $env:CODEX_FIXTURE
-          $env:CCUSAGE_TELEMETRY_DISABLED = '1'
-          wpr.exe -start Heap -filemode
-          try {
-            & $binary --help | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'ccusage --help failed' }
-            & $binary daily --json --offline | Out-File -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'daily.json')
-            if ($LASTEXITCODE -ne 0) { throw 'ccusage daily failed' }
-          } finally {
-            wpr.exe -stop $trace 'ccusage Windows heap allocation profile'
-          }
-          if (!(Test-Path $trace)) { throw 'WPR did not produce a heap trace' }
+          ./rust/target/release/ccusage.exe daily --json --offline > "$RUNNER_TEMP/daily.json"
+          test -s "$RUNNER_TEMP/allocation-profile.json"
+          cat "$RUNNER_TEMP/allocation-profile.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: windows-heap-profile
+          name: windows-allocation-profile
           path: |
-            ${{ runner.temp }}/ccusage-heap.etl
+            ${{ runner.temp }}/allocation-profile.json
             ${{ runner.temp }}/daily.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7

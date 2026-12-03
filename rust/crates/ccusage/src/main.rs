@@ -1,4 +1,6 @@
 mod adapter;
+#[cfg(feature = "allocation-profile")]
+mod allocation_profile;
 mod cli;
 mod http;
 mod telemetry;
@@ -8,9 +10,17 @@ use std::process::ExitCode;
 use ccusage_cli::Command;
 use ccusage_core::{Result, pricing};
 
-#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "musl")))]
+#[cfg(all(
+    not(feature = "allocation-profile"),
+    any(target_os = "macos", all(target_os = "linux", target_env = "musl"))
+))]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(all(feature = "allocation-profile", target_os = "windows"))]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> =
+    &stats_alloc::INSTRUMENTED_SYSTEM;
 
 fn install_embedded_snapshots() {
     pricing::set_embedded_snapshots(pricing::EmbeddedSnapshots {
@@ -33,6 +43,8 @@ fn main() -> Result<ExitCode> {
         Err(status) => return Ok(status),
     };
     telemetry::start(Some(&command));
+    #[cfg(feature = "allocation-profile")]
+    let allocation_start = allocation_profile::snapshot();
     let result = match command {
         Command::All(args) => adapter::all::run(args),
         Command::Claude { report, project } => {
@@ -42,6 +54,8 @@ fn main() -> Result<ExitCode> {
         Command::Agent(agent, args) => adapter::all::runner(agent, args),
         Command::Telemetry(action) => telemetry::run(action),
     };
+    #[cfg(feature = "allocation-profile")]
+    allocation_profile::write_delta(allocation_start);
     result?;
     Ok(ExitCode::SUCCESS)
 }
