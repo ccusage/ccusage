@@ -14,6 +14,14 @@ use ccusage_core::{Result, pricing};
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// Keep all-features builds valid; allocation-profile selects its system wrapper instead.
+#[cfg(all(
+    target_os = "windows",
+    feature = "windows-mimalloc-profile",
+    feature = "allocation-profile"
+))]
+const _: Option<mimalloc::MiMalloc> = None;
+
 #[cfg(all(
     target_os = "windows",
     feature = "windows-mimalloc-profile",
