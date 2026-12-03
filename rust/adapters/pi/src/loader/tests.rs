@@ -273,35 +273,6 @@ fn omp_user_line(id: &str, parent_id: Option<&str>, timestamp: &str) -> String {
     line.to_string()
 }
 
-fn omp_assistant_line(
-    id: &str,
-    parent_id: Option<&str>,
-    timestamp: &str,
-    input: u64,
-    output: u64,
-    cache_read: u64,
-    cache_write: u64,
-) -> String {
-    let mut line = json!({
-        "type": "message",
-        "id": id,
-        "timestamp": timestamp,
-        "message": {
-            "role": "assistant",
-            "model": "gpt-5",
-            "usage": {
-                "input": input,
-                "output": output,
-                "cacheRead": cache_read,
-                "cacheWrite": cache_write,
-                "totalTokens": input + output + cache_read + cache_write,
-            },
-        },
-    });
-    line["parentId"] = parent_id.map_or(serde_json::Value::Null, |parent_id| json!(parent_id));
-    line.to_string()
-}
-
 #[test]
 fn skips_omp_fork_copies_when_a_title_line_precedes_the_header_and_the_parent_is_a_session_id() {
     let fixture = Fixture::new();
@@ -312,15 +283,7 @@ fn skips_omp_fork_copies_when_a_title_line_precedes_the_header_and_the_parent_is
             omp_title_line(),
             omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
             omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
-            omp_assistant_line(
-                "a1",
-                Some("u1"),
-                "2026-01-01T10:00:05.000Z",
-                1000,
-                100,
-                0,
-                0,
-            ),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
         ]
         .join("\n"),
     );
@@ -330,25 +293,9 @@ fn skips_omp_fork_copies_when_a_title_line_precedes_the_header_and_the_parent_is
             omp_title_line(),
             omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
             omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
-            omp_assistant_line(
-                "a1",
-                Some("u1"),
-                "2026-01-01T10:00:05.000Z",
-                1000,
-                100,
-                0,
-                0,
-            ),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
             omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
-            omp_assistant_line(
-                "b1",
-                Some("u2"),
-                "2026-01-01T11:00:05.000Z",
-                200,
-                100,
-                1100,
-                0,
-            ),
+            linked_usage_line("b1", Some("u2"), "2026-01-01T11:00:05.000Z", 200),
         ]
         .join("\n"),
     );
@@ -358,35 +305,11 @@ fn skips_omp_fork_copies_when_a_title_line_precedes_the_header_and_the_parent_is
             omp_title_line(),
             omp_session_line("chain", "2026-01-01T12:00:00.000Z", Some("fork")),
             omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
-            omp_assistant_line(
-                "a1",
-                Some("u1"),
-                "2026-01-01T10:00:05.000Z",
-                1000,
-                100,
-                0,
-                0,
-            ),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
             omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
-            omp_assistant_line(
-                "b1",
-                Some("u2"),
-                "2026-01-01T11:00:05.000Z",
-                200,
-                100,
-                1100,
-                0,
-            ),
+            linked_usage_line("b1", Some("u2"), "2026-01-01T11:00:05.000Z", 200),
             omp_user_line("u3", Some("b1"), "2026-01-01T12:00:01.000Z"),
-            omp_assistant_line(
-                "c1",
-                Some("u3"),
-                "2026-01-01T12:00:05.000Z",
-                300,
-                100,
-                1200,
-                0,
-            ),
+            linked_usage_line("c1", Some("u3"), "2026-01-01T12:00:05.000Z", 300),
         ]
         .join("\n"),
     );
@@ -396,25 +319,9 @@ fn skips_omp_fork_copies_when_a_title_line_precedes_the_header_and_the_parent_is
         [
             omp_session_line("header-first", "2026-01-01T13:00:00.000Z", Some("parent")),
             omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
-            omp_assistant_line(
-                "a1",
-                Some("u1"),
-                "2026-01-01T10:00:05.000Z",
-                1000,
-                100,
-                0,
-                0,
-            ),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
             omp_user_line("u4", Some("a1"), "2026-01-01T13:00:01.000Z"),
-            omp_assistant_line(
-                "d1",
-                Some("u4"),
-                "2026-01-01T13:00:05.000Z",
-                400,
-                100,
-                1300,
-                0,
-            ),
+            linked_usage_line("d1", Some("u4"), "2026-01-01T13:00:05.000Z", 400),
         ]
         .join("\n"),
     );
@@ -457,15 +364,7 @@ fn fails_open_when_two_sessions_share_the_parent_session_id() {
             omp_title_line(),
             omp_session_line("shared", "2026-01-01T09:00:00.000Z", None),
             omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
-            omp_assistant_line(
-                "a1",
-                Some("u1"),
-                "2026-01-01T10:00:05.000Z",
-                1000,
-                100,
-                0,
-                0,
-            ),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
         ]
         .join("\n"),
     );
@@ -475,15 +374,7 @@ fn fails_open_when_two_sessions_share_the_parent_session_id() {
             omp_title_line(),
             omp_session_line("shared", "2026-01-01T10:00:00.000Z", None),
             omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
-            omp_assistant_line(
-                "a1",
-                Some("u1"),
-                "2026-01-01T10:00:05.000Z",
-                1000,
-                100,
-                0,
-                0,
-            ),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
         ]
         .join("\n"),
     );
@@ -493,25 +384,9 @@ fn fails_open_when_two_sessions_share_the_parent_session_id() {
             omp_title_line(),
             omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("shared")),
             omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
-            omp_assistant_line(
-                "a1",
-                Some("u1"),
-                "2026-01-01T10:00:05.000Z",
-                1000,
-                100,
-                0,
-                0,
-            ),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
             omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
-            omp_assistant_line(
-                "b1",
-                Some("u2"),
-                "2026-01-01T11:00:05.000Z",
-                200,
-                100,
-                1100,
-                0,
-            ),
+            linked_usage_line("b1", Some("u2"), "2026-01-01T11:00:05.000Z", 200),
         ]
         .join("\n"),
     );
