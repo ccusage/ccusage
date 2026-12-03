@@ -38,8 +38,8 @@ jobs:
             --size-mib 64 --codex-size-mib 64
       - name: Run Windows E2E and record allocator counters
         env:
-          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture\claude
-          CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture\codex
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture
+          CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture
           CCUSAGE_TELEMETRY_DISABLED: '1'
           CCUSAGE_ALLOCATION_PROFILE: ${{ runner.temp }}\allocation-profile.json
         run: |
@@ -49,8 +49,8 @@ jobs:
       - name: Capture Windows file and disk I/O events
         shell: pwsh
         env:
-          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture\claude
-          CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture\codex
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture
+          CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture
           CCUSAGE_TELEMETRY_DISABLED: '1'
         run: |
           $trace = Join-Path $env:RUNNER_TEMP 'ccusage-io.etl'

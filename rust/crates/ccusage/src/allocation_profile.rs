@@ -1,4 +1,4 @@
-//! Process-wide allocation counters for opt-in performance profiling builds.
+// Process-wide allocation counters for opt-in performance profiling builds.
 
 use std::io::Write;
 
