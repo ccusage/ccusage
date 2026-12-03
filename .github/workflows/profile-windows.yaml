@@ -51,7 +51,7 @@ jobs:
           CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-profile" cargo build \
             --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
             --features allocation-profile,fetch-litellm-pricing \
-            --config profile.release.debug=1 --config profile.release.strip=none
+            --config profile.release.debug=1 --config 'profile.release.strip="none"'
           cp "$RUNNER_TEMP/cargo-target-profile/release/ccusage.exe" "$RUNNER_TEMP/ccusage-profile.exe"
           cp "$RUNNER_TEMP/cargo-target-profile/release/ccusage.pdb" "$RUNNER_TEMP/ccusage-profile.pdb"
       - name: Generate representative and many-small-files fixtures
