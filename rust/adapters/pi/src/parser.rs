@@ -212,19 +212,27 @@ impl PiSessionData {
             return None;
         }
 
-        match &self.replay_usage_path {
-            PiReplayUsagePath::Linear => Some(matching_replay_prefix(
-                child.usage.iter().map(|usage| &usage.signature),
+        let child_usage = || child.usage.iter().map(|usage| &usage.signature);
+        let linear_prefix = || {
+            matching_replay_prefix(
+                child_usage(),
                 child.inherited_usage,
                 self.usage.iter().map(|usage| &usage.signature),
                 fork_timestamp,
-            )),
-            PiReplayUsagePath::Active(indices) => Some(matching_replay_prefix(
-                child.usage.iter().map(|usage| &usage.signature),
-                child.inherited_usage,
-                indices.iter().map(|&index| &self.usage[index].signature),
-                fork_timestamp,
-            )),
+            )
+        };
+        match &self.replay_usage_path {
+            PiReplayUsagePath::Linear => Some(linear_prefix()),
+            // NOTE(2026-12-03, omp 19.4.1, #2629): omp forks copy the whole parent file in order, abandoned branches included, while pi forks copy only the active branch. Both matches require every copied record in order, so the longer one is the copied prefix.
+            PiReplayUsagePath::Active(indices) => Some(
+                matching_replay_prefix(
+                    child_usage(),
+                    child.inherited_usage,
+                    indices.iter().map(|&index| &self.usage[index].signature),
+                    fork_timestamp,
+                )
+                .max(linear_prefix()),
+            ),
             PiReplayUsagePath::Invalid => None,
         }
     }

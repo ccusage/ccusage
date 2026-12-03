@@ -625,6 +625,125 @@ fn keeps_zero_cost_fork_copies_without_a_valid_tan_marker() {
     }
 }
 
+fn branched_omp_parent_entries(paid: bool) -> Vec<String> {
+    let cost = |paid_cost: f64| Some(if paid { paid_cost } else { 0.0 });
+    vec![
+        omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+        linked_usage_line_with_cost(
+            "a1",
+            Some("u1"),
+            "2026-01-01T10:00:05.000Z",
+            1000,
+            cost(0.5),
+        ),
+        omp_user_line("u2", Some("a1"), "2026-01-01T10:01:01.000Z"),
+        linked_usage_line_with_cost(
+            "a2",
+            Some("u2"),
+            "2026-01-01T10:01:05.000Z",
+            2000,
+            cost(0.2),
+        ),
+        omp_user_line("u3", Some("a1"), "2026-01-01T10:02:01.000Z"),
+        linked_usage_line_with_cost(
+            "a3",
+            Some("u3"),
+            "2026-01-01T10:02:05.000Z",
+            3000,
+            cost(0.3),
+        ),
+    ]
+}
+
+fn full_copy_omp_fork_lines(
+    header: serde_json::Value,
+    paid: bool,
+    own_turn: (&str, u64),
+) -> String {
+    let (timestamp, input) = own_turn;
+    let mut lines = vec![omp_title_line(), header.to_string()];
+    lines.extend(branched_omp_parent_entries(paid));
+    if !paid {
+        lines.push(tan_fork_boundary_line(
+            "t1",
+            "a3",
+            "2026-01-01T11:00:00.000Z",
+        ));
+    }
+    lines.extend([
+        omp_user_line("u4", Some(if paid { "a3" } else { "t1" }), timestamp),
+        linked_usage_line_with_cost("b1", Some("u4"), timestamp, input, Some(0.25)),
+    ]);
+    lines.join("\n")
+}
+
+#[test]
+fn skips_full_omp_fork_copies_of_a_parent_with_an_abandoned_branch() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+        ]
+        .into_iter()
+        .chain(branched_omp_parent_entries(true))
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--other--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        full_copy_omp_fork_lines(
+            omp_session_value("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+            true,
+            ("2026-01-01T11:00:05.000Z", 400),
+        ),
+    );
+    let mut marked = omp_session_value("marked", "2026-01-01T11:00:00.000Z", Some("parent"));
+    marked["inheritedThroughEntryId"] = json!("a3");
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent/marked.jsonl",
+        full_copy_omp_fork_lines(marked, false, ("2026-01-01T12:00:05.000Z", 500)),
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent/legacy.jsonl",
+        full_copy_omp_fork_lines(
+            omp_session_value("legacy", "2026-01-01T11:00:00.000Z", Some("parent")),
+            false,
+            ("2026-01-01T13:00:05.000Z", 600),
+        ),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        for single_thread in [true, false] {
+            let shared = SharedArgs {
+                mode,
+                single_thread,
+                ..SharedArgs::default()
+            };
+            let stores = [
+                ("pi", load_default(&shared, store.clone(), None)),
+                ("omp", load_store(&shared, vec![store.clone()])),
+            ];
+            for (store_name, entries) in stores {
+                assert_eq!(
+                    sessions_and_inputs(&entries),
+                    [
+                        ("fork", 400),
+                        ("legacy", 600),
+                        ("marked", 500),
+                        ("parent", 1000),
+                        ("parent", 2000),
+                        ("parent", 3000),
+                    ],
+                    "store={store_name} mode={mode:?} single_thread={single_thread}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn skips_the_copied_active_parent_branch_after_an_abandoned_sibling() {
     let fixture = Fixture::new();
