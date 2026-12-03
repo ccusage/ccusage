@@ -38,14 +38,31 @@ jobs:
             --size-mib 64 --codex-size-mib 64
       - name: Run Windows E2E and record allocator counters
         env:
-          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture
-          CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture\claude
+          CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture\codex
           CCUSAGE_TELEMETRY_DISABLED: '1'
           CCUSAGE_ALLOCATION_PROFILE: ${{ runner.temp }}\allocation-profile.json
         run: |
           ./rust/target/release/ccusage.exe daily --json --offline > "$RUNNER_TEMP/daily.json"
           test -s "$RUNNER_TEMP/allocation-profile.json"
           cat "$RUNNER_TEMP/allocation-profile.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Capture Windows file and disk I/O events
+        shell: pwsh
+        env:
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture\claude
+          CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture\codex
+          CCUSAGE_TELEMETRY_DISABLED: '1'
+        run: |
+          $trace = Join-Path $env:RUNNER_TEMP 'ccusage-io.etl'
+          $env:CCUSAGE_ALLOCATION_PROFILE = Join-Path $env:RUNNER_TEMP 'io-allocation-profile.json'
+          wpr.exe -start GeneralProfile -filemode
+          try {
+            ./rust/target/release/ccusage.exe daily --json --offline > "$RUNNER_TEMP/daily-io.json"
+            if ($LASTEXITCODE -ne 0) { throw 'ccusage I/O profile run failed' }
+          } finally {
+            wpr.exe -stop $trace 'ccusage file and disk I/O profile'
+          }
+          if (!(Test-Path $trace)) { throw 'WPR did not produce the I/O trace' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -53,5 +70,8 @@ jobs:
           path: |
             ${{ runner.temp }}/allocation-profile.json
             ${{ runner.temp }}/daily.json
+            ${{ runner.temp }}/ccusage-io.etl
+            ${{ runner.temp }}/daily-io.json
+            ${{ runner.temp }}/io-allocation-profile.json
           if-no-files-found: error
           retention-days: 7
