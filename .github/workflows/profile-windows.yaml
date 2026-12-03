@@ -14,12 +14,13 @@ defaults:
 jobs:
   profile:
     runs-on: blacksmith-32vcpu-windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 180
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -28,24 +29,103 @@ jobs:
         run: |
           channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
           rustup toolchain install "$channel" --profile minimal --no-self-update
-      - name: Build allocation profiling binary
-        run: cargo build --manifest-path rust/Cargo.toml --release --locked --bin ccusage --features allocation-profile,fetch-litellm-pricing
-      - name: Generate representative fixture
+      - name: Build base, candidate, and allocation profiling binaries
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/ccusage-base" "$BASE_SHA"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target" cargo build \
+            --manifest-path "$RUNNER_TEMP/ccusage-base/rust/Cargo.toml" \
+            --release --locked --bin ccusage --features fetch-litellm-pricing
+          cp "$RUNNER_TEMP/cargo-target/release/ccusage.exe" "$RUNNER_TEMP/ccusage-base.exe"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target" cargo build \
+            --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
+            --features fetch-litellm-pricing
+          cp "$RUNNER_TEMP/cargo-target/release/ccusage.exe" "$RUNNER_TEMP/ccusage-candidate.exe"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-profile" cargo build \
+            --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
+            --features allocation-profile,fetch-litellm-pricing
+          cp "$RUNNER_TEMP/cargo-target-profile/release/ccusage.exe" "$RUNNER_TEMP/ccusage-profile.exe"
+      - name: Generate representative and many-small-files fixtures
         run: |
           node apps/ccusage/scripts/generate-large-fixture.ts \
             --output-dir "$RUNNER_TEMP/ccusage-fixture" \
             --codex-output-dir "$RUNNER_TEMP/ccusage-codex-fixture" \
-            --size-mib 64 --codex-size-mib 64
-      - name: Run Windows E2E and record allocator counters
+            --size-mib 256 --codex-size-mib 256
+          node apps/ccusage/scripts/generate-large-fixture.ts \
+            --output-dir "$RUNNER_TEMP/ccusage-many-files" \
+            --claude-shape many-small-files --size-mib 64
+      - name: Compare base and candidate runtime on warm fixtures
+        shell: pwsh
+        env:
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture
+          CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture
+          CCUSAGE_TELEMETRY_DISABLED: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:RUNNER_TEMP 'ccusage-base.exe'
+          $candidate = Join-Path $env:RUNNER_TEMP 'ccusage-candidate.exe'
+          $runs = [System.Collections.Generic.List[object]]::new()
+          foreach ($fixture in @('mixed', 'many-files')) {
+            if ($fixture -eq 'many-files') {
+              $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'ccusage-many-files'
+              $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty-codex'
+              New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
+              $arguments = @('claude', 'daily', '--json', '--offline')
+            } else {
+              $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'ccusage-fixture'
+              $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'ccusage-codex-fixture'
+              $arguments = @('daily', '--json', '--offline')
+            }
+            $fixtureRuns = [System.Collections.Generic.List[object]]::new()
+            $hashes = @{}
+            foreach ($label in @('base', 'candidate')) {
+              $binary = if ($label -eq 'base') { $base } else { $candidate }
+              $output = Join-Path $env:RUNNER_TEMP "$fixture-$label.json"
+              $null = Start-Process -FilePath $binary -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
+              $hashes[$label] = (Get-FileHash -Algorithm SHA256 $output).Hash
+            }
+            if ($hashes.base -ne $hashes.candidate) { throw "Output changed for fixture $fixture" }
+  $samplesByBinary = @{
+    base = [System.Collections.Generic.List[double]]::new()
+    candidate = [System.Collections.Generic.List[double]]::new()
+  }
+  for ($i = 0; $i -lt 8; $i++) {
+    $order = if ($i % 2 -eq 0) { @('base', 'candidate') } else { @('candidate', 'base') }
+    foreach ($label in $order) {
+      $binary = if ($label -eq 'base') { $base } else { $candidate }
+                $output = Join-Path $env:RUNNER_TEMP "$fixture-$label-$i.json"
+                $elapsed = Measure-Command {
+                  $process = Start-Process -FilePath $binary -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
+                }
+                if ($process.ExitCode -ne 0) { throw "$label failed for $fixture" }
+      $samplesByBinary[$label].Add($elapsed.TotalMilliseconds)
+              }
+  }
+  foreach ($label in @('base', 'candidate')) {
+    $samples = $samplesByBinary[$label]
+              $sorted = @($samples | Sort-Object)
+              $median = ($sorted[3] + $sorted[4]) / 2
+              $fixtureRuns.Add([pscustomobject]@{ binary = $label; median_ms = [math]::Round($median, 2); samples_ms = @($samples) })
+            }
+            $runs.Add([pscustomobject]@{ fixture = $fixture; results = @($fixtureRuns) })
+          }
+          $runs | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'runtime-comparison.json')
+          Get-Content (Join-Path $env:RUNNER_TEMP 'runtime-comparison.json') | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Record allocation counts on representative fixture
+        shell: pwsh
         env:
           CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture
           CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture
           CCUSAGE_TELEMETRY_DISABLED: '1'
           CCUSAGE_ALLOCATION_PROFILE: ${{ runner.temp }}\allocation-profile.json
         run: |
-          ./rust/target/release/ccusage.exe daily --json --offline > "$RUNNER_TEMP/daily.json"
-          test -s "$RUNNER_TEMP/allocation-profile.json"
-          cat "$RUNNER_TEMP/allocation-profile.json" >> "$GITHUB_STEP_SUMMARY"
+          $binary = Join-Path $env:RUNNER_TEMP 'ccusage-profile.exe'
+          & $binary daily --json --offline | Out-File -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'profiled-report.json')
+          if ($LASTEXITCODE -ne 0) { throw 'allocation profile run failed' }
+          if (!(Test-Path $env:CCUSAGE_ALLOCATION_PROFILE)) { throw 'allocation counters were not written' }
+          Get-Content $env:CCUSAGE_ALLOCATION_PROFILE | Add-Content $env:GITHUB_STEP_SUMMARY
       - name: Capture Windows file and disk I/O events
         shell: pwsh
         env:
@@ -54,10 +134,9 @@ jobs:
           CCUSAGE_TELEMETRY_DISABLED: '1'
         run: |
           $trace = Join-Path $env:RUNNER_TEMP 'ccusage-io.etl'
-          $env:CCUSAGE_ALLOCATION_PROFILE = Join-Path $env:RUNNER_TEMP 'io-allocation-profile.json'
           wpr.exe -start GeneralProfile -filemode
           try {
-            ./rust/target/release/ccusage.exe daily --json --offline > "$RUNNER_TEMP/daily-io.json"
+            & (Join-Path $env:RUNNER_TEMP 'ccusage-candidate.exe') daily --json --offline | Out-File -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'daily-io.json')
             if ($LASTEXITCODE -ne 0) { throw 'ccusage I/O profile run failed' }
           } finally {
             wpr.exe -stop $trace 'ccusage file and disk I/O profile'
@@ -66,12 +145,12 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: windows-allocation-profile
+          name: windows-performance-profile
           path: |
+            ${{ runner.temp }}/runtime-comparison.json
             ${{ runner.temp }}/allocation-profile.json
-            ${{ runner.temp }}/daily.json
+            ${{ runner.temp }}/profiled-report.json
             ${{ runner.temp }}/ccusage-io.etl
             ${{ runner.temp }}/daily-io.json
-            ${{ runner.temp }}/io-allocation-profile.json
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 7
