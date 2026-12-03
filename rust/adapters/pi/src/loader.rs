@@ -90,9 +90,13 @@ struct PiReplayPlan {
 
 impl PiReplayPlan {
     fn new(files: &[PathBuf], loaded: &[Option<parser::PiSessionData>]) -> Self {
+        let normalized_files = files
+            .iter()
+            .map(|file| normalize_path(file))
+            .collect::<Vec<_>>();
         let mut files_by_path = HashMap::new();
-        for (index, file) in files.iter().enumerate() {
-            files_by_path.entry(normalize_path(file)).or_insert(index);
+        for (index, file) in normalized_files.iter().enumerate() {
+            files_by_path.entry(file.clone()).or_insert(index);
         }
         // NOTE(2026-12-03, #2629): omp names a fork's parent by session ID rather than file path, so index headers by ID and keep the ones that identify a single file.
         let mut files_by_session_id = HashMap::new();
@@ -104,10 +108,15 @@ impl PiReplayPlan {
             else {
                 continue;
             };
+            let file_index = files_by_path[&normalized_files[index]];
             files_by_session_id
                 .entry(session_id)
-                .and_modify(|parent_index| *parent_index = None)
-                .or_insert(Some(index));
+                .and_modify(|parent_index| {
+                    if *parent_index != Some(file_index) {
+                        *parent_index = None;
+                    }
+                })
+                .or_insert(Some(file_index));
         }
 
         let mut invalid_lineage = HashSet::new();

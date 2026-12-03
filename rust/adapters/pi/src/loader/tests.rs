@@ -408,6 +408,48 @@ fn fails_open_when_two_sessions_share_the_parent_session_id() {
 }
 
 #[test]
+fn resolves_a_parent_session_id_when_overlapping_roots_discover_the_parent_twice() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--other--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
+            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+            linked_usage_line("b1", Some("u2"), "2026-01-01T11:00:05.000Z", 200),
+        ]
+        .join("\n"),
+    );
+
+    let entries = load_store(
+        &SharedArgs::default(),
+        vec![store.clone(), store.join("--work--")],
+    );
+
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.session_id.as_ref() == "fork")
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [200]
+    );
+}
+
+#[test]
 fn skips_the_copied_active_parent_branch_after_an_abandoned_sibling() {
     let fixture = Fixture::new();
     let parent = fixture.write_file(
