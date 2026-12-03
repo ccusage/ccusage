@@ -62,7 +62,7 @@ impl ZstdLines {
     }
 
     /// Builds a reader using metadata already fetched from the same open file.
-    #[cfg(feature = "windows-file-metadata-profile")]
+    #[cfg(all(feature = "windows-file-metadata-profile", target_os = "windows"))]
     pub fn new_with_metadata(
         file: File,
         capacity: usize,
