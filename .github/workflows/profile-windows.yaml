@@ -171,9 +171,16 @@ jobs:
             $diagnostics = Join-Path $env:RUNNER_TEMP 'xperf-heap-command.txt'
             & $xperf.Source -i $trace -symbols -o $summary -a heap -pid $process.Id -stacks st *> $diagnostics
             $xperfExitCode = $LASTEXITCODE
-            "xperf heap exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
+            "xperf heap stacks exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
             if (Test-Path $diagnostics) { Get-Content $diagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
             if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+            $totals = Join-Path $env:RUNNER_TEMP 'xperf-heap-totals.txt'
+            $totalsDiagnostics = Join-Path $env:RUNNER_TEMP 'xperf-heap-totals-command.txt'
+            & $xperf.Source -i $trace -symbols -o $totals -a heap -pid $process.Id -totals *> $totalsDiagnostics
+            $xperfExitCode = $LASTEXITCODE
+            "xperf heap totals exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
+            if (Test-Path $totalsDiagnostics) { Get-Content $totalsDiagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
+            if (Test-Path $totals) { Get-Content $totals | Add-Content $env:GITHUB_STEP_SUMMARY }
             $global:LASTEXITCODE = 0
           }
       - name: Capture Windows file and disk I/O events
@@ -184,10 +191,13 @@ jobs:
           CCUSAGE_TELEMETRY_DISABLED: '1'
         run: |
           $trace = Join-Path $env:RUNNER_TEMP 'ccusage-io.etl'
+          $report = Join-Path $env:RUNNER_TEMP 'daily-io.json'
+          $binary = Join-Path $env:RUNNER_TEMP 'ccusage-candidate.exe'
+          $process = $null
           wpr.exe -start GeneralProfile -filemode
           try {
-            & (Join-Path $env:RUNNER_TEMP 'ccusage-candidate.exe') daily --json --offline | Out-File -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'daily-io.json')
-            if ($LASTEXITCODE -ne 0) { throw 'ccusage I/O profile run failed' }
+            $process = Start-Process -FilePath $binary -ArgumentList @('daily', '--json', '--offline') -Wait -PassThru -RedirectStandardOutput $report
+            if ($process.ExitCode -ne 0) { throw 'ccusage I/O profile run failed' }
           } finally {
             wpr.exe -stop $trace 'ccusage file and disk I/O profile'
           }
@@ -201,8 +211,8 @@ jobs:
             & $xperf.Source -help stack *> $stackHelp
             $global:LASTEXITCODE = 0
             foreach ($profile in @(
-              @{ action = 'profile'; name = 'cpu' },
-              @{ action = 'stack'; name = 'stack' },
+              @{ action = 'profile'; name = 'cpu'; option = '-detail' },
+              @{ action = 'stack'; name = 'stack'; option = '-butterfly'; pid = $process.Id },
               @{ action = 'diskio'; name = 'diskio'; option = '-summary' },
               @{ action = 'filename'; name = 'filename' }
             )) {
@@ -210,6 +220,7 @@ jobs:
               $diagnostics = Join-Path $env:RUNNER_TEMP "xperf-$($profile.name)-command.txt"
               $arguments = @('-i', $trace, '-symbols', '-o', $summary, '-a', $profile.action)
               if ($profile.option) { $arguments += $profile.option }
+              if ($profile.pid) { $arguments += @('-pid', [string]$profile.pid) }
               & $xperf.Source @arguments *> $diagnostics
               $xperfExitCode = $LASTEXITCODE
               "xperf $($profile.name) exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
