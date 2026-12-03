@@ -81,6 +81,10 @@ jobs:
             --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
             --features windows-io-oversubscribe-profile,fetch-litellm-pricing
           cp "$RUNNER_TEMP/cargo-target-mimalloc/release/ccusage.exe" "$RUNNER_TEMP/ccusage-io-oversubscribe.exe"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-mimalloc" cargo build \
+            --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
+            --features windows-since-metadata-prune-profile,fetch-litellm-pricing
+          cp "$RUNNER_TEMP/cargo-target-mimalloc/release/ccusage.exe" "$RUNNER_TEMP/ccusage-since-prune.exe"
       - name: Generate representative and many-small-files fixtures
         run: |
           node apps/ccusage/scripts/generate-large-fixture.ts \
@@ -558,6 +562,60 @@ jobs:
           }
           @([pscustomobject]@{ fixture = 'many-files-defender'; results = @($results) }) | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'defender-comparison.json')
           Get-Content (Join-Path $env:RUNNER_TEMP 'defender-comparison.json') | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Compare --since pruning under Defender real-time scanning
+        shell: pwsh
+        env:
+          CCUSAGE_TELEMETRY_DISABLED: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $status = Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, OnAccessProtectionEnabled
+          Write-Host "Defender: $($status | ConvertTo-Json -Compress)"
+          $variants = [ordered]@{
+            base = Join-Path $env:RUNNER_TEMP 'ccusage-base.exe'
+            since_prune = Join-Path $env:RUNNER_TEMP 'ccusage-since-prune.exe'
+          }
+          $arguments = @('claude', 'daily', '--json', '--offline', '--since', '2026-09-22')
+          $source = Join-Path $env:RUNNER_TEMP 'ccusage-many-files'
+          Write-Host "Fixture files: $((Get-ChildItem -Recurse -File $source).Count)"
+          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty-codex'
+          New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
+          $samples = @{}
+          foreach ($label in $variants.Keys) {
+            $samples["$label-cold"] = [System.Collections.Generic.List[double]]::new()
+            $samples["$label-warm"] = [System.Collections.Generic.List[double]]::new()
+          }
+          $expectedHash = $null
+          $labels = @($variants.Keys)
+          for ($i = 0; $i -lt 6; $i++) {
+            $order = if ($i % 2 -eq 0) { $labels } else { $labels[($labels.Count - 1)..0] }
+            foreach ($label in $order) {
+              $copy = Join-Path $env:RUNNER_TEMP "since-$label-$i"
+              Copy-Item -Recurse -Path $source -Destination $copy
+              Get-ChildItem -Recurse -File $copy | ForEach-Object { $_.CreationTime = $_.LastWriteTime }
+              $env:CLAUDE_CONFIG_DIR = $copy
+              foreach ($phase in @('cold', 'warm')) {
+                $output = Join-Path $env:RUNNER_TEMP "since-$label-$i-$phase.json"
+                $elapsed = Measure-Command {
+                  $process = Start-Process -FilePath $variants[$label] -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
+                }
+                if ($process.ExitCode -ne 0) { throw "$label $phase failed" }
+                $hash = (Get-FileHash -Algorithm SHA256 $output).Hash
+                if ($null -eq $expectedHash) {
+                  $expectedHash = $hash
+                  Copy-Item $output (Join-Path $env:RUNNER_TEMP 'since-report.json')
+                }
+                if ($hash -ne $expectedHash) { throw "$label $phase output differs from the first run" }
+                $samples["$label-$phase"].Add($elapsed.TotalMilliseconds)
+              }
+              Remove-Item -Recurse -Force $copy
+            }
+          }
+          $results = foreach ($key in $samples.Keys) {
+            $sorted = @($samples[$key] | Sort-Object)
+            [pscustomobject]@{ binary = $key; median_ms = [math]::Round(($sorted[2] + $sorted[3]) / 2, 2); samples_ms = @($samples[$key]) }
+          }
+          @([pscustomobject]@{ fixture = 'many-files-since-defender'; results = @($results) }) | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'since-comparison.json')
+          Get-Content (Join-Path $env:RUNNER_TEMP 'since-comparison.json')
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -570,6 +628,8 @@ jobs:
             ${{ runner.temp }}/zstd-metadata-comparison.json
             ${{ runner.temp }}/worker-comparison.json
             ${{ runner.temp }}/defender-comparison.json
+            ${{ runner.temp }}/since-comparison.json
+            ${{ runner.temp }}/since-report.json
             ${{ runner.temp }}/allocation-profile.json
             ${{ runner.temp }}/profiled-report.json
             ${{ runner.temp }}/ccusage-io.etl

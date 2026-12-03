@@ -348,6 +348,9 @@ impl StaleProbe {
 
     // NOTE(2026-11-21, #2431): On a recent `--since` most files are stale, and each stale file is opened for its tail anyway. Taking the mtime from the open handle saves a path lookup per stale file, and session grouping's first recorded session is read from the same handle rather than from a second open.
     fn file(&mut self, path: &Path) -> (bool, Option<Option<String>>) {
+        if changed_before_without_opening(path, self.threshold) {
+            return (false, Some(None));
+        }
         let Ok(file) = File::open(path) else {
             return (true, None);
         };
@@ -605,6 +608,35 @@ fn recorded_session_id(marker: &LinePrefilter, line: &[u8]) -> Option<String> {
     serde_json::from_slice::<SessionIdProbe>(line)
         .ok()?
         .session_id
+}
+
+#[cfg(all(
+    feature = "windows-since-metadata-prune-profile",
+    target_os = "windows"
+))]
+fn changed_before_without_opening(path: &Path, threshold: i64) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    let created = metadata.created().ok().and_then(|created| {
+        created
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis()
+            .try_into()
+            .ok()
+    });
+    created
+        .zip(modified_millis(&metadata))
+        .is_some_and(|(created, modified): (i64, i64)| created.max(modified) < threshold)
+}
+
+#[cfg(not(all(
+    feature = "windows-since-metadata-prune-profile",
+    target_os = "windows"
+)))]
+const fn changed_before_without_opening(_path: &Path, _threshold: i64) -> bool {
+    false
 }
 
 fn modified_millis(metadata: &fs::Metadata) -> Option<i64> {

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+windows-since-metadata-prune-profile = []
+
 [dependencies]
 ccusage-adapter-common.workspace = true
 ccusage-core.workspace = true
