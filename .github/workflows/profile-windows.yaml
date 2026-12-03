@@ -154,7 +154,7 @@ jobs:
             if ($process.ExitCode -ne 0) { throw "base failed for $fixture" }
             $expectedHash = (Get-FileHash -Algorithm SHA256 $expected).Hash
             $samples = @{ base = [System.Collections.Generic.List[double]]::new(); mimalloc = [System.Collections.Generic.List[double]]::new() }
-            for ($i = 0; $i -lt 12; $i++) {
+            for ($i = 0; $i -lt 20; $i++) {
               $order = if ($i % 2 -eq 0) { @('base', 'mimalloc') } else { @('mimalloc', 'base') }
               foreach ($label in $order) {
                 $binary = if ($label -eq 'base') { $base } else { $mimalloc }
@@ -169,7 +169,7 @@ jobs:
             }
             $results = foreach ($label in @('base', 'mimalloc')) {
               $sorted = @($samples[$label] | Sort-Object)
-              [pscustomobject]@{ binary = $label; median_ms = [math]::Round(($sorted[5] + $sorted[6]) / 2, 2); samples_ms = @($samples[$label]) }
+              [pscustomobject]@{ binary = $label; median_ms = [math]::Round(($sorted[9] + $sorted[10]) / 2, 2); samples_ms = @($samples[$label]) }
             }
             $runs.Add([pscustomobject]@{ fixture = $fixture; results = @($results) })
           }
