@@ -212,12 +212,9 @@ impl jsonl::FieldName for SessionIdField {
     const NAME: &'static str = "sessionID";
 }
 
-type OpenCodeNativeLinks = jsonl::FirstField<
-    ContentField,
-    jsonl::LenientSeq<
-        jsonl::FirstField<NativeField, jsonl::FirstField<SessionIdField, jsonl::LenientString>>,
-    >,
->;
+type OpenCodeNativeLink =
+    jsonl::FirstField<NativeField, jsonl::FirstField<SessionIdField, jsonl::LenientString>>;
+type OpenCodeNativeLinks = jsonl::FirstField<ContentField, jsonl::LenientSeq<OpenCodeNativeLink>>;
 
 // NOTE(2026-11-01, #2007): OpenCode claude-agent stores the Claude transcript's session ID in content[].native.sessionID. Use that ID to match usage across the two sources.
 fn native_session_id(data: &str) -> Option<Arc<str>> {
@@ -226,10 +223,17 @@ fn native_session_id(data: &str) -> Option<Arc<str>> {
         .0?
         .0
         .into_iter()
-        .filter_map(|part| part.0?.0?.0)
-        .map(|session_id| session_id.trim().to_owned())
-        .find(|session_id| !session_id.is_empty())
-        .map(Arc::from)
+        .find_map(link_session_id)
+}
+
+pub(crate) fn part_native_session_id(data: &str) -> Option<Arc<str>> {
+    link_session_id(serde_json::from_str::<OpenCodeNativeLink>(data).ok()?)
+}
+
+fn link_session_id(link: OpenCodeNativeLink) -> Option<Arc<str>> {
+    let session_id = link.0?.0?.0?;
+    let session_id = session_id.trim();
+    (!session_id.is_empty()).then(|| Arc::from(session_id))
 }
 
 impl OpenCodeV2Message {
@@ -444,12 +448,19 @@ pub(crate) struct SessionMessageRow<'a> {
     pub(crate) created: Option<i64>,
 }
 
+// NOTE(2026-12-02, #2626): Where a claude-agent row records the Claude Code session it ran in. Newer OpenCode leaves content[] empty and moves the link to the row's session_part rows.
+pub(crate) enum NativeLink {
+    None,
+    Session(Arc<str>),
+    InParts,
+}
+
 pub(crate) fn session_message_value_to_entry_checked(
     row: SessionMessageRow<'_>,
     tz: &JiffTimeZone,
     mode: CostMode,
     pricing: PriceTable<'_>,
-) -> Result<Option<crate::LinkedEntry>, SessionMessageError> {
+) -> Result<Option<(LoadedEntry, NativeLink)>, SessionMessageError> {
     let SessionMessageRow {
         kind,
         data,
@@ -463,16 +474,18 @@ pub(crate) fn session_message_value_to_entry_checked(
     if kind == SessionMessageKind::Compaction && value.status.as_deref() != Some("completed") {
         return Ok(None);
     }
-    let native_session = (value.provider() == Some("claude-agent"))
-        .then(|| native_session_id(data))
-        .flatten();
+    let native_link = if value.provider() == Some("claude-agent") {
+        native_session_id(data).map_or(NativeLink::InParts, NativeLink::Session)
+    } else {
+        NativeLink::None
+    };
     let Some(usage) = value.into_usage(id, session_id, created) else {
         return Ok(None);
     };
     let entry = usage
         .into_entry(tz, mode, pricing)
         .map_err(|MissingTimestamp| SessionMessageError::MissingTimestamp)?;
-    Ok(entry.map(|entry| (entry, native_session)))
+    Ok(entry.map(|entry| (entry, native_link)))
 }
 
 pub(crate) struct OpenCodeSessionAggregate {

@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::{
-    MissingTimestamp, OpenCodeMessage, OpenCodeSessionAggregate, SessionMessageKind,
+    MissingTimestamp, NativeLink, OpenCodeMessage, OpenCodeSessionAggregate, SessionMessageKind,
     SessionMessageRow, message_time_created, message_value_to_entry, open_code_model_candidates,
     session_message_value_to_entry_checked, session_value_to_entry,
 };
@@ -15,6 +15,13 @@ fn candidate_names(model: &str, provider: &str) -> Vec<String> {
 }
 
 fn v2_native_session(data: &str) -> Option<String> {
+    match v2_native_link(data) {
+        NativeLink::Session(session) => Some(session.to_string()),
+        NativeLink::None | NativeLink::InParts => None,
+    }
+}
+
+fn v2_native_link(data: &str) -> NativeLink {
     session_message_value_to_entry_checked(
         SessionMessageRow {
             kind: SessionMessageKind::Assistant,
@@ -30,7 +37,6 @@ fn v2_native_session(data: &str) -> Option<String> {
     .unwrap()
     .unwrap()
     .1
-    .map(|session| session.to_string())
 }
 
 #[test]
@@ -46,22 +52,25 @@ fn links_claude_agent_rows_to_their_claude_session() {
 
 #[test]
 fn ignores_native_links_from_other_providers() {
-    assert_eq!(
-        v2_native_session(
+    assert!(matches!(
+        v2_native_link(
             r#"{"model":{"id":"gpt-test","providerID":"openai"},"tokens":{"input":100},"content":[{"native":{"sessionID":"other-session"}}]}"#
         ),
-        None
-    );
+        NativeLink::None
+    ));
 }
 
 #[test]
-fn leaves_claude_agent_rows_without_a_native_link_unlinked() {
-    assert_eq!(
-        v2_native_session(
-            r#"{"model":{"id":"opus","providerID":"claude-agent"},"tokens":{"input":100},"content":[{"type":"text","native":{"sessionID":""}},"not a part"]}"#
-        ),
-        None
-    );
+fn looks_up_parts_for_claude_agent_rows_without_a_native_link() {
+    for data in [
+        r#"{"model":{"id":"opus","providerID":"claude-agent"},"tokens":{"input":100},"content":[{"type":"text","native":{"sessionID":""}},"not a part"]}"#,
+        r#"{"model":{"id":"opus","providerID":"claude-agent"},"tokens":{"input":100},"content":[],"native":{"rateLimit":{"status":"allowed"}}}"#,
+    ] {
+        assert!(
+            matches!(v2_native_link(data), NativeLink::InParts),
+            "{data}"
+        );
+    }
 }
 
 #[test]
