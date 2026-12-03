@@ -39,6 +39,8 @@ struct PiHeaderLine {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     r#type: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+    id: Option<String>,
+    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     timestamp: Option<String>,
     #[serde(rename = "parentSession", default)]
     parent_session: ParentSession,
@@ -115,6 +117,7 @@ struct PiCost {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PiSessionHeader {
+    pub(crate) session_id: Option<String>,
     pub(crate) parent_session: ParentSession,
     pub(crate) timestamp: Option<crate::TimestampMs>,
 }
@@ -214,11 +217,16 @@ pub(crate) fn read_session_header(
     path: &Path,
     diagnostics: &Diagnostics,
 ) -> std::result::Result<PiSessionData, UnitError> {
+    // NOTE(2026-12-03, #2629): omp writes a fixed-width title line before the session header, so scan past leading title lines instead of reading only the first line.
     let header = jsonl::read(
         path,
         Some(diagnostics),
         jsonl::ReadPolicy::PLAIN,
-        |line, _, _| ControlFlow::Break(parse_session_header(line.bytes())),
+        |line, _, _| match parse_session_header(line.bytes()) {
+            Some(header) => ControlFlow::Break(Some(header)),
+            None if is_title_line(line.bytes()) => ControlFlow::Continue(()),
+            None => ControlFlow::Break(None),
+        },
     )?;
     Ok(PiSessionData {
         header: header.flatten(),
@@ -245,17 +253,26 @@ fn read_session_file_data_with_context(
     let project = extract_project_for_store(path, context.root);
     let session_id = extract_session_id(path);
     let mut header = None;
+    let mut leading = true;
     let mut links = Vec::new();
     let prefilter = LinePrefilter::all(&[br#""usage""#, br#""message""#]);
     let mut entries = Vec::new();
     let mut usage_records = Vec::new();
 
     jsonl::read_file(path, diagnostics, |line, diagnostics| {
-        if line.index == 0 {
-            header = parse_session_header(line.bytes());
+        // NOTE(2026-12-03, #2629): omp writes a fixed-width title line before the session header, so the header is not line 0. Skip leading title lines to find it, and keep the title slot out of the entry links.
+        if leading {
+            match parse_session_header(line.bytes()) {
+                Some(parsed) => {
+                    header = Some(parsed);
+                    leading = false;
+                }
+                None if is_title_line(line.bytes()) => {}
+                None => leading = false,
+            }
         }
         if let Ok(link) = line.decode::<PiEntryLink>()
-            && link.r#type.as_deref() != Some("session")
+            && !matches!(link.r#type.as_deref(), Some("session" | "title"))
         {
             links.push(link);
         }
@@ -402,12 +419,17 @@ fn read_session_file_data_with_context(
 fn parse_session_header(line: &[u8]) -> Option<PiSessionHeader> {
     let header = json::parse::<PiHeaderLine>(line).ok()?;
     (header.r#type.as_deref() == Some("session")).then(|| PiSessionHeader {
+        session_id: header.id,
         parent_session: header.parent_session,
         timestamp: header
             .timestamp
             .as_deref()
             .and_then(crate::parse_ts_timestamp),
     })
+}
+
+fn is_title_line(line: &[u8]) -> bool {
+    json::parse::<PiLine>(line).is_ok_and(|parsed| parsed.r#type.as_deref() == Some("title"))
 }
 
 fn is_pi_message_usage(record: &PiLine) -> bool {

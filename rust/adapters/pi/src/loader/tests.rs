@@ -237,6 +237,301 @@ fn skips_replayed_parent_prefix_but_keeps_child_usage() {
     }
 }
 
+fn omp_title_line() -> String {
+    json!({
+        "type": "title",
+        "v": 1,
+        "title": "repro",
+        "updatedAt": "2026-01-01T10:00:00.000Z",
+        "pad": "        ",
+    })
+    .to_string()
+}
+
+fn omp_session_line(id: &str, timestamp: &str, parent_id: Option<&str>) -> String {
+    let mut line = json!({
+        "type": "session",
+        "version": 3,
+        "id": id,
+        "timestamp": timestamp,
+        "cwd": "/work",
+    });
+    if let Some(parent_id) = parent_id {
+        line["parentSession"] = json!(parent_id);
+    }
+    line.to_string()
+}
+
+fn omp_user_line(id: &str, parent_id: Option<&str>, timestamp: &str) -> String {
+    let mut line = json!({
+        "type": "message",
+        "id": id,
+        "timestamp": timestamp,
+        "message": {"role": "user", "content": "hello"},
+    });
+    line["parentId"] = parent_id.map_or(serde_json::Value::Null, |parent_id| json!(parent_id));
+    line.to_string()
+}
+
+fn omp_assistant_line(
+    id: &str,
+    parent_id: Option<&str>,
+    timestamp: &str,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+) -> String {
+    let mut line = json!({
+        "type": "message",
+        "id": id,
+        "timestamp": timestamp,
+        "message": {
+            "role": "assistant",
+            "model": "gpt-5",
+            "usage": {
+                "input": input,
+                "output": output,
+                "cacheRead": cache_read,
+                "cacheWrite": cache_write,
+                "totalTokens": input + output + cache_read + cache_write,
+            },
+        },
+    });
+    line["parentId"] = parent_id.map_or(serde_json::Value::Null, |parent_id| json!(parent_id));
+    line.to_string()
+}
+
+#[test]
+fn skips_omp_fork_copies_when_a_title_line_precedes_the_header_and_the_parent_is_a_session_id() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            omp_assistant_line(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                100,
+                0,
+                0,
+            ),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--other--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            omp_assistant_line(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                100,
+                0,
+                0,
+            ),
+            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+            omp_assistant_line(
+                "b1",
+                Some("u2"),
+                "2026-01-01T11:00:05.000Z",
+                200,
+                100,
+                1100,
+                0,
+            ),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--other--/2026-01-01T12-00-00-000Z_chain.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("chain", "2026-01-01T12:00:00.000Z", Some("fork")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            omp_assistant_line(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                100,
+                0,
+                0,
+            ),
+            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+            omp_assistant_line(
+                "b1",
+                Some("u2"),
+                "2026-01-01T11:00:05.000Z",
+                200,
+                100,
+                1100,
+                0,
+            ),
+            omp_user_line("u3", Some("b1"), "2026-01-01T12:00:01.000Z"),
+            omp_assistant_line(
+                "c1",
+                Some("u3"),
+                "2026-01-01T12:00:05.000Z",
+                300,
+                100,
+                1200,
+                0,
+            ),
+        ]
+        .join("\n"),
+    );
+
+    fixture.write_file(
+        "store/--other--/2026-01-01T13-00-00-000Z_header-first.jsonl",
+        [
+            omp_session_line("header-first", "2026-01-01T13:00:00.000Z", Some("parent")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            omp_assistant_line(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                100,
+                0,
+                0,
+            ),
+            omp_user_line("u4", Some("a1"), "2026-01-01T13:00:01.000Z"),
+            omp_assistant_line(
+                "d1",
+                Some("u4"),
+                "2026-01-01T13:00:05.000Z",
+                400,
+                100,
+                1300,
+                0,
+            ),
+        ]
+        .join("\n"),
+    );
+
+    for single_thread in [true, false] {
+        let shared = SharedArgs {
+            mode: CostMode::Display,
+            single_thread,
+            ..SharedArgs::default()
+        };
+        let stores = [
+            ("pi", load_default(&shared, store.clone(), None)),
+            ("omp", load_store(&shared, vec![store.clone()])),
+        ];
+        for (store_name, entries) in stores {
+            assert_eq!(
+                entries
+                    .iter()
+                    .map(|entry| (entry.session_id.as_ref(), entry.usage.input_tokens))
+                    .collect::<Vec<_>>(),
+                [
+                    ("parent", 1000),
+                    ("fork", 200),
+                    ("chain", 300),
+                    ("header-first", 400),
+                ],
+                "store={store_name} single_thread={single_thread}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fails_open_when_two_sessions_share_the_parent_session_id() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    fixture.write_file(
+        "store/--work--/2026-01-01T09-00-00-000Z_first.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("shared", "2026-01-01T09:00:00.000Z", None),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            omp_assistant_line(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                100,
+                0,
+                0,
+            ),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_second.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("shared", "2026-01-01T10:00:00.000Z", None),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            omp_assistant_line(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                100,
+                0,
+                0,
+            ),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--other--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("shared")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            omp_assistant_line(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                100,
+                0,
+                0,
+            ),
+            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+            omp_assistant_line(
+                "b1",
+                Some("u2"),
+                "2026-01-01T11:00:05.000Z",
+                200,
+                100,
+                1100,
+                0,
+            ),
+        ]
+        .join("\n"),
+    );
+
+    let shared = SharedArgs {
+        mode: CostMode::Display,
+        ..SharedArgs::default()
+    };
+    let entries = load_store(&shared, vec![store]);
+
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.session_id.as_ref() == "fork")
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [1000, 200]
+    );
+}
+
 #[test]
 fn skips_the_copied_active_parent_branch_after_an_abandoned_sibling() {
     let fixture = Fixture::new();

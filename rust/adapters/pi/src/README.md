@@ -38,12 +38,15 @@ at the final physical entry rather than physical JSONL order; abandoned sibling
 and disconnected-root branches stay counted in the parent. The candidate includes
 only raw records at or before the child fork timestamp. The loader removes only a
 leading prefix that matches that candidate,
-and only when the parent file was discovered in the same store. Matching
-includes the timestamp, model, all token fields, the effective total-token
-fallback, and the effective billed cost in Display or Auto mode. The first
-mismatch and all later records remain in the child session. Missing, malformed,
-self-referential, or cyclic lineage is left unchanged so usage is not discarded
-speculatively.
+and only when the parent file was discovered in the same store. A `parentSession`
+value that matches no discovered file and holds no directory component resolves
+to the session header with that `id`, which is how omp names a fork's parent; a
+fixed-width `title` line before the session header does not hide the header.
+Matching includes the timestamp, model, all token fields, the effective
+total-token fallback, and the effective billed cost in Display or Auto mode. The
+first mismatch and all later records remain in the child session. Missing,
+malformed, self-referential, or cyclic lineage is left unchanged so usage is not
+discarded speculatively.
 
 With `--since`, a session file last changed more than a day before the since
 date has only its header read. That keeps the lineage valid, so a recent
