@@ -163,11 +163,14 @@ jobs:
             wpr.exe -stop $trace 'ccusage heap allocation profile'
           }
           if ($xperf) {
-            foreach ($action in @('heap', 'cpu')) {
-              $summary = Join-Path $env:RUNNER_TEMP "xperf-$action.txt"
-              & $xperf.Source -i $trace -a $action -o $summary 2>&1 | Out-String | Add-Content $env:GITHUB_STEP_SUMMARY
-              if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
-            }
+            $summary = Join-Path $env:RUNNER_TEMP 'xperf-heap.txt'
+            $diagnostics = Join-Path $env:RUNNER_TEMP 'xperf-heap-command.txt'
+            & $xperf.Source -i $trace -a heap -o $summary *> $diagnostics
+            $xperfExitCode = $LASTEXITCODE
+            "xperf heap exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
+            if (Test-Path $diagnostics) { Get-Content $diagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
+            if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+            $global:LASTEXITCODE = 0
           }
       - name: Capture Windows file and disk I/O events
         shell: pwsh
@@ -185,6 +188,19 @@ jobs:
             wpr.exe -stop $trace 'ccusage file and disk I/O profile'
           }
           if (!(Test-Path $trace)) { throw 'WPR did not produce the I/O trace' }
+          $xperf = Get-Command xperf.exe -ErrorAction SilentlyContinue
+          if ($xperf) {
+            foreach ($action in @('cpu', 'fileio', 'diskio')) {
+              $summary = Join-Path $env:RUNNER_TEMP "xperf-$action.txt"
+              $diagnostics = Join-Path $env:RUNNER_TEMP "xperf-$action-command.txt"
+              & $xperf.Source -i $trace -a $action -o $summary *> $diagnostics
+              $xperfExitCode = $LASTEXITCODE
+              "xperf $action exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
+              if (Test-Path $diagnostics) { Get-Content $diagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
+              if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+            }
+            $global:LASTEXITCODE = 0
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -200,5 +216,6 @@ jobs:
             ${{ runner.temp }}/heap-profile-allocation.json
             ${{ runner.temp }}/heap-profiled-report.json
             ${{ runner.temp }}/xperf-*.txt
+            ${{ runner.temp }}/xperf-*-command.txt
           if-no-files-found: warn
           retention-days: 7
