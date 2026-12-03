@@ -19,6 +19,7 @@ use crate::{
 mod files;
 mod forks;
 mod messages;
+mod parts;
 mod schema;
 mod session_aggregate;
 mod session_messages;

@@ -1728,6 +1728,112 @@ fn pairs_claude_agent_rows_with_their_claude_session_across_data_dirs() {
     assert_eq!(linked, [("agent", Some("claude-a")), ("plain", None)]);
 }
 
+fn insert_db_session_parts(path: &Path, parts: &[(&str, i64, &str)]) {
+    let db = sqlite::open(path).unwrap();
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal))",
+    )
+    .unwrap();
+    for (message_id, ordinal, data) in parts {
+        let mut statement = db
+            .prepare(
+                "INSERT INTO session_part (message_id, session_id, ordinal, type, data) \
+                 VALUES (?1, 'part-session', ?2, 'text', ?3)",
+            )
+            .unwrap();
+        statement.bind((1, *message_id)).unwrap();
+        statement.bind((2, *ordinal)).unwrap();
+        statement.bind((3, *data)).unwrap();
+        statement.next().unwrap();
+    }
+}
+
+pub(super) const CLAUDE_AGENT_PART_LINKS: [(&str, Option<&str>); 4] = [
+    ("agent-a", Some("claude-a")),
+    ("agent-b", Some("claude-b")),
+    ("plain", None),
+    ("unlinked", None),
+];
+
+pub(super) fn create_claude_agent_parts_database(db_path: &Path) {
+    create_db_session_message_table(db_path, true);
+    for (id, model) in [
+        ("agent-a", r#"{"id":"opus","providerID":"claude-agent"}"#),
+        ("agent-b", r#"{"id":"opus","providerID":"claude-agent"}"#),
+        ("unlinked", r#"{"id":"opus","providerID":"claude-agent"}"#),
+        ("plain", r#"{"id":"gpt-test","providerID":"openai"}"#),
+    ] {
+        insert_db_session_message(
+            db_path,
+            id,
+            "session",
+            "assistant",
+            1_767_312_000_000,
+            &format!(
+                r#"{{"time":{{"created":1767312000000}},"model":{model},"content":[],"tokens":{{"input":100}},"cost":0}}"#
+            ),
+            true,
+        );
+    }
+    insert_db_session_parts(
+        db_path,
+        &[
+            ("agent-a", 0, "not json"),
+            (
+                "agent-a",
+                1,
+                r#"{"type":"text","native":{"sessionID":" "}}"#,
+            ),
+            (
+                "agent-a",
+                2,
+                r#"{"type":"tool","native":{"sessionID":"claude-a","messageID":"m"}}"#,
+            ),
+            (
+                "agent-a",
+                3,
+                r#"{"type":"text","native":{"sessionID":"claude-later"}}"#,
+            ),
+            (
+                "agent-b",
+                0,
+                r#"{"type":"text","native":{"sessionID":"claude-b"}}"#,
+            ),
+            ("unlinked", 0, r#"{"type":"text","text":"hi"}"#),
+            (
+                "plain",
+                0,
+                r#"{"type":"text","native":{"sessionID":"not-claude"}}"#,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn pairs_claude_agent_rows_with_the_claude_session_in_their_parts() {
+    let fixture = fs_fixture!({});
+    create_claude_agent_parts_database(&fixture.path("opencode.db"));
+    let shared = SharedArgs {
+        mode: CostMode::Display,
+        timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+        ..SharedArgs::default()
+    };
+
+    let mut linked = load_linked(&[fixture.root()], &shared, AgentReportKind::Daily)
+        .into_iter()
+        .map(|(entry, native_session)| (entry.message_id.unwrap(), native_session))
+        .collect::<Vec<_>>();
+    linked.sort();
+
+    assert_eq!(
+        linked
+            .iter()
+            .map(|(id, session)| (id.as_str(), session.as_deref()))
+            .collect::<Vec<_>>(),
+        CLAUDE_AGENT_PART_LINKS
+    );
+}
+
 #[test]
 fn uses_current_session_table_as_v2_aggregate_fallback() {
     let fixture = fs_fixture!({});
