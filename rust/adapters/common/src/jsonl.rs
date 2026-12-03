@@ -33,6 +33,10 @@ pub use lenient::{
 const DEFAULT_BUFFER_SIZE: usize = 64 * 1024;
 #[cfg(not(all(feature = "windows-large-buffer-profile", target_os = "windows")))]
 const DEFAULT_BUFFER_SIZE: usize = 8 * 1024;
+#[cfg(all(feature = "windows-small-file-buffer-profile", target_os = "windows"))]
+const SMALL_FILE_BUFFER_SIZE: usize = 64 * 1024;
+#[cfg(all(feature = "windows-small-file-buffer-profile", target_os = "windows"))]
+const SMALL_FILE_BUFFER_MAX_BYTES: u64 = 1 << 20;
 // NOTE(2026-11-21, #2487): Codex starts with 128 KiB and doubles the buffer, so 1 MiB covers three doublings. Budget roughly one extra oversized allocation per file with a line over the cap to avoid retaining the largest buffer across every worker.
 const RECYCLED_BUFFER_MAX: usize = 1 << 20;
 
@@ -123,13 +127,29 @@ impl Opened<'_> {
 
 fn open_input(path: &Path, capacity: usize, compressed: bool) -> io::Result<(Input, FileStamp)> {
     let file = File::open(path)?;
-    let stamp = FileStamp::of(&file.metadata()?);
+    let metadata = file.metadata()?;
+    let stamp = FileStamp::of(&metadata);
+    let capacity = windows_file_buffer_capacity(capacity, metadata.len(), compressed);
     let input = if compressed {
         Input::Zstd(ZstdLines::new(file, capacity)?)
     } else {
         Input::Plain(file)
     };
     Ok((input, stamp))
+}
+
+#[cfg(all(feature = "windows-small-file-buffer-profile", target_os = "windows"))]
+fn windows_file_buffer_capacity(capacity: usize, file_size: u64, compressed: bool) -> usize {
+    if !compressed && file_size <= SMALL_FILE_BUFFER_MAX_BYTES {
+        capacity.max(SMALL_FILE_BUFFER_SIZE)
+    } else {
+        capacity
+    }
+}
+
+#[cfg(not(all(feature = "windows-small-file-buffer-profile", target_os = "windows")))]
+fn windows_file_buffer_capacity(capacity: usize, _file_size: u64, _compressed: bool) -> usize {
+    capacity
 }
 
 #[inline(never)]

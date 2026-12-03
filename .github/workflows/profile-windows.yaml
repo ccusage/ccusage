@@ -67,6 +67,10 @@ jobs:
           cp "$RUNNER_TEMP/cargo-target-mimalloc/release/ccusage.exe" "$RUNNER_TEMP/ccusage-large-buffer.exe"
           CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-mimalloc" cargo build \
             --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
+            --features windows-small-file-buffer-profile,fetch-litellm-pricing
+          cp "$RUNNER_TEMP/cargo-target-mimalloc/release/ccusage.exe" "$RUNNER_TEMP/ccusage-small-file-buffer.exe"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-mimalloc" cargo build \
+            --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
             --features windows-parallel-limit-profile,fetch-litellm-pricing
           cp "$RUNNER_TEMP/cargo-target-mimalloc/release/ccusage.exe" "$RUNNER_TEMP/ccusage-worker8.exe"
       - name: Generate representative and many-small-files fixtures
@@ -273,6 +277,51 @@ jobs:
           }
           $runs | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'worker-comparison.json')
           Get-Content (Join-Path $env:RUNNER_TEMP 'worker-comparison.json') | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Compare adaptive Windows buffer for small files
+        shell: pwsh
+        env:
+          CCUSAGE_TELEMETRY_DISABLED: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:RUNNER_TEMP 'ccusage-base.exe'
+          $adaptive = Join-Path $env:RUNNER_TEMP 'ccusage-small-file-buffer.exe'
+          $runs = [System.Collections.Generic.List[object]]::new()
+          foreach ($fixture in @('mixed', 'many-files')) {
+            if ($fixture -eq 'many-files') {
+              $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'ccusage-many-files'
+              $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty-codex'
+              $arguments = @('claude', 'daily', '--json', '--offline')
+            } else {
+              $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'ccusage-fixture'
+              $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'ccusage-codex-fixture'
+              $arguments = @('daily', '--json', '--offline')
+            }
+            $expected = Join-Path $env:RUNNER_TEMP "adaptive-$fixture-output.json"
+            $process = Start-Process -FilePath $base -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $expected
+            if ($process.ExitCode -ne 0) { throw "base failed for $fixture" }
+            $expectedHash = (Get-FileHash -Algorithm SHA256 $expected).Hash
+            $samples = @{ base = [System.Collections.Generic.List[double]]::new(); adaptive = [System.Collections.Generic.List[double]]::new() }
+            for ($i = 0; $i -lt 30; $i++) {
+              $order = if ($i % 2 -eq 0) { @('base', 'adaptive') } else { @('adaptive', 'base') }
+              foreach ($label in $order) {
+                $binary = if ($label -eq 'base') { $base } else { $adaptive }
+                $output = Join-Path $env:RUNNER_TEMP "adaptive-$fixture-$label-$i.json"
+                $elapsed = Measure-Command {
+                  $process = Start-Process -FilePath $binary -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
+                }
+                if ($process.ExitCode -ne 0) { throw "$label failed for $fixture" }
+                if ((Get-FileHash -Algorithm SHA256 $output).Hash -ne $expectedHash) { throw "$label output changed for $fixture" }
+                $samples[$label].Add($elapsed.TotalMilliseconds)
+              }
+            }
+            $results = foreach ($label in @('base', 'adaptive')) {
+              $sorted = @($samples[$label] | Sort-Object)
+              [pscustomobject]@{ binary = $label; median_ms = [math]::Round(($sorted[14] + $sorted[15]) / 2, 2); samples_ms = @($samples[$label]) }
+            }
+            $runs.Add([pscustomobject]@{ fixture = $fixture; results = @($results) })
+          }
+          $runs | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'adaptive-buffer-comparison.json')
+          Get-Content (Join-Path $env:RUNNER_TEMP 'adaptive-buffer-comparison.json') | Add-Content $env:GITHUB_STEP_SUMMARY
       - name: Record allocation counts on representative fixture
         shell: pwsh
         env:
@@ -399,6 +448,7 @@ jobs:
             ${{ runner.temp }}/runtime-comparison.json
             ${{ runner.temp }}/allocator-comparison.json
             ${{ runner.temp }}/buffer-comparison.json
+            ${{ runner.temp }}/adaptive-buffer-comparison.json
             ${{ runner.temp }}/worker-comparison.json
             ${{ runner.temp }}/allocation-profile.json
             ${{ runner.temp }}/profiled-report.json
