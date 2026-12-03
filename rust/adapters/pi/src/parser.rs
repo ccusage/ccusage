@@ -44,6 +44,12 @@ struct PiHeaderLine {
     timestamp: Option<String>,
     #[serde(rename = "parentSession", default)]
     parent_session: ParentSession,
+    #[serde(
+        rename = "inheritedThroughEntryId",
+        default,
+        deserialize_with = "jsonl::non_empty_string"
+    )]
+    inherited_through_entry_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -74,6 +80,12 @@ struct PiEntryLink {
         deserialize_with = "jsonl::non_empty_string"
     )]
     parent_id: Option<String>,
+    #[serde(
+        rename = "customType",
+        default,
+        deserialize_with = "jsonl::non_empty_string"
+    )]
+    custom_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,6 +132,7 @@ pub(crate) struct PiSessionHeader {
     pub(crate) session_id: Option<String>,
     pub(crate) parent_session: ParentSession,
     pub(crate) timestamp: Option<crate::TimestampMs>,
+    inherited_through_entry_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,9 +147,32 @@ struct PiUsageSignature {
     billed_cost_bits: Option<u64>,
 }
 
+impl PiUsageSignature {
+    fn matches_ignoring_billed_cost(&self, other: &Self) -> bool {
+        let Self {
+            timestamp,
+            model,
+            input_tokens,
+            output_tokens,
+            cache_creation_input_tokens,
+            cache_read_input_tokens,
+            effective_total_tokens,
+            billed_cost_bits: _,
+        } = self;
+        *timestamp == other.timestamp
+            && *model == other.model
+            && *input_tokens == other.input_tokens
+            && *output_tokens == other.output_tokens
+            && *cache_creation_input_tokens == other.cache_creation_input_tokens
+            && *cache_read_input_tokens == other.cache_read_input_tokens
+            && *effective_total_tokens == other.effective_total_tokens
+    }
+}
+
 struct PiUsageRecord {
     signature: PiUsageSignature,
     entry_id: Option<String>,
+    line_index: usize,
 }
 
 enum PiReplayUsagePath {
@@ -161,6 +197,7 @@ impl std::ops::Deref for PiLoadedEntry {
 pub(crate) struct PiSessionData {
     pub(crate) header: Option<PiSessionHeader>,
     usage: Vec<PiUsageRecord>,
+    inherited_usage: usize,
     replay_usage_path: PiReplayUsagePath,
     pub(crate) entries: Vec<PiLoadedEntry>,
 }
@@ -178,11 +215,13 @@ impl PiSessionData {
         match &self.replay_usage_path {
             PiReplayUsagePath::Linear => Some(matching_replay_prefix(
                 child.usage.iter().map(|usage| &usage.signature),
+                child.inherited_usage,
                 self.usage.iter().map(|usage| &usage.signature),
                 fork_timestamp,
             )),
             PiReplayUsagePath::Active(indices) => Some(matching_replay_prefix(
                 child.usage.iter().map(|usage| &usage.signature),
+                child.inherited_usage,
                 indices.iter().map(|&index| &self.usage[index].signature),
                 fork_timestamp,
             )),
@@ -231,6 +270,7 @@ pub(crate) fn read_session_header(
     Ok(PiSessionData {
         header: header.flatten(),
         usage: Vec::new(),
+        inherited_usage: 0,
         replay_usage_path: PiReplayUsagePath::Linear,
         entries: Vec::new(),
     })
@@ -255,6 +295,8 @@ fn read_session_file_data_with_context(
     let mut header = None;
     let mut leading = true;
     let mut links = Vec::new();
+    let mut inherited_marker_end = None;
+    let mut tan_boundary_line = None;
     let prefilter = LinePrefilter::all(&[br#""usage""#, br#""message""#]);
     let mut entries = Vec::new();
     let mut usage_records = Vec::new();
@@ -274,6 +316,20 @@ fn read_session_file_data_with_context(
         if let Ok(link) = line.decode::<PiEntryLink>()
             && !matches!(link.r#type.as_deref(), Some("session" | "title"))
         {
+            if link.r#type.as_deref() == Some("custom")
+                && link.custom_type.as_deref() == Some(TAN_FORK_BOUNDARY)
+            {
+                tan_boundary_line = Some(line.index);
+            }
+            if inherited_marker_end.is_none()
+                && let Some(id) = link.id.as_deref()
+                && header
+                    .as_ref()
+                    .and_then(|header| header.inherited_through_entry_id.as_deref())
+                    == Some(id)
+            {
+                inherited_marker_end = Some(line.index + 1);
+            }
             links.push(link);
         }
         if !line.selected(Some(&prefilter)) {
@@ -373,6 +429,7 @@ fn read_session_file_data_with_context(
                 billed_cost_bits: replay_billed_cost_bits(mode, cost),
             },
             entry_id: record.id.clone(),
+            line_index: line.index,
         });
         let missing_pricing_model = priced
             .missing_pricing
@@ -408,10 +465,22 @@ fn read_session_file_data_with_context(
             },
         });
     })?;
+    // NOTE(2026-12-03, omp 19.4.1, #2629): omp ignores a header marker that names no entry in the file instead of falling back to the legacy `/tan` boundary, so that copy is counted rather than suppressing calls the marker does not cover.
+    let inherited_end = match header
+        .as_ref()
+        .and_then(|header| header.inherited_through_entry_id.as_ref())
+    {
+        Some(_) => inherited_marker_end,
+        None => tan_boundary_line,
+    };
+    let inherited_usage = inherited_end.map_or(0, |end| {
+        usage_records.partition_point(|usage| usage.line_index < end)
+    });
     Ok(PiSessionData {
         header,
         replay_usage_path: replay_usage_path(links, &usage_records),
         usage: usage_records,
+        inherited_usage,
         entries,
     })
 }
@@ -421,12 +490,15 @@ fn parse_session_header(line: &[u8]) -> Option<PiSessionHeader> {
     (header.r#type.as_deref() == Some("session")).then(|| PiSessionHeader {
         session_id: header.id,
         parent_session: header.parent_session,
+        inherited_through_entry_id: header.inherited_through_entry_id,
         timestamp: header
             .timestamp
             .as_deref()
             .and_then(crate::parse_ts_timestamp),
     })
 }
+
+const TAN_FORK_BOUNDARY: &str = "tan-fork-boundary";
 
 fn is_title_line(line: &[u8]) -> bool {
     json::parse::<PiLine>(line).is_ok_and(|parsed| parsed.r#type.as_deref() == Some("title"))

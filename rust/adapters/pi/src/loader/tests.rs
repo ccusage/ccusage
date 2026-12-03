@@ -133,6 +133,16 @@ fn usage_line(
 }
 
 fn linked_usage_line(id: &str, parent_id: Option<&str>, timestamp: &str, input: u64) -> String {
+    linked_usage_line_with_cost(id, parent_id, timestamp, input, None)
+}
+
+fn linked_usage_line_with_cost(
+    id: &str,
+    parent_id: Option<&str>,
+    timestamp: &str,
+    input: u64,
+    display_cost: Option<f64>,
+) -> String {
     let mut line = json!({
         "type": "message",
         "id": id,
@@ -150,6 +160,9 @@ fn linked_usage_line(id: &str, parent_id: Option<&str>, timestamp: &str, input: 
         },
     });
     line["parentId"] = parent_id.map_or(serde_json::Value::Null, |parent_id| json!(parent_id));
+    if let Some(display_cost) = display_cost {
+        line["message"]["usage"]["cost"] = json!({"total": display_cost});
+    }
     line.to_string()
 }
 
@@ -249,6 +262,10 @@ fn omp_title_line() -> String {
 }
 
 fn omp_session_line(id: &str, timestamp: &str, parent_id: Option<&str>) -> String {
+    omp_session_value(id, timestamp, parent_id).to_string()
+}
+
+fn omp_session_value(id: &str, timestamp: &str, parent_id: Option<&str>) -> serde_json::Value {
     let mut line = json!({
         "type": "session",
         "version": 3,
@@ -259,7 +276,7 @@ fn omp_session_line(id: &str, timestamp: &str, parent_id: Option<&str>) -> Strin
     if let Some(parent_id) = parent_id {
         line["parentSession"] = json!(parent_id);
     }
-    line.to_string()
+    line
 }
 
 fn omp_user_line(id: &str, parent_id: Option<&str>, timestamp: &str) -> String {
@@ -447,6 +464,165 @@ fn resolves_a_parent_session_id_when_overlapping_roots_discover_the_parent_twice
             .collect::<Vec<_>>(),
         [200]
     );
+}
+
+fn tan_fork_boundary_line(id: &str, parent_id: &str, timestamp: &str) -> String {
+    json!({
+        "type": "custom",
+        "customType": "tan-fork-boundary",
+        "id": id,
+        "parentId": parent_id,
+        "timestamp": timestamp,
+    })
+    .to_string()
+}
+
+fn tan_clone_lines(id: &str, inherited_through: Option<&str>, own_turn: (&str, u64)) -> String {
+    let (timestamp, input) = own_turn;
+    let mut header = omp_session_value(id, "2026-01-01T11:00:00.000Z", Some("parent"));
+    if let Some(inherited_through) = inherited_through {
+        header["inheritedThroughEntryId"] = json!(inherited_through);
+    }
+    [
+        omp_title_line(),
+        header.to_string(),
+        omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+        linked_usage_line_with_cost(
+            "a1",
+            Some("u1"),
+            "2026-01-01T10:00:05.000Z",
+            1000,
+            Some(0.0),
+        ),
+        tan_fork_boundary_line("t1", "a1", "2026-01-01T11:00:00.000Z"),
+        omp_user_line("u2", Some("t1"), timestamp),
+        linked_usage_line_with_cost("b1", Some("u2"), timestamp, input, Some(0.25)),
+    ]
+    .join("\n")
+}
+
+fn write_paid_omp_parent(fixture: &Fixture) {
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                Some(0.5),
+            ),
+        ]
+        .join("\n"),
+    );
+}
+
+fn sessions_and_inputs(entries: &[LoadedEntry]) -> Vec<(&str, u64)> {
+    let mut sessions = entries
+        .iter()
+        .map(|entry| (entry.session_id.as_ref(), entry.usage.input_tokens))
+        .collect::<Vec<_>>();
+    sessions.sort_unstable();
+    sessions
+}
+
+#[test]
+fn skips_zero_cost_tan_clone_copies_of_paid_parent_calls() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_paid_omp_parent(&fixture);
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent/marked.jsonl",
+        tan_clone_lines("marked", Some("a1"), ("2026-01-01T11:00:05.000Z", 200)),
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent/legacy.jsonl",
+        tan_clone_lines("legacy", None, ("2026-01-01T12:00:05.000Z", 300)),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        for single_thread in [true, false] {
+            let shared = SharedArgs {
+                mode,
+                single_thread,
+                ..SharedArgs::default()
+            };
+            let stores = [
+                ("pi", load_default(&shared, store.clone(), None)),
+                ("omp", load_store(&shared, vec![store.clone()])),
+            ];
+            for (store_name, entries) in stores {
+                assert_eq!(
+                    sessions_and_inputs(&entries),
+                    [("legacy", 300), ("marked", 200), ("parent", 1000)],
+                    "store={store_name} mode={mode:?} single_thread={single_thread}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn keeps_zero_cost_fork_copies_without_a_valid_tan_marker() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_paid_omp_parent(&fixture);
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_plain.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("plain", "2026-01-01T11:00:00.000Z", Some("parent")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                Some(0.0),
+            ),
+            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "b1",
+                Some("u2"),
+                "2026-01-01T11:00:05.000Z",
+                200,
+                Some(0.25),
+            ),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent/dangling.jsonl",
+        tan_clone_lines(
+            "dangling",
+            Some("missing"),
+            ("2026-01-01T12:00:05.000Z", 300),
+        ),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto] {
+        for single_thread in [true, false] {
+            let shared = SharedArgs {
+                mode,
+                single_thread,
+                ..SharedArgs::default()
+            };
+            assert_eq!(
+                sessions_and_inputs(&load_store(&shared, vec![store.clone()])),
+                [
+                    ("dangling", 300),
+                    ("dangling", 1000),
+                    ("parent", 1000),
+                    ("plain", 200),
+                    ("plain", 1000),
+                ],
+                "mode={mode:?} single_thread={single_thread}"
+            );
+        }
+    }
 }
 
 #[test]
