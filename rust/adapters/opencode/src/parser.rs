@@ -226,7 +226,6 @@ fn native_session_id(data: &str) -> Option<Arc<str>> {
         .find_map(link_session_id)
 }
 
-// NOTE(2026-12-02, #2626): Newer OpenCode moves message content to session_part, so a claude-agent row's link is read from each part's native.sessionID.
 pub(crate) fn part_native_session_id(data: &str) -> Option<Arc<str>> {
     link_session_id(serde_json::from_str::<OpenCodeNativeLink>(data).ok()?)
 }

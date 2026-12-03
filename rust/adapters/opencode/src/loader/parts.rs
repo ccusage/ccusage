@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::parser::{NativeLink, part_native_session_id};
 
-// NOTE(2026-12-02, #2626): Newer OpenCode moves message content to session_part, so the Claude Code session link for a claude-agent row comes from its parts ordered by ordinal.
+// NOTE(2026-12-02, #2626): Newer OpenCode leaves session_message content empty and stores a claude-agent row's Claude Code session link in session_part. The first part with a link, in ordinal order, names the session.
 pub(super) struct PartLinks<'a>(Option<sqlite::Statement<'a>>);
 
 impl<'a> PartLinks<'a> {
@@ -34,7 +34,6 @@ impl<'a> PartLinks<'a> {
                 .ok()
                 .and_then(|data| part_native_session_id(&data));
         }
-        // NOTE(2026-12-02, #2626): Reset releases the statement's read cursor until the next lookup.
         let _ = statement.reset();
         session
     }
