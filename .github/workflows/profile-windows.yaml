@@ -13,7 +13,7 @@ defaults:
 
 jobs:
   profile:
-    runs-on: blacksmith-32vcpu-windows-2025
+    runs-on: ${{ github.repository == 'ccusage/ccusage' && 'blacksmith-32vcpu-windows-2025' || 'windows-2025' }}
     timeout-minutes: 180
     permissions:
       contents: read
