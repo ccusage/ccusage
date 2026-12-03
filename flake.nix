@@ -20,7 +20,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     litellm = {
-      url = "file+https://raw.githubusercontent.com/BerriAI/litellm/d8c2482e14bcb2f270365ab259dde73c8afc280d/model_prices_and_context_window.json";
+      url = "file+https://raw.githubusercontent.com/BerriAI/litellm/efaa457b1b9e272e72a89fd0d1dda26ea043a8ec/model_prices_and_context_window.json";
       flake = false;
     };
     models-dev = {
