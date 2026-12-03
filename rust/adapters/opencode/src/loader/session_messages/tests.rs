@@ -10,7 +10,9 @@ use ccusage_core::{Diagnostics, cost::PriceTable};
 use super::{
     super::{
         DatabaseLoadContext, DateWindow, EntryCollector, Table, TableSchema,
-        tests::fill_session_messages,
+        tests::{
+            CLAUDE_AGENT_PART_LINKS, create_claude_agent_parts_database, fill_session_messages,
+        },
     },
     load_rows_in_order, load_rows_in_parallel,
 };
@@ -20,7 +22,7 @@ const SQLITE_BUSY: isize = 5;
 
 type Loaded = (
     Option<(u32, u32)>,
-    Vec<(Option<String>, String, i64, u64)>,
+    Vec<(Option<String>, String, i64, u64, Option<String>)>,
     Vec<String>,
 );
 
@@ -91,12 +93,13 @@ fn load(
         .messages
         .iter()
         .chain(&collector.compactions)
-        .map(|(entry, _)| {
+        .map(|(entry, native_session)| {
             (
                 entry.message_id.clone(),
                 entry.session_id.to_string(),
                 entry.timestamp.as_millis(),
                 entry.usage.input_tokens,
+                native_session.as_deref().map(str::to_string),
             )
         })
         .collect();
@@ -141,6 +144,34 @@ fn parallel_rows_match_the_ordered_scan() {
         "WARN  opencode: skipped 79 records in 1 input (invalid data)"
     );
     assert_eq!(parallel, ordered);
+}
+
+#[test]
+fn both_scans_pair_claude_agent_rows_with_the_claude_session_in_their_parts() {
+    let fixture = ccusage_test_support::Fixture::new();
+    let path = fixture.path("opencode.db");
+    create_claude_agent_parts_database(&path);
+
+    let links = |loaded: Loaded| {
+        let mut linked = loaded
+            .1
+            .into_iter()
+            .map(|(id, .., native_session)| (id.unwrap(), native_session))
+            .collect::<Vec<_>>();
+        linked.sort_unstable();
+        linked
+    };
+    let expected = CLAUDE_AGENT_PART_LINKS
+        .map(|(id, session)| (id.to_string(), session.map(str::to_string)))
+        .to_vec();
+
+    assert_eq!(
+        (
+            links(load(&path, None)),
+            links(load(&path, Some(&|| open_read_only(&path))))
+        ),
+        (expected.clone(), expected)
+    );
 }
 
 #[test]

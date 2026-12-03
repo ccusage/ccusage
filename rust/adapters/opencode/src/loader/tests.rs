@@ -1748,18 +1748,23 @@ fn insert_db_session_parts(path: &Path, parts: &[(&str, i64, &str)]) {
     }
 }
 
-#[test]
-fn pairs_claude_agent_rows_with_the_claude_session_in_their_parts() {
-    let fixture = fs_fixture!({});
-    let db_path = fixture.path("opencode.db");
-    create_db_session_message_table(&db_path, true);
+pub(super) const CLAUDE_AGENT_PART_LINKS: [(&str, Option<&str>); 4] = [
+    ("agent-a", Some("claude-a")),
+    ("agent-b", Some("claude-b")),
+    ("plain", None),
+    ("unlinked", None),
+];
+
+pub(super) fn create_claude_agent_parts_database(db_path: &Path) {
+    create_db_session_message_table(db_path, true);
     for (id, model) in [
-        ("agent", r#"{"id":"opus","providerID":"claude-agent"}"#),
+        ("agent-a", r#"{"id":"opus","providerID":"claude-agent"}"#),
+        ("agent-b", r#"{"id":"opus","providerID":"claude-agent"}"#),
         ("unlinked", r#"{"id":"opus","providerID":"claude-agent"}"#),
         ("plain", r#"{"id":"gpt-test","providerID":"openai"}"#),
     ] {
         insert_db_session_message(
-            &db_path,
+            db_path,
             id,
             "session",
             "assistant",
@@ -1771,14 +1776,28 @@ fn pairs_claude_agent_rows_with_the_claude_session_in_their_parts() {
         );
     }
     insert_db_session_parts(
-        &db_path,
+        db_path,
         &[
-            ("agent", 0, "not json"),
-            ("agent", 1, r#"{"type":"text","native":{"sessionID":" "}}"#),
+            ("agent-a", 0, "not json"),
             (
-                "agent",
+                "agent-a",
+                1,
+                r#"{"type":"text","native":{"sessionID":" "}}"#,
+            ),
+            (
+                "agent-a",
                 2,
-                r#"{"type":"tool","native":{"sessionID":"claude-b","messageID":"m"}}"#,
+                r#"{"type":"tool","native":{"sessionID":"claude-a","messageID":"m"}}"#,
+            ),
+            (
+                "agent-a",
+                3,
+                r#"{"type":"text","native":{"sessionID":"claude-later"}}"#,
+            ),
+            (
+                "agent-b",
+                0,
+                r#"{"type":"text","native":{"sessionID":"claude-b"}}"#,
             ),
             ("unlinked", 0, r#"{"type":"text","text":"hi"}"#),
             (
@@ -1788,6 +1807,12 @@ fn pairs_claude_agent_rows_with_the_claude_session_in_their_parts() {
             ),
         ],
     );
+}
+
+#[test]
+fn pairs_claude_agent_rows_with_the_claude_session_in_their_parts() {
+    let fixture = fs_fixture!({});
+    create_claude_agent_parts_database(&fixture.path("opencode.db"));
     let shared = SharedArgs {
         mode: CostMode::Display,
         timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
@@ -1796,22 +1821,16 @@ fn pairs_claude_agent_rows_with_the_claude_session_in_their_parts() {
 
     let mut linked = load_linked(&[fixture.root()], &shared, AgentReportKind::Daily)
         .into_iter()
-        .map(|(entry, native_session)| {
-            (
-                entry.message_id.unwrap(),
-                native_session.map(|session| session.to_string()),
-            )
-        })
+        .map(|(entry, native_session)| (entry.message_id.unwrap(), native_session))
         .collect::<Vec<_>>();
     linked.sort();
 
     assert_eq!(
-        linked,
-        [
-            ("agent".to_string(), Some("claude-b".to_string())),
-            ("plain".to_string(), None),
-            ("unlinked".to_string(), None),
-        ]
+        linked
+            .iter()
+            .map(|(id, session)| (id.as_str(), session.as_deref()))
+            .collect::<Vec<_>>(),
+        CLAUDE_AGENT_PART_LINKS
     );
 }
 
