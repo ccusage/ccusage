@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+windows-large-buffer-profile = ["ccusage-adapter-common/windows-large-buffer-profile"]
+
 [dependencies]
 ccusage-adapter-amp.workspace = true
 ccusage-adapter-antigravity.workspace = true

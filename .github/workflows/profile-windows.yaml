@@ -61,6 +61,10 @@ jobs:
             --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
             --features windows-mimalloc-profile,fetch-litellm-pricing
           cp "$RUNNER_TEMP/cargo-target-mimalloc/release/ccusage.exe" "$RUNNER_TEMP/ccusage-mimalloc.exe"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-mimalloc" cargo build \
+            --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
+            --features windows-large-buffer-profile,fetch-litellm-pricing
+          cp "$RUNNER_TEMP/cargo-target-mimalloc/release/ccusage.exe" "$RUNNER_TEMP/ccusage-large-buffer.exe"
       - name: Generate representative and many-small-files fixtures
         run: |
           node apps/ccusage/scripts/generate-large-fixture.ts \
@@ -175,6 +179,51 @@ jobs:
           }
           $runs | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'allocator-comparison.json')
           Get-Content (Join-Path $env:RUNNER_TEMP 'allocator-comparison.json') | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Compare Windows JSONL buffer experiment
+        shell: pwsh
+        env:
+          CCUSAGE_TELEMETRY_DISABLED: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:RUNNER_TEMP 'ccusage-base.exe'
+          $largeBuffer = Join-Path $env:RUNNER_TEMP 'ccusage-large-buffer.exe'
+          $runs = [System.Collections.Generic.List[object]]::new()
+          foreach ($fixture in @('mixed', 'many-files')) {
+            if ($fixture -eq 'many-files') {
+              $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'ccusage-many-files'
+              $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty-codex'
+              $arguments = @('claude', 'daily', '--json', '--offline')
+            } else {
+              $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'ccusage-fixture'
+              $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'ccusage-codex-fixture'
+              $arguments = @('daily', '--json', '--offline')
+            }
+            $expected = Join-Path $env:RUNNER_TEMP "buffer-$fixture-output.json"
+            $process = Start-Process -FilePath $base -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $expected
+            if ($process.ExitCode -ne 0) { throw "base failed for $fixture" }
+            $expectedHash = (Get-FileHash -Algorithm SHA256 $expected).Hash
+            $samples = @{ base = [System.Collections.Generic.List[double]]::new(); large_buffer = [System.Collections.Generic.List[double]]::new() }
+            for ($i = 0; $i -lt 20; $i++) {
+              $order = if ($i % 2 -eq 0) { @('base', 'large_buffer') } else { @('large_buffer', 'base') }
+              foreach ($label in $order) {
+                $binary = if ($label -eq 'base') { $base } else { $largeBuffer }
+                $output = Join-Path $env:RUNNER_TEMP "buffer-$fixture-$label-$i.json"
+                $elapsed = Measure-Command {
+                  $process = Start-Process -FilePath $binary -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
+                }
+                if ($process.ExitCode -ne 0) { throw "$label failed for $fixture" }
+                if ((Get-FileHash -Algorithm SHA256 $output).Hash -ne $expectedHash) { throw "$label output changed for $fixture" }
+                $samples[$label].Add($elapsed.TotalMilliseconds)
+              }
+            }
+            $results = foreach ($label in @('base', 'large_buffer')) {
+              $sorted = @($samples[$label] | Sort-Object)
+              [pscustomobject]@{ binary = $label; median_ms = [math]::Round(($sorted[9] + $sorted[10]) / 2, 2); samples_ms = @($samples[$label]) }
+            }
+            $runs.Add([pscustomobject]@{ fixture = $fixture; results = @($results) })
+          }
+          $runs | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'buffer-comparison.json')
+          Get-Content (Join-Path $env:RUNNER_TEMP 'buffer-comparison.json') | Add-Content $env:GITHUB_STEP_SUMMARY
       - name: Record allocation counts on representative fixture
         shell: pwsh
         env:
@@ -300,6 +349,7 @@ jobs:
           path: |
             ${{ runner.temp }}/runtime-comparison.json
             ${{ runner.temp }}/allocator-comparison.json
+            ${{ runner.temp }}/buffer-comparison.json
             ${{ runner.temp }}/allocation-profile.json
             ${{ runner.temp }}/profiled-report.json
             ${{ runner.temp }}/ccusage-io.etl

@@ -29,6 +29,9 @@ pub use lenient::{
     lenient_object, lenient_optional_u64, lenient_u64, lenient_vec, non_empty_string,
 };
 
+#[cfg(all(feature = "windows-large-buffer-profile", target_os = "windows"))]
+const DEFAULT_BUFFER_SIZE: usize = 64 * 1024;
+#[cfg(not(all(feature = "windows-large-buffer-profile", target_os = "windows")))]
 const DEFAULT_BUFFER_SIZE: usize = 8 * 1024;
 // NOTE(2026-11-21, #2487): Codex starts with 128 KiB and doubles the buffer, so 1 MiB covers three doublings. Budget roughly one extra oversized allocation per file with a line over the cap to avoid retaining the largest buffer across every worker.
 const RECYCLED_BUFFER_MAX: usize = 1 << 20;
