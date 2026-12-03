@@ -165,7 +165,7 @@ jobs:
           if ($xperf) {
             $summary = Join-Path $env:RUNNER_TEMP 'xperf-heap.txt'
             $diagnostics = Join-Path $env:RUNNER_TEMP 'xperf-heap-command.txt'
-            & $xperf.Source -i $trace -a heap -o $summary *> $diagnostics
+            & $xperf.Source -i $trace -o $summary -a heap -stacks *> $diagnostics
             $xperfExitCode = $LASTEXITCODE
             "xperf heap exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
             if (Test-Path $diagnostics) { Get-Content $diagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
@@ -190,12 +190,18 @@ jobs:
           if (!(Test-Path $trace)) { throw 'WPR did not produce the I/O trace' }
           $xperf = Get-Command xperf.exe -ErrorAction SilentlyContinue
           if ($xperf) {
-            foreach ($action in @('cpu', 'fileio', 'diskio')) {
-              $summary = Join-Path $env:RUNNER_TEMP "xperf-$action.txt"
-              $diagnostics = Join-Path $env:RUNNER_TEMP "xperf-$action-command.txt"
-              & $xperf.Source -i $trace -a $action -o $summary *> $diagnostics
+            foreach ($profile in @(
+              @{ action = 'profile'; name = 'cpu' },
+              @{ action = 'diskio'; name = 'diskio'; option = '-summary' },
+              @{ action = 'filename'; name = 'filename' }
+            )) {
+              $summary = Join-Path $env:RUNNER_TEMP "xperf-$($profile.name).txt"
+              $diagnostics = Join-Path $env:RUNNER_TEMP "xperf-$($profile.name)-command.txt"
+              $arguments = @('-i', $trace, '-o', $summary, '-a', $profile.action)
+              if ($profile.option) { $arguments += $profile.option }
+              & $xperf.Source @arguments *> $diagnostics
               $xperfExitCode = $LASTEXITCODE
-              "xperf $action exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
+              "xperf $($profile.name) exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
               if (Test-Path $diagnostics) { Get-Content $diagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
               if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
             }
