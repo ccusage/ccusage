@@ -26,7 +26,6 @@ impl<'a> PartLinks<'a> {
 
     fn session(&mut self, message_id: &str) -> Option<Arc<str>> {
         let statement = self.0.as_mut()?;
-        statement.reset().ok()?;
         statement.bind((1, message_id)).ok()?;
         let mut session = None;
         while session.is_none() && matches!(statement.next(), Ok(sqlite::State::Row)) {
