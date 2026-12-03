@@ -366,7 +366,9 @@ jobs:
             wpr.exe -stop $trace 'ccusage heap allocation profile'
           }
           if ($xperf) {
-            $env:_NT_SYMBOL_PATH = $env:RUNNER_TEMP
+            $symbols = Join-Path $env:RUNNER_TEMP 'symbols'
+            New-Item -ItemType Directory -Force -Path $symbols | Out-Null
+            $env:_NT_SYMBOL_PATH = "srv*$symbols*https://msdl.microsoft.com/download/symbols;$env:RUNNER_TEMP"
             $summary = Join-Path $env:RUNNER_TEMP 'xperf-heap.txt'
             $diagnostics = Join-Path $env:RUNNER_TEMP 'xperf-heap-command.txt'
             & $xperf.Source -i $trace -symbols -o $summary -a heap -pid $process.Id -stacks st *> $diagnostics
@@ -408,7 +410,9 @@ jobs:
           if (!(Test-Path $trace)) { throw 'WPR did not produce the I/O trace' }
           $xperf = Get-Command xperf.exe -ErrorAction SilentlyContinue
           if ($xperf) {
-            $env:_NT_SYMBOL_PATH = $env:RUNNER_TEMP
+            $symbols = Join-Path $env:RUNNER_TEMP 'symbols'
+            New-Item -ItemType Directory -Force -Path $symbols | Out-Null
+            $env:_NT_SYMBOL_PATH = "srv*$symbols*https://msdl.microsoft.com/download/symbols;$env:RUNNER_TEMP"
             $profileHelp = Join-Path $env:RUNNER_TEMP 'xperf-profile-help.txt'
             & $xperf.Source -help profile *> $profileHelp
             $global:LASTEXITCODE = 0
