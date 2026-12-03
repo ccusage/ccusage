@@ -10,21 +10,21 @@ use std::process::ExitCode;
 use ccusage_cli::Command;
 use ccusage_core::{Result, pricing};
 
-#[cfg(all(feature = "allocation-profile", feature = "windows-mimalloc-profile"))]
-compile_error!("allocation-profile and windows-mimalloc-profile cannot be enabled together");
-
 #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "musl")))]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-#[cfg(all(target_os = "windows", feature = "windows-mimalloc-profile"))]
+#[cfg(all(
+    target_os = "windows",
+    feature = "windows-mimalloc-profile",
+    not(feature = "allocation-profile")
+))]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(all(
     feature = "allocation-profile",
-    target_os = "windows",
-    not(feature = "windows-mimalloc-profile")
+    target_os = "windows"
 ))]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> =

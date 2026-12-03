@@ -226,14 +226,18 @@ jobs:
             $xperfExitCode = $LASTEXITCODE
             "xperf heap stacks exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
             if (Test-Path $diagnostics) { Get-Content $diagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
-            if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+            if ((Test-Path $summary) -and (Get-Item $summary).Length -gt 0) {
+              "Heap stack report saved as xperf-heap.txt (artifact)." | Add-Content $env:GITHUB_STEP_SUMMARY
+            }
             $totals = Join-Path $env:RUNNER_TEMP 'xperf-heap-totals.txt'
             $totalsDiagnostics = Join-Path $env:RUNNER_TEMP 'xperf-heap-totals-command.txt'
             & $xperf.Source -i $trace -symbols -o $totals -a heap -pid $process.Id -totals *> $totalsDiagnostics
             $xperfExitCode = $LASTEXITCODE
             "xperf heap totals exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
             if (Test-Path $totalsDiagnostics) { Get-Content $totalsDiagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
-            if (Test-Path $totals) { Get-Content $totals | Add-Content $env:GITHUB_STEP_SUMMARY }
+            if ((Test-Path $totals) -and (Get-Item $totals).Length -gt 0) {
+              "Heap totals report saved as xperf-heap-totals.txt (artifact)." | Add-Content $env:GITHUB_STEP_SUMMARY
+            }
             $global:LASTEXITCODE = 0
           }
       - name: Capture Windows file and disk I/O events
@@ -279,7 +283,13 @@ jobs:
               $xperfExitCode = $LASTEXITCODE
               "xperf $($profile.name) exit code: $xperfExitCode" | Add-Content $env:GITHUB_STEP_SUMMARY
               if (Test-Path $diagnostics) { Get-Content $diagnostics | Add-Content $env:GITHUB_STEP_SUMMARY }
-              if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+              if ($profile.name -eq 'stack') {
+                'Detailed stack report saved as xperf-stack.txt (artifact).' | Add-Content $env:GITHUB_STEP_SUMMARY
+              } elseif ($profile.name -eq 'cpu' -and (Test-Path $summary)) {
+                Select-String -Path $summary -Pattern 'ccusage-candidate\.exe' | Select-Object -First 40 | ForEach-Object { $_.Line } | Add-Content $env:GITHUB_STEP_SUMMARY
+              } elseif (Test-Path $summary) {
+                Get-Content $summary | Select-Object -First 40 | Add-Content $env:GITHUB_STEP_SUMMARY
+              }
             }
             $global:LASTEXITCODE = 0
           }
