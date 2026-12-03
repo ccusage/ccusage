@@ -13,7 +13,7 @@ pub(super) fn matching_replay_prefix<'a>(
         .zip(parent_usage.take_while(|usage| usage.timestamp <= fork_timestamp))
         .enumerate()
         .take_while(|(index, (child, parent))| {
-            // NOTE(2026-12-03, omp 19.4.1, #2629): omp `/tan` zeroes the billed cost of every entry it copies from the parent, so a copy inside the marked inherited prefix matches its paid original on everything but cost.
+            // NOTE(2026-12-03, omp 19.4.1, #2629): omp `/tan` zeroes the billed cost of every entry it copies from the parent. A copy inside the marked inherited prefix matches its paid original on everything but cost.
             if *index < child_inherited_usage {
                 child.matches_ignoring_billed_cost(parent)
             } else {

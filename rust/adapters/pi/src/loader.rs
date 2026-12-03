@@ -98,7 +98,7 @@ impl PiReplayPlan {
         for (index, file) in normalized_files.iter().enumerate() {
             files_by_path.entry(file.clone()).or_insert(index);
         }
-        // NOTE(2026-12-03, #2629): omp names a fork's parent by session ID rather than file path, so index headers by ID and keep the ones that identify a single file.
+        // NOTE(2026-12-03, #2629): omp names a fork's parent by session ID rather than file path. Index headers by ID and keep only IDs that identify a single file.
         let mut files_by_session_id = HashMap::new();
         for (index, data) in loaded.iter().enumerate() {
             let Some(session_id) = data

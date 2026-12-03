@@ -256,7 +256,7 @@ pub(crate) fn read_session_header(
     path: &Path,
     diagnostics: &Diagnostics,
 ) -> std::result::Result<PiSessionData, UnitError> {
-    // NOTE(2026-12-03, #2629): omp writes a fixed-width title line before the session header, so scan past leading title lines instead of reading only the first line.
+    // NOTE(2026-12-03, #2629): omp writes a fixed-width title line before the session header. Reading only the first line would miss the header.
     let header = jsonl::read(
         path,
         Some(diagnostics),
@@ -465,7 +465,7 @@ fn read_session_file_data_with_context(
             },
         });
     })?;
-    // NOTE(2026-12-03, omp 19.4.1, #2629): omp ignores a header marker that names no entry in the file instead of falling back to the legacy `/tan` boundary, so that copy is counted rather than suppressing calls the marker does not cover.
+    // NOTE(2026-12-03, omp 19.4.1, #2629): omp ignores a header marker that names no entry in the file and does not fall back to the legacy `/tan` boundary. Doing the same keeps those copies counted instead of suppressing calls the marker does not cover.
     let inherited_end = match header
         .as_ref()
         .and_then(|header| header.inherited_through_entry_id.as_ref())
