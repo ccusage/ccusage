@@ -14,7 +14,6 @@ use ccusage_core::{Result, pricing};
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-// NOTE(2026-12-03): All-features enables both experiments; allocation-profile still selects System.
 #[cfg(all(
     target_os = "windows",
     feature = "windows-mimalloc-profile",
