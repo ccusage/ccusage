@@ -493,6 +493,60 @@ jobs:
             }
             $global:LASTEXITCODE = 0
           }
+      - name: Compare under Defender real-time scanning
+        shell: pwsh
+        env:
+          CCUSAGE_TELEMETRY_DISABLED: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $before = Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
+          "Defender before: $($before | ConvertTo-Json -Compress)" | Add-Content $env:GITHUB_STEP_SUMMARY
+          if ($before.ExclusionPath) { Remove-MpPreference -ExclusionPath $before.ExclusionPath }
+          if ($before.ExclusionProcess) { Remove-MpPreference -ExclusionProcess $before.ExclusionProcess }
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          Start-Sleep -Seconds 5
+          $status = Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, OnAccessProtectionEnabled, AMRunningMode
+          "Defender after: $($status | ConvertTo-Json -Compress)" | Add-Content $env:GITHUB_STEP_SUMMARY
+          $binaries = [ordered]@{
+            base = Join-Path $env:RUNNER_TEMP 'ccusage-base.exe'
+            mimalloc = Join-Path $env:RUNNER_TEMP 'ccusage-mimalloc.exe'
+          }
+          $source = Join-Path $env:RUNNER_TEMP 'ccusage-many-files'
+          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty-codex'
+          New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
+          $arguments = @('claude', 'daily', '--json', '--offline')
+          $samples = @{}
+          foreach ($label in $binaries.Keys) {
+            $samples["$label-cold"] = [System.Collections.Generic.List[double]]::new()
+            $samples["$label-warm"] = [System.Collections.Generic.List[double]]::new()
+          }
+          $expectedHash = $null
+          for ($i = 0; $i -lt 8; $i++) {
+            $order = if ($i % 2 -eq 0) { @('base', 'mimalloc') } else { @('mimalloc', 'base') }
+            foreach ($label in $order) {
+              $copy = Join-Path $env:RUNNER_TEMP "defender-$label-$i"
+              Copy-Item -Recurse -Path $source -Destination $copy
+              $env:CLAUDE_CONFIG_DIR = $copy
+              foreach ($phase in @('cold', 'warm')) {
+                $output = Join-Path $env:RUNNER_TEMP "defender-$label-$i-$phase.json"
+                $elapsed = Measure-Command {
+                  $process = Start-Process -FilePath $binaries[$label] -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
+                }
+                if ($process.ExitCode -ne 0) { throw "$label $phase failed" }
+                $hash = (Get-FileHash -Algorithm SHA256 $output).Hash
+                if ($null -eq $expectedHash) { $expectedHash = $hash }
+                if ($hash -ne $expectedHash) { throw "$label $phase output changed" }
+                $samples["$label-$phase"].Add($elapsed.TotalMilliseconds)
+              }
+              Remove-Item -Recurse -Force $copy
+            }
+          }
+          $results = foreach ($key in $samples.Keys) {
+            $sorted = @($samples[$key] | Sort-Object)
+            [pscustomobject]@{ binary = $key; median_ms = [math]::Round(($sorted[3] + $sorted[4]) / 2, 2); samples_ms = @($samples[$key]) }
+          }
+          @([pscustomobject]@{ fixture = 'many-files-defender'; results = @($results) }) | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'defender-comparison.json')
+          Get-Content (Join-Path $env:RUNNER_TEMP 'defender-comparison.json') | Add-Content $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -504,6 +558,7 @@ jobs:
             ${{ runner.temp }}/adaptive-buffer-comparison.json
             ${{ runner.temp }}/zstd-metadata-comparison.json
             ${{ runner.temp }}/worker-comparison.json
+            ${{ runner.temp }}/defender-comparison.json
             ${{ runner.temp }}/allocation-profile.json
             ${{ runner.temp }}/profiled-report.json
             ${{ runner.temp }}/ccusage-io.etl
