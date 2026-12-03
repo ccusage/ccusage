@@ -44,10 +44,12 @@ jobs:
             --manifest-path "$RUNNER_TEMP/ccusage-base/rust/Cargo.toml" \
             --release --locked --bin ccusage --features fetch-litellm-pricing
           cp "$RUNNER_TEMP/cargo-target/release/ccusage.exe" "$RUNNER_TEMP/ccusage-base.exe"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target" cargo build \
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-profile" cargo build \
             --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
-            --features fetch-litellm-pricing
-          cp "$RUNNER_TEMP/cargo-target/release/ccusage.exe" "$RUNNER_TEMP/ccusage-candidate.exe"
+            --features fetch-litellm-pricing \
+            --config profile.release.debug=1 --config 'profile.release.strip="none"'
+          cp "$RUNNER_TEMP/cargo-target-profile/release/ccusage.exe" "$RUNNER_TEMP/ccusage-candidate.exe"
+          cp "$RUNNER_TEMP/cargo-target-profile/release/ccusage.pdb" "$RUNNER_TEMP/ccusage-candidate.pdb"
           CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-profile" cargo build \
             --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
             --features allocation-profile,fetch-litellm-pricing \
@@ -243,6 +245,7 @@ jobs:
             ${{ runner.temp }}/ccusage-heap.etl
             ${{ runner.temp }}/heap-profile-allocation.json
             ${{ runner.temp }}/heap-profiled-report.json
+            ${{ runner.temp }}/ccusage-candidate.pdb
             ${{ runner.temp }}/ccusage-profile.pdb
             ${{ runner.temp }}/xperf-*.txt
             ${{ runner.temp }}/xperf-*-command.txt
