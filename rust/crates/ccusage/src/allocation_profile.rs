@@ -1,5 +1,3 @@
-// Process-wide allocation counters for opt-in performance profiling builds.
-
 use std::io::Write;
 
 use stats_alloc::Stats;
