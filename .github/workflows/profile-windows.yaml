@@ -134,6 +134,41 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'allocation profile run failed' }
           if (!(Test-Path $env:CCUSAGE_ALLOCATION_PROFILE)) { throw 'allocation counters were not written' }
           Get-Content $env:CCUSAGE_ALLOCATION_PROFILE | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Capture Windows heap allocation stacks when available
+        shell: pwsh
+        env:
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}\ccusage-fixture
+          CODEX_HOME: ${{ runner.temp }}\ccusage-codex-fixture
+          CCUSAGE_TELEMETRY_DISABLED: '1'
+          CCUSAGE_ALLOCATION_PROFILE: ${{ runner.temp }}\heap-profile-allocation.json
+        run: |
+          $profileList = Join-Path $env:RUNNER_TEMP 'wpr-profiles.txt'
+          wpr.exe -profiles | Set-Content -Encoding utf8 $profileList
+          Get-Content $profileList | Add-Content $env:GITHUB_STEP_SUMMARY
+          $xperf = Get-Command xperf.exe -ErrorAction SilentlyContinue
+          if (!$xperf) {
+            'xperf.exe is not installed on this runner.' | Add-Content $env:GITHUB_STEP_SUMMARY
+          }
+          if (!(Select-String -Path $profileList -Pattern '^\s*Heap\b' -Quiet)) {
+            'The WPR Heap profile is unavailable on this runner.' | Add-Content $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          $trace = Join-Path $env:RUNNER_TEMP 'ccusage-heap.etl'
+          $binary = Join-Path $env:RUNNER_TEMP 'ccusage-profile.exe'
+          wpr.exe -start Heap -filemode
+          try {
+            & $binary daily --json --offline | Out-File -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'heap-profiled-report.json')
+            if ($LASTEXITCODE -ne 0) { throw 'heap profile run failed' }
+          } finally {
+            wpr.exe -stop $trace 'ccusage heap allocation profile'
+          }
+          if ($xperf) {
+            foreach ($action in @('heap', 'cpu')) {
+              $summary = Join-Path $env:RUNNER_TEMP "xperf-$action.txt"
+              & $xperf.Source -i $trace -a $action -o $summary 2>&1 | Out-String | Add-Content $env:GITHUB_STEP_SUMMARY
+              if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+            }
+          }
       - name: Capture Windows file and disk I/O events
         shell: pwsh
         env:
@@ -160,5 +195,10 @@ jobs:
             ${{ runner.temp }}/profiled-report.json
             ${{ runner.temp }}/ccusage-io.etl
             ${{ runner.temp }}/daily-io.json
+            ${{ runner.temp }}/wpr-profiles.txt
+            ${{ runner.temp }}/ccusage-heap.etl
+            ${{ runner.temp }}/heap-profile-allocation.json
+            ${{ runner.temp }}/heap-profiled-report.json
+            ${{ runner.temp }}/xperf-*.txt
           if-no-files-found: warn
           retention-days: 7
