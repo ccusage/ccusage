@@ -31,9 +31,14 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --no-self-update
       - name: Build base, candidate, and allocation profiling binaries
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+          BASE_SHA="$PR_BASE_SHA"
+          if [[ -z "$BASE_SHA" ]]; then
+            BASE_SHA="$(git merge-base HEAD origin/main)"
+          fi
+          echo "Comparing against base $BASE_SHA"
           git worktree add --detach "$RUNNER_TEMP/ccusage-base" "$BASE_SHA"
           CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target" cargo build \
             --manifest-path "$RUNNER_TEMP/ccusage-base/rust/Cargo.toml" \
