@@ -9,6 +9,7 @@ testing = []
 sqlite = ["dep:sqlite"]
 windows-large-buffer-profile = []
 windows-small-file-buffer-profile = []
+windows-zstd-metadata-profile = ["ccusage-zstd/windows-file-metadata-profile"]
 windows-parallel-limit-profile = []
 
 [dependencies]

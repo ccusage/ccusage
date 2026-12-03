@@ -61,6 +61,23 @@ impl ZstdLines {
         })
     }
 
+    /// Builds a reader using metadata already fetched from the same open file.
+    #[cfg(feature = "windows-file-metadata-profile")]
+    pub fn new_with_metadata(
+        file: File,
+        capacity: usize,
+        metadata: &std::fs::Metadata,
+    ) -> io::Result<Self> {
+        let capacity = capacity.max(1);
+        Ok(Self {
+            inner: Inner::Direct(Box::new(Direct::new_with_metadata(
+                file, capacity, metadata,
+            )?)),
+            capacity,
+            failed: None,
+        })
+    }
+
     /// Includes the trailing newline unless the final line is unterminated.
     /// After a read error, [`Self::rest`] holds the bytes after the last returned line, and every
     /// later call returns the same error.

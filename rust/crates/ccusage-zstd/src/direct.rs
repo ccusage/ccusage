@@ -169,10 +169,14 @@ struct Stamp {
 impl Stamp {
     fn of(file: &File) -> io::Result<Self> {
         let metadata = file.metadata()?;
-        Ok(Self {
+        Ok(Self::from_metadata(&metadata))
+    }
+
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self {
             len: metadata.len(),
             modified: metadata.modified().ok(),
-        })
+        }
     }
 }
 
@@ -223,18 +227,37 @@ pub(crate) struct Direct {
 
 impl Direct {
     pub(crate) fn new(file: File, capacity: usize) -> io::Result<Self> {
+        let context = Self::context()?;
+        let stamp = Stamp::of(&file)?;
+        Ok(Self::with_context_and_stamp(file, capacity, context, stamp))
+    }
+
+    #[cfg(feature = "windows-file-metadata-profile")]
+    pub(crate) fn new_with_metadata(
+        file: File,
+        capacity: usize,
+        metadata: &std::fs::Metadata,
+    ) -> io::Result<Self> {
+        let context = Self::context()?;
+        let stamp = Stamp::from_metadata(metadata);
+        Ok(Self::with_context_and_stamp(file, capacity, context, stamp))
+    }
+
+    fn context() -> io::Result<Context> {
         // NOTE(2026-11-21, #2406): ZSTD_decompressBegin resets the context before every frame. Each worker therefore keeps one instead of allocating a fresh 96 KB context per file.
-        let context = match CONTEXT.try_with(RefCell::take).ok().flatten() {
+        Ok(match CONTEXT.try_with(RefCell::take).ok().flatten() {
             Some(context) => context,
             None => Context::new()?,
-        };
-        let stamp = Stamp::of(&file)?;
+        })
+    }
+
+    fn with_context_and_stamp(file: File, capacity: usize, context: Context, stamp: Stamp) -> Self {
         // NOTE(2026-11-20): Each worker reuses its ring and input buffer across files. A fresh zero-filled ring per file cost more than the copy this decoder removes.
         let (mut input, output) = BUFFERS.try_with(RefCell::take).unwrap_or_default();
         if input.len() < capacity {
             input = vec![0; capacity];
         }
-        Ok(Self {
+        Self {
             context: ManuallyDrop::new(context),
             file,
             stamp,
@@ -255,7 +278,7 @@ impl Direct {
             fail_after: None,
             #[cfg(test)]
             grows: 0,
-        })
+        }
     }
 
     pub(crate) fn file(&self) -> &File {

@@ -131,7 +131,11 @@ fn open_input(path: &Path, capacity: usize, compressed: bool) -> io::Result<(Inp
     let stamp = FileStamp::of(&metadata);
     let capacity = windows_file_buffer_capacity(capacity, metadata.len(), compressed);
     let input = if compressed {
-        Input::Zstd(ZstdLines::new(file, capacity)?)
+        #[cfg(all(feature = "windows-zstd-metadata-profile", target_os = "windows"))]
+        let reader = ZstdLines::new_with_metadata(file, capacity, &metadata)?;
+        #[cfg(not(all(feature = "windows-zstd-metadata-profile", target_os = "windows")))]
+        let reader = ZstdLines::new(file, capacity)?;
+        Input::Zstd(reader)
     } else {
         Input::Plain(file)
     };

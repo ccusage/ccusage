@@ -7,6 +7,7 @@ publish.workspace = true
 [features]
 windows-large-buffer-profile = ["ccusage-adapter-common/windows-large-buffer-profile"]
 windows-small-file-buffer-profile = ["ccusage-adapter-common/windows-small-file-buffer-profile"]
+windows-zstd-metadata-profile = ["ccusage-adapter-common/windows-zstd-metadata-profile"]
 windows-parallel-limit-profile = ["ccusage-adapter-common/windows-parallel-limit-profile"]
 
 [dependencies]

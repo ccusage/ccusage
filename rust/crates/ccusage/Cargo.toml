@@ -15,6 +15,7 @@ allocation-profile = ["dep:stats_alloc"]
 windows-mimalloc-profile = ["dep:mimalloc"]
 windows-large-buffer-profile = ["ccusage-adapter-all/windows-large-buffer-profile"]
 windows-small-file-buffer-profile = ["ccusage-adapter-all/windows-small-file-buffer-profile"]
+windows-zstd-metadata-profile = ["ccusage-adapter-all/windows-zstd-metadata-profile"]
 windows-parallel-limit-profile = ["ccusage-adapter-all/windows-parallel-limit-profile"]
 fetch-litellm-pricing = ["ccusage-pricing-snapshots/fetch-litellm-pricing"]
 
