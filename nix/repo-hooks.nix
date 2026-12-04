@@ -34,6 +34,11 @@
         ];
         check = "${pkgs.renovate}/bin/renovate-config-validator --strict";
       };
+      generators = [
+        "schema-gen"
+        "telemetry-schema-gen"
+      ];
+      generatorTreefmt = "${treefmt} --no-cache --formatters ${lib.concatStringsSep "," generators}";
     in
     {
       repo-hooks = {
@@ -49,8 +54,22 @@
                 check = "${treefmt} --fail-on-change --no-cache {{files}}";
                 fix = "${treefmt} {{files}}";
               };
-              gitleaks = {
+              # NOTE(2026-12-04): hk stages only the files a step was given. The schema generators write files they were not given, so this step stages those outputs explicitly.
+              generated-schemas = {
+                glob = lib.concatMap (name: config.treefmt.settings.formatter.${name}.includes) generators;
                 depends = [ "treefmt" ];
+                check = "${generatorTreefmt} --fail-on-change {{files}}";
+                fix = "${generatorTreefmt} {{files}}";
+                stage = [
+                  "apps/ccusage/config-schema.json"
+                  "telemetry/src/v1/ping-schema.gen.ts"
+                ];
+              };
+              gitleaks = {
+                depends = [
+                  "treefmt"
+                  "generated-schemas"
+                ];
                 check = "${gitleaks} protect --staged --config .gitleaks.toml";
               };
             };
