@@ -1,7 +1,9 @@
 use std::{
-    cell::{Cell, RefCell},
-    fs,
+    cell::RefCell,
+    fs, io,
     marker::PhantomData,
+    mem,
+    ops::AddAssign,
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -11,16 +13,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde_json::{Value, json};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static THREADS: AtomicUsize = AtomicUsize::new(0);
 static SESSION: OnceLock<Session> = OnceLock::new();
 
 thread_local! {
-    static STACK: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
-    static SEEN: Cell<bool> = const { Cell::new(false) };
+    static LOCAL: RefCell<Local> = const { RefCell::new(Local::new()) };
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,35 +30,92 @@ pub struct AllocationTotals {
 }
 
 impl AllocationTotals {
-    #[must_use]
     const fn since(self, earlier: Self) -> Self {
         Self {
             calls: self.calls.saturating_sub(earlier.calls),
             bytes: self.bytes.saturating_sub(earlier.bytes),
         }
     }
+}
 
-    #[must_use]
-    const fn plus(self, other: Self) -> Self {
-        Self {
-            calls: self.calls.saturating_add(other.calls),
-            bytes: self.bytes.saturating_add(other.bytes),
-        }
+impl AddAssign for AllocationTotals {
+    fn add_assign(&mut self, other: Self) {
+        self.calls = self.calls.saturating_add(other.calls);
+        self.bytes = self.bytes.saturating_add(other.bytes);
     }
+}
+
+/// The process allocator's running totals, read at every span boundary.
+#[derive(Clone, Copy)]
+pub struct AllocationSource {
+    pub allocator: &'static str,
+    pub read: fn() -> AllocationTotals,
 }
 
 struct Session {
     report: PathBuf,
-    allocations: Option<fn() -> AllocationTotals>,
+    allocations: Option<AllocationSource>,
     started: Instant,
     start_allocations: AllocationTotals,
-    store: Mutex<Store>,
+    threads: AtomicUsize,
+    merged: Mutex<Store>,
 }
 
 impl Session {
     fn allocations(&self) -> AllocationTotals {
         self.allocations
-            .map_or_else(AllocationTotals::default, |read| read())
+            .map_or_else(AllocationTotals::default, |source| (source.read)())
+    }
+
+    fn mark(&self) -> Mark {
+        Mark {
+            time: Instant::now(),
+            allocations: self.allocations(),
+        }
+    }
+
+    fn merge(&self, store: Store) {
+        self.merged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .merge(store);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Mark {
+    time: Instant,
+    allocations: AllocationTotals,
+}
+
+impl Mark {
+    fn since(self, earlier: Self) -> Cost {
+        Cost {
+            time: self.time.saturating_duration_since(earlier.time),
+            allocations: self.allocations.since(earlier.allocations),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    time: Duration,
+    allocations: AllocationTotals,
+}
+
+impl Cost {
+    const fn without(self, other: Self) -> Self {
+        Self {
+            time: self.time.saturating_sub(other.time),
+            allocations: self.allocations.since(other.allocations),
+        }
+    }
+}
+
+impl AddAssign for Cost {
+    fn add_assign(&mut self, other: Self) {
+        self.time += other.time;
+        self.allocations += other.allocations;
     }
 }
 
@@ -66,6 +123,39 @@ impl Session {
 struct Store {
     spans: FxHashMap<&'static str, SpanMetrics>,
     counters: FxHashMap<&'static str, CounterMetrics>,
+    overhead: Cost,
+}
+
+impl Store {
+    const fn new() -> Self {
+        Self {
+            spans: FxHashMap::with_hasher(FxBuildHasher),
+            counters: FxHashMap::with_hasher(FxBuildHasher),
+            overhead: Cost {
+                time: Duration::ZERO,
+                allocations: AllocationTotals { calls: 0, bytes: 0 },
+            },
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        for (name, metrics) in other.spans {
+            let merged = self.spans.entry(name).or_default();
+            merged.count += metrics.count;
+            merged.total += metrics.total;
+            merged.self_time += metrics.self_time;
+            merged.max = merged.max.max(metrics.max);
+            merged.allocations += metrics.allocations;
+            merged.self_allocations += metrics.self_allocations;
+        }
+        for (name, counter) in other.counters {
+            let merged = self.counters.entry(name).or_default();
+            merged.samples += counter.samples;
+            merged.total = merged.total.saturating_add(counter.total);
+            merged.max = merged.max.max(counter.max);
+        }
+        self.overhead += other.overhead;
+    }
 }
 
 #[derive(Default)]
@@ -87,10 +177,48 @@ struct CounterMetrics {
 
 struct Frame {
     name: &'static str,
-    start: Instant,
-    child_time: Duration,
-    start_allocations: AllocationTotals,
-    child_allocations: AllocationTotals,
+    start: Mark,
+    children: Cost,
+    excluded: Cost,
+}
+
+struct Local {
+    stack: Vec<Frame>,
+    store: Store,
+    seen: bool,
+}
+
+impl Local {
+    const fn new() -> Self {
+        Self {
+            stack: Vec::new(),
+            store: Store::new(),
+            seen: false,
+        }
+    }
+
+    fn touch(&mut self, session: &Session) {
+        if !self.seen {
+            self.seen = true;
+            session.threads.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    // NOTE(2026-12-04): The profiler's own recording time and allocations are excluded from the innermost open span, which passes them up to its parent when it closes. Without this, map inserts and stack growth inside the profiler would show up as the instrumented code's cost.
+    fn charge(&mut self, overhead: Cost) {
+        self.store.overhead += overhead;
+        if let Some(frame) = self.stack.last_mut() {
+            frame.excluded += overhead;
+        }
+    }
+}
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        if let Some(session) = SESSION.get() {
+            session.merge(mem::take(&mut self.store));
+        }
+    }
 }
 
 pub(super) struct Guard {
@@ -98,22 +226,26 @@ pub(super) struct Guard {
     _thread: PhantomData<Rc<()>>,
 }
 
-pub fn start(report: PathBuf, allocations: Option<fn() -> AllocationTotals>) {
+pub fn start(report: PathBuf, allocations: Option<AllocationSource>) {
     let session = Session {
         report,
         allocations,
         started: Instant::now(),
-        start_allocations: allocations.map_or_else(AllocationTotals::default, |read| read()),
-        store: Mutex::new(Store::default()),
+        start_allocations: allocations
+            .map_or_else(AllocationTotals::default, |source| (source.read)()),
+        threads: AtomicUsize::new(0),
+        merged: Mutex::new(Store::new()),
     };
     if SESSION.set(session).is_ok() {
         ENABLED.store(true, Ordering::Relaxed);
     }
 }
 
-#[inline]
-fn enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
+fn active_session() -> Option<&'static Session> {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    SESSION.get()
 }
 
 pub(super) fn span(name: &'static str) -> Guard {
@@ -123,15 +255,23 @@ pub(super) fn span(name: &'static str) -> Guard {
             _thread: PhantomData,
         };
     };
-    let start_allocations = session.allocations();
-    STACK.with_borrow_mut(|stack| {
-        stack.push(Frame {
+    let begin = session.mark();
+    LOCAL.with_borrow_mut(|local| {
+        local.touch(session);
+        local.stack.push(Frame {
             name,
-            start: Instant::now(),
-            child_time: Duration::ZERO,
-            start_allocations,
-            child_allocations: AllocationTotals::default(),
+            start: begin,
+            children: Cost::default(),
+            excluded: Cost::default(),
         });
+        let opened = session.mark();
+        let overhead = opened.since(begin);
+        local.store.overhead += overhead;
+        let depth = local.stack.len();
+        if depth >= 2 {
+            local.stack[depth - 2].excluded += overhead;
+        }
+        local.stack[depth - 1].start = opened;
     });
     Guard {
         active: true,
@@ -147,28 +287,25 @@ impl Drop for Guard {
         let Some(session) = SESSION.get() else {
             return;
         };
-        let now = session.allocations();
-        let Some(frame) = STACK.with_borrow_mut(Vec::pop) else {
-            return;
-        };
-        let elapsed = frame.start.elapsed();
-        let allocations = now.since(frame.start_allocations);
-        STACK.with_borrow_mut(|stack| {
-            if let Some(parent) = stack.last_mut() {
-                parent.child_time += elapsed;
-                parent.child_allocations = parent.child_allocations.plus(allocations);
+        let end = session.mark();
+        LOCAL.with_borrow_mut(|local| {
+            let Some(frame) = local.stack.pop() else {
+                return;
+            };
+            let spent = end.since(frame.start).without(frame.excluded);
+            let metrics = local.store.spans.entry(frame.name).or_default();
+            metrics.count += 1;
+            metrics.total += spent.time;
+            metrics.self_time += spent.time.saturating_sub(frame.children.time);
+            metrics.max = metrics.max.max(spent.time);
+            metrics.allocations += spent.allocations;
+            metrics.self_allocations += spent.allocations.since(frame.children.allocations);
+            if let Some(parent) = local.stack.last_mut() {
+                parent.children += spent;
+                parent.excluded += frame.excluded;
             }
+            local.charge(session.mark().since(end));
         });
-        let mut store = session.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let metrics = store.spans.entry(frame.name).or_default();
-        metrics.count += 1;
-        metrics.total += elapsed;
-        metrics.self_time += elapsed.saturating_sub(frame.child_time);
-        metrics.max = metrics.max.max(elapsed);
-        metrics.allocations = metrics.allocations.plus(allocations);
-        metrics.self_allocations = metrics
-            .self_allocations
-            .plus(allocations.since(frame.child_allocations));
     }
 }
 
@@ -176,21 +313,24 @@ pub(super) fn count(name: &'static str, value: u64) {
     let Some(session) = active_session() else {
         return;
     };
-    let mut store = session.store.lock().unwrap_or_else(PoisonError::into_inner);
-    let counter = store.counters.entry(name).or_default();
-    counter.samples += 1;
-    counter.total = counter.total.saturating_add(value);
-    counter.max = counter.max.max(value);
+    let begin = session.mark();
+    LOCAL.with_borrow_mut(|local| {
+        local.touch(session);
+        let counter = local.store.counters.entry(name).or_default();
+        counter.samples += 1;
+        counter.total = counter.total.saturating_add(value);
+        counter.max = counter.max.max(value);
+        local.charge(session.mark().since(begin));
+    });
 }
 
-fn active_session() -> Option<&'static Session> {
-    if !enabled() {
-        return None;
-    }
-    if !SEEN.replace(true) {
-        THREADS.fetch_add(1, Ordering::Relaxed);
-    }
-    SESSION.get()
+// NOTE(2026-12-04): Workers merge their thread-local store when their closure returns, not in a TLS destructor. `thread::scope` stops waiting once each closure returns, which can be before TLS destructors run, so a destructor-only merge could miss the report.
+pub(super) fn flush_thread() {
+    let Some(session) = SESSION.get() else {
+        return;
+    };
+    let store = LOCAL.with_borrow_mut(|local| mem::take(&mut local.store));
+    session.merge(store);
 }
 
 pub fn finish() {
@@ -200,16 +340,25 @@ pub fn finish() {
     if !ENABLED.swap(false, Ordering::Relaxed) {
         return;
     }
-    let report = report(session);
-    if let Ok(bytes) = serde_json::to_vec_pretty(&report) {
-        let _ = fs::write(&session.report, bytes);
+    flush_thread();
+    let written = serde_json::to_vec_pretty(&report(session))
+        .map_err(io::Error::from)
+        .and_then(|bytes| fs::write(&session.report, bytes));
+    if let Err(error) = written {
+        ccusage_terminal::errln!(
+            "ccusage: could not write the profile report to {}: {error}",
+            session.report.display()
+        );
     }
 }
 
 fn report(session: &Session) -> Value {
-    let threads = THREADS.load(Ordering::Relaxed);
+    let threads = session.threads.load(Ordering::Relaxed);
     let allocations = session.allocations().since(session.start_allocations);
-    let store = session.store.lock().unwrap_or_else(PoisonError::into_inner);
+    let store = session
+        .merged
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut spans = store.spans.iter().collect::<Vec<_>>();
     spans.sort_unstable_by(|left, right| {
         right
@@ -222,13 +371,18 @@ fn report(session: &Session) -> Value {
     counters.sort_unstable_by_key(|(name, _)| *name);
     json!({
         "wall_ms": millis(session.started.elapsed()),
-        "threads": threads,
+        "instrumented_threads": threads,
+        "allocator": session.allocations.map(|source| source.allocator),
         "allocation_attribution": if threads <= 1 {
-            "exact"
+            "single instrumented thread: span allocations are process-wide deltas and may include uninstrumented background threads"
         } else {
-            "process-wide: span allocations include other threads; rerun with --single-thread"
+            "multiple instrumented threads: span allocations are process-wide deltas and include other threads; rerun with --single-thread"
         },
         "allocations": session.allocations.map(|_| allocation_json(allocations)),
+        "profiler_overhead": {
+            "time_ms": millis(store.overhead.time),
+            "allocations": session.allocations.map(|_| allocation_json(store.overhead.allocations)),
+        },
         "spans": spans.into_iter().map(|(name, metrics)| json!({
             "name": name,
             "count": metrics.count,

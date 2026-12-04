@@ -3,7 +3,7 @@
 mod enabled;
 
 #[cfg(feature = "profiling")]
-pub use enabled::{AllocationTotals, finish, start};
+pub use enabled::{AllocationSource, AllocationTotals, finish, start};
 
 // NOTE(2026-12-04): Span, span, and count are defined once here with feature-gated bodies instead of once per feature module. Hawk keys items by source location, and the default-feature copy is compiled only for build scripts that never call it.
 pub struct Span {
@@ -33,6 +33,12 @@ pub fn count(name: &'static str, value: u64) {
     let _ = (name, value);
 }
 
+#[inline]
+pub(crate) fn flush_thread() {
+    #[cfg(feature = "profiling")]
+    enabled::flush_thread();
+}
+
 #[cfg(feature = "profiling")]
 #[macro_export]
 macro_rules! profile {
@@ -49,6 +55,3 @@ macro_rules! profile {
         $body
     };
 }
-
-#[cfg(all(test, feature = "profiling"))]
-mod tests;

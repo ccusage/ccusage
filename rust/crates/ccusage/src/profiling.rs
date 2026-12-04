@@ -1,9 +1,15 @@
 use ccusage_cli::environment::Environment;
-use ccusage_core::profiler::AllocationTotals;
+use ccusage_core::profiler::{AllocationSource, AllocationTotals};
 
 pub(crate) fn start() {
     if let Some(report) = Environment::current().var_os("CCUSAGE_PROFILE") {
-        ccusage_core::profiler::start(report.into(), Some(allocation_totals));
+        ccusage_core::profiler::start(
+            report.into(),
+            Some(AllocationSource {
+                allocator: "system",
+                read: allocation_totals,
+            }),
+        );
     }
 }
 

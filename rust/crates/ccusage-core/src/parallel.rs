@@ -11,7 +11,7 @@ where
 {
     #[cfg(feature = "test-environment")]
     let work = with_environment(work);
-    thread::spawn(work)
+    thread::spawn(flushing_profile(work))
 }
 
 #[inline]
@@ -25,7 +25,19 @@ where
 {
     #[cfg(feature = "test-environment")]
     let work = with_environment(work);
-    scope.spawn(work)
+    scope.spawn(flushing_profile(work))
+}
+
+#[inline]
+fn flushing_profile<F, T>(work: F) -> impl FnOnce() -> T
+where
+    F: FnOnce() -> T,
+{
+    move || {
+        let result = work();
+        crate::profiler::flush_thread();
+        result
+    }
 }
 
 #[cfg(feature = "test-environment")]
