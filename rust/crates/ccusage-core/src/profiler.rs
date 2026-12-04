@@ -1,36 +1,36 @@
 // NOTE(2026-12-04): The span and counter design comes from the vize profiler, MIT licensed; see profiler/LICENSE-vize. Keep that notice with this code.
-#[cfg(not(feature = "profiling"))]
-mod disabled;
 #[cfg(feature = "profiling")]
 mod enabled;
 
-#[cfg(not(feature = "profiling"))]
-pub use disabled::*;
 #[cfg(feature = "profiling")]
-pub use enabled::*;
+pub use enabled::{AllocationTotals, finish, start};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AllocationTotals {
-    pub calls: u64,
-    pub bytes: u64,
+// NOTE(2026-12-04): Span, span, and count are defined once here with feature-gated bodies instead of once per feature module. Hawk keys items by source location, and the default-feature copy is compiled only for build scripts that never call it.
+pub struct Span {
+    #[cfg(feature = "profiling")]
+    _guard: enabled::Guard,
 }
 
-impl AllocationTotals {
-    #[must_use]
-    pub const fn since(self, earlier: Self) -> Self {
-        Self {
-            calls: self.calls.saturating_sub(earlier.calls),
-            bytes: self.bytes.saturating_sub(earlier.bytes),
-        }
-    }
+#[inline]
+pub fn span(name: &'static str) -> Span {
+    #[cfg(feature = "profiling")]
+    let span = Span {
+        _guard: enabled::span(name),
+    };
+    #[cfg(not(feature = "profiling"))]
+    let span = {
+        let _ = name;
+        Span {}
+    };
+    span
+}
 
-    #[must_use]
-    pub const fn plus(self, other: Self) -> Self {
-        Self {
-            calls: self.calls.saturating_add(other.calls),
-            bytes: self.bytes.saturating_add(other.bytes),
-        }
-    }
+#[inline]
+pub fn count(name: &'static str, value: u64) {
+    #[cfg(feature = "profiling")]
+    enabled::count(name, value);
+    #[cfg(not(feature = "profiling"))]
+    let _ = (name, value);
 }
 
 #[cfg(feature = "profiling")]

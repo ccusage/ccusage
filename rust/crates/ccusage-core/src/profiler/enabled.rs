@@ -14,8 +14,6 @@ use std::{
 use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
 
-use super::AllocationTotals;
-
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static THREADS: AtomicUsize = AtomicUsize::new(0);
 static SESSION: OnceLock<Session> = OnceLock::new();
@@ -23,6 +21,30 @@ static SESSION: OnceLock<Session> = OnceLock::new();
 thread_local! {
     static STACK: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
     static SEEN: Cell<bool> = const { Cell::new(false) };
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AllocationTotals {
+    pub calls: u64,
+    pub bytes: u64,
+}
+
+impl AllocationTotals {
+    #[must_use]
+    const fn since(self, earlier: Self) -> Self {
+        Self {
+            calls: self.calls.saturating_sub(earlier.calls),
+            bytes: self.bytes.saturating_sub(earlier.bytes),
+        }
+    }
+
+    #[must_use]
+    const fn plus(self, other: Self) -> Self {
+        Self {
+            calls: self.calls.saturating_add(other.calls),
+            bytes: self.bytes.saturating_add(other.bytes),
+        }
+    }
 }
 
 struct Session {
@@ -71,7 +93,7 @@ struct Frame {
     child_allocations: AllocationTotals,
 }
 
-pub struct Span {
+pub(super) struct Guard {
     active: bool,
     _thread: PhantomData<Rc<()>>,
 }
@@ -90,13 +112,13 @@ pub fn start(report: PathBuf, allocations: Option<fn() -> AllocationTotals>) {
 }
 
 #[inline]
-pub fn enabled() -> bool {
+fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-pub fn span(name: &'static str) -> Span {
+pub(super) fn span(name: &'static str) -> Guard {
     let Some(session) = active_session() else {
-        return Span {
+        return Guard {
             active: false,
             _thread: PhantomData,
         };
@@ -111,13 +133,13 @@ pub fn span(name: &'static str) -> Span {
             child_allocations: AllocationTotals::default(),
         });
     });
-    Span {
+    Guard {
         active: true,
         _thread: PhantomData,
     }
 }
 
-impl Drop for Span {
+impl Drop for Guard {
     fn drop(&mut self) {
         if !self.active {
             return;
@@ -150,7 +172,7 @@ impl Drop for Span {
     }
 }
 
-pub fn count(name: &'static str, value: u64) {
+pub(super) fn count(name: &'static str, value: u64) {
     let Some(session) = active_session() else {
         return;
     };

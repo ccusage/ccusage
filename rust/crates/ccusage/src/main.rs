@@ -63,6 +63,7 @@ fn main() -> Result<ExitCode> {
             Command::Telemetry(action) => telemetry::run(action),
         }
     );
+    #[cfg(feature = "profiling")]
     ccusage_core::profiler::finish();
     result?;
     Ok(ExitCode::SUCCESS)
