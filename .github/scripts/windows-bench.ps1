@@ -71,6 +71,10 @@ foreach ($label in $binaries.Keys) {
 }
 $env:CODEX_HOME = $CodexDir
 $env:CCUSAGE_TELEMETRY_DISABLED = '1'
+# NOTE(2026-12-04): Other agents find their logs under the home, AppData, and XDG directories. Pointing them at an empty directory keeps runner files out of the timings and reports.
+$emptyHome = Join-Path $env:RUNNER_TEMP 'bench-home'
+New-Item -ItemType Directory -Force $emptyHome | Out-Null
+foreach ($variable in 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME') { Set-Item "env:$variable" $emptyHome }
 $expected = $null
 
 function Invoke-Ccusage([string] $binary, [string] $output) {
@@ -90,14 +94,27 @@ if (-not $FreshCopy) {
 	foreach ($label in $binaries.Keys) { [void](Invoke-Ccusage $binaries[$label] (Join-Path $env:RUNNER_TEMP "$Name-$label-warmup.json")) }
 }
 $labels = @($binaries.Keys)
+if ($FreshCopy) {
+	# NOTE(2026-12-04): Defender scans a file when it is written, so copies made under real-time protection reach the benchmark already scanned. All copies are made with protection off, and the first scan happens inside a timed run.
+	Set-MpPreference -DisableRealtimeMonitoring $true
+	for ($i = 0; $i -lt $Runs; $i++) {
+		foreach ($label in $labels) {
+			$copy = Join-Path $env:RUNNER_TEMP "$Name-$label-$i"
+			Copy-Item -Recurse -Path $ClaudeDir -Destination $copy
+			Get-ChildItem -Recurse -File $copy | ForEach-Object { $_.CreationTime = $_.LastWriteTime }
+		}
+	}
+	Set-MpPreference -DisableRealtimeMonitoring $false
+	Start-Sleep -Seconds 5
+	$status = Get-MpComputerStatus
+	if (-not ($status.RealTimeProtectionEnabled -and $status.OnAccessProtectionEnabled)) { throw "$Name`: Defender protection did not come back on" }
+}
 for ($i = 0; $i -lt $Runs; $i++) {
 	$order = if ($i % 2 -eq 0) { $labels } else { $labels[($labels.Count - 1)..0] }
 	foreach ($label in $order) {
 		$copy = $null
 		if ($FreshCopy) {
 			$copy = Join-Path $env:RUNNER_TEMP "$Name-$label-$i"
-			Copy-Item -Recurse -Path $ClaudeDir -Destination $copy
-			Get-ChildItem -Recurse -File $copy | ForEach-Object { $_.CreationTime = $_.LastWriteTime }
 			$env:CLAUDE_CONFIG_DIR = $copy
 		}
 		foreach ($phase in $phases) {
@@ -132,7 +149,7 @@ $results = foreach ($phase in $phases) {
 			processors = [Environment]::ProcessorCount
 			base = [math]::Round($baseValue, 1)
 			candidate = [math]::Round($candidateValue, 1)
-			change_pct = if ($baseValue -ne 0) { [math]::Round(($candidateValue - $baseValue) / $baseValue * 100, 1) } else { 0 }
+			change_pct = if ($baseValue -ne 0) { [math]::Round(($candidateValue - $baseValue) / $baseValue * 100, 1) } elseif ($candidateValue -eq 0) { 0 } else { $null }
 			base_samples = $baseSamples
 			candidate_samples = $candidateSamples
 		}
@@ -140,7 +157,8 @@ $results = foreach ($phase in $phases) {
 }
 $results | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $OutDir "$Name.json")
 foreach ($result in $results) {
-	$line = "| $($result.scenario) | $($result.processors) | $($result.phase) | $($result.metric) ($($result.statistic)) | $($result.base) | $($result.candidate) | $($result.change_pct)% |"
+	$change = if ($null -eq $result.change_pct) { 'n/a' } else { "$($result.change_pct)%" }
+	$line = "| $($result.scenario) | $($result.processors) | $($result.phase) | $($result.metric) ($($result.statistic)) | $($result.base) | $($result.candidate) | $change |"
 	Write-Host "BENCH $line"
 	$line | Add-Content $env:GITHUB_STEP_SUMMARY
 }
