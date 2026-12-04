@@ -29,8 +29,8 @@
       ];
       renovateConfigValidator = {
         glob = [
-          "renovate.json"
-          "renovate.json5"
+          "**/renovate.json"
+          "**/renovate.json5"
         ];
         check = "${pkgs.renovate}/bin/renovate-config-validator --strict";
       };
