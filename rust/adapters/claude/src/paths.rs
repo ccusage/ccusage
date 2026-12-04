@@ -192,24 +192,7 @@ fn read_files_since<T: Send>(
             pruned: Vec::new(),
         };
     };
-    // NOTE(2026-11-20, #2355): Stat'ing and probing from the parallel readers contends in the kernel. The walker checks each mtime and probes stale files before queuing; live files' session probes run serially after parsing.
-    let mut discovered = Vec::new();
-    let mut probe = StaleProbe::new(threshold);
-    let mut kept = walk_beside(single_thread, discover, |files| {
-        read_discovered_paths(
-            single_thread,
-            |visit| {
-                files(&mut |file| {
-                    let (live, recorded_session) = probe.file(&file);
-                    if live {
-                        visit(file.clone());
-                    }
-                    discovered.push((file, live, recorded_session));
-                });
-            },
-            &read,
-        )
-    });
+    let (mut kept, discovered) = probe_and_read(single_thread, threshold, discover, &read);
     if kept.is_empty() || kept.len() == discovered.len() {
         return SinceFiles {
             kept,
@@ -249,6 +232,80 @@ fn read_files_since<T: Send>(
         kept,
         pruned: pruned.into_iter().map(|(file, _)| file).collect(),
     }
+}
+
+type Discovered = (PathBuf, bool, Option<Option<String>>);
+
+#[cfg(windows)]
+fn probe_and_read<T: Send>(
+    single_thread: bool,
+    threshold: i64,
+    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    read: &(impl Fn(&PathBuf) -> T + Sync),
+) -> (Vec<(PathBuf, T)>, Vec<Discovered>) {
+    if single_thread {
+        return probe_beside_walk(single_thread, threshold, discover, read);
+    }
+    thread_local! {
+        static PROBE: std::cell::RefCell<Option<StaleProbe>> = const { std::cell::RefCell::new(None) };
+    }
+    // NOTE(2026-12-04): Defender scans each file on its first open for data, and a probe on the walker thread waits for every scan in turn. On windows-2025 with real-time scanning, a cold `--since` run over 5,000 mostly stale files took 28 s against 15 s unfiltered, so probe from the parallel readers there.
+    let probed = read_discovered_paths(false, discover, |file| {
+        let (live, recorded_session) = PROBE.with_borrow_mut(|probe| {
+            let probe = match probe {
+                Some(probe) if probe.threshold == threshold => probe,
+                _ => probe.insert(StaleProbe::new(threshold)),
+            };
+            probe.file(file)
+        });
+        (live, recorded_session, live.then(|| read(file)))
+    });
+    let mut kept = Vec::new();
+    let mut discovered = Vec::with_capacity(probed.len());
+    for (file, (live, recorded_session, loaded)) in probed {
+        if let Some(loaded) = loaded {
+            kept.push((file.clone(), loaded));
+        }
+        discovered.push((file, live, recorded_session));
+    }
+    (kept, discovered)
+}
+
+#[cfg(not(windows))]
+fn probe_and_read<T: Send>(
+    single_thread: bool,
+    threshold: i64,
+    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    read: &(impl Fn(&PathBuf) -> T + Sync),
+) -> (Vec<(PathBuf, T)>, Vec<Discovered>) {
+    probe_beside_walk(single_thread, threshold, discover, read)
+}
+
+// NOTE(2026-11-20, #2355): Stat'ing and probing from the parallel readers contends in the kernel. The walker checks each mtime and probes stale files before queuing; live files' session probes run serially after parsing.
+fn probe_beside_walk<T: Send>(
+    single_thread: bool,
+    threshold: i64,
+    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    read: &(impl Fn(&PathBuf) -> T + Sync),
+) -> (Vec<(PathBuf, T)>, Vec<Discovered>) {
+    let mut discovered = Vec::new();
+    let mut probe = StaleProbe::new(threshold);
+    let kept = walk_beside(single_thread, discover, |files| {
+        read_discovered_paths(
+            single_thread,
+            |visit| {
+                files(&mut |file| {
+                    let (live, recorded_session) = probe.file(&file);
+                    if live {
+                        visit(file.clone());
+                    }
+                    discovered.push((file, live, recorded_session));
+                });
+            },
+            read,
+        )
+    });
+    (kept, discovered)
 }
 
 // NOTE(2026-11-21): Directory reads and stale-file probes are both blocking syscalls on one thread. Walking on its own thread overlaps them. Paths cross in batches because one wake-up per path cost macOS more than the overlap saved.
