@@ -176,6 +176,7 @@ struct CounterMetrics {
 }
 
 struct Frame {
+    id: u64,
     name: &'static str,
     start: Mark,
     children: Cost,
@@ -186,6 +187,7 @@ struct Local {
     stack: Vec<Frame>,
     store: Store,
     seen: bool,
+    next_frame: u64,
 }
 
 impl Local {
@@ -194,6 +196,7 @@ impl Local {
             stack: Vec::new(),
             store: Store::new(),
             seen: false,
+            next_frame: 0,
         }
     }
 
@@ -222,7 +225,7 @@ impl Drop for Local {
 }
 
 pub(super) struct Guard {
-    active: bool,
+    frame: Option<u64>,
     _thread: PhantomData<Rc<()>>,
 }
 
@@ -251,14 +254,17 @@ fn active_session() -> Option<&'static Session> {
 pub(super) fn span(name: &'static str) -> Guard {
     let Some(session) = active_session() else {
         return Guard {
-            active: false,
+            frame: None,
             _thread: PhantomData,
         };
     };
     let begin = session.mark();
-    LOCAL.with_borrow_mut(|local| {
+    let id = LOCAL.with_borrow_mut(|local| {
         local.touch(session);
+        let id = local.next_frame;
+        local.next_frame += 1;
         local.stack.push(Frame {
+            id,
             name,
             start: begin,
             children: Cost::default(),
@@ -272,26 +278,29 @@ pub(super) fn span(name: &'static str) -> Guard {
             local.stack[depth - 2].excluded += overhead;
         }
         local.stack[depth - 1].start = opened;
+        id
     });
     Guard {
-        active: true,
+        frame: Some(id),
         _thread: PhantomData,
     }
 }
 
 impl Drop for Guard {
+    // NOTE(2026-12-04, #2643): A guard closes the frame it opened even while a later guard is still open, and that later span then reports to the frame below the closed one. Popping the top frame instead would close the later span early and charge its remaining work to the earlier one.
     fn drop(&mut self) {
-        if !self.active {
+        let Some(id) = self.frame else {
             return;
-        }
+        };
         let Some(session) = SESSION.get() else {
             return;
         };
         let end = session.mark();
         LOCAL.with_borrow_mut(|local| {
-            let Some(frame) = local.stack.pop() else {
+            let Some(position) = local.stack.iter().rposition(|frame| frame.id == id) else {
                 return;
             };
+            let frame = local.stack.remove(position);
             let spent = end.since(frame.start).without(frame.excluded);
             let metrics = local.store.spans.entry(frame.name).or_default();
             metrics.count += 1;
@@ -300,7 +309,7 @@ impl Drop for Guard {
             metrics.max = metrics.max.max(spent.time);
             metrics.allocations += spent.allocations;
             metrics.self_allocations += spent.allocations.since(frame.children.allocations);
-            if let Some(parent) = local.stack.last_mut() {
+            if let Some(parent) = local.stack[..position].last_mut() {
                 parent.children += spent;
                 parent.excluded += frame.excluded;
             }
