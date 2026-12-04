@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Baseline ref (defaults to the merge base with main)
+        description: Baseline ref (defaults to the merge base with main; pass the branch itself for an A/A run)
         type: string
         required: false
 
@@ -22,7 +22,12 @@ defaults:
 
 jobs:
   bench:
-    runs-on: ${{ github.repository == 'ccusage/ccusage' && 'blacksmith-32vcpu-windows-2025' || 'windows-2025' }}
+    # NOTE(2026-12-04): Blacksmith Windows images ship without Defender, and Get-MpPreference fails there. The Defender suite runs on GitHub-hosted runners.
+    runs-on: ${{ matrix.suite == 'warm' && github.repository == 'ccusage/ccusage' && 'blacksmith-32vcpu-windows-2025' || 'windows-2025' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [warm, defender]
     timeout-minutes: 180
     permissions:
       contents: read
@@ -55,15 +60,20 @@ jobs:
           build . candidate
           mkdir -p "$RUNNER_TEMP/bench"
       - name: Generate fixtures
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
-          node apps/ccusage/scripts/generate-large-fixture.ts \
-            --output-dir "$RUNNER_TEMP/mixed" --codex-output-dir "$RUNNER_TEMP/mixed-codex" \
-            --size-mib 256 --codex-size-mib 256
+          if [ "$SUITE" = warm ]; then
+            node apps/ccusage/scripts/generate-large-fixture.ts \
+              --output-dir "$RUNNER_TEMP/mixed" --codex-output-dir "$RUNNER_TEMP/mixed-codex" \
+              --size-mib 256 --codex-size-mib 256
+          fi
           node apps/ccusage/scripts/generate-large-fixture.ts \
             --output-dir "$RUNNER_TEMP/many-files" --claude-shape many-small-files --size-mib 64
           mkdir -p "$RUNNER_TEMP/empty-codex"
           echo "many-files: $(find "$RUNNER_TEMP/many-files" -type f | wc -l) files"
       - name: Warm runs (real-time scanning as the runner ships)
+        if: matrix.suite == 'warm'
         shell: pwsh
         run: |
           "| scenario | phase | base ms | candidate ms | change |`n|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
@@ -72,17 +82,37 @@ jobs:
           & $bench @common -Name mixed-daily -Arguments 'daily', '--json', '--offline' -ClaudeDir "$env:RUNNER_TEMP\mixed" -CodexDir "$env:RUNNER_TEMP\mixed-codex" -Runs 20
           & $bench @common -Name many-files-daily -Arguments 'claude', 'daily', '--json', '--offline' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
           & $bench @common -Name many-files-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
-      - name: Cold and warm runs under Defender real-time scanning
+      - name: Fresh-copy runs under Defender real-time scanning
+        if: matrix.suite == 'defender'
         shell: pwsh
         run: |
-          $preference = Get-MpPreference
-          if ($preference.ExclusionPath) { Remove-MpPreference -ExclusionPath $preference.ExclusionPath }
-          if ($preference.ExclusionProcess) { Remove-MpPreference -ExclusionProcess $preference.ExclusionProcess }
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          $coversTemp = { param($path) $temp.StartsWith([IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($path)).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) }
+          $coversBench = { param($process) @('base.exe', 'candidate.exe', "$($temp)base.exe", "$($temp)candidate.exe") | Where-Object { $_ -like $process } }
+          $excluded = {
+            $preference = Get-MpPreference
+            [pscustomobject]@{
+              paths = @($preference.ExclusionPath | Where-Object { $_ -and (& $coversTemp $_) })
+              processes = @($preference.ExclusionProcess | Where-Object { $_ -and (& $coversBench $_) })
+              extensions = @($preference.ExclusionExtension | Where-Object { $_ -and ($_.TrimStart('.') -in @('jsonl', 'exe')) })
+            }
+          }
+          $removed = & $excluded
+          if ($removed.paths) { Remove-MpPreference -ExclusionPath $removed.paths }
+          if ($removed.processes) { Remove-MpPreference -ExclusionProcess $removed.processes }
+          if ($removed.extensions) { Remove-MpPreference -ExclusionExtension $removed.extensions }
           Set-MpPreference -DisableRealtimeMonitoring $false
           Start-Sleep -Seconds 5
+          $left = & $excluded
           $status = Get-MpComputerStatus
-          Write-Host "Defender real-time protection: $($status.RealTimeProtectionEnabled), on access: $($status.OnAccessProtectionEnabled)"
-          if (-not $status.RealTimeProtectionEnabled) { throw 'Defender real-time protection did not turn on' }
+          $defender = [pscustomobject]@{
+            removed_exclusions = $removed
+            exclusions_covering_bench = $left
+            status = $status | Select-Object AMProductVersion, AMEngineVersion, AntivirusSignatureVersion, RealTimeProtectionEnabled, OnAccessProtectionEnabled, IoavProtectionEnabled, BehaviorMonitorEnabled
+          }
+          $defender | ConvertTo-Json -Depth 4 | Tee-Object (Join-Path $env:RUNNER_TEMP 'bench\defender.json')
+          if (-not ($status.RealTimeProtectionEnabled -and $status.OnAccessProtectionEnabled)) { throw 'Defender real-time and on-access protection must both be on' }
+          if ($left.paths -or $left.processes -or $left.extensions) { throw 'A Defender exclusion still covers the benchmark' }
           "| scenario | phase | base ms | candidate ms | change |`n|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
           $bench = '.github/scripts/windows-bench.ps1'
           $common = @{ Base = "$env:RUNNER_TEMP\base.exe"; Candidate = "$env:RUNNER_TEMP\candidate.exe"; OutDir = "$env:RUNNER_TEMP\bench"; ClaudeDir = "$env:RUNNER_TEMP\many-files"; CodexDir = "$env:RUNNER_TEMP\empty-codex"; Runs = 6; FreshCopy = $true }
@@ -91,7 +121,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: windows-bench
+          name: windows-bench-${{ matrix.suite }}
           path: ${{ runner.temp }}/bench
           if-no-files-found: warn
           retention-days: 7

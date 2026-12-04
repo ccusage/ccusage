@@ -6,13 +6,14 @@ param(
 	[Parameter(Mandatory)] [string] $ClaudeDir,
 	[Parameter(Mandatory)] [string] $CodexDir,
 	[Parameter(Mandatory)] [string] $OutDir,
-	[int] $Runs = 10,
+	[ValidateRange(1, [int]::MaxValue)] [int] $Runs = 10,
 	[switch] $FreshCopy
 )
 
 $ErrorActionPreference = 'Stop'
 $binaries = [ordered]@{ base = $Base; candidate = $Candidate }
-$phases = if ($FreshCopy) { @('cold', 'warm') } else { @('warm') }
+# NOTE(2026-12-04): A fresh copy hands Defender files it has not scanned yet, but the OS file cache may still hold their data. `fresh-copy` times the first scan rather than a cold disk.
+$phases = if ($FreshCopy) { @('fresh-copy', 'rerun') } else { @('warm') }
 $samples = @{}
 foreach ($label in $binaries.Keys) {
 	foreach ($phase in $phases) { $samples["$label-$phase"] = [System.Collections.Generic.List[double]]::new() }
