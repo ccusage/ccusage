@@ -52,6 +52,7 @@ impl FileStamp {
     // NOTE(2026-11-20, #2252): A writer pausing between writes and a crash leave the same unchanged file. Only a change since the open shows that the writer is still active.
     #[cold]
     pub(crate) fn completion(self, path: &Path) -> Completion {
+        ccusage_core::profiler::count("io.metadata.path", 1);
         if fs::metadata(path).is_ok_and(|now| Self::of(&now) != self) {
             Completion::Changing
         } else {
@@ -188,11 +189,14 @@ pub fn read_filtered_json<T: DeserializeOwned>(
 }
 
 fn read_document(path: &Path) -> io::Result<(Vec<u8>, FileStamp)> {
+    ccusage_core::profiler::count("io.open", 1);
     let mut file = File::open(path)?;
+    ccusage_core::profiler::count("io.metadata.handle", 1);
     let metadata = file.metadata()?;
     let opened = FileStamp::of(&metadata);
     let mut content = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
     file.read_to_end(&mut content)?;
+    ccusage_core::profiler::count("io.read", content.len() as u64);
     Ok((content, opened))
 }
 

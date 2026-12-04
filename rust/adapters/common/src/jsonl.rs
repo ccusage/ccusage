@@ -119,7 +119,9 @@ impl Opened<'_> {
 }
 
 fn open_input(path: &Path, capacity: usize, compressed: bool) -> io::Result<(Input, FileStamp)> {
+    ccusage_core::profiler::count("io.open", 1);
     let file = File::open(path)?;
+    ccusage_core::profiler::count("io.metadata.handle", 1);
     let stamp = FileStamp::of(&file.metadata()?);
     let input = if compressed {
         Input::Zstd(ZstdLines::new(file, capacity)?)
@@ -321,7 +323,9 @@ pub fn read_last<B>(
     path: &Path,
     mut visit: impl FnMut(ReverseLine<'_>) -> ControlFlow<B>,
 ) -> io::Result<Option<B>> {
+    ccusage_core::profiler::count("io.open", 1);
     let mut file = File::open(path)?;
+    ccusage_core::profiler::count("io.metadata.handle", 1);
     let mut offset = file.metadata()?.len();
     let mut line_end = offset;
     let mut chunk = [0; DEFAULT_BUFFER_SIZE];
@@ -371,6 +375,7 @@ pub fn read_last<B>(
 
 fn read_range(file: &mut File, start: u64, buffer: &mut [u8]) -> io::Result<()> {
     file.seek(SeekFrom::Start(start))?;
+    ccusage_core::profiler::count("io.read", buffer.len() as u64);
     file.read_exact(buffer)
 }
 
@@ -399,6 +404,7 @@ impl<'a> ReverseLine<'a> {
         while remaining > 0 {
             let size = remaining.min(buffer.len() as u64) as usize;
             self.file.read_exact(&mut buffer[..size])?;
+            ccusage_core::profiler::count("io.read", size as u64);
             number += newline_offsets(&buffer[..size]).count() as u64;
             remaining -= size as u64;
         }

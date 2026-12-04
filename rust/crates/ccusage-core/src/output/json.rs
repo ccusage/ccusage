@@ -77,6 +77,7 @@ pub fn attach_unpriced_models(totals: &mut Value, models: Vec<String>) {
 }
 
 pub fn print_json_or_jq(mut value: Value, jq: Option<&str>, no_cost: bool) -> Result<()> {
+    let _span = crate::profiler::span("output.json");
     if no_cost {
         strip_cost_json(&mut value);
     }

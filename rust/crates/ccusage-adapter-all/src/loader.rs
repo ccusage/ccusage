@@ -31,12 +31,18 @@ pub(super) fn load_rows(
     start_of_week: WeekDay,
 ) -> Result<AllLoadResult> {
     let run_sources = run_sources(shared, sources)?;
-    let pricing = load_pricing(&run_sources);
+    let pricing = ccusage_core::profile!("all.load_pricing", load_pricing(&run_sources));
     match Bucket::for_report(kind, start_of_week) {
         Some(bucket) => {
-            let loaded = load_day_rows(shared, &run_sources, &pricing)?;
+            let loaded = ccusage_core::profile!(
+                "all.load_day_rows",
+                load_day_rows(shared, &run_sources, &pricing)?
+            );
             Ok(AllLoadResult {
-                rows: finish_days(loaded.rows, bucket, shared),
+                rows: ccusage_core::profile!(
+                    "all.finish_days",
+                    finish_days(loaded.rows, bucket, shared)
+                ),
                 detected_agents: loaded.detected_agents,
                 diagnostics: loaded.diagnostics,
             })

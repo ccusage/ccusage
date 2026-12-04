@@ -74,6 +74,7 @@ impl<R: Read> LineReader<R> {
                     return Ok(());
                 }
                 Ok(read) => {
+                    crate::profiler::count("io.read", read as u64);
                     self.end += read;
                     return Ok(());
                 }

@@ -372,6 +372,7 @@ fn fold_rollout(
             result = seen.record(&event, &mut provenance);
         }
     };
+    let _span = ccusage_core::profiler::span("codex.fold_rollout");
     let metadata = if let Some(replay) = replay {
         parser::visit_codex_session_file_with_metadata(
             source.dir(),
