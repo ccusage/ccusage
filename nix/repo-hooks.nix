@@ -39,6 +39,8 @@
         "telemetry-schema-gen"
       ];
       generatorTreefmt = "${treefmt} --no-cache --formatters ${lib.concatStringsSep "," generators}";
+      # NOTE(2026-12-04): hk inserts the message path unquoted, and a linked worktree's path may hold spaces.
+      commitMsgFile = "'{{commit_msg_file | replace(from=\"'\", to=`'\"'\"'`)}}'";
     in
     {
       repo-hooks = {
@@ -75,7 +77,7 @@
             };
           };
 
-          commit-msg.steps.commit-scope.check = "${lib.getExe pkgs.nushell} scripts/validate-commit-scope.nu {{commit_msg_file}}";
+          commit-msg.steps.commit-scope.check = "${lib.getExe pkgs.nushell} scripts/validate-commit-scope.nu ${commitMsgFile}";
 
           pre-push.steps = {
             renovate-config-validator = renovateConfigValidator;
