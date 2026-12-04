@@ -2141,6 +2141,17 @@
 		},
 		"provider": "alibaba-cn"
 	},
+	"ZHIPU/GLM-5.4": {
+		"cost": {
+			"cache_read": 0.299694,
+			"input": 1.198775,
+			"output": 4.195713
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "alibaba-cn"
+	},
 	"abacusai/Dracarys-72B-Instruct": {
 		"cost": {
 			"cache_read": 0.2465,
@@ -2573,6 +2584,17 @@
 			"cache_read": 0.015,
 			"input": 0.075,
 			"output": 0.25
+		},
+		"limit": {
+			"context": 1048573
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/glm-5p3-flash-us": {
+		"cost": {
+			"cache_read": 0.045,
+			"input": 0.225,
+			"output": 0.75
 		},
 		"limit": {
 			"context": 1048573
@@ -34016,6 +34038,18 @@
 			"context": 40000
 		},
 		"provider": "aipg"
+	},
+	"qwen4-35b-a3b": {
+		"cost": {
+			"cache_read": 0.003,
+			"cache_write": 0.075,
+			"input": 0.06,
+			"output": 0.36
+		},
+		"limit": {
+			"context": 1000000
+		},
+		"provider": "alibaba"
 	},
 	"qwen4-max": {
 		"cost": {
