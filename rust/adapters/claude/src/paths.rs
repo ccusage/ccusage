@@ -179,7 +179,42 @@ pub(super) fn select_usage_files(
     )
 }
 
+#[derive(Clone, Copy)]
+enum ProbeSite {
+    Walker,
+    Readers,
+}
+
+impl ProbeSite {
+    // NOTE(2026-12-04): Defender scans each file on its first open for data, and a probe on the walker thread waits for every scan in turn. On windows-2025 with real-time scanning, a cold `--since` run over 5,000 mostly stale files took 28 s against 15 s unfiltered, so probe from the parallel readers there.
+    const fn for_run(single_thread: bool) -> Self {
+        if cfg!(windows) && !single_thread {
+            Self::Readers
+        } else {
+            Self::Walker
+        }
+    }
+}
+
 fn read_files_since<T: Send>(
+    single_thread: bool,
+    threshold: Option<i64>,
+    projects_roots: &[PathBuf],
+    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    read: impl Fn(&PathBuf) -> T + Sync,
+) -> SinceFiles<T> {
+    read_files_since_at(
+        ProbeSite::for_run(single_thread),
+        single_thread,
+        threshold,
+        projects_roots,
+        discover,
+        read,
+    )
+}
+
+fn read_files_since_at<T: Send>(
+    site: ProbeSite,
     single_thread: bool,
     threshold: Option<i64>,
     projects_roots: &[PathBuf],
@@ -192,7 +227,10 @@ fn read_files_since<T: Send>(
             pruned: Vec::new(),
         };
     };
-    let (mut kept, discovered) = probe_and_read(single_thread, threshold, discover, &read);
+    let (mut kept, discovered) = match site {
+        ProbeSite::Walker => probe_beside_walk(single_thread, threshold, discover, &read),
+        ProbeSite::Readers => probe_in_readers(threshold, discover, &read),
+    };
     if kept.is_empty() || kept.len() == discovered.len() {
         return SinceFiles {
             kept,
@@ -236,20 +274,14 @@ fn read_files_since<T: Send>(
 
 type Discovered = (PathBuf, bool, Option<Option<String>>);
 
-#[cfg(windows)]
-fn probe_and_read<T: Send>(
-    single_thread: bool,
+fn probe_in_readers<T: Send>(
     threshold: i64,
     discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
     read: &(impl Fn(&PathBuf) -> T + Sync),
 ) -> (Vec<(PathBuf, T)>, Vec<Discovered>) {
-    if single_thread {
-        return probe_beside_walk(single_thread, threshold, discover, read);
-    }
     thread_local! {
         static PROBE: std::cell::RefCell<Option<StaleProbe>> = const { std::cell::RefCell::new(None) };
     }
-    // NOTE(2026-12-04): Defender scans each file on its first open for data, and a probe on the walker thread waits for every scan in turn. On windows-2025 with real-time scanning, a cold `--since` run over 5,000 mostly stale files took 28 s against 15 s unfiltered, so probe from the parallel readers there.
     let probed = read_discovered_paths(false, discover, |file| {
         let (live, recorded_session) = PROBE.with_borrow_mut(|probe| {
             let probe = match probe {
@@ -269,16 +301,6 @@ fn probe_and_read<T: Send>(
         discovered.push((file, live, recorded_session));
     }
     (kept, discovered)
-}
-
-#[cfg(not(windows))]
-fn probe_and_read<T: Send>(
-    single_thread: bool,
-    threshold: i64,
-    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
-    read: &(impl Fn(&PathBuf) -> T + Sync),
-) -> (Vec<(PathBuf, T)>, Vec<Discovered>) {
-    probe_beside_walk(single_thread, threshold, discover, read)
 }
 
 // NOTE(2026-11-20, #2355): Stat'ing and probing from the parallel readers contends in the kernel. The walker checks each mtime and probes stale files before queuing; live files' session probes run serially after parsing.
