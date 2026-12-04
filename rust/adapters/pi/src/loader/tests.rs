@@ -1001,6 +1001,54 @@ fn fails_open_for_missing_malformed_and_unrelated_same_token_sessions() {
 }
 
 #[test]
+fn suppresses_fork_of_fork_copies_when_an_older_ancestor_is_missing() {
+    // NOTE(2026-12-05, #2634): the root session is gone, so its fork cannot suppress what it replayed. The fork's own child still replays the fork in full, and matching it needs only the fork's records.
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("archived-root")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
+            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+            linked_usage_line("b1", Some("u2"), "2026-01-01T11:00:05.000Z", 200),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--other--/2026-01-01T12-00-00-000Z_chain.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("chain", "2026-01-01T12:00:00.000Z", Some("fork")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
+            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+            linked_usage_line("b1", Some("u2"), "2026-01-01T11:00:05.000Z", 200),
+            omp_user_line("u3", Some("b1"), "2026-01-01T12:00:01.000Z"),
+            linked_usage_line("c1", Some("u3"), "2026-01-01T12:00:05.000Z", 300),
+        ]
+        .join("\n"),
+    );
+
+    for single_thread in [true, false] {
+        let shared = SharedArgs {
+            mode: CostMode::Display,
+            single_thread,
+            ..SharedArgs::default()
+        };
+        let entries = load_store(&shared, vec![store.clone()]);
+
+        assert_eq!(
+            sessions_and_inputs(&entries),
+            [("chain", 300), ("fork", 200), ("fork", 1000)],
+            "single_thread={single_thread}"
+        );
+    }
+}
+
+#[test]
 fn fails_open_for_self_referential_and_cyclic_sessions() {
     let fixture = Fixture::new();
     let self_path = fixture.path("sessions/project-a/self.jsonl");
