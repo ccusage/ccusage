@@ -114,21 +114,25 @@ function Get-Median([double[]] $values) {
 	if ($sorted.Count % 2) { $sorted[$middle] } else { ($sorted[$middle - 1] + $sorted[$middle]) / 2 }
 }
 
+# NOTE(2026-12-04): Windows charges CPU time in 15.6 ms ticks, so a median of short runs lands on a tick and swings by 50%. CPU metrics use the mean, which averages the ticks out.
+$meanMetrics = @('user_ms', 'kernel_ms')
 $results = foreach ($phase in $phases) {
 	foreach ($metric in $metrics.Keys) {
 		$column = $metrics[$metric]
 		$baseSamples = @($samples["base-$phase"] | ForEach-Object { $_[$column] })
 		$candidateSamples = @($samples["candidate-$phase"] | ForEach-Object { $_[$column] })
-		$base = Get-Median $baseSamples
-		$candidate = Get-Median $candidateSamples
+		$summarize = if ($metric -in $meanMetrics) { { param($values) ($values | Measure-Object -Average).Average } } else { { param($values) Get-Median $values } }
+		[double] $baseValue = & $summarize $baseSamples
+		[double] $candidateValue = & $summarize $candidateSamples
 		[pscustomobject]@{
 			scenario = $Name
 			phase = $phase
 			metric = $metric
+			statistic = if ($metric -in $meanMetrics) { 'mean' } else { 'median' }
 			processors = [Environment]::ProcessorCount
-			base_median = [math]::Round($base, 1)
-			candidate_median = [math]::Round($candidate, 1)
-			change_pct = if ($base) { [math]::Round(($candidate - $base) / $base * 100, 1) } else { 0 }
+			base = [math]::Round($baseValue, 1)
+			candidate = [math]::Round($candidateValue, 1)
+			change_pct = if ($baseValue -ne 0) { [math]::Round(($candidateValue - $baseValue) / $baseValue * 100, 1) } else { 0 }
 			base_samples = $baseSamples
 			candidate_samples = $candidateSamples
 		}
@@ -136,7 +140,7 @@ $results = foreach ($phase in $phases) {
 }
 $results | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $OutDir "$Name.json")
 foreach ($result in $results) {
-	$line = "| $($result.scenario) | $($result.processors) | $($result.phase) | $($result.metric) | $($result.base_median) | $($result.candidate_median) | $($result.change_pct)% |"
+	$line = "| $($result.scenario) | $($result.processors) | $($result.phase) | $($result.metric) ($($result.statistic)) | $($result.base) | $($result.candidate) | $($result.change_pct)% |"
 	Write-Host "BENCH $line"
 	$line | Add-Content $env:GITHUB_STEP_SUMMARY
 }
