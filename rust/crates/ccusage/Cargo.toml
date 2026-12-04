@@ -29,7 +29,7 @@ rustls.workspace = true
 rustls-webpki.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-stats_alloc = { workspace = true, optional = true }
+stats_alloc = { workspace = true, optional = true, features = ["nightly"] }
 ureq.workspace = true
 
 [build-dependencies]

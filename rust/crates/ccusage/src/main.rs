@@ -17,17 +17,6 @@ use ccusage_core::{Result, pricing};
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-#[cfg(all(
-    any(target_os = "macos", all(target_os = "linux", target_env = "musl")),
-    feature = "profiling"
-))]
-const _: Option<mimalloc::MiMalloc> = None;
-
-#[cfg(feature = "profiling")]
-#[global_allocator]
-static GLOBAL_ALLOCATOR: &stats_alloc::StatsAlloc<std::alloc::System> =
-    &stats_alloc::INSTRUMENTED_SYSTEM;
-
 fn install_embedded_snapshots() {
     pricing::set_embedded_snapshots(pricing::EmbeddedSnapshots {
         litellm_sources: ccusage_pricing_snapshots::LITELLM_SOURCES,
