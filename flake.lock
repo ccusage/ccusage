@@ -195,11 +195,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1796332207,
-        "narHash": "sha256-58k5xG5Ne/DWUnRUoQMRyS+GjFGTNP1Kz7hoCPnbw/Y=",
+        "lastModified": 1796402367,
+        "narHash": "sha256-rqWAm89l+zjjXWaSN6ayzzutTR0FapVOvdLoMSIo5+k=",
         "owner": "x-ryoppippi",
         "repo": "repo-hooks.nix",
-        "rev": "cb0630afdf093c92cd0cc76a2f9259b648b7fe40",
+        "rev": "86415951316949aa0ae1c604314d41791b14a733",
         "type": "github"
       },
       "original": {
