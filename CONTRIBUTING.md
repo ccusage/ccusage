@@ -70,6 +70,9 @@ belongs to one agent, the scope is that agent's directory name under `rust/adapt
 A `commit-msg` hook checks this against your staged files, and CI checks the PR title, since a squash merge
 turns that title into the commit that lands on `main`.
 
+The dev shell sets up the Git hooks as config-based hooks, which need Git 2.54 or later. Older Git skips
+them without a warning, so commit with the dev shell's Git or another Git 2.54+.
+
 ## FAQ
 
 ### How does the contribution gate work?

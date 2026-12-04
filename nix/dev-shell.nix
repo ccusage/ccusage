@@ -48,7 +48,7 @@
             config.packages.oxlint
             just
             clj-kondo
-            prek
+            config.repo-hooks.runner
             gitleaks
             renovate
             jq
@@ -70,8 +70,7 @@
           ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
             pkgs.apple-sdk_15
             pkgs.llvmPackages.lld
-          ]
-          ++ config.pre-commit.settings.enabledPackages;
+          ];
 
         shellHook = ''
           export RUSTC_WRAPPER="''${RUSTC_WRAPPER-${lib.getExe pkgs.sccache}}"
@@ -79,15 +78,7 @@
           just install if-stale
 
           ${lib.getExe config.packages.syncAgentSkills}
-          ${config.pre-commit.shellHook}
-
-          for stage in ${lib.escapeShellArgs config.pre-commit.settings.installStages}; do
-            hookFile=$(${lib.getExe config.pre-commit.settings.gitPackage} rev-parse --path-format=absolute --git-path "hooks/$stage")
-            if ! grep -q -- --skip-on-missing-config "$hookFile" 2>/dev/null; then
-              ${lib.getExe config.pre-commit.settings.package} install \
-                -c ${config.pre-commit.settings.configPath} -t "$stage" --allow-missing-config >/dev/null
-            fi
-          done
+          ${config.repo-hooks.shellHook}
         ''
         + gitWtHook;
       };
