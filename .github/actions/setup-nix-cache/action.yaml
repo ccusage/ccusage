@@ -22,3 +22,4 @@ runs:
         extra-conf: |
           keep-derivations = true
           keep-outputs = true
+          accept-flake-config = true
