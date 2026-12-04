@@ -58,15 +58,12 @@ pub(super) fn load_daily_entries(
     let projects_roots = projects_roots(&paths);
     let mut pruned = Vec::new();
     let read = |file: &PathBuf| {
-        ccusage_core::profile!(
-            "claude.read_file",
-            read_daily_usage_file_with_diagnostics(
-                file,
-                containing_projects_root(file, &projects_roots),
-                context.window().timezone(),
-                context.table(),
-                diagnostics,
-            )
+        read_daily_usage_file_with_diagnostics(
+            file,
+            containing_projects_root(file, &projects_roots),
+            context.window().timezone(),
+            context.table(),
+            diagnostics,
         )
     };
     let loaded_files = if shared.since.is_some() {
@@ -119,7 +116,7 @@ fn finish_daily_files(
     pruned_usage: impl FnOnce() -> bool,
 ) -> DailyEntries {
     let deduped = (!files.is_empty()).then(|| {
-        let (entries, copies) = ccusage_core::profile!("claude.dedupe", dedupe_files(files));
+        let (entries, copies) = dedupe_files(files);
         DedupedDailyEntries { entries, copies }
     });
     let mut deduped = deduped.unwrap_or(DedupedDailyEntries {

@@ -162,6 +162,7 @@ pub(crate) fn read_usage_file<E>(
     diagnostics: &Diagnostics,
     mut build: impl FnMut(ParsedUsage<'_>, &[u8]) -> E,
 ) -> Vec<E> {
+    let _span = ccusage_core::profiler::span("claude.read_file");
     let project: Arc<str> = Arc::from(extract_project(path, projects_root));
     let mut file_pricing = FilePricing {
         table: pricing,
