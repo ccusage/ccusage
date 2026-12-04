@@ -179,7 +179,7 @@ struct Frame {
     id: u64,
     name: &'static str,
     start: Mark,
-    children: Cost,
+    own: Cost,
     excluded: Cost,
 }
 
@@ -188,6 +188,7 @@ struct Local {
     store: Store,
     seen: bool,
     next_frame: u64,
+    checkpoint: Option<Mark>,
 }
 
 impl Local {
@@ -197,6 +198,7 @@ impl Local {
             store: Store::new(),
             seen: false,
             next_frame: 0,
+            checkpoint: None,
         }
     }
 
@@ -204,6 +206,13 @@ impl Local {
         if !self.seen {
             self.seen = true;
             session.threads.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    // NOTE(2026-12-04, #2645): Self cost is what accrues between profiler calls while a frame is the innermost open one. Subtracting child totals instead double counts when guards drop out of order, because the overlapping children both include the same work.
+    fn settle(&mut self, at: Mark) {
+        if let (Some(checkpoint), Some(frame)) = (self.checkpoint, self.stack.last_mut()) {
+            frame.own += at.since(checkpoint);
         }
     }
 
@@ -261,16 +270,18 @@ pub(super) fn span(name: &'static str) -> Guard {
     let begin = session.mark();
     let id = LOCAL.with_borrow_mut(|local| {
         local.touch(session);
+        local.settle(begin);
         let id = local.next_frame;
         local.next_frame += 1;
         local.stack.push(Frame {
             id,
             name,
             start: begin,
-            children: Cost::default(),
+            own: Cost::default(),
             excluded: Cost::default(),
         });
         let opened = session.mark();
+        local.checkpoint = Some(opened);
         let overhead = opened.since(begin);
         local.store.overhead += overhead;
         let depth = local.stack.len();
@@ -300,20 +311,22 @@ impl Drop for Guard {
             let Some(position) = local.stack.iter().rposition(|frame| frame.id == id) else {
                 return;
             };
+            local.settle(end);
             let frame = local.stack.remove(position);
             let spent = end.since(frame.start).without(frame.excluded);
             let metrics = local.store.spans.entry(frame.name).or_default();
             metrics.count += 1;
             metrics.total += spent.time;
-            metrics.self_time += spent.time.saturating_sub(frame.children.time);
+            metrics.self_time += frame.own.time;
             metrics.max = metrics.max.max(spent.time);
             metrics.allocations += spent.allocations;
-            metrics.self_allocations += spent.allocations.since(frame.children.allocations);
+            metrics.self_allocations += frame.own.allocations;
             if let Some(parent) = local.stack[..position].last_mut() {
-                parent.children += spent;
                 parent.excluded += frame.excluded;
             }
-            local.charge(session.mark().since(end));
+            let closed = session.mark();
+            local.checkpoint = Some(closed);
+            local.charge(closed.since(end));
         });
     }
 }
@@ -325,11 +338,14 @@ pub(super) fn count(name: &'static str, value: u64) {
     let begin = session.mark();
     LOCAL.with_borrow_mut(|local| {
         local.touch(session);
+        local.settle(begin);
         let counter = local.store.counters.entry(name).or_default();
         counter.samples += 1;
         counter.total = counter.total.saturating_add(value);
         counter.max = counter.max.max(value);
-        local.charge(session.mark().since(begin));
+        let counted = session.mark();
+        local.checkpoint = Some(counted);
+        local.charge(counted.since(begin));
     });
 }
 

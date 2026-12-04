@@ -1,6 +1,10 @@
 #![cfg(feature = "profiling")]
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::Duration,
+};
 
 use ccusage_core::profiler::{AllocationSource, AllocationTotals, finish, span, start};
 use ccusage_test_support::Fixture;
@@ -46,6 +50,7 @@ fn dropping_an_outer_guard_first_keeps_the_inner_span_open() {
     allocate(1);
     let inner = span("inner");
     allocate(2);
+    thread::sleep(Duration::from_millis(2));
     drop(outer);
     allocate(4);
     drop(inner);
@@ -59,4 +64,13 @@ fn dropping_an_outer_guard_first_keeps_the_inner_span_open() {
     assert_eq!(span_named(&report, "inner")["count"], 1);
     assert_eq!(span_named(&report, "inner")["allocations"]["calls"], 6);
     assert_eq!(span_named(&report, "root")["allocations"]["calls"], 15);
+    assert_eq!(span_named(&report, "outer")["self_allocations"]["calls"], 1);
+    assert_eq!(span_named(&report, "inner")["self_allocations"]["calls"], 6);
+    assert_eq!(span_named(&report, "root")["self_allocations"]["calls"], 8);
+    let self_ms = ["root", "outer", "inner"]
+        .map(|name| span_named(&report, name)["self_ms"].as_f64().unwrap())
+        .iter()
+        .sum::<f64>();
+    let root_ms = span_named(&report, "root")["total_ms"].as_f64().unwrap();
+    assert!((self_ms - root_ms).abs() < 1e-6, "{self_ms} != {root_ms}");
 }
