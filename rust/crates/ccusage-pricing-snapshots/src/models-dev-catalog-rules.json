@@ -719,6 +719,7 @@
 		"qwen3-vl-8b-instruct",
 		"qwen3-vl-flash",
 		"qwen3-vl-plus",
+		"qwen4-35b-a3b",
 		"qwen4-max",
 		"qwq-32b",
 		"qwq-plus",
