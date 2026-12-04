@@ -72,6 +72,7 @@ jobs:
             --size-mib 256 --codex-size-mib 256
           node apps/ccusage/scripts/generate-large-fixture.ts \
             --output-dir "$RUNNER_TEMP/many-files" --claude-shape many-small-files --size-mib 64
+          pwsh -NoProfile -File .github/scripts/large-last-lines-fixture.ps1 -OutDir "$RUNNER_TEMP/large-last-lines"
           mkdir -p "$RUNNER_TEMP/empty-codex"
           echo "many-files: $(find "$RUNNER_TEMP/many-files" -type f | wc -l) files, large transcripts: $(find "$RUNNER_TEMP/mixed" -type f | wc -l) files"
           echo "processors: $NUMBER_OF_PROCESSORS"
@@ -87,6 +88,7 @@ jobs:
           & $bench @common -Name many-files-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
           & $bench @common -Name many-files-since-single-thread -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22', '--single-thread' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
           & $bench @common -Name large-transcripts-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\mixed" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
+          & $bench @common -Name large-last-lines-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\large-last-lines" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
       - name: Fresh-copy runs under Defender real-time scanning
         if: matrix.suite == 'defender'
         shell: pwsh
