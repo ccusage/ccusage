@@ -7,7 +7,7 @@
 	"automerge": true,
 	"platformAutomerge": false,
 	"branchConcurrentLimit": 0,
-	"dependencyDashboard": false,
+	"dependencyDashboard": { "enabled": false },
 	"gitIgnoredAuthors": ["114827586+autofix-ci[bot]@users.noreply.github.com"],
 	"labels": ["dependencies", "renovate"],
 	"lockFileMaintenance": {
