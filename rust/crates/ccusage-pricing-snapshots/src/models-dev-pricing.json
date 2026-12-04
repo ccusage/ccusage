@@ -12382,9 +12382,9 @@
 	},
 	"deepseek/deepseek-v4-flash-0731:thinking": {
 		"cost": {
-			"cache_read": 0.001428,
-			"input": 0.04488,
-			"output": 0.13464
+			"cache_read": 0.013,
+			"input": 0.05,
+			"output": 0.16
 		},
 		"limit": {
 			"context": 1048576
@@ -12482,7 +12482,7 @@
 	},
 	"deepseek/deepseek-v4-pro-20260423": {
 		"cost": {
-			"cache_read": 0.0796,
+			"cache_read": 0.08873,
 			"input": 0.86979,
 			"output": 1.77565
 		},
@@ -12493,7 +12493,7 @@
 	},
 	"deepseek/deepseek-v4-pro-20260423:thinking": {
 		"cost": {
-			"cache_read": 0.0796,
+			"cache_read": 0.17925,
 			"input": 0.95124,
 			"output": 1.79607
 		},
@@ -12516,7 +12516,7 @@
 	},
 	"deepseek/deepseek-v4.1-flash-0910-uncensored": {
 		"cost": {
-			"cache_read": 0.00825,
+			"cache_read": 0.009,
 			"input": 0.33,
 			"output": 1.32
 		},
@@ -12527,7 +12527,7 @@
 	},
 	"deepseek/deepseek-v4.1-flash-0910-uncensored:thinking": {
 		"cost": {
-			"cache_read": 0.00825,
+			"cache_read": 0.009,
 			"input": 0.33,
 			"output": 1.32
 		},
@@ -12682,7 +12682,7 @@
 	},
 	"deepseek/deepseek-v4.1-flash-uncensored": {
 		"cost": {
-			"cache_read": 0.00825,
+			"cache_read": 0.009,
 			"input": 0.33,
 			"output": 1.32
 		},
@@ -12693,7 +12693,7 @@
 	},
 	"deepseek/deepseek-v4.1-flash-uncensored:thinking": {
 		"cost": {
-			"cache_read": 0.00825,
+			"cache_read": 0.009,
 			"input": 0.33,
 			"output": 1.32
 		},
@@ -13394,10 +13394,10 @@
 	},
 	"ergo-1.0": {
 		"cost": {
-			"cache_read": 0.03,
+			"cache_read": 0.027,
 			"cache_write": 1.25,
-			"input": 1,
-			"output": 3
+			"input": 0.9,
+			"output": 2.7
 		},
 		"limit": {
 			"context": 1048576
@@ -37107,18 +37107,7 @@
 		"limit": {
 			"context": 524288
 		},
-		"provider": "nano-gpt"
-	},
-	"upstage/solar-mini4:thinking": {
-		"cost": {
-			"cache_read": 0.005,
-			"input": 0.05,
-			"output": 0.2
-		},
-		"limit": {
-			"context": 524288
-		},
-		"provider": "nano-gpt"
+		"provider": "openrouter"
 	},
 	"upstage/solar-pro-4-contributor": {
 		"cost": {
@@ -39907,7 +39896,7 @@
 	},
 	"z-ai/glm-5.4": {
 		"cost": {
-			"cache_read": 0.1,
+			"cache_read": 0.22,
 			"cache_write": 1.2,
 			"input": 1.2,
 			"output": 4
@@ -39919,9 +39908,9 @@
 	},
 	"z-ai/glm-5.4:thinking": {
 		"cost": {
-			"cache_read": 0.0744,
-			"input": 0.4,
-			"output": 2.464
+			"cache_read": 0.26,
+			"input": 1.4,
+			"output": 4.4
 		},
 		"limit": {
 			"context": 1048576
@@ -40181,6 +40170,17 @@
 		},
 		"limit": {
 			"context": 1048576
+		},
+		"provider": "chutes"
+	},
+	"zai-org/GLM-5.2-TEE-H200": {
+		"cost": {
+			"cache_read": 0.125,
+			"input": 1.25,
+			"output": 3.95
+		},
+		"limit": {
+			"context": 262144
 		},
 		"provider": "chutes"
 	},
@@ -41005,8 +41005,8 @@
 	},
 	"~deepseek/deepseek-pro-latest": {
 		"cost": {
-			"cache_read": 0.12,
-			"input": 0.1188,
+			"cache_read": 0.3,
+			"input": 0.2991,
 			"output": 4.4
 		},
 		"exactOnly": true,
