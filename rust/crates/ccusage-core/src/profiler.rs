@@ -33,6 +33,15 @@ pub fn count(name: &'static str, value: u64) {
     let _ = (name, value);
 }
 
+#[inline]
+pub fn is_recording() -> bool {
+    #[cfg(feature = "profiling")]
+    let recording = enabled::is_recording();
+    #[cfg(not(feature = "profiling"))]
+    let recording = false;
+    recording
+}
+
 pub(crate) struct FlushOnExit;
 
 impl Drop for FlushOnExit {

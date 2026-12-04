@@ -262,6 +262,10 @@ fn active_session() -> Option<&'static Session> {
     SESSION.get()
 }
 
+pub(super) fn is_recording() -> bool {
+    active_session().is_some()
+}
+
 pub(super) fn span(name: &'static str) -> Guard {
     let Some(session) = active_session() else {
         return Guard {
