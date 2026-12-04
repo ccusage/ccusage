@@ -33,10 +33,14 @@ pub fn count(name: &'static str, value: u64) {
     let _ = (name, value);
 }
 
-#[inline]
-pub(crate) fn flush_thread() {
-    #[cfg(feature = "profiling")]
-    enabled::flush_thread();
+pub(crate) struct FlushOnExit;
+
+impl Drop for FlushOnExit {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(feature = "profiling")]
+        enabled::flush_thread();
+    }
 }
 
 /// Counts the bytes each successful `read` returns under `counter`.

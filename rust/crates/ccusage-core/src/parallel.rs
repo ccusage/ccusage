@@ -34,9 +34,8 @@ where
     F: FnOnce() -> T,
 {
     move || {
-        let result = work();
-        crate::profiler::flush_thread();
-        result
+        let _flush = crate::profiler::FlushOnExit;
+        work()
     }
 }
 

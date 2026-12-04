@@ -333,7 +333,7 @@ pub(super) fn count(name: &'static str, value: u64) {
     });
 }
 
-// NOTE(2026-12-04): Workers merge their thread-local store when their closure returns, not in a TLS destructor. `thread::scope` stops waiting once each closure returns, which can be before TLS destructors run, so a destructor-only merge could miss the report.
+// NOTE(2026-12-04): Workers merge their thread-local store when their closure returns or unwinds, not in a TLS destructor. `thread::scope` stops waiting once each closure returns, which can be before TLS destructors run, so a destructor-only merge could miss the report.
 pub(super) fn flush_thread() {
     let Some(session) = SESSION.get() else {
         return;
