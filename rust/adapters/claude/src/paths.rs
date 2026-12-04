@@ -20,7 +20,7 @@ use crate::{
     usage_wire::Text,
 };
 use ccusage_adapter_common::{read_discovered_paths, visit_usage_files as visit_usage_files_in};
-use ccusage_core::parallel::spawn_scoped_worker;
+use ccusage_core::{parallel::spawn_scoped_worker, profiler::CountedRead};
 
 pub(crate) fn claude_paths() -> Result<Vec<PathBuf>> {
     let (env_value, dirs) = match home::claude_config_dirs() {
@@ -575,7 +575,10 @@ fn head_recorded_session_id(
     file: &File,
     len: u64,
 ) -> Option<Option<String>> {
-    let mut lines = BufReader::new(io::Read::take(file, HEAD_PROBE_BYTES));
+    let mut lines = BufReader::new(CountedRead::new(
+        "io.read.plain_bytes",
+        io::Read::take(file, HEAD_PROBE_BYTES),
+    ));
     let mut line = Vec::new();
     while lines.read_until(b'\n', &mut line).ok()? > 0 {
         if let Some(session_id) = recorded_session_id(marker, &line) {
@@ -587,7 +590,7 @@ fn head_recorded_session_id(
 }
 
 fn recorded_session_id_in(marker: &LinePrefilter, file: &File) -> Option<String> {
-    let mut lines = BufReader::new(file);
+    let mut lines = BufReader::new(CountedRead::new("io.read.plain_bytes", file));
     let mut line = Vec::new();
     while lines.read_until(b'\n', &mut line).ok()? > 0 {
         if let Some(session_id) = recorded_session_id(marker, &line) {
