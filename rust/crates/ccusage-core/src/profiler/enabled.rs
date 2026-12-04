@@ -104,6 +104,11 @@ struct Cost {
 }
 
 impl Cost {
+    const ZERO: Self = Self {
+        time: Duration::ZERO,
+        allocations: AllocationTotals { calls: 0, bytes: 0 },
+    };
+
     const fn without(self, other: Self) -> Self {
         Self {
             time: self.time.saturating_sub(other.time),
@@ -131,10 +136,7 @@ impl Store {
         Self {
             spans: FxHashMap::with_hasher(FxBuildHasher),
             counters: FxHashMap::with_hasher(FxBuildHasher),
-            overhead: Cost {
-                time: Duration::ZERO,
-                allocations: AllocationTotals { calls: 0, bytes: 0 },
-            },
+            overhead: Cost::ZERO,
         }
     }
 
@@ -180,7 +182,7 @@ struct Frame {
     name: &'static str,
     start: Mark,
     own: Cost,
-    excluded: Cost,
+    overhead_at_open: Cost,
 }
 
 struct Local {
@@ -189,6 +191,7 @@ struct Local {
     seen: bool,
     next_frame: u64,
     checkpoint: Option<Mark>,
+    overhead: Cost,
 }
 
 impl Local {
@@ -199,6 +202,7 @@ impl Local {
             seen: false,
             next_frame: 0,
             checkpoint: None,
+            overhead: Cost::ZERO,
         }
     }
 
@@ -216,12 +220,10 @@ impl Local {
         }
     }
 
-    // NOTE(2026-12-04): The profiler's own recording time and allocations are excluded from the innermost open span, which passes them up to its parent when it closes. Without this, map inserts and stack growth inside the profiler would show up as the instrumented code's cost.
+    // NOTE(2026-12-05, #2645): A span excludes the profiler overhead this thread recorded between its open and close, read from a running total that never resets. Passing overhead up through parents instead leaks it into an outer span that closes while an inner one still holds it.
     fn charge(&mut self, overhead: Cost) {
         self.store.overhead += overhead;
-        if let Some(frame) = self.stack.last_mut() {
-            frame.excluded += overhead;
-        }
+        self.overhead += overhead;
     }
 }
 
@@ -277,18 +279,17 @@ pub(super) fn span(name: &'static str) -> Guard {
             id,
             name,
             start: begin,
-            own: Cost::default(),
-            excluded: Cost::default(),
+            own: Cost::ZERO,
+            overhead_at_open: Cost::ZERO,
         });
         let opened = session.mark();
         local.checkpoint = Some(opened);
-        let overhead = opened.since(begin);
-        local.store.overhead += overhead;
-        let depth = local.stack.len();
-        if depth >= 2 {
-            local.stack[depth - 2].excluded += overhead;
+        local.charge(opened.since(begin));
+        let overhead = local.overhead;
+        if let Some(frame) = local.stack.last_mut() {
+            frame.start = opened;
+            frame.overhead_at_open = overhead;
         }
-        local.stack[depth - 1].start = opened;
         id
     });
     Guard {
@@ -313,7 +314,9 @@ impl Drop for Guard {
             };
             local.settle(end);
             let frame = local.stack.remove(position);
-            let spent = end.since(frame.start).without(frame.excluded);
+            let spent = end
+                .since(frame.start)
+                .without(local.overhead.without(frame.overhead_at_open));
             let metrics = local.store.spans.entry(frame.name).or_default();
             metrics.count += 1;
             metrics.total += spent.time;
@@ -321,9 +324,6 @@ impl Drop for Guard {
             metrics.max = metrics.max.max(spent.time);
             metrics.allocations += spent.allocations;
             metrics.self_allocations += frame.own.allocations;
-            if let Some(parent) = local.stack[..position].last_mut() {
-                parent.excluded += frame.excluded;
-            }
             let closed = session.mark();
             local.checkpoint = Some(closed);
             local.charge(closed.since(end));
