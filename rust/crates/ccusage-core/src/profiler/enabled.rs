@@ -338,8 +338,14 @@ pub(super) fn flush_thread() {
     let Some(session) = SESSION.get() else {
         return;
     };
+    let begin = session.mark();
     let store = LOCAL.with_borrow_mut(|local| mem::take(&mut local.store));
-    session.merge(store);
+    let mut merged = session
+        .merged
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    merged.merge(store);
+    merged.overhead += session.mark().since(begin);
 }
 
 pub fn finish() {
