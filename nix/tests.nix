@@ -42,7 +42,7 @@ in
         testArgs
         // {
           pnameSuffix = "-profiler";
-          cargoExtraArgs = "--package ccusage-core --features profiling";
+          cargoExtraArgs = "--package ccusage-core --package ccusage --features ccusage-core/profiling,ccusage/profiling";
         }
       );
     };
