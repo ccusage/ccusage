@@ -11,29 +11,78 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not ('BenchRun' -as [type])) {
+	Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+
+public static class BenchRun {
+	[StructLayout(LayoutKind.Sequential)]
+	struct MemoryCounters {
+		public uint Size;
+		public uint PageFaultCount;
+		public UIntPtr PeakWorkingSetSize;
+		public UIntPtr WorkingSetSize;
+		public UIntPtr QuotaPeakPagedPoolUsage;
+		public UIntPtr QuotaPagedPoolUsage;
+		public UIntPtr QuotaPeakNonPagedPoolUsage;
+		public UIntPtr QuotaNonPagedPoolUsage;
+		public UIntPtr PagefileUsage;
+		public UIntPtr PeakPagefileUsage;
+	}
+
+	[DllImport("psapi.dll", SetLastError = true)]
+	static extern bool GetProcessMemoryInfo(IntPtr process, out MemoryCounters counters, uint size);
+
+	public static double[] Run(string file, string[] arguments, string output) {
+		var info = new ProcessStartInfo(file) { UseShellExecute = false, RedirectStandardOutput = true };
+		foreach (var argument in arguments) info.ArgumentList.Add(argument);
+		var watch = Stopwatch.StartNew();
+		using (var process = Process.Start(info)) {
+			using (var sink = File.Create(output)) process.StandardOutput.BaseStream.CopyTo(sink);
+			process.WaitForExit();
+			watch.Stop();
+			MemoryCounters counters;
+			if (!GetProcessMemoryInfo(process.Handle, out counters, (uint)Marshal.SizeOf(typeof(MemoryCounters)))) throw new Win32Exception();
+			return new[] {
+				process.ExitCode,
+				watch.Elapsed.TotalMilliseconds,
+				process.UserProcessorTime.TotalMilliseconds,
+				process.PrivilegedProcessorTime.TotalMilliseconds,
+				counters.PeakWorkingSetSize.ToUInt64() / 1048576.0,
+				counters.PeakPagefileUsage.ToUInt64() / 1048576.0,
+			};
+		}
+	}
+}
+'@
+}
+
+$metrics = [ordered]@{ wall_ms = 1; user_ms = 2; kernel_ms = 3; peak_working_set_mib = 4; peak_commit_mib = 5 }
 $binaries = [ordered]@{ base = $Base; candidate = $Candidate }
 # NOTE(2026-12-04): A fresh copy hands Defender files it has not scanned yet, but the OS file cache may still hold their data. `fresh-copy` times the first scan rather than a cold disk.
 $phases = if ($FreshCopy) { @('fresh-copy', 'rerun') } else { @('warm') }
 $samples = @{}
 foreach ($label in $binaries.Keys) {
-	foreach ($phase in $phases) { $samples["$label-$phase"] = [System.Collections.Generic.List[double]]::new() }
+	foreach ($phase in $phases) { $samples["$label-$phase"] = [System.Collections.Generic.List[double[]]]::new() }
 }
 $env:CODEX_HOME = $CodexDir
 $env:CCUSAGE_TELEMETRY_DISABLED = '1'
 $expected = $null
 
 function Invoke-Ccusage([string] $binary, [string] $output) {
-	$elapsed = Measure-Command {
-		$script:process = Start-Process -FilePath $binary -ArgumentList $Arguments -Wait -PassThru -NoNewWindow -RedirectStandardOutput $output
-	}
-	if ($script:process.ExitCode -ne 0) { throw "$Name`: $binary exited with $($script:process.ExitCode)" }
+	$sample = [BenchRun]::Run($binary, $Arguments, $output)
+	if ($sample[0] -ne 0) { throw "$Name`: $binary exited with $($sample[0])" }
 	$hash = (Get-FileHash -Algorithm SHA256 $output).Hash
 	if ($null -eq $script:expected) {
 		$script:expected = $hash
 		Copy-Item $output (Join-Path $OutDir "$Name-output.json")
 	}
 	if ($hash -ne $script:expected) { throw "$Name`: $binary printed a different report" }
-	$elapsed.TotalMilliseconds
+	, $sample
 }
 
 if (-not $FreshCopy) {
@@ -66,21 +115,28 @@ function Get-Median([double[]] $values) {
 }
 
 $results = foreach ($phase in $phases) {
-	$base = Get-Median $samples["base-$phase"]
-	$candidate = Get-Median $samples["candidate-$phase"]
-	[pscustomobject]@{
-		scenario = $Name
-		phase = $phase
-		base_median_ms = [math]::Round($base, 1)
-		candidate_median_ms = [math]::Round($candidate, 1)
-		change_pct = [math]::Round(($candidate - $base) / $base * 100, 1)
-		base_samples_ms = @($samples["base-$phase"])
-		candidate_samples_ms = @($samples["candidate-$phase"])
+	foreach ($metric in $metrics.Keys) {
+		$column = $metrics[$metric]
+		$baseSamples = @($samples["base-$phase"] | ForEach-Object { $_[$column] })
+		$candidateSamples = @($samples["candidate-$phase"] | ForEach-Object { $_[$column] })
+		$base = Get-Median $baseSamples
+		$candidate = Get-Median $candidateSamples
+		[pscustomobject]@{
+			scenario = $Name
+			phase = $phase
+			metric = $metric
+			processors = [Environment]::ProcessorCount
+			base_median = [math]::Round($base, 1)
+			candidate_median = [math]::Round($candidate, 1)
+			change_pct = if ($base) { [math]::Round(($candidate - $base) / $base * 100, 1) } else { 0 }
+			base_samples = $baseSamples
+			candidate_samples = $candidateSamples
+		}
 	}
 }
 $results | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $OutDir "$Name.json")
 foreach ($result in $results) {
-	$line = "| $($result.scenario) | $($result.phase) | $($result.base_median_ms) | $($result.candidate_median_ms) | $($result.change_pct)% |"
+	$line = "| $($result.scenario) | $($result.processors) | $($result.phase) | $($result.metric) | $($result.base_median) | $($result.candidate_median) | $($result.change_pct)% |"
 	Write-Host "BENCH $line"
 	$line | Add-Content $env:GITHUB_STEP_SUMMARY
 }
