@@ -23,11 +23,17 @@ defaults:
 jobs:
   bench:
     # NOTE(2026-12-04): Blacksmith Windows images ship without Defender, and Get-MpPreference fails there. The Defender suite runs on GitHub-hosted runners.
-    runs-on: ${{ matrix.suite == 'warm' && github.repository == 'ccusage/ccusage' && 'blacksmith-32vcpu-windows-2025' || 'windows-2025' }}
+    runs-on: ${{ github.repository == 'ccusage/ccusage' && matrix.runner || 'windows-2025' }}
     strategy:
       fail-fast: false
       matrix:
-        suite: [warm, defender]
+        include:
+          - suite: warm
+            runner: blacksmith-32vcpu-windows-2025
+          - suite: warm
+            runner: windows-2025
+          - suite: defender
+            runner: windows-2025
     timeout-minutes: 180
     permissions:
       contents: read
@@ -60,28 +66,27 @@ jobs:
           build . candidate
           mkdir -p "$RUNNER_TEMP/bench"
       - name: Generate fixtures
-        env:
-          SUITE: ${{ matrix.suite }}
         run: |
-          if [ "$SUITE" = warm ]; then
-            node apps/ccusage/scripts/generate-large-fixture.ts \
-              --output-dir "$RUNNER_TEMP/mixed" --codex-output-dir "$RUNNER_TEMP/mixed-codex" \
-              --size-mib 256 --codex-size-mib 256
-          fi
+          node apps/ccusage/scripts/generate-large-fixture.ts \
+            --output-dir "$RUNNER_TEMP/mixed" --codex-output-dir "$RUNNER_TEMP/mixed-codex" \
+            --size-mib 256 --codex-size-mib 256
           node apps/ccusage/scripts/generate-large-fixture.ts \
             --output-dir "$RUNNER_TEMP/many-files" --claude-shape many-small-files --size-mib 64
           mkdir -p "$RUNNER_TEMP/empty-codex"
-          echo "many-files: $(find "$RUNNER_TEMP/many-files" -type f | wc -l) files"
+          echo "many-files: $(find "$RUNNER_TEMP/many-files" -type f | wc -l) files, large transcripts: $(find "$RUNNER_TEMP/mixed" -type f | wc -l) files"
+          echo "processors: $NUMBER_OF_PROCESSORS"
       - name: Warm runs (real-time scanning as the runner ships)
         if: matrix.suite == 'warm'
         shell: pwsh
         run: |
-          "| scenario | phase | base ms | candidate ms | change |`n|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "| scenario | processors | phase | metric | base | candidate | change |`n|---|---|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
           $bench = '.github/scripts/windows-bench.ps1'
           $common = @{ Base = "$env:RUNNER_TEMP\base.exe"; Candidate = "$env:RUNNER_TEMP\candidate.exe"; OutDir = "$env:RUNNER_TEMP\bench" }
           & $bench @common -Name mixed-daily -Arguments 'daily', '--json', '--offline' -ClaudeDir "$env:RUNNER_TEMP\mixed" -CodexDir "$env:RUNNER_TEMP\mixed-codex" -Runs 20
           & $bench @common -Name many-files-daily -Arguments 'claude', 'daily', '--json', '--offline' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
           & $bench @common -Name many-files-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
+          & $bench @common -Name many-files-since-single-thread -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22', '--single-thread' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
+          & $bench @common -Name large-transcripts-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\mixed" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
       - name: Fresh-copy runs under Defender real-time scanning
         if: matrix.suite == 'defender'
         shell: pwsh
@@ -113,15 +118,17 @@ jobs:
           $defender | ConvertTo-Json -Depth 4 | Tee-Object (Join-Path $env:RUNNER_TEMP 'bench\defender.json')
           if (-not ($status.RealTimeProtectionEnabled -and $status.OnAccessProtectionEnabled)) { throw 'Defender real-time and on-access protection must both be on' }
           if ($left.paths -or $left.processes -or $left.extensions) { throw 'A Defender exclusion still covers the benchmark' }
-          "| scenario | phase | base ms | candidate ms | change |`n|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "| scenario | processors | phase | metric | base | candidate | change |`n|---|---|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
           $bench = '.github/scripts/windows-bench.ps1'
-          $common = @{ Base = "$env:RUNNER_TEMP\base.exe"; Candidate = "$env:RUNNER_TEMP\candidate.exe"; OutDir = "$env:RUNNER_TEMP\bench"; ClaudeDir = "$env:RUNNER_TEMP\many-files"; CodexDir = "$env:RUNNER_TEMP\empty-codex"; Runs = 6; FreshCopy = $true }
-          & $bench @common -Name defender-many-files-daily -Arguments 'claude', 'daily', '--json', '--offline'
-          & $bench @common -Name defender-many-files-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22'
+          $common = @{ Base = "$env:RUNNER_TEMP\base.exe"; Candidate = "$env:RUNNER_TEMP\candidate.exe"; OutDir = "$env:RUNNER_TEMP\bench"; CodexDir = "$env:RUNNER_TEMP\empty-codex"; Runs = 6; FreshCopy = $true }
+          & $bench @common -Name defender-many-files-daily -Arguments 'claude', 'daily', '--json', '--offline' -ClaudeDir "$env:RUNNER_TEMP\many-files"
+          & $bench @common -Name defender-many-files-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\many-files"
+          & $bench @common -Name defender-many-files-since-single-thread -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22', '--single-thread' -ClaudeDir "$env:RUNNER_TEMP\many-files"
+          & $bench @common -Name defender-large-transcripts-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\mixed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: windows-bench-${{ matrix.suite }}
+          name: windows-bench-${{ matrix.suite }}-${{ matrix.runner }}
           path: ${{ runner.temp }}/bench
           if-no-files-found: warn
           retention-days: 7
