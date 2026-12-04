@@ -39,8 +39,8 @@
         "telemetry-schema-gen"
       ];
       generatorTreefmt = "${treefmt} --no-cache --formatters ${lib.concatStringsSep "," generators}";
-      # NOTE(2026-12-04): hk inserts the message path unquoted, and a linked worktree's path may hold spaces.
-      commitMsgFile = "'{{commit_msg_file | replace(from=\"'\", to=`'\"'\"'`)}}'";
+      # NOTE(2026-12-04): hk quotes {{files}} but inserts its other variables as they are. Paths can hold spaces or quotes, so these are single-quoted for the shell.
+      shellQuoted = var: "'{{${var} | replace(from=\"'\", to=`'\"'\"'`)}}'";
     in
     {
       repo-hooks = {
@@ -77,7 +77,7 @@
             };
           };
 
-          commit-msg.steps.commit-scope.check = "${lib.getExe pkgs.nushell} scripts/validate-commit-scope.nu ${commitMsgFile}";
+          commit-msg.steps.commit-scope.check = "${lib.getExe pkgs.nushell} scripts/validate-commit-scope.nu ${shellQuoted "commit_msg_file"}";
 
           pre-push.steps = {
             renovate-config-validator = renovateConfigValidator;
@@ -96,7 +96,8 @@
                 rustToolchain
               ] "cargo clippy --manifest-path rust/Cargo.toml ${cargoExtraArgs} ${cargoClippyExtraArgs}";
             };
-            comments.check =
+            # NOTE(2026-12-04): HK_TO_REF names only the first ref of a push. Each ref git is pushing is checked here, read from the hook's input lines.
+            comments.check = "${
               hookCommand "comments"
                 [
                   pkgs.nushell
@@ -106,11 +107,23 @@
                   pkgs.gnutar
                 ]
                 ''
-                  if [[ -n "''${HK_TO_REF:-}" ]]; then
-                    exec nu --no-config-file scripts/comments/check.nu --ref "$HK_TO_REF"
+                  refs=()
+                  while read -r _ local _ _; do
+                    [[ -z "$local" || "$local" =~ ^0+$ ]] || refs+=("$local")
+                  done <<<"''${1:-}"
+                  if ((''${#refs[@]} == 0)) && [[ -n "''${HK_TO_REF:-}" ]]; then
+                    refs=("$HK_TO_REF")
                   fi
-                  exec nu --no-config-file scripts/comments/check.nu
-                '';
+                  if ((''${#refs[@]} == 0)); then
+                    exec nu --no-config-file scripts/comments/check.nu
+                  fi
+                  status=0
+                  for ref in "''${refs[@]}"; do
+                    nu --no-config-file scripts/comments/check.nu --ref "$ref" || status=1
+                  done
+                  exit "$status"
+                ''
+            } ${shellQuoted "hook_stdin"}";
             node-test = {
               glob = scriptGlob;
               depends = [ "oxlint" ];
