@@ -111,10 +111,10 @@
                   while read -r _ local _ _; do
                     [[ -z "$local" || "$local" =~ ^0+$ ]] || refs+=("$local")
                   done <<<"''${1:-}"
-                  if ((''${#refs[@]} == 0)) && [[ -n "''${HK_TO_REF:-}" ]]; then
-                    refs=("$HK_TO_REF")
-                  fi
-                  if ((''${#refs[@]} == 0)); then
+                  if [[ -z "''${1:-}" ]]; then
+                    if [[ -n "''${HK_TO_REF:-}" ]]; then
+                      exec nu --no-config-file scripts/comments/check.nu --ref "$HK_TO_REF"
+                    fi
                     exec nu --no-config-file scripts/comments/check.nu
                   fi
                   status=0
