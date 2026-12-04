@@ -195,8 +195,10 @@ fn read_document(path: &Path) -> io::Result<(Vec<u8>, FileStamp)> {
     let metadata = file.metadata()?;
     let opened = FileStamp::of(&metadata);
     let mut content = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-    file.read_to_end(&mut content)?;
+    // NOTE(2026-12-04, #2643): `read_to_end` leaves the bytes it read before an error in `content`. Counting before the error propagates keeps those bytes in the profile.
+    let read = file.read_to_end(&mut content);
     ccusage_core::profiler::count("io.read.plain_bytes", content.len() as u64);
+    read?;
     Ok((content, opened))
 }
 

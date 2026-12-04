@@ -379,9 +379,7 @@ pub fn read_last<B>(
 
 fn read_range(file: &mut File, start: u64, buffer: &mut [u8]) -> io::Result<()> {
     file.seek(SeekFrom::Start(start))?;
-    file.read_exact(buffer)?;
-    ccusage_core::profiler::count("io.read.plain_bytes", buffer.len() as u64);
-    Ok(())
+    CountedRead::new("io.read.plain_bytes", file).read_exact(buffer)
 }
 
 pub struct ReverseLine<'a> {
@@ -408,8 +406,8 @@ impl<'a> ReverseLine<'a> {
         let mut number = 1;
         while remaining > 0 {
             let size = remaining.min(buffer.len() as u64) as usize;
-            self.file.read_exact(&mut buffer[..size])?;
-            ccusage_core::profiler::count("io.read.plain_bytes", size as u64);
+            CountedRead::new("io.read.plain_bytes", &mut *self.file)
+                .read_exact(&mut buffer[..size])?;
             number += newline_offsets(&buffer[..size]).count() as u64;
             remaining -= size as u64;
         }
