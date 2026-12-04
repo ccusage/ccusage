@@ -392,8 +392,8 @@ impl StaleProbe {
             let start = end.saturating_sub(window);
             let read = usize::try_from(end - start).ok()?;
             self.tail.resize(read, 0);
-            ccusage_core::profiler::count("io.read", self.tail.len() as u64);
             read_exact_at(file, &mut self.tail, start).ok()?;
+            ccusage_core::profiler::count("io.read.plain_bytes", self.tail.len() as u64);
             self.tail.extend_from_slice(&self.partial_line);
             let (partial_end, whole_lines) = match memchr::memchr(b'\n', &self.tail) {
                 _ if start == 0 => (0, 0),

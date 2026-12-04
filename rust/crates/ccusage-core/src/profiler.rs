@@ -39,6 +39,28 @@ pub(crate) fn flush_thread() {
     enabled::flush_thread();
 }
 
+/// Counts the bytes each successful `read` returns under `counter`.
+pub struct CountedRead<R> {
+    counter: &'static str,
+    inner: R,
+}
+
+impl<R> CountedRead<R> {
+    #[inline]
+    pub const fn new(counter: &'static str, inner: R) -> Self {
+        Self { counter, inner }
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for CountedRead<R> {
+    #[inline]
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        count(self.counter, read as u64);
+        Ok(read)
+    }
+}
+
 #[cfg(feature = "profiling")]
 #[macro_export]
 macro_rules! profile {

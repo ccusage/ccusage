@@ -12,6 +12,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use ccusage_core::{
     Diagnostics, Skip, SkipKind,
     fast::{LinePrefilter, LineReader, newline_offsets},
+    profiler::CountedRead,
 };
 
 use ccusage_zstd::ZstdLines;
@@ -43,7 +44,7 @@ enum Input {
 }
 
 enum Lines {
-    Plain(LineReader<File>),
+    Plain(LineReader<CountedRead<File>>),
     Zstd(ZstdLines),
 }
 
@@ -304,7 +305,10 @@ fn line_reader(capacity: usize, input: Input) -> Lines {
     let mut buffer = LINE_BUFFER.take();
     // NOTE(2026-11-21, #2406): A long line grows the buffer, and the next file keeps that allocation. Each file still starts with the policy's read size, so a short probe reads only that much.
     buffer.resize(capacity, 0);
-    Lines::Plain(LineReader::with_buffer(buffer, file))
+    Lines::Plain(LineReader::with_buffer(
+        buffer,
+        CountedRead::new("io.read.plain_bytes", file),
+    ))
 }
 
 #[inline(never)]
@@ -375,8 +379,9 @@ pub fn read_last<B>(
 
 fn read_range(file: &mut File, start: u64, buffer: &mut [u8]) -> io::Result<()> {
     file.seek(SeekFrom::Start(start))?;
-    ccusage_core::profiler::count("io.read", buffer.len() as u64);
-    file.read_exact(buffer)
+    file.read_exact(buffer)?;
+    ccusage_core::profiler::count("io.read.plain_bytes", buffer.len() as u64);
+    Ok(())
 }
 
 pub struct ReverseLine<'a> {
@@ -404,7 +409,7 @@ impl<'a> ReverseLine<'a> {
         while remaining > 0 {
             let size = remaining.min(buffer.len() as u64) as usize;
             self.file.read_exact(&mut buffer[..size])?;
-            ccusage_core::profiler::count("io.read", size as u64);
+            ccusage_core::profiler::count("io.read.plain_bytes", size as u64);
             number += newline_offsets(&buffer[..size]).count() as u64;
             remaining -= size as u64;
         }

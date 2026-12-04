@@ -558,7 +558,7 @@ impl Direct {
             match self.file.read(&mut self.input[self.input_end..]) {
                 Ok(0) => return Ok(false),
                 Ok(read) => {
-                    ccusage_core::profiler::count("io.read", read as u64);
+                    ccusage_core::profiler::count("io.read.zstd_bytes", read as u64);
                     self.input_end += read;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
