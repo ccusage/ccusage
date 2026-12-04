@@ -1,0 +1,97 @@
+name: Windows benchmark
+
+on:
+  push:
+    branches: ['perf/**']
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Baseline ref (defaults to the merge base with main)
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: bench-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bench:
+    runs-on: ${{ github.repository == 'ccusage/ccusage' && 'blacksmith-32vcpu-windows-2025' || 'windows-2025' }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+      - name: Install pinned Rust toolchain
+        run: |
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+      - name: Build baseline and candidate binaries
+        env:
+          BASE_REF: ${{ inputs.base }}
+        run: |
+          set -euo pipefail
+          base="${BASE_REF:-$(git merge-base HEAD origin/main)}"
+          echo "Baseline: $(git rev-parse --short "$base")  Candidate: $(git rev-parse --short HEAD)"
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          build() {
+            CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --manifest-path "$1/rust/Cargo.toml" \
+              --release --locked --bin ccusage --features fetch-litellm-pricing
+            cp "$RUNNER_TEMP/target/release/ccusage.exe" "$RUNNER_TEMP/$2.exe"
+          }
+          build "$RUNNER_TEMP/base" base
+          build . candidate
+          mkdir -p "$RUNNER_TEMP/bench"
+      - name: Generate fixtures
+        run: |
+          node apps/ccusage/scripts/generate-large-fixture.ts \
+            --output-dir "$RUNNER_TEMP/mixed" --codex-output-dir "$RUNNER_TEMP/mixed-codex" \
+            --size-mib 256 --codex-size-mib 256
+          node apps/ccusage/scripts/generate-large-fixture.ts \
+            --output-dir "$RUNNER_TEMP/many-files" --claude-shape many-small-files --size-mib 64
+          mkdir -p "$RUNNER_TEMP/empty-codex"
+          echo "many-files: $(find "$RUNNER_TEMP/many-files" -type f | wc -l) files"
+      - name: Warm runs (real-time scanning as the runner ships)
+        shell: pwsh
+        run: |
+          "| scenario | phase | base ms | candidate ms | change |`n|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
+          $bench = '.github/scripts/windows-bench.ps1'
+          $common = @{ Base = "$env:RUNNER_TEMP\base.exe"; Candidate = "$env:RUNNER_TEMP\candidate.exe"; OutDir = "$env:RUNNER_TEMP\bench" }
+          & $bench @common -Name mixed-daily -Arguments 'daily', '--json', '--offline' -ClaudeDir "$env:RUNNER_TEMP\mixed" -CodexDir "$env:RUNNER_TEMP\mixed-codex" -Runs 20
+          & $bench @common -Name many-files-daily -Arguments 'claude', 'daily', '--json', '--offline' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
+          & $bench @common -Name many-files-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
+      - name: Cold and warm runs under Defender real-time scanning
+        shell: pwsh
+        run: |
+          $preference = Get-MpPreference
+          if ($preference.ExclusionPath) { Remove-MpPreference -ExclusionPath $preference.ExclusionPath }
+          if ($preference.ExclusionProcess) { Remove-MpPreference -ExclusionProcess $preference.ExclusionProcess }
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          Start-Sleep -Seconds 5
+          $status = Get-MpComputerStatus
+          Write-Host "Defender real-time protection: $($status.RealTimeProtectionEnabled), on access: $($status.OnAccessProtectionEnabled)"
+          if (-not $status.RealTimeProtectionEnabled) { throw 'Defender real-time protection did not turn on' }
+          "| scenario | phase | base ms | candidate ms | change |`n|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
+          $bench = '.github/scripts/windows-bench.ps1'
+          $common = @{ Base = "$env:RUNNER_TEMP\base.exe"; Candidate = "$env:RUNNER_TEMP\candidate.exe"; OutDir = "$env:RUNNER_TEMP\bench"; ClaudeDir = "$env:RUNNER_TEMP\many-files"; CodexDir = "$env:RUNNER_TEMP\empty-codex"; Runs = 6; FreshCopy = $true }
+          & $bench @common -Name defender-many-files-daily -Arguments 'claude', 'daily', '--json', '--offline'
+          & $bench @common -Name defender-many-files-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-bench
+          path: ${{ runner.temp }}/bench
+          if-no-files-found: warn
+          retention-days: 7
