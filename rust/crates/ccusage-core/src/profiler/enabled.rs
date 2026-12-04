@@ -405,9 +405,9 @@ fn report(session: &Session) -> Value {
         "instrumented_threads": threads,
         "allocator": session.allocations.map(|source| source.allocator),
         "allocation_attribution": if threads <= 1 {
-            "single instrumented thread: span allocations are process-wide deltas and may include uninstrumented background threads"
+            "single instrumented thread: span and profiler_overhead allocations are process-wide deltas and may include uninstrumented background threads"
         } else {
-            "multiple instrumented threads: span allocations are process-wide deltas and include other threads; rerun with --single-thread"
+            "multiple instrumented threads: span and profiler_overhead allocations are process-wide deltas and include other threads; rerun with --single-thread"
         },
         "allocations": session.allocations.map(|_| allocation_json(allocations)),
         "profiler_overhead": {
