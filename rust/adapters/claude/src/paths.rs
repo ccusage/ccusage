@@ -121,6 +121,7 @@ pub(crate) fn usage_file_order(left: &Path, right: &Path) -> std::cmp::Ordering 
 const MTIME_PRUNE_MARGIN_MS: i64 = MILLIS_PER_DAY;
 const TAIL_PROBE_BYTES: u64 = 16 * 1024;
 const PROBE_READ_LIMIT: u64 = 1024 * 1024;
+const RETAINED_PROBE_BYTES: usize = 64 * 1024;
 const HEAD_PROBE_BYTES: u64 = 64 * 1024;
 const WALK_BACKLOG: usize = 1024;
 const WALK_BATCH: usize = 64;
@@ -288,18 +289,23 @@ fn probe_in_readers<T: Send>(
                 Some(probe) if probe.threshold == threshold => probe,
                 _ => probe.insert(StaleProbe::new(threshold)),
             };
-            probe.file(file)
+            let judged = probe.file(file);
+            probe.release_grown_buffers();
+            judged
         });
         (live, recorded_session, live.then(|| read(file)))
     });
     let mut kept = Vec::new();
-    let mut discovered = Vec::with_capacity(probed.len());
-    for (file, (live, recorded_session, loaded)) in probed {
-        if let Some(loaded) = loaded {
-            kept.push((file.clone(), loaded));
-        }
-        discovered.push((file, live, recorded_session));
-    }
+    // NOTE(2026-12-04, #2487): Collecting a mapped `vec::IntoIter` into smaller items reuses its allocation. Splitting in a loop instead held a second list of every discovered file at the peak.
+    let discovered = probed
+        .into_iter()
+        .map(|(file, (live, recorded_session, loaded))| {
+            if let Some(loaded) = loaded {
+                kept.push((file.clone(), loaded));
+            }
+            (file, live, recorded_session)
+        })
+        .collect();
     (kept, discovered)
 }
 
@@ -422,6 +428,16 @@ impl StaleProbe {
             partial_line: Vec::new(),
             escaped_lines: Vec::new(),
             older_lines: Vec::new(),
+        }
+    }
+
+    // NOTE(2026-12-04, #2487): Every reader keeps its own probe, and one undated tail grows its buffers to megabytes. Shrinking buffers back to `RETAINED_PROBE_BYTES` keeps per-worker memory near one tail window, as the shared line buffers do.
+    fn release_grown_buffers(&mut self) {
+        for buffer in [&mut self.tail, &mut self.partial_line] {
+            if buffer.capacity() > RETAINED_PROBE_BYTES {
+                buffer.clear();
+                buffer.shrink_to(RETAINED_PROBE_BYTES);
+            }
         }
     }
 

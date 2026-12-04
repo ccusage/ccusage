@@ -678,6 +678,35 @@ fn keeps_the_probe_buffer_bounded_on_a_large_undated_file() {
 }
 
 #[test]
+fn a_reader_probe_drops_buffers_grown_by_a_large_undated_file() {
+    let fixture = fs_fixture!({
+        "projects/p/undated.jsonl": records_then_undated("2026-09-01T12:00:00Z", 8 * 1024 * 1024),
+        "projects/p/small.jsonl": record_at("2026-09-01T12:00:00Z"),
+    });
+    let undated = fixture.path("projects/p/undated.jsonl");
+    let small = fixture.path("projects/p/small.jsonl");
+    set_modified(&undated, instant("2026-09-01T12:00:00Z"));
+    set_modified(&small, instant("2026-09-01T12:00:00Z"));
+    let mut probe = super::StaleProbe::new(instant("2026-09-19T00:00:00Z").millis());
+
+    probe.file(&undated);
+    probe.release_grown_buffers();
+    let after_undated = (probe.tail.capacity(), probe.partial_line.capacity());
+    probe.file(&small);
+    probe.release_grown_buffers();
+
+    assert!(
+        after_undated.0 <= super::RETAINED_PROBE_BYTES,
+        "{after_undated:?}"
+    );
+    assert!(
+        after_undated.1 <= super::RETAINED_PROBE_BYTES,
+        "{after_undated:?}"
+    );
+    assert_ne!(probe.tail.capacity(), 0, "a small tail keeps its buffer");
+}
+
+#[test]
 fn revives_a_stale_transcript_whose_recorded_session_follows_a_head_longer_than_the_probe() {
     let fixture = fs_fixture!({
         "projects/p/live.jsonl": record_at("2026-09-21T12:00:00Z"),
