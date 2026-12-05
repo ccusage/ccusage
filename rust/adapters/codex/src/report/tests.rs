@@ -275,7 +275,9 @@ fn report_rows_follow_the_report_order() {
         );
         let key = match kind {
             AgentReportKind::Session => "sessionId",
-            _ => "date",
+            AgentReportKind::Daily => "date",
+            AgentReportKind::Weekly => "week",
+            AgentReportKind::Monthly => "month",
         };
         report[rows_key(kind)]
             .as_array()
