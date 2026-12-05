@@ -464,7 +464,9 @@ pub enum CostSource {
     Both,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct PricingOverride {
     pub input_cost_per_token: Option<f64>,
     pub output_cost_per_token: Option<f64>,

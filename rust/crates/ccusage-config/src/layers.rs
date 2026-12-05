@@ -7,10 +7,11 @@ use serde::{
 };
 use serde_json::{Map, Value};
 
+use ccusage_cli::PricingOverride;
+
 use crate::config_schema::{
-    BlocksSpecificOptions, ClaudeOptions, CodexOptions, ConfigPricingOverride,
-    DailySpecificOptions, OpenClawOptions, PiOptions, PiStoreConfig, SharedOptions,
-    StatuslineSpecificOptions, WeeklySpecificOptions,
+    BlocksSpecificOptions, ClaudeOptions, CodexOptions, DailySpecificOptions, OpenClawOptions,
+    PiOptions, PiStoreConfig, SharedOptions, StatuslineSpecificOptions, WeeklySpecificOptions,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -332,7 +333,7 @@ fn warn_unknown_layer_fields(fields: &Map<String, Value>, path: &str, warnings: 
     for (key, value) in fields {
         if key == "pricingOverrides" {
             if let Some(overrides) = value.as_object() {
-                let known = struct_fields::<ConfigPricingOverride>();
+                let known = struct_fields::<PricingOverride>();
                 for (model, fields) in overrides {
                     warn_unknown_fields(fields, known, &format!("{path}.{key}.{model}"), warnings);
                 }
