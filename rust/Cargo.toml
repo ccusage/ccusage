@@ -47,7 +47,7 @@ ccusage-zstd = { path = "crates/ccusage-zstd" }
 assert_fs = "1.1.4"
 compact_str = "0.10.0"
 insta = { version = "1.49.0", features = ["json"] }
-jiff = { version = "1.0.3", default-features = false, features = [
+jiff = { version = "1.1.0", default-features = false, features = [
 	"std",
 	"tz-system",
 	"tzdb-zoneinfo",
