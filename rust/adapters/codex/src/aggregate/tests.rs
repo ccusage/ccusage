@@ -2680,6 +2680,7 @@ fn model_tier_breakdowns(
         Some(&PricingMap::load_embedded()),
         CodexSpeedPolicy::Auto,
         crate::cli::CostMode::Calculate,
+        None,
     );
     let key = match kind {
         AgentReportKind::Daily => "daily",

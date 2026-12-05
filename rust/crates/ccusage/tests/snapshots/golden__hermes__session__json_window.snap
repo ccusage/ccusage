@@ -1,11 +1,105 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage hermes session --offline --json --since 20251231 --until 20260101
 ---
 exit: 0
 --- stdout ---
 {
   "sessions": [
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 2500,
+      "inputTokens": 700,
+      "messageCount": 8,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 2500,
+          "cost": 0.25,
+          "inputTokens": 700,
+          "modelName": "gpt-5",
+          "outputTokens": 150,
+          "storedCost": 0.25
+        }
+      ],
+      "modelsUsed": [
+        "gpt-5"
+      ],
+      "outputTokens": 150,
+      "sessionId": "p-gpt5-estimated",
+      "totalCost": 0.25,
+      "totalTokens": 3350
+    },
+    {
+      "cacheCreationTokens": 50,
+      "cacheReadTokens": 3000,
+      "inputTokens": 600,
+      "messageCount": 4,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 50,
+          "cacheReadTokens": 3000,
+          "cost": 0.021937500000000002,
+          "inputTokens": 600,
+          "modelName": "claude-opus-4-20250514",
+          "outputTokens": 100
+        }
+      ],
+      "modelsUsed": [
+        "claude-opus-4-20250514"
+      ],
+      "outputTokens": 100,
+      "sessionId": "p-opus-padded",
+      "totalCost": 0.021937500000000002,
+      "totalTokens": 3750
+    },
+    {
+      "cacheCreationTokens": 200,
+      "cacheReadTokens": 7000,
+      "inputTokens": 900,
+      "messageCount": 5,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 200,
+          "cacheReadTokens": 7000,
+          "cost": 0.00385,
+          "inputTokens": 900,
+          "modelName": "claude-haiku-4-5-20251001",
+          "outputTokens": 400
+        }
+      ],
+      "modelsUsed": [
+        "claude-haiku-4-5-20251001"
+      ],
+      "outputTokens": 400,
+      "sessionId": "p-haiku-zero-cost",
+      "totalCost": 0.00385,
+      "totalTokens": 8500
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "inputTokens": 400,
+      "messageCount": 2,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0024000000000000002,
+          "inputTokens": 400,
+          "modelName": "claude-sonnet-4-20250514",
+          "outputTokens": 80
+        }
+      ],
+      "modelsUsed": [
+        "claude-sonnet-4-20250514"
+      ],
+      "outputTokens": 80,
+      "sessionId": "b-twin",
+      "totalCost": 0.0024000000000000002,
+      "totalTokens": 480
+    },
     {
       "cacheCreationTokens": 20,
       "cacheReadTokens": 500,
@@ -55,76 +149,6 @@ exit: 0
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "inputTokens": 400,
-      "messageCount": 2,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0024000000000000002,
-          "inputTokens": 400,
-          "modelName": "claude-sonnet-4-20250514",
-          "outputTokens": 80
-        }
-      ],
-      "modelsUsed": [
-        "claude-sonnet-4-20250514"
-      ],
-      "outputTokens": 80,
-      "sessionId": "b-twin",
-      "totalCost": 0.0024000000000000002,
-      "totalTokens": 480
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 2500,
-      "inputTokens": 700,
-      "messageCount": 8,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 2500,
-          "cost": 0.25,
-          "inputTokens": 700,
-          "modelName": "gpt-5",
-          "outputTokens": 150,
-          "storedCost": 0.25
-        }
-      ],
-      "modelsUsed": [
-        "gpt-5"
-      ],
-      "outputTokens": 150,
-      "sessionId": "p-gpt5-estimated",
-      "totalCost": 0.25,
-      "totalTokens": 3350
-    },
-    {
-      "cacheCreationTokens": 200,
-      "cacheReadTokens": 7000,
-      "inputTokens": 900,
-      "messageCount": 5,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 200,
-          "cacheReadTokens": 7000,
-          "cost": 0.00385,
-          "inputTokens": 900,
-          "modelName": "claude-haiku-4-5-20251001",
-          "outputTokens": 400
-        }
-      ],
-      "modelsUsed": [
-        "claude-haiku-4-5-20251001"
-      ],
-      "outputTokens": 400,
-      "sessionId": "p-haiku-zero-cost",
-      "totalCost": 0.00385,
-      "totalTokens": 8500
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
       "inputTokens": 300,
       "messageCount": 2,
       "modelBreakdowns": [
@@ -145,29 +169,6 @@ exit: 0
       "sessionId": "p-mystery",
       "totalCost": 0.0,
       "totalTokens": 370
-    },
-    {
-      "cacheCreationTokens": 50,
-      "cacheReadTokens": 3000,
-      "inputTokens": 600,
-      "messageCount": 4,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 50,
-          "cacheReadTokens": 3000,
-          "cost": 0.021937500000000002,
-          "inputTokens": 600,
-          "modelName": "claude-opus-4-20250514",
-          "outputTokens": 100
-        }
-      ],
-      "modelsUsed": [
-        "claude-opus-4-20250514"
-      ],
-      "outputTokens": 100,
-      "sessionId": "p-opus-padded",
-      "totalCost": 0.021937500000000002,
-      "totalTokens": 3750
     }
   ],
   "totals": {

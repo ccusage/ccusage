@@ -4,13 +4,12 @@ use ccusage_core::{
     DEFAULT_RECENT_DAYS, MILLIS_PER_DAY, ReportWindow, Result, SessionAccumulator, TimestampMs,
     UsageSummary,
     cli::{
-        BlocksArgs, ClaudeReport, DailyArgs, SessionArgs, SharedArgs, SortOrder,
-        session_cost_ordering,
+        AgentReportKind, BlocksArgs, ClaudeReport, DailyArgs, SessionArgs, SharedArgs, SortOrder,
     },
     fast::FxHashMap,
     print_json_or_jq, print_usage_table, sort_summaries,
     summary::{Bucket, summarize_bucket, summarize_by_day},
-    totals_json, wants_json,
+    summary_period, totals_json, wants_json,
 };
 use serde_json::json;
 
@@ -127,10 +126,13 @@ fn run_session(args: SessionArgs, project: Option<&str>) -> Result<()> {
             || row.cache_creation_tokens > 0
             || row.cache_read_tokens > 0
     });
-    ccusage_core::sort::stable_by(&mut rows, |a, b| match session_cost_ordering(&shared) {
-        SortOrder::Asc => a.total_cost.total_cmp(&b.total_cost),
-        SortOrder::Desc => b.total_cost.total_cmp(&a.total_cost),
-    });
+    ccusage_core::sort_report_rows(
+        &mut rows,
+        AgentReportKind::Session,
+        shared.order,
+        summary_period,
+        |row| row.total_cost,
+    );
 
     if wants_json(&shared) {
         let output = json!({

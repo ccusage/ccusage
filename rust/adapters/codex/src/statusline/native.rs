@@ -220,6 +220,7 @@ fn refresh(
         pricing,
         speed,
         shared.mode,
+        None,
     )["totals"]
         .take();
     let today = report::report_from_groups(
@@ -228,6 +229,7 @@ fn refresh(
         pricing,
         speed,
         shared.mode,
+        None,
     )["totals"]
         .take();
     let text = format_native(&session, &today, shared.no_cost);

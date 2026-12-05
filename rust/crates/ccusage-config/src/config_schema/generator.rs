@@ -1,6 +1,6 @@
 use ccusage_cli::{
     AGENTS, AgentCommandKind, AgentId, AgentReportKind, CodexSpeed, SessionLength, SharedArgs,
-    StatuslineArgs, WeekDay, session_cost_ordering,
+    SortOrder, StatuslineArgs, WeekDay,
 };
 use schemars::{
     JsonSchema,
@@ -54,13 +54,12 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
     let claude_week_start = serde_json::to_value(WeekDay::CLAUDE_WEEK_START)?;
     let shared_defaults = with_defaults(option_section(&[&shared]), &default_values);
     let claude_defaults = with_defaults(option_section(&[&shared, &claude]), &default_values);
-    let session_section = with_defaults(
-        claude_defaults.clone(),
-        &[(
-            "order",
-            serde_json::to_value(session_cost_ordering(&shared_args))?,
-        )],
-    );
+    let session_order = serde_json::to_value(SortOrder::for_report(
+        AgentReportKind::Session,
+        shared_args.order,
+    ))?;
+    let session_section =
+        with_defaults(claude_defaults.clone(), &[("order", session_order.clone())]);
     let daily_section = option_section(&[&shared, &claude, &daily]);
     let blocks_section = with_defaults(
         option_section(&[&shared, &claude, &blocks]),
@@ -172,6 +171,9 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
                     ),
                     ("claude", AgentReportKind::Session) => session_section.clone(),
                     ("claude", _) => claude_defaults.clone(),
+                    (_, AgentReportKind::Session) => {
+                        with_defaults(defaults.clone(), &[("order", session_order.clone())])
+                    }
                     (_, AgentReportKind::Weekly) => with_defaults(
                         with_options(defaults.clone(), &weekly),
                         &[("startOfWeek", default_week_start.clone())],

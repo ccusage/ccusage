@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     LoadedEntry, ModelBreakdown, Result, TimestampMs, TokenCounts, UsageSummary,
-    cli::{DayLabel, SortOrder, WeekDay},
+    cli::{AgentReportKind, DayLabel, SortOrder, WeekDay},
     cli_error,
     fast::{FxHashMap, FxHashSet},
     format_rfc3339_millis,
@@ -293,6 +293,27 @@ pub fn sort_summaries(
         SortOrder::Asc => date_fn(a).cmp(date_fn(b)),
         SortOrder::Desc => date_fn(b).cmp(date_fn(a)),
     });
+}
+
+pub fn sort_report_rows<T>(
+    rows: &mut [T],
+    kind: AgentReportKind,
+    requested: Option<SortOrder>,
+    key: impl Fn(&T) -> &str,
+    cost: impl Fn(&T) -> f64,
+) {
+    let order = SortOrder::for_report(kind, requested);
+    let directed = |ordering: std::cmp::Ordering| match order {
+        SortOrder::Asc => ordering,
+        SortOrder::Desc => ordering.reverse(),
+    };
+    if kind == AgentReportKind::Session {
+        crate::sort::stable_by(rows, |a, b| {
+            directed(cost(a).total_cmp(&cost(b))).then_with(|| key(a).cmp(key(b)))
+        });
+    } else {
+        rows.sort_by(|a, b| directed(key(a).cmp(key(b))));
+    }
 }
 
 pub fn week_start(date: &str, start: WeekDay) -> Option<String> {

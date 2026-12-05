@@ -1,11 +1,284 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage pi session --offline --json --mode display
 ---
 exit: 0
 --- stdout ---
 {
   "sessions": [
+    {
+      "cacheCreationTokens": 400,
+      "cacheReadTokens": 18000,
+      "firstActivity": "2025-12-31T23:50:00.000Z",
+      "inputTokens": 5055,
+      "lastActivity": "2026-01-02T10:20:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 400,
+          "cacheReadTokens": 14000,
+          "cost": 4.0,
+          "inputTokens": 1840,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 811
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 0,
+          "modelName": "[pi] gpt-5",
+          "outputTokens": 0
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 1000,
+          "cost": 0.0,
+          "inputTokens": 2100,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 550
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 3000,
+          "cost": -1.25,
+          "inputTokens": 1100,
+          "modelName": "[pi] claude-sonnet-4-20250514",
+          "outputTokens": 260
+        }
+      ],
+      "modelsUsed": [
+        "[pi] claude-haiku-4-5-20251001",
+        "[pi] claude-sonnet-4-20250514",
+        "[pi] gpt-5",
+        "[pi] claude-opus-4-20250514"
+      ],
+      "outputTokens": 1626,
+      "projectPath": "--Users-dev-beta--",
+      "sessionId": "sess-beta-legacy",
+      "totalCost": 2.75,
+      "totalTokens": 25831
+    },
+    {
+      "cacheCreationTokens": 44,
+      "cacheReadTokens": 33,
+      "firstActivity": "2025-12-27T01:00:00.000Z",
+      "inputTokens": 11,
+      "lastActivity": "2025-12-27T01:40:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 44,
+          "cacheReadTokens": 33,
+          "cost": 2.25,
+          "inputTokens": 11,
+          "modelName": "[pi] pi-mystery-1",
+          "outputTokens": 22
+        }
+      ],
+      "modelsUsed": [
+        "[pi] pi-mystery-1"
+      ],
+      "outputTokens": 22,
+      "projectPath": "--Users-dev-lab--",
+      "sessionId": "lab-cost-child",
+      "totalCost": 2.25,
+      "totalTokens": 110
+    },
+    {
+      "cacheCreationTokens": 400,
+      "cacheReadTokens": 15000,
+      "firstActivity": "2025-12-30T10:00:00.000Z",
+      "inputTokens": 2920,
+      "lastActivity": "2026-01-02T09:00:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.9,
+          "inputTokens": 120,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 30
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 6000,
+          "cost": 0.5,
+          "inputTokens": 800,
+          "modelName": "[pi] gpt-5",
+          "outputTokens": 300
+        },
+        {
+          "cacheCreationTokens": 400,
+          "cacheReadTokens": 9000,
+          "cost": 0.07,
+          "inputTokens": 1700,
+          "modelName": "[pi] claude-sonnet-4-20250514",
+          "outputTokens": 350
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 300,
+          "modelName": "[pi] pi-mystery-1",
+          "outputTokens": 70
+        }
+      ],
+      "modelsUsed": [
+        "[pi] claude-sonnet-4-20250514",
+        "[pi] claude-opus-4-20250514",
+        "[pi] pi-mystery-1",
+        "[pi] gpt-5"
+      ],
+      "outputTokens": 750,
+      "projectPath": "--Users-dev-alpha--",
+      "sessionId": "sess-alpha-main",
+      "totalCost": 1.4700000000000002,
+      "totalTokens": 19070
+    },
+    {
+      "cacheCreationTokens": 40,
+      "cacheReadTokens": 30,
+      "firstActivity": "2025-12-27T01:00:00.000Z",
+      "inputTokens": 10,
+      "lastActivity": "2025-12-27T01:00:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 40,
+          "cacheReadTokens": 30,
+          "cost": 1.0,
+          "inputTokens": 10,
+          "modelName": "[pi] pi-mystery-1",
+          "outputTokens": 20
+        }
+      ],
+      "modelsUsed": [
+        "[pi] pi-mystery-1"
+      ],
+      "outputTokens": 20,
+      "projectPath": "--Users-dev-lab--",
+      "sessionId": "lab-cost-root",
+      "totalCost": 1.0,
+      "totalTokens": 100
+    },
+    {
+      "cacheCreationTokens": 50,
+      "cacheReadTokens": 2000,
+      "firstActivity": "2025-12-30T08:10:00.000Z",
+      "inputTokens": 550,
+      "lastActivity": "2025-12-30T20:10:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.2,
+          "inputTokens": 150,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 60
+        },
+        {
+          "cacheCreationTokens": 50,
+          "cacheReadTokens": 2000,
+          "cost": 0.01,
+          "inputTokens": 400,
+          "modelName": "[pi] claude-sonnet-4-20250514",
+          "outputTokens": 80
+        }
+      ],
+      "modelsUsed": [
+        "[pi] claude-sonnet-4-20250514",
+        "[pi] claude-opus-4-20250514"
+      ],
+      "outputTokens": 140,
+      "projectPath": "--Users-dev-beta--",
+      "sessionId": "sess-beta-shared",
+      "totalCost": 0.21000000000000002,
+      "totalTokens": 2740
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "firstActivity": "2025-12-27T14:50:00.000Z",
+      "inputTokens": 10,
+      "lastActivity": "2025-12-27T14:50:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.125,
+          "inputTokens": 10,
+          "modelName": "[pi] gpt-5",
+          "outputTokens": 1
+        }
+      ],
+      "modelsUsed": [
+        "[pi] gpt-5"
+      ],
+      "outputTokens": 1,
+      "projectPath": "--Users-dev-lab--",
+      "sessionId": "lab-zero-child",
+      "totalCost": 0.125,
+      "totalTokens": 11
+    },
+    {
+      "cacheCreationTokens": 200,
+      "cacheReadTokens": 7000,
+      "firstActivity": "2026-01-01T13:10:00.000Z",
+      "inputTokens": 1150,
+      "lastActivity": "2026-01-02T10:30:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 200,
+          "cacheReadTokens": 7000,
+          "cost": 0.03,
+          "inputTokens": 900,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 400
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 250,
+          "modelName": "[pi] claude-sonnet-4-20250514",
+          "outputTokens": 50
+        }
+      ],
+      "modelsUsed": [
+        "[pi] claude-haiku-4-5-20251001",
+        "[pi] claude-sonnet-4-20250514"
+      ],
+      "outputTokens": 450,
+      "projectPath": "--Users-dev-alpha--",
+      "sessionId": "sess-alpha-fork",
+      "totalCost": 0.03,
+      "totalTokens": 8800
+    },
+    {
+      "cacheCreationTokens": 50,
+      "cacheReadTokens": 2000,
+      "firstActivity": "2025-12-30T08:10:00.000Z",
+      "inputTokens": 400,
+      "lastActivity": "2025-12-30T08:10:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 50,
+          "cacheReadTokens": 2000,
+          "cost": 0.01,
+          "inputTokens": 400,
+          "modelName": "[pi] claude-sonnet-4-20250514",
+          "outputTokens": 80
+        }
+      ],
+      "modelsUsed": [
+        "[pi] claude-sonnet-4-20250514"
+      ],
+      "outputTokens": 80,
+      "projectPath": "--Users-dev-alpha--",
+      "sessionId": "sess-beta-shared",
+      "totalCost": 0.01,
+      "totalTokens": 2530
+    },
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
@@ -114,56 +387,6 @@ exit: 0
       "sessionId": "lab-child-nearmiss",
       "totalCost": 0.0,
       "totalTokens": 1327
-    },
-    {
-      "cacheCreationTokens": 44,
-      "cacheReadTokens": 33,
-      "firstActivity": "2025-12-27T01:00:00.000Z",
-      "inputTokens": 11,
-      "lastActivity": "2025-12-27T01:40:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 44,
-          "cacheReadTokens": 33,
-          "cost": 2.25,
-          "inputTokens": 11,
-          "modelName": "[pi] pi-mystery-1",
-          "outputTokens": 22
-        }
-      ],
-      "modelsUsed": [
-        "[pi] pi-mystery-1"
-      ],
-      "outputTokens": 22,
-      "projectPath": "--Users-dev-lab--",
-      "sessionId": "lab-cost-child",
-      "totalCost": 2.25,
-      "totalTokens": 110
-    },
-    {
-      "cacheCreationTokens": 40,
-      "cacheReadTokens": 30,
-      "firstActivity": "2025-12-27T01:00:00.000Z",
-      "inputTokens": 10,
-      "lastActivity": "2025-12-27T01:00:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 40,
-          "cacheReadTokens": 30,
-          "cost": 1.0,
-          "inputTokens": 10,
-          "modelName": "[pi] pi-mystery-1",
-          "outputTokens": 20
-        }
-      ],
-      "modelsUsed": [
-        "[pi] pi-mystery-1"
-      ],
-      "outputTokens": 20,
-      "projectPath": "--Users-dev-lab--",
-      "sessionId": "lab-cost-root",
-      "totalCost": 1.0,
-      "totalTokens": 100
     },
     {
       "cacheCreationTokens": 0,
@@ -536,31 +759,6 @@ exit: 0
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "firstActivity": "2025-12-27T14:50:00.000Z",
-      "inputTokens": 10,
-      "lastActivity": "2025-12-27T14:50:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.125,
-          "inputTokens": 10,
-          "modelName": "[pi] gpt-5",
-          "outputTokens": 1
-        }
-      ],
-      "modelsUsed": [
-        "[pi] gpt-5"
-      ],
-      "outputTokens": 1,
-      "projectPath": "--Users-dev-lab--",
-      "sessionId": "lab-zero-child",
-      "totalCost": 0.125,
-      "totalTokens": 11
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
       "firstActivity": "2025-12-27T14:30:00.000Z",
       "inputTokens": 1000,
       "lastActivity": "2025-12-27T14:30:00.000Z",
@@ -609,203 +807,6 @@ exit: 0
       "totalTokens": 33
     },
     {
-      "cacheCreationTokens": 200,
-      "cacheReadTokens": 7000,
-      "firstActivity": "2026-01-01T13:10:00.000Z",
-      "inputTokens": 1150,
-      "lastActivity": "2026-01-02T10:30:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 200,
-          "cacheReadTokens": 7000,
-          "cost": 0.03,
-          "inputTokens": 900,
-          "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 400
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 250,
-          "modelName": "[pi] claude-sonnet-4-20250514",
-          "outputTokens": 50
-        }
-      ],
-      "modelsUsed": [
-        "[pi] claude-haiku-4-5-20251001",
-        "[pi] claude-sonnet-4-20250514"
-      ],
-      "outputTokens": 450,
-      "projectPath": "--Users-dev-alpha--",
-      "sessionId": "sess-alpha-fork",
-      "totalCost": 0.03,
-      "totalTokens": 8800
-    },
-    {
-      "cacheCreationTokens": 400,
-      "cacheReadTokens": 15000,
-      "firstActivity": "2025-12-30T10:00:00.000Z",
-      "inputTokens": 2920,
-      "lastActivity": "2026-01-02T09:00:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.9,
-          "inputTokens": 120,
-          "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 30
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 6000,
-          "cost": 0.5,
-          "inputTokens": 800,
-          "modelName": "[pi] gpt-5",
-          "outputTokens": 300
-        },
-        {
-          "cacheCreationTokens": 400,
-          "cacheReadTokens": 9000,
-          "cost": 0.07,
-          "inputTokens": 1700,
-          "modelName": "[pi] claude-sonnet-4-20250514",
-          "outputTokens": 350
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 300,
-          "modelName": "[pi] pi-mystery-1",
-          "outputTokens": 70
-        }
-      ],
-      "modelsUsed": [
-        "[pi] claude-sonnet-4-20250514",
-        "[pi] claude-opus-4-20250514",
-        "[pi] pi-mystery-1",
-        "[pi] gpt-5"
-      ],
-      "outputTokens": 750,
-      "projectPath": "--Users-dev-alpha--",
-      "sessionId": "sess-alpha-main",
-      "totalCost": 1.4700000000000002,
-      "totalTokens": 19070
-    },
-    {
-      "cacheCreationTokens": 400,
-      "cacheReadTokens": 18000,
-      "firstActivity": "2025-12-31T23:50:00.000Z",
-      "inputTokens": 5055,
-      "lastActivity": "2026-01-02T10:20:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 400,
-          "cacheReadTokens": 14000,
-          "cost": 4.0,
-          "inputTokens": 1840,
-          "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 811
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 0,
-          "modelName": "[pi] gpt-5",
-          "outputTokens": 0
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 1000,
-          "cost": 0.0,
-          "inputTokens": 2100,
-          "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 550
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 3000,
-          "cost": -1.25,
-          "inputTokens": 1100,
-          "modelName": "[pi] claude-sonnet-4-20250514",
-          "outputTokens": 260
-        }
-      ],
-      "modelsUsed": [
-        "[pi] claude-haiku-4-5-20251001",
-        "[pi] claude-sonnet-4-20250514",
-        "[pi] gpt-5",
-        "[pi] claude-opus-4-20250514"
-      ],
-      "outputTokens": 1626,
-      "projectPath": "--Users-dev-beta--",
-      "sessionId": "sess-beta-legacy",
-      "totalCost": 2.75,
-      "totalTokens": 25831
-    },
-    {
-      "cacheCreationTokens": 50,
-      "cacheReadTokens": 2000,
-      "firstActivity": "2025-12-30T08:10:00.000Z",
-      "inputTokens": 400,
-      "lastActivity": "2025-12-30T08:10:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 50,
-          "cacheReadTokens": 2000,
-          "cost": 0.01,
-          "inputTokens": 400,
-          "modelName": "[pi] claude-sonnet-4-20250514",
-          "outputTokens": 80
-        }
-      ],
-      "modelsUsed": [
-        "[pi] claude-sonnet-4-20250514"
-      ],
-      "outputTokens": 80,
-      "projectPath": "--Users-dev-alpha--",
-      "sessionId": "sess-beta-shared",
-      "totalCost": 0.01,
-      "totalTokens": 2530
-    },
-    {
-      "cacheCreationTokens": 50,
-      "cacheReadTokens": 2000,
-      "firstActivity": "2025-12-30T08:10:00.000Z",
-      "inputTokens": 550,
-      "lastActivity": "2025-12-30T20:10:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.2,
-          "inputTokens": 150,
-          "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 60
-        },
-        {
-          "cacheCreationTokens": 50,
-          "cacheReadTokens": 2000,
-          "cost": 0.01,
-          "inputTokens": 400,
-          "modelName": "[pi] claude-sonnet-4-20250514",
-          "outputTokens": 80
-        }
-      ],
-      "modelsUsed": [
-        "[pi] claude-sonnet-4-20250514",
-        "[pi] claude-opus-4-20250514"
-      ],
-      "outputTokens": 140,
-      "projectPath": "--Users-dev-beta--",
-      "sessionId": "sess-beta-shared",
-      "totalCost": 0.21000000000000002,
-      "totalTokens": 2740
-    },
-    {
       "cacheCreationTokens": 1,
       "cacheReadTokens": 6,
       "firstActivity": "2025-12-31T16:00:00.000Z",
@@ -836,7 +837,7 @@ exit: 0
     "cacheReadTokens": 44449,
     "inputTokens": 14567,
     "outputTokens": 3496,
-    "totalCost": 7.845,
+    "totalCost": 7.845000000000001,
     "totalTokens": 65497
   }
 }

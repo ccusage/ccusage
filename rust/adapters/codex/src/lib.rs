@@ -73,7 +73,14 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         groups.retain(|id, _| id == &session_id);
     }
     if wants_json(&shared) {
-        let output = report_from_groups(&groups, args.kind, pricing, speed, shared.mode);
+        let output = report_from_groups(
+            &groups,
+            args.kind,
+            pricing,
+            speed,
+            shared.mode,
+            shared.order,
+        );
         return print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost);
     }
     print_table_from_groups(&groups, args.kind, pricing, speed, &shared)

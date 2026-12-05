@@ -3,7 +3,7 @@ use ccusage_core::{
     cli::{AgentCommandArgs, AgentReportKind},
     parse_ts_timestamp, print_json_or_jq,
     progress::UsageLoadAgent,
-    sort_summaries, wants_json,
+    sort_report_rows, wants_json,
 };
 
 use crate::{
@@ -52,9 +52,13 @@ fn focused_rows(source: &dyn EntrySource, args: &AgentCommandArgs) -> Result<Vec
             crate::source::SummaryKind::for_report(kind, args.start_of_week),
         )
     })?;
-    sort_summaries(&mut rows, &shared.order.unwrap_or_default(), &|row| {
-        source.sort_key(row)
-    });
+    sort_report_rows(
+        &mut rows,
+        args.kind,
+        shared.order,
+        |row| source.sort_key(row),
+        |row| row.total_cost,
+    );
     Ok(rows)
 }
 

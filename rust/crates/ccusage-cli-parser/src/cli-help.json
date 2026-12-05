@@ -365,7 +365,7 @@
 		},
 		{
 			"flags": "-o, --order [order]",
-			"description": "Sort order",
+			"description": "Sort order (session reports sort by cost and default to desc)",
 			"default": "asc",
 			"choices": ["desc", "asc"]
 		},

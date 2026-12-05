@@ -1,73 +1,12 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage copilot session --offline --json --since 20251231 --until 20260101
 ---
 exit: 0
 --- stdout ---
 {
   "sessions": [
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "firstActivity": "2026-01-01T09:00:00.000Z",
-      "inputTokens": 900,
-      "lastActivity": "2026-01-01T10:00:00.000Z",
-      "messageCount": 2,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0005,
-          "inputTokens": 300,
-          "modelName": "claude-haiku-4-5-20251001",
-          "outputTokens": 40
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 600,
-          "missingPricing": true,
-          "modelName": "copilot-mystery-1",
-          "outputTokens": 60
-        }
-      ],
-      "modelsUsed": [
-        "claude-haiku-4-5-20251001",
-        "copilot-mystery-1"
-      ],
-      "outputTokens": 100,
-      "projectPath": "GitHub Copilot CLI",
-      "sessionId": "conv-vscode",
-      "totalCost": 0.0005,
-      "totalTokens": 1000
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "firstActivity": "2025-12-31T18:00:00.500Z",
-      "inputTokens": 500,
-      "lastActivity": "2025-12-31T18:00:00.500Z",
-      "messageCount": 1,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.001425,
-          "inputTokens": 500,
-          "modelName": "gpt-5",
-          "outputTokens": 80
-        }
-      ],
-      "modelsUsed": [
-        "gpt-5"
-      ],
-      "outputTokens": 80,
-      "projectPath": "GitHub Copilot CLI",
-      "sessionId": "resp-2",
-      "totalCost": 0.001425,
-      "totalTokens": 580
-    },
     {
       "cacheCreationTokens": 200,
       "cacheReadTokens": 800,
@@ -117,38 +56,29 @@ exit: 0
     },
     {
       "cacheCreationTokens": 0,
-      "cacheReadTokens": 800,
-      "firstActivity": "2025-12-31T09:15:00.000Z",
-      "inputTokens": 2400,
-      "lastActivity": "2025-12-31T23:30:00.000Z",
-      "messageCount": 4,
+      "cacheReadTokens": 0,
+      "firstActivity": "2026-01-01T03:00:00.000Z",
+      "inputTokens": 0,
+      "lastActivity": "2026-01-01T03:00:00.000Z",
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
-          "cacheReadTokens": 800,
-          "cost": 0.0068000000000000005,
-          "inputTokens": 2000,
-          "modelName": "gpt-5",
-          "outputTokens": 420
-        },
-        {
-          "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.0007,
-          "inputTokens": 400,
-          "modelName": "claude-haiku-4-5-20251001",
-          "outputTokens": 60
+          "cost": 0.12,
+          "inputTokens": 0,
+          "modelName": "unknown",
+          "outputTokens": 0,
+          "storedCost": 0.12
         }
       ],
       "modelsUsed": [
-        "claude-haiku-4-5-20251001",
-        "gpt-5"
+        "unknown"
       ],
-      "outputTokens": 480,
+      "outputTokens": 0,
       "projectPath": "GitHub Copilot CLI",
-      "sessionId": "session-beta",
-      "totalCost": 0.007500000000000001,
-      "totalTokens": 3680
+      "sessionId": "session-zeta",
+      "totalCost": 0.12,
+      "totalTokens": 0
     },
     {
       "cacheCreationTokens": 100,
@@ -197,6 +127,67 @@ exit: 0
     },
     {
       "cacheCreationTokens": 0,
+      "cacheReadTokens": 800,
+      "firstActivity": "2025-12-31T09:15:00.000Z",
+      "inputTokens": 2400,
+      "lastActivity": "2025-12-31T23:30:00.000Z",
+      "messageCount": 4,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 800,
+          "cost": 0.0068000000000000005,
+          "inputTokens": 2000,
+          "modelName": "gpt-5",
+          "outputTokens": 420
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0007,
+          "inputTokens": 400,
+          "modelName": "claude-haiku-4-5-20251001",
+          "outputTokens": 60
+        }
+      ],
+      "modelsUsed": [
+        "claude-haiku-4-5-20251001",
+        "gpt-5"
+      ],
+      "outputTokens": 480,
+      "projectPath": "GitHub Copilot CLI",
+      "sessionId": "session-beta",
+      "totalCost": 0.007500000000000001,
+      "totalTokens": 3680
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "firstActivity": "2025-12-31T18:00:00.500Z",
+      "inputTokens": 500,
+      "lastActivity": "2025-12-31T18:00:00.500Z",
+      "messageCount": 1,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.001425,
+          "inputTokens": 500,
+          "modelName": "gpt-5",
+          "outputTokens": 80
+        }
+      ],
+      "modelsUsed": [
+        "gpt-5"
+      ],
+      "outputTokens": 80,
+      "projectPath": "GitHub Copilot CLI",
+      "sessionId": "resp-2",
+      "totalCost": 0.001425,
+      "totalTokens": 580
+    },
+    {
+      "cacheCreationTokens": 0,
       "cacheReadTokens": 100,
       "firstActivity": "2025-12-31T15:30:00.000Z",
       "inputTokens": 560,
@@ -224,28 +215,38 @@ exit: 0
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "firstActivity": "2026-01-01T03:00:00.000Z",
-      "inputTokens": 0,
-      "lastActivity": "2026-01-01T03:00:00.000Z",
+      "firstActivity": "2026-01-01T09:00:00.000Z",
+      "inputTokens": 900,
+      "lastActivity": "2026-01-01T10:00:00.000Z",
+      "messageCount": 2,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.12,
-          "inputTokens": 0,
-          "modelName": "unknown",
-          "outputTokens": 0,
-          "storedCost": 0.12
+          "cost": 0.0005,
+          "inputTokens": 300,
+          "modelName": "claude-haiku-4-5-20251001",
+          "outputTokens": 40
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 600,
+          "missingPricing": true,
+          "modelName": "copilot-mystery-1",
+          "outputTokens": 60
         }
       ],
       "modelsUsed": [
-        "unknown"
+        "claude-haiku-4-5-20251001",
+        "copilot-mystery-1"
       ],
-      "outputTokens": 0,
+      "outputTokens": 100,
       "projectPath": "GitHub Copilot CLI",
-      "sessionId": "session-zeta",
-      "totalCost": 0.12,
-      "totalTokens": 0
+      "sessionId": "conv-vscode",
+      "totalCost": 0.0005,
+      "totalTokens": 1000
     },
     {
       "cacheCreationTokens": 0,
@@ -280,7 +281,7 @@ exit: 0
     "cacheReadTokens": 2900,
     "inputTokens": 6550,
     "outputTokens": 1482,
-    "totalCost": 0.56166,
+    "totalCost": 0.5616599999999999,
     "totalTokens": 11232,
     "unpricedModels": [
       "copilot-mystery-1",

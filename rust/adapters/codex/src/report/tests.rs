@@ -32,6 +32,7 @@ fn report_totals_list_unpriced_codex_models_only_when_present() {
         Some(&PricingMap::default()),
         CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         CostMode::Calculate,
+        None,
     );
     assert_eq!(
         report["totals"]["unpricedModels"],
@@ -73,6 +74,7 @@ fn report_totals_list_unpriced_codex_models_only_when_present() {
         Some(&pricing),
         CodexSpeedPolicy::Forced(CodexServiceTier::Fast),
         CostMode::Calculate,
+        None,
     );
     assert_eq!(report["totals"]["costUSD"], 0.0);
     assert!(
@@ -116,6 +118,7 @@ fn report_totals_list_unpriced_codex_models_only_when_present() {
         Some(&pricing),
         CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         CostMode::Calculate,
+        None,
     );
     assert!(report["totals"]["costUSD"].as_f64().unwrap() > 0.0);
     assert!(report["totals"].get("unpricedModels").is_none());
@@ -150,6 +153,7 @@ fn display_mode_ignores_even_supplied_pricing_and_omits_price_metadata() {
         Some(&pricing),
         CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         CostMode::Display,
+        None,
     );
 
     assert!(report["totals"].get("unpricedModels").is_none());
@@ -201,6 +205,7 @@ fn focused_report_marks_a_free_vendor_model_billed_through_a_paid_host_as_estima
         Some(&pricing),
         CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         CostMode::Calculate,
+        None,
     );
     let models = &report["daily"][0]["models"];
     assert_eq!(models["kyma/glm-4.7-flash"]["estimatedPricing"], true);
@@ -216,6 +221,7 @@ fn focused_report_marks_a_free_vendor_model_billed_through_a_paid_host_as_estima
         Some(&pricing),
         CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         CostMode::Display,
+        None,
     );
     assert!(display["totals"].get("estimatedModels").is_none());
     assert!(

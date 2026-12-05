@@ -211,7 +211,7 @@ impl SharedArgs {
 }
 
 pub fn session_cost_ordering(shared: &SharedArgs) -> SortOrder {
-    shared.requested_order().unwrap_or(SortOrder::Desc)
+    SortOrder::for_report(AgentReportKind::Session, shared.requested_order())
 }
 
 /// The two documented spellings of a `--since` / `--until` bound.
@@ -424,6 +424,18 @@ pub enum SortOrder {
     Desc,
     #[default]
     Asc,
+}
+
+impl SortOrder {
+    /// Session reports rank by cost, highest first; period reports run oldest first.
+    pub fn for_report(kind: AgentReportKind, requested: Option<Self>) -> Self {
+        match kind {
+            AgentReportKind::Session => requested.unwrap_or(Self::Desc),
+            AgentReportKind::Daily | AgentReportKind::Weekly | AgentReportKind::Monthly => {
+                requested.unwrap_or_default()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
