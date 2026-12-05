@@ -389,7 +389,7 @@ fn read_session_file_data_with_context(
                 path,
                 number,
                 SkipKind::InvalidTimestamp,
-                "pi assistant usage has no valid timestamp",
+                "pi usage has no valid timestamp",
             ));
             return;
         };
