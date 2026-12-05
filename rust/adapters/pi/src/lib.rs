@@ -210,6 +210,90 @@ mod tests {
     }
 
     #[test]
+    fn daily_and_session_reports_count_omp_model_usage_entries() {
+        ccusage_test_support::install_pricing_snapshots();
+        let fixture = fs_fixture!({
+            "sessions/project-a/agent_session-a.jsonl": [
+                r#"{"type":"title","v":1,"title":"t","updatedAt":"2026-01-02T10:00:00.000Z"}"#,
+                r#"{"type":"session","version":3,"id":"session-a","timestamp":"2026-01-02T09:59:00.000Z","cwd":"/work"}"#,
+                r#"{"type":"message","id":"a1","parentId":null,"timestamp":"2026-01-02T10:00:00.000Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":1,"cost":{"total":0.5}}}}"#,
+                r#"{"type":"model_usage","id":"m1","parentId":"a1","timestamp":"2026-01-02T10:00:01.000Z","purpose":"title","api":"openai-responses","provider":"openai","model":"gpt-5-mini","usage":{"input":20,"output":2,"cost":{"total":0.25}},"stopReason":"stop"}"#,
+                r#"{"type":"model_usage","id":"m2","parentId":"a1","timestamp":"2026-01-03T10:00:00.000Z","purpose":"judgment","api":"openai-responses","provider":"openai","model":"gpt-5-mini","usage":{"input":40,"output":4,"cost":{"total":0.125}},"stopReason":"stop"}"#,
+            ]
+            .join("\n"),
+        });
+        let shared = crate::cli::SharedArgs {
+            mode: crate::cli::CostMode::Display,
+            timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+            offline: true,
+            ..crate::cli::SharedArgs::default()
+        };
+        let sessions = fixture.path("sessions");
+        let models = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| format!("[pi] {name}"))
+                .collect::<Vec<_>>()
+        };
+        let rows = |report| {
+            SOURCE
+                .load_rows(&LoadRequest {
+                    kind: ccusage_adapter_common::source::LoadKind::for_report(report),
+                    shared: &shared,
+                    options: SourceOptions {
+                        pi_path: sessions.to_str(),
+                        ..SourceOptions::default()
+                    },
+                    pricing: None,
+                    progress: ProgressOwner::Caller,
+                })
+                .unwrap()
+                .rows
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.period.clone(),
+                        row.models_used.clone(),
+                        row.input_tokens,
+                        row.output_tokens,
+                        row.total_cost,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            rows(AgentReportKind::Daily),
+            [
+                (
+                    "2026-01-02".to_string(),
+                    models(&["gpt-5", "gpt-5-mini"]),
+                    30,
+                    3,
+                    0.75
+                ),
+                (
+                    "2026-01-03".to_string(),
+                    models(&["gpt-5-mini"]),
+                    40,
+                    4,
+                    0.125
+                ),
+            ]
+        );
+        assert_eq!(
+            rows(AgentReportKind::Session),
+            [(
+                "session-a".to_string(),
+                models(&["gpt-5", "gpt-5-mini"]),
+                70,
+                7,
+                0.875
+            )]
+        );
+    }
+
+    #[test]
     fn malformed_selected_message_is_diagnosed_without_dropping_following_usage() {
         ccusage_test_support::install_pricing_snapshots();
         let fixture = fs_fixture!({

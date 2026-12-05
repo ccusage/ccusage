@@ -721,3 +721,87 @@ fn a_raw_id_override_beats_a_configured_alias_for_a_labeled_model() {
     .unwrap();
     assert_eq!(entries[0].cost, 5.0);
 }
+
+#[test]
+fn counts_omp_model_usage_entries_with_their_own_model_and_cost() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"model_usage","id":"m1","parentId":null,"timestamp":"2026-01-02T00:00:00.000Z","purpose":"title","role":"tiny","api":"openai-responses","provider":"openai","model":"test-model","usage":{"input":1000,"output":2000,"cacheRead":0,"cacheWrite":0,"totalTokens":3000,"cost":{"total":0.5}},"stopReason":"stop"}"#,
+            r#"{"type":"model_usage","id":"m2","parentId":"m1","timestamp":"2026-01-02T00:01:00.000Z","purpose":"judgment","api":"openai-responses","provider":"openai","model":"test-model","usage":{"input":1000,"output":2000,"totalTokens":3000},"stopReason":"stop"}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let pricing = pricing_for_cost_tests();
+    let calculated = 0.018000000000000002;
+    let costs = |mode, table| {
+        read_session_file_for_store(
+            &file,
+            &fixture.path("sessions"),
+            &jiff::tz::TimeZone::UTC,
+            mode,
+            table,
+            "omp",
+        )
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry.model.clone(),
+                entry.usage.input_tokens,
+                entry.usage.output_tokens,
+                entry.cost,
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    let model = || Some("[omp] test-model".to_string());
+
+    assert_eq!(
+        costs(CostMode::Display, PriceTable::Display),
+        [(model(), 1000, 2000, 0.5), (model(), 1000, 2000, 0.0)]
+    );
+    assert_eq!(
+        costs(CostMode::Auto, PriceTable::Auto(&pricing)),
+        [
+            (model(), 1000, 2000, 0.5),
+            (model(), 1000, 2000, calculated)
+        ]
+    );
+    assert_eq!(
+        costs(CostMode::Calculate, PriceTable::Calculate(&pricing)),
+        [
+            (model(), 1000, 2000, calculated),
+            (model(), 1000, 2000, calculated)
+        ]
+    );
+}
+
+#[test]
+fn ignores_usage_outside_assistant_messages_and_model_usage_entries() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"custom","timestamp":"2026-01-02T00:00:00.000Z","model":"test-model","usage":{"input":1000,"output":2000}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"user","model":"test-model","usage":{"input":1000,"output":2000}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","model":"test-model","usage":{"input":1000,"output":2000},"message":{"role":"assistant","model":"test-model","usage":{"input":7,"output":3}}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+
+    let entries = read_session_file(
+        &file,
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+    )
+    .unwrap();
+
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [7]
+    );
+}
