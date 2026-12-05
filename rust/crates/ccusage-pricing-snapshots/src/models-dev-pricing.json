@@ -34277,6 +34277,18 @@
 		},
 		"provider": "alibaba"
 	},
+	"qwen4-35b-a3b-uncensored": {
+		"cost": {
+			"cache_read": 0.0383,
+			"input": 0.1886,
+			"output": 0.9714
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "kenari"
+	},
 	"qwen4-max": {
 		"cost": {
 			"cache_read": 0.075,
