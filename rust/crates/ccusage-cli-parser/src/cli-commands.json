@@ -8,18 +8,18 @@
 			"last_options",
 			"period_order_options"
 		],
-		"all_agent_period_options": ["all_agent_options", "last_options", "period_order_options"],
+		"all_agent_period_options": ["all_agent_options", "last_options", "unified_order_options"],
 		"all_agent_session_options": [
 			"all_agent_options",
 			"session_options",
 			"claude_project_options",
-			"session_order_options"
+			"unified_order_options"
 		],
 		"all_agent_weekly_options": [
 			"all_agent_options",
 			"all_weekly_options",
 			"last_options",
-			"period_order_options"
+			"unified_order_options"
 		],
 		"blocks_combined_options": [
 			"shared_claude_options",
