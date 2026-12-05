@@ -107,7 +107,7 @@ fn parse_claude_weekly_command(
 ) -> Result<Command, String> {
     let mut args = WeeklyArgs {
         shared,
-        start_of_week: WeekDay::Sunday,
+        start_of_week: WeekDay::CLAUDE_WEEK_START,
     };
     let mut project = None;
     config.apply_weekly_args(&mut args);
@@ -174,7 +174,7 @@ fn parse_claude_command(
 fn weekly_start(config: &dyn CliConfig, kind: AgentReportKind) -> WeekDay {
     let mut weekly = WeeklyArgs {
         shared: SharedArgs::with_defaults(),
-        start_of_week: WeekDay::Monday,
+        start_of_week: WeekDay::DEFAULT_WEEK_START,
     };
     if kind == AgentReportKind::Weekly {
         config.apply_weekly_args(&mut weekly);
