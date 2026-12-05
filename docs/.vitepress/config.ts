@@ -16,7 +16,7 @@ export default defineConfig({
 		['meta', { name: 'theme-color', content: '#646cff' }],
 		['meta', { property: 'og:locale', content: 'en' }],
 		['meta', { property: 'og:site_name', content: 'ccusage' }],
-		['meta', { name: 'twitter:site', content: '@cc_usage' }],
+		['meta', { name: 'twitter:site', content: '@ccusage_' }],
 	],
 
 	transformHead({ pageData, siteData }) {
@@ -151,7 +151,7 @@ export default defineConfig({
 		socialLinks: [
 			{ icon: 'github', link: 'https://github.com/ryoppippi/ccusage' },
 			{ icon: 'npm', link: 'https://www.npmjs.com/package/ccusage' },
-			{ icon: 'twitter', link: 'https://x.com/cc_usage' },
+			{ icon: 'twitter', link: 'https://x.com/ccusage_' },
 		],
 
 		footer: {
