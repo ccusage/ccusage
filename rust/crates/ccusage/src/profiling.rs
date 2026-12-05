@@ -1,6 +1,6 @@
+use ccusage_alloc_counter::CountingAlloc;
 use ccusage_cli::environment::Environment;
 use ccusage_core::profiler::{AllocationSource, AllocationTotals};
-use stats_alloc::StatsAlloc;
 
 #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "musl")))]
 mod base {
@@ -18,7 +18,7 @@ mod base {
 
 // NOTE(2026-12-04): Profiling builds wrap the same allocator release builds install instead of switching to the system allocator. Allocation counts and timings would otherwise describe a different allocator than the one users run.
 #[global_allocator]
-static GLOBAL_ALLOCATOR: StatsAlloc<base::Allocator> = StatsAlloc::new(base::ALLOCATOR);
+static GLOBAL_ALLOCATOR: CountingAlloc<base::Allocator> = CountingAlloc::new(base::ALLOCATOR);
 
 pub(crate) fn start() {
     if let Some(report) = Environment::current().var_os("CCUSAGE_PROFILE") {
@@ -33,9 +33,9 @@ pub(crate) fn start() {
 }
 
 fn allocation_totals() -> AllocationTotals {
-    let stats = GLOBAL_ALLOCATOR.stats();
+    let stats = ccusage_alloc_counter::thread_snapshot();
     AllocationTotals {
-        calls: u64::try_from(stats.allocations + stats.reallocations).unwrap_or(u64::MAX),
-        bytes: u64::try_from(stats.bytes_allocated).unwrap_or(u64::MAX),
+        calls: stats.allocations.saturating_add(stats.reallocations),
+        bytes: stats.bytes_allocated,
     }
 }

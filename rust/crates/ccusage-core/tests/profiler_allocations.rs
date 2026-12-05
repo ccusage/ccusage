@@ -2,19 +2,19 @@
 
 use std::{alloc::System, hint::black_box};
 
+use ccusage_alloc_counter::CountingAlloc;
 use ccusage_core::profiler::{AllocationSource, AllocationTotals, count, finish, span, start};
 use ccusage_test_support::Fixture;
 use serde_json::Value;
-use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: CountingAlloc<System> = CountingAlloc::new(System);
 
 fn allocations() -> AllocationTotals {
-    let stats = INSTRUMENTED_SYSTEM.stats();
+    let stats = ccusage_alloc_counter::thread_snapshot();
     AllocationTotals {
-        calls: (stats.allocations + stats.reallocations) as u64,
-        bytes: stats.bytes_allocated as u64,
+        calls: stats.allocations + stats.reallocations,
+        bytes: stats.bytes_allocated,
     }
 }
 

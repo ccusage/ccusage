@@ -116,6 +116,7 @@ dependencies = [
  "ccusage",
  "ccusage-adapter-all",
  "ccusage-adapter-claude",
+ "ccusage-alloc-counter",
  "ccusage-cli",
  "ccusage-cli-parser",
  "ccusage-config",
@@ -133,7 +134,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlite",
- "stats_alloc",
  "ureq",
  "zstd",
 ]
@@ -454,6 +454,10 @@ name = "ccusage-alloc-counter"
 version = "0.0.0"
 
 [[package]]
+name = "ccusage-alloc-counter"
+version = "0.0.0"
+
+[[package]]
 name = "ccusage-cli"
 version = "0.0.0"
 dependencies = [
@@ -490,6 +494,7 @@ dependencies = [
 name = "ccusage-core"
 version = "0.0.0"
 dependencies = [
+ "ccusage-alloc-counter",
  "ccusage-cli",
  "ccusage-pricing-snapshots",
  "ccusage-terminal",

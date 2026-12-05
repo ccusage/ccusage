@@ -11,12 +11,13 @@ path = "src/main.rs"
 
 [features]
 test-clock = []
-profiling = ["dep:stats_alloc", "ccusage-core/profiling"]
+profiling = ["dep:ccusage-alloc-counter", "ccusage-core/profiling"]
 fetch-litellm-pricing = ["ccusage-pricing-snapshots/fetch-litellm-pricing"]
 
 [dependencies]
 ccusage-adapter-all.workspace = true
 ccusage-adapter-claude.workspace = true
+ccusage-alloc-counter = { workspace = true, optional = true }
 ccusage-cli-parser.workspace = true
 ccusage-cli.workspace = true
 ccusage-config.workspace = true
@@ -29,7 +30,6 @@ rustls.workspace = true
 rustls-webpki.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-stats_alloc = { workspace = true, optional = true, features = ["nightly"] }
 ureq.workspace = true
 
 [build-dependencies]

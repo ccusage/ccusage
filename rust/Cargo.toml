@@ -30,6 +30,7 @@ ccusage-adapter-opencode = { path = "adapters/opencode" }
 ccusage-adapter-pi = { path = "adapters/pi" }
 ccusage-adapter-qwen = { path = "adapters/qwen" }
 ccusage-adapter-zcode = { path = "adapters/zcode" }
+ccusage-alloc-counter = { path = "crates/ccusage-alloc-counter" }
 ccusage-cli = { path = "crates/ccusage-cli" }
 ccusage-cli-parser = { path = "crates/ccusage-cli-parser" }
 ccusage-config = { path = "crates/ccusage-config" }
