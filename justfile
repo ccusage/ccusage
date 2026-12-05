@@ -104,7 +104,7 @@ check-clippy-config:
 check-workspace-dependency-inheritance:
     nu --no-config-file scripts/check-workspace-dependency-inheritance.nu rust
 
-# Check every crate but ccusage-zstd with unsafe_code forbidden on the rustc command line
+# Check every crate but ccusage-zstd and ccusage-alloc-counter with unsafe_code forbidden on the rustc command line
 check-unsafe-code:
     nu --no-config-file scripts/check-unsafe-code.nu rust/Cargo.toml
 

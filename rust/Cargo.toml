@@ -30,6 +30,7 @@ ccusage-adapter-opencode = { path = "adapters/opencode" }
 ccusage-adapter-pi = { path = "adapters/pi" }
 ccusage-adapter-qwen = { path = "adapters/qwen" }
 ccusage-adapter-zcode = { path = "adapters/zcode" }
+ccusage-alloc-counter = { path = "crates/ccusage-alloc-counter" }
 ccusage-cli = { path = "crates/ccusage-cli" }
 ccusage-cli-parser = { path = "crates/ccusage-cli-parser" }
 ccusage-config = { path = "crates/ccusage-config" }
@@ -69,7 +70,6 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 smallvec = { version = "1.16.6", features = ["union"] }
 sqlite = { version = "0.37.4", default-features = false, features = ["bundled", "linkage"] }
-stats_alloc = "0.1.10"
 terminal_size = "0.4.4"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 unicode-width = "0.2.3"
