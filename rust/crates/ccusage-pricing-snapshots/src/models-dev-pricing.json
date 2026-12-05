@@ -5109,6 +5109,28 @@
 		},
 		"provider": "digitalocean"
 	},
+	"astorias/kimi-k3.1-pro-uncensored": {
+		"cost": {
+			"cache_read": 0.6,
+			"input": 2.6,
+			"output": 12.5
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "nano-gpt"
+	},
+	"atlascloud/grok-4-5": {
+		"cost": {
+			"cache_read": 0.3,
+			"input": 2,
+			"output": 6
+		},
+		"limit": {
+			"context": 500000
+		},
+		"provider": "llmgateway-providers"
+	},
 	"au.anthropic.claude-haiku-4-5-20251001-v1:0": {
 		"cost": {
 			"cache_read": 0.11,
@@ -20719,6 +20741,39 @@
 		},
 		"provider": "nano-gpt"
 	},
+	"hetzner/glm-5.3": {
+		"cost": {
+			"cache_read": 0.186,
+			"input": 0.74,
+			"output": 2.97
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
+	"hetzner/glm-5.3-flash": {
+		"cost": {
+			"cache_read": 0.03,
+			"input": 0.12,
+			"output": 0.47
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
+	"hetzner/kolibri-1": {
+		"cost": {
+			"cache_read": 0.021,
+			"input": 0.08,
+			"output": 0.33
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "llmgateway-providers"
+	},
 	"heygen/heygen-decision-1": {
 		"cost": {
 			"input": 0.14,
@@ -22922,15 +22977,14 @@
 	},
 	"mancer/weaver": {
 		"cost": {
-			"cache_read": 0.3,
-			"input": 0.3,
-			"output": 0.5
+			"input": 0.7935,
+			"output": 1.058
 		},
 		"exactOnly": true,
 		"limit": {
 			"context": 8000
 		},
-		"provider": "openrouter"
+		"provider": "aimlapi"
 	},
 	"meganova-ai/manta-flash-1.0": {
 		"cost": {
@@ -23949,6 +24003,18 @@
 		},
 		"provider": "cloudflare-ai-gateway"
 	},
+	"minimax/m4": {
+		"cost": {
+			"cache_read": 0.05,
+			"cache_write": 0.8,
+			"input": 0.8,
+			"output": 3.1
+		},
+		"limit": {
+			"context": 1000000
+		},
+		"provider": "cloudflare-ai-gateway"
+	},
 	"minimax/minimax-01": {
 		"cost": {
 			"cache_read": 0.0697,
@@ -24159,8 +24225,8 @@
 	},
 	"ministral-3-14b-instruct-2512": {
 		"cost": {
-			"input": 0.32481,
-			"output": 0.43308
+			"input": 0.32403,
+			"output": 0.43204
 		},
 		"limit": {
 			"context": 100000
@@ -30993,6 +31059,30 @@
 		},
 		"provider": "chutes"
 	},
+	"orion-plus": {
+		"cost": {
+			"cache_read": 0.026,
+			"input": 0.104,
+			"output": 0.613
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 262144
+		},
+		"provider": "cortecs"
+	},
+	"orion-pro": {
+		"cost": {
+			"cache_read": 0.037,
+			"input": 0.147,
+			"output": 1.532
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 262144
+		},
+		"provider": "cortecs"
+	},
 	"ornith-ai/ornith-1.5-122b": {
 		"cost": {
 			"cache_read": 0.07,
@@ -33096,6 +33186,17 @@
 		},
 		"provider": "kilo"
 	},
+	"qwen/qwen4-35b-a3b-abliterated": {
+		"cost": {
+			"cache_read": 0.02,
+			"input": 0.2,
+			"output": 1.2
+		},
+		"limit": {
+			"context": 524288
+		},
+		"provider": "nano-gpt"
+	},
 	"qwen/qwen4-35b-a3b-fast": {
 		"cost": {
 			"cache_read": 0.006,
@@ -33109,9 +33210,9 @@
 	},
 	"qwen/qwen4-35b-a3b-uncensored": {
 		"cost": {
-			"cache_read": 0.02,
-			"input": 0.2,
-			"output": 1.2
+			"cache_read": 0.01,
+			"input": 0.1,
+			"output": 0.6
 		},
 		"limit": {
 			"context": 262144
@@ -34332,8 +34433,8 @@
 	"reka-ai/glm-5.3": {
 		"cost": {
 			"cache_read": 0.135,
-			"input": 0.45,
-			"output": 1.8
+			"input": 0.5,
+			"output": 2
 		},
 		"limit": {
 			"context": 1048576
@@ -39317,17 +39418,6 @@
 		},
 		"provider": "nano-gpt"
 	},
-	"xiaomi/mimo-v2.6-flash-mopd": {
-		"cost": {
-			"cache_read": 0.05,
-			"input": 0.5,
-			"output": 1
-		},
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "kilo"
-	},
 	"xiaomi/mimo-v2.6-flash-uncensored": {
 		"cost": {
 			"cache_read": 0.1995,
@@ -40358,14 +40448,14 @@
 		},
 		"provider": "chutes"
 	},
-	"zai-org/GLM-5.2-TEE-H200": {
+	"zai-org/GLM-5.2-W4AFP8-TEE": {
 		"cost": {
 			"cache_read": 0.105,
 			"input": 1.05,
 			"output": 3.35
 		},
 		"limit": {
-			"context": 262144
+			"context": 1048576
 		},
 		"provider": "chutes"
 	},
@@ -41459,6 +41549,7 @@
 			"tiers": [
 				{
 					"cache_read": 0.99999,
+					"cache_write": 4.00002,
 					"input": 4.00002,
 					"output": 12.00002,
 					"tier": {
