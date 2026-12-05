@@ -4,7 +4,7 @@ use crate::{
     sanitize_terminal_text, speed::CodexSpeedPolicy,
 };
 
-use super::{calculate_codex_model_cost, calculate_group_cost, non_cached_input_tokens};
+use super::{calculate_codex_model_cost, non_cached_input_tokens};
 
 pub(super) fn codex_table_columns(
     first_column: &'static str,
@@ -42,16 +42,14 @@ pub(super) fn codex_table_columns(
 pub(super) fn codex_table_row(
     label: &str,
     group: &CodexGroup,
-    pricing: Option<&PricingMap>,
-    speed: CodexSpeedPolicy,
     no_cost: bool,
+    cost: f64,
 ) -> (Vec<String>, u64, f64) {
     let input_tokens = non_cached_input_tokens(
         group.input_tokens,
         group.cached_input_tokens,
         group.cache_creation_tokens,
     );
-    let cost = calculate_group_cost(group, pricing, speed);
     let models = format_models_multiline(&group.models.keys().cloned().collect::<Vec<_>>());
     let mut row = vec![
         sanitize_terminal_text(label),

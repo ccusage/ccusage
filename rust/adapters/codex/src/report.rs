@@ -35,7 +35,7 @@ pub(super) fn report_from_groups(
     let pricing = pricing.filter(|_| mode != CostMode::Display);
     let rows = ordered_groups(groups, kind, order, pricing, speed)
         .into_iter()
-        .map(|(period, group, _)| group_json(period, group, kind, pricing, speed, mode))
+        .map(|(period, group, cost)| group_json(period, group, kind, pricing, mode, cost))
         .collect::<Vec<_>>();
     let mut totals = totals_json(groups.values(), pricing, speed);
     if mode != CostMode::Display {
@@ -55,13 +55,14 @@ pub(super) fn session_detail_json(
     speed: CodexSpeedPolicy,
     mode: CostMode,
 ) -> Value {
+    let cost = calculate_group_cost(group, pricing.filter(|_| mode != CostMode::Display), speed);
     let mut row = group_json(
         session_id,
         group,
         AgentReportKind::Session,
         pricing,
-        speed,
         mode,
+        cost,
     );
     if let Some(object) = row.as_object_mut()
         && let Some(cost) = object.remove("costUSD")
@@ -146,14 +147,7 @@ fn ordered_groups<'a>(
 ) -> Vec<(&'a String, &'a CodexGroup, f64)> {
     let mut rows = groups
         .iter()
-        .map(|(label, group)| {
-            let cost = if kind == AgentReportKind::Session {
-                calculate_group_cost(group, pricing, speed)
-            } else {
-                0.0
-            };
-            (label, group, cost)
-        })
+        .map(|(label, group)| (label, group, calculate_group_cost(group, pricing, speed)))
         .collect::<Vec<_>>();
     sort_report_rows(&mut rows, kind, order, |row| row.0.as_str(), |row| row.2);
     rows
@@ -259,9 +253,8 @@ pub(super) fn print_table_from_groups(
         table = table.with_date_compaction_at(120);
     }
     let mut totals = CodexTableTotals::default();
-    for (label, group, _) in ordered_groups(groups, kind, shared.order, pricing, speed) {
-        let (row, input_tokens, cost) =
-            codex_table_row(label, group, pricing, speed, shared.no_cost);
+    for (label, group, cost) in ordered_groups(groups, kind, shared.order, pricing, speed) {
+        let (row, input_tokens, cost) = codex_table_row(label, group, shared.no_cost, cost);
         totals.add(group, input_tokens, cost);
         table.push(row);
         push_codex_breakdown_rows(&mut table, group, pricing, speed, shared);
