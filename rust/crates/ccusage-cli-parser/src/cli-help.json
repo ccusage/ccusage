@@ -364,12 +364,6 @@
 			"default": "5"
 		},
 		{
-			"flags": "-o, --order [order]",
-			"description": "Sort order (session reports sort by cost and default to desc)",
-			"default": "asc",
-			"choices": ["desc", "asc"]
-		},
-		{
 			"flags": "-b, --breakdown",
 			"description": "Show per-model cost breakdown",
 			"default": "false"
@@ -505,6 +499,22 @@
 			"description": "Start day of the week",
 			"default": "monday",
 			"choices": ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+		}
+	],
+	"period_order_options": [
+		{
+			"flags": "-o, --order [order]",
+			"description": "Sort order",
+			"default": "asc",
+			"choices": ["desc", "asc"]
+		}
+	],
+	"session_order_options": [
+		{
+			"flags": "-o, --order [order]",
+			"description": "Sort sessions by cost",
+			"default": "desc",
+			"choices": ["desc", "asc"]
 		}
 	]
 }
