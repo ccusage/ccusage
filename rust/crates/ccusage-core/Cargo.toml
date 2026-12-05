@@ -25,7 +25,6 @@ ccusage-alloc-counter.workspace = true
 ccusage-pricing-snapshots.workspace = true
 ccusage-test-support.workspace = true
 insta.workspace = true
-stats_alloc.workspace = true
 
 [lints]
 workspace = true
