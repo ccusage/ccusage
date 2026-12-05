@@ -32,6 +32,9 @@ struct PiLine {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     id: Option<String>,
     message: Option<PiMessage>,
+    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+    model: Option<String>,
+    usage: Option<PiUsage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,7 +308,7 @@ fn read_session_file_data_with_context(
     let mut links = Vec::new();
     let mut inherited_marker_end = None;
     let mut tan_boundary_line = None;
-    let prefilter = LinePrefilter::all(&[br#""usage""#, br#""message""#]);
+    let prefilter = LinePrefilter::all(&[br#""usage""#]);
     let mut entries = Vec::new();
     let mut usage_records = Vec::new();
 
@@ -348,13 +351,7 @@ fn read_session_file_data_with_context(
             return;
         };
         let number = line.number();
-        if !is_pi_message_usage(&record) {
-            return;
-        }
-        let Some(message) = record.message.as_ref() else {
-            return;
-        };
-        let Some(usage_value) = message.usage.as_ref() else {
+        let Some((raw_model, usage_value)) = pi_call_usage(&record) else {
             return;
         };
         let input = usage_value.input;
@@ -392,11 +389,11 @@ fn read_session_file_data_with_context(
                 path,
                 number,
                 SkipKind::InvalidTimestamp,
-                "pi assistant usage has no valid timestamp",
+                "pi usage has no valid timestamp",
             ));
             return;
         };
-        let raw_model = message.model.clone();
+        let raw_model = raw_model.map(str::to_owned);
         let display_cost = usage_value.cost.as_ref().and_then(|cost| cost.total);
         let identity = raw_model
             .as_deref()
@@ -512,33 +509,42 @@ fn is_title_line(line: &[u8]) -> bool {
     json::parse::<PiLine>(line).is_ok_and(|parsed| parsed.r#type.as_deref() == Some("title"))
 }
 
-fn is_pi_message_usage(record: &PiLine) -> bool {
-    if record
-        .r#type
-        .as_deref()
-        .is_some_and(|message_type| message_type != "message")
-    {
-        return false;
+const MODEL_USAGE: &str = "model_usage";
+
+fn pi_call_usage(record: &PiLine) -> Option<(Option<&str>, &PiUsage)> {
+    match record.r#type.as_deref() {
+        None | Some("message") => {
+            let message = record
+                .message
+                .as_ref()
+                .filter(|message| message.role.as_deref() == Some("assistant"))?;
+            message
+                .usage
+                .as_ref()
+                .map(|usage| (message.model.as_deref(), usage))
+        }
+        // NOTE(2026-12-05, omp 19.4.1, #2636): omp journals off-transcript calls such as title generation and judges as `model_usage` entries with top-level `model` and `usage`, and its stats count them as assistant calls. A `/tan` clone zeroes their cost like assistant messages, so they join the same fork-replay matching.
+        Some(MODEL_USAGE) => record
+            .usage
+            .as_ref()
+            .map(|usage| (record.model.as_deref(), usage)),
+        Some(_) => None,
     }
-    let Some(message) = record.message.as_ref() else {
-        return false;
-    };
-    message.role.as_deref() == Some("assistant") && message.usage.is_some()
 }
 
 fn is_pi_usage_envelope(value: &Value) -> bool {
-    value
-        .get("type")
-        .and_then(Value::as_str)
-        .is_none_or(|message_type| message_type == "message")
-        && value
-            .get("message")
-            .and_then(|message| message.get("role"))
-            .and_then(Value::as_str)
-            == Some("assistant")
-        && value
-            .get("message")
-            .is_some_and(|message| message.get("usage").is_some())
+    match value.get("type").and_then(Value::as_str) {
+        None | Some("message") => {
+            let message = value.get("message");
+            message
+                .and_then(|message| message.get("role"))
+                .and_then(Value::as_str)
+                == Some("assistant")
+                && message.is_some_and(|message| message.get("usage").is_some())
+        }
+        Some(MODEL_USAGE) => value.get("usage").is_some(),
+        Some(_) => false,
+    }
 }
 
 fn extract_session_id(path: &Path) -> String {

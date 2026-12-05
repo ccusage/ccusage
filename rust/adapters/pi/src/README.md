@@ -17,6 +17,13 @@ ccusage pi daily --pi-path /path/to/sessions
 ccusage pi daily --pi-agent-dir ~/.pi/agent
 ```
 
+Counted records: assistant messages
+(`{"type":"message","message":{"role":"assistant","model",...,"usage"}}`) and
+omp `model_usage` entries (`{"type":"model_usage","model",...,"usage"}`), which
+omp writes for model calls outside the transcript such as title generation and
+judges. Both read tokens and `usage.cost.total` the same way, and both take part
+in the fork-replay matching below.
+
 Cost rules: `--mode display` uses the `usage.cost.total` value from the session.
 In the default `auto` mode, an explicit `pricingOverrides` entry for the
 prefixed or bare model name recalculates cost from tokens, even when the session

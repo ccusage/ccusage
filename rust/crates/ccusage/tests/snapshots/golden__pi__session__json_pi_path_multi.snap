@@ -1,6 +1,5 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
-assertion_line: 330
 description: "COLUMNS=200 ccusage pi session --offline --json --pi-path [ROOT]/pi/sessions,[ROOT]/pi/outside,[ROOT]/pi/missing,[ROOT]/pi/sessions"
 ---
 exit: 0
@@ -91,8 +90,8 @@ exit: 0
       "cacheCreationTokens": 400,
       "cacheReadTokens": 15000,
       "firstActivity": "2025-12-30T10:00:00.000Z",
-      "inputTokens": 2920,
-      "lastActivity": "2026-01-02T09:00:00.000Z",
+      "inputTokens": 2990,
+      "lastActivity": "2026-01-02T09:00:05.000Z",
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -124,6 +123,15 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
+          "cost": 0.004,
+          "inputTokens": 70,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 7,
+          "storedCost": 0.004
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
           "cost": 0.0,
           "inputTokens": 300,
           "missingPricing": true,
@@ -135,13 +143,14 @@ exit: 0
         "[pi] claude-sonnet-4-20250514",
         "[pi] claude-opus-4-20250514",
         "[pi] pi-mystery-1",
-        "[pi] gpt-5"
+        "[pi] gpt-5",
+        "[pi] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 750,
+      "outputTokens": 757,
       "projectPath": "--Users-dev-alpha--",
       "sessionId": "sess-alpha-main",
-      "totalCost": 1.4700000000000002,
-      "totalTokens": 19070
+      "totalCost": 1.4740000000000002,
+      "totalTokens": 19147
     },
     {
       "cacheCreationTokens": 40,
@@ -895,10 +904,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 15572,
-    "outputTokens": 3601,
-    "totalCost": 9.11383435,
-    "totalTokens": 66607,
+    "inputTokens": 15642,
+    "outputTokens": 3608,
+    "totalCost": 9.117834349999999,
+    "totalTokens": 66684,
     "unpricedModels": [
       "[pi] pi-mystery-1",
       "[pi] pi-mystery-2"
