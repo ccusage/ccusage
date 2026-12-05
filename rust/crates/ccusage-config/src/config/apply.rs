@@ -28,7 +28,7 @@ fn apply_config_to_daily_args(args: &mut DailyArgs, config: &ConfigContext) {
 pub(super) fn apply_config_to_weekly_args(args: &mut WeeklyArgs, config: &ConfigContext) {
     for options in config.option_maps() {
         if let Some(day) = options.weekly.clone().start_of_week {
-            args.start_of_week = day.into();
+            args.start_of_week = day;
         }
     }
 }
@@ -61,10 +61,10 @@ pub(super) fn apply_config_to_statusline_args(args: &mut StatuslineArgs, config:
             args.select_offline(false);
         }
         if let Some(visual_burn_rate) = options.visual_burn_rate {
-            args.visual_burn_rate = visual_burn_rate.into();
+            args.visual_burn_rate = visual_burn_rate;
         }
         if let Some(cost_source) = options.cost_source {
-            args.cost_source = cost_source.into();
+            args.cost_source = cost_source;
         }
         if let Some(cache) = options.cache {
             args.cache = cache;
@@ -111,7 +111,7 @@ impl ccusage_cli::CliConfig for ConfigContext {
             match agent {
                 "codex" => {
                     if let Some(speed) = options.codex.clone().speed {
-                        resolved.codex_speed = speed.into();
+                        resolved.codex_speed = speed;
                     }
                 }
                 "pi" => {
@@ -308,7 +308,7 @@ fn apply_shared_options(shared: &mut SharedArgs, options: SharedOptions) {
         shared.json = json;
     }
     if let Some(mode) = options.mode {
-        shared.mode = mode.into();
+        shared.mode = mode;
     }
     if let Some(debug) = options.debug {
         shared.debug = debug;
@@ -317,7 +317,7 @@ fn apply_shared_options(shared: &mut SharedArgs, options: SharedOptions) {
         shared.debug_samples = debug_samples;
     }
     if let Some(order) = options.order {
-        shared.order = Some(order.into());
+        shared.order = Some(order);
     }
     if let Some(breakdown) = options.breakdown {
         shared.breakdown = breakdown;

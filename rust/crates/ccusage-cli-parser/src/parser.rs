@@ -444,7 +444,7 @@ fn parse_all_command(
 ) -> Result<Command, String> {
     let mut sections = initial_options.sections;
     let mut by_agent = initial_options.by_agent;
-    let mut start_of_week = WeekDay::Monday;
+    let mut start_of_week = WeekDay::DEFAULT_WEEK_START;
     if kind == AgentReportKind::Weekly {
         let mut weekly = WeeklyArgs {
             shared: SharedArgs::with_defaults(),
@@ -526,7 +526,7 @@ fn agent_command_args(shared: SharedArgs, kind: AgentReportKind) -> AgentCommand
         by_agent: false,
 
         include_claude_agent: false,
-        start_of_week: WeekDay::Monday,
+        start_of_week: WeekDay::DEFAULT_WEEK_START,
         sources: BTreeMap::new(),
     }
 }

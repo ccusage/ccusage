@@ -454,6 +454,8 @@ version = "0.0.0"
 dependencies = [
  "ccusage-environment",
  "jiff",
+ "schemars",
+ "serde",
 ]
 
 [[package]]

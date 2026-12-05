@@ -7,6 +7,7 @@ use std::{
 };
 
 use jiff::tz::TimeZone;
+use serde::Deserialize;
 
 #[derive(Clone, Debug)]
 pub struct ReportTimezone {
@@ -359,7 +360,9 @@ impl AgentReportKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum CodexSpeed {
     #[default]
     Auto,
@@ -404,7 +407,9 @@ pub enum ColorChoice {
     Never,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum CostMode {
     #[default]
     Auto,
@@ -412,14 +417,18 @@ pub enum CostMode {
     Display,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum SortOrder {
     Desc,
     #[default]
     Asc,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum WeekDay {
     Sunday,
     Monday,
@@ -430,7 +439,14 @@ pub enum WeekDay {
     Saturday,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+impl WeekDay {
+    pub const DEFAULT_WEEK_START: Self = Self::Monday;
+    pub const CLAUDE_WEEK_START: Self = Self::Sunday;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
 pub enum VisualBurnRate {
     Off,
     Emoji,
@@ -438,7 +454,9 @@ pub enum VisualBurnRate {
     EmojiText,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum CostSource {
     Auto,
     Ccusage,

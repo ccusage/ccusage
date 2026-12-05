@@ -2481,7 +2481,7 @@
 											"type": "boolean"
 										},
 										"order": {
-											"default": "asc",
+											"default": "desc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -7098,7 +7098,7 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
+									"default": "desc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
