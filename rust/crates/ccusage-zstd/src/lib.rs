@@ -31,13 +31,13 @@ use std::{
     io::{self, BufReader, Read, Seek, SeekFrom},
 };
 
-use ccusage_core::fast::LineReader;
+use ccusage_core::{fast::LineReader, profiler::CountedRead};
 
 mod direct;
 
 use direct::{Direct, Fault};
 
-type Replay = LineReader<zstd::stream::read::Decoder<'static, BufReader<File>>>;
+type Replay = LineReader<zstd::stream::read::Decoder<'static, BufReader<CountedRead<File>>>>;
 
 /// Lines of a zstd-compressed file, decoded straight into the buffer they are sliced from.
 pub struct ZstdLines {
@@ -117,8 +117,10 @@ fn replay(inner: &mut Inner, capacity: usize) -> io::Result<&mut Replay> {
         let delivered = direct.delivered();
         let mut file = direct.file().try_clone()?;
         file.seek(SeekFrom::Start(0))?;
-        let mut decoder =
-            zstd::stream::read::Decoder::with_buffer(BufReader::with_capacity(capacity, file))?;
+        let mut decoder = zstd::stream::read::Decoder::with_buffer(BufReader::with_capacity(
+            capacity,
+            CountedRead::new("io.read.zstd_bytes", file),
+        ))?;
         let skipped = io::copy(&mut (&mut decoder).take(delivered), &mut io::sink())?;
         if skipped != delivered {
             return Err(io::Error::new(
