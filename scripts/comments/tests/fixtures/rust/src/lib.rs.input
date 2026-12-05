@@ -41,3 +41,15 @@ pub mod public_module {
     /// Reachable public item.
     pub fn visible() {}
 }
+
+struct Marker;
+
+// SAFETY: Marker holds no data.
+unsafe impl Send for Marker {}
+
+// SAFETY: A safe impl takes no safety comment.
+impl Default for Marker {
+    fn default() -> Self {
+        Self
+    }
+}
