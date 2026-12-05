@@ -1,0 +1,193 @@
+---
+source: crates/ccusage/tests/golden/mod.rs
+description: "COLUMNS=200 ccusage weekly --offline --json --config [ROOT]/pi/config/ccusage.json"
+---
+exit: 0
+--- stdout ---
+{
+  "totals": {
+    "cacheCreationTokens": 2285,
+    "cacheReadTokens": 44949,
+    "inputTokens": 17197,
+    "outputTokens": 3759,
+    "totalCost": 9.62682685,
+    "totalTokens": 68940,
+    "unpricedModels": [
+      "[omp] pi-mystery-1",
+      "[pi] pi-mystery-1",
+      "[pi] pi-mystery-2"
+    ]
+  },
+  "weekly": [
+    {
+      "agent": "all",
+      "cacheCreationTokens": 1134,
+      "cacheReadTokens": 443,
+      "inputTokens": 5412,
+      "metadata": {
+        "agents": [
+          "pi"
+        ]
+      },
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 127,
+          "cacheReadTokens": 353,
+          "cost": 3.25,
+          "inputTokens": 2802,
+          "missingPricing": true,
+          "modelName": "[pi] pi-mystery-1",
+          "outputTokens": 281,
+          "storedCost": 3.25
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.12725,
+          "inputTokens": 2010,
+          "modelName": "[pi] gpt-5",
+          "outputTokens": 201,
+          "storedCost": 0.125
+        },
+        {
+          "cacheCreationTokens": 1007,
+          "cacheReadTokens": 90,
+          "cost": 0.0,
+          "inputTokens": 600,
+          "missingPricing": true,
+          "modelName": "[pi] pi-mystery-2",
+          "outputTokens": 60
+        }
+      ],
+      "modelsUsed": [
+        "[pi] gpt-5",
+        "[pi] pi-mystery-1",
+        "[pi] pi-mystery-2"
+      ],
+      "outputTokens": 542,
+      "period": "2025-12-22",
+      "totalCost": 3.37725,
+      "totalTokens": 7531
+    },
+    {
+      "agent": "all",
+      "cacheCreationTokens": 1151,
+      "cacheReadTokens": 44506,
+      "inputTokens": 11785,
+      "metadata": {
+        "agents": [
+          "omp",
+          "pi"
+        ]
+      },
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 601,
+          "cacheReadTokens": 21006,
+          "cost": 4.03416685,
+          "inputTokens": 2860,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 1223,
+          "storedCost": 4.034
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 1000,
+          "cost": 1.1067500000000001,
+          "inputTokens": 2370,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 640,
+          "storedCost": 1.1
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 6000,
+          "cost": 0.5000675,
+          "inputTokens": 830,
+          "modelName": "[pi] gpt-5",
+          "outputTokens": 303,
+          "storedCost": 0.5
+        },
+        {
+          "cacheCreationTokens": 50,
+          "cacheReadTokens": 500,
+          "cost": 0.5,
+          "inputTokens": 1000,
+          "modelName": "[omp] claude-sonnet-4-20250514",
+          "outputTokens": 100,
+          "storedCost": 0.5
+        },
+        {
+          "cacheCreationTokens": 500,
+          "cacheReadTokens": 16000,
+          "cost": 0.09960000000000001,
+          "inputTokens": 3850,
+          "modelName": "[pi] claude-sonnet-4-20250514",
+          "outputTokens": 820,
+          "storedCost": 0.09000000000000001
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.00609,
+          "inputTokens": 140,
+          "modelName": "[omp] claude-haiku-4-5-20251001",
+          "outputTokens": 14,
+          "storedCost": 0.006
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.00225,
+          "inputTokens": 100,
+          "modelName": "[omp] claude-opus-4-20250514",
+          "outputTokens": 10
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0006525,
+          "inputTokens": 290,
+          "modelName": "[omp] gpt-5",
+          "outputTokens": 29
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 30,
+          "missingPricing": true,
+          "modelName": "[omp] pi-mystery-1",
+          "outputTokens": 3
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 300,
+          "missingPricing": true,
+          "modelName": "[pi] pi-mystery-1",
+          "outputTokens": 70
+        }
+      ],
+      "modelsUsed": [
+        "[omp] claude-haiku-4-5-20251001",
+        "[omp] claude-opus-4-20250514",
+        "[omp] claude-sonnet-4-20250514",
+        "[omp] gpt-5",
+        "[omp] pi-mystery-1",
+        "[pi] claude-haiku-4-5-20251001",
+        "[pi] claude-opus-4-20250514",
+        "[pi] claude-sonnet-4-20250514",
+        "[pi] gpt-5",
+        "[pi] pi-mystery-1"
+      ],
+      "outputTokens": 3217,
+      "period": "2025-12-29",
+      "totalCost": 6.249576850000001,
+      "totalTokens": 61409
+    }
+  ]
+}
+
+--- stderr ---

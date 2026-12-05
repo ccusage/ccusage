@@ -64,9 +64,9 @@ exit: 0
       "agent": "pi",
       "cacheCreationTokens": 400,
       "cacheReadTokens": 15000,
-      "inputTokens": 2920,
+      "inputTokens": 2990,
       "metadata": {
-        "lastActivity": "2026-01-02T09:00:00.000Z",
+        "lastActivity": "2026-01-02T09:00:05.000Z",
         "projectPath": "--Users-dev-alpha--"
       },
       "modelBreakdowns": [
@@ -97,6 +97,14 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
+          "cost": 0.000105,
+          "inputTokens": 70,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 7
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
           "cost": 0.0,
           "inputTokens": 300,
           "missingPricing": true,
@@ -108,12 +116,13 @@ exit: 0
         "[pi] claude-sonnet-4-20250514",
         "[pi] claude-opus-4-20250514",
         "[pi] pi-mystery-1",
-        "[pi] gpt-5"
+        "[pi] gpt-5",
+        "[pi] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 750,
+      "outputTokens": 757,
       "period": "sess-alpha-main",
-      "totalCost": 0.02335,
-      "totalTokens": 19070
+      "totalCost": 0.023455,
+      "totalTokens": 19147
     },
     {
       "agent": "pi",
@@ -155,7 +164,7 @@ exit: 0
       "agent": "omp",
       "cacheCreationTokens": 50,
       "cacheReadTokens": 500,
-      "inputTokens": 1330,
+      "inputTokens": 1410,
       "metadata": {
         "lastActivity": "2026-01-02T08:00:00.000Z",
         "projectPath": "project-x"
@@ -188,6 +197,14 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
+          "cost": 0.00011999999999999999,
+          "inputTokens": 80,
+          "modelName": "[omp] claude-haiku-4-5-20251001",
+          "outputTokens": 8
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
           "cost": 0.0,
           "inputTokens": 30,
           "missingPricing": true,
@@ -197,14 +214,15 @@ exit: 0
       ],
       "modelsUsed": [
         "[omp] claude-sonnet-4-20250514",
+        "[omp] claude-haiku-4-5-20251001",
         "[omp] gpt-5",
         "[omp] pi-mystery-1",
         "[omp] claude-opus-4-20250514"
       ],
-      "outputTokens": 133,
+      "outputTokens": 141,
       "period": "omp-root",
-      "totalCost": 0.007537500000000001,
-      "totalTokens": 2013
+      "totalCost": 0.007657500000000001,
+      "totalTokens": 2101
     },
     {
       "agent": "pi",
@@ -300,12 +318,20 @@ exit: 0
       "agent": "omp",
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "inputTokens": 60,
+      "inputTokens": 150,
       "metadata": {
-        "lastActivity": "2025-12-31T12:30:00.000Z",
+        "lastActivity": "2025-12-31T12:30:05.000Z",
         "projectPath": "project-x"
       },
       "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.00020250000000000002,
+          "inputTokens": 90,
+          "modelName": "[omp] gpt-5",
+          "outputTokens": 9
+        },
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
@@ -316,12 +342,13 @@ exit: 0
         }
       ],
       "modelsUsed": [
-        "[omp] claude-haiku-4-5-20251001"
+        "[omp] claude-haiku-4-5-20251001",
+        "[omp] gpt-5"
       ],
-      "outputTokens": 6,
+      "outputTokens": 15,
       "period": "omp-child",
-      "totalCost": 0.00008999999999999999,
-      "totalTokens": 66
+      "totalCost": 0.0002925,
+      "totalTokens": 165
     },
     {
       "agent": "pi",
@@ -998,10 +1025,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2245,
     "cacheReadTokens": 44919,
-    "inputTokens": 15947,
-    "outputTokens": 3615,
-    "totalCost": 0.14201435,
-    "totalTokens": 67476,
+    "inputTokens": 16187,
+    "outputTokens": 3639,
+    "totalCost": 0.14244185,
+    "totalTokens": 67740,
     "unpricedModels": [
       "[omp] pi-mystery-1",
       "[pi] pi-mystery-1",

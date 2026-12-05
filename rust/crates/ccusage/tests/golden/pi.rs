@@ -48,6 +48,18 @@ fn linked(id: &str, parent: &str, timestamp: &str, model: &str, usage: &str) -> 
     )
 }
 
+fn model_usage(timestamp: &str, purpose: &str, model: &str, usage: &str) -> String {
+    format!(
+        r#"{{"type":"model_usage","timestamp":"{timestamp}","purpose":"{purpose}","model":"{model}","usage":{{{usage}}}}}"#
+    )
+}
+
+fn linked_model_usage(id: &str, parent: &str, timestamp: &str, model: &str, usage: &str) -> String {
+    format!(
+        r#"{{"type":"model_usage","id":"{id}","parentId":{parent},"timestamp":"{timestamp}","purpose":"title","model":"{model}","usage":{{{usage}}}}}"#
+    )
+}
+
 pub(crate) fn seed(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
     let write = |relative: &str, lines: &[String]| {
         let path = root.join(relative);
@@ -135,6 +147,46 @@ pub(crate) fn seed_store_with_sessions_project(root: &Path) -> Vec<(&'static str
     vec![("PI_AGENT_DIR", vec![root.join("pi-empty").into_os_string()])]
 }
 
+pub(crate) const MODEL_USAGE_CONFIG: &str = "model-usage/ccusage.json";
+
+pub(crate) fn seed_model_usage(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
+    let session = |store: &str, id: &str| {
+        let path = root.join(format!("model-usage/{store}/project/{id}.jsonl"));
+        std::fs::create_dir_all(path.parent().expect("fixture file has a parent"))
+            .expect("create Pi fixture session directory");
+        let lines = [
+            header(id, Some("2025-12-30T00:00:00.000Z"), None),
+            message(
+                "2025-12-30T10:00:00.000Z",
+                SONNET,
+                &with_cost(&tokens(1000, 100, 0, 0), "0.5"),
+            ),
+            model_usage(
+                "2025-12-30T10:00:05.000Z",
+                "title",
+                HAIKU,
+                &with_cost(&tokens(200, 20, 0, 0), "0.25"),
+            ),
+        ];
+        std::fs::write(path, lines.join("\n")).expect("write Pi fixture session");
+    };
+    session("pi", "pi-session");
+    session("omp", "omp-session");
+    let config = root.join(MODEL_USAGE_CONFIG);
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{"pi":{{"stores":[{{"name":"omp","path":{}}}]}}}}"#,
+            json_path(&root.join("model-usage/omp"))
+        ),
+    )
+    .expect("write Pi fixture config");
+    vec![(
+        "PI_AGENT_DIR",
+        vec![root.join("model-usage/pi").into_os_string()],
+    )]
+}
+
 fn seed_main_sessions(root: &Path, write: &impl Fn(&str, &[String])) {
     let main_file = format!("{ALPHA}/2025-12-30T09-59-00-000Z_sess-alpha-main.jsonl");
     let a1 = linked(
@@ -186,6 +238,13 @@ fn seed_main_sessions(root: &Path, write: &impl Fn(&str, &[String])) {
                 "2026-01-02T09:00:00.000Z",
                 GPT5,
                 &with_cost(&tokens(800, 300, 6000, 0), "0.5"),
+            ),
+            linked_model_usage(
+                "m1",
+                r#""a5""#,
+                "2026-01-02T09:00:05.000Z",
+                HAIKU,
+                &with_cost(&tokens(70, 7, 0, 0), "0.004"),
             ),
         ],
     );
@@ -720,11 +779,18 @@ fn seed_named_store(root: &Path, write: &impl Fn(&str, &[String])) {
         SONNET,
         &with_cost(&tokens(1000, 100, 500, 50), "0.5"),
     );
+    let title = model_usage(
+        "2025-12-30T11:00:05.000Z",
+        "title",
+        HAIKU,
+        &with_cost(&tokens(80, 8, 0, 0), "0.006"),
+    );
     write(
         &store("omp-root"),
         &[
             header("omp-root", Some("2025-12-30T00:00:00.000Z"), None),
             copied.clone(),
+            title.clone(),
             message("2025-12-31T18:00:00.000Z", GPT5, &tokens(200, 20, 0, 0)),
             message("2026-01-01T08:00:00.000Z", UNPRICED, &tokens(30, 3, 0, 0)),
             message(
@@ -743,7 +809,14 @@ fn seed_named_store(root: &Path, write: &impl Fn(&str, &[String])) {
                 Some(r#""omp-root.jsonl""#),
             ),
             copied,
+            title,
             message("2025-12-31T12:30:00.000Z", HAIKU, &tokens(60, 6, 0, 0)),
+            model_usage(
+                "2025-12-31T12:30:05.000Z",
+                "judgment",
+                GPT5,
+                &tokens(90, 9, 0, 0),
+            ),
         ],
     );
     write(
@@ -808,6 +881,41 @@ pub(crate) fn extra_cases(root: &Path) -> Vec<Case> {
             "daily",
             "json_named_store",
             &["daily", "--offline", "--json", "--config", &config],
+        ),
+        Case::new(
+            "weekly",
+            "json_named_store",
+            &["weekly", "--offline", "--json", "--config", &config],
+        ),
+        Case::new(
+            "monthly",
+            "json_named_store",
+            &["monthly", "--offline", "--json", "--config", &config],
+        ),
+        Case::new(
+            "session",
+            "json_named_store",
+            &["session", "--offline", "--json", "--config", &config],
+        ),
+        Case::new(
+            "daily",
+            "table_named_store",
+            &["daily", "--offline", "--config", &config],
+        ),
+        Case::new(
+            "weekly",
+            "table_named_store",
+            &["weekly", "--offline", "--config", &config],
+        ),
+        Case::new(
+            "monthly",
+            "table_named_store",
+            &["monthly", "--offline", "--config", &config],
+        ),
+        Case::new(
+            "session",
+            "table_named_store",
+            &["session", "--offline", "--config", &config],
         ),
         Case::new(
             "session",

@@ -1347,7 +1347,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 1650,
       "cacheReadTokens": 527880,
-      "inputTokens": 127338,
+      "inputTokens": 127408,
       "metadata": {
         "agents": [
           "amp",
@@ -1467,6 +1467,15 @@ exit: 0
           "inputTokens": 750,
           "modelName": "[pi] claude-sonnet-4-20250514",
           "outputTokens": 150
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.00409,
+          "inputTokens": 110,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 17,
+          "storedCost": 0.004
         },
         {
           "cacheCreationTokens": 0,
@@ -1591,14 +1600,6 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.00008999999999999999,
-          "inputTokens": 40,
-          "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 10
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
           "cost": 0.00006,
           "inputTokens": 40,
           "modelName": "gemini-3.6-flash-high",
@@ -1703,10 +1704,10 @@ exit: 0
         "openai/gpt-5",
         "unknown"
       ],
-      "outputTokens": 9228,
+      "outputTokens": 9235,
       "period": "2026-01-02",
-      "totalCost": 3.20982595,
-      "totalTokens": 669133
+      "totalCost": 3.2138259499999995,
+      "totalTokens": 669210
     },
     {
       "agent": "all",
@@ -1779,10 +1780,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1262107,
-    "outputTokens": 54392,
-    "totalCost": 27.990890625,
-    "totalTokens": 2652038,
+    "inputTokens": 1262177,
+    "outputTokens": 54399,
+    "totalCost": 27.994890625,
+    "totalTokens": 2652115,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",
