@@ -3,7 +3,6 @@ use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
 use ccusage_cli::{ContextThresholds, NamedPiStore};
 
 mod apply;
-mod convert;
 mod discovery;
 mod pi_stores;
 mod pricing;

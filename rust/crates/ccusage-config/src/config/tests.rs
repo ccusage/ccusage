@@ -515,10 +515,10 @@ use super::{
     pricing::merge_pricing_overrides,
     *,
 };
-use crate::config_schema::{ConfigPricingOverride, NAMED_PI_STORE_NAME_PATTERN};
+use crate::config_schema::NAMED_PI_STORE_NAME_PATTERN;
 use ccusage_cli::{
-    BlocksArgs, CliConfig, CodexSpeed, ColorChoice, CostMode, SharedArgs, SortOrder,
-    StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs,
+    BlocksArgs, CliConfig, CodexSpeed, ColorChoice, CostMode, PricingOverride, SharedArgs,
+    SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs,
 };
 use ccusage_test_support::{Environment, fs_fixture};
 use std::collections::BTreeSet;
@@ -1030,19 +1030,19 @@ fn source_view_rejects_invalid_source_date_bounds() {
 
 #[test]
 fn one_hour_cache_rates_survive_parsing_and_partial_config_merges() {
-    let parent: ConfigPricingOverride = serde_json::from_str(
+    let parent: PricingOverride = serde_json::from_str(
         r#"{"inputCostPerToken":0.000001,"cacheCreationInputTokenCostAbove1hr":0.000007}"#,
     )
     .unwrap();
-    let mut current = BTreeMap::from([("model".to_string(), parent.into())]);
-    let child: ConfigPricingOverride =
+    let mut current = BTreeMap::from([("model".to_string(), parent)]);
+    let child: PricingOverride =
         serde_json::from_str(r#"{"outputCostPerToken":0.000002}"#).unwrap();
     merge_pricing_overrides(&mut current, BTreeMap::from([("model".to_string(), child)]));
     assert_eq!(
         current["model"].cache_creation_input_token_cost_above_1hr,
         Some(7e-6)
     );
-    let child: ConfigPricingOverride =
+    let child: PricingOverride =
         serde_json::from_str(r#"{"cacheCreationInputTokenCostAbove1hr":0}"#).unwrap();
     merge_pricing_overrides(&mut current, BTreeMap::from([("model".to_string(), child)]));
     assert_eq!(
@@ -1054,9 +1054,6 @@ fn one_hour_cache_rates_survive_parsing_and_partial_config_merges() {
 
 #[test]
 fn merge_pricing_overrides_field_level_preserves_parent_fields() {
-    use crate::config_schema::ConfigPricingOverride;
-    use ccusage_cli::PricingOverride;
-
     let mut current = BTreeMap::new();
     current.insert(
         "[pi] gpt-5.4".to_string(),
@@ -1072,7 +1069,7 @@ fn merge_pricing_overrides_field_level_preserves_parent_fields() {
     let mut incoming = BTreeMap::new();
     incoming.insert(
         "[pi] gpt-5.4".to_string(),
-        ConfigPricingOverride {
+        PricingOverride {
             max_input_tokens: Some(1_000_000),
             ..Default::default()
         },
@@ -1090,9 +1087,6 @@ fn merge_pricing_overrides_field_level_preserves_parent_fields() {
 
 #[test]
 fn merge_pricing_overrides_child_overrides_parent_field() {
-    use crate::config_schema::ConfigPricingOverride;
-    use ccusage_cli::PricingOverride;
-
     let mut current = BTreeMap::new();
     current.insert(
         "model-a".to_string(),
@@ -1109,7 +1103,7 @@ fn merge_pricing_overrides_child_overrides_parent_field() {
     let mut incoming = BTreeMap::new();
     incoming.insert(
         "model-a".to_string(),
-        ConfigPricingOverride {
+        PricingOverride {
             input_cost_per_token: Some(2e-6),
             fast_multiplier: Some(3.0),
             flex_multiplier: Some(0.5),
@@ -1132,7 +1126,7 @@ fn merge_pricing_overrides_preserves_flex_multiplier_for_new_models() {
     let mut current = BTreeMap::new();
     let incoming = BTreeMap::from([(
         "new-model".to_string(),
-        ConfigPricingOverride {
+        PricingOverride {
             input_cost_per_token: Some(1e-6),
             flex_multiplier: Some(0.5),
             ..Default::default()

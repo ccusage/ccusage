@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ccusage_cli::{
-    CodexSpeed, CostMode, CostSource, SessionLength, SortOrder, TokenLimit, VisualBurnRate, WeekDay,
+    CodexSpeed, CostMode, CostSource, PricingOverride, SessionLength, SortOrder, TokenLimit,
+    VisualBurnRate, WeekDay,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -82,7 +83,7 @@ pub(crate) struct SharedOptions {
     /// Hide cost information in table and JSON output.
     pub(crate) no_cost: Option<bool>,
     /// Runtime pricing overrides keyed by raw model name.
-    pub(crate) pricing_overrides: Option<BTreeMap<String, ConfigPricingOverride>>,
+    pub(crate) pricing_overrides: Option<BTreeMap<String, PricingOverride>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -198,7 +199,7 @@ pub(crate) struct StatuslineSpecificOptions {
     /// Map model identifiers to short display labels.
     pub(crate) model_label_aliases: Option<HashMap<String, String>>,
     /// Runtime pricing overrides keyed by raw model name.
-    pub(crate) pricing_overrides: Option<BTreeMap<String, ConfigPricingOverride>>,
+    pub(crate) pricing_overrides: Option<BTreeMap<String, PricingOverride>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -225,24 +226,6 @@ pub(crate) struct PiOptions {
 pub(crate) struct OpenClawOptions {
     /// Path or comma-separated paths to OpenClaw data directories.
     pub(crate) open_claw_path: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize, Clone)]
-#[cfg_attr(any(feature = "schema", test), derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigPricingOverride {
-    pub(crate) input_cost_per_token: Option<f64>,
-    pub(crate) output_cost_per_token: Option<f64>,
-    pub(crate) cache_creation_input_token_cost: Option<f64>,
-    pub(crate) cache_creation_input_token_cost_above_1hr: Option<f64>,
-    pub(crate) cache_read_input_token_cost: Option<f64>,
-    pub(crate) input_cost_per_token_above_200k_tokens: Option<f64>,
-    pub(crate) output_cost_per_token_above_200k_tokens: Option<f64>,
-    pub(crate) cache_creation_input_token_cost_above_200k_tokens: Option<f64>,
-    pub(crate) cache_read_input_token_cost_above_200k_tokens: Option<f64>,
-    pub(crate) max_input_tokens: Option<u64>,
-    pub(crate) fast_multiplier: Option<f64>,
-    pub(crate) flex_multiplier: Option<f64>,
 }
 
 #[cfg(test)]
