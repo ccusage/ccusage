@@ -450,6 +450,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccusage-alloc-counter"
+version = "0.0.0"
+
+[[package]]
 name = "ccusage-cli"
 version = "0.0.0"
 dependencies = [
