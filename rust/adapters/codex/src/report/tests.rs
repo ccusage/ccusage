@@ -230,3 +230,69 @@ fn focused_report_marks_a_free_vendor_model_billed_through_a_paid_host_as_estima
             .is_none()
     );
 }
+
+#[test]
+fn report_rows_follow_the_report_order() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = PricingMap::default();
+    pricing.load_json(
+        r#"{ "gpt-priced": { "input_cost_per_token": 0.001, "output_cost_per_token": 0 } }"#,
+    );
+    let group = |input_tokens: u64| {
+        let mut group = CodexGroup {
+            input_tokens,
+            total_tokens: input_tokens,
+            ..CodexGroup::default()
+        };
+        group.models.insert(
+            "gpt-priced".to_string(),
+            CodexModelUsage {
+                total_tokens: input_tokens,
+                ..CodexModelUsage::from_buckets(
+                    crate::CodexUsageBucket {
+                        input_tokens,
+                        ..Default::default()
+                    },
+                    Default::default(),
+                )
+            },
+        );
+        group
+    };
+    let groups = BTreeMap::from([
+        ("a".to_string(), group(10)),
+        ("b".to_string(), group(30)),
+        ("c".to_string(), group(20)),
+    ]);
+    let labels = |kind, order| {
+        let report = report_from_groups(
+            &groups,
+            kind,
+            Some(&pricing),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+            CostMode::Calculate,
+            order,
+        );
+        let key = match kind {
+            AgentReportKind::Session => "sessionId",
+            _ => "date",
+        };
+        report[rows_key(kind)]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[key].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(labels(AgentReportKind::Session, None), ["b", "c", "a"]);
+    assert_eq!(
+        labels(AgentReportKind::Session, Some(SortOrder::Asc)),
+        ["a", "c", "b"]
+    );
+    assert_eq!(labels(AgentReportKind::Daily, None), ["a", "b", "c"]);
+    assert_eq!(
+        labels(AgentReportKind::Daily, Some(SortOrder::Desc)),
+        ["c", "b", "a"]
+    );
+}
