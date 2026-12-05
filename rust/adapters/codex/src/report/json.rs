@@ -37,11 +37,10 @@ pub(super) fn group_json(
     group: &CodexGroup,
     kind: AgentReportKind,
     pricing: Option<&PricingMap>,
-    speed: CodexSpeedPolicy,
     mode: CostMode,
+    cost: f64,
 ) -> Value {
     let pricing = pricing.filter(|_| mode != CostMode::Display);
-    let cost = calculate_group_cost(group, pricing, speed);
     let input_tokens = non_cached_input_tokens(
         group.input_tokens,
         group.cached_input_tokens,

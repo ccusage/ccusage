@@ -444,3 +444,24 @@ fn summary_row(fixture: SummaryFixture) -> UsageSummary {
         versions: None,
     }
 }
+
+#[test]
+fn report_rows_rank_sessions_by_cost_and_periods_by_key() {
+    let rows = [("b", 1.0), ("a", 1.0), ("c", 3.0), ("d", 0.5)];
+    let sorted = |kind, requested| {
+        let mut rows = rows;
+        sort_report_rows(&mut rows, kind, requested, |row| row.0, |row| row.1);
+        rows.map(|row| row.0)
+    };
+
+    assert_eq!(sorted(AgentReportKind::Session, None), ["c", "a", "b", "d"]);
+    assert_eq!(
+        sorted(AgentReportKind::Session, Some(SortOrder::Asc)),
+        ["d", "a", "b", "c"]
+    );
+    assert_eq!(sorted(AgentReportKind::Daily, None), ["a", "b", "c", "d"]);
+    assert_eq!(
+        sorted(AgentReportKind::Daily, Some(SortOrder::Desc)),
+        ["d", "c", "b", "a"]
+    );
+}

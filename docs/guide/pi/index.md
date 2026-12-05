@@ -312,7 +312,7 @@ npx ccusage@latest pi session
 | `--breakdown`    | `-b`  | Show per-model token breakdown                                                                |
 | `--pi-path`      |       | Custom path, or comma-separated paths, to pi-agent sessions directories                       |
 | `--pi-agent-dir` |       | Custom path, or comma-separated paths, to pi agent directories whose `sessions` store is read |
-| `--order`        |       | Sort order: `asc` or `desc`                                                                   |
+| `--order`        |       | Sort by cost: `desc` (default) or `asc`                                                       |
 
 ### Example Output
 
@@ -322,10 +322,10 @@ This excerpt keeps two project sessions with the same ID and the Total row; the 
 ┌────────────────────────┬─────────────────────────┬───────────┬───────────┬───────────────┬─────────────┬───────────────┬─────────────┬───────────────┐
 │ Session                │ Models                  │     Input │    Output │  Cache Create │  Cache Read │  Total Tokens │  Cost (USD) │ Last Activity │
 ├────────────────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤
-│ sess-beta-shared       │ - [pi] claude-sonnet-4  │       400 │        80 │            50 │       2,000 │         2,530 │       $0.01 │ 2025-12-30    │
-├────────────────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤
 │ sess-beta-shared       │ - [pi] claude-opus-4    │       550 │       140 │            50 │       2,000 │         2,740 │       $0.21 │ 2025-12-30    │
 │                        │ - [pi] claude-sonnet-4  │           │           │               │             │               │             │               │
+├────────────────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤
+│ sess-beta-shared       │ - [pi] claude-sonnet-4  │       400 │        80 │            50 │       2,000 │         2,530 │       $0.01 │ 2025-12-30    │
 ├────────────────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤
 │ Total                  │                         │    15,567 │     4,096 │         2,235 │      44,449 │        66,597 │       $9.12 │               │
 └────────────────────────┴─────────────────────────┴───────────┴───────────┴───────────────┴─────────────┴───────────────┴─────────────┴───────────────┘
@@ -348,30 +348,6 @@ This excerpt keeps those two project sessions; `totals` covers the complete repo
 ```json
 {
 	"sessions": [
-		{
-			"cacheCreationTokens": 50,
-			"cacheReadTokens": 2000,
-			"firstActivity": "2025-12-30T08:10:00.000Z",
-			"inputTokens": 400,
-			"lastActivity": "2025-12-30T08:10:00.000Z",
-			"modelBreakdowns": [
-				{
-					"cacheCreationTokens": 50,
-					"cacheReadTokens": 2000,
-					"cost": 0.01,
-					"inputTokens": 400,
-					"modelName": "[pi] claude-sonnet-4-20250514",
-					"outputTokens": 80,
-					"storedCost": 0.01
-				}
-			],
-			"modelsUsed": ["[pi] claude-sonnet-4-20250514"],
-			"outputTokens": 80,
-			"projectPath": "--Users-dev-alpha--",
-			"sessionId": "sess-beta-shared",
-			"totalCost": 0.01,
-			"totalTokens": 2530
-		},
 		{
 			"cacheCreationTokens": 50,
 			"cacheReadTokens": 2000,
@@ -404,6 +380,30 @@ This excerpt keeps those two project sessions; `totals` covers the complete repo
 			"sessionId": "sess-beta-shared",
 			"totalCost": 0.21000000000000002,
 			"totalTokens": 2740
+		},
+		{
+			"cacheCreationTokens": 50,
+			"cacheReadTokens": 2000,
+			"firstActivity": "2025-12-30T08:10:00.000Z",
+			"inputTokens": 400,
+			"lastActivity": "2025-12-30T08:10:00.000Z",
+			"modelBreakdowns": [
+				{
+					"cacheCreationTokens": 50,
+					"cacheReadTokens": 2000,
+					"cost": 0.01,
+					"inputTokens": 400,
+					"modelName": "[pi] claude-sonnet-4-20250514",
+					"outputTokens": 80,
+					"storedCost": 0.01
+				}
+			],
+			"modelsUsed": ["[pi] claude-sonnet-4-20250514"],
+			"outputTokens": 80,
+			"projectPath": "--Users-dev-alpha--",
+			"sessionId": "sess-beta-shared",
+			"totalCost": 0.01,
+			"totalTokens": 2530
 		}
 	],
 	"totals": {

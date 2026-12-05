@@ -1,5 +1,6 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage antigravity session --offline --json --timezone Asia/Tokyo
 ---
 exit: 0
@@ -66,6 +67,40 @@ exit: 0
       "sessionId": "session-alpha",
       "totalCost": 0.6813607500000001,
       "totalTokens": 364451
+    },
+    {
+      "cacheCreationTokens": 200,
+      "cacheReadTokens": 17000,
+      "firstActivity": "2025-12-30T18:00:00.000Z",
+      "inputTokens": 3025,
+      "lastActivity": "2026-01-01T00:20:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 10000,
+          "cost": 0.00876625,
+          "inputTokens": 2005,
+          "modelName": "gpt-5",
+          "outputTokens": 501
+        },
+        {
+          "cacheCreationTokens": 200,
+          "cacheReadTokens": 7000,
+          "cost": 0.00412,
+          "inputTokens": 1020,
+          "modelName": "claude-haiku-4-5-20251001",
+          "outputTokens": 430
+        }
+      ],
+      "modelsUsed": [
+        "gpt-5",
+        "claude-haiku-4-5-20251001"
+      ],
+      "outputTokens": 931,
+      "projectPath": "Antigravity",
+      "sessionId": "session-gamma",
+      "totalCost": 0.012886249999999998,
+      "totalTokens": 21156
     },
     {
       "cacheCreationTokens": 0,
@@ -146,40 +181,6 @@ exit: 0
       "sessionId": "session-delta",
       "totalCost": 0.0,
       "totalTokens": 15
-    },
-    {
-      "cacheCreationTokens": 200,
-      "cacheReadTokens": 17000,
-      "firstActivity": "2025-12-30T18:00:00.000Z",
-      "inputTokens": 3025,
-      "lastActivity": "2026-01-01T00:20:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 10000,
-          "cost": 0.00876625,
-          "inputTokens": 2005,
-          "modelName": "gpt-5",
-          "outputTokens": 501
-        },
-        {
-          "cacheCreationTokens": 200,
-          "cacheReadTokens": 7000,
-          "cost": 0.00412,
-          "inputTokens": 1020,
-          "modelName": "claude-haiku-4-5-20251001",
-          "outputTokens": 430
-        }
-      ],
-      "modelsUsed": [
-        "gpt-5",
-        "claude-haiku-4-5-20251001"
-      ],
-      "outputTokens": 931,
-      "projectPath": "Antigravity",
-      "sessionId": "session-gamma",
-      "totalCost": 0.012886249999999998,
-      "totalTokens": 21156
     }
   ],
   "totals": {

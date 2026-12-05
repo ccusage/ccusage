@@ -1,59 +1,107 @@
 {
 	"combinedOptions": {
-		"agent_period_options": ["agent_options", "last_options"],
-		"agent_weekly_options": ["agent_options", "all_weekly_options", "last_options"],
-		"all_agent_period_options": ["all_agent_options", "last_options"],
-		"all_agent_session_options": ["all_agent_options", "session_options", "claude_project_options"],
-		"all_agent_weekly_options": ["all_agent_options", "all_weekly_options", "last_options"],
+		"agent_period_options": ["agent_options", "last_options", "period_order_options"],
+		"agent_session_options": ["agent_options", "session_order_options"],
+		"agent_weekly_options": [
+			"agent_options",
+			"all_weekly_options",
+			"last_options",
+			"period_order_options"
+		],
+		"all_agent_period_options": ["all_agent_options", "last_options", "unified_order_options"],
+		"all_agent_session_options": [
+			"all_agent_options",
+			"session_options",
+			"claude_project_options",
+			"unified_order_options"
+		],
+		"all_agent_weekly_options": [
+			"all_agent_options",
+			"all_weekly_options",
+			"last_options",
+			"unified_order_options"
+		],
 		"blocks_combined_options": [
 			"shared_claude_options",
 			"claude_project_options",
-			"blocks_options"
+			"blocks_options",
+			"period_order_options"
 		],
 		"claude_daily_options": [
 			"shared_claude_options",
 			"claude_project_options",
 			"daily_options",
-			"last_options"
+			"last_options",
+			"period_order_options"
 		],
-		"claude_monthly_options": ["shared_claude_options", "claude_project_options", "last_options"],
+		"claude_monthly_options": [
+			"shared_claude_options",
+			"claude_project_options",
+			"last_options",
+			"period_order_options"
+		],
 		"claude_session_options": [
 			"shared_claude_options",
 			"claude_project_options",
-			"session_options"
+			"session_options",
+			"session_order_options"
 		],
 		"claude_weekly_options": [
 			"shared_claude_options",
 			"claude_project_options",
 			"weekly_options",
-			"last_options"
+			"last_options",
+			"period_order_options"
 		],
-		"codex_period_options": ["codex_options", "last_options"],
-		"codex_weekly_options": ["codex_options", "all_weekly_options", "last_options"],
-		"codex_session_options": ["codex_options", "session_options"],
-		"opencode_period_options": ["agent_options", "opencode_options", "last_options"],
-		"opencode_weekly_options": [
-			"agent_options",
-			"opencode_options",
+		"codex_period_options": ["codex_options", "last_options", "period_order_options"],
+		"codex_session_options": ["codex_options", "session_options", "session_order_options"],
+		"codex_weekly_options": [
+			"codex_options",
 			"all_weekly_options",
-			"last_options"
+			"last_options",
+			"period_order_options"
 		],
-		"opencode_session_options": ["agent_options", "opencode_options"],
-		"openclaw_combined_options": ["agent_options", "openclaw_options"],
-		"openclaw_period_options": ["agent_options", "openclaw_options", "last_options"],
+		"openclaw_combined_options": ["agent_options", "openclaw_options", "session_order_options"],
+		"openclaw_period_options": [
+			"agent_options",
+			"openclaw_options",
+			"last_options",
+			"period_order_options"
+		],
 		"openclaw_weekly_options": [
 			"agent_options",
 			"openclaw_options",
 			"all_weekly_options",
-			"last_options"
+			"last_options",
+			"period_order_options"
 		],
-		"pi_combined_options": ["agent_options", "pi_options"],
-		"pi_period_options": ["agent_options", "pi_options", "last_options"],
-		"pi_weekly_options": ["agent_options", "pi_options", "all_weekly_options", "last_options"]
+		"opencode_period_options": [
+			"agent_options",
+			"opencode_options",
+			"last_options",
+			"period_order_options"
+		],
+		"opencode_session_options": ["agent_options", "opencode_options", "session_order_options"],
+		"opencode_weekly_options": [
+			"agent_options",
+			"opencode_options",
+			"all_weekly_options",
+			"last_options",
+			"period_order_options"
+		],
+		"pi_combined_options": ["agent_options", "pi_options", "session_order_options"],
+		"pi_period_options": ["agent_options", "pi_options", "last_options", "period_order_options"],
+		"pi_weekly_options": [
+			"agent_options",
+			"pi_options",
+			"all_weekly_options",
+			"last_options",
+			"period_order_options"
+		]
 	},
 	"root": {
 		"usage": ["ccusage [daily] <OPTIONS>", "ccusage <COMMANDS>"],
-		"options": "all_agent_options",
+		"options": "all_agent_period_options",
 		"commands": [
 			{
 				"name": "daily",
@@ -207,9 +255,18 @@
 			"description": "Manage usage telemetry preferences.",
 			"usage": "ccusage telemetry <ACTION>",
 			"commands": [
-				{ "name": "status", "description": "Show the current telemetry status" },
-				{ "name": "enable", "description": "Enable usage telemetry" },
-				{ "name": "disable", "description": "Disable usage telemetry" }
+				{
+					"name": "status",
+					"description": "Show the current telemetry status"
+				},
+				{
+					"name": "enable",
+					"description": "Enable usage telemetry"
+				},
+				{
+					"name": "disable",
+					"description": "Disable usage telemetry"
+				}
 			]
 		},
 		{
@@ -398,7 +455,7 @@
 			"path": ["amp", "session"],
 			"description": "Show Amp token usage grouped by session",
 			"usage": "ccusage amp session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["droid"],
@@ -435,7 +492,7 @@
 			"path": ["droid", "session"],
 			"description": "Show Droid usage grouped by session",
 			"usage": "ccusage droid session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["codebuff"],
@@ -472,7 +529,7 @@
 			"path": ["codebuff", "session"],
 			"description": "Show Codebuff usage grouped by session",
 			"usage": "ccusage codebuff session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["hermes"],
@@ -509,7 +566,7 @@
 			"path": ["hermes", "session"],
 			"description": "Show Hermes usage grouped by session",
 			"usage": "ccusage hermes session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["pi"],
@@ -583,7 +640,7 @@
 			"path": ["goose", "session"],
 			"description": "Show Goose usage grouped by session",
 			"usage": "ccusage goose session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["kilo"],
@@ -620,7 +677,7 @@
 			"path": ["kilo", "session"],
 			"description": "Show Kilo usage grouped by session",
 			"usage": "ccusage kilo session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["copilot"],
@@ -657,7 +714,7 @@
 			"path": ["copilot", "session"],
 			"description": "Show GitHub Copilot CLI usage grouped by session",
 			"usage": "ccusage copilot session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["gemini"],
@@ -694,7 +751,7 @@
 			"path": ["gemini", "session"],
 			"description": "Show Gemini CLI usage grouped by session",
 			"usage": "ccusage gemini session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["antigravity"],
@@ -731,7 +788,7 @@
 			"path": ["antigravity", "session"],
 			"description": "Show Antigravity usage grouped by session",
 			"usage": "ccusage antigravity session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["kimi"],
@@ -768,7 +825,7 @@
 			"path": ["kimi", "session"],
 			"description": "Show Kimi usage grouped by session",
 			"usage": "ccusage kimi session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["qwen"],
@@ -805,7 +862,7 @@
 			"path": ["qwen", "session"],
 			"description": "Show Qwen usage grouped by session",
 			"usage": "ccusage qwen session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["openclaw"],
@@ -879,7 +936,7 @@
 			"path": ["grok", "session"],
 			"description": "Show Grok Build CLI usage grouped by session",
 			"usage": "ccusage grok session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["zcode"],
@@ -916,7 +973,7 @@
 			"path": ["zcode", "session"],
 			"description": "Show ZCode usage grouped by session",
 			"usage": "ccusage zcode session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["cline"],
@@ -953,7 +1010,7 @@
 			"path": ["cline", "session"],
 			"description": "Show Cline usage grouped by session",
 			"usage": "ccusage cline session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		},
 		{
 			"path": ["dsh"],
@@ -990,7 +1047,7 @@
 			"path": ["dsh", "session"],
 			"description": "Show DeepSeek Harness usage grouped by session",
 			"usage": "ccusage dsh session <OPTIONS>",
-			"options": "agent_options"
+			"options": "agent_session_options"
 		}
 	]
 }

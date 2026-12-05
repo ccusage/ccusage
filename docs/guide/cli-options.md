@@ -96,7 +96,7 @@ ccusage daily --order asc
 ccusage daily --order desc
 ```
 
-Unified session reports are the exception: without an order option they list the most expensive session first. See [Session Usage](/guide/session-reports#sorting).
+Session reports are the exception: they sort by cost, and without an order option they list the most expensive session first. See [Session Usage](/guide/session-reports#sorting).
 
 ### Offline Mode
 

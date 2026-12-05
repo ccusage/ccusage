@@ -1,122 +1,12 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage grok session --offline --json --mode calculate
 ---
 exit: 0
 --- stdout ---
 {
   "sessions": [
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "firstActivity": "2026-01-01T12:30:00.000Z",
-      "inputTokens": 345,
-      "lastActivity": "2026-01-01T12:30:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 345,
-          "missingPricing": true,
-          "modelName": "unknown",
-          "outputTokens": 55
-        }
-      ],
-      "modelsUsed": [
-        "unknown"
-      ],
-      "outputTokens": 55,
-      "projectPath": "/work/beta",
-      "sessionId": "cccccccc-0000-4000-8000-000000000003",
-      "totalCost": 0.0,
-      "totalTokens": 400
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 100,
-      "firstActivity": "2026-01-02T11:00:00.000Z",
-      "inputTokens": 300,
-      "lastActivity": "2026-01-02T11:00:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 100,
-          "cost": 0.00099,
-          "inputTokens": 300,
-          "modelName": "grok-4.5-build",
-          "outputTokens": 60
-        }
-      ],
-      "modelsUsed": [
-        "grok-4.5-build"
-      ],
-      "outputTokens": 60,
-      "projectPath": "/git/delta",
-      "sessionId": "dddddddd-0000-4000-8000-000000000004",
-      "totalCost": 0.00099,
-      "totalTokens": 460
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "firstActivity": "2025-12-30T10:30:00.000Z",
-      "inputTokens": 120,
-      "lastActivity": "2025-12-30T10:30:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.000069,
-          "inputTokens": 120,
-          "modelName": "grok-code-fast-1",
-          "outputTokens": 30
-        }
-      ],
-      "modelsUsed": [
-        "grok-code-fast-1"
-      ],
-      "outputTokens": 30,
-      "projectPath": "deeper",
-      "sessionId": "eeeeeeee-0000-4000-8000-000000000005",
-      "totalCost": 0.000069,
-      "totalTokens": 150
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 600,
-      "firstActivity": "2026-01-01T00:10:00.000Z",
-      "inputTokens": 900,
-      "lastActivity": "2026-01-01T12:00:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 600,
-          "cost": 0.000325,
-          "inputTokens": 0,
-          "modelName": "grok-4.3-build",
-          "outputTokens": 100
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 900,
-          "missingPricing": true,
-          "modelName": "grok-mystery-1",
-          "outputTokens": 210
-        }
-      ],
-      "modelsUsed": [
-        "grok-4.3-build",
-        "grok-mystery-1"
-      ],
-      "outputTokens": 310,
-      "projectPath": "/summary/beta",
-      "sessionId": "line-session-gamma",
-      "totalCost": 0.000325,
-      "totalTokens": 1810
-    },
     {
       "cacheCreationTokens": 100,
       "cacheReadTokens": 51900,
@@ -203,6 +93,117 @@ exit: 0
       "sessionId": "summary-session-beta",
       "totalCost": 0.007984000000000002,
       "totalTokens": 2950
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 100,
+      "firstActivity": "2026-01-02T11:00:00.000Z",
+      "inputTokens": 300,
+      "lastActivity": "2026-01-02T11:00:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 100,
+          "cost": 0.00099,
+          "inputTokens": 300,
+          "modelName": "grok-4.5-build",
+          "outputTokens": 60
+        }
+      ],
+      "modelsUsed": [
+        "grok-4.5-build"
+      ],
+      "outputTokens": 60,
+      "projectPath": "/git/delta",
+      "sessionId": "dddddddd-0000-4000-8000-000000000004",
+      "totalCost": 0.00099,
+      "totalTokens": 460
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 600,
+      "firstActivity": "2026-01-01T00:10:00.000Z",
+      "inputTokens": 900,
+      "lastActivity": "2026-01-01T12:00:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 600,
+          "cost": 0.000325,
+          "inputTokens": 0,
+          "modelName": "grok-4.3-build",
+          "outputTokens": 100
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 900,
+          "missingPricing": true,
+          "modelName": "grok-mystery-1",
+          "outputTokens": 210
+        }
+      ],
+      "modelsUsed": [
+        "grok-4.3-build",
+        "grok-mystery-1"
+      ],
+      "outputTokens": 310,
+      "projectPath": "/summary/beta",
+      "sessionId": "line-session-gamma",
+      "totalCost": 0.000325,
+      "totalTokens": 1810
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "firstActivity": "2025-12-30T10:30:00.000Z",
+      "inputTokens": 120,
+      "lastActivity": "2025-12-30T10:30:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.000069,
+          "inputTokens": 120,
+          "modelName": "grok-code-fast-1",
+          "outputTokens": 30
+        }
+      ],
+      "modelsUsed": [
+        "grok-code-fast-1"
+      ],
+      "outputTokens": 30,
+      "projectPath": "deeper",
+      "sessionId": "eeeeeeee-0000-4000-8000-000000000005",
+      "totalCost": 0.000069,
+      "totalTokens": 150
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "firstActivity": "2026-01-01T12:30:00.000Z",
+      "inputTokens": 345,
+      "lastActivity": "2026-01-01T12:30:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 345,
+          "missingPricing": true,
+          "modelName": "unknown",
+          "outputTokens": 55
+        }
+      ],
+      "modelsUsed": [
+        "unknown"
+      ],
+      "outputTokens": 55,
+      "projectPath": "/work/beta",
+      "sessionId": "cccccccc-0000-4000-8000-000000000003",
+      "totalCost": 0.0,
+      "totalTokens": 400
     }
   ],
   "totals": {

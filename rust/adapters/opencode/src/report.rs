@@ -3,7 +3,7 @@ use serde_json::Value;
 use crate::{
     LoadedEntry, Result,
     cli::{AgentReportKind, SortOrder, WeekDay},
-    sort_summaries, summary_period,
+    sort_report_rows, summary_period,
 };
 
 use ccusage_adapter_common::{
@@ -14,11 +14,11 @@ use ccusage_adapter_common::{
 pub fn report_json(
     entries: &[LoadedEntry],
     kind: AgentReportKind,
-    order: &SortOrder,
+    order: Option<SortOrder>,
     start_of_week: WeekDay,
 ) -> Result<Value> {
     let mut rows = summarize_entries(entries, kind, start_of_week)?;
-    sort_summaries(&mut rows, order, &summary_period);
+    sort_report_rows(&mut rows, kind, order, summary_period, |row| row.total_cost);
     Ok(ccusage_adapter_common::report::report_json(
         &rows, kind, false,
     ))

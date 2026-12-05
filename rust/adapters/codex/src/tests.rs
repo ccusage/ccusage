@@ -19,7 +19,14 @@ fn rollout_report(
     speed: CodexSpeedPolicy,
 ) -> Value {
     let groups = load_rollouts(&[("session.jsonl", lines)], kind);
-    report_from_groups(&groups, kind, Some(pricing), speed, CostMode::Calculate)
+    report_from_groups(
+        &groups,
+        kind,
+        Some(pricing),
+        speed,
+        CostMode::Calculate,
+        None,
+    )
 }
 
 fn usage_line(
@@ -362,6 +369,7 @@ fn reports_codex_cache_write_tokens_and_cost_for_gpt_5_6_terra() {
         Some(&PricingMap::load_embedded()),
         CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         CostMode::Calculate,
+        None,
     );
     let daily = &report["daily"][0];
     let model = &daily["models"]["gpt-5.6-terra"];
@@ -1221,6 +1229,7 @@ fn prices_rollout_service_tiers_across_loading_and_report_modes() {
                         Some(&pricing),
                         speed,
                         CostMode::Calculate,
+                        None,
                     );
                     assert_eq!(report["totals"]["totalTokens"], 50);
                     let actual = report["totals"]["costUSD"].as_f64().unwrap();
@@ -1409,7 +1418,14 @@ fn snapshots_codex_reports_for_periods_sessions_costs_and_fallback_models() {
             ],
             kind,
         );
-        report_from_groups(&groups, kind, Some(&pricing), speed, CostMode::Calculate)
+        report_from_groups(
+            &groups,
+            kind,
+            Some(&pricing),
+            speed,
+            CostMode::Calculate,
+            None,
+        )
     };
     let standard = CodexSpeedPolicy::Forced(CodexServiceTier::Standard);
 

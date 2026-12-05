@@ -4,13 +4,12 @@ use ccusage_core::{
     DEFAULT_RECENT_DAYS, MILLIS_PER_DAY, ReportWindow, Result, SessionAccumulator, TimestampMs,
     UsageSummary,
     cli::{
-        BlocksArgs, ClaudeReport, DailyArgs, SessionArgs, SharedArgs, SortOrder,
-        session_cost_ordering,
+        AgentReportKind, BlocksArgs, ClaudeReport, DailyArgs, SessionArgs, SharedArgs, SortOrder,
     },
     fast::FxHashMap,
-    print_json_or_jq, print_usage_table, sort_summaries,
+    print_json_or_jq, print_usage_table, sort_report_rows,
     summary::{Bucket, summarize_bucket, summarize_by_day},
-    totals_json, wants_json,
+    summary_period, totals_json, wants_json,
 };
 use serde_json::json;
 
@@ -41,9 +40,13 @@ pub fn run_report(report: ClaudeReport, project: Option<&str>) -> Result<()> {
 fn run_daily(args: DailyArgs, project: Option<&str>) -> Result<()> {
     let shared = args.shared.clone();
     let mut rows = load_daily_summaries(&shared, project, args.instances || project.is_some())?;
-    sort_summaries(&mut rows, &shared.order.unwrap_or_default(), &|row| {
-        row.date.as_deref().unwrap_or_default()
-    });
+    sort_report_rows(
+        &mut rows,
+        AgentReportKind::Daily,
+        shared.order,
+        |row| row.date.as_deref().unwrap_or_default(),
+        |row| row.total_cost,
+    );
 
     if wants_json(&shared) {
         if args.instances && rows.iter().any(|row| row.project.is_some()) {
@@ -79,19 +82,26 @@ fn run_bucket(shared: SharedArgs, bucket: Bucket, project: Option<&str>) -> Resu
         .map(|entry| entry.entry)
         .collect::<Vec<_>>();
     let mut daily = summarize_by_day(&entries)?;
-    sort_summaries(&mut daily, &shared.order.unwrap_or_default(), &|row| {
-        row.date.as_deref().unwrap_or_default()
-    });
+    sort_report_rows(
+        &mut daily,
+        AgentReportKind::Daily,
+        shared.order,
+        |row| row.date.as_deref().unwrap_or_default(),
+        |row| row.total_cost,
+    );
 
     let mut buckets = summarize_bucket(&daily, bucket);
-    sort_summaries(
-        &mut buckets,
-        &shared.order.unwrap_or_default(),
-        &|row| match bucket {
-            Bucket::Monthly => row.month.as_deref().unwrap_or_default(),
-            Bucket::Weekly(_) => row.week.as_deref().unwrap_or_default(),
-        },
-    );
+    let (kind, period): (_, fn(&UsageSummary) -> &str) = match bucket {
+        Bucket::Monthly => (AgentReportKind::Monthly, |row| {
+            row.month.as_deref().unwrap_or_default()
+        }),
+        Bucket::Weekly(_) => (AgentReportKind::Weekly, |row| {
+            row.week.as_deref().unwrap_or_default()
+        }),
+    };
+    sort_report_rows(&mut buckets, kind, shared.order, period, |row| {
+        row.total_cost
+    });
 
     if wants_json(&shared) {
         let key = match bucket {
@@ -127,10 +137,13 @@ fn run_session(args: SessionArgs, project: Option<&str>) -> Result<()> {
             || row.cache_creation_tokens > 0
             || row.cache_read_tokens > 0
     });
-    ccusage_core::sort::stable_by(&mut rows, |a, b| match session_cost_ordering(&shared) {
-        SortOrder::Asc => a.total_cost.total_cmp(&b.total_cost),
-        SortOrder::Desc => b.total_cost.total_cmp(&a.total_cost),
-    });
+    sort_report_rows(
+        &mut rows,
+        AgentReportKind::Session,
+        shared.order,
+        summary_period,
+        |row| row.total_cost,
+    );
 
     if wants_json(&shared) {
         let output = json!({
