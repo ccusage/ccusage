@@ -101,7 +101,7 @@
 	},
 	"root": {
 		"usage": ["ccusage [daily] <OPTIONS>", "ccusage <COMMANDS>"],
-		"options": "all_agent_options",
+		"options": "all_agent_period_options",
 		"commands": [
 			{
 				"name": "daily",
