@@ -1002,7 +1002,7 @@ fn fails_open_for_missing_malformed_and_unrelated_same_token_sessions() {
 
 #[test]
 fn suppresses_fork_of_fork_copies_when_an_older_ancestor_is_missing() {
-    // NOTE(2026-12-05, #2634): the root session is gone, so its fork cannot suppress what it replayed. The fork's own child still replays the fork in full, and matching it needs only the fork's records.
+    // NOTE(2026-12-05, #2634): The root session is gone, so its fork cannot suppress what it replayed. The fork's own child still replays the fork in full, and matching it needs only the fork's records.
     let fixture = Fixture::new();
     let store = fixture.create_dir_all("store");
     fixture.write_file(
