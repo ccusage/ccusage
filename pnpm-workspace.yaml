@@ -17,7 +17,7 @@ catalogs:
     '@cloudflare/workers-types': ^5.20261201.1
     '@hono/zod-validator': ^0.9.1
     '@tanstack/charts': ^1.5.0
-    '@void/svelte': 1.11.0
+    '@void/svelte': 1.12.2
     hono: ^4.13.23
     json-schema-to-ts: ^3.1.1
     svelte: ^5.60.0
