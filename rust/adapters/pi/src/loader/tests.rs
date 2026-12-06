@@ -565,6 +565,160 @@ fn skips_zero_cost_tan_clone_copies_of_paid_parent_calls() {
     }
 }
 
+const ARTIFACT_PARENT: &str = "store/--work--/2026-01-01T10-00-00-000Z_parent";
+
+fn subagent_lines(id: &str, parent_session: &str) -> String {
+    let mut header = omp_session_value(id, "2026-01-01T10:01:00.000Z", None);
+    header["parentSession"] = json!(parent_session);
+    [
+        omp_title_line(),
+        header.to_string(),
+        omp_user_line("s1", None, "2026-01-01T10:01:01.000Z"),
+        linked_usage_line("s2", Some("s1"), "2026-01-01T10:01:05.000Z", 777),
+    ]
+    .join("\n")
+}
+
+fn write_omp_parent_with_artifacts(fixture: &Fixture) {
+    write_paid_omp_parent(fixture);
+    let parent_path = fixture.path(format!("{ARTIFACT_PARENT}.jsonl"));
+    fixture.write_file(
+        format!("{ARTIFACT_PARENT}/0-Task.jsonl"),
+        subagent_lines("subagent", &parent_path.to_string_lossy()),
+    );
+    fixture.write_file(
+        format!("{ARTIFACT_PARENT}/tan.jsonl"),
+        tan_clone_lines("tan", Some("a1"), ("2026-01-01T11:00:05.000Z", 200)),
+    );
+}
+
+fn write_omp_fork_with_copied_artifacts(fixture: &Fixture, fork_file: &str) {
+    fixture.write_file(
+        format!("{fork_file}.jsonl"),
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T12:00:00.000Z", Some("parent")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                Some(0.5),
+            ),
+        ]
+        .join("\n"),
+    );
+    for name in ["0-Task.jsonl", "tan.jsonl"] {
+        let copied =
+            std::fs::read_to_string(fixture.path(format!("{ARTIFACT_PARENT}/{name}"))).unwrap();
+        fixture.write_file(format!("{fork_file}/{name}"), copied);
+    }
+}
+
+fn projects_sessions_and_inputs(entries: &[LoadedEntry]) -> Vec<(&str, &str, u64)> {
+    let mut rows = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.project.as_ref(),
+                entry.session_id.as_ref(),
+                entry.usage.input_tokens,
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    rows
+}
+
+#[test]
+fn counts_artifact_transcripts_copied_by_an_omp_fork_into_another_project_once() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_omp_parent_with_artifacts(&fixture);
+    write_omp_fork_with_copied_artifacts(
+        &fixture,
+        "store/--elsewhere--/2026-01-01T12-00-00-000Z_fork",
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        for single_thread in [true, false] {
+            let shared = SharedArgs {
+                mode,
+                single_thread,
+                ..SharedArgs::default()
+            };
+            let stores = [
+                ("pi", load_default(&shared, store.clone(), None)),
+                ("omp", load_store(&shared, vec![store.clone()])),
+            ];
+            for (store_name, entries) in stores {
+                assert_eq!(
+                    projects_sessions_and_inputs(&entries),
+                    [
+                        ("--work--", "0-Task", 777),
+                        ("--work--", "parent", 1000),
+                        ("--work--", "tan", 200),
+                    ],
+                    "store={store_name} mode={mode:?} single_thread={single_thread}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn counts_artifact_transcripts_copied_by_an_omp_fork_in_the_same_project_once() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_omp_parent_with_artifacts(&fixture);
+    write_omp_fork_with_copied_artifacts(&fixture, "store/--work--/2026-01-01T12-00-00-000Z_fork");
+
+    let entries = load_store(&SharedArgs::default(), vec![store]);
+
+    assert_eq!(
+        projects_sessions_and_inputs(&entries),
+        [
+            ("--work--", "0-Task", 777),
+            ("--work--", "parent", 1000),
+            ("--work--", "tan", 200),
+        ]
+    );
+}
+
+#[test]
+fn keeps_distinct_subagent_sessions_that_share_a_file_name_and_usage() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_omp_parent_with_artifacts(&fixture);
+    let other_parent = "store/--elsewhere--/2026-01-01T12-00-00-000Z_other";
+    fixture.write_file(
+        format!("{other_parent}.jsonl"),
+        [
+            omp_title_line(),
+            omp_session_line("other", "2026-01-01T12:00:00.000Z", None),
+        ]
+        .join("\n"),
+    );
+    let other_parent_path = fixture.path(format!("{other_parent}.jsonl"));
+    fixture.write_file(
+        format!("{other_parent}/0-Task.jsonl"),
+        subagent_lines("other-subagent", &other_parent_path.to_string_lossy()),
+    );
+
+    let entries = load_store(&SharedArgs::default(), vec![store]);
+
+    assert_eq!(
+        projects_sessions_and_inputs(&entries),
+        [
+            ("--elsewhere--", "0-Task", 777),
+            ("--work--", "0-Task", 777),
+            ("--work--", "parent", 1000),
+            ("--work--", "tan", 200),
+        ]
+    );
+}
+
 #[test]
 fn keeps_zero_cost_fork_copies_without_a_valid_tan_marker() {
     let fixture = Fixture::new();

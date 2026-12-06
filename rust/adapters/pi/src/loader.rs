@@ -66,14 +66,13 @@ fn load_entries_for_context(
     }
 
     let replay_plan = PiReplayPlan::new(&discovered_files, &loaded_files);
-    let records = loaded_files
-        .into_iter()
-        .enumerate()
-        .flat_map(|(index, data)| {
-            data.into_iter()
-                .flat_map(|data| data.entries)
-                .skip(replay_plan.skip_prefix(index))
-        });
+    let mut loaded_files = loaded_files.into_iter().enumerate().collect::<Vec<_>>();
+    loaded_files.sort_by_key(|(index, _)| replay_plan.is_displaced_artifact(*index));
+    let records = loaded_files.into_iter().flat_map(|(index, data)| {
+        data.into_iter()
+            .flat_map(|data| data.entries)
+            .skip(replay_plan.skip_prefix(index))
+    });
     let mut entries = dedupe_first_wins(records, parser::entry_id);
     entries.sort_by_cached_key(|entry| (entry.timestamp, parser::entry_id(entry)));
     Ok(entries.into_iter().map(|entry| entry.entry).collect())
@@ -86,6 +85,7 @@ struct ParentReplay {
 
 struct PiReplayPlan {
     skip_by_file: HashMap<usize, usize>,
+    displaced_artifacts: HashSet<usize>,
 }
 
 impl PiReplayPlan {
@@ -131,14 +131,15 @@ impl PiReplayPlan {
         }
 
         let mut parent_by_child = HashMap::new();
+        let mut displaced_artifacts = HashSet::new();
         for (child_index, data) in loaded.iter().enumerate() {
-            let Some(header) = data.as_ref().and_then(|data| data.header.as_ref()) else {
+            let Some(data) = data.as_ref() else {
+                continue;
+            };
+            let Some(header) = data.header.as_ref() else {
                 continue;
             };
             let ParentSession::Path(parent_ref) = &header.parent_session else {
-                continue;
-            };
-            let Some(fork_timestamp) = header.timestamp else {
                 continue;
             };
             let Some(parent_index) =
@@ -146,6 +147,16 @@ impl PiReplayPlan {
                     .or_else(|| resolve_session_id(parent_ref, &files_by_session_id))
             else {
                 invalid_lineage.insert(child_index);
+                continue;
+            };
+            // NOTE(2026-12-06, omp 19.4.1, #2635): omp keeps a transcript's original in the artifact directory of the parent its header names, while a fork's copy sits in the fork's directory. Reading originals first leaves each copied call in the parent's project.
+            if data.artifact_session.is_some()
+                && normalized_files[child_index].parent()
+                    != Some(normalized_files[parent_index].with_extension("").as_path())
+            {
+                displaced_artifacts.insert(child_index);
+            }
+            let Some(fork_timestamp) = header.timestamp else {
                 continue;
             };
             if parent_index == child_index {
@@ -183,11 +194,18 @@ impl PiReplayPlan {
             }
         }
 
-        Self { skip_by_file }
+        Self {
+            skip_by_file,
+            displaced_artifacts,
+        }
     }
 
     fn skip_prefix(&self, file_index: usize) -> usize {
         self.skip_by_file.get(&file_index).copied().unwrap_or(0)
+    }
+
+    fn is_displaced_artifact(&self, file_index: usize) -> bool {
+        self.displaced_artifacts.contains(&file_index)
     }
 }
 
