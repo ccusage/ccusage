@@ -818,7 +818,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -896,6 +895,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -1731,7 +1731,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -1809,6 +1808,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -1855,31 +1855,37 @@
 											"type": "boolean"
 										},
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -1892,37 +1898,44 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -2011,6 +2024,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -2047,31 +2061,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -2089,37 +2109,44 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -2201,6 +2228,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -2727,31 +2755,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -2764,37 +2798,44 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -2871,6 +2912,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -2915,31 +2957,37 @@
 									"type": "boolean"
 								},
 								"all": {
+									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
 								},
 								"breakdown": {
+									"default": false,
 									"description": "Show per-model cost breakdown.",
 									"markdownDescription": "Show per-model cost breakdown.",
 									"type": "boolean"
 								},
 								"cache": {
+									"default": true,
 									"description": "Enable statusline cache.",
 									"markdownDescription": "Enable statusline cache.",
 									"type": "boolean"
 								},
 								"color": {
+									"default": false,
 									"description": "Enable colored output.",
 									"markdownDescription": "Enable colored output.",
 									"type": "boolean"
 								},
 								"compact": {
+									"default": false,
 									"description": "Force compact table layout for narrow terminals.",
 									"markdownDescription": "Force compact table layout for narrow terminals.",
 									"type": "boolean"
 								},
 								"contextLowThreshold": {
+									"default": 50,
 									"description": "Percentage threshold for low context warning.",
 									"format": "uint64",
 									"markdownDescription": "Percentage threshold for low context warning.",
@@ -2947,6 +2995,7 @@
 									"type": "integer"
 								},
 								"contextMediumThreshold": {
+									"default": 80,
 									"description": "Percentage threshold for medium context warning.",
 									"format": "uint64",
 									"markdownDescription": "Percentage threshold for medium context warning.",
@@ -2954,17 +3003,20 @@
 									"type": "integer"
 								},
 								"costSource": {
+									"default": "auto",
 									"description": "Source for statusline cost calculation.",
 									"enum": ["auto", "ccusage", "cc", "both"],
 									"markdownDescription": "Source for statusline cost calculation.",
 									"type": "string"
 								},
 								"debug": {
+									"default": false,
 									"description": "Show statusline debug information.",
 									"markdownDescription": "Show statusline debug information.",
 									"type": "boolean"
 								},
 								"debugSamples": {
+									"default": 5,
 									"description": "Number of sample discrepancies to show in debug output.",
 									"format": "uint",
 									"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -2982,11 +3034,13 @@
 									"type": "string"
 								},
 								"json": {
+									"default": false,
 									"description": "Output in JSON format.",
 									"markdownDescription": "Output in JSON format.",
 									"type": "boolean"
 								},
 								"mode": {
+									"default": "auto",
 									"description": "Cost calculation mode.",
 									"enum": ["auto", "calculate", "display"],
 									"markdownDescription": "Cost calculation mode.",
@@ -3001,21 +3055,25 @@
 									"type": "object"
 								},
 								"noCache": {
+									"default": false,
 									"description": "Disable statusline cache.",
 									"markdownDescription": "Disable statusline cache.",
 									"type": "boolean"
 								},
 								"noColor": {
+									"default": false,
 									"description": "Disable colored output.",
 									"markdownDescription": "Disable colored output.",
 									"type": "boolean"
 								},
 								"noCost": {
+									"default": false,
 									"description": "Hide cost information in table and JSON output.",
 									"markdownDescription": "Hide cost information in table and JSON output.",
 									"type": "boolean"
 								},
 								"noOffline": {
+									"default": false,
 									"description": "Disable cached pricing data where supported.",
 									"markdownDescription": "Disable cached pricing data where supported.",
 									"type": "boolean"
@@ -3107,6 +3165,7 @@
 									"type": "boolean"
 								},
 								"refreshInterval": {
+									"default": 1,
 									"description": "Statusline refresh interval in seconds.",
 									"format": "uint64",
 									"markdownDescription": "Statusline refresh interval in seconds.",
@@ -3114,6 +3173,7 @@
 									"type": "integer"
 								},
 								"sessionLength": {
+									"default": 5.0,
 									"description": "Session block duration in hours.",
 									"format": "double",
 									"markdownDescription": "Session block duration in hours.",
@@ -3125,11 +3185,13 @@
 									"type": "string"
 								},
 								"singleThread": {
+									"default": false,
 									"description": "Disable parallel file processing.",
 									"markdownDescription": "Disable parallel file processing.",
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "sunday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -3169,6 +3231,7 @@
 									"type": "string"
 								},
 								"visualBurnRate": {
+									"default": "off",
 									"description": "Visual burn-rate display mode.",
 									"enum": ["off", "emoji", "text", "emoji-text"],
 									"markdownDescription": "Visual burn-rate display mode.",
@@ -3986,7 +4049,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -4064,6 +4126,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -4899,7 +4962,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -4977,6 +5039,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -5018,31 +5081,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -5055,37 +5124,44 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -5157,6 +5233,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -5185,31 +5262,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -5222,37 +5305,44 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -5324,6 +5414,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -5352,31 +5443,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -5389,32 +5486,38 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
@@ -5492,6 +5595,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -5523,16 +5627,20 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"enum": ["auto", "calculate", "display"],
 											"type": "string"
 										},
 										"noCost": {
+											"default": false,
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"type": "boolean"
 										},
 										"offline": {
@@ -5601,9 +5709,11 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"type": "boolean"
 										},
 										"speed": {
+											"default": "auto",
 											"enum": ["auto", "standard", "fast", "flex"],
 											"type": "string"
 										},
@@ -5620,31 +5730,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -5657,37 +5773,44 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -5759,6 +5882,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -5805,31 +5929,37 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
+									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
 								},
 								"breakdown": {
+									"default": false,
 									"description": "Show per-model cost breakdown.",
 									"markdownDescription": "Show per-model cost breakdown.",
 									"type": "boolean"
 								},
 								"color": {
+									"default": false,
 									"description": "Enable colored output.",
 									"markdownDescription": "Enable colored output.",
 									"type": "boolean"
 								},
 								"compact": {
+									"default": false,
 									"description": "Force compact table layout for narrow terminals.",
 									"markdownDescription": "Force compact table layout for narrow terminals.",
 									"type": "boolean"
 								},
 								"debug": {
+									"default": false,
 									"description": "Show pricing mismatch information for debugging.",
 									"markdownDescription": "Show pricing mismatch information for debugging.",
 									"type": "boolean"
 								},
 								"debugSamples": {
+									"default": 5,
 									"description": "Number of sample discrepancies to show in debug output.",
 									"format": "uint",
 									"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -5842,27 +5972,32 @@
 									"type": "string"
 								},
 								"json": {
+									"default": false,
 									"description": "Output in JSON format.",
 									"markdownDescription": "Output in JSON format.",
 									"type": "boolean"
 								},
 								"mode": {
+									"default": "auto",
 									"description": "Cost calculation mode.",
 									"enum": ["auto", "calculate", "display"],
 									"markdownDescription": "Cost calculation mode.",
 									"type": "string"
 								},
 								"noColor": {
+									"default": false,
 									"description": "Disable colored output.",
 									"markdownDescription": "Disable colored output.",
 									"type": "boolean"
 								},
 								"noCost": {
+									"default": false,
 									"description": "Hide cost information in table and JSON output.",
 									"markdownDescription": "Hide cost information in table and JSON output.",
 									"type": "boolean"
 								},
 								"noOffline": {
+									"default": false,
 									"description": "Disable cached pricing data where supported.",
 									"markdownDescription": "Disable cached pricing data where supported.",
 									"type": "boolean"
@@ -5944,6 +6079,7 @@
 									"type": "string"
 								},
 								"singleThread": {
+									"default": false,
 									"description": "Disable parallel file processing.",
 									"markdownDescription": "Disable parallel file processing.",
 									"type": "boolean"
@@ -5956,6 +6092,7 @@
 									"type": "string"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -6047,31 +6184,37 @@
 									"type": "boolean"
 								},
 								"all": {
+									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
 								},
 								"breakdown": {
+									"default": false,
 									"description": "Show per-model cost breakdown.",
 									"markdownDescription": "Show per-model cost breakdown.",
 									"type": "boolean"
 								},
 								"color": {
+									"default": false,
 									"description": "Enable colored output.",
 									"markdownDescription": "Enable colored output.",
 									"type": "boolean"
 								},
 								"compact": {
+									"default": false,
 									"description": "Force compact table layout for narrow terminals.",
 									"markdownDescription": "Force compact table layout for narrow terminals.",
 									"type": "boolean"
 								},
 								"debug": {
+									"default": false,
 									"description": "Show pricing mismatch information for debugging.",
 									"markdownDescription": "Show pricing mismatch information for debugging.",
 									"type": "boolean"
 								},
 								"debugSamples": {
+									"default": 5,
 									"description": "Number of sample discrepancies to show in debug output.",
 									"format": "uint",
 									"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -6084,37 +6227,44 @@
 									"type": "string"
 								},
 								"json": {
+									"default": false,
 									"description": "Output in JSON format.",
 									"markdownDescription": "Output in JSON format.",
 									"type": "boolean"
 								},
 								"mode": {
+									"default": "auto",
 									"description": "Cost calculation mode.",
 									"enum": ["auto", "calculate", "display"],
 									"markdownDescription": "Cost calculation mode.",
 									"type": "string"
 								},
 								"noColor": {
+									"default": false,
 									"description": "Disable colored output.",
 									"markdownDescription": "Disable colored output.",
 									"type": "boolean"
 								},
 								"noCost": {
+									"default": false,
 									"description": "Hide cost information in table and JSON output.",
 									"markdownDescription": "Hide cost information in table and JSON output.",
 									"type": "boolean"
 								},
 								"noOffline": {
+									"default": false,
 									"description": "Disable cached pricing data where supported.",
 									"markdownDescription": "Disable cached pricing data where supported.",
 									"type": "boolean"
 								},
 								"offline": {
+									"default": false,
 									"description": "Use cached pricing data where supported.",
 									"markdownDescription": "Use cached pricing data where supported.",
 									"type": "boolean"
 								},
 								"order": {
+									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -6203,6 +6353,7 @@
 									"type": "string"
 								},
 								"singleThread": {
+									"default": false,
 									"description": "Disable parallel file processing.",
 									"markdownDescription": "Disable parallel file processing.",
 									"type": "boolean"
@@ -6377,31 +6528,37 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
+									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
 								},
 								"breakdown": {
+									"default": false,
 									"description": "Show per-model cost breakdown.",
 									"markdownDescription": "Show per-model cost breakdown.",
 									"type": "boolean"
 								},
 								"color": {
+									"default": false,
 									"description": "Enable colored output.",
 									"markdownDescription": "Enable colored output.",
 									"type": "boolean"
 								},
 								"compact": {
+									"default": false,
 									"description": "Force compact table layout for narrow terminals.",
 									"markdownDescription": "Force compact table layout for narrow terminals.",
 									"type": "boolean"
 								},
 								"debug": {
+									"default": false,
 									"description": "Show pricing mismatch information for debugging.",
 									"markdownDescription": "Show pricing mismatch information for debugging.",
 									"type": "boolean"
 								},
 								"debugSamples": {
+									"default": 5,
 									"description": "Number of sample discrepancies to show in debug output.",
 									"format": "uint",
 									"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -6419,37 +6576,44 @@
 									"type": "string"
 								},
 								"json": {
+									"default": false,
 									"description": "Output in JSON format.",
 									"markdownDescription": "Output in JSON format.",
 									"type": "boolean"
 								},
 								"mode": {
+									"default": "auto",
 									"description": "Cost calculation mode.",
 									"enum": ["auto", "calculate", "display"],
 									"markdownDescription": "Cost calculation mode.",
 									"type": "string"
 								},
 								"noColor": {
+									"default": false,
 									"description": "Disable colored output.",
 									"markdownDescription": "Disable colored output.",
 									"type": "boolean"
 								},
 								"noCost": {
+									"default": false,
 									"description": "Hide cost information in table and JSON output.",
 									"markdownDescription": "Hide cost information in table and JSON output.",
 									"type": "boolean"
 								},
 								"noOffline": {
+									"default": false,
 									"description": "Disable cached pricing data where supported.",
 									"markdownDescription": "Disable cached pricing data where supported.",
 									"type": "boolean"
 								},
 								"offline": {
+									"default": false,
 									"description": "Use cached pricing data where supported.",
 									"markdownDescription": "Use cached pricing data where supported.",
 									"type": "boolean"
 								},
 								"order": {
+									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -6531,6 +6695,7 @@
 									"type": "string"
 								},
 								"singleThread": {
+									"default": false,
 									"description": "Disable parallel file processing.",
 									"markdownDescription": "Disable parallel file processing.",
 									"type": "boolean"
@@ -7345,31 +7510,37 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
+									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
 								},
 								"breakdown": {
+									"default": false,
 									"description": "Show per-model cost breakdown.",
 									"markdownDescription": "Show per-model cost breakdown.",
 									"type": "boolean"
 								},
 								"color": {
+									"default": false,
 									"description": "Enable colored output.",
 									"markdownDescription": "Enable colored output.",
 									"type": "boolean"
 								},
 								"compact": {
+									"default": false,
 									"description": "Force compact table layout for narrow terminals.",
 									"markdownDescription": "Force compact table layout for narrow terminals.",
 									"type": "boolean"
 								},
 								"debug": {
+									"default": false,
 									"description": "Show pricing mismatch information for debugging.",
 									"markdownDescription": "Show pricing mismatch information for debugging.",
 									"type": "boolean"
 								},
 								"debugSamples": {
+									"default": 5,
 									"description": "Number of sample discrepancies to show in debug output.",
 									"format": "uint",
 									"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -7382,37 +7553,44 @@
 									"type": "string"
 								},
 								"json": {
+									"default": false,
 									"description": "Output in JSON format.",
 									"markdownDescription": "Output in JSON format.",
 									"type": "boolean"
 								},
 								"mode": {
+									"default": "auto",
 									"description": "Cost calculation mode.",
 									"enum": ["auto", "calculate", "display"],
 									"markdownDescription": "Cost calculation mode.",
 									"type": "string"
 								},
 								"noColor": {
+									"default": false,
 									"description": "Disable colored output.",
 									"markdownDescription": "Disable colored output.",
 									"type": "boolean"
 								},
 								"noCost": {
+									"default": false,
 									"description": "Hide cost information in table and JSON output.",
 									"markdownDescription": "Hide cost information in table and JSON output.",
 									"type": "boolean"
 								},
 								"noOffline": {
+									"default": false,
 									"description": "Disable cached pricing data where supported.",
 									"markdownDescription": "Disable cached pricing data where supported.",
 									"type": "boolean"
 								},
 								"offline": {
+									"default": false,
 									"description": "Use cached pricing data where supported.",
 									"markdownDescription": "Use cached pricing data where supported.",
 									"type": "boolean"
 								},
 								"order": {
+									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -7489,6 +7667,7 @@
 									"type": "string"
 								},
 								"singleThread": {
+									"default": false,
 									"description": "Disable parallel file processing.",
 									"markdownDescription": "Disable parallel file processing.",
 									"type": "boolean"
@@ -8354,7 +8533,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -8432,6 +8610,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -8541,13 +8720,11 @@
 							"type": "boolean"
 						},
 						"offline": {
-							"default": false,
 							"description": "Use cached pricing data where supported.",
 							"markdownDescription": "Use cached pricing data where supported.",
 							"type": "boolean"
 						},
 						"order": {
-							"default": "asc",
 							"description": "Sort order.",
 							"enum": ["desc", "asc"],
 							"markdownDescription": "Sort order.",
@@ -9462,7 +9639,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -9540,6 +9716,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -10375,7 +10552,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -10453,6 +10629,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -11288,7 +11465,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -11366,6 +11542,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -12201,7 +12378,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -12279,6 +12455,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -13114,7 +13291,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -13192,6 +13368,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -14027,7 +14204,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -14105,6 +14281,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -14940,7 +15117,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -15018,6 +15194,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -15853,7 +16030,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -15931,6 +16107,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -15972,31 +16149,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -16009,32 +16192,38 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
@@ -16045,6 +16234,7 @@
 											"type": "string"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -16116,6 +16306,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -16137,31 +16328,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -16174,32 +16371,38 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
@@ -16210,6 +16413,7 @@
 											"type": "string"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -16281,6 +16485,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -16302,31 +16507,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -16339,32 +16550,38 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
@@ -16447,6 +16664,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -16468,31 +16686,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -16505,32 +16729,38 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
@@ -16541,6 +16771,7 @@
 											"type": "string"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -16612,6 +16843,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -16651,31 +16883,37 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
+									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
 								},
 								"breakdown": {
+									"default": false,
 									"description": "Show per-model cost breakdown.",
 									"markdownDescription": "Show per-model cost breakdown.",
 									"type": "boolean"
 								},
 								"color": {
+									"default": false,
 									"description": "Enable colored output.",
 									"markdownDescription": "Enable colored output.",
 									"type": "boolean"
 								},
 								"compact": {
+									"default": false,
 									"description": "Force compact table layout for narrow terminals.",
 									"markdownDescription": "Force compact table layout for narrow terminals.",
 									"type": "boolean"
 								},
 								"debug": {
+									"default": false,
 									"description": "Show pricing mismatch information for debugging.",
 									"markdownDescription": "Show pricing mismatch information for debugging.",
 									"type": "boolean"
 								},
 								"debugSamples": {
+									"default": 5,
 									"description": "Number of sample discrepancies to show in debug output.",
 									"format": "uint",
 									"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -16688,32 +16926,38 @@
 									"type": "string"
 								},
 								"json": {
+									"default": false,
 									"description": "Output in JSON format.",
 									"markdownDescription": "Output in JSON format.",
 									"type": "boolean"
 								},
 								"mode": {
+									"default": "auto",
 									"description": "Cost calculation mode.",
 									"enum": ["auto", "calculate", "display"],
 									"markdownDescription": "Cost calculation mode.",
 									"type": "string"
 								},
 								"noColor": {
+									"default": false,
 									"description": "Disable colored output.",
 									"markdownDescription": "Disable colored output.",
 									"type": "boolean"
 								},
 								"noCost": {
+									"default": false,
 									"description": "Hide cost information in table and JSON output.",
 									"markdownDescription": "Hide cost information in table and JSON output.",
 									"type": "boolean"
 								},
 								"noOffline": {
+									"default": false,
 									"description": "Disable cached pricing data where supported.",
 									"markdownDescription": "Disable cached pricing data where supported.",
 									"type": "boolean"
 								},
 								"offline": {
+									"default": false,
 									"description": "Use cached pricing data where supported.",
 									"markdownDescription": "Use cached pricing data where supported.",
 									"type": "boolean"
@@ -16795,11 +17039,13 @@
 									"type": "string"
 								},
 								"singleThread": {
+									"default": false,
 									"description": "Disable parallel file processing.",
 									"markdownDescription": "Disable parallel file processing.",
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -17635,7 +17881,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -17713,6 +17958,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -17754,31 +18000,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -17791,37 +18043,44 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -17903,6 +18162,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -17924,31 +18184,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -17961,37 +18227,44 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -18073,6 +18346,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -18094,31 +18368,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -18131,32 +18411,38 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
@@ -18244,6 +18530,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -18265,31 +18552,37 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
+											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
 										},
 										"breakdown": {
+											"default": false,
 											"description": "Show per-model cost breakdown.",
 											"markdownDescription": "Show per-model cost breakdown.",
 											"type": "boolean"
 										},
 										"color": {
+											"default": false,
 											"description": "Enable colored output.",
 											"markdownDescription": "Enable colored output.",
 											"type": "boolean"
 										},
 										"compact": {
+											"default": false,
 											"description": "Force compact table layout for narrow terminals.",
 											"markdownDescription": "Force compact table layout for narrow terminals.",
 											"type": "boolean"
 										},
 										"debug": {
+											"default": false,
 											"description": "Show pricing mismatch information for debugging.",
 											"markdownDescription": "Show pricing mismatch information for debugging.",
 											"type": "boolean"
 										},
 										"debugSamples": {
+											"default": 5,
 											"description": "Number of sample discrepancies to show in debug output.",
 											"format": "uint",
 											"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -18302,37 +18595,44 @@
 											"type": "string"
 										},
 										"json": {
+											"default": false,
 											"description": "Output in JSON format.",
 											"markdownDescription": "Output in JSON format.",
 											"type": "boolean"
 										},
 										"mode": {
+											"default": "auto",
 											"description": "Cost calculation mode.",
 											"enum": ["auto", "calculate", "display"],
 											"markdownDescription": "Cost calculation mode.",
 											"type": "string"
 										},
 										"noColor": {
+											"default": false,
 											"description": "Disable colored output.",
 											"markdownDescription": "Disable colored output.",
 											"type": "boolean"
 										},
 										"noCost": {
+											"default": false,
 											"description": "Hide cost information in table and JSON output.",
 											"markdownDescription": "Hide cost information in table and JSON output.",
 											"type": "boolean"
 										},
 										"noOffline": {
+											"default": false,
 											"description": "Disable cached pricing data where supported.",
 											"markdownDescription": "Disable cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"offline": {
+											"default": false,
 											"description": "Use cached pricing data where supported.",
 											"markdownDescription": "Use cached pricing data where supported.",
 											"type": "boolean"
 										},
 										"order": {
+											"default": "asc",
 											"description": "Sort order.",
 											"enum": ["desc", "asc"],
 											"markdownDescription": "Sort order.",
@@ -18414,6 +18714,7 @@
 											"type": "string"
 										},
 										"singleThread": {
+											"default": false,
 											"description": "Disable parallel file processing.",
 											"markdownDescription": "Disable parallel file processing.",
 											"type": "boolean"
@@ -18453,31 +18754,37 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
+									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
 								},
 								"breakdown": {
+									"default": false,
 									"description": "Show per-model cost breakdown.",
 									"markdownDescription": "Show per-model cost breakdown.",
 									"type": "boolean"
 								},
 								"color": {
+									"default": false,
 									"description": "Enable colored output.",
 									"markdownDescription": "Enable colored output.",
 									"type": "boolean"
 								},
 								"compact": {
+									"default": false,
 									"description": "Force compact table layout for narrow terminals.",
 									"markdownDescription": "Force compact table layout for narrow terminals.",
 									"type": "boolean"
 								},
 								"debug": {
+									"default": false,
 									"description": "Show pricing mismatch information for debugging.",
 									"markdownDescription": "Show pricing mismatch information for debugging.",
 									"type": "boolean"
 								},
 								"debugSamples": {
+									"default": 5,
 									"description": "Number of sample discrepancies to show in debug output.",
 									"format": "uint",
 									"markdownDescription": "Number of sample discrepancies to show in debug output.",
@@ -18490,32 +18797,38 @@
 									"type": "string"
 								},
 								"json": {
+									"default": false,
 									"description": "Output in JSON format.",
 									"markdownDescription": "Output in JSON format.",
 									"type": "boolean"
 								},
 								"mode": {
+									"default": "auto",
 									"description": "Cost calculation mode.",
 									"enum": ["auto", "calculate", "display"],
 									"markdownDescription": "Cost calculation mode.",
 									"type": "string"
 								},
 								"noColor": {
+									"default": false,
 									"description": "Disable colored output.",
 									"markdownDescription": "Disable colored output.",
 									"type": "boolean"
 								},
 								"noCost": {
+									"default": false,
 									"description": "Hide cost information in table and JSON output.",
 									"markdownDescription": "Hide cost information in table and JSON output.",
 									"type": "boolean"
 								},
 								"noOffline": {
+									"default": false,
 									"description": "Disable cached pricing data where supported.",
 									"markdownDescription": "Disable cached pricing data where supported.",
 									"type": "boolean"
 								},
 								"offline": {
+									"default": false,
 									"description": "Use cached pricing data where supported.",
 									"markdownDescription": "Use cached pricing data where supported.",
 									"type": "boolean"
@@ -18602,11 +18915,13 @@
 									"type": "string"
 								},
 								"singleThread": {
+									"default": false,
 									"description": "Disable parallel file processing.",
 									"markdownDescription": "Disable parallel file processing.",
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -19465,7 +19780,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -19543,6 +19857,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
@@ -20378,7 +20693,6 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
 									"description": "Sort order.",
 									"enum": ["desc", "asc"],
 									"markdownDescription": "Sort order.",
@@ -20456,6 +20770,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
+									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",

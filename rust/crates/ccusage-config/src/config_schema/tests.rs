@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use ccusage_cli::{AgentReportKind, SharedArgs, SortOrder};
 use schemars::r#gen::SchemaSettings;
 use serde_json::{Map, Value, json};
 
@@ -490,10 +491,6 @@ fn generated_schema_exposes_cli_defaults() {
         Some(&json!(5))
     );
     assert_eq!(
-        property_default(&schema, &["defaults", "order"]),
-        Some(&json!("asc"))
-    );
-    assert_eq!(
         property_default(&schema, &["commands", "weekly", "startOfWeek"]),
         Some(&json!("monday"))
     );
@@ -520,6 +517,76 @@ fn generated_schema_exposes_cli_defaults() {
     assert_eq!(
         property_default(&schema, &["codex", "defaults", "speed"]),
         Some(&json!("auto"))
+    );
+}
+
+#[test]
+fn every_agent_report_section_exposes_the_runtime_defaults() {
+    let schema = generated_schema();
+
+    for agent in ccusage_cli::AGENTS {
+        for report in AgentReportKind::ALL {
+            let path = [agent.name, "commands", report.name()];
+            let order = SortOrder::for_report(report, SharedArgs::with_defaults().order);
+            assert_eq!(
+                property_default(&schema, &[&path[..], &["order"]].concat()),
+                Some(&serde_json::to_value(order).unwrap()),
+                "{path:?}"
+            );
+            for (option, default) in [("json", json!(false)), ("mode", json!("auto"))] {
+                assert_eq!(
+                    property_default(&schema, &[&path[..], &[option]].concat()),
+                    Some(&default),
+                    "{path:?} {option}"
+                );
+            }
+        }
+        assert_eq!(
+            property_default(&schema, &[agent.name, "commands", "weekly", "startOfWeek"]),
+            Some(&json!(if agent.name == "claude" {
+                "sunday"
+            } else {
+                "monday"
+            })),
+            "{}",
+            agent.name
+        );
+    }
+}
+
+#[test]
+fn defaults_sections_expose_only_defaults_every_command_shares() {
+    let schema = generated_schema();
+
+    for path in [
+        &["defaults"][..],
+        &["claude", "defaults"],
+        &["codex", "defaults"],
+    ] {
+        assert_eq!(
+            property_default(&schema, &[path, &["json"]].concat()),
+            Some(&json!(false)),
+            "{path:?}"
+        );
+        for option in ["order", "offline"] {
+            assert_eq!(
+                property_default(&schema, &[path, &[option]].concat()),
+                None,
+                "{path:?} {option}"
+            );
+        }
+    }
+    assert_eq!(
+        property_default(&schema, &["defaults", "startOfWeek"]),
+        None
+    );
+    assert_eq!(
+        property_default(&schema, &["claude", "defaults", "startOfWeek"]),
+        Some(&json!("sunday"))
+    );
+    assert_eq!(
+        property_default(&schema, &["pi", "defaults", "offline"]),
+        Some(&json!(false))
     );
 }
 
