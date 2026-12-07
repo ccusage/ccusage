@@ -5,6 +5,8 @@ use ccusage_cli::{
     DATE_BOUND_FORMATS, DateBound, ReportTimezone, SortOrder, VisualBurnRate, WeekDay,
 };
 
+use serde::de::{self, DeserializeOwned, IntoDeserializer};
+
 use crate::arg_parser::ArgParser;
 
 pub(super) fn parse_date_bound(flag: &str, value: &str) -> Result<DateBound, String> {
@@ -112,20 +114,11 @@ pub(super) fn resolve_timezone(
 }
 
 pub(super) fn parse_cost_mode(value: &str) -> Result<CostMode, String> {
-    match value {
-        "auto" => Ok(CostMode::Auto),
-        "calculate" => Ok(CostMode::Calculate),
-        "display" => Ok(CostMode::Display),
-        _ => Err(format!("Invalid cost mode '{value}'")),
-    }
+    parse_choice(value, "cost mode")
 }
 
 pub(super) fn parse_sort_order(value: &str) -> Result<SortOrder, String> {
-    match value {
-        "asc" => Ok(SortOrder::Asc),
-        "desc" => Ok(SortOrder::Desc),
-        _ => Err(format!("Invalid sort order '{value}'")),
-    }
+    parse_choice(value, "sort order")
 }
 
 pub(super) fn parse_report_sections(value: &str) -> Result<Vec<AgentReportKind>, String> {
@@ -153,44 +146,89 @@ pub(super) fn parse_report_sections(value: &str) -> Result<Vec<AgentReportKind>,
 }
 
 pub(super) fn parse_week_day(value: &str) -> Result<WeekDay, String> {
-    match value {
-        "sunday" => Ok(WeekDay::Sunday),
-        "monday" => Ok(WeekDay::Monday),
-        "tuesday" => Ok(WeekDay::Tuesday),
-        "wednesday" => Ok(WeekDay::Wednesday),
-        "thursday" => Ok(WeekDay::Thursday),
-        "friday" => Ok(WeekDay::Friday),
-        "saturday" => Ok(WeekDay::Saturday),
-        _ => Err(format!("Invalid week day '{value}'")),
-    }
+    parse_choice(value, "week day")
 }
 
 pub(super) fn parse_codex_speed(value: &str) -> Result<CodexSpeed, String> {
-    match value {
-        "auto" => Ok(CodexSpeed::Auto),
-        "standard" => Ok(CodexSpeed::Standard),
-        "fast" => Ok(CodexSpeed::Fast),
-        "flex" => Ok(CodexSpeed::Flex),
-        _ => Err(format!("Invalid speed option '{value}'")),
-    }
+    parse_choice(value, "speed option")
 }
 
 pub(super) fn parse_visual_burn_rate(value: &str) -> Result<VisualBurnRate, String> {
-    match value {
-        "off" => Ok(VisualBurnRate::Off),
-        "emoji" => Ok(VisualBurnRate::Emoji),
-        "text" => Ok(VisualBurnRate::Text),
-        "emoji-text" => Ok(VisualBurnRate::EmojiText),
-        _ => Err(format!("Invalid visual burn rate '{value}'")),
-    }
+    parse_choice(value, "visual burn rate")
 }
 
 pub(super) fn parse_cost_source(value: &str) -> Result<CostSource, String> {
-    match value {
-        "auto" => Ok(CostSource::Auto),
-        "ccusage" => Ok(CostSource::Ccusage),
-        "cc" => Ok(CostSource::Cc),
-        "both" => Ok(CostSource::Both),
-        _ => Err(format!("Invalid cost source '{value}'")),
+    parse_choice(value, "cost source")
+}
+
+fn parse_choice<T: DeserializeOwned>(value: &str, label: &str) -> Result<T, String> {
+    T::deserialize(value.into_deserializer())
+        .map_err(|_: de::value::Error| format!("Invalid {label} '{value}'"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_every_cli_choice_spelling() {
+        for (value, mode) in [
+            ("auto", CostMode::Auto),
+            ("calculate", CostMode::Calculate),
+            ("display", CostMode::Display),
+        ] {
+            assert_eq!(parse_cost_mode(value), Ok(mode));
+        }
+        for (value, order) in [("asc", SortOrder::Asc), ("desc", SortOrder::Desc)] {
+            assert_eq!(parse_sort_order(value), Ok(order));
+        }
+        for (value, day) in [
+            ("sunday", WeekDay::Sunday),
+            ("monday", WeekDay::Monday),
+            ("tuesday", WeekDay::Tuesday),
+            ("wednesday", WeekDay::Wednesday),
+            ("thursday", WeekDay::Thursday),
+            ("friday", WeekDay::Friday),
+            ("saturday", WeekDay::Saturday),
+        ] {
+            assert_eq!(parse_week_day(value), Ok(day));
+        }
+        for (value, speed) in [
+            ("auto", CodexSpeed::Auto),
+            ("standard", CodexSpeed::Standard),
+            ("fast", CodexSpeed::Fast),
+            ("flex", CodexSpeed::Flex),
+        ] {
+            assert_eq!(parse_codex_speed(value), Ok(speed));
+        }
+        for (value, rate) in [
+            ("off", VisualBurnRate::Off),
+            ("emoji", VisualBurnRate::Emoji),
+            ("text", VisualBurnRate::Text),
+            ("emoji-text", VisualBurnRate::EmojiText),
+        ] {
+            assert_eq!(parse_visual_burn_rate(value), Ok(rate));
+        }
+        for (value, source) in [
+            ("auto", CostSource::Auto),
+            ("ccusage", CostSource::Ccusage),
+            ("cc", CostSource::Cc),
+            ("both", CostSource::Both),
+        ] {
+            assert_eq!(parse_cost_source(value), Ok(source));
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_or_differently_cased_choices() {
+        assert_eq!(
+            parse_visual_burn_rate("emoji_text"),
+            Err("Invalid visual burn rate 'emoji_text'".to_owned())
+        );
+        assert_eq!(
+            parse_week_day("Monday"),
+            Err("Invalid week day 'Monday'".to_owned())
+        );
+        assert_eq!(parse_cost_mode(""), Err("Invalid cost mode ''".to_owned()));
     }
 }
