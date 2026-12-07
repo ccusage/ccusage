@@ -467,6 +467,7 @@ dependencies = [
  "ccusage-environment",
  "ccusage-test-support",
  "insta",
+ "serde",
  "serde_json",
 ]
 
