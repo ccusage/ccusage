@@ -441,12 +441,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "type": "boolean"
       },
       "order": {
-        "description": "Sort order.",
+        "description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "enum": [
           "desc",
           "asc"
         ],
-        "markdownDescription": "Sort order.",
+        "markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "type": "string"
       },
       "pricingOverrides": {
@@ -648,12 +648,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "type": "boolean"
       },
       "order": {
-        "description": "Sort order.",
+        "description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "enum": [
           "desc",
           "asc"
         ],
-        "markdownDescription": "Sort order.",
+        "markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "type": "string"
       },
       "pricingOverrides": {
@@ -846,12 +846,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "type": "boolean"
       },
       "order": {
-        "description": "Sort order.",
+        "description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "enum": [
           "desc",
           "asc"
         ],
-        "markdownDescription": "Sort order.",
+        "markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "type": "string"
       },
       "pricingOverrides": {
@@ -1045,12 +1045,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "type": "string"
       },
       "order": {
-        "description": "Sort order.",
+        "description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "enum": [
           "desc",
           "asc"
         ],
-        "markdownDescription": "Sort order.",
+        "markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "type": "string"
       },
       "pricingOverrides": {
@@ -1434,12 +1434,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "type": "boolean"
       },
       "order": {
-        "description": "Sort order.",
+        "description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "enum": [
           "desc",
           "asc"
         ],
-        "markdownDescription": "Sort order.",
+        "markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "type": "string"
       },
       "piAgentDir": {
@@ -1859,12 +1859,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "type": "boolean"
       },
       "order": {
-        "description": "Sort order.",
+        "description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "enum": [
           "desc",
           "asc"
         ],
-        "markdownDescription": "Sort order.",
+        "markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
         "type": "string"
       },
       "pricingOverrides": {

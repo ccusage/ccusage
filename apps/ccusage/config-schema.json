@@ -813,9 +813,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -1721,9 +1721,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -3067,9 +3067,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -4027,9 +4027,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -4935,9 +4935,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -5976,9 +5976,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -8486,9 +8486,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -8677,9 +8677,9 @@
 							"type": "boolean"
 						},
 						"order": {
-							"description": "Sort order.",
+							"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 							"enum": ["desc", "asc"],
-							"markdownDescription": "Sort order.",
+							"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 							"type": "string"
 						},
 						"pricingOverrides": {
@@ -9586,9 +9586,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -10494,9 +10494,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -11402,9 +11402,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -12310,9 +12310,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -13218,9 +13218,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -14126,9 +14126,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -15034,9 +15034,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -15942,9 +15942,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -16875,9 +16875,9 @@
 									"type": "string"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -17783,9 +17783,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -18731,9 +18731,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"piAgentDir": {
@@ -19672,9 +19672,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -20580,9 +20580,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"description": "Sort order.",
+									"description": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.",
 									"type": "string"
 								},
 								"pricingOverrides": {

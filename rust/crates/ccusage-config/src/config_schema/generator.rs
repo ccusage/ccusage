@@ -200,11 +200,9 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
         } else {
             with_options(option_section(options), &weekly)
         };
-        agent_schemas.push((
-            agent,
-            with_agreed_defaults(defaults, commands.values()),
-            commands,
-        ));
+        let mut defaults = with_agreed_defaults(defaults, commands.values());
+        defaults["properties"]["order"]["description"] = json!(SPLIT_ORDER_DEFAULTS);
+        agent_schemas.push((agent, defaults, commands));
     }
     let split_week_start = json!(format!(
         "First day of week for weekly grouping. Defaults to `{}` for `ccusage claude weekly` and `{}` for every other weekly report.",
@@ -222,6 +220,7 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
             .flat_map(Map::values),
     );
     root_defaults["properties"]["startOfWeek"]["description"] = split_week_start.clone();
+    root_defaults["properties"]["order"]["description"] = json!(SPLIT_ORDER_DEFAULTS);
     let report_names = AgentReportKind::ALL.map(AgentReportKind::name);
     let root_commands = root_commands
         .iter()
@@ -365,6 +364,8 @@ fn set_defaults(options: &mut Map<String, Value>, defaults: &[(&str, Value)]) {
         options[*key]["default"] = default.clone();
     }
 }
+
+const SPLIT_ORDER_DEFAULTS: &str = "Sort order. Defaults to `desc` (highest cost first) for session lists and `asc` (oldest first) for every other report.";
 
 fn with_agreed_defaults<'a>(
     mut section: Value,
