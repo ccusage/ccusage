@@ -36,6 +36,21 @@ affect rendering — before believing a speedup.
 - Parallelism only when it improves end-to-end time on real fixture shapes.
 - Binary size when adding a dependency or feature (`rust-binary-size` skill).
 
+## Spans, Allocations And I/O Counters
+
+Build with the `profiling` feature and set `CCUSAGE_PROFILE` to a report path
+to get per-span time, allocation counts and bytes, and file I/O counters as JSON:
+
+```sh
+direnv exec . cargo build --manifest-path rust/Cargo.toml --release -p ccusage --features profiling
+CCUSAGE_PROFILE=profile.json rust/target/release/ccusage claude daily --offline --single-thread
+```
+
+Allocation counts are process-wide, so pass `--single-thread` when attributing
+them to spans. A standard build ignores `CCUSAGE_PROFILE`. A profiling build
+pays allocator counting even when the variable is unset, so never use it as a
+timing baseline.
+
 ## Comparing Refs And Reproducing The CI Comment
 
 `just bench-history <ref|binary>...` builds each ref in release mode, runs every
