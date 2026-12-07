@@ -7632,7 +7632,7 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
-									"description": "First day of week for weekly grouping.",
+									"description": "First day of week for weekly grouping. Defaults to `sunday` for `ccusage claude weekly` and `monday` for every other weekly report.",
 									"enum": [
 										"sunday",
 										"monday",
@@ -7642,7 +7642,7 @@
 										"friday",
 										"saturday"
 									],
-									"markdownDescription": "First day of week for weekly grouping.",
+									"markdownDescription": "First day of week for weekly grouping. Defaults to `sunday` for `ccusage claude weekly` and `monday` for every other weekly report.",
 									"type": "string"
 								},
 								"timezone": {
@@ -8759,7 +8759,7 @@
 							"type": "boolean"
 						},
 						"startOfWeek": {
-							"description": "First day of week for weekly grouping.",
+							"description": "First day of week for weekly grouping. Defaults to `sunday` for `ccusage claude weekly` and `monday` for every other weekly report.",
 							"enum": [
 								"sunday",
 								"monday",
@@ -8769,7 +8769,7 @@
 								"friday",
 								"saturday"
 							],
-							"markdownDescription": "First day of week for weekly grouping.",
+							"markdownDescription": "First day of week for weekly grouping. Defaults to `sunday` for `ccusage claude weekly` and `monday` for every other weekly report.",
 							"type": "string"
 						},
 						"timezone": {

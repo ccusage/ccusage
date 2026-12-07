@@ -206,12 +206,22 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
             commands,
         ));
     }
-    let root_defaults = with_agreed_defaults(
+    let split_week_start = json!(format!(
+        "First day of week for weekly grouping. Defaults to `{}` for `ccusage claude weekly` and `{}` for every other weekly report.",
+        serde_json::to_value(WeekDay::CLAUDE_WEEK_START)?
+            .as_str()
+            .expect("week day serializes as a string"),
+        serde_json::to_value(WeekDay::DEFAULT_WEEK_START)?
+            .as_str()
+            .expect("week day serializes as a string"),
+    ));
+    let mut root_defaults = with_agreed_defaults(
         with_options(option_section(claude_options), &weekly),
         std::iter::once(&root_commands)
             .chain(agent_schemas.iter().map(|(_, _, commands)| commands))
             .flat_map(Map::values),
     );
+    root_defaults["properties"]["startOfWeek"]["description"] = split_week_start.clone();
     let report_names = AgentReportKind::ALL.map(AgentReportKind::name);
     let root_commands = root_commands
         .iter()
@@ -227,6 +237,9 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
                     .chain(agent_schemas.iter().map(|(_, _, commands)| commands))
                     .flat_map(|commands| covered.iter().filter_map(|name| commands.get(*name))),
             );
+            if name == AgentReportKind::Weekly.name() {
+                section["properties"]["startOfWeek"]["description"] = split_week_start.clone();
+            }
             if covered.len() > 1 {
                 section["properties"]["order"]["description"] = json!(
                     "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections."
