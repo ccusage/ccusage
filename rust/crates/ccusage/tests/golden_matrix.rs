@@ -422,6 +422,65 @@ fn codex_daily_and_session_count_fork_requests_and_archived_copies_alike() {
 }
 
 #[test]
+fn antigravity_prices_gemini_4_hydrogen_tiered_ids_at_the_base_rate() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let seeded = golden::antigravity::seed_hydrogen_tiered(root);
+    for (kind, rows) in [
+        ("daily", "daily"),
+        ("weekly", "weekly"),
+        ("monthly", "monthly"),
+        ("session", "sessions"),
+    ] {
+        let case = Case::new(kind, "", &["antigravity", kind, "--offline", "--json"]);
+        let output = run_case(root, &seeded, &case);
+        assert_eq!(output.exit, "0", "{kind}: {}", output.stderr);
+        assert!(
+            !output.stderr.contains("Missing pricing"),
+            "{kind}: {}",
+            output.stderr
+        );
+        let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        let rows = report[rows].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{kind}");
+        let breakdowns = rows[0]["modelBreakdowns"].as_array().unwrap();
+        let mut models: Vec<_> = breakdowns
+            .iter()
+            .map(|breakdown| {
+                assert!(
+                    breakdown.get("missingPricing").is_none(),
+                    "{kind}: {breakdown}"
+                );
+                assert!(
+                    (breakdown["cost"].as_f64().unwrap() - 0.003).abs() < 1e-12,
+                    "{kind}: {breakdown}"
+                );
+                breakdown["modelName"].as_str().unwrap()
+            })
+            .collect();
+        models.sort_unstable();
+        assert_eq!(
+            models,
+            [
+                "gemini-4-hydrogen-tiered-high",
+                "gemini-4-hydrogen-tiered-xhigh"
+            ],
+            "{kind}"
+        );
+        golden::assert_case(
+            "antigravity",
+            root,
+            &seeded,
+            &Case::new(
+                kind,
+                "hydrogen_tiered_table",
+                &["antigravity", kind, "--offline"],
+            ),
+        );
+    }
+}
+
+#[test]
 fn pi_explicit_stores_keep_a_project_named_sessions_and_agent_dirs_read_their_store() {
     let fixture = Fixture::new();
     let root = fixture.root();

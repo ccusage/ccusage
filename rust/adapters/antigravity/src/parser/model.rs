@@ -161,8 +161,9 @@ pub(super) fn price_antigravity(
         MatchKind::Fuzzy
     };
     // NOTE(2026-11-20, #2236): The resolver treats `-thinking` as price-neutral only for the families in `FAMILY_PRICE_NEUTRAL_SUFFIX_WORDS` (`ccusage-core`). A `gpt-…` or passed-through id keeps the suffix, so its base id needs a fallback. The stripped base is therefore tried only after every candidate that names the full id.
-    let thinking_base = model
+    let base_fallback = model
         .strip_suffix("-thinking")
+        .or_else(|| gemini_hydrogen_tiered_base(model))
         .into_iter()
         .flat_map(|base| model_candidates(base, provider))
         .map(|name| (name, MatchKind::Fallback));
@@ -173,7 +174,7 @@ pub(super) fn price_antigravity(
             let extra = (exact && alias != name).then_some((alias, MatchKind::Exact));
             std::iter::once((name, kind)).chain(extra)
         })
-        .chain(thinking_base)
+        .chain(base_fallback)
         .collect();
     let candidates: Vec<_> = logged_model
         .map(|name| (name, MatchKind::Exact))
@@ -214,6 +215,16 @@ fn gemini_flash_pricing_alias(model: &str) -> Option<&'static str> {
     GEMINI_FLASH_EFFORT_FAMILIES
         .into_iter()
         .find(|candidate| *candidate == family)
+}
+
+const GEMINI_HYDROGEN_TIERED_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+
+// NOTE(2026-12-07, #2680): Google's pricing page (https://aistudio.google.com/docs/pricing#gemini-4-hydrogen) lists a single Gemini 4 Hydrogen rate and no tiered variant. So a `gemini-4-hydrogen-tiered-<effort>` id that no catalogue row names bills at the base rate as an estimate.
+fn gemini_hydrogen_tiered_base(model: &str) -> Option<&'static str> {
+    let effort = model.strip_prefix("gemini-4-hydrogen-tiered-")?;
+    GEMINI_HYDROGEN_TIERED_EFFORTS
+        .contains(&effort)
+        .then_some("gemini-4-hydrogen")
 }
 
 fn gemini_flash_effort_variant(display_name: &str) -> Option<String> {

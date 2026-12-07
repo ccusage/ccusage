@@ -483,6 +483,75 @@ fn a_gpt_thinking_id_prices_at_the_stripped_base_rate() {
 }
 
 #[test]
+fn gemini_4_hydrogen_tiered_ids_price_at_the_base_rate() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = ccusage_core::PricingMap::default();
+    pricing.load_json(
+        r#"{
+            "gemini-4-hydrogen": {"input_cost_per_token": 1, "output_cost_per_token": 1}
+        }"#,
+    );
+    let price = |model| {
+        price_antigravity(
+            model,
+            None,
+            Some(API_PROVIDER_GOOGLE_GEMINI),
+            TokenUsageRaw {
+                input_tokens: 1,
+                ..TokenUsageRaw::default()
+            },
+            TimestampMs::UNIX_EPOCH,
+            ccusage_core::cost::PriceTable::Calculate(&pricing),
+        )
+    };
+
+    for model in [
+        "gemini-4-hydrogen-tiered-high",
+        "gemini-4-hydrogen-tiered-xhigh",
+    ] {
+        let (cost, missing, _) = price(model);
+        assert_eq!(cost, 1.0, "{model}");
+        assert!(missing.is_none(), "{model}");
+    }
+    for model in [
+        "gemini-4-hydrogen-tiered-turbo",
+        "gemini-4-hydrogen-tiered",
+        "gemini-4-hydrogen-pro",
+    ] {
+        let (cost, missing, _) = price(model);
+        assert_eq!(cost, 0.0, "{model}");
+        assert_eq!(missing.as_deref(), Some(model));
+    }
+}
+
+#[test]
+fn a_row_for_the_tiered_hydrogen_id_precedes_the_base_rate() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = ccusage_core::PricingMap::default();
+    pricing.load_json(
+        r#"{
+            "gemini-4-hydrogen": {"input_cost_per_token": 1, "output_cost_per_token": 1},
+            "gemini-4-hydrogen-tiered-high": {"input_cost_per_token": 2, "output_cost_per_token": 2}
+        }"#,
+    );
+
+    let (cost, missing, _) = price_antigravity(
+        "gemini-4-hydrogen-tiered-high",
+        None,
+        None,
+        TokenUsageRaw {
+            input_tokens: 1,
+            ..TokenUsageRaw::default()
+        },
+        TimestampMs::UNIX_EPOCH,
+        ccusage_core::cost::PriceTable::Calculate(&pricing),
+    );
+
+    assert_eq!(cost, 2.0);
+    assert!(missing.is_none());
+}
+
+#[test]
 fn a_row_for_the_thinking_id_precedes_the_stripped_fallback() {
     ccusage_test_support::install_pricing_snapshots();
     let mut pricing = ccusage_core::PricingMap::default();
