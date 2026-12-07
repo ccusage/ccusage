@@ -1,5 +1,5 @@
 #!/usr/bin/env nix
-#! nix shell --inputs-from .. nixpkgs#nushell --command nu
+#! nix shell --inputs-from .. nixpkgs#nushell --command nu --no-config-file
 
 # Checks every workspace crate except ccusage-zstd, for all features and targets, with unsafe_code forbidden on the rustc command line.
 def main [manifest: path, --target-dir: path, --target: string]: nothing -> nothing {

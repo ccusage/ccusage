@@ -1,5 +1,5 @@
 #!/usr/bin/env nix
-#! nix shell --inputs-from .. nixpkgs#nushell --command nu
+#! nix shell --inputs-from .. nixpkgs#nushell --command nu --no-config-file
 
 def main [rust_dir: path]: nothing -> nothing {
     cd $rust_dir
