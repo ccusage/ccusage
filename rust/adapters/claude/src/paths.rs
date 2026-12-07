@@ -221,27 +221,29 @@ fn read_files_since<T: Send>(
         };
     }
 
-    let _span = ccusage_core::profiler::span("claude.session_groups");
-    let mut sessions = SessionGroups::default();
-    let groups = discovered
-        .into_iter()
-        .map(|(file, live, recorded_session)| {
-            let recorded_session =
-                recorded_session.unwrap_or_else(|| first_recorded_session_id(&file));
-            let group = sessions.file(&file, recorded_session.as_deref(), projects_roots);
-            (file, live, group)
-        })
-        .collect::<Vec<_>>();
-    let live_groups = groups
-        .iter()
-        .filter(|(_, live, _)| *live)
-        .map(|&(_, _, group)| sessions.root(group))
-        .collect::<FxHashSet<_>>();
-    let (mut revived, pruned) = groups
-        .into_iter()
-        .filter(|(_, live, _)| !live)
-        .map(|(file, _, group)| (file, group))
-        .partition::<Vec<_>, _>(|(_, group)| live_groups.contains(&sessions.root(*group)));
+    let (mut revived, pruned) = {
+        let _span = ccusage_core::profiler::span("claude.session_groups");
+        let mut sessions = SessionGroups::default();
+        let groups = discovered
+            .into_iter()
+            .map(|(file, live, recorded_session)| {
+                let recorded_session =
+                    recorded_session.unwrap_or_else(|| first_recorded_session_id(&file));
+                let group = sessions.file(&file, recorded_session.as_deref(), projects_roots);
+                (file, live, group)
+            })
+            .collect::<Vec<_>>();
+        let live_groups = groups
+            .iter()
+            .filter(|(_, live, _)| *live)
+            .map(|&(_, _, group)| sessions.root(group))
+            .collect::<FxHashSet<_>>();
+        groups
+            .into_iter()
+            .filter(|(_, live, _)| !live)
+            .map(|(file, _, group)| (file, group))
+            .partition::<Vec<_>, _>(|(_, group)| live_groups.contains(&sessions.root(*group)))
+    };
     kept.extend(read_discovered_paths(
         single_thread,
         |visit| revived.drain(..).for_each(|(file, _)| visit(file)),
