@@ -49,6 +49,19 @@ in
           passthru = { inherit clippyArgs; };
         }
       );
+      ccusage-profiler-clippy = craneLib.cargoClippy (
+        commonArgs
+        // testArtifacts.consumerArgs
+        // clippyArgs
+        // {
+          pnameSuffix = "-profiler-clippy";
+          cargoExtraArgs = "--package ccusage-core --package ccusage --features ccusage-core/profiling,ccusage/profiling";
+          src = rustSrc;
+          sourceRoot = "source/rust";
+          cargoLock = root + /rust/Cargo.lock;
+          inherit cargoArtifacts;
+        }
+      );
       ccusage-test-only-features = craneLib.mkCargoDerivation (
         commonArgs
         // testArtifacts.consumerArgs
@@ -186,6 +199,7 @@ in
           ccusage-clippy
           ccusage-fmt
           ccusage-hawk
+          ccusage-profiler-clippy
           ccusage-test-only-features
           ccusage-unsafe-code
           ;
