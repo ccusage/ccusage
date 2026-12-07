@@ -395,7 +395,6 @@ impl StaleProbe {
             let read = usize::try_from(end - start).ok()?;
             self.tail.resize(read, 0);
             read_exact_at(file, &mut self.tail, start).ok()?;
-            ccusage_core::profiler::count("io.read.plain_bytes", self.tail.len() as u64);
             self.tail.extend_from_slice(&self.partial_line);
             let (partial_end, whole_lines) = match memchr::memchr(b'\n', &self.tail) {
                 _ if start == 0 => (0, 0),
@@ -539,13 +538,29 @@ enum Records {
 
 #[cfg(unix)]
 fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
+    struct ReadAt<'a> {
+        file: &'a File,
+        offset: u64,
+    }
+
+    impl io::Read for ReadAt<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = std::os::unix::fs::FileExt::read_at(self.file, buffer, self.offset)?;
+            self.offset += read as u64;
+            Ok(read)
+        }
+    }
+
+    io::Read::read_exact(
+        &mut CountedRead::new("io.read.plain_bytes", ReadAt { file, offset }),
+        buffer,
+    )
 }
 
 #[cfg(not(unix))]
 fn read_exact_at(mut file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
     io::Seek::seek(&mut file, io::SeekFrom::Start(offset))?;
-    io::Read::read_exact(&mut file, buffer)
+    io::Read::read_exact(&mut CountedRead::new("io.read.plain_bytes", file), buffer)
 }
 
 fn record_timestamp(line: &[u8]) -> Option<i64> {
