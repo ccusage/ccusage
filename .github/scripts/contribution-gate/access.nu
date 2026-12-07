@@ -131,10 +131,11 @@ export def approve-contributor-comment []: nothing -> nothing {
     let body = if $status == already {
         $"@($username) is already approved."
     } else {
+        let url = required-env APPROVAL_PR_URL
         let message = if $capability == issue {
-            $"@($username) approved for issues. Your future issues will bypass the contribution gate. PRs still require `lgtm`."
+            $"@($username) your approval for issues takes effect when ($url) merges. PRs still require `lgtm`."
         } else {
-            $"@($username) approved for issues and PRs. Your future issues and PRs will bypass the contribution gate."
+            $"@($username) your approval for issues and PRs takes effect when ($url) merges."
         }
         let branch = $event.repository.default_branch
         [

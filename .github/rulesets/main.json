@@ -1,7 +1,7 @@
 {
 	"name": "main",
 	"target": "branch",
-	"enforcement": "disabled",
+	"enforcement": "active",
 	"conditions": {
 		"ref_name": {
 			"exclude": [],
@@ -22,7 +22,7 @@
 				"do_not_enforce_on_create": false,
 				"required_status_checks": [
 					{
-						"context": "Detect code changes",
+						"context": "ci gate",
 						"integration_id": 15368
 					},
 					{
@@ -30,18 +30,22 @@
 						"integration_id": 15368
 					},
 					{
-						"context": "lint-check",
-						"integration_id": 15368
-					},
-					{
-						"context": "test",
-						"integration_id": 15368
-					},
-					{
-						"context": "npm-publish-dry-run-and-upload-pkg-pr-now",
+						"context": "Validate PR title scope",
 						"integration_id": 15368
 					}
 				]
+			}
+		},
+		{
+			"type": "merge_queue",
+			"parameters": {
+				"merge_method": "SQUASH",
+				"grouping_strategy": "ALLGREEN",
+				"max_entries_to_build": 5,
+				"min_entries_to_merge": 1,
+				"max_entries_to_merge": 5,
+				"min_entries_to_merge_wait_minutes": 5,
+				"check_response_timeout_minutes": 60
 			}
 		}
 	],

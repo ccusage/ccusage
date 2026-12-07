@@ -21,13 +21,14 @@ jobs:
   update-pricing:
     name: ${{ matrix.name }}
     if: >-
-      github.event_name != 'push' ||
-      !startsWith(github.event.head_commit.message, 'chore: release v')
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore: release v'))
     runs-on: blacksmith-32vcpu-ubuntu-2404
     timeout-minutes: 60
     permissions:
-      actions: read
+      actions: write
       contents: write
+      pull-requests: write
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -52,19 +53,13 @@ jobs:
         env:
           SCRIPT: ${{ matrix.script }}
         run: |
-          $SCRIPT | jq -r '"changed=\(.changed)", "paths=\(.paths | join(" "))"' >> "$GITHUB_OUTPUT"
-      - name: Validate changed pricing
+          $SCRIPT | jq -r '"changed=\(.changed)", "paths=\(.paths | join(","))"' >> "$GITHUB_OUTPUT"
+      - name: Check live pricing
         if: steps.update.outputs.changed == 'true'
-        run: |
-          nix flake check
-          .github/scripts/check-live-pricing.nu "$(nix build .#ccusage --no-link --print-out-paths)/bin/ccusage"
-          nix profile install --inputs-from . .#pnpm nixpkgs#nodejs nixpkgs#bun
-          nix run --inputs-from . nixpkgs#just -- install
-          nix run --inputs-from . nixpkgs#just -- test-node
-          nix run --inputs-from . nixpkgs#just -- ccusage::test-performance-harness
-          nix run --inputs-from . nixpkgs#just -- ccusage::test-diff-refs
-      - uses: ./.github/actions/commit-and-push-main
+        run: .github/scripts/check-live-pricing.nu "$(nix build .#ccusage --no-link --print-out-paths)/bin/ccusage"
+      - uses: ./.github/actions/automation-pr
         if: steps.update.outputs.changed == 'true'
         with:
-          message: ${{ matrix.message }}
+          branch: automation/pricing-${{ matrix.name }}
+          title: ${{ matrix.message }}
           paths: ${{ steps.update.outputs.paths }}

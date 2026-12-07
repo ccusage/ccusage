@@ -67,10 +67,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/validate-commit-scope.nu pr
 
-  # NOTE(2026-11-10, #2062): Dispatch check runs do not attach to the release PR. Post commit statuses on the same SHA to satisfy the required title checks.
-  release-pr-statuses:
-    name: Release PR title statuses
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+  # NOTE(2026-11-10, #2062): Dispatch check runs do not attach to workflow-created PRs. Report the generated title's checks on the PR head.
+  bot-pr-statuses:
+    name: Bot PR title statuses
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
+      (startsWith(github.ref_name, 'tagpr-from-') ||
+       startsWith(github.ref_name, 'automation/pricing-') ||
+       startsWith(github.ref_name, 'automation/approve-'))
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
@@ -81,22 +85,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REF_NAME: ${{ github.ref_name }}
+          BASE: ${{ github.event.repository.default_branch }}
         run: |
-          if [[ "$REF_NAME" != tagpr-from-* ]]; then
-            echo "::error::Only tagpr release branches get title statuses."
-            exit 1
-          fi
-          release_prs="$(gh api "repos/$GITHUB_REPOSITORY/pulls" \
-            -f state=open -f head="$GITHUB_REPOSITORY_OWNER:$REF_NAME" --method GET \
-            --jq "[.[] | select(.head.sha == \"$GITHUB_SHA\" and .user.login == \"github-actions[bot]\")] | length")"
-          if [ "$release_prs" -eq 0 ]; then
-            echo "::error::${GITHUB_SHA} is not the head of an open tagpr release PR from ${REF_NAME}."
-            exit 1
-          fi
+          set -euo pipefail
+          pr_title="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=open -f base="$BASE" -f head="$GITHUB_REPOSITORY_OWNER:$REF_NAME" |
+            jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .[] | select(.head.sha == $sha and .head.repo.full_name == $repo and .user.login == "github-actions[bot]") | .title')"
+          state=failure
+          case "$REF_NAME:$pr_title" in
+            tagpr-from-*:* | \
+            'automation/pricing-litellm:chore(pricing): update LiteLLM snapshot' | \
+            'automation/pricing-models-dev:chore(pricing): update models.dev snapshot' | \
+            automation/approve-*:'chore: approve contributor '?*) state=success ;;
+          esac
           for context in 'Validate PR title' 'Validate PR title scope'; do
             gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
-              -f state=success \
+              -f state="$state" \
               -f context="$context" \
-              -f description='Release PR title comes from the tagpr template' \
+              -f description='Checked the workflow-generated PR title' \
               -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           done
+          [[ "$state" == success ]]

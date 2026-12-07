@@ -534,10 +534,14 @@ jobs:
         if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1
 
-  # NOTE(2026-11-10, #2062): Dispatch check runs do not attach to the release PR. Post a commit status on the same SHA to satisfy the required ci gate.
-  release-dispatch-status-pending:
-    name: release dispatch status (pending)
-    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && startsWith(github.ref_name, 'tagpr-from-')
+  # NOTE(2026-11-10, #2062): Dispatch check runs do not attach to a workflow-created PR. Post a commit status on the same SHA to satisfy the required ci gate.
+  dispatch-status-pending:
+    name: dispatch status (pending)
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
+      (startsWith(github.ref_name, 'tagpr-from-') ||
+       startsWith(github.ref_name, 'automation/pricing-') ||
+       startsWith(github.ref_name, 'automation/approve-'))
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
@@ -553,12 +557,12 @@ jobs:
             -f description='CI is running' \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
-  release-dispatch-status:
-    name: release dispatch status
+  dispatch-status:
+    name: dispatch status
     needs:
-      - release-dispatch-status-pending
+      - dispatch-status-pending
       - ci-gate
-    if: ${{ always() && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && startsWith(github.ref_name, 'tagpr-from-') }}
+    if: ${{ always() && needs.dispatch-status-pending.result == 'success' }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:

@@ -1,0 +1,56 @@
+name: Open and queue an automation PR
+description: Commit the generated paths, dispatch the required checks on the PR head and enable auto-merge.
+inputs:
+  branch:
+    description: Automation branch
+    required: true
+  title:
+    description: PR title and commit message
+    required: true
+  paths:
+    description: Comma-separated paths to commit
+    required: true
+outputs:
+  url:
+    description: URL of the pull request
+    value: ${{ steps.pr.outputs.pull-request-url }}
+runs:
+  using: composite
+  steps:
+    - id: pr
+      uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+      with:
+        base: main
+        branch: ${{ inputs.branch }}
+        title: ${{ inputs.title }}
+        commit-message: ${{ inputs.title }}
+        add-paths: ${{ inputs.paths }}
+        author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
+        body: ${{ inputs.title }}
+    - name: Dispatch checks and enable auto-merge
+      if: steps.pr.outputs.pull-request-number != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BRANCH: ${{ inputs.branch }}
+        PR: ${{ steps.pr.outputs.pull-request-number }}
+        OPERATION: ${{ steps.pr.outputs.pull-request-operation }}
+        HEAD_SHA: ${{ steps.pr.outputs.pull-request-head-sha }}
+      run: |
+        if [[ "$OPERATION" == none ]]; then
+          queued="$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F pr="$PR" -f query='
+            query($owner: String!, $repo: String!, $pr: Int!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $pr) { autoMergeRequest { enabledAt } isInMergeQueue }
+              }
+            }' --jq '.data.repository.pullRequest | .isInMergeQueue or (.autoMergeRequest != null)')"
+          if [[ "$queued" == true ]]; then exit 0; fi
+        fi
+        gh workflow run ci.yaml --ref "$BRANCH"
+        gh workflow run check-pr-title.yaml --ref "$BRANCH"
+        queue_enabled="$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq 'any(.[]; .type == "merge_queue")')"
+        if [[ "$queue_enabled" != true ]]; then
+          echo "::notice::The main merge queue is inactive. Enable auto-merge on PR #$PR after applying the ruleset."
+          exit 0
+        fi
+        gh pr merge "$PR" --auto --squash --match-head-commit "$HEAD_SHA"
