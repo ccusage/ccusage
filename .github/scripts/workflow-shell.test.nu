@@ -35,7 +35,7 @@ def main []: nothing -> nothing {
             $"#!($nu.current-exe)"
             'def main [] {'
             '    if $env.TEST_FAIL == "true" { exit 3 }'
-            '    {changed: true, paths: [flake.lock rust/a.json]} | to json --raw | print'
+            '    {changed: true, paths: [flake.lock "rust/pricing snapshot.json"]} | to json --raw | print'
             '}'
         ] | str join "\n" | save $script
         ^chmod +x $script
@@ -49,7 +49,7 @@ def main []: nothing -> nothing {
             {
                 fail: 'false'
                 valid: true
-                output: ['changed=true' 'paths=flake.lock rust/a.json']
+                output: ['changed=true' 'paths=flake.lock,rust/pricing snapshot.json']
             }
         ] | each {|case|
             '' | save --force $output
