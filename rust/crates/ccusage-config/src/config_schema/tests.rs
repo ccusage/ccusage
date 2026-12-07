@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use ccusage_cli::{AgentReportKind, SharedArgs, SortOrder, WeekDay};
 use schemars::r#gen::SchemaSettings;
 use serde_json::{Map, Value, json};
 
@@ -490,16 +491,12 @@ fn generated_schema_exposes_cli_defaults() {
         Some(&json!(5))
     );
     assert_eq!(
-        property_default(&schema, &["defaults", "order"]),
-        Some(&json!("asc"))
-    );
-    assert_eq!(
         property_default(&schema, &["commands", "weekly", "startOfWeek"]),
-        Some(&json!("monday"))
+        None
     );
     assert_eq!(
         property_default(&schema, &["claude", "commands", "weekly", "startOfWeek"]),
-        Some(&json!("sunday"))
+        Some(&week_day(WeekDay::CLAUDE_WEEK_START))
     );
     assert_eq!(
         property_default(&schema, &["commands", "blocks", "sessionLength"]),
@@ -520,6 +517,92 @@ fn generated_schema_exposes_cli_defaults() {
     assert_eq!(
         property_default(&schema, &["codex", "defaults", "speed"]),
         Some(&json!("auto"))
+    );
+}
+
+#[test]
+fn every_agent_report_section_exposes_the_runtime_defaults() {
+    let schema = generated_schema();
+
+    for agent in ccusage_cli::AGENTS {
+        for report in AgentReportKind::ALL {
+            let path = [agent.name, "commands", report.name()];
+            let order = SortOrder::for_report(report, SharedArgs::with_defaults().order);
+            let session_id_entries_share_the_path =
+                agent.name == "claude" && report == AgentReportKind::Session;
+            assert_eq!(
+                property_default(&schema, &[&path[..], &["order"]].concat()),
+                (!session_id_entries_share_the_path)
+                    .then(|| serde_json::to_value(order).unwrap())
+                    .as_ref(),
+                "{path:?}"
+            );
+            for (option, default) in [("json", json!(false)), ("mode", json!("auto"))] {
+                assert_eq!(
+                    property_default(&schema, &[&path[..], &[option]].concat()),
+                    Some(&default),
+                    "{path:?} {option}"
+                );
+            }
+        }
+        assert_eq!(
+            property_default(&schema, &[agent.name, "commands", "weekly", "startOfWeek"]),
+            Some(&week_day(if agent.name == "claude" {
+                WeekDay::CLAUDE_WEEK_START
+            } else {
+                WeekDay::DEFAULT_WEEK_START
+            })),
+            "{}",
+            agent.name
+        );
+    }
+}
+
+fn week_day(day: WeekDay) -> Value {
+    serde_json::to_value(day).unwrap()
+}
+
+#[test]
+fn defaults_sections_expose_only_defaults_every_command_shares() {
+    let schema = generated_schema();
+
+    for path in [
+        &["defaults"][..],
+        &["claude", "defaults"],
+        &["codex", "defaults"],
+    ] {
+        assert_eq!(
+            property_default(&schema, &[path, &["json"]].concat()),
+            Some(&json!(false)),
+            "{path:?}"
+        );
+        for option in ["order", "offline"] {
+            assert_eq!(
+                property_default(&schema, &[path, &[option]].concat()),
+                None,
+                "{path:?} {option}"
+            );
+        }
+    }
+    assert_eq!(
+        property_default(&schema, &["defaults", "startOfWeek"]),
+        None
+    );
+    for report in AgentReportKind::ALL {
+        assert_eq!(
+            property_default(&schema, &["commands", report.name(), "order"]),
+            None,
+            "--sections lets every all-agent report mix report kinds"
+        );
+    }
+    assert_eq!(property_default(&schema, &["defaults", "all"]), None);
+    assert_eq!(
+        property_default(&schema, &["claude", "defaults", "startOfWeek"]),
+        Some(&week_day(WeekDay::CLAUDE_WEEK_START))
+    );
+    assert_eq!(
+        property_default(&schema, &["pi", "defaults", "offline"]),
+        Some(&json!(false))
     );
 }
 
