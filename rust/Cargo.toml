@@ -62,7 +62,7 @@ percent-encoding = "2.3.2"
 ring = { version = "0.17.14", default-features = false }
 rustc-hash = "2.1.3"
 rustix = { version = "1.1.6", features = ["process"] }
-rustls = { version = "0.23.47", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
 schemars = "0.8.22"
 serde = { version = "1.0.229", features = ["derive"] }
