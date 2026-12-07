@@ -192,10 +192,17 @@ fn read_files_since<T: Send>(
             pruned: Vec::new(),
         };
     };
+    #[cfg(all(
+        feature = "windows-since-parallel-probe-profile",
+        target_os = "windows"
+    ))]
+    if !single_thread {
+        return read_files_since_parallel_probe(threshold, projects_roots, discover, read);
+    }
     // NOTE(2026-11-20, #2355): Stat'ing and probing from the parallel readers contends in the kernel. The walker checks each mtime and probes stale files before queuing; live files' session probes run serially after parsing.
     let mut discovered = Vec::new();
     let mut probe = StaleProbe::new(threshold);
-    let mut kept = walk_beside(single_thread, discover, |files| {
+    let kept = walk_beside(single_thread, discover, |files| {
         read_discovered_paths(
             single_thread,
             |visit| {
@@ -210,6 +217,16 @@ fn read_files_since<T: Send>(
             &read,
         )
     });
+    finish_since(kept, discovered, projects_roots, single_thread, read)
+}
+
+fn finish_since<T: Send>(
+    mut kept: Vec<(PathBuf, T)>,
+    discovered: Vec<(PathBuf, bool, Option<Option<String>>)>,
+    projects_roots: &[PathBuf],
+    single_thread: bool,
+    read: impl Fn(&PathBuf) -> T + Sync,
+) -> SinceFiles<T> {
     if kept.is_empty() || kept.len() == discovered.len() {
         return SinceFiles {
             kept,
@@ -249,6 +266,73 @@ fn read_files_since<T: Send>(
         kept,
         pruned: pruned.into_iter().map(|(file, _)| file).collect(),
     }
+}
+
+#[cfg(all(
+    feature = "windows-since-parallel-probe-profile",
+    target_os = "windows"
+))]
+fn read_files_since_parallel_probe<T: Send>(
+    threshold: i64,
+    projects_roots: &[PathBuf],
+    mut discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    read: impl Fn(&PathBuf) -> T + Sync,
+) -> SinceFiles<T> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut paths = Vec::new();
+    discover(&mut |path| paths.push(path));
+    let worker_count = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .saturating_mul(4)
+        .min(paths.len());
+    let next = AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::with_capacity(paths.len()));
+    thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                let mut probe = StaleProbe::new(threshold);
+                let mut local = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = paths.get(index) else {
+                        break;
+                    };
+                    local.push((index, probe.file(path)));
+                }
+                results
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(local);
+            });
+        }
+    });
+    let mut slots = (0..paths.len()).map(|_| None).collect::<Vec<_>>();
+    for (index, result) in results
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        if let Some(slot) = slots.get_mut(index) {
+            *slot = Some(result);
+        }
+    }
+    let mut fallback_probe = StaleProbe::new(threshold);
+    let discovered = paths
+        .into_iter()
+        .zip(slots)
+        .map(|(path, result)| {
+            let (live, recorded_session) = result.unwrap_or_else(|| fallback_probe.file(&path));
+            (path, live, recorded_session)
+        })
+        .collect::<Vec<_>>();
+    let live_paths = discovered
+        .iter()
+        .filter(|(_, live, _)| *live)
+        .map(|(path, _, _)| path.clone())
+        .collect::<Vec<_>>();
+    let mut live_paths = live_paths.into_iter();
+    let kept = read_discovered_paths(false, |visit| live_paths.by_ref().for_each(visit), &read);
+    finish_since(kept, discovered, projects_roots, false, read)
 }
 
 // NOTE(2026-11-21): Directory reads and stale-file probes are both blocking syscalls on one thread. Walking on its own thread overlaps them. Paths cross in batches because one wake-up per path cost macOS more than the overlap saved.

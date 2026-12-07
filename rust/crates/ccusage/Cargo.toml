@@ -11,6 +11,9 @@ path = "src/main.rs"
 
 [features]
 test-clock = []
+windows-since-parallel-probe-profile = [
+	"ccusage-adapter-claude/windows-since-parallel-probe-profile",
+]
 fetch-litellm-pricing = ["ccusage-pricing-snapshots/fetch-litellm-pricing"]
 
 [dependencies]

@@ -1,0 +1,134 @@
+name: Windows stale-file probe comparison
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/profile-windows-stale-probe.yaml'
+      - 'rust/adapters/claude/**'
+      - 'rust/crates/ccusage/Cargo.toml'
+      - 'rust/Cargo.lock'
+      - 'rust-toolchain.toml'
+  push:
+    branches: ['perf/windows-probe-parallelism']
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+      - name: Install pinned Rust toolchain
+        run: |
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+      - name: Build baseline and parallel-probe binaries
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$PR_BASE_SHA" ]; then
+            base_sha="$PR_BASE_SHA"
+          else
+            git fetch origin main
+            base_sha="$(git rev-parse origin/main)"
+          fi
+          git worktree add --detach "$RUNNER_TEMP/ccusage-base" "$base_sha"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-base" cargo build \
+            --manifest-path "$RUNNER_TEMP/ccusage-base/rust/Cargo.toml" \
+            --release --locked --bin ccusage --features fetch-litellm-pricing
+          cp "$RUNNER_TEMP/cargo-target-base/release/ccusage.exe" "$RUNNER_TEMP/ccusage-base.exe"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-candidate" cargo build \
+            --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
+            --features windows-since-parallel-probe-profile,fetch-litellm-pricing
+          cp "$RUNNER_TEMP/cargo-target-candidate/release/ccusage.exe" "$RUNNER_TEMP/ccusage-parallel-probe.exe"
+      - name: Run Claude adapter tests with the experiment enabled
+        run: cargo test --manifest-path rust/Cargo.toml --locked -p ccusage-adapter-claude --features windows-since-parallel-probe-profile
+      - name: Generate many-small-files fixture
+        run: |
+          node apps/ccusage/scripts/generate-large-fixture.ts \
+            --output-dir "$RUNNER_TEMP/ccusage-many-files" \
+            --claude-shape many-small-files --size-mib 64
+      - name: Compare first-pass and warm runs with output hashes
+        shell: pwsh
+        env:
+          CCUSAGE_TELEMETRY_DISABLED: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $variants = [ordered]@{
+            base = Join-Path $env:RUNNER_TEMP 'ccusage-base.exe'
+            parallel_probe = Join-Path $env:RUNNER_TEMP 'ccusage-parallel-probe.exe'
+          }
+          $arguments = @('claude', 'daily', '--json', '--offline', '--since', '2026-09-22')
+          $source = Join-Path $env:RUNNER_TEMP 'ccusage-many-files'
+          "Fixture files: $((Get-ChildItem -Recurse -File $source).Count)" | Add-Content $env:GITHUB_STEP_SUMMARY
+          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty-codex'
+          New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
+          $samples = @{}
+          foreach ($label in $variants.Keys) {
+            $samples["$label-first-pass"] = [System.Collections.Generic.List[double]]::new()
+            $samples["$label-warm"] = [System.Collections.Generic.List[double]]::new()
+          }
+          $expectedHash = $null
+          $labels = @($variants.Keys)
+          for ($i = 0; $i -lt 30; $i++) {
+            $order = if ($i % 2 -eq 0) { $labels } else { $labels[($labels.Count - 1)..0] }
+            foreach ($label in $order) {
+              $copy = Join-Path $env:RUNNER_TEMP "since-probe-$label-$i"
+              Copy-Item -Recurse -Path $source -Destination $copy
+              $env:CLAUDE_CONFIG_DIR = $copy
+              foreach ($phase in @('first-pass', 'warm')) {
+                $output = Join-Path $env:RUNNER_TEMP "since-probe-$label-$i-$phase.json"
+                $elapsed = Measure-Command {
+                  $process = Start-Process -FilePath $variants[$label] -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $output
+                }
+                if ($process.ExitCode -ne 0) { throw "$label $phase failed" }
+                $hash = (Get-FileHash -Algorithm SHA256 $output).Hash
+                if ($null -eq $expectedHash) { $expectedHash = $hash }
+                if ($hash -ne $expectedHash) { throw "$label $phase output changed" }
+                $samples["$label-$phase"].Add($elapsed.TotalMilliseconds)
+              }
+              Remove-Item -Recurse -Force $copy
+            }
+          }
+          $results = foreach ($key in $samples.Keys) {
+            $sorted = @($samples[$key] | Sort-Object)
+            [pscustomobject]@{ binary = $key; median_ms = [math]::Round(($sorted[14] + $sorted[15]) / 2, 2); samples_ms = @($samples[$key]) }
+          }
+          $paired = foreach ($phase in @('first-pass', 'warm')) {
+            $base = $samples["base-$phase"]
+            $candidate = $samples["parallel_probe-$phase"]
+            $ratios = [System.Collections.Generic.List[double]]::new()
+            $candidateFaster = 0
+            for ($i = 0; $i -lt 30; $i++) {
+              $ratios.Add($base[$i] / $candidate[$i])
+              if ($candidate[$i] -lt $base[$i]) { $candidateFaster++ }
+            }
+            $sorted = @($ratios | Sort-Object)
+            [pscustomobject]@{
+              phase = $phase
+              paired_speed_factor = [math]::Round(($sorted[14] + $sorted[15]) / 2, 3)
+              candidate_faster_pairs = "$candidateFaster/30"
+            }
+          }
+          @([pscustomobject]@{ fixture = 'many-files-since'; results = @($results); paired_comparison = @($paired) }) | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'since-probe-comparison.json')
+          Get-Content (Join-Path $env:RUNNER_TEMP 'since-probe-comparison.json') | Add-Content $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-stale-probe-comparison
+          path: ${{ runner.temp }}/since-probe-comparison.json
+          if-no-files-found: warn
+          retention-days: 7
