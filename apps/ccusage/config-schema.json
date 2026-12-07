@@ -24,7 +24,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -198,7 +197,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -372,7 +370,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -546,7 +543,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -738,7 +734,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -937,7 +932,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -1111,7 +1105,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -1285,7 +1278,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -1459,7 +1451,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -1651,7 +1642,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -1855,7 +1845,6 @@
 											"type": "boolean"
 										},
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -2061,7 +2050,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -2250,7 +2238,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -2429,7 +2416,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -2509,10 +2495,9 @@
 											"type": "boolean"
 										},
 										"order": {
-											"default": "desc",
-											"description": "Sort order.",
+											"description": "Sort order. Defaults to `desc` (highest cost first) for the session list and `asc` (oldest first) for `--id` entries.",
 											"enum": ["desc", "asc"],
-											"markdownDescription": "Sort order.",
+											"markdownDescription": "Sort order. Defaults to `desc` (highest cost first) for the session list and `asc` (oldest first) for `--id` entries.",
 											"type": "string"
 										},
 										"pricingOverrides": {
@@ -2755,7 +2740,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -2957,7 +2941,6 @@
 									"type": "boolean"
 								},
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -3255,7 +3238,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -3429,7 +3411,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -3603,7 +3584,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -3777,7 +3757,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -3969,7 +3948,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -4168,7 +4146,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -4342,7 +4319,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -4516,7 +4492,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -4690,7 +4665,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -4882,7 +4856,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -5081,7 +5054,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -5262,7 +5234,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -5443,7 +5414,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -5730,7 +5700,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -5929,7 +5898,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -6184,7 +6152,6 @@
 									"type": "boolean"
 								},
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -6528,7 +6495,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -6613,10 +6579,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
-									"description": "Sort order.",
+									"description": "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -6909,7 +6874,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -6989,10 +6953,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
-									"description": "Sort order.",
+									"description": "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -7184,7 +7147,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -7264,10 +7226,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "desc",
-									"description": "Sort order.",
+									"description": "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -7510,7 +7471,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -7590,10 +7550,9 @@
 									"type": "boolean"
 								},
 								"order": {
-									"default": "asc",
-									"description": "Sort order.",
+									"description": "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections.",
 									"enum": ["desc", "asc"],
-									"markdownDescription": "Sort order.",
+									"markdownDescription": "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections.",
 									"type": "string"
 								},
 								"pricingOverrides": {
@@ -7738,7 +7697,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -7912,7 +7870,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -8086,7 +8043,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -8260,7 +8216,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -8452,7 +8407,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -8645,7 +8599,6 @@
 					"markdownDescription": "Default values for all-agent reports and legacy Claude commands.",
 					"properties": {
 						"all": {
-							"default": false,
 							"description": "Accepted for compatibility; all detected supported agents are included by default.",
 							"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 							"type": "boolean"
@@ -8844,7 +8797,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -9018,7 +8970,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -9192,7 +9143,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -9366,7 +9316,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -9558,7 +9507,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -9757,7 +9705,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -9931,7 +9878,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -10105,7 +10051,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -10279,7 +10224,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -10471,7 +10415,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -10670,7 +10613,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -10844,7 +10786,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -11018,7 +10959,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -11192,7 +11132,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -11384,7 +11323,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -11583,7 +11521,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -11757,7 +11694,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -11931,7 +11867,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -12105,7 +12040,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -12297,7 +12231,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -12496,7 +12429,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -12670,7 +12602,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -12844,7 +12775,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -13018,7 +12948,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -13210,7 +13139,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -13409,7 +13337,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -13583,7 +13510,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -13757,7 +13683,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -13931,7 +13856,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -14123,7 +14047,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -14322,7 +14245,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -14496,7 +14418,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -14670,7 +14591,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -14844,7 +14764,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -15036,7 +14955,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -15235,7 +15153,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -15409,7 +15326,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -15583,7 +15499,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -15757,7 +15672,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -15949,7 +15863,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -16148,7 +16061,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -16327,7 +16239,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -16506,7 +16417,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -16685,7 +16595,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -16882,7 +16791,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -17086,7 +16994,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -17260,7 +17167,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -17434,7 +17340,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -17608,7 +17513,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -17800,7 +17704,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -17999,7 +17902,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -18183,7 +18085,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -18367,7 +18268,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -18551,7 +18451,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -18753,7 +18652,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -18985,7 +18883,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -19159,7 +19056,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -19333,7 +19229,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -19507,7 +19402,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -19699,7 +19593,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"
@@ -19898,7 +19791,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -20072,7 +19964,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -20246,7 +20137,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -20420,7 +20310,6 @@
 									"additionalProperties": false,
 									"properties": {
 										"all": {
-											"default": false,
 											"description": "Accepted for compatibility; all detected supported agents are included by default.",
 											"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 											"type": "boolean"
@@ -20612,7 +20501,6 @@
 							"additionalProperties": false,
 							"properties": {
 								"all": {
-									"default": false,
 									"description": "Accepted for compatibility; all detected supported agents are included by default.",
 									"markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
 									"type": "boolean"

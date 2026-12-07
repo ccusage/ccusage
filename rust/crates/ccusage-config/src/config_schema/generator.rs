@@ -35,7 +35,6 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
             ("noOffline", json!(false)),
             ("color", json!(false)),
             ("noColor", json!(false)),
-            ("all", json!(false)),
             ("compact", json!(shared_args.compact)),
             ("singleThread", json!(shared_args.single_thread)),
             ("noCost", json!(shared_args.no_cost)),
@@ -183,6 +182,16 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
                 _ => (&[&shared], &[&shared], WeekDay::DEFAULT_WEEK_START),
             };
         let mut commands = report_commands(options, daily_options, week_start)?;
+        if agent.name == "claude" {
+            let order = &mut commands[AgentReportKind::Session.name()]["properties"]["order"];
+            order
+                .as_object_mut()
+                .expect("option schema is an object")
+                .remove("default");
+            order["description"] = json!(
+                "Sort order. Defaults to `desc` (highest cost first) for the session list and `asc` (oldest first) for `--id` entries."
+            );
+        }
         for command in agent.extra_commands {
             commands.insert(command.name.to_string(), extra_section(command.kind)?);
         }
@@ -203,17 +212,26 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
             .chain(agent_schemas.iter().map(|(_, _, commands)| commands))
             .flat_map(Map::values),
     );
+    let report_names = AgentReportKind::ALL.map(AgentReportKind::name);
     let root_commands = root_commands
         .iter()
         .map(|(name, section)| {
-            let section = with_agreed_defaults(
+            let covered: &[&str] = if report_names.contains(&name.as_str()) {
+                &report_names
+            } else {
+                &[name.as_str()]
+            };
+            let mut section = with_agreed_defaults(
                 section.clone(),
-                std::iter::once(section).chain(
-                    agent_schemas
-                        .iter()
-                        .filter_map(|(_, _, commands)| commands.get(name)),
-                ),
+                std::iter::once(&root_commands)
+                    .chain(agent_schemas.iter().map(|(_, _, commands)| commands))
+                    .flat_map(|commands| covered.iter().filter_map(|name| commands.get(*name))),
             );
+            if covered.len() > 1 {
+                section["properties"]["order"]["description"] = json!(
+                    "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections."
+                );
+            }
             (name.clone(), section)
         })
         .collect::<Map<_, _>>();
@@ -346,12 +364,13 @@ fn with_agreed_defaults<'a>(
         let mut defaults = sections
             .clone()
             .into_iter()
-            .filter_map(|command| command.pointer(&format!("/properties/{key}/default")));
+            .filter_map(|section| section.pointer(&format!("/properties/{key}")))
+            .map(|property| property.get("default"));
         let property = property
             .as_object_mut()
             .expect("option schema is an object");
         match defaults.next() {
-            Some(first) if defaults.all(|default| default == first) => {
+            Some(Some(first)) if defaults.all(|default| default == Some(first)) => {
                 property.insert("default".to_string(), first.clone());
             }
             _ => {

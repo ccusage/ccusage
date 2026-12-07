@@ -528,9 +528,13 @@ fn every_agent_report_section_exposes_the_runtime_defaults() {
         for report in AgentReportKind::ALL {
             let path = [agent.name, "commands", report.name()];
             let order = SortOrder::for_report(report, SharedArgs::with_defaults().order);
+            let session_id_entries_share_the_path =
+                agent.name == "claude" && report == AgentReportKind::Session;
             assert_eq!(
                 property_default(&schema, &[&path[..], &["order"]].concat()),
-                Some(&serde_json::to_value(order).unwrap()),
+                (!session_id_entries_share_the_path)
+                    .then(|| serde_json::to_value(order).unwrap())
+                    .as_ref(),
                 "{path:?}"
             );
             for (option, default) in [("json", json!(false)), ("mode", json!("auto"))] {
@@ -584,6 +588,14 @@ fn defaults_sections_expose_only_defaults_every_command_shares() {
         property_default(&schema, &["defaults", "startOfWeek"]),
         None
     );
+    for report in AgentReportKind::ALL {
+        assert_eq!(
+            property_default(&schema, &["commands", report.name(), "order"]),
+            None,
+            "--sections lets every all-agent report mix report kinds"
+        );
+    }
+    assert_eq!(property_default(&schema, &["defaults", "all"]), None);
     assert_eq!(
         property_default(&schema, &["claude", "defaults", "startOfWeek"]),
         Some(&week_day(WeekDay::CLAUDE_WEEK_START))

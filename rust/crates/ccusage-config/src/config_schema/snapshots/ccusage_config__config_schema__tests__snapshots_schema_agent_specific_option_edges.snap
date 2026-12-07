@@ -164,7 +164,6 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
     "additionalProperties": false,
     "properties": {
       "all": {
-        "default": false,
         "description": "Accepted for compatibility; all detected supported agents are included by default.",
         "markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
         "type": "boolean"
@@ -360,7 +359,6 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
     "additionalProperties": false,
     "properties": {
       "all": {
-        "default": false,
         "description": "Accepted for compatibility; all detected supported agents are included by default.",
         "markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
         "type": "boolean"
@@ -568,7 +566,6 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
     "markdownDescription": "Default values for all-agent reports and legacy Claude commands.",
     "properties": {
       "all": {
-        "default": false,
         "description": "Accepted for compatibility; all detected supported agents are included by default.",
         "markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
         "type": "boolean"
@@ -766,7 +763,6 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
     "additionalProperties": false,
     "properties": {
       "all": {
-        "default": false,
         "description": "Accepted for compatibility; all detected supported agents are included by default.",
         "markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
         "type": "boolean"
@@ -961,7 +957,6 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
     "additionalProperties": false,
     "properties": {
       "all": {
-        "default": false,
         "description": "Accepted for compatibility; all detected supported agents are included by default.",
         "markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
         "type": "boolean"
@@ -1161,7 +1156,6 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
     "additionalProperties": false,
     "properties": {
       "all": {
-        "default": false,
         "description": "Accepted for compatibility; all detected supported agents are included by default.",
         "markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
         "type": "boolean"
@@ -1357,7 +1351,6 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
     "additionalProperties": false,
     "properties": {
       "all": {
-        "default": false,
         "description": "Accepted for compatibility; all detected supported agents are included by default.",
         "markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
         "type": "boolean"
@@ -1563,7 +1556,6 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
     "additionalProperties": false,
     "properties": {
       "all": {
-        "default": false,
         "description": "Accepted for compatibility; all detected supported agents are included by default.",
         "markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
         "type": "boolean"
@@ -1652,13 +1644,12 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
         "type": "boolean"
       },
       "order": {
-        "default": "asc",
-        "description": "Sort order.",
+        "description": "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections.",
         "enum": [
           "desc",
           "asc"
         ],
-        "markdownDescription": "Sort order.",
+        "markdownDescription": "Sort order for every section of the report. Defaults to `desc` (highest cost first) for session sections and `asc` (oldest first) for daily, weekly and monthly sections.",
         "type": "string"
       },
       "pricingOverrides": {
@@ -1785,7 +1776,6 @@ expression: "json!({\n    \"rootRef\": schema[\"$ref\"], \"rootProperties\":\n  
     "additionalProperties": false,
     "properties": {
       "all": {
-        "default": false,
         "description": "Accepted for compatibility; all detected supported agents are included by default.",
         "markdownDescription": "Accepted for compatibility; all detected supported agents are included by default.",
         "type": "boolean"
