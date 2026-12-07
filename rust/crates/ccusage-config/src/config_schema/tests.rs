@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use ccusage_cli::{AgentReportKind, SharedArgs, SortOrder};
+use ccusage_cli::{AgentReportKind, SharedArgs, SortOrder, WeekDay};
 use schemars::r#gen::SchemaSettings;
 use serde_json::{Map, Value, json};
 
@@ -492,11 +492,11 @@ fn generated_schema_exposes_cli_defaults() {
     );
     assert_eq!(
         property_default(&schema, &["commands", "weekly", "startOfWeek"]),
-        Some(&json!("monday"))
+        None
     );
     assert_eq!(
         property_default(&schema, &["claude", "commands", "weekly", "startOfWeek"]),
-        Some(&json!("sunday"))
+        Some(&week_day(WeekDay::CLAUDE_WEEK_START))
     );
     assert_eq!(
         property_default(&schema, &["commands", "blocks", "sessionLength"]),
@@ -543,15 +543,19 @@ fn every_agent_report_section_exposes_the_runtime_defaults() {
         }
         assert_eq!(
             property_default(&schema, &[agent.name, "commands", "weekly", "startOfWeek"]),
-            Some(&json!(if agent.name == "claude" {
-                "sunday"
+            Some(&week_day(if agent.name == "claude" {
+                WeekDay::CLAUDE_WEEK_START
             } else {
-                "monday"
+                WeekDay::DEFAULT_WEEK_START
             })),
             "{}",
             agent.name
         );
     }
+}
+
+fn week_day(day: WeekDay) -> Value {
+    serde_json::to_value(day).unwrap()
 }
 
 #[test]
@@ -582,7 +586,7 @@ fn defaults_sections_expose_only_defaults_every_command_shares() {
     );
     assert_eq!(
         property_default(&schema, &["claude", "defaults", "startOfWeek"]),
-        Some(&json!("sunday"))
+        Some(&week_day(WeekDay::CLAUDE_WEEK_START))
     );
     assert_eq!(
         property_default(&schema, &["pi", "defaults", "offline"]),

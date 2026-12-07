@@ -191,13 +191,32 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
         } else {
             with_options(option_section(options), &weekly)
         };
-        agent_schemas.push((agent, with_agreed_defaults(defaults, [&commands]), commands));
+        agent_schemas.push((
+            agent,
+            with_agreed_defaults(defaults, commands.values()),
+            commands,
+        ));
     }
     let root_defaults = with_agreed_defaults(
         with_options(option_section(claude_options), &weekly),
         std::iter::once(&root_commands)
-            .chain(agent_schemas.iter().map(|(_, _, commands)| commands)),
+            .chain(agent_schemas.iter().map(|(_, _, commands)| commands))
+            .flat_map(Map::values),
     );
+    let root_commands = root_commands
+        .iter()
+        .map(|(name, section)| {
+            let section = with_agreed_defaults(
+                section.clone(),
+                std::iter::once(section).chain(
+                    agent_schemas
+                        .iter()
+                        .filter_map(|(_, _, commands)| commands.get(name)),
+                ),
+            );
+            (name.clone(), section)
+        })
+        .collect::<Map<_, _>>();
 
     let mut properties = Map::from_iter([
         (
@@ -318,16 +337,15 @@ fn set_defaults(options: &mut Map<String, Value>, defaults: &[(&str, Value)]) {
 
 fn with_agreed_defaults<'a>(
     mut section: Value,
-    commands: impl IntoIterator<Item = &'a Map<String, Value>> + Clone,
+    sections: impl IntoIterator<Item = &'a Value> + Clone,
 ) -> Value {
     let properties = section["properties"]
         .as_object_mut()
         .expect("option section has properties");
     for (key, property) in properties {
-        let mut defaults = commands
+        let mut defaults = sections
             .clone()
             .into_iter()
-            .flat_map(Map::values)
             .filter_map(|command| command.pointer(&format!("/properties/{key}/default")));
         let property = property
             .as_object_mut()

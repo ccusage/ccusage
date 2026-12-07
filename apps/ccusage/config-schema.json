@@ -7673,7 +7673,6 @@
 									"type": "boolean"
 								},
 								"startOfWeek": {
-									"default": "monday",
 									"description": "First day of week for weekly grouping.",
 									"enum": [
 										"sunday",
