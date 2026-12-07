@@ -1805,6 +1805,91 @@ fn advisor_turns_count_the_cache_writes_of_every_message_iteration_in_every_repo
     );
 }
 
+const COMPACTION_ORIGINAL_LINE: &str = r#"{"isSidechain":false,"message":{"model":"claude-sonnet-4-20250514","id":"msg_compacted","type":"message","role":"assistant","content":[{"type":"text","text":"placeholder"}],"usage":{"input_tokens":3,"output_tokens":120,"cache_creation_input_tokens":7765,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":7765}}},"requestId":"req_compacted","type":"assistant","uuid":"00000000-0000-4000-8000-000000000010","timestamp":"2026-01-01T12:00:00.000Z","sessionId":"session-original","version":"2.1.321"}"#;
+
+const COMPACTION_COPY_LINE: &str = r#"{"isSidechain":false,"message":{"model":"claude-sonnet-4-20250514","id":"msg_compacted","type":"message","role":"assistant","content":[{"type":"text","text":"placeholder"}],"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":7765}}},"requestId":"req_compacted","type":"assistant","uuid":"00000000-0000-4000-8000-000000000011","timestamp":"2026-01-01T12:30:00.000Z","sessionId":"session-continued","version":"2.1.321"}"#;
+
+fn cache_writes_and_costs(fixture: &Fixture) -> Vec<(&'static str, u64, f64)> {
+    ["daily", "session", "blocks"]
+        .into_iter()
+        .map(|report| {
+            let args = [
+                "claude",
+                report,
+                "--json",
+                "--offline",
+                "--mode",
+                "calculate",
+                "--timezone",
+                "UTC",
+            ];
+            let json: serde_json::Value =
+                serde_json::from_str(&run_ccusage(fixture, &args, None)).unwrap();
+            if report == "blocks" {
+                let blocks = json["blocks"].as_array().unwrap();
+                let cache_writes = blocks
+                    .iter()
+                    .map(|block| {
+                        block["tokenCounts"]["cacheCreationInputTokens"]
+                            .as_u64()
+                            .unwrap()
+                    })
+                    .sum();
+                let cost = blocks
+                    .iter()
+                    .map(|block| block["costUSD"].as_f64().unwrap())
+                    .sum();
+                (report, cache_writes, cost)
+            } else {
+                let totals = &json["totals"];
+                (
+                    report,
+                    totals["cacheCreationTokens"].as_u64().unwrap(),
+                    totals["totalCost"].as_f64().unwrap(),
+                )
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_zeroed_compaction_copy_alone_counts_no_cache_writes_in_any_report() {
+    let fixture = Fixture::new();
+    fixture.write_file("projects/p/session-continued.jsonl", COMPACTION_COPY_LINE);
+
+    for (report, cache_writes, cost) in cache_writes_and_costs(&fixture) {
+        assert_eq!(cache_writes, 0, "claude {report}");
+        assert!(cost.abs() < 1e-9, "claude {report}: cost {cost}");
+    }
+}
+
+#[test]
+fn a_zeroed_compaction_copy_beside_its_original_counts_the_cache_write_once() {
+    let original = Fixture::new();
+    original.write_file(
+        "projects/p/session-original.jsonl",
+        COMPACTION_ORIGINAL_LINE,
+    );
+    let both = Fixture::new();
+    both.write_file(
+        "projects/p/session-original.jsonl",
+        COMPACTION_ORIGINAL_LINE,
+    );
+    both.write_file("projects/p/session-continued.jsonl", COMPACTION_COPY_LINE);
+
+    let expected = cache_writes_and_costs(&original);
+    for ((report, cache_writes, cost), (_, _, original_cost)) in
+        cache_writes_and_costs(&both).into_iter().zip(expected)
+    {
+        assert_eq!(cache_writes, 7765, "claude {report}");
+        assert!(cost > 0.0, "claude {report}: cost {cost}");
+        assert!(
+            (cost - original_cost).abs() < 1e-9,
+            "claude {report}: cost {cost} != {original_cost}"
+        );
+    }
+}
+
 fn run_with_user_config(fixture: &Fixture, claude_config_dir: Option<&str>) -> serde_json::Value {
     let mut command = support::hermetic_command(fixture.root());
     command.args(["claude", "daily", "--offline", "--mode", "display"]);
