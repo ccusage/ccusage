@@ -172,15 +172,51 @@ mod tests {
 
     #[test]
     fn parses_every_cli_choice_spelling() {
-        assert_eq!(parse_cost_mode("calculate"), Ok(CostMode::Calculate));
-        assert_eq!(parse_sort_order("desc"), Ok(SortOrder::Desc));
-        assert_eq!(parse_week_day("wednesday"), Ok(WeekDay::Wednesday));
-        assert_eq!(parse_codex_speed("flex"), Ok(CodexSpeed::Flex));
-        assert_eq!(
-            parse_visual_burn_rate("emoji-text"),
-            Ok(VisualBurnRate::EmojiText)
-        );
-        assert_eq!(parse_cost_source("cc"), Ok(CostSource::Cc));
+        for (value, mode) in [
+            ("auto", CostMode::Auto),
+            ("calculate", CostMode::Calculate),
+            ("display", CostMode::Display),
+        ] {
+            assert_eq!(parse_cost_mode(value), Ok(mode));
+        }
+        for (value, order) in [("asc", SortOrder::Asc), ("desc", SortOrder::Desc)] {
+            assert_eq!(parse_sort_order(value), Ok(order));
+        }
+        for (value, day) in [
+            ("sunday", WeekDay::Sunday),
+            ("monday", WeekDay::Monday),
+            ("tuesday", WeekDay::Tuesday),
+            ("wednesday", WeekDay::Wednesday),
+            ("thursday", WeekDay::Thursday),
+            ("friday", WeekDay::Friday),
+            ("saturday", WeekDay::Saturday),
+        ] {
+            assert_eq!(parse_week_day(value), Ok(day));
+        }
+        for (value, speed) in [
+            ("auto", CodexSpeed::Auto),
+            ("standard", CodexSpeed::Standard),
+            ("fast", CodexSpeed::Fast),
+            ("flex", CodexSpeed::Flex),
+        ] {
+            assert_eq!(parse_codex_speed(value), Ok(speed));
+        }
+        for (value, rate) in [
+            ("off", VisualBurnRate::Off),
+            ("emoji", VisualBurnRate::Emoji),
+            ("text", VisualBurnRate::Text),
+            ("emoji-text", VisualBurnRate::EmojiText),
+        ] {
+            assert_eq!(parse_visual_burn_rate(value), Ok(rate));
+        }
+        for (value, source) in [
+            ("auto", CostSource::Auto),
+            ("ccusage", CostSource::Ccusage),
+            ("cc", CostSource::Cc),
+            ("both", CostSource::Both),
+        ] {
+            assert_eq!(parse_cost_source(value), Ok(source));
+        }
     }
 
     #[test]
