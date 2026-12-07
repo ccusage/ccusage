@@ -185,7 +185,7 @@ exit: 0
     "cacheReadTokens": 28045,
     "inputTokens": 6670,
     "outputTokens": 1720,
-    "totalCost": 1.5850689250000003,
+    "totalCost": 1.585068925,
     "totalTokens": 37305,
     "unpricedModels": [
       "hermes-mystery-1"

@@ -187,7 +187,7 @@ exit: 0
     "cacheReadTokens": 103493,
     "inputTokens": 204601,
     "outputTokens": 3600,
-    "totalCost": 0.24988069999999996,
+    "totalCost": 0.24988069999999998,
     "totalTokens": 312658,
     "unpricedModels": [
       "qwen-mystery-1",

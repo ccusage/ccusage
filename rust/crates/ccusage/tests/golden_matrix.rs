@@ -244,9 +244,17 @@ fn focused_week_start_controls_buckets_and_last_together() {
                 report["totals"]["totalTokens"], expected["totals"]["totalTokens"],
                 "{agent}"
             );
-            assert_eq!(
-                report["totals"]["totalCost"], expected["totals"]["totalCost"],
-                "{agent}"
+            let cost = |report: &serde_json::Value| {
+                let totals = &report["totals"];
+                totals["totalCost"]
+                    .as_f64()
+                    .or_else(|| totals["costUSD"].as_f64())
+                    .unwrap()
+            };
+            let (weekly_cost, daily_cost) = (cost(&report), cost(&expected));
+            assert!(
+                (weekly_cost - daily_cost).abs() <= 1e-9 * daily_cost.abs().max(1.0),
+                "{agent}: weekly {weekly_cost} vs daily {daily_cost}"
             );
         }
     }

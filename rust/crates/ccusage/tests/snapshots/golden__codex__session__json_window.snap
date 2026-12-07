@@ -314,7 +314,7 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 300,
     "cacheReadTokens": 9250,
-    "costUSD": 0.038784875,
+    "costUSD": 0.038784874999999996,
     "inputTokens": 8500,
     "outputTokens": 1805,
     "reasoningOutputTokens": 94,

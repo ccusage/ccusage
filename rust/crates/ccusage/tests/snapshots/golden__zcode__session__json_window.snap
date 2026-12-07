@@ -193,7 +193,7 @@ exit: 0
     "cacheReadTokens": 1600,
     "inputTokens": 6700,
     "outputTokens": 1880,
-    "totalCost": 0.0134105,
+    "totalCost": 0.013410499999999999,
     "totalTokens": 10830,
     "unpricedModels": [
       "GLM-5.3",

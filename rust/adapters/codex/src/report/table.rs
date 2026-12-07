@@ -1,7 +1,7 @@
 use crate::{
     CodexGroup, Color, ColumnKind, PricingMap, SimpleTable, cli::SharedArgs, color,
     format_breakdown_model_label, format_currency, format_models_multiline, format_number,
-    sanitize_terminal_text, speed::CodexSpeedPolicy,
+    sanitize_terminal_text, speed::CodexSpeedPolicy, sum_costs,
 };
 
 use super::{calculate_codex_model_cost, non_cached_input_tokens};
@@ -76,7 +76,7 @@ pub(super) struct CodexTableTotals {
     output_tokens: u64,
     reasoning_output_tokens: u64,
     total_tokens: u64,
-    cost: f64,
+    costs: Vec<f64>,
 }
 
 impl CodexTableTotals {
@@ -93,7 +93,7 @@ impl CodexTableTotals {
             .reasoning_output_tokens
             .saturating_add(group.reasoning_output_tokens);
         self.total_tokens = self.total_tokens.saturating_add(group.total_tokens);
-        self.cost += cost;
+        self.costs.push(cost);
     }
 }
 
@@ -210,7 +210,11 @@ pub(super) fn codex_table_total_row(
             Color::Yellow,
         ),
         color(shared, format_number(totals.total_tokens), Color::Yellow),
-        color(shared, format_currency(totals.cost), Color::Yellow),
+        color(
+            shared,
+            format_currency(sum_costs(totals.costs.iter().copied())),
+            Color::Yellow,
+        ),
     ];
     if no_cost {
         row.pop();
