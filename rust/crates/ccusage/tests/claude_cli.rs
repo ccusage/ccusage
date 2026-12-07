@@ -1810,7 +1810,7 @@ const COMPACTION_ORIGINAL_LINE: &str = r#"{"isSidechain":false,"message":{"model
 const COMPACTION_COPY_LINE: &str = r#"{"isSidechain":false,"message":{"model":"claude-sonnet-4-20250514","id":"msg_compacted","type":"message","role":"assistant","content":[{"type":"text","text":"placeholder"}],"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":7765}}},"requestId":"req_compacted","type":"assistant","uuid":"00000000-0000-4000-8000-000000000011","timestamp":"2026-01-01T12:30:00.000Z","sessionId":"session-continued","version":"2.1.321"}"#;
 
 fn cache_writes_and_costs(fixture: &Fixture) -> Vec<(&'static str, u64, f64)> {
-    ["daily", "session", "blocks"]
+    ["daily", "weekly", "monthly", "session", "blocks"]
         .into_iter()
         .map(|report| {
             let args = [
