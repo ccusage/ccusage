@@ -1,7 +1,7 @@
 use ccusage_adapter_common::{collect_files_with_extension, filter_loaded_entries_by_date};
 use ccusage_core::{
     LoadedEntry, Result, TimestampMs, TokenUsageRaw, UsageSummary, cli, cost, date_at,
-    date_range_bounds_ms, debug_log, pricing, print_json_or_jq, progress, sort_summaries,
+    date_range_bounds_ms, debug_log, pricing, print_json_or_jq, progress, sort_report_rows,
     stored_cost_for_mode, summary_period, wants_json,
 };
 
@@ -29,19 +29,14 @@ pub fn print_report(args: &AgentCommandArgs, mut entries: Vec<LoadedEntry>) -> R
     filter_loaded_entries_by_date(&mut entries, shared);
     if wants_json(shared) {
         return print_json_or_jq(
-            report_json(
-                &entries,
-                kind,
-                &shared.order.unwrap_or_default(),
-                args.start_of_week,
-            )?,
+            report_json(&entries, kind, shared.order, args.start_of_week)?,
             shared.jq.as_deref(),
             shared.no_cost,
         );
     }
     let mut rows = summarize_entries(&entries, kind, args.start_of_week)?;
-    sort_summaries(&mut rows, &shared.order.unwrap_or_default(), &|row| {
-        summary_period(row)
+    sort_report_rows(&mut rows, kind, shared.order, summary_period, |row| {
+        row.total_cost
     });
     ccusage_adapter_common::report::print_table(
         ccusage_adapter_common::source::EntryDescriptor::standard("opencode", "OpenCode"),

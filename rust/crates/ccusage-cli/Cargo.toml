@@ -5,11 +5,14 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
+schema = ["dep:schemars"]
 test-environment = ["ccusage-environment/test-environment"]
 
 [dependencies]
 ccusage-environment.workspace = true
 jiff.workspace = true
+schemars = { workspace = true, optional = true }
+serde.workspace = true
 
 [lints]
 workspace = true

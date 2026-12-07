@@ -16,7 +16,7 @@ defaults:
 
 jobs:
   check-contributor:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: blacksmith-32vcpu-ubuntu-2404
     permissions:
       contents: read
       issues: read
@@ -66,7 +66,7 @@ jobs:
           steps.access.outputs.skip != 'true' &&
           steps.access.outputs.bypass != 'true'
         continue-on-error: true
-        uses: pullfrog/pullfrog@3207e8e5d5908a538e44a1ccf36ef9e14002e400 # v0.1.152
+        uses: pullfrog/pullfrog@362372298f2a831399dc2bb046775ff9f1e826d1 # v0.1.162
         with:
           prompt: ${{ steps.request.outputs.prompt }}
           timeout: 15m
@@ -85,7 +85,7 @@ jobs:
       needs.check-contributor.outputs.access_outcome == 'success' &&
       needs.check-contributor.outputs.skip != 'true' &&
       needs.check-contributor.outputs.bypass != 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: blacksmith-32vcpu-ubuntu-2404
     permissions:
       contents: read
       issues: write

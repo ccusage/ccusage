@@ -1,3 +1,6 @@
+#!/usr/bin/env nix
+#! nix shell --inputs-from ../.. nixpkgs#nushell nixpkgs#ast-grep nixpkgs#just nixpkgs#git nixpkgs#gnutar --command nu --no-config-file
+
 use lex.nu lexical-comments
 
 const config = path self sgconfig.yml

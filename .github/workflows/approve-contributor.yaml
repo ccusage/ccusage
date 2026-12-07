@@ -12,7 +12,7 @@ defaults:
 jobs:
   approve:
     if: ${{ !github.event.issue.pull_request }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: blacksmith-32vcpu-ubuntu-2404
     permissions:
       contents: write
       issues: write

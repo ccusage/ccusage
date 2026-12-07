@@ -20,7 +20,7 @@ defaults:
 jobs:
   changes:
     name: Detect code changes
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: blacksmith-32vcpu-ubuntu-2404
     outputs:
       code-changed: ${{ steps.detect.outputs.code-changed }}
     steps:
@@ -94,7 +94,7 @@ jobs:
     name: tirith SARIF upload
     needs: tirith-scan
     if: ${{ always() && !github.event.pull_request.head.repo.fork }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: blacksmith-32vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
       contents: read
@@ -153,14 +153,14 @@ jobs:
             run: nix flake check --print-build-logs
           - name: JS tests and typecheck
             run: |
-              nix profile install --inputs-from . .#pnpm .#oxlint nixpkgs#nodejs nixpkgs#just nixpkgs#bun
-              just install
-              just test-node
-              just typecheck
+              nix profile install --inputs-from . .#pnpm .#oxlint nixpkgs#nodejs nixpkgs#bun
+              nix run --inputs-from . nixpkgs#just -- install
+              nix run --inputs-from . nixpkgs#just -- test-node
+              nix run --inputs-from . nixpkgs#just -- typecheck
           - name: Babashka performance harness test
-            run: nix shell --inputs-from . nixpkgs#just --command just ccusage::test-performance-harness
+            run: nix run --inputs-from . nixpkgs#just -- ccusage::test-performance-harness
           - name: Babashka diff-refs test
-            run: nix shell --inputs-from . nixpkgs#just --command just ccusage::test-diff-refs
+            run: nix run --inputs-from . nixpkgs#just -- ccusage::test-diff-refs
       - name: Root test dependency layers for the sticky disk
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
@@ -319,7 +319,7 @@ jobs:
             runner: pnpm
 
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -406,9 +406,6 @@ jobs:
           cache-scope: build-linux-x64
           save: ${{ env.PERSIST_CACHES }}
 
-      - name: Install perf tooling
-        run: nix profile install --inputs-from . nixpkgs#just
-
       - name: Check that the build sits on the base commit
         run: |
           if ! git merge-base --is-ancestor "$BASE_SHA" HEAD; then
@@ -429,7 +426,7 @@ jobs:
           nix build "$base#$base_package" --out-link "$RUNNER_TEMP/ccusage-base"
 
       - name: Generate benchmark fixtures
-        run: just generate-benchmark-fixtures "$RUNNER_TEMP/ccusage-fixtures"
+        run: nix run --inputs-from . nixpkgs#just -- generate-benchmark-fixtures "$RUNNER_TEMP/ccusage-fixtures"
 
       - name: Compare performance
         run: |
@@ -509,7 +506,7 @@ jobs:
       - ccusage-perf
       - ccusage-perf-comment
     if: ${{ always() }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-slim
     steps:
       - uses: Kesin11/actions-timeline@d547cc51bd6e8016ac50219eeb29a9eb385a2546 # v4.0.0
 
@@ -527,7 +524,7 @@ jobs:
       - ccusage-perf
       - ccusage-perf-comment
     if: ${{ always() }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-slim
     steps:
       - name: Report job results
         env:
@@ -541,7 +538,7 @@ jobs:
   release-dispatch-status-pending:
     name: release dispatch status (pending)
     if: (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && startsWith(github.ref_name, 'tagpr-from-')
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       statuses: write
@@ -562,7 +559,7 @@ jobs:
       - release-dispatch-status-pending
       - ci-gate
     if: ${{ always() && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && startsWith(github.ref_name, 'tagpr-from-') }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       statuses: write

@@ -1,4 +1,7 @@
-use ccusage_cli::{AGENTS, AgentCommandKind, AgentId, AgentReportKind};
+use ccusage_cli::{
+    AGENTS, AgentCommandKind, AgentId, AgentReportKind, CodexSpeed, SessionLength, SharedArgs,
+    SortOrder, StatuslineArgs, WeekDay,
+};
 use schemars::{
     JsonSchema,
     r#gen::{SchemaGenerator, SchemaSettings},
@@ -26,46 +29,71 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
     let openclaw = option_properties::<OpenClawOptions>(&mut generator)?;
     let pi_stores = serde_json::to_value(Vec::<PiStoreConfig>::json_schema(&mut generator))?;
 
+    let shared_args = SharedArgs::with_defaults();
+    let statusline_args = StatuslineArgs::default();
     let default_values = [
-        ("json", json!(false)),
-        ("mode", json!("auto")),
-        ("debug", json!(false)),
-        ("debugSamples", json!(5)),
-        ("order", json!("asc")),
-        ("breakdown", json!(false)),
-        ("offline", json!(false)),
+        ("json", json!(shared_args.json)),
+        ("mode", serde_json::to_value(shared_args.mode)?),
+        ("debug", json!(shared_args.debug)),
+        ("debugSamples", json!(shared_args.debug_samples)),
+        (
+            "order",
+            serde_json::to_value(shared_args.order.unwrap_or_default())?,
+        ),
+        ("breakdown", json!(shared_args.breakdown)),
+        ("offline", json!(shared_args.offline)),
         ("noOffline", json!(false)),
         ("color", json!(false)),
         ("noColor", json!(false)),
         ("all", json!(false)),
-        ("compact", json!(false)),
-        ("singleThread", json!(false)),
-        ("noCost", json!(false)),
+        ("compact", json!(shared_args.compact)),
+        ("singleThread", json!(shared_args.single_thread)),
+        ("noCost", json!(shared_args.no_cost)),
     ];
+    let default_week_start = serde_json::to_value(WeekDay::DEFAULT_WEEK_START)?;
+    let claude_week_start = serde_json::to_value(WeekDay::CLAUDE_WEEK_START)?;
     let shared_defaults = with_defaults(option_section(&[&shared]), &default_values);
     let claude_defaults = with_defaults(option_section(&[&shared, &claude]), &default_values);
+    let session_order = serde_json::to_value(SortOrder::for_report(
+        AgentReportKind::Session,
+        shared_args.order,
+    ))?;
+    let session_section =
+        with_defaults(claude_defaults.clone(), &[("order", session_order.clone())]);
     let daily_section = option_section(&[&shared, &claude, &daily]);
     let blocks_section = with_defaults(
         option_section(&[&shared, &claude, &blocks]),
-        &[("sessionLength", json!(5.0))],
+        &[("sessionLength", json!(SessionLength::DEFAULT.as_hours()))],
     );
     let statusline_section = with_defaults(
         option_section(&[&statusline]),
         &[
             ("noOffline", json!(false)),
-            ("visualBurnRate", json!("off")),
-            ("costSource", json!("auto")),
-            ("cache", json!(true)),
+            (
+                "visualBurnRate",
+                serde_json::to_value(statusline_args.visual_burn_rate)?,
+            ),
+            (
+                "costSource",
+                serde_json::to_value(statusline_args.cost_source)?,
+            ),
+            ("cache", json!(statusline_args.cache)),
             ("noCache", json!(false)),
-            ("refreshInterval", json!(1)),
-            ("contextLowThreshold", json!(50)),
-            ("contextMediumThreshold", json!(80)),
-            ("debug", json!(false)),
+            ("refreshInterval", json!(statusline_args.refresh_interval)),
+            (
+                "contextLowThreshold",
+                json!(statusline_args.context_thresholds.low()),
+            ),
+            (
+                "contextMediumThreshold",
+                json!(statusline_args.context_thresholds.medium()),
+            ),
+            ("debug", json!(statusline_args.debug)),
         ],
     );
     let codex_section = with_defaults(
         option_section(&[&shared, &codex]),
-        &[("speed", json!("auto"))],
+        &[("speed", serde_json::to_value(CodexSpeed::default())?)],
     );
 
     let extra_section = |kind| -> serde_json::Result<Value> {
@@ -90,9 +118,10 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
                 AgentReportKind::Daily => daily_section.clone(),
                 AgentReportKind::Weekly => with_defaults(
                     option_section(&[&shared, &claude, &weekly]),
-                    &[("startOfWeek", json!("monday"))],
+                    &[("startOfWeek", default_week_start.clone())],
                 ),
-                AgentReportKind::Monthly | AgentReportKind::Session => claude_defaults.clone(),
+                AgentReportKind::Monthly => claude_defaults.clone(),
+                AgentReportKind::Session => session_section.clone(),
             };
             (report.name().to_string(), section)
         })
@@ -138,12 +167,16 @@ pub fn generate_config_schema_json() -> serde_json::Result<String> {
                     ("claude", AgentReportKind::Daily) => daily_section.clone(),
                     ("claude", AgentReportKind::Weekly) => with_defaults(
                         option_section(&[&shared, &claude, &weekly]),
-                        &[("startOfWeek", json!("sunday"))],
+                        &[("startOfWeek", claude_week_start.clone())],
                     ),
+                    ("claude", AgentReportKind::Session) => session_section.clone(),
                     ("claude", _) => claude_defaults.clone(),
+                    (_, AgentReportKind::Session) => {
+                        with_defaults(defaults.clone(), &[("order", session_order.clone())])
+                    }
                     (_, AgentReportKind::Weekly) => with_defaults(
                         with_options(defaults.clone(), &weekly),
-                        &[("startOfWeek", json!("monday"))],
+                        &[("startOfWeek", default_week_start.clone())],
                     ),
                     _ => defaults.clone(),
                 };

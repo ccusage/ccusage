@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   check-links:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: blacksmith-32vcpu-ubuntu-2404
     timeout-minutes: 20
     permissions:
       actions: read
@@ -39,10 +39,10 @@ jobs:
           output: reports/external-links.md
       - uses: ./.github/actions/setup-nix-cache
       - name: Install documentation build tools
-        run: nix profile install --inputs-from . .#pnpm nixpkgs#nodejs nixpkgs#just
+        run: nix profile install --inputs-from . .#pnpm nixpkgs#nodejs
       - run: pnpm install --frozen-lockfile
       - name: Build documentation
-        run: just docs::build
+        run: nix run --inputs-from . nixpkgs#just -- docs::build
       - name: Check local documentation links
         id: internal_links
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0

@@ -7,6 +7,7 @@ use std::{
 };
 
 use jiff::tz::TimeZone;
+use serde::Deserialize;
 
 #[derive(Clone, Debug)]
 pub struct ReportTimezone {
@@ -210,7 +211,7 @@ impl SharedArgs {
 }
 
 pub fn session_cost_ordering(shared: &SharedArgs) -> SortOrder {
-    shared.requested_order().unwrap_or(SortOrder::Desc)
+    SortOrder::for_report(AgentReportKind::Session, shared.requested_order())
 }
 
 /// The two documented spellings of a `--since` / `--until` bound.
@@ -359,7 +360,9 @@ impl AgentReportKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum CodexSpeed {
     #[default]
     Auto,
@@ -404,7 +407,9 @@ pub enum ColorChoice {
     Never,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum CostMode {
     #[default]
     Auto,
@@ -412,14 +417,30 @@ pub enum CostMode {
     Display,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum SortOrder {
     Desc,
     #[default]
     Asc,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+impl SortOrder {
+    /// Session reports rank by cost, highest first; period reports run oldest first.
+    pub fn for_report(kind: AgentReportKind, requested: Option<Self>) -> Self {
+        match kind {
+            AgentReportKind::Session => requested.unwrap_or(Self::Desc),
+            AgentReportKind::Daily | AgentReportKind::Weekly | AgentReportKind::Monthly => {
+                requested.unwrap_or_default()
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum WeekDay {
     Sunday,
     Monday,
@@ -430,7 +451,14 @@ pub enum WeekDay {
     Saturday,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+impl WeekDay {
+    pub const DEFAULT_WEEK_START: Self = Self::Monday;
+    pub const CLAUDE_WEEK_START: Self = Self::Sunday;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
 pub enum VisualBurnRate {
     Off,
     Emoji,
@@ -438,7 +466,9 @@ pub enum VisualBurnRate {
     EmojiText,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
 pub enum CostSource {
     Auto,
     Ccusage,
@@ -446,7 +476,9 @@ pub enum CostSource {
     Both,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct PricingOverride {
     pub input_cost_per_token: Option<f64>,
     pub output_cost_per_token: Option<f64>,

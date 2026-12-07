@@ -1,11 +1,86 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage codebuff session --offline --json --timezone Asia/Tokyo
 ---
 exit: 0
 --- stdout ---
 {
   "sessions": [
+    {
+      "cacheCreationTokens": 200,
+      "cacheReadTokens": 13000,
+      "credits": 2.0,
+      "inputTokens": 2100,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 6000,
+          "cost": 0.0084,
+          "inputTokens": 1200,
+          "modelName": "claude-sonnet-4-20250514",
+          "outputTokens": 200
+        },
+        {
+          "cacheCreationTokens": 200,
+          "cacheReadTokens": 7000,
+          "cost": 0.00385,
+          "inputTokens": 900,
+          "modelName": "claude-haiku-4-5-20251001",
+          "outputTokens": 400
+        }
+      ],
+      "modelsUsed": [
+        "claude-haiku-4-5-20251001",
+        "claude-sonnet-4-20250514"
+      ],
+      "outputTokens": 600,
+      "sessionId": "manicode/alpha/2025-12-31T23-50-00.000Z",
+      "totalCost": 0.01225,
+      "totalTokens": 15900
+    },
+    {
+      "cacheCreationTokens": 300,
+      "cacheReadTokens": 6500,
+      "credits": 2.45,
+      "inputTokens": 2011,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 300,
+          "cacheReadTokens": 4000,
+          "cost": 0.008463,
+          "inputTokens": 1011,
+          "modelName": "claude-sonnet-4-20250514",
+          "outputTokens": 207
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 2500,
+          "cost": 0.0026875,
+          "inputTokens": 700,
+          "modelName": "gpt-5",
+          "outputTokens": 150
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 300,
+          "missingPricing": true,
+          "modelName": "codebuff-mystery-1",
+          "outputTokens": 70
+        }
+      ],
+      "modelsUsed": [
+        "claude-sonnet-4-20250514",
+        "gpt-5",
+        "codebuff-mystery-1"
+      ],
+      "outputTokens": 427,
+      "sessionId": "manicode/alpha/2025-12-30T10-00-00.000Z",
+      "totalCost": 0.0111505,
+      "totalTokens": 9583
+    },
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
@@ -87,80 +162,6 @@ exit: 0
       "sessionId": "manicode-dev/beta/2026-01-02T10-00-00.000Z",
       "totalCost": 0.0033750000000000004,
       "totalTokens": 8430
-    },
-    {
-      "cacheCreationTokens": 300,
-      "cacheReadTokens": 6500,
-      "credits": 2.45,
-      "inputTokens": 2011,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 300,
-          "cacheReadTokens": 4000,
-          "cost": 0.008463,
-          "inputTokens": 1011,
-          "modelName": "claude-sonnet-4-20250514",
-          "outputTokens": 207
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 2500,
-          "cost": 0.0026875,
-          "inputTokens": 700,
-          "modelName": "gpt-5",
-          "outputTokens": 150
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 300,
-          "missingPricing": true,
-          "modelName": "codebuff-mystery-1",
-          "outputTokens": 70
-        }
-      ],
-      "modelsUsed": [
-        "claude-sonnet-4-20250514",
-        "gpt-5",
-        "codebuff-mystery-1"
-      ],
-      "outputTokens": 427,
-      "sessionId": "manicode/alpha/2025-12-30T10-00-00.000Z",
-      "totalCost": 0.0111505,
-      "totalTokens": 9583
-    },
-    {
-      "cacheCreationTokens": 200,
-      "cacheReadTokens": 13000,
-      "credits": 2.0,
-      "inputTokens": 2100,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 6000,
-          "cost": 0.0084,
-          "inputTokens": 1200,
-          "modelName": "claude-sonnet-4-20250514",
-          "outputTokens": 200
-        },
-        {
-          "cacheCreationTokens": 200,
-          "cacheReadTokens": 7000,
-          "cost": 0.00385,
-          "inputTokens": 900,
-          "modelName": "claude-haiku-4-5-20251001",
-          "outputTokens": 400
-        }
-      ],
-      "modelsUsed": [
-        "claude-haiku-4-5-20251001",
-        "claude-sonnet-4-20250514"
-      ],
-      "outputTokens": 600,
-      "sessionId": "manicode/alpha/2025-12-31T23-50-00.000Z",
-      "totalCost": 0.01225,
-      "totalTokens": 15900
     }
   ],
   "totals": {
@@ -169,7 +170,7 @@ exit: 0
     "credits": 8.2,
     "inputTokens": 5651,
     "outputTokens": 1567,
-    "totalCost": 0.0320255,
+    "totalCost": 0.032025500000000005,
     "totalTokens": 34063,
     "unpricedModels": [
       "codebuff-mystery-1"

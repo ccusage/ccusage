@@ -1,55 +1,12 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage opencode session --offline --json --since 20251231 --until 20260101
 ---
 exit: 0
 --- stdout ---
 {
   "sessions": [
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "inputTokens": 80,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.00036,
-          "inputTokens": 80,
-          "modelName": "claude-sonnet-4-20250514",
-          "outputTokens": 8
-        }
-      ],
-      "modelsUsed": [
-        "claude-sonnet-4-20250514"
-      ],
-      "outputTokens": 8,
-      "sessionId": "ses-agg-json",
-      "totalCost": 0.00036,
-      "totalTokens": 88
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 3000,
-      "inputTokens": 600,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 3000,
-          "cost": 0.0042,
-          "inputTokens": 600,
-          "modelName": "claude-sonnet-4-20250514",
-          "outputTokens": 100
-        }
-      ],
-      "modelsUsed": [
-        "claude-sonnet-4-20250514"
-      ],
-      "outputTokens": 100,
-      "sessionId": "ses-ch-gamma",
-      "totalCost": 0.0042,
-      "totalTokens": 3700
-    },
     {
       "cacheCreationTokens": 200,
       "cacheReadTokens": 7000,
@@ -72,6 +29,68 @@ exit: 0
       "sessionId": "ses-json-beta",
       "totalCost": 2.0,
       "totalTokens": 8500
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "inputTokens": 2190,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.039,
+          "inputTokens": 1300,
+          "modelName": "claude-opus-4-20250514",
+          "outputTokens": 260
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0048000000000000004,
+          "inputTokens": 800,
+          "modelName": "claude-sonnet-4-20250514",
+          "outputTokens": 160
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.00020250000000000002,
+          "inputTokens": 90,
+          "modelName": "gpt-5",
+          "outputTokens": 9
+        }
+      ],
+      "modelsUsed": [
+        "claude-opus-4-20250514",
+        "gpt-5",
+        "claude-sonnet-4-20250514"
+      ],
+      "outputTokens": 429,
+      "sessionId": "ses-v2-parent",
+      "totalCost": 0.0440025,
+      "totalTokens": 2619
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 3000,
+      "inputTokens": 600,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 3000,
+          "cost": 0.0042,
+          "inputTokens": 600,
+          "modelName": "claude-sonnet-4-20250514",
+          "outputTokens": 100
+        }
+      ],
+      "modelsUsed": [
+        "claude-sonnet-4-20250514"
+      ],
+      "outputTokens": 100,
+      "sessionId": "ses-ch-gamma",
+      "totalCost": 0.0042,
+      "totalTokens": 3700
     },
     {
       "cacheCreationTokens": 0,
@@ -117,47 +136,24 @@ exit: 0
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "inputTokens": 7,
+      "inputTokens": 40,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 7,
-          "missingPricing": true,
-          "modelName": "opus",
-          "outputTokens": 1
+          "cost": 0.0009,
+          "inputTokens": 40,
+          "modelName": "claude-opus-4-20250514",
+          "outputTokens": 4
         }
       ],
       "modelsUsed": [
-        "opus"
+        "claude-opus-4-20250514"
       ],
-      "outputTokens": 1,
-      "sessionId": "ses-v2-agent",
-      "totalCost": 0.0,
-      "totalTokens": 8
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "inputTokens": 60,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.00013500000000000003,
-          "inputTokens": 60,
-          "modelName": "gpt-5",
-          "outputTokens": 6
-        }
-      ],
-      "modelsUsed": [
-        "gpt-5"
-      ],
-      "outputTokens": 6,
-      "sessionId": "ses-v2-compact",
-      "totalCost": 0.00013500000000000003,
-      "totalTokens": 66
+      "outputTokens": 4,
+      "sessionId": "ses-v2-fork-through",
+      "totalCost": 0.0009,
+      "totalTokens": 44
     },
     {
       "cacheCreationTokens": 0,
@@ -206,64 +202,69 @@ exit: 0
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "inputTokens": 40,
+      "inputTokens": 80,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.0009,
-          "inputTokens": 40,
-          "modelName": "claude-opus-4-20250514",
-          "outputTokens": 4
+          "cost": 0.00036,
+          "inputTokens": 80,
+          "modelName": "claude-sonnet-4-20250514",
+          "outputTokens": 8
         }
       ],
       "modelsUsed": [
-        "claude-opus-4-20250514"
+        "claude-sonnet-4-20250514"
       ],
-      "outputTokens": 4,
-      "sessionId": "ses-v2-fork-through",
-      "totalCost": 0.0009,
-      "totalTokens": 44
+      "outputTokens": 8,
+      "sessionId": "ses-agg-json",
+      "totalCost": 0.00036,
+      "totalTokens": 88
     },
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "inputTokens": 2190,
+      "inputTokens": 60,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.039,
-          "inputTokens": 1300,
-          "modelName": "claude-opus-4-20250514",
-          "outputTokens": 260
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0048000000000000004,
-          "inputTokens": 800,
-          "modelName": "claude-sonnet-4-20250514",
-          "outputTokens": 160
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.00020250000000000002,
-          "inputTokens": 90,
+          "cost": 0.00013500000000000003,
+          "inputTokens": 60,
           "modelName": "gpt-5",
-          "outputTokens": 9
+          "outputTokens": 6
         }
       ],
       "modelsUsed": [
-        "claude-opus-4-20250514",
-        "gpt-5",
-        "claude-sonnet-4-20250514"
+        "gpt-5"
       ],
-      "outputTokens": 429,
-      "sessionId": "ses-v2-parent",
-      "totalCost": 0.0440025,
-      "totalTokens": 2619
+      "outputTokens": 6,
+      "sessionId": "ses-v2-compact",
+      "totalCost": 0.00013500000000000003,
+      "totalTokens": 66
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "inputTokens": 7,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 7,
+          "missingPricing": true,
+          "modelName": "opus",
+          "outputTokens": 1
+        }
+      ],
+      "modelsUsed": [
+        "opus"
+      ],
+      "outputTokens": 1,
+      "sessionId": "ses-v2-agent",
+      "totalCost": 0.0,
+      "totalTokens": 8
     }
   ],
   "totals": {

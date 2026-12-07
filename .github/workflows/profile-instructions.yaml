@@ -24,7 +24,7 @@ defaults:
 
 jobs:
   plan:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: blacksmith-32vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
       contents: read
@@ -42,9 +42,7 @@ jobs:
         env:
           REFS: ${{ inputs.refs }}
           COMMANDS: ${{ inputs.commands }}
-        run: |
-          nix shell --inputs-from . nixpkgs#nushell --command \
-            nu .github/scripts/profile-instructions.nu plan --refs "$REFS" --commands "$COMMANDS"
+        run: .github/scripts/profile-instructions.nu plan --refs "$REFS" --commands "$COMMANDS"
 
   build:
     name: build ${{ matrix.ref.ref }}
@@ -65,11 +63,10 @@ jobs:
         with:
           disk-job: test
           save: 'false'
-      - run: nix profile install --inputs-from . nixpkgs#nushell nixpkgs#patchelf
       - name: Build release binary with line tables
         env:
           REF: ${{ matrix.ref.ref }}
-        run: nu .github/scripts/profile-instructions.nu build "$REF" --out "$RUNNER_TEMP/ccusage-bin"
+        run: .github/scripts/profile-instructions.nu build "$REF" --out "$RUNNER_TEMP/ccusage-bin"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ccusage-${{ matrix.ref.slug }}
@@ -91,10 +88,9 @@ jobs:
         with:
           disk-job: test
           save: 'false'
-      - run: nix profile install --inputs-from . nixpkgs#nushell
       - name: Export golden seeds
         run: |
-          nu .github/scripts/profile-instructions.nu golden --out "$RUNNER_TEMP/ccusage-golden-fixture"
+          .github/scripts/profile-instructions.nu golden --out "$RUNNER_TEMP/ccusage-golden-fixture"
           tar --create --file "$RUNNER_TEMP/ccusage-golden-fixture.tar" --directory "$RUNNER_TEMP" ccusage-golden-fixture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -122,7 +118,6 @@ jobs:
         with:
           disk-job: test
           save: 'false'
-      - run: nix profile install --inputs-from . nixpkgs#nushell nixpkgs#valgrind
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ccusage-${{ matrix.run.ref_slug }}
@@ -133,7 +128,7 @@ jobs:
           FIXTURE: ${{ matrix.run.fixture }}
           FIXTURE_MIB: ${{ inputs.fixture-mib }}
         run: |
-          nu .github/scripts/profile-instructions.nu generate \
+          .github/scripts/profile-instructions.nu generate \
             --fixture "$FIXTURE" \
             --out "$RUNNER_TEMP/ccusage-$FIXTURE-fixture" \
             --mib "$FIXTURE_MIB"
@@ -152,7 +147,7 @@ jobs:
           FIXTURE: ${{ matrix.run.fixture }}
         run: |
           chmod +x "$RUNNER_TEMP/ccusage-bin/ccusage"
-          nu .github/scripts/profile-instructions.nu run \
+          .github/scripts/profile-instructions.nu run \
             --bin "$RUNNER_TEMP/ccusage-bin/ccusage" \
             --command "$COMMAND" \
             --fixture "$FIXTURE" \
@@ -176,7 +171,7 @@ jobs:
   report:
     needs: [plan, profile]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: blacksmith-32vcpu-ubuntu-2404
     timeout-minutes: 15
     permissions:
       contents: read
@@ -195,9 +190,8 @@ jobs:
         env:
           REFS: ${{ needs.plan.outputs.refs }}
         run: |
-          nix shell --inputs-from . nixpkgs#nushell --command \
-            nu .github/scripts/profile-instructions.nu merge \
-              --dir "$RUNNER_TEMP/summaries" --refs "$REFS" --out "$RUNNER_TEMP/ranking"
+          .github/scripts/profile-instructions.nu merge \
+            --dir "$RUNNER_TEMP/summaries" --refs "$REFS" --out "$RUNNER_TEMP/ranking"
           cat "$RUNNER_TEMP/ranking/ranking.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
