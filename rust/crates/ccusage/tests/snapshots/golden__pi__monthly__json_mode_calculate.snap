@@ -78,7 +78,7 @@ exit: 0
     {
       "cacheCreationTokens": 200,
       "cacheReadTokens": 17000,
-      "inputTokens": 5535,
+      "inputTokens": 5605,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -107,10 +107,10 @@ exit: 0
         {
           "cacheCreationTokens": 200,
           "cacheReadTokens": 7000,
-          "cost": 0.00394,
-          "inputTokens": 940,
+          "cost": 0.004045,
+          "inputTokens": 1010,
           "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 410
+          "outputTokens": 417
         },
         {
           "cacheCreationTokens": 0,
@@ -130,18 +130,18 @@ exit: 0
         "[pi] claude-haiku-4-5-20251001"
       ],
       "month": "2026-01",
-      "outputTokens": 1648,
-      "totalCost": 0.09260750000000001,
-      "totalTokens": 25133
+      "outputTokens": 1655,
+      "totalCost": 0.0927125,
+      "totalTokens": 25210
     }
   ],
   "totals": {
     "cacheCreationTokens": 2195,
     "cacheReadTokens": 44419,
-    "inputTokens": 14557,
-    "outputTokens": 3476,
-    "totalCost": 0.13438685,
-    "totalTokens": 65397,
+    "inputTokens": 14627,
+    "outputTokens": 3483,
+    "totalCost": 0.13449185000000002,
+    "totalTokens": 65474,
     "unpricedModels": [
       "[pi] pi-mystery-1",
       "[pi] pi-mystery-2"

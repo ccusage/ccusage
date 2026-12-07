@@ -1,6 +1,5 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
-assertion_line: 330
 description: COLUMNS=200 ccusage pi session --offline --json --mode calculate
 ---
 exit: 0
@@ -63,8 +62,8 @@ exit: 0
       "cacheCreationTokens": 400,
       "cacheReadTokens": 15000,
       "firstActivity": "2025-12-30T10:00:00.000Z",
-      "inputTokens": 2920,
-      "lastActivity": "2026-01-02T09:00:00.000Z",
+      "inputTokens": 2990,
+      "lastActivity": "2026-01-02T09:00:05.000Z",
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 400,
@@ -93,6 +92,14 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
+          "cost": 0.000105,
+          "inputTokens": 70,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 7
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
           "cost": 0.0,
           "inputTokens": 300,
           "missingPricing": true,
@@ -104,13 +111,14 @@ exit: 0
         "[pi] claude-sonnet-4-20250514",
         "[pi] claude-opus-4-20250514",
         "[pi] pi-mystery-1",
-        "[pi] gpt-5"
+        "[pi] gpt-5",
+        "[pi] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 750,
+      "outputTokens": 757,
       "projectPath": "--Users-dev-alpha--",
       "sessionId": "sess-alpha-main",
-      "totalCost": 0.02335,
-      "totalTokens": 19070
+      "totalCost": 0.023455,
+      "totalTokens": 19147
     },
     {
       "cacheCreationTokens": 50,
@@ -859,10 +867,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2195,
     "cacheReadTokens": 44419,
-    "inputTokens": 14557,
-    "outputTokens": 3476,
-    "totalCost": 0.13438685,
-    "totalTokens": 65397,
+    "inputTokens": 14627,
+    "outputTokens": 3483,
+    "totalCost": 0.13449185000000002,
+    "totalTokens": 65474,
     "unpricedModels": [
       "[pi] pi-mystery-1",
       "[pi] pi-mystery-2"

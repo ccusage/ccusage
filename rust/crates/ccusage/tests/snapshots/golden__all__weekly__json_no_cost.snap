@@ -8,9 +8,9 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1262107,
-    "outputTokens": 54392,
-    "totalTokens": 2652038,
+    "inputTokens": 1262177,
+    "outputTokens": 54399,
+    "totalTokens": 2652115,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",
@@ -220,7 +220,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 16501,
       "cacheReadTokens": 1305207,
-      "inputTokens": 1252613,
+      "inputTokens": 1252683,
       "metadata": {
         "agents": [
           "amp",
@@ -256,9 +256,9 @@ exit: 0
         {
           "cacheCreationTokens": 601,
           "cacheReadTokens": 21006,
-          "inputTokens": 2790,
+          "inputTokens": 2860,
           "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 1216
+          "outputTokens": 1223
         },
         {
           "cacheCreation1hTokens": 1000,
@@ -965,9 +965,9 @@ exit: 0
         "unknown",
         "zcode-mystery-1"
       ],
-      "outputTokens": 52125,
+      "outputTokens": 52132,
       "period": "2025-12-29",
-      "totalTokens": 2635890
+      "totalTokens": 2635967
     },
     {
       "agent": "all",
