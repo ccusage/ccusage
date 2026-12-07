@@ -424,8 +424,8 @@ fn report(session: &Session) -> Value {
             "total_ms": millis(metrics.total),
             "self_ms": millis(metrics.self_time),
             "max_ms": millis(metrics.max),
-            "allocations": allocation_json(metrics.allocations),
-            "self_allocations": allocation_json(metrics.self_allocations),
+            "allocations": session.allocations.map(|_| allocation_json(metrics.allocations)),
+            "self_allocations": session.allocations.map(|_| allocation_json(metrics.self_allocations)),
         })).collect::<Vec<_>>(),
         "counters": counters.into_iter().map(|(name, counter)| json!({
             "name": name,
