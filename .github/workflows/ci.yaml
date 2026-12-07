@@ -153,14 +153,14 @@ jobs:
             run: nix flake check --print-build-logs
           - name: JS tests and typecheck
             run: |
-              nix profile install --inputs-from . .#pnpm .#oxlint nixpkgs#nodejs nixpkgs#just nixpkgs#bun
-              just install
-              just test-node
-              just typecheck
+              nix profile install --inputs-from . .#pnpm .#oxlint nixpkgs#nodejs nixpkgs#bun
+              nix run --inputs-from . nixpkgs#just -- install
+              nix run --inputs-from . nixpkgs#just -- test-node
+              nix run --inputs-from . nixpkgs#just -- typecheck
           - name: Babashka performance harness test
-            run: nix shell --inputs-from . nixpkgs#just --command just ccusage::test-performance-harness
+            run: nix run --inputs-from . nixpkgs#just -- ccusage::test-performance-harness
           - name: Babashka diff-refs test
-            run: nix shell --inputs-from . nixpkgs#just --command just ccusage::test-diff-refs
+            run: nix run --inputs-from . nixpkgs#just -- ccusage::test-diff-refs
       - name: Root test dependency layers for the sticky disk
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
@@ -406,9 +406,6 @@ jobs:
           cache-scope: build-linux-x64
           save: ${{ env.PERSIST_CACHES }}
 
-      - name: Install perf tooling
-        run: nix profile install --inputs-from . nixpkgs#just
-
       - name: Check that the build sits on the base commit
         run: |
           if ! git merge-base --is-ancestor "$BASE_SHA" HEAD; then
@@ -429,7 +426,7 @@ jobs:
           nix build "$base#$base_package" --out-link "$RUNNER_TEMP/ccusage-base"
 
       - name: Generate benchmark fixtures
-        run: just generate-benchmark-fixtures "$RUNNER_TEMP/ccusage-fixtures"
+        run: nix run --inputs-from . nixpkgs#just -- generate-benchmark-fixtures "$RUNNER_TEMP/ccusage-fixtures"
 
       - name: Compare performance
         run: |

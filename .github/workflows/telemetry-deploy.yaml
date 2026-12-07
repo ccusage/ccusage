@@ -42,12 +42,12 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-nix-cache
       - name: Install pinned validation tools
-        run: nix profile install --inputs-from . nixpkgs#nodejs nixpkgs#just nixpkgs#bun .#oxlint .#pnpm
-      - run: just install
+        run: nix profile install --inputs-from . nixpkgs#nodejs nixpkgs#bun .#oxlint .#pnpm
+      - run: nix run --inputs-from . nixpkgs#just -- install
       - name: Test telemetry Worker
-        run: just telemetry::test
+        run: nix run --inputs-from . nixpkgs#just -- telemetry::test
       - name: Check TypeScript
-        run: just typecheck
+        run: nix run --inputs-from . nixpkgs#just -- typecheck
       - name: Deploy telemetry Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

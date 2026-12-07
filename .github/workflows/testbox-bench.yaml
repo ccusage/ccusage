@@ -36,11 +36,11 @@ jobs:
       - name: Warm the dev shell
         run: nix develop --command cargo fetch --manifest-path rust/Cargo.toml --locked
       - name: Install perf tooling
-        run: nix profile install --inputs-from . nixpkgs#just nixpkgs#valgrind
+        run: nix profile install --inputs-from . nixpkgs#valgrind
       - name: Generate fixtures
         run: |
           fixtures="$RUNNER_TEMP/ccusage-fixtures"
-          just generate-benchmark-fixtures "$fixtures"
+          nix run --inputs-from . nixpkgs#just -- generate-benchmark-fixtures "$fixtures"
           printf 'export CCUSAGE_FIXTURES=%q\n' "$fixtures" > "$HOME/ccusage-fixtures.env"
       - uses: useblacksmith/run-testbox@9b976c32aa3bcbffb348889673585a5deee1b2f3 # v2
         if: always()
