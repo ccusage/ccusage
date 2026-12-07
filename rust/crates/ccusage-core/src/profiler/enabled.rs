@@ -414,6 +414,7 @@ fn report(session: &Session) -> Value {
             "multiple instrumented threads: span and profiler_overhead allocations are process-wide deltas and include other threads; rerun with --single-thread"
         },
         "allocations": session.allocations.map(|_| allocation_json(allocations)),
+        "time_attribution": "span and profiler_overhead times are summed across instrumented threads and can exceed wall_ms in parallel runs",
         "profiler_overhead": {
             "time_ms": millis(store.overhead.time),
             "allocations": session.allocations.map(|_| allocation_json(store.overhead.allocations)),
