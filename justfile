@@ -54,9 +54,8 @@ typecheck:
 test: rust::test test-node
 
 # Run the TypeScript package and tooling tests
-test-node:
+test-node: && telemetry::test
     TZ=UTC node --test 'apps/ccusage/**/*.test.ts' 'nix/tools/**/*.test.ts'
-    just telemetry::test
 
 # Generate real-sized benchmark fixtures for PR performance comparisons; `--size-mib`, `--codex-size-mib`, `--grok-size-mib`, and `--opencode-size-mib` shrink each one
 [positional-arguments]

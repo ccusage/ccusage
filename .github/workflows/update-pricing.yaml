@@ -58,11 +58,11 @@ jobs:
         run: |
           nix flake check
           .github/scripts/check-live-pricing.nu "$(nix build .#ccusage --no-link --print-out-paths)/bin/ccusage"
-          nix profile install --inputs-from . .#pnpm nixpkgs#nodejs nixpkgs#just nixpkgs#bun
-          just install
-          just test-node
-          just ccusage::test-performance-harness
-          just ccusage::test-diff-refs
+          nix profile install --inputs-from . .#pnpm nixpkgs#nodejs nixpkgs#bun
+          nix run --inputs-from . nixpkgs#just -- install
+          nix run --inputs-from . nixpkgs#just -- test-node
+          nix run --inputs-from . nixpkgs#just -- ccusage::test-performance-harness
+          nix run --inputs-from . nixpkgs#just -- ccusage::test-diff-refs
       - uses: ./.github/actions/commit-and-push-main
         if: steps.update.outputs.changed == 'true'
         with:
