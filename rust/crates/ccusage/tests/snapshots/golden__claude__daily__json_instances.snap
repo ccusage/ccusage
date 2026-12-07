@@ -273,7 +273,7 @@ exit: 0
     "cacheReadTokens": 44350,
     "inputTokens": 8207,
     "outputTokens": 3659,
-    "totalCost": 0.851326,
+    "totalCost": 0.8513259999999999,
     "totalTokens": 58716,
     "unpricedModels": [
       "mystery-model-9000"

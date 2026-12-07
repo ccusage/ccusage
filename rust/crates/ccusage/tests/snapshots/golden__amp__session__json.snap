@@ -119,7 +119,7 @@ exit: 0
     "credits": 5.2,
     "inputTokens": 5100,
     "outputTokens": 1420,
-    "totalCost": 0.022799999999999997,
+    "totalCost": 0.0228,
     "totalTokens": 32915,
     "unpricedModels": [
       "amp-mystery-1"

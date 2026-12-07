@@ -151,7 +151,7 @@ exit: 0
     "cacheReadTokens": 29000,
     "inputTokens": 6861,
     "outputTokens": 2454,
-    "totalCost": 0.0424141,
+    "totalCost": 0.042414099999999996,
     "totalTokens": 39617,
     "unpricedModels": [
       "kimi-mystery-1"

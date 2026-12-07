@@ -281,7 +281,7 @@ exit: 0
     "cacheReadTokens": 2900,
     "inputTokens": 6550,
     "outputTokens": 1482,
-    "totalCost": 0.5616599999999999,
+    "totalCost": 0.56166,
     "totalTokens": 11232,
     "unpricedModels": [
       "copilot-mystery-1",

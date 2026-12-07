@@ -272,7 +272,7 @@ exit: 0
     "cacheReadTokens": 12500,
     "inputTokens": 5131,
     "outputTokens": 1193,
-    "totalCost": 2.0546100000000003,
+    "totalCost": 2.05461,
     "totalTokens": 19074,
     "unpricedModels": [
       "opencode-mystery-1",

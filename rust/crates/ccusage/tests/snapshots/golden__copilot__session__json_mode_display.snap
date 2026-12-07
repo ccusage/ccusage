@@ -370,7 +370,7 @@ exit: 0
     "cacheReadTokens": 3800,
     "inputTokens": 11090,
     "outputTokens": 2311,
-    "totalCost": 1.3500000000000003,
+    "totalCost": 1.35,
     "totalTokens": 18388
   }
 }

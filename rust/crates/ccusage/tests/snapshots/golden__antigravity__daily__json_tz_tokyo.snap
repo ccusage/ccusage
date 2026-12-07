@@ -206,7 +206,7 @@ exit: 0
     "cacheReadTokens": 127500,
     "inputTokens": 257416,
     "outputTokens": 2680,
-    "totalCost": 0.7002244999999999,
+    "totalCost": 0.7002245,
     "totalTokens": 388216,
     "unpricedModels": [
       "antigravity-model-77",

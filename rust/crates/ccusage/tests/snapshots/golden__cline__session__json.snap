@@ -201,7 +201,7 @@ exit: 0
     "cacheReadTokens": 31500,
     "inputTokens": 9450,
     "outputTokens": 2735,
-    "totalCost": 2.897712500000001,
+    "totalCost": 2.8977125000000004,
     "totalTokens": 44735,
     "unpricedModels": [
       "cline-mystery-1"
