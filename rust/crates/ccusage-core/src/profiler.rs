@@ -5,7 +5,8 @@ mod enabled;
 #[cfg(feature = "profiling")]
 pub use enabled::{AllocationSource, AllocationTotals, finish, start};
 
-// NOTE(2026-12-04): Span, span, and count are defined once here with feature-gated bodies instead of once per feature module. Hawk keys items by source location, and the default-feature copy is compiled only for build scripts that never call it.
+// NOTE(2026-12-07): Span, span, and count are defined once here with feature-gated bodies instead of once per feature module. Hawk checks the all-features build plus a featureless build for build scripts only, so a separate featureless copy would show no callers there and be reported as dead.
+#[must_use = "a span measures only while its guard is alive"]
 pub struct Span {
     #[cfg(feature = "profiling")]
     _guard: enabled::Guard,
