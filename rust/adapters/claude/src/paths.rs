@@ -280,9 +280,6 @@ fn read_files_since_parallel_probe<T: Send>(
             pruned: Vec::new(),
         };
     }
-    let cpu_workers = thread::available_parallelism()
-        .map_or(1, usize::from)
-        .saturating_mul(2);
     let discovered = if paths.len() < 512 {
         let mut probe = StaleProbe::new(threshold);
         paths
@@ -295,6 +292,9 @@ fn read_files_since_parallel_probe<T: Send>(
     } else {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        let cpu_workers = thread::available_parallelism()
+            .map_or(1, usize::from)
+            .saturating_mul(2);
         let worker_count = cpu_workers.min(paths.len());
         let next = AtomicUsize::new(0);
         let results = std::sync::Mutex::new(Vec::with_capacity(paths.len()));
