@@ -122,6 +122,7 @@ const MTIME_PRUNE_MARGIN_MS: i64 = MILLIS_PER_DAY;
 const TAIL_PROBE_BYTES: u64 = 16 * 1024;
 const PROBE_READ_LIMIT: u64 = 1024 * 1024;
 const HEAD_PROBE_BYTES: u64 = 64 * 1024;
+const MIN_PARALLEL_PROBE_FILES_FOR_DOUBLE_WORKERS: usize = 512;
 const WALK_BACKLOG: usize = 1024;
 const WALK_BATCH: usize = 64;
 
@@ -276,9 +277,14 @@ fn read_files_since_parallel_probe<T: Send>(
 
     let mut paths = Vec::new();
     discover(&mut |path| paths.push(path));
+    let worker_multiplier = if paths.len() < MIN_PARALLEL_PROBE_FILES_FOR_DOUBLE_WORKERS {
+        1
+    } else {
+        2
+    };
     let worker_count = thread::available_parallelism()
         .map_or(1, usize::from)
-        .saturating_mul(2)
+        .saturating_mul(worker_multiplier)
         .min(paths.len());
     let next = AtomicUsize::new(0);
     let results = std::sync::Mutex::new(Vec::with_capacity(paths.len()));
