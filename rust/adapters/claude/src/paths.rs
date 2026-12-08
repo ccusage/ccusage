@@ -300,7 +300,9 @@ fn read_files_since_parallel_probe<T: Send>(
             .collect::<Vec<_>>();
         let mut results = Vec::with_capacity(paths.len());
         for worker in workers {
-            results.extend(worker.join().unwrap_or_else(std::panic::resume_unwind));
+            results.extend(worker.join().unwrap_or_else(|panic| {
+                std::panic::resume_unwind(panic)
+            }));
         }
         results
     });
