@@ -292,8 +292,7 @@ fn read_files_since_parallel_probe<T: Send>(
     } else {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let cpu_workers = thread::available_parallelism()
-            .map_or(1, usize::from);
+        let cpu_workers = thread::available_parallelism().map_or(1, usize::from);
         let worker_count = cpu_workers.min(paths.len());
         let next = AtomicUsize::new(0);
         let results = std::sync::Mutex::new(Vec::with_capacity(paths.len()));
