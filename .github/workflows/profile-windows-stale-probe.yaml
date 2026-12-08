@@ -54,6 +54,12 @@ jobs:
             --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
             --features fetch-litellm-pricing
           cp "$RUNNER_TEMP/cargo-target-candidate/release/ccusage.exe" "$RUNNER_TEMP/ccusage-parallel-probe.exe"
+          two_x_workers_sha='f7d45bfe8d477037e1bd1a5e8da845733d557df0'
+          git worktree add --detach "$RUNNER_TEMP/ccusage-two-x-workers" "$two_x_workers_sha"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-two-x-workers" cargo build \
+            --manifest-path "$RUNNER_TEMP/ccusage-two-x-workers/rust/Cargo.toml" \
+            --release --locked --bin ccusage --features fetch-litellm-pricing
+          cp "$RUNNER_TEMP/cargo-target-two-x-workers/release/ccusage.exe" "$RUNNER_TEMP/ccusage-two-x-workers.exe"
       - name: Run Claude adapter tests
         run: cargo test --manifest-path rust/Cargo.toml --locked -p ccusage-adapter-claude
       - name: Generate tiny, many-small-files, and standard-distribution fixtures
@@ -76,6 +82,7 @@ jobs:
           $variants = [ordered]@{
             base = Join-Path $env:RUNNER_TEMP 'ccusage-base.exe'
             windows_optimized = Join-Path $env:RUNNER_TEMP 'ccusage-parallel-probe.exe'
+            windows_two_x_workers = Join-Path $env:RUNNER_TEMP 'ccusage-two-x-workers.exe'
           }
           $arguments = @('claude', 'daily', '--json', '--offline', '--since', '2026-09-22')
           $fixtures = [ordered]@{
@@ -119,20 +126,26 @@ jobs:
               $sorted = @($samples[$key] | Sort-Object)
               [pscustomobject]@{ binary = $key; median_ms = [math]::Round(($sorted[14] + $sorted[15]) / 2, 2); samples_ms = @($samples[$key]) }
             }
-            $paired = foreach ($phase in @('first-pass', 'warm')) {
-              $base = $samples["base-$phase"]
-              $candidate = $samples["windows_optimized-$phase"]
-              $ratios = [System.Collections.Generic.List[double]]::new()
-              $candidateFaster = 0
-              for ($i = 0; $i -lt 30; $i++) {
-                $ratios.Add($base[$i] / $candidate[$i])
-                if ($candidate[$i] -lt $base[$i]) { $candidateFaster++ }
-              }
-              $sorted = @($ratios | Sort-Object)
-              [pscustomobject]@{
-                phase = $phase
-                paired_speed_factor = [math]::Round(($sorted[9] + $sorted[10]) / 2, 3)
-                candidate_faster_pairs = "$candidateFaster/30"
+            $paired = foreach ($comparison in @(
+              [pscustomobject]@{ name = 'one_x_vs_base'; left = 'base'; right = 'windows_optimized' }
+              [pscustomobject]@{ name = 'one_x_vs_two_x_workers'; left = 'windows_two_x_workers'; right = 'windows_optimized' }
+            )) {
+              foreach ($phase in @('first-pass', 'warm')) {
+                $left = $samples["$($comparison.left)-$phase"]
+                $right = $samples["$($comparison.right)-$phase"]
+                $ratios = [System.Collections.Generic.List[double]]::new()
+                $candidateFaster = 0
+                for ($i = 0; $i -lt 30; $i++) {
+                  $ratios.Add($left[$i] / $right[$i])
+                  if ($right[$i] -lt $left[$i]) { $candidateFaster++ }
+                }
+                $sorted = @($ratios | Sort-Object)
+                [pscustomobject]@{
+                  comparison = $comparison.name
+                  phase = $phase
+                  paired_speed_factor = [math]::Round(($sorted[9] + $sorted[10]) / 2, 3)
+                  candidate_faster_pairs = "$candidateFaster/30"
+                }
               }
             }
             [pscustomobject]@{ fixture = $fixture.Key; results = @($results); paired_comparison = @($paired) }
