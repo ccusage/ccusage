@@ -60,6 +60,7 @@ jobs:
             --manifest-path "$RUNNER_TEMP/ccusage-two-x-workers/rust/Cargo.toml" \
             --release --locked --bin ccusage --features fetch-litellm-pricing
           cp "$RUNNER_TEMP/cargo-target-two-x-workers/release/ccusage.exe" "$RUNNER_TEMP/ccusage-two-x-workers.exe"
+          git worktree remove --force "$RUNNER_TEMP/ccusage-two-x-workers"
       - name: Run Claude adapter tests
         run: cargo test --manifest-path rust/Cargo.toml --locked -p ccusage-adapter-claude
       - name: Generate tiny, many-small-files, and standard-distribution fixtures
@@ -143,7 +144,7 @@ jobs:
                 [pscustomobject]@{
                   comparison = $comparison.name
                   phase = $phase
-                  paired_speed_factor = [math]::Round(($sorted[9] + $sorted[10]) / 2, 3)
+                  paired_speed_factor = [math]::Round(($sorted[14] + $sorted[15]) / 2, 3)
                   candidate_faster_pairs = "$candidateFaster/30"
                 }
               }
