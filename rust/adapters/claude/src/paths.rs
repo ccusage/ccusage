@@ -280,34 +280,66 @@ fn read_files_since_parallel_probe<T: Send>(
             pruned: Vec::new(),
         };
     }
-    let worker_count = thread::available_parallelism()
+    let cpu_workers = thread::available_parallelism()
         .map_or(1, usize::from)
-        .saturating_mul(2)
-        .min(paths.len());
-    let chunk_size = paths.len().div_ceil(worker_count);
-    let results = thread::scope(|scope| {
-        let workers = paths
-            .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(move || {
+        .saturating_mul(2);
+    let worker_count = if paths.len() < 8 {
+        1
+    } else if paths.len() < 512 {
+        cpu_workers.min(8)
+    } else {
+        cpu_workers
+    }
+    .min(paths.len());
+    let results = if worker_count == 1 {
+        let mut probe = StaleProbe::new(threshold);
+        paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| (index, probe.file(path)))
+            .collect::<Vec<_>>()
+    } else {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let next = AtomicUsize::new(0);
+        let results = std::sync::Mutex::new(Vec::with_capacity(paths.len()));
+        thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| {
                     let mut probe = StaleProbe::new(threshold);
-                    chunk
-                        .iter()
-                        .map(|path| probe.file(path))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut results = Vec::with_capacity(paths.len());
-        for worker in workers {
-            results.extend(
-                worker
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            );
-        }
+                    let mut local = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = paths.get(index) else {
+                            break;
+                        };
+                        local.push((index, probe.file(path)));
+                    }
+                    results
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .extend(local);
+                });
+            }
+        });
         results
-    });
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let mut slots = (0..paths.len()).map(|_| None).collect::<Vec<_>>();
+    for (index, result) in results {
+        if let Some(slot) = slots.get_mut(index) {
+            *slot = Some(result);
+        }
+    }
+    let mut fallback_probe = StaleProbe::new(threshold);
+    let results = slots
+        .into_iter()
+        .enumerate()
+        .map(|(index, result)| {
+            result.unwrap_or_else(|| fallback_probe.file(&paths[index]))
+        })
+        .collect::<Vec<_>>();
     let discovered = paths
         .into_iter()
         .zip(results)
