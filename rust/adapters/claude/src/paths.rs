@@ -336,9 +336,7 @@ fn read_files_since_parallel_probe<T: Send>(
     let results = slots
         .into_iter()
         .enumerate()
-        .map(|(index, result)| {
-            result.unwrap_or_else(|| fallback_probe.file(&paths[index]))
-        })
+        .map(|(index, result)| result.unwrap_or_else(|| fallback_probe.file(&paths[index])))
         .collect::<Vec<_>>();
     let discovered = paths
         .into_iter()
