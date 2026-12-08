@@ -192,10 +192,7 @@ fn read_files_since<T: Send>(
             pruned: Vec::new(),
         };
     };
-    #[cfg(all(
-        feature = "windows-since-parallel-probe-profile",
-        target_os = "windows"
-    ))]
+    #[cfg(target_os = "windows")]
     if !single_thread {
         return read_files_since_parallel_probe(threshold, projects_roots, discover, read);
     }
@@ -268,10 +265,7 @@ fn finish_since<T: Send>(
     }
 }
 
-#[cfg(all(
-    feature = "windows-since-parallel-probe-profile",
-    target_os = "windows"
-))]
+#[cfg(target_os = "windows")]
 fn read_files_since_parallel_probe<T: Send>(
     threshold: i64,
     projects_roots: &[PathBuf],
