@@ -283,24 +283,19 @@ fn read_files_since_parallel_probe<T: Send>(
     let cpu_workers = thread::available_parallelism()
         .map_or(1, usize::from)
         .saturating_mul(2);
-    let worker_count = if paths.len() < 8 {
-        1
-    } else if paths.len() < 512 {
-        cpu_workers.min(8)
-    } else {
-        cpu_workers
-    }
-    .min(paths.len());
-    let results = if worker_count == 1 {
+    let discovered = if paths.len() < 512 {
         let mut probe = StaleProbe::new(threshold);
         paths
-            .iter()
-            .enumerate()
-            .map(|(index, path)| (index, probe.file(path)))
+            .into_iter()
+            .map(|path| {
+                let (live, recorded_session) = probe.file(&path);
+                (path, live, recorded_session)
+            })
             .collect::<Vec<_>>()
     } else {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        let worker_count = cpu_workers.min(paths.len());
         let next = AtomicUsize::new(0);
         let results = std::sync::Mutex::new(Vec::with_capacity(paths.len()));
         thread::scope(|scope| {
@@ -322,27 +317,27 @@ fn read_files_since_parallel_probe<T: Send>(
                 });
             }
         });
-        results
+        let results = results
             .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    let mut slots = (0..paths.len()).map(|_| None).collect::<Vec<_>>();
-    for (index, result) in results {
-        if let Some(slot) = slots.get_mut(index) {
-            *slot = Some(result);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slots = (0..paths.len()).map(|_| None).collect::<Vec<_>>();
+        for (index, result) in results {
+            if let Some(slot) = slots.get_mut(index) {
+                *slot = Some(result);
+            }
         }
-    }
-    let mut fallback_probe = StaleProbe::new(threshold);
-    let results = slots
-        .into_iter()
-        .enumerate()
-        .map(|(index, result)| result.unwrap_or_else(|| fallback_probe.file(&paths[index])))
-        .collect::<Vec<_>>();
-    let discovered = paths
-        .into_iter()
-        .zip(results)
-        .map(|(path, (live, recorded_session))| (path, live, recorded_session))
-        .collect::<Vec<_>>();
+        let mut fallback_probe = StaleProbe::new(threshold);
+        let results = slots
+            .into_iter()
+            .enumerate()
+            .map(|(index, result)| result.unwrap_or_else(|| fallback_probe.file(&paths[index])))
+            .collect::<Vec<_>>();
+        paths
+            .into_iter()
+            .zip(results)
+            .map(|(path, (live, recorded_session))| (path, live, recorded_session))
+            .collect::<Vec<_>>()
+    };
     let live_paths = discovered
         .iter()
         .filter(|(_, live, _)| *live)
