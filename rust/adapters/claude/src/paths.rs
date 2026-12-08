@@ -278,7 +278,7 @@ fn read_files_since_parallel_probe<T: Send>(
     discover(&mut |path| paths.push(path));
     let worker_count = thread::available_parallelism()
         .map_or(1, usize::from)
-        .saturating_mul(4)
+        .saturating_mul(2)
         .min(paths.len());
     let next = AtomicUsize::new(0);
     let results = std::sync::Mutex::new(Vec::with_capacity(paths.len()));

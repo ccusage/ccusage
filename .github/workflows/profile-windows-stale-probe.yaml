@@ -91,7 +91,7 @@ jobs:
             }
             $expectedHash = $null
             $labels = @($variants.Keys)
-            for ($i = 0; $i -lt 20; $i++) {
+            for ($i = 0; $i -lt 30; $i++) {
               $order = if ($i % 2 -eq 0) { $labels } else { $labels[($labels.Count - 1)..0] }
               foreach ($label in $order) {
                 $copy = Join-Path $env:RUNNER_TEMP "since-$($fixture.Key)-$label-$i"
@@ -113,14 +113,14 @@ jobs:
             }
             $results = foreach ($key in $samples.Keys) {
               $sorted = @($samples[$key] | Sort-Object)
-              [pscustomobject]@{ binary = $key; median_ms = [math]::Round(($sorted[9] + $sorted[10]) / 2, 2); samples_ms = @($samples[$key]) }
+              [pscustomobject]@{ binary = $key; median_ms = [math]::Round(($sorted[14] + $sorted[15]) / 2, 2); samples_ms = @($samples[$key]) }
             }
             $paired = foreach ($phase in @('first-pass', 'warm')) {
               $base = $samples["base-$phase"]
               $candidate = $samples["windows_optimized-$phase"]
               $ratios = [System.Collections.Generic.List[double]]::new()
               $candidateFaster = 0
-              for ($i = 0; $i -lt 20; $i++) {
+              for ($i = 0; $i -lt 30; $i++) {
                 $ratios.Add($base[$i] / $candidate[$i])
                 if ($candidate[$i] -lt $base[$i]) { $candidateFaster++ }
               }
@@ -128,7 +128,7 @@ jobs:
               [pscustomobject]@{
                 phase = $phase
                 paired_speed_factor = [math]::Round(($sorted[9] + $sorted[10]) / 2, 3)
-                candidate_faster_pairs = "$candidateFaster/20"
+                candidate_faster_pairs = "$candidateFaster/30"
               }
             }
             [pscustomobject]@{ fixture = $fixture.Key; results = @($results); paired_comparison = @($paired) }
