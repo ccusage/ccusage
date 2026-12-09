@@ -53,7 +53,7 @@ jiff = { version = "1.1.0", default-features = false, features = [
 	"tzdb-zoneinfo",
 	"tzdb-bundle-platform",
 ] }
-memchr = "2.8.3"
+memchr = "2.8.4"
 simdutf8 = "0.1.5"
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 mimalloc = "0.1.52"
