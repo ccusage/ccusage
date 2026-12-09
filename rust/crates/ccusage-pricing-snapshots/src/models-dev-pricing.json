@@ -1593,6 +1593,17 @@
 		},
 		"provider": "modal"
 	},
+	"Qwen/Qwen4-35B-A3B": {
+		"cost": {
+			"cache_read": 0.012,
+			"input": 0.12,
+			"output": 0.96
+		},
+		"limit": {
+			"context": 65536
+		},
+		"provider": "thinkingmachines"
+	},
 	"Qwen/Qwen4-35B-A3B-TEE": {
 		"cost": {
 			"cache_read": 0.002925,
@@ -1603,6 +1614,17 @@
 			"context": 1048576
 		},
 		"provider": "chutes"
+	},
+	"Qwen/Qwen4-35B-A3B:peft:262144": {
+		"cost": {
+			"cache_read": 0.012,
+			"input": 0.12,
+			"output": 0.96
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "thinkingmachines"
 	},
 	"Qwen3-Next-80B-A3B-Thinking": {
 		"cost": {
@@ -21879,7 +21901,7 @@
 		"limit": {
 			"context": 1048576
 		},
-		"provider": "edenai"
+		"provider": "concentrate"
 	},
 	"inkling-2-mini-uncensored": {
 		"cost": {
@@ -21895,15 +21917,15 @@
 	},
 	"inkling-2-small": {
 		"cost": {
-			"cache_read": 0.061,
-			"input": 0.306,
-			"output": 1.023
+			"cache_read": 0.1,
+			"input": 0.3,
+			"output": 1
 		},
 		"exactOnly": true,
 		"limit": {
-			"context": 1048000
+			"context": 1048576
 		},
-		"provider": "cortecs"
+		"provider": "concentrate"
 	},
 	"inkling-256k": {
 		"cost": {
@@ -23847,6 +23869,17 @@
 			"cache_read": 0.004,
 			"input": 0.1,
 			"output": 0.5
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "cloudflare-ai-gateway"
+	},
+	"meta/muse-ember-1.1": {
+		"cost": {
+			"cache_read": 0.002,
+			"input": 0.07,
+			"output": 0.35
 		},
 		"limit": {
 			"context": 1048576
@@ -33528,18 +33561,6 @@
 			"context": 1000000
 		},
 		"provider": "crossmodel"
-	},
-	"qwen/qwen4-35b-a3b": {
-		"cost": {
-			"cache_read": 0.02,
-			"cache_write": 0.071,
-			"input": 0.057,
-			"output": 0.339
-		},
-		"limit": {
-			"context": 1000000
-		},
-		"provider": "novita-ai"
 	},
 	"qwen/qwen4-35b-a3b-abliterated": {
 		"cost": {
