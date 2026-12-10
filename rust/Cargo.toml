@@ -66,7 +66,7 @@ rustls = { version = "0.23.48", default-features = false, features = ["ring", "s
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
 schemars = "0.8.22"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 smallvec = { version = "1.16.6", features = ["union"] }
 sqlite = { version = "0.37.4", default-features = false, features = ["bundled", "linkage"] }
 stats_alloc = "0.1.10"
