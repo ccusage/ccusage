@@ -231,7 +231,7 @@
 	},
 	"Amazon-FMR/Ergo-TEE": {
 		"cost": {
-			"cache_read": 0.032725,
+			"cache_read": 0.028475,
 			"input": 0.85,
 			"output": 2.65
 		},
@@ -967,9 +967,9 @@
 	},
 	"MiniMaxAI/MiniMax-M3.1-Flash": {
 		"cost": {
-			"cache_read": 0.013125,
-			"input": 0.13125,
-			"output": 0.525
+			"cache_read": 0.012,
+			"input": 0.12,
+			"output": 0.48
 		},
 		"limit": {
 			"context": 1048576
@@ -1297,7 +1297,7 @@
 		"cost": {
 			"cache_read": 0.018,
 			"input": 0.18,
-			"output": 1.725
+			"output": 1.5
 		},
 		"limit": {
 			"context": 262144
@@ -1530,7 +1530,7 @@
 		"cost": {
 			"cache_read": 0.01632,
 			"input": 0.034,
-			"output": 1.44
+			"output": 1.25
 		},
 		"limit": {
 			"context": 262144
@@ -2568,6 +2568,17 @@
 		},
 		"provider": "fireworks-ai"
 	},
+	"accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex-spot": {
+		"cost": {
+			"cache_read": 0.0015,
+			"input": 0.075,
+			"output": 0.3
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fireworks-ai"
+	},
 	"accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot": {
 		"cost": {
 			"cache_read": 0.003,
@@ -2601,6 +2612,17 @@
 		},
 		"provider": "fireworks-ai"
 	},
+	"accounts/fireworks/routers/deepseek-v4p1-flash-1017-us-spot": {
+		"cost": {
+			"cache_read": 0.0045,
+			"input": 0.225,
+			"output": 0.9
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fireworks-ai"
+	},
 	"accounts/fireworks/routers/deepseek-v4p1-flash-spot": {
 		"cost": {
 			"cache_read": 0.003,
@@ -2617,6 +2639,28 @@
 			"cache_read": 0.009,
 			"input": 0.45,
 			"output": 1.8
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/deepseek-v4p1-flash-us-spot": {
+		"cost": {
+			"cache_read": 0.0045,
+			"input": 0.225,
+			"output": 0.9
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/ember-1-spot": {
+		"cost": {
+			"cache_read": 0.15,
+			"input": 1.5,
+			"output": 7.5
 		},
 		"limit": {
 			"context": 1048576
@@ -2645,11 +2689,44 @@
 		},
 		"provider": "fireworks-ai"
 	},
+	"accounts/fireworks/routers/glm-5p3-flash-flex-spot": {
+		"cost": {
+			"cache_read": 0.0075,
+			"input": 0.0375,
+			"output": 0.125
+		},
+		"limit": {
+			"context": 1048573
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/glm-5p3-flash-spot": {
+		"cost": {
+			"cache_read": 0.015,
+			"input": 0.075,
+			"output": 0.25
+		},
+		"limit": {
+			"context": 1048573
+		},
+		"provider": "fireworks-ai"
+	},
 	"accounts/fireworks/routers/glm-5p3-flash-us": {
 		"cost": {
 			"cache_read": 0.045,
 			"input": 0.225,
 			"output": 0.75
+		},
+		"limit": {
+			"context": 1048573
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/glm-5p3-flash-us-spot": {
+		"cost": {
+			"cache_read": 0.0225,
+			"input": 0.1125,
+			"output": 0.375
 		},
 		"limit": {
 			"context": 1048573
@@ -2700,6 +2777,17 @@
 		},
 		"provider": "fireworks-ai"
 	},
+	"accounts/fireworks/routers/glm-5p3-us-spot": {
+		"cost": {
+			"cache_read": 0.195,
+			"input": 1.05,
+			"output": 3.3
+		},
+		"limit": {
+			"context": 1048573
+		},
+		"provider": "fireworks-ai"
+	},
 	"accounts/fireworks/routers/glm-fast-latest": {
 		"cost": {
 			"cache_read": 0.39,
@@ -2733,6 +2821,28 @@
 		"exactOnly": true,
 		"limit": {
 			"context": 1048573
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/hy4-flash-spot": {
+		"cost": {
+			"cache_read": 0.0015,
+			"input": 0.035,
+			"output": 0.1405
+		},
+		"limit": {
+			"context": 524288
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/inkling-2-mini-spot": {
+		"cost": {
+			"cache_read": 0.0075,
+			"input": 0.075,
+			"output": 0.25
+		},
+		"limit": {
+			"context": 1048576
 		},
 		"provider": "fireworks-ai"
 	},
@@ -2781,6 +2891,28 @@
 		},
 		"provider": "fireworks-ai"
 	},
+	"accounts/fireworks/routers/kimi-k3-us-spot": {
+		"cost": {
+			"cache_read": 0.225,
+			"input": 2.25,
+			"output": 11.25
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/kimi-k3p1-pro-spot": {
+		"cost": {
+			"cache_read": 0.1,
+			"input": 1,
+			"output": 5
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fireworks-ai"
+	},
 	"accounts/fireworks/routers/kimi-k3p1-pro-ultrafast": {
 		"cost": {
 			"cache_read": 0.5,
@@ -2797,6 +2929,17 @@
 			"cache_read": 0.25,
 			"input": 2.5,
 			"output": 12.5
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/kimi-k3p1-pro-us-spot": {
+		"cost": {
+			"cache_read": 0.125,
+			"input": 1.25,
+			"output": 6.25
 		},
 		"limit": {
 			"context": 1048576
@@ -2827,6 +2970,40 @@
 		},
 		"provider": "fireworks-ai"
 	},
+	"accounts/fireworks/routers/muse-spark-open-spot": {
+		"cost": {
+			"cache_read": 0.075,
+			"input": 0.625,
+			"output": 2.125
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/nemotron-3-ultra-nvfp4-spot": {
+		"cost": {
+			"cache_read": 0.06,
+			"input": 0.3,
+			"output": 1.2
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/nemotron-lightning-3p5-30b-a3b-spot": {
+		"cost": {
+			"cache_read": 0.005,
+			"input": 0.025,
+			"output": 0.1
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "fireworks-ai"
+	},
 	"accounts/fireworks/routers/qwen-max-latest": {
 		"cost": {
 			"cache_read": 0.25,
@@ -2834,6 +3011,17 @@
 			"output": 6
 		},
 		"exactOnly": true,
+		"limit": {
+			"context": 262144
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/qwen4-max-spot": {
+		"cost": {
+			"cache_read": 0.0375,
+			"input": 0.75,
+			"output": 2.25
+		},
 		"limit": {
 			"context": 262144
 		},
@@ -3174,6 +3362,16 @@
 			"context": 128000
 		},
 		"provider": "vercel"
+	},
+	"alibaba/qwen-audio-3.1-understanding": {
+		"cost": {
+			"input": 0.9,
+			"output": 0.41
+		},
+		"limit": {
+			"context": 64000
+		},
+		"provider": "nano-gpt"
 	},
 	"alibaba/qwen-flash": {
 		"cost": {
@@ -3773,7 +3971,7 @@
 	},
 	"amazon/ergo-1.0:tee": {
 		"cost": {
-			"cache_read": 0.032725,
+			"cache_read": 0.028475,
 			"input": 0.85,
 			"output": 2.65
 		},
@@ -3907,6 +4105,17 @@
 			"cache_read": 0.015006,
 			"input": 0.075031,
 			"output": 0.225093
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "alibaba-cn"
+	},
+	"antdigital/ling-3.2-air": {
+		"cost": {
+			"cache_read": 0.059831,
+			"input": 0.299153,
+			"output": 0.897458
 		},
 		"limit": {
 			"context": 1048576
@@ -10078,6 +10287,28 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"consensusprotocol/deepseek-v4.1-flash-1017": {
+		"cost": {
+			"cache_read": 0.01,
+			"input": 0.1,
+			"output": 0.3
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
+	"consensusprotocol/deepseek-v4.1-flash-latest": {
+		"cost": {
+			"cache_read": 0.01,
+			"input": 0.1,
+			"output": 0.3
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
 	"consensusprotocol/deepseek-v4.1-flash-uncensored": {
 		"cost": {
 			"cache_read": 0.005,
@@ -10105,17 +10336,6 @@
 			"cache_read": 0.01,
 			"input": 0.08,
 			"output": 0.2
-		},
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "llmgateway-providers"
-	},
-	"consensusprotocol/glm-5.3-flash-cybersecurity": {
-		"cost": {
-			"cache_read": 0.01,
-			"input": 0.1,
-			"output": 0.3
 		},
 		"limit": {
 			"context": 1048576
@@ -10165,6 +10385,17 @@
 			"context": 8192
 		},
 		"provider": "vercel"
+	},
+	"coralbricks/deepseek-v4.1-flash-abliterated": {
+		"cost": {
+			"cache_read": 0.029,
+			"input": 0.29,
+			"output": 0.99
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "nano-gpt"
 	},
 	"cortecs/Llama-3.3-70B-Instruct-FP8-Dynamic": {
 		"cost": {
@@ -11002,6 +11233,17 @@
 			"context": 1048576
 		},
 		"provider": "chutes"
+	},
+	"dealignai/qwen4-35b-a3b-abliterated": {
+		"cost": {
+			"cache_read": 0.0075,
+			"input": 0.05,
+			"output": 0.16
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "nano-gpt"
 	},
 	"deepinfra/deepseek-v3.2": {
 		"cost": {
@@ -12191,6 +12433,18 @@
 			"context": 1040000
 		},
 		"provider": "llmgateway"
+	},
+	"deepseek-v4.1-flash-economy": {
+		"cost": {
+			"cache_read": 0.002393,
+			"input": 0.119661,
+			"output": 0.478644
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1000000
+		},
+		"provider": "tencent-tokenhub"
 	},
 	"deepseek-v4.1-flash-fast": {
 		"cost": {
@@ -16395,18 +16649,6 @@
 		},
 		"provider": "uncensuredai"
 	},
-	"glm-5.3-flash-cybersecurity": {
-		"cost": {
-			"cache_read": 0.01,
-			"input": 0.1,
-			"output": 0.3
-		},
-		"exactOnly": true,
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "llmgateway"
-	},
 	"glm-5.3-flash-flex": {
 		"cost": {
 			"cache_read": 0.0195,
@@ -18138,8 +18380,8 @@
 	},
 	"google/gemma-4-26B-A4B-it-TEE": {
 		"cost": {
-			"cache_read": 0.013446,
-			"input": 0.0498,
+			"cache_read": 0.011691,
+			"input": 0.0433,
 			"output": 0.159
 		},
 		"limit": {
@@ -18183,8 +18425,8 @@
 	},
 	"google/gemma-4-26b-a4b-it:tee": {
 		"cost": {
-			"cache_read": 0.013446,
-			"input": 0.0498,
+			"cache_read": 0.011691,
+			"input": 0.0433,
 			"output": 0.159
 		},
 		"limit": {
@@ -18194,9 +18436,9 @@
 	},
 	"google/gemma-4-26b-a4b-it:thinking": {
 		"cost": {
-			"cache_read": 0.03825,
-			"input": 0.0765,
-			"output": 0.2295
+			"cache_read": 0.046,
+			"input": 0.07,
+			"output": 0.24
 		},
 		"limit": {
 			"context": 262144
@@ -18238,8 +18480,8 @@
 	},
 	"google/gemma-4-31B-turbo-TEE": {
 		"cost": {
-			"cache_read": 0.08142,
-			"input": 0.138,
+			"cache_read": 0.0708,
+			"input": 0.12,
 			"output": 0.37
 		},
 		"limit": {
@@ -18249,8 +18491,8 @@
 	},
 	"google/gemma-4-31b-it:tee": {
 		"cost": {
-			"cache_read": 0.08142,
-			"input": 0.138,
+			"cache_read": 0.0708,
+			"input": 0.12,
 			"output": 0.37
 		},
 		"limit": {
@@ -23226,6 +23468,18 @@
 		},
 		"provider": "nano-gpt"
 	},
+	"lyber/ergo-abliterated": {
+		"cost": {
+			"cache_read": 0.33,
+			"input": 1.1,
+			"output": 3.33
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "nano-gpt"
+	},
 	"lyber/kimi-k3.1-pro-abliterated": {
 		"cost": {
 			"cache_read": 0.4,
@@ -23391,17 +23645,6 @@
 			"context": 1048576
 		},
 		"provider": "kilo"
-	},
-	"meituan/longcat-2.5-preview": {
-		"cost": {
-			"cache_read": 0.01575,
-			"input": 0.7875,
-			"output": 3.0975
-		},
-		"limit": {
-			"context": 1000000
-		},
-		"provider": "nano-gpt"
 	},
 	"mercury-2": {
 		"cost": {
@@ -24578,8 +24821,8 @@
 	},
 	"ministral-3-14b-instruct-2512": {
 		"cost": {
-			"input": 0.3264,
-			"output": 0.4352
+			"input": 0.32565,
+			"output": 0.4342
 		},
 		"limit": {
 			"context": 100000
@@ -26261,9 +26504,9 @@
 	},
 	"moonshotai/kimi-k2.6:thinking": {
 		"cost": {
-			"cache_read": 0.125,
-			"input": 0.5,
-			"output": 2.6
+			"cache_read": 0.133,
+			"input": 0.662,
+			"output": 2.786
 		},
 		"limit": {
 			"context": 256000
@@ -27050,9 +27293,9 @@
 	},
 	"nemotron-3-super-120b-a12b": {
 		"cost": {
-			"cache_read": 0.0097,
-			"input": 0.0971,
-			"output": 0.48
+			"cache_read": 0.0094,
+			"input": 0.0944,
+			"output": 0.4667
 		},
 		"limit": {
 			"context": 262144
@@ -27305,6 +27548,17 @@
 			"context": 1048576
 		},
 		"provider": "nodecode"
+	},
+	"nodecode/cyber-v1": {
+		"cost": {
+			"cache_read": 0.009,
+			"input": 0.33,
+			"output": 1.32
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "nano-gpt"
 	},
 	"nomic-embed-text": {
 		"cost": {
@@ -32971,7 +33225,7 @@
 		"cost": {
 			"cache_read": 0.018,
 			"input": 0.18,
-			"output": 1.725
+			"output": 1.5
 		},
 		"limit": {
 			"context": 262144
@@ -32982,7 +33236,7 @@
 		"cost": {
 			"cache_read": 0.018,
 			"input": 0.18,
-			"output": 1.725
+			"output": 1.5
 		},
 		"limit": {
 			"context": 260096
@@ -33519,7 +33773,7 @@
 		"cost": {
 			"cache_read": 0.01632,
 			"input": 0.034,
-			"output": 1.44
+			"output": 1.25
 		},
 		"limit": {
 			"context": 262144
@@ -34725,9 +34979,9 @@
 	},
 	"qwen4-35b-a3b-uncensored": {
 		"cost": {
-			"cache_read": 0.0191,
-			"input": 0.0943,
-			"output": 0.4857
+			"cache_read": 0.0186,
+			"input": 0.0917,
+			"output": 0.4722
 		},
 		"exactOnly": true,
 		"limit": {
@@ -36987,14 +37241,14 @@
 	},
 	"tencent/hy4-preview": {
 		"cost": {
-			"cache_read": 0.044436,
-			"input": 0.882372,
-			"output": 2.646058
+			"cache_read": 0.042,
+			"input": 0.834,
+			"output": 2.501
 		},
 		"limit": {
 			"context": 1048576
 		},
-		"provider": "aimlapi"
+		"provider": "commandcode"
 	},
 	"tencent/kimi-k2.6": {
 		"cost": {
@@ -41777,9 +42031,9 @@
 	},
 	"~deepseek-flash-latest": {
 		"cost": {
-			"cache_read": 0.00294,
-			"input": 0.098,
-			"output": 0.294
+			"cache_read": 0.003,
+			"input": 0.045,
+			"output": 0.27
 		},
 		"exactOnly": true,
 		"limit": {
@@ -41836,9 +42090,9 @@
 	},
 	"~deepseek/deepseek-pro-latest": {
 		"cost": {
-			"cache_read": 0.13,
-			"input": 0.1294,
-			"output": 4.4
+			"cache_read": 0.3,
+			"input": 0.55,
+			"output": 2
 		},
 		"exactOnly": true,
 		"limit": {
