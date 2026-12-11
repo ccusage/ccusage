@@ -2077,8 +2077,8 @@
 	},
 	"XiaomiMiMo/MiMo-V2.6-Flash-RL": {
 		"cost": {
-			"cache_read": 0.003,
-			"input": 0.14,
+			"cache_read": 0.02,
+			"input": 0.3,
 			"output": 0.27
 		},
 		"limit": {
@@ -6448,6 +6448,16 @@
 		},
 		"limit": {
 			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
+	"aws-bedrock/mistral-large-2512": {
+		"cost": {
+			"input": 0.5,
+			"output": 1.5
+		},
+		"limit": {
+			"context": 262144
 		},
 		"provider": "llmgateway-providers"
 	},
@@ -11170,9 +11180,9 @@
 	},
 	"dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE": {
 		"cost": {
-			"cache_read": 0.025,
-			"input": 0.25,
-			"output": 1.07
+			"cache_read": 0.049,
+			"input": 0.35,
+			"output": 1.4
 		},
 		"limit": {
 			"context": 1048576
@@ -11181,9 +11191,9 @@
 	},
 	"dealignai/GLM-5.3-Flash-UNCENSORED-TEE": {
 		"cost": {
-			"cache_read": 0.012,
-			"input": 0.12,
-			"output": 0.45
+			"cache_read": 0.076065,
+			"input": 0.165,
+			"output": 0.55
 		},
 		"limit": {
 			"context": 1048576
@@ -11728,6 +11738,17 @@
 			"context": 1048576
 		},
 		"provider": "nearai"
+	},
+	"deepseek-ai/DeepSeek-V4.1-Flash-1017-spot": {
+		"cost": {
+			"cache_read": 0.004,
+			"input": 0.2,
+			"output": 0.8
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "togetherai"
 	},
 	"deepseek-ai/DeepSeek-V4.1-Flash-1017:peft:262144": {
 		"cost": {
@@ -12615,9 +12636,9 @@
 	},
 	"deepseek/deepseek-latest": {
 		"cost": {
-			"cache_read": 0.04,
-			"input": 0.66,
-			"output": 2.5
+			"cache_read": 0.1,
+			"input": 1.3,
+			"output": 2.6
 		},
 		"exactOnly": true,
 		"limit": {
@@ -12921,9 +12942,9 @@
 	},
 	"deepseek/deepseek-v4-pro-0813:thinking": {
 		"cost": {
-			"cache_read": 0.04,
-			"input": 0.66,
-			"output": 2.5
+			"cache_read": 0.1,
+			"input": 1.3,
+			"output": 2.6
 		},
 		"limit": {
 			"context": 1048576
