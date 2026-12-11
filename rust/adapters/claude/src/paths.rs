@@ -2,7 +2,10 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::UNIX_EPOCH,
 };
@@ -19,7 +22,9 @@ use crate::{
     parse_ts_timestamp, resolve_tz,
     usage_wire::Text,
 };
-use ccusage_adapter_common::{read_discovered_paths, visit_usage_files as visit_usage_files_in};
+use ccusage_adapter_common::{
+    read_discovered_paths, visit_usage_files as visit_usage_files_in, worker_count,
+};
 use ccusage_core::parallel::spawn_scoped_worker;
 
 pub(crate) fn claude_paths() -> Result<Vec<PathBuf>> {
@@ -124,6 +129,7 @@ const PROBE_READ_LIMIT: u64 = 1024 * 1024;
 const HEAD_PROBE_BYTES: u64 = 64 * 1024;
 const WALK_BACKLOG: usize = 1024;
 const WALK_BATCH: usize = 64;
+const PARALLEL_PROBE_MIN_FILES: usize = 512;
 
 pub(super) struct SinceFiles<T> {
     pub(super) kept: Vec<(PathBuf, T)>,
@@ -183,7 +189,7 @@ fn read_files_since<T: Send>(
     single_thread: bool,
     threshold: Option<i64>,
     projects_roots: &[PathBuf],
-    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    mut discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
     read: impl Fn(&PathBuf) -> T + Sync,
 ) -> SinceFiles<T> {
     let Some(threshold) = threshold else {
@@ -192,10 +198,32 @@ fn read_files_since<T: Send>(
             pruned: Vec::new(),
         };
     };
-    #[cfg(target_os = "windows")]
-    if !single_thread {
-        return read_files_since_parallel_probe(threshold, projects_roots, discover, read);
+    // NOTE(2026-12-11, #2683): Windows opens files slowly enough that probing thousands of stale files on the walker thread dominated --since. Parallel probes ran 1.13-1.15x faster on 5000 small files there, so large Windows scans probe on every core despite the contention below.
+    if cfg!(windows) && !single_thread {
+        let mut paths = Vec::new();
+        discover(&mut |path| paths.push(path));
+        if paths.len() >= PARALLEL_PROBE_MIN_FILES {
+            return read_files_since_parallel_probe(threshold, projects_roots, paths, read);
+        }
+        let mut paths = paths.into_iter();
+        return probe_beside_reads(
+            false,
+            threshold,
+            projects_roots,
+            |visit| paths.by_ref().for_each(visit),
+            read,
+        );
     }
+    probe_beside_reads(single_thread, threshold, projects_roots, discover, read)
+}
+
+fn probe_beside_reads<T: Send>(
+    single_thread: bool,
+    threshold: i64,
+    projects_roots: &[PathBuf],
+    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    read: impl Fn(&PathBuf) -> T + Sync,
+) -> SinceFiles<T> {
     // NOTE(2026-11-20, #2355): Stat'ing and probing from the parallel readers contends in the kernel. The walker checks each mtime and probes stale files before queuing; live files' session probes run serially after parsing.
     let mut discovered = Vec::new();
     let mut probe = StaleProbe::new(threshold);
@@ -265,85 +293,55 @@ fn finish_since<T: Send>(
     }
 }
 
-#[cfg(target_os = "windows")]
 fn read_files_since_parallel_probe<T: Send>(
     threshold: i64,
     projects_roots: &[PathBuf],
-    mut discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    paths: Vec<PathBuf>,
     read: impl Fn(&PathBuf) -> T + Sync,
 ) -> SinceFiles<T> {
-    let mut paths = Vec::new();
-    discover(&mut |path| paths.push(path));
-    if paths.is_empty() {
-        return SinceFiles {
-            kept: Vec::new(),
-            pruned: Vec::new(),
-        };
-    }
-    let discovered = if paths.len() < 512 {
-        let mut probe = StaleProbe::new(threshold);
-        paths
-            .into_iter()
-            .map(|path| {
-                let (live, recorded_session) = probe.file(&path);
-                (path, live, recorded_session)
-            })
-            .collect::<Vec<_>>()
-    } else {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    let probed = probe_in_parallel(threshold, &paths);
+    let discovered = paths
+        .into_iter()
+        .zip(probed)
+        .map(|(path, (live, recorded_session))| (path, live, recorded_session))
+        .collect::<Vec<_>>();
+    let mut live_paths = discovered
+        .iter()
+        .filter(|(_, live, _)| *live)
+        .map(|(path, _, _)| path.clone());
+    let kept = read_discovered_paths(false, |visit| live_paths.by_ref().for_each(visit), &read);
+    finish_since(kept, discovered, projects_roots, false, read)
+}
 
-        let cpu_workers = thread::available_parallelism().map_or(1, usize::from);
-        let worker_count = cpu_workers.min(paths.len());
-        let next = AtomicUsize::new(0);
-        let results = std::sync::Mutex::new(Vec::with_capacity(paths.len()));
-        thread::scope(|scope| {
-            for _ in 0..worker_count {
-                scope.spawn(|| {
+fn probe_in_parallel(threshold: i64, paths: &[PathBuf]) -> Vec<(bool, Option<Option<String>>)> {
+    let next = AtomicUsize::new(0);
+    let mut probed = thread::scope(|scope| {
+        let workers = (0..worker_count(false, paths.len()))
+            .map(|_| {
+                spawn_scoped_worker(scope, || {
                     let mut probe = StaleProbe::new(threshold);
-                    let mut local = Vec::new();
+                    let mut probed = Vec::new();
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
                         let Some(path) = paths.get(index) else {
-                            break;
+                            return probed;
                         };
-                        local.push((index, probe.file(path)));
+                        probed.push((index, probe.file(path)));
                     }
-                    results
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .extend(local);
-                });
-            }
-        });
-        let results = results
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut slots = (0..paths.len()).map(|_| None).collect::<Vec<_>>();
-        for (index, result) in results {
-            if let Some(slot) = slots.get_mut(index) {
-                *slot = Some(result);
-            }
-        }
-        let mut fallback_probe = StaleProbe::new(threshold);
-        let results = slots
-            .into_iter()
-            .enumerate()
-            .map(|(index, result)| result.unwrap_or_else(|| fallback_probe.file(&paths[index])))
+                })
+            })
             .collect::<Vec<_>>();
-        paths
+        workers
             .into_iter()
-            .zip(results)
-            .map(|(path, (live, recorded_session))| (path, live, recorded_session))
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
             .collect::<Vec<_>>()
-    };
-    let live_paths = discovered
-        .iter()
-        .filter(|(_, live, _)| *live)
-        .map(|(path, _, _)| path.clone())
-        .collect::<Vec<_>>();
-    let mut live_paths = live_paths.into_iter();
-    let kept = read_discovered_paths(false, |visit| live_paths.by_ref().for_each(visit), &read);
-    finish_since(kept, discovered, projects_roots, false, read)
+    });
+    probed.sort_unstable_by_key(|&(index, _)| index);
+    probed.into_iter().map(|(_, result)| result).collect()
 }
 
 // NOTE(2026-11-21): Directory reads and stale-file probes are both blocking syscalls on one thread. Walking on its own thread overlaps them. Paths cross in batches because one wake-up per path cost macOS more than the overlap saved.
