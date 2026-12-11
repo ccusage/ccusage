@@ -54,7 +54,7 @@ jobs:
             --manifest-path rust/Cargo.toml --release --locked --bin ccusage \
             --features fetch-litellm-pricing
           cp "$RUNNER_TEMP/cargo-target-candidate/release/ccusage.exe" "$RUNNER_TEMP/ccusage-parallel-probe.exe"
-          two_x_workers_sha='f7d45bfe8d477037e1bd1a5e8da845733d557df0'
+          two_x_workers_sha='e29b02e92e3fd202a3a695f1ceb77c5adbf362fd'
           git worktree add --detach "$RUNNER_TEMP/ccusage-two-x-workers" "$two_x_workers_sha"
           CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target-two-x-workers" cargo build \
             --manifest-path "$RUNNER_TEMP/ccusage-two-x-workers/rust/Cargo.toml" \
