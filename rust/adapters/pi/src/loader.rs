@@ -145,7 +145,7 @@ impl PiReplayPlan {
                 resolve_parent_index(parent_ref, &files[child_index], &files_by_path)
                     .or_else(|| resolve_session_id(parent_ref, &files_by_session_id))
             else {
-                invalid_lineage.insert(child_index);
+                // NOTE(2026-12-05, #2634): An unresolvable parent only costs this child its own replay suppression. Marking the child invalid would also stop its descendants from suppressing the copies they replay from it, which needs only the child's records.
                 continue;
             };
             if parent_index == child_index {
