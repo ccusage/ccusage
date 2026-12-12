@@ -84,6 +84,7 @@ pub fn print_json_or_jq(mut value: Value, jq: Option<&str>, no_cost: bool) -> Re
 }
 
 pub fn write_json_or_jq(value: &impl Serialize, jq: Option<&str>) -> Result<()> {
+    let _span = crate::profiler::span("output.json");
     if let Some(filter) = jq {
         let mut child = std::process::Command::new("jq")
             .arg(filter)

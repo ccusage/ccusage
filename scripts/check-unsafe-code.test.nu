@@ -62,7 +62,7 @@ members = ["crates/*"]
 resolver = "2"
 '
         | save ($fixture | path join Cargo.toml)
-        for crate in [ccusage-zstd other] {
+        for crate in [ccusage-zstd ccusage-alloc-counter other] {
             mkdir ($fixture | path join crates $crate src)
             $"[package]\nname = \"($crate)\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\ngated = []\n"
             | save ($fixture | path join crates $crate Cargo.toml)
@@ -73,6 +73,12 @@ pub fn read(value: &u8) -> u8 {
 }
 '
         | save ($fixture | path join crates/ccusage-zstd/src/lib.rs)
+        '#![expect(unsafe_code, reason = "the exempt crate")]
+pub fn read(value: &u8) -> u8 {
+    unsafe { *std::ptr::from_ref(value) }
+}
+'
+        | save ($fixture | path join crates/ccusage-alloc-counter/src/lib.rs)
         $clean | save ($fixture | path join crates/other/src/lib.rs)
         ^cargo generate-lockfile --offline --quiet --manifest-path ($fixture | path join Cargo.toml)
         let passing = check $fixture
@@ -83,6 +89,7 @@ pub fn read(value: &u8) -> u8 {
             assert equal $failing.exit_code 101 $"($bypass.name): ($failing.stderr)"
             assert equal ($failing.stderr | str contains 'could not compile `other`') true $bypass.name
             assert equal ($failing.stderr | str contains 'could not compile `ccusage-zstd`') false $bypass.name
+            assert equal ($failing.stderr | str contains 'could not compile `ccusage-alloc-counter`') false $bypass.name
         } | ignore
     } catch {|err|
         rm -rf $fixture
