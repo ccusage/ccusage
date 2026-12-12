@@ -2076,9 +2076,9 @@
 	},
 	"XiaomiMiMo/MiMo-V2.6-Flash-RL": {
 		"cost": {
-			"cache_read": 0.02,
-			"input": 0.3,
-			"output": 0.27
+			"cache_read": 0.0028,
+			"input": 0.14,
+			"output": 0.28
 		},
 		"limit": {
 			"context": 1048576
@@ -9891,6 +9891,16 @@
 		},
 		"provider": "openrouter"
 	},
+	"cloudflare/clef-2": {
+		"cost": {
+			"input": 0.24,
+			"output": 0
+		},
+		"limit": {
+			"context": 65536
+		},
+		"provider": "openrouter"
+	},
 	"cloudflare/clef-flash": {
 		"cost": {
 			"input": 0.038,
@@ -10397,9 +10407,9 @@
 	},
 	"corvex-ai/deepseek-v4.1-flash-1017": {
 		"cost": {
-			"cache_read": 0.0057,
-			"input": 0.285,
-			"output": 1.14
+			"cache_read": 0.00285,
+			"input": 0.1425,
+			"output": 0.57
 		},
 		"limit": {
 			"context": 1048576
@@ -10408,9 +10418,9 @@
 	},
 	"corvex-ai/deepseek-v4.1-flash-latest": {
 		"cost": {
-			"cache_read": 0.0057,
-			"input": 0.285,
-			"output": 1.14
+			"cache_read": 0.00285,
+			"input": 0.1425,
+			"output": 0.57
 		},
 		"limit": {
 			"context": 1048576
@@ -18524,9 +18534,9 @@
 	},
 	"google/gemma-4-26b-a4b-it:thinking": {
 		"cost": {
-			"cache_read": 0.046,
-			"input": 0.07,
-			"output": 0.24
+			"cache_read": 0.03375,
+			"input": 0.0675,
+			"output": 0.2025
 		},
 		"limit": {
 			"context": 262144
@@ -28529,7 +28539,7 @@
 			"output": 0.096
 		},
 		"limit": {
-			"context": 262144
+			"context": 1048576
 		},
 		"provider": "kilo"
 	},
@@ -29415,6 +29425,30 @@
 					"cache_write": 5,
 					"input": 4,
 					"output": 15,
+					"tier": {
+						"size": 272000,
+						"type": "context"
+					}
+				}
+			]
+		},
+		"limit": {
+			"context": 1050000
+		},
+		"provider": "venice"
+	},
+	"openai-gpt-63-astra": {
+		"cost": {
+			"cache_read": 0.4,
+			"cache_write": 10,
+			"input": 8,
+			"output": 40,
+			"tiers": [
+				{
+					"cache_read": 0.8,
+					"cache_write": 20,
+					"input": 16,
+					"output": 60,
 					"tier": {
 						"size": 272000,
 						"type": "context"
@@ -31240,6 +31274,54 @@
 			"context": 1050000
 		},
 		"provider": "openrouter"
+	},
+	"openai/gpt-6.3-astra": {
+		"cost": {
+			"cache_read": 0.4,
+			"cache_write": 10,
+			"input": 8,
+			"output": 40,
+			"tiers": [
+				{
+					"cache_read": 0.8,
+					"cache_write": 20,
+					"input": 16,
+					"output": 60,
+					"tier": {
+						"size": 272000,
+						"type": "context"
+					}
+				}
+			]
+		},
+		"limit": {
+			"context": 1050000
+		},
+		"provider": "cloudflare-ai-gateway"
+	},
+	"openai/gpt-6.3-astra-fast": {
+		"cost": {
+			"cache_read": 0.8,
+			"cache_write": 20,
+			"input": 16,
+			"output": 80,
+			"tiers": [
+				{
+					"cache_read": 1.6,
+					"cache_write": 40,
+					"input": 32,
+					"output": 120,
+					"tier": {
+						"size": 272001,
+						"type": "context"
+					}
+				}
+			]
+		},
+		"limit": {
+			"context": 1050000
+		},
+		"provider": "vercel"
 	},
 	"openai/gpt-astra-latest": {
 		"cost": {
