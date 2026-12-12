@@ -2076,9 +2076,9 @@
 	},
 	"XiaomiMiMo/MiMo-V2.6-Flash-RL": {
 		"cost": {
-			"cache_read": 0.0028,
-			"input": 0.14,
-			"output": 0.28
+			"cache_read": 0.04,
+			"input": 0.3,
+			"output": 0.27
 		},
 		"limit": {
 			"context": 1048576
@@ -25629,6 +25629,17 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"mistral/glm-5.4": {
+		"cost": {
+			"cache_read": 0.14,
+			"input": 1.4,
+			"output": 4.4
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
 	"mistral/magistral-medium-latest": {
 		"cost": {
 			"input": 2,
@@ -37602,6 +37613,28 @@
 		},
 		"limit": {
 			"context": 1048576
+		},
+		"provider": "thinkingmachines"
+	},
+	"thinkingmachines/Inkling-2-Mini-Base": {
+		"cost": {
+			"cache_read": 0.015,
+			"input": 0.15,
+			"output": 0.5
+		},
+		"limit": {
+			"context": 524288
+		},
+		"provider": "thinkingmachines"
+	},
+	"thinkingmachines/Inkling-2-Mini-Base:peft:262144": {
+		"cost": {
+			"cache_read": 0.015,
+			"input": 0.15,
+			"output": 0.5
+		},
+		"limit": {
+			"context": 524288
 		},
 		"provider": "thinkingmachines"
 	},
