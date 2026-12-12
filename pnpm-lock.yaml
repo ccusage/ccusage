@@ -190,8 +190,8 @@ catalogs:
       specifier: ^1.5.0
       version: 1.5.0
     '@void/svelte':
-      specifier: 1.11.0
-      version: 1.11.0
+      specifier: 1.14.0
+      version: 1.14.0
     hono:
       specifier: ^4.13.24
       version: 4.13.24
@@ -302,7 +302,7 @@ importers:
         version: 26.6.11
       '@void/svelte':
         specifier: catalog:telemetry
-        version: 1.11.0(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.11.0(@types/node@26.6.11)(arktype@2.2.10)(kysely@0.29.9)(svelte@5.60.2)(valibot@1.5.0)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.46)(workerd@1.20261207.1)(zod@4.6.7))
+        version: 1.14.0(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.11.0(@types/node@26.6.11)(arktype@2.2.10)(kysely@0.29.9)(svelte@5.60.2)(valibot@1.5.0)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.46)(workerd@1.20261207.1)(zod@4.6.7))
       hono:
         specifier: catalog:telemetry
         version: 4.13.24
@@ -1665,12 +1665,12 @@ packages:
   '@void/platform@1.11.0':
     resolution: {integrity: sha512-guSun63RoTkpGQvLi0OgW9/VJeS2cEaVs9GvIPBqBa1jtamBMqqveVO5G70VDzgroI+ByzIfRXXaShzq6zrKxw==}
 
-  '@void/svelte@1.11.0':
-    resolution: {integrity: sha512-fMezV1F0c+CtxQHt5X33icxboBX98xuJF2OO0TkjVk1DzoENyxIxtoRf2l3TfajtqGZrCBJBVlim4c/ty3XQAw==}
+  '@void/svelte@1.14.0':
+    resolution: {integrity: sha512-9+vrDTpfxUL4k9FvwLrSAO/ndu9/UTorf6KpsVUsQKtSAmDaPiirHL9NpeLoeBLUPdD+jB8NTRTtyjwa0YRI8Q==}
     peerDependencies:
       svelte: ^5.0.0
       vite: ^8.0.0
-      void: 1.11.0
+      void: 1.14.0
 
   '@vue/compiler-core@3.5.46':
     resolution: {integrity: sha512-yb+N8/mgBcoeqCJPVyJI/D3OphLrSMXnB3ZQUNmRLU/1fsMW4bFfdJWNi9oIj7+EA3ULKKkP7b/VCpcYQYeiuQ==}
@@ -4207,7 +4207,7 @@ snapshots:
       '@void/deploy-core': 1.11.0
       pathslash: 0.1.0
 
-  '@void/svelte@1.11.0(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.11.0(@types/node@26.6.11)(arktype@2.2.10)(kysely@0.29.9)(svelte@5.60.2)(valibot@1.5.0)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.46)(workerd@1.20261207.1)(zod@4.6.7))':
+  '@void/svelte@1.14.0(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.11.0(@types/node@26.6.11)(arktype@2.2.10)(kysely@0.29.9)(svelte@5.60.2)(valibot@1.5.0)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.46)(workerd@1.20261207.1)(zod@4.6.7))':
     dependencies:
       '@sveltejs/vite-plugin-svelte': 7.3.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       svelte: 5.60.2
