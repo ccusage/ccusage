@@ -36,6 +36,7 @@ fn cached_pricing_map(
 }
 
 pub(super) fn load_pricing(sources: &[RunSource<'_>]) -> BTreeMap<&'static str, Arc<PricingMap>> {
+    let _span = ccusage_core::profiler::span("all.load_pricing");
     let needs_pricing = |source: &&RunSource<'_>| {
         source.source().uses_shared_pricing() && source.shared.mode != crate::cli::CostMode::Display
     };

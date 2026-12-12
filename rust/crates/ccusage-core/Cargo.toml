@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
+profiling = []
 resolver-trace = []
 test-environment = ["ccusage-cli/test-environment"]
 
