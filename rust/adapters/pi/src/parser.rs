@@ -184,6 +184,7 @@ enum PiReplayUsagePath {
 pub(crate) struct PiLoadedEntry {
     pub(crate) entry: LoadedEntry,
     source_timestamp: String,
+    artifact_session: Option<Arc<str>>,
 }
 
 impl std::ops::Deref for PiLoadedEntry {
@@ -196,6 +197,7 @@ impl std::ops::Deref for PiLoadedEntry {
 
 pub(crate) struct PiSessionData {
     pub(crate) header: Option<PiSessionHeader>,
+    pub(crate) artifact_session: Option<Arc<str>>,
     usage: Vec<PiUsageRecord>,
     inherited_usage: usize,
     replay_usage_path: PiReplayUsagePath,
@@ -277,6 +279,7 @@ pub(crate) fn read_session_header(
     )?;
     Ok(PiSessionData {
         header: header.flatten(),
+        artifact_session: None,
         usage: Vec::new(),
         inherited_usage: 0,
         replay_usage_path: PiReplayUsagePath::Linear,
@@ -451,6 +454,7 @@ fn read_session_file_data_with_context(
         let model = identity.map(AgentModel::into_display);
         entries.push(PiLoadedEntry {
             source_timestamp: timestamp_text,
+            artifact_session: None,
             entry: LoadedEntry {
                 date: date_at(timestamp, tz),
                 timestamp,
@@ -484,8 +488,20 @@ fn read_session_file_data_with_context(
     let inherited_usage = inherited_end.map_or(0, |end| {
         usage_records.partition_point(|usage| usage.line_index < end)
     });
+    // NOTE(2026-12-06, omp 19.4.1, #2635): omp forks copy the parent's artifact directory, subagent and `/tan` transcripts included, next to the fork in the fork's project. Keying a nested transcript's calls by its session ID instead of its project counts every copy once.
+    let artifact_session = header
+        .as_ref()
+        .and_then(|header| header.session_id.as_deref())
+        .filter(|_| is_nested_in_project(path, context.root))
+        .map(Arc::<str>::from);
+    if let Some(session) = &artifact_session {
+        for entry in &mut entries {
+            entry.artifact_session = Some(Arc::clone(session));
+        }
+    }
     Ok(PiSessionData {
         header,
+        artifact_session,
         replay_usage_path: replay_usage_path(links, &usage_records),
         usage: usage_records,
         inherited_usage,
@@ -562,6 +578,12 @@ fn extract_project_for_store(path: &Path, store_root: &Path) -> String {
         )
 }
 
+fn is_nested_in_project(path: &Path, store_root: &Path) -> bool {
+    path.parent()
+        .and_then(|parent| parent.strip_prefix(store_root).ok())
+        .is_some_and(|relative| relative.components().nth(1).is_some())
+}
+
 fn source_cost_for_mode(
     display_cost: Option<f64>,
     mode: CostMode,
@@ -575,8 +597,14 @@ fn source_cost_for_mode(
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum PiEntryScope {
+    Project(Arc<str>),
+    ArtifactSession(Arc<str>),
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct PiEntryId {
-    project: Arc<str>,
+    scope: PiEntryScope,
     session_id: Arc<str>,
     timestamp: String,
     model: Option<String>,
@@ -592,7 +620,10 @@ pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
     }
     .replay_counts(usage.output_tokens);
     PiEntryId {
-        project: Arc::clone(&entry.project),
+        scope: entry.artifact_session.as_ref().map_or_else(
+            || PiEntryScope::Project(Arc::clone(&entry.project)),
+            |session| PiEntryScope::ArtifactSession(Arc::clone(session)),
+        ),
         session_id: Arc::clone(&entry.session_id),
         timestamp: entry.source_timestamp.clone(),
         model: entry.model.clone(),

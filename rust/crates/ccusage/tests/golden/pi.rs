@@ -102,6 +102,60 @@ pub(crate) fn seed_tied_fork(
     )]
 }
 
+pub(crate) fn seed_cross_project_fork_artifacts(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
+    let write = |relative: &str, lines: &[String]| {
+        let path = root.join("pi/sessions").join(relative);
+        std::fs::create_dir_all(path.parent().expect("fixture file has a parent"))
+            .expect("create Pi fixture session directory");
+        std::fs::write(path, lines.join("\n")).expect("write Pi fixture session");
+    };
+    let parent = "--work--/2025-12-30T10-00-00-000Z_parent";
+    let parent_call = message(
+        "2025-12-30T10:00:05.000Z",
+        SONNET,
+        &with_cost(&tokens(1000, 0, 0, 0), "0.003"),
+    );
+    write(
+        &format!("{parent}.jsonl"),
+        &[
+            header("parent", Some("2025-12-30T10:00:00.000Z"), None),
+            parent_call.clone(),
+        ],
+    );
+    let subagent = [
+        header(
+            "subagent",
+            Some("2025-12-30T10:01:00.000Z"),
+            Some(&json_path(
+                &root.join(format!("pi/sessions/{parent}.jsonl")),
+            )),
+        ),
+        message(
+            "2025-12-30T10:01:05.000Z",
+            SONNET,
+            &with_cost(&tokens(777, 0, 0, 0), "0.002"),
+        ),
+    ];
+    let fork = "--elsewhere--/2025-12-31T09-00-00-000Z_fork";
+    write(&format!("{parent}/0-Task.jsonl"), &subagent);
+    write(&format!("{fork}/0-Task.jsonl"), &subagent);
+    write(
+        &format!("{fork}.jsonl"),
+        &[
+            header(
+                "fork",
+                Some("2025-12-31T09:00:00.000Z"),
+                Some(r#""parent""#),
+            ),
+            parent_call,
+        ],
+    );
+    vec![(
+        "PI_AGENT_DIR",
+        vec![root.join("pi/sessions").into_os_string()],
+    )]
+}
+
 pub(crate) const STORE_WITH_SESSIONS_PROJECT: &str = "pi-store";
 pub(crate) const AGENT_DIR: &str = "pi-agent";
 
