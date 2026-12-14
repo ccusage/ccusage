@@ -391,6 +391,32 @@ fn maps_claude_opus_5_5_id_and_placeholder_to_priced_model() {
 }
 
 #[test]
+fn gemini_4_hydrogen_tiered_ids_price_at_the_base_rate() {
+    ccusage_test_support::install_pricing_snapshots();
+    let pricing = ccusage_core::PricingMap::load_embedded();
+    let usage = TokenUsageRaw {
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        ..TokenUsageRaw::default()
+    };
+    for model in [
+        "gemini-4-hydrogen-tiered-high",
+        "gemini-4-hydrogen-tiered-xhigh",
+    ] {
+        let (cost, missing, _) = price_antigravity(
+            model,
+            None,
+            Some(API_PROVIDER_GOOGLE_GEMINI),
+            usage,
+            TimestampMs::UNIX_EPOCH,
+            ccusage_core::cost::PriceTable::Calculate(&pricing),
+        );
+        assert!((cost - 9.0).abs() < 1e-9, "{model}: {cost}");
+        assert!(missing.is_none(), "{model}");
+    }
+}
+
+#[test]
 fn newer_gemini_effort_variants_fall_back_to_base_pricing() {
     assert_eq!(
         model_candidates("gemini-3.8-flash-high", None),
