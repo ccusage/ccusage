@@ -176,6 +176,7 @@ struct PiUsageRecord {
     signature: PiUsageSignature,
     entry_id: Option<String>,
     line_index: usize,
+    reported: bool,
 }
 
 enum PiEntryLinks {
@@ -218,12 +219,18 @@ impl PiSessionData {
             (PiEntryLinks::Linked, PiEntryLinks::Linked) => copied_by_entry_id,
             _ => copied_by_position,
         };
-        Some(copied(
+        let copied = copied(
             &child.usage,
             child.inherited_usage,
             &self.usage,
             fork_timestamp,
-        ))
+        );
+        Some(
+            child.usage[..copied]
+                .iter()
+                .filter(|usage| usage.reported)
+                .count(),
+        )
     }
 }
 
@@ -394,17 +401,16 @@ fn read_session_file_data_with_context(
             pricing,
         );
         let cost = priced.cost;
-        let has_cost = cost > 0.0;
-        if counted_tokens == 0 && !has_cost {
-            return;
-        }
+        let reported = counted_tokens > 0 || cost > 0.0;
         let Some((timestamp_text, timestamp)) = parsed_timestamp else {
-            diagnostics.record(Skip::record(
-                path,
-                number,
-                SkipKind::InvalidTimestamp,
-                "pi usage has no valid timestamp",
-            ));
+            if reported {
+                diagnostics.record(Skip::record(
+                    path,
+                    number,
+                    SkipKind::InvalidTimestamp,
+                    "pi usage has no valid timestamp",
+                ));
+            }
             return;
         };
         let estimated_pricing = priced.estimated;
@@ -423,7 +429,12 @@ fn read_session_file_data_with_context(
             },
             entry_id: record.id.clone(),
             line_index: line.index,
+            reported,
         });
+        // NOTE(2026-12-14, omp 19.4.1, #2728): omp `/tan` zeroes the cost of a zero-token copy whose original has a positive cost, so only the parent reports that record. Fork matching keeps unreported records so the copied history still lines up.
+        if !reported {
+            return;
+        }
         let missing_pricing_model = priced
             .missing_pricing
             .then(|| {

@@ -60,7 +60,9 @@ disconnected-root branches stay counted in the parent, and a new child record
 never matches an uncopied parent record with the same usage. Version 1 pi
 sessions have no entry IDs, so their records are compared with the parent's in
 physical JSONL order. Only parent records at or before the child fork timestamp
-count as originals. The loader removes only a leading prefix of copies, and only
+count as originals. Matching covers every usage record, including zero-token
+records the report leaves out, because a `/tan` clone that zeroes the cost of
+such a record leaves it in only one of the two reports. The loader removes only a leading prefix of copies, and only
 when the parent file was discovered in the same store. A `parentSession`
 value that matches no discovered file and holds no directory component resolves
 to the session header with that `id`, which is how omp names a fork's parent; a

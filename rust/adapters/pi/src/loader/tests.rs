@@ -1892,3 +1892,82 @@ fn keeps_new_fork_usage_that_matches_an_uncopied_parent_entry_by_position() {
         );
     }
 }
+
+fn unlinked_usage_entry_line(timestamp: &str, input: u64, display_cost: f64) -> String {
+    json!({
+        "type": "usage",
+        "kind": "cache_warm",
+        "provider": "openai",
+        "model": "gpt-5-mini",
+        "timestamp": timestamp,
+        "usage": {
+            "input": input,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": input,
+            "cost": {"total": display_cost},
+        },
+    })
+    .to_string()
+}
+
+#[test]
+fn skips_legacy_tan_copies_after_a_zero_token_call_whose_cost_the_clone_reset() {
+    let fixture = Fixture::new();
+    let parent = fixture.write_file(
+        "sessions/project-a/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            usage_line_with_display_cost("2026-01-01T10:00:05.000Z", 0.2),
+            unlinked_usage_entry_line("2026-01-01T10:00:06.000Z", 0, 0.1),
+            usage_line_with_model_and_total("2026-01-01T10:00:07.000Z", "gpt-5", 200, 0, 0, 0, 200),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/tan.jsonl",
+        [
+            session_line("tan", "2026-01-01T11:00:00.000Z", Some(&parent)),
+            usage_line_with_display_cost("2026-01-01T10:00:05.000Z", 0.0),
+            unlinked_usage_entry_line("2026-01-01T10:00:06.000Z", 0, 0.0),
+            usage_line_with_model_and_total(
+                "2026-01-01T10:00:07.000Z",
+                "gpt-5",
+                200,
+                0,
+                0,
+                0,
+                200,
+            ),
+            json!({"type": "custom", "customType": "tan-fork-boundary", "timestamp": "2026-01-01T11:00:00.000Z"})
+                .to_string(),
+            usage_line_with_model_and_total(
+                "2026-01-01T11:00:05.000Z",
+                "gpt-5",
+                300,
+                0,
+                0,
+                0,
+                300,
+            ),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        let entries = load_default(&shared, fixture.path("sessions"), None);
+        assert_eq!(
+            sessions_and_inputs(&entries)
+                .into_iter()
+                .filter(|(session, _)| *session == "tan")
+                .collect::<Vec<_>>(),
+            [("tan", 300)],
+            "mode={mode:?}"
+        );
+    }
+}
