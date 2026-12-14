@@ -1876,7 +1876,10 @@ fn a_compaction_copy_with_zeroed_counters_counts_no_cache_writes_without_its_ori
         None,
     ))
     .unwrap();
-    for block in blocks["blocks"].as_array().unwrap() {
+    let blocks = blocks["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    for block in blocks {
+        assert_eq!(block["entries"], 1, "{block}");
         assert_eq!(
             block["tokenCounts"]["cacheCreationInputTokens"], 0,
             "{block}"
