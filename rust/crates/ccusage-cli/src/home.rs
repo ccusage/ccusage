@@ -18,6 +18,29 @@ pub fn home_dir_in(environment: &Environment) -> Option<PathBuf> {
     )
 }
 
+/// `$XDG_CONFIG_HOME`, or `~/.config` when it is unset or empty.
+pub fn config_home_in(environment: &Environment) -> Option<PathBuf> {
+    non_empty_path(environment.var_os("XDG_CONFIG_HOME"))
+        .or_else(|| home_dir_in(environment).map(|home| home.join(".config")))
+}
+
+/// Per-user application config directories of every platform: macOS
+/// `~/Library/Application Support`, the XDG config home, and Windows roaming
+/// `AppData`. Callers probe all of them, so most will not exist.
+pub fn app_config_dirs_in(environment: &Environment) -> Vec<PathBuf> {
+    let home = home_dir_in(environment);
+    let roaming_app_data = non_empty_path(environment.var_os("APPDATA")).or_else(|| {
+        non_empty_path(environment.var_os("USERPROFILE"))
+            .or_else(|| home.clone())
+            .map(|profile| profile.join("AppData/Roaming"))
+    });
+    home.map(|home| home.join("Library/Application Support"))
+        .into_iter()
+        .chain(config_home_in(environment))
+        .chain(roaming_app_data)
+        .collect()
+}
+
 pub fn path_identity(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }

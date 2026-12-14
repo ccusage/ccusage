@@ -1,15 +1,11 @@
-use std::{
-    collections::HashSet,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, fs, path::PathBuf};
 
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
 use ccusage_adapter_common::{collect_files_with_extension, dir_entries};
 use ccusage_core::{Diagnostics, cli::environment::Environment};
 
-use crate::Result;
+use crate::{Result, cli::home};
 
 pub(super) const ANTIGRAVITY_DATA_DIR_ENV: &str = "ANTIGRAVITY_DATA_DIR";
 const ORCA_USER_DATA_PATH_ENV: &str = "ORCA_USER_DATA_PATH";
@@ -18,9 +14,7 @@ const T3CODE_HOME_ENV: &str = "T3CODE_HOME";
 #[derive(Clone, Copy)]
 enum Base {
     Home,
-    /// Orca's Electron user-data directory, which isolates each agent slot.
     OrcaData,
-    /// T3 Code's state directory, which keeps one Antigravity ACP profile per provider instance.
     T3CodeHome,
 }
 
@@ -45,45 +39,28 @@ const DEFAULT_LAYOUTS: [(Base, &str); 9] = [
 ];
 
 impl Base {
-    fn dirs(self, home: Option<&Path>, environment: &Environment) -> Vec<PathBuf> {
+    fn dirs(self, environment: &Environment) -> Vec<PathBuf> {
+        let home = home::home_dir_in(environment);
         match self {
-            Self::Home => home.into_iter().map(Path::to_path_buf).collect(),
-            Self::OrcaData => {
-                let mut dirs = RootsEnv::Single(ORCA_USER_DATA_PATH_ENV)
-                    .configured()
-                    .unwrap_or_default();
-                dirs.extend(
-                    app_config_dirs(home, environment)
+            Self::Home => home.into_iter().collect(),
+            Self::OrcaData => RootsEnv::Single(ORCA_USER_DATA_PATH_ENV)
+                .configured()
+                .unwrap_or_default()
+                .into_iter()
+                .chain(
+                    home::app_config_dirs_in(environment)
                         .into_iter()
                         .map(|dir| dir.join("orca")),
-                );
-                dirs
-            }
-            Self::T3CodeHome => {
-                let mut dirs = RootsEnv::Single(T3CODE_HOME_ENV)
-                    .configured()
-                    .unwrap_or_default();
-                dirs.extend(home.map(|home| home.join(".t3")));
-                dirs
-            }
+                )
+                .collect(),
+            Self::T3CodeHome => RootsEnv::Single(T3CODE_HOME_ENV)
+                .configured()
+                .unwrap_or_default()
+                .into_iter()
+                .chain(home.map(|home| home.join(".t3")))
+                .collect(),
         }
     }
-}
-
-/// Every platform's per-user application config directory; the ones that do
-/// not exist on this machine are dropped by root resolution.
-fn app_config_dirs(home: Option<&Path>, environment: &Environment) -> Vec<PathBuf> {
-    let variable = |name| {
-        environment
-            .var_os(name)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    };
-    let mut dirs = Vec::new();
-    dirs.extend(home.map(|home| home.join("Library/Application Support")));
-    dirs.extend(variable("XDG_CONFIG_HOME").or_else(|| home.map(|home| home.join(".config"))));
-    dirs.extend(variable("APPDATA"));
-    dirs
 }
 
 fn expand_layout(base: PathBuf, pattern: &str, diagnostics: &Diagnostics) -> Vec<PathBuf> {
@@ -103,11 +80,10 @@ fn expand_layout(base: PathBuf, pattern: &str, diagnostics: &Diagnostics) -> Vec
 
 fn default_conversation_dirs(diagnostics: &Diagnostics) -> Vec<PathBuf> {
     let environment = Environment::current();
-    let home = crate::cli::home::home_dir();
     DEFAULT_LAYOUTS
         .into_iter()
         .flat_map(|(base, pattern)| {
-            base.dirs(home.as_deref(), &environment)
+            base.dirs(&environment)
                 .into_iter()
                 .flat_map(move |base| expand_layout(base, pattern, diagnostics))
         })
@@ -233,6 +209,21 @@ mod tests {
                     fixture.path("orca-dev/agy-sessions/slot/conversations/custom.db"),
                     fixture.path("xdg/orca/agy-sessions/slot/conversations/xdg.db"),
                 ]
+            );
+        })
+    }
+
+    #[test]
+    fn discovers_orca_agy_sessions_in_roaming_app_data_when_appdata_is_unset() {
+        let fixture = fs_fixture!({
+            "profile/AppData/Roaming/orca/agy-sessions/slot/conversations/windows.db": "",
+        });
+        default_environment(&fixture, [("USERPROFILE", fixture.path("profile"))]).run(|| {
+            assert_eq!(
+                conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
+                vec![fixture.path(
+                    "profile/AppData/Roaming/orca/agy-sessions/slot/conversations/windows.db"
+                )]
             );
         })
     }
