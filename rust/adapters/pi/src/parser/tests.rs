@@ -901,3 +901,33 @@ fn keeps_zero_token_usage_with_a_positive_recorded_cost() {
         );
     }
 }
+
+#[test]
+fn ignores_an_outer_usage_field_on_an_assistant_message() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","usage":"unrelated","message":{"role":"assistant","model":"test-model","usage":{"input":7,"output":3}}}"#,
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let diagnostics = Diagnostics::new("pi");
+
+    let entries = read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "pi",
+        &diagnostics,
+    )
+    .unwrap()
+    .entries;
+
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [7]
+    );
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 0);
+}

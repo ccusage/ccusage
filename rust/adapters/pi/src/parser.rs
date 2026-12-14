@@ -34,7 +34,7 @@ struct PiLine {
     message: Option<PiMessage>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
-    usage: Option<PiUsage>,
+    usage: Option<PiUsageField>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,7 +97,59 @@ struct PiMessage {
     role: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
-    usage: Option<PiUsage>,
+    usage: Option<PiUsageField>,
+}
+
+#[derive(Debug)]
+enum PiUsageField {
+    Object(PiUsage),
+    Malformed,
+}
+
+impl<'de> Deserialize<'de> for PiUsageField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(PiUsageFieldVisitor)
+    }
+}
+
+struct PiUsageFieldVisitor;
+
+impl<'de> serde::de::Visitor<'de> for PiUsageFieldVisitor {
+    type Value = PiUsageField;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        PiUsage::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            .map(PiUsageField::Object)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(PiUsageField::Malformed)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(PiUsageField::Malformed)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(PiUsageField::Malformed)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(PiUsageField::Malformed)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(PiUsageField::Malformed)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(PiUsageField::Malformed)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -371,9 +423,23 @@ fn read_session_file_data_with_context(
             return;
         };
         let number = line.number();
-        let Some((raw_model, usage_value)) = pi_call_usage(&record) else {
+        let Some(call) = pi_call_usage(&record) else {
             return;
         };
+        let usage_value = match call.usage {
+            Some(PiUsageField::Object(usage)) => usage,
+            Some(PiUsageField::Malformed) => {
+                diagnostics.record(Skip::record(
+                    path,
+                    number,
+                    SkipKind::InvalidData,
+                    "pi usage is not an object",
+                ));
+                return;
+            }
+            None => return,
+        };
+        let raw_model = call.model;
         let input = usage_value.input;
         let output = usage_value.output;
         let cache_read = usage_value.cache_read;
@@ -556,7 +622,12 @@ fn usage_carrier(record_type: Option<&str>, role: Option<&str>) -> Option<UsageC
     }
 }
 
-fn pi_call_usage(record: &PiLine) -> Option<(Option<&str>, &PiUsage)> {
+struct PiCall<'a> {
+    model: Option<&'a str>,
+    usage: Option<&'a PiUsageField>,
+}
+
+fn pi_call_usage(record: &PiLine) -> Option<PiCall<'_>> {
     let role = record
         .message
         .as_ref()
@@ -564,15 +635,15 @@ fn pi_call_usage(record: &PiLine) -> Option<(Option<&str>, &PiUsage)> {
     match usage_carrier(record.r#type.as_deref(), role)? {
         UsageCarrier::Message => {
             let message = record.message.as_ref()?;
-            message
-                .usage
-                .as_ref()
-                .map(|usage| (message.model.as_deref(), usage))
+            Some(PiCall {
+                model: message.model.as_deref(),
+                usage: message.usage.as_ref(),
+            })
         }
-        UsageCarrier::Entry => record
-            .usage
-            .as_ref()
-            .map(|usage| (record.model.as_deref(), usage)),
+        UsageCarrier::Entry => Some(PiCall {
+            model: record.model.as_deref(),
+            usage: record.usage.as_ref(),
+        }),
     }
 }
 
