@@ -52,8 +52,6 @@ export COPILOT_HOME="/path/to/copilot"
 export COPILOT_OTEL_FILE_EXPORTER_PATH="/path/to/copilot-otel.jsonl"
 export GEMINI_DATA_DIR="/path/to/gemini/tmp,/archive/gemini/tmp"
 export ANTIGRAVITY_DATA_DIR="/path/to/antigravity,/archive/antigravity"
-export ORCA_USER_DATA_PATH="/path/to/orca"
-export T3CODE_HOME="/path/to/t3"
 export GROK_HOME="/path/to/grok-home"
 export ZCODE_HOME="/path/to/zcode-home,/archive/zcode-home"
 export DSH_HOME="/path/to/dsh-home,/archive/dsh-home"
@@ -63,6 +61,13 @@ ccusage daily
 For example, `GOOSE_PATH_ROOT="/path/to/goose"` reads `/path/to/goose/data/sessions/sessions.db`.
 
 `ORCA_USER_DATA_PATH` and `T3CODE_HOME` are Orca's and T3 Code's own settings. ccusage reads the Antigravity conversations below them in addition to Orca's and T3 Code's default locations, and a non-empty `ANTIGRAVITY_DATA_DIR` replaces all of these roots.
+
+```bash
+unset ANTIGRAVITY_DATA_DIR
+export ORCA_USER_DATA_PATH="/path/to/orca"
+export T3CODE_HOME="/path/to/t3"
+ccusage antigravity daily
+```
 
 For directory variables, a blank override falls back to the default locations, and an entry of `~` or starting with `~/` expands to the home directory. Other entries, including ones starting with `~\`, are used as written; `T3CODE_HOME` is the exception and also expands `~\`, as [T3 Code does](/guide/antigravity/#data-source). Empty list entries, directories that do not exist, and missing explicit files are skipped. Canonical duplicates of these directory roots are read once. Without a home directory or a configured location, these sources have no default roots. A non-empty `ZCODE_HOME` containing only invalid roots does not fall back to `~/.zcode`.
 
