@@ -20,7 +20,9 @@ keep for each agent they run, where `*` matches every subdirectory:
 
 - Orca: `agy-sessions/*/conversations/` in `~/Library/Application Support/orca/`
   (macOS), `${XDG_CONFIG_HOME:-~/.config}/orca/` (Linux), `%APPDATA%\orca\`
-  (Windows), and `$ORCA_USER_DATA_PATH` when set.
+  (Windows), and `$ORCA_USER_DATA_PATH` when set, plus
+  `~/.gemini/sessions/*/conversations/`, where Orca on Windows keeps agents
+  when its data folder is on another drive.
 - T3 Code: `userdata/providers/antigravity/*/antigravity-acp/conversations/`
   and `dev/providers/antigravity/*/antigravity-acp/conversations/` in `~/.t3/`
   and `$T3CODE_HOME` when set.

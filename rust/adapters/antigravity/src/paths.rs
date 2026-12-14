@@ -21,7 +21,7 @@ enum Base {
 
 /// Antigravity data roots, each holding a `conversations/` directory. A `*`
 /// segment matches every immediate subdirectory.
-const DEFAULT_LAYOUTS: [(Base, &str); 9] = [
+const DEFAULT_LAYOUTS: [(Base, &str); 10] = [
     (Base::Home, ".gemini/antigravity"),
     (Base::Home, ".gemini/antigravity-cli"),
     (Base::Home, ".gemini/antigravity-ide"),
@@ -29,6 +29,8 @@ const DEFAULT_LAYOUTS: [(Base, &str); 9] = [
     (Base::Home, ".gemini/antigravity-acp"),
     (Base::ConfigHome, "antigravity"),
     (Base::OrcaData, "agy-sessions/*"),
+    // Orca on Windows moves its slots here when its user data is on another drive than ~/.gemini.
+    (Base::Home, ".gemini/sessions/*"),
     (
         Base::T3CodeHome,
         "userdata/providers/antigravity/*/antigravity-acp",
@@ -226,6 +228,20 @@ mod tests {
                 vec![fixture.path(
                     "profile/AppData/Roaming/orca/agy-sessions/slot/conversations/windows.db"
                 )]
+            );
+        })
+    }
+
+    #[test]
+    fn discovers_orca_cross_drive_session_slots_under_gemini_sessions() {
+        let fixture = fs_fixture!({
+            ".gemini/sessions/slot/conversations/cross-drive.db": "",
+            ".gemini/sessions/slot/conversation_summaries.db": "",
+        });
+        default_environment(&fixture, []).run(|| {
+            assert_eq!(
+                conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
+                vec![fixture.path(".gemini/sessions/slot/conversations/cross-drive.db")]
             );
         })
     }
