@@ -126,8 +126,8 @@ struct PiUsage {
 
 #[derive(Debug, Default, Deserialize)]
 struct PiCost {
-    #[serde(default, deserialize_with = "jsonl::lenient_f64")]
-    total: Option<f64>,
+    #[serde(default)]
+    total: Option<Value>,
     #[serde(default, deserialize_with = "jsonl::lenient_f64")]
     input: Option<f64>,
     #[serde(default, deserialize_with = "jsonl::lenient_f64")]
@@ -143,15 +143,16 @@ struct PiCost {
 }
 
 impl PiCost {
-    // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` fills a missing `total` with the sum of the cost components when it loads a session, and its forks are written from that loaded history. Reading the total the same way keeps a fork copy equal to its original and counts the cost omp counts.
+    // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` fills a missing or null `total` with the sum of the cost components when it loads a session, and its forks are written from that loaded history. A `total` of another type stays as it is. Reading the total the same way keeps a fork copy equal to its original and counts the cost omp counts.
     fn total(&self) -> Option<f64> {
-        let components = [self.input, self.output, self.cache_read, self.cache_write];
-        self.total.or_else(|| {
-            components
+        let Some(total) = &self.total else {
+            let components = [self.input, self.output, self.cache_read, self.cache_write];
+            return components
                 .iter()
                 .any(Option::is_some)
-                .then(|| components.iter().flatten().sum())
-        })
+                .then(|| components.iter().flatten().sum());
+        };
+        total.as_f64()
     }
 }
 
