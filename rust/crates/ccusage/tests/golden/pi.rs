@@ -564,10 +564,10 @@ fn seed_active_branch_and_partial_tree_replays(
                 Some("2025-12-27T13:00:00.000Z"),
                 Some(&relative("lab-tree-root")),
             ),
-            tree("copy-a", "null", "12:10", 100),
-            tree("copy-y", r#""copy-a""#, "12:30", 300),
-            tree("copy-z", r#""copy-y""#, "12:40", 400),
-            tree("child-only", r#""copy-z""#, "13:10", 500),
+            tree("t-a", "null", "12:10", 100),
+            tree("t-y", r#""t-a""#, "12:30", 300),
+            tree("t-z", r#""t-y""#, "12:40", 400),
+            tree("child-only", r#""t-z""#, "13:10", 500),
         ],
     );
 
