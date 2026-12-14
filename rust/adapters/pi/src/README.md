@@ -76,6 +76,11 @@ not hold marks no prefix. The first mismatch and all later records remain in
 the child session. Missing, malformed, self-referential, or cyclic lineage is
 left unchanged so usage is not discarded speculatively.
 
+Records within one session that agree on timestamp, model, tokens, cost, and
+journal entry ID are counted once. Two pi entries written in the same
+millisecond with the same usage keep their distinct entry IDs and both count;
+records without an entry ID collapse on the other fields.
+
 With `--since`, a session file last changed more than a day before the since
 date has only its header read. That keeps the lineage valid, so a recent
 grandchild still drops the usage it replays from its recent parent.
