@@ -48,20 +48,14 @@ struct TokenUsageRawJson {
 #[serde(from = "TokenUsageRawJson")]
 pub(crate) struct IteratedTokenUsage {
     pub(crate) usage: TokenUsageRaw,
-    pub(crate) counts_advisor_iterations: bool,
+    pub(crate) has_advisor_iteration: bool,
 }
 
 impl From<TokenUsageRawJson> for IteratedTokenUsage {
     fn from(json: TokenUsageRawJson) -> Self {
-        let has_advisor_message = json.iterations.0.has_advisor_message;
-        let message_reports_usage = json.iterations.0.message_reports_usage;
-        let usage = TokenUsageRaw::from(json);
-        // NOTE(2026-12-14, Claude Code 2.1.321, #2672): The auto-compact copy also keeps the original's advisor iterations. Only such a copy has zeroed top-level counters beside `message` iterations that report usage, so it counts no advisor usage either.
-        let is_zeroed_copy =
-            message_reports_usage && ccusage_core::checked_total_usage_tokens(usage, 0) == Some(0);
         Self {
-            counts_advisor_iterations: has_advisor_message && !is_zeroed_copy,
-            usage,
+            has_advisor_iteration: json.iterations.0.has_advisor_message,
+            usage: json.into(),
         }
     }
 }
@@ -463,39 +457,8 @@ mod tests {
             let usage = serde_json::from_str::<IteratedTokenUsage>(&line)
                 .unwrap_or_else(|error| panic!("{iterations}: {error}"));
 
-            assert_eq!(usage.counts_advisor_iterations, has_advisor, "{iterations}");
+            assert_eq!(usage.has_advisor_iteration, has_advisor, "{iterations}");
             assert_eq!(usage.usage.input_tokens, 1, "{iterations}");
-        }
-    }
-
-    #[test]
-    fn counts_advisor_iterations_unless_zeroed_counters_contradict_the_message_iterations() {
-        for (usage, counts_advisor) in [
-            (
-                r#""input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"iterations":[{"type":"message","input_tokens":4},{"type":"advisor_message","model":"m","input_tokens":500}]"#,
-                false,
-            ),
-            (
-                r#""input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":7}},{"type":"advisor_message","model":"m","input_tokens":500}]"#,
-                false,
-            ),
-            (
-                r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","input_tokens":0,"output_tokens":0},{"type":"advisor_message","model":"m","input_tokens":500}]"#,
-                true,
-            ),
-            (
-                r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"advisor_message","model":"m","input_tokens":500}]"#,
-                true,
-            ),
-            (
-                r#""input_tokens":4,"output_tokens":0,"iterations":[{"type":"message","input_tokens":4},{"type":"advisor_message","model":"m","input_tokens":500}]"#,
-                true,
-            ),
-        ] {
-            let parsed = serde_json::from_str::<IteratedTokenUsage>(&format!("{{{usage}}}"))
-                .unwrap_or_else(|error| panic!("{usage}: {error}"));
-
-            assert_eq!(parsed.counts_advisor_iterations, counts_advisor, "{usage}");
         }
     }
 
