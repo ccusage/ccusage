@@ -1,7 +1,7 @@
 use super::*;
 use crate::cli::{CostMode, SharedArgs};
 use ccusage_adapter_common::source::SourceOptions;
-use ccusage_core::PricingMap;
+use ccusage_core::{Diagnostics, PricingMap, SkipKind};
 use ccusage_test_support::Fixture;
 use serde_json::json;
 use std::path::Path;
@@ -11,6 +11,14 @@ fn load_default(
     path: PathBuf,
     pricing: Option<&PricingMap>,
 ) -> Vec<LoadedEntry> {
+    load_default_with_diagnostics(shared, path, pricing).0
+}
+
+fn load_default_with_diagnostics(
+    shared: &SharedArgs,
+    path: PathBuf,
+    pricing: Option<&PricingMap>,
+) -> (Vec<LoadedEntry>, Diagnostics) {
     ccusage_test_support::install_pricing_snapshots();
     ccusage_adapter_common::testing::load_entries(
         &crate::SOURCE,
@@ -22,7 +30,6 @@ fn load_default(
         pricing,
     )
     .unwrap()
-    .0
 }
 
 fn load_store(shared: &SharedArgs, paths: Vec<PathBuf>) -> Vec<LoadedEntry> {
@@ -2389,5 +2396,65 @@ fn skips_fork_copies_whose_entry_ids_were_assigned_apart_from_the_parent() {
             [("child", 500), ("root", 1000), ("root", 2000)],
             "mode={mode:?}"
         );
+    }
+}
+
+fn usage_line_with_cost_text(timestamp: &str, input: u64, cost_text: &str) -> String {
+    json!({
+        "type": "message",
+        "timestamp": timestamp,
+        "message": {
+            "role": "assistant",
+            "model": "gpt-5",
+            "usage": {
+                "input": input,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": input,
+                "cost": "COST",
+            },
+        },
+    })
+    .to_string()
+    .replace(r#""COST""#, cost_text)
+}
+
+#[test]
+fn skips_usage_whose_cost_number_overflows_f64_as_invalid_data() {
+    for overflowing_cost in [
+        r#"{"total":1e400}"#,
+        r#"{"total":-1e400}"#,
+        r#"{"input":1e400,"output":0.5}"#,
+    ] {
+        let fixture = ccusage_test_support::fs_fixture!({});
+        fixture.write_file(
+            "sessions/project-a/agent_session-a.jsonl",
+            [
+                usage_line_with_cost_text("2026-01-02T00:00:00.000Z", 100, r#"{"total":0.25}"#),
+                usage_line_with_cost_text("2026-01-02T00:00:01.000Z", 200, overflowing_cost),
+            ]
+            .join("\n"),
+        );
+
+        for mode in [CostMode::Display, CostMode::Auto] {
+            let shared = SharedArgs {
+                mode,
+                ..SharedArgs::default()
+            };
+            let (entries, diagnostics) =
+                load_default_with_diagnostics(&shared, fixture.path("sessions"), None);
+            let context = format!("cost={overflowing_cost} mode={mode:?}");
+
+            assert_eq!(
+                entries
+                    .iter()
+                    .map(|entry| (entry.usage.input_tokens, entry.cost))
+                    .collect::<Vec<_>>(),
+                [(100, 0.25)],
+                "{context}"
+            );
+            assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 1, "{context}");
+        }
     }
 }

@@ -252,16 +252,21 @@ impl<'de> serde::de::Visitor<'de> for PiCostVisitor {
 fn cost_total<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<f64>>, D::Error> {
-    Ok(Option::<&RawValue>::deserialize(deserializer)?.map(json_number))
+    Option::<&RawValue>::deserialize(deserializer)?
+        .map(json_number)
+        .transpose()
 }
 
 fn cost_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
-    Ok(Option::<&RawValue>::deserialize(deserializer)?.and_then(json_number))
+    Ok(cost_total(deserializer)?.flatten())
 }
 
 // NOTE(2026-12-14, omp 19.4.1, #2728): serde_json's default float parser reads some decimals one ULP off, such as the 0.00019500000000000002 omp writes for 0.000125 + 0.00007000000000000001, and fork matching compares that total with the sum of the parsed components bit for bit. std parses correctly rounded, as JSON.parse does; serde_json's `float_roundtrip` would too, but adds 231 KB to the binary.
-fn json_number(raw: &RawValue) -> Option<f64> {
-    raw.get().parse().ok()
+fn json_number<E: serde::de::Error>(raw: &RawValue) -> Result<Option<f64>, E> {
+    match raw.get().parse::<f64>() {
+        Ok(number) if !number.is_finite() => Err(E::custom("cost number out of f64 range")),
+        number => Ok(number.ok()),
+    }
 }
 
 // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` fills a missing or null cost `total` of an assistant message with the JavaScript sum `input + output + cacheRead + cacheWrite` (missing ones as 0) when it loads a session, and its forks are written from that loaded history. Only fork matching reads the filled total, so a copy still matches its original while reports keep the recorded total.
