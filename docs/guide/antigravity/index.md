@@ -63,7 +63,7 @@ databases still contribute usage.
   catalog does not list uses its base model's rate. So do
   `gemini-4-hydrogen-tiered-high` and `gemini-4-hydrogen-tiered-xhigh`, which
   no provider prices, at the `gemini-4-hydrogen` rate; any other `tiered` ID
-  reports missing pricing. Both are marked as
+  reports missing pricing unless the catalog lists it. Both are marked as
   [estimates](/guide/json-output#estimated-prices). Use `--offline` to avoid a
   pricing refresh.
 
