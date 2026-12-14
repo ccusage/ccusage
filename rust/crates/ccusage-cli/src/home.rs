@@ -96,16 +96,30 @@ fn native_path_entries(raw: &OsStr, separator: Option<char>) -> Vec<&OsStr> {
     }
 }
 
+// NOTE(2026-12-14, #2727): T3 Code's expandHomePath expands `~\` as well as `~/` on every platform, and Windows users write either form in data-dir variables.
 fn expand_home(entry: &OsStr, home: Option<&Path>) -> Option<PathBuf> {
-    let bytes = entry.as_encoded_bytes();
-    if bytes == b"~" {
-        return home.map(Path::to_path_buf);
+    match entry.as_encoded_bytes() {
+        b"~" => home.map(Path::to_path_buf),
+        [b'~', b'/' | b'\\', ..] => home.map(|home| home.join(home_relative(entry))),
+        _ => Some(PathBuf::from(entry)),
     }
-    if !bytes.starts_with(b"~/") {
-        return Some(PathBuf::from(entry));
-    }
-    let rest = Path::new(entry).strip_prefix("~").unwrap_or(Path::new(""));
-    home.map(|home| home.join(rest))
+}
+
+#[cfg(unix)]
+fn home_relative(entry: &OsStr) -> &Path {
+    use std::os::unix::ffi::OsStrExt;
+
+    let rest = &entry.as_bytes()[2..];
+    let start = rest
+        .iter()
+        .position(|byte| *byte != b'/')
+        .unwrap_or(rest.len());
+    Path::new(OsStr::from_bytes(&rest[start..]))
+}
+
+#[cfg(not(unix))]
+fn home_relative(entry: &OsStr) -> &Path {
+    Path::new(entry).strip_prefix("~").unwrap_or(Path::new(""))
 }
 
 /// The Claude Code directories that hold both the usage logs and the user's
@@ -227,6 +241,18 @@ mod tests {
         assert_eq!(
             parse_paths(OsStr::from_bytes(b" , "), Some(','), None),
             None
+        );
+    }
+
+    #[test]
+    fn expands_tilde_followed_by_a_backslash() {
+        assert_eq!(
+            parse_paths(
+                OsStr::new(r"~\t3-custom"),
+                None,
+                Some(Path::new("/home/user"))
+            ),
+            Some(vec![PathBuf::from("/home/user/t3-custom")])
         );
     }
 
