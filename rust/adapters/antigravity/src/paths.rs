@@ -14,6 +14,7 @@ const T3CODE_HOME_ENV: &str = "T3CODE_HOME";
 #[derive(Clone, Copy)]
 enum Base {
     Home,
+    ConfigHome,
     OrcaData,
     T3CodeHome,
 }
@@ -26,7 +27,7 @@ const DEFAULT_LAYOUTS: [(Base, &str); 9] = [
     (Base::Home, ".gemini/antigravity-ide"),
     (Base::Home, ".gemini/antigravity-backup"),
     (Base::Home, ".gemini/antigravity-acp"),
-    (Base::Home, ".config/antigravity"),
+    (Base::ConfigHome, "antigravity"),
     (Base::OrcaData, "agy-sessions/*"),
     (
         Base::T3CodeHome,
@@ -43,6 +44,7 @@ impl Base {
         let home = home::home_dir_in(environment);
         match self {
             Self::Home => home.into_iter().collect(),
+            Self::ConfigHome => home::config_home_in(environment).into_iter().collect(),
             Self::OrcaData => RootsEnv::Single(ORCA_USER_DATA_PATH_ENV)
                 .configured()
                 .unwrap_or_default()
@@ -224,6 +226,20 @@ mod tests {
                 vec![fixture.path(
                     "profile/AppData/Roaming/orca/agy-sessions/slot/conversations/windows.db"
                 )]
+            );
+        })
+    }
+
+    #[test]
+    fn antigravity_config_root_follows_xdg_config_home() {
+        let fixture = fs_fixture!({
+            "xdg/antigravity/conversations/xdg.db": "",
+            ".config/antigravity/conversations/ignored.db": "",
+        });
+        default_environment(&fixture, [("XDG_CONFIG_HOME", fixture.path("xdg"))]).run(|| {
+            assert_eq!(
+                conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
+                vec![fixture.path("xdg/antigravity/conversations/xdg.db")]
             );
         })
     }

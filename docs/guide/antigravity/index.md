@@ -32,7 +32,7 @@ By default, ccusage scans these local conversation roots:
 - `~/.gemini/antigravity-ide/conversations/`
 - `~/.gemini/antigravity-backup/conversations/`
 - `~/.gemini/antigravity-acp/conversations/`
-- `~/.config/antigravity/conversations/`
+- `${XDG_CONFIG_HOME:-~/.config}/antigravity/conversations/`
 
 ccusage also scans the Antigravity conversation directories that other apps
 keep for each agent they run, where `*` matches every subdirectory:
