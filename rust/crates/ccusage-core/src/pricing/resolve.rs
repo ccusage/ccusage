@@ -370,6 +370,15 @@ impl PricingMap {
             let live = std::cell::Cell::new(Some(live));
             let models_dev = &|| live.take().and_then(|load| load());
             let hit = self.search_request(reported, candidates, lookup, models_dev)?;
+            if hit
+                .candidate
+                .is_some_and(|index| candidates[index].1 == MatchKind::Fallback)
+            {
+                return Some(RequestHit {
+                    row: hit.row.as_estimate(),
+                    ..hit
+                });
+            }
             if matches!(lookup, Lookup::Pricing)
                 && self.is_free_vendor_row(hit.row)
                 && names_foreign_host(reported, candidates)

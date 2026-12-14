@@ -1196,3 +1196,33 @@ fn a_named_hosts_own_free_row_answers_before_the_paid_estimate() {
         .unwrap();
     assert_eq!((own.input, own.output, own.estimated), (0.0, 0.0, false));
 }
+
+#[test]
+fn a_fallback_candidate_bills_a_marked_estimate_of_its_base_listing() {
+    crate::test_support::install_pricing_snapshots();
+    let mut pricing = PricingMap::default();
+    pricing.load_json(
+        r#"{
+            "base-model": {"input_cost_per_token": 1, "output_cost_per_token": 1}
+        }"#,
+    );
+    for (candidates, estimated) in [
+        (
+            &[
+                ("base-model-variant", MatchKind::Fuzzy),
+                ("base-model", MatchKind::Fallback),
+            ][..],
+            true,
+        ),
+        (&[("base-model", MatchKind::Fuzzy)][..], false),
+    ] {
+        let (matched, rates) = pricing
+            .resolve_at(Some(candidates[0].0), candidates, None)
+            .unwrap();
+        assert_eq!(
+            (matched, rates.input, rates.estimated),
+            ("base-model", 1.0, estimated),
+            "{candidates:?}"
+        );
+    }
+}
