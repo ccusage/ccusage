@@ -77,7 +77,6 @@ impl From<TokenUsageRawJson> for TokenUsageRaw {
                     CacheCreationRaw::from_splits(total - one_hour, one_hour)
                 }),
             ),
-            // The split is passed on unchanged so that one too large for u64 is still refused as unrepresentable usage.
             None => (
                 split
                     .and_then(|split| {
