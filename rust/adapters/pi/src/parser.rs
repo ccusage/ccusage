@@ -176,35 +176,55 @@ struct PiUsage {
         deserialize_with = "jsonl::lenient_u64"
     )]
     total_tokens: u64,
-    #[serde(default, deserialize_with = "jsonl::lenient_object")]
+    #[serde(default, deserialize_with = "cost_object")]
     cost: Option<PiCost>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct PiCost {
-    #[serde(default)]
-    total: Option<Value>,
-    #[serde(default, deserialize_with = "jsonl::lenient_f64")]
+    #[serde(default, deserialize_with = "cost_total")]
+    total: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "cost_number")]
     input: Option<f64>,
-    #[serde(default, deserialize_with = "jsonl::lenient_f64")]
+    #[serde(default, deserialize_with = "cost_number")]
     output: Option<f64>,
-    #[serde(rename = "cacheRead", default, deserialize_with = "jsonl::lenient_f64")]
+    #[serde(rename = "cacheRead", default, deserialize_with = "cost_number")]
     cache_read: Option<f64>,
-    #[serde(
-        rename = "cacheWrite",
-        default,
-        deserialize_with = "jsonl::lenient_f64"
-    )]
+    #[serde(rename = "cacheWrite", default, deserialize_with = "cost_number")]
     cache_write: Option<f64>,
 }
 
 impl PiCost {
     fn total(&self) -> Option<f64> {
-        self.total.as_ref().and_then(Value::as_f64)
+        self.total.flatten()
     }
 }
 
-// NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` fills a missing or null cost `total` of an assistant message with the sum of its cost components (missing ones as 0) when it loads a session, and its forks are written from that loaded history. Only fork matching reads the filled total, so a copy still matches its original while reports keep the recorded total.
+fn cost_object<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PiCost>, D::Error> {
+    let raw = Option::<&RawValue>::deserialize(deserializer)?;
+    Ok(raw
+        .filter(|raw| raw.get().starts_with('{'))
+        .and_then(|raw| serde_json::from_str(raw.get()).ok()))
+}
+
+fn cost_total<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<f64>>, D::Error> {
+    Ok(Option::<&RawValue>::deserialize(deserializer)?.map(json_number))
+}
+
+fn cost_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    Ok(Option::<&RawValue>::deserialize(deserializer)?.and_then(json_number))
+}
+
+// NOTE(2026-12-14, omp 19.4.1, #2728): serde_json's default float parser reads some decimals one ULP off, such as the 0.00019500000000000002 omp writes for 0.000125 + 0.00007000000000000001, and fork matching compares that total with the sum of the parsed components bit for bit. std parses correctly rounded, as JSON.parse does; serde_json's `float_roundtrip` would too, but adds 231 KB to the binary.
+fn json_number(raw: &RawValue) -> Option<f64> {
+    raw.get().parse().ok()
+}
+
+// NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` fills a missing or null cost `total` of an assistant message with the JavaScript sum `input + output + cacheRead + cacheWrite` (missing ones as 0) when it loads a session, and its forks are written from that loaded history. Only fork matching reads the filled total, so a copy still matches its original while reports keep the recorded total.
 fn omp_filled_cost_total(cost: Option<&PiCost>) -> Option<f64> {
     let Some(cost) = cost else {
         return Some(0.0);

@@ -2121,6 +2121,131 @@ fn skips_an_omp_fork_copy_whose_missing_cost_total_omp_filled() {
     assert!((total_cost - 0.47).abs() < 1e-9, "total_cost={total_cost}");
 }
 
+fn assistant_line_with_cost_text(
+    id: &str,
+    parent_id: &str,
+    timestamp: &str,
+    input: u64,
+    cost_text: &str,
+) -> String {
+    json!({
+        "type": "message",
+        "id": id,
+        "parentId": parent_id,
+        "timestamp": timestamp,
+        "message": {
+            "role": "assistant",
+            "model": "gpt-5",
+            "usage": {
+                "input": input,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": input,
+                "cost": "COST",
+            },
+        },
+    })
+    .to_string()
+    .replace(r#""COST""#, cost_text)
+}
+
+fn assert_fork_counts_only_its_own_calls_after_omp_fills_a_total(
+    costed_input: u64,
+    parent_cost: &str,
+    copied_cost: &str,
+    fork_inputs: &[(&str, u64)],
+) {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    let history = |cost: &str| {
+        [
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            assistant_line_with_cost_text(
+                "c1",
+                "u1",
+                "2026-01-01T10:00:05.000Z",
+                costed_input,
+                cost,
+            ),
+            linked_usage_line_with_cost(
+                "a2",
+                Some("c1"),
+                "2026-01-01T10:00:07.000Z",
+                100,
+                Some(0.1),
+            ),
+        ]
+    };
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+        ]
+        .into_iter()
+        .chain(history(parent_cost))
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+    let fork_calls = fork_inputs.iter().enumerate().map(|(index, (_, input))| {
+        linked_usage_line_with_cost(
+            &format!("b{index}"),
+            Some("a2"),
+            "2026-01-01T11:00:05.000Z",
+            *input,
+            Some(0.25),
+        )
+    });
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+        ]
+        .into_iter()
+        .chain(history(copied_cost))
+        .chain(fork_calls)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_store(&shared, vec![store.clone()]))
+                .into_iter()
+                .filter(|(session, _)| *session == "fork")
+                .collect::<Vec<_>>(),
+            fork_inputs,
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn skips_omp_fork_copies_whose_filled_total_needs_a_correctly_rounded_parse() {
+    assert_fork_counts_only_its_own_calls_after_omp_fills_a_total(
+        0,
+        r#"{"input":0.000125,"output":0.00007000000000000001}"#,
+        r#"{"input":0.000125,"output":0.00007000000000000001,"cacheRead":0,"cacheWrite":0,"total":0.00019500000000000002}"#,
+        &[],
+    );
+}
+
+#[test]
+fn skips_omp_fork_copies_whose_filled_total_sums_several_components() {
+    assert_fork_counts_only_its_own_calls_after_omp_fills_a_total(
+        40,
+        r#"{"input":0.015234000000000001,"output":0.00876,"cacheRead":0.020243399999999998,"cacheWrite":0.0052987500000000005}"#,
+        r#"{"input":0.015234000000000001,"output":0.00876,"cacheRead":0.020243399999999998,"cacheWrite":0.0052987500000000005,"total":0.049536149999999994}"#,
+        &[("fork", 200)],
+    );
+}
+
 fn usage_less_assistant_line(id: &str, parent_id: &str, timestamp: &str) -> String {
     json!({
         "type": "message",
