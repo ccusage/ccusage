@@ -523,7 +523,7 @@ fn usage_carrier(record_type: Option<&str>, role: Option<&str>) -> Option<UsageC
             matches!(role, Some("assistant" | "toolResult")).then_some(UsageCarrier::Message)
         }
         // NOTE(2026-12-05, omp 19.4.1, #2636): omp journals off-transcript calls such as title generation and judges as `model_usage` entries with top-level `model` and `usage`, and its stats count them as assistant calls. A `/tan` clone zeroes their cost like assistant messages, so they join the same fork-replay matching.
-        // NOTE(2026-12-14, pi 1.8, #2711): pi records side calls such as cache warming and extension calls through `pi.appendUsage()` as `usage` entries shaped the same way, and counts the model-less `usage` of `compaction` and `branch_summary` summaries in its session totals.
+        // NOTE(2026-12-14, pi 1.8, #2711): pi records side calls such as cache warming and extension calls through `pi.appendUsage()` as `usage` entries shaped the same way. Its session totals also count the model-less `usage` of `compaction` and `branch_summary` summaries.
         Some(MODEL_USAGE | "usage" | "compaction" | "branch_summary") => Some(UsageCarrier::Entry),
         Some(_) => None,
     }
