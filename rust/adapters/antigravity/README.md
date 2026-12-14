@@ -27,6 +27,11 @@ keep for each agent they run, where `*` matches every subdirectory:
   and `dev/providers/antigravity/*/antigravity-acp/conversations/` in `~/.t3/`
   and `$T3CODE_HOME` when set.
 
+On Windows, the Orca `~/.gemini/sessions/` and T3 Code `~/.t3/` roots are
+under `%USERPROFILE%`, where both apps write, even when a shell such as Git
+Bash sets a different `HOME`. A `T3CODE_HOME` of `~`, or one starting with
+`~/` or `~\`, is resolved against the same directory, as T3 Code does.
+
 A conversation directory reached through several roots, for example through a
 symbolic link, is read once. Setting `ANTIGRAVITY_DATA_DIR` replaces all of
 these default roots.

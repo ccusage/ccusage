@@ -58,7 +58,7 @@ ccusage daily
 
 For example, `GOOSE_PATH_ROOT="/path/to/goose"` reads `/path/to/goose/data/sessions/sessions.db`.
 
-For directory variables, a blank override falls back to the default locations, and a leading `~`, `~/`, or `~\` expands to the home directory. ccusage resolves the home directory the way the agents do: `%USERPROFILE%` on Windows, even when a shell such as Git Bash sets a different `HOME`, and `$HOME` elsewhere. Empty list entries, directories that do not exist, and missing explicit files are skipped. Canonical duplicates of these directory roots are read once. Without a home directory or a configured location, these sources have no default roots. A non-empty `ZCODE_HOME` containing only invalid roots does not fall back to `~/.zcode`.
+For directory variables, a blank override falls back to the default locations, and an entry of `~` or starting with `~/` expands to the home directory. Other entries, including ones starting with `~\`, are used as written; `T3CODE_HOME` is the exception and also expands `~\`, as [T3 Code does](/guide/antigravity/#data-source). Empty list entries, directories that do not exist, and missing explicit files are skipped. Canonical duplicates of these directory roots are read once. Without a home directory or a configured location, these sources have no default roots. A non-empty `ZCODE_HOME` containing only invalid roots does not fall back to `~/.zcode`.
 
 ## CLAUDE_CONFIG_DIR
 
