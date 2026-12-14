@@ -391,6 +391,88 @@ fn maps_claude_opus_5_5_id_and_placeholder_to_priced_model() {
 }
 
 #[test]
+fn gemini_4_hydrogen_tiered_ids_price_at_the_base_rate_as_an_estimate() {
+    ccusage_test_support::install_pricing_snapshots();
+    let pricing = ccusage_core::PricingMap::load_embedded();
+    let usage = TokenUsageRaw {
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        ..TokenUsageRaw::default()
+    };
+    for model in [
+        "gemini-4-hydrogen-tiered-high",
+        "gemini-4-hydrogen-tiered-xhigh",
+    ] {
+        let (cost, missing, estimated) = price_antigravity(
+            model,
+            None,
+            Some(API_PROVIDER_GOOGLE_GEMINI),
+            usage,
+            TimestampMs::UNIX_EPOCH,
+            ccusage_core::cost::PriceTable::Calculate(&pricing),
+        );
+        assert!((cost - 9.0).abs() < 1e-9, "{model}: {cost}");
+        assert!(missing.is_none(), "{model}");
+        assert!(estimated, "{model}");
+    }
+}
+
+#[test]
+fn a_tiered_id_antigravity_was_not_seen_logging_stays_unpriced() {
+    ccusage_test_support::install_pricing_snapshots();
+    let pricing = ccusage_core::PricingMap::load_embedded();
+    for model in [
+        "gemini-4-hydrogen-tiered-turbo",
+        "gemini-4-hydrogen-tiered-latest",
+        "gemini-4-neon-tiered-high",
+    ] {
+        let (cost, missing, estimated) = price_antigravity(
+            model,
+            None,
+            Some(API_PROVIDER_GOOGLE_GEMINI),
+            TokenUsageRaw {
+                input_tokens: 1_000_000,
+                ..TokenUsageRaw::default()
+            },
+            TimestampMs::UNIX_EPOCH,
+            ccusage_core::cost::PriceTable::Calculate(&pricing),
+        );
+
+        assert_eq!(cost, 0.0, "{model}");
+        assert_eq!(missing.as_deref(), Some(model));
+        assert!(!estimated, "{model}");
+    }
+}
+
+#[test]
+fn a_row_for_the_tiered_id_precedes_the_base_rate_estimate() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = ccusage_core::PricingMap::default();
+    pricing.load_json(
+        r#"{
+            "gemini-4-hydrogen": {"input_cost_per_token": 1, "output_cost_per_token": 1},
+            "gemini-4-hydrogen-tiered-high": {"input_cost_per_token": 2, "output_cost_per_token": 2}
+        }"#,
+    );
+
+    let (cost, missing, estimated) = price_antigravity(
+        "gemini-4-hydrogen-tiered-high",
+        None,
+        None,
+        TokenUsageRaw {
+            input_tokens: 1,
+            ..TokenUsageRaw::default()
+        },
+        TimestampMs::UNIX_EPOCH,
+        ccusage_core::cost::PriceTable::Calculate(&pricing),
+    );
+
+    assert_eq!(cost, 2.0);
+    assert!(missing.is_none());
+    assert!(!estimated);
+}
+
+#[test]
 fn newer_gemini_effort_variants_fall_back_to_base_pricing() {
     assert_eq!(
         model_candidates("gemini-3.8-flash-high", None),
