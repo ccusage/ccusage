@@ -172,21 +172,13 @@ pub(crate) fn parse_usage_line<'a>(
     match deserialize_borrowed_usage_line::<RawUsageRecord<'a>>(line) {
         Ok(raw) => {
             let entry = raw.decode()?;
-            let lookup = if entry.message.usage.has_advisor_iteration {
-                AdvisorLookup::AskLine
-            } else {
-                AdvisorLookup::RuledOut
-            };
+            let lookup = AdvisorLookup::for_line(&entry.message.usage);
             Ok((entry, lookup))
         }
         Err(_) => deserialize_borrowed_usage_line::<AgentProgressEntry<'a>>(line)
             .and_then(AgentProgressEntry::decode)
             .map(|entry| {
-                let lookup = if entry.message.usage.has_advisor_iteration {
-                    AdvisorLookup::AskProgress
-                } else {
-                    AdvisorLookup::RuledOut
-                };
+                let lookup = AdvisorLookup::for_progress(&entry.message.usage);
                 (entry, lookup)
             }),
     }

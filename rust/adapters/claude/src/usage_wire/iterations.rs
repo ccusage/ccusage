@@ -189,6 +189,15 @@ impl LenientValue for IterationKind {
 #[derive(Default)]
 struct CacheCreationSplit(Option<WireCacheCreation>);
 
+pub(crate) fn cache_creation_split_reports_usage(split: &serde_json::Value) -> bool {
+    Lenient::<CacheCreationSplit>::deserialize(split)
+        .ok()
+        .and_then(|Lenient(CacheCreationSplit(split))| split)
+        .is_some_and(|split| {
+            split.ephemeral_5m_input_tokens > 0 || split.ephemeral_1h_input_tokens > 0
+        })
+}
+
 #[derive(Deserialize)]
 #[serde(field_identifier)]
 enum CacheCreationKey {

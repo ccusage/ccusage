@@ -249,6 +249,84 @@ fn guards_only_the_advisor_iterations_it_reads() {
 }
 
 #[test]
+fn out_of_range_iteration_counters_keep_the_parent_usage() {
+    let fixture = fs_fixture!({
+        "projects/project-a/session-a.jsonl": [
+            r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":10,"output_tokens":1,"iterations":[{"type":"message","input_tokens":1e400}]}}}"#,
+            r#"{"timestamp":"2026-01-02T10:00:01Z","message":{"usage":{"input_tokens":20,"output_tokens":1,"iterations":[{"type":"message","output_tokens":1e400},{"type":"advisor_message","model":"advisor-model","input_tokens":3,"output_tokens":1}]}}}"#,
+            r#"{"timestamp":"2026-01-02T10:00:02Z","message":{"usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","cache_read_input_tokens":1e400},{"type":"advisor_message","model":"advisor-model","input_tokens":5,"output_tokens":1}]}}}"#,
+        ]
+        .join("\n"),
+    });
+    let path = fixture.path("projects/project-a/session-a.jsonl");
+    let diagnostics = Diagnostics::new("claude");
+    let loaded = super::read_daily_usage_file_with_diagnostics(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref(),
+        &JiffTimeZone::UTC,
+        PriceTable::Display,
+        &diagnostics,
+    );
+    let input_tokens = loaded
+        .iter()
+        .map(|entry| entry.usage.input_tokens)
+        .collect::<Vec<_>>();
+    assert_eq!(input_tokens, [10, 20, 0]);
+    assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 2);
+}
+
+#[test]
+fn counts_advisor_usage_unless_zeroed_counters_contradict_the_message_iterations() {
+    for (usage, input_tokens) in [
+        (
+            r#""input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"iterations":[{"type":"message","input_tokens":4},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            0,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":7}},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            0,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","input_tokens":0,"output_tokens":0},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            500,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":7,"ephemeral_1h_input_tokens":null}},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            500,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            500,
+        ),
+        (
+            r#""input_tokens":4,"output_tokens":0,"iterations":[{"type":"message","input_tokens":4},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            504,
+        ),
+    ] {
+        let message = format!(r#"{{"model":"parent","usage":{{{usage}}}}}"#);
+        for line in [
+            format!(r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{message}}}"#),
+            format!(
+                r#"{{"data":{{"message":{{"timestamp":"2026-01-02T10:00:00Z","message":{message}}}}}}}"#
+            ),
+        ] {
+            let fixture = fs_fixture!({ "projects/project-a/session-a.jsonl": line.clone() });
+            let path = fixture.path("projects/project-a/session-a.jsonl");
+            let loaded = read_daily_usage_file(&path, &JiffTimeZone::UTC, CostMode::Display, None);
+
+            assert_eq!(
+                loaded
+                    .iter()
+                    .map(|entry| entry.usage.input_tokens)
+                    .sum::<u64>(),
+                input_tokens,
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn malformed_advisors_preserve_parent_and_valid_sibling_usage() {
     let fixture = fs_fixture!({
         "projects/project-a/session-a.jsonl": r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":10,"output_tokens":1,"iterations":[{"type":"advisor_message","model":"bad","input_tokens":"x"},{"type":"advisor_message","model":"good","input_tokens":3,"output_tokens":2}]}}}"#,
@@ -268,6 +346,30 @@ fn malformed_advisors_preserve_parent_and_valid_sibling_usage() {
             .map(|entry| entry.usage.input_tokens)
             .collect::<Vec<_>>(),
         [10, 3]
+    );
+    assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
+}
+
+#[test]
+fn a_compaction_copy_diagnoses_malformed_advisors_but_counts_no_advisor_usage() {
+    let fixture = fs_fixture!({
+        "projects/project-a/session-a.jsonl": r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","input_tokens":4},{"type":"advisor_message","model":"bad","input_tokens":"x"},{"type":"advisor_message","model":"good","input_tokens":3,"output_tokens":2}]}}}"#,
+    });
+    let path = fixture.path("projects/project-a/session-a.jsonl");
+    let diagnostics = Diagnostics::new("claude");
+    let loaded = super::read_daily_usage_file_with_diagnostics(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref(),
+        &JiffTimeZone::UTC,
+        PriceTable::Display,
+        &diagnostics,
+    );
+    assert_eq!(
+        loaded
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [0]
     );
     assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
 }
@@ -895,15 +997,19 @@ fn daily_advisor_gate_preserves_the_previous_extraction() {
         ] {
             let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
             let reference = format!(r#"{{"message":{message}}}"#);
-            let previous = crate::advisor::advisor_usages_from_line(reference.as_bytes()).unwrap();
+            let previous = crate::advisor::advisor_usages_from_line(
+                reference.as_bytes(),
+                crate::advisor::ParentUsage::Reported,
+            )
+            .unwrap();
             let actual = lookup.usages(line.as_bytes()).unwrap();
             match lookup {
-                crate::advisor::AdvisorLookup::AskLine => {
+                crate::advisor::AdvisorLookup::AskLine(_) => {
                     retained += 1;
                     assert_eq!(actual.usages.len(), previous.usages.len(), "{line}");
                     assert_eq!(actual.malformed, previous.malformed, "{line}");
                 }
-                crate::advisor::AdvisorLookup::AskProgress => {
+                crate::advisor::AdvisorLookup::AskProgress(_) => {
                     retained += 1;
                     assert_eq!(actual.usages.len(), previous.usages.len(), "{line}");
                     assert_eq!(actual.malformed, previous.malformed, "{line}");
