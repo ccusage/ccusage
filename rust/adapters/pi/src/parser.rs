@@ -21,9 +21,7 @@ use ccusage_core::{Diagnostics, Skip, SkipKind};
 
 mod replay;
 
-use replay::{
-    matching_copied_entries, matching_replay_prefix, replay_billed_cost_bits, replay_usage_path,
-};
+use replay::{copied_by_entry_id, copied_by_position, entry_links, replay_billed_cost_bits};
 
 #[derive(Debug, Deserialize)]
 struct PiLine {
@@ -180,9 +178,9 @@ struct PiUsageRecord {
     line_index: usize,
 }
 
-enum PiReplayUsagePath {
-    Linear,
-    Active(Vec<usize>),
+enum PiEntryLinks {
+    Absent,
+    Linked,
     Invalid,
 }
 
@@ -204,7 +202,7 @@ pub(crate) struct PiSessionData {
     pub(crate) header: Option<PiSessionHeader>,
     usage: Vec<PiUsageRecord>,
     inherited_usage: usize,
-    replay_usage_path: PiReplayUsagePath,
+    entry_links: PiEntryLinks,
     pub(crate) entries: Vec<PiLoadedEntry>,
 }
 
@@ -214,40 +212,18 @@ impl PiSessionData {
         child: &Self,
         fork_timestamp: crate::TimestampMs,
     ) -> Option<usize> {
-        if matches!(&child.replay_usage_path, PiReplayUsagePath::Invalid) {
-            return None;
-        }
-
-        let child_usage = || child.usage.iter().map(|usage| &usage.signature);
-        let linear_prefix = || {
-            matching_replay_prefix(
-                child_usage(),
-                child.inherited_usage,
-                self.usage.iter().map(|usage| &usage.signature),
-                fork_timestamp,
-            )
+        let copied = match (&self.entry_links, &child.entry_links) {
+            (PiEntryLinks::Invalid, _) | (_, PiEntryLinks::Invalid) => return None,
+            // NOTE(2026-12-14, pi 1.8.0, omp 19.4.1, #2728): Both keep the entry IDs of the history they copy into a fork: pi `createBranchedSession` copies the path to any entry and omp copies the whole file. Matching by ID finds those copies however the parent branched afterwards, and never takes a new child entry for an uncopied parent entry that has the same usage.
+            (PiEntryLinks::Linked, PiEntryLinks::Linked) => copied_by_entry_id,
+            _ => copied_by_position,
         };
-        match &self.replay_usage_path {
-            PiReplayUsagePath::Linear => Some(linear_prefix()),
-            // NOTE(2026-12-03, omp 19.4.1, #2629): omp forks copy the whole parent file in order, abandoned branches included, while pi forks copy only the active branch. Both matches require every record up to the fork timestamp in order, so the longer one is the copied prefix.
-            // NOTE(2026-12-14, pi 1.8.0, #2728): pi `createBranchedSession` can copy the path to any entry, not only the current leaf, and keeps the copied entry IDs. Once the parent has returned to another branch, neither its file order nor its current branch lines up with that copy, so the copied records are also looked up by entry ID.
-            PiReplayUsagePath::Active(indices) => Some(
-                matching_replay_prefix(
-                    child_usage(),
-                    child.inherited_usage,
-                    indices.iter().map(|&index| &self.usage[index].signature),
-                    fork_timestamp,
-                )
-                .max(linear_prefix())
-                .max(matching_copied_entries(
-                    &child.usage,
-                    child.inherited_usage,
-                    &self.usage,
-                    fork_timestamp,
-                )),
-            ),
-            PiReplayUsagePath::Invalid => None,
-        }
+        Some(copied(
+            &child.usage,
+            child.inherited_usage,
+            &self.usage,
+            fork_timestamp,
+        ))
     }
 }
 
@@ -292,7 +268,7 @@ pub(crate) fn read_session_header(
         header: header.flatten(),
         usage: Vec::new(),
         inherited_usage: 0,
-        replay_usage_path: PiReplayUsagePath::Linear,
+        entry_links: PiEntryLinks::Absent,
         entries: Vec::new(),
     })
 }
@@ -496,7 +472,7 @@ fn read_session_file_data_with_context(
     });
     Ok(PiSessionData {
         header,
-        replay_usage_path: replay_usage_path(links, &usage_records),
+        entry_links: entry_links(links),
         usage: usage_records,
         inherited_usage,
         entries,

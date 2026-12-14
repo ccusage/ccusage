@@ -762,15 +762,10 @@ fn skips_the_copied_active_parent_branch_after_an_abandoned_sibling() {
         "sessions/project-a/child.jsonl",
         [
             session_line("child", "2026-01-03T00:00:00.000Z", Some(&parent)),
-            linked_usage_line("copy-a", None, "2026-01-02T10:00:00.000Z", 100),
-            linked_usage_line("copy-y", Some("copy-a"), "2026-01-02T12:00:00.000Z", 300),
-            linked_usage_line("copy-z", Some("copy-y"), "2026-01-02T13:00:00.000Z", 400),
-            linked_usage_line(
-                "child-only",
-                Some("copy-z"),
-                "2026-01-03T01:00:00.000Z",
-                500,
-            ),
+            linked_usage_line("a", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_usage_line("y", Some("a"), "2026-01-02T12:00:00.000Z", 300),
+            linked_usage_line("z", Some("y"), "2026-01-02T13:00:00.000Z", 400),
+            linked_usage_line("child-only", Some("z"), "2026-01-03T01:00:00.000Z", 500),
         ]
         .join("\n"),
     );
@@ -821,16 +816,16 @@ fn skips_copied_branch_when_parent_has_multiple_disconnected_roots() {
         "sessions/project-a/child.jsonl",
         [
             session_line("child", "2026-01-03T00:00:00.000Z", Some(&parent)),
-            linked_usage_line("copy-root", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_usage_line("active-root", None, "2026-01-02T10:00:00.000Z", 100),
             linked_usage_line(
-                "copy-leaf",
-                Some("copy-root"),
+                "active-leaf",
+                Some("active-root"),
                 "2026-01-02T11:00:00.000Z",
                 200,
             ),
             linked_usage_line(
                 "child-only",
-                Some("copy-leaf"),
+                Some("active-leaf"),
                 "2026-01-03T01:00:00.000Z",
                 300,
             ),
@@ -1860,4 +1855,40 @@ fn collapses_identical_usage_without_entry_ids() {
     let entries = load_default(&SharedArgs::default(), fixture.path("sessions"), None);
 
     assert_eq!(sessions_and_inputs(&entries), [("root", 50)]);
+}
+
+#[test]
+fn keeps_new_fork_usage_that_matches_an_uncopied_parent_entry_by_position() {
+    let fixture = Fixture::new();
+    let fork_timestamp = "2026-01-03T00:00:00.000Z";
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            session_line("root", "2026-01-01T00:00:00.000Z", None),
+            linked_usage_line("a", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_usage_line("b", Some("a"), fork_timestamp, 50),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [
+            session_line("child", fork_timestamp, Some(&parent)),
+            linked_usage_line("a", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_usage_line("c", Some("a"), fork_timestamp, 50),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("child", 50), ("root", 50), ("root", 100)],
+            "mode={mode:?}"
+        );
+    }
 }

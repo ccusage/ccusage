@@ -52,17 +52,16 @@ project directory called `sessions`. `--pi-agent-dir` and
 first directory beneath the store root; files directly in the root have project
 `unknown`.
 
-Forked session files may replay the usage history of their parent. For Pi's
-tree-format sessions, the parent candidate follows the root-to-leaf path ending
-at the final physical entry rather than physical JSONL order; abandoned sibling
-and disconnected-root branches stay counted in the parent. omp forks copy the
-whole parent file instead, so the parent's physical JSONL order is also tried.
-pi can also fork the path to any entry, not only the current leaf, and keeps the
-copied entry IDs, so a third candidate looks up each child record in the parent
-by entry ID. The longest matching prefix is removed. The candidate includes only raw records at
-or before the child fork timestamp. The loader removes only a
-leading prefix that matches that candidate,
-and only when the parent file was discovered in the same store. A `parentSession`
+Forked session files may replay the usage history of their parent. pi copies
+the path to any entry into a fork and omp copies the whole parent file; both
+keep the copied entry IDs. When the parent and the child both carry entry IDs,
+each child record is looked up in the parent by its ID, so abandoned sibling and
+disconnected-root branches stay counted in the parent, and a new child record
+never matches an uncopied parent record with the same usage. Version 1 pi
+sessions have no entry IDs, so their records are compared with the parent's in
+physical JSONL order. Only parent records at or before the child fork timestamp
+count as originals. The loader removes only a leading prefix of copies, and only
+when the parent file was discovered in the same store. A `parentSession`
 value that matches no discovered file and holds no directory component resolves
 to the session header with that `id`, which is how omp names a fork's parent; a
 fixed-width `title` line before the session header does not hide the header.
