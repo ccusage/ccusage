@@ -11,6 +11,7 @@ pub fn home_dir() -> Option<PathBuf> {
 
 pub fn home_dir_in(environment: &Environment) -> Option<PathBuf> {
     home_dir_from_env(
+        cfg!(windows),
         environment.var_os("HOME"),
         environment.var_os("USERPROFILE"),
         environment.var_os("HOMEDRIVE"),
@@ -167,16 +168,20 @@ fn normalize_claude_config_dir(path: PathBuf) -> PathBuf {
     path
 }
 
+// NOTE(2026-12-14, #2727): On Windows, Node's os.homedir(), Rust's std::env::home_dir() and Python's Path.home() read USERPROFILE and ignore HOME, so the agents keep their data under USERPROFILE even when a shell such as MSYS sets HOME elsewhere.
 fn home_dir_from_env(
+    windows: bool,
     home: Option<OsString>,
     user_profile: Option<OsString>,
     home_drive: Option<OsString>,
     home_path: Option<OsString>,
 ) -> Option<PathBuf> {
-    if let Some(path) = non_empty_path(home) {
-        return Some(path);
-    }
-    if let Some(path) = non_empty_path(user_profile) {
+    let (first, second) = if windows {
+        (user_profile, home)
+    } else {
+        (home, user_profile)
+    };
+    if let Some(path) = non_empty_path(first).or_else(|| non_empty_path(second)) {
         return Some(path);
     }
     let mut drive = home_drive?;
@@ -232,8 +237,9 @@ mod tests {
     }
 
     #[test]
-    fn prefers_home_when_available() {
+    fn prefers_home_over_user_profile_outside_windows() {
         let path = home_dir_from_env(
+            false,
             Some(OsString::from("/home/user")),
             Some(OsString::from("C:\\Users\\runner")),
             None,
@@ -243,14 +249,45 @@ mod tests {
     }
 
     #[test]
+    fn prefers_user_profile_over_home_on_windows() {
+        let path = home_dir_from_env(
+            true,
+            Some(OsString::from("D:\\msys\\home\\runner")),
+            Some(OsString::from("C:\\Users\\runner")),
+            None,
+            None,
+        );
+        assert_eq!(path, Some(PathBuf::from("C:\\Users\\runner")));
+    }
+
+    #[test]
+    fn falls_back_to_home_on_windows_without_user_profile() {
+        let path = home_dir_from_env(
+            true,
+            Some(OsString::from("D:\\msys\\home\\runner")),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(path, Some(PathBuf::from("D:\\msys\\home\\runner")));
+    }
+
+    #[test]
     fn falls_back_to_windows_user_profile_without_home() {
-        let path = home_dir_from_env(None, Some(OsString::from("C:\\Users\\runner")), None, None);
+        let path = home_dir_from_env(
+            false,
+            None,
+            Some(OsString::from("C:\\Users\\runner")),
+            None,
+            None,
+        );
         assert_eq!(path, Some(PathBuf::from("C:\\Users\\runner")));
     }
 
     #[test]
     fn falls_back_to_windows_home_drive_and_path() {
         let path = home_dir_from_env(
+            true,
             None,
             None,
             Some(OsString::from("C:")),
