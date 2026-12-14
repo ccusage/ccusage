@@ -88,19 +88,21 @@ fn t3code_home_override(environment: &Environment, home: Option<&Path>) -> Optio
     home::parse_paths(&raw, None, home)?.into_iter().next()
 }
 
-fn expand_layout(base: PathBuf, pattern: &str, diagnostics: &Diagnostics) -> Vec<PathBuf> {
+fn expand_layout(bases: Vec<PathBuf>, pattern: &str, diagnostics: &Diagnostics) -> Vec<PathBuf> {
     pattern
         .split('/')
-        .fold(vec![base], |dirs, segment| match segment {
-            "*" => dirs
-                .into_iter()
-                .filter(|dir| is_dir(dir, diagnostics))
-                .flat_map(|dir| dir_entries(&dir, diagnostics))
-                .filter(|(path, file_type)| {
-                    file_type.is_dir() || (file_type.is_symlink() && is_dir(path, diagnostics))
-                })
-                .map(|(path, _)| path)
-                .collect(),
+        .fold(bases, |dirs, segment| match segment {
+            "*" => {
+                let mut seen = HashSet::new();
+                dirs.into_iter()
+                    .filter(|dir| is_dir(dir, diagnostics) && seen.insert(home::path_identity(dir)))
+                    .flat_map(|dir| dir_entries(&dir, diagnostics))
+                    .filter(|(path, file_type)| {
+                        file_type.is_dir() || (file_type.is_symlink() && is_dir(path, diagnostics))
+                    })
+                    .map(|(path, _)| path)
+                    .collect()
+            }
             segment => dirs.into_iter().map(|dir| dir.join(segment)).collect(),
         })
 }
@@ -132,11 +134,7 @@ fn default_conversation_dirs(diagnostics: &Diagnostics) -> Vec<PathBuf> {
     let environment = Environment::current();
     DEFAULT_LAYOUTS
         .into_iter()
-        .flat_map(|(base, pattern)| {
-            base.dirs(&environment)
-                .into_iter()
-                .flat_map(move |base| expand_layout(base, pattern, diagnostics))
-        })
+        .flat_map(|(base, pattern)| expand_layout(base.dirs(&environment), pattern, diagnostics))
         .map(|root| root.join("conversations"))
         .collect()
 }
@@ -562,6 +560,24 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    #[test]
+    fn enumerates_a_wildcard_parent_reached_through_several_roots_once() {
+        let fixture = fs_fixture!({
+            ".t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/t3.db": "",
+        });
+        let slot = fixture
+            .path(".t3/userdata/providers/antigravity/profile/antigravity-acp/conversations");
+        default_environment(&fixture, [("T3CODE_HOME", fixture.path(".t3"))]).run(|| {
+            assert_eq!(
+                default_conversation_dirs(&Diagnostics::new("antigravity"))
+                    .into_iter()
+                    .filter(|dir| *dir == slot)
+                    .count(),
+                1
+            );
+        })
     }
 
     #[test]
