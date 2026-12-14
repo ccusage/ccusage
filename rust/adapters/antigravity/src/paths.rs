@@ -73,8 +73,10 @@ fn expand_layout(base: PathBuf, pattern: &str, diagnostics: &Diagnostics) -> Vec
                 .into_iter()
                 .filter(|dir| dir.is_dir())
                 .flat_map(|dir| dir_entries(&dir, diagnostics))
+                .filter(|(path, file_type)| {
+                    file_type.is_dir() || (file_type.is_symlink() && path.is_dir())
+                })
                 .map(|(path, _)| path)
-                .filter(|path| path.is_dir())
                 .collect(),
             segment => dirs.into_iter().map(|dir| dir.join(segment)).collect(),
         })
@@ -388,6 +390,25 @@ mod tests {
                         ".t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/t3.db"
                     ),
                 ]
+            );
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wildcard_follows_slot_links_to_directories_only() {
+        let fixture = fs_fixture!({
+            "elsewhere/slot/conversations/linked.db": "",
+            "elsewhere/not-a-slot": "",
+        });
+        let slots = fixture.create_dir_all(".gemini/sessions");
+        std::os::unix::fs::symlink(fixture.path("elsewhere/slot"), slots.join("linked")).unwrap();
+        std::os::unix::fs::symlink(fixture.path("elsewhere/not-a-slot"), slots.join("file"))
+            .unwrap();
+        default_environment(&fixture, []).run(|| {
+            assert_eq!(
+                conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
+                vec![fixture.path(".gemini/sessions/linked/conversations/linked.db")]
             );
         })
     }
