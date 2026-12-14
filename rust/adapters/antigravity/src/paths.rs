@@ -1,14 +1,14 @@
 use std::{
     collections::HashSet,
     ffi::OsString,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
 use ccusage_adapter_common::{collect_files_with_extension, dir_entries};
-use ccusage_core::{Diagnostics, cli::environment::Environment};
+use ccusage_core::{Diagnostics, Skip, SkipKind, cli::environment::Environment};
 
 use crate::{Result, cli::home};
 
@@ -92,15 +92,38 @@ fn expand_layout(base: PathBuf, pattern: &str, diagnostics: &Diagnostics) -> Vec
         .fold(vec![base], |dirs, segment| match segment {
             "*" => dirs
                 .into_iter()
-                .filter(|dir| dir.is_dir())
+                .filter(|dir| is_dir(dir, diagnostics))
                 .flat_map(|dir| dir_entries(&dir, diagnostics))
                 .filter(|(path, file_type)| {
-                    file_type.is_dir() || (file_type.is_symlink() && path.is_dir())
+                    file_type.is_dir() || (file_type.is_symlink() && is_dir(path, diagnostics))
                 })
                 .map(|(path, _)| path)
                 .collect(),
             segment => dirs.into_iter().map(|dir| dir.join(segment)).collect(),
         })
+}
+
+fn is_dir(path: &Path, diagnostics: &Diagnostics) -> bool {
+    fs::metadata(path).map_or_else(
+        |error| {
+            record_unreadable(path, &error, diagnostics);
+            false
+        },
+        |metadata| metadata.is_dir(),
+    )
+}
+
+fn record_unreadable(path: &Path, error: &io::Error, diagnostics: &Diagnostics) {
+    if !matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) {
+        diagnostics.record(Skip::unit(
+            path,
+            SkipKind::Unreadable,
+            format_args!("cannot read directory: {error}"),
+        ));
+    }
 }
 
 fn default_conversation_dirs(diagnostics: &Diagnostics) -> Vec<PathBuf> {
@@ -117,7 +140,7 @@ fn default_conversation_dirs(diagnostics: &Diagnostics) -> Vec<PathBuf> {
 }
 
 fn conversation_dirs(diagnostics: &Diagnostics, debug: bool) -> Vec<PathBuf> {
-    roots::directories(
+    roots::directories_with(
         RootsEnv::List(ANTIGRAVITY_DATA_DIR_ENV)
             .configured()
             .map(|paths| {
@@ -129,6 +152,7 @@ fn conversation_dirs(diagnostics: &Diagnostics, debug: bool) -> Vec<PathBuf> {
             .unwrap_or_else(|| {
                 roots::default_candidates(debug, || default_conversation_dirs(diagnostics))
             }),
+        |path, error| record_unreadable(path, &error, diagnostics),
     )
 }
 
@@ -451,6 +475,88 @@ mod tests {
                 vec![fixture.path(".gemini/sessions/linked/conversations/linked.db")]
             );
         })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_default_directories_whose_metadata_is_denied() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct Case {
+            name: &'static str,
+            blocked: &'static str,
+            mode: u32,
+            denied_probe: &'static str,
+            setup: fn(&ccusage_test_support::Fixture),
+        }
+
+        let cases = [
+            Case {
+                name: "wildcard parent below an unsearchable directory",
+                blocked: ".t3/userdata",
+                mode: 0o000,
+                denied_probe: ".t3/userdata/providers",
+                setup: |fixture| {
+                    fixture.create_dir_all(
+                        ".t3/userdata/providers/antigravity/profile/antigravity-acp/conversations",
+                    );
+                },
+            },
+            Case {
+                name: "slot link into an unsearchable directory",
+                blocked: "elsewhere",
+                mode: 0o000,
+                denied_probe: "elsewhere/slot",
+                setup: |fixture| {
+                    fixture.create_dir_all("elsewhere/slot/conversations");
+                    let slots = fixture.create_dir_all(".gemini/sessions");
+                    std::os::unix::fs::symlink(
+                        fixture.path("elsewhere/slot"),
+                        slots.join("linked"),
+                    )
+                    .unwrap();
+                },
+            },
+            Case {
+                name: "slot listed in a readable but unsearchable directory",
+                blocked: ".config/orca/agy-sessions",
+                mode: 0o400,
+                denied_probe: ".config/orca/agy-sessions/slot",
+                setup: |fixture| {
+                    fixture.create_dir_all(".config/orca/agy-sessions/slot/conversations");
+                },
+            },
+        ];
+
+        for case in cases {
+            let fixture = fs_fixture!({
+                ".gemini/antigravity-cli/conversations/healthy.db": "",
+            });
+            (case.setup)(&fixture);
+            let blocked = fixture.path(case.blocked);
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(case.mode)).unwrap();
+            let denied = fs::metadata(fixture.path(case.denied_probe)).is_err();
+            let diagnostics = Diagnostics::new("antigravity");
+            let paths = default_environment(&fixture, [])
+                .run(|| conversation_db_paths(&diagnostics, false));
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+            if !denied {
+                continue;
+            }
+
+            assert_eq!(
+                paths.unwrap(),
+                vec![fixture.path(".gemini/antigravity-cli/conversations/healthy.db")],
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                diagnostics.skipped(ccusage_core::SkipKind::Unreadable),
+                1,
+                "{}",
+                case.name
+            );
+        }
     }
 
     #[test]
