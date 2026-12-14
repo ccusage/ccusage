@@ -64,6 +64,18 @@ Advisor entries:
   `calculate` modes price their tokens separately while `display` mode reports
   zero cost for them.
 
+The top-level `cache_creation_input_tokens`, when present, is the record's cache-write
+count, and the `cache_creation` split, or the summed splits of its `message`
+iterations, only says how much of that count used the 1-hour TTL; the rest counts as
+5-minute writes. Without the top-level field, the split total is the count. After
+auto-compact, Claude Code 2.1.321 copies the last assistant record into the continued
+transcript with zeroed top-level counters but the original split and iterations, so
+that copy counts nothing even after the original transcript is deleted. A real
+response never reports zero top-level counters beside `message` iterations that
+report usage, so such a record also adds no advisor entries, though its malformed
+advisor iterations are still diagnosed; while the original transcript remains, its
+advisor entries are counted once.
+
 All reports parse direct assistant records first, then AgentProgress records under
 `data.message.message`. Duplicate selection prefers main-thread usage, then the
 larger token total, then the speed tier (Fast, Standard, unspecified, in that order)
