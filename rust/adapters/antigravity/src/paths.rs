@@ -19,8 +19,6 @@ enum Base {
     T3CodeHome,
 }
 
-/// Antigravity data roots, each holding a `conversations/` directory. A `*`
-/// segment matches every immediate subdirectory.
 const DEFAULT_LAYOUTS: [(Base, &str); 10] = [
     (Base::Home, ".gemini/antigravity"),
     (Base::Home, ".gemini/antigravity-cli"),
@@ -29,7 +27,7 @@ const DEFAULT_LAYOUTS: [(Base, &str); 10] = [
     (Base::Home, ".gemini/antigravity-acp"),
     (Base::ConfigHome, "antigravity"),
     (Base::OrcaData, "agy-sessions/*"),
-    // Orca on Windows moves its slots here when its user data is on another drive than ~/.gemini.
+    // NOTE(2026-12-14, #2721): Orca on Windows keeps Antigravity slots under ~/.gemini/sessions when its user data is on another drive than ~/.gemini. Its antigravitySessionSlotRoots reads both parents, so slots here would otherwise be missed.
     (Base::Home, ".gemini/sessions/*"),
     (
         Base::T3CodeHome,
