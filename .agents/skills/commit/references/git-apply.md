@@ -1,9 +1,8 @@
 # Git Apply Reference
 
-Stage a hand-built patch without touching the worktree, verifying first:
+Stage a hand-built patch without touching the worktree:
 
 ```bash
-git apply --check patch_file.patch
 git apply --cached -v patch_file.patch
 ```
 

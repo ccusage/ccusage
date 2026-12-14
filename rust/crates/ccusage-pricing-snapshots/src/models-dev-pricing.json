@@ -2068,8 +2068,8 @@
 	},
 	"XiaomiMiMo/MiMo-V2.6-Flash-RL": {
 		"cost": {
-			"cache_read": 0.04,
-			"input": 0.25,
+			"cache_read": 0.0028,
+			"input": 0.14,
 			"output": 0.28
 		},
 		"limit": {
@@ -5669,6 +5669,116 @@
 		},
 		"limit": {
 			"context": 1000000
+		},
+		"provider": "lowrouter"
+	},
+	"auto/google/gemini-2.5-flash-lite": {
+		"cost": {
+			"cache_read": 0.01,
+			"input": 0.1,
+			"output": 0.4
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "lowrouter"
+	},
+	"auto/google/gemini-3-flash-preview": {
+		"cost": {
+			"cache_read": 0.05,
+			"input": 0.5,
+			"output": 3
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "lowrouter"
+	},
+	"auto/google/gemini-3.1-pro-preview": {
+		"cost": {
+			"cache_read": 0.2,
+			"input": 2,
+			"output": 12,
+			"tiers": [
+				{
+					"cache_read": 0.4,
+					"input": 4,
+					"output": 18,
+					"tier": {
+						"size": 200000,
+						"type": "context"
+					}
+				}
+			]
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "lowrouter"
+	},
+	"auto/google/gemini-3.5-flash-lite": {
+		"cost": {
+			"cache_read": 0.03,
+			"input": 0.3,
+			"output": 2.5
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "lowrouter"
+	},
+	"auto/google/gemini-3.6-flash": {
+		"cost": {
+			"cache_read": 0.075,
+			"input": 0.75,
+			"output": 3.75
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "lowrouter"
+	},
+	"auto/google/gemini-3.8-flash": {
+		"cost": {
+			"cache_read": 0.075,
+			"input": 0.75,
+			"output": 3.75
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "lowrouter"
+	},
+	"auto/google/gemini-4-carbon": {
+		"cost": {
+			"cache_read": 0.2,
+			"input": 4,
+			"output": 20
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "lowrouter"
+	},
+	"auto/google/gemini-4-hydrogen": {
+		"cost": {
+			"cache_read": 0.075,
+			"input": 1.5,
+			"output": 7.5
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "lowrouter"
+	},
+	"auto/google/gemini-4-neon": {
+		"cost": {
+			"cache_read": 0.15,
+			"input": 3,
+			"output": 15
+		},
+		"limit": {
+			"context": 1048576
 		},
 		"provider": "lowrouter"
 	},
@@ -10375,9 +10485,9 @@
 	},
 	"corvex-ai/deepseek-v4.1-flash-1017": {
 		"cost": {
-			"cache_read": 0.00285,
-			"input": 0.1425,
-			"output": 0.57
+			"cache_read": 0.001425,
+			"input": 0.076,
+			"output": 0.285
 		},
 		"limit": {
 			"context": 1048576
@@ -10386,9 +10496,9 @@
 	},
 	"corvex-ai/deepseek-v4.1-flash-latest": {
 		"cost": {
-			"cache_read": 0.00285,
-			"input": 0.1425,
-			"output": 0.57
+			"cache_read": 0.001425,
+			"input": 0.076,
+			"output": 0.285
 		},
 		"limit": {
 			"context": 1048576
@@ -12418,6 +12528,18 @@
 		},
 		"provider": "requesty"
 	},
+	"deepseek-v4.1-flash-1214": {
+		"cost": {
+			"cache_read": 0.003,
+			"input": 0.15,
+			"output": 0.6
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1050000
+		},
+		"provider": "llmgateway"
+	},
 	"deepseek-v4.1-flash-552b": {
 		"cost": {
 			"cache_read": 0.11215,
@@ -13171,7 +13293,7 @@
 		"limit": {
 			"context": 1048576
 		},
-		"provider": "openrouter"
+		"provider": "kilo"
 	},
 	"deepseek/deepseek-v4.1-flash-abliterated": {
 		"cost": {
@@ -16751,9 +16873,9 @@
 	},
 	"glm-5.3-flash-tee": {
 		"cost": {
-			"cache_read": 0.03,
-			"input": 0.15,
-			"output": 0.5
+			"cache_read": 0.029355,
+			"input": 0.146775,
+			"output": 0.48925
 		},
 		"exactOnly": true,
 		"limit": {
@@ -27762,9 +27884,9 @@
 	},
 	"nova-lite": {
 		"cost": {
-			"cache_read": 0.015,
-			"input": 0.06,
-			"output": 0.24
+			"cache_read": 0.01725,
+			"input": 0.069,
+			"output": 0.276
 		},
 		"exactOnly": true,
 		"limit": {
@@ -27785,9 +27907,9 @@
 	},
 	"nova-micro": {
 		"cost": {
-			"cache_read": 0.00875,
-			"input": 0.035,
-			"output": 0.14
+			"cache_read": 0.01,
+			"input": 0.04,
+			"output": 0.16
 		},
 		"exactOnly": true,
 		"limit": {
@@ -27808,9 +27930,9 @@
 	},
 	"nova-pro": {
 		"cost": {
-			"cache_read": 0.2,
-			"input": 0.8,
-			"output": 3.2
+			"cache_read": 0.23,
+			"input": 0.92,
+			"output": 3.68
 		},
 		"exactOnly": true,
 		"limit": {
@@ -28579,9 +28701,9 @@
 	},
 	"nvidia/nemotron-3.5-lightning": {
 		"cost": {
-			"cache_read": 0.005,
+			"cache_read": 0.01,
 			"input": 0.02,
-			"output": 0.09
+			"output": 0.096
 		},
 		"limit": {
 			"context": 1048576
@@ -28835,6 +28957,17 @@
 			"context": 65536
 		},
 		"provider": "oathbreaker"
+	},
+	"obliteratus-kimi-k3-1-pro": {
+		"cost": {
+			"cache_read": 0.2,
+			"input": 2,
+			"output": 10
+		},
+		"limit": {
+			"context": 1000000
+		},
+		"provider": "venice"
 	},
 	"olafangensan-glm-4.7-flash-heretic": {
 		"cost": {
@@ -39673,8 +39806,8 @@
 	},
 	"voxtral-small-24b-2507": {
 		"cost": {
-			"input": 0.1,
-			"output": 0.3
+			"input": 0.12,
+			"output": 0.35
 		},
 		"limit": {
 			"context": 32768
@@ -42864,13 +42997,11 @@
 	"~x-ai/grok-latest": {
 		"cost": {
 			"cache_read": 0.5,
-			"cache_write": 0,
 			"input": 2,
 			"output": 6,
 			"tiers": [
 				{
 					"cache_read": 1,
-					"cache_write": 0,
 					"input": 4,
 					"output": 12,
 					"tier": {
