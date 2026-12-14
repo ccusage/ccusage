@@ -56,8 +56,10 @@ Forked session files may replay the usage history of their parent. For Pi's
 tree-format sessions, the parent candidate follows the root-to-leaf path ending
 at the final physical entry rather than physical JSONL order; abandoned sibling
 and disconnected-root branches stay counted in the parent. omp forks copy the
-whole parent file instead, so the parent's physical JSONL order is also tried and
-the longer matching prefix is removed. The candidate includes only raw records at
+whole parent file instead, so the parent's physical JSONL order is also tried.
+pi can also fork the path to any entry, not only the current leaf, and keeps the
+copied entry IDs, so a third candidate looks up each child record in the parent
+by entry ID. The longest matching prefix is removed. The candidate includes only raw records at
 or before the child fork timestamp. The loader removes only a
 leading prefix that matches that candidate,
 and only when the parent file was discovered in the same store. A `parentSession`
