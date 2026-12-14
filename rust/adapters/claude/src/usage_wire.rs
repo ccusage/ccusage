@@ -62,6 +62,11 @@ impl From<TokenUsageRawJson> for IteratedTokenUsage {
 
 impl From<TokenUsageRawJson> for TokenUsageRaw {
     fn from(json: TokenUsageRawJson) -> Self {
+        // NOTE(2026-12-07, Claude Code 2.1.321, #2672): Auto-compact copies the last assistant record into the continued transcript with all four counters zeroed but the original `cache_creation` split kept. Ignoring that split stops the copy from counting a cache write on its own once the original transcript is pruned.
+        let zeroed = json.input_tokens == 0
+            && json.output_tokens == 0
+            && json.cache_creation_input_tokens == 0
+            && json.cache_read_input_tokens == 0;
         Self {
             input_tokens: json.input_tokens,
             output_tokens: json.output_tokens,
@@ -77,6 +82,7 @@ impl From<TokenUsageRawJson> for TokenUsageRaw {
                 .0
                 .message_cache_creation
                 .or(json.cache_creation)
+                .filter(|_| !zeroed)
                 .map(|split| {
                     CacheCreationRaw::from_splits(
                         split.ephemeral_5m_input_tokens,
@@ -410,5 +416,43 @@ mod tests {
                 .map(|split| split.one_hour_tokens()),
             Some(20)
         );
+    }
+
+    fn one_hour_tokens(usage: &IteratedTokenUsage) -> u64 {
+        usage
+            .usage
+            .cache_creation
+            .map_or(0, |split| split.one_hour_tokens())
+    }
+
+    #[test]
+    fn ignores_the_split_of_a_compaction_copy_with_zeroed_counters() {
+        for line in [
+            r#"{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":7765}}"#,
+            r#"{"input_tokens":0,"output_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":7765},"iterations":[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":7765}}]}"#,
+        ] {
+            let usage = serde_json::from_str::<IteratedTokenUsage>(line).unwrap();
+
+            assert_eq!(usage.usage.cache_creation_token_count(), 0, "{line}");
+            assert_eq!(one_hour_tokens(&usage), 0, "{line}");
+        }
+    }
+
+    #[test]
+    fn keeps_the_split_when_any_counter_is_non_zero() {
+        for counters in [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] {
+            let [input, output, cache_creation, cache_read] = counters;
+            let line = format!(
+                r#"{{"input_tokens":{input},"output_tokens":{output},"cache_creation_input_tokens":{cache_creation},"cache_read_input_tokens":{cache_read},"cache_creation":{{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":7765}}}}"#
+            );
+            let usage = serde_json::from_str::<IteratedTokenUsage>(&line).unwrap();
+
+            assert_eq!(
+                usage.usage.cache_creation_token_count(),
+                7765,
+                "{counters:?}"
+            );
+            assert_eq!(one_hour_tokens(&usage), 7765, "{counters:?}");
+        }
     }
 }
