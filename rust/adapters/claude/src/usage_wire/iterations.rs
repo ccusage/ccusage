@@ -9,8 +9,13 @@ use super::WireCacheCreation;
 
 #[derive(Default)]
 pub(super) struct Iterations {
-    pub(super) message_cache_creation: Option<WireCacheCreation>,
+    pub(super) message_cache_creation: Option<SummedCacheCreation>,
     pub(super) has_advisor_message: bool,
+}
+
+pub(super) struct SummedCacheCreation {
+    pub(super) split: WireCacheCreation,
+    pub(super) overflows: bool,
 }
 
 #[derive(Default)]
@@ -105,6 +110,7 @@ impl<'de, T: LenientValue> Visitor<'de> for LenientVisitor<T> {
 impl LenientValue for Iterations {
     fn from_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Self, A::Error> {
         let mut total = WireCacheCreation::default();
+        let mut overflows = false;
         let mut has_message = false;
         let mut every_message_has_split = true;
         let mut has_advisor_message = false;
@@ -116,31 +122,34 @@ impl LenientValue for Iterations {
             has_message = true;
             match iteration.cache_creation {
                 Some(split) => {
-                    // NOTE(2026-12-14): A sum past u64 becomes u64::MAX in both durations, so the 5m+1h total overflows and the record is refused like a single split too large for u64. Saturating one duration would hide the overflow.
-                    total = checked_add(total, split).unwrap_or(WireCacheCreation {
-                        ephemeral_5m_input_tokens: u64::MAX,
-                        ephemeral_1h_input_tokens: u64::MAX,
-                    });
+                    overflows |= add_saturating(
+                        &mut total.ephemeral_5m_input_tokens,
+                        split.ephemeral_5m_input_tokens,
+                    );
+                    overflows |= add_saturating(
+                        &mut total.ephemeral_1h_input_tokens,
+                        split.ephemeral_1h_input_tokens,
+                    );
                 }
                 None => every_message_has_split = false,
             }
         }
         Ok(Self {
-            message_cache_creation: (has_message && every_message_has_split).then_some(total),
+            message_cache_creation: (has_message && every_message_has_split).then_some(
+                SummedCacheCreation {
+                    split: total,
+                    overflows,
+                },
+            ),
             has_advisor_message,
         })
     }
 }
 
-fn checked_add(total: WireCacheCreation, split: WireCacheCreation) -> Option<WireCacheCreation> {
-    Some(WireCacheCreation {
-        ephemeral_5m_input_tokens: total
-            .ephemeral_5m_input_tokens
-            .checked_add(split.ephemeral_5m_input_tokens)?,
-        ephemeral_1h_input_tokens: total
-            .ephemeral_1h_input_tokens
-            .checked_add(split.ephemeral_1h_input_tokens)?,
-    })
+fn add_saturating(total: &mut u64, tokens: u64) -> bool {
+    let (sum, overflows) = total.overflowing_add(tokens);
+    *total = if overflows { u64::MAX } else { sum };
+    overflows
 }
 
 #[derive(Default)]
