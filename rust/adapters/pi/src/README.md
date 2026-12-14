@@ -32,7 +32,10 @@ Counted records, matching pi's own session totals (`getUsageCostBreakdown`):
   breakdown, and calculate mode cannot price them.
 
 All of them read tokens and `usage.cost.total` the same way, and all take part
-in the fork-replay matching below.
+in the fork-replay matching below. A record without tokens is dropped only when
+its cost in the selected mode is not positive, so a zero-token record with a
+recorded cost still adds that cost in display and auto modes, as it does in
+pi's totals.
 
 Cost rules: `--mode display` uses the `usage.cost.total` value from the session.
 In the default `auto` mode, an explicit `pricingOverrides` entry for the

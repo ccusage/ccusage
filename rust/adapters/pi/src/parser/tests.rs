@@ -871,3 +871,36 @@ fn ignores_usage_on_records_pi_does_not_count() {
         [7]
     );
 }
+
+#[test]
+fn keeps_zero_token_usage_with_a_positive_recorded_cost() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"usage","id":"w1","parentId":null,"timestamp":"2026-01-02T00:00:00.000Z","kind":"extension","provider":"openai","model":"side-model","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"total":0.25}}}"#,
+            r#"{"type":"usage","id":"w2","parentId":"w1","timestamp":"2026-01-02T00:00:01.000Z","kind":"extension","provider":"openai","model":"side-model","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"total":0}}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let pricing = pricing_for_cost_tests();
+
+    for (mode, costs) in [
+        (CostMode::Display, vec![0.25]),
+        (CostMode::Auto, vec![0.25]),
+        (CostMode::Calculate, vec![]),
+    ] {
+        let entries = read_session_file(
+            &file,
+            &jiff::tz::TimeZone::UTC,
+            mode,
+            PriceTable::for_map(mode, &pricing),
+        )
+        .unwrap();
+
+        assert_eq!(
+            entries.iter().map(|entry| entry.cost).collect::<Vec<_>>(),
+            costs,
+            "mode={mode:?}"
+        );
+    }
+}

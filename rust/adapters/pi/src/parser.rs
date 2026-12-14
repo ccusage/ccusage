@@ -389,20 +389,9 @@ fn read_session_file_data_with_context(
             ));
             return;
         };
-        if counted_tokens == 0 {
-            return;
-        }
-        let Some((timestamp_text, timestamp)) = record.timestamp.as_ref().and_then(|text| {
+        let parsed_timestamp = record.timestamp.as_ref().and_then(|text| {
             crate::parse_ts_timestamp(text).map(|timestamp| (text.clone(), timestamp))
-        }) else {
-            diagnostics.record(Skip::record(
-                path,
-                number,
-                SkipKind::InvalidTimestamp,
-                "pi usage has no valid timestamp",
-            ));
-            return;
-        };
+        });
         let raw_model = raw_model.map(str::to_owned);
         let display_cost = usage_value.cost.as_ref().and_then(|cost| cost.total);
         let identity = raw_model
@@ -424,11 +413,24 @@ fn read_session_file_data_with_context(
                 reported_model: identity.as_ref().map(AgentModel::display),
                 candidates: &candidates,
                 stored_cost: source_cost,
-                timestamp: Some(timestamp),
+                timestamp: parsed_timestamp.as_ref().map(|(_, timestamp)| *timestamp),
             },
             pricing,
         );
         let cost = priced.cost;
+        let has_cost = cost > 0.0;
+        if counted_tokens == 0 && !has_cost {
+            return;
+        }
+        let Some((timestamp_text, timestamp)) = parsed_timestamp else {
+            diagnostics.record(Skip::record(
+                path,
+                number,
+                SkipKind::InvalidTimestamp,
+                "pi usage has no valid timestamp",
+            ));
+            return;
+        };
         let estimated_pricing = priced.estimated;
         let extra_total_tokens = additional.report_remainder;
         usage_records.push(PiUsageRecord {
