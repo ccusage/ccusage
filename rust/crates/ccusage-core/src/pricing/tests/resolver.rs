@@ -1226,3 +1226,28 @@ fn a_fallback_candidate_bills_a_marked_estimate_of_its_base_listing() {
         );
     }
 }
+
+#[test]
+fn a_fallback_to_a_vendors_free_row_through_a_paid_host_follows_the_paid_host_rule() {
+    crate::test_support::install_pricing_snapshots();
+    let candidates = [
+        ("kyma/glm-unlisted-flash-variant", MatchKind::Fuzzy),
+        ("kyma/glm-unlisted-flash", MatchKind::Fallback),
+    ];
+    let resolve = |json: &str| {
+        let mut pricing = PricingMap::default();
+        pricing.load_json(json);
+        pricing
+            .resolve_at(Some(candidates[0].0), &candidates, None)
+            .map(|(_, rates)| (rates.input, rates.output, rates.estimated))
+    };
+    let free = r#""zai/glm-unlisted-flash": {"litellm_provider": "zai", "input_cost_per_token": 0, "output_cost_per_token": 0}"#;
+
+    assert_eq!(resolve(&format!("{{{free}}}")), None);
+    assert_eq!(
+        resolve(&format!(
+            r#"{{{free}, "glm-unlisted-flash": {{"input_cost_per_token": 1, "output_cost_per_token": 2}}}}"#
+        )),
+        Some((1.0, 2.0, true))
+    );
+}
