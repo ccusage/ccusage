@@ -100,7 +100,7 @@ To use available online prices, run with `--no-offline`. For private or proxied 
 
 ## Estimated Prices
 
-A vendor's free model used through a paid host with no price of its own is priced from the closest paid listing of the same model, not at $0. Local runtimes such as Ollama, and providers that ccusage's pricing data doesn't know, keep the free price. JSON marks those model breakdowns with `estimatedPricing: true` and lists the names in `totals.estimatedModels`, and table output prints an `INFO` note. When no paid listing exists, the model is reported as missing instead. A logged model ID that no pricing data lists but that names a priced base model, such as Antigravity's `gemini-4-hydrogen-tiered-high`, is priced at the base model's rate and marked the same way. See [Estimated Prices](/guide/json-output#estimated-prices).
+A vendor's free model used through a paid host with no price of its own is priced from the closest paid listing of the same model, not at $0. Local runtimes such as Ollama, and providers that ccusage's pricing data doesn't know, keep the free price. JSON marks those model breakdowns with `estimatedPricing: true` and lists the names in `totals.estimatedModels`, and table output prints an `INFO` note. When no paid listing exists, the model is reported as missing instead. [Antigravity](/guide/antigravity/#what-gets-calculated) also prices a few model IDs that no pricing data lists, such as `gemini-4-hydrogen-tiered-high`, at their base model's rate and marks them the same way; no other agent falls back to a base model. See [Estimated Prices](/guide/json-output#estimated-prices).
 
 ## Related Guides
 
