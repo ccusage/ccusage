@@ -11,6 +11,7 @@ use super::WireCacheCreation;
 pub(super) struct Iterations {
     pub(super) message_cache_creation: Option<WireCacheCreation>,
     pub(super) has_advisor_message: bool,
+    pub(super) message_reports_usage: bool,
 }
 
 #[derive(Default)]
@@ -108,12 +109,14 @@ impl LenientValue for Iterations {
         let mut has_message = false;
         let mut every_message_has_split = true;
         let mut has_advisor_message = false;
+        let mut message_reports_usage = false;
         while let Some(Lenient(iteration)) = seq.next_element::<Lenient<Iteration>>()? {
             has_advisor_message |= matches!(iteration.kind, IterationKind::AdvisorMessage);
             if !matches!(iteration.kind, IterationKind::Message) {
                 continue;
             }
             has_message = true;
+            message_reports_usage |= iteration.reports_usage;
             match iteration.cache_creation {
                 Some(split) => {
                     total.ephemeral_5m_input_tokens = total
@@ -129,6 +132,7 @@ impl LenientValue for Iterations {
         Ok(Self {
             message_cache_creation: (has_message && every_message_has_split).then_some(total),
             has_advisor_message,
+            message_reports_usage,
         })
     }
 }
@@ -137,6 +141,7 @@ impl LenientValue for Iterations {
 struct Iteration {
     kind: IterationKind,
     cache_creation: Option<WireCacheCreation>,
+    reports_usage: bool,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +149,10 @@ struct Iteration {
 enum IterationKey {
     Type,
     CacheCreation,
+    InputTokens,
+    OutputTokens,
+    CacheCreationInputTokens,
+    CacheReadInputTokens,
     #[serde(other)]
     Other,
 }
@@ -158,6 +167,19 @@ impl LenientValue for Iteration {
                 }
                 IterationKey::CacheCreation => {
                     iteration.cache_creation = map.next_value::<Lenient<CacheCreationSplit>>()?.0.0;
+                    iteration.reports_usage |= iteration.cache_creation.is_some_and(|split| {
+                        split.ephemeral_5m_input_tokens > 0 || split.ephemeral_1h_input_tokens > 0
+                    });
+                }
+                IterationKey::InputTokens
+                | IterationKey::OutputTokens
+                | IterationKey::CacheCreationInputTokens
+                | IterationKey::CacheReadInputTokens => {
+                    iteration.reports_usage |= map
+                        .next_value::<Lenient<TokenCount>>()?
+                        .0
+                        .0
+                        .is_some_and(|tokens| tokens > 0);
                 }
                 IterationKey::Other => {
                     map.next_value::<IgnoredAny>()?;
