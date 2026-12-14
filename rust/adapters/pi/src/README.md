@@ -17,11 +17,21 @@ ccusage pi daily --pi-path /path/to/sessions
 ccusage pi daily --pi-agent-dir ~/.pi/agent
 ```
 
-Counted records: assistant messages
-(`{"type":"message","message":{"role":"assistant","model",...,"usage"}}`) and
-omp `model_usage` entries (`{"type":"model_usage","model",...,"usage"}`), which
-omp writes for model calls outside the transcript such as title generation and
-judges. Both read tokens and `usage.cost.total` the same way, and both take part
+Counted records, matching pi's own session totals (`getUsageCostBreakdown`):
+
+- assistant messages
+  (`{"type":"message","message":{"role":"assistant","model",...,"usage"}}`);
+- pi `usage` entries (`{"type":"usage","kind","provider","model",...,"usage"}`),
+  which `pi.appendUsage()` writes for side calls such as cache warming and
+  extension calls;
+- omp `model_usage` entries (`{"type":"model_usage","model",...,"usage"}`), which
+  omp writes for model calls outside the transcript such as title generation and
+  judges;
+- `usage` on `toolResult` messages, `compaction` entries, and `branch_summary`
+  entries. These name no model, so they count in totals without a model
+  breakdown, and calculate mode cannot price them.
+
+All of them read tokens and `usage.cost.total` the same way, and all take part
 in the fork-replay matching below.
 
 Cost rules: `--mode display` uses the `usage.cost.total` value from the session.

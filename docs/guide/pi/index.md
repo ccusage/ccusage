@@ -30,6 +30,8 @@ Both `PI_AGENT_DIR` and `--pi-path` can be one sessions directory or a comma-sep
 
 To point at a pi agent directory such as `~/.pi/agent` instead, use `--pi-agent-dir` (or `pi.defaults.piAgentDir` in the config file). It also accepts a comma-separated list, and ccusage reads each directory's `sessions` store. When `--pi-path` and `--pi-agent-dir` are both set, ccusage reads both; either one replaces `PI_AGENT_DIR` and the default path.
 
+Besides assistant replies, ccusage counts the usage pi records elsewhere in a session, as pi's own session totals do: `usage` entries for side calls such as cache warming and extension calls, nested model work that a tool reports on its result, and compaction and branch summaries. Tool results and summaries name no model, so their tokens and recorded cost appear in report totals without a model breakdown row, and `--mode calculate` cannot price them.
+
 Tools built on the pi session format can also be declared as named stores in the config file for unified reports:
 
 ```json
