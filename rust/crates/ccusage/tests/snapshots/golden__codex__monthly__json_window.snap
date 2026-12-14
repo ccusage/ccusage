@@ -9,7 +9,7 @@ exit: 0
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 5570,
-      "costUSD": 0.029057375000000003,
+      "costUSD": 0.029057375000000007,
       "inputTokens": 5000,
       "models": {
         "gpt-5": {
@@ -171,7 +171,7 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 300,
     "cacheReadTokens": 9250,
-    "costUSD": 0.038784875,
+    "costUSD": 0.03878487500000001,
     "inputTokens": 8500,
     "outputTokens": 1805,
     "reasoningOutputTokens": 94,

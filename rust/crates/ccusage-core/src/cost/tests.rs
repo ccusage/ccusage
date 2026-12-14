@@ -305,6 +305,24 @@ fn an_empty_cost_sum_is_positive_zero() {
 }
 
 #[test]
+fn cost_sums_do_not_depend_on_input_order() {
+    let permutations = [
+        [0.1, 0.2, 0.3],
+        [0.1, 0.3, 0.2],
+        [0.2, 0.1, 0.3],
+        [0.2, 0.3, 0.1],
+        [0.3, 0.1, 0.2],
+        [0.3, 0.2, 0.1],
+    ];
+    let folded = |costs: &[f64; 3]| costs.iter().fold(0.0, |total, cost| total + cost);
+    assert_ne!(folded(&permutations[0]), folded(&permutations[5]));
+    let expected = sum_costs(permutations[0]);
+    for costs in permutations {
+        assert_eq!(sum_costs(costs).to_bits(), expected.to_bits(), "{costs:?}");
+    }
+}
+
+#[test]
 fn stored_costs_suppress_missing_pricing_detection() {
     let pricing = PricingMap::default();
     let usage = crate::TokenUsageRaw {

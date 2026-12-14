@@ -177,7 +177,7 @@ exit: 0
     "cacheReadTokens": 22500,
     "inputTokens": 5363,
     "outputTokens": 1474,
-    "totalCost": 0.06992300000000001,
+    "totalCost": 0.069923,
     "totalTokens": 30362,
     "unpricedModels": [
       "kilo-mystery-1"

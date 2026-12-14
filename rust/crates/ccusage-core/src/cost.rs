@@ -244,7 +244,12 @@ pub fn tiered_cost(tokens: u64, base: f64, above: Option<f64>, threshold: u64) -
 }
 
 /// Sums from `+0.0` so an empty total renders as `$0.00` and `0.0` in JSON.
+///
+/// Costs are added in ascending [`f64::total_cmp`] order, so the total depends only on
+/// which costs are summed, never on the order the caller yields them in.
 pub fn sum_costs(costs: impl IntoIterator<Item = f64>) -> f64 {
+    let mut costs: Vec<f64> = costs.into_iter().collect();
+    costs.sort_unstable_by(f64::total_cmp);
     costs.into_iter().fold(0.0, |total, cost| total + cost)
 }
 

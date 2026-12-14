@@ -13,7 +13,7 @@ defaults:
 
 jobs:
   check:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-slim
     timeout-minutes: 2
     steps:
       - name: Check the latest completed UTC day

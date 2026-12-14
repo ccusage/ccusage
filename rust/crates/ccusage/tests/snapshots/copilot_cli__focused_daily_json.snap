@@ -159,7 +159,7 @@ Daily JSON
     "cacheReadTokens": 30,
     "inputTokens": 275,
     "outputTokens": 142,
-    "totalCost": 0.1141525,
+    "totalCost": 0.11415249999999999,
     "totalTokens": 492
   }
 }

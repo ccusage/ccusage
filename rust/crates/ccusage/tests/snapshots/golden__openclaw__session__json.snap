@@ -243,7 +243,7 @@ exit: 0
     "cacheReadTokens": 40500,
     "inputTokens": 9124,
     "outputTokens": 2531,
-    "totalCost": 1.8223187500000002,
+    "totalCost": 1.82231875,
     "totalTokens": 54700,
     "unpricedModels": [
       "[openclaw] openclaw-mystery-1",

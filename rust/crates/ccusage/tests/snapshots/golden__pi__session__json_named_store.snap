@@ -1040,7 +1040,7 @@ exit: 0
     "cacheReadTokens": 44949,
     "inputTokens": 17197,
     "outputTokens": 3759,
-    "totalCost": 9.626826849999999,
+    "totalCost": 9.62682685,
     "totalTokens": 68940,
     "unpricedModels": [
       "[omp] pi-mystery-1",
