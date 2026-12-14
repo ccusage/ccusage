@@ -1,4 +1,9 @@
-use std::{collections::HashSet, fs, path::PathBuf};
+use std::{
+    collections::HashSet,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
@@ -14,6 +19,8 @@ const T3CODE_HOME_ENV: &str = "T3CODE_HOME";
 #[derive(Clone, Copy)]
 enum Base {
     Home,
+    // NOTE(2026-12-14, #2727): Orca and T3 Code resolve `~` with Node's os.homedir(), which reads USERPROFILE and ignores HOME on Windows. Their home-based layouts must follow it, or a shell such as MSYS that sets a different HOME hides their data.
+    NodeHome,
     ConfigHome,
     OrcaData,
     T3CodeHome,
@@ -28,7 +35,7 @@ const DEFAULT_LAYOUTS: [(Base, &str); 10] = [
     (Base::ConfigHome, "antigravity"),
     (Base::OrcaData, "agy-sessions/*"),
     // NOTE(2026-12-14, #2721): Orca on Windows keeps Antigravity slots under ~/.gemini/sessions when its user data is on another drive than ~/.gemini. Its antigravitySessionSlotRoots reads both parents, so slots here would otherwise be missed.
-    (Base::Home, ".gemini/sessions/*"),
+    (Base::NodeHome, ".gemini/sessions/*"),
     (
         Base::T3CodeHome,
         "userdata/providers/antigravity/*/antigravity-acp",
@@ -41,9 +48,9 @@ const DEFAULT_LAYOUTS: [(Base, &str); 10] = [
 
 impl Base {
     fn dirs(self, environment: &Environment) -> Vec<PathBuf> {
-        let home = home::home_dir_in(environment);
         match self {
-            Self::Home => home.into_iter().collect(),
+            Self::Home => home::home_dir_in(environment).into_iter().collect(),
+            Self::NodeHome => home::node_home_dir_in(environment).into_iter().collect(),
             Self::ConfigHome => home::config_home_in(environment).into_iter().collect(),
             Self::OrcaData => RootsEnv::Single(ORCA_USER_DATA_PATH_ENV)
                 .configured()
@@ -55,14 +62,28 @@ impl Base {
                         .map(|dir| dir.join("orca")),
                 )
                 .collect(),
-            Self::T3CodeHome => RootsEnv::Single(T3CODE_HOME_ENV)
-                .configured()
-                .unwrap_or_default()
-                .into_iter()
-                .chain(home.map(|home| home.join(".t3")))
-                .collect(),
+            Self::T3CodeHome => {
+                let home = home::node_home_dir_in(environment);
+                t3code_home_override(environment, home.as_deref())
+                    .into_iter()
+                    .chain(home.map(|home| home.join(".t3")))
+                    .collect()
+            }
         }
     }
+}
+
+// NOTE(2026-12-14, #2727): T3 Code's expandHomePath expands `~\` as well as `~/` on every platform. The shared parser keeps `~\` literal for every other variable, so only T3CODE_HOME rewrites it first.
+fn t3code_home_override(environment: &Environment, home: Option<&Path>) -> Option<PathBuf> {
+    let raw = environment.var_os(T3CODE_HOME_ENV)?;
+    let raw = match raw
+        .to_str()
+        .and_then(|value| value.trim_start().strip_prefix(r"~\"))
+    {
+        Some(rest) => OsString::from(format!("~/{rest}")),
+        None => raw,
+    };
+    home::parse_paths(&raw, None, home)?.into_iter().next()
 }
 
 fn expand_layout(base: PathBuf, pattern: &str, diagnostics: &Diagnostics) -> Vec<PathBuf> {
@@ -364,6 +385,25 @@ mod tests {
                 vec![fixture.path(
                     "t3-custom/userdata/providers/antigravity/profile/antigravity-acp/conversations/custom.db"
                 )]
+            );
+        })
+    }
+
+    #[test]
+    fn data_dir_override_keeps_a_backslash_tilde_literal() {
+        let fixture = fs_fixture!({
+            "custom/conversations/custom.db": "",
+        });
+        Environment::with_vars([
+            ("HOME", Some(OsString::from(fixture.root()))),
+            ("USERPROFILE", Some(OsString::from(fixture.root()))),
+            (ANTIGRAVITY_DATA_DIR_ENV, Some(OsString::from(r"~\custom"))),
+        ])
+        .run(|| {
+            assert!(
+                conversation_db_paths(&Diagnostics::new("antigravity"), false)
+                    .unwrap()
+                    .is_empty()
             );
         })
     }

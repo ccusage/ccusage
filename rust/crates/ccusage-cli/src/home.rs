@@ -11,11 +11,21 @@ pub fn home_dir() -> Option<PathBuf> {
 
 pub fn home_dir_in(environment: &Environment) -> Option<PathBuf> {
     home_dir_from_env(
-        cfg!(windows),
         environment.var_os("HOME"),
         environment.var_os("USERPROFILE"),
         environment.var_os("HOMEDRIVE"),
         environment.var_os("HOMEPATH"),
+    )
+}
+
+/// The home directory Node's `os.homedir()` returns: `USERPROFILE` on
+/// Windows, even when a shell such as MSYS sets a different `HOME`, and
+/// [`home_dir_in`] elsewhere or when `USERPROFILE` is unset.
+pub fn node_home_dir_in(environment: &Environment) -> Option<PathBuf> {
+    node_home_dir_from_env(
+        cfg!(windows),
+        environment.var_os("USERPROFILE"),
+        home_dir_in(environment),
     )
 }
 
@@ -96,30 +106,16 @@ fn native_path_entries(raw: &OsStr, separator: Option<char>) -> Vec<&OsStr> {
     }
 }
 
-// NOTE(2026-12-14, #2727): T3 Code's expandHomePath expands `~\` as well as `~/` on every platform. Windows users write either form in data-dir variables, so both must resolve against the home directory.
 fn expand_home(entry: &OsStr, home: Option<&Path>) -> Option<PathBuf> {
-    match entry.as_encoded_bytes() {
-        b"~" => home.map(Path::to_path_buf),
-        [b'~', b'/' | b'\\', ..] => home.map(|home| home.join(home_relative(entry))),
-        _ => Some(PathBuf::from(entry)),
+    let bytes = entry.as_encoded_bytes();
+    if bytes == b"~" {
+        return home.map(Path::to_path_buf);
     }
-}
-
-#[cfg(unix)]
-fn home_relative(entry: &OsStr) -> &Path {
-    use std::os::unix::ffi::OsStrExt;
-
-    let rest = &entry.as_bytes()[2..];
-    let start = rest
-        .iter()
-        .position(|byte| *byte != b'/')
-        .unwrap_or(rest.len());
-    Path::new(OsStr::from_bytes(&rest[start..]))
-}
-
-#[cfg(not(unix))]
-fn home_relative(entry: &OsStr) -> &Path {
-    Path::new(entry).strip_prefix("~").unwrap_or(Path::new(""))
+    if !bytes.starts_with(b"~/") {
+        return Some(PathBuf::from(entry));
+    }
+    let rest = Path::new(entry).strip_prefix("~").unwrap_or(Path::new(""));
+    home.map(|home| home.join(rest))
 }
 
 /// The Claude Code directories that hold both the usage logs and the user's
@@ -182,20 +178,16 @@ fn normalize_claude_config_dir(path: PathBuf) -> PathBuf {
     path
 }
 
-// NOTE(2026-12-14, #2727): On Windows, Node's os.homedir(), Rust's std::env::home_dir() and Python's Path.home() read USERPROFILE and ignore HOME. The tools ccusage reads therefore keep their data under USERPROFILE even when a shell such as MSYS sets HOME elsewhere.
 fn home_dir_from_env(
-    windows: bool,
     home: Option<OsString>,
     user_profile: Option<OsString>,
     home_drive: Option<OsString>,
     home_path: Option<OsString>,
 ) -> Option<PathBuf> {
-    let (first, second) = if windows {
-        (user_profile, home)
-    } else {
-        (home, user_profile)
-    };
-    if let Some(path) = non_empty_path(first).or_else(|| non_empty_path(second)) {
+    if let Some(path) = non_empty_path(home) {
+        return Some(path);
+    }
+    if let Some(path) = non_empty_path(user_profile) {
         return Some(path);
     }
     let mut drive = home_drive?;
@@ -205,6 +197,17 @@ fn home_dir_from_env(
     }
     drive.push(path);
     Some(PathBuf::from(drive))
+}
+
+fn node_home_dir_from_env(
+    windows: bool,
+    user_profile: Option<OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    windows
+        .then(|| non_empty_path(user_profile))
+        .flatten()
+        .or(home)
 }
 
 fn non_empty_path(path: Option<OsString>) -> Option<PathBuf> {
@@ -245,27 +248,14 @@ mod tests {
     }
 
     #[test]
-    fn expands_tilde_followed_by_a_backslash() {
-        assert_eq!(
-            parse_paths(
-                OsStr::new(r"~\t3-custom"),
-                None,
-                Some(Path::new("/home/user"))
-            ),
-            Some(vec![PathBuf::from("/home/user/t3-custom")])
-        );
-    }
-
-    #[test]
     fn unresolved_canonical_identity_keeps_the_given_path() {
         let path = Path::new("/ccusage-missing-canonical-root/./store");
         assert_eq!(path_identity(path), path);
     }
 
     #[test]
-    fn prefers_home_over_user_profile_outside_windows() {
+    fn prefers_home_when_available() {
         let path = home_dir_from_env(
-            false,
             Some(OsString::from("/home/user")),
             Some(OsString::from("C:\\Users\\runner")),
             None,
@@ -275,51 +265,64 @@ mod tests {
     }
 
     #[test]
-    fn prefers_user_profile_over_home_on_windows() {
-        let path = home_dir_from_env(
-            true,
-            Some(OsString::from("D:\\msys\\home\\runner")),
-            Some(OsString::from("C:\\Users\\runner")),
-            None,
-            None,
-        );
-        assert_eq!(path, Some(PathBuf::from("C:\\Users\\runner")));
-    }
-
-    #[test]
-    fn falls_back_to_home_on_windows_without_user_profile() {
-        let path = home_dir_from_env(
-            true,
-            Some(OsString::from("D:\\msys\\home\\runner")),
-            None,
-            None,
-            None,
-        );
-        assert_eq!(path, Some(PathBuf::from("D:\\msys\\home\\runner")));
-    }
-
-    #[test]
     fn falls_back_to_windows_user_profile_without_home() {
-        let path = home_dir_from_env(
-            false,
-            None,
-            Some(OsString::from("C:\\Users\\runner")),
-            None,
-            None,
-        );
+        let path = home_dir_from_env(None, Some(OsString::from("C:\\Users\\runner")), None, None);
         assert_eq!(path, Some(PathBuf::from("C:\\Users\\runner")));
     }
 
     #[test]
     fn falls_back_to_windows_home_drive_and_path() {
         let path = home_dir_from_env(
-            true,
             None,
             None,
             Some(OsString::from("C:")),
             Some(OsString::from("\\Users\\runner")),
         );
         assert_eq!(path, Some(PathBuf::from("C:\\Users\\runner")));
+    }
+
+    #[test]
+    fn node_home_prefers_user_profile_over_home_on_windows() {
+        let path = node_home_dir_from_env(
+            true,
+            Some(OsString::from("C:\\Users\\runner")),
+            Some(PathBuf::from("D:\\msys\\home\\runner")),
+        );
+        assert_eq!(path, Some(PathBuf::from("C:\\Users\\runner")));
+    }
+
+    #[test]
+    fn node_home_falls_back_to_home_on_windows_without_user_profile() {
+        for user_profile in [None, Some(OsString::new())] {
+            let path = node_home_dir_from_env(
+                true,
+                user_profile,
+                Some(PathBuf::from("D:\\msys\\home\\runner")),
+            );
+            assert_eq!(path, Some(PathBuf::from("D:\\msys\\home\\runner")));
+        }
+    }
+
+    #[test]
+    fn node_home_keeps_home_outside_windows() {
+        let path = node_home_dir_from_env(
+            false,
+            Some(OsString::from("C:\\Users\\runner")),
+            Some(PathBuf::from("/home/user")),
+        );
+        assert_eq!(path, Some(PathBuf::from("/home/user")));
+    }
+
+    #[test]
+    fn keeps_a_tilde_followed_by_a_backslash_literal() {
+        assert_eq!(
+            parse_paths(
+                OsStr::new(r"~\archive"),
+                Some(','),
+                Some(Path::new("/home/user"))
+            ),
+            Some(vec![PathBuf::from(r"~\archive")])
+        );
     }
 
     fn dirs(resolved: ClaudeConfigDirs) -> Vec<PathBuf> {
