@@ -96,7 +96,7 @@ fn native_path_entries(raw: &OsStr, separator: Option<char>) -> Vec<&OsStr> {
     }
 }
 
-// NOTE(2026-12-14, #2727): T3 Code's expandHomePath expands `~\` as well as `~/` on every platform, and Windows users write either form in data-dir variables.
+// NOTE(2026-12-14, #2727): T3 Code's expandHomePath expands `~\` as well as `~/` on every platform. Windows users write either form in data-dir variables, so both must resolve against the home directory.
 fn expand_home(entry: &OsStr, home: Option<&Path>) -> Option<PathBuf> {
     match entry.as_encoded_bytes() {
         b"~" => home.map(Path::to_path_buf),
@@ -182,7 +182,7 @@ fn normalize_claude_config_dir(path: PathBuf) -> PathBuf {
     path
 }
 
-// NOTE(2026-12-14, #2727): On Windows, Node's os.homedir(), Rust's std::env::home_dir() and Python's Path.home() read USERPROFILE and ignore HOME, so the agents keep their data under USERPROFILE even when a shell such as MSYS sets HOME elsewhere.
+// NOTE(2026-12-14, #2727): On Windows, Node's os.homedir(), Rust's std::env::home_dir() and Python's Path.home() read USERPROFILE and ignore HOME. The tools ccusage reads therefore keep their data under USERPROFILE even when a shell such as MSYS sets HOME elsewhere.
 fn home_dir_from_env(
     windows: bool,
     home: Option<OsString>,
