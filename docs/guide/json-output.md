@@ -82,6 +82,8 @@ Update ccusage, or run without `--offline`, once the pricing source lists the mo
 
 Some vendors list a model at $0 for their own free tier. When that model runs through a paid host that publishes no price of its own, such as `kyma/glm-4.7-flash`, the vendor's free tier says nothing about what the host charges. ccusage prices that usage from the closest paid listing of the same model and marks the result as an estimate. If no paid listing exists, the model is reported as [unpriced](#unpriced-models) rather than free. A provider counts as a paid host only when ccusage's pricing data shows that it charges, such as OpenRouter, Novita, Kyma, or a cloud host like Bedrock. The vendor's free tier used directly, a host's own $0 listing, a local runtime such as Ollama, and a provider that the pricing data doesn't know all still bill $0 without an estimate.
 
+An agent can also log a model ID that no pricing data lists but that names a priced base model, such as [Antigravity's](/guide/antigravity/) `gemini-4-hydrogen-tiered-high`. ccusage prices that usage at the base model's rate only after every listing for the full ID has missed, and marks the result as an estimate.
+
 - `totals.estimatedModels` lists the estimated model names, sorted and deduplicated. The key is present only when at least one entry used an estimate, so `.totals.estimatedModels // []` is safe in `jq`.
 - Each estimated entry in a summary row's `modelBreakdowns` carries `"estimatedPricing": true`. Focused `codex` reports set it on the entry in each period's `models` map instead.
 - Table output prints an `INFO` note naming the estimated models on stderr.

@@ -430,7 +430,7 @@ fn codex_daily_and_session_count_fork_requests_and_archived_copies_alike() {
 }
 
 #[test]
-fn antigravity_prices_gemini_4_hydrogen_tiered_ids_at_the_base_rate() {
+fn antigravity_estimates_gemini_4_hydrogen_tiered_ids_at_the_base_rate() {
     let fixture = Fixture::new();
     let root = fixture.root();
     let seeded = golden::antigravity::seed_hydrogen_tiered(root);
@@ -463,6 +463,7 @@ fn antigravity_prices_gemini_4_hydrogen_tiered_ids_at_the_base_rate() {
                     (breakdown["cost"].as_f64().unwrap() - 0.003).abs() < 1e-12,
                     "{kind}: {breakdown}"
                 );
+                assert_eq!(breakdown["estimatedPricing"], true, "{kind}: {breakdown}");
                 breakdown["modelName"].as_str().unwrap()
             })
             .collect();

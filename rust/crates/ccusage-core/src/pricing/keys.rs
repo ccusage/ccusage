@@ -122,10 +122,7 @@ pub(super) fn starts_price_neutral_suffix(byte: u8) -> bool {
     matches!(byte, b'[' | b'-' | b'.' | b'_' | b':' | b'@')
 }
 
-fn is_price_neutral_suffix<'a>(
-    suffix: &str,
-    family: impl Iterator<Item = &'a str> + Clone,
-) -> bool {
+fn is_price_neutral_suffix(suffix: &str, family: &[&str]) -> bool {
     let mut rest = suffix;
     while let Some(&separator) = rest.as_bytes().first() {
         if separator == b'[' {
@@ -147,7 +144,7 @@ fn is_price_neutral_suffix<'a>(
             after
         } else if let Some(after) = deployment_revision_end(word, after) {
             after
-        } else if let Some(after) = price_neutral_word_end(&rest[1..], family.clone()) {
+        } else if let Some(after) = price_neutral_word_end(&rest[1..], family) {
             after
         } else {
             return false;
@@ -156,7 +153,7 @@ fn is_price_neutral_suffix<'a>(
     true
 }
 
-fn family_words(key: &str) -> impl Iterator<Item = &'static str> + Clone {
+fn family_words(key: &str) -> &'static [&'static str] {
     let segment = last_segment(key);
     let names = std::iter::once(segment).chain(
         segment
@@ -165,8 +162,8 @@ fn family_words(key: &str) -> impl Iterator<Item = &'static str> + Clone {
     );
     data::FAMILY_PRICE_NEUTRAL_SUFFIX_WORDS
         .iter()
-        .filter(move |(family, _)| names.clone().any(|name| names_family(name, family)))
-        .flat_map(|(_, words)| words.iter().copied())
+        .find(|(family, _)| names.clone().any(|name| names_family(name, family)))
+        .map_or(&[], |(_, words)| words)
 }
 
 // NOTE(2026-11-20): Lookup treats `.` and `@` in a key as `-`, so a `.` in a family name such as `qwen3.5-plus` must also match `qwen3-5-plus`. A `-` in a family name stays literal, so a Bedrock qualifier such as `mistral.devstral-…` never names the `mistral-` family.
@@ -178,13 +175,9 @@ fn names_family(name: &str, family: &str) -> bool {
         })
 }
 
-fn price_neutral_word_end<'a, 'w>(
-    rest: &'a str,
-    family: impl Iterator<Item = &'w str>,
-) -> Option<&'a str> {
+fn price_neutral_word_end<'a>(rest: &'a str, family: &[&str]) -> Option<&'a str> {
     data::PRICE_NEUTRAL_SUFFIX_WORDS
         .iter()
-        .copied()
         .chain(family)
         .find_map(|word| {
             let after = rest.strip_prefix(word)?;

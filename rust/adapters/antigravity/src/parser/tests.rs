@@ -391,7 +391,7 @@ fn maps_claude_opus_5_5_id_and_placeholder_to_priced_model() {
 }
 
 #[test]
-fn gemini_4_hydrogen_tiered_ids_price_at_the_base_rate() {
+fn gemini_4_hydrogen_tiered_ids_price_at_the_base_rate_as_an_estimate() {
     ccusage_test_support::install_pricing_snapshots();
     let pricing = ccusage_core::PricingMap::load_embedded();
     let usage = TokenUsageRaw {
@@ -403,7 +403,7 @@ fn gemini_4_hydrogen_tiered_ids_price_at_the_base_rate() {
         "gemini-4-hydrogen-tiered-high",
         "gemini-4-hydrogen-tiered-xhigh",
     ] {
-        let (cost, missing, _) = price_antigravity(
+        let (cost, missing, estimated) = price_antigravity(
             model,
             None,
             Some(API_PROVIDER_GOOGLE_GEMINI),
@@ -413,7 +413,57 @@ fn gemini_4_hydrogen_tiered_ids_price_at_the_base_rate() {
         );
         assert!((cost - 9.0).abs() < 1e-9, "{model}: {cost}");
         assert!(missing.is_none(), "{model}");
+        assert!(estimated, "{model}");
     }
+}
+
+#[test]
+fn a_tiered_id_without_a_known_effort_level_stays_unpriced() {
+    ccusage_test_support::install_pricing_snapshots();
+    let pricing = ccusage_core::PricingMap::load_embedded();
+    let (cost, missing, estimated) = price_antigravity(
+        "gemini-4-hydrogen-tiered-turbo",
+        None,
+        Some(API_PROVIDER_GOOGLE_GEMINI),
+        TokenUsageRaw {
+            input_tokens: 1_000_000,
+            ..TokenUsageRaw::default()
+        },
+        TimestampMs::UNIX_EPOCH,
+        ccusage_core::cost::PriceTable::Calculate(&pricing),
+    );
+
+    assert_eq!(cost, 0.0);
+    assert_eq!(missing.as_deref(), Some("gemini-4-hydrogen-tiered-turbo"));
+    assert!(!estimated);
+}
+
+#[test]
+fn a_row_for_the_tiered_id_precedes_the_base_rate_estimate() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = ccusage_core::PricingMap::default();
+    pricing.load_json(
+        r#"{
+            "gemini-4-hydrogen": {"input_cost_per_token": 1, "output_cost_per_token": 1},
+            "gemini-4-hydrogen-tiered-high": {"input_cost_per_token": 2, "output_cost_per_token": 2}
+        }"#,
+    );
+
+    let (cost, missing, estimated) = price_antigravity(
+        "gemini-4-hydrogen-tiered-high",
+        None,
+        None,
+        TokenUsageRaw {
+            input_tokens: 1,
+            ..TokenUsageRaw::default()
+        },
+        TimestampMs::UNIX_EPOCH,
+        ccusage_core::cost::PriceTable::Calculate(&pricing),
+    );
+
+    assert_eq!(cost, 2.0);
+    assert!(missing.is_none());
+    assert!(!estimated);
 }
 
 #[test]

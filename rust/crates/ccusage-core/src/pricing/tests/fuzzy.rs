@@ -322,44 +322,6 @@ fn a_thinking_or_reasoning_run_bills_at_the_listed_rate_for_vendors_that_bill_it
 }
 
 #[test]
-fn a_tiered_gemini_4_run_bills_at_the_listed_rate() {
-    crate::test_support::install_pricing_snapshots();
-    let pricing = PricingMap::load_embedded();
-    for (model, listed) in [
-        ("gemini-4-argon-tiered-high", "gemini-4-argon"),
-        ("gemini-4-carbon-tiered-xhigh", "gemini-4-carbon"),
-        ("gemini-4-neon-tiered-low", "gemini-4-neon"),
-        ("gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
-        ("gemini-4-hydrogen-tiered-xhigh", "gemini-4-hydrogen"),
-        ("gemini-4-hydrogen-tiered-thinking", "gemini-4-hydrogen"),
-        (
-            "google/gemini-4-hydrogen-tiered-low",
-            "google/gemini-4-hydrogen",
-        ),
-    ] {
-        let found = pricing.find(model).unwrap_or_else(|| panic!("{model}"));
-        let expected = pricing.find(listed).unwrap();
-        assert_eq!(
-            (found.input, found.output),
-            (expected.input, expected.output),
-            "{model}"
-        );
-    }
-}
-
-#[test]
-fn a_tiered_variant_outside_gemini_4_stays_unpriced() {
-    crate::test_support::install_pricing_snapshots();
-    let pricing = PricingMap::load_embedded();
-    for model in [
-        "gemini-2.5-pro-tiered-high",
-        "gemini-4-hydrogen-tiered-turbo",
-    ] {
-        assert!(pricing.find(model).is_none(), "{model}");
-    }
-}
-
-#[test]
 fn a_qwen_thinking_run_bills_at_the_thinking_rate_where_alibaba_lists_one() {
     crate::test_support::install_pricing_snapshots();
     let pricing = PricingMap::load_embedded();
