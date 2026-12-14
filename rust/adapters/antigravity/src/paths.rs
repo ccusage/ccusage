@@ -342,6 +342,30 @@ mod tests {
         })
     }
 
+    #[test]
+    fn t3code_home_expands_a_backslash_tilde_against_the_home_directory() {
+        let fixture = fs_fixture!({
+            "t3-custom/userdata/providers/antigravity/profile/antigravity-acp/conversations/custom.db": "",
+        });
+        Environment::with_vars([
+            (ANTIGRAVITY_DATA_DIR_ENV, None),
+            ("ORCA_USER_DATA_PATH", None),
+            ("XDG_CONFIG_HOME", None),
+            ("APPDATA", None),
+            ("HOME", Some(OsString::from(fixture.root()))),
+            ("USERPROFILE", Some(OsString::from(fixture.root()))),
+            ("T3CODE_HOME", Some(OsString::from(r"~\t3-custom"))),
+        ])
+        .run(|| {
+            assert_eq!(
+                conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
+                vec![fixture.path(
+                    "t3-custom/userdata/providers/antigravity/profile/antigravity-acp/conversations/custom.db"
+                )]
+            );
+        })
+    }
+
     #[cfg(unix)]
     #[test]
     fn reads_a_conversation_directory_reached_through_several_roots_once() {
