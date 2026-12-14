@@ -38,7 +38,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 1264,
       "cacheReadTokens": 1093,
-      "inputTokens": 8483,
+      "inputTokens": 7483,
       "metadata": {
         "agents": [
           "amp",
@@ -87,9 +87,9 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.12725,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201,
+          "outputTokens": 101,
           "storedCost": 0.125
         },
         {
@@ -195,10 +195,10 @@ exit: 0
         "kimi-k2-thinking",
         "unknown"
       ],
-      "outputTokens": 1760,
+      "outputTokens": 1660,
       "period": "2025-12-27",
       "totalCost": 3.8309375000000006,
-      "totalTokens": 12630
+      "totalTokens": 11530
     },
     {
       "agent": "all",
@@ -1862,7 +1862,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 1264,
       "cacheReadTokens": 1093,
-      "inputTokens": 8483,
+      "inputTokens": 7483,
       "metadata": {
         "agents": [
           "amp",
@@ -1911,9 +1911,9 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.12725,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201,
+          "outputTokens": 101,
           "storedCost": 0.125
         },
         {
@@ -2019,10 +2019,10 @@ exit: 0
         "kimi-k2-thinking",
         "unknown"
       ],
-      "outputTokens": 1760,
+      "outputTokens": 1660,
       "period": "2025-12-22",
       "totalCost": 3.8309375000000006,
-      "totalTokens": 12630
+      "totalTokens": 11530
     },
     {
       "agent": "all",
@@ -2936,7 +2936,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 13225,
       "cacheReadTokens": 295292,
-      "inputTokens": 129543,
+      "inputTokens": 128543,
       "metadata": {
         "agents": [
           "amp",
@@ -3079,9 +3079,9 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.12725,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201,
+          "outputTokens": 101,
           "storedCost": 0.125
         },
         {
@@ -3478,10 +3478,10 @@ exit: 0
         "qwen3-coder-plus",
         "unknown"
       ],
-      "outputTokens": 30114,
+      "outputTokens": 30014,
       "period": "2025-12",
       "totalCost": 21.16662360999999,
-      "totalTokens": 470837
+      "totalTokens": 469737
     },
     {
       "agent": "all",
@@ -5449,7 +5449,7 @@ exit: 0
       "agent": "pi",
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "inputTokens": 1010,
+      "inputTokens": 10,
       "metadata": {
         "lastActivity": "2025-12-27T14:50:00.000Z",
         "projectPath": "--Users-dev-lab--"
@@ -5459,19 +5459,19 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.125,
-          "inputTokens": 1010,
+          "inputTokens": 10,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 101,
+          "outputTokens": 1,
           "storedCost": 0.125
         }
       ],
       "modelsUsed": [
         "[pi] gpt-5"
       ],
-      "outputTokens": 101,
+      "outputTokens": 1,
       "period": "lab-zero-child",
       "totalCost": 0.125,
-      "totalTokens": 1111
+      "totalTokens": 11
     },
     {
       "agent": "copilot",
@@ -9829,10 +9829,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1262327,
-    "outputTokens": 54414,
+    "inputTokens": 1261327,
+    "outputTokens": 54314,
     "totalCost": 28.000890625000004,
-    "totalTokens": 2652280,
+    "totalTokens": 2651180,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",

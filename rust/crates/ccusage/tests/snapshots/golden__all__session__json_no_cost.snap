@@ -1106,7 +1106,7 @@ exit: 0
       "agent": "pi",
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "inputTokens": 1010,
+      "inputTokens": 10,
       "metadata": {
         "lastActivity": "2025-12-27T14:50:00.000Z",
         "projectPath": "--Users-dev-lab--"
@@ -1115,17 +1115,17 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "inputTokens": 1010,
+          "inputTokens": 10,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 101
+          "outputTokens": 1
         }
       ],
       "modelsUsed": [
         "[pi] gpt-5"
       ],
-      "outputTokens": 101,
+      "outputTokens": 1,
       "period": "lab-zero-child",
-      "totalTokens": 1111
+      "totalTokens": 11
     },
     {
       "agent": "copilot",
@@ -5115,9 +5115,9 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17865,
     "cacheReadTokens": 1309200,
-    "inputTokens": 1262952,
-    "outputTokens": 54516,
-    "totalTokens": 2654027,
+    "inputTokens": 1261952,
+    "outputTokens": 54416,
+    "totalTokens": 2652927,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",

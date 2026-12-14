@@ -195,17 +195,25 @@ struct PiCost {
 }
 
 impl PiCost {
-    // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` fills a missing or null `total` with the sum of the cost components when it loads a session, and its forks are written from that loaded history. A `total` of another type stays as it is. Reading the total the same way keeps a fork copy equal to its original and counts the cost omp counts.
     fn total(&self) -> Option<f64> {
-        let Some(total) = &self.total else {
-            let components = [self.input, self.output, self.cache_read, self.cache_write];
-            return components
-                .iter()
-                .any(Option::is_some)
-                .then(|| components.iter().flatten().sum());
-        };
-        total.as_f64()
+        self.total.as_ref().and_then(Value::as_f64)
     }
+}
+
+// NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` fills a missing or null cost `total` of an assistant message with the sum of its cost components (missing ones as 0) when it loads a session, and its forks are written from that loaded history. Only fork matching reads the filled total, so a copy still matches its original while reports keep the recorded total.
+fn omp_filled_cost_total(cost: Option<&PiCost>) -> Option<f64> {
+    let Some(cost) = cost else {
+        return Some(0.0);
+    };
+    if cost.total.is_some() {
+        return cost.total();
+    }
+    Some(
+        [cost.input, cost.output, cost.cache_read, cost.cache_write]
+            .into_iter()
+            .flatten()
+            .sum(),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -483,20 +491,33 @@ fn read_session_file_data_with_context(
             .into_iter()
             .chain(identity.iter().flat_map(AgentModel::candidates))
             .collect();
-        let source_cost = source_cost_for_mode(display_cost, mode, override_candidate.is_some());
-        let priced = price_entry(
-            EntryPricing {
-                granularity: UsageGranularity::Request,
-                usage,
-                reasoning_tokens: 0,
-                reported_model: identity.as_ref().map(AgentModel::display),
-                candidates: &candidates,
-                stored_cost: source_cost,
-                timestamp: parsed_timestamp.as_ref().map(|(_, timestamp)| *timestamp),
-            },
-            pricing,
-        );
+        let has_override = override_candidate.is_some();
+        let price = |stored_cost| {
+            price_entry(
+                EntryPricing {
+                    granularity: UsageGranularity::Request,
+                    usage,
+                    reasoning_tokens: 0,
+                    reported_model: identity.as_ref().map(AgentModel::display),
+                    candidates: &candidates,
+                    stored_cost,
+                    timestamp: parsed_timestamp.as_ref().map(|(_, timestamp)| *timestamp),
+                },
+                pricing,
+            )
+        };
+        let source_cost = source_cost_for_mode(display_cost, mode, has_override);
+        let priced = price(source_cost);
         let cost = priced.cost;
+        let replay_cost = match call
+            .omp_fills_usage
+            .then(|| omp_filled_cost_total(usage_value.cost.as_ref()))
+        {
+            Some(filled) if filled != display_cost => {
+                price(source_cost_for_mode(filled, mode, has_override)).cost
+            }
+            _ => cost,
+        };
         let reported = counted_tokens > 0 || cost > 0.0;
         let Some((timestamp_text, timestamp)) = parsed_timestamp else {
             if reported {
@@ -521,7 +542,7 @@ fn read_session_file_data_with_context(
                 cache_read_input_tokens: usage.cache_read_input_tokens,
                 effective_total_tokens: crate::total_usage_tokens(usage)
                     .saturating_add(extra_total_tokens),
-                billed_cost_bits: replay_billed_cost_bits(mode, cost),
+                billed_cost_bits: replay_billed_cost_bits(mode, replay_cost),
             },
             entry_id: record.id.clone(),
             line_index: line.index,

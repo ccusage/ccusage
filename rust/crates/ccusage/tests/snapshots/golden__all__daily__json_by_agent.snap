@@ -456,7 +456,7 @@ exit: 0
           "agent": "pi",
           "cacheCreationTokens": 1134,
           "cacheReadTokens": 443,
-          "inputTokens": 5412,
+          "inputTokens": 4412,
           "modelBreakdowns": [
             {
               "cacheCreationTokens": 127,
@@ -472,9 +472,9 @@ exit: 0
               "cacheCreationTokens": 0,
               "cacheReadTokens": 0,
               "cost": 0.12725,
-              "inputTokens": 2010,
+              "inputTokens": 1010,
               "modelName": "[pi] gpt-5",
-              "outputTokens": 201,
+              "outputTokens": 101,
               "storedCost": 0.125
             },
             {
@@ -492,9 +492,9 @@ exit: 0
             "[pi] pi-mystery-2",
             "[pi] gpt-5"
           ],
-          "outputTokens": 542,
+          "outputTokens": 442,
           "totalCost": 3.37725,
-          "totalTokens": 7531
+          "totalTokens": 6431
         },
         {
           "agent": "qwen",
@@ -552,7 +552,7 @@ exit: 0
       ],
       "cacheCreationTokens": 1264,
       "cacheReadTokens": 1093,
-      "inputTokens": 8483,
+      "inputTokens": 7483,
       "metadata": {
         "agents": [
           "amp",
@@ -601,9 +601,9 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.12725,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201,
+          "outputTokens": 101,
           "storedCost": 0.125
         },
         {
@@ -709,10 +709,10 @@ exit: 0
         "kimi-k2-thinking",
         "unknown"
       ],
-      "outputTokens": 1760,
+      "outputTokens": 1660,
       "period": "2025-12-27",
       "totalCost": 3.8309375000000006,
-      "totalTokens": 12630
+      "totalTokens": 11530
     },
     {
       "agent": "all",
@@ -5705,10 +5705,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1262327,
-    "outputTokens": 54414,
+    "inputTokens": 1261327,
+    "outputTokens": 54314,
     "totalCost": 28.000890625000004,
-    "totalTokens": 2652280,
+    "totalTokens": 2651180,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",

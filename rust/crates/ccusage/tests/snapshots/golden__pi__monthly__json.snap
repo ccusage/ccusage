@@ -9,7 +9,7 @@ exit: 0
     {
       "cacheCreationTokens": 2035,
       "cacheReadTokens": 27449,
-      "inputTokens": 10032,
+      "inputTokens": 9032,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 401,
@@ -43,9 +43,9 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.12725,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201,
+          "outputTokens": 101,
           "storedCost": 0.125
         },
         {
@@ -76,9 +76,9 @@ exit: 0
         "[pi] claude-haiku-4-5-20251001"
       ],
       "month": "2025-12",
-      "outputTokens": 1948,
+      "outputTokens": 1848,
       "totalCost": 8.56732685,
-      "totalTokens": 41464
+      "totalTokens": 40364
     },
     {
       "cacheCreationTokens": 200,
@@ -146,10 +146,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 15787,
-    "outputTokens": 3618,
+    "inputTokens": 14787,
+    "outputTokens": 3518,
     "totalCost": 9.123834350000001,
-    "totalTokens": 66839,
+    "totalTokens": 65739,
     "unpricedModels": [
       "[pi] pi-mystery-1",
       "[pi] pi-mystery-2"

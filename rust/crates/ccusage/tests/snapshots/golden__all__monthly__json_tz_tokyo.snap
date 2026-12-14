@@ -38,7 +38,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 7274,
       "cacheReadTokens": 120106,
-      "inputTokens": 80000,
+      "inputTokens": 79000,
       "metadata": {
         "agents": [
           "amp",
@@ -116,9 +116,9 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.12725,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201,
+          "outputTokens": 101,
           "storedCost": 0.125
         },
         {
@@ -409,10 +409,10 @@ exit: 0
         "qwen3-coder-plus",
         "unknown"
       ],
-      "outputTokens": 15244,
+      "outputTokens": 15144,
       "period": "2025-12",
       "totalCost": 9.750657760000001,
-      "totalTokens": 223294
+      "totalTokens": 222194
     },
     {
       "agent": "all",
@@ -1213,10 +1213,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1262327,
-    "outputTokens": 54414,
+    "inputTokens": 1261327,
+    "outputTokens": 54314,
     "totalCost": 28.000890625,
-    "totalTokens": 2652280,
+    "totalTokens": 2651180,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",

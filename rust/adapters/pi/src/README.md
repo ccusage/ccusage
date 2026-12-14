@@ -38,9 +38,6 @@ recorded cost still adds that cost in display and auto modes, as it does in
 pi's totals.
 
 Cost rules: `--mode display` uses the `usage.cost.total` value from the session.
-When `total` is missing or null, the sum of the `input`, `output`, `cacheRead`, and
-`cacheWrite` cost components stands in for it, as omp fills it when it loads a
-session and when it writes a fork.
 In the default `auto` mode, an explicit `pricingOverrides` entry for the
 prefixed or bare model name recalculates cost from tokens, even when the session
 contains a display cost of zero. Without an override, Auto keeps a valid stored
@@ -65,11 +62,12 @@ sessions have no entry IDs, so their records are compared with the parent's in
 physical JSONL order. Only parent records at or before the child fork timestamp
 count as originals. Matching covers every usage record, including zero-token
 records the report leaves out, because a `/tan` clone that zeroes the cost of
-such a record leaves it in only one of the two reports. omp gives an assistant
-message without `usage` zero usage when it writes a fork, so matching reads such
-a message as a zero-usage record on both sides. The loader removes only a
-leading prefix of copies, and only when the parent file was discovered in the
-same store. A `parentSession`
+such a record leaves it in only one of the two reports. omp completes the usage
+of assistant messages when it writes a fork: a message without `usage` gets zero
+usage, and a missing or null `cost.total` becomes the sum of the cost
+components. Matching reads assistant messages on both sides the same way, while
+reports keep the recorded values. The loader removes only a leading prefix of
+copies, and only when the parent file was discovered in the same store. A `parentSession`
 value that matches no discovered file and holds no directory component resolves
 to the session header with that `id`, which is how omp names a fork's parent; a
 fixed-width `title` line before the session header does not hide the header.

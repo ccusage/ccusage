@@ -217,28 +217,28 @@ exit: 0
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "firstActivity": "2025-12-27T14:30:00.000Z",
-      "inputTokens": 1010,
+      "firstActivity": "2025-12-27T14:50:00.000Z",
+      "inputTokens": 10,
       "lastActivity": "2025-12-27T14:50:00.000Z",
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.125,
-          "inputTokens": 1010,
+          "inputTokens": 10,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 101,
+          "outputTokens": 1,
           "storedCost": 0.125
         }
       ],
       "modelsUsed": [
         "[pi] gpt-5"
       ],
-      "outputTokens": 101,
+      "outputTokens": 1,
       "projectPath": "--Users-dev-lab--",
       "sessionId": "lab-zero-child",
       "totalCost": 0.125,
-      "totalTokens": 1111
+      "totalTokens": 11
     },
     {
       "cacheCreationTokens": 200,
@@ -878,10 +878,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 15787,
-    "outputTokens": 3618,
+    "inputTokens": 14787,
+    "outputTokens": 3518,
     "totalCost": 9.12383435,
-    "totalTokens": 66839,
+    "totalTokens": 65739,
     "unpricedModels": [
       "[pi] pi-mystery-1",
       "[pi] pi-mystery-2"

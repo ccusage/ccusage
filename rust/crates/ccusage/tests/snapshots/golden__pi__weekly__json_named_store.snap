@@ -8,10 +8,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2285,
     "cacheReadTokens": 44949,
-    "inputTokens": 17347,
-    "outputTokens": 3774,
+    "inputTokens": 16347,
+    "outputTokens": 3674,
     "totalCost": 9.63282685,
-    "totalTokens": 69105,
+    "totalTokens": 68005,
     "unpricedModels": [
       "[omp] pi-mystery-1",
       "[pi] pi-mystery-1",
@@ -23,7 +23,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 1134,
       "cacheReadTokens": 443,
-      "inputTokens": 5412,
+      "inputTokens": 4412,
       "metadata": {
         "agents": [
           "pi"
@@ -44,9 +44,9 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.12725,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201,
+          "outputTokens": 101,
           "storedCost": 0.125
         },
         {
@@ -64,10 +64,10 @@ exit: 0
         "[pi] pi-mystery-1",
         "[pi] pi-mystery-2"
       ],
-      "outputTokens": 542,
+      "outputTokens": 442,
       "period": "2025-12-22",
       "totalCost": 3.37725,
-      "totalTokens": 7531
+      "totalTokens": 6431
     },
     {
       "agent": "all",

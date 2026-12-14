@@ -2000,7 +2000,7 @@ fn zero_token_assistant_line(
 }
 
 #[test]
-fn reads_a_missing_cost_total_as_its_components_like_an_omp_fork_copy() {
+fn skips_an_omp_fork_copy_whose_missing_cost_total_omp_filled() {
     let fixture = Fixture::new();
     let store = fixture.create_dir_all("store");
     let components = json!({"input": 0.15, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0});
@@ -2082,7 +2082,7 @@ fn reads_a_missing_cost_total_as_its_components_like_an_omp_fork_copy() {
         vec![store],
     );
     let total_cost = entries.iter().map(|entry| entry.cost).sum::<f64>();
-    assert!((total_cost - 0.62).abs() < 1e-9, "total_cost={total_cost}");
+    assert!((total_cost - 0.47).abs() < 1e-9, "total_cost={total_cost}");
 }
 
 fn usage_less_assistant_line(id: &str, parent_id: &str, timestamp: &str) -> String {
