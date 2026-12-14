@@ -351,6 +351,30 @@ fn malformed_advisors_preserve_parent_and_valid_sibling_usage() {
 }
 
 #[test]
+fn a_compaction_copy_diagnoses_malformed_advisors_but_counts_no_advisor_usage() {
+    let fixture = fs_fixture!({
+        "projects/project-a/session-a.jsonl": r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","input_tokens":4},{"type":"advisor_message","model":"bad","input_tokens":"x"},{"type":"advisor_message","model":"good","input_tokens":3,"output_tokens":2}]}}}"#,
+    });
+    let path = fixture.path("projects/project-a/session-a.jsonl");
+    let diagnostics = Diagnostics::new("claude");
+    let loaded = super::read_daily_usage_file_with_diagnostics(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref(),
+        &JiffTimeZone::UTC,
+        PriceTable::Display,
+        &diagnostics,
+    );
+    assert_eq!(
+        loaded
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [0]
+    );
+    assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
+}
+
+#[test]
 fn unrepresentable_advisor_usage_is_diagnosed_and_dropped() {
     let fixture = fs_fixture!({
         "projects/project-a/session-a.jsonl": r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":10,"output_tokens":1,"iterations":[{"type":"advisor_message","model":"advisor-model","input_tokens":18446744073709551615,"output_tokens":50},{"type":"advisor_message","model":"advisor-model","input_tokens":3,"output_tokens":2}]}}}"#,

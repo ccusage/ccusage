@@ -79,10 +79,9 @@ fn advisor_usages_from_envelope(
         .map(|usage| usage.iterations)
         .unwrap_or_default();
     let mut advisors = AdvisorUsages::default();
-    // NOTE(2026-12-14, Claude Code 2.1.321, #2672): The auto-compact copy keeps the original's iterations, advisor ones included, beside zeroed top-level counters. A real response never reports zero top-level counters beside `message` iterations that report usage, so such a copy counts no advisor usage either.
-    if matches!(parent, ParentUsage::Zeroed) && iterations.iter().any(message_reports_usage) {
-        return advisors;
-    }
+    // NOTE(2026-12-14, Claude Code 2.1.321, #2672): The auto-compact copy keeps the original's iterations, advisor ones included, beside zeroed top-level counters. A real response never reports zero top-level counters beside `message` iterations that report usage, so such a copy counts no advisor usage either; its advisor iterations are still validated.
+    let compaction_copy =
+        matches!(parent, ParentUsage::Zeroed) && iterations.iter().any(message_reports_usage);
     for iteration in &iterations {
         let text = |key: &str| iteration.get(key).and_then(serde_json::Value::as_str);
         // NOTE(2026-09-16, Claude Code 2.1.268, #1719): Claude Code 2.1.266 onward can write a null model on Fable 5.1 main-model iterations. Require a model only for advisor usage.
@@ -102,6 +101,9 @@ fn advisor_usages_from_envelope(
         }
         if ccusage_core::checked_total_usage_tokens(usage.usage.usage, 0).is_none() {
             advisors.malformed += 1;
+            continue;
+        }
+        if compaction_copy {
             continue;
         }
         advisors.usages.push(AdvisorUsage {
