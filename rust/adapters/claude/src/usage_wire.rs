@@ -68,16 +68,32 @@ impl From<TokenUsageRawJson> for TokenUsageRaw {
             .0
             .message_cache_creation
             .or(json.cache_creation);
-        let total = json
-            .cache_creation_input_tokens
-            .or_else(|| {
+        // NOTE(2026-12-14, Claude Code 2.1.321, #2672): Auto-compact copies the last assistant record into the continued transcript with the top-level counters zeroed but the original split and iterations kept. The total is the count; the split only says how much of it used the 1-hour TTL.
+        let (total, cache_creation) = match json.cache_creation_input_tokens {
+            Some(total) => (
+                total,
                 split.map(|split| {
-                    split
-                        .ephemeral_5m_input_tokens
-                        .saturating_add(split.ephemeral_1h_input_tokens)
-                })
-            })
-            .unwrap_or_default();
+                    let one_hour = split.ephemeral_1h_input_tokens.min(total);
+                    CacheCreationRaw::from_splits(total - one_hour, one_hour)
+                }),
+            ),
+            // The split is passed on unchanged so that one too large for u64 is still refused as unrepresentable usage.
+            None => (
+                split
+                    .and_then(|split| {
+                        split
+                            .ephemeral_5m_input_tokens
+                            .checked_add(split.ephemeral_1h_input_tokens)
+                    })
+                    .unwrap_or_default(),
+                split.map(|split| {
+                    CacheCreationRaw::from_splits(
+                        split.ephemeral_5m_input_tokens,
+                        split.ephemeral_1h_input_tokens,
+                    )
+                }),
+            ),
+        };
         Self {
             input_tokens: json.input_tokens,
             output_tokens: json.output_tokens,
@@ -87,11 +103,7 @@ impl From<TokenUsageRawJson> for TokenUsageRaw {
                 WireSpeed::Standard => Speed::Standard,
                 WireSpeed::Fast => Speed::Fast,
             }),
-            // NOTE(2026-12-14, Claude Code 2.1.321, #2672): Auto-compact copies the last assistant record into the continued transcript with the top-level counters zeroed but the original split and iterations kept. The total is the count; the split only says how much of it used the 1-hour TTL.
-            cache_creation: split.map(|split| {
-                let one_hour = split.ephemeral_1h_input_tokens.min(total);
-                CacheCreationRaw::from_splits(total - one_hour, one_hour)
-            }),
+            cache_creation,
         }
     }
 }
@@ -352,6 +364,19 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn refuses_a_split_too_large_for_u64_without_a_top_level_total() {
+        let usage = serde_json::from_str::<IteratedTokenUsage>(
+            r#"{"input_tokens":0,"output_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":18446744073709551615,"ephemeral_1h_input_tokens":1}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            ccusage_core::checked_total_usage_tokens(usage.usage, 0),
+            None
+        );
     }
 
     #[test]
