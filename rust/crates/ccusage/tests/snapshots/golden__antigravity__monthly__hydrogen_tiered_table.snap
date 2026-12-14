@@ -14,5 +14,5 @@ exit: 0
 └──────────┴───────────────────────────┴───────────┴───────────┴───────────────┴─────────────┴───────────────┴─────────────┘
 
 --- stderr ---
-INFO  Estimated pricing for gemini-4-hydrogen-tiered-high: no pricing data covers it as logged; cost uses the closest listing.
-INFO  Estimated pricing for gemini-4-hydrogen-tiered-xhigh: no pricing data covers it as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-4-hydrogen-tiered-high: no listed rate covers this usage as logged; cost uses the closest listing.
+INFO  Estimated pricing for gemini-4-hydrogen-tiered-xhigh: no listed rate covers this usage as logged; cost uses the closest listing.
