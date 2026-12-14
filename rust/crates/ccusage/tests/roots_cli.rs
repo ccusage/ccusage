@@ -11,6 +11,7 @@ fn debug_reports_missing_home_once_for_every_default_root_reader() {
         let output = support::hermetic_command(fixture.root())
             .env_remove("HOME")
             .env_remove("USERPROFILE")
+            .env_remove("XDG_CONFIG_HOME")
             .env("LOG_LEVEL", "0")
             .args([agent, "daily", "--debug", "--offline", "--json"])
             .output()

@@ -351,6 +351,8 @@ fn isolated_source_environment_with_pi_agent_dir(
         ("GROK_HOME", None),
         ("ZCODE_HOME", None),
         ("ANTIGRAVITY_DATA_DIR", None),
+        ("ORCA_USER_DATA_PATH", None),
+        ("T3CODE_HOME", None),
         ("CLINE_DATA_DIR", None),
         ("DSH_HOME", None),
         ("APPDATA", None),

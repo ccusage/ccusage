@@ -1274,6 +1274,10 @@ fn returns_empty_report_for_fresh_install_without_conversations_directory() {
         .unwrap();
     Environment::with_vars([
         (super::super::paths::ANTIGRAVITY_DATA_DIR_ENV, None),
+        ("ORCA_USER_DATA_PATH", None),
+        ("T3CODE_HOME", None),
+        ("XDG_CONFIG_HOME", None),
+        ("APPDATA", None),
         ("HOME", Some(OsString::from(fixture.root()))),
         ("USERPROFILE", Some(OsString::from(fixture.root()))),
     ])
