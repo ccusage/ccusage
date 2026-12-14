@@ -29,6 +29,50 @@ pub(crate) fn seed(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
     vec![("ANTIGRAVITY_DATA_DIR", data_dirs)]
 }
 
+pub(crate) fn seed_default_roots(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
+    for (dir, model, timestamp, input, output, response_id) in [
+        (
+            "xdg-config/orca/agy-sessions/slot/conversations/orca.db",
+            SONNET,
+            "2026-01-01T10:00:00Z",
+            1_000,
+            200,
+            "resp-orca",
+        ),
+        (
+            "home/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/t3code.db",
+            HAIKU,
+            "2026-01-02T09:00:00Z",
+            300,
+            50,
+            "resp-t3code",
+        ),
+    ] {
+        let path = root.join(dir);
+        std::fs::create_dir_all(path.parent().expect("fixture database has a parent"))
+            .expect("failed to create Antigravity conversations directory");
+        create_database(
+            &path,
+            instant("2026-01-02T12:00:00Z"),
+            &generation_rows(&[Generation {
+                model: Some(model),
+                timestamp: Some((instant(timestamp).secs(), 0)),
+                usage: Some(Usage {
+                    input,
+                    total_output: output,
+                    visible_output: output,
+                    response_id: Some(response_id),
+                    ..Usage::default()
+                }),
+                ..Generation::default()
+            }]),
+            None,
+            None,
+        );
+    }
+    Vec::new()
+}
+
 pub(crate) fn extra_cases(_root: &Path) -> Vec<Case> {
     vec![
         Case::new(
