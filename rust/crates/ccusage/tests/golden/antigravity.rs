@@ -29,6 +29,48 @@ pub(crate) fn seed(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
     vec![("ANTIGRAVITY_DATA_DIR", data_dirs)]
 }
 
+pub(crate) fn seed_hydrogen_tiered(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
+    let conversations = root.join("antigravity/ide/conversations");
+    std::fs::create_dir_all(&conversations)
+        .expect("failed to create Antigravity conversations directory");
+    let generation = |model, response_id, at| Generation {
+        model: Some(model),
+        timestamp: Some((instant(at).secs(), 0)),
+        usage: Some(Usage {
+            input: 1_000,
+            total_output: 200,
+            visible_output: 200,
+            provider: Some(API_PROVIDER_GOOGLE_GEMINI),
+            response_id: Some(response_id),
+            ..Usage::default()
+        }),
+        ..Generation::default()
+    };
+    let generations = [
+        generation(
+            "gemini-4-hydrogen-tiered-high",
+            "resp-hydrogen-high",
+            "2026-12-06T10:00:00Z",
+        ),
+        generation(
+            "gemini-4-hydrogen-tiered-xhigh",
+            "resp-hydrogen-xhigh",
+            "2026-12-06T10:01:00Z",
+        ),
+    ];
+    create_database(
+        &conversations.join("session-hydrogen.db"),
+        instant("2026-12-06T12:00:00Z"),
+        &generation_rows(&generations),
+        None,
+        None,
+    );
+    vec![(
+        "ANTIGRAVITY_DATA_DIR",
+        vec![root.join("antigravity/ide").into_os_string()],
+    )]
+}
+
 pub(crate) fn extra_cases(_root: &Path) -> Vec<Case> {
     vec![
         Case::new(
