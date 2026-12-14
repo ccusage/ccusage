@@ -964,3 +964,70 @@ fn ignores_an_outer_usage_field_on_an_assistant_message() {
     );
     assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 0);
 }
+
+#[test]
+fn ignores_a_malformed_usage_object_on_the_carrier_pi_does_not_read() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","usage":{"input":1,"input":2},"message":{"role":"assistant","model":"test-model","usage":{"input":7,"output":3}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:01.000Z","usage":{"input":1e400},"message":{"role":"assistant","model":"test-model","usage":{"input":8,"output":3}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:02.000Z","model":"side-model","usage":{"input":9,"output":3},"message":{"usage":{"input":1,"input":2}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:03.000Z","model":"side-model","usage":{"input":10,"output":3},"message":{"usage":{"input":1e400}}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let diagnostics = Diagnostics::new("pi");
+
+    let entries = read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "pi",
+        &diagnostics,
+    )
+    .unwrap()
+    .entries;
+
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [7, 8, 9, 10]
+    );
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 0);
+    assert_eq!(diagnostics.skipped(SkipKind::UndecodedUsage), 0);
+}
+
+#[test]
+fn diagnoses_a_malformed_usage_object_on_the_carrier_pi_reads() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","model":"test-model","usage":{"input":1,"input":2}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:01.000Z","message":{"role":"assistant","model":"test-model","usage":{"input":1e400}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:02.000Z","model":"side-model","usage":{"input":1,"input":2}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:03.000Z","model":"side-model","usage":{"input":1e400}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let diagnostics = Diagnostics::new("pi");
+
+    let entries = read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "pi",
+        &diagnostics,
+    )
+    .unwrap()
+    .entries;
+
+    assert!(entries.is_empty());
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 4);
+}

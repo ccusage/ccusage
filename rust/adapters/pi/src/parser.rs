@@ -12,7 +12,7 @@ use std::{
 
 use jiff::tz::TimeZone as JiffTimeZone;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use crate::{
     LoadedEntry, TokenUsageRaw, cli::CostMode, date_at, fast::LinePrefilter, stored_cost_for_mode,
@@ -25,17 +25,19 @@ mod replay;
 use replay::{copied_by_entry_id, copied_by_position, entry_links, replay_billed_cost_bits};
 
 #[derive(Debug, Deserialize)]
-struct PiLine {
+struct PiLine<'a> {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     r#type: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     timestamp: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     id: Option<String>,
-    message: Option<PiMessage>,
+    #[serde(borrow)]
+    message: Option<PiMessage<'a>>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
-    usage: Option<PiUsageField>,
+    #[serde(borrow)]
+    usage: Option<&'a RawValue>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,12 +95,13 @@ struct PiEntryLink {
 }
 
 #[derive(Debug, Deserialize)]
-struct PiMessage {
+struct PiMessage<'a> {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     role: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
-    usage: Option<PiUsageField>,
+    #[serde(borrow)]
+    usage: Option<&'a RawValue>,
 }
 
 #[derive(Debug)]
@@ -432,7 +435,7 @@ fn read_session_file_data_with_context(
         if !line.selected(Some(&prefilter)) {
             return;
         }
-        let Some(record) = line.record::<PiLine>(path, diagnostics, Some(is_pi_usage_envelope))
+        let Some(record) = line.record::<PiLine<'_>>(path, diagnostics, Some(is_pi_usage_envelope))
         else {
             return;
         };
@@ -440,10 +443,12 @@ fn read_session_file_data_with_context(
         let Some(call) = pi_call_usage(&record) else {
             return;
         };
-        let missing_usage = PiUsage::default();
-        let usage_value = match call.usage {
-            Some(PiUsageField::Object(usage)) => usage,
-            Some(PiUsageField::Malformed) => {
+        let usage_value = match call
+            .usage
+            .map(|raw| serde_json::from_str::<PiUsageField>(raw.get()))
+        {
+            Some(Ok(PiUsageField::Object(usage))) => usage,
+            Some(Ok(PiUsageField::Malformed)) => {
                 diagnostics.record(Skip::record(
                     path,
                     number,
@@ -452,8 +457,17 @@ fn read_session_file_data_with_context(
                 ));
                 return;
             }
+            Some(Err(_)) => {
+                diagnostics.record(Skip::record(
+                    path,
+                    number,
+                    SkipKind::InvalidData,
+                    "pi usage fields do not decode",
+                ));
+                return;
+            }
             // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` also gives an assistant message without `usage` zero usage when it loads a session, so a fork copies it as a zero-token record. Reading the original as the same zero record keeps the copied history aligned.
-            None if call.omp_fills_usage => &missing_usage,
+            None if call.omp_fills_usage => PiUsage::default(),
             None => return,
         };
         let raw_model = call.model;
@@ -629,7 +643,9 @@ fn parse_session_header(line: &[u8]) -> Option<PiSessionHeader> {
 const TAN_FORK_BOUNDARY: &str = "tan-fork-boundary";
 
 fn is_title_line(line: &[u8]) -> bool {
-    json::parse::<PiLine>(line).is_ok_and(|parsed| parsed.r#type.as_deref() == Some("title"))
+    json::JsonText::new(line)
+        .parse::<PiLine<'_>>()
+        .is_ok_and(|parsed| parsed.r#type.as_deref() == Some("title"))
 }
 
 const MODEL_USAGE: &str = "model_usage";
@@ -654,11 +670,11 @@ fn usage_carrier(record_type: Option<&str>, role: Option<&str>) -> Option<UsageC
 
 struct PiCall<'a> {
     model: Option<&'a str>,
-    usage: Option<&'a PiUsageField>,
+    usage: Option<&'a RawValue>,
     omp_fills_usage: bool,
 }
 
-fn pi_call_usage(record: &PiLine) -> Option<PiCall<'_>> {
+fn pi_call_usage<'a>(record: &'a PiLine<'a>) -> Option<PiCall<'a>> {
     let role = record
         .message
         .as_ref()
@@ -668,13 +684,13 @@ fn pi_call_usage(record: &PiLine) -> Option<PiCall<'_>> {
             let message = record.message.as_ref()?;
             Some(PiCall {
                 model: message.model.as_deref(),
-                usage: message.usage.as_ref(),
+                usage: message.usage,
                 omp_fills_usage: role == Some("assistant"),
             })
         }
         UsageCarrier::Entry => Some(PiCall {
             model: record.model.as_deref(),
-            usage: record.usage.as_ref(),
+            usage: record.usage,
             omp_fills_usage: false,
         }),
     }
