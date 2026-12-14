@@ -977,9 +977,9 @@
 	},
 	"MiniMaxAI/MiniMax-M3.1-Flash": {
 		"cost": {
-			"cache_read": 0.03,
-			"input": 0.12,
-			"output": 0.53
+			"cache_read": 0.0075,
+			"input": 0.09,
+			"output": 0.45
 		},
 		"limit": {
 			"context": 1048576
@@ -2056,9 +2056,9 @@
 	},
 	"XiaomiMiMo/MiMo-V2.6-Flash-RL": {
 		"cost": {
-			"cache_read": 0.03,
-			"input": 0.25,
-			"output": 0.27
+			"cache_read": 0.0028,
+			"input": 0.14,
+			"output": 0.28
 		},
 		"limit": {
 			"context": 1048576
@@ -21507,6 +21507,18 @@
 		},
 		"provider": "openrouter"
 	},
+	"hf:Amazon-FMR/Ergo": {
+		"cost": {
+			"cache_read": 0.03,
+			"input": 1,
+			"output": 3
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 524288
+		},
+		"provider": "synthetic"
+	},
 	"hf:Qwen/Qwen3.8-27B": {
 		"cost": {
 			"cache_read": 0.45,
@@ -28557,9 +28569,9 @@
 	},
 	"nvidia/nemotron-3.5-lightning": {
 		"cost": {
-			"cache_read": 0.01,
+			"cache_read": 0.005,
 			"input": 0.02,
-			"output": 0.096
+			"output": 0.09
 		},
 		"limit": {
 			"context": 1048576
@@ -33987,9 +33999,9 @@
 	},
 	"qwen/qwen3.8-27b:thinking": {
 		"cost": {
-			"cache_read": 0.04,
-			"input": 0.15,
-			"output": 0.7
+			"cache_read": 0.02,
+			"input": 0.2,
+			"output": 1.4
 		},
 		"limit": {
 			"context": 1048576
@@ -36856,16 +36868,15 @@
 		},
 		"provider": "vercel"
 	},
-	"speakleash/bielik-11b-v3.0-instruct": {
+	"speakleash/Bielik-11B-v3.0-Instruct": {
 		"cost": {
-			"cache_read": 0.24,
-			"input": 0.48,
-			"output": 0.48
+			"input": 0.67,
+			"output": 0.67
 		},
 		"limit": {
-			"context": 32768
+			"context": 32000
 		},
-		"provider": "nano-gpt"
+		"provider": "cloudferro-sherlock"
 	},
 	"step-1o-turbo-vision": {
 		"cost": {
