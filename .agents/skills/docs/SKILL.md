@@ -20,5 +20,5 @@ a pass over every surface, not only the guide page you started from:
 Then read the local conventions before writing:
 
 - `docs/README.md` - site structure, schema-copy behavior, `just docs::*` recipes.
-- `docs/AGENTS.md` - screenshot placement and alt text, cross-linking, lint escapes.
+- `docs/AGENTS.md` - screenshot placement and alt text, cross-linking.
 - `apps/ccusage/AGENTS.md` - before touching README content that ships to npm.
