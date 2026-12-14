@@ -4,6 +4,7 @@ use ccusage_core::{
     pricing::AgentModel,
 };
 use std::{
+    collections::HashSet,
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Arc,
@@ -267,7 +268,7 @@ struct PiUsageRecord {
 
 enum PiEntryLinks {
     Absent,
-    Linked,
+    Linked(HashSet<String>),
     Invalid,
 }
 
@@ -303,7 +304,12 @@ impl PiSessionData {
             (PiEntryLinks::Invalid, _) | (_, PiEntryLinks::Invalid) => return None,
             // NOTE(2026-12-14, pi 1.8.0, #2728): pi `createBranchedSession` copies the path to any entry into a fork and keeps the copied entry IDs. Matching by ID finds those copies however the parent branched afterwards, and never takes a new child entry for an uncopied parent entry that has the same usage.
             // NOTE(2026-12-14, omp 19.4.1, #2728): omp forks copy the whole parent file with its entry IDs. The same ID match finds those copies.
-            (PiEntryLinks::Linked, PiEntryLinks::Linked) => copied_by_entry_id,
+            (PiEntryLinks::Linked(parent_ids), PiEntryLinks::Linked(child_ids))
+                if child_ids.iter().any(|id| parent_ids.contains(id)) =>
+            {
+                copied_by_entry_id
+            }
+            // NOTE(2026-12-14, omp 19.4.1, #2728): omp gives a version 1 session random entry IDs both when it forks it and when it resumes and saves the original, so the two files share no ID. Their copies then line up only by file order, as in sessions without IDs.
             _ => copied_by_position,
         };
         let copied = copied(

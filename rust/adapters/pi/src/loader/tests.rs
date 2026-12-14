@@ -1893,6 +1893,42 @@ fn keeps_new_fork_usage_that_matches_an_uncopied_parent_entry_by_position() {
     }
 }
 
+#[test]
+fn keeps_new_fork_usage_when_the_fork_shares_only_entries_without_usage() {
+    let fixture = Fixture::new();
+    let fork_timestamp = "2026-01-03T00:00:00.000Z";
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            session_line("root", "2026-01-01T00:00:00.000Z", None),
+            omp_user_line("u", None, "2026-01-02T10:00:00.000Z"),
+            linked_usage_line("b", Some("u"), fork_timestamp, 50),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [
+            session_line("child", fork_timestamp, Some(&parent)),
+            omp_user_line("u", None, "2026-01-02T10:00:00.000Z"),
+            linked_usage_line("c", Some("u"), fork_timestamp, 50),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("child", 50), ("root", 50)],
+            "mode={mode:?}"
+        );
+    }
+}
+
 fn unlinked_usage_entry_line(timestamp: &str, input: u64, display_cost: f64) -> String {
     json!({
         "type": "usage",

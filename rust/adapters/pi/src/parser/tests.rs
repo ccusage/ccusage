@@ -567,7 +567,7 @@ fn reads_the_session_header_after_a_leading_title_line() {
         data.header.unwrap().parent_session,
         ParentSession::Path(PathBuf::from("parent"))
     );
-    assert!(matches!(data.entry_links, PiEntryLinks::Linked));
+    assert!(matches!(data.entry_links, PiEntryLinks::Linked(_)));
     assert_eq!(data.entries.len(), 1);
 }
 
