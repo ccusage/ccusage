@@ -194,6 +194,8 @@ fn isolated_agents_env(
         "GROK_HOME",
         "ZCODE_HOME",
         "ANTIGRAVITY_DATA_DIR",
+        "ORCA_USER_DATA_PATH",
+        "T3CODE_HOME",
         "CLINE_DATA_DIR",
         "DSH_HOME",
         "APPDATA",

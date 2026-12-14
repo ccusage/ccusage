@@ -15,6 +15,20 @@ The adapter reads `.db` files below these default roots:
 - `~/.gemini/antigravity-acp/conversations/`
 - `~/.config/antigravity/conversations/`
 
+ccusage also scans the Antigravity conversation directories that other apps
+keep for each agent they run, where `*` matches every subdirectory:
+
+- Orca: `agy-sessions/*/conversations/` in `~/Library/Application Support/orca/`
+  (macOS), `${XDG_CONFIG_HOME:-~/.config}/orca/` (Linux), `%APPDATA%\orca\`
+  (Windows), and `$ORCA_USER_DATA_PATH` when set.
+- T3 Code: `userdata/providers/antigravity/*/antigravity-acp/conversations/`
+  and `dev/providers/antigravity/*/antigravity-acp/conversations/` in `~/.t3/`
+  and `$T3CODE_HOME` when set.
+
+A conversation directory reached through several roots, for example through a
+symbolic link, is read once. Setting `ANTIGRAVITY_DATA_DIR` replaces all of
+these default roots.
+
 `ANTIGRAVITY_DATA_DIR` accepts one or more comma-separated data roots. Each
 root may contain a `conversations/` child or be the conversation directory
 itself. Databases are opened read-only; a conversation database provides the

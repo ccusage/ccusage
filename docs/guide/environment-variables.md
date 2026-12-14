@@ -25,7 +25,7 @@ ccusage detects supported data source files from conventional locations by defau
 | `COPILOT_HOME`                    | Copilot CLI      | `~/.copilot`                                             |
 | `COPILOT_OTEL_FILE_EXPORTER_PATH` | Copilot CLI      | Explicit `.jsonl` file                                   |
 | `GEMINI_DATA_DIR`                 | Gemini CLI       | `~/.gemini/tmp`                                          |
-| `ANTIGRAVITY_DATA_DIR`            | Antigravity      | `~/.gemini/antigravity*` and `~/.config/antigravity`     |
+| `ANTIGRAVITY_DATA_DIR`            | Antigravity      | [Default roots](/guide/antigravity/#data-source)         |
 | `GROK_HOME`                       | Grok Build CLI   | `~/.grok`                                                |
 | `ZCODE_HOME`                      | ZCode            | `~/.zcode`                                               |
 | `DSH_HOME`                        | DeepSeek Harness | `~/.dsh`                                                 |

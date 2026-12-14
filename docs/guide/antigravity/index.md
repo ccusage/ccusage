@@ -34,6 +34,20 @@ By default, ccusage scans these local conversation roots:
 - `~/.gemini/antigravity-acp/conversations/`
 - `~/.config/antigravity/conversations/`
 
+ccusage also scans the Antigravity conversation directories that other apps
+keep for each agent they run, where `*` matches every subdirectory:
+
+- Orca: `agy-sessions/*/conversations/` in `~/Library/Application Support/orca/`
+  (macOS), `${XDG_CONFIG_HOME:-~/.config}/orca/` (Linux), `%APPDATA%\orca\`
+  (Windows), and `$ORCA_USER_DATA_PATH` when set.
+- T3 Code: `userdata/providers/antigravity/*/antigravity-acp/conversations/`
+  and `dev/providers/antigravity/*/antigravity-acp/conversations/` in `~/.t3/`
+  and `$T3CODE_HOME` when set.
+
+A conversation directory reached through several roots, for example through a
+symbolic link, is read once. Setting `ANTIGRAVITY_DATA_DIR` replaces all of
+these default roots.
+
 Each root is independent from Gemini CLI discovery. To use one or more custom
 roots, set `ANTIGRAVITY_DATA_DIR` to comma-separated directories. A configured
 directory can be either an Antigravity data root containing `conversations/` or
