@@ -116,12 +116,11 @@ impl LenientValue for Iterations {
             has_message = true;
             match iteration.cache_creation {
                 Some(split) => {
-                    total.ephemeral_5m_input_tokens = total
-                        .ephemeral_5m_input_tokens
-                        .saturating_add(split.ephemeral_5m_input_tokens);
-                    total.ephemeral_1h_input_tokens = total
-                        .ephemeral_1h_input_tokens
-                        .saturating_add(split.ephemeral_1h_input_tokens);
+                    // NOTE(2026-12-14): A sum past u64 becomes u64::MAX in both durations, so the 5m+1h total overflows and the record is refused like a single split too large for u64. Saturating one duration would hide the overflow.
+                    total = checked_add(total, split).unwrap_or(WireCacheCreation {
+                        ephemeral_5m_input_tokens: u64::MAX,
+                        ephemeral_1h_input_tokens: u64::MAX,
+                    });
                 }
                 None => every_message_has_split = false,
             }
@@ -131,6 +130,17 @@ impl LenientValue for Iterations {
             has_advisor_message,
         })
     }
+}
+
+fn checked_add(total: WireCacheCreation, split: WireCacheCreation) -> Option<WireCacheCreation> {
+    Some(WireCacheCreation {
+        ephemeral_5m_input_tokens: total
+            .ephemeral_5m_input_tokens
+            .checked_add(split.ephemeral_5m_input_tokens)?,
+        ephemeral_1h_input_tokens: total
+            .ephemeral_1h_input_tokens
+            .checked_add(split.ephemeral_1h_input_tokens)?,
+    })
 }
 
 #[derive(Default)]

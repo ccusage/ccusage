@@ -380,6 +380,22 @@ mod tests {
     }
 
     #[test]
+    fn refuses_message_iteration_splits_summing_past_u64_without_a_top_level_total() {
+        for duration in ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] {
+            let line = format!(
+                r#"{{"input_tokens":0,"output_tokens":0,"iterations":[{{"type":"message","cache_creation":{{"{duration}":18446744073709551615}}}},{{"type":"message","cache_creation":{{"{duration}":1}}}}]}}"#
+            );
+            let usage = serde_json::from_str::<IteratedTokenUsage>(&line).unwrap();
+
+            assert_eq!(
+                ccusage_core::checked_total_usage_tokens(usage.usage, 0),
+                None,
+                "{duration}"
+            );
+        }
+    }
+
+    #[test]
     fn keeps_the_top_level_breakdown_when_a_message_iteration_lacks_its_own() {
         let usage = serde_json::from_str::<IteratedTokenUsage>(
             r#"{
