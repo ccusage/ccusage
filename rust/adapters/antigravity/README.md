@@ -34,8 +34,10 @@ other data source settings.
 
 On Windows, the Orca `~/.gemini/sessions/` and T3 Code `~/.t3/` roots are
 under `%USERPROFILE%`, where both apps write, even when a shell such as Git
-Bash sets a different `HOME`. A `T3CODE_HOME` of `~`, or one starting with
-`~/` or `~\`, is resolved against the same directory, as T3 Code does.
+Bash sets a different `HOME`. `~/.config/antigravity/conversations/` is read
+under both `HOME` and `%USERPROFILE%`, the latter being where T3 Code looks for
+it. A `T3CODE_HOME` of `~`, or one starting with `~/` or `~\`, is resolved
+against `%USERPROFILE%` too, as T3 Code does.
 
 A conversation directory reached through several roots, for example through a
 symbolic link, is read once. A non-empty `ANTIGRAVITY_DATA_DIR` replaces all

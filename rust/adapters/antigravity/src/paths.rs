@@ -26,14 +26,15 @@ enum Base {
     T3CodeHome,
 }
 
-const DEFAULT_LAYOUTS: [(Base, &str); 11] = [
+const DEFAULT_LAYOUTS: [(Base, &str); 12] = [
     (Base::Home, ".gemini/antigravity"),
     (Base::Home, ".gemini/antigravity-cli"),
     (Base::Home, ".gemini/antigravity-ide"),
     (Base::Home, ".gemini/antigravity-backup"),
     (Base::Home, ".gemini/antigravity-acp"),
-    // NOTE(2026-12-14, #2727): T3 Code reads ~/.config/antigravity whatever XDG_CONFIG_HOME says. A set XDG_CONFIG_HOME therefore adds its antigravity root instead of replacing this one.
+    // NOTE(2026-12-14, #2727): T3 Code reads ~/.config/antigravity under Node's home whatever XDG_CONFIG_HOME says, while ccusage read it under HOME before. Any of these roots can hold conversations, so all three are scanned and canonical dedupe merges the ones that coincide.
     (Base::Home, ".config/antigravity"),
+    (Base::NodeHome, ".config/antigravity"),
     (Base::ConfigHome, "antigravity"),
     (Base::OrcaData, "agy-sessions/*"),
     // NOTE(2026-12-14, #2721): Orca on Windows keeps Antigravity slots under ~/.gemini/sessions when its user data is on another drive than ~/.gemini. Its antigravitySessionSlotRoots reads both parents, so slots here would otherwise be missed.
@@ -293,32 +294,39 @@ mod tests {
 
     fn home_and_user_profile_fixture() -> ccusage_test_support::Fixture {
         fs_fixture!({
+            "home/.config/antigravity/conversations/home.db": "",
             "home/.gemini/sessions/slot/conversations/home.db": "",
             "home/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/home.db": "",
+            "profile/.config/antigravity/conversations/profile.db": "",
             "profile/.gemini/sessions/slot/conversations/profile.db": "",
             "profile/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/profile.db": "",
+            "xdg/antigravity/conversations/xdg.db": "",
         })
     }
 
     #[cfg(windows)]
     #[test]
-    fn home_layouts_follow_user_profile_over_home_on_windows() {
+    fn node_home_layouts_follow_user_profile_and_the_config_root_reads_both_homes_on_windows() {
         let fixture = home_and_user_profile_fixture();
         default_environment(
             &fixture,
             [
                 ("HOME", fixture.path("home")),
                 ("USERPROFILE", fixture.path("profile")),
+                ("XDG_CONFIG_HOME", fixture.path("xdg")),
             ],
         )
         .run(|| {
             assert_eq!(
                 conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
                 vec![
+                    fixture.path("home/.config/antigravity/conversations/home.db"),
+                    fixture.path("profile/.config/antigravity/conversations/profile.db"),
                     fixture.path("profile/.gemini/sessions/slot/conversations/profile.db"),
                     fixture.path(
                         "profile/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/profile.db"
                     ),
+                    fixture.path("xdg/antigravity/conversations/xdg.db"),
                 ]
             );
         })
@@ -333,16 +341,19 @@ mod tests {
             [
                 ("HOME", fixture.path("home")),
                 ("USERPROFILE", fixture.path("profile")),
+                ("XDG_CONFIG_HOME", fixture.path("xdg")),
             ],
         )
         .run(|| {
             assert_eq!(
                 conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
                 vec![
+                    fixture.path("home/.config/antigravity/conversations/home.db"),
                     fixture.path("home/.gemini/sessions/slot/conversations/home.db"),
                     fixture.path(
                         "home/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/home.db"
                     ),
+                    fixture.path("xdg/antigravity/conversations/xdg.db"),
                 ]
             );
         })
