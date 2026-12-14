@@ -173,7 +173,7 @@ mod tests {
             "Library/Application Support/orca/agy-sessions/mac/conversation_summaries.db": "",
             "Library/Application Support/orca/agy-sessions/mac/brain/other.db": "",
             "Library/Application Support/orca/agy-sessions/stray.db": "",
-            "Library/Application Support/orca/agy-sessions/broken/conversations": "",
+            "Library/Application Support/orca/agy-sessions/conversations-is-a-file/conversations": "",
         });
         default_environment(&fixture, [("APPDATA", fixture.path("AppData/Roaming"))]).run(|| {
             let diagnostics = Diagnostics::new("antigravity");
