@@ -385,10 +385,12 @@ fn pi_side_calls_count_in_every_report_and_store() {
     let seeded = golden::pi::seed_side_usage(root);
     let config = root.join(golden::pi::SIDE_USAGE_CONFIG);
     let config = config.to_string_lossy();
+    let pi_totals = (2640, 0.96875);
+    let pi_and_omp_totals = (5280, 1.9375);
     for kind in ["daily", "weekly", "monthly", "session"] {
-        for (args, store) in [
-            (vec!["pi", kind], "pi"),
-            (vec![kind, "--config", &config], "omp"),
+        for (args, breakdown_store, (total_tokens, total_cost)) in [
+            (vec!["pi", kind], "pi", pi_totals),
+            (vec![kind, "--config", &config], "omp", pi_and_omp_totals),
         ] {
             let mut case = Case::new(kind, "", &args);
             case.args
@@ -398,11 +400,6 @@ fn pi_side_calls_count_in_every_report_and_store() {
             let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
             let totals = &report["totals"];
             let context = format!("{args:?}");
-            let (total_tokens, total_cost) = if store == "pi" {
-                (2640, 0.96875)
-            } else {
-                (5280, 1.9375)
-            };
             assert_eq!(totals["totalTokens"], total_tokens, "{context}");
             assert_eq!(totals["totalCost"], total_cost, "{context}");
             let rows = report[kind].as_array().or(report["sessions"].as_array());
@@ -415,7 +412,7 @@ fn pi_side_calls_count_in_every_report_and_store() {
                 ("claude-haiku-4-5-20251001", 200, 20, 0.25),
                 ("gpt-5", 300, 30, 0.125),
             ] {
-                let model = format!("[{store}] {model}");
+                let model = format!("[{breakdown_store}] {model}");
                 let matched = breakdowns
                     .iter()
                     .filter(|breakdown| breakdown["modelName"] == model.as_str())
