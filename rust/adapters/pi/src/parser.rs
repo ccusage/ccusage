@@ -518,7 +518,7 @@ enum UsageCarrier {
 
 fn usage_carrier(record_type: Option<&str>, role: Option<&str>) -> Option<UsageCarrier> {
     match record_type {
-        // NOTE(2026-12-14, #2711): pi's own totals (`getUsageCostBreakdown`) also count nested model work that a tool reports on its `toolResult` message. That message names no model.
+        // NOTE(2026-12-14, pi 1.8, #2711): pi's own totals (`getUsageCostBreakdown`) also count nested model work that a tool reports on its `toolResult` message. That message names no model.
         None | Some("message") => {
             matches!(role, Some("assistant" | "toolResult")).then_some(UsageCarrier::Message)
         }
