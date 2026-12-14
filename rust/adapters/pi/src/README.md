@@ -38,6 +38,9 @@ recorded cost still adds that cost in display and auto modes, as it does in
 pi's totals.
 
 Cost rules: `--mode display` uses the `usage.cost.total` value from the session.
+When `total` is missing, the sum of the `input`, `output`, `cacheRead`, and
+`cacheWrite` cost components stands in for it, as omp fills it when it loads a
+session and when it writes a fork.
 In the default `auto` mode, an explicit `pricingOverrides` entry for the
 prefixed or bare model name recalculates cost from tokens, even when the session
 contains a display cost of zero. Without an override, Auto keeps a valid stored

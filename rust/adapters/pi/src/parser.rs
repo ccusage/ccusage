@@ -128,6 +128,31 @@ struct PiUsage {
 struct PiCost {
     #[serde(default, deserialize_with = "jsonl::lenient_f64")]
     total: Option<f64>,
+    #[serde(default, deserialize_with = "jsonl::lenient_f64")]
+    input: Option<f64>,
+    #[serde(default, deserialize_with = "jsonl::lenient_f64")]
+    output: Option<f64>,
+    #[serde(rename = "cacheRead", default, deserialize_with = "jsonl::lenient_f64")]
+    cache_read: Option<f64>,
+    #[serde(
+        rename = "cacheWrite",
+        default,
+        deserialize_with = "jsonl::lenient_f64"
+    )]
+    cache_write: Option<f64>,
+}
+
+impl PiCost {
+    // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` fills a missing `total` with the sum of the cost components when it loads a session, and its forks are written from that loaded history. Reading the total the same way keeps a fork copy equal to its original and counts the cost omp counts.
+    fn total(&self) -> Option<f64> {
+        let components = [self.input, self.output, self.cache_read, self.cache_write];
+        self.total.or_else(|| {
+            components
+                .iter()
+                .any(Option::is_some)
+                .then(|| components.iter().flatten().sum())
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -376,7 +401,7 @@ fn read_session_file_data_with_context(
             crate::parse_ts_timestamp(text).map(|timestamp| (text.clone(), timestamp))
         });
         let raw_model = raw_model.map(str::to_owned);
-        let display_cost = usage_value.cost.as_ref().and_then(|cost| cost.total);
+        let display_cost = usage_value.cost.as_ref().and_then(PiCost::total);
         let identity = raw_model
             .as_deref()
             .map(|model| AgentModel::new(context.name, model));
