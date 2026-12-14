@@ -65,8 +65,11 @@ sessions have no entry IDs, so their records are compared with the parent's in
 physical JSONL order. Only parent records at or before the child fork timestamp
 count as originals. Matching covers every usage record, including zero-token
 records the report leaves out, because a `/tan` clone that zeroes the cost of
-such a record leaves it in only one of the two reports. The loader removes only a leading prefix of copies, and only
-when the parent file was discovered in the same store. A `parentSession`
+such a record leaves it in only one of the two reports. omp gives an assistant
+message without `usage` zero usage when it writes a fork, so matching reads such
+a message as a zero-usage record on both sides. The loader removes only a
+leading prefix of copies, and only when the parent file was discovered in the
+same store. A `parentSession`
 value that matches no discovered file and holds no directory component resolves
 to the session header with that `id`, which is how omp names a fork's parent; a
 fixed-width `title` line before the session header does not hide the header.

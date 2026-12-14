@@ -2084,3 +2084,100 @@ fn reads_a_missing_cost_total_as_its_components_like_an_omp_fork_copy() {
     let total_cost = entries.iter().map(|entry| entry.cost).sum::<f64>();
     assert!((total_cost - 0.62).abs() < 1e-9, "total_cost={total_cost}");
 }
+
+fn usage_less_assistant_line(id: &str, parent_id: &str, timestamp: &str) -> String {
+    json!({
+        "type": "message",
+        "id": id,
+        "parentId": parent_id,
+        "timestamp": timestamp,
+        "message": {"role": "assistant", "model": "gpt-5", "stopReason": "aborted"},
+    })
+    .to_string()
+}
+
+#[test]
+fn skips_omp_fork_copies_after_an_assistant_message_without_usage() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    let zeroed_usage = json!({
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0,
+    });
+    let history = |aborted: String| {
+        [
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                50,
+                Some(0.12),
+            ),
+            aborted,
+            linked_usage_line_with_cost(
+                "a2",
+                Some("z1"),
+                "2026-01-01T10:00:07.000Z",
+                100,
+                Some(0.1),
+            ),
+        ]
+    };
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+        ]
+        .into_iter()
+        .chain(history(usage_less_assistant_line(
+            "z1",
+            "a1",
+            "2026-01-01T10:00:06.000Z",
+        )))
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+        ]
+        .into_iter()
+        .chain(history(zero_token_assistant_line(
+            "z1",
+            "a1",
+            "2026-01-01T10:00:06.000Z",
+            zeroed_usage,
+        )))
+        .chain([
+            omp_user_line("u2", Some("a2"), "2026-01-01T11:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "b1",
+                Some("u2"),
+                "2026-01-01T11:00:05.000Z",
+                200,
+                Some(0.25),
+            ),
+        ])
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_store(&shared, vec![store.clone()])),
+            [("fork", 200), ("parent", 50), ("parent", 100)],
+            "mode={mode:?}"
+        );
+    }
+}

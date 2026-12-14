@@ -380,7 +380,7 @@ fn read_session_file_data_with_context(
     let mut links = Vec::new();
     let mut inherited_marker_end = None;
     let mut tan_boundary_line = None;
-    let prefilter = LinePrefilter::all(&[br#""usage""#]);
+    let prefilter = LinePrefilter::any(&[br#""usage""#, br#""assistant""#]);
     let mut entries = Vec::new();
     let mut usage_records = Vec::new();
 
@@ -426,6 +426,7 @@ fn read_session_file_data_with_context(
         let Some(call) = pi_call_usage(&record) else {
             return;
         };
+        let missing_usage = PiUsage::default();
         let usage_value = match call.usage {
             Some(PiUsageField::Object(usage)) => usage,
             Some(PiUsageField::Malformed) => {
@@ -437,6 +438,8 @@ fn read_session_file_data_with_context(
                 ));
                 return;
             }
+            // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` also gives an assistant message without `usage` zero usage when it loads a session, so a fork copies it as a zero-token record. Reading the original as the same zero record keeps the copied history aligned.
+            None if call.omp_fills_usage => &missing_usage,
             None => return,
         };
         let raw_model = call.model;
@@ -625,6 +628,7 @@ fn usage_carrier(record_type: Option<&str>, role: Option<&str>) -> Option<UsageC
 struct PiCall<'a> {
     model: Option<&'a str>,
     usage: Option<&'a PiUsageField>,
+    omp_fills_usage: bool,
 }
 
 fn pi_call_usage(record: &PiLine) -> Option<PiCall<'_>> {
@@ -638,11 +642,13 @@ fn pi_call_usage(record: &PiLine) -> Option<PiCall<'_>> {
             Some(PiCall {
                 model: message.model.as_deref(),
                 usage: message.usage.as_ref(),
+                omp_fills_usage: role == Some("assistant"),
             })
         }
         UsageCarrier::Entry => Some(PiCall {
             model: record.model.as_deref(),
             usage: record.usage.as_ref(),
+            omp_fills_usage: false,
         }),
     }
 }
