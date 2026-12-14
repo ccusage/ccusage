@@ -34,7 +34,7 @@ struct TokenUsageRawJson {
     input_tokens: u64,
     output_tokens: u64,
     #[serde(default)]
-    cache_creation_input_tokens: u64,
+    cache_creation_input_tokens: Option<u64>,
     #[serde(default)]
     cache_read_input_tokens: u64,
     speed: Option<WireSpeed>,
@@ -62,27 +62,36 @@ impl From<TokenUsageRawJson> for IteratedTokenUsage {
 
 impl From<TokenUsageRawJson> for TokenUsageRaw {
     fn from(json: TokenUsageRawJson) -> Self {
+        // NOTE(2026-11-16, #2085): In Claude Code advisor turns, the top-level `cache_creation` split covers the first `message` iteration while the total covers them all. Sum the per-message splits when complete.
+        let split = json
+            .iterations
+            .0
+            .message_cache_creation
+            .or(json.cache_creation);
+        let total = json
+            .cache_creation_input_tokens
+            .or_else(|| {
+                split.map(|split| {
+                    split
+                        .ephemeral_5m_input_tokens
+                        .saturating_add(split.ephemeral_1h_input_tokens)
+                })
+            })
+            .unwrap_or_default();
         Self {
             input_tokens: json.input_tokens,
             output_tokens: json.output_tokens,
-            cache_creation_input_tokens: json.cache_creation_input_tokens,
+            cache_creation_input_tokens: total,
             cache_read_input_tokens: json.cache_read_input_tokens,
             speed: json.speed.map(|speed| match speed {
                 WireSpeed::Standard => Speed::Standard,
                 WireSpeed::Fast => Speed::Fast,
             }),
-            // NOTE(2026-11-16, #2085): In Claude Code advisor turns, the top-level `cache_creation` split covers the first `message` iteration while the total covers them all. Sum the per-message splits when complete.
-            cache_creation: json
-                .iterations
-                .0
-                .message_cache_creation
-                .or(json.cache_creation)
-                .map(|split| {
-                    CacheCreationRaw::from_splits(
-                        split.ephemeral_5m_input_tokens,
-                        split.ephemeral_1h_input_tokens,
-                    )
-                }),
+            // NOTE(2026-12-14, Claude Code 2.1.321, #2672): Auto-compact copies the last assistant record into the continued transcript with the top-level counters zeroed but the original split and iterations kept. The total is the count; the split only says how much of it used the 1-hour TTL.
+            cache_creation: split.map(|split| {
+                let one_hour = split.ephemeral_1h_input_tokens.min(total);
+                CacheCreationRaw::from_splits(total - one_hour, one_hour)
+            }),
         }
     }
 }
@@ -307,7 +316,42 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(usage.usage.cache_creation_token_count(), 11142);
+        assert_eq!(usage.usage.cache_creation_token_count(), 12323);
+        assert_eq!(
+            usage
+                .usage
+                .cache_creation
+                .map(|split| split.one_hour_tokens()),
+            Some(11142)
+        );
+    }
+
+    #[test]
+    fn a_split_never_counts_more_cache_writes_than_the_top_level_total() {
+        for (line, total, one_hour) in [
+            (
+                r#"{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":7765},"iterations":[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":7765}}]}"#,
+                0,
+                0,
+            ),
+            (
+                r#"{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":40,"cache_creation":{"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":50}}"#,
+                40,
+                40,
+            ),
+        ] {
+            let usage = serde_json::from_str::<IteratedTokenUsage>(line).unwrap();
+
+            assert_eq!(usage.usage.cache_creation_token_count(), total, "{line}");
+            assert_eq!(
+                usage
+                    .usage
+                    .cache_creation
+                    .map(|split| split.one_hour_tokens()),
+                Some(one_hour),
+                "{line}"
+            );
+        }
     }
 
     #[test]
@@ -326,7 +370,14 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(usage.usage.cache_creation_token_count(), 11142);
+        assert_eq!(usage.usage.cache_creation_token_count(), 12323);
+        assert_eq!(
+            usage
+                .usage
+                .cache_creation
+                .map(|split| split.one_hour_tokens()),
+            Some(11142)
+        );
     }
 
     #[test]

@@ -59,7 +59,7 @@ cost = inputTokens         × input price
      + cacheReadTokens     × cache read price
 ```
 
-When a record includes a cache-write duration split, the calculation uses its 5-minute and 1-hour counts. Otherwise, all `cache_creation_input_tokens` use the standard cache creation rate.
+`cache_creation_input_tokens` is the number of cache-write tokens. When a record includes a cache-write duration split, its 1-hour count, capped at that number, uses the one-hour rate and the rest use the standard cache creation rate. Otherwise, all `cache_creation_input_tokens` use the standard cache creation rate.
 
 Explicit reasoning tokens are priced at the output rate. When the source includes reasoning in its output count, that count already covers the reasoning tokens. An unexplained difference between the recorded total and its token components contributes to the reported usage total only.
 
