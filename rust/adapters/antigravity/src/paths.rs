@@ -26,12 +26,14 @@ enum Base {
     T3CodeHome,
 }
 
-const DEFAULT_LAYOUTS: [(Base, &str); 10] = [
+const DEFAULT_LAYOUTS: [(Base, &str); 11] = [
     (Base::Home, ".gemini/antigravity"),
     (Base::Home, ".gemini/antigravity-cli"),
     (Base::Home, ".gemini/antigravity-ide"),
     (Base::Home, ".gemini/antigravity-backup"),
     (Base::Home, ".gemini/antigravity-acp"),
+    // NOTE(2026-12-14, #2727): T3 Code reads ~/.config/antigravity whatever XDG_CONFIG_HOME says. A set XDG_CONFIG_HOME therefore adds its antigravity root instead of replacing this one.
+    (Base::Home, ".config/antigravity"),
     (Base::ConfigHome, "antigravity"),
     (Base::OrcaData, "agy-sessions/*"),
     // NOTE(2026-12-14, #2721): Orca on Windows keeps Antigravity slots under ~/.gemini/sessions when its user data is on another drive than ~/.gemini. Its antigravitySessionSlotRoots reads both parents, so slots here would otherwise be missed.
@@ -349,15 +351,18 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_config_root_follows_xdg_config_home() {
+    fn antigravity_config_root_reads_xdg_config_home_and_home_config() {
         let fixture = fs_fixture!({
             "xdg/antigravity/conversations/xdg.db": "",
-            ".config/antigravity/conversations/ignored.db": "",
+            ".config/antigravity/conversations/home.db": "",
         });
         default_environment(&fixture, [("XDG_CONFIG_HOME", fixture.path("xdg"))]).run(|| {
             assert_eq!(
                 conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
-                vec![fixture.path("xdg/antigravity/conversations/xdg.db")]
+                vec![
+                    fixture.path(".config/antigravity/conversations/home.db"),
+                    fixture.path("xdg/antigravity/conversations/xdg.db"),
+                ]
             );
         })
     }

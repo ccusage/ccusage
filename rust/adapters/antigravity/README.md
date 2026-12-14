@@ -13,7 +13,8 @@ The adapter reads `.db` files below these default roots:
 - `~/.gemini/antigravity-ide/conversations/`
 - `~/.gemini/antigravity-backup/conversations/`
 - `~/.gemini/antigravity-acp/conversations/`
-- `${XDG_CONFIG_HOME:-~/.config}/antigravity/conversations/`
+- `~/.config/antigravity/conversations/`, plus
+  `$XDG_CONFIG_HOME/antigravity/conversations/` when `XDG_CONFIG_HOME` is set
 
 ccusage also scans the Antigravity conversation directories that other apps
 keep for each agent they run, where `*` matches every subdirectory:
