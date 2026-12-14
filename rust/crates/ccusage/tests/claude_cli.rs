@@ -1959,6 +1959,51 @@ fn a_compaction_copy_beside_its_original_counts_the_advisor_usage_once() {
     }
 }
 
+#[test]
+fn compaction_copies_render_every_report_table() {
+    for (case, files) in [
+        (
+            "alone",
+            &[
+                ("projects/p/a-continued.jsonl", COMPACTION_COPY),
+                ("projects/p/b-continued.jsonl", ADVISOR_COMPACTION_COPY),
+            ][..],
+        ),
+        (
+            "beside_originals",
+            &[
+                ("projects/p/a-continued.jsonl", COMPACTION_COPY),
+                ("projects/p/b-original.jsonl", COMPACTED_ORIGINAL),
+                ("projects/p/c-continued.jsonl", ADVISOR_COMPACTION_COPY),
+                ("projects/p/d-original.jsonl", ADVISOR_COMPACTED_ORIGINAL),
+            ][..],
+        ),
+    ] {
+        let fixture = Fixture::new();
+        for (path, contents) in files {
+            fixture.write_file(path, contents);
+        }
+        for report in ["daily", "weekly", "monthly", "session", "blocks"] {
+            let mut command = claude_command(&fixture);
+            command.env("COLUMNS", "200");
+            let table = run_command(
+                command,
+                &[
+                    "claude",
+                    report,
+                    "--offline",
+                    "--mode",
+                    "calculate",
+                    "--timezone",
+                    "UTC",
+                ],
+                None,
+            );
+            insta::assert_snapshot!(format!("compaction_copies_{case}_{report}_table"), table);
+        }
+    }
+}
+
 fn run_with_user_config(fixture: &Fixture, claude_config_dir: Option<&str>) -> serde_json::Value {
     let mut command = support::hermetic_command(fixture.root());
     command.args(["claude", "daily", "--offline", "--mode", "display"]);
