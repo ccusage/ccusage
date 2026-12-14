@@ -80,8 +80,15 @@ databases still contribute usage.
   Gemini 3.8 Flash High is reported as `gemini-3.8-flash-high`.
 - **Costs** - `calculate` and `auto` use the pricing catalog when a
   matching model is available. Effort variants use their base model's pricing
-  when the catalog does not list a separate variant. Use `--offline` to avoid a
-  pricing refresh.
+  when the catalog does not list a separate variant. A `-thinking` ID that the
+  catalog does not list uses its base model's rate. For families that bill
+  thinking at the base rate, such as Gemini and Claude, that is a regular
+  match; for any other family the base rate is an
+  [estimate](/guide/json-output#estimated-prices).
+  `gemini-4-hydrogen-tiered-high` and `gemini-4-hydrogen-tiered-xhigh`, which
+  no provider prices, use the `gemini-4-hydrogen` rate and are also marked as
+  estimates; any other `tiered` ID reports missing pricing unless the catalog
+  lists it. Use `--offline` to avoid a pricing refresh.
 
 Continuation rows without a model inherit the most recently observed model in the same database. Reports include recorded retry usage and match duplicates by response ID, provider-assigned message ID, or message ID.
 

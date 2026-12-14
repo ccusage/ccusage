@@ -160,10 +160,7 @@ pub(super) fn price_antigravity(
     } else {
         MatchKind::Fuzzy
     };
-    // NOTE(2026-11-20, #2236): The resolver treats `-thinking` as price-neutral only for the families in `FAMILY_PRICE_NEUTRAL_SUFFIX_WORDS` (`ccusage-core`). A `gpt-…` or passed-through id keeps the suffix, so its base id needs a fallback. The stripped base is therefore tried only after every candidate that names the full id.
-    let thinking_base = model
-        .strip_suffix("-thinking")
-        .into_iter()
+    let fallback_bases = fallback_base_ids(model)
         .flat_map(|base| model_candidates(base, provider))
         .map(|name| (name, MatchKind::Fallback));
     let candidates: Vec<_> = model_candidates(model, provider)
@@ -173,7 +170,7 @@ pub(super) fn price_antigravity(
             let extra = (exact && alias != name).then_some((alias, MatchKind::Exact));
             std::iter::once((name, kind)).chain(extra)
         })
-        .chain(thinking_base)
+        .chain(fallback_bases)
         .collect();
     let candidates: Vec<_> = logged_model
         .map(|name| (name, MatchKind::Exact))
@@ -200,6 +197,18 @@ pub(super) fn price_antigravity(
             .then(|| ccusage_core::model_aliases::resolve_model_name(model).into_owned()),
         priced.estimated,
     )
+}
+
+fn fallback_base_ids(model: &str) -> impl Iterator<Item = &str> {
+    // NOTE(2026-11-20, #2236): The resolver treats `-thinking` as price-neutral only for the families in `FAMILY_PRICE_NEUTRAL_SUFFIX_WORDS` (`ccusage-core`). A `gpt-…` or passed-through id keeps the suffix, so its base id needs a fallback.
+    let thinking = model.strip_suffix("-thinking");
+    // NOTE(2026-12-14, #2680): Antigravity logs exactly `gemini-4-hydrogen-tiered-high` and `gemini-4-hydrogen-tiered-xhigh`, and no provider or catalogue prices a `tiered` id. The base model's rate is only an estimate, so it covers just these two ids; any other tiered id, including one ending in a price-neutral word such as `latest`, reports missing pricing.
+    let tiered = matches!(
+        model,
+        "gemini-4-hydrogen-tiered-high" | "gemini-4-hydrogen-tiered-xhigh"
+    )
+    .then_some("gemini-4-hydrogen");
+    thinking.into_iter().chain(tiered)
 }
 
 const GEMINI_FLASH_EFFORT_FAMILIES: [&str; 3] =

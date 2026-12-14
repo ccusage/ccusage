@@ -370,18 +370,25 @@ impl PricingMap {
             let live = std::cell::Cell::new(Some(live));
             let models_dev = &|| live.take().and_then(|load| load());
             let hit = self.search_request(reported, candidates, lookup, models_dev)?;
-            if matches!(lookup, Lookup::Pricing)
+            let free_on_paid_host = matches!(lookup, Lookup::Pricing)
                 && self.is_free_vendor_row(hit.row)
-                && names_foreign_host(reported, candidates)
-            {
-                return self
-                    .search_request(reported, candidates, Lookup::Paid, models_dev)
-                    .map(|paid| RequestHit {
-                        row: paid.row.as_estimate(),
-                        ..paid
-                    });
-            }
-            Some(hit)
+                && names_foreign_host(reported, candidates);
+            let hit = if free_on_paid_host {
+                self.search_request(reported, candidates, Lookup::Paid, models_dev)?
+            } else {
+                hit
+            };
+            let fallback = hit
+                .candidate
+                .is_some_and(|index| candidates[index].1 == MatchKind::Fallback);
+            Some(if free_on_paid_host || fallback {
+                RequestHit {
+                    row: hit.row.as_estimate(),
+                    ..hit
+                }
+            } else {
+                hit
+            })
         };
         let hit = match lookup {
             Lookup::Pricing | Lookup::DirectPricing => self
