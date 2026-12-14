@@ -1815,3 +1815,49 @@ fn skips_a_pi_fork_of_a_branch_the_parent_has_since_left() {
         }
     }
 }
+
+#[test]
+fn counts_identical_usage_entries_written_in_the_same_millisecond() {
+    let fixture = Fixture::new();
+    let timestamp = "2026-01-02T10:00:00.000Z";
+    fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            session_line("root", "2026-01-01T00:00:00.000Z", None),
+            linked_usage_line("a", None, "2026-01-02T09:00:00.000Z", 100),
+            linked_side_usage_line(SideUsage::PiUsageEntry, "w1", "a", timestamp, 50, 0.01),
+            linked_side_usage_line(SideUsage::PiUsageEntry, "w2", "w1", timestamp, 50, 0.01),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("root", 50), ("root", 50), ("root", 100)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn collapses_identical_usage_without_entry_ids() {
+    let fixture = Fixture::new();
+    let timestamp = "2026-01-02T10:00:00.000Z";
+    fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            usage_line(timestamp, 50, 5, 0, 0),
+            usage_line(timestamp, 50, 5, 0, 0),
+        ]
+        .join("\n"),
+    );
+
+    let entries = load_default(&SharedArgs::default(), fixture.path("sessions"), None);
+
+    assert_eq!(sessions_and_inputs(&entries), [("root", 50)]);
+}

@@ -189,6 +189,7 @@ enum PiReplayUsagePath {
 pub(crate) struct PiLoadedEntry {
     pub(crate) entry: LoadedEntry,
     source_timestamp: String,
+    source_entry_id: Option<String>,
 }
 
 impl std::ops::Deref for PiLoadedEntry {
@@ -457,6 +458,7 @@ fn read_session_file_data_with_context(
         let model = identity.map(AgentModel::into_display);
         entries.push(PiLoadedEntry {
             source_timestamp: timestamp_text,
+            source_entry_id: record.id,
             entry: LoadedEntry {
                 date: date_at(timestamp, tz),
                 timestamp,
@@ -613,6 +615,7 @@ pub(crate) struct PiEntryId {
     model: Option<String>,
     tokens: [u64; 5],
     cost_bits: u64,
+    source_entry_id: Option<String>,
 }
 
 pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
@@ -635,6 +638,7 @@ pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
             remainder,
         ],
         cost_bits: entry.cost.to_bits(),
+        source_entry_id: entry.source_entry_id.clone(),
     }
 }
 
