@@ -54,20 +54,22 @@ first directory beneath the store root; files directly in the root have project
 
 Forked session files may replay the usage history of their parent. pi copies
 the path to any entry into a fork and omp copies the whole parent file; both
-keep the copied entry IDs. When the parent and the child both carry entry IDs,
-each child record is looked up in the parent by its ID, so abandoned sibling and
+keep the copied entry IDs. When the child shares entry IDs with the parent, each
+child record is looked up in the parent by its ID, so abandoned sibling and
 disconnected-root branches stay counted in the parent, and a new child record
 never matches an uncopied parent record with the same usage. Version 1 pi
-sessions have no entry IDs, so their records are compared with the parent's in
-physical JSONL order. Only parent records at or before the child fork timestamp
-count as originals. Matching covers every usage record, including zero-token
-records the report leaves out, because a `/tan` clone that zeroes the cost of
-such a record leaves it in only one of the two reports. omp completes the usage
-of assistant messages when it writes a fork: a message without `usage` gets zero
-usage, and a missing or null `cost.total` becomes the sum of the cost
-components. Matching reads assistant messages on both sides the same way, while
-reports keep the recorded values. The loader removes only a leading prefix of
-copies, and only when the parent file was discovered in the same store. A `parentSession`
+sessions have no entry IDs, and omp gives a version 1 parent and its fork
+different random IDs, so when no child record's ID names a parent record, the
+records are compared with the parent's in physical JSONL order. Only parent
+records at or before the child fork timestamp count as originals. Matching
+covers every usage record, including zero-token records the report leaves out,
+because a `/tan` clone that zeroes the cost of such a record leaves it in only
+one of the two reports. omp completes the usage of assistant messages when it
+writes a fork: a message without `usage` gets zero usage, and a missing or null
+`cost.total` becomes the sum of the cost components. Matching reads assistant
+messages on both sides the same way, while reports keep the recorded values.
+The loader removes only a leading prefix of copies, and only when the parent
+file was discovered in the same store. A `parentSession`
 value that matches no discovered file and holds no directory component resolves
 to the session header with that `id`, which is how omp names a fork's parent; a
 fixed-width `title` line before the session header does not hide the header.

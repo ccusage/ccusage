@@ -27,6 +27,20 @@ pub(super) fn copied_by_entry_id(
         .iter()
         .filter_map(|usage| Some((usage.entry_id.as_deref()?, usage)))
         .collect::<HashMap<_, _>>();
+    // NOTE(2026-12-14, omp 19.4.1, #2728): omp gives a version 1 session random entry IDs both when it forks it and when it resumes and saves the original, so the two files share no ID. Their copies then line up only by file order, as in sessions without IDs.
+    if !child_usage.iter().any(|child| {
+        child
+            .entry_id
+            .as_deref()
+            .is_some_and(|id| parent_by_id.contains_key(id))
+    }) {
+        return copied_by_position(
+            child_usage,
+            child_inherited_usage,
+            parent_usage,
+            fork_timestamp,
+        );
+    }
     copied_prefix(
         child_usage,
         child_inherited_usage,

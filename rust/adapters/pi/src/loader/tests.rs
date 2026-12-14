@@ -2181,3 +2181,52 @@ fn skips_omp_fork_copies_after_an_assistant_message_without_usage() {
         );
     }
 }
+
+#[test]
+fn skips_fork_copies_whose_entry_ids_were_assigned_apart_from_the_parent() {
+    let fixture = Fixture::new();
+    let history = |first: &str, second: &str| {
+        [
+            linked_usage_line(first, None, "2026-01-02T10:00:00.000Z", 1000),
+            linked_usage_line(second, Some(first), "2026-01-02T11:00:00.000Z", 2000),
+        ]
+    };
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [session_line("root", "2026-01-01T00:00:00.000Z", None)]
+            .into_iter()
+            .chain(history("p1", "p2"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [session_line(
+            "child",
+            "2026-01-03T00:00:00.000Z",
+            Some(&parent),
+        )]
+        .into_iter()
+        .chain(history("c1", "c2"))
+        .chain([linked_usage_line(
+            "c3",
+            Some("c2"),
+            "2026-01-03T01:00:00.000Z",
+            500,
+        )])
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("child", 500), ("root", 1000), ("root", 2000)],
+            "mode={mode:?}"
+        );
+    }
+}
