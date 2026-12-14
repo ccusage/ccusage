@@ -60,9 +60,10 @@ databases still contribute usage.
 - **Costs** - `calculate` and `auto` use the pricing catalog when a
   matching model is available. Effort variants use their base model's pricing
   when the catalog does not list a separate variant. A `-thinking` ID that the
-  catalog does not list, and a Gemini 4 Hydrogen `tiered` ID such as
-  `gemini-4-hydrogen-tiered-high`, which no provider prices, use their base
-  model's rate (`gemini-4-hydrogen`) and are marked as
+  catalog does not list uses its base model's rate. So do
+  `gemini-4-hydrogen-tiered-high` and `gemini-4-hydrogen-tiered-xhigh`, which
+  no provider prices, at the `gemini-4-hydrogen` rate; any other `tiered` ID
+  reports missing pricing. Both are marked as
   [estimates](/guide/json-output#estimated-prices). Use `--offline` to avoid a
   pricing refresh.
 

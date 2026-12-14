@@ -418,24 +418,30 @@ fn gemini_4_hydrogen_tiered_ids_price_at_the_base_rate_as_an_estimate() {
 }
 
 #[test]
-fn a_tiered_id_without_a_known_effort_level_stays_unpriced() {
+fn a_tiered_id_antigravity_was_not_seen_logging_stays_unpriced() {
     ccusage_test_support::install_pricing_snapshots();
     let pricing = ccusage_core::PricingMap::load_embedded();
-    let (cost, missing, estimated) = price_antigravity(
+    for model in [
         "gemini-4-hydrogen-tiered-turbo",
-        None,
-        Some(API_PROVIDER_GOOGLE_GEMINI),
-        TokenUsageRaw {
-            input_tokens: 1_000_000,
-            ..TokenUsageRaw::default()
-        },
-        TimestampMs::UNIX_EPOCH,
-        ccusage_core::cost::PriceTable::Calculate(&pricing),
-    );
+        "gemini-4-hydrogen-tiered-latest",
+        "gemini-4-neon-tiered-high",
+    ] {
+        let (cost, missing, estimated) = price_antigravity(
+            model,
+            None,
+            Some(API_PROVIDER_GOOGLE_GEMINI),
+            TokenUsageRaw {
+                input_tokens: 1_000_000,
+                ..TokenUsageRaw::default()
+            },
+            TimestampMs::UNIX_EPOCH,
+            ccusage_core::cost::PriceTable::Calculate(&pricing),
+        );
 
-    assert_eq!(cost, 0.0);
-    assert_eq!(missing.as_deref(), Some("gemini-4-hydrogen-tiered-turbo"));
-    assert!(!estimated);
+        assert_eq!(cost, 0.0, "{model}");
+        assert_eq!(missing.as_deref(), Some(model));
+        assert!(!estimated, "{model}");
+    }
 }
 
 #[test]

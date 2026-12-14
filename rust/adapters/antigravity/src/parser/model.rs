@@ -161,7 +161,7 @@ pub(super) fn price_antigravity(
         MatchKind::Fuzzy
     };
     let fallback_bases = fallback_base_ids(model)
-        .flat_map(|base| model_candidates(&base, provider))
+        .flat_map(|base| model_candidates(base, provider))
         .map(|name| (name, MatchKind::Fallback));
     let candidates: Vec<_> = model_candidates(model, provider)
         .into_iter()
@@ -199,13 +199,15 @@ pub(super) fn price_antigravity(
     )
 }
 
-fn fallback_base_ids(model: &str) -> impl Iterator<Item = String> {
+fn fallback_base_ids(model: &str) -> impl Iterator<Item = &str> {
     // NOTE(2026-11-20, #2236): The resolver treats `-thinking` as price-neutral only for the families in `FAMILY_PRICE_NEUTRAL_SUFFIX_WORDS` (`ccusage-core`). A `gpt-…` or passed-through id keeps the suffix, so its base id needs a fallback.
-    let thinking = model.strip_suffix("-thinking").map(str::to_owned);
-    // NOTE(2026-12-14, #2680): Antigravity logs `gemini-4-hydrogen-tiered-high` and `-tiered-xhigh`, and no provider or catalogue prices a `tiered` id. The base model's rate is only an estimate. Dropping the word leaves the effort level for the resolver, which treats known levels as price-neutral.
-    let tiered = model
-        .split_once("-tiered-")
-        .map(|(base, effort)| format!("{base}-{effort}"));
+    let thinking = model.strip_suffix("-thinking");
+    // NOTE(2026-12-14, #2680): Antigravity logs exactly `gemini-4-hydrogen-tiered-high` and `gemini-4-hydrogen-tiered-xhigh`, and no provider or catalogue prices a `tiered` id. The base model's rate is only an estimate, so it covers just these two ids; any other tiered id, including one ending in a price-neutral word such as `latest`, reports missing pricing.
+    let tiered = matches!(
+        model,
+        "gemini-4-hydrogen-tiered-high" | "gemini-4-hydrogen-tiered-xhigh"
+    )
+    .then_some("gemini-4-hydrogen");
     thinking.into_iter().chain(tiered)
 }
 
