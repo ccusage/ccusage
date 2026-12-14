@@ -3,7 +3,10 @@ use std::sync::LazyLock;
 use ccusage_core::{TokenUsageRaw, fast::LinePrefilter};
 use serde::Deserialize;
 
-use super::usage_wire::{GuardedUsage, IteratedTokenUsage, Rejection, deserialize_usage_line};
+use super::usage_wire::{
+    GuardedUsage, IteratedTokenUsage, Rejection, cache_creation_split_reports_usage,
+    deserialize_usage_line,
+};
 
 #[derive(Debug, Deserialize)]
 struct UsageIterationsEnvelope {
@@ -110,29 +113,22 @@ fn advisor_usages_from_envelope(
 }
 
 fn message_reports_usage(iteration: &serde_json::Value) -> bool {
-    let reports = |object: &serde_json::Value, keys: &[&str]| {
-        keys.iter().any(|key| {
-            object
+    iteration.get("type").and_then(serde_json::Value::as_str) == Some("message")
+        && ([
+            "input_tokens",
+            "output_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ]
+        .iter()
+        .any(|key| {
+            iteration
                 .get(key)
                 .and_then(serde_json::Value::as_u64)
                 .is_some_and(|tokens| tokens > 0)
-        })
-    };
-    iteration.get("type").and_then(serde_json::Value::as_str) == Some("message")
-        && (reports(
-            iteration,
-            &[
-                "input_tokens",
-                "output_tokens",
-                "cache_creation_input_tokens",
-                "cache_read_input_tokens",
-            ],
-        ) || iteration.get("cache_creation").is_some_and(|split| {
-            reports(
-                split,
-                &["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"],
-            )
-        }))
+        }) || iteration
+            .get("cache_creation")
+            .is_some_and(cache_creation_split_reports_usage))
 }
 
 #[derive(Debug, Clone, Copy)]

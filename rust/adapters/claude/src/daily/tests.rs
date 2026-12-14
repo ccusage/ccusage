@@ -291,6 +291,10 @@ fn counts_advisor_usage_unless_zeroed_counters_contradict_the_message_iterations
             500,
         ),
         (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":7,"ephemeral_1h_input_tokens":null}},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            500,
+        ),
+        (
             r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
             500,
         ),

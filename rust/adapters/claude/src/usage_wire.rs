@@ -12,6 +12,7 @@ use serde::{
 
 mod iterations;
 
+pub(crate) use iterations::cache_creation_split_reports_usage;
 use iterations::{Iterations, Lenient};
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
