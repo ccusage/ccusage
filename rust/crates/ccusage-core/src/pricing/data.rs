@@ -213,8 +213,8 @@ pub(super) static FAMILY_PRICE_NEUTRAL_SUFFIX_WORDS: &[(&str, &[&str])] = &[
     ("claude-", &["thinking"]),
     // NOTE(2026-11-20): Google lists one output price including thinking tokens per Gemini model at https://ai.google.dev/gemini-api/docs/pricing. A thinking id bills at its model's rates.
     ("gemini-", &["thinking"]),
-    // NOTE(2026-12-14, #2680): Google lists one Standard rate for Gemini 4 Hydrogen and no tiered model at https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen. Antigravity logs `gemini-4-hydrogen-tiered-<effort>` ids for it, so a tiered id bills at the model's rates.
-    ("gemini-4-hydrogen", &["tiered"]),
+    // NOTE(2026-12-14, #2680): Google lists one Standard rate and no tiered model for each Gemini 4 model at https://ai.google.dev/gemini-api/docs/pricing, and Antigravity logs `gemini-4-hydrogen-tiered-<effort>` ids. A tiered id bills at its model's rates. Some earlier Gemini models, such as 2.5 Pro, charge by prompt-size tier, so the word stays a model word before Gemini 4.
+    ("gemini-4-", &["tiered"]),
     // NOTE(2026-11-20): DeepSeek lists one price for both thinking and non-thinking modes at https://api-docs.deepseek.com/quick_start/pricing. A thinking id bills at its model's rates.
     ("deepseek-", &["thinking"]),
     // NOTE(2026-11-20): Z.ai turns thinking on per request at https://docs.z.ai/guides/capabilities/thinking-mode and lists one output price per GLM model at https://docs.z.ai/guides/overview/pricing. A thinking id bills at its model's rates.
