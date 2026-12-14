@@ -33,8 +33,8 @@ Bash sets a different `HOME`. A `T3CODE_HOME` of `~`, or one starting with
 `~/` or `~\`, is resolved against the same directory, as T3 Code does.
 
 A conversation directory reached through several roots, for example through a
-symbolic link, is read once. Setting `ANTIGRAVITY_DATA_DIR` replaces all of
-these default roots.
+symbolic link, is read once. A non-empty `ANTIGRAVITY_DATA_DIR` replaces all
+of these default roots.
 
 `ANTIGRAVITY_DATA_DIR` accepts one or more comma-separated data roots. Each
 root may contain a `conversations/` child or be the conversation directory
