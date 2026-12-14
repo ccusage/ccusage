@@ -90,17 +90,17 @@ exit: 0
       "cacheCreationTokens": 400,
       "cacheReadTokens": 15000,
       "firstActivity": "2025-12-30T10:00:00.000Z",
-      "inputTokens": 2990,
-      "lastActivity": "2026-01-02T09:00:05.000Z",
+      "inputTokens": 3140,
+      "lastActivity": "2026-01-02T09:00:08.000Z",
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.9,
-          "inputTokens": 120,
+          "cost": 0.903,
+          "inputTokens": 180,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 30,
-          "storedCost": 0.9
+          "outputTokens": 36,
+          "storedCost": 0.903
         },
         {
           "cacheCreationTokens": 0,
@@ -146,11 +146,11 @@ exit: 0
         "[pi] gpt-5",
         "[pi] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 757,
+      "outputTokens": 772,
       "projectPath": "--Users-dev-alpha--",
       "sessionId": "sess-alpha-main",
-      "totalCost": 1.4740000000000002,
-      "totalTokens": 19147
+      "totalCost": 1.48,
+      "totalTokens": 19312
     },
     {
       "cacheCreationTokens": 40,
@@ -904,10 +904,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 15642,
-    "outputTokens": 3608,
-    "totalCost": 9.117834349999999,
-    "totalTokens": 66684,
+    "inputTokens": 15792,
+    "outputTokens": 3623,
+    "totalCost": 9.12383435,
+    "totalTokens": 66849,
     "unpricedModels": [
       "[pi] pi-mystery-1",
       "[pi] pi-mystery-2"

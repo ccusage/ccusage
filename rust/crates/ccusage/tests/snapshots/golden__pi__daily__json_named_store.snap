@@ -255,7 +255,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 0,
       "cacheReadTokens": 6000,
-      "inputTokens": 3790,
+      "inputTokens": 3940,
       "metadata": {
         "agents": [
           "omp",
@@ -292,19 +292,19 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.00225,
-          "inputTokens": 100,
-          "modelName": "[omp] claude-opus-4-20250514",
-          "outputTokens": 10
+          "cost": 0.003,
+          "inputTokens": 2060,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 506,
+          "storedCost": 0.003
         },
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 2000,
-          "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 500,
-          "storedCost": 0.0
+          "cost": 0.00225,
+          "inputTokens": 100,
+          "modelName": "[omp] claude-opus-4-20250514",
+          "outputTokens": 10
         }
       ],
       "modelsUsed": [
@@ -314,19 +314,19 @@ exit: 0
         "[pi] claude-sonnet-4-20250514",
         "[pi] gpt-5"
       ],
-      "outputTokens": 980,
+      "outputTokens": 995,
       "period": "2026-01-02",
-      "totalCost": 0.5109075,
-      "totalTokens": 10770
+      "totalCost": 0.5169075,
+      "totalTokens": 10935
     }
   ],
   "totals": {
     "cacheCreationTokens": 2285,
     "cacheReadTokens": 44949,
-    "inputTokens": 17197,
-    "outputTokens": 3759,
-    "totalCost": 9.62682685,
-    "totalTokens": 68940,
+    "inputTokens": 17347,
+    "outputTokens": 3774,
+    "totalCost": 9.63282685,
+    "totalTokens": 69105,
     "unpricedModels": [
       "[omp] pi-mystery-1",
       "[pi] pi-mystery-1",

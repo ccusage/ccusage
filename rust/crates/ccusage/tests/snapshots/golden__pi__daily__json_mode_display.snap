@@ -170,7 +170,7 @@ exit: 0
       "cacheCreationTokens": 0,
       "cacheReadTokens": 6000,
       "date": "2026-01-02",
-      "inputTokens": 3690,
+      "inputTokens": 3840,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -191,10 +191,10 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 2000,
+          "cost": 0.003,
+          "inputTokens": 2060,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 500
+          "outputTokens": 506
         },
         {
           "cacheCreationTokens": 0,
@@ -208,21 +208,21 @@ exit: 0
       "modelsUsed": [
         "[pi] gpt-5",
         "[pi] claude-haiku-4-5-20251001",
-        "[pi] claude-sonnet-4-20250514",
-        "[pi] claude-opus-4-20250514"
+        "[pi] claude-opus-4-20250514",
+        "[pi] claude-sonnet-4-20250514"
       ],
-      "outputTokens": 970,
-      "totalCost": -0.746,
-      "totalTokens": 10660
+      "outputTokens": 985,
+      "totalCost": -0.74,
+      "totalTokens": 10825
     }
   ],
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 14637,
-    "outputTokens": 3503,
-    "totalCost": 7.848999999999999,
-    "totalTokens": 65574
+    "inputTokens": 14787,
+    "outputTokens": 3518,
+    "totalCost": 7.8549999999999995,
+    "totalTokens": 65739
   }
 }
 

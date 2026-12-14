@@ -571,7 +571,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 4540,
       "cacheReadTokens": 1011008,
-      "inputTokens": 1131623,
+      "inputTokens": 1131773,
       "metadata": {
         "agents": [
           "amp",
@@ -649,10 +649,10 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 1000,
-          "cost": 0.07425000000000001,
-          "inputTokens": 2100,
+          "cost": 0.0756,
+          "inputTokens": 2160,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 550
+          "outputTokens": 556
         },
         {
           "cacheCreationTokens": 300,
@@ -1240,10 +1240,10 @@ exit: 0
         "unknown",
         "zcode-mystery-1"
       ],
-      "outputTokens": 23778,
+      "outputTokens": 23793,
       "period": "2026-01",
-      "totalCost": 3.1738732649999997,
-      "totalTokens": 2177760
+      "totalCost": 3.1752232649999996,
+      "totalTokens": 2177925
     },
     {
       "agent": "all",
@@ -1277,10 +1277,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17725,
     "cacheReadTokens": 1308270,
-    "inputTokens": 1261167,
-    "outputTokens": 54279,
-    "totalCost": 4.203744625,
-    "totalTokens": 2650915,
+    "inputTokens": 1261317,
+    "outputTokens": 54294,
+    "totalCost": 4.205094624999999,
+    "totalTokens": 2651080,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",

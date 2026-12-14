@@ -379,19 +379,16 @@ fn pi_tied_fork_keeps_the_first_path_in_both_read_modes() {
 }
 
 #[test]
-fn pi_model_usage_calls_count_in_every_report_and_store() {
+fn pi_side_calls_count_in_every_report_and_store() {
     let fixture = Fixture::new();
     let root = fixture.root();
-    let seeded = golden::pi::seed_model_usage(root);
-    let config = root.join(golden::pi::MODEL_USAGE_CONFIG);
+    let seeded = golden::pi::seed_side_usage(root);
+    let config = root.join(golden::pi::SIDE_USAGE_CONFIG);
     let config = config.to_string_lossy();
     for kind in ["daily", "weekly", "monthly", "session"] {
-        for (args, model) in [
-            (vec!["pi", kind], "[pi] claude-haiku-4-5-20251001"),
-            (
-                vec![kind, "--config", &config],
-                "[omp] claude-haiku-4-5-20251001",
-            ),
+        for (args, store) in [
+            (vec!["pi", kind], "pi"),
+            (vec![kind, "--config", &config], "omp"),
         ] {
             let mut case = Case::new(kind, "", &args);
             case.args
@@ -401,23 +398,41 @@ fn pi_model_usage_calls_count_in_every_report_and_store() {
             let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
             let totals = &report["totals"];
             let context = format!("{args:?}");
-            let total_tokens = if args[0] == "pi" { 1320 } else { 2640 };
+            let (total_tokens, total_cost) = if store == "pi" {
+                (2640, 0.96875)
+            } else {
+                (5280, 1.9375)
+            };
             assert_eq!(totals["totalTokens"], total_tokens, "{context}");
+            assert_eq!(totals["totalCost"], total_cost, "{context}");
             let rows = report[kind].as_array().or(report["sessions"].as_array());
-            let models = rows
+            let breakdowns = rows
                 .unwrap()
                 .iter()
                 .flat_map(|row| row["modelBreakdowns"].as_array().unwrap())
-                .filter(|breakdown| breakdown["modelName"] == model)
-                .map(|breakdown| {
-                    (
-                        breakdown["inputTokens"].clone(),
-                        breakdown["outputTokens"].clone(),
-                        breakdown["cost"].clone(),
-                    )
-                })
                 .collect::<Vec<_>>();
-            assert_eq!(models, [(200.into(), 20.into(), 0.25.into())], "{context}");
+            for (model, input, output, cost) in [
+                ("claude-haiku-4-5-20251001", 200, 20, 0.25),
+                ("gpt-5", 300, 30, 0.125),
+            ] {
+                let model = format!("[{store}] {model}");
+                let matched = breakdowns
+                    .iter()
+                    .filter(|breakdown| breakdown["modelName"] == model.as_str())
+                    .map(|breakdown| {
+                        (
+                            breakdown["inputTokens"].clone(),
+                            breakdown["outputTokens"].clone(),
+                            breakdown["cost"].clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    matched,
+                    [(input.into(), output.into(), cost.into())],
+                    "{context} {model}"
+                );
+            }
         }
     }
 }

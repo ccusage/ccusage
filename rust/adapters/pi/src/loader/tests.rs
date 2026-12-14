@@ -1569,37 +1569,91 @@ fn detects_subagent_artifact_path_segments() {
     )));
 }
 
-fn linked_model_usage_line(
+#[derive(Clone, Copy, Debug)]
+enum SideUsage {
+    OmpModelUsage,
+    PiUsageEntry,
+    ToolResult,
+    Compaction,
+    BranchSummary,
+}
+
+const SIDE_USAGE_CARRIERS: [SideUsage; 5] = [
+    SideUsage::OmpModelUsage,
+    SideUsage::PiUsageEntry,
+    SideUsage::ToolResult,
+    SideUsage::Compaction,
+    SideUsage::BranchSummary,
+];
+
+fn linked_side_usage_line(
+    carrier: SideUsage,
     id: &str,
     parent_id: &str,
     timestamp: &str,
     input: u64,
     display_cost: f64,
 ) -> String {
-    json!({
-        "type": "model_usage",
-        "id": id,
-        "parentId": parent_id,
-        "timestamp": timestamp,
-        "purpose": "title",
-        "role": "tiny",
-        "api": "openai-responses",
-        "provider": "openai",
-        "model": "gpt-5-mini",
-        "usage": {
-            "input": input,
-            "output": 5,
-            "cacheRead": 0,
-            "cacheWrite": 0,
-            "totalTokens": input + 5,
-            "cost": {"total": display_cost},
-        },
-        "stopReason": "stop",
-    })
-    .to_string()
+    let usage = json!({
+        "input": input,
+        "output": 5,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": input + 5,
+        "cost": {"total": display_cost},
+    });
+    let mut line = match carrier {
+        SideUsage::OmpModelUsage => json!({
+            "type": "model_usage",
+            "purpose": "title",
+            "role": "tiny",
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "gpt-5-mini",
+            "stopReason": "stop",
+        }),
+        SideUsage::PiUsageEntry => json!({
+            "type": "usage",
+            "kind": "cache_warm",
+            "provider": "openai",
+            "model": "gpt-5-mini",
+        }),
+        SideUsage::ToolResult => json!({
+            "type": "message",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call-1",
+                "toolName": "advisor",
+                "content": [],
+                "isError": false,
+            },
+        }),
+        SideUsage::Compaction => json!({
+            "type": "compaction",
+            "summary": "compacted",
+            "firstKeptEntryId": parent_id,
+            "tokensBefore": 1000,
+        }),
+        SideUsage::BranchSummary => json!({
+            "type": "branch_summary",
+            "fromId": parent_id,
+            "summary": "abandoned",
+        }),
+    };
+    line["id"] = json!(id);
+    line["parentId"] = json!(parent_id);
+    line["timestamp"] = json!(timestamp);
+    match carrier {
+        SideUsage::ToolResult => line["message"]["usage"] = usage,
+        SideUsage::OmpModelUsage
+        | SideUsage::PiUsageEntry
+        | SideUsage::Compaction
+        | SideUsage::BranchSummary => line["usage"] = usage,
+    }
+    line.to_string()
 }
 
-fn omp_parent_with_model_usage(cost: f64) -> [String; 5] {
+fn omp_parent_with_side_usage(carrier: SideUsage, cost: f64) -> [String; 5] {
     [
         omp_title_line(),
         omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
@@ -1611,79 +1665,81 @@ fn omp_parent_with_model_usage(cost: f64) -> [String; 5] {
             1000,
             Some(cost * 2.0),
         ),
-        linked_model_usage_line("m1", "u1", "2026-01-01T10:00:06.000Z", 50, cost),
+        linked_side_usage_line(carrier, "m1", "u1", "2026-01-01T10:00:06.000Z", 50, cost),
     ]
 }
 
 #[test]
-fn counts_model_usage_entries_beside_assistant_messages_and_skips_their_fork_copies() {
-    let fixture = Fixture::new();
-    let store = fixture.create_dir_all("store");
-    let parent = omp_parent_with_model_usage(0.25);
-    fixture.write_file(
-        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
-        parent.join("\n"),
-    );
-    fixture.write_file(
-        "store/--other--/2026-01-01T11-00-00-000Z_fork.jsonl",
-        [
-            omp_title_line(),
-            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
-            parent[2].clone(),
-            parent[3].clone(),
-            parent[4].clone(),
-            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
-            linked_model_usage_line("m2", "u2", "2026-01-01T11:00:02.000Z", 60, 0.125),
-            linked_usage_line_with_cost(
-                "b1",
-                Some("u2"),
-                "2026-01-01T11:00:05.000Z",
-                200,
-                Some(0.5),
-            ),
-        ]
-        .join("\n"),
-    );
-    let mut tan_header = omp_session_value("tan", "2026-01-01T12:00:00.000Z", Some("parent"));
-    tan_header["inheritedThroughEntryId"] = json!("m1");
-    let zeroed = omp_parent_with_model_usage(0.0);
-    fixture.write_file(
-        "store/--work--/2026-01-01T10-00-00-000Z_parent/tan.jsonl",
-        [
-            omp_title_line(),
-            tan_header.to_string(),
-            zeroed[2].clone(),
-            zeroed[3].clone(),
-            zeroed[4].clone(),
-            omp_user_line("u3", Some("m1"), "2026-01-01T12:00:01.000Z"),
-            linked_model_usage_line("m3", "u3", "2026-01-01T12:00:02.000Z", 70, 0.0625),
-        ]
-        .join("\n"),
-    );
+fn counts_side_usage_beside_assistant_messages_and_skips_its_fork_copies() {
+    for carrier in SIDE_USAGE_CARRIERS {
+        let fixture = Fixture::new();
+        let store = fixture.create_dir_all("store");
+        let parent = omp_parent_with_side_usage(carrier, 0.25);
+        fixture.write_file(
+            "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+            parent.join("\n"),
+        );
+        fixture.write_file(
+            "store/--other--/2026-01-01T11-00-00-000Z_fork.jsonl",
+            [
+                omp_title_line(),
+                omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+                parent[2].clone(),
+                parent[3].clone(),
+                parent[4].clone(),
+                omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+                linked_side_usage_line(carrier, "m2", "u2", "2026-01-01T11:00:02.000Z", 60, 0.125),
+                linked_usage_line_with_cost(
+                    "b1",
+                    Some("u2"),
+                    "2026-01-01T11:00:05.000Z",
+                    200,
+                    Some(0.5),
+                ),
+            ]
+            .join("\n"),
+        );
+        let mut tan_header = omp_session_value("tan", "2026-01-01T12:00:00.000Z", Some("parent"));
+        tan_header["inheritedThroughEntryId"] = json!("m1");
+        let zeroed = omp_parent_with_side_usage(carrier, 0.0);
+        fixture.write_file(
+            "store/--work--/2026-01-01T10-00-00-000Z_parent/tan.jsonl",
+            [
+                omp_title_line(),
+                tan_header.to_string(),
+                zeroed[2].clone(),
+                zeroed[3].clone(),
+                zeroed[4].clone(),
+                omp_user_line("u3", Some("m1"), "2026-01-01T12:00:01.000Z"),
+                linked_side_usage_line(carrier, "m3", "u3", "2026-01-01T12:00:02.000Z", 70, 0.0625),
+            ]
+            .join("\n"),
+        );
 
-    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
-        for single_thread in [true, false] {
-            let shared = SharedArgs {
-                mode,
-                single_thread,
-                ..SharedArgs::default()
-            };
-            let stores = [
-                ("pi", load_default(&shared, store.clone(), None)),
-                ("omp", load_store(&shared, vec![store.clone()])),
-            ];
-            for (store_name, entries) in stores {
-                assert_eq!(
-                    sessions_and_inputs(&entries),
-                    [
-                        ("fork", 60),
-                        ("fork", 200),
-                        ("parent", 50),
-                        ("parent", 1000),
-                        ("tan", 70),
-                    ],
-                    "store={store_name} mode={mode:?} single_thread={single_thread}"
-                );
+        for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+            for single_thread in [true, false] {
+                let shared = SharedArgs {
+                    mode,
+                    single_thread,
+                    ..SharedArgs::default()
+                };
+                let stores = [
+                    ("pi", load_default(&shared, store.clone(), None)),
+                    ("omp", load_store(&shared, vec![store.clone()])),
+                ];
+                for (store_name, entries) in stores {
+                    assert_eq!(
+                        sessions_and_inputs(&entries),
+                        [
+                            ("fork", 60),
+                            ("fork", 200),
+                            ("parent", 50),
+                            ("parent", 1000),
+                            ("tan", 70),
+                        ],
+                        "carrier={carrier:?} store={store_name} mode={mode:?} single_thread={single_thread}"
+                    );
+                }
             }
         }
     }

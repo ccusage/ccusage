@@ -60,6 +60,33 @@ fn linked_model_usage(id: &str, parent: &str, timestamp: &str, model: &str, usag
     )
 }
 
+fn entry_link(link: Option<(&str, &str)>) -> String {
+    link.map_or_else(String::new, |(id, parent)| {
+        format!(r#""id":"{id}","parentId":"{parent}","#)
+    })
+}
+
+fn usage_entry(link: Option<(&str, &str)>, timestamp: &str, model: &str, usage: &str) -> String {
+    let link = entry_link(link);
+    format!(
+        r#"{{"type":"usage",{link}"timestamp":"{timestamp}","kind":"cache_warm","provider":"anthropic","model":"{model}","usage":{{{usage}}}}}"#
+    )
+}
+
+fn tool_result(link: Option<(&str, &str)>, timestamp: &str, usage: &str) -> String {
+    let link = entry_link(link);
+    format!(
+        r#"{{"type":"message",{link}"timestamp":"{timestamp}","message":{{"role":"toolResult","toolCallId":"call-1","toolName":"advisor","content":[],"isError":false,"usage":{{{usage}}}}}}}"#
+    )
+}
+
+fn compaction(link: Option<(&str, &str)>, timestamp: &str, usage: &str) -> String {
+    let link = entry_link(link);
+    format!(
+        r#"{{"type":"compaction",{link}"timestamp":"{timestamp}","summary":"compacted","tokensBefore":7777,"usage":{{{usage}}}}}"#
+    )
+}
+
 pub(crate) fn seed(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
     let write = |relative: &str, lines: &[String]| {
         let path = root.join(relative);
@@ -147,11 +174,11 @@ pub(crate) fn seed_store_with_sessions_project(root: &Path) -> Vec<(&'static str
     vec![("PI_AGENT_DIR", vec![root.join("pi-empty").into_os_string()])]
 }
 
-pub(crate) const MODEL_USAGE_CONFIG: &str = "model-usage/ccusage.json";
+pub(crate) const SIDE_USAGE_CONFIG: &str = "side-usage/ccusage.json";
 
-pub(crate) fn seed_model_usage(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
+pub(crate) fn seed_side_usage(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
     let session = |store: &str, id: &str| {
-        let path = root.join(format!("model-usage/{store}/project/{id}.jsonl"));
+        let path = root.join(format!("side-usage/{store}/project/{id}.jsonl"));
         std::fs::create_dir_all(path.parent().expect("fixture file has a parent"))
             .expect("create Pi fixture session directory");
         let lines = [
@@ -167,23 +194,39 @@ pub(crate) fn seed_model_usage(root: &Path) -> Vec<(&'static str, Vec<OsString>)
                 HAIKU,
                 &with_cost(&tokens(200, 20, 0, 0), "0.25"),
             ),
+            usage_entry(
+                None,
+                "2025-12-30T10:00:06.000Z",
+                GPT5,
+                &with_cost(&tokens(300, 30, 0, 0), "0.125"),
+            ),
+            tool_result(
+                None,
+                "2025-12-30T10:00:07.000Z",
+                &with_cost(&tokens(400, 40, 0, 0), "0.0625"),
+            ),
+            compaction(
+                None,
+                "2025-12-30T10:00:08.000Z",
+                &with_cost(&tokens(500, 50, 0, 0), "0.03125"),
+            ),
         ];
         std::fs::write(path, lines.join("\n")).expect("write Pi fixture session");
     };
     session("pi", "pi-session");
     session("omp", "omp-session");
-    let config = root.join(MODEL_USAGE_CONFIG);
+    let config = root.join(SIDE_USAGE_CONFIG);
     std::fs::write(
         &config,
         format!(
             r#"{{"pi":{{"stores":[{{"name":"omp","path":{}}}]}}}}"#,
-            json_path(&root.join("model-usage/omp"))
+            json_path(&root.join("side-usage/omp"))
         ),
     )
     .expect("write Pi fixture config");
     vec![(
         "PI_AGENT_DIR",
-        vec![root.join("model-usage/pi").into_os_string()],
+        vec![root.join("side-usage/pi").into_os_string()],
     )]
 }
 
@@ -245,6 +288,22 @@ fn seed_main_sessions(root: &Path, write: &impl Fn(&str, &[String])) {
                 "2026-01-02T09:00:05.000Z",
                 HAIKU,
                 &with_cost(&tokens(70, 7, 0, 0), "0.004"),
+            ),
+            usage_entry(
+                Some(("w1", "m1")),
+                "2026-01-02T09:00:06.000Z",
+                OPUS,
+                &with_cost(&tokens(60, 6, 0, 0), "0.003"),
+            ),
+            tool_result(
+                Some(("t1", "w1")),
+                "2026-01-02T09:00:07.000Z",
+                &with_cost(&tokens(50, 5, 0, 0), "0.002"),
+            ),
+            compaction(
+                Some(("c2", "t1")),
+                "2026-01-02T09:00:08.000Z",
+                &with_cost(&tokens(40, 4, 0, 0), "0.001"),
             ),
         ],
     );

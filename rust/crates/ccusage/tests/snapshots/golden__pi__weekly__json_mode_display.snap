@@ -8,10 +8,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 14637,
-    "outputTokens": 3503,
-    "totalCost": 7.849,
-    "totalTokens": 65574
+    "inputTokens": 14787,
+    "outputTokens": 3518,
+    "totalCost": 7.8549999999999995,
+    "totalTokens": 65739
   },
   "weekly": [
     {
@@ -57,7 +57,7 @@ exit: 0
     {
       "cacheCreationTokens": 1101,
       "cacheReadTokens": 44006,
-      "inputTokens": 10225,
+      "inputTokens": 10375,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 601,
@@ -70,10 +70,10 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 1000,
-          "cost": 1.1,
-          "inputTokens": 2370,
+          "cost": 1.103,
+          "inputTokens": 2430,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 640
+          "outputTokens": 646
         },
         {
           "cacheCreationTokens": 0,
@@ -107,9 +107,9 @@ exit: 0
         "[pi] gpt-5",
         "[pi] pi-mystery-1"
       ],
-      "outputTokens": 3061,
-      "totalCost": 4.474,
-      "totalTokens": 59143,
+      "outputTokens": 3076,
+      "totalCost": 4.4799999999999995,
+      "totalTokens": 59308,
       "week": "2025-12-29"
     }
   ]

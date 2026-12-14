@@ -8,10 +8,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1261177,
-    "outputTokens": 54299,
-    "totalCost": 23.347299999999994,
-    "totalTokens": 2651015
+    "inputTokens": 1261327,
+    "outputTokens": 54314,
+    "totalCost": 23.353299999999994,
+    "totalTokens": 2651180
   },
   "weekly": [
     {
@@ -201,7 +201,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 16501,
       "cacheReadTokens": 1305207,
-      "inputTokens": 1252683,
+      "inputTokens": 1252833,
       "metadata": {
         "agents": [
           "amp",
@@ -270,20 +270,20 @@ exit: 0
           "outputTokens": 4049
         },
         {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 1000,
+          "cost": 1.103,
+          "inputTokens": 2430,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 646
+        },
+        {
           "cacheCreationTokens": 600,
           "cacheReadTokens": 11000,
           "cost": 1.1,
           "inputTokens": 2600,
           "modelName": "[openclaw] claude-sonnet-4-20250514",
           "outputTokens": 500
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 1000,
-          "cost": 1.1,
-          "inputTokens": 2370,
-          "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 640
         },
         {
           "cacheCreationTokens": 300,
@@ -996,10 +996,10 @@ exit: 0
         "unknown",
         "zcode-mystery-1"
       ],
-      "outputTokens": 52132,
+      "outputTokens": 52147,
       "period": "2025-12-29",
-      "totalCost": 19.537299999999995,
-      "totalTokens": 2635967
+      "totalCost": 19.543299999999995,
+      "totalTokens": 2636132
     },
     {
       "agent": "all",

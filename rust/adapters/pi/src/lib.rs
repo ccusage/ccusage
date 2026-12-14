@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn daily_and_session_reports_count_omp_model_usage_entries() {
+    fn daily_and_session_reports_count_usage_outside_assistant_messages() {
         ccusage_test_support::install_pricing_snapshots();
         let fixture = fs_fixture!({
             "sessions/project-a/agent_session-a.jsonl": [
@@ -219,6 +219,10 @@ mod tests {
                 r#"{"type":"message","id":"a1","parentId":null,"timestamp":"2026-01-02T10:00:00.000Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":1,"cost":{"total":0.5}}}}"#,
                 r#"{"type":"model_usage","id":"m1","parentId":"a1","timestamp":"2026-01-02T10:00:01.000Z","purpose":"title","api":"openai-responses","provider":"openai","model":"gpt-5-mini","usage":{"input":20,"output":2,"cost":{"total":0.25}},"stopReason":"stop"}"#,
                 r#"{"type":"model_usage","id":"m2","parentId":"a1","timestamp":"2026-01-03T10:00:00.000Z","purpose":"judgment","api":"openai-responses","provider":"openai","model":"gpt-5-mini","usage":{"input":40,"output":4,"cost":{"total":0.125}},"stopReason":"stop"}"#,
+                r#"{"type":"usage","id":"w1","parentId":"m2","timestamp":"2026-01-02T10:00:02.000Z","kind":"cache_warm","provider":"openai","model":"gpt-5-nano","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":110,"cost":{"total":1.0}}}"#,
+                r#"{"type":"message","id":"t1","parentId":"w1","timestamp":"2026-01-03T10:00:01.000Z","message":{"role":"toolResult","toolCallId":"call-1","toolName":"advisor","content":[],"isError":false,"usage":{"input":200,"output":20,"cost":{"total":2.0}}}}"#,
+                r#"{"type":"compaction","id":"c1","parentId":"t1","timestamp":"2026-01-03T10:00:02.000Z","summary":"s","firstKeptEntryId":"t1","tokensBefore":10,"usage":{"input":300,"output":30,"cost":{"total":4.0}}}"#,
+                r#"{"type":"branch_summary","id":"b1","parentId":"c1","timestamp":"2026-01-03T10:00:03.000Z","fromId":"c1","summary":"s","usage":{"input":400,"output":40,"cost":{"total":8.0}}}"#,
             ]
             .join("\n"),
         });
@@ -267,17 +271,17 @@ mod tests {
             [
                 (
                     "2026-01-02".to_string(),
-                    models(&["gpt-5", "gpt-5-mini"]),
-                    30,
-                    3,
-                    0.75
+                    models(&["gpt-5", "gpt-5-mini", "gpt-5-nano"]),
+                    130,
+                    13,
+                    1.75
                 ),
                 (
                     "2026-01-03".to_string(),
                     models(&["gpt-5-mini"]),
-                    40,
-                    4,
-                    0.125
+                    940,
+                    94,
+                    14.125
                 ),
             ]
         );
@@ -285,10 +289,10 @@ mod tests {
             rows(AgentReportKind::Session),
             [(
                 "session-a".to_string(),
-                models(&["gpt-5", "gpt-5-mini"]),
-                70,
-                7,
-                0.875
+                models(&["gpt-5", "gpt-5-mini", "gpt-5-nano"]),
+                1070,
+                107,
+                15.875
             )]
         );
     }

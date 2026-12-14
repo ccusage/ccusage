@@ -778,7 +778,73 @@ fn counts_omp_model_usage_entries_with_their_own_model_and_cost() {
 }
 
 #[test]
-fn ignores_usage_outside_assistant_messages_and_model_usage_entries() {
+fn counts_pi_usage_entries_tool_results_and_summaries() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","id":"a1","parentId":null,"timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","provider":"openai","model":"main-model","usage":{"input":1,"output":1,"cost":{"total":0.1}}}}"#,
+            r#"{"type":"usage","id":"w1","parentId":"a1","timestamp":"2026-01-02T00:00:01.000Z","kind":"cache_warm","provider":"openai","model":"side-model","usage":{"input":2,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":3,"cost":{"total":0.2}}}"#,
+            r#"{"type":"message","id":"t1","parentId":"w1","timestamp":"2026-01-02T00:00:02.000Z","message":{"role":"toolResult","toolCallId":"call-1","toolName":"advisor","content":[],"isError":false,"usage":{"input":3,"output":1,"cost":{"total":0.3}}}}"#,
+            r#"{"type":"compaction","id":"c1","parentId":"t1","timestamp":"2026-01-02T00:00:03.000Z","summary":"s","firstKeptEntryId":"t1","tokensBefore":10,"usage":{"input":4,"output":1,"cost":{"total":0.4}}}"#,
+            r#"{"type":"branch_summary","id":"b1","parentId":"c1","timestamp":"2026-01-02T00:00:04.000Z","fromId":"c1","summary":"s","usage":{"input":5,"output":1,"cost":{"total":0.5}}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+
+    let entries = read_session_file(
+        &file,
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+    )
+    .unwrap();
+
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| (entry.model.as_deref(), entry.usage.input_tokens, entry.cost))
+            .collect::<Vec<_>>(),
+        [
+            (Some("[pi] main-model"), 1, 0.1),
+            (Some("[pi] side-model"), 2, 0.2),
+            (None, 3, 0.3),
+            (None, 4, 0.4),
+            (None, 5, 0.5),
+        ]
+    );
+}
+
+#[test]
+fn diagnoses_malformed_pi_usage_carriers() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:00.000Z","model":"side-model","usage":"SECRET_CANARY"}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"toolResult","usage":"SECRET_CANARY"}}"#,
+            r#"{"type":"compaction","timestamp":"2026-01-02T00:00:00.000Z","usage":"SECRET_CANARY"}"#,
+            r#"{"type":"branch_summary","timestamp":"2026-01-02T00:00:00.000Z","usage":"SECRET_CANARY"}"#,
+            r#"{"type":"custom","timestamp":"2026-01-02T00:00:00.000Z","usage":"SECRET_CANARY"}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let diagnostics = Diagnostics::new("pi");
+
+    read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "pi",
+        &diagnostics,
+    )
+    .unwrap();
+
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 4);
+}
+
+#[test]
+fn ignores_usage_on_records_pi_does_not_count() {
     let fixture = fs_fixture!({
         "sessions/project-a/agent_session-a.jsonl": [
             r#"{"type":"custom","timestamp":"2026-01-02T00:00:00.000Z","model":"test-model","usage":{"input":1000,"output":2000}}"#,

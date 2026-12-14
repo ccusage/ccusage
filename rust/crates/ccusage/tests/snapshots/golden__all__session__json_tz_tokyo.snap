@@ -256,20 +256,20 @@ exit: 0
       "agent": "pi",
       "cacheCreationTokens": 400,
       "cacheReadTokens": 15000,
-      "inputTokens": 2990,
+      "inputTokens": 3140,
       "metadata": {
-        "lastActivity": "2026-01-02T09:00:05.000Z",
+        "lastActivity": "2026-01-02T09:00:08.000Z",
         "projectPath": "--Users-dev-alpha--"
       },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.9,
-          "inputTokens": 120,
+          "cost": 0.903,
+          "inputTokens": 180,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 30,
-          "storedCost": 0.9
+          "outputTokens": 36,
+          "storedCost": 0.903
         },
         {
           "cacheCreationTokens": 0,
@@ -315,10 +315,10 @@ exit: 0
         "[pi] gpt-5",
         "[pi] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 757,
+      "outputTokens": 772,
       "period": "sess-alpha-main",
-      "totalCost": 1.4740000000000002,
-      "totalTokens": 19147
+      "totalCost": 1.48,
+      "totalTokens": 19312
     },
     {
       "agent": "kilo",
@@ -5634,10 +5634,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17865,
     "cacheReadTokens": 1309200,
-    "inputTokens": 1262802,
-    "outputTokens": 54501,
-    "totalCost": 28.775115624999998,
-    "totalTokens": 2653862,
+    "inputTokens": 1262952,
+    "outputTokens": 54516,
+    "totalCost": 28.781115624999998,
+    "totalTokens": 2654027,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",

@@ -511,39 +511,55 @@ fn is_title_line(line: &[u8]) -> bool {
 
 const MODEL_USAGE: &str = "model_usage";
 
-fn pi_call_usage(record: &PiLine) -> Option<(Option<&str>, &PiUsage)> {
-    match record.r#type.as_deref() {
+enum UsageCarrier {
+    Message,
+    Entry,
+}
+
+fn usage_carrier(record_type: Option<&str>, role: Option<&str>) -> Option<UsageCarrier> {
+    match record_type {
+        // NOTE(2026-12-14, #2711): pi's own totals (`getUsageCostBreakdown`) also count nested model work that a tool reports on its `toolResult` message. That message names no model.
         None | Some("message") => {
-            let message = record
-                .message
-                .as_ref()
-                .filter(|message| message.role.as_deref() == Some("assistant"))?;
+            matches!(role, Some("assistant" | "toolResult")).then_some(UsageCarrier::Message)
+        }
+        // NOTE(2026-12-05, omp 19.4.1, #2636): omp journals off-transcript calls such as title generation and judges as `model_usage` entries with top-level `model` and `usage`, and its stats count them as assistant calls. A `/tan` clone zeroes their cost like assistant messages, so they join the same fork-replay matching.
+        // NOTE(2026-12-14, pi 1.8, #2711): pi records side calls such as cache warming and extension calls through `pi.appendUsage()` as `usage` entries shaped the same way, and counts the model-less `usage` of `compaction` and `branch_summary` summaries in its session totals.
+        Some(MODEL_USAGE | "usage" | "compaction" | "branch_summary") => Some(UsageCarrier::Entry),
+        Some(_) => None,
+    }
+}
+
+fn pi_call_usage(record: &PiLine) -> Option<(Option<&str>, &PiUsage)> {
+    let role = record
+        .message
+        .as_ref()
+        .and_then(|message| message.role.as_deref());
+    match usage_carrier(record.r#type.as_deref(), role)? {
+        UsageCarrier::Message => {
+            let message = record.message.as_ref()?;
             message
                 .usage
                 .as_ref()
                 .map(|usage| (message.model.as_deref(), usage))
         }
-        // NOTE(2026-12-05, omp 19.4.1, #2636): omp journals off-transcript calls such as title generation and judges as `model_usage` entries with top-level `model` and `usage`, and its stats count them as assistant calls. A `/tan` clone zeroes their cost like assistant messages, so they join the same fork-replay matching.
-        Some(MODEL_USAGE) => record
+        UsageCarrier::Entry => record
             .usage
             .as_ref()
             .map(|usage| (record.model.as_deref(), usage)),
-        Some(_) => None,
     }
 }
 
 fn is_pi_usage_envelope(value: &Value) -> bool {
-    match value.get("type").and_then(Value::as_str) {
-        None | Some("message") => {
-            let message = value.get("message");
-            message
-                .and_then(|message| message.get("role"))
-                .and_then(Value::as_str)
-                == Some("assistant")
-                && message.is_some_and(|message| message.get("usage").is_some())
+    let message = value.get("message");
+    let role = message
+        .and_then(|message| message.get("role"))
+        .and_then(Value::as_str);
+    match usage_carrier(value.get("type").and_then(Value::as_str), role) {
+        Some(UsageCarrier::Message) => {
+            message.is_some_and(|message| message.get("usage").is_some())
         }
-        Some(MODEL_USAGE) => value.get("usage").is_some(),
-        Some(_) => false,
+        Some(UsageCarrier::Entry) => value.get("usage").is_some(),
+        None => false,
     }
 }
 
