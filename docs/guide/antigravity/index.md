@@ -32,7 +32,28 @@ By default, ccusage scans these local conversation roots:
 - `~/.gemini/antigravity-ide/conversations/`
 - `~/.gemini/antigravity-backup/conversations/`
 - `~/.gemini/antigravity-acp/conversations/`
-- `~/.config/antigravity/conversations/`
+- `${XDG_CONFIG_HOME:-~/.config}/antigravity/conversations/`
+
+ccusage also scans the Antigravity conversation directories that other apps
+keep for each agent they run, where `*` matches every subdirectory:
+
+- Orca: `agy-sessions/*/conversations/` in `~/Library/Application Support/orca/`
+  (macOS), `${XDG_CONFIG_HOME:-~/.config}/orca/` (Linux), `%APPDATA%\orca\`
+  (Windows), and `$ORCA_USER_DATA_PATH` when set, plus
+  `~/.gemini/sessions/*/conversations/`, where Orca on Windows keeps agents
+  when its data folder is on another drive.
+- T3 Code: `userdata/providers/antigravity/*/antigravity-acp/conversations/`
+  and `dev/providers/antigravity/*/antigravity-acp/conversations/` in `~/.t3/`
+  and `$T3CODE_HOME` when set.
+
+On Windows, the Orca `~/.gemini/sessions/` and T3 Code `~/.t3/` roots are
+under `%USERPROFILE%`, where both apps write, even when a shell such as Git
+Bash sets a different `HOME`. A `T3CODE_HOME` of `~`, or one starting with
+`~/` or `~\`, is resolved against the same directory, as T3 Code does.
+
+A conversation directory reached through several roots, for example through a
+symbolic link, is read once. A non-empty `ANTIGRAVITY_DATA_DIR` replaces all
+of these default roots.
 
 Each root is independent from Gemini CLI discovery. To use one or more custom
 roots, set `ANTIGRAVITY_DATA_DIR` to comma-separated directories. A configured

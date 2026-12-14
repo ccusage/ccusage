@@ -81,46 +81,13 @@ fn data_roots() -> Result<Vec<PathBuf>> {
 }
 
 fn default_roots() -> Vec<PathBuf> {
+    let environment = Environment::current();
     let mut roots = Vec::new();
-    if let Some(home) = crate::cli::home::home_dir() {
-        roots.push(home.join(".cline"));
-        let config_home = Environment::current()
-            .var_os("XDG_CONFIG_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config"));
+    roots.extend(crate::cli::home::home_dir_in(&environment).map(|home| home.join(".cline")));
+    for config_dir in crate::cli::home::app_config_dirs_in(&environment) {
         for editor in EDITORS {
             roots.push(
-                home.join("Library/Application Support")
-                    .join(editor)
-                    .join("User/globalStorage")
-                    .join(CLINE_EXTENSION_ID),
-            );
-            roots.push(
-                config_home
-                    .join(editor)
-                    .join("User/globalStorage")
-                    .join(CLINE_EXTENSION_ID),
-            );
-        }
-    }
-
-    let app_data = Environment::current()
-        .var_os("APPDATA")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            Environment::current()
-                .var_os("USERPROFILE")
-                .filter(|value| !value.is_empty())
-                .or_else(|| crate::cli::home::home_dir().map(PathBuf::into_os_string))
-                .map(PathBuf::from)
-                .map(|home| home.join("AppData/Roaming"))
-        });
-    if let Some(app_data) = app_data {
-        for editor in EDITORS {
-            roots.push(
-                app_data
+                config_dir
                     .join(editor)
                     .join("User/globalStorage")
                     .join(CLINE_EXTENSION_ID),

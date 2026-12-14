@@ -4,31 +4,33 @@ ccusage reads environment variables for where each data source stores its logs, 
 
 ## Agent Data Directories
 
-ccusage detects supported data source files from conventional locations by default. Set these variables when your data lives somewhere else. Directory variables can be one directory or a comma-separated list of directories; `COPILOT_HOME`, `GROK_HOME`, and `GOOSE_PATH_ROOT` accept a single root, while `COPILOT_OTEL_FILE_EXPORTER_PATH` points at one explicit JSONL export file:
+ccusage detects supported data source files from conventional locations by default. Set these variables when your data lives somewhere else. Directory variables can be one directory or a comma-separated list of directories; `COPILOT_HOME`, `GROK_HOME`, `GOOSE_PATH_ROOT`, `ORCA_USER_DATA_PATH`, and `T3CODE_HOME` accept a single root, while `COPILOT_OTEL_FILE_EXPORTER_PATH` points at one explicit JSONL export file:
 
-| Variable                          | Agent            | Default                                                  |
-| --------------------------------- | ---------------- | -------------------------------------------------------- |
-| `CLAUDE_CONFIG_DIR`               | Claude Code      | `~/.config/claude` and `~/.claude`                       |
-| `CODEX_HOME`                      | Codex            | `~/.codex`                                               |
-| `OPENCODE_DATA_DIR`               | OpenCode         | `${XDG_DATA_HOME:-$HOME/.local/share}/opencode`          |
-| `AMP_DATA_DIR`                    | Amp              | `~/.local/share/amp`                                     |
-| `DROID_SESSIONS_DIR`              | Droid            | `~/.factory/sessions`                                    |
-| `CODEBUFF_DATA_DIR`               | Codebuff         | `~/.config/manicode`                                     |
-| `CLINE_DATA_DIR`                  | Cline            | `~/.cline` and supported editor `globalStorage` roots    |
-| `HERMES_HOME`                     | Hermes Agent     | `~/.hermes`                                              |
-| `PI_AGENT_DIR`                    | pi-agent         | `~/.pi/agent/sessions`                                   |
-| `GOOSE_PATH_ROOT`                 | Goose            | Standard Goose data roots                                |
-| `OPENCLAW_DIR`                    | OpenClaw         | `~/.openclaw`, `~/.clawdbot`, `~/.moltbot`, `~/.moldbot` |
-| `KILO_DATA_DIR`                   | Kilo             | `~/.local/share/kilo`                                    |
-| `KIMI_DATA_DIR`                   | Kimi             | `~/.kimi`, `~/.kimi-code`                                |
-| `QWEN_DATA_DIR`                   | Qwen             | `~/.qwen`                                                |
-| `COPILOT_HOME`                    | Copilot CLI      | `~/.copilot`                                             |
-| `COPILOT_OTEL_FILE_EXPORTER_PATH` | Copilot CLI      | Explicit `.jsonl` file                                   |
-| `GEMINI_DATA_DIR`                 | Gemini CLI       | `~/.gemini/tmp`                                          |
-| `ANTIGRAVITY_DATA_DIR`            | Antigravity      | `~/.gemini/antigravity*` and `~/.config/antigravity`     |
-| `GROK_HOME`                       | Grok Build CLI   | `~/.grok`                                                |
-| `ZCODE_HOME`                      | ZCode            | `~/.zcode`                                               |
-| `DSH_HOME`                        | DeepSeek Harness | `~/.dsh`                                                 |
+| Variable                          | Agent                  | Default                                                  |
+| --------------------------------- | ---------------------- | -------------------------------------------------------- |
+| `CLAUDE_CONFIG_DIR`               | Claude Code            | `~/.config/claude` and `~/.claude`                       |
+| `CODEX_HOME`                      | Codex                  | `~/.codex`                                               |
+| `OPENCODE_DATA_DIR`               | OpenCode               | `${XDG_DATA_HOME:-$HOME/.local/share}/opencode`          |
+| `AMP_DATA_DIR`                    | Amp                    | `~/.local/share/amp`                                     |
+| `DROID_SESSIONS_DIR`              | Droid                  | `~/.factory/sessions`                                    |
+| `CODEBUFF_DATA_DIR`               | Codebuff               | `~/.config/manicode`                                     |
+| `CLINE_DATA_DIR`                  | Cline                  | `~/.cline` and supported editor `globalStorage` roots    |
+| `HERMES_HOME`                     | Hermes Agent           | `~/.hermes`                                              |
+| `PI_AGENT_DIR`                    | pi-agent               | `~/.pi/agent/sessions`                                   |
+| `GOOSE_PATH_ROOT`                 | Goose                  | Standard Goose data roots                                |
+| `OPENCLAW_DIR`                    | OpenClaw               | `~/.openclaw`, `~/.clawdbot`, `~/.moltbot`, `~/.moldbot` |
+| `KILO_DATA_DIR`                   | Kilo                   | `~/.local/share/kilo`                                    |
+| `KIMI_DATA_DIR`                   | Kimi                   | `~/.kimi`, `~/.kimi-code`                                |
+| `QWEN_DATA_DIR`                   | Qwen                   | `~/.qwen`                                                |
+| `COPILOT_HOME`                    | Copilot CLI            | `~/.copilot`                                             |
+| `COPILOT_OTEL_FILE_EXPORTER_PATH` | Copilot CLI            | Explicit `.jsonl` file                                   |
+| `GEMINI_DATA_DIR`                 | Gemini CLI             | `~/.gemini/tmp`                                          |
+| `ANTIGRAVITY_DATA_DIR`            | Antigravity            | [Default roots](/guide/antigravity/#data-source)         |
+| `ORCA_USER_DATA_PATH`             | Antigravity in Orca    | [Orca's data folder](/guide/antigravity/#data-source)    |
+| `T3CODE_HOME`                     | Antigravity in T3 Code | `~/.t3`                                                  |
+| `GROK_HOME`                       | Grok Build CLI         | `~/.grok`                                                |
+| `ZCODE_HOME`                      | ZCode                  | `~/.zcode`                                               |
+| `DSH_HOME`                        | DeepSeek Harness       | `~/.dsh`                                                 |
 
 Example:
 
@@ -58,7 +60,16 @@ ccusage daily
 
 For example, `GOOSE_PATH_ROOT="/path/to/goose"` reads `/path/to/goose/data/sessions/sessions.db`.
 
-For directory variables, a blank override falls back to the default locations, and a leading `~` expands to the home directory. Empty list entries, directories that do not exist, and missing explicit files are skipped. Canonical duplicates of these directory roots are read once. Without a home directory or a configured location, these sources have no default roots. A non-empty `ZCODE_HOME` containing only invalid roots does not fall back to `~/.zcode`.
+`ORCA_USER_DATA_PATH` and `T3CODE_HOME` are Orca's and T3 Code's own settings. ccusage reads the Antigravity conversations below them in addition to Orca's and T3 Code's default locations, and a non-empty `ANTIGRAVITY_DATA_DIR` replaces all of these roots.
+
+```bash
+unset ANTIGRAVITY_DATA_DIR
+export ORCA_USER_DATA_PATH="/path/to/orca"
+export T3CODE_HOME="/path/to/t3"
+ccusage antigravity daily
+```
+
+For directory variables, a blank override falls back to the default locations, and an entry of `~` or starting with `~/` expands to the home directory. Other entries, including ones starting with `~\`, are used as written; `T3CODE_HOME` is the exception and also expands `~\`, as [T3 Code does](/guide/antigravity/#data-source). Empty list entries, directories that do not exist, and missing explicit files are skipped. Canonical duplicates of these directory roots are read once. Without a home directory or a configured location, these sources have no default roots. A non-empty `ZCODE_HOME` containing only invalid roots does not fall back to `~/.zcode`.
 
 ## CLAUDE_CONFIG_DIR
 
@@ -154,14 +165,14 @@ $env:CODEX_HOME = "$env:USERPROFILE\.codex"
 
 ## Precedence
 
-The data directory variables replace a source's default locations; they do not interact with report options. Report options come only from command-line arguments, then the [configuration file](/guide/config-files#configuration-priority), then built-in defaults. Some sources also accept a path option, such as `--pi-path` or `pi.defaults.piPath`, which takes precedence over the source's environment variable.
+The data directory variables replace a source's default locations, except `ORCA_USER_DATA_PATH` and `T3CODE_HOME`, which add to them; they do not interact with report options. Report options come only from command-line arguments, then the [configuration file](/guide/config-files#configuration-priority), then built-in defaults. Some sources also accept a path option, such as `--pi-path` or `pi.defaults.piPath`, which takes precedence over the source's environment variable.
 
 ## Debugging
 
 To see which environment variables are set:
 
 ```bash
-env | grep -E "CLAUDE|CODEX|OPENCODE|AMP|DROID|CODEBUFF|CLINE|HERMES|PI_AGENT|GOOSE|OPENCLAW|KILO|KIMI|QWEN|COPILOT|GEMINI|ANTIGRAVITY|GROK|ZCODE|DSH|LOG_LEVEL"
+env | grep -E "CLAUDE|CODEX|OPENCODE|AMP|DROID|CODEBUFF|CLINE|HERMES|PI_AGENT|GOOSE|OPENCLAW|KILO|KIMI|QWEN|COPILOT|GEMINI|ANTIGRAVITY|ORCA_USER_DATA_PATH|T3CODE_HOME|GROK|ZCODE|DSH|LOG_LEVEL"
 ```
 
 ## Related Documentation

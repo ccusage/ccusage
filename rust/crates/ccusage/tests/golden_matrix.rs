@@ -124,6 +124,30 @@ agent_matrix! {
 }
 
 #[test]
+fn antigravity_default_roots_report_orca_and_t3code_conversations() {
+    let fixture = Fixture::new();
+    let seeded = golden::antigravity::seed_default_roots(fixture.root());
+    for kind in ["daily", "weekly", "monthly", "session"] {
+        let case = Case::new(kind, "", &["antigravity", kind, "--offline", "--json"]);
+        let output = run_case(fixture.root(), &seeded, &case);
+        assert_eq!(output.exit, "0", "{kind}: {}", output.stderr);
+        let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        assert_eq!(report["totals"]["inputTokens"], 1300, "{kind}");
+        assert_eq!(report["totals"]["outputTokens"], 250, "{kind}");
+    }
+    golden::assert_case(
+        "antigravity",
+        fixture.root(),
+        &seeded,
+        &Case::new(
+            "daily",
+            "table_default_roots",
+            &["antigravity", "daily", "--offline"],
+        ),
+    );
+}
+
+#[test]
 fn codebuff_fixture_keeps_distinct_messages_at_the_same_instant() {
     let fixture = Fixture::new();
     let seeded = golden::codebuff::seed(fixture.root());
