@@ -244,6 +244,63 @@ mod tests {
         })
     }
 
+    fn home_and_user_profile_fixture() -> ccusage_test_support::Fixture {
+        fs_fixture!({
+            "home/.gemini/sessions/slot/conversations/home.db": "",
+            "home/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/home.db": "",
+            "profile/.gemini/sessions/slot/conversations/profile.db": "",
+            "profile/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/profile.db": "",
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn home_layouts_follow_user_profile_over_home_on_windows() {
+        let fixture = home_and_user_profile_fixture();
+        default_environment(
+            &fixture,
+            [
+                ("HOME", fixture.path("home")),
+                ("USERPROFILE", fixture.path("profile")),
+            ],
+        )
+        .run(|| {
+            assert_eq!(
+                conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
+                vec![
+                    fixture.path("profile/.gemini/sessions/slot/conversations/profile.db"),
+                    fixture.path(
+                        "profile/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/profile.db"
+                    ),
+                ]
+            );
+        })
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn home_layouts_follow_home_over_user_profile_outside_windows() {
+        let fixture = home_and_user_profile_fixture();
+        default_environment(
+            &fixture,
+            [
+                ("HOME", fixture.path("home")),
+                ("USERPROFILE", fixture.path("profile")),
+            ],
+        )
+        .run(|| {
+            assert_eq!(
+                conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
+                vec![
+                    fixture.path("home/.gemini/sessions/slot/conversations/home.db"),
+                    fixture.path(
+                        "home/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/home.db"
+                    ),
+                ]
+            );
+        })
+    }
+
     #[test]
     fn antigravity_config_root_follows_xdg_config_home() {
         let fixture = fs_fixture!({
