@@ -1744,3 +1744,74 @@ fn counts_side_usage_beside_assistant_messages_and_skips_its_fork_copies() {
         }
     }
 }
+
+#[test]
+fn skips_a_pi_fork_of_a_branch_the_parent_has_since_left() {
+    let fixture = Fixture::new();
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            session_line("root", "2026-01-01T00:00:00.000Z", None),
+            linked_usage_line("a", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_side_usage_line(
+                SideUsage::PiUsageEntry,
+                "x",
+                "a",
+                "2026-01-02T11:00:00.000Z",
+                50,
+                0.01,
+            ),
+            linked_usage_line("y", Some("a"), "2026-01-02T12:00:00.000Z", 300),
+            linked_side_usage_line(
+                SideUsage::PiUsageEntry,
+                "s",
+                "y",
+                "2026-01-02T12:30:00.000Z",
+                60,
+                0.02,
+            ),
+            linked_usage_line("z", Some("x"), "2026-01-02T13:00:00.000Z", 400),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [
+            session_line("child", "2026-01-03T00:00:00.000Z", Some(&parent)),
+            linked_usage_line("a", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_usage_line("y", Some("a"), "2026-01-02T12:00:00.000Z", 300),
+            linked_side_usage_line(
+                SideUsage::PiUsageEntry,
+                "s",
+                "y",
+                "2026-01-02T12:30:00.000Z",
+                60,
+                0.02,
+            ),
+            linked_usage_line("child-only", Some("s"), "2026-01-03T01:00:00.000Z", 500),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        for single_thread in [true, false] {
+            let shared = SharedArgs {
+                mode,
+                single_thread,
+                ..SharedArgs::default()
+            };
+            assert_eq!(
+                sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+                [
+                    ("child", 500),
+                    ("root", 50),
+                    ("root", 60),
+                    ("root", 100),
+                    ("root", 300),
+                    ("root", 400),
+                ],
+                "mode={mode:?} single_thread={single_thread}"
+            );
+        }
+    }
+}

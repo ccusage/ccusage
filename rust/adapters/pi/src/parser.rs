@@ -21,7 +21,9 @@ use ccusage_core::{Diagnostics, Skip, SkipKind};
 
 mod replay;
 
-use replay::{matching_replay_prefix, replay_billed_cost_bits, replay_usage_path};
+use replay::{
+    matching_copied_entries, matching_replay_prefix, replay_billed_cost_bits, replay_usage_path,
+};
 
 #[derive(Debug, Deserialize)]
 struct PiLine {
@@ -227,6 +229,7 @@ impl PiSessionData {
         match &self.replay_usage_path {
             PiReplayUsagePath::Linear => Some(linear_prefix()),
             // NOTE(2026-12-03, omp 19.4.1, #2629): omp forks copy the whole parent file in order, abandoned branches included, while pi forks copy only the active branch. Both matches require every record up to the fork timestamp in order, so the longer one is the copied prefix.
+            // NOTE(2026-12-14, pi 1.8.0, #2728): pi `createBranchedSession` can copy the path to any entry, not only the current leaf, and keeps the copied entry IDs. Once the parent has returned to another branch, neither its file order nor its current branch lines up with that copy, so the copied records are also looked up by entry ID.
             PiReplayUsagePath::Active(indices) => Some(
                 matching_replay_prefix(
                     child_usage(),
@@ -234,7 +237,13 @@ impl PiSessionData {
                     indices.iter().map(|&index| &self.usage[index].signature),
                     fork_timestamp,
                 )
-                .max(linear_prefix()),
+                .max(linear_prefix())
+                .max(matching_copied_entries(
+                    &child.usage,
+                    child.inherited_usage,
+                    &self.usage,
+                    fork_timestamp,
+                )),
             ),
             PiReplayUsagePath::Invalid => None,
         }
