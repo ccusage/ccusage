@@ -26,12 +26,15 @@ enum Base {
     T3CodeHome,
 }
 
-const DEFAULT_LAYOUTS: [(Base, &str); 10] = [
+const DEFAULT_LAYOUTS: [(Base, &str); 12] = [
     (Base::Home, ".gemini/antigravity"),
     (Base::Home, ".gemini/antigravity-cli"),
     (Base::Home, ".gemini/antigravity-ide"),
     (Base::Home, ".gemini/antigravity-backup"),
     (Base::Home, ".gemini/antigravity-acp"),
+    // NOTE(2026-12-14, #2727): T3 Code reads ~/.config/antigravity under Node's home whatever XDG_CONFIG_HOME says, while ccusage read it under HOME before. Any of these roots can hold conversations, so all three are scanned and canonical dedupe merges the ones that coincide.
+    (Base::Home, ".config/antigravity"),
+    (Base::NodeHome, ".config/antigravity"),
     (Base::ConfigHome, "antigravity"),
     (Base::OrcaData, "agy-sessions/*"),
     // NOTE(2026-12-14, #2721): Orca on Windows keeps Antigravity slots under ~/.gemini/sessions when its user data is on another drive than ~/.gemini. Its antigravitySessionSlotRoots reads both parents, so slots here would otherwise be missed.
@@ -86,19 +89,21 @@ fn t3code_home_override(environment: &Environment, home: Option<&Path>) -> Optio
     home::parse_paths(&raw, None, home)?.into_iter().next()
 }
 
-fn expand_layout(base: PathBuf, pattern: &str, diagnostics: &Diagnostics) -> Vec<PathBuf> {
+fn expand_layout(bases: Vec<PathBuf>, pattern: &str, diagnostics: &Diagnostics) -> Vec<PathBuf> {
     pattern
         .split('/')
-        .fold(vec![base], |dirs, segment| match segment {
-            "*" => dirs
-                .into_iter()
-                .filter(|dir| is_dir(dir, diagnostics))
-                .flat_map(|dir| dir_entries(&dir, diagnostics))
-                .filter(|(path, file_type)| {
-                    file_type.is_dir() || (file_type.is_symlink() && is_dir(path, diagnostics))
-                })
-                .map(|(path, _)| path)
-                .collect(),
+        .fold(bases, |dirs, segment| match segment {
+            "*" => {
+                let mut seen = HashSet::new();
+                dirs.into_iter()
+                    .filter(|dir| is_dir(dir, diagnostics) && seen.insert(home::path_identity(dir)))
+                    .flat_map(|dir| dir_entries(&dir, diagnostics))
+                    .filter(|(path, file_type)| {
+                        file_type.is_dir() || (file_type.is_symlink() && is_dir(path, diagnostics))
+                    })
+                    .map(|(path, _)| path)
+                    .collect()
+            }
             segment => dirs.into_iter().map(|dir| dir.join(segment)).collect(),
         })
 }
@@ -130,11 +135,7 @@ fn default_conversation_dirs(diagnostics: &Diagnostics) -> Vec<PathBuf> {
     let environment = Environment::current();
     DEFAULT_LAYOUTS
         .into_iter()
-        .flat_map(|(base, pattern)| {
-            base.dirs(&environment)
-                .into_iter()
-                .flat_map(move |base| expand_layout(base, pattern, diagnostics))
-        })
+        .flat_map(|(base, pattern)| expand_layout(base.dirs(&environment), pattern, diagnostics))
         .map(|root| root.join("conversations"))
         .collect()
 }
@@ -293,32 +294,39 @@ mod tests {
 
     fn home_and_user_profile_fixture() -> ccusage_test_support::Fixture {
         fs_fixture!({
+            "home/.config/antigravity/conversations/home.db": "",
             "home/.gemini/sessions/slot/conversations/home.db": "",
             "home/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/home.db": "",
+            "profile/.config/antigravity/conversations/profile.db": "",
             "profile/.gemini/sessions/slot/conversations/profile.db": "",
             "profile/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/profile.db": "",
+            "xdg/antigravity/conversations/xdg.db": "",
         })
     }
 
     #[cfg(windows)]
     #[test]
-    fn home_layouts_follow_user_profile_over_home_on_windows() {
+    fn node_home_layouts_follow_user_profile_and_the_config_root_reads_both_homes_on_windows() {
         let fixture = home_and_user_profile_fixture();
         default_environment(
             &fixture,
             [
                 ("HOME", fixture.path("home")),
                 ("USERPROFILE", fixture.path("profile")),
+                ("XDG_CONFIG_HOME", fixture.path("xdg")),
             ],
         )
         .run(|| {
             assert_eq!(
                 conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
                 vec![
+                    fixture.path("home/.config/antigravity/conversations/home.db"),
+                    fixture.path("profile/.config/antigravity/conversations/profile.db"),
                     fixture.path("profile/.gemini/sessions/slot/conversations/profile.db"),
                     fixture.path(
                         "profile/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/profile.db"
                     ),
+                    fixture.path("xdg/antigravity/conversations/xdg.db"),
                 ]
             );
         })
@@ -333,31 +341,37 @@ mod tests {
             [
                 ("HOME", fixture.path("home")),
                 ("USERPROFILE", fixture.path("profile")),
+                ("XDG_CONFIG_HOME", fixture.path("xdg")),
             ],
         )
         .run(|| {
             assert_eq!(
                 conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
                 vec![
+                    fixture.path("home/.config/antigravity/conversations/home.db"),
                     fixture.path("home/.gemini/sessions/slot/conversations/home.db"),
                     fixture.path(
                         "home/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/home.db"
                     ),
+                    fixture.path("xdg/antigravity/conversations/xdg.db"),
                 ]
             );
         })
     }
 
     #[test]
-    fn antigravity_config_root_follows_xdg_config_home() {
+    fn antigravity_config_root_reads_xdg_config_home_and_home_config() {
         let fixture = fs_fixture!({
             "xdg/antigravity/conversations/xdg.db": "",
-            ".config/antigravity/conversations/ignored.db": "",
+            ".config/antigravity/conversations/home.db": "",
         });
         default_environment(&fixture, [("XDG_CONFIG_HOME", fixture.path("xdg"))]).run(|| {
             assert_eq!(
                 conversation_db_paths(&Diagnostics::new("antigravity"), false).unwrap(),
-                vec![fixture.path("xdg/antigravity/conversations/xdg.db")]
+                vec![
+                    fixture.path(".config/antigravity/conversations/home.db"),
+                    fixture.path("xdg/antigravity/conversations/xdg.db"),
+                ]
             );
         })
     }
@@ -557,6 +571,24 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    #[test]
+    fn enumerates_a_wildcard_parent_reached_through_several_roots_once() {
+        let fixture = fs_fixture!({
+            ".t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/t3.db": "",
+        });
+        let slot = fixture
+            .path(".t3/userdata/providers/antigravity/profile/antigravity-acp/conversations");
+        default_environment(&fixture, [("T3CODE_HOME", fixture.path(".t3"))]).run(|| {
+            assert_eq!(
+                default_conversation_dirs(&Diagnostics::new("antigravity"))
+                    .into_iter()
+                    .filter(|dir| *dir == slot)
+                    .count(),
+                1
+            );
+        })
     }
 
     #[test]

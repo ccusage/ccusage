@@ -13,7 +13,8 @@ The adapter reads `.db` files below these default roots:
 - `~/.gemini/antigravity-ide/conversations/`
 - `~/.gemini/antigravity-backup/conversations/`
 - `~/.gemini/antigravity-acp/conversations/`
-- `${XDG_CONFIG_HOME:-~/.config}/antigravity/conversations/`
+- `~/.config/antigravity/conversations/`, plus
+  `$XDG_CONFIG_HOME/antigravity/conversations/` when `XDG_CONFIG_HOME` is non-empty
 
 ccusage also scans the Antigravity conversation directories that other apps
 keep for each agent they run, where `*` matches every subdirectory:
@@ -33,8 +34,10 @@ other data source settings.
 
 On Windows, the Orca `~/.gemini/sessions/` and T3 Code `~/.t3/` roots are
 under `%USERPROFILE%`, where both apps write, even when a shell such as Git
-Bash sets a different `HOME`. A `T3CODE_HOME` of `~`, or one starting with
-`~/` or `~\`, is resolved against the same directory, as T3 Code does.
+Bash sets a different `HOME`. `~/.config/antigravity/conversations/` is read
+under both `HOME` and `%USERPROFILE%`, the latter being where T3 Code looks for
+it. A `T3CODE_HOME` of `~`, or one starting with `~/` or `~\`, is resolved
+against `%USERPROFILE%` too, as T3 Code does.
 
 A conversation directory reached through several roots, for example through a
 symbolic link, is read once. A non-empty `ANTIGRAVITY_DATA_DIR` replaces all
