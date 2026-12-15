@@ -539,7 +539,7 @@ fn provider_specific_variant_pricing_precedes_base_fallback() {
 }
 
 #[test]
-fn a_gpt_thinking_id_prices_at_the_stripped_base_rate() {
+fn a_gpt_thinking_id_is_estimated_at_the_stripped_base_rate() {
     ccusage_test_support::install_pricing_snapshots();
     let mut pricing = ccusage_core::PricingMap::default();
     pricing.load_json(
@@ -548,7 +548,7 @@ fn a_gpt_thinking_id_prices_at_the_stripped_base_rate() {
         }"#,
     );
 
-    let (cost, missing, _) = price_antigravity(
+    let (cost, missing, estimated) = price_antigravity(
         "gpt-oss-120b-thinking",
         None,
         None,
@@ -562,6 +562,34 @@ fn a_gpt_thinking_id_prices_at_the_stripped_base_rate() {
 
     assert_eq!(cost, 1.0);
     assert!(missing.is_none());
+    assert!(estimated);
+}
+
+#[test]
+fn a_gemini_thinking_id_prices_at_the_base_rate_without_an_estimate() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = ccusage_core::PricingMap::default();
+    pricing.load_json(
+        r#"{
+            "gemini-2.5-flash": {"input_cost_per_token": 1, "output_cost_per_token": 1}
+        }"#,
+    );
+
+    let (cost, missing, estimated) = price_antigravity(
+        "gemini-2.5-flash-thinking",
+        None,
+        None,
+        TokenUsageRaw {
+            input_tokens: 1,
+            ..TokenUsageRaw::default()
+        },
+        TimestampMs::UNIX_EPOCH,
+        ccusage_core::cost::PriceTable::Calculate(&pricing),
+    );
+
+    assert_eq!(cost, 1.0);
+    assert!(missing.is_none());
+    assert!(!estimated);
 }
 
 #[test]
