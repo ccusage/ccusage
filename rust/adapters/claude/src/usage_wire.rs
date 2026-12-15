@@ -64,11 +64,13 @@ impl From<TokenUsageRawJson> for IteratedTokenUsage {
 impl From<TokenUsageRawJson> for TokenUsageRaw {
     fn from(json: TokenUsageRawJson) -> Self {
         // NOTE(2026-11-16, #2085): In Claude Code advisor turns, the top-level `cache_creation` split covers the first `message` iteration while the total covers them all. Sum the per-message splits when complete.
-        let split = json
+        let (split, split_overflows) = json
             .iterations
             .0
             .message_cache_creation
-            .or(json.cache_creation);
+            .map_or((json.cache_creation, false), |sum| {
+                (Some(sum.split), sum.overflows)
+            });
         // NOTE(2026-12-14, Claude Code 2.1.321, #2672): Auto-compact copies the last assistant record into the continued transcript with the top-level counters zeroed but the original split and iterations kept. The total is the count; the split only says how much of it used the 1-hour TTL.
         let (total, cache_creation) = match json.cache_creation_input_tokens {
             Some(total) => (
@@ -78,6 +80,8 @@ impl From<TokenUsageRawJson> for TokenUsageRaw {
                     CacheCreationRaw::from_splits(total - one_hour, one_hour)
                 }),
             ),
+            // NOTE(2026-12-14): Without a total, message iterations summing past u64 leave no representable count. Both durations at u64::MAX make the 5m+1h total overflow, so the record is refused like a single split too large for u64.
+            None if split_overflows => (0, Some(CacheCreationRaw::from_splits(u64::MAX, u64::MAX))),
             None => (
                 split
                     .and_then(|split| {
@@ -377,6 +381,63 @@ mod tests {
             ccusage_core::checked_total_usage_tokens(usage.usage, 0),
             None
         );
+    }
+
+    #[test]
+    fn refuses_message_iteration_splits_summing_past_u64_without_a_top_level_total() {
+        for duration in ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] {
+            let line = format!(
+                r#"{{"input_tokens":0,"output_tokens":0,"iterations":[{{"type":"message","cache_creation":{{"{duration}":18446744073709551615}}}},{{"type":"message","cache_creation":{{"{duration}":1}}}}]}}"#
+            );
+            let usage = serde_json::from_str::<IteratedTokenUsage>(&line).unwrap();
+
+            assert_eq!(
+                ccusage_core::checked_total_usage_tokens(usage.usage, 0),
+                None,
+                "{duration}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_the_one_hour_share_of_a_top_level_total_when_message_iteration_splits_overflow() {
+        for (iterations, one_hour) in [
+            (
+                r#"[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":18446744073709551615}},{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":1}}]"#,
+                0,
+            ),
+            (
+                r#"[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":18446744073709551615,"ephemeral_1h_input_tokens":30}},{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":1}}]"#,
+                30,
+            ),
+            (
+                r#"[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":18446744073709551615,"ephemeral_1h_input_tokens":150}},{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":1}}]"#,
+                100,
+            ),
+            (
+                r#"[{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":18446744073709551615}},{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":1}}]"#,
+                100,
+            ),
+        ] {
+            let line = format!(
+                r#"{{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":100,"iterations":{iterations}}}"#
+            );
+            let usage = serde_json::from_str::<IteratedTokenUsage>(&line).unwrap();
+
+            assert_eq!(
+                usage.usage.cache_creation_token_count(),
+                100,
+                "{iterations}"
+            );
+            assert_eq!(
+                usage
+                    .usage
+                    .cache_creation
+                    .map(|split| split.one_hour_tokens()),
+                Some(one_hour),
+                "{iterations}"
+            );
+        }
     }
 
     #[test]
