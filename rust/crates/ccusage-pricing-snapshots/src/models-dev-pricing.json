@@ -2049,8 +2049,8 @@
 	},
 	"XiaomiMiMo/MiMo-V2.6-Flash-RL": {
 		"cost": {
-			"cache_read": 0.0028,
-			"input": 0.14,
+			"cache_read": 0.05,
+			"input": 0.3,
 			"output": 0.28
 		},
 		"limit": {
@@ -2551,6 +2551,17 @@
 		},
 		"provider": "fireworks-ai"
 	},
+	"accounts/fireworks/routers/deepseek-v4p1-flash-1214-spot": {
+		"cost": {
+			"cache_read": 0.0015,
+			"input": 0.075,
+			"output": 0.3
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fireworks-ai"
+	},
 	"accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast": {
 		"cost": {
 			"cache_read": 0.0075,
@@ -2567,6 +2578,17 @@
 			"cache_read": 0.00375,
 			"input": 0.1875,
 			"output": 0.75
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot": {
+		"cost": {
+			"cache_read": 0.001875,
+			"input": 0.09375,
+			"output": 0.375
 		},
 		"limit": {
 			"context": 1048576
@@ -9704,6 +9726,17 @@
 		},
 		"provider": "concentrate"
 	},
+	"clef-2": {
+		"cost": {
+			"input": 0.24,
+			"output": 0
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 65536
+		},
+		"provider": "concentrate"
+	},
 	"clef-flash": {
 		"cost": {
 			"input": 0.038,
@@ -12601,6 +12634,18 @@
 			"context": 1000000
 		},
 		"provider": "alibaba"
+	},
+	"deepseek-v4.1-flash-1214@eu": {
+		"cost": {
+			"cache_read": 0.066,
+			"input": 0.33,
+			"output": 1.32
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "requesty"
 	},
 	"deepseek-v4.1-flash-552b": {
 		"cost": {
@@ -22711,18 +22756,6 @@
 		},
 		"provider": "cerebras"
 	},
-	"inkling-256k": {
-		"cost": {
-			"cache_read": 0.374,
-			"input": 1.87,
-			"output": 4.68
-		},
-		"exactOnly": true,
-		"limit": {
-			"context": 262144
-		},
-		"provider": "requesty"
-	},
 	"inkling-small": {
 		"cost": {
 			"cache_read": 0.1,
@@ -24701,7 +24734,7 @@
 		"limit": {
 			"context": 1048576
 		},
-		"provider": "commandcode"
+		"provider": "cloudflare-ai-gateway"
 	},
 	"meta/muse-glimmer-30b": {
 		"cost": {
@@ -25361,8 +25394,8 @@
 	},
 	"ministral-3-14b-instruct-2512": {
 		"cost": {
-			"input": 0.32262,
-			"output": 0.43016
+			"input": 0.32199,
+			"output": 0.42932
 		},
 		"limit": {
 			"context": 100000
@@ -27728,7 +27761,7 @@
 	},
 	"nemotron-3-nano-30b": {
 		"cost": {
-			"cache_read": 0.03,
+			"cache_read": 0.025,
 			"input": 0.05,
 			"output": 0.2
 		},
@@ -28895,6 +28928,16 @@
 			"context": 131072
 		},
 		"provider": "nano-gpt"
+	},
+	"nvidia/nemotron-3.5-decision-8b": {
+		"cost": {
+			"input": 0.042,
+			"output": 0
+		},
+		"limit": {
+			"context": 131072
+		},
+		"provider": "openrouter"
 	},
 	"nvidia/nemotron-3.5-lightning": {
 		"cost": {
@@ -35623,9 +35666,9 @@
 	},
 	"reflection/Beam-1.0-501B-A23B": {
 		"cost": {
-			"cache_read": 0.05,
-			"input": 0.25,
-			"output": 1
+			"cache_read": 0.015,
+			"input": 0.125,
+			"output": 0.4
 		},
 		"limit": {
 			"context": 1048576
@@ -42713,9 +42756,9 @@
 	},
 	"~deepseek/deepseek-flash-latest": {
 		"cost": {
-			"cache_read": 0.003,
-			"input": 0.15,
-			"output": 0.6
+			"cache_read": 0.006,
+			"input": 0.3,
+			"output": 1.2
 		},
 		"exactOnly": true,
 		"limit": {
@@ -42737,9 +42780,9 @@
 	},
 	"~deepseek/deepseek-pro-latest": {
 		"cost": {
-			"cache_read": 0.3,
-			"input": 0.55,
-			"output": 2
+			"cache_read": 0.044,
+			"input": 1.32,
+			"output": 3.96
 		},
 		"exactOnly": true,
 		"limit": {
