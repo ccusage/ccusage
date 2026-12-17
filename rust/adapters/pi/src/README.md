@@ -54,6 +54,14 @@ not hold marks no prefix. The first mismatch and all later records remain in
 the child session. Missing, malformed, self-referential, or cyclic lineage is
 left unchanged so usage is not discarded speculatively.
 
+omp forks also copy the parent's artifact directory, which holds task-subagent
+and `/tan` transcripts, beside the new session, even when the fork lands in
+another project. A session file nested below its project directory whose header
+has an `id` is deduplicated by that `id` instead of by project, so each copied
+call counts once. When the header's `parentSession` resolves to a discovered
+file, the copy inside that file's artifact directory is read first and keeps
+the parent's project.
+
 With `--since`, a session file last changed more than a day before the since
 date has only its header read. That keeps the lineage valid, so a recent
 grandchild still drops the usage it replays from its recent parent.
