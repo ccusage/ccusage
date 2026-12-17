@@ -281,7 +281,8 @@ fn seed_main_sessions(root: &Path, write: &impl Fn(&str, &[String])) {
                 "2026-01-02T09:00:00.000Z",
                 GPT5,
                 &with_cost(&tokens(800, 300, 6000, 0), "0.5"),
-            ),
+            )
+            .replacen(r#""message":"#, r#""usage":1,"usage":2,"message":"#, 1),
             linked_model_usage(
                 "m1",
                 r#""a5""#,
@@ -294,7 +295,8 @@ fn seed_main_sessions(root: &Path, write: &impl Fn(&str, &[String])) {
                 "2026-01-02T09:00:06.000Z",
                 OPUS,
                 &with_cost(&tokens(60, 6, 0, 0), "0.003"),
-            ),
+            )
+            .replacen(r#""kind":"#, r#""message":{"usage":1,"usage":2},"kind":"#, 1),
             tool_result(
                 Some(("t1", "w1")),
                 "2026-01-02T09:00:07.000Z",

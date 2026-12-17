@@ -4,6 +4,7 @@ use ccusage_core::{
     pricing::AgentModel,
 };
 use std::{
+    borrow::Cow,
     collections::HashSet,
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -11,7 +12,10 @@ use std::{
 };
 
 use jiff::tz::TimeZone as JiffTimeZone;
-use serde::Deserialize;
+use serde::{
+    Deserialize,
+    de::value::{BorrowedStrDeserializer, MapAccessDeserializer, StringDeserializer},
+};
 use serde_json::{Value, value::RawValue};
 
 use crate::{
@@ -33,12 +37,12 @@ struct PiLine<'a> {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     id: Option<String>,
     #[serde(borrow)]
-    message: Option<PiMessage<'a>>,
+    message: Option<WithUsage<'a, PiMessage>>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
-    #[serde(borrow)]
-    usage: Option<&'a RawValue>,
 }
+
+type PiRecord<'a> = WithUsage<'a, PiLine<'a>>;
 
 #[derive(Debug, Deserialize)]
 struct PiHeaderLine {
@@ -95,13 +99,124 @@ struct PiEntryLink {
 }
 
 #[derive(Debug, Deserialize)]
-struct PiMessage<'a> {
+struct PiMessage {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     role: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
-    #[serde(borrow)]
-    usage: Option<&'a RawValue>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+enum UsageKey<'a> {
+    #[default]
+    Absent,
+    Once(&'a RawValue),
+    Repeated,
+}
+
+// NOTE(2026-12-17, pi 1.8, #2728): pi reads `usage` from one carrier per line, but serde rejects a repeated field before the carrier is known. Capturing `usage` apart from the derived fields keeps a repeated key on the other carrier from discarding the line.
+#[derive(Debug)]
+struct WithUsage<'a, T> {
+    fields: T,
+    usage: UsageKey<'a>,
+}
+
+impl<T> std::ops::Deref for WithUsage<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.fields
+    }
+}
+
+impl<'de: 'a, 'a, T: Deserialize<'de>> Deserialize<'de> for WithUsage<'a, T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(WithUsageVisitor(std::marker::PhantomData))
+    }
+}
+
+struct WithUsageVisitor<'a, T>(std::marker::PhantomData<(&'a (), T)>);
+
+impl<'de: 'a, 'a, T: Deserialize<'de>> serde::de::Visitor<'de> for WithUsageVisitor<'a, T> {
+    type Value = WithUsage<'a, T>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        let mut usage = UsageKey::Absent;
+        let fields = T::deserialize(MapAccessDeserializer::new(UsageCapture {
+            map,
+            usage: &mut usage,
+        }))?;
+        Ok(WithUsage { fields, usage })
+    }
+}
+
+struct UsageCapture<'u, 'a, A> {
+    map: A,
+    usage: &'u mut UsageKey<'a>,
+}
+
+impl<'de: 'a, 'a, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de>
+    for UsageCapture<'_, 'a, A>
+{
+    type Error = A::Error;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        while let Some(key) = self.map.next_key::<MapKey<'de>>()? {
+            if key.0 != "usage" {
+                return match key.0 {
+                    Cow::Borrowed(key) => seed.deserialize(BorrowedStrDeserializer::new(key)),
+                    Cow::Owned(key) => seed.deserialize(StringDeserializer::new(key)),
+                }
+                .map(Some);
+            }
+            let raw = self.map.next_value::<&'a RawValue>()?;
+            *self.usage = match self.usage {
+                UsageKey::Absent => UsageKey::Once(raw),
+                UsageKey::Once(_) | UsageKey::Repeated => UsageKey::Repeated,
+            };
+        }
+        Ok(None)
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, A::Error> {
+        self.map.next_value_seed(seed)
+    }
+}
+
+struct MapKey<'de>(Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for MapKey<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_str(MapKeyVisitor)
+    }
+}
+
+struct MapKeyVisitor;
+
+impl<'de> serde::de::Visitor<'de> for MapKeyVisitor {
+    type Value = MapKey<'de>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an object key")
+    }
+
+    fn visit_borrowed_str<E>(self, key: &'de str) -> Result<Self::Value, E> {
+        Ok(MapKey(Cow::Borrowed(key)))
+    }
+
+    fn visit_str<E>(self, key: &str) -> Result<Self::Value, E> {
+        Ok(MapKey(Cow::Owned(key.to_owned())))
+    }
 }
 
 #[derive(Debug)]
@@ -500,7 +615,8 @@ fn read_session_file_data_with_context(
         if !line.selected(Some(&prefilter)) {
             return;
         }
-        let Some(record) = line.record::<PiLine<'_>>(path, diagnostics, Some(is_pi_usage_envelope))
+        let Some(record) =
+            line.record::<PiRecord<'_>>(path, diagnostics, Some(is_pi_usage_envelope))
         else {
             return;
         };
@@ -508,12 +624,22 @@ fn read_session_file_data_with_context(
         let Some(call) = pi_call_usage(&record) else {
             return;
         };
-        let usage_value = match call
-            .usage
-            .map(|raw| serde_json::from_str::<PiUsageField>(raw.get()))
-        {
-            Some(Ok(PiUsageField::Object(usage))) => usage,
-            Some(Ok(PiUsageField::Malformed)) => {
+        let usage_value = match call.usage {
+            UsageKey::Once(raw) => serde_json::from_str::<PiUsageField>(raw.get()).map(Some),
+            UsageKey::Repeated => {
+                diagnostics.record(Skip::record(
+                    path,
+                    number,
+                    SkipKind::InvalidData,
+                    "pi usage appears more than once",
+                ));
+                return;
+            }
+            UsageKey::Absent => Ok(None),
+        };
+        let usage_value = match usage_value {
+            Ok(Some(PiUsageField::Object(usage))) => usage,
+            Ok(Some(PiUsageField::Malformed)) => {
                 diagnostics.record(Skip::record(
                     path,
                     number,
@@ -522,7 +648,7 @@ fn read_session_file_data_with_context(
                 ));
                 return;
             }
-            Some(Err(_)) => {
+            Err(_) => {
                 diagnostics.record(Skip::record(
                     path,
                     number,
@@ -532,8 +658,8 @@ fn read_session_file_data_with_context(
                 return;
             }
             // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` also gives an assistant message without `usage` zero usage when it loads a session, so a fork copies it as a zero-token record. Reading the original as the same zero record keeps the copied history aligned.
-            None if call.omp_fills_usage => PiUsage::default(),
-            None => return,
+            Ok(None) if call.omp_fills_usage => PiUsage::default(),
+            Ok(None) => return,
         };
         let raw_model = call.model;
         let input = usage_value.input;
@@ -649,7 +775,7 @@ fn read_session_file_data_with_context(
         let model = identity.map(AgentModel::into_display);
         entries.push(PiLoadedEntry {
             source_timestamp: timestamp_text,
-            source_entry_id: record.id,
+            source_entry_id: record.fields.id,
             entry: LoadedEntry {
                 date: date_at(timestamp, tz),
                 timestamp,
@@ -735,11 +861,11 @@ fn usage_carrier(record_type: Option<&str>, role: Option<&str>) -> Option<UsageC
 
 struct PiCall<'a> {
     model: Option<&'a str>,
-    usage: Option<&'a RawValue>,
+    usage: UsageKey<'a>,
     omp_fills_usage: bool,
 }
 
-fn pi_call_usage<'a>(record: &'a PiLine<'a>) -> Option<PiCall<'a>> {
+fn pi_call_usage<'a>(record: &'a PiRecord<'a>) -> Option<PiCall<'a>> {
     let role = record
         .message
         .as_ref()
