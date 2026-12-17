@@ -99,7 +99,7 @@ pub(crate) struct ClaudeUsageRecord<'a> {
     pub(crate) message: ClaudeUsageMessage,
     pub(super) version: Option<Cow<'a, str>>,
     pub(super) session_id: Option<Cow<'a, str>>,
-    pub(super) forked_from: Option<Cow<'a, str>>,
+    forked_from: Option<Cow<'a, str>>,
     pub(super) cost_usd: Option<f64>,
     pub(super) request_id: Option<String>,
     pub(super) is_sidechain: Option<bool>,
