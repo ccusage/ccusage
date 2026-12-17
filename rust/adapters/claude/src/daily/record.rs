@@ -96,10 +96,24 @@ pub(crate) struct ClaudeUsageRecord<'a> {
     pub(crate) message: ClaudeUsageMessage,
     pub(super) version: Option<Cow<'a, str>>,
     pub(super) session_id: Option<Cow<'a, str>>,
+    pub(super) forked_from: Option<Cow<'a, str>>,
     pub(super) cost_usd: Option<f64>,
     pub(super) request_id: Option<String>,
     pub(super) is_sidechain: Option<bool>,
     pub(super) is_api_error_message: Option<bool>,
+}
+
+impl ClaudeUsageRecord<'_> {
+    pub(super) fn is_fork_copy(&self, path_session_id: &str) -> bool {
+        let Some(parent_session_id) = self.forked_from.as_deref() else {
+            return false;
+        };
+        if parent_session_id.is_empty() {
+            return false;
+        }
+        let session_id = self.session_id.as_deref().unwrap_or(path_session_id);
+        parent_session_id != session_id
+    }
 }
 
 #[derive(Debug)]
@@ -119,6 +133,8 @@ struct RawUsageRecord<'a> {
     version: Nullable<Text<'a>>,
     #[serde(borrow, default, deserialize_with = "crate::nullable")]
     session_id: Nullable<Text<'a>>,
+    #[serde(borrow, default)]
+    forked_from: Option<RawForkedFrom<'a>>,
     #[serde(rename = "costUSD")]
     #[serde(default, deserialize_with = "crate::nullable")]
     cost_usd: Nullable<f64>,
@@ -129,6 +145,13 @@ struct RawUsageRecord<'a> {
     is_api_error_message: Nullable<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawForkedFrom<'a> {
+    #[serde(borrow, default)]
+    session_id: Option<Text<'a>>,
+}
+
 impl<'a> RawUsageRecord<'a> {
     fn decode(self) -> std::result::Result<ClaudeUsageRecord<'a>, Rejection> {
         Ok(ClaudeUsageRecord {
@@ -136,6 +159,10 @@ impl<'a> RawUsageRecord<'a> {
             message: self.message.decode()?,
             version: non_null(self.version)?.map(|version| version.0),
             session_id: non_null(self.session_id)?.map(|session_id| session_id.0),
+            forked_from: self
+                .forked_from
+                .and_then(|forked_from| forked_from.session_id)
+                .map(|session_id| session_id.0),
             cost_usd: non_null(self.cost_usd)?,
             request_id: non_null(self.request_id)?,
             is_sidechain: self.is_sidechain,
@@ -190,6 +217,8 @@ struct AgentProgressEntry<'a> {
     #[serde(rename = "sessionId")]
     #[serde(borrow, default, deserialize_with = "crate::nullable")]
     session_id: Nullable<Text<'a>>,
+    #[serde(rename = "forkedFrom", borrow, default)]
+    forked_from: Option<RawForkedFrom<'a>>,
     #[serde(borrow)]
     data: AgentProgressData<'a>,
 }
@@ -203,6 +232,10 @@ impl<'a> AgentProgressEntry<'a> {
             version: None,
             is_api_error_message: non_null(message.is_api_error_message)?,
             session_id: non_null(self.session_id)?.map(|session_id| session_id.0),
+            forked_from: self
+                .forked_from
+                .and_then(|forked_from| forked_from.session_id)
+                .map(|session_id| session_id.0),
             cost_usd: non_null(message.cost_usd)?,
             request_id: non_null(message.request_id)?,
             is_sidechain: message.is_sidechain,

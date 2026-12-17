@@ -336,6 +336,7 @@ pub(crate) fn find_mirror_sessions(
     let (path_session, _) = crate::extract_session_parts(path, projects_root);
     let _ = jsonl::read(path, Some(diagnostics), READ_POLICY, |line, _, _| {
         match admit(line.json()) {
+            Ok(admitted) if admitted.record.is_fork_copy(&path_session) => {}
             Ok(admitted) if admitted.record.is_sidechain != Some(true) => {
                 let session = admitted
                     .record
@@ -414,6 +415,9 @@ fn read_dedup_records<E>(
                 return ControlFlow::Continue(());
             }
         };
+        if data.is_fork_copy(&path_session_id) {
+            return ControlFlow::Continue(());
+        }
         for _ in 0..advisors.malformed {
             diagnostics.record(ccusage_core::Skip::record(
                 path,
