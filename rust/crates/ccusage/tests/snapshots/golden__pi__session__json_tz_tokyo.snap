@@ -1,6 +1,5 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
-assertion_line: 330
 description: COLUMNS=200 ccusage pi session --offline --json --timezone Asia/Tokyo
 ---
 exit: 0
@@ -91,17 +90,17 @@ exit: 0
       "cacheCreationTokens": 400,
       "cacheReadTokens": 15000,
       "firstActivity": "2025-12-30T10:00:00.000Z",
-      "inputTokens": 2920,
-      "lastActivity": "2026-01-02T09:00:00.000Z",
+      "inputTokens": 3140,
+      "lastActivity": "2026-01-02T09:00:08.000Z",
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.9,
-          "inputTokens": 120,
+          "cost": 0.903,
+          "inputTokens": 180,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 30,
-          "storedCost": 0.9
+          "outputTokens": 36,
+          "storedCost": 0.903
         },
         {
           "cacheCreationTokens": 0,
@@ -124,6 +123,15 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
+          "cost": 0.004,
+          "inputTokens": 70,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 7,
+          "storedCost": 0.004
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
           "cost": 0.0,
           "inputTokens": 300,
           "missingPricing": true,
@@ -135,13 +143,14 @@ exit: 0
         "[pi] claude-sonnet-4-20250514",
         "[pi] claude-opus-4-20250514",
         "[pi] pi-mystery-1",
-        "[pi] gpt-5"
+        "[pi] gpt-5",
+        "[pi] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 750,
+      "outputTokens": 772,
       "projectPath": "--Users-dev-alpha--",
       "sessionId": "sess-alpha-main",
-      "totalCost": 1.4700000000000002,
-      "totalTokens": 19070
+      "totalCost": 1.48,
+      "totalTokens": 19312
     },
     {
       "cacheCreationTokens": 40,
@@ -208,28 +217,28 @@ exit: 0
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "firstActivity": "2025-12-27T14:30:00.000Z",
-      "inputTokens": 1010,
+      "firstActivity": "2025-12-27T14:50:00.000Z",
+      "inputTokens": 10,
       "lastActivity": "2025-12-27T14:50:00.000Z",
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.125,
-          "inputTokens": 1010,
+          "inputTokens": 10,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 101,
+          "outputTokens": 1,
           "storedCost": 0.125
         }
       ],
       "modelsUsed": [
         "[pi] gpt-5"
       ],
-      "outputTokens": 101,
+      "outputTokens": 1,
       "projectPath": "--Users-dev-lab--",
       "sessionId": "lab-zero-child",
       "totalCost": 0.125,
-      "totalTokens": 1111
+      "totalTokens": 11
     },
     {
       "cacheCreationTokens": 200,
@@ -869,10 +878,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 15567,
-    "outputTokens": 3596,
-    "totalCost": 9.113834350000001,
-    "totalTokens": 66597,
+    "inputTokens": 14787,
+    "outputTokens": 3518,
+    "totalCost": 9.12383435,
+    "totalTokens": 65739,
     "unpricedModels": [
       "[pi] pi-mystery-1",
       "[pi] pi-mystery-2"

@@ -226,18 +226,18 @@ exit: 0
       "agent": "pi",
       "cacheCreationTokens": 400,
       "cacheReadTokens": 15000,
-      "inputTokens": 2920,
+      "inputTokens": 3140,
       "metadata": {
-        "lastActivity": "2026-01-02T09:00:00.000Z",
+        "lastActivity": "2026-01-02T09:00:08.000Z",
         "projectPath": "--Users-dev-alpha--"
       },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "inputTokens": 120,
+          "inputTokens": 180,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 30
+          "outputTokens": 36
         },
         {
           "cacheCreationTokens": 0,
@@ -256,6 +256,13 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
+          "inputTokens": 70,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 7
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
           "inputTokens": 300,
           "missingPricing": true,
           "modelName": "[pi] pi-mystery-1",
@@ -266,11 +273,12 @@ exit: 0
         "[pi] claude-sonnet-4-20250514",
         "[pi] claude-opus-4-20250514",
         "[pi] pi-mystery-1",
-        "[pi] gpt-5"
+        "[pi] gpt-5",
+        "[pi] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 750,
+      "outputTokens": 772,
       "period": "sess-alpha-main",
-      "totalTokens": 19070
+      "totalTokens": 19312
     },
     {
       "agent": "kilo",
@@ -1098,7 +1106,7 @@ exit: 0
       "agent": "pi",
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
-      "inputTokens": 1010,
+      "inputTokens": 10,
       "metadata": {
         "lastActivity": "2025-12-27T14:50:00.000Z",
         "projectPath": "--Users-dev-lab--"
@@ -1107,17 +1115,17 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "inputTokens": 1010,
+          "inputTokens": 10,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 101
+          "outputTokens": 1
         }
       ],
       "modelsUsed": [
         "[pi] gpt-5"
       ],
-      "outputTokens": 101,
+      "outputTokens": 1,
       "period": "lab-zero-child",
-      "totalTokens": 1111
+      "totalTokens": 11
     },
     {
       "agent": "copilot",
@@ -5107,9 +5115,9 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17865,
     "cacheReadTokens": 1309200,
-    "inputTokens": 1262732,
-    "outputTokens": 54494,
-    "totalTokens": 2653785,
+    "inputTokens": 1261952,
+    "outputTokens": 54416,
+    "totalTokens": 2652927,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",

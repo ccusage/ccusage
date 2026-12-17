@@ -4,14 +4,19 @@ use ccusage_core::{
     pricing::AgentModel,
 };
 use std::{
+    borrow::Cow,
+    collections::HashMap,
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use jiff::tz::TimeZone as JiffTimeZone;
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{
+    Deserialize,
+    de::value::{BorrowedStrDeserializer, MapAccessDeserializer, StringDeserializer},
+};
+use serde_json::{Value, value::RawValue};
 
 use crate::{
     LoadedEntry, TokenUsageRaw, cli::CostMode, date_at, fast::LinePrefilter, stored_cost_for_mode,
@@ -21,18 +26,23 @@ use ccusage_core::{Diagnostics, Skip, SkipKind};
 
 mod replay;
 
-use replay::{matching_replay_prefix, replay_billed_cost_bits, replay_usage_path};
+use replay::{copied_by_entry_id, copied_by_position, entry_links, replay_billed_cost_bits};
 
 #[derive(Debug, Deserialize)]
-struct PiLine {
+struct PiLine<'a> {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     r#type: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     timestamp: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     id: Option<String>,
-    message: Option<PiMessage>,
+    #[serde(borrow)]
+    message: Option<WithUsage<'a, PiMessage>>,
+    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+    model: Option<String>,
 }
+
+type PiRecord<'a> = WithUsage<'a, PiLine<'a>>;
 
 #[derive(Debug, Deserialize)]
 struct PiHeaderLine {
@@ -86,6 +96,54 @@ struct PiEntryLink {
         deserialize_with = "jsonl::non_empty_string"
     )]
     custom_type: Option<String>,
+    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+    purpose: Option<String>,
+    #[serde(default, deserialize_with = "discarded_entry_branch")]
+    details: Option<DiscardedEntryBranch>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DiscardedEntryBranch {
+    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+    kind: Option<String>,
+    #[serde(
+        rename = "discardedEntryId",
+        default,
+        deserialize_with = "jsonl::non_empty_string"
+    )]
+    discarded_entry_id: Option<String>,
+}
+
+fn discarded_entry_branch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DiscardedEntryBranch>, D::Error> {
+    Ok(Option::<Value>::deserialize(deserializer)?
+        .and_then(|details| serde_json::from_value(details).ok()))
+}
+
+const DISCARDED_TURN_PURPOSE: &str = "discarded-turn";
+const DISCARDED_ENTRY_BRANCH: &str = "discarded-entry-branch";
+
+// NOTE(2026-12-17, omp 19.4.1, #2728): omp `discardEntryDurably` removes a discarded assistant turn from the journal and re-journals its billed usage as a `discarded-turn` `model_usage` entry with a new ID, followed at once by a `branch_summary` marker under the same parent that names the removed turn. A fork copied before the discard still holds the turn under its original ID.
+fn discarded_turn_replacements(links: &[PiEntryLink]) -> HashMap<&str, &str> {
+    links
+        .windows(2)
+        .filter_map(|pair| {
+            let [replacement, marker] = pair else {
+                return None;
+            };
+            let details = marker.details.as_ref()?;
+            (replacement.r#type.as_deref() == Some(MODEL_USAGE)
+                && replacement.purpose.as_deref() == Some(DISCARDED_TURN_PURPOSE)
+                && marker.r#type.as_deref() == Some("branch_summary")
+                && details.kind.as_deref() == Some(DISCARDED_ENTRY_BRANCH)
+                && replacement.parent_id == marker.parent_id)
+                .then_some((
+                    replacement.id.as_deref()?,
+                    details.discarded_entry_id.as_deref()?,
+                ))
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,7 +152,171 @@ struct PiMessage {
     role: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
-    usage: Option<PiUsage>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+enum UsageKey<'a> {
+    #[default]
+    Absent,
+    Once(&'a RawValue),
+    Repeated,
+}
+
+// NOTE(2026-12-17, pi 1.8, #2728): pi reads `usage` from one carrier per line, but serde rejects a repeated field before the carrier is known. Capturing `usage` apart from the derived fields keeps a repeated key on the other carrier from discarding the line.
+#[derive(Debug)]
+struct WithUsage<'a, T> {
+    fields: T,
+    usage: UsageKey<'a>,
+}
+
+impl<T> std::ops::Deref for WithUsage<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.fields
+    }
+}
+
+impl<'de: 'a, 'a, T: Deserialize<'de>> Deserialize<'de> for WithUsage<'a, T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(WithUsageVisitor(std::marker::PhantomData))
+    }
+}
+
+struct WithUsageVisitor<'a, T>(std::marker::PhantomData<(&'a (), T)>);
+
+impl<'de: 'a, 'a, T: Deserialize<'de>> serde::de::Visitor<'de> for WithUsageVisitor<'a, T> {
+    type Value = WithUsage<'a, T>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        let mut usage = UsageKey::Absent;
+        let fields = T::deserialize(MapAccessDeserializer::new(UsageCapture {
+            map,
+            usage: &mut usage,
+        }))?;
+        Ok(WithUsage { fields, usage })
+    }
+}
+
+struct UsageCapture<'u, 'a, A> {
+    map: A,
+    usage: &'u mut UsageKey<'a>,
+}
+
+impl<'de: 'a, 'a, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de>
+    for UsageCapture<'_, 'a, A>
+{
+    type Error = A::Error;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        while let Some(key) = self.map.next_key::<MapKey<'de>>()? {
+            if key.0 != "usage" {
+                return match key.0 {
+                    Cow::Borrowed(key) => seed.deserialize(BorrowedStrDeserializer::new(key)),
+                    Cow::Owned(key) => seed.deserialize(StringDeserializer::new(key)),
+                }
+                .map(Some);
+            }
+            let raw = self.map.next_value::<&'a RawValue>()?;
+            *self.usage = match self.usage {
+                UsageKey::Absent => UsageKey::Once(raw),
+                UsageKey::Once(_) | UsageKey::Repeated => UsageKey::Repeated,
+            };
+        }
+        Ok(None)
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, A::Error> {
+        self.map.next_value_seed(seed)
+    }
+}
+
+struct MapKey<'de>(Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for MapKey<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_str(MapKeyVisitor)
+    }
+}
+
+struct MapKeyVisitor;
+
+impl<'de> serde::de::Visitor<'de> for MapKeyVisitor {
+    type Value = MapKey<'de>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an object key")
+    }
+
+    fn visit_borrowed_str<E>(self, key: &'de str) -> Result<Self::Value, E> {
+        Ok(MapKey(Cow::Borrowed(key)))
+    }
+
+    fn visit_str<E>(self, key: &str) -> Result<Self::Value, E> {
+        Ok(MapKey(Cow::Owned(key.to_owned())))
+    }
+}
+
+#[derive(Debug)]
+enum PiUsageField {
+    Object(PiUsage),
+    Malformed,
+}
+
+impl<'de> Deserialize<'de> for PiUsageField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(PiUsageFieldVisitor)
+    }
+}
+
+struct PiUsageFieldVisitor;
+
+impl<'de> serde::de::Visitor<'de> for PiUsageFieldVisitor {
+    type Value = PiUsageField;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        PiUsage::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            .map(PiUsageField::Object)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(PiUsageField::Malformed)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(PiUsageField::Malformed)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(PiUsageField::Malformed)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(PiUsageField::Malformed)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(PiUsageField::Malformed)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(PiUsageField::Malformed)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -117,14 +339,113 @@ struct PiUsage {
         deserialize_with = "jsonl::lenient_u64"
     )]
     total_tokens: u64,
-    #[serde(default, deserialize_with = "jsonl::lenient_object")]
+    #[serde(default, deserialize_with = "cost_object")]
     cost: Option<PiCost>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct PiCost {
-    #[serde(default, deserialize_with = "jsonl::lenient_f64")]
-    total: Option<f64>,
+    #[serde(default, deserialize_with = "cost_total")]
+    total: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "cost_number")]
+    input: Option<f64>,
+    #[serde(default, deserialize_with = "cost_number")]
+    output: Option<f64>,
+    #[serde(rename = "cacheRead", default, deserialize_with = "cost_number")]
+    cache_read: Option<f64>,
+    #[serde(rename = "cacheWrite", default, deserialize_with = "cost_number")]
+    cache_write: Option<f64>,
+}
+
+impl PiCost {
+    fn total(&self) -> Option<f64> {
+        self.total.flatten()
+    }
+}
+
+fn cost_object<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PiCost>, D::Error> {
+    deserializer.deserialize_any(PiCostVisitor)
+}
+
+struct PiCostVisitor;
+
+impl<'de> serde::de::Visitor<'de> for PiCostVisitor {
+    type Value = Option<PiCost>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        PiCost::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Some)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+}
+
+fn cost_total<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<f64>>, D::Error> {
+    Option::<&RawValue>::deserialize(deserializer)?
+        .map(json_number)
+        .transpose()
+}
+
+fn cost_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    Ok(cost_total(deserializer)?.flatten())
+}
+
+// NOTE(2026-12-14, omp 19.4.1, #2728): serde_json's default float parser reads some decimals one ULP off, such as the 0.00019500000000000002 omp writes for 0.000125 + 0.00007000000000000001, and fork matching compares that total with the sum of the parsed components bit for bit. std parses correctly rounded, as JSON.parse does; serde_json's `float_roundtrip` would too, but adds 231 KB to the binary.
+fn json_number<E: serde::de::Error>(raw: &RawValue) -> Result<Option<f64>, E> {
+    match raw.get().parse::<f64>() {
+        Ok(number) if !number.is_finite() => Err(E::custom("cost number out of f64 range")),
+        number => Ok(number.ok()),
+    }
+}
+
+// NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` fills a missing or null cost `total` of an assistant message with the JavaScript sum `input + output + cacheRead + cacheWrite` (missing ones as 0) when it loads a session, and its forks are written from that loaded history. Only fork matching reads the filled total, so a copy still matches its original while reports keep the recorded total.
+fn omp_filled_cost_total(cost: Option<&PiCost>) -> Option<f64> {
+    let Some(cost) = cost else {
+        return Some(0.0);
+    };
+    if cost.total.is_some() {
+        return cost.total();
+    }
+    Some(
+        [cost.input, cost.output, cost.cache_read, cost.cache_write]
+            .into_iter()
+            .flatten()
+            .sum(),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -145,10 +466,11 @@ struct PiUsageSignature {
     cache_read_input_tokens: u64,
     effective_total_tokens: u64,
     billed_cost_bits: Option<u64>,
+    carrier: UsageCarrier,
 }
 
 impl PiUsageSignature {
-    fn matches_ignoring_billed_cost(&self, other: &Self) -> bool {
+    fn matches_ignoring_carrier_and_billed_cost(&self, other: &Self) -> bool {
         let Self {
             timestamp,
             model,
@@ -158,6 +480,7 @@ impl PiUsageSignature {
             cache_read_input_tokens,
             effective_total_tokens,
             billed_cost_bits: _,
+            carrier: _,
         } = self;
         *timestamp == other.timestamp
             && *model == other.model
@@ -172,18 +495,22 @@ impl PiUsageSignature {
 struct PiUsageRecord {
     signature: PiUsageSignature,
     entry_id: Option<String>,
+    replaces_entry_id: Option<String>,
     line_index: usize,
+    reported: bool,
 }
 
-enum PiReplayUsagePath {
-    Linear,
-    Active(Vec<usize>),
+enum PiEntryLinks {
+    Absent,
+    Linked(HashMap<String, Option<String>>),
     Invalid,
 }
 
 pub(crate) struct PiLoadedEntry {
     pub(crate) entry: LoadedEntry,
     source_timestamp: String,
+    source_entry_id: Option<String>,
+    carrier: UsageCarrier,
 }
 
 impl std::ops::Deref for PiLoadedEntry {
@@ -198,7 +525,7 @@ pub(crate) struct PiSessionData {
     pub(crate) header: Option<PiSessionHeader>,
     usage: Vec<PiUsageRecord>,
     inherited_usage: usize,
-    replay_usage_path: PiReplayUsagePath,
+    entry_links: PiEntryLinks,
     pub(crate) entries: Vec<PiLoadedEntry>,
 }
 
@@ -208,33 +535,33 @@ impl PiSessionData {
         child: &Self,
         fork_timestamp: crate::TimestampMs,
     ) -> Option<usize> {
-        if matches!(&child.replay_usage_path, PiReplayUsagePath::Invalid) {
-            return None;
-        }
-
-        let child_usage = || child.usage.iter().map(|usage| &usage.signature);
-        let linear_prefix = || {
-            matching_replay_prefix(
-                child_usage(),
-                child.inherited_usage,
-                self.usage.iter().map(|usage| &usage.signature),
-                fork_timestamp,
-            )
+        let copied = match (&self.entry_links, &child.entry_links) {
+            (PiEntryLinks::Invalid, _) | (_, PiEntryLinks::Invalid) => return None,
+            // NOTE(2026-12-14, pi 1.8.0, #2728): pi `createBranchedSession` copies the path to any entry into a fork and keeps the copied entry IDs. Matching by ID finds those copies however the parent branched afterwards, and never takes a new child entry for an uncopied parent entry that has the same usage.
+            // NOTE(2026-12-14, omp 19.4.1, #2728): omp forks copy the whole parent file with its entry IDs. The same ID match finds those copies.
+            // NOTE(2026-12-17, omp 19.4.1, #2728): omp's short random entry IDs are unique only within one journal, so separately migrated files can reuse an ID for a different entry. A real copy keeps its whole ancestor chain, so only a shared root entry proves shared history.
+            (PiEntryLinks::Linked(parent_links), PiEntryLinks::Linked(child_links))
+                if child_links.iter().any(|(id, parent)| {
+                    parent.is_none() && parent_links.get(id).is_some_and(Option::is_none)
+                }) =>
+            {
+                copied_by_entry_id
+            }
+            // NOTE(2026-12-14, omp 19.4.1, #2728): omp gives a version 1 session random entry IDs both when it forks it and when it resumes and saves the original, so the two files share no ID. Their copies then line up only by file order, as in sessions without IDs.
+            _ => copied_by_position,
         };
-        match &self.replay_usage_path {
-            PiReplayUsagePath::Linear => Some(linear_prefix()),
-            // NOTE(2026-12-03, omp 19.4.1, #2629): omp forks copy the whole parent file in order, abandoned branches included, while pi forks copy only the active branch. Both matches require every record up to the fork timestamp in order, so the longer one is the copied prefix.
-            PiReplayUsagePath::Active(indices) => Some(
-                matching_replay_prefix(
-                    child_usage(),
-                    child.inherited_usage,
-                    indices.iter().map(|&index| &self.usage[index].signature),
-                    fork_timestamp,
-                )
-                .max(linear_prefix()),
-            ),
-            PiReplayUsagePath::Invalid => None,
-        }
+        let copied = copied(
+            &child.usage,
+            child.inherited_usage,
+            &self.usage,
+            fork_timestamp,
+        );
+        Some(
+            child.usage[..copied]
+                .iter()
+                .filter(|usage| usage.reported)
+                .count(),
+        )
     }
 }
 
@@ -279,7 +606,7 @@ pub(crate) fn read_session_header(
         header: header.flatten(),
         usage: Vec::new(),
         inherited_usage: 0,
-        replay_usage_path: PiReplayUsagePath::Linear,
+        entry_links: PiEntryLinks::Absent,
         entries: Vec::new(),
     })
 }
@@ -305,7 +632,7 @@ fn read_session_file_data_with_context(
     let mut links = Vec::new();
     let mut inherited_marker_end = None;
     let mut tan_boundary_line = None;
-    let prefilter = LinePrefilter::all(&[br#""usage""#, br#""message""#]);
+    let prefilter = LinePrefilter::any(&[br#""usage""#, br#""assistant""#]);
     let mut entries = Vec::new();
     let mut usage_records = Vec::new();
 
@@ -343,20 +670,54 @@ fn read_session_file_data_with_context(
         if !line.selected(Some(&prefilter)) {
             return;
         }
-        let Some(record) = line.record::<PiLine>(path, diagnostics, Some(is_pi_usage_envelope))
+        let Some(record) =
+            line.record::<PiRecord<'_>>(path, diagnostics, Some(is_pi_usage_envelope))
         else {
             return;
         };
         let number = line.number();
-        if !is_pi_message_usage(&record) {
-            return;
-        }
-        let Some(message) = record.message.as_ref() else {
+        let Some(call) = pi_call_usage(&record) else {
             return;
         };
-        let Some(usage_value) = message.usage.as_ref() else {
-            return;
+        let carrier = call.carrier;
+        let usage_value = match call.usage {
+            UsageKey::Once(raw) => serde_json::from_str::<PiUsageField>(raw.get()).map(Some),
+            UsageKey::Repeated => {
+                diagnostics.record(Skip::record(
+                    path,
+                    number,
+                    SkipKind::InvalidData,
+                    "pi usage appears more than once",
+                ));
+                return;
+            }
+            UsageKey::Absent => Ok(None),
         };
+        let usage_value = match usage_value {
+            Ok(Some(PiUsageField::Object(usage))) => usage,
+            Ok(Some(PiUsageField::Malformed)) => {
+                diagnostics.record(Skip::record(
+                    path,
+                    number,
+                    SkipKind::InvalidData,
+                    "pi usage is not an object",
+                ));
+                return;
+            }
+            Err(_) => {
+                diagnostics.record(Skip::record(
+                    path,
+                    number,
+                    SkipKind::InvalidData,
+                    "pi usage fields do not decode",
+                ));
+                return;
+            }
+            // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` also gives an assistant message without `usage` zero usage when it loads a session, so a fork copies it as a zero-token record. Reading the original as the same zero record keeps the copied history aligned.
+            Ok(None) if call.omp_fills_usage => PiUsage::default(),
+            Ok(None) => return,
+        };
+        let raw_model = call.model;
         let input = usage_value.input;
         let output = usage_value.output;
         let cache_read = usage_value.cache_read;
@@ -382,22 +743,11 @@ fn read_session_file_data_with_context(
             ));
             return;
         };
-        if counted_tokens == 0 {
-            return;
-        }
-        let Some((timestamp_text, timestamp)) = record.timestamp.as_ref().and_then(|text| {
+        let parsed_timestamp = record.timestamp.as_ref().and_then(|text| {
             crate::parse_ts_timestamp(text).map(|timestamp| (text.clone(), timestamp))
-        }) else {
-            diagnostics.record(Skip::record(
-                path,
-                number,
-                SkipKind::InvalidTimestamp,
-                "pi assistant usage has no valid timestamp",
-            ));
-            return;
-        };
-        let raw_model = message.model.clone();
-        let display_cost = usage_value.cost.as_ref().and_then(|cost| cost.total);
+        });
+        let raw_model = raw_model.map(str::to_owned);
+        let display_cost = usage_value.cost.as_ref().and_then(PiCost::total);
         let identity = raw_model
             .as_deref()
             .map(|model| AgentModel::new(context.name, model));
@@ -408,20 +758,45 @@ fn read_session_file_data_with_context(
             .into_iter()
             .chain(identity.iter().flat_map(AgentModel::candidates))
             .collect();
-        let source_cost = source_cost_for_mode(display_cost, mode, override_candidate.is_some());
-        let priced = price_entry(
-            EntryPricing {
-                granularity: UsageGranularity::Request,
-                usage,
-                reasoning_tokens: 0,
-                reported_model: identity.as_ref().map(AgentModel::display),
-                candidates: &candidates,
-                stored_cost: source_cost,
-                timestamp: Some(timestamp),
-            },
-            pricing,
-        );
+        let has_override = override_candidate.is_some();
+        let price = |stored_cost| {
+            price_entry(
+                EntryPricing {
+                    granularity: UsageGranularity::Request,
+                    usage,
+                    reasoning_tokens: 0,
+                    reported_model: identity.as_ref().map(AgentModel::display),
+                    candidates: &candidates,
+                    stored_cost,
+                    timestamp: parsed_timestamp.as_ref().map(|(_, timestamp)| *timestamp),
+                },
+                pricing,
+            )
+        };
+        let source_cost = source_cost_for_mode(display_cost, mode, has_override);
+        let priced = price(source_cost);
         let cost = priced.cost;
+        let replay_cost = match call
+            .omp_fills_usage
+            .then(|| omp_filled_cost_total(usage_value.cost.as_ref()))
+        {
+            Some(filled) if filled != display_cost => {
+                price(source_cost_for_mode(filled, mode, has_override)).cost
+            }
+            _ => cost,
+        };
+        let reported = counted_tokens > 0 || cost > 0.0;
+        let Some((timestamp_text, timestamp)) = parsed_timestamp else {
+            if reported {
+                diagnostics.record(Skip::record(
+                    path,
+                    number,
+                    SkipKind::InvalidTimestamp,
+                    "pi usage has no valid timestamp",
+                ));
+            }
+            return;
+        };
         let estimated_pricing = priced.estimated;
         let extra_total_tokens = additional.report_remainder;
         usage_records.push(PiUsageRecord {
@@ -434,11 +809,18 @@ fn read_session_file_data_with_context(
                 cache_read_input_tokens: usage.cache_read_input_tokens,
                 effective_total_tokens: crate::total_usage_tokens(usage)
                     .saturating_add(extra_total_tokens),
-                billed_cost_bits: replay_billed_cost_bits(mode, cost),
+                billed_cost_bits: replay_billed_cost_bits(mode, replay_cost),
+                carrier,
             },
             entry_id: record.id.clone(),
+            replaces_entry_id: None,
             line_index: line.index,
+            reported,
         });
+        // NOTE(2026-12-14, omp 19.4.1, #2728): omp `/tan` zeroes the cost of a zero-token copy whose original has a positive cost, so only the parent reports that record. Fork matching keeps unreported records so the copied history still lines up.
+        if !reported {
+            return;
+        }
         let missing_pricing_model = priced
             .missing_pricing
             .then(|| {
@@ -451,6 +833,8 @@ fn read_session_file_data_with_context(
         let model = identity.map(AgentModel::into_display);
         entries.push(PiLoadedEntry {
             source_timestamp: timestamp_text,
+            source_entry_id: record.fields.id,
+            carrier,
             entry: LoadedEntry {
                 date: date_at(timestamp, tz),
                 timestamp,
@@ -481,12 +865,22 @@ fn read_session_file_data_with_context(
         Some(_) => inherited_marker_end,
         None => tan_boundary_line,
     };
+    let replacements = discarded_turn_replacements(&links);
+    if !replacements.is_empty() {
+        for usage in &mut usage_records {
+            usage.replaces_entry_id = usage
+                .entry_id
+                .as_deref()
+                .and_then(|id| replacements.get(id))
+                .map(|&id| id.to_owned());
+        }
+    }
     let inherited_usage = inherited_end.map_or(0, |end| {
         usage_records.partition_point(|usage| usage.line_index < end)
     });
     Ok(PiSessionData {
         header,
-        replay_usage_path: replay_usage_path(links, &usage_records),
+        entry_links: entry_links(links),
         usage: usage_records,
         inherited_usage,
         entries,
@@ -509,36 +903,90 @@ fn parse_session_header(line: &[u8]) -> Option<PiSessionHeader> {
 const TAN_FORK_BOUNDARY: &str = "tan-fork-boundary";
 
 fn is_title_line(line: &[u8]) -> bool {
-    json::parse::<PiLine>(line).is_ok_and(|parsed| parsed.r#type.as_deref() == Some("title"))
+    json::JsonText::new(line)
+        .parse::<PiLine<'_>>()
+        .is_ok_and(|parsed| parsed.r#type.as_deref() == Some("title"))
 }
 
-fn is_pi_message_usage(record: &PiLine) -> bool {
-    if record
-        .r#type
-        .as_deref()
-        .is_some_and(|message_type| message_type != "message")
-    {
-        return false;
+const MODEL_USAGE: &str = "model_usage";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum UsageCarrier {
+    Assistant,
+    ToolResult,
+    ModelUsage,
+    UsageEntry,
+    Compaction,
+    BranchSummary,
+}
+
+impl UsageCarrier {
+    fn is_message(self) -> bool {
+        matches!(self, Self::Assistant | Self::ToolResult)
     }
-    let Some(message) = record.message.as_ref() else {
-        return false;
-    };
-    message.role.as_deref() == Some("assistant") && message.usage.is_some()
+}
+
+fn usage_carrier(record_type: Option<&str>, role: Option<&str>) -> Option<UsageCarrier> {
+    match record_type {
+        // NOTE(2026-12-14, pi 1.8, #2711): pi's own totals (`getUsageCostBreakdown`) also count nested model work that a tool reports on its `toolResult` message. That message names no model.
+        None | Some("message") => match role {
+            Some("assistant") => Some(UsageCarrier::Assistant),
+            Some("toolResult") => Some(UsageCarrier::ToolResult),
+            _ => None,
+        },
+        // NOTE(2026-12-05, omp 19.4.1, #2636): omp journals off-transcript calls such as title generation and judges as `model_usage` entries with top-level `model` and `usage`, and its stats count them as assistant calls. A `/tan` clone zeroes their cost like assistant messages, so they join the same fork-replay matching.
+        // NOTE(2026-12-14, pi 1.8, #2711): pi records side calls such as cache warming and extension calls through `pi.appendUsage()` as `usage` entries shaped the same way. Its session totals also count the model-less `usage` of `compaction` and `branch_summary` summaries.
+        Some(MODEL_USAGE) => Some(UsageCarrier::ModelUsage),
+        Some("usage") => Some(UsageCarrier::UsageEntry),
+        Some("compaction") => Some(UsageCarrier::Compaction),
+        Some("branch_summary") => Some(UsageCarrier::BranchSummary),
+        Some(_) => None,
+    }
+}
+
+struct PiCall<'a> {
+    carrier: UsageCarrier,
+    model: Option<&'a str>,
+    usage: UsageKey<'a>,
+    omp_fills_usage: bool,
+}
+
+fn pi_call_usage<'a>(record: &'a PiRecord<'a>) -> Option<PiCall<'a>> {
+    let role = record
+        .message
+        .as_ref()
+        .and_then(|message| message.role.as_deref());
+    let carrier = usage_carrier(record.r#type.as_deref(), role)?;
+    if carrier.is_message() {
+        let message = record.message.as_ref()?;
+        Some(PiCall {
+            carrier,
+            model: message.model.as_deref(),
+            usage: message.usage,
+            omp_fills_usage: carrier == UsageCarrier::Assistant,
+        })
+    } else {
+        Some(PiCall {
+            carrier,
+            model: record.model.as_deref(),
+            usage: record.usage,
+            omp_fills_usage: false,
+        })
+    }
 }
 
 fn is_pi_usage_envelope(value: &Value) -> bool {
-    value
-        .get("type")
-        .and_then(Value::as_str)
-        .is_none_or(|message_type| message_type == "message")
-        && value
-            .get("message")
-            .and_then(|message| message.get("role"))
-            .and_then(Value::as_str)
-            == Some("assistant")
-        && value
-            .get("message")
-            .is_some_and(|message| message.get("usage").is_some())
+    let message = value.get("message");
+    let role = message
+        .and_then(|message| message.get("role"))
+        .and_then(Value::as_str);
+    match usage_carrier(value.get("type").and_then(Value::as_str), role) {
+        Some(carrier) if carrier.is_message() => {
+            message.is_some_and(|message| message.get("usage").is_some())
+        }
+        Some(_) => value.get("usage").is_some(),
+        None => false,
+    }
 }
 
 fn extract_session_id(path: &Path) -> String {
@@ -576,12 +1024,19 @@ fn source_cost_for_mode(
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct PiEntryId {
+    pub(crate) usage: PiUsageKey,
+    pub(crate) source_entry_id: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PiUsageKey {
     project: Arc<str>,
     session_id: Arc<str>,
     timestamp: String,
     model: Option<String>,
     tokens: [u64; 5],
     cost_bits: u64,
+    carrier: UsageCarrier,
 }
 
 pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
@@ -592,18 +1047,22 @@ pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
     }
     .replay_counts(usage.output_tokens);
     PiEntryId {
-        project: Arc::clone(&entry.project),
-        session_id: Arc::clone(&entry.session_id),
-        timestamp: entry.source_timestamp.clone(),
-        model: entry.model.clone(),
-        tokens: [
-            usage.input_tokens,
-            output_tokens,
-            usage.cache_creation_input_tokens,
-            usage.cache_read_input_tokens,
-            remainder,
-        ],
-        cost_bits: entry.cost.to_bits(),
+        usage: PiUsageKey {
+            project: Arc::clone(&entry.project),
+            session_id: Arc::clone(&entry.session_id),
+            timestamp: entry.source_timestamp.clone(),
+            model: entry.model.clone(),
+            tokens: [
+                usage.input_tokens,
+                output_tokens,
+                usage.cache_creation_input_tokens,
+                usage.cache_read_input_tokens,
+                remainder,
+            ],
+            cost_bits: entry.cost.to_bits(),
+            carrier: entry.carrier,
+        },
+        source_entry_id: entry.source_entry_id.clone(),
     }
 }
 

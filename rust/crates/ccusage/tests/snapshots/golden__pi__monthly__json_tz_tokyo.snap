@@ -9,7 +9,7 @@ exit: 0
     {
       "cacheCreationTokens": 1534,
       "cacheReadTokens": 8443,
-      "inputTokens": 7482,
+      "inputTokens": 6482,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 127,
@@ -34,9 +34,9 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.12725,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201,
+          "outputTokens": 101,
           "storedCost": 0.125
         },
         {
@@ -66,23 +66,23 @@ exit: 0
         "[pi] claude-opus-4-20250514"
       ],
       "month": "2025-12",
-      "outputTokens": 992,
+      "outputTokens": 892,
       "totalCost": 4.54725,
-      "totalTokens": 18451
+      "totalTokens": 17351
     },
     {
       "cacheCreationTokens": 701,
       "cacheReadTokens": 36006,
-      "inputTokens": 8085,
+      "inputTokens": 8305,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 601,
           "cacheReadTokens": 21006,
-          "cost": 4.0301668500000005,
-          "inputTokens": 2790,
+          "cost": 4.03416685,
+          "inputTokens": 2860,
           "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 1216,
-          "storedCost": 4.03
+          "outputTokens": 1223,
+          "storedCost": 4.034
         },
         {
           "cacheCreationTokens": 0,
@@ -105,11 +105,11 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 1000,
-          "cost": 0.006749999999999999,
-          "inputTokens": 2100,
+          "cost": 0.009749999999999998,
+          "inputTokens": 2160,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 550,
-          "storedCost": 0.0
+          "outputTokens": 556,
+          "storedCost": 0.003
         },
         {
           "cacheCreationTokens": 0,
@@ -129,18 +129,18 @@ exit: 0
         "[pi] pi-mystery-1"
       ],
       "month": "2026-01",
-      "outputTokens": 2604,
-      "totalCost": 4.566584350000001,
-      "totalTokens": 48146
+      "outputTokens": 2626,
+      "totalCost": 4.576584350000001,
+      "totalTokens": 48388
     }
   ],
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 15567,
-    "outputTokens": 3596,
-    "totalCost": 9.113834350000001,
-    "totalTokens": 66597,
+    "inputTokens": 14787,
+    "outputTokens": 3518,
+    "totalCost": 9.123834350000001,
+    "totalTokens": 65739,
     "unpricedModels": [
       "[pi] pi-mystery-1",
       "[pi] pi-mystery-2"

@@ -1423,7 +1423,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 1650,
       "cacheReadTokens": 528580,
-      "inputTokens": 126738,
+      "inputTokens": 126958,
       "metadata": {
         "agents": [
           "amp",
@@ -1468,10 +1468,10 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.0675,
-          "inputTokens": 2000,
+          "cost": 0.06885000000000001,
+          "inputTokens": 2060,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 500
+          "outputTokens": 506
         },
         {
           "cacheCreationTokens": 990,
@@ -1612,6 +1612,14 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
+          "cost": 0.000195,
+          "inputTokens": 110,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 17
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
           "cost": 0.000175,
           "inputTokens": 500,
           "modelName": "grok-code-fast-1",
@@ -1632,14 +1640,6 @@ exit: 0
           "inputTokens": 100,
           "modelName": "claude-haiku-4.5",
           "outputTokens": 0
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.00008999999999999999,
-          "inputTokens": 40,
-          "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 10
         },
         {
           "cacheCreationTokens": 0,
@@ -1755,10 +1755,10 @@ exit: 0
         "openai/gpt-5",
         "unknown"
       ],
-      "outputTokens": 8978,
+      "outputTokens": 9000,
       "period": "2026-01-02",
-      "totalCost": 0.8687884499999999,
-      "totalTokens": 668978
+      "totalCost": 0.8702434499999999,
+      "totalTokens": 669220
     },
     {
       "agent": "all",
@@ -1792,10 +1792,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17725,
     "cacheReadTokens": 1308270,
-    "inputTokens": 1261097,
-    "outputTokens": 54272,
-    "totalCost": 4.203639624999999,
-    "totalTokens": 2650838,
+    "inputTokens": 1261317,
+    "outputTokens": 54294,
+    "totalCost": 4.205094624999999,
+    "totalTokens": 2651080,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",

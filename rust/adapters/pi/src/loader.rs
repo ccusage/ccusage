@@ -4,8 +4,7 @@ use std::{
 };
 
 use ccusage_adapter_common::{
-    collect_files_with_extension, dedupe::dedupe_first_wins, source::LoadContext,
-    units::read_typed_units,
+    collect_files_with_extension, source::LoadContext, units::read_typed_units,
 };
 
 use crate::{LoadedEntry, Result};
@@ -73,8 +72,44 @@ fn load_entries_for_context(
             data.into_iter()
                 .flat_map(|data| data.entries)
                 .skip(replay_plan.skip_prefix(index))
-        });
-    let mut entries = dedupe_first_wins(records, parser::entry_id);
+                .map(move |entry| (index, parser::entry_id(&entry), entry))
+        })
+        .collect::<Vec<_>>();
+    // NOTE(2026-12-17, omp 19.4.1, #2728): omp assigns entry IDs when it migrates a version 1 session, so an older file of the same session can hold the same call without one. A call without an ID is taken for a copy only when another file holds an identified call with the same usage whose ID its own file lacks, so a distinct call beside an identified one stays counted.
+    let mut identified_ids = HashMap::<&parser::PiUsageKey, HashMap<usize, HashSet<&str>>>::new();
+    for (file, id, _) in &records {
+        if let Some(entry_id) = id.source_entry_id.as_deref() {
+            identified_ids
+                .entry(&id.usage)
+                .or_default()
+                .entry(*file)
+                .or_default()
+                .insert(entry_id);
+        }
+    }
+    let copied_elsewhere = records
+        .iter()
+        .map(|(file, id, _)| {
+            id.source_entry_id.is_none()
+                && identified_ids.get(&id.usage).is_some_and(|files| {
+                    let own = files.get(file);
+                    files.iter().any(|(other, ids)| {
+                        other != file
+                            && ids
+                                .iter()
+                                .any(|entry_id| !own.is_some_and(|own| own.contains(entry_id)))
+                    })
+                })
+        })
+        .collect::<Vec<_>>();
+    let mut seen = HashSet::new();
+    let mut entries = records
+        .into_iter()
+        .zip(copied_elsewhere)
+        .filter_map(|((_, id, entry), copied_elsewhere)| {
+            (!copied_elsewhere && seen.insert(id)).then_some(entry)
+        })
+        .collect::<Vec<_>>();
     entries.sort_by_cached_key(|entry| (entry.timestamp, parser::entry_id(entry)));
     Ok(entries.into_iter().map(|entry| entry.entry).collect())
 }

@@ -1,6 +1,5 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
-assertion_line: 330
 description: COLUMNS=200 ccusage pi session --offline --json --mode display
 ---
 exit: 0
@@ -88,16 +87,16 @@ exit: 0
       "cacheCreationTokens": 400,
       "cacheReadTokens": 15000,
       "firstActivity": "2025-12-30T10:00:00.000Z",
-      "inputTokens": 2920,
-      "lastActivity": "2026-01-02T09:00:00.000Z",
+      "inputTokens": 3140,
+      "lastActivity": "2026-01-02T09:00:08.000Z",
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.9,
-          "inputTokens": 120,
+          "cost": 0.903,
+          "inputTokens": 180,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 30
+          "outputTokens": 36
         },
         {
           "cacheCreationTokens": 0,
@@ -118,6 +117,14 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
+          "cost": 0.004,
+          "inputTokens": 70,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 7
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
           "cost": 0.0,
           "inputTokens": 300,
           "modelName": "[pi] pi-mystery-1",
@@ -128,13 +135,14 @@ exit: 0
         "[pi] claude-sonnet-4-20250514",
         "[pi] claude-opus-4-20250514",
         "[pi] pi-mystery-1",
-        "[pi] gpt-5"
+        "[pi] gpt-5",
+        "[pi] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 750,
+      "outputTokens": 772,
       "projectPath": "--Users-dev-alpha--",
       "sessionId": "sess-alpha-main",
-      "totalCost": 1.4700000000000002,
-      "totalTokens": 19070
+      "totalCost": 1.48,
+      "totalTokens": 19312
     },
     {
       "cacheCreationTokens": 40,
@@ -835,10 +843,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 14567,
-    "outputTokens": 3496,
-    "totalCost": 7.845000000000001,
-    "totalTokens": 65497
+    "inputTokens": 14787,
+    "outputTokens": 3518,
+    "totalCost": 7.855,
+    "totalTokens": 65739
   }
 }
 

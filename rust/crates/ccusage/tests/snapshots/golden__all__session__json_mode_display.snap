@@ -247,19 +247,19 @@ exit: 0
       "agent": "pi",
       "cacheCreationTokens": 400,
       "cacheReadTokens": 15000,
-      "inputTokens": 2920,
+      "inputTokens": 3140,
       "metadata": {
-        "lastActivity": "2026-01-02T09:00:00.000Z",
+        "lastActivity": "2026-01-02T09:00:08.000Z",
         "projectPath": "--Users-dev-alpha--"
       },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.9,
-          "inputTokens": 120,
+          "cost": 0.903,
+          "inputTokens": 180,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 30
+          "outputTokens": 36
         },
         {
           "cacheCreationTokens": 0,
@@ -280,6 +280,14 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
+          "cost": 0.004,
+          "inputTokens": 70,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 7
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
           "cost": 0.0,
           "inputTokens": 300,
           "modelName": "[pi] pi-mystery-1",
@@ -290,12 +298,13 @@ exit: 0
         "[pi] claude-sonnet-4-20250514",
         "[pi] claude-opus-4-20250514",
         "[pi] pi-mystery-1",
-        "[pi] gpt-5"
+        "[pi] gpt-5",
+        "[pi] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 750,
+      "outputTokens": 772,
       "period": "sess-alpha-main",
-      "totalCost": 1.4700000000000002,
-      "totalTokens": 19070
+      "totalCost": 1.48,
+      "totalTokens": 19312
     },
     {
       "agent": "kilo",
@@ -5510,10 +5519,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17865,
     "cacheReadTokens": 1309200,
-    "inputTokens": 1261732,
-    "outputTokens": 54394,
-    "totalCost": 24.1233,
-    "totalTokens": 2652685
+    "inputTokens": 1261952,
+    "outputTokens": 54416,
+    "totalCost": 24.133300000000002,
+    "totalTokens": 2652927
   }
 }
 

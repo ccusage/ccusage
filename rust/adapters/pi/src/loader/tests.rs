@@ -1,7 +1,7 @@
 use super::*;
 use crate::cli::{CostMode, SharedArgs};
 use ccusage_adapter_common::source::SourceOptions;
-use ccusage_core::PricingMap;
+use ccusage_core::{Diagnostics, PricingMap, SkipKind};
 use ccusage_test_support::Fixture;
 use serde_json::json;
 use std::path::Path;
@@ -11,6 +11,14 @@ fn load_default(
     path: PathBuf,
     pricing: Option<&PricingMap>,
 ) -> Vec<LoadedEntry> {
+    load_default_with_diagnostics(shared, path, pricing).0
+}
+
+fn load_default_with_diagnostics(
+    shared: &SharedArgs,
+    path: PathBuf,
+    pricing: Option<&PricingMap>,
+) -> (Vec<LoadedEntry>, Diagnostics) {
     ccusage_test_support::install_pricing_snapshots();
     ccusage_adapter_common::testing::load_entries(
         &crate::SOURCE,
@@ -22,7 +30,6 @@ fn load_default(
         pricing,
     )
     .unwrap()
-    .0
 }
 
 fn load_store(shared: &SharedArgs, paths: Vec<PathBuf>) -> Vec<LoadedEntry> {
@@ -762,15 +769,10 @@ fn skips_the_copied_active_parent_branch_after_an_abandoned_sibling() {
         "sessions/project-a/child.jsonl",
         [
             session_line("child", "2026-01-03T00:00:00.000Z", Some(&parent)),
-            linked_usage_line("copy-a", None, "2026-01-02T10:00:00.000Z", 100),
-            linked_usage_line("copy-y", Some("copy-a"), "2026-01-02T12:00:00.000Z", 300),
-            linked_usage_line("copy-z", Some("copy-y"), "2026-01-02T13:00:00.000Z", 400),
-            linked_usage_line(
-                "child-only",
-                Some("copy-z"),
-                "2026-01-03T01:00:00.000Z",
-                500,
-            ),
+            linked_usage_line("a", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_usage_line("y", Some("a"), "2026-01-02T12:00:00.000Z", 300),
+            linked_usage_line("z", Some("y"), "2026-01-02T13:00:00.000Z", 400),
+            linked_usage_line("child-only", Some("z"), "2026-01-03T01:00:00.000Z", 500),
         ]
         .join("\n"),
     );
@@ -821,16 +823,16 @@ fn skips_copied_branch_when_parent_has_multiple_disconnected_roots() {
         "sessions/project-a/child.jsonl",
         [
             session_line("child", "2026-01-03T00:00:00.000Z", Some(&parent)),
-            linked_usage_line("copy-root", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_usage_line("active-root", None, "2026-01-02T10:00:00.000Z", 100),
             linked_usage_line(
-                "copy-leaf",
-                Some("copy-root"),
+                "active-leaf",
+                Some("active-root"),
                 "2026-01-02T11:00:00.000Z",
                 200,
             ),
             linked_usage_line(
                 "child-only",
-                Some("copy-leaf"),
+                Some("active-leaf"),
                 "2026-01-03T01:00:00.000Z",
                 300,
             ),
@@ -1567,4 +1569,1308 @@ fn detects_subagent_artifact_path_segments() {
     assert!(!is_subagent_artifact_transcript(Path::new(
         "sessions/project-a/root.jsonl"
     )));
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SideUsage {
+    OmpModelUsage,
+    PiUsageEntry,
+    ToolResult,
+    Compaction,
+    BranchSummary,
+}
+
+const SIDE_USAGE_CARRIERS: [SideUsage; 5] = [
+    SideUsage::OmpModelUsage,
+    SideUsage::PiUsageEntry,
+    SideUsage::ToolResult,
+    SideUsage::Compaction,
+    SideUsage::BranchSummary,
+];
+
+fn linked_side_usage_line(
+    carrier: SideUsage,
+    id: &str,
+    parent_id: &str,
+    timestamp: &str,
+    input: u64,
+    display_cost: f64,
+) -> String {
+    let usage = json!({
+        "input": input,
+        "output": 5,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": input + 5,
+        "cost": {"total": display_cost},
+    });
+    let mut line = match carrier {
+        SideUsage::OmpModelUsage => json!({
+            "type": "model_usage",
+            "purpose": "title",
+            "role": "tiny",
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "gpt-5-mini",
+            "stopReason": "stop",
+        }),
+        SideUsage::PiUsageEntry => json!({
+            "type": "usage",
+            "kind": "cache_warm",
+            "provider": "openai",
+            "model": "gpt-5-mini",
+        }),
+        SideUsage::ToolResult => json!({
+            "type": "message",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call-1",
+                "toolName": "advisor",
+                "content": [],
+                "isError": false,
+            },
+        }),
+        SideUsage::Compaction => json!({
+            "type": "compaction",
+            "summary": "compacted",
+            "firstKeptEntryId": parent_id,
+            "tokensBefore": 1000,
+        }),
+        SideUsage::BranchSummary => json!({
+            "type": "branch_summary",
+            "fromId": parent_id,
+            "summary": "abandoned",
+        }),
+    };
+    line["id"] = json!(id);
+    line["parentId"] = json!(parent_id);
+    line["timestamp"] = json!(timestamp);
+    match carrier {
+        SideUsage::ToolResult => line["message"]["usage"] = usage,
+        SideUsage::OmpModelUsage
+        | SideUsage::PiUsageEntry
+        | SideUsage::Compaction
+        | SideUsage::BranchSummary => line["usage"] = usage,
+    }
+    line.to_string()
+}
+
+fn omp_parent_with_side_usage(carrier: SideUsage, cost: f64) -> [String; 5] {
+    [
+        omp_title_line(),
+        omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+        omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+        linked_usage_line_with_cost(
+            "a1",
+            Some("u1"),
+            "2026-01-01T10:00:05.000Z",
+            1000,
+            Some(cost * 2.0),
+        ),
+        linked_side_usage_line(carrier, "m1", "u1", "2026-01-01T10:00:06.000Z", 50, cost),
+    ]
+}
+
+#[test]
+fn counts_side_usage_beside_assistant_messages_and_skips_its_fork_copies() {
+    for carrier in SIDE_USAGE_CARRIERS {
+        let fixture = Fixture::new();
+        let store = fixture.create_dir_all("store");
+        let parent = omp_parent_with_side_usage(carrier, 0.25);
+        fixture.write_file(
+            "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+            parent.join("\n"),
+        );
+        fixture.write_file(
+            "store/--other--/2026-01-01T11-00-00-000Z_fork.jsonl",
+            [
+                omp_title_line(),
+                omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+                parent[2].clone(),
+                parent[3].clone(),
+                parent[4].clone(),
+                omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+                linked_side_usage_line(carrier, "m2", "u2", "2026-01-01T11:00:02.000Z", 60, 0.125),
+                linked_usage_line_with_cost(
+                    "b1",
+                    Some("u2"),
+                    "2026-01-01T11:00:05.000Z",
+                    200,
+                    Some(0.5),
+                ),
+            ]
+            .join("\n"),
+        );
+        let mut tan_header = omp_session_value("tan", "2026-01-01T12:00:00.000Z", Some("parent"));
+        tan_header["inheritedThroughEntryId"] = json!("m1");
+        let zeroed = omp_parent_with_side_usage(carrier, 0.0);
+        fixture.write_file(
+            "store/--work--/2026-01-01T10-00-00-000Z_parent/tan.jsonl",
+            [
+                omp_title_line(),
+                tan_header.to_string(),
+                zeroed[2].clone(),
+                zeroed[3].clone(),
+                zeroed[4].clone(),
+                omp_user_line("u3", Some("m1"), "2026-01-01T12:00:01.000Z"),
+                linked_side_usage_line(carrier, "m3", "u3", "2026-01-01T12:00:02.000Z", 70, 0.0625),
+            ]
+            .join("\n"),
+        );
+
+        for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+            for single_thread in [true, false] {
+                let shared = SharedArgs {
+                    mode,
+                    single_thread,
+                    ..SharedArgs::default()
+                };
+                let stores = [
+                    ("pi", load_default(&shared, store.clone(), None)),
+                    ("omp", load_store(&shared, vec![store.clone()])),
+                ];
+                for (store_name, entries) in stores {
+                    assert_eq!(
+                        sessions_and_inputs(&entries),
+                        [
+                            ("fork", 60),
+                            ("fork", 200),
+                            ("parent", 50),
+                            ("parent", 1000),
+                            ("tan", 70),
+                        ],
+                        "carrier={carrier:?} store={store_name} mode={mode:?} single_thread={single_thread}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn skips_a_pi_fork_of_a_branch_the_parent_has_since_left() {
+    let fixture = Fixture::new();
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            session_line("root", "2026-01-01T00:00:00.000Z", None),
+            linked_usage_line("a", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_side_usage_line(
+                SideUsage::PiUsageEntry,
+                "x",
+                "a",
+                "2026-01-02T11:00:00.000Z",
+                50,
+                0.01,
+            ),
+            linked_usage_line("y", Some("a"), "2026-01-02T12:00:00.000Z", 300),
+            linked_side_usage_line(
+                SideUsage::PiUsageEntry,
+                "s",
+                "y",
+                "2026-01-02T12:30:00.000Z",
+                60,
+                0.02,
+            ),
+            linked_usage_line("z", Some("x"), "2026-01-02T13:00:00.000Z", 400),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [
+            session_line("child", "2026-01-03T00:00:00.000Z", Some(&parent)),
+            linked_usage_line("a", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_usage_line("y", Some("a"), "2026-01-02T12:00:00.000Z", 300),
+            linked_side_usage_line(
+                SideUsage::PiUsageEntry,
+                "s",
+                "y",
+                "2026-01-02T12:30:00.000Z",
+                60,
+                0.02,
+            ),
+            linked_usage_line("child-only", Some("s"), "2026-01-03T01:00:00.000Z", 500),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        for single_thread in [true, false] {
+            let shared = SharedArgs {
+                mode,
+                single_thread,
+                ..SharedArgs::default()
+            };
+            assert_eq!(
+                sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+                [
+                    ("child", 500),
+                    ("root", 50),
+                    ("root", 60),
+                    ("root", 100),
+                    ("root", 300),
+                    ("root", 400),
+                ],
+                "mode={mode:?} single_thread={single_thread}"
+            );
+        }
+    }
+}
+
+#[test]
+fn counts_identical_usage_entries_written_in_the_same_millisecond() {
+    let fixture = Fixture::new();
+    let timestamp = "2026-01-02T10:00:00.000Z";
+    fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            session_line("root", "2026-01-01T00:00:00.000Z", None),
+            linked_usage_line("a", None, "2026-01-02T09:00:00.000Z", 100),
+            linked_side_usage_line(SideUsage::PiUsageEntry, "w1", "a", timestamp, 50, 0.01),
+            linked_side_usage_line(SideUsage::PiUsageEntry, "w2", "w1", timestamp, 50, 0.01),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("root", 50), ("root", 50), ("root", 100)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn collapses_identical_usage_without_entry_ids() {
+    let fixture = Fixture::new();
+    let timestamp = "2026-01-02T10:00:00.000Z";
+    fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            usage_line(timestamp, 50, 5, 0, 0),
+            usage_line(timestamp, 50, 5, 0, 0),
+        ]
+        .join("\n"),
+    );
+
+    let entries = load_default(&SharedArgs::default(), fixture.path("sessions"), None);
+
+    assert_eq!(sessions_and_inputs(&entries), [("root", 50)]);
+}
+
+#[test]
+fn dedupes_a_migrated_copy_with_entry_ids_against_its_copy_without_them() {
+    let fixture = Fixture::new();
+    let timestamp = "2026-01-02T10:00:00.000Z";
+    let with_id = |id: &str, parent: Option<&str>| {
+        let mut line: serde_json::Value =
+            serde_json::from_str(&usage_line(timestamp, 50, 5, 0, 0)).unwrap();
+        line["id"] = json!(id);
+        line["parentId"] = json!(parent);
+        line.to_string()
+    };
+    fixture.write_file(
+        "sessions/project-a/2026-01-02T09-00-00-000Z_shared.jsonl",
+        [
+            session_line("shared", "2026-01-02T09:00:00.000Z", None),
+            usage_line(timestamp, 50, 5, 0, 0),
+            usage_line("2026-01-02T11:00:00.000Z", 70, 5, 0, 0),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/2026-01-02T12-00-00-000Z_shared.jsonl",
+        [
+            session_line("shared", "2026-01-02T09:00:00.000Z", None),
+            with_id("e1", None),
+            usage_line("2026-01-02T11:00:00.000Z", 70, 5, 0, 0),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-b/2026-01-02T09-00-00-000Z_split.jsonl",
+        [
+            session_line("split", "2026-01-02T09:00:00.000Z", None),
+            usage_line(timestamp, 50, 5, 0, 0),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-b/2026-01-02T12-00-00-000Z_split.jsonl",
+        [
+            session_line("split", "2026-01-02T09:00:00.000Z", None),
+            with_id("s1", None),
+            with_id("s2", Some("s1")),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("shared", 50), ("shared", 70), ("split", 50), ("split", 50)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn keeps_a_distinct_call_without_an_entry_id_beside_a_migrated_copy_of_its_journal() {
+    let fixture = Fixture::new();
+    let timestamp = "2026-01-02T10:00:00.000Z";
+    let with_id = |id: &str, parent: Option<&str>| {
+        let mut line: serde_json::Value =
+            serde_json::from_str(&usage_line(timestamp, 50, 5, 0, 0)).unwrap();
+        line["id"] = json!(id);
+        line["parentId"] = json!(parent);
+        line.to_string()
+    };
+    let write_session = |project: &str, session: &str, older: &[String], newer: &[String]| {
+        for (file, lines) in [
+            ("2026-01-02T09-00-00-000Z", older),
+            ("2026-01-02T12-00-00-000Z", newer),
+        ] {
+            fixture.write_file(
+                format!("sessions/{project}/{file}_{session}.jsonl"),
+                [session_line(session, "2026-01-02T09:00:00.000Z", None)]
+                    .into_iter()
+                    .chain(lines.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+    };
+    let without_id = usage_line(timestamp, 50, 5, 0, 0);
+    write_session(
+        "project-a",
+        "partial",
+        &[with_id("e1", None), without_id.clone()],
+        &[with_id("e1", None)],
+    );
+    write_session(
+        "project-b",
+        "migrated",
+        &[with_id("e1", None), without_id.clone()],
+        &[with_id("e1", None), with_id("e2", Some("e1"))],
+    );
+    write_session("project-c", "legacy", &[without_id], &[with_id("x1", None)]);
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [
+                ("legacy", 50),
+                ("migrated", 50),
+                ("migrated", 50),
+                ("partial", 50),
+                ("partial", 50),
+            ],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn keeps_distinct_carriers_of_identical_usage_without_entry_ids() {
+    let fixture = Fixture::new();
+    let unlinked = |carrier| {
+        let mut line: serde_json::Value = serde_json::from_str(&linked_side_usage_line(
+            carrier,
+            "unused",
+            "unused",
+            "2026-01-02T10:00:00.000Z",
+            50,
+            0.01,
+        ))
+        .unwrap();
+        let object = line.as_object_mut().unwrap();
+        object.remove("id");
+        object.remove("parentId");
+        line.to_string()
+    };
+    fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        SIDE_USAGE_CARRIERS
+            .into_iter()
+            .map(unlinked)
+            .chain([unlinked(SideUsage::ToolResult)])
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("root", 50); 5],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn keeps_new_fork_usage_that_matches_an_uncopied_parent_entry_by_position() {
+    let fixture = Fixture::new();
+    let fork_timestamp = "2026-01-03T00:00:00.000Z";
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            session_line("root", "2026-01-01T00:00:00.000Z", None),
+            linked_usage_line("a", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_usage_line("b", Some("a"), fork_timestamp, 50),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [
+            session_line("child", fork_timestamp, Some(&parent)),
+            linked_usage_line("a", None, "2026-01-02T10:00:00.000Z", 100),
+            linked_usage_line("c", Some("a"), fork_timestamp, 50),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("child", 50), ("root", 50), ("root", 100)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn keeps_fork_usage_of_another_carrier_that_matches_a_parent_entry_by_position() {
+    let fixture = Fixture::new();
+    let unlinked = |carrier| {
+        let mut line: serde_json::Value = serde_json::from_str(&linked_side_usage_line(
+            carrier,
+            "unused",
+            "unused",
+            "2026-01-02T10:00:00.000Z",
+            50,
+            0.01,
+        ))
+        .unwrap();
+        let object = line.as_object_mut().unwrap();
+        object.remove("id");
+        object.remove("parentId");
+        line.to_string()
+    };
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            session_line("root", "2026-01-01T00:00:00.000Z", None),
+            unlinked(SideUsage::OmpModelUsage),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [
+            session_line("child", "2026-01-03T00:00:00.000Z", Some(&parent)),
+            unlinked(SideUsage::PiUsageEntry),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("child", 50), ("root", 50)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn keeps_new_fork_usage_when_the_fork_shares_only_entries_without_usage() {
+    let fixture = Fixture::new();
+    let fork_timestamp = "2026-01-03T00:00:00.000Z";
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            session_line("root", "2026-01-01T00:00:00.000Z", None),
+            omp_user_line("u", None, "2026-01-02T10:00:00.000Z"),
+            linked_usage_line("b", Some("u"), fork_timestamp, 50),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [
+            session_line("child", fork_timestamp, Some(&parent)),
+            omp_user_line("u", None, "2026-01-02T10:00:00.000Z"),
+            linked_usage_line("c", Some("u"), fork_timestamp, 50),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("child", 50), ("root", 50)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+fn unlinked_usage_entry_line(timestamp: &str, input: u64, display_cost: f64) -> String {
+    json!({
+        "type": "usage",
+        "kind": "cache_warm",
+        "provider": "openai",
+        "model": "gpt-5-mini",
+        "timestamp": timestamp,
+        "usage": {
+            "input": input,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": input,
+            "cost": {"total": display_cost},
+        },
+    })
+    .to_string()
+}
+
+#[test]
+fn skips_legacy_tan_copies_after_a_zero_token_call_whose_cost_the_clone_reset() {
+    let fixture = Fixture::new();
+    let parent = fixture.write_file(
+        "sessions/project-a/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            usage_line_with_display_cost("2026-01-01T10:00:05.000Z", 0.2),
+            unlinked_usage_entry_line("2026-01-01T10:00:06.000Z", 0, 0.1),
+            usage_line_with_model_and_total("2026-01-01T10:00:07.000Z", "gpt-5", 200, 0, 0, 0, 200),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/tan.jsonl",
+        [
+            session_line("tan", "2026-01-01T11:00:00.000Z", Some(&parent)),
+            usage_line_with_display_cost("2026-01-01T10:00:05.000Z", 0.0),
+            unlinked_usage_entry_line("2026-01-01T10:00:06.000Z", 0, 0.0),
+            usage_line_with_model_and_total(
+                "2026-01-01T10:00:07.000Z",
+                "gpt-5",
+                200,
+                0,
+                0,
+                0,
+                200,
+            ),
+            json!({"type": "custom", "customType": "tan-fork-boundary", "timestamp": "2026-01-01T11:00:00.000Z"})
+                .to_string(),
+            usage_line_with_model_and_total(
+                "2026-01-01T11:00:05.000Z",
+                "gpt-5",
+                300,
+                0,
+                0,
+                0,
+                300,
+            ),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        let entries = load_default(&shared, fixture.path("sessions"), None);
+        assert_eq!(
+            sessions_and_inputs(&entries)
+                .into_iter()
+                .filter(|(session, _)| *session == "tan")
+                .collect::<Vec<_>>(),
+            [("tan", 300)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+fn zero_token_assistant_line(
+    id: &str,
+    parent_id: &str,
+    timestamp: &str,
+    cost: serde_json::Value,
+) -> String {
+    json!({
+        "type": "message",
+        "id": id,
+        "parentId": parent_id,
+        "timestamp": timestamp,
+        "message": {
+            "role": "assistant",
+            "model": "gpt-5",
+            "usage": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 0,
+                "cost": cost,
+            },
+        },
+    })
+    .to_string()
+}
+
+#[test]
+fn skips_an_omp_fork_copy_whose_missing_cost_total_omp_filled() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    let components = json!({"input": 0.15, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0});
+    let mut filled = components.clone();
+    filled["total"] = json!(0.15);
+    let history = |zero_token_cost: serde_json::Value| {
+        [
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                50,
+                Some(0.12),
+            ),
+            zero_token_assistant_line("z1", "a1", "2026-01-01T10:00:06.000Z", zero_token_cost),
+            linked_usage_line_with_cost(
+                "a2",
+                Some("z1"),
+                "2026-01-01T10:00:07.000Z",
+                100,
+                Some(0.1),
+            ),
+        ]
+    };
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+        ]
+        .into_iter()
+        .chain(history(components))
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+        ]
+        .into_iter()
+        .chain(history(filled))
+        .chain([
+            omp_user_line("u2", Some("a2"), "2026-01-01T11:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "b1",
+                Some("u2"),
+                "2026-01-01T11:00:05.000Z",
+                200,
+                Some(0.25),
+            ),
+        ])
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        let entries = load_store(&shared, vec![store.clone()]);
+        assert_eq!(
+            sessions_and_inputs(&entries)
+                .into_iter()
+                .filter(|(session, _)| *session == "fork")
+                .collect::<Vec<_>>(),
+            [("fork", 200)],
+            "mode={mode:?}"
+        );
+    }
+    let entries = load_store(
+        &SharedArgs {
+            mode: CostMode::Display,
+            ..SharedArgs::default()
+        },
+        vec![store],
+    );
+    let total_cost = entries.iter().map(|entry| entry.cost).sum::<f64>();
+    assert!((total_cost - 0.47).abs() < 1e-9, "total_cost={total_cost}");
+}
+
+fn assistant_line_with_cost_text(
+    id: &str,
+    parent_id: &str,
+    timestamp: &str,
+    input: u64,
+    cost_text: &str,
+) -> String {
+    json!({
+        "type": "message",
+        "id": id,
+        "parentId": parent_id,
+        "timestamp": timestamp,
+        "message": {
+            "role": "assistant",
+            "model": "gpt-5",
+            "usage": {
+                "input": input,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": input,
+                "cost": "COST",
+            },
+        },
+    })
+    .to_string()
+    .replace(r#""COST""#, cost_text)
+}
+
+fn assert_fork_counts_only_its_own_calls_after_omp_fills_a_total(
+    costed_input: u64,
+    parent_cost: &str,
+    copied_cost: &str,
+    fork_inputs: &[(&str, u64)],
+) {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    let history = |cost: &str| {
+        [
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            assistant_line_with_cost_text(
+                "c1",
+                "u1",
+                "2026-01-01T10:00:05.000Z",
+                costed_input,
+                cost,
+            ),
+            linked_usage_line_with_cost(
+                "a2",
+                Some("c1"),
+                "2026-01-01T10:00:07.000Z",
+                100,
+                Some(0.1),
+            ),
+        ]
+    };
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+        ]
+        .into_iter()
+        .chain(history(parent_cost))
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+    let fork_calls = fork_inputs.iter().enumerate().map(|(index, (_, input))| {
+        linked_usage_line_with_cost(
+            &format!("b{index}"),
+            Some("a2"),
+            "2026-01-01T11:00:05.000Z",
+            *input,
+            Some(0.25),
+        )
+    });
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+        ]
+        .into_iter()
+        .chain(history(copied_cost))
+        .chain(fork_calls)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_store(&shared, vec![store.clone()]))
+                .into_iter()
+                .filter(|(session, _)| *session == "fork")
+                .collect::<Vec<_>>(),
+            fork_inputs,
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn skips_omp_fork_copies_whose_filled_total_needs_a_correctly_rounded_parse() {
+    assert_fork_counts_only_its_own_calls_after_omp_fills_a_total(
+        0,
+        r#"{"input":0.000125,"output":0.00007000000000000001}"#,
+        r#"{"input":0.000125,"output":0.00007000000000000001,"cacheRead":0,"cacheWrite":0,"total":0.00019500000000000002}"#,
+        &[],
+    );
+}
+
+#[test]
+fn skips_omp_fork_copies_whose_filled_total_sums_several_components() {
+    assert_fork_counts_only_its_own_calls_after_omp_fills_a_total(
+        40,
+        r#"{"input":0.015234000000000001,"output":0.00876,"cacheRead":0.020243399999999998,"cacheWrite":0.0052987500000000005}"#,
+        r#"{"input":0.015234000000000001,"output":0.00876,"cacheRead":0.020243399999999998,"cacheWrite":0.0052987500000000005,"total":0.049536149999999994}"#,
+        &[("fork", 200)],
+    );
+}
+
+fn usage_less_assistant_line(id: &str, parent_id: &str, timestamp: &str) -> String {
+    json!({
+        "type": "message",
+        "id": id,
+        "parentId": parent_id,
+        "timestamp": timestamp,
+        "message": {"role": "assistant", "model": "gpt-5", "stopReason": "aborted"},
+    })
+    .to_string()
+}
+
+#[test]
+fn skips_omp_fork_copies_after_an_assistant_message_without_usage() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    let zeroed_usage = json!({
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0,
+    });
+    let history = |aborted: String| {
+        [
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                50,
+                Some(0.12),
+            ),
+            aborted,
+            linked_usage_line_with_cost(
+                "a2",
+                Some("z1"),
+                "2026-01-01T10:00:07.000Z",
+                100,
+                Some(0.1),
+            ),
+        ]
+    };
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+        ]
+        .into_iter()
+        .chain(history(usage_less_assistant_line(
+            "z1",
+            "a1",
+            "2026-01-01T10:00:06.000Z",
+        )))
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+        ]
+        .into_iter()
+        .chain(history(zero_token_assistant_line(
+            "z1",
+            "a1",
+            "2026-01-01T10:00:06.000Z",
+            zeroed_usage,
+        )))
+        .chain([
+            omp_user_line("u2", Some("a2"), "2026-01-01T11:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "b1",
+                Some("u2"),
+                "2026-01-01T11:00:05.000Z",
+                200,
+                Some(0.25),
+            ),
+        ])
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_store(&shared, vec![store.clone()])),
+            [("fork", 200), ("parent", 50), ("parent", 100)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn skips_fork_copies_whose_entry_ids_were_assigned_apart_from_the_parent() {
+    let fixture = Fixture::new();
+    let history = |first: &str, second: &str| {
+        [
+            linked_usage_line(first, None, "2026-01-02T10:00:00.000Z", 1000),
+            linked_usage_line(second, Some(first), "2026-01-02T11:00:00.000Z", 2000),
+        ]
+    };
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [session_line("root", "2026-01-01T00:00:00.000Z", None)]
+            .into_iter()
+            .chain(history("p1", "p2"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [session_line(
+            "child",
+            "2026-01-03T00:00:00.000Z",
+            Some(&parent),
+        )]
+        .into_iter()
+        .chain(history("c1", "c2"))
+        .chain([linked_usage_line(
+            "c3",
+            Some("c2"),
+            "2026-01-03T01:00:00.000Z",
+            500,
+        )])
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("child", 500), ("root", 1000), ("root", 2000)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn skips_fork_copies_whose_entry_ids_collide_with_other_parent_entries() {
+    let fixture = Fixture::new();
+    let history = |first: &str, second: &str| {
+        [
+            linked_usage_line(first, None, "2026-01-02T10:00:00.000Z", 1000),
+            linked_usage_line(second, Some(first), "2026-01-02T11:00:00.000Z", 2000),
+        ]
+    };
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [session_line("root", "2026-01-01T00:00:00.000Z", None)]
+            .into_iter()
+            .chain(history("00000001", "00000002"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [session_line(
+            "child",
+            "2026-01-03T00:00:00.000Z",
+            Some(&parent),
+        )]
+        .into_iter()
+        .chain(history("00000002", "00000003"))
+        .chain([linked_usage_line(
+            "00000004",
+            Some("00000003"),
+            "2026-01-03T01:00:00.000Z",
+            500,
+        )])
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("child", 500), ("root", 1000), ("root", 2000)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn counts_fork_copies_whose_migration_reused_only_the_root_entry_id() {
+    let fixture = Fixture::new();
+    let history = |first: &str, second: &str| {
+        [
+            omp_user_line("r", None, "2026-01-02T09:00:00.000Z"),
+            linked_usage_line(first, Some("r"), "2026-01-02T10:00:00.000Z", 1000),
+            linked_usage_line(second, Some(first), "2026-01-02T11:00:00.000Z", 2000),
+        ]
+    };
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [session_line("root", "2026-01-01T00:00:00.000Z", None)]
+            .into_iter()
+            .chain(history("p1", "p2"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [session_line(
+            "child",
+            "2026-01-03T00:00:00.000Z",
+            Some(&parent),
+        )]
+        .into_iter()
+        .chain(history("c1", "c2"))
+        .chain([linked_usage_line(
+            "c3",
+            Some("c2"),
+            "2026-01-03T01:00:00.000Z",
+            500,
+        )])
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [
+                ("child", 500),
+                ("child", 1000),
+                ("child", 2000),
+                ("root", 1000),
+                ("root", 2000)
+            ],
+            "mode={mode:?}"
+        );
+    }
+}
+
+fn discarded_turn_usage_lines(turn: &str, id: &str) -> [String; 2] {
+    let turn: serde_json::Value = serde_json::from_str(turn).unwrap();
+    let parent_id = turn["parentId"].clone();
+    let replacement = json!({
+        "type": "model_usage",
+        "id": id,
+        "parentId": parent_id,
+        "timestamp": turn["timestamp"],
+        "activeLeafId": parent_id,
+        "purpose": "discarded-turn",
+        "api": "openai-responses",
+        "provider": "openai",
+        "model": turn["message"]["model"],
+        "usage": turn["message"]["usage"],
+        "stopReason": "stop",
+    });
+    let marker = json!({
+        "type": "branch_summary",
+        "id": format!("{id}-marker"),
+        "parentId": parent_id,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "fromId": parent_id,
+        "summary": "",
+        "details": {"kind": "discarded-entry-branch", "discardedEntryId": turn["id"]},
+    });
+    [replacement.to_string(), marker.to_string()]
+}
+
+#[test]
+fn skips_a_fork_copy_of_a_turn_the_parent_discarded_and_rejournaled() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    let user = omp_user_line("u1", None, "2026-01-01T10:00:01.000Z");
+    let first = linked_usage_line_with_cost(
+        "a1",
+        Some("u1"),
+        "2026-01-01T10:00:05.000Z",
+        1000,
+        Some(0.2),
+    );
+    let discarded =
+        linked_usage_line_with_cost("t1", Some("a1"), "2026-01-01T10:00:07.000Z", 100, Some(0.1));
+    let side = linked_side_usage_line(
+        SideUsage::OmpModelUsage,
+        "m1",
+        "u1",
+        "2026-01-01T10:00:08.000Z",
+        50,
+        0.05,
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            user.clone(),
+            first.clone(),
+            side.clone(),
+        ]
+        .into_iter()
+        .chain(discarded_turn_usage_lines(&discarded, "r1"))
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+            user,
+            first,
+            discarded,
+            side,
+            linked_usage_line_with_cost(
+                "b1",
+                Some("t1"),
+                "2026-01-01T11:00:05.000Z",
+                300,
+                Some(0.3),
+            ),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_store(&shared, vec![store.clone()])),
+            [
+                ("fork", 300),
+                ("parent", 50),
+                ("parent", 100),
+                ("parent", 1000)
+            ],
+            "mode={mode:?}"
+        );
+    }
+}
+
+fn usage_line_with_cost_text(timestamp: &str, input: u64, cost_text: &str) -> String {
+    json!({
+        "type": "message",
+        "timestamp": timestamp,
+        "message": {
+            "role": "assistant",
+            "model": "gpt-5",
+            "usage": {
+                "input": input,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": input,
+                "cost": "COST",
+            },
+        },
+    })
+    .to_string()
+    .replace(r#""COST""#, cost_text)
+}
+
+#[test]
+fn skips_usage_whose_cost_number_overflows_f64_as_invalid_data() {
+    for overflowing_cost in [
+        r#"{"total":1e400}"#,
+        r#"{"total":-1e400}"#,
+        r#"{"input":1e400,"output":0.5}"#,
+    ] {
+        let fixture = ccusage_test_support::fs_fixture!({});
+        fixture.write_file(
+            "sessions/project-a/agent_session-a.jsonl",
+            [
+                usage_line_with_cost_text("2026-01-02T00:00:00.000Z", 100, r#"{"total":0.25}"#),
+                usage_line_with_cost_text("2026-01-02T00:00:01.000Z", 200, overflowing_cost),
+            ]
+            .join("\n"),
+        );
+
+        for mode in [CostMode::Display, CostMode::Auto] {
+            let shared = SharedArgs {
+                mode,
+                ..SharedArgs::default()
+            };
+            let (entries, diagnostics) =
+                load_default_with_diagnostics(&shared, fixture.path("sessions"), None);
+            let context = format!("cost={overflowing_cost} mode={mode:?}");
+
+            assert_eq!(
+                entries
+                    .iter()
+                    .map(|entry| (entry.usage.input_tokens, entry.cost))
+                    .collect::<Vec<_>>(),
+                [(100, 0.25)],
+                "{context}"
+            );
+            assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 1, "{context}");
+        }
+    }
 }
