@@ -54,13 +54,20 @@ first directory beneath the store root; files directly in the root have project
 
 Forked session files may replay the usage history of their parent. pi copies
 the path to any entry into a fork and omp copies the whole parent file; both
-keep the copied entry IDs. When the child shares entry IDs with the parent, each
-child record is looked up in the parent by its ID, so abandoned sibling and
-disconnected-root branches stay counted in the parent, and a new child record
-never matches an uncopied parent record with the same usage. Version 1 pi
-sessions have no entry IDs, and omp gives a version 1 parent and its fork
-different random IDs, so when no child record's ID names a parent record, the
-records are compared with the parent's in physical JSONL order. Only parent
+keep the copied entry IDs. omp's short random IDs are unique only within one
+journal, so a shared ID alone does not prove shared history; a real copy keeps
+its whole ancestor chain. When both files hold the same root entry (an entry ID
+with no parent ID in either file), each child record is looked up in the parent
+by its ID, so abandoned sibling and disconnected-root branches stay counted in
+the parent, and a new child record never matches an uncopied parent record with
+the same usage. A parent `model_usage` entry that omp journals for a discarded
+assistant turn also answers to the discarded entry's ID. Version 1 pi sessions
+have no entry IDs, and omp gives a version 1 parent and its fork different
+random IDs, so when the files share no root entry, the records are compared with
+the parent's in physical JSONL order. Two independent migrations that happen to
+give both roots the same ID but their descendants different IDs look like a
+genuine fork whose new calls repeat the parent's usage; the records cannot tell
+the two apart, so those copies stay counted. Only parent
 records at or before the child fork timestamp count as originals. Matching
 covers every usage record, including zero-token records the report leaves out,
 because a `/tan` clone that zeroes the cost of such a record leaves it in only
@@ -73,8 +80,11 @@ file was discovered in the same store. A `parentSession`
 value that matches no discovered file and holds no directory component resolves
 to the session header with that `id`, which is how omp names a fork's parent; a
 fixed-width `title` line before the session header does not hide the header.
-Matching includes the timestamp, model, all token fields, the effective
-total-token fallback, and the effective billed cost in Display or Auto mode.
+Matching includes the carrier, the timestamp, model, all token fields, the
+effective total-token fallback, and the effective billed cost in Display or
+Auto mode. The only cross-carrier match is a parent discarded-turn
+`model_usage` entry found by ID for the fork's copy of that assistant message;
+matching by file order always requires the same carrier.
 omp `/tan` clones copy the parent with zero cost, so records inside their
 inherited prefix match without the billed cost. The prefix ends at the header's
 `inheritedThroughEntryId` entry, or, when the header has none, before the last
@@ -83,10 +93,15 @@ not hold marks no prefix. The first mismatch and all later records remain in
 the child session. Missing, malformed, self-referential, or cyclic lineage is
 left unchanged so usage is not discarded speculatively.
 
-Records within one session that agree on timestamp, model, tokens, cost, and
-journal entry ID are counted once. Two pi entries written in the same
+Records within one session that agree on carrier, timestamp, model, tokens,
+cost, and journal entry ID are counted once. Two pi entries written in the same
 millisecond with the same usage keep their distinct entry IDs and both count;
-records without an entry ID collapse on the other fields.
+records without an entry ID collapse on the other fields. omp assigns entry IDs
+when it migrates a version 1 session, so another file of the same session can
+hold an older copy of a call without its ID. A record without an entry ID is
+taken for such a copy, and dropped, only when another file of the session holds
+an identified record with the same usage whose ID the record's own file does
+not hold; an ID the file already holds is that file's own call.
 
 With `--since`, a session file last changed more than a day before the since
 date has only its header read. That keeps the lineage valid, so a recent

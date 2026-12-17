@@ -2657,6 +2657,62 @@ fn skips_fork_copies_whose_entry_ids_collide_with_other_parent_entries() {
     }
 }
 
+#[test]
+fn counts_fork_copies_whose_migration_reused_only_the_root_entry_id() {
+    let fixture = Fixture::new();
+    let history = |first: &str, second: &str| {
+        [
+            omp_user_line("r", None, "2026-01-02T09:00:00.000Z"),
+            linked_usage_line(first, Some("r"), "2026-01-02T10:00:00.000Z", 1000),
+            linked_usage_line(second, Some(first), "2026-01-02T11:00:00.000Z", 2000),
+        ]
+    };
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [session_line("root", "2026-01-01T00:00:00.000Z", None)]
+            .into_iter()
+            .chain(history("p1", "p2"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [session_line(
+            "child",
+            "2026-01-03T00:00:00.000Z",
+            Some(&parent),
+        )]
+        .into_iter()
+        .chain(history("c1", "c2"))
+        .chain([linked_usage_line(
+            "c3",
+            Some("c2"),
+            "2026-01-03T01:00:00.000Z",
+            500,
+        )])
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [
+                ("child", 500),
+                ("child", 1000),
+                ("child", 2000),
+                ("root", 1000),
+                ("root", 2000)
+            ],
+            "mode={mode:?}"
+        );
+    }
+}
+
 fn discarded_turn_usage_lines(turn: &str, id: &str) -> [String; 2] {
     let turn: serde_json::Value = serde_json::from_str(turn).unwrap();
     let parent_id = turn["parentId"].clone();
