@@ -958,6 +958,12 @@ fn source_cost_for_mode(
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct PiEntryId {
+    pub(crate) usage: PiUsageKey,
+    pub(crate) source_entry_id: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PiUsageKey {
     project: Arc<str>,
     session_id: Arc<str>,
     timestamp: String,
@@ -965,7 +971,6 @@ pub(crate) struct PiEntryId {
     tokens: [u64; 5],
     cost_bits: u64,
     carrier: UsageCarrier,
-    source_entry_id: Option<String>,
 }
 
 pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
@@ -976,19 +981,21 @@ pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
     }
     .replay_counts(usage.output_tokens);
     PiEntryId {
-        project: Arc::clone(&entry.project),
-        session_id: Arc::clone(&entry.session_id),
-        timestamp: entry.source_timestamp.clone(),
-        model: entry.model.clone(),
-        tokens: [
-            usage.input_tokens,
-            output_tokens,
-            usage.cache_creation_input_tokens,
-            usage.cache_read_input_tokens,
-            remainder,
-        ],
-        cost_bits: entry.cost.to_bits(),
-        carrier: entry.carrier,
+        usage: PiUsageKey {
+            project: Arc::clone(&entry.project),
+            session_id: Arc::clone(&entry.session_id),
+            timestamp: entry.source_timestamp.clone(),
+            model: entry.model.clone(),
+            tokens: [
+                usage.input_tokens,
+                output_tokens,
+                usage.cache_creation_input_tokens,
+                usage.cache_read_input_tokens,
+                remainder,
+            ],
+            cost_bits: entry.cost.to_bits(),
+            carrier: entry.carrier,
+        },
         source_entry_id: entry.source_entry_id.clone(),
     }
 }

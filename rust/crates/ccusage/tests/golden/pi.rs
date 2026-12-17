@@ -456,8 +456,14 @@ fn seed_main_sessions(root: &Path, write: &impl Fn(&str, &[String])) {
         &format!("{BETA}/2025-12-30T20-00-00-000Z_sess-beta-shared.jsonl"),
         &[
             shared_header(),
-            shared.clone(),
-            message(
+            shared.replacen(
+                r#"{"type":"message","#,
+                r#"{"type":"message","id":"b1","parentId":null,"#,
+                1,
+            ),
+            linked(
+                "b2",
+                r#""b1""#,
                 "2025-12-30T20:10:00.000Z",
                 OPUS,
                 &with_cost(&tokens(150, 60, 0, 0), "0.2"),

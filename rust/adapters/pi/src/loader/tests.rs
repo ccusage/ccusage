@@ -1865,6 +1865,66 @@ fn collapses_identical_usage_without_entry_ids() {
 }
 
 #[test]
+fn dedupes_a_migrated_copy_with_entry_ids_against_its_copy_without_them() {
+    let fixture = Fixture::new();
+    let timestamp = "2026-01-02T10:00:00.000Z";
+    let with_id = |id: &str, parent: Option<&str>| {
+        let mut line: serde_json::Value =
+            serde_json::from_str(&usage_line(timestamp, 50, 5, 0, 0)).unwrap();
+        line["id"] = json!(id);
+        line["parentId"] = json!(parent);
+        line.to_string()
+    };
+    fixture.write_file(
+        "sessions/project-a/2026-01-02T09-00-00-000Z_shared.jsonl",
+        [
+            session_line("shared", "2026-01-02T09:00:00.000Z", None),
+            usage_line(timestamp, 50, 5, 0, 0),
+            usage_line("2026-01-02T11:00:00.000Z", 70, 5, 0, 0),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/2026-01-02T12-00-00-000Z_shared.jsonl",
+        [
+            session_line("shared", "2026-01-02T09:00:00.000Z", None),
+            with_id("e1", None),
+            usage_line("2026-01-02T11:00:00.000Z", 70, 5, 0, 0),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-b/2026-01-02T09-00-00-000Z_split.jsonl",
+        [
+            session_line("split", "2026-01-02T09:00:00.000Z", None),
+            usage_line(timestamp, 50, 5, 0, 0),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-b/2026-01-02T12-00-00-000Z_split.jsonl",
+        [
+            session_line("split", "2026-01-02T09:00:00.000Z", None),
+            with_id("s1", None),
+            with_id("s2", Some("s1")),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("shared", 50), ("shared", 70), ("split", 50), ("split", 50)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
 fn keeps_distinct_carriers_of_identical_usage_without_entry_ids() {
     let fixture = Fixture::new();
     let unlinked = |carrier| {
