@@ -37,9 +37,11 @@ pub(super) const READ_POLICY: ReadPolicy = ReadPolicy {
     ..ReadPolicy::PLAIN
 };
 
-pub(crate) fn has_usage(path: &Path) -> bool {
+pub(crate) fn has_usage(path: &Path, projects_root: Option<&Path>) -> bool {
+    let (path_session_id, _) = crate::extract_session_parts(path, projects_root);
     jsonl::read(path, None, READ_POLICY, |line, _, _| {
-        if admit(line.json()).is_ok() {
+        if admit(line.json()).is_ok_and(|admitted| !admitted.record.is_fork_copy(&path_session_id))
+        {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())

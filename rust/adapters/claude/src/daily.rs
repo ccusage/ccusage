@@ -85,7 +85,9 @@ pub(super) fn load_daily_entries(
         )
     };
     Ok(finish_daily_files(shared, loaded_files, || {
-        pruned.iter().any(|file| has_usage(file))
+        pruned
+            .iter()
+            .any(|file| has_usage(file, containing_projects_root(file, &projects_roots)))
     }))
 }
 
