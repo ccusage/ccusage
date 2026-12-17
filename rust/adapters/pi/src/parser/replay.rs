@@ -104,7 +104,7 @@ pub(super) fn entry_links(links: Vec<PiEntryLink>) -> PiEntryLinks {
     {
         return PiEntryLinks::Invalid;
     }
-    PiEntryLinks::Linked(parents_by_id.into_keys().collect())
+    PiEntryLinks::Linked(parents_by_id)
 }
 
 fn has_cyclic_entry_links(parents_by_id: &HashMap<String, Option<String>>) -> bool {

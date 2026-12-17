@@ -5,7 +5,7 @@ use ccusage_core::{
 };
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::HashMap,
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Arc,
@@ -451,7 +451,7 @@ struct PiUsageRecord {
 
 enum PiEntryLinks {
     Absent,
-    Linked(HashSet<String>),
+    Linked(HashMap<String, Option<String>>),
     Invalid,
 }
 
@@ -488,8 +488,11 @@ impl PiSessionData {
             (PiEntryLinks::Invalid, _) | (_, PiEntryLinks::Invalid) => return None,
             // NOTE(2026-12-14, pi 1.8.0, #2728): pi `createBranchedSession` copies the path to any entry into a fork and keeps the copied entry IDs. Matching by ID finds those copies however the parent branched afterwards, and never takes a new child entry for an uncopied parent entry that has the same usage.
             // NOTE(2026-12-14, omp 19.4.1, #2728): omp forks copy the whole parent file with its entry IDs. The same ID match finds those copies.
-            (PiEntryLinks::Linked(parent_ids), PiEntryLinks::Linked(child_ids))
-                if child_ids.iter().any(|id| parent_ids.contains(id)) =>
+            // NOTE(2026-12-17, omp 19.4.1, #2728): omp's short random entry IDs are unique only within one journal, so separately migrated files can reuse an ID for a different entry. A real copy keeps its whole ancestor chain, so only a shared root entry proves shared history.
+            (PiEntryLinks::Linked(parent_links), PiEntryLinks::Linked(child_links))
+                if child_links.iter().any(|(id, parent)| {
+                    parent.is_none() && parent_links.get(id).is_some_and(Option::is_none)
+                }) =>
             {
                 copied_by_entry_id
             }

@@ -685,13 +685,20 @@ fn seed_fork_lab(root: &Path, write: &impl Fn(&str, &[String])) {
         &tokens(200, 20, 30, 4),
     );
     let p3 = message("2025-12-27T05:00:00.000Z", UNPRICED, &tokens(50, 5, 6, 1));
+    let with_id = |line: &str, id: &str, parent: &str| {
+        line.replacen(
+            r#"{"type":"message","#,
+            &format!(r#"{{"type":"message","id":"{id}","parentId":{parent},"#),
+            1,
+        )
+    };
     write(
         &lab("lab-root"),
         &[
             header("lab-root", day_start, None),
-            p1.clone(),
-            p2.clone(),
-            p3.clone(),
+            with_id(&p1, "00000001", "null"),
+            with_id(&p2, "00000002", r#""00000001""#),
+            with_id(&p3, "00000003", r#""00000002""#),
         ],
     );
 
@@ -704,10 +711,10 @@ fn seed_fork_lab(root: &Path, write: &impl Fn(&str, &[String])) {
                 Some("2025-12-27T04:00:00.000Z"),
                 Some(&relative("lab-root")),
             ),
-            p1.clone(),
-            p2.clone(),
-            p3.clone(),
-            child_own.clone(),
+            with_id(&p1, "00000002", "null"),
+            with_id(&p2, "00000003", r#""00000002""#),
+            with_id(&p3, "00000004", r#""00000003""#),
+            with_id(&child_own, "00000005", r#""00000004""#),
         ],
     );
     write(
