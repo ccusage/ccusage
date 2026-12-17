@@ -43,6 +43,11 @@ Sidechain entries:
 - When `requestId` is present, all reports deduplicate matching message and
   request IDs across sessions because Claude Code can copy one response into
   multiple session transcripts.
+- Claude Agent SDK `forkSession` transcripts copy earlier entries into a new
+  session and mark each copy with `forkedFrom.sessionId` naming the parent
+  session. All reports skip a usage record whose `forkedFrom.sessionId` names
+  another session, while keeping the fork's own records and records whose
+  `forkedFrom.sessionId` names their own session.
 
 The term `session` has two meanings in this codebase:
 

@@ -214,6 +214,159 @@ fn accepts_projects_directory_in_claude_config_dir() {
     })
 }
 
+const AGENT_SDK_PARENT_LINE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00.000Z","sessionId":"session-parent","message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#;
+const AGENT_SDK_FORK_COPY_LINE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00.000Z","sessionId":"session-fork","forkedFrom":{"sessionId":"session-parent","messageUuid":"uuid-parent"},"message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#;
+const AGENT_SDK_FORK_NEW_LINE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01.000Z","sessionId":"session-fork","message":{"id":"msg_fork","model":"claude-sonnet-4-20250514","usage":{"input_tokens":20,"output_tokens":4}}}"#;
+
+#[test]
+fn skips_agent_sdk_fork_copies_but_keeps_the_fork_own_usage() {
+    let fixture = fs_fixture!({
+        "projects/project-a/session-fork.jsonl": [
+            AGENT_SDK_FORK_COPY_LINE,
+            AGENT_SDK_FORK_NEW_LINE,
+        ]
+        .join("\n"),
+        "projects/project-a/session-parent.jsonl": AGENT_SDK_PARENT_LINE,
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let shared = display_shared_in_utc();
+        let entries = load_entries(&shared, None).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.usage.input_tokens)
+                .sum::<u64>(),
+            120
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.usage.output_tokens)
+                .sum::<u64>(),
+            14
+        );
+        let daily = load_daily_summaries(&shared, None, false).unwrap();
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].input_tokens, 120);
+        assert_eq!(daily[0].output_tokens, 14);
+    })
+}
+
+#[test]
+fn skips_agent_sdk_fork_copies_even_without_the_parent_transcript() {
+    let fixture = fs_fixture!({
+        "projects/project-a/session-fork.jsonl": AGENT_SDK_FORK_COPY_LINE,
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let shared = display_shared_in_utc();
+        assert!(load_entries(&shared, None).unwrap().is_empty());
+        assert!(
+            load_daily_summaries(&shared, None, false)
+                .unwrap()
+                .is_empty()
+        );
+    })
+}
+
+#[test]
+fn skips_wrapped_agent_progress_fork_copies() {
+    let fixture = fs_fixture!({
+        "projects/project-a/session-fork.jsonl": r#"{"sessionId":"session-fork","forkedFrom":{"sessionId":"session-parent","messageUuid":"uuid-parent"},"data":{"message":{"timestamp":"2026-01-01T00:00:00.000Z","message":{"usage":{"input_tokens":100,"output_tokens":10}}}}}"#,
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        assert!(
+            load_entries(&display_shared_in_utc(), None)
+                .unwrap()
+                .is_empty()
+        );
+    })
+}
+
+#[test]
+fn skips_fork_copies_without_a_recorded_session_id_using_the_path_session() {
+    let fixture = fs_fixture!({
+        "projects/project-a/session-fork.jsonl": r#"{"timestamp":"2026-01-01T00:00:00.000Z","forkedFrom":{"sessionId":"session-parent","messageUuid":"uuid-parent"},"message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#,
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        assert!(
+            load_entries(&display_shared_in_utc(), None)
+                .unwrap()
+                .is_empty()
+        );
+    })
+}
+
+#[test]
+fn keeps_forked_records_not_naming_another_session() {
+    for forked_from in [
+        r#""forkedFrom":null"#,
+        r#""forkedFrom":{}"#,
+        r#""forkedFrom":{"sessionId":null,"messageUuid":"uuid-parent"}"#,
+        r#""forkedFrom":{"sessionId":"","messageUuid":"uuid-parent"}"#,
+        r#""forkedFrom":{"sessionId":"session-a","messageUuid":"uuid-parent"}"#,
+    ] {
+        let line = format!(
+            r#"{{"timestamp":"2026-01-01T00:00:00.000Z","sessionId":"session-a",{forked_from},"message":{{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{{"input_tokens":100,"output_tokens":10}}}}}}"#
+        );
+        let fixture = fs_fixture!({
+            "projects/project-a/session-a.jsonl": line,
+        });
+        Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+            let entries = load_entries(&display_shared_in_utc(), None).unwrap();
+            assert_eq!(entries.len(), 1, "{forked_from}");
+            assert_eq!(entries[0].usage.input_tokens, 100, "{forked_from}");
+        })
+    }
+}
+
+#[test]
+fn counts_records_with_malformed_fork_metadata() {
+    for forked_from in [
+        r#""forkedFrom":{"sessionId":42,"messageUuid":"uuid-parent"}"#,
+        r#""forkedFrom":{"sessionId":["session-parent"]}"#,
+        r#""forkedFrom":{"sessionId":{"id":"session-parent"}}"#,
+        r#""forkedFrom":["session-parent"]"#,
+        r#""forkedFrom":"session-parent""#,
+        r#""forkedFrom":42"#,
+        r#""forkedFrom":true"#,
+    ] {
+        let direct = format!(
+            r#"{{"timestamp":"2026-01-01T00:00:00.000Z","sessionId":"session-a",{forked_from},"message":{{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{{"input_tokens":100,"output_tokens":10}}}}}}"#
+        );
+        let wrapped = format!(
+            r#"{{"sessionId":"session-a",{forked_from},"data":{{"message":{{"timestamp":"2026-01-01T00:00:01.000Z","message":{{"id":"msg_wrapped","usage":{{"input_tokens":20,"output_tokens":4}}}}}}}}}}"#
+        );
+        let fixture = fs_fixture!({
+            "projects/project-a/session-a.jsonl": [direct, wrapped].join("\n"),
+        });
+        Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+            let diagnostics = crate::Diagnostics::new("claude");
+            let shared = display_shared_in_utc();
+            let entries = load_entries(&shared, None).unwrap();
+            assert_eq!(
+                entries
+                    .iter()
+                    .map(|entry| entry.usage.input_tokens)
+                    .collect::<Vec<_>>(),
+                [100, 20],
+                "{forked_from}"
+            );
+            let daily = crate::load_daily_summaries_with_detection_progress(
+                &shared,
+                None,
+                None,
+                ccusage_adapter_common::source::ProgressOwner::Caller,
+                &diagnostics,
+                || true,
+            )
+            .unwrap();
+            assert_eq!(daily.summaries[0].input_tokens, 120, "{forked_from}");
+            assert!(diagnostics.warnings(&shared).is_empty(), "{forked_from}");
+        })
+    }
+}
+
 const ADVISOR_LINE: &str = r#"{"timestamp":"2026-05-22T02:34:40.000Z","version":"1.2.3","sessionId":"session1","advisorModel":"claude-opus-4-20250514","message":{"id":"msg_123","model":"claude-sonnet-4-20250514","usage":{"input_tokens":2,"output_tokens":491,"cache_creation_input_tokens":7853,"cache_read_input_tokens":226584,"iterations":[{"type":"message","input_tokens":1,"output_tokens":45,"cache_creation_input_tokens":7192,"cache_read_input_tokens":109696},{"type":"advisor_message","model":"claude-opus-4-20250514","input_tokens":159419,"output_tokens":7805,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},{"type":"message","input_tokens":1,"output_tokens":446,"cache_creation_input_tokens":661,"cache_read_input_tokens":116888}]}},"requestId":"req_456","costUSD":1.23}"#;
 
 #[test]

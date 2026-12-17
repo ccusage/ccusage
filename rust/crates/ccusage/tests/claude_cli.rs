@@ -1935,6 +1935,52 @@ fn input_and_output_tokens_per_report(fixture: &Fixture) -> Vec<(&'static str, u
     counts
 }
 
+const AGENT_SDK_PARENT_LINE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00.000Z","sessionId":"session-parent","message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#;
+const AGENT_SDK_FORK_COPY_LINE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00.000Z","sessionId":"session-fork","forkedFrom":{"sessionId":"session-parent","messageUuid":"uuid-parent"},"message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#;
+const AGENT_SDK_FORK_NEW_LINE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01.000Z","sessionId":"session-fork","message":{"id":"msg_fork","model":"claude-sonnet-4-20250514","usage":{"input_tokens":20,"output_tokens":4}}}"#;
+
+#[test]
+fn agent_sdk_fork_copies_count_only_the_fork_own_usage_in_every_report() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/p/session-fork.jsonl",
+        [AGENT_SDK_FORK_COPY_LINE, AGENT_SDK_FORK_NEW_LINE].join("\n"),
+    );
+    fixture.write_file("projects/p/session-parent.jsonl", AGENT_SDK_PARENT_LINE);
+
+    for (report, input, output) in input_and_output_tokens_per_report(&fixture) {
+        assert_eq!((input, output), (100 + 20, 10 + 4), "{report}");
+    }
+}
+
+#[test]
+fn agent_sdk_fork_copies_render_every_report_table() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/p/session-fork.jsonl",
+        [AGENT_SDK_FORK_COPY_LINE, AGENT_SDK_FORK_NEW_LINE].join("\n"),
+    );
+    fixture.write_file("projects/p/session-parent.jsonl", AGENT_SDK_PARENT_LINE);
+    for report in ["daily", "weekly", "monthly", "session", "blocks"] {
+        let mut command = claude_command(&fixture);
+        command.env("COLUMNS", "200");
+        let table = run_command(
+            command,
+            &[
+                "claude",
+                report,
+                "--offline",
+                "--mode",
+                "calculate",
+                "--timezone",
+                "UTC",
+            ],
+            None,
+        );
+        insta::assert_snapshot!(format!("agent_sdk_fork_copies_{report}_table"), table);
+    }
+}
+
 #[test]
 fn a_compaction_copy_with_zeroed_counters_counts_no_advisor_usage_without_its_original() {
     let fixture = Fixture::new();

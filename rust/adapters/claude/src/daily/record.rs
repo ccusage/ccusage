@@ -1,7 +1,10 @@
 use std::{borrow::Cow, sync::Arc};
 
 use ccusage_adapter_common::json::JsonText;
-use serde::Deserialize;
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
 
 use crate::{
     GuardedUsage, IteratedTokenUsage, Nullable, Rejection, TimestampMs, TokenUsageRaw,
@@ -96,10 +99,24 @@ pub(crate) struct ClaudeUsageRecord<'a> {
     pub(crate) message: ClaudeUsageMessage,
     pub(super) version: Option<Cow<'a, str>>,
     pub(super) session_id: Option<Cow<'a, str>>,
+    forked_from: Option<Cow<'a, str>>,
     pub(super) cost_usd: Option<f64>,
     pub(super) request_id: Option<String>,
     pub(super) is_sidechain: Option<bool>,
     pub(super) is_api_error_message: Option<bool>,
+}
+
+impl ClaudeUsageRecord<'_> {
+    pub(super) fn is_fork_copy(&self, path_session_id: &str) -> bool {
+        let Some(parent_session_id) = self.forked_from.as_deref() else {
+            return false;
+        };
+        if parent_session_id.is_empty() {
+            return false;
+        }
+        let session_id = self.session_id.as_deref().unwrap_or(path_session_id);
+        parent_session_id != session_id
+    }
 }
 
 #[derive(Debug)]
@@ -119,6 +136,8 @@ struct RawUsageRecord<'a> {
     version: Nullable<Text<'a>>,
     #[serde(borrow, default, deserialize_with = "crate::nullable")]
     session_id: Nullable<Text<'a>>,
+    #[serde(borrow, default)]
+    forked_from: ForkedFrom<'a>,
     #[serde(rename = "costUSD")]
     #[serde(default, deserialize_with = "crate::nullable")]
     cost_usd: Nullable<f64>,
@@ -129,6 +148,92 @@ struct RawUsageRecord<'a> {
     is_api_error_message: Nullable<bool>,
 }
 
+// NOTE(2026-12-17, #2744): `forkedFrom` only marks fork copies. Read any shape other than an object with a string `sessionId` as absent so malformed metadata never rejects the usage line.
+#[derive(Default)]
+struct ForkedFrom<'a>(Option<Cow<'a, str>>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for ForkedFrom<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(ForkedFromVisitor { in_object: false })
+            .map(ForkedFrom)
+    }
+}
+
+struct ForkedFromVisitor {
+    in_object: bool,
+}
+
+impl<'de> Visitor<'de> for ForkedFromVisitor {
+    type Value = Option<Cow<'de, str>>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        let mut session_id = None;
+        while let Some(key) = map.next_key::<Text<'de>>()? {
+            if !self.in_object && key.0 == "sessionId" {
+                session_id = map.next_value_seed(ForkedFromVisitor { in_object: true })?;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(session_id)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+
+    fn visit_borrowed_str<E>(self, value: &'de str) -> std::result::Result<Self::Value, E> {
+        Ok(self.in_object.then_some(Cow::Borrowed(value)))
+    }
+
+    fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
+        Ok(self.in_object.then(|| Cow::Owned(value.to_owned())))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for ForkedFromVisitor {
+    type Value = Option<Cow<'de, str>>;
+
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
 impl<'a> RawUsageRecord<'a> {
     fn decode(self) -> std::result::Result<ClaudeUsageRecord<'a>, Rejection> {
         Ok(ClaudeUsageRecord {
@@ -136,6 +241,7 @@ impl<'a> RawUsageRecord<'a> {
             message: self.message.decode()?,
             version: non_null(self.version)?.map(|version| version.0),
             session_id: non_null(self.session_id)?.map(|session_id| session_id.0),
+            forked_from: self.forked_from.0,
             cost_usd: non_null(self.cost_usd)?,
             request_id: non_null(self.request_id)?,
             is_sidechain: self.is_sidechain,
@@ -190,6 +296,8 @@ struct AgentProgressEntry<'a> {
     #[serde(rename = "sessionId")]
     #[serde(borrow, default, deserialize_with = "crate::nullable")]
     session_id: Nullable<Text<'a>>,
+    #[serde(rename = "forkedFrom", borrow, default)]
+    forked_from: ForkedFrom<'a>,
     #[serde(borrow)]
     data: AgentProgressData<'a>,
 }
@@ -203,6 +311,7 @@ impl<'a> AgentProgressEntry<'a> {
             version: None,
             is_api_error_message: non_null(message.is_api_error_message)?,
             session_id: non_null(self.session_id)?.map(|session_id| session_id.0),
+            forked_from: self.forked_from.0,
             cost_usd: non_null(message.cost_usd)?,
             request_id: non_null(message.request_id)?,
             is_sidechain: message.is_sidechain,
