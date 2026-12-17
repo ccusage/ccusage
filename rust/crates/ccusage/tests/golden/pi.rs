@@ -566,7 +566,11 @@ fn seed_active_branch_and_partial_tree_replays(
             tree("t-a", "null", "12:10", 100),
             tree("t-x", r#""t-a""#, "12:20", 200),
             tree("t-y", r#""t-a""#, "12:30", 300),
-            tree("t-z", r#""t-y""#, "12:40", 400),
+            format!(
+                r#"{{"type":"model_usage","id":"t-z-usage","parentId":"t-y","timestamp":"2025-12-27T12:40:00.000Z","purpose":"discarded-turn","model":"{UNPRICED}","usage":{{{}}}}}"#,
+                tokens(400, 10, 20, 3)
+            ),
+            r#"{"type":"branch_summary","id":"t-z-marker","parentId":"t-y","timestamp":"2025-12-27T13:30:00.000Z","fromId":"t-y","summary":"","details":{"kind":"discarded-entry-branch","discardedEntryId":"t-z"}}"#.to_string(),
         ],
     );
     write(

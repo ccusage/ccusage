@@ -2549,6 +2549,108 @@ fn skips_fork_copies_whose_entry_ids_collide_with_other_parent_entries() {
     }
 }
 
+fn discarded_turn_usage_lines(turn: &str, id: &str) -> [String; 2] {
+    let turn: serde_json::Value = serde_json::from_str(turn).unwrap();
+    let parent_id = turn["parentId"].clone();
+    let replacement = json!({
+        "type": "model_usage",
+        "id": id,
+        "parentId": parent_id,
+        "timestamp": turn["timestamp"],
+        "activeLeafId": parent_id,
+        "purpose": "discarded-turn",
+        "api": "openai-responses",
+        "provider": "openai",
+        "model": turn["message"]["model"],
+        "usage": turn["message"]["usage"],
+        "stopReason": "stop",
+    });
+    let marker = json!({
+        "type": "branch_summary",
+        "id": format!("{id}-marker"),
+        "parentId": parent_id,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "fromId": parent_id,
+        "summary": "",
+        "details": {"kind": "discarded-entry-branch", "discardedEntryId": turn["id"]},
+    });
+    [replacement.to_string(), marker.to_string()]
+}
+
+#[test]
+fn skips_a_fork_copy_of_a_turn_the_parent_discarded_and_rejournaled() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    let user = omp_user_line("u1", None, "2026-01-01T10:00:01.000Z");
+    let first = linked_usage_line_with_cost(
+        "a1",
+        Some("u1"),
+        "2026-01-01T10:00:05.000Z",
+        1000,
+        Some(0.2),
+    );
+    let discarded =
+        linked_usage_line_with_cost("t1", Some("a1"), "2026-01-01T10:00:07.000Z", 100, Some(0.1));
+    let side = linked_side_usage_line(
+        SideUsage::OmpModelUsage,
+        "m1",
+        "u1",
+        "2026-01-01T10:00:08.000Z",
+        50,
+        0.05,
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            user.clone(),
+            first.clone(),
+            side.clone(),
+        ]
+        .into_iter()
+        .chain(discarded_turn_usage_lines(&discarded, "r1"))
+        .collect::<Vec<_>>()
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+            user,
+            first,
+            discarded,
+            side,
+            linked_usage_line_with_cost(
+                "b1",
+                Some("t1"),
+                "2026-01-01T11:00:05.000Z",
+                300,
+                Some(0.3),
+            ),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_store(&shared, vec![store.clone()])),
+            [
+                ("fork", 300),
+                ("parent", 50),
+                ("parent", 100),
+                ("parent", 1000)
+            ],
+            "mode={mode:?}"
+        );
+    }
+}
+
 fn usage_line_with_cost_text(timestamp: &str, input: u64, cost_text: &str) -> String {
     json!({
         "type": "message",

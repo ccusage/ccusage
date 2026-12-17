@@ -96,6 +96,54 @@ struct PiEntryLink {
         deserialize_with = "jsonl::non_empty_string"
     )]
     custom_type: Option<String>,
+    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+    purpose: Option<String>,
+    #[serde(default, deserialize_with = "discarded_entry_branch")]
+    details: Option<DiscardedEntryBranch>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DiscardedEntryBranch {
+    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+    kind: Option<String>,
+    #[serde(
+        rename = "discardedEntryId",
+        default,
+        deserialize_with = "jsonl::non_empty_string"
+    )]
+    discarded_entry_id: Option<String>,
+}
+
+fn discarded_entry_branch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DiscardedEntryBranch>, D::Error> {
+    Ok(Option::<Value>::deserialize(deserializer)?
+        .and_then(|details| serde_json::from_value(details).ok()))
+}
+
+const DISCARDED_TURN_PURPOSE: &str = "discarded-turn";
+const DISCARDED_ENTRY_BRANCH: &str = "discarded-entry-branch";
+
+// NOTE(2026-12-17, omp 19.4.1, #2728): omp `discardEntryDurably` removes a discarded assistant turn from the journal and re-journals its billed usage as a `discarded-turn` `model_usage` entry with a new ID, followed at once by a `branch_summary` marker under the same parent that names the removed turn. A fork copied before the discard still holds the turn under its original ID.
+fn discarded_turn_replacements(links: &[PiEntryLink]) -> HashMap<&str, &str> {
+    links
+        .windows(2)
+        .filter_map(|pair| {
+            let [replacement, marker] = pair else {
+                return None;
+            };
+            let details = marker.details.as_ref()?;
+            (replacement.r#type.as_deref() == Some(MODEL_USAGE)
+                && replacement.purpose.as_deref() == Some(DISCARDED_TURN_PURPOSE)
+                && marker.r#type.as_deref() == Some("branch_summary")
+                && details.kind.as_deref() == Some(DISCARDED_ENTRY_BRANCH)
+                && replacement.parent_id == marker.parent_id)
+                .then_some((
+                    replacement.id.as_deref()?,
+                    details.discarded_entry_id.as_deref()?,
+                ))
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -445,6 +493,7 @@ impl PiUsageSignature {
 struct PiUsageRecord {
     signature: PiUsageSignature,
     entry_id: Option<String>,
+    replaces_entry_id: Option<String>,
     line_index: usize,
     reported: bool,
 }
@@ -761,6 +810,7 @@ fn read_session_file_data_with_context(
                 billed_cost_bits: replay_billed_cost_bits(mode, replay_cost),
             },
             entry_id: record.id.clone(),
+            replaces_entry_id: None,
             line_index: line.index,
             reported,
         });
@@ -812,6 +862,16 @@ fn read_session_file_data_with_context(
         Some(_) => inherited_marker_end,
         None => tan_boundary_line,
     };
+    let replacements = discarded_turn_replacements(&links);
+    if !replacements.is_empty() {
+        for usage in &mut usage_records {
+            usage.replaces_entry_id = usage
+                .entry_id
+                .as_deref()
+                .and_then(|id| replacements.get(id))
+                .map(|&id| id.to_owned());
+        }
+    }
     let inherited_usage = inherited_end.map_or(0, |end| {
         usage_records.partition_point(|usage| usage.line_index < end)
     });

@@ -25,7 +25,12 @@ pub(super) fn copied_by_entry_id(
 ) -> usize {
     let parent_by_id = parent_usage
         .iter()
-        .filter_map(|usage| Some((usage.entry_id.as_deref()?, usage)))
+        .filter_map(|usage| Some((usage.replaces_entry_id.as_deref()?, usage)))
+        .chain(
+            parent_usage
+                .iter()
+                .filter_map(|usage| Some((usage.entry_id.as_deref()?, usage))),
+        )
         .collect::<HashMap<_, _>>();
     copied_prefix(
         child_usage,
