@@ -1935,6 +1935,52 @@ fn input_and_output_tokens_per_report(fixture: &Fixture) -> Vec<(&'static str, u
     counts
 }
 
+const AGENT_SDK_PARENT_LINE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00.000Z","sessionId":"session-parent","message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#;
+const AGENT_SDK_FORK_COPY_LINE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00.000Z","sessionId":"session-fork","forkedFrom":{"sessionId":"session-parent","messageUuid":"uuid-parent"},"message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#;
+const AGENT_SDK_FORK_NEW_LINE: &str = r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01.000Z","sessionId":"session-fork","message":{"id":"msg_fork","model":"claude-sonnet-4-20250514","usage":{"input_tokens":20,"output_tokens":4}}}"#;
+
+#[test]
+fn agent_sdk_fork_copies_count_only_the_fork_own_usage_in_every_report() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/p/session-fork.jsonl",
+        [AGENT_SDK_FORK_COPY_LINE, AGENT_SDK_FORK_NEW_LINE].join("\n"),
+    );
+    fixture.write_file("projects/p/session-parent.jsonl", AGENT_SDK_PARENT_LINE);
+
+    for (report, input, output) in input_and_output_tokens_per_report(&fixture) {
+        assert_eq!((input, output), (100 + 20, 10 + 4), "{report}");
+    }
+}
+
+#[test]
+fn agent_sdk_fork_copies_render_every_report_table() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/p/session-fork.jsonl",
+        [AGENT_SDK_FORK_COPY_LINE, AGENT_SDK_FORK_NEW_LINE].join("\n"),
+    );
+    fixture.write_file("projects/p/session-parent.jsonl", AGENT_SDK_PARENT_LINE);
+    for report in ["daily", "weekly", "monthly", "session", "blocks"] {
+        let mut command = claude_command(&fixture);
+        command.env("COLUMNS", "200");
+        let table = run_command(
+            command,
+            &[
+                "claude",
+                report,
+                "--offline",
+                "--mode",
+                "calculate",
+                "--timezone",
+                "UTC",
+            ],
+            None,
+        );
+        insta::assert_snapshot!(format!("agent_sdk_fork_copies_{report}_table"), table);
+    }
+}
+
 #[test]
 fn a_compaction_copy_with_zeroed_counters_counts_no_advisor_usage_without_its_original() {
     let fixture = Fixture::new();
@@ -2000,6 +2046,157 @@ fn compaction_copies_render_every_report_table() {
                 None,
             );
             insta::assert_snapshot!(format!("compaction_copies_{case}_{report}_table"), table);
+        }
+    }
+}
+
+const COUNTED_BESIDE_OVERFLOW: &str = r#"{"timestamp":"2026-09-15T12:00:00.000Z","sessionId":"session-a","requestId":"req-counted","message":{"id":"msg-counted","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":2,"cache_creation_input_tokens":40,"cache_creation":{"ephemeral_5m_input_tokens":40,"ephemeral_1h_input_tokens":0}}}}"#;
+
+const ITERATIONS_OVERFLOW_WITHOUT_TOTAL: &str = r#"{"timestamp":"2026-09-15T12:01:00.000Z","sessionId":"session-a","requestId":"req-overflow","message":{"id":"msg-overflow","model":"claude-sonnet-4-20250514","usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":18446744073709551615,"ephemeral_1h_input_tokens":0}},{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":0}}]}}}"#;
+
+const ITERATIONS_OVERFLOW_BELOW_TOTAL: &str = r#"{"timestamp":"2026-09-15T12:00:00.000Z","sessionId":"session-a","requestId":"req-total","message":{"id":"msg-total","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":2,"cache_creation_input_tokens":100,"iterations":[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":18446744073709551615,"ephemeral_1h_input_tokens":30}},{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":0}}]}}}"#;
+
+fn calculated_report(fixture: &Fixture, report: &str) -> (serde_json::Value, String) {
+    let output = run_ccusage_output(
+        fixture,
+        &[
+            "claude",
+            report,
+            "--json",
+            "--offline",
+            "--mode",
+            "calculate",
+            "--timezone",
+            "UTC",
+            "--debug",
+        ],
+        None,
+    );
+    (
+        serde_json::from_slice(&output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+const SUMMARY_REPORTS: [&str; 4] = ["daily", "weekly", "monthly", "session"];
+
+#[test]
+fn message_iterations_overflowing_without_a_total_are_refused_in_every_report() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/project-a/session-a.jsonl",
+        [COUNTED_BESIDE_OVERFLOW, ITERATIONS_OVERFLOW_WITHOUT_TOTAL].join("\n"),
+    );
+    let refused = |report: &str, stderr: &str| {
+        assert!(
+            stderr.contains("skipped 1 record in 1 input (invalid data)"),
+            "{report}: {stderr}"
+        );
+        assert!(
+            stderr.contains("Claude token counts exceed the u64 range"),
+            "{report}: {stderr}"
+        );
+    };
+
+    for report in SUMMARY_REPORTS {
+        let (json, stderr) = calculated_report(&fixture, report);
+        refused(report, &stderr);
+        let totals = &json["totals"];
+        assert_eq!(totals["inputTokens"], 10, "{report}: {json}");
+        assert_eq!(totals["outputTokens"], 2, "{report}: {json}");
+        assert_eq!(totals["cacheCreationTokens"], 40, "{report}: {json}");
+        assert_eq!(totals["totalTokens"], 52, "{report}: {json}");
+    }
+
+    let (json, stderr) = calculated_report(&fixture, "blocks");
+    refused("blocks", &stderr);
+    let blocks = json["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1, "{json}");
+    let block = &blocks[0];
+    assert_eq!(block["entries"], 1, "{block}");
+    assert_eq!(block["tokenCounts"]["inputTokens"], 10, "{block}");
+    assert_eq!(block["tokenCounts"]["outputTokens"], 2, "{block}");
+    assert_eq!(
+        block["tokenCounts"]["cacheCreationInputTokens"], 40,
+        "{block}"
+    );
+}
+
+#[test]
+fn message_iterations_overflowing_below_a_total_keep_the_total_and_its_one_hour_share() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/project-a/session-a.jsonl",
+        ITERATIONS_OVERFLOW_BELOW_TOTAL,
+    );
+
+    let mut costs = Vec::new();
+    for (report, pointer) in
+        SUMMARY_REPORTS
+            .into_iter()
+            .zip(["/daily/0", "/weekly/0", "/monthly/0", "/sessions/0"])
+    {
+        let (json, stderr) = calculated_report(&fixture, report);
+        assert!(!stderr.contains("skipped"), "{report}: {stderr}");
+        let row = json.pointer(pointer).unwrap();
+        let breakdown = &row["modelBreakdowns"][0];
+        assert_eq!(row["cacheCreationTokens"], 100, "{report}: {row}");
+        assert_eq!(breakdown["cacheCreationTokens"], 100, "{report}: {row}");
+        assert_eq!(breakdown["cacheCreation1hTokens"], 30, "{report}: {row}");
+        costs.push(row["totalCost"].as_f64().unwrap());
+    }
+
+    let (json, stderr) = calculated_report(&fixture, "blocks");
+    assert!(!stderr.contains("skipped"), "blocks: {stderr}");
+    let block = json.pointer("/blocks/0").unwrap();
+    assert_eq!(
+        block["tokenCounts"]["cacheCreationInputTokens"], 100,
+        "{block}"
+    );
+    costs.push(block["costUSD"].as_f64().unwrap());
+
+    assert!(
+        costs
+            .windows(2)
+            .all(|pair| (pair[0] - pair[1]).abs() < 1e-9),
+        "report costs differ: {costs:?}"
+    );
+}
+
+#[test]
+fn message_iteration_overflows_render_every_report_table() {
+    for (case, contents) in [
+        (
+            "refused_without_total",
+            [COUNTED_BESIDE_OVERFLOW, ITERATIONS_OVERFLOW_WITHOUT_TOTAL].join("\n"),
+        ),
+        (
+            "kept_below_total",
+            ITERATIONS_OVERFLOW_BELOW_TOTAL.to_string(),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fixture.write_file("projects/project-a/session-a.jsonl", contents);
+        for report in ["daily", "weekly", "monthly", "session", "blocks"] {
+            let mut command = claude_command(&fixture);
+            command.env("COLUMNS", "200");
+            let table = run_command(
+                command,
+                &[
+                    "claude",
+                    report,
+                    "--offline",
+                    "--mode",
+                    "calculate",
+                    "--timezone",
+                    "UTC",
+                ],
+                None,
+            );
+            insta::assert_snapshot!(
+                format!("message_iteration_overflow_{case}_{report}_table"),
+                table
+            );
         }
     }
 }

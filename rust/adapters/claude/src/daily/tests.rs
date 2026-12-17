@@ -165,7 +165,10 @@ fn counts_usage_written_with_json_whitespace() {
         assert_eq!(loaded.len(), 1, "{key}{colon}");
         assert_eq!(loaded[0].usage.input_tokens, 100, "{key}{colon}");
         assert_eq!(loaded[0].usage.output_tokens, 2, "{key}{colon}");
-        assert!(super::has_usage(&path), "{key}{colon}");
+        assert!(
+            super::has_usage(&path, crate::paths::fixture_projects_root(&path).as_deref()),
+            "{key}{colon}"
+        );
     }
 }
 
@@ -179,7 +182,10 @@ fn counts_wrapped_usage_written_with_json_whitespace() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].usage.input_tokens, 100);
     assert_eq!(loaded[0].usage.output_tokens, 2);
-    assert!(super::has_usage(&path));
+    assert!(super::has_usage(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref()
+    ));
 }
 
 #[test]
@@ -197,7 +203,10 @@ fn usage_prefilter_reads_a_marker_across_the_buffer_boundary() {
     });
     let path = fixture.path("projects/project-a/session-a.jsonl");
     let loaded = read_daily_usage_file(&path, &JiffTimeZone::UTC, CostMode::Display, None);
-    assert!(super::has_usage(&path));
+    assert!(super::has_usage(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref()
+    ));
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].usage.input_tokens, 40);
 }
@@ -218,7 +227,10 @@ fn detection_and_reports_keep_parent_usage_with_a_null_advisor() {
     );
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].usage.input_tokens, 10);
-    assert!(super::has_usage(&path));
+    assert!(super::has_usage(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref()
+    ));
     assert!(diagnostics.warnings(&SharedArgs::default()).is_empty());
 }
 
@@ -418,7 +430,10 @@ fn irrelevant_outer_advisor_fields_do_not_reject_progress_usage() {
         );
         assert_eq!(loaded.len(), 1, "{message}");
         assert_eq!(loaded[0].usage.input_tokens, 10);
-        assert!(super::has_usage(&path));
+        assert!(super::has_usage(
+            &path,
+            crate::paths::fixture_projects_root(&path).as_deref()
+        ));
         assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 0);
     }
 }
@@ -440,7 +455,10 @@ fn records_a_malformed_advisor_iteration_as_invalid_data() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].usage.input_tokens, 10);
     assert_eq!(loaded[0].usage.output_tokens, 1);
-    assert!(super::has_usage(&path));
+    assert!(super::has_usage(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref()
+    ));
     assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
 }
 
@@ -1274,4 +1292,60 @@ fn daily_loaded_entry_at(
     entry.key.session_id = Arc::from(session_id);
     entry.key.timestamp = timestamp;
     entry
+}
+
+const FORK_COPY_LINE: &str = r#"{"timestamp":"2026-01-01T00:00:00.000Z","sessionId":"session-fork","forkedFrom":{"sessionId":"session-parent"},"message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#;
+const FORK_COPY_PATH_SESSION_LINE: &str = r#"{"timestamp":"2026-01-01T00:00:00.000Z","forkedFrom":{"sessionId":"session-parent"},"message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#;
+const FORK_OWN_LINE: &str = r#"{"timestamp":"2026-01-01T00:00:01.000Z","sessionId":"session-fork","message":{"id":"msg_fork","model":"claude-sonnet-4-20250514","usage":{"input_tokens":20,"output_tokens":4}}}"#;
+
+#[test]
+fn detection_ignores_fork_copies_like_the_reader() {
+    for (lines, usable) in [
+        (vec![FORK_COPY_LINE], false),
+        (vec![FORK_COPY_PATH_SESSION_LINE], false),
+        (vec![FORK_COPY_LINE, FORK_OWN_LINE], true),
+    ] {
+        let fixture = fs_fixture!({
+            "projects/project-a/session-fork.jsonl": lines.join("\n"),
+        });
+        let path = fixture.path("projects/project-a/session-fork.jsonl");
+        let loaded = read_daily_usage_file(&path, &JiffTimeZone::UTC, CostMode::Display, None);
+        assert_eq!(!loaded.is_empty(), usable, "{lines:?}");
+        assert_eq!(
+            super::has_usage(&path, crate::paths::fixture_projects_root(&path).as_deref()),
+            usable,
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn since_detection_ignores_pruned_fork_copy_only_transcripts() {
+    for (lines, detected) in [
+        (vec![FORK_COPY_LINE], false),
+        (vec![FORK_COPY_PATH_SESSION_LINE], false),
+        (vec![FORK_COPY_LINE, FORK_OWN_LINE], true),
+    ] {
+        let fixture = fs_fixture!({
+            "projects/project-a/session-fork.jsonl": lines.join("\n"),
+        });
+        std::fs::File::options()
+            .write(true)
+            .open(fixture.path("projects/project-a/session-fork.jsonl"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(978_307_200))
+            .unwrap();
+        Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+            let shared = SharedArgs {
+                mode: CostMode::Display,
+                since: Some("20260201".parse().unwrap()),
+                timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+                single_thread: true,
+                ..SharedArgs::default()
+            };
+            let daily = load_daily(&shared, &Diagnostics::new("claude"));
+            assert!(daily.summaries.is_empty(), "{lines:?}");
+            assert_eq!(daily.detected, detected, "{lines:?}");
+        })
+    }
 }
