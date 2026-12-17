@@ -466,10 +466,11 @@ struct PiUsageSignature {
     cache_read_input_tokens: u64,
     effective_total_tokens: u64,
     billed_cost_bits: Option<u64>,
+    carrier: UsageCarrier,
 }
 
 impl PiUsageSignature {
-    fn matches_ignoring_billed_cost(&self, other: &Self) -> bool {
+    fn matches_ignoring_carrier_and_billed_cost(&self, other: &Self) -> bool {
         let Self {
             timestamp,
             model,
@@ -479,6 +480,7 @@ impl PiUsageSignature {
             cache_read_input_tokens,
             effective_total_tokens,
             billed_cost_bits: _,
+            carrier: _,
         } = self;
         *timestamp == other.timestamp
             && *model == other.model
@@ -808,6 +810,7 @@ fn read_session_file_data_with_context(
                 effective_total_tokens: crate::total_usage_tokens(usage)
                     .saturating_add(extra_total_tokens),
                 billed_cost_bits: replay_billed_cost_bits(mode, replay_cost),
+                carrier,
             },
             entry_id: record.id.clone(),
             replaces_entry_id: None,

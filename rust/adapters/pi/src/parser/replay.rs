@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::{PiEntryLink, PiEntryLinks, PiUsageRecord, PiUsageSignature};
+use super::{PiEntryLink, PiEntryLinks, PiUsageRecord, PiUsageSignature, UsageCarrier};
 use crate::cli::CostMode;
 
 pub(super) fn copied_by_position(
@@ -12,7 +12,7 @@ pub(super) fn copied_by_position(
     copied_prefix(
         child_usage,
         child_inherited_usage,
-        parent_usage.iter().map(Some),
+        parent_usage.iter().map(|parent| Some((parent, false))),
         fork_timestamp,
     )
 }
@@ -25,11 +25,11 @@ pub(super) fn copied_by_entry_id(
 ) -> usize {
     let parent_by_id = parent_usage
         .iter()
-        .filter_map(|usage| Some((usage.replaces_entry_id.as_deref()?, usage)))
+        .filter_map(|usage| Some((usage.replaces_entry_id.as_deref()?, (usage, true))))
         .chain(
             parent_usage
                 .iter()
-                .filter_map(|usage| Some((usage.entry_id.as_deref()?, usage))),
+                .filter_map(|usage| Some((usage.entry_id.as_deref()?, (usage, false)))),
         )
         .collect::<HashMap<_, _>>();
     copied_prefix(
@@ -48,7 +48,7 @@ pub(super) fn copied_by_entry_id(
 fn copied_prefix<'a>(
     child_usage: &[PiUsageRecord],
     child_inherited_usage: usize,
-    originals: impl Iterator<Item = Option<&'a PiUsageRecord>>,
+    originals: impl Iterator<Item = Option<(&'a PiUsageRecord, bool)>>,
     fork_timestamp: crate::TimestampMs,
 ) -> usize {
     child_usage
@@ -56,13 +56,14 @@ fn copied_prefix<'a>(
         .zip(originals)
         .enumerate()
         .take_while(|(index, (child, original))| {
-            original.is_some_and(|parent| {
+            original.is_some_and(|(parent, replacement)| {
                 parent.signature.timestamp <= fork_timestamp
                     && is_copy_of(
                         *index,
                         child_inherited_usage,
                         &child.signature,
                         &parent.signature,
+                        replacement,
                     )
             })
         })
@@ -74,13 +75,17 @@ fn is_copy_of(
     child_inherited_usage: usize,
     child: &PiUsageSignature,
     parent: &PiUsageSignature,
+    replacement: bool,
 ) -> bool {
+    // NOTE(2026-12-17, omp 19.4.1, #2728): omp rejournals a discarded assistant turn as a `model_usage` entry in the parent, while a fork made before the discard keeps the assistant message. Only that replacement may match a copy of another carrier.
+    let carrier_matches = child.carrier == parent.carrier
+        || replacement
+            && child.carrier == UsageCarrier::Assistant
+            && parent.carrier == UsageCarrier::ModelUsage;
     // NOTE(2026-12-03, omp 19.4.1, #2629): omp `/tan` zeroes the billed cost of every entry it copies from the parent. A copy inside the marked inherited prefix matches its paid original on everything but cost.
-    if index < child_inherited_usage {
-        child.matches_ignoring_billed_cost(parent)
-    } else {
-        child == parent
-    }
+    carrier_matches
+        && child.matches_ignoring_carrier_and_billed_cost(parent)
+        && (index < child_inherited_usage || child.billed_cost_bits == parent.billed_cost_bits)
 }
 
 pub(super) fn entry_links(links: Vec<PiEntryLink>) -> PiEntryLinks {

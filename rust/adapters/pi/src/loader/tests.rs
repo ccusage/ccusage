@@ -2062,6 +2062,54 @@ fn keeps_new_fork_usage_that_matches_an_uncopied_parent_entry_by_position() {
 }
 
 #[test]
+fn keeps_fork_usage_of_another_carrier_that_matches_a_parent_entry_by_position() {
+    let fixture = Fixture::new();
+    let unlinked = |carrier| {
+        let mut line: serde_json::Value = serde_json::from_str(&linked_side_usage_line(
+            carrier,
+            "unused",
+            "unused",
+            "2026-01-02T10:00:00.000Z",
+            50,
+            0.01,
+        ))
+        .unwrap();
+        let object = line.as_object_mut().unwrap();
+        object.remove("id");
+        object.remove("parentId");
+        line.to_string()
+    };
+    let parent = fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        [
+            session_line("root", "2026-01-01T00:00:00.000Z", None),
+            unlinked(SideUsage::OmpModelUsage),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "sessions/project-a/child.jsonl",
+        [
+            session_line("child", "2026-01-03T00:00:00.000Z", Some(&parent)),
+            unlinked(SideUsage::PiUsageEntry),
+        ]
+        .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("child", 50), ("root", 50)],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
 fn keeps_new_fork_usage_when_the_fork_shares_only_entries_without_usage() {
     let fixture = Fixture::new();
     let fork_timestamp = "2026-01-03T00:00:00.000Z";
