@@ -63,8 +63,9 @@ the parent, and a new child record never matches an uncopied parent record with
 the same usage. A parent `model_usage` entry that omp journals for a discarded
 assistant turn also answers to the discarded entry's ID. Version 1 pi sessions
 have no entry IDs, and omp gives a version 1 parent and its fork different
-random IDs, so when the files share no root entry, the records are compared with
-the parent's in physical JSONL order. Two independent migrations that happen to
+random IDs, so when the files share no root entry and neither file's entry
+links are invalid, the records are compared with the parent's in physical
+JSONL order. Two independent migrations that happen to
 give both roots the same ID but their descendants different IDs look like a
 genuine fork whose new calls repeat the parent's usage; the records cannot tell
 the two apart, so those copies stay counted. Only parent
