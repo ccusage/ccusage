@@ -205,10 +205,15 @@ pub(crate) fn seed_side_usage(root: &Path) -> Vec<(&'static str, Vec<OsString>)>
                 "2025-12-30T10:00:07.000Z",
                 &with_cost(&tokens(400, 40, 0, 0), "0.0625"),
             ),
+            tool_result(
+                None,
+                "2025-12-30T10:00:07.000Z",
+                &with_cost(&tokens(400, 40, 0, 0), "0.0625"),
+            ),
             compaction(
                 None,
-                "2025-12-30T10:00:08.000Z",
-                &with_cost(&tokens(500, 50, 0, 0), "0.03125"),
+                "2025-12-30T10:00:07.000Z",
+                &with_cost(&tokens(400, 40, 0, 0), "0.0625"),
             ),
         ];
         std::fs::write(path, lines.join("\n")).expect("write Pi fixture session");

@@ -409,8 +409,8 @@ fn pi_side_calls_count_in_every_report_and_store() {
     let seeded = golden::pi::seed_side_usage(root);
     let config = root.join(golden::pi::SIDE_USAGE_CONFIG);
     let config = config.to_string_lossy();
-    let pi_totals = (2640, 0.96875);
-    let pi_and_omp_totals = (5280, 1.9375);
+    let pi_totals = (2530, 1.0);
+    let pi_and_omp_totals = (5060, 2.0);
     for kind in ["daily", "weekly", "monthly", "session"] {
         for (args, breakdown_store, (total_tokens, total_cost)) in [
             (vec!["pi", kind], "pi", pi_totals),

@@ -1865,6 +1865,47 @@ fn collapses_identical_usage_without_entry_ids() {
 }
 
 #[test]
+fn keeps_distinct_carriers_of_identical_usage_without_entry_ids() {
+    let fixture = Fixture::new();
+    let unlinked = |carrier| {
+        let mut line: serde_json::Value = serde_json::from_str(&linked_side_usage_line(
+            carrier,
+            "unused",
+            "unused",
+            "2026-01-02T10:00:00.000Z",
+            50,
+            0.01,
+        ))
+        .unwrap();
+        let object = line.as_object_mut().unwrap();
+        object.remove("id");
+        object.remove("parentId");
+        line.to_string()
+    };
+    fixture.write_file(
+        "sessions/project-a/root.jsonl",
+        SIDE_USAGE_CARRIERS
+            .into_iter()
+            .map(unlinked)
+            .chain([unlinked(SideUsage::ToolResult)])
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [("root", 50); 5],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
 fn keeps_new_fork_usage_that_matches_an_uncopied_parent_entry_by_position() {
     let fixture = Fixture::new();
     let fork_timestamp = "2026-01-03T00:00:00.000Z";

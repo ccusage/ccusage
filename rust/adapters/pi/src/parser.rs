@@ -459,6 +459,7 @@ pub(crate) struct PiLoadedEntry {
     pub(crate) entry: LoadedEntry,
     source_timestamp: String,
     source_entry_id: Option<String>,
+    carrier: UsageCarrier,
 }
 
 impl std::ops::Deref for PiLoadedEntry {
@@ -624,6 +625,7 @@ fn read_session_file_data_with_context(
         let Some(call) = pi_call_usage(&record) else {
             return;
         };
+        let carrier = call.carrier;
         let usage_value = match call.usage {
             UsageKey::Once(raw) => serde_json::from_str::<PiUsageField>(raw.get()).map(Some),
             UsageKey::Repeated => {
@@ -776,6 +778,7 @@ fn read_session_file_data_with_context(
         entries.push(PiLoadedEntry {
             source_timestamp: timestamp_text,
             source_entry_id: record.fields.id,
+            carrier,
             entry: LoadedEntry {
                 date: date_at(timestamp, tz),
                 timestamp,
@@ -841,25 +844,42 @@ fn is_title_line(line: &[u8]) -> bool {
 
 const MODEL_USAGE: &str = "model_usage";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum UsageCarrier {
-    Message,
-    Entry,
+    Assistant,
+    ToolResult,
+    ModelUsage,
+    UsageEntry,
+    Compaction,
+    BranchSummary,
+}
+
+impl UsageCarrier {
+    fn is_message(self) -> bool {
+        matches!(self, Self::Assistant | Self::ToolResult)
+    }
 }
 
 fn usage_carrier(record_type: Option<&str>, role: Option<&str>) -> Option<UsageCarrier> {
     match record_type {
         // NOTE(2026-12-14, pi 1.8, #2711): pi's own totals (`getUsageCostBreakdown`) also count nested model work that a tool reports on its `toolResult` message. That message names no model.
-        None | Some("message") => {
-            matches!(role, Some("assistant" | "toolResult")).then_some(UsageCarrier::Message)
-        }
+        None | Some("message") => match role {
+            Some("assistant") => Some(UsageCarrier::Assistant),
+            Some("toolResult") => Some(UsageCarrier::ToolResult),
+            _ => None,
+        },
         // NOTE(2026-12-05, omp 19.4.1, #2636): omp journals off-transcript calls such as title generation and judges as `model_usage` entries with top-level `model` and `usage`, and its stats count them as assistant calls. A `/tan` clone zeroes their cost like assistant messages, so they join the same fork-replay matching.
         // NOTE(2026-12-14, pi 1.8, #2711): pi records side calls such as cache warming and extension calls through `pi.appendUsage()` as `usage` entries shaped the same way. Its session totals also count the model-less `usage` of `compaction` and `branch_summary` summaries.
-        Some(MODEL_USAGE | "usage" | "compaction" | "branch_summary") => Some(UsageCarrier::Entry),
+        Some(MODEL_USAGE) => Some(UsageCarrier::ModelUsage),
+        Some("usage") => Some(UsageCarrier::UsageEntry),
+        Some("compaction") => Some(UsageCarrier::Compaction),
+        Some("branch_summary") => Some(UsageCarrier::BranchSummary),
         Some(_) => None,
     }
 }
 
 struct PiCall<'a> {
+    carrier: UsageCarrier,
     model: Option<&'a str>,
     usage: UsageKey<'a>,
     omp_fills_usage: bool,
@@ -870,20 +890,22 @@ fn pi_call_usage<'a>(record: &'a PiRecord<'a>) -> Option<PiCall<'a>> {
         .message
         .as_ref()
         .and_then(|message| message.role.as_deref());
-    match usage_carrier(record.r#type.as_deref(), role)? {
-        UsageCarrier::Message => {
-            let message = record.message.as_ref()?;
-            Some(PiCall {
-                model: message.model.as_deref(),
-                usage: message.usage,
-                omp_fills_usage: role == Some("assistant"),
-            })
-        }
-        UsageCarrier::Entry => Some(PiCall {
+    let carrier = usage_carrier(record.r#type.as_deref(), role)?;
+    if carrier.is_message() {
+        let message = record.message.as_ref()?;
+        Some(PiCall {
+            carrier,
+            model: message.model.as_deref(),
+            usage: message.usage,
+            omp_fills_usage: carrier == UsageCarrier::Assistant,
+        })
+    } else {
+        Some(PiCall {
+            carrier,
             model: record.model.as_deref(),
             usage: record.usage,
             omp_fills_usage: false,
-        }),
+        })
     }
 }
 
@@ -893,10 +915,10 @@ fn is_pi_usage_envelope(value: &Value) -> bool {
         .and_then(|message| message.get("role"))
         .and_then(Value::as_str);
     match usage_carrier(value.get("type").and_then(Value::as_str), role) {
-        Some(UsageCarrier::Message) => {
+        Some(carrier) if carrier.is_message() => {
             message.is_some_and(|message| message.get("usage").is_some())
         }
-        Some(UsageCarrier::Entry) => value.get("usage").is_some(),
+        Some(_) => value.get("usage").is_some(),
         None => false,
     }
 }
@@ -942,6 +964,7 @@ pub(crate) struct PiEntryId {
     model: Option<String>,
     tokens: [u64; 5],
     cost_bits: u64,
+    carrier: UsageCarrier,
     source_entry_id: Option<String>,
 }
 
@@ -965,6 +988,7 @@ pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
             remainder,
         ],
         cost_bits: entry.cost.to_bits(),
+        carrier: entry.carrier,
         source_entry_id: entry.source_entry_id.clone(),
     }
 }
