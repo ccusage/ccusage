@@ -1925,6 +1925,66 @@ fn dedupes_a_migrated_copy_with_entry_ids_against_its_copy_without_them() {
 }
 
 #[test]
+fn keeps_a_distinct_call_without_an_entry_id_beside_a_migrated_copy_of_its_journal() {
+    let fixture = Fixture::new();
+    let timestamp = "2026-01-02T10:00:00.000Z";
+    let with_id = |id: &str, parent: Option<&str>| {
+        let mut line: serde_json::Value =
+            serde_json::from_str(&usage_line(timestamp, 50, 5, 0, 0)).unwrap();
+        line["id"] = json!(id);
+        line["parentId"] = json!(parent);
+        line.to_string()
+    };
+    let write_session = |project: &str, session: &str, older: &[String], newer: &[String]| {
+        for (file, lines) in [
+            ("2026-01-02T09-00-00-000Z", older),
+            ("2026-01-02T12-00-00-000Z", newer),
+        ] {
+            fixture.write_file(
+                format!("sessions/{project}/{file}_{session}.jsonl"),
+                [session_line(session, "2026-01-02T09:00:00.000Z", None)]
+                    .into_iter()
+                    .chain(lines.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+    };
+    let without_id = usage_line(timestamp, 50, 5, 0, 0);
+    write_session(
+        "project-a",
+        "partial",
+        &[with_id("e1", None), without_id.clone()],
+        &[with_id("e1", None)],
+    );
+    write_session(
+        "project-b",
+        "migrated",
+        &[with_id("e1", None), without_id.clone()],
+        &[with_id("e1", None), with_id("e2", Some("e1"))],
+    );
+    write_session("project-c", "legacy", &[without_id], &[with_id("x1", None)]);
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        let shared = SharedArgs {
+            mode,
+            ..SharedArgs::default()
+        };
+        assert_eq!(
+            sessions_and_inputs(&load_default(&shared, fixture.path("sessions"), None)),
+            [
+                ("legacy", 50),
+                ("migrated", 50),
+                ("migrated", 50),
+                ("partial", 50),
+                ("partial", 50),
+            ],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
 fn keeps_distinct_carriers_of_identical_usage_without_entry_ids() {
     let fixture = Fixture::new();
     let unlinked = |carrier| {

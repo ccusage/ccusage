@@ -75,23 +75,31 @@ fn load_entries_for_context(
                 .map(move |entry| (index, parser::entry_id(&entry), entry))
         })
         .collect::<Vec<_>>();
-    // NOTE(2026-12-17, omp 19.4.1, #2728): omp assigns entry IDs when it migrates a version 1 session, so an older file of the same session can hold the same call without one. Only a copy in another file is matched to an identified call, so same-millisecond calls of one journal stay apart.
-    let mut identified_files = HashMap::<&parser::PiUsageKey, Vec<usize>>::new();
+    // NOTE(2026-12-17, omp 19.4.1, #2728): omp assigns entry IDs when it migrates a version 1 session, so an older file of the same session can hold the same call without one. A call without an ID is taken for a copy only when another file holds an identified call with the same usage whose ID its own file lacks, so a distinct call beside an identified one stays counted.
+    let mut identified_ids = HashMap::<&parser::PiUsageKey, HashMap<usize, HashSet<&str>>>::new();
     for (file, id, _) in &records {
-        if id.source_entry_id.is_some() {
-            let files = identified_files.entry(&id.usage).or_default();
-            if !files.contains(file) {
-                files.push(*file);
-            }
+        if let Some(entry_id) = id.source_entry_id.as_deref() {
+            identified_ids
+                .entry(&id.usage)
+                .or_default()
+                .entry(*file)
+                .or_default()
+                .insert(entry_id);
         }
     }
     let copied_elsewhere = records
         .iter()
         .map(|(file, id, _)| {
             id.source_entry_id.is_none()
-                && identified_files
-                    .get(&id.usage)
-                    .is_some_and(|files| files.iter().any(|other| other != file))
+                && identified_ids.get(&id.usage).is_some_and(|files| {
+                    let own = files.get(file);
+                    files.iter().any(|(other, ids)| {
+                        other != file
+                            && ids
+                                .iter()
+                                .any(|entry_id| !own.is_some_and(|own| own.contains(entry_id)))
+                    })
+                })
         })
         .collect::<Vec<_>>();
     let mut seen = HashSet::new();
