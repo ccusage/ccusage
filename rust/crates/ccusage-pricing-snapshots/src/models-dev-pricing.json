@@ -12776,6 +12776,18 @@
 		},
 		"provider": "alibaba"
 	},
+	"deepseek-v4.1-flash-1214-abliterated": {
+		"cost": {
+			"cache_read": 0.03,
+			"input": 0.3,
+			"output": 1.2
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway"
+	},
 	"deepseek-v4.1-flash-1214@eu": {
 		"cost": {
 			"cache_read": 0.066,
@@ -18972,9 +18984,9 @@
 	},
 	"google/gemma-4-26b-a4b-it:thinking": {
 		"cost": {
-			"cache_read": 0.046,
-			"input": 0.07,
-			"output": 0.24
+			"cache_read": 0.03825,
+			"input": 0.0765,
+			"output": 0.2295
 		},
 		"limit": {
 			"context": 262144
@@ -23013,6 +23025,16 @@
 		},
 		"provider": "concentrate"
 	},
+	"jev-1.16.0": {
+		"cost": {
+			"input": 0.021,
+			"output": 0
+		},
+		"limit": {
+			"context": 64000
+		},
+		"provider": "concentrate"
+	},
 	"jp.amazon.nova-2-lite-v1:0": {
 		"cost": {
 			"cache_read": 0.099,
@@ -24885,7 +24907,7 @@
 		"limit": {
 			"context": 1048576
 		},
-		"provider": "kilo"
+		"provider": "llmtr"
 	},
 	"meta/muse-spark-1.3": {
 		"cost": {
@@ -24897,17 +24919,6 @@
 			"context": 1048576
 		},
 		"provider": "aimlapi"
-	},
-	"meta/muse-spark-1.3-contributor": {
-		"cost": {
-			"cache_read": 0.002,
-			"input": 0.1,
-			"output": 0.2
-		},
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "kilo"
 	},
 	"meta/muse-spark-open": {
 		"cost": {
@@ -27372,6 +27383,17 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"morph/deepseek-v4.1-flash-1214-abliterated": {
+		"cost": {
+			"cache_read": 0.03,
+			"input": 0.3,
+			"output": 1.2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
 	"morph/deepseek-v4.1-flash-abliterated": {
 		"cost": {
 			"cache_read": 0.03,
@@ -27762,16 +27784,6 @@
 			"context": 262144
 		},
 		"provider": "openrouter"
-	},
-	"nace-ai/drex-max-v1.2": {
-		"cost": {
-			"input": 0.04,
-			"output": 0
-		},
-		"limit": {
-			"context": 262144
-		},
-		"provider": "vercel"
 	},
 	"nace-ai/drex-max-v2": {
 		"cost": {
@@ -36157,18 +36169,7 @@
 		},
 		"provider": "llmgateway-providers"
 	},
-	"runware/deepseek-v4-pro": {
-		"cost": {
-			"cache_read": 0.079,
-			"input": 0.961,
-			"output": 1.922
-		},
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "llmgateway-providers"
-	},
-	"runware/deepseek-v4.1-flash": {
+	"runware/deepseek-v4.1-flash-1017": {
 		"cost": {
 			"cache_read": 0.01,
 			"input": 0.15,
@@ -36179,9 +36180,20 @@
 		},
 		"provider": "llmgateway-providers"
 	},
-	"runware/deepseek-v4.1-flash-1017": {
+	"runware/deepseek-v4.1-flash-1214": {
 		"cost": {
-			"cache_read": 0.01,
+			"cache_read": 0.003,
+			"input": 0.15,
+			"output": 0.6
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
+	"runware/deepseek-v4.1-flash-latest": {
+		"cost": {
+			"cache_read": 0.003,
 			"input": 0.15,
 			"output": 0.6
 		},
@@ -36231,17 +36243,6 @@
 		},
 		"limit": {
 			"context": 1000000
-		},
-		"provider": "llmgateway-providers"
-	},
-	"runware/kimi-k3": {
-		"cost": {
-			"cache_read": 0.3,
-			"input": 3,
-			"output": 15
-		},
-		"limit": {
-			"context": 1048576
 		},
 		"provider": "llmgateway-providers"
 	},

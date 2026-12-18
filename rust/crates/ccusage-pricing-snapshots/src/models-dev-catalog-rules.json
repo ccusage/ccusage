@@ -37,6 +37,7 @@
 		"levanto",
 		"lightonai",
 		"liquid",
+		"literal-labs",
 		"magicpath",
 		"mancer",
 		"meituan",
@@ -86,6 +87,7 @@
 		"substrate-ai",
 		"swiss-ai",
 		"tencent",
+		"tether",
 		"thedrummer",
 		"thinkingmachines",
 		"tngtech",
@@ -822,6 +824,7 @@
 		"vision-large",
 		"vision-medium",
 		"vision-small",
+		"visionpsy2-850m",
 		"viv-fast",
 		"voxtral-mini-3b-2507",
 		"voxtral-small-24b-2507",
@@ -829,6 +832,7 @@
 		"weaver",
 		"whisper-large-v3",
 		"whisper-large-v3-turbo",
+		"whittle-9b",
 		"wizardlm-2-8x22b"
 	],
 	"authoredModes": {
