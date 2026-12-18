@@ -66,7 +66,7 @@ jobs:
           steps.access.outputs.skip != 'true' &&
           steps.access.outputs.bypass != 'true'
         continue-on-error: true
-        uses: pullfrog/pullfrog@9d852ec0324b229b60a0039648a135a7f2c81f74 # v0.1.182
+        uses: pullfrog/pullfrog@bc44c37e9690e536c401fd599953e58ff369c801 # v0.1.187
         with:
           prompt: ${{ steps.request.outputs.prompt }}
           timeout: 15m
