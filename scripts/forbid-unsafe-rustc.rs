@@ -4,7 +4,7 @@ use std::{
     process::{Command, exit},
 };
 
-const EXEMPT_CRATE: &str = "ccusage_zstd";
+const EXEMPT_CRATES: [&str; 2] = ["ccusage_alloc_counter", "ccusage_zstd"];
 
 fn main() {
     let mut args = env::args_os().skip(1);
@@ -15,7 +15,7 @@ fn main() {
     let args: Vec<OsString> = args.collect();
     let exempt = args
         .windows(2)
-        .any(|pair| pair[0] == "--crate-name" && pair[1] == EXEMPT_CRATE);
+        .any(|pair| pair[0] == "--crate-name" && EXEMPT_CRATES.iter().any(|name| pair[1] == *name));
     let mut command = Command::new(rustc);
     command.args(&args);
     if !exempt {

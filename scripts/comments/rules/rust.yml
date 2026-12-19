@@ -67,9 +67,12 @@ rule:
 ---
 id: rust-unsafe
 language: Rust
-message: Collect unsafe blocks.
+message: Collect unsafe blocks and unsafe impls.
 rule:
-  kind: unsafe_block
+  any:
+    - kind: unsafe_block
+    - kind: impl_item
+      regex: '^unsafe\s+impl\b'
 ---
 id: rust-inner-doc
 language: Rust

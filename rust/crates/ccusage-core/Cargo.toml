@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
+profiling = []
 resolver-trace = []
 test-environment = ["ccusage-cli/test-environment"]
 
@@ -20,10 +21,10 @@ serde_json.workspace = true
 smallvec.workspace = true
 
 [dev-dependencies]
+ccusage-alloc-counter.workspace = true
 ccusage-pricing-snapshots.workspace = true
 ccusage-test-support.workspace = true
 insta.workspace = true
-stats_alloc.workspace = true
 
 [lints]
 workspace = true
