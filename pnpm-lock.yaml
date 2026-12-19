@@ -202,7 +202,7 @@ catalogs:
       specifier: ^5.61.1
       version: 5.61.1
     vite:
-      specifier: ^8.4.3
+      specifier: ^8.4.4
       version: 8.4.4
     vitest:
       specifier: ^5.1.2
