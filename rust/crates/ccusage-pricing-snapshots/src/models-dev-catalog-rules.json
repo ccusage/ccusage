@@ -1,6 +1,7 @@
 {
 	"owners": [
 		"abacusai",
+		"affine",
 		"ai21",
 		"aion-labs",
 		"aisingapore",
@@ -113,6 +114,7 @@
 		"google-vertex-anthropic"
 	],
 	"authoredModelIds": [
+		"affine-i-9b",
 		"aion-2-0",
 		"aion-3-0",
 		"aion-3-0-mini",
@@ -537,6 +539,7 @@
 		"mimo-v2-6-flash",
 		"mimo-v2-6-flash-mopd",
 		"mimo-v2-6-pro",
+		"mimo-v2-6-pro-mopd",
 		"mimo-v2-6-pro-ultraspeed",
 		"mimo-v2-flash",
 		"mimo-v2-omni",
@@ -604,6 +607,7 @@
 		"motif-3",
 		"muse-ember-1-0",
 		"muse-ember-1-1",
+		"muse-glimmer-1-5",
 		"muse-glimmer-30b",
 		"muse-spark-1-1",
 		"muse-spark-1-2",
@@ -653,6 +657,7 @@
 		"openpangu-2-0-flash",
 		"openpangu-2-0-pro",
 		"orion-plus",
+		"orion-plus-27-1",
 		"orion-pro",
 		"ornith-1-0-31b",
 		"ornith-1-0-35b",
