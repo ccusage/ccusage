@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [features]
 test-clock = []
+profiling = ["dep:stats_alloc", "ccusage-core/profiling"]
 fetch-litellm-pricing = ["ccusage-pricing-snapshots/fetch-litellm-pricing"]
 
 [dependencies]
@@ -28,6 +29,7 @@ rustls.workspace = true
 rustls-webpki.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+stats_alloc = { workspace = true, optional = true, features = ["nightly"] }
 ureq.workspace = true
 
 [build-dependencies]
