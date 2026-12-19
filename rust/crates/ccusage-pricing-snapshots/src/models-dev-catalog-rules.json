@@ -12,6 +12,7 @@
 		"anthropic",
 		"apodex",
 		"arcee-ai",
+		"ath-maas",
 		"baai",
 		"baichuan",
 		"baidu",
@@ -661,7 +662,9 @@
 		"ornith-1-5-35b-a3b",
 		"orpheus-arabic-saudi",
 		"orpheus-v1-english",
+		"ovisocr3",
 		"paddleocr-vl",
+		"paddleocr-vl-1-6",
 		"palmyra-vision-7b",
 		"palmyra-x4",
 		"palmyra-x5",
@@ -840,7 +843,8 @@
 		"whisper-large-v3",
 		"whisper-large-v3-turbo",
 		"whittle-9b",
-		"wizardlm-2-8x22b"
+		"wizardlm-2-8x22b",
+		"xiaomi-ocr-0"
 	],
 	"authoredModes": {
 		"claude-fable-5-2": ["fast"],
