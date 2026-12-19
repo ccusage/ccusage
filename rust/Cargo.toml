@@ -65,7 +65,7 @@ rustix = { version = "1.1.6", features = ["process"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
 schemars = "0.8.22"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 smallvec = { version = "1.16.6", features = ["union"] }
 sqlite = { version = "0.37.4", default-features = false, features = ["bundled", "linkage"] }
