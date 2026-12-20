@@ -29,7 +29,7 @@ jobs:
       - name: Setup Nix
         uses: ./.github/actions/setup-nix-cache
       - name: Run agent
-        uses: pullfrog/pullfrog@e282ee34e2a3b721bc169437bbab61548d446919 # v0.1.188
+        uses: pullfrog/pullfrog@d4ce1ef1d8aded8c366716559453c0d967e29837 # v0.1.189
         with:
           prompt: ${{ inputs.prompt }}
           push: restricted
