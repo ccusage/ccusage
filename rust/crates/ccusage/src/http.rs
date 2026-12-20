@@ -268,7 +268,7 @@ mod tests {
     const CACHED_BODY: &str = r#"{"cached":true}"#;
     const FRESH_BODY: &str = r#"{"fresh":true}"#;
     const TEST_CA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls/ca.pem");
-    // NOTE(2026-12-20, #2743): macOS rejects a server certificate valid for more than 825 days as not standards compliant before it checks the issuer. The leaf is valid for 825 days and expires on 2029-03-24; regenerate the CA, leaf and key before then.
+    // NOTE(2026-12-20, #2743): The test fixtures are issued on 2019-06-01 with a long validity so they do not expire and stay compliant with Apple's 825-day cap for certificates issued after 2019-07-01. macOS checks the issuer on the untrusted-CA test instead of rejecting the leaf as not standards compliant.
     const TEST_SERVER_CERT: &[u8] = include_bytes!("../tests/fixtures/tls/server.pem");
     const TEST_SERVER_KEY: &[u8] = include_bytes!("../tests/fixtures/tls/server-key.pem");
 
@@ -723,59 +723,82 @@ mod tests {
         assert!(bodies.is_empty());
     }
 
-    // NOTE(2026-12-20, #2743): rustls-native-certs reads SSL_CERT_DIR from the process environment, which Environment overrides cannot reach. Run this test again in a child test process whose real environment names the certificate directory.
+    // NOTE(2026-12-20, #2743): rustls-native-certs reads SSL_CERT_DIR from the process environment, which Environment overrides cannot reach and which tests may not set without unsafe code. Each test reruns itself in a child process that has the variable.
     #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
-    const PLATFORM_STORE_CHILD: &str = "CCUSAGE_TEST_PLATFORM_STORE_CHILD";
+    mod ssl_cert_dir {
+        use super::{Environment, FRESH_BODY, Fixture, fetch, ok_response, serve_tls_response};
+        use std::path::Path;
+        use ureq::tls::RootCerts;
 
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
-    fn rerun_with_ssl_cert_dir(test: &str, cert_dir: &Path) {
-        let test = format!(
-            "{}::{test}",
-            module_path!()
-                .split_once("::")
-                .map_or(module_path!(), |(_, path)| path)
-        );
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([test.as_str(), "--exact", "--test-threads=1"])
-            .env(PLATFORM_STORE_CHILD, "1")
-            .env("SSL_CERT_DIR", cert_dir)
-            .env_remove("SSL_CERT_FILE")
-            .output()
-            .expect("run the child test process");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{test} failed in the child process:\n{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+        const TEST_CA_PEM: &str = include_str!("../tests/fixtures/tls/ca.pem");
+        const URL_VAR: &str = "CCUSAGE_TEST_SSL_CERT_DIR_URL";
 
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
-    #[test]
-    fn https_fetch_trusts_a_ca_in_the_platform_store() {
-        let fixture = Fixture::new();
-        if Environment::current()
-            .var_os(PLATFORM_STORE_CHILD)
-            .is_none()
-        {
-            let cert_dir = fixture.create_dir_all("certs");
-            fs::copy(TEST_CA, cert_dir.join("ca.pem")).expect("copy the test CA");
-            rerun_with_ssl_cert_dir("https_fetch_trusts_a_ca_in_the_platform_store", &cert_dir);
-            return;
+        fn in_child() -> bool {
+            Environment::current().var_os(URL_VAR).is_some()
         }
-        let config = super::tls::pricing_config().expect("platform roots need no bundle");
-        assert!(matches!(
-            config.root_certs(),
-            ureq::tls::RootCerts::PlatformVerifier
-        ));
-        let (url, server) = serve_tls_response(ok_response("\"fresh\"", FRESH_BODY));
 
-        let (result, bodies) = fetch(&url, &fixture.path("http-cache"), true);
-        let request = server.join().expect("test server").expect("server request");
+        fn rerun_with_ssl_cert_dir(test_name: &str, cert_dir: &Path, url: &str) {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([test_name, "--exact", "--nocapture"])
+                .env(URL_VAR, url)
+                .env("SSL_CERT_DIR", cert_dir)
+                .env_remove("SSL_CERT_FILE")
+                .output()
+                .expect("rerun the test binary with SSL_CERT_DIR");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stdout}{stderr}");
+            assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+        }
 
-        result.expect("the platform store should trust the test CA");
-        assert_eq!(bodies, [FRESH_BODY]);
-        assert!(request.starts_with("GET /pricing.json"));
+        #[test]
+        fn https_fetch_trusts_a_ca_in_the_platform_store() {
+            if in_child() {
+                let config =
+                    super::super::tls::pricing_config().expect("platform roots need no bundle");
+                assert!(matches!(config.root_certs(), RootCerts::PlatformVerifier));
+                let url = Environment::current()
+                    .var(URL_VAR)
+                    .expect("test server URL");
+                let fixture = Fixture::new();
+                let (result, bodies) = fetch(&url, &fixture.path("http-cache"), true);
+                result.expect("the platform roots from SSL_CERT_DIR should trust the test CA");
+                assert_eq!(bodies, [FRESH_BODY]);
+                return;
+            }
+
+            let fixture = Fixture::new();
+            fixture.write_file("certs/ccusage-test-ca.pem", TEST_CA_PEM);
+            let (url, server) = serve_tls_response(ok_response("\"fresh\"", FRESH_BODY));
+
+            rerun_with_ssl_cert_dir(
+                "http::tests::ssl_cert_dir::https_fetch_trusts_a_ca_in_the_platform_store",
+                &fixture.path("certs"),
+                &url,
+            );
+            let request = server.join().expect("test server").expect("server request");
+            assert!(request.starts_with("GET /pricing.json"));
+        }
+
+        #[test]
+        fn pricing_falls_back_to_the_embedded_roots_without_platform_roots() {
+            if in_child() {
+                let config =
+                    super::super::tls::pricing_config().expect("embedded roots need no bundle");
+                assert!(matches!(config.root_certs(), RootCerts::WebPki));
+                return;
+            }
+
+            let fixture = Fixture::new();
+            let empty = fixture.path("certs");
+            std::fs::create_dir_all(&empty).expect("create an empty certificate directory");
+
+            rerun_with_ssl_cert_dir(
+                "http::tests::ssl_cert_dir::pricing_falls_back_to_the_embedded_roots_without_platform_roots",
+                &empty,
+                "unused",
+            );
+        }
     }
 
     #[test]
