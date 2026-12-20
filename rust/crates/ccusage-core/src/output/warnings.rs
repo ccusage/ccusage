@@ -4,7 +4,12 @@ pub fn print_missing_pricing_warnings_for_models<'a>(
     models: impl IntoIterator<Item = &'a str>,
     offline: bool,
 ) {
-    for warning in missing_pricing_warnings_for_models(models, offline) {
+    let refresh_failure = if offline {
+        None
+    } else {
+        crate::pricing::pricing_refresh_failure()
+    };
+    for warning in missing_pricing_warnings_for_models(models, offline, refresh_failure) {
         ccusage_terminal::errln!("{warning}");
     }
 }
@@ -20,6 +25,7 @@ pub fn print_estimated_pricing_notes_for_models<'a>(models: impl IntoIterator<It
 pub(super) fn missing_pricing_warnings_for_models<'a>(
     models: impl IntoIterator<Item = &'a str>,
     offline: bool,
+    refresh_failure: Option<&str>,
 ) -> Vec<String> {
     let models = models.into_iter().collect::<BTreeSet<_>>();
 
@@ -30,9 +36,13 @@ pub(super) fn missing_pricing_warnings_for_models<'a>(
                 format!(
                     "WARN  Missing embedded pricing for {model}; cost excludes this model. Run without --offline or update ccusage after pricing is added."
                 )
+            } else if let Some(reason) = refresh_failure {
+                format!(
+                    "WARN  Missing pricing for {model}; cost excludes this model. Online pricing refresh failed ({reason}); using embedded pricing. Check your network or TLS proxy settings."
+                )
             } else {
                 format!(
-                    "WARN  Missing pricing for {model}; cost excludes this model. Update pricing or run again after LiteLLM has the model."
+                    "WARN  Missing pricing for {model}; cost excludes this model. Update pricing or run again after LiteLLM or models.dev lists the model."
                 )
             }
         })

@@ -273,23 +273,40 @@ fn missing_pricing_warnings_deduplicate_models() {
     assert_eq!(
         missing_pricing_warnings_for_models(
             ["gpt-5.2-codex", "claude-sonnet-4-20250514", "gpt-5.2-codex"],
-            false
+            false,
+            None,
         ),
         vec![
-            "WARN  Missing pricing for claude-sonnet-4-20250514; cost excludes this model. Update pricing or run again after LiteLLM has the model.",
-            "WARN  Missing pricing for gpt-5.2-codex; cost excludes this model. Update pricing or run again after LiteLLM has the model.",
+            "WARN  Missing pricing for claude-sonnet-4-20250514; cost excludes this model. Update pricing or run again after LiteLLM or models.dev lists the model.",
+            "WARN  Missing pricing for gpt-5.2-codex; cost excludes this model. Update pricing or run again after LiteLLM or models.dev lists the model.",
+        ]
+    );
+}
+
+#[test]
+fn missing_pricing_warnings_report_a_failed_online_refresh() {
+    assert_eq!(
+        missing_pricing_warnings_for_models(
+            ["gpt-5.2-codex"],
+            false,
+            Some("LiteLLM: invalid peer certificate: UnknownIssuer"),
+        ),
+        vec![
+            "WARN  Missing pricing for gpt-5.2-codex; cost excludes this model. Online pricing refresh failed (LiteLLM: invalid peer certificate: UnknownIssuer); using embedded pricing. Check your network or TLS proxy settings.",
         ]
     );
 }
 
 #[test]
 fn missing_pricing_warnings_mention_embedded_pricing_offline() {
-    assert_eq!(
-        missing_pricing_warnings_for_models(["gpt-5.2-codex"], true),
-        vec![
-            "WARN  Missing embedded pricing for gpt-5.2-codex; cost excludes this model. Run without --offline or update ccusage after pricing is added.",
-        ]
-    );
+    for refresh_failure in [None, Some("LiteLLM: not attempted")] {
+        assert_eq!(
+            missing_pricing_warnings_for_models(["gpt-5.2-codex"], true, refresh_failure),
+            vec![
+                "WARN  Missing embedded pricing for gpt-5.2-codex; cost excludes this model. Run without --offline or update ccusage after pricing is added.",
+            ]
+        );
+    }
 }
 
 #[test]
