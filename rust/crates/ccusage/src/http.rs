@@ -702,7 +702,9 @@ mod tests {
         let message = error.to_string();
         #[cfg(windows)]
         let rejected = message.ends_with("invalid peer certificate: UnknownIssuer")
-            || message.to_ascii_lowercase().contains("chain");
+            || ["-2146762486", "2148204810", "800b010a"]
+                .iter()
+                .any(|code| message.to_ascii_lowercase().contains(code));
         #[cfg(not(windows))]
         let rejected = message.ends_with("invalid peer certificate: UnknownIssuer");
         assert!(rejected, "{error}");
