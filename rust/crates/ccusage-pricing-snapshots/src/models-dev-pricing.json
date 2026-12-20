@@ -2346,6 +2346,17 @@
 		},
 		"provider": "nano-gpt"
 	},
+	"abliteration-ai/abliterated-model-large-flash-v2": {
+		"cost": {
+			"cache_read": 0.1,
+			"input": 1,
+			"output": 2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "nano-gpt"
+	},
 	"abliteration-ai/abliterated-model-large-v2": {
 		"cost": {
 			"cache_read": 0.3,
@@ -2829,6 +2840,17 @@
 		},
 		"limit": {
 			"context": 1048573
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/routers/glm-5p3-flash-ultrafast": {
+		"cost": {
+			"cache_read": 0.03,
+			"input": 0.15,
+			"output": 0.5
+		},
+		"limit": {
+			"context": 1048576
 		},
 		"provider": "fireworks-ai"
 	},
@@ -7395,6 +7417,18 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"azure/gpt-6.3-astra": {
+		"cost": {
+			"cache_read": 0.4,
+			"cache_write": 10,
+			"input": 8,
+			"output": 40
+		},
+		"limit": {
+			"context": 1050000
+		},
+		"provider": "llmgateway-providers"
+	},
 	"azure/gpt-oss-120b": {
 		"cost": {
 			"input": 0.15,
@@ -11852,6 +11886,17 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"deepinfra/muse-glimmer-1.5": {
+		"cost": {
+			"cache_read": 0.04,
+			"input": 0.3,
+			"output": 1.2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
 	"deepinfra/muse-glimmer-30b": {
 		"cost": {
 			"cache_read": 0.04,
@@ -12477,13 +12522,14 @@
 	},
 	"deepseek-tng-r1t2-chimera": {
 		"cost": {
-			"input": 0.3,
-			"output": 1.2
+			"cache_read": 0.214,
+			"input": 1.07,
+			"output": 3.211
 		},
 		"limit": {
-			"context": 130000
+			"context": 65536
 		},
-		"provider": "helicone"
+		"provider": "cortecs"
 	},
 	"deepseek-v3": {
 		"cost": {
@@ -13693,9 +13739,9 @@
 	},
 	"deepseek/deepseek-v4.1-flash-1017-uncensored": {
 		"cost": {
-			"cache_read": 0.011,
-			"input": 0.33,
-			"output": 1.32
+			"cache_read": 0.01,
+			"input": 0.3135,
+			"output": 1.254
 		},
 		"limit": {
 			"context": 1048576
@@ -13704,9 +13750,9 @@
 	},
 	"deepseek/deepseek-v4.1-flash-1017-uncensored:thinking": {
 		"cost": {
-			"cache_read": 0.046,
-			"input": 0.33,
-			"output": 1.32
+			"cache_read": 0.04675,
+			"input": 0.3135,
+			"output": 1.254
 		},
 		"limit": {
 			"context": 1048576
@@ -13807,8 +13853,8 @@
 	"deepseek/deepseek-v4.1-flash-1214:thinking": {
 		"cost": {
 			"cache_read": 0.003,
-			"input": 0.15,
-			"output": 0.6
+			"input": 0.1425,
+			"output": 0.57
 		},
 		"limit": {
 			"context": 1048576
@@ -13850,9 +13896,9 @@
 	},
 	"deepseek/deepseek-v4.1-flash-uncensored": {
 		"cost": {
-			"cache_read": 0.009,
-			"input": 0.33,
-			"output": 1.32
+			"cache_read": 0.00784,
+			"input": 0.3135,
+			"output": 1.254
 		},
 		"limit": {
 			"context": 1048576
@@ -13861,9 +13907,9 @@
 	},
 	"deepseek/deepseek-v4.1-flash-uncensored:thinking": {
 		"cost": {
-			"cache_read": 0.046,
-			"input": 0.33,
-			"output": 1.32
+			"cache_read": 0.04675,
+			"input": 0.3135,
+			"output": 1.254
 		},
 		"limit": {
 			"context": 1048576
@@ -15214,6 +15260,17 @@
 			"cache_read": 0.015,
 			"input": 0.15,
 			"output": 0.6
+		},
+		"limit": {
+			"context": 1040384
+		},
+		"provider": "llmgateway-providers"
+	},
+	"fireworks/minimax-m4": {
+		"cost": {
+			"cache_read": 0.05,
+			"input": 0.8,
+			"output": 3.1
 		},
 		"limit": {
 			"context": 1040384
@@ -25146,6 +25203,17 @@
 		},
 		"provider": "groq"
 	},
+	"meta-models/Muse-Glimmer-1.5-30B": {
+		"cost": {
+			"cache_read": 0.04,
+			"input": 0.3,
+			"output": 1.2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "deepinfra"
+	},
 	"meta-models/Muse-Glimmer-30B": {
 		"cost": {
 			"cache_read": 0.0132,
@@ -28219,6 +28287,17 @@
 			"context": 1048576
 		},
 		"provider": "meta"
+	},
+	"muse-glimmer-1.5": {
+		"cost": {
+			"cache_read": 0.04,
+			"input": 0.3,
+			"output": 1.2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway"
 	},
 	"muse-glimmer-30b": {
 		"cost": {
@@ -42347,9 +42426,9 @@
 	},
 	"z-ai/glm-5.3-flash-uncensored": {
 		"cost": {
-			"cache_read": 0.07,
-			"input": 0.2,
-			"output": 0.8
+			"cache_read": 0.03135,
+			"input": 0.1568,
+			"output": 0.5225
 		},
 		"limit": {
 			"context": 1048576
