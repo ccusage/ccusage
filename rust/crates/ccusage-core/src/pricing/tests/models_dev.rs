@@ -206,8 +206,48 @@ fn accepts_a_fetched_models_dev_body_only_when_it_prices_a_model() {
             Ok(())
         });
         assert_eq!(accepted, Some(expected), "{body}");
-        assert_eq!(pricing.is_some(), expected, "{body}");
+        assert_eq!(pricing.is_ok(), expected, "{body}");
     }
+}
+
+#[test]
+fn reports_why_models_dev_pricing_did_not_load() {
+    crate::test_support::install_pricing_snapshots();
+    let fetch_failure = super::super::fetch::load_models_dev_pricing(|_| {
+        Err(std::io::Error::other(
+            "invalid peer certificate: UnknownIssuer",
+        ))
+    });
+    let parse_failure = super::super::fetch::load_models_dev_pricing(|load| {
+        load("{}");
+        Ok(())
+    });
+
+    assert_eq!(
+        fetch_failure.err().as_deref(),
+        Some("models.dev: invalid peer certificate: UnknownIssuer")
+    );
+    assert_eq!(
+        parse_failure.err().as_deref(),
+        Some("models.dev: response listed no usable pricing")
+    );
+}
+
+#[test]
+fn keeps_why_the_models_dev_attempt_failed_for_the_missing_pricing_warning() {
+    let cell = std::sync::OnceLock::new();
+
+    let failed = super::super::fetch::load_models_dev_pricing_once(&cell, |_| {
+        Err(std::io::Error::other("connection refused"))
+    });
+
+    assert_eq!(failed.err(), Some("models.dev: connection refused"));
+    assert_eq!(
+        cell.get()
+            .and_then(|loaded| loaded.as_ref().err())
+            .map(String::as_str),
+        Some("models.dev: connection refused")
+    );
 }
 
 #[test]
@@ -306,8 +346,8 @@ fn tries_models_dev_pricing_once_per_process() {
         Ok(())
     });
 
-    assert!(failed.is_none());
-    assert!(later.is_none());
+    assert_eq!(failed.err(), Some("models.dev: temporary failure"));
+    assert_eq!(later.err(), Some("models.dev: temporary failure"));
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
 }
 
@@ -354,7 +394,7 @@ fn keeps_the_models_dev_pricing_its_one_attempt_loaded() {
         super::super::fetch::load_models_dev_pricing_once(&cell, |_| {
             Err(std::io::Error::other("must not fetch again"))
         })
-        .is_some()
+        .is_ok()
     );
 }
 

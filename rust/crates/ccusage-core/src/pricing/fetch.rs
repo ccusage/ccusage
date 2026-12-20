@@ -7,7 +7,7 @@ const LITELLM_PRICING_URL: &str =
 const MODELS_DEV_API_URL: &str = "https://models.dev/api.json";
 
 impl PricingMap {
-    pub(super) fn refresh_litellm<F>(&mut self, fetch_json: F)
+    pub(super) fn refresh_litellm<F>(&mut self, fetch_json: F) -> Option<String>
     where
         F: FnOnce(&mut dyn FnMut(&str) -> bool) -> std::io::Result<()>,
     {
@@ -21,46 +21,73 @@ impl PricingMap {
             }
             loaded_count > 0
         });
-        if !should_log_pricing_refresh_details() {
-            return;
-        }
-        match fetched {
+        let failure = match fetched {
             Ok(()) if loaded_count == 0 => {
-                ccusage_terminal::errln!(
+                log_pricing_refresh_detail(format_args!(
                     "WARN  Failed to parse LiteLLM pricing; using embedded pricing."
-                );
+                ));
+                format!("LiteLLM: {UNUSABLE_RESPONSE}")
             }
-            Ok(()) => {}
+            Ok(()) => return None,
             Err(error) => {
-                ccusage_terminal::errln!(
+                log_pricing_refresh_detail(format_args!(
                     "WARN  Failed to fetch LiteLLM pricing ({error}); using embedded pricing."
-                );
+                ));
+                format!("LiteLLM: {error}")
             }
-        }
+        };
+        Some(failure)
     }
 }
 
-fn should_log_pricing_refresh_details() -> bool {
-    crate::log_level().is_some_and(|level| level >= 4)
+const UNUSABLE_RESPONSE: &str = "response listed no usable pricing";
+
+fn log_pricing_refresh_detail(message: std::fmt::Arguments<'_>) {
+    if crate::log_level().is_some_and(|level| level >= 4) {
+        ccusage_terminal::errln!("{message}");
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PricingRefreshFailures<'a> {
+    pub(crate) litellm: Option<&'a str>,
+    pub(crate) models_dev: Option<&'a str>,
+}
+
+static LITELLM_REFRESH_FAILURE: OnceLock<String> = OnceLock::new();
+static MODELS_DEV_PRICING: OnceLock<Result<PricingMap, String>> = OnceLock::new();
+
+pub(super) fn record_litellm_refresh_failure(reason: String) {
+    let _ = LITELLM_REFRESH_FAILURE.set(reason);
+}
+
+pub(crate) fn pricing_refresh_failures() -> PricingRefreshFailures<'static> {
+    PricingRefreshFailures {
+        litellm: LITELLM_REFRESH_FAILURE.get().map(String::as_str),
+        models_dev: MODELS_DEV_PRICING
+            .get()
+            .and_then(|loaded| loaded.as_ref().err())
+            .map(String::as_str),
+    }
 }
 
 pub(super) fn models_dev_pricing() -> Option<&'static PricingMap> {
-    static MODELS_DEV_PRICING: OnceLock<Option<PricingMap>> = OnceLock::new();
-    load_models_dev_pricing_once(&MODELS_DEV_PRICING, fetch_models_dev_json)
+    load_models_dev_pricing_once(&MODELS_DEV_PRICING, fetch_models_dev_json).ok()
 }
 
 pub(super) fn load_models_dev_pricing_once<F>(
-    cell: &OnceLock<Option<PricingMap>>,
+    cell: &OnceLock<Result<PricingMap, String>>,
     fetch_json: F,
-) -> Option<&PricingMap>
+) -> Result<&PricingMap, &str>
 where
     F: FnOnce(&mut dyn FnMut(&str) -> bool) -> std::io::Result<()>,
 {
     cell.get_or_init(|| load_models_dev_pricing(fetch_json))
         .as_ref()
+        .map_err(String::as_str)
 }
 
-pub(super) fn load_models_dev_pricing<F>(fetch_json: F) -> Option<PricingMap>
+pub(super) fn load_models_dev_pricing<F>(fetch_json: F) -> Result<PricingMap, String>
 where
     F: FnOnce(&mut dyn FnMut(&str) -> bool) -> std::io::Result<()>,
 {
@@ -73,22 +100,18 @@ where
         loaded
     });
     match fetched {
-        Ok(()) if loaded => Some(map),
+        Ok(()) if loaded => Ok(map),
         Ok(()) => {
-            if should_log_pricing_refresh_details() {
-                ccusage_terminal::errln!(
-                    "WARN  Failed to parse models.dev pricing; using LiteLLM pricing."
-                );
-            }
-            None
+            log_pricing_refresh_detail(format_args!(
+                "WARN  Failed to parse models.dev pricing; using LiteLLM pricing."
+            ));
+            Err(format!("models.dev: {UNUSABLE_RESPONSE}"))
         }
         Err(error) => {
-            if should_log_pricing_refresh_details() {
-                ccusage_terminal::errln!(
-                    "WARN  Failed to fetch models.dev pricing ({error}); using LiteLLM pricing."
-                );
-            }
-            None
+            log_pricing_refresh_detail(format_args!(
+                "WARN  Failed to fetch models.dev pricing ({error}); using LiteLLM pricing."
+            ));
+            Err(format!("models.dev: {error}"))
         }
     }
 }

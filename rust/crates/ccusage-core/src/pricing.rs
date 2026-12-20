@@ -15,7 +15,8 @@ use embedded::embedded_pricing_table;
 pub use embedded::{EmbeddedSnapshots, set_embedded_snapshots};
 mod fetch;
 pub use fetch::{JsonFetcher, set_json_fetcher};
-use fetch::{fetch_pricing_json, models_dev_pricing};
+pub(crate) use fetch::{PricingRefreshFailures, pricing_refresh_failures};
+use fetch::{fetch_pricing_json, models_dev_pricing, record_litellm_refresh_failure};
 mod keys;
 use keys::{
     alternate_spellings, dash_pricing_key_separators, is_pricing_key_separator, last_segment,
@@ -135,12 +136,14 @@ impl PricingMap {
 
     fn load_base(offline: bool, log: bool) -> Self {
         let mut map = Self::load_embedded();
-        if !offline {
-            crate::progress::track_status(
+        if !offline
+            && let Some(failure) = crate::progress::track_status(
                 log && crate::progress::usage_load_output_is_tty(),
                 "Refreshing model pricing from LiteLLM...",
                 || map.refresh_litellm(fetch_pricing_json),
-            );
+            )
+        {
+            record_litellm_refresh_failure(failure);
         }
 
         map.enable_models_dev_fallback = !offline;

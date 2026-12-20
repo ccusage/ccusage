@@ -63,6 +63,7 @@ ring = { version = "0.17.14", default-features = false }
 rustc-hash = "2.1.5"
 rustix = { version = "1.1.6", features = ["process"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+rustls-platform-verifier = { version = "0.7.1", default-features = false }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring"] }
 schemars = "0.8.22"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -75,6 +76,7 @@ toml = { version = "1.2.3", default-features = false, features = ["parse", "serd
 unicode-width = "0.2.3"
 ureq = { version = "3.6.0", default-features = false, features = [
 	"gzip",
+	"platform-verifier",
 	"rustls-no-provider",
 	"rustls-webpki-roots",
 ] }
