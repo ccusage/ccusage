@@ -110,9 +110,9 @@ Online pricing fetches trust the operating system's certificate store by default
 SSL_CERT_FILE=/path/to/corporate-ca-bundle.pem ccusage daily
 ```
 
-If the file is missing or contains no usable certificates, the online refresh fails and ccusage uses its [embedded pricing](/guide/cost-modes#missing-prices). A missing-price warning names the failure, and `LOG_LEVEL=4` logs it. Only pricing fetches read `SSL_CERT_FILE`.
+If the file is missing or contains no usable certificates, the online refresh fails and ccusage uses its [embedded pricing](/guide/cost-modes#missing-prices). A missing-price warning names the failure, and `LOG_LEVEL=4` logs it. Only pricing fetches read `SSL_CERT_FILE`; an empty value is treated as unset.
 
-The pricing client connects only with TLS 1.3 and X25519 key exchange, and verifies RSA or ECDSA certificate chains. A trusted CA is not enough for a TLS-inspecting proxy that offers only TLS 1.2 or other key-exchange groups: pricing fetches through it still fail.
+The pricing client connects only with TLS 1.3 and X25519 key exchange, and verifies only RSA or ECDSA certificate chains (Ed25519 is not accepted). A trusted CA is not enough for a TLS-inspecting proxy that offers only TLS 1.2 or other key-exchange groups: pricing fetches through it still fail.
 
 ## Additional Environment Variables
 

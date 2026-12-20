@@ -212,6 +212,7 @@ fn accepts_a_fetched_models_dev_body_only_when_it_prices_a_model() {
 
 #[test]
 fn reports_why_models_dev_pricing_did_not_load() {
+    crate::test_support::install_pricing_snapshots();
     let fetch_failure = super::super::fetch::load_models_dev_pricing(|_| {
         Err(std::io::Error::other(
             "invalid peer certificate: UnknownIssuer",

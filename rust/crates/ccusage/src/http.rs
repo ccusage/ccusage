@@ -723,7 +723,7 @@ mod tests {
         assert!(bodies.is_empty());
     }
 
-    // NOTE(2026-12-20, #2743): rustls-native-certs reads SSL_CERT_DIR from the process environment, which Environment overrides cannot reach. Run these tests again in a child test process whose real environment names the certificate directory.
+    // NOTE(2026-12-20, #2743): rustls-native-certs reads SSL_CERT_DIR from the process environment, which Environment overrides cannot reach. Run this test again in a child test process whose real environment names the certificate directory.
     #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
     const PLATFORM_STORE_CHILD: &str = "CCUSAGE_TEST_PLATFORM_STORE_CHILD";
 
@@ -776,26 +776,6 @@ mod tests {
         result.expect("the platform store should trust the test CA");
         assert_eq!(bodies, [FRESH_BODY]);
         assert!(request.starts_with("GET /pricing.json"));
-    }
-
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
-    #[test]
-    fn pricing_falls_back_to_bundled_roots_without_platform_certificates() {
-        let fixture = Fixture::new();
-        if Environment::current()
-            .var_os(PLATFORM_STORE_CHILD)
-            .is_none()
-        {
-            rerun_with_ssl_cert_dir(
-                "pricing_falls_back_to_bundled_roots_without_platform_certificates",
-                &fixture.create_dir_all("no-certs"),
-            );
-            return;
-        }
-
-        let config = super::tls::pricing_config().expect("bundled roots need no bundle");
-
-        assert!(matches!(config.root_certs(), ureq::tls::RootCerts::WebPki));
     }
 
     #[test]

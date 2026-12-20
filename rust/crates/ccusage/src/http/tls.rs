@@ -63,7 +63,16 @@ fn certificate_bundle(path: &Path) -> io::Result<RootCerts> {
     let mut certificates = Vec::new();
     for item in ureq::tls::parse_pem(&pem) {
         match item {
-            Ok(PemItem::Certificate(certificate)) => certificates.push(certificate),
+            Ok(PemItem::Certificate(certificate)) => {
+                let der = rustls::pki_types::CertificateDer::from(certificate.der());
+                if let Err(error) = webpki::anchor_from_trusted_cert(&der) {
+                    return Err(unusable_bundle(
+                        path,
+                        format!("invalid certificate: {error}"),
+                    ));
+                }
+                certificates.push(certificate);
+            }
             Ok(_) => {}
             Err(error) => return Err(unusable_bundle(path, error)),
         }
@@ -274,6 +283,13 @@ mod tests {
             Case {
                 name: "malformed.pem",
                 contents: Some("-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n"),
+                kind: io::ErrorKind::InvalidData,
+            },
+            Case {
+                name: "invalid-der.pem",
+                contents: Some(
+                    "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n",
+                ),
                 kind: io::ErrorKind::InvalidData,
             },
         ] {
