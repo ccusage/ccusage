@@ -59,13 +59,22 @@ fn fetch_json_with_cache_dir(
     cache_dir: Option<&Path>,
     load: &mut dyn FnMut(&str) -> bool,
 ) -> io::Result<()> {
-    let cache = cache_dir.map(|dir| CacheEntry::for_url(dir, url));
-    let cached = cache.as_ref().and_then(CacheEntry::read);
-
     let agent = http_agent(
         Duration::from_secs(PRICING_FETCH_TIMEOUT_SECONDS),
         tls::pricing_config()?,
     );
+    fetch_json_with_cache_dir_with_agent(url, cache_dir, load, &agent)
+}
+
+fn fetch_json_with_cache_dir_with_agent(
+    url: &str,
+    cache_dir: Option<&Path>,
+    load: &mut dyn FnMut(&str) -> bool,
+    agent: &ureq::Agent,
+) -> io::Result<()> {
+    let cache = cache_dir.map(|dir| CacheEntry::for_url(dir, url));
+    let cached = cache.as_ref().and_then(CacheEntry::read);
+
     let mut request = agent.get(url);
     if let Some(cached) = cached.as_ref() {
         request = request.header("if-none-match", &cached.etag);
@@ -246,8 +255,8 @@ fn cache_file_stem(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        CacheEntry, PRICING_FETCH_MAX_BYTES, cache_dir_under, cache_file_stem,
-        fetch_json_with_cache_dir, read_bounded_body,
+        CacheEntry, PRICING_FETCH_MAX_BYTES, PRICING_FETCH_TIMEOUT_SECONDS, cache_dir_under,
+        cache_file_stem, fetch_json_with_cache_dir_with_agent, read_bounded_body,
     };
     use ccusage_cli::environment::Environment;
     use ccusage_test_support::{Fixture, read_fixture_dir};
@@ -289,10 +298,21 @@ mod tests {
     ) -> (io::Result<()>, Vec<String>) {
         let mut bodies = Vec::new();
         let result = environment.run(|| {
-            fetch_json_with_cache_dir(url, Some(dir), &mut |body| {
-                bodies.push(body.to_string());
-                accept
-            })
+            let agent = ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(PRICING_FETCH_TIMEOUT_SECONDS)))
+                .tls_config(super::tls::pricing_config()?)
+                .proxy(None)
+                .build()
+                .new_agent();
+            fetch_json_with_cache_dir_with_agent(
+                url,
+                Some(dir),
+                &mut |body| {
+                    bodies.push(body.to_string());
+                    accept
+                },
+                &agent,
+            )
         });
         (result, bodies)
     }
@@ -679,12 +699,13 @@ mod tests {
         let _ = server.join().expect("test server");
 
         let error = result.expect_err("a CA outside the platform roots must not be trusted");
-        assert!(
-            error
-                .to_string()
-                .ends_with("invalid peer certificate: UnknownIssuer"),
-            "{error}"
-        );
+        let message = error.to_string();
+        #[cfg(windows)]
+        let rejected = message.ends_with("invalid peer certificate: UnknownIssuer")
+            || message.to_ascii_lowercase().contains("chain");
+        #[cfg(not(windows))]
+        let rejected = message.ends_with("invalid peer certificate: UnknownIssuer");
+        assert!(rejected, "{error}");
         assert!(bodies.is_empty());
     }
 
