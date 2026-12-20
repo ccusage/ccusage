@@ -17,9 +17,7 @@ use ureq::tls::{PemItem, RootCerts, TlsConfig};
 use webpki::ring as algs;
 
 pub(super) fn pricing_config() -> io::Result<TlsConfig> {
-    let ssl_cert_file = Environment::current()
-        .var_os("SSL_CERT_FILE")
-        .filter(|path| !path.is_empty());
+    let ssl_cert_file = Environment::current().var_os("SSL_CERT_FILE");
     Ok(config(pricing_root_certs(
         ssl_cert_file.as_deref().map(Path::new),
         platform_roots_available,
@@ -43,6 +41,10 @@ fn pricing_root_certs(
     platform_roots_available: impl FnOnce() -> bool,
 ) -> io::Result<RootCerts> {
     match ssl_cert_file {
+        Some(path) if path.as_os_str().is_empty() => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SSL_CERT_FILE is empty; unset it to use the default trust policy",
+        )),
         Some(path) => certificate_bundle(path),
         None if platform_roots_available() => Ok(RootCerts::PlatformVerifier),
         None => Ok(RootCerts::WebPki),
@@ -254,6 +256,16 @@ mod tests {
             matches!(telemetry.root_certs(), RootCerts::WebPki),
             "telemetry must keep the embedded Mozilla roots"
         );
+    }
+
+    #[test]
+    fn rejects_an_empty_ssl_cert_file() {
+        let error = Environment::with_var("SSL_CERT_FILE", "")
+            .run(pricing_config)
+            .expect_err("an empty SSL_CERT_FILE must fail");
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("SSL_CERT_FILE"), "{error}");
     }
 
     #[test]
