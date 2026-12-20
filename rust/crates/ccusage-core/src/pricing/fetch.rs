@@ -48,34 +48,43 @@ fn log_pricing_refresh_detail(message: std::fmt::Arguments<'_>) {
     }
 }
 
-static PRICING_REFRESH_FAILURE: OnceLock<String> = OnceLock::new();
-
-pub(super) fn record_pricing_refresh_failure(reason: String) {
-    let _ = PRICING_REFRESH_FAILURE.set(reason);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PricingRefreshFailures<'a> {
+    pub(crate) litellm: Option<&'a str>,
+    pub(crate) models_dev: Option<&'a str>,
 }
 
-pub(crate) fn pricing_refresh_failure() -> Option<&'static str> {
-    PRICING_REFRESH_FAILURE.get().map(String::as_str)
+static LITELLM_REFRESH_FAILURE: OnceLock<String> = OnceLock::new();
+static MODELS_DEV_PRICING: OnceLock<Result<PricingMap, String>> = OnceLock::new();
+
+pub(super) fn record_litellm_refresh_failure(reason: String) {
+    let _ = LITELLM_REFRESH_FAILURE.set(reason);
+}
+
+pub(crate) fn pricing_refresh_failures() -> PricingRefreshFailures<'static> {
+    PricingRefreshFailures {
+        litellm: LITELLM_REFRESH_FAILURE.get().map(String::as_str),
+        models_dev: MODELS_DEV_PRICING
+            .get()
+            .and_then(|loaded| loaded.as_ref().err())
+            .map(String::as_str),
+    }
 }
 
 pub(super) fn models_dev_pricing() -> Option<&'static PricingMap> {
-    static MODELS_DEV_PRICING: OnceLock<Option<PricingMap>> = OnceLock::new();
-    load_models_dev_pricing_once(&MODELS_DEV_PRICING, fetch_models_dev_json)
+    load_models_dev_pricing_once(&MODELS_DEV_PRICING, fetch_models_dev_json).ok()
 }
 
 pub(super) fn load_models_dev_pricing_once<F>(
-    cell: &OnceLock<Option<PricingMap>>,
+    cell: &OnceLock<Result<PricingMap, String>>,
     fetch_json: F,
-) -> Option<&PricingMap>
+) -> Result<&PricingMap, &str>
 where
     F: FnOnce(&mut dyn FnMut(&str) -> bool) -> std::io::Result<()>,
 {
-    cell.get_or_init(|| {
-        load_models_dev_pricing(fetch_json)
-            .map_err(record_pricing_refresh_failure)
-            .ok()
-    })
-    .as_ref()
+    cell.get_or_init(|| load_models_dev_pricing(fetch_json))
+        .as_ref()
+        .map_err(String::as_str)
 }
 
 pub(super) fn load_models_dev_pricing<F>(fetch_json: F) -> Result<PricingMap, String>

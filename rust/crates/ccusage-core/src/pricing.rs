@@ -14,9 +14,9 @@ use embedded::build_time_pricing_json;
 use embedded::embedded_pricing_table;
 pub use embedded::{EmbeddedSnapshots, set_embedded_snapshots};
 mod fetch;
-pub(crate) use fetch::pricing_refresh_failure;
 pub use fetch::{JsonFetcher, set_json_fetcher};
-use fetch::{fetch_pricing_json, models_dev_pricing, record_pricing_refresh_failure};
+pub(crate) use fetch::{PricingRefreshFailures, pricing_refresh_failures};
+use fetch::{fetch_pricing_json, models_dev_pricing, record_litellm_refresh_failure};
 mod keys;
 use keys::{
     alternate_spellings, dash_pricing_key_separators, is_pricing_key_separator, last_segment,
@@ -143,7 +143,7 @@ impl PricingMap {
                 || map.refresh_litellm(fetch_pricing_json),
             )
         {
-            record_pricing_refresh_failure(failure);
+            record_litellm_refresh_failure(failure);
         }
 
         map.enable_models_dev_fallback = !offline;

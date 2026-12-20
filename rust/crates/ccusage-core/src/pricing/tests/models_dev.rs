@@ -233,15 +233,20 @@ fn reports_why_models_dev_pricing_did_not_load() {
 }
 
 #[test]
-fn records_a_failed_models_dev_refresh_for_the_missing_pricing_warning() {
+fn keeps_why_the_models_dev_attempt_failed_for_the_missing_pricing_warning() {
     let cell = std::sync::OnceLock::new();
 
     let failed = super::super::fetch::load_models_dev_pricing_once(&cell, |_| {
         Err(std::io::Error::other("connection refused"))
     });
 
-    assert!(failed.is_none());
-    assert!(super::super::pricing_refresh_failure().is_some());
+    assert_eq!(failed.err(), Some("models.dev: connection refused"));
+    assert_eq!(
+        cell.get()
+            .and_then(|loaded| loaded.as_ref().err())
+            .map(String::as_str),
+        Some("models.dev: connection refused")
+    );
 }
 
 #[test]
@@ -340,8 +345,8 @@ fn tries_models_dev_pricing_once_per_process() {
         Ok(())
     });
 
-    assert!(failed.is_none());
-    assert!(later.is_none());
+    assert_eq!(failed.err(), Some("models.dev: temporary failure"));
+    assert_eq!(later.err(), Some("models.dev: temporary failure"));
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
 }
 
@@ -388,7 +393,7 @@ fn keeps_the_models_dev_pricing_its_one_attempt_loaded() {
         super::super::fetch::load_models_dev_pricing_once(&cell, |_| {
             Err(std::io::Error::other("must not fetch again"))
         })
-        .is_some()
+        .is_ok()
     );
 }
 
