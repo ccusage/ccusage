@@ -1,6 +1,6 @@
 # Environment Variables
 
-ccusage reads environment variables for where each data source stores its logs, for log verbosity, and for terminal colors. Report options such as the timezone or offline mode have no environment variable; set them with [command-line options](/guide/cli-options) or a [configuration file](/guide/config-files).
+ccusage reads environment variables for where each data source stores its logs, for log verbosity, for the certificates trusted by online pricing, and for terminal colors. Report options such as the timezone or offline mode have no environment variable; set them with [command-line options](/guide/cli-options) or a [configuration file](/guide/config-files).
 
 ## Agent Data Directories
 
@@ -101,6 +101,16 @@ LOG_LEVEL=0 ccusage monthly --json | python analyze.py
 # See pricing refresh details while troubleshooting
 LOG_LEVEL=4 ccusage daily --debug
 ```
+
+## SSL_CERT_FILE
+
+Online pricing fetches trust the operating system's certificate store by default, so a TLS-inspecting proxy whose CA is installed there (Zscaler, Cloudflare WARP, Netskope) works without extra setup. Set `SSL_CERT_FILE` to a PEM bundle to trust only the certificates in that file instead, for example a bundle that contains your proxy's CA:
+
+```bash
+SSL_CERT_FILE=/path/to/corporate-ca-bundle.pem ccusage daily
+```
+
+If the file is missing or contains no usable certificates, the online refresh fails and ccusage uses its [embedded pricing](/guide/cost-modes#missing-prices). A missing-price warning names the failure, and `LOG_LEVEL=4` logs it.
 
 ## Additional Environment Variables
 

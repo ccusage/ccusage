@@ -2,8 +2,9 @@
 // NOTE(2026-10-18, #1927): Both pricing hosts negotiated TLS 1.3 with X25519. Offer those alone to omit unused cipher suites and key exchanges.
 // NOTE(2026-10-18, #1927): The CA/Browser Forum Baseline Requirements exclude Ed25519 keys. Omit Ed25519 verification for publicly trusted chains and their server signatures.
 
-use std::sync::Arc;
+use std::{fmt::Display, fs, io, path::Path, sync::Arc};
 
+use ccusage_cli::environment::Environment;
 use rustls::{
     SignatureScheme,
     crypto::{
@@ -12,7 +13,53 @@ use rustls::{
     pki_types::PrivateKeyDer,
     sign::SigningKey,
 };
+use ureq::tls::{PemItem, RootCerts, TlsConfig};
 use webpki::ring as algs;
+
+pub(super) fn config() -> io::Result<TlsConfig> {
+    Ok(TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(provider()))
+        .root_certs(root_certs()?)
+        .build())
+}
+
+fn root_certs() -> io::Result<RootCerts> {
+    match Environment::current().var_os("SSL_CERT_FILE") {
+        Some(path) if !path.is_empty() => certificate_bundle(Path::new(&path)),
+        _ => Ok(RootCerts::PlatformVerifier),
+    }
+}
+
+fn certificate_bundle(path: &Path) -> io::Result<RootCerts> {
+    let pem = fs::read(path).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("cannot read SSL_CERT_FILE {}: {error}", path.display()),
+        )
+    })?;
+    let mut certificates = Vec::new();
+    for item in ureq::tls::parse_pem(&pem) {
+        match item {
+            Ok(PemItem::Certificate(certificate)) => certificates.push(certificate),
+            Ok(_) => {}
+            Err(error) => return Err(unusable_bundle(path, error)),
+        }
+    }
+    if certificates.is_empty() {
+        return Err(unusable_bundle(path, "no certificates found"));
+    }
+    Ok(RootCerts::new_with_certs(&certificates))
+}
+
+fn unusable_bundle(path: &Path, problem: impl Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "SSL_CERT_FILE {} is not a usable PEM bundle: {problem}",
+            path.display()
+        ),
+    )
+}
 
 pub(super) fn provider() -> CryptoProvider {
     CryptoProvider {
@@ -107,11 +154,86 @@ impl KeyProvider for VerifyOnly {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{io, sync::Arc};
 
+    use ccusage_cli::environment::Environment;
+    use ccusage_test_support::Fixture;
     use rustls::{ClientConfig, pki_types::PrivateKeyDer};
+    use ureq::tls::RootCerts;
 
-    use super::provider;
+    use super::{config, provider};
+
+    const TEST_CA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls/ca.pem");
+    const TEST_SERVER_KEY: &str = include_str!("../../tests/fixtures/tls/server-key.pem");
+
+    #[test]
+    fn trusts_the_platform_roots_without_ssl_cert_file() {
+        let config = Environment::with_vars([("SSL_CERT_FILE", None)])
+            .run(config)
+            .expect("platform roots need no bundle");
+
+        assert!(matches!(config.root_certs(), RootCerts::PlatformVerifier));
+    }
+
+    #[test]
+    fn trusts_only_the_ssl_cert_file_bundle_when_set() {
+        let config = Environment::with_var("SSL_CERT_FILE", TEST_CA)
+            .run(config)
+            .expect("the test CA bundle is usable");
+
+        assert!(
+            matches!(config.root_certs(), RootCerts::Specific(certs) if certs.len() == 1),
+            "the bundle's one certificate must replace the platform roots"
+        );
+    }
+
+    #[test]
+    fn rejects_an_unusable_ssl_cert_file() {
+        struct Case {
+            name: &'static str,
+            contents: Option<&'static str>,
+            kind: io::ErrorKind,
+        }
+        let fixture = Fixture::new();
+        for case in [
+            Case {
+                name: "missing.pem",
+                contents: None,
+                kind: io::ErrorKind::NotFound,
+            },
+            Case {
+                name: "empty.pem",
+                contents: Some(""),
+                kind: io::ErrorKind::InvalidData,
+            },
+            Case {
+                name: "key-only.pem",
+                contents: Some(TEST_SERVER_KEY),
+                kind: io::ErrorKind::InvalidData,
+            },
+            Case {
+                name: "malformed.pem",
+                contents: Some("-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n"),
+                kind: io::ErrorKind::InvalidData,
+            },
+        ] {
+            let path = match case.contents {
+                Some(contents) => fixture.write_file(case.name, contents),
+                None => fixture.path(case.name),
+            };
+
+            let error = Environment::with_var("SSL_CERT_FILE", &path)
+                .run(config)
+                .expect_err(case.name);
+
+            assert_eq!(error.kind(), case.kind, "{}", case.name);
+            assert!(
+                error.to_string().contains(&path.display().to_string()),
+                "{}: {error}",
+                case.name
+            );
+        }
+    }
 
     #[test]
     fn provider_builds_a_client_config_but_loads_no_keys() {

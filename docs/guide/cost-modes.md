@@ -98,6 +98,8 @@ ccusage claude daily --mode calculate --json | jq '.totals.unpricedModels // []'
 
 To use available online prices, run with `--no-offline`. For private or proxied models, configure a pricing override.
 
+If the online pricing refresh fails, ccusage uses its embedded pricing, and the warning for a model it cannot price names the failure. A TLS-inspecting proxy is a common cause: install its CA in the operating system's certificate store or point [`SSL_CERT_FILE`](/guide/environment-variables#ssl_cert_file) at a bundle that contains it.
+
 ## Estimated Prices
 
 A vendor's free model used through a paid host with no price of its own is priced from the closest paid listing of the same model, not at $0. Local runtimes such as Ollama, and providers that ccusage's pricing data doesn't know, keep the free price. JSON marks those model breakdowns with `estimatedPricing: true` and lists the names in `totals.estimatedModels`, and table output prints an `INFO` note. When no paid listing exists, the model is reported as missing instead. [Antigravity](/guide/antigravity/#what-gets-calculated) also prices a few model IDs that no pricing data lists, such as `gemini-4-hydrogen-tiered-high`, at their base model's rate and marks them the same way. Other agents can still reach a base rate through a regular price-neutral match, which is not an estimate; only Antigravity uses these estimated base-model fallbacks. See [Estimated Prices](/guide/json-output#estimated-prices).
