@@ -33038,7 +33038,7 @@
 		"cost": {
 			"cache_read": 0.003,
 			"input": 0.055,
-			"output": 0.332
+			"output": 0.333
 		},
 		"exactOnly": true,
 		"limit": {
@@ -33050,7 +33050,7 @@
 		"cost": {
 			"cache_read": 0.036,
 			"input": 0.147,
-			"output": 1.529
+			"output": 1.53
 		},
 		"exactOnly": true,
 		"limit": {
