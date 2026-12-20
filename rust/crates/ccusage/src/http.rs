@@ -21,7 +21,7 @@ pub(crate) fn fetch_json(url: &str, load: &mut dyn FnMut(&str) -> bool) -> io::R
 }
 
 pub(crate) fn post_json(url: &str, body: &str, timeout: Duration) -> io::Result<()> {
-    let status = http_agent(timeout)?
+    let status = http_agent(timeout, tls::telemetry_config())
         .post(url)
         .header("content-type", "application/json")
         .send(body)
@@ -62,7 +62,10 @@ fn fetch_json_with_cache_dir(
     let cache = cache_dir.map(|dir| CacheEntry::for_url(dir, url));
     let cached = cache.as_ref().and_then(CacheEntry::read);
 
-    let agent = http_agent(Duration::from_secs(PRICING_FETCH_TIMEOUT_SECONDS))?;
+    let agent = http_agent(
+        Duration::from_secs(PRICING_FETCH_TIMEOUT_SECONDS),
+        tls::pricing_config()?,
+    );
     let mut request = agent.get(url);
     if let Some(cached) = cached.as_ref() {
         request = request.header("if-none-match", &cached.etag);
@@ -116,12 +119,12 @@ fn fetch_json_with_cache_dir(
     Ok(())
 }
 
-fn http_agent(timeout: Duration) -> io::Result<ureq::Agent> {
-    Ok(ureq::Agent::config_builder()
+fn http_agent(timeout: Duration, tls_config: ureq::tls::TlsConfig) -> ureq::Agent {
+    ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
-        .tls_config(tls::config()?)
+        .tls_config(tls_config)
         .build()
-        .new_agent())
+        .new_agent()
 }
 
 fn read_bounded_body(mut reader: impl Read, max_bytes: u64) -> io::Result<String> {
@@ -265,6 +268,7 @@ mod tests {
     const CACHED_BODY: &str = r#"{"cached":true}"#;
     const FRESH_BODY: &str = r#"{"fresh":true}"#;
     const TEST_CA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls/ca.pem");
+    // NOTE(2026-12-20, #2743): macOS rejects a server certificate valid for more than 825 days as not standards compliant before it checks the issuer. The leaf is valid for 825 days and expires on 2029-03-24; regenerate the CA, leaf and key before then.
     const TEST_SERVER_CERT: &[u8] = include_bytes!("../tests/fixtures/tls/server.pem");
     const TEST_SERVER_KEY: &[u8] = include_bytes!("../tests/fixtures/tls/server-key.pem");
 
@@ -675,7 +679,12 @@ mod tests {
         let _ = server.join().expect("test server");
 
         let error = result.expect_err("a CA outside the platform roots must not be trusted");
-        assert!(error.to_string().contains("certificate"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .ends_with("invalid peer certificate: UnknownIssuer"),
+            "{error}"
+        );
         assert!(bodies.is_empty());
     }
 
@@ -712,6 +721,81 @@ mod tests {
         let error = result.expect_err("an empty bundle must fail the fetch");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(bodies.is_empty());
+    }
+
+    // NOTE(2026-12-20, #2743): rustls-native-certs reads SSL_CERT_DIR from the process environment, which Environment overrides cannot reach. Run these tests again in a child test process whose real environment names the certificate directory.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    const PLATFORM_STORE_CHILD: &str = "CCUSAGE_TEST_PLATFORM_STORE_CHILD";
+
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    fn rerun_with_ssl_cert_dir(test: &str, cert_dir: &Path) {
+        let test = format!(
+            "{}::{test}",
+            module_path!()
+                .split_once("::")
+                .map_or(module_path!(), |(_, path)| path)
+        );
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([test.as_str(), "--exact", "--test-threads=1"])
+            .env(PLATFORM_STORE_CHILD, "1")
+            .env("SSL_CERT_DIR", cert_dir)
+            .env_remove("SSL_CERT_FILE")
+            .output()
+            .expect("run the child test process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{test} failed in the child process:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    #[test]
+    fn https_fetch_trusts_a_ca_in_the_platform_store() {
+        let fixture = Fixture::new();
+        if Environment::current()
+            .var_os(PLATFORM_STORE_CHILD)
+            .is_none()
+        {
+            let cert_dir = fixture.create_dir_all("certs");
+            fs::copy(TEST_CA, cert_dir.join("ca.pem")).expect("copy the test CA");
+            rerun_with_ssl_cert_dir("https_fetch_trusts_a_ca_in_the_platform_store", &cert_dir);
+            return;
+        }
+        let config = super::tls::pricing_config().expect("platform roots need no bundle");
+        assert!(matches!(
+            config.root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
+        let (url, server) = serve_tls_response(ok_response("\"fresh\"", FRESH_BODY));
+
+        let (result, bodies) = fetch(&url, &fixture.path("http-cache"), true);
+        let request = server.join().expect("test server").expect("server request");
+
+        result.expect("the platform store should trust the test CA");
+        assert_eq!(bodies, [FRESH_BODY]);
+        assert!(request.starts_with("GET /pricing.json"));
+    }
+
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    #[test]
+    fn pricing_falls_back_to_bundled_roots_without_platform_certificates() {
+        let fixture = Fixture::new();
+        if Environment::current()
+            .var_os(PLATFORM_STORE_CHILD)
+            .is_none()
+        {
+            rerun_with_ssl_cert_dir(
+                "pricing_falls_back_to_bundled_roots_without_platform_certificates",
+                &fixture.create_dir_all("no-certs"),
+            );
+            return;
+        }
+
+        let config = super::tls::pricing_config().expect("bundled roots need no bundle");
+
+        assert!(matches!(config.root_certs(), ureq::tls::RootCerts::WebPki));
     }
 
     #[test]

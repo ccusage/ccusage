@@ -104,13 +104,15 @@ LOG_LEVEL=4 ccusage daily --debug
 
 ## SSL_CERT_FILE
 
-Online pricing fetches trust the operating system's certificate store by default, so a TLS-inspecting proxy whose CA is installed there (Zscaler, Cloudflare WARP, Netskope) works without extra setup. Set `SSL_CERT_FILE` to a PEM bundle to trust only the certificates in that file instead, for example a bundle that contains your proxy's CA:
+Online pricing fetches trust the operating system's certificate store by default, so a TLS-inspecting proxy whose CA is installed there (Zscaler, Cloudflare WARP, Netskope) needs no extra setup. When the system has no CA certificates, as in some minimal Linux containers, ccusage trusts its embedded Mozilla roots instead. Set `SSL_CERT_FILE` to a PEM bundle to trust only the certificates in that file, for example a bundle that contains your proxy's CA:
 
 ```bash
 SSL_CERT_FILE=/path/to/corporate-ca-bundle.pem ccusage daily
 ```
 
-If the file is missing or contains no usable certificates, the online refresh fails and ccusage uses its [embedded pricing](/guide/cost-modes#missing-prices). A missing-price warning names the failure, and `LOG_LEVEL=4` logs it.
+If the file is missing or contains no usable certificates, the online refresh fails and ccusage uses its [embedded pricing](/guide/cost-modes#missing-prices). A missing-price warning names the failure, and `LOG_LEVEL=4` logs it. Only pricing fetches read `SSL_CERT_FILE`.
+
+The pricing client connects only with TLS 1.3 and X25519 key exchange, and verifies RSA or ECDSA certificate chains. A trusted CA is not enough for a TLS-inspecting proxy that offers only TLS 1.2 or other key-exchange groups: pricing fetches through it still fail.
 
 ## Additional Environment Variables
 
