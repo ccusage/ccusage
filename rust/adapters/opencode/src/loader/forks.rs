@@ -26,13 +26,7 @@ pub(super) fn fork_copy_cutoffs(
     ) else {
         return cutoffs;
     };
-    let mut before = HashMap::<String, Vec<(i64, usize)>>::new();
-    let mut resolved = Vec::new();
-    let Ok(mut lookup) = connection
-        .prepare("SELECT seq FROM session_message WHERE session_id = ?1 AND id = ?2 LIMIT 1")
-    else {
-        return cutoffs;
-    };
+    let mut targets = Vec::new();
     while matches!(forks.next(), Ok(sqlite::State::Row)) {
         let (Ok(fork), Ok(parent), Ok(boundary)) = (
             forks.read::<String, _>(0),
@@ -53,32 +47,59 @@ pub(super) fn fork_copy_cutoffs(
         else {
             continue;
         };
-        // NOTE(2026-09-25, OpenCode 2.0.16, #1782): OpenCode fork copies get new message IDs and preserve seq. Resolve the boundary ID in the parent session.
-        let Some((seq, integer)) = boundary_seq(&mut lookup, &parent, message) else {
+        let exclusive = match boundary.get("type").and_then(serde_json::Value::as_str) {
+            Some("through") => false,
+            Some("before") => true,
+            _ => continue,
+        };
+        targets.push((fork, parent, message.to_owned(), exclusive));
+    }
+
+    // NOTE(2026-09-25, OpenCode 2.0.16, #1782): OpenCode fork copies get new message IDs and preserve seq. Resolve the boundary ID in the parent session.
+    let seqs = lookup_sequences(
+        connection,
+        BY_ID,
+        targets.iter().map(|(_, p, m, _)| (p.as_str(), m.as_str())),
+    );
+    let mut before = HashMap::<String, Vec<(i64, usize)>>::new();
+    let mut resolved = Vec::with_capacity(targets.len());
+    let mut points = Vec::new();
+    for ((fork, parent, _, exclusive), target) in targets.into_iter().zip(seqs) {
+        let Some((seq, integer)) = target else {
             continue;
         };
-        let cutoff = match boundary.get("type").and_then(serde_json::Value::as_str) {
-            Some("through") => Some(seq),
-            Some("before") if integer => {
+        if exclusive {
+            if integer {
                 before
                     .entry(parent)
                     .or_default()
                     .push((seq, resolved.len()));
-                None
+            } else {
+                points.push((parent, seq, resolved.len()));
             }
-            Some("before") => last_parent_seq_before(connection, &parent, seq),
-            _ => continue,
-        };
-        resolved.push((fork, cutoff));
+            resolved.push((fork, None));
+        } else {
+            resolved.push((fork, Some(seq)));
+        }
     }
     let indexed = before.values().any(|group| group.len() > 2) && has_sequence_index(connection);
     for (parent, mut pending) in before {
         if !indexed && pending.len() > 2 {
             resolve_predecessors(connection, &parent, &mut pending, &mut resolved);
         }
-        for (boundary, index) in pending {
-            resolved[index].1 = last_parent_seq_before(connection, &parent, boundary);
-        }
+        points.extend(
+            pending
+                .into_iter()
+                .map(|(seq, index)| (parent.clone(), seq, index)),
+        );
+    }
+    let previous = lookup_sequences(
+        connection,
+        BEFORE,
+        points.iter().map(|(p, seq, _)| (p.as_str(), *seq)),
+    );
+    for ((_, _, index), cutoff) in points.into_iter().zip(previous) {
+        resolved[index].1 = cutoff.map(|(seq, _)| seq);
     }
     for (fork, cutoff) in resolved {
         if let Some(cutoff) = cutoff {
@@ -140,22 +161,62 @@ fn has_session_sequence_prefix(key: &str) -> bool {
     })
 }
 
-fn boundary_seq(
-    lookup: &mut sqlite::Statement<'_>,
-    parent: &str,
-    message: &str,
-) -> Option<(i64, bool)> {
-    lookup.reset().ok()?;
-    lookup.bind((1, parent)).ok()?;
-    lookup.bind((2, message)).ok()?;
-    match lookup.next() {
-        Ok(sqlite::State::Row) => {
-            let integer = matches!(lookup.column_type(0), Ok(sqlite::Type::Integer));
-            let seq = lookup.read::<Option<i64>, _>(0).ok()??;
-            Some((seq, integer))
+const BY_ID: &str =
+    "SELECT seq FROM session_message WHERE session_id=b.column2 AND id=b.column3 LIMIT 1";
+const BEFORE: &str =
+    "SELECT MAX(seq) FROM session_message WHERE session_id=b.column2 AND seq<b.column3";
+
+fn lookup_sequences<'a, T: sqlite::BindableWithIndex + Copy>(
+    connection: &sqlite::Connection,
+    query: &str,
+    requests: impl IntoIterator<Item = (&'a str, T)>,
+) -> Vec<Option<(i64, bool)>> {
+    let mut requests = requests.into_iter();
+    let mut resolved = Vec::new();
+    loop {
+        let chunk: Vec<_> = requests.by_ref().take(256).collect();
+        if chunk.is_empty() {
+            break;
         }
-        _ => None,
+        let start = resolved.len();
+        resolved.resize(start + chunk.len(), None);
+        let output = &mut resolved[start..];
+        if query_chunk(connection, query, &chunk, output).is_err() && chunk.len() > 1 {
+            // NOTE(2026-12-21): An unreadable boundary can abort a batch. Isolate each key so unrelated forks retain their cutoffs.
+            for (key, result) in chunk.chunks(1).zip(output.chunks_mut(1)) {
+                let _ = query_chunk(connection, query, key, result);
+            }
+        }
     }
+    resolved
+}
+
+fn query_chunk<T: sqlite::BindableWithIndex + Copy>(
+    connection: &sqlite::Connection,
+    query: &str,
+    chunk: &[(&str, T)],
+    output: &mut [Option<(i64, bool)>],
+) -> sqlite::Result<()> {
+    use std::fmt::Write;
+    let mut sql = format!("SELECT b.column1, ({query}) FROM (VALUES ");
+    for slot in 0..chunk.len() {
+        if slot > 0 {
+            sql.push(',');
+        }
+        write!(&mut sql, "({slot},?,?)").expect("writing into a string");
+    }
+    sql.push_str(") AS b");
+    let mut rows = connection.prepare(sql)?;
+    for (j, &(parent, key)) in chunk.iter().enumerate() {
+        rows.bind((2 * j + 1, parent))?;
+        rows.bind((2 * j + 2, key))?;
+    }
+    while rows.next()? == sqlite::State::Row {
+        let slot = usize::try_from(rows.read::<i64, _>(0)?).expect("bounded slot");
+        let integer = rows.column_type(1)? == sqlite::Type::Integer;
+        output[slot] = rows.read::<Option<i64>, _>(1)?.map(|seq| (seq, integer));
+    }
+    Ok(())
 }
 
 // NOTE(2026-09-25, OpenCode 2.0.16, #1782): Parent seq values can be sparse. Only the greatest smaller seq excludes copies without hiding fork-local messages.
@@ -206,27 +267,55 @@ fn resolve_predecessors(
     }
 }
 
-fn last_parent_seq_before(
-    connection: &sqlite::Connection,
-    parent_id: &str,
-    boundary_seq: i64,
-) -> Option<i64> {
-    let Ok(mut statement) = connection
-        .prepare("SELECT MAX(seq) FROM session_message WHERE session_id = ?1 AND seq < ?2")
-    else {
-        return None;
-    };
-    statement.bind((1, parent_id)).ok()?;
-    statement.bind((2, boundary_seq)).ok()?;
-    match statement.next() {
-        Ok(sqlite::State::Row) => statement.read::<Option<i64>, _>(0).ok()?,
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::has_sequence_index;
+
+    #[test]
+    fn resolves_batched_boundaries_in_fork_order_across_missing_and_repeated_targets() {
+        let fixture = ccusage_test_support::Fixture::new();
+        let db = sqlite::open(fixture.path("opencode.db")).unwrap();
+        db.execute(
+            "CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, seq);
+            INSERT INTO session_message VALUES('low','p',-1),('high','p',45),('text','q','74')",
+        )
+        .unwrap();
+        let requests = [
+            ("p", "high"),
+            ("p", "missing"),
+            ("q", "high"),
+            ("q", "text"),
+            ("p", "low"),
+        ];
+        let values =
+            super::lookup_sequences(&db, super::BY_ID, requests.into_iter().cycle().take(1300));
+        let expected = [
+            Some((45, true)),
+            None,
+            None,
+            Some((74, false)),
+            Some((-1, true)),
+        ];
+        assert_eq!(
+            values,
+            expected.into_iter().cycle().take(1300).collect::<Vec<_>>()
+        );
+        let previous = super::lookup_sequences(
+            &db,
+            super::BEFORE,
+            [("p", -1_i64), ("p", 5), ("p", 45), ("p", 46), ("q", 12)],
+        );
+        assert_eq!(
+            previous,
+            [
+                None,
+                Some((-1, true)),
+                Some((-1, true)),
+                Some((45, true)),
+                None
+            ]
+        );
+    }
 
     #[test]
     fn only_use_point_lookups_for_a_session_sequence_prefix() {
