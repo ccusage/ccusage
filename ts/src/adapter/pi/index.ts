@@ -4,7 +4,7 @@ import type { AdapterContext, AdapterOptions, AgentUsageRow, ReportKind } from '
 import { hasFileRecursive } from '@ccusage/internal/fs';
 import { getTotalTokens } from '../../token-utils.ts';
 import { createMultiProviderPricingContext } from '../pricing.ts';
-import { defineAgentLogLoader } from '../shared.ts';
+import { defineAgentLogLoader, withUsageCost } from '../shared.ts';
 import { loadPiUsageEntries } from './parser.ts';
 import { PI_SUBAGENT_ARTIFACTS_DIRECTORY, getPiAgentPaths } from './paths.ts';
 
@@ -75,10 +75,8 @@ const loadPiRowsFromLogs = defineAgentLogLoader<PiUsageEntry, MultiProviderPrici
 	getSessionId: (entry) => entry.sessionId,
 	getSessionKey: (entry) => `${entry.project}\0${entry.sessionId}`,
 	getModels: (entry) => (entry.model == null ? [] : [`[pi] ${entry.model}`]),
-	getUsage: async (entry, pricing, { mode = 'auto' }) => {
-		const price = piCost(entry, pricing, mode);
-		const cost = typeof price === 'number' ? price : await price;
-		return {
+	getUsage: (entry, pricing, { mode = 'auto' }) =>
+		withUsageCost(piCost(entry, pricing, mode), (cost) => ({
 			inputTokens: entry.inputTokens,
 			outputTokens: entry.outputTokens,
 			cacheCreationTokens: entry.cacheCreationTokens,
@@ -87,8 +85,7 @@ const loadPiRowsFromLogs = defineAgentLogLoader<PiUsageEntry, MultiProviderPrici
 			totalCost: cost ?? 0,
 			missingPricing: cost == null && entry.model != null,
 			storedCost: storedPiCost(entry, mode),
-		};
-	},
+		})),
 	getMetadata: (entries, kind) => {
 		if (kind !== 'session' || entries.length === 0) {
 			return undefined;

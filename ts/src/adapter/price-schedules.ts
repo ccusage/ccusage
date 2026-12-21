@@ -238,7 +238,7 @@ function providerRoute(provider: string | undefined): ProviderRoute {
 
 export function scheduledRate(
 	model: string,
-	time: number,
+	timestamp: number | Date | string,
 	context: number,
 	provider?: string,
 ): LiteLLMModelPricing | undefined {
@@ -247,5 +247,6 @@ export function scheduledRate(
 	const schedule = scheduleFor(model);
 	if (schedule === undefined) return undefined;
 	if (route !== '*' && schedule.vendor !== route) return undefined;
+	const time = typeof timestamp === 'string' ? Date.parse(timestamp) : Number(timestamp);
 	return schedule.rate(time, context);
 }

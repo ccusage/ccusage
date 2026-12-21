@@ -2,7 +2,7 @@ import type { MultiProviderPricing } from '../pricing.ts';
 import type { AmpUsageEvent } from './schema.ts';
 import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { createMultiProviderPricingContext } from '../pricing.ts';
-import { defineAgentLogLoader } from '../shared.ts';
+import { defineAgentLogLoader, withUsageCost } from '../shared.ts';
 import { loadAmpUsageEvents } from './parser.ts';
 import { detectAmpThreadFiles } from './paths.ts';
 
@@ -18,13 +18,13 @@ export const loadAmpRows = defineAgentLogLoader<AmpUsageEvent, MultiProviderPric
 	getTimestamp: (entry) => entry.timestamp,
 	getSessionId: (entry) => entry.threadId,
 	getModels: (entry) => [entry.model],
-	getUsage: async (entry, pricing, { mode }) => {
+	getUsage: (entry, pricing, { mode }) => {
 		const { inputTokens, outputTokens, cacheCreationInputTokens, cacheReadInputTokens } = entry;
 		const billable = inputTokens + outputTokens + cacheCreationInputTokens + cacheReadInputTokens;
-		const cost =
+		const price =
 			mode === 'display' || billable === 0
 				? 0
-				: await pricing.cost(
+				: pricing.cost(
 						entry.model,
 						{
 							input_tokens: inputTokens,
@@ -34,7 +34,7 @@ export const loadAmpRows = defineAgentLogLoader<AmpUsageEvent, MultiProviderPric
 						},
 						entry.timestamp,
 					);
-		return {
+		return withUsageCost(price, (cost) => ({
 			inputTokens,
 			outputTokens,
 			cacheCreationTokens: cacheCreationInputTokens,
@@ -42,7 +42,7 @@ export const loadAmpRows = defineAgentLogLoader<AmpUsageEvent, MultiProviderPric
 			totalTokens: entry.totalTokens,
 			totalCost: cost ?? 0,
 			missingPricing: cost == null,
-		};
+		}));
 	},
 	getMetadata: (entries) => {
 		let credits: number | undefined;

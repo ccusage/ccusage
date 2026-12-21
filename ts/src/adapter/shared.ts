@@ -287,6 +287,13 @@ export type AgentLogUsage = {
 	missingPricing?: boolean;
 };
 
+export function withUsageCost(
+	price: number | undefined | Promise<number | undefined>,
+	makeUsage: (cost: number | undefined) => AgentLogUsage,
+): AgentLogUsage | Promise<AgentLogUsage> {
+	return price == null || typeof price === 'number' ? makeUsage(price) : price.then(makeUsage);
+}
+
 export type AgentPricingContext = {
 	fetcher: LiteLLMPricingFetcher;
 	dispose: () => void;
@@ -394,7 +401,8 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 					groups.set(key, group);
 				}
 
-				const usage = await config.getUsage(entry, prepared, options, context);
+				const pending = config.getUsage(entry, prepared, options, context);
+				const usage = 'then' in pending ? await pending : pending;
 				group.row.inputTokens += usage.inputTokens;
 				group.row.outputTokens += usage.outputTokens;
 				group.row.cacheCreationTokens += usage.cacheCreationTokens;

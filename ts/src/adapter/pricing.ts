@@ -129,36 +129,48 @@ export function createMultiProviderPricingContext(
 				offlineLoader: loadOfflinePricing,
 			}),
 	);
-	const rates = new Map<string, { model: string; row: LiteLLMModelPricing | null }>();
+	type Rates = { model: string; row: LiteLLMModelPricing | null };
+	const rates = new Map<string, Rates>();
+
+	function calculate(
+		{ model, row }: Rates,
+		tokens: RequestTokens,
+		timestamp: Date | string,
+		aggregate: boolean,
+		provider?: string,
+	) {
+		if (aggregate) return row == null ? undefined : flatCost(tokens, row);
+		const context =
+			tokens.input_tokens + tokens.cache_creation_input_tokens + tokens.cache_read_input_tokens;
+		const rate = scheduledRate(model, timestamp, context, provider);
+		if (rate != null) return flatCost(tokens, rate);
+		if (row == null) return undefined;
+		const standard = () =>
+			pricing.fetcher.calculateCostFromPricing(tokens, row, { modelName: model });
+		if (context <= 32_000) return standard();
+		return longContext(model, row, context).then((tier) =>
+			tier == null ? standard() : flatCost(tokens, tier),
+		);
+	}
+
 	return {
 		dispose: pricing.dispose,
-		async cost(
+		cost(
 			name: string,
 			tokens: RequestTokens,
 			timestamp: Date | string,
 			aggregate = false,
 			provider?: string,
 		) {
-			let resolved = rates.get(name);
-			if (resolved == null) {
-				const key = name.trim().toLowerCase();
-				const model = canonicalModel(key);
-				resolved = { model, row: await lookup(pricing.fetcher, key, model) };
+			const cached = rates.get(name);
+			if (cached != null) return calculate(cached, tokens, timestamp, aggregate, provider);
+			const key = name.trim().toLowerCase();
+			const model = canonicalModel(key);
+			return lookup(pricing.fetcher, key, model).then((row) => {
+				const resolved = { model, row };
 				rates.set(name, resolved);
-			}
-			const { model, row } = resolved;
-			const context =
-				tokens.input_tokens + tokens.cache_creation_input_tokens + tokens.cache_read_input_tokens;
-			if (aggregate) return row == null ? undefined : flatCost(tokens, row);
-			const time = typeof timestamp === 'string' ? Date.parse(timestamp) : timestamp.getTime();
-			const rate = scheduledRate(model, time, context, provider);
-			if (rate != null) return flatCost(tokens, rate);
-			if (row == null) return undefined;
-			if (context > 32_000) {
-				const tier = await longContext(model, row, context);
-				if (tier != null) return flatCost(tokens, tier);
-			}
-			return pricing.fetcher.calculateCostFromPricing(tokens, row, { modelName: model });
+				return calculate(resolved, tokens, timestamp, aggregate, provider);
+			});
 		},
 	};
 }

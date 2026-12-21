@@ -210,6 +210,20 @@ void test('multi-provider pricing uses the request date, UTC tariff window and f
 	}
 });
 
+void test('cached prices stay synchronous and still follow rate changes', async () => {
+	const pricing = createMultiProviderPricingContext({ offline: true }, {});
+	try {
+		const name = 'deepseek-v4-flash';
+		const first = await pricing.cost(name, usage, '2026-08-18T02:00:00Z');
+		const second = pricing.cost(name, usage, new Date('2026-08-22T02:00:00Z'));
+		assert.ok(first != null && Math.abs(first - 0.00011894) < 1e-12);
+		assert.ok(typeof second === 'number' && Math.abs(second - 0.00005947) < 1e-12);
+		assert.equal(pricing.cost(name, usage, '2026-08-18T02:00:00Z'), first);
+	} finally {
+		pricing.dispose();
+	}
+});
+
 void test('aggregates and foreign billing routes use flat prices across schedule changes', async () => {
 	const pricing = createMultiProviderPricingContext({ offline: true }, {});
 	try {
