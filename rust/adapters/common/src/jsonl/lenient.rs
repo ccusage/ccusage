@@ -114,6 +114,39 @@ macro_rules! skip_scalars {
     };
 }
 
+// NOTE(2026-12-21): IgnoredAny accepts out-of-range numbers and unpaired surrogates that used to invalidate the document. Validate discarded subtrees without allocating a Value for each node.
+struct Discard;
+
+impl<'de> Deserialize<'de> for Discard {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for Discard {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(Self)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        while map.next_entry::<Self, Self>()?.is_some() {}
+        Ok(Self)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self, E> {
+        Ok(Self)
+    }
+
+    skip_scalars!(Self);
+}
+
 struct ArrayVisitor<T>(Option<&'static str>, PhantomData<T>);
 
 impl<'de, T: DeserializeOwned> de::DeserializeSeed<'de> for ArrayVisitor<T> {
@@ -133,7 +166,7 @@ impl<'de, T: DeserializeOwned> Visitor<'de> for ArrayVisitor<T> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         if self.0.is_some() {
-            while seq.next_element::<serde_json::Value>()?.is_some() {}
+            while seq.next_element::<Discard>()?.is_some() {}
             return Ok(None);
         }
         let mut items = Vec::new();
@@ -152,7 +185,7 @@ impl<'de, T: DeserializeOwned> Visitor<'de> for ArrayVisitor<T> {
             if self.0 == Some(key.as_str()) {
                 items = map.next_value_seed(ArrayVisitor(None, PhantomData))?;
             } else {
-                map.next_value::<serde_json::Value>()?;
+                map.next_value::<Discard>()?;
             }
         }
         Ok(items)

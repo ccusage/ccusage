@@ -851,6 +851,19 @@ mod tests {
     }
 
     #[test]
+    fn discarded_ledger_values_still_validate_the_whole_document() {
+        let diagnostics = Diagnostics::new("amp");
+        for ledger in [
+            r#"{"other":1e999,"events":[]}"#,
+            r#"["\uDEAD"]"#,
+            r#"{"events":{"unknown":"\uD800"}}"#,
+        ] {
+            let input = MESSAGES_THREAD.replacen('{', &format!(r#"{{"usageLedger":{ledger},"#), 1);
+            assert!(parse(input.as_bytes(), &diagnostics).is_err(), "{ledger}");
+        }
+    }
+
+    #[test]
     fn only_a_final_array_in_the_ledger_suppresses_message_usage() {
         let diagnostics = Diagnostics::new("amp");
         for (ledger, count) in [
