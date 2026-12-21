@@ -148,6 +148,12 @@ pub struct TextColumn(Vec<u8>);
 
 impl TextColumn {
     pub fn read(statement: &Statement<'_>, column: usize) -> sqlite::Result<Option<Self>> {
+        // NOTE(2026-12-21): sqlite3-src forwards SQLITE_OMIT_UTF16 from Cargo. When UTF-16 is enabled only the driver's text accessor guarantees UTF-8 bytes.
+        if option_env!("SQLITE_OMIT_UTF16").is_none() {
+            return statement
+                .read::<Option<String>, _>(column)
+                .map(|data| data.map(|text| Self(text.into_bytes())));
+        }
         statement
             .read::<Option<Vec<u8>>, _>(column)
             .map(|data| data.map(Self))
@@ -370,6 +376,24 @@ mod tests {
         let mut statement = connection.prepare(format!("SELECT {values}")).unwrap();
         assert_eq!(statement.next().unwrap(), sqlite::State::Row);
         check(&statement);
+    }
+
+    #[test]
+    fn text_columns_preserve_non_ascii_json_in_each_database_encoding() {
+        for encoding in ["UTF-8", "UTF-16le", "UTF-16be"] {
+            let fixture = ccusage_test_support::Fixture::new();
+            let db = sqlite::open(fixture.path("text.db")).unwrap();
+            let json = r#"{"label":"東京 🎧"}"#;
+            db.execute(format!(
+                "PRAGMA encoding = '{encoding}'; CREATE TABLE messages (data TEXT); \
+                 INSERT INTO messages VALUES ('{json}')"
+            ))
+            .unwrap();
+            let mut row = db.prepare("SELECT data FROM messages").unwrap();
+            assert_eq!(row.next().unwrap(), sqlite::State::Row);
+            let data = super::TextColumn::read(&row, 0).unwrap().unwrap();
+            assert_eq!(data.text(), json, "{encoding}");
+        }
     }
 
     #[test]
