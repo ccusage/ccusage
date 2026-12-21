@@ -77,8 +77,17 @@ pub fn non_empty_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Er
 where
     D: Deserializer<'de>,
 {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(ccusage_core::non_empty_json_string(value.as_ref()))
+    let Some(serde_json::Value::String(value)) = Option::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    Ok(if trimmed.is_empty() {
+        None
+    } else if trimmed.len() == value.len() {
+        Some(value)
+    } else {
+        Some(trimmed.to_owned())
+    })
 }
 
 macro_rules! skip_scalars {
