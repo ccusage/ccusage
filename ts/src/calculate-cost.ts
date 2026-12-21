@@ -83,15 +83,15 @@ export function calculateReportTotals(
 ): TotalsObject & PricingSummary & { credits?: number } {
 	const { totalCost, ...counts } = calculateTotals(rows);
 	let totalTokens = 0;
-	let credits: number | undefined;
+	let credits = 0;
 	for (const row of rows) {
 		// Some providers report extra tokens that have no input or output breakdown.
 		totalTokens += row.totalTokens;
 		if (includeCredits && typeof row.metadata?.credits === 'number') {
-			credits = (credits ?? 0) + row.metadata.credits;
+			credits += row.metadata.credits;
 		}
 	}
-	return { ...counts, totalTokens, ...(credits == null ? {} : { credits }), totalCost };
+	return { ...counts, totalTokens, ...(credits > 0 ? { credits } : {}), totalCost };
 }
 
 // Re-export getTotalTokens from shared utilities for backward compatibility

@@ -458,10 +458,13 @@ if (import.meta.vitest != null) {
 			const report = toAgentJsonPayload('amp', 'daily', [row]);
 			expect(report.totals).not.toHaveProperty('credits');
 			expect(report.daily).not.toHaveProperty('0.credits');
-			expect(calculateAgentTotals('amp', [{ ...row, metadata: { credits: 0 } }])).toStrictEqual({
-				...zeros,
-				credits: 0,
-			});
+			const zero = { ...row, metadata: { credits: 0 } };
+			const payload = toAgentJsonPayload('amp', 'daily', [zero]);
+			expect(payload.daily).toHaveProperty('0.credits', 0);
+			expect(payload.totals).toStrictEqual(zeros);
+			expect(calculateAgentTotals('amp', [{ ...row, metadata: { credits: -1 } }])).toStrictEqual(
+				zeros,
+			);
 		});
 
 		it('keeps Amp credits when rows come from the adapter metadata', () => {
