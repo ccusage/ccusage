@@ -4,6 +4,6 @@
 	"private": true,
 	"dependencies": {
 		"oxlint": "1.98.0",
-		"tsrs": "7.1.0-rc.5"
+		"tsrs": "7.1.0"
 	}
 }
