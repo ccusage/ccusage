@@ -23,9 +23,9 @@ import {
 import { loadGrokUsageEntries } from './parser.ts';
 import {
 	calculateGrokCost,
-	GROK_PROVIDER_PREFIXES,
 	loadOfflineGrokPricing,
 	resolveGrokPricing,
+	scheduledGrokRate,
 } from './pricing.ts';
 
 export { detectGrok } from './paths.ts';
@@ -54,7 +54,6 @@ export async function loadGrokRows(
 							offline: options.offline === true,
 							offlineLoader: loadOfflineGrokPricing,
 							logger: context.progress?.pricingLogger ?? logger,
-							providerPrefixes: GROK_PROVIDER_PREFIXES,
 						}),
 				);
 	const pricingByModel = new Map<string, LiteLLMModelPricing | null>();
@@ -89,12 +88,15 @@ export async function loadGrokRows(
 			}
 
 			let cost = entry.recordedCost ?? 0;
+			let missingPricing = false;
 			if (pricingContext != null && (mode === 'calculate' || entry.recordedCost == null)) {
-				let pricing = pricingByModel.get(entry.model);
+				let pricing =
+					scheduledGrokRate(entry.model, entry.timestampMs) ?? pricingByModel.get(entry.model);
 				if (pricing === undefined) {
 					pricing = await resolveGrokPricing(entry.model, pricingContext.fetcher);
 					pricingByModel.set(entry.model, pricing);
 				}
+				missingPricing = pricing == null && entry.totalTokens !== 0;
 				cost = pricing == null ? 0 : calculateGrokCost(entry, pricing);
 			}
 			group.row.inputTokens += entry.inputTokens;
@@ -109,6 +111,7 @@ export async function loadGrokRows(
 				cacheCreationTokens: entry.cacheCreationTokens,
 				cacheReadTokens: entry.cacheReadTokens,
 				cost,
+				missingPricing,
 				storedCost: mode === 'auto' && entry.recordedCost != null ? entry.recordedCost : undefined,
 			});
 		}
@@ -132,4 +135,38 @@ export async function loadGrokRows(
 	} finally {
 		pricingContext?.dispose();
 	}
+}
+
+if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
+	it('flags missing Grok prices only for usage that needs a price', async () => {
+		const usage = { inputTokens: 100, outputTokens: 5 };
+		const turn = {
+			timestamp: 1781344122,
+			params: {
+				sessionId: 'session',
+				update: {
+					sessionUpdate: 'turn_completed',
+					usage: {
+						modelUsage: {
+							'grok-4.7-preview-unknown': usage,
+							'grok-unlisted-recorded': { ...usage, costUsdTicks: 1000 },
+						},
+					},
+				},
+			},
+		};
+		await using fixture = await createFixture({
+			sessions: { project: { session: { 'updates.jsonl': JSON.stringify(turn) } } },
+		});
+		vi.stubEnv('GROK_HOME', fixture.path);
+		try {
+			const [row] = await loadGrokRows('daily', { offline: true }, {});
+			const missing = row?.modelBreakdowns?.filter((model) => model.missingPricing === true);
+			expect(missing?.map((model) => model.modelName)).toEqual(['grok-4.7-preview-unknown']);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
 }
