@@ -2,30 +2,33 @@
   "daily": [
     {
       "date": "2026-01-02",
-      "inputTokens": 100,
-      "cachedInputTokens": 10,
+      "inputTokens": 90,
+      "cacheCreationTokens": 0,
       "outputTokens": 50,
       "reasoningOutputTokens": 0,
       "totalTokens": 150,
       "costUSD": 0.00061375,
+      "cacheReadTokens": 10,
       "models": {
         "gpt-5": {
-          "inputTokens": 100,
-          "cachedInputTokens": 10,
+          "inputTokens": 90,
+          "cacheCreationTokens": 0,
           "outputTokens": 50,
           "reasoningOutputTokens": 0,
           "totalTokens": 150,
-          "isFallback": false
+          "isFallback": false,
+          "cacheReadTokens": 10
         }
       }
     }
   ],
   "totals": {
-    "inputTokens": 100,
-    "cachedInputTokens": 10,
+    "inputTokens": 90,
+    "cacheCreationTokens": 0,
     "outputTokens": 50,
     "reasoningOutputTokens": 0,
     "totalTokens": 150,
-    "costUSD": 0.00061375
+    "costUSD": 0.00061375,
+    "cacheReadTokens": 10
   }
 }

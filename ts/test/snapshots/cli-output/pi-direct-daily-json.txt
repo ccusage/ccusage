@@ -7,9 +7,19 @@
       "cacheCreationTokens": 20,
       "cacheReadTokens": 10,
       "totalTokens": 180,
-      "totalCost": 0,
+      "totalCost": 0.00564,
       "modelsUsed": [
         "[pi] claude-opus-4-20250514"
+      ],
+      "modelBreakdowns": [
+        {
+          "modelName": "[pi] claude-opus-4-20250514",
+          "inputTokens": 100,
+          "outputTokens": 50,
+          "cacheCreationTokens": 20,
+          "cacheReadTokens": 10,
+          "cost": 0.00564
+        }
       ]
     }
   ],
@@ -19,6 +29,6 @@
     "cacheCreationTokens": 20,
     "cacheReadTokens": 10,
     "totalTokens": 180,
-    "totalCost": 0
+    "totalCost": 0.00564
   }
 }

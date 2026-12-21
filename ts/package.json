@@ -5,11 +5,15 @@
 	"type": "module",
 	"description": "Analyze coding (agent) CLI token usage and costs from local data",
 	"license": "MIT",
+	"engines": {
+		"node": ">=22.11.0"
+	},
 	"scripts": {
 		"start": "bun src/index.ts",
 		"compile": "bun run scripts/compile.ts",
 		"bench": "bun run scripts/bench.ts",
-		"typecheck": "bun build --check --target=bun src/index.ts"
+		"typecheck": "tsc --noEmit",
+		"test": "bun scripts/test.ts"
 	},
 	"dependencies": {
 		"@antfu/utils": "^9.2.1",
@@ -26,6 +30,7 @@
 	},
 	"devDependencies": {
 		"@types/bun": "^1.3.5",
+		"typescript": "7.1.2",
 		"vitest": "4.1.2"
 	}
 }

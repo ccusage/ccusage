@@ -9,12 +9,47 @@
         "claude-sonnet-4-20250514",
         "gpt-5"
       ],
-      "inputTokens": 500,
+      "inputTokens": 490,
       "outputTokens": 250,
       "cacheCreationTokens": 80,
       "cacheReadTokens": 50,
       "totalTokens": 870,
-      "totalCost": 0.25098975,
+      "totalCost": 0.25775775,
+      "modelBreakdowns": [
+        {
+          "modelName": "claude-sonnet-4-20250514",
+          "inputTokens": 200,
+          "outputTokens": 100,
+          "cacheCreationTokens": 40,
+          "cacheReadTokens": 20,
+          "cost": 0.251128,
+          "storedCost": 0.25
+        },
+        {
+          "modelName": "[pi] claude-opus-4-20250514",
+          "inputTokens": 100,
+          "outputTokens": 50,
+          "cacheCreationTokens": 20,
+          "cacheReadTokens": 10,
+          "cost": 0.00564
+        },
+        {
+          "modelName": "gpt-5",
+          "inputTokens": 90,
+          "outputTokens": 50,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 10,
+          "cost": 0.00061375
+        },
+        {
+          "modelName": "claude-haiku-4-5-20251001",
+          "inputTokens": 100,
+          "outputTokens": 50,
+          "cacheCreationTokens": 20,
+          "cacheReadTokens": 10,
+          "cost": 0.00037600000000000003
+        }
+      ],
       "metadata": {
         "agents": [
           "amp",
@@ -27,11 +62,11 @@
     }
   ],
   "totals": {
-    "inputTokens": 500,
+    "inputTokens": 490,
     "outputTokens": 250,
     "cacheCreationTokens": 80,
     "cacheReadTokens": 50,
     "totalTokens": 870,
-    "totalCost": 0.25098975
+    "totalCost": 0.25775775
   }
 }

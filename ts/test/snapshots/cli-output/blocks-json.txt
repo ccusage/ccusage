@@ -15,7 +15,7 @@
         "cacheReadInputTokens": 30
       },
       "totalTokens": 530,
-      "costUSD": 0.4600000000000001,
+      "costUSD": 0.46,
       "models": [
         "claude-sonnet-4-20250514",
         "claude-opus-4-20250514-fast"

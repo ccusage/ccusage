@@ -18,7 +18,8 @@
           "outputTokens": 50,
           "cacheCreationTokens": 20,
           "cacheReadTokens": 10,
-          "cost": 0.25
+          "cost": 0.25,
+          "storedCost": 0.25
         }
       ]
     }

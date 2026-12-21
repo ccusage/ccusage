@@ -21,27 +21,70 @@ type DailyJsonOutput = {
 	}>;
 };
 
-async function createCliEnv(fixturePath: string, tempDir: string): Promise<NodeJS.ProcessEnv> {
-	const agentRoot = path.join(tempDir, 'empty-agents');
-	const codexHome = path.join(agentRoot, 'codex');
-	const opencodeDir = path.join(agentRoot, 'opencode');
-	const ampDir = path.join(agentRoot, 'amp');
-	const piDir = path.join(agentRoot, 'pi');
-	await Promise.all(
-		[codexHome, opencodeDir, ampDir, piDir].map(async (dir) => mkdir(dir, { recursive: true })),
-	);
+type IsolatedEnvDirs = {
+	home: string;
+	config: string;
+	data: string;
+	state: string;
+	cache: string;
+	tmp: string;
+	amp: string;
+	codex: string;
+	opencode: string;
+	pi: string;
+	grok: string;
+};
 
+async function createIsolatedEnvDirs(root: string): Promise<IsolatedEnvDirs> {
+	const isolated = path.join(root, '.isolated');
+	const home = path.join(isolated, 'home');
+	const dirs: IsolatedEnvDirs = {
+		home,
+		config: path.join(home, '.config'),
+		data: path.join(home, '.local', 'share'),
+		state: path.join(home, '.local', 'state'),
+		cache: path.join(home, '.cache'),
+		tmp: path.join(isolated, 'tmp'),
+		amp: path.join(isolated, 'agents', 'amp'),
+		codex: path.join(isolated, 'agents', 'codex'),
+		opencode: path.join(isolated, 'agents', 'opencode'),
+		pi: path.join(isolated, 'agents', 'pi'),
+		grok: path.join(isolated, 'agents', 'grok'),
+	};
+	await Promise.all(Object.values(dirs).map(async (dir) => mkdir(dir, { recursive: true })));
+	return dirs;
+}
+
+function createBaseCliEnv(dirs: IsolatedEnvDirs): NodeJS.ProcessEnv {
 	return {
-		AMP_DATA_DIR: ampDir,
-		CLAUDE_CONFIG_DIR: fixturePath,
-		CODEX_HOME: codexHome,
+		CCUSAGE_TELEMETRY_DISABLED: '1',
+		CI: 'true',
 		COLUMNS: '200',
+		DO_NOT_TRACK: '1',
+		HOME: dirs.home,
 		LOG_LEVEL: '3',
 		NO_COLOR: '1',
-		OPENCODE_DATA_DIR: opencodeDir,
 		PATH: process.env.PATH,
-		PI_AGENT_DIR: piDir,
+		TMPDIR: dirs.tmp,
 		TZ: 'UTC',
+		USERPROFILE: dirs.home,
+		XDG_CACHE_HOME: dirs.cache,
+		XDG_CONFIG_HOME: dirs.config,
+		XDG_DATA_HOME: dirs.data,
+		XDG_STATE_HOME: dirs.state,
+	};
+}
+
+async function createCliEnv(fixturePath: string): Promise<NodeJS.ProcessEnv> {
+	const dirs = await createIsolatedEnvDirs(fixturePath);
+	return {
+		...createBaseCliEnv(dirs),
+		AMP_DATA_DIR: dirs.amp,
+		CLAUDE_CONFIG_DIR: fixturePath,
+		CODEX_HOME: dirs.codex,
+		GROK_HOME: dirs.grok,
+		OPENCODE_DATA_DIR: dirs.opencode,
+		PI_AGENT_DIR: dirs.pi,
 	};
 }
 
@@ -190,18 +233,16 @@ function createAgentFixtureTree() {
 	};
 }
 
-function createAgentCliEnv(fixturePath: string): NodeJS.ProcessEnv {
+async function createAgentCliEnv(fixturePath: string): Promise<NodeJS.ProcessEnv> {
+	const dirs = await createIsolatedEnvDirs(fixturePath);
 	return {
+		...createBaseCliEnv(dirs),
 		AMP_DATA_DIR: path.join(fixturePath, 'amp'),
 		CLAUDE_CONFIG_DIR: path.join(fixturePath, 'claude'),
 		CODEX_HOME: path.join(fixturePath, 'codex'),
-		COLUMNS: '200',
-		LOG_LEVEL: '3',
-		NO_COLOR: '1',
+		GROK_HOME: path.join(fixturePath, 'grok'),
 		OPENCODE_DATA_DIR: path.join(fixturePath, 'opencode'),
-		PATH: process.env.PATH,
 		PI_AGENT_DIR: path.join(fixturePath, 'pi', 'sessions'),
-		TZ: 'UTC',
 	};
 }
 
@@ -231,7 +272,7 @@ describe('ccusage output snapshots', () => {
 		const result = spawnSync('bun', ['./src/index.ts', 'daily', '--offline', '--json'], {
 			cwd: fileURLToPath(new URL('../', import.meta.url)),
 			encoding: 'utf8',
-			env: await createCliEnv(fixture.path, tempDir),
+			env: await createCliEnv(fixture.path),
 		});
 
 		expect(result.status).toBe(0);
@@ -260,7 +301,7 @@ describe('ccusage output snapshots', () => {
 		const result = spawnSync('bun', ['./src/index.ts', 'session', '--offline', '--json'], {
 			cwd: fileURLToPath(new URL('../', import.meta.url)),
 			encoding: 'utf8',
-			env: await createCliEnv(fixture.path, tempDir),
+			env: await createCliEnv(fixture.path),
 		});
 
 		expect(result.status).toBe(0);
@@ -289,7 +330,7 @@ describe('ccusage output snapshots', () => {
 		const result = spawnSync('bun', ['./src/index.ts', 'blocks', '--offline', '--json'], {
 			cwd: fileURLToPath(new URL('../', import.meta.url)),
 			encoding: 'utf8',
-			env: await createCliEnv(fixture.path, tempDir),
+			env: await createCliEnv(fixture.path),
 		});
 
 		expect(result.status).toBe(0);
@@ -318,7 +359,7 @@ describe('ccusage output snapshots', () => {
 		const result = spawnSync('bun', ['./src/index.ts', 'monthly', '--offline', '--json'], {
 			cwd: fileURLToPath(new URL('../', import.meta.url)),
 			encoding: 'utf8',
-			env: await createCliEnv(fixture.path, tempDir),
+			env: await createCliEnv(fixture.path),
 		});
 
 		expect(result.status).toBe(0);
@@ -347,7 +388,7 @@ describe('ccusage output snapshots', () => {
 		const result = spawnSync('bun', ['./src/index.ts', 'weekly', '--offline', '--json'], {
 			cwd: fileURLToPath(new URL('../', import.meta.url)),
 			encoding: 'utf8',
-			env: await createCliEnv(fixture.path, tempDir),
+			env: await createCliEnv(fixture.path),
 		});
 
 		expect(result.status).toBe(0);
@@ -376,7 +417,7 @@ describe('ccusage output snapshots', () => {
 		const result = spawnSync('bun', ['./src/index.ts', 'daily', '--offline'], {
 			cwd: fileURLToPath(new URL('../', import.meta.url)),
 			encoding: 'utf8',
-			env: await createCliEnv(fixture.path, tempDir),
+			env: await createCliEnv(fixture.path),
 		});
 
 		expect(result.status).toBe(0);
@@ -405,7 +446,7 @@ describe('ccusage output snapshots', () => {
 		const result = spawnSync('bun', ['./src/index.ts', 'session', '--offline'], {
 			cwd: fileURLToPath(new URL('../', import.meta.url)),
 			encoding: 'utf8',
-			env: await createCliEnv(fixture.path, tempDir),
+			env: await createCliEnv(fixture.path),
 		});
 
 		expect(result.status).toBe(0);
@@ -434,7 +475,7 @@ describe('ccusage output snapshots', () => {
 		const result = spawnSync('bun', ['./src/index.ts', 'blocks', '--offline'], {
 			cwd: fileURLToPath(new URL('../', import.meta.url)),
 			encoding: 'utf8',
-			env: await createCliEnv(fixture.path, tempDir),
+			env: await createCliEnv(fixture.path),
 		});
 
 		expect(result.status).toBe(0);
@@ -457,7 +498,7 @@ describe('ccusage all-agent CLI', () => {
 
 		const result = runCcusage(
 			['daily', '--offline', '--json', '--since', '20260102', '--until', '20260102'],
-			createAgentCliEnv(fixture.path),
+			await createAgentCliEnv(fixture.path),
 		);
 
 		expect(result.status).toBe(0);
@@ -481,7 +522,7 @@ describe('ccusage all-agent CLI', () => {
 				agent: 'all',
 				cacheCreationTokens: 80,
 				cacheReadTokens: 50,
-				inputTokens: 500,
+				inputTokens: 490,
 				outputTokens: 250,
 				period: '2026-01-02',
 				totalTokens: 870,
@@ -513,7 +554,7 @@ describe('ccusage all-agent CLI', () => {
 			},
 		});
 
-		const result = runCcusage(['daily'], createAgentCliEnv(fixture.path));
+		const result = runCcusage(['daily'], await createAgentCliEnv(fixture.path));
 
 		expect(result.status).toBe(0);
 		expect(result.stderr).toBe('');
@@ -538,7 +579,7 @@ describe('ccusage all-agent CLI', () => {
 
 		const result = runCcusage(
 			['codex', '--offline', '--json', '--since', '20260102', '--until', '20260102'],
-			createAgentCliEnv(fixture.path),
+			await createAgentCliEnv(fixture.path),
 		);
 
 		expect(result.status).toBe(0);
@@ -559,7 +600,7 @@ describe('ccusage all-agent CLI', () => {
 		};
 		expect(output.daily).toEqual([
 			expect.objectContaining({
-				inputTokens: 100,
+				inputTokens: 90,
 				outputTokens: 50,
 				totalTokens: 150,
 			}),
@@ -571,7 +612,7 @@ describe('ccusage all-agent CLI', () => {
 
 		const result = runCcusage(
 			['claude', '--offline', '--json', '--since', '20260102', '--until', '20260102'],
-			createAgentCliEnv(fixture.path),
+			await createAgentCliEnv(fixture.path),
 		);
 
 		expect(result.status).toBe(0);
@@ -593,7 +634,7 @@ describe('ccusage all-agent CLI', () => {
 
 		const result = runCcusage(
 			['pi', '--offline', '--json', '--since', '20260102', '--until', '20260102'],
-			createAgentCliEnv(fixture.path),
+			await createAgentCliEnv(fixture.path),
 		);
 
 		expect(result.status).toBe(0);
@@ -613,7 +654,10 @@ describe('ccusage all-agent CLI', () => {
 	it('passes offline mode through OpenCode namespaces without fetching pricing from the network', async () => {
 		await using fixture = await createFixture(createAgentFixtureTree());
 
-		const result = runCcusage(['opencode', '--offline', '--json'], createAgentCliEnv(fixture.path));
+		const result = runCcusage(
+			['opencode', '--offline', '--json'],
+			await createAgentCliEnv(fixture.path),
+		);
 
 		expect(result.status).toBe(0);
 		expect(result.stderr).toBe('');
@@ -651,7 +695,7 @@ describe('ccusage all-agent CLI', () => {
 			},
 		});
 
-		const result = runCcusage(['codex', 'daily'], createAgentCliEnv(fixture.path));
+		const result = runCcusage(['codex', 'daily'], await createAgentCliEnv(fixture.path));
 
 		expect(result.status).toBe(0);
 		expect(result.stderr).toBe('');
@@ -660,7 +704,7 @@ describe('ccusage all-agent CLI', () => {
 		};
 		expect(output.daily).toEqual([
 			expect.objectContaining({
-				inputTokens: 100,
+				inputTokens: 90,
 				outputTokens: 50,
 				totalTokens: 150,
 			}),
@@ -670,7 +714,10 @@ describe('ccusage all-agent CLI', () => {
 	it('includes cache tokens in Amp direct total tokens', async () => {
 		await using fixture = await createFixture(createAgentFixtureTree());
 
-		const result = runCcusage(['amp', '--offline', '--json'], createAgentCliEnv(fixture.path));
+		const result = runCcusage(
+			['amp', '--offline', '--json'],
+			await createAgentCliEnv(fixture.path),
+		);
 
 		expect(result.status).toBe(0);
 		expect(result.stderr).toBe('');
@@ -698,7 +745,7 @@ describe('ccusage all-agent CLI', () => {
 		await using fixture = await createFixture(createAgentFixtureTree());
 
 		const result = runCcusage(['amp', '--offline'], {
-			...createAgentCliEnv(fixture.path),
+			...(await createAgentCliEnv(fixture.path)),
 			COLUMNS: '150',
 		});
 
@@ -724,7 +771,7 @@ describe('ccusage all-agent CLI', () => {
 		await using fixture = await createFixture(createAgentFixtureTree());
 
 		const result = runCcusage(['amp', '--offline'], {
-			...createAgentCliEnv(fixture.path),
+			...(await createAgentCliEnv(fixture.path)),
 			COLUMNS: '100',
 		});
 
@@ -752,7 +799,7 @@ describe('ccusage all-agent CLI', () => {
 		const result = runCcusage(
 			['daily', '--offline', '--since', '20260102', '--until', '20260102'],
 			{
-				...createAgentCliEnv(fixture.path),
+				...(await createAgentCliEnv(fixture.path)),
 				COLUMNS: '120',
 			},
 		);
@@ -779,19 +826,18 @@ describe('ccusage all-agent CLI', () => {
 		expect(output).toContain('$');
 	});
 
-	it('keeps agent selection on subcommands instead of --agent filters', () => {
-		const result = runCcusage(
-			['daily', '--agent', 'codex'],
-			createAgentCliEnv('/tmp/unused-ccusage-agents'),
-		);
+	it('keeps agent selection on subcommands instead of --agent filters', async () => {
+		await using fixture = await createFixture({});
+		const result = runCcusage(['daily', '--agent', 'codex'], await createAgentCliEnv(fixture.path));
 
 		expect(result.status).not.toBe(0);
 		expect(result.stderr).toContain('Agent filters like --agent are not supported.');
 		expect(result.stderr).toContain('ccusage codex daily');
 	});
 
-	it('rejects unsupported agent report combinations in ccusage', () => {
-		const result = runCcusage(['codex', 'blocks'], createAgentCliEnv('/tmp/unused-ccusage-agents'));
+	it('rejects unsupported agent report combinations in ccusage', async () => {
+		await using fixture = await createFixture({});
+		const result = runCcusage(['codex', 'blocks'], await createAgentCliEnv(fixture.path));
 
 		expect(result.status).not.toBe(0);
 		expect(result.stderr).toContain('The "blocks" report is only available for Claude Code usage.');

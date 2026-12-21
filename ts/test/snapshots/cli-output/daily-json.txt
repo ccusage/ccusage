@@ -12,7 +12,27 @@
       "cacheCreationTokens": 75,
       "cacheReadTokens": 30,
       "totalTokens": 530,
-      "totalCost": 0.4600000000000001,
+      "totalCost": 0.46,
+      "modelBreakdowns": [
+        {
+          "modelName": "claude-opus-4-20250514-fast",
+          "inputTokens": 200,
+          "outputTokens": 75,
+          "cacheCreationTokens": 50,
+          "cacheReadTokens": 20,
+          "cost": 0.34,
+          "storedCost": 0.34
+        },
+        {
+          "modelName": "claude-sonnet-4-20250514",
+          "inputTokens": 100,
+          "outputTokens": 50,
+          "cacheCreationTokens": 25,
+          "cacheReadTokens": 10,
+          "cost": 0.12,
+          "storedCost": 0.12
+        }
+      ],
       "metadata": {
         "agents": [
           "claude"
@@ -31,6 +51,17 @@
       "cacheReadTokens": 40,
       "totalTokens": 465,
       "totalCost": 0.56,
+      "modelBreakdowns": [
+        {
+          "modelName": "claude-sonnet-4-20250514",
+          "inputTokens": 300,
+          "outputTokens": 125,
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 40,
+          "cost": 0.56,
+          "storedCost": 0.56
+        }
+      ],
       "metadata": {
         "agents": [
           "claude"
@@ -49,6 +80,17 @@
       "cacheReadTokens": 40,
       "totalTokens": 245,
       "totalCost": 0.07,
+      "modelBreakdowns": [
+        {
+          "modelName": "claude-haiku-4-5-20251001",
+          "inputTokens": 130,
+          "outputTokens": 60,
+          "cacheCreationTokens": 15,
+          "cacheReadTokens": 40,
+          "cost": 0.07,
+          "storedCost": 0.07
+        }
+      ],
       "metadata": {
         "agents": [
           "claude"

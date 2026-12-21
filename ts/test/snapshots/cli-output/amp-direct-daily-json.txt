@@ -11,6 +11,16 @@
       "totalCost": 0.00037600000000000003,
       "modelsUsed": [
         "claude-haiku-4-5-20251001"
+      ],
+      "modelBreakdowns": [
+        {
+          "modelName": "claude-haiku-4-5-20251001",
+          "inputTokens": 100,
+          "outputTokens": 50,
+          "cacheCreationTokens": 20,
+          "cacheReadTokens": 10,
+          "cost": 0.00037600000000000003
+        }
       ]
     }
   ],
