@@ -13,7 +13,8 @@ import { define } from 'gunshi';
 import { loadCodexReportRows } from '../adapter/codex/index.ts';
 import { formatDateCompact } from '../date-utils.ts';
 import { logger, writeStdoutLine } from '../logger.ts';
-import { sharedArgs } from '../shared-args.ts';
+import { sharedArgs, startOfWeekArg } from '../shared-args.ts';
+import { getFirstColumnName, getJsonKey } from './agent.ts';
 import { createUsageLoadProgress, shouldShowUsageLoadProgress } from './loading-progress.ts';
 
 const codexArgs = {
@@ -48,8 +49,7 @@ const codexArgs = {
 	mode: sharedArgs.mode,
 	speed: {
 		type: 'string',
-		description:
-			'Use recorded and configured pricing tiers, or force standard, fast or flex',
+		description: 'Use recorded and configured pricing tiers, or force standard, fast or flex',
 		default: 'auto',
 	},
 	compact: {
@@ -67,7 +67,6 @@ const codexArgs = {
 	},
 } as const satisfies Args;
 
-type CodexCommandKind = Extract<ReportKind, 'daily' | 'monthly' | 'session'>;
 type CodexTotals = {
 	inputTokens: number;
 	cachedInputTokens: number;
@@ -82,14 +81,13 @@ function getRowPeriod(row: Awaited<ReturnType<typeof loadCodexReportRows>>[numbe
 	if ('date' in row) {
 		return row.date;
 	}
+	if ('week' in row) {
+		return row.week;
+	}
 	if ('month' in row) {
 		return row.month;
 	}
 	return row.sessionId;
-}
-
-function getRowsKey(kind: CodexCommandKind): 'daily' | 'monthly' | 'sessions' {
-	return kind === 'session' ? 'sessions' : kind;
 }
 
 function calculateCodexTotals(rows: Awaited<ReturnType<typeof loadCodexReportRows>>): CodexTotals {
@@ -129,7 +127,9 @@ function toCodexJsonModel(usage: {
 	return { ...rest, cacheReadTokens: cachedInputTokens };
 }
 
-function toCodexJsonRow(row: Awaited<ReturnType<typeof loadCodexReportRows>>[number]): Record<string, unknown> {
+function toCodexJsonRow(
+	row: Awaited<ReturnType<typeof loadCodexReportRows>>[number],
+): Record<string, unknown> {
 	const { cachedInputTokens, models, ...rest } = row;
 	return {
 		...rest,
@@ -145,7 +145,7 @@ function toCodexJsonTotals(totals: CodexTotals): Record<string, number> {
 	return { ...rest, cacheReadTokens: cachedInputTokens };
 }
 
-async function runCodexReport(kind: CodexCommandKind, options: AdapterOptions): Promise<void> {
+async function runCodexReport(kind: ReportKind, options: AdapterOptions): Promise<void> {
 	const originalLoggerLevel = logger.level;
 	if (options.json === true) {
 		logger.level = 0;
@@ -179,7 +179,7 @@ async function runCodexReport(kind: CodexCommandKind, options: AdapterOptions): 
 	logger.level = originalLoggerLevel;
 	const rows = rowsResult.value;
 
-	const rowsKey = getRowsKey(kind);
+	const rowsKey = getJsonKey(kind);
 	if (!options.json && rows.length === 0) {
 		await writeStdoutLine('No Codex usage data found.');
 		return;
@@ -204,7 +204,7 @@ async function runCodexReport(kind: CodexCommandKind, options: AdapterOptions): 
 	logger.box(`Codex Token Usage Report - ${label}`);
 	const table = new ResponsiveTable({
 		head: [
-			kind === 'monthly' ? 'Month' : kind === 'session' ? 'Session' : 'Date',
+			getFirstColumnName(kind),
 			'Models',
 			'Input',
 			'Output',
@@ -214,13 +214,7 @@ async function runCodexReport(kind: CodexCommandKind, options: AdapterOptions): 
 			'Cost (USD)',
 		],
 		colAligns: ['left', 'left', 'right', 'right', 'right', 'right', 'right', 'right'],
-		compactHead: [
-			kind === 'monthly' ? 'Month' : kind === 'session' ? 'Session' : 'Date',
-			'Models',
-			'Input',
-			'Output',
-			'Cost (USD)',
-		],
+		compactHead: [getFirstColumnName(kind), 'Models', 'Input', 'Output', 'Cost (USD)'],
 		compactColAligns: ['left', 'left', 'right', 'right', 'right'],
 		minColumnWidths: [12, 14, 11, 11, 11, 11, 11, 14],
 		compactMinColumnWidths: [12, 14, 11, 11, 14],
@@ -286,11 +280,12 @@ async function runCodexReport(kind: CodexCommandKind, options: AdapterOptions): 
 	}
 }
 
-function createCodexCommand(kind: CodexCommandKind, description: string) {
+function createCodexCommand(kind: ReportKind, description: string) {
+	const args = kind === 'weekly' ? { ...codexArgs, startOfWeek: startOfWeekArg } : codexArgs;
 	return define({
 		name: kind,
 		description,
-		args: codexArgs,
+		args,
 		toKebab: true,
 		async run(ctx) {
 			await runCodexReport(kind, ctx.values);
@@ -301,6 +296,10 @@ function createCodexCommand(kind: CodexCommandKind, description: string) {
 export const codexDailyCommand = createCodexCommand(
 	'daily',
 	'Show Codex token usage grouped by day',
+);
+export const codexWeeklyCommand = createCodexCommand(
+	'weekly',
+	'Show Codex token usage grouped by week',
 );
 export const codexMonthlyCommand = createCodexCommand(
 	'monthly',

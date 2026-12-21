@@ -521,6 +521,12 @@ describe('ccusage all-agent CLI', () => {
 
 	it.each([
 		{ command: 'claude weekly', expected: { week: '2025-12-28', totalTokens: 180 } },
+		{ command: 'amp weekly', expected: { week: '2025-12-29', totalTokens: 180 } },
+		{ command: 'pi weekly -w friday', expected: { week: '2025-12-26', totalTokens: 180 } },
+		{
+			command: 'codex weekly --start-of-week sunday',
+			expected: { week: '2025-12-28', totalTokens: 150 },
+		},
 		{ command: 'opencode weekly', expected: { week: '2025-12-29', totalTokens: 180 } },
 		{ command: 'opencode weekly -w friday', expected: { week: '2025-12-26', totalTokens: 180 } },
 		{
@@ -535,6 +541,85 @@ describe('ccusage all-agent CLI', () => {
 		});
 		expect(result.status).toBe(0);
 		expect(JSON.parse(getStdout(result))).toMatchObject({ weekly: [expected] });
+	});
+
+	it('groups Codex weeks in the requested time zone and preserves token details', async () => {
+		const tree = createAgentFixtureTree();
+		const events = [
+			'2026-01-04T23:30:00.000Z',
+			'2026-01-05T00:30:00.000Z',
+			'2026-01-10T12:00:00.000Z',
+			'2026-01-11T12:00:00.000Z',
+		];
+		tree.codex.sessions['codex-session.jsonl'] = events
+			.flatMap((timestamp, i) => {
+				const usage = {
+					input_tokens: 100 * (i + 1),
+					cached_input_tokens: 20,
+					output_tokens: 10,
+					reasoning_output_tokens: 2,
+					total_tokens: 100 * (i + 1) + 12,
+				};
+				return [
+					JSON.stringify({ timestamp, type: 'turn_context', payload: { model: 'gpt-5' } }),
+					JSON.stringify({
+						timestamp,
+						type: 'event_msg',
+						payload: { type: 'token_count', info: { last_token_usage: usage } },
+					}),
+				];
+			})
+			.join('\n');
+		await using fixture = await createFixture(tree);
+		const env = await createAgentCliEnv(fixture.path);
+		const weekly = (timezone: string, ...flags: string[]) => {
+			const result = runCcusage(
+				['codex', 'weekly', '--offline', '--json', '--timezone', timezone, ...flags],
+				env,
+			);
+			expect(result.status).toBe(0);
+			return JSON.parse(getStdout(result)) as unknown;
+		};
+		const first = {
+			inputTokens: 80,
+			cacheCreationTokens: 0,
+			cacheReadTokens: 20,
+			outputTokens: 10,
+			reasoningOutputTokens: 2,
+			totalTokens: 112,
+		};
+		expect(weekly('UTC')).toMatchObject({
+			weekly: [
+				{ week: '2025-12-29', ...first, models: { 'gpt-5': { ...first, isFallback: false } } },
+				{ week: '2026-01-05', inputTokens: 840, totalTokens: 936 },
+			],
+			totals: {
+				inputTokens: 920,
+				cacheReadTokens: 80,
+				outputTokens: 40,
+				reasoningOutputTokens: 8,
+				totalTokens: 1048,
+				costUSD: expect.any(Number),
+			},
+		});
+		expect(weekly('America/Los_Angeles')).toMatchObject({
+			weekly: [
+				{ week: '2025-12-29', totalTokens: 324 },
+				{ week: '2026-01-05', totalTokens: 724 },
+			],
+		});
+		expect(weekly('UTC', '-w', 'friday')).toMatchObject({
+			weekly: [
+				{ week: '2026-01-02', totalTokens: 324 },
+				{ week: '2026-01-09', totalTokens: 724 },
+			],
+		});
+		const table = runCcusage(['codex', 'weekly', '--offline', '--timezone', 'UTC'], env);
+		expect(table.status).toBe(0);
+		expect(getStdout(table)).toContain('Codex Token Usage Report - Weekly');
+		expect(getStdout(table)).toContain('│ Week');
+		expect(getStdout(table)).toContain('2025-12-29');
+		expect(getStdout(table)).toContain('2026-01-05');
 	});
 
 	it('loads all configured agents from the main ccusage command', async () => {

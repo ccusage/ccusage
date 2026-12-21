@@ -57,40 +57,18 @@ export type CodexGroup = {
 
 export type CodexSpeed = 'auto' | 'standard' | 'fast' | 'flex';
 
-export type CodexReportRow =
-	| {
-			date: string;
-			inputTokens: number;
-			cachedInputTokens: number;
-			cacheCreationTokens?: number;
-			outputTokens: number;
-			reasoningOutputTokens: number;
-			totalTokens: number;
-			costUSD: number;
-			models: Record<string, CodexModelUsage>;
-	  }
-	| {
-			month: string;
-			inputTokens: number;
-			cachedInputTokens: number;
-			cacheCreationTokens?: number;
-			outputTokens: number;
-			reasoningOutputTokens: number;
-			totalTokens: number;
-			costUSD: number;
-			models: Record<string, CodexModelUsage>;
-	  }
-	| {
-			sessionId: string;
-			lastActivity: string;
-			sessionFile: string;
-			directory: string;
-			inputTokens: number;
-			cachedInputTokens: number;
-			cacheCreationTokens?: number;
-			outputTokens: number;
-			reasoningOutputTokens: number;
-			totalTokens: number;
-			costUSD: number;
-			models: Record<string, CodexModelUsage>;
-	  };
+export type CodexReportRow = {
+	inputTokens: number;
+	cachedInputTokens: number;
+	cacheCreationTokens?: number;
+	outputTokens: number;
+	reasoningOutputTokens: number;
+	totalTokens: number;
+	costUSD: number;
+	models: Record<string, CodexModelUsage>;
+} & (
+	| { date: string }
+	| { week: string }
+	| { month: string }
+	| { sessionId: string; lastActivity: string; sessionFile: string; directory: string }
+);

@@ -7,7 +7,12 @@ import { sharedArgs } from '../shared-args.ts';
 import { createAgentCommand } from './agent.ts';
 import { allDailyCommand, allMonthlyCommand, allSessionCommand, allWeeklyCommand } from './all.ts';
 import { blocksCommand } from './blocks.ts';
-import { codexDailyCommand, codexMonthlyCommand, codexSessionCommand } from './codex.ts';
+import {
+	codexDailyCommand,
+	codexMonthlyCommand,
+	codexSessionCommand,
+	codexWeeklyCommand,
+} from './codex.ts';
 import { dailyCommand } from './daily.ts';
 import { monthlyCommand } from './monthly.ts';
 import { sessionCommand } from './session.ts';
@@ -110,6 +115,11 @@ const opencodeSessionCommand = createAgentCommand(
 	'Show OpenCode token usage grouped by session',
 );
 const ampDailyCommand = createAgentCommand('amp', 'daily', 'Show Amp token usage grouped by day');
+const ampWeeklyCommand = createAgentCommand(
+	'amp',
+	'weekly',
+	'Show Amp token usage grouped by week',
+);
 const ampMonthlyCommand = createAgentCommand(
 	'amp',
 	'monthly',
@@ -121,6 +131,7 @@ const ampSessionCommand = createAgentCommand(
 	'Show Amp token usage grouped by session',
 );
 const piDailyCommand = createAgentCommand('pi', 'daily', 'Show pi-agent usage grouped by date');
+const piWeeklyCommand = createAgentCommand('pi', 'weekly', 'Show pi-agent usage grouped by week');
 const piMonthlyCommand = createAgentCommand(
 	'pi',
 	'monthly',
@@ -162,6 +173,7 @@ const claudeSubCommands = new Map<string, GunshiSubCommand>([
 ]);
 const codexSubCommands = new Map<string, GunshiSubCommand>([
 	['daily', withCcusageConfig(codexDailyCommand, 'codex daily', 'daily')],
+	['weekly', withCcusageConfig(codexWeeklyCommand, 'codex weekly', 'weekly')],
 	['monthly', withCcusageConfig(codexMonthlyCommand, 'codex monthly', 'monthly')],
 	['session', withCcusageConfig(codexSessionCommand, 'codex session', 'session')],
 ]);
@@ -173,11 +185,13 @@ const opencodeSubCommands = new Map<string, GunshiSubCommand>([
 ]);
 const ampSubCommands = new Map<string, GunshiSubCommand>([
 	['daily', withCcusageConfig(ampDailyCommand, 'amp daily', 'daily')],
+	['weekly', withCcusageConfig(ampWeeklyCommand, 'amp weekly', 'weekly')],
 	['monthly', withCcusageConfig(ampMonthlyCommand, 'amp monthly', 'monthly')],
 	['session', withCcusageConfig(ampSessionCommand, 'amp session', 'session')],
 ]);
 const piSubCommands = new Map<string, GunshiSubCommand>([
 	['daily', withCcusageConfig(piDailyCommand, 'pi daily', 'daily')],
+	['weekly', withCcusageConfig(piWeeklyCommand, 'pi weekly', 'weekly')],
 	['monthly', withCcusageConfig(piMonthlyCommand, 'pi monthly', 'monthly')],
 	['session', withCcusageConfig(piSessionCommand, 'pi session', 'session')],
 ]);
@@ -259,15 +273,13 @@ for (const [name, command] of subCommandUnion) {
  */
 const mainCommand = allDailyCommand;
 
-const agentCommands = new Set(['claude', 'codex', 'opencode', 'amp', 'pi', 'grok']);
-const agentReports = new Set(['daily', 'weekly', 'monthly', 'session', 'blocks', 'statusline']);
-const agentReportCapabilities = new Map<string, Set<string>>([
-	['claude', new Set(['daily', 'weekly', 'monthly', 'session', 'blocks', 'statusline'])],
-	['codex', new Set(['daily', 'monthly', 'session'])],
-	['opencode', new Set(['daily', 'weekly', 'monthly', 'session'])],
-	['amp', new Set(['daily', 'monthly', 'session'])],
-	['pi', new Set(['daily', 'monthly', 'session'])],
-	['grok', new Set(['daily', 'weekly', 'monthly', 'session'])],
+const agentSubCommands = new Map<string, ReadonlyMap<string, GunshiSubCommand>>([
+	['claude', claudeSubCommands],
+	['codex', codexSubCommands],
+	['opencode', opencodeSubCommands],
+	['amp', ampSubCommands],
+	['pi', piSubCommands],
+	['grok', grokSubCommands],
 ]);
 const agentDisplayNames = new Map([
 	['claude', 'Claude Code'],
@@ -277,14 +289,7 @@ const agentDisplayNames = new Map([
 	['pi', 'pi-agent'],
 	['grok', 'Grok'],
 ]);
-const reportFlagAliases = new Set([
-	'--daily',
-	'--weekly',
-	'--monthly',
-	'--session',
-	'--blocks',
-	'--statusline',
-]);
+const reportNames = new Set(['daily', 'weekly', 'monthly', 'session', 'blocks', 'statusline']);
 const agentFilterOptions = new Set(['--agent', '-a']);
 
 // Keep accepting the pre-nested internal command names that were directly invocable.
@@ -295,8 +300,7 @@ export function normalizeLegacyAgentCommandArgs(args: string[]): string[] {
 		agent == null ||
 		report == null ||
 		extra != null ||
-		!agentCommands.has(agent) ||
-		agentReportCapabilities.get(agent)?.has(report) !== true
+		agentSubCommands.get(agent)?.has(report) !== true
 	) {
 		return args;
 	}
@@ -305,7 +309,7 @@ export function normalizeLegacyAgentCommandArgs(args: string[]): string[] {
 }
 
 export function getReportFlagAliasError(args: string[]): string | undefined {
-	const reportFlag = args.find((arg) => reportFlagAliases.has(arg));
+	const reportFlag = args.find((arg) => arg.startsWith('--') && reportNames.has(arg.slice(2)));
 	if (reportFlag != null) {
 		return `Report flags like ${reportFlag} are not supported. Use "ccusage ${reportFlag.slice(2)}" instead.`;
 	}
@@ -327,11 +331,11 @@ export function getAgentFilterOptionError(args: string[]): string | undefined {
 
 export function getUnsupportedAgentReportError(args: string[]): string | undefined {
 	const [agent, report] = args;
-	if (agent == null || report == null || !agentCommands.has(agent) || !agentReports.has(report)) {
+	if (agent == null || report == null || !agentSubCommands.has(agent) || !reportNames.has(report)) {
 		return undefined;
 	}
 
-	const supportedReports = agentReportCapabilities.get(agent);
+	const supportedReports = agentSubCommands.get(agent);
 	if (supportedReports?.has(report) === true) {
 		return undefined;
 	}
@@ -425,14 +429,12 @@ if (import.meta.vitest != null) {
 			);
 		});
 
-		it('rejects reports that an agent does not implement', () => {
-			expect(getUnsupportedAgentReportError(['amp', 'weekly'])).toBe(
-				'The "weekly" report is not available for Amp usage.\nUse "ccusage amp daily" for Amp usage reports.',
-			);
-		});
-
-		it('allows supported agent reports', () => {
-			expect(getUnsupportedAgentReportError(['opencode', 'weekly'])).toBeUndefined();
-		});
+		it.each(['amp', 'pi', 'codex', 'opencode', 'grok', 'claude'])(
+			'allows weekly reports for %s through both command names',
+			(agent) => {
+				expect(getUnsupportedAgentReportError([agent, 'weekly'])).toBeUndefined();
+				expect(normalizeLegacyAgentCommandArgs([`${agent}:weekly`])).toEqual([agent, 'weekly']);
+			},
+		);
 	});
 }

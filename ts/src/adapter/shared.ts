@@ -10,7 +10,7 @@ import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { compareStrings } from '@ccusage/internal/sort';
 import { Result } from '@praha/byethrow';
 import { regex } from 'arkregex';
-import { createCachedDateFormatter } from '../date-utils.ts';
+import { createCachedDateFormatter, createWeekFormatter } from '../date-utils.ts';
 import { agentIds } from './types.ts';
 
 const safeTimeZoneCache = new Map<string, string>();
@@ -121,6 +121,15 @@ function getDateTimeFormatter(timezone: string): Intl.DateTimeFormat {
 	});
 	dateTimeFormatterCache.set(timezone, formatter);
 	return formatter;
+}
+
+export function createCalendarPeriodFormatter(
+	kind: ReportKind,
+	startOfWeek: AdapterOptions['startOfWeek'],
+): (date: string) => string {
+	if (kind === 'weekly') return createWeekFormatter(startOfWeek);
+	if (kind === 'monthly') return (date) => date.slice(0, 7);
+	return (date) => date;
 }
 
 export function createReportDateFormatter(timezone?: string): (timestamp: string) => string {
@@ -366,6 +375,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 		const since = normalizeDateFilter(options.since);
 		const until = normalizeDateFilter(options.until);
 		const formatDate = createReportDateFormatter(options.timezone);
+		const formatPeriod = createCalendarPeriodFormatter(kind, options.startOfWeek);
 		const prepared = (await config.prepare?.(options, context)) as Prepared;
 		const groups = new Map<
 			string,
@@ -384,12 +394,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 					continue;
 				}
 
-				const period =
-					kind === 'session'
-						? config.getSessionId(entry)
-						: kind === 'monthly'
-							? date.slice(0, 7)
-							: date;
+				const period = kind === 'session' ? config.getSessionId(entry) : formatPeriod(date);
 				const key = kind === 'session' ? (config.getSessionKey?.(entry) ?? period) : period;
 				let group = groups.get(key);
 				if (group == null) {
@@ -650,6 +655,36 @@ if (import.meta.vitest != null) {
 					metadata: { credits: 3.5 },
 				},
 			]);
+		});
+
+		it('filters local days before grouping a partial week', async () => {
+			const loadRows = defineAgentLogLoader({
+				agent: 'pi',
+				loadEntries: async () => [
+					'2026-05-16T23:00:00Z',
+					'2026-05-17T01:00:00Z',
+					'2026-05-18T01:00:00Z',
+					'2026-05-19T01:00:00Z',
+				],
+				getTimestamp: (value) => value,
+				getSessionId: () => 'session',
+				getModels: () => ['[pi] gpt-5'],
+				getUsage: () => ({
+					inputTokens: 1,
+					outputTokens: 0,
+					cacheCreationTokens: 0,
+					cacheReadTokens: 0,
+					totalCost: 0,
+				}),
+			});
+			const options = { since: '20260517', until: '20260518', timezone: 'Asia/Tokyo' };
+			await expect(loadRows('weekly', options, {})).resolves.toMatchObject([
+				{ period: '2026-05-11', inputTokens: 2 },
+				{ period: '2026-05-18', inputTokens: 1 },
+			]);
+			await expect(
+				loadRows('weekly', { ...options, startOfWeek: 'sunday' }, {}),
+			).resolves.toMatchObject([{ period: '2026-05-17', inputTokens: 3 }]);
 		});
 
 		it('uses session identifiers for session reports', async () => {

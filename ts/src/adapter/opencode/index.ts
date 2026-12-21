@@ -5,10 +5,10 @@ import type {
 	AgentUsageRow,
 	ReportKind,
 } from '../types.ts';
-import { createWeekFormatter } from '../../date-utils.ts';
 import { createMultiProviderPricingContext } from '../pricing.ts';
 import {
 	addModelBreakdownUsage,
+	createCalendarPeriodFormatter,
 	createEmptyRow,
 	createReportDateFormatter,
 	isWithinRange,
@@ -31,7 +31,7 @@ export async function loadOpenCodeRows(
 	context: AdapterContext,
 ): Promise<AgentUsageRow[]> {
 	const formatDate = createReportDateFormatter(options.timezone);
-	const formatWeek = kind === 'weekly' ? createWeekFormatter(options.startOfWeek) : undefined;
+	const formatPeriod = createCalendarPeriodFormatter(kind, options.startOfWeek);
 	const since = normalizeDateFilter(options.since);
 	const until = normalizeDateFilter(options.until);
 	const entries = await loadOpenCodeMessages({
@@ -59,12 +59,7 @@ export async function loadOpenCodeRows(
 				continue;
 			}
 
-			const period =
-				kind === 'session'
-					? entry.sessionID
-					: kind === 'monthly'
-						? date.slice(0, 7)
-						: (formatWeek?.(date) ?? date);
+			const period = kind === 'session' ? entry.sessionID : formatPeriod(date);
 			let group = groups.get(period);
 			if (group == null) {
 				group = {

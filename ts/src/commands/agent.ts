@@ -114,13 +114,11 @@ const piAgentArgs = {
 	},
 } as const satisfies Args;
 
-type AgentCommandKind = Extract<ReportKind, 'daily' | 'weekly' | 'monthly' | 'session'>;
-
-function getJsonKey(kind: AgentCommandKind): 'daily' | 'weekly' | 'monthly' | 'sessions' {
+export function getJsonKey(kind: ReportKind): 'daily' | 'weekly' | 'monthly' | 'sessions' {
 	return kind === 'session' ? 'sessions' : kind;
 }
 
-function getPeriodKey(kind: AgentCommandKind): 'date' | 'week' | 'month' | 'sessionId' {
+function getPeriodKey(kind: ReportKind): 'date' | 'week' | 'month' | 'sessionId' {
 	switch (kind) {
 		case 'daily':
 			return 'date';
@@ -144,7 +142,7 @@ export function calculateAgentTotals(agent: AgentId, rows: AgentUsageRow[]): Age
 
 export function toAgentJsonPayload(
 	agent: AgentId,
-	kind: AgentCommandKind,
+	kind: ReportKind,
 	rows: AgentUsageRow[],
 ): Record<string, unknown> {
 	const periodKey = getPeriodKey(kind);
@@ -182,7 +180,7 @@ export function toAgentJsonPayload(
 
 async function loadRows(
 	agent: AgentId,
-	kind: AgentCommandKind,
+	kind: ReportKind,
 	options: AdapterOptions,
 	progress?: UsageLoadProgress,
 ): Promise<AgentUsageRow[]> {
@@ -198,11 +196,11 @@ async function loadRows(
 	return await loadAgentRows(agent, kind, options, context);
 }
 
-function getReportLabel(kind: AgentCommandKind): string {
+function getReportLabel(kind: ReportKind): string {
 	return kind[0]!.toUpperCase() + kind.slice(1);
 }
 
-function getFirstColumnName(kind: AgentCommandKind): string {
+export function getFirstColumnName(kind: ReportKind): string {
 	switch (kind) {
 		case 'daily':
 			return 'Date';
@@ -220,7 +218,7 @@ function getNoDataMessage(agent: AgentId): string {
 }
 
 function renderAmpTable(
-	kind: AgentCommandKind,
+	kind: ReportKind,
 	rows: AgentUsageRow[],
 	totals: AgentTotals,
 	options: AdapterOptions,
@@ -280,7 +278,7 @@ function renderAmpTable(
 }
 
 function renderStandardTable(
-	kind: AgentCommandKind,
+	kind: ReportKind,
 	rows: AgentUsageRow[],
 	totals: AgentTotals,
 	options: AdapterOptions,
@@ -311,7 +309,7 @@ function renderStandardTable(
 
 async function runAgentReport(
 	agent: AgentId,
-	kind: AgentCommandKind,
+	kind: ReportKind,
 	options: AdapterOptions,
 ): Promise<void> {
 	const originalLoggerLevel = logger.level;
@@ -366,13 +364,9 @@ async function runAgentReport(
 	}
 }
 
-function createCommonAgentCommand(
-	agent: Exclude<AgentId, 'pi'>,
-	kind: AgentCommandKind,
-	description: string,
-) {
-	const args =
-		kind === 'weekly' ? { ...commonAgentArgs, startOfWeek: startOfWeekArg } : commonAgentArgs;
+export function createAgentCommand(agent: AgentId, kind: ReportKind, description: string) {
+	const baseArgs = agent === 'pi' ? piAgentArgs : commonAgentArgs;
+	const args = kind === 'weekly' ? { ...baseArgs, startOfWeek: startOfWeekArg } : baseArgs;
 	return define({
 		name: kind,
 		description,
@@ -382,24 +376,6 @@ function createCommonAgentCommand(
 			await runAgentReport(agent, kind, ctx.values);
 		},
 	});
-}
-
-function createPiAgentCommand(kind: AgentCommandKind, description: string) {
-	return define({
-		name: kind,
-		description,
-		args: piAgentArgs,
-		toKebab: true,
-		async run(ctx) {
-			await runAgentReport('pi', kind, ctx.values);
-		},
-	});
-}
-
-export function createAgentCommand(agent: AgentId, kind: AgentCommandKind, description: string) {
-	return agent === 'pi'
-		? createPiAgentCommand(kind, description)
-		: createCommonAgentCommand(agent, kind, description);
 }
 
 if (import.meta.vitest != null) {

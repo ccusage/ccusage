@@ -12,6 +12,7 @@ import { logger } from '../../logger.ts';
 import {
 	addModelBreakdownUsage,
 	createAgentPricingContext,
+	createCalendarPeriodFormatter,
 	createEmptyRow,
 	createReportDateFormatter,
 	isWithinRange,
@@ -19,7 +20,6 @@ import {
 	sortModelBreakdownsByCostDesc,
 	sortRows,
 } from '../shared.ts';
-import { createWeekFormatter } from '../../date-utils.ts';
 import { loadGrokUsageEntries } from './parser.ts';
 import {
 	calculateGrokCost,
@@ -40,7 +40,7 @@ export async function loadGrokRows(
 		return [];
 	}
 	const formatDate = createReportDateFormatter(options.timezone);
-	const formatWeek = kind === 'weekly' ? createWeekFormatter(options.startOfWeek) : undefined;
+	const formatPeriod = createCalendarPeriodFormatter(kind, options.startOfWeek);
 	const since = normalizeDateFilter(options.since);
 	const until = normalizeDateFilter(options.until);
 	const mode = options.mode ?? 'auto';
@@ -74,12 +74,7 @@ export async function loadGrokRows(
 			if (!isWithinRange(date, since, until)) {
 				continue;
 			}
-			const period =
-				kind === 'session'
-					? entry.sessionId
-					: kind === 'monthly'
-						? date.slice(0, 7)
-						: (formatWeek?.(date) ?? date);
+			const period = kind === 'session' ? entry.sessionId : formatPeriod(date);
 			let group = groups.get(period);
 			if (group == null) {
 				group = {

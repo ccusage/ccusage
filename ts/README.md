@@ -7,11 +7,11 @@ checks remain unchanged while the rewrite is evaluated.
 ## Supported sources
 
 - Claude Code (`claude daily|weekly|monthly|session|blocks|statusline`, plus all-agent reports)
-- Codex (`codex daily|monthly|session`)
+- Codex (`codex daily|weekly|monthly|session`)
 - OpenCode (`opencode daily|weekly|monthly|session`)
 - Grok (`grok daily|weekly|monthly|session`)
-- Amp (`amp daily|monthly|session`)
-- pi-agent (`pi daily|monthly|session`)
+- Amp (`amp daily|weekly|monthly|session`)
+- pi-agent (`pi daily|weekly|monthly|session`)
 
 The benchmark suite checks Claude, Codex, OpenCode, Grok and combined reports
 against Rust 20.1.4. Separate tests cover Amp ledgers and message usage, plus

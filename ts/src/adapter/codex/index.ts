@@ -5,6 +5,7 @@ import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { compareStrings } from '@ccusage/internal/sort';
 import { logger } from '../../logger.ts';
 import {
+	createCalendarPeriodFormatter,
 	createEmptyRow,
 	createReportDateFormatter,
 	isWithinRange,
@@ -50,6 +51,7 @@ async function aggregateCodexUsageGroups(
 	context: AdapterContext,
 ): Promise<AggregatedCodexUsage> {
 	const formatDate = createReportDateFormatter(options.timezone);
+	const formatPeriod = createCalendarPeriodFormatter(kind, options.startOfWeek);
 	const since = normalizeDateFilter(options.since);
 	const until = normalizeDateFilter(options.until);
 	const speed = resolveCodexSpeed(options.speed);
@@ -80,8 +82,7 @@ async function aggregateCodexUsageGroups(
 			if (!isWithinRange(date, since, until)) {
 				continue;
 			}
-			const period =
-				kind === 'session' ? event.sessionId : kind === 'monthly' ? date.slice(0, 7) : date;
+			const period = kind === 'session' ? event.sessionId : formatPeriod(date);
 			let group = groups.get(period);
 			if (group == null) {
 				group = {
@@ -206,7 +207,7 @@ export async function loadCodexRows(
 }
 
 export async function loadCodexReportRows(
-	kind: Extract<ReportKind, 'daily' | 'monthly' | 'session'>,
+	kind: ReportKind,
 	options: AdapterOptions,
 	context: AdapterContext,
 ): Promise<CodexReportRow[]> {
@@ -234,6 +235,9 @@ export async function loadCodexReportRows(
 		if (kind === 'daily') {
 			return { date: period, ...base };
 		}
+		if (kind === 'weekly') {
+			return { week: period, ...base };
+		}
 		if (kind === 'monthly') {
 			return { month: period, ...base };
 		}
@@ -248,6 +252,9 @@ export async function loadCodexReportRows(
 	}).sort((a, b) => {
 		if ('sessionId' in a && 'sessionId' in b) {
 			return b.costUSD - a.costUSD || compareStrings(a.sessionId, b.sessionId);
+		}
+		if ('week' in a && 'week' in b) {
+			return compareStrings(a.week, b.week);
 		}
 		if ('month' in a && 'month' in b) {
 			return compareStrings(a.month, b.month);
