@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Once};
+use std::{path::Path, sync::LazyLock};
 
 use ccusage_core::Diagnostics;
 use sqlite::{Connection, OpenFlags, State, Statement, Type};
@@ -6,13 +6,16 @@ use sqlite::{Connection, OpenFlags, State, Statement, Type};
 use crate::{SqliteStage, UnitError, units::read_typed_units_flat};
 
 // NOTE(2026-11-22, SQLite 3.49.1, #2519): Racing first opens crash on arm64 because lazy sqlite3_initialize() can read a null xMutexInit, so initialize once before any worker opens a connection. SQLite fixed this on trunk after 3.54.1 (check-in 37b83ad2f5); drop this once the bundled copy has it. The empty name opens a private temporary database that never touches the disk, because this build omits ":memory:".
-fn initialize_sqlite() {
-    static INITIALIZED: Once = Once::new();
-    INITIALIZED.call_once(|| drop(sqlite::open("")));
-}
+static SQLITE_UTF8_ONLY: LazyLock<bool> = LazyLock::new(|| {
+    // NOTE(2026-12-21): Only the linked SQLite knows whether it was built with SQLITE_OMIT_UTF16. That build omits PRAGMA encoding.
+    matches!(
+        sqlite::open("").and_then(|db| db.prepare("PRAGMA encoding")?.next()),
+        Ok(State::Done)
+    )
+});
 
 pub fn open_read_only(path: &Path) -> Result<Connection, UnitError> {
-    initialize_sqlite();
+    LazyLock::force(&SQLITE_UTF8_ONLY);
     let mut connection = Connection::open_with_flags(path, OpenFlags::new().with_read_only())
         .map_err(|error| UnitError::sqlite(SqliteStage::Setup, error.code))?;
     connection
@@ -148,8 +151,8 @@ pub struct TextColumn(Vec<u8>);
 
 impl TextColumn {
     pub fn read(statement: &Statement<'_>, column: usize) -> sqlite::Result<Option<Self>> {
-        // NOTE(2026-12-21): sqlite3-src forwards SQLITE_OMIT_UTF16 from Cargo. When UTF-16 is enabled only the driver's text accessor guarantees UTF-8 bytes.
-        if option_env!("SQLITE_OMIT_UTF16").is_none() {
+        // NOTE(2026-12-21): The blob accessor preserves the database encoding. Only the driver's text accessor converts UTF-16 to UTF-8.
+        if !*SQLITE_UTF8_ONLY {
             return statement
                 .read::<Option<String>, _>(column)
                 .map(|data| data.map(|text| Self(text.into_bytes())));
@@ -380,15 +383,28 @@ mod tests {
 
     #[test]
     fn text_columns_preserve_non_ascii_json_in_each_database_encoding() {
-        for encoding in ["UTF-8", "UTF-16le", "UTF-16be"] {
+        let encodings: &[&str] = if *super::SQLITE_UTF8_ONLY {
+            &["UTF-8"]
+        } else {
+            &["UTF-8", "UTF-16le", "UTF-16be"]
+        };
+        for &encoding in encodings {
             let fixture = ccusage_test_support::Fixture::new();
             let db = sqlite::open(fixture.path("text.db")).unwrap();
             let json = r#"{"label":"東京 🎧"}"#;
             db.execute(format!(
-                "PRAGMA encoding = '{encoding}'; CREATE TABLE messages (data TEXT); \
-                 INSERT INTO messages VALUES ('{json}')"
+                "PRAGMA encoding = '{encoding}'; CREATE TABLE messages (data TEXT)"
             ))
             .unwrap();
+            let mut actual = db.prepare("PRAGMA encoding").unwrap();
+            if *super::SQLITE_UTF8_ONLY {
+                assert_eq!(actual.next().unwrap(), sqlite::State::Done);
+            } else {
+                assert_eq!(actual.next().unwrap(), sqlite::State::Row);
+                assert_eq!(actual.read::<String, _>(0).unwrap(), encoding);
+            }
+            db.execute(format!("INSERT INTO messages VALUES ('{json}')"))
+                .unwrap();
             let mut row = db.prepare("SELECT data FROM messages").unwrap();
             assert_eq!(row.next().unwrap(), sqlite::State::Row);
             let data = super::TextColumn::read(&row, 0).unwrap().unwrap();
