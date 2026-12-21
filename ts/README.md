@@ -13,16 +13,23 @@ checks remain unchanged while the rewrite is evaluated.
 - Amp (`amp daily|monthly|session`)
 - pi-agent (`pi daily|monthly|session`)
 
-The JSON shapes and token accounting for Claude, Codex, OpenCode, Grok, and
-all-agent reports are aligned with the Rust 20.1.4 implementation on the
-generated benchmark fixtures. Minor floating-point cost differences can remain
-because both implementations accumulate prices in a different order.
+The benchmark suite checks Claude, Codex, OpenCode, Grok and combined reports
+against Rust 20.1.4. Separate tests cover Amp ledgers and message usage, plus
+Pi journal copies and project-scoped sessions. The order of floating-point
+additions can produce small differences in costs.
+
+Pi accepts store roots via `--pi-path` or `PI_AGENT_DIR`. It skips copies under
+`subagent-artifacts` and keeps independent child sessions. Named `pi.stores`
+and cross-session replay via `parentSession` remain unsupported, so inherited
+history in forks can still inflate totals.
 
 ## Build
 
-Use Bun 1.5 to run the TypeScript CLI and build the standalone binary. The
-Codex adapter uses `Bun.TOML` to read the active profile in `config.toml`.
-Use Node 24 for Vitest and the synthetic fixture generator.
+Build with Bun 1.5 from a checkout that includes `rust/crates/`. The build
+embeds the shared pricing snapshots and speed multipliers. The resulting
+executable runs independently of the checkout and the Rust toolchain.
+Use Node 24 for Vitest and the synthetic fixture generator. The Codex adapter
+uses `Bun.TOML` to read the active profile in `config.toml`.
 
 ```sh
 cd ts
@@ -37,7 +44,9 @@ bun run compile
 autoloading.
 
 Static worker entrypoints (`src/adapter/*/worker.ts`) keep parallel parsing
-available in the compiled executable.
+available in the compiled executable. The Claude, Codex, Grok and Pi readers
+select complete records for `Bun.JSONL.parseChunk()` and fall back to individual
+records when a malformed line interrupts a batch.
 
 ## Checks
 
@@ -95,6 +104,16 @@ Use `--verify` to select a different candidate or check a custom workload.
 ```sh
 bun scripts/bench.ts --fixture large-claude --verify ts \
   --command 'claude daily --offline --json'
+```
+
+For the fixture sizes used by the Rust performance job, run
+`just generate-benchmark-fixtures "$bench/full"` from the repository root.
+Use a fresh directory on a local disk with space for about 17 GiB of data.
+Then run the suite from `ts/` with the same Rust binary and temporary home.
+
+```sh
+CCUSAGE_BENCH_FIXTURE_ROOT="$bench/full" bun scripts/bench.ts --suite \
+  --bin ts=dist/ccusage --warmup 2 --runs 7 --samples --out "$bench/full.json"
 ```
 
 See [the original baseline](./perf/BASELINE_REPORT.md) for the AOT flag study
