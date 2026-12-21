@@ -1,7 +1,6 @@
 import { stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { Worker } from 'node:worker_threads';
 import { createFixture } from 'fs-fixture';
 import { createResultSlots } from './array.ts';
 
@@ -52,7 +51,6 @@ export function getDefaultWorkerThreadCount(
 export function getFileWorkerThreadCount(options: {
 	itemCount: number;
 	isMainThread: boolean;
-	moduleUrl: string;
 	minItems?: number;
 	envValue?: string;
 	isTest?: boolean;
@@ -87,6 +85,7 @@ export async function chunkIndexedItemsByFileSize<T>(
 	items: Array<IndexedWorkerItem<T>>,
 	chunkCount: number,
 	getFilePath: (item: T) => string,
+	minBytesPerWorker?: number,
 ): Promise<Array<Array<IndexedWorkerItem<T>>>> {
 	if (!Number.isInteger(chunkCount) || chunkCount <= 0 || items.length === 0) {
 		return [];
@@ -104,12 +103,25 @@ export async function chunkIndexedItemsByFileSize<T>(
 
 	weightedItems.sort((a, b) => b.weight - a.weight || a.item.index - b.item.index);
 
-	const chunks: Array<Array<IndexedWorkerItem<T>>> = Array.from({ length: chunkCount }, () => []);
-	const chunkWeights = Array.from<number>({ length: chunkCount }).fill(0);
+	let count = chunkCount;
+	if (minBytesPerWorker != null) {
+		// A worker cannot finish sooner than it takes to read the largest unsplittable file.
+		const target = Math.max(minBytesPerWorker, weightedItems[0]!.weight);
+		const total = weightedItems.reduce((sum, { weight }) => sum + weight, 0);
+		if (total > 0) {
+			count = Math.min(chunkCount, Math.ceil(total / target));
+		}
+	}
+	const chunks: Array<Array<IndexedWorkerItem<T>>> = Array.from({ length: count }, () => []);
+	const chunkWeights = Array.from<number>({ length: count }).fill(0);
 	for (const { item, weight } of weightedItems) {
 		let targetIndex = 0;
 		for (let index = 1; index < chunkWeights.length; index++) {
-			if (chunkWeights[index]! < chunkWeights[targetIndex]!) {
+			if (
+				chunkWeights[index]! < chunkWeights[targetIndex]! ||
+				(chunkWeights[index] === chunkWeights[targetIndex] &&
+					chunks[index]!.length < chunks[targetIndex]!.length)
+			) {
 				targetIndex = index;
 			}
 		}
@@ -165,22 +177,24 @@ export async function mapWithConcurrency<TItem, TResult>(
  *
  * @param options - Worker collection options.
  * @param options.items - Items to process.
- * @param options.workerCount - Number of workers to launch.
- * @param options.moduleUrl - Worker module URL.
+ * @param options.workerCount - Maximum number of workers to launch.
+ * @param options.minBytesPerWorker - Target minimum file size per worker for automatic sizing.
  * @param options.errorMessage - Error message used when a worker exits unsuccessfully.
  * @param options.createWorkerData - Creates worker data for each item chunk.
- * @param options.getFilePath - Gets a file path used to balance chunks by file size.
- * @param options.createWorker - Creates a worker for tests or custom runtimes.
- * @returns Ordered worker results, or null when workerCount is zero so callers can use their non-worker fallback path.
+ * @param options.createWorker - Creates a worker with a statically discoverable entry point.
+ * @returns Ordered worker results, or null to use the in-process path.
  */
-export async function collectIndexedFileWorkerResults<TItem, TResult, TWorkerData>(options: {
+export async function collectIndexedFileWorkerResults<
+	TItem extends string | { filePath: string },
+	TResult,
+	TWorkerData,
+>(options: {
 	items: TItem[];
 	workerCount: number;
-	moduleUrl: string;
+	minBytesPerWorker?: number;
 	errorMessage: string;
 	createWorkerData: (items: Array<IndexedWorkerItem<TItem>>) => TWorkerData;
-	getFilePath?: (item: TItem) => string;
-	createWorker?: (moduleUrl: URL, workerData: TWorkerData) => FileWorkerLike<TResult>;
+	createWorker: (workerData: TWorkerData) => FileWorkerLike<TResult>;
 }): Promise<TResult[] | null> {
 	if (options.workerCount === 0) {
 		return null;
@@ -193,50 +207,133 @@ export async function collectIndexedFileWorkerResults<TItem, TResult, TWorkerDat
 	const chunks = await chunkIndexedItemsByFileSize(
 		indexedItems,
 		options.workerCount,
-		options.getFilePath ?? String,
+		(item) => (typeof item === 'string' ? item : item.filePath),
+		options.minBytesPerWorker,
 	);
-	const createWorker =
-		options.createWorker ??
-		((moduleUrl, workerData) => new Worker(moduleUrl, { workerData }) as FileWorkerLike<TResult>);
-	const resultGroups = await Promise.all(
-		chunks.map(
-			async (chunk) =>
-				new Promise<Array<IndexedWorkerResult<TResult>>>((resolve, reject) => {
-					const worker = createWorker(new URL(options.moduleUrl), options.createWorkerData(chunk));
-					let receivedMessage = false;
-					worker.once('message', (message) => {
-						receivedMessage = true;
-						resolve(message.results);
-					});
-					worker.once('error', reject);
-					worker.once('exit', (code) => {
-						if (code !== 0) {
-							reject(new Error(options.errorMessage.replace('{code}', String(code))));
-						} else if (!receivedMessage) {
-							reject(new Error('Worker exited before sending results'));
-						}
-					});
-				}),
-		),
-	);
-
-	const orderedResults = createResultSlots<TResult>(options.items.length);
-	for (const results of resultGroups) {
-		for (const { index, result } of results) {
-			orderedResults[index] = result;
-		}
+	if (options.minBytesPerWorker != null && chunks.length < 2) {
+		return null;
 	}
-	return orderedResults;
+	return collectIndexedWorkerResults(
+		chunks,
+		(chunk) => options.createWorker(options.createWorkerData(chunk)),
+		options.errorMessage,
+	);
+}
+
+function receiveResults<TResult>(
+	worker: FileWorkerLike<TResult>,
+	ordered: TResult[],
+	errorMessage: string,
+	remaining: number,
+	sendNext?: () => number,
+): Promise<void> {
+	return new Promise((resolve, reject) => {
+		function receive(message: IndexedWorkerResultsMessage<TResult>): void {
+			for (const { index, result } of message.results) ordered[index] = result;
+			try {
+				remaining -= message.results.length;
+				if (remaining < 0) throw new Error('Worker returned more results than assigned');
+				if (remaining === 0) remaining = sendNext?.() ?? 0;
+				if (remaining > 0) worker.once('message', receive);
+				else resolve();
+			} catch (error) {
+				reject(error);
+			}
+		}
+		worker.once('message', receive);
+		worker.once('error', reject);
+		worker.once('exit', (code) => {
+			if (remaining === 0) return;
+			reject(
+				new Error(
+					code === 0
+						? 'Worker exited before sending results'
+						: errorMessage.replace('{code}', String(code)),
+				),
+			);
+		});
+	});
+}
+
+export async function collectIndexedWorkerResults<TItem, TResult>(
+	chunks: Array<Array<IndexedWorkerItem<TItem>>>,
+	start: (chunk: Array<IndexedWorkerItem<TItem>>) => FileWorkerLike<TResult>,
+	errorMessage: string,
+): Promise<TResult[]> {
+	const count = chunks.reduce((size, chunk) => size + chunk.length, 0);
+	const ordered = createResultSlots<TResult>(count);
+	await Promise.all(
+		chunks.map(async (chunk) => receiveResults(start(chunk), ordered, errorMessage, chunk.length)),
+	);
+	return ordered;
+}
+
+type BatchWorker<TItem, TResult> = FileWorkerLike<TResult> & {
+	postMessage: (items: IndexedWorkerItem<TItem>[]) => void;
+	terminate: () => Promise<number>;
+};
+
+export async function collectIndexedWorkerBatches<TItem, TResult>(
+	items: IndexedWorkerItem<TItem>[],
+	workerCount: number,
+	batchSize: number,
+	start: (batch: IndexedWorkerItem<TItem>[]) => BatchWorker<TItem, TResult>,
+	errorMessage: string,
+): Promise<TResult[]> {
+	if (
+		!Number.isInteger(batchSize) ||
+		batchSize < 1 ||
+		!Number.isInteger(workerCount) ||
+		workerCount < 1
+	) {
+		throw new RangeError('Worker count and batch size must be positive integers');
+	}
+	const ordered = createResultSlots<TResult>(items.length);
+	const workers: BatchWorker<TItem, TResult>[] = [];
+	let offset = 0;
+	function take() {
+		const batch = items.slice(offset, offset + batchSize);
+		offset += batchSize;
+		return batch;
+	}
+
+	try {
+		const count = Math.min(workerCount, Math.ceil(items.length / batchSize));
+		const pending = Array.from({ length: count }, async () => {
+			const initial = take();
+			const worker = start(initial);
+			workers.push(worker);
+			return receiveResults(worker, ordered, errorMessage, initial.length, () => {
+				if (offset >= items.length) return 0;
+				const next = take();
+				worker.postMessage(next);
+				return next.length;
+			});
+		});
+		await Promise.all(pending);
+		return ordered;
+	} finally {
+		await Promise.allSettled(workers.map((worker) => worker.terminate()));
+	}
 }
 
 if (import.meta.vitest != null) {
 	describe('getFileWorkerThreadCount', () => {
-		it('disables workers outside bundled runtime', () => {
+		it('allows workers from any main-thread entrypoint', () => {
 			expect(
 				getFileWorkerThreadCount({
 					itemCount: 100,
 					isMainThread: true,
-					moduleUrl: 'file:///repo/src/data-loader.ts',
+					envValue: '3',
+				}),
+			).toBe(3);
+		});
+
+		it('prevents workers from starting nested workers', () => {
+			expect(
+				getFileWorkerThreadCount({
+					itemCount: 100,
+					isMainThread: false,
 				}),
 			).toBe(0);
 		});
@@ -246,7 +343,6 @@ if (import.meta.vitest != null) {
 				getFileWorkerThreadCount({
 					itemCount: 100,
 					isMainThread: true,
-					moduleUrl: 'file:///repo/dist/data-loader.js',
 					envValue: '4',
 				}),
 			).toBe(4);
@@ -343,10 +439,9 @@ if (import.meta.vitest != null) {
 			const results = await collectIndexedFileWorkerResults({
 				items: [fixture.getPath('a.jsonl'), fixture.getPath('b.jsonl'), fixture.getPath('c.jsonl')],
 				workerCount: 2,
-				moduleUrl: 'file:///repo/dist/worker.js',
 				errorMessage: 'test worker failed',
 				createWorkerData: (items) => ({ items }),
-				createWorker: (_moduleUrl, workerData) => {
+				createWorker: (workerData) => {
 					const data = workerData as { items: Array<IndexedWorkerItem<string>> };
 					workers.push({ data });
 					return {
@@ -379,7 +474,6 @@ if (import.meta.vitest != null) {
 				collectIndexedFileWorkerResults({
 					items: ['a.jsonl'],
 					workerCount: 1,
-					moduleUrl: 'file:///repo/dist/worker.js',
 					errorMessage: 'test worker failed',
 					createWorkerData: (items) => ({ items }),
 					createWorker: () => {

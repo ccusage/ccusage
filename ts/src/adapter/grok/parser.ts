@@ -287,7 +287,6 @@ function getGrokWorkerThreadCount(fileCount: number): number {
 	return getFileWorkerThreadCount({
 		itemCount: fileCount,
 		isMainThread,
-		moduleUrl: import.meta.url,
 		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
 		isTest: import.meta.vitest != null,
 		preferMoreWorkers: true,
@@ -299,14 +298,13 @@ async function collectWithGrokWorkers(files: string[]): Promise<GrokUsageEntry[]
 	return collectIndexedFileWorkerResults<string, GrokUsageEntry[], GrokWorkerData>({
 		items: files,
 		workerCount,
-		moduleUrl: import.meta.url,
 		errorMessage: 'ccusage grok worker exited with code {code}',
 		createWorkerData: (items) =>
 			({
 				kind: 'ccusage:grok-worker',
 				items,
 			}) satisfies GrokWorkerData,
-		createWorker: (_moduleUrl, workerData) =>
+		createWorker: (workerData) =>
 			new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
 	});
 }

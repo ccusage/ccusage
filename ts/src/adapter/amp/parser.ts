@@ -79,7 +79,6 @@ function getAmpWorkerThreadCount(fileCount: number): number {
 	return getFileWorkerThreadCount({
 		itemCount: fileCount,
 		isMainThread,
-		moduleUrl: import.meta.url,
 		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
 		isTest: import.meta.vitest != null,
 		preferMoreWorkers: true,
@@ -91,14 +90,13 @@ async function collectAmpEventsWithWorkers(files: string[]): Promise<AmpUsageEve
 	return collectIndexedFileWorkerResults<string, AmpUsageEvent[], AmpWorkerData>({
 		items: files,
 		workerCount,
-		moduleUrl: import.meta.url,
 		errorMessage: 'ccusage amp worker exited with code {code}',
 		createWorkerData: (items) =>
 			({
 				kind: 'ccusage:amp-worker',
 				items,
 			}) satisfies AmpWorkerData,
-		createWorker: (_moduleUrl, workerData) =>
+		createWorker: (workerData) =>
 			new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
 	});
 }

@@ -45,7 +45,6 @@ function getJSONLWorkerThreadCount(fileCount: number): number {
 	return getFileWorkerThreadCount({
 		itemCount: fileCount,
 		isMainThread,
-		moduleUrl: import.meta.url,
 		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
 		isTest: import.meta.vitest != null,
 		preferMoreWorkers: true,
@@ -95,14 +94,13 @@ async function collectWithPiWorkers(files: string[]): Promise<PiUsageEntry[][] |
 	return collectIndexedFileWorkerResults<string, PiUsageEntry[], PiWorkerData>({
 		items: files,
 		workerCount,
-		moduleUrl: import.meta.url,
 		errorMessage: 'pi-agent usage worker exited with code {code}',
 		createWorkerData: (items) =>
 			({
 				kind: 'ccusage:pi-usage-worker',
 				items,
 			}) satisfies PiWorkerData,
-		createWorker: (_moduleUrl, workerData) =>
+		createWorker: (workerData) =>
 			new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
 	});
 }

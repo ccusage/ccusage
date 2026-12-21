@@ -6,8 +6,17 @@ import { createFixture } from 'fs-fixture';
 import { compareStrings } from './sort.ts';
 
 export type CollectFilesOptions = {
-	extension?: `.${string}`;
+	extension?: `.${string}` | readonly `.${string}`[];
 };
+
+function matchesExtension(name: string, extension: CollectFilesOptions['extension']): boolean {
+	if (extension == null) {
+		return true;
+	}
+	return typeof extension === 'string'
+		? name.endsWith(extension)
+		: extension.some((suffix) => name.endsWith(suffix));
+}
 
 type BunFileLike = {
 	size: number;
@@ -109,7 +118,7 @@ export async function collectFilesRecursive(
 			if (!entry.isFile()) {
 				continue;
 			}
-			if (options.extension != null && !entry.name.endsWith(options.extension)) {
+			if (!matchesExtension(entry.name, options.extension)) {
 				continue;
 			}
 			files.push(filePath);
@@ -153,7 +162,7 @@ export async function hasFileRecursive(
 			if (entry.isDirectory() && (await walkDirectory(filePath))) {
 				return true;
 			}
-			if (entry.isFile() && (options.extension == null || entry.name.endsWith(options.extension))) {
+			if (entry.isFile() && matchesExtension(entry.name, options.extension)) {
 				return true;
 			}
 		}

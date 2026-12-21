@@ -2750,7 +2750,6 @@ function getJSONLWorkerThreadCount(
 	return getFileWorkerThreadCount({
 		itemCount: fileCount,
 		isMainThread,
-		moduleUrl: import.meta.url,
 		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
 		isTest: import.meta.vitest != null,
 		maxWorkers: JSONL_WORKER_THREAD_LIMIT,

@@ -108,7 +108,6 @@ function getOpenCodeWorkerThreadCount(fileCount: number): number {
 	return getFileWorkerThreadCount({
 		itemCount: fileCount,
 		isMainThread,
-		moduleUrl: import.meta.url,
 		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
 		isTest: import.meta.vitest != null,
 		preferMoreWorkers: true,
@@ -122,14 +121,13 @@ async function collectOpenCodeMessagesWithWorkers(
 	return collectIndexedFileWorkerResults<string, OpenCodeMessageResult | null, OpenCodeWorkerData>({
 		items: files,
 		workerCount,
-		moduleUrl: import.meta.url,
 		errorMessage: 'ccusage opencode worker exited with code {code}',
 		createWorkerData: (items) =>
 			({
 				kind: 'ccusage:opencode-worker',
 				items,
 			}) satisfies OpenCodeWorkerData,
-		createWorker: (_moduleUrl, workerData) =>
+		createWorker: (workerData) =>
 			new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
 	});
 }

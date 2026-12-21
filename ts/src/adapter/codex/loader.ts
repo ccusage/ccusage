@@ -48,7 +48,6 @@ async function collectWithCodexWorkers(
 	const workerCount = getFileWorkerThreadCount({
 		itemCount: tasks.length,
 		isMainThread,
-		moduleUrl: import.meta.url,
 		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
 		isTest: import.meta.vitest != null,
 		minItems: 4,
@@ -62,10 +61,9 @@ async function collectWithCodexWorkers(
 		{
 			items: tasks,
 			workerCount,
-			moduleUrl: import.meta.url,
 			errorMessage: 'ccusage codex worker exited with code {code}',
 			createWorkerData: (items) => ({ kind: 'ccusage:codex-worker', items }),
-			createWorker: (_moduleUrl, workerData) =>
+			createWorker: (workerData) =>
 				new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
 		},
 	);

@@ -10,39 +10,15 @@ import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { compareStrings } from '@ccusage/internal/sort';
 import { Result } from '@praha/byethrow';
 import { regex } from 'arkregex';
+import { createCachedDateFormatter } from '../date-utils.ts';
 import { agentIds } from './types.ts';
 
 const safeTimeZoneCache = new Map<string, string>();
 const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
-const monthFormatterCache = new Map<string, Intl.DateTimeFormat>();
 const dateTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
-const dateKeyCache = new Map<string, string>();
-const monthKeyCache = new Map<string, string>();
 let defaultTimeZoneCache: string | undefined;
-const isoUtcTimestampPattern = regex('^\\d{4}-\\d{2}-\\d{2}T.*Z$', 'u');
 const dateKeyPattern = regex('^\\d{4}-\\d{2}-\\d{2}$', 'u');
-const monthKeyPattern = regex('^\\d{4}-\\d{2}$', 'u');
 const compactDatePattern = regex('^\\d{8}$', 'u');
-
-function formatDateParts(year: number, month: number, day: number): string {
-	return `${year.toString().padStart(4, '0')}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}`;
-}
-
-function formatLocalDateKey(date: Date): string {
-	return formatDateParts(date.getFullYear(), date.getMonth() + 1, date.getDate());
-}
-
-function formatUTCDateKey(date: Date): string {
-	return formatDateParts(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate());
-}
-
-function formatLocalMonthKey(date: Date): string {
-	return `${date.getFullYear().toString().padStart(4, '0')}-${(date.getMonth() + 1).toString().padStart(2, '0')}`;
-}
-
-function formatUTCMonthKey(date: Date): string {
-	return `${date.getUTCFullYear().toString().padStart(4, '0')}-${(date.getUTCMonth() + 1).toString().padStart(2, '0')}`;
-}
 
 export function normalizeDateFilter(value: string | undefined): string | undefined {
 	if (value == null || value === '') {
@@ -132,21 +108,6 @@ function getDateFormatter(timezone: string): Intl.DateTimeFormat {
 	return formatter;
 }
 
-function getMonthFormatter(timezone: string): Intl.DateTimeFormat {
-	const cached = monthFormatterCache.get(timezone);
-	if (cached != null) {
-		return cached;
-	}
-
-	const formatter = new Intl.DateTimeFormat('en-CA', {
-		year: 'numeric',
-		month: '2-digit',
-		timeZone: timezone,
-	});
-	monthFormatterCache.set(timezone, formatter);
-	return formatter;
-}
-
 function getDateTimeFormatter(timezone: string): Intl.DateTimeFormat {
 	const cached = dateTimeFormatterCache.get(timezone);
 	if (cached != null) {
@@ -162,68 +123,20 @@ function getDateTimeFormatter(timezone: string): Intl.DateTimeFormat {
 	return formatter;
 }
 
-export function formatDateKey(timestamp: string, timezone?: string): string {
-	if (timezone == null || timezone.trim() === '') {
-		const cacheKey = `local:${timestamp.slice(0, 13)}`;
-		const cached = dateKeyCache.get(cacheKey);
-		if (cached != null) {
-			return cached;
-		}
-		const formatted = formatLocalDateKey(new Date(timestamp));
-		dateKeyCache.set(cacheKey, formatted);
-		return formatted;
-	}
-
+export function createReportDateFormatter(timezone?: string): (timestamp: string) => string {
+	if (timezone == null || timezone.trim() === '') return createCachedDateFormatter();
 	const tz = safeTimeZone(timezone);
-	if (tz === 'UTC' && isoUtcTimestampPattern.test(timestamp)) {
-		return timestamp.slice(0, 10);
-	}
-	const date = new Date(timestamp);
-	if (tz === 'UTC') {
-		return formatUTCDateKey(date);
-	}
+	if (tz === 'UTC') return createCachedDateFormatter(tz);
 	const formatter = getDateFormatter(tz);
-	const formatted = formatDateKeyWithFormatter(formatter, date);
-	const cacheKey = `${tz}:${formatted}`;
-	const cached = dateKeyCache.get(cacheKey);
-	if (cached != null) {
-		return cached;
-	}
+	return (timestamp) => formatDateKeyWithFormatter(formatter, new Date(timestamp));
+}
 
-	dateKeyCache.set(cacheKey, formatted);
-	return formatted;
+export function formatDateKey(timestamp: string, timezone?: string): string {
+	return createReportDateFormatter(timezone)(timestamp);
 }
 
 export function formatMonthKey(timestamp: string, timezone?: string): string {
-	if (timezone == null || timezone.trim() === '') {
-		const cacheKey = `local:${timestamp.slice(0, 13)}`;
-		const cached = monthKeyCache.get(cacheKey);
-		if (cached != null) {
-			return cached;
-		}
-		const formatted = formatLocalMonthKey(new Date(timestamp));
-		monthKeyCache.set(cacheKey, formatted);
-		return formatted;
-	}
-
-	const tz = safeTimeZone(timezone);
-	if (tz === 'UTC' && isoUtcTimestampPattern.test(timestamp)) {
-		return timestamp.slice(0, 7);
-	}
-	const date = new Date(timestamp);
-	if (tz === 'UTC') {
-		return formatUTCMonthKey(date);
-	}
-	const formatter = getMonthFormatter(tz);
-	const formatted = formatMonthKeyWithFormatter(formatter, date);
-	const cacheKey = `${tz}:${formatted}`;
-	const cached = monthKeyCache.get(cacheKey);
-	if (cached != null) {
-		return cached;
-	}
-
-	monthKeyCache.set(cacheKey, formatted);
-	return formatted;
+	return formatDateKey(timestamp, timezone).slice(0, 7);
 }
 
 function formatDateKeyWithFormatter(formatter: Intl.DateTimeFormat, date: Date): string {
@@ -233,15 +146,6 @@ function formatDateKeyWithFormatter(formatter: Intl.DateTimeFormat, date: Date):
 	}
 	const { year, month, day } = getDateParts(formatter, date);
 	return `${year}-${month}-${day}`;
-}
-
-function formatMonthKeyWithFormatter(formatter: Intl.DateTimeFormat, date: Date): string {
-	const formatted = formatter.format(date);
-	if (monthKeyPattern.test(formatted)) {
-		return formatted;
-	}
-	const { year, month } = getDateParts(formatter, date);
-	return `${year}-${month}`;
 }
 
 function getDateParts(
@@ -385,6 +289,8 @@ export type AgentLogUsage = {
 	cacheReadTokens: number;
 	totalTokens?: number;
 	totalCost: number;
+	storedCost?: number;
+	missingPricing?: boolean;
 };
 
 export type AgentPricingContext = {
@@ -453,6 +359,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 	return async (kind, options, context) => {
 		const since = normalizeDateFilter(options.since);
 		const until = normalizeDateFilter(options.until);
+		const formatDate = createReportDateFormatter(options.timezone);
 		const entries = await config.loadEntries(options, context);
 		const prepared = config.prepare == null ? undefined : await config.prepare(options, context);
 		const groups = new Map<
@@ -467,7 +374,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 
 		try {
 			for (const entry of entries) {
-				const date = formatDateKey(config.getTimestamp(entry), options.timezone);
+				const date = formatDate(config.getTimestamp(entry));
 				if (!isWithinRange(date, since, until)) {
 					continue;
 				}
@@ -476,7 +383,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 					kind === 'session'
 						? config.getSessionId(entry)
 						: kind === 'monthly'
-							? formatMonthKey(config.getTimestamp(entry), options.timezone)
+							? date.slice(0, 7)
 							: date;
 				const group = groups.get(period) ?? {
 					row: createEmptyRow(period, config.agent),
@@ -509,6 +416,8 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 						cacheCreationTokens: usage.cacheCreationTokens,
 						cacheReadTokens: usage.cacheReadTokens,
 						cost: usage.totalCost,
+						storedCost: usage.storedCost,
+						missingPricing: usage.missingPricing,
 					});
 				}
 				group.entries.push(entry);
@@ -539,10 +448,7 @@ if (import.meta.vitest != null) {
 		beforeEach(() => {
 			safeTimeZoneCache.clear();
 			dateFormatterCache.clear();
-			monthFormatterCache.clear();
 			dateTimeFormatterCache.clear();
-			dateKeyCache.clear();
-			monthKeyCache.clear();
 			defaultTimeZoneCache = undefined;
 		});
 
@@ -580,6 +486,16 @@ if (import.meta.vitest != null) {
 
 			expect(formatDateKey('2026-05-16T12:34:56.000Z', 'UTC')).toBe('2026-05-16');
 			expect(formatMonthKey('2026-05-16T12:34:56.000Z', 'UTC')).toBe('2026-05');
+		});
+
+		it('keeps day and month boundaries inside a UTC hour', () => {
+			vi.stubEnv('TZ', 'Asia/Kolkata');
+			const first = '2026-01-31T18:10:00.000Z';
+			const second = '2026-01-31T18:40:00.000Z';
+			expect(formatDateKey(first)).toBe('2026-01-31');
+			expect(formatDateKey(second)).toBe('2026-02-01');
+			expect(formatMonthKey(first)).toBe('2026-01');
+			expect(formatMonthKey(second)).toBe('2026-02');
 		});
 
 		it('uses local Date getters when timezone is omitted', () => {

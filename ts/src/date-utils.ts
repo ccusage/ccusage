@@ -5,6 +5,7 @@ import type { DayOfWeek, WeekDay } from './consts.ts';
  */
 
 import type { WeeklyDate } from './types.ts';
+import process from 'node:process';
 import { regex } from 'arkregex';
 import { DEFAULT_LOCALE } from './consts.ts';
 import { createWeeklyDate } from './types.ts';
@@ -64,45 +65,25 @@ export function formatDate(dateStr: string, timezone?: string): string {
 }
 
 export function createCachedDateFormatter(timezone?: string): (dateStr: string) => string {
-	if (timezone == null) {
-		const cache = new Map<string, string>();
-		return (dateStr: string): string => {
-			const cacheKey = dateStr.slice(0, 13);
-			const cached = cache.get(cacheKey);
-			if (cached != null) {
-				return cached;
-			}
-			const formatted = formatLocalDate(new Date(dateStr));
-			cache.set(cacheKey, formatted);
-			return formatted;
-		};
+	if (timezone === 'UTC' || (timezone == null && process.env.TZ === 'UTC')) {
+		return (timestamp) =>
+			timestamp.endsWith('Z') ? timestamp.slice(0, 10) : formatUTCDate(new Date(timestamp));
 	}
-
-	if (timezone === 'UTC') {
-		const cache = new Map<string, string>();
-		return (dateStr: string): string => {
-			const cacheKey = dateStr.slice(0, 13);
-			const cached = cache.get(cacheKey);
-			if (cached != null) {
-				return cached;
-			}
-			const formatted = formatUTCDate(new Date(dateStr));
-			cache.set(cacheKey, formatted);
-			return formatted;
-		};
+	if (timezone == null) {
+		return (timestamp) => formatLocalDate(new Date(timestamp));
 	}
 
 	const formatter = createDateFormatter(timezone);
-	const cache = new Map<string, string>();
-	return (dateStr: string): string => {
-		const cacheKey = dateStr.slice(0, 13);
-		const cached = cache.get(cacheKey);
-		if (cached != null) {
-			return cached;
+	// Local midnight may fall within a UTC hour. Only reuse consecutive UTC minutes.
+	let previousMinute: string | undefined;
+	let previousDate = '';
+	return (timestamp) => {
+		const minute = timestamp.endsWith('Z') ? timestamp.slice(0, 16) : undefined;
+		if (minute == null || minute !== previousMinute) {
+			previousDate = formatter.format(new Date(timestamp));
+			previousMinute = minute;
 		}
-		const formatted = formatter.format(new Date(dateStr));
-		cache.set(cacheKey, formatted);
-		return formatted;
+		return previousDate;
 	};
 }
 
@@ -185,6 +166,14 @@ export function getDayNumber(day: WeekDay): DayOfWeek {
 }
 
 if (import.meta.vitest != null) {
+	it('splits a UTC hour at local midnight in fractional time zones', () => {
+		for (const timezone of ['Asia/Kolkata', 'Asia/Kathmandu']) {
+			const format = createCachedDateFormatter(timezone);
+			expect(format('2026-01-31T18:10:00.000Z')).toBe('2026-01-31');
+			expect(format('2026-01-31T18:40:00.000Z')).toBe('2026-02-01');
+		}
+	});
+
 	describe('formatDate', () => {
 		it('should format date string to YYYY-MM-DD format', () => {
 			const result = formatDate('2024-08-04T12:00:00Z');
