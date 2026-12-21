@@ -232,22 +232,25 @@ function hasAllColumns(columns: readonly string[], required: readonly string[]):
 	return required.every((column) => columns.includes(column));
 }
 
-function queryAll(db: SqliteDatabase, sql: string, ...params: unknown[]): unknown[] {
+function queryAll(db: SqliteDatabase, sql: string): unknown[] {
 	try {
-		return db.prepare(sql).all(...params);
+		return db.prepare(sql).all();
 	} catch (error) {
 		logger.debug('Failed to query OpenCode database:', error);
 		return [];
 	}
 }
 
-function* messageRows(prepare: () => SqliteStatement, range?: RowRange): Generator<unknown> {
+function* messageRows(
+	prepare: () => SqliteStatement,
+	args: unknown[] = [],
+	strict = false,
+): Generator<unknown> {
 	try {
 		const statement = prepare();
-		const args = range == null ? [] : [range.first, range.last];
 		yield* statement.iterate?.(...args) ?? statement.all(...args);
 	} catch (error) {
-		if (range != null) throw error;
+		if (strict) throw error;
 		logger.debug('Unable to read all OpenCode messages:', error);
 	}
 }
@@ -301,69 +304,66 @@ function loadForkCutoffs(
 	) {
 		return cutoffs;
 	}
-	const forks = queryAll(
+	const boundaries = queryAll(
 		db,
-		'SELECT id, fork_session_id, fork_boundary FROM session_v2 WHERE fork_session_id IS NOT NULL AND fork_boundary IS NOT NULL',
+		`
+		SELECT f.id, f.fork_session_id AS parent, f.fork_boundary, m.seq
+		FROM session_v2 AS f
+		JOIN session_message AS m ON m.session_id = f.fork_session_id
+			AND m.id = CASE WHEN json_valid(f.fork_boundary) THEN json_extract(f.fork_boundary, '$.messageID') END
+		WHERE f.fork_session_id IS NOT NULL AND f.fork_boundary IS NOT NULL
+	`,
 	);
-	for (const rawFork of forks) {
-		if (typeof rawFork !== 'object' || rawFork == null) {
-			continue;
-		}
-		const fork = rawFork as {
-			id?: unknown;
-			fork_session_id?: unknown;
-			fork_boundary?: unknown;
-		};
+	const before = new Map<string, { id: string; seq: number }[]>();
+	let upperBound = -Infinity;
+	for (const raw of boundaries) {
+		const { id, parent, fork_boundary, seq: value } = raw as Record<string, unknown>;
 		if (
-			typeof fork.id !== 'string' ||
-			typeof fork.fork_session_id !== 'string' ||
-			typeof fork.fork_boundary !== 'string' ||
-			fork.id === '' ||
-			fork.fork_session_id === ''
-		) {
+			typeof id !== 'string' ||
+			id === '' ||
+			typeof parent !== 'string' ||
+			parent === '' ||
+			typeof fork_boundary !== 'string'
+		)
 			continue;
+		const boundary = parseJsonObject(fork_boundary);
+		if (typeof boundary?.messageID !== 'string') continue;
+		const seq = readSqliteI64(value);
+		if (seq == null) continue;
+		if (boundary.type === 'through') {
+			cutoffs.set(id, seq);
+		} else if (boundary.type === 'before') {
+			const pending = before.get(parent) ?? [];
+			pending.push({ id, seq });
+			before.set(parent, pending);
+			upperBound = Math.max(upperBound, seq);
 		}
-		const boundary = parseJsonObject(fork.fork_boundary);
-		if (boundary == null) {
-			continue;
+	}
+	if (before.size === 0) return cutoffs;
+	for (const pending of before.values()) pending.sort((a, b) => a.seq - b.seq);
+
+	// Fork-local messages can occupy gaps in the parent sequence. Stop at the first strictly earlier parent row.
+	const rows = messageRows(
+		() =>
+			db.prepare(`
+			SELECT session_id, seq FROM session_message
+			WHERE session_id IN (SELECT value FROM json_each(?)) AND seq < ?
+			ORDER BY session_id DESC, seq DESC
+		`),
+		[JSON.stringify(Array.from(before.keys())), upperBound],
+	);
+	for (const raw of rows) {
+		const { session_id, seq: value } = raw as Record<string, unknown>;
+		if (typeof session_id !== 'string') continue;
+		const pending = before.get(session_id);
+		if (pending == null) continue;
+		const seq = readSqliteI64(value);
+		if (seq == null) continue;
+		while (pending.length > 0 && pending[pending.length - 1]!.seq > seq) {
+			cutoffs.set(pending.pop()!.id, seq);
 		}
-		const boundaryType = boundary.type;
-		const boundaryMessageId = boundary.messageID;
-		if (typeof boundaryType !== 'string' || typeof boundaryMessageId !== 'string') {
-			continue;
-		}
-		const parentRows = queryAll(
-			db,
-			'SELECT seq FROM session_message WHERE session_id = ? AND id = ? LIMIT 1',
-			fork.fork_session_id,
-			boundaryMessageId,
-		);
-		const parentRow = parentRows[0];
-		if (typeof parentRow !== 'object' || parentRow == null) {
-			continue;
-		}
-		const boundarySeq = readSqliteI64((parentRow as { seq?: unknown }).seq);
-		if (boundarySeq == null) {
-			continue;
-		}
-		if (boundaryType === 'through') {
-			cutoffs.set(fork.id, boundarySeq);
-		} else if (boundaryType === 'before') {
-			const maxRows = queryAll(
-				db,
-				'SELECT MAX(seq) AS max_seq FROM session_message WHERE session_id = ? AND seq < ?',
-				fork.fork_session_id,
-				boundarySeq,
-			);
-			const maxRow = maxRows[0];
-			if (typeof maxRow !== 'object' || maxRow == null) {
-				continue;
-			}
-			const lastSeq = readSqliteI64((maxRow as { max_seq?: unknown }).max_seq);
-			if (lastSeq != null) {
-				cutoffs.set(fork.id, lastSeq);
-			}
-		}
+		if (pending.length === 0) before.delete(session_id);
+		if (before.size === 0) break;
 	}
 	return cutoffs;
 }
@@ -399,7 +399,9 @@ function readSessionMessages(
 	range?: RowRange,
 ): SessionBatch {
 	const batch: SessionBatch = { messages: [], compactions: [] };
-	for (const rawRow of messageRows(prepare, range)) {
+	const rows =
+		range == null ? messageRows(prepare) : messageRows(prepare, [range.first, range.last], true);
+	for (const rawRow of rows) {
 		if (typeof rawRow !== 'object' || rawRow == null) {
 			continue;
 		}
@@ -774,6 +776,50 @@ if (!isMainThread && isOpenCodeWorkerData(workerData)) {
 }
 
 if (import.meta.vitest != null) {
+	it.skipIf(getSqliteDatabaseFactory() == null)(
+		'resolves sparse fork boundaries in a fixed number of queries',
+		() => {
+			withSqliteDatabase(':memory:', {}, (db) => {
+				db.exec(`
+					CREATE TABLE session_v2 (id TEXT, fork_session_id TEXT, fork_boundary TEXT);
+					CREATE TABLE session_message (session_id TEXT, id TEXT, seq INTEGER);
+					INSERT INTO session_message VALUES
+						('parent', 'boundary', 30), ('parent', 'earlier', 4),
+						('parent', 'tie', 30), ('other', 'boundary', 11), ('other', 'earlier', 6);
+					INSERT INTO session_v2 VALUES
+						('broken', 'parent', '{'),
+						('first', 'parent', '{"type":"before","messageID":"earlier"}'),
+						('missing', 'parent', '{"type":"through","messageID":"unknown"}'),
+						('other-child', 'other', '{"type":"before","messageID":"boundary"}'),
+						('inclusive', 'parent', '{"type":"through","messageID":"boundary"}');
+				`);
+				const insert = db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?)');
+				const prepare = vi.spyOn(db, 'prepare');
+				const expected = new Map([
+					['other-child', 6],
+					['inclusive', 30],
+				]);
+				const measure = (start: number, count: number) => {
+					for (let i = start; i < count; i++) {
+						insert.run(`child-${i}`, 'parent', '{"type":"before","messageID":"boundary"}');
+						expected.set(`child-${i}`, 4);
+					}
+					prepare.mockClear();
+					const result = loadForkCutoffs(
+						db,
+						['id', 'fork_session_id', 'fork_boundary'],
+						['id', 'session_id', 'seq'],
+					);
+					expect(result).toEqual(expected);
+					return prepare.mock.calls.length;
+				};
+				const small = measure(0, 5);
+				expect(measure(5, 200)).toBe(small);
+				expect(small).toBeLessThanOrEqual(2);
+			});
+		},
+	);
+
 	describe('loadOpenCodeMessages', () => {
 		afterEach(() => {
 			vi.unstubAllEnvs();
