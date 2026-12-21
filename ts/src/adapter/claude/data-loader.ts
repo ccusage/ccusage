@@ -3241,7 +3241,16 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 		}
 	>();
 
+	const since = options?.since?.replaceAll('-', '');
+	const until = options?.until?.replaceAll('-', '');
 	for (const entry of dedupeUsageEntries(allEntries)) {
+		const entryDate = formatUsageDate(entry.timestamp).replaceAll('-', '');
+		if (since != null && entryDate < since) {
+			continue;
+		}
+		if (until != null && entryDate > until) {
+			continue;
+		}
 		let group = groupedBySessions.get(entry.sessionKey);
 		if (group == null) {
 			group = {
@@ -3276,17 +3285,9 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 		versions: Array.from(group.versions).sort() as Version[],
 	}));
 
-	// Filter by date range if specified
-	const dateFiltered = filterByDateRange(
-		results,
-		(item) => item.lastActivity,
-		options?.since,
-		options?.until,
-	);
-
 	// Filter by project if specified
 	const sessionFiltered = filterByProject(
-		dateFiltered,
+		results,
 		(item) => item.projectPath,
 		options?.project,
 	);

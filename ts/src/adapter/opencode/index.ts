@@ -10,6 +10,7 @@ import type { OpenCodeUsageEntry } from './schema.ts';
 import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { compareStrings } from '@ccusage/internal/sort';
 import { createFixture } from 'fs-fixture';
+import { getDateStringWeek } from '../../date-utils.ts';
 import { logger } from '../../logger.ts';
 import {
 	addModelBreakdownUsage,
@@ -76,7 +77,9 @@ export async function loadOpenCodeRows(
 					? entry.sessionID
 					: kind === 'monthly'
 						? formatMonthKey(timestamp, options.timezone)
-						: date;
+						: kind === 'weekly'
+							? getDateStringWeek(date, 1)
+							: date;
 			let group = groups.get(period);
 			if (group == null) {
 				group = {
