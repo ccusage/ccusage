@@ -8,7 +8,6 @@ import type {
 	ReportKind,
 } from '../types.ts';
 import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
-import { compareStrings } from '@ccusage/internal/sort';
 import { logger } from '../../logger.ts';
 import {
 	addModelBreakdownUsage,
@@ -18,6 +17,7 @@ import {
 	isWithinRange,
 	normalizeDateFilter,
 	sortModelBreakdownsByCostDesc,
+	sortRows,
 } from '../shared.ts';
 import { createWeekFormatter } from '../../date-utils.ts';
 import { loadGrokUsageEntries } from './parser.ts';
@@ -133,12 +133,7 @@ export async function loadGrokRows(
 			}
 			return result;
 		});
-		if (kind === 'session') {
-			rows.sort((a, b) => b.totalCost - a.totalCost || compareStrings(a.period, b.period));
-		} else {
-			rows.sort((a, b) => compareStrings(a.period, b.period));
-		}
-		return rows;
+		return sortRows(rows, kind);
 	} finally {
 		pricingContext?.dispose();
 	}

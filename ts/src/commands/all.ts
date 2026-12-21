@@ -20,7 +20,7 @@ import {
 import { Result } from '@praha/byethrow';
 import { define } from 'gunshi';
 import { aggregateRowsByPeriod, detectAllAgents, loadAgentRows } from '../adapter/index.ts';
-import { createEmptyRow, getRowAgents } from '../adapter/shared.ts';
+import { createEmptyRow, getRowAgents, sortRows } from '../adapter/shared.ts';
 import { agentIds, agentLabels } from '../adapter/types.ts';
 import { loadConfig, mergeConfigWithArgs } from '../config-loader-tokens.ts';
 import { calculateReportTotals } from '../calculate-cost.ts';
@@ -132,12 +132,7 @@ async function loadAllRowsWithContext(
 		const week = kind === 'weekly' ? createWeekFormatter(options.startOfWeek) : undefined;
 		return aggregateRowsByPeriod(rows, (row) => week?.(row.period) ?? row.period, !options.json);
 	}
-	return rows.sort(
-		(a, b) =>
-			b.totalCost - a.totalCost ||
-			compareStrings(a.period, b.period) ||
-			compareStrings(a.agent, b.agent),
-	);
+	return sortRows(rows, kind);
 }
 
 async function loadAllRows(

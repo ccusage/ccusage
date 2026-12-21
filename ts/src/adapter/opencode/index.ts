@@ -5,7 +5,6 @@ import type {
 	AgentUsageRow,
 	ReportKind,
 } from '../types.ts';
-import { compareStrings } from '@ccusage/internal/sort';
 import { createFixture } from 'fs-fixture';
 import { createWeekFormatter } from '../../date-utils.ts';
 import { createMultiProviderPricingContext } from '../pricing.ts';
@@ -16,6 +15,7 @@ import {
 	isWithinRange,
 	normalizeDateFilter,
 	sortModelBreakdownsByCostDesc,
+	sortRows,
 } from '../shared.ts';
 import { loadOpenCodeMessages } from './loader.ts';
 import { detectOpenCodeSources, getOpenCodePaths } from './paths.ts';
@@ -118,12 +118,7 @@ export async function loadOpenCodeRows(
 			modelsUsed: models,
 			modelBreakdowns: sortModelBreakdownsByCostDesc(Array.from(modelBreakdowns.values())),
 		}));
-		if (kind === 'session') {
-			rows.sort((a, b) => b.totalCost - a.totalCost || compareStrings(a.period, b.period));
-		} else {
-			rows.sort((a, b) => compareStrings(a.period, b.period));
-		}
-		return rows;
+		return sortRows(rows, kind);
 	} finally {
 		prepared.dispose();
 	}

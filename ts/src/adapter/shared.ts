@@ -200,9 +200,12 @@ export function getRowAgents(row: AgentUsageRow): AgentId[] {
 	return row.agent === 'all' ? [] : [row.agent];
 }
 
-export function sortRows(rows: AgentUsageRow[]): AgentUsageRow[] {
+export function sortRows(rows: AgentUsageRow[], kind: ReportKind): AgentUsageRow[] {
 	return rows.sort(
-		(a, b) => compareStrings(a.period, b.period) || compareStrings(a.agent, b.agent),
+		(a, b) =>
+			(kind === 'session' ? b.totalCost - a.totalCost : 0) ||
+			compareStrings(a.period, b.period) ||
+			compareStrings(a.agent, b.agent),
 	);
 }
 
@@ -316,6 +319,7 @@ export type AgentLogLoaderConfig<Entry, Prepared = undefined> = {
 	disposePrepared?: (prepared: Prepared) => void;
 	getTimestamp: (entry: Entry) => string;
 	getSessionId: (entry: Entry) => string;
+	getSessionKey?: (entry: Entry) => string;
 	getModels: (entry: Entry) => Iterable<string>;
 	getUsage: (
 		entry: Entry,
@@ -366,7 +370,6 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 			string,
 			{
 				row: AgentUsageRow;
-				models: Set<string>;
 				modelBreakdowns: Map<string, AgentModelBreakdown>;
 				entries: Entry[];
 			}
@@ -385,14 +388,15 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 						: kind === 'monthly'
 							? date.slice(0, 7)
 							: date;
-				const group = groups.get(period) ?? {
-					row: createEmptyRow(period, config.agent),
-					models: new Set(),
-					modelBreakdowns: new Map<string, AgentModelBreakdown>(),
-					entries: [],
-				};
-				if (!groups.has(period)) {
-					groups.set(period, group);
+				const key = kind === 'session' ? (config.getSessionKey?.(entry) ?? period) : period;
+				let group = groups.get(key);
+				if (group == null) {
+					group = {
+						row: createEmptyRow(period, config.agent),
+						modelBreakdowns: new Map(),
+						entries: [],
+					};
+					groups.set(key, group);
 				}
 
 				const usage = await config.getUsage(entry, prepared as Prepared, options, context);
@@ -407,9 +411,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 						usage.cacheCreationTokens +
 						usage.cacheReadTokens;
 				group.row.totalCost += usage.totalCost;
-				const models = Array.from(config.getModels(entry));
-				addModels(group.models, models);
-				for (const model of models) {
+				for (const model of config.getModels(entry)) {
 					addModelBreakdownUsage(group.modelBreakdowns, model, {
 						inputTokens: usage.inputTokens,
 						outputTokens: usage.outputTokens,
@@ -423,24 +425,19 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 				group.entries.push(entry);
 			}
 
-			return Array.from(groups.values(), ({ row, models, modelBreakdowns, entries }) => ({
+			const rows = Array.from(groups.values(), ({ row, modelBreakdowns, entries }) => ({
 				...row,
-				modelsUsed: Array.from(models).sort(compareStrings),
+				modelsUsed: Array.from(modelBreakdowns.keys()),
 				modelBreakdowns: sortModelBreakdownsByCostDesc(Array.from(modelBreakdowns.values())),
 				metadata: config.getMetadata?.(entries, kind),
-			})).sort((a, b) => compareStrings(a.period, b.period));
+			}));
+			return sortRows(rows, kind);
 		} finally {
 			if (prepared !== undefined) {
 				config.disposePrepared?.(prepared as Prepared);
 			}
 		}
 	};
-}
-
-function addModels(target: Set<string>, models: Iterable<string>): void {
-	for (const model of models) {
-		target.add(model);
-	}
 }
 
 if (import.meta.vitest != null) {
