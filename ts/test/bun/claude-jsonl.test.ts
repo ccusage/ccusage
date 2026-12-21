@@ -15,6 +15,17 @@ const message = { id: 'msg', model: 'claude-sonnet-4-5', usage };
 const entry = { timestamp, sessionId: 's', message, requestId: 'req', costUSD: 0.00125 };
 const options = { offline: true, timezone: 'UTC', mode: 'display' } as const;
 
+function useWorkerCount(count: number) {
+	const previous = process.env.CCUSAGE_JSONL_WORKER_THREADS;
+	process.env.CCUSAGE_JSONL_WORKER_THREADS = String(count);
+	return {
+		[Symbol.dispose]() {
+			if (previous == null) delete process.env.CCUSAGE_JSONL_WORKER_THREADS;
+			else process.env.CCUSAGE_JSONL_WORKER_THREADS = previous;
+		},
+	};
+}
+
 void test('Claude reads spaced JSON, Unicode and scientific notation and rejects malformed fields', async () => {
 	const lines = [
 		JSON.stringify({ ...entry, cwd: '作業', message: { ...message, content: [{ text: 'é' }] } })
@@ -158,18 +169,12 @@ void test('Claude keeps replay links across repeated requests and session change
 	await using fixture = await createFixture({
 		projects: { p: { ...files, 'session.jsonl': lines.join('\n') } },
 	});
-	const previous = process.env.CCUSAGE_JSONL_WORKER_THREADS;
-	try {
-		for (const threads of [0, 3]) {
-			process.env.CCUSAGE_JSONL_WORKER_THREADS = String(threads);
-			const [row] = await loadDailyUsageData({ ...options, claudePath: fixture.path });
-			assert.equal(row?.inputTokens, 10);
-			assert.equal(row?.outputTokens, 2);
-			assert.equal(row?.totalCost, 0.11);
-		}
-	} finally {
-		if (previous == null) delete process.env.CCUSAGE_JSONL_WORKER_THREADS;
-		else process.env.CCUSAGE_JSONL_WORKER_THREADS = previous;
+	for (const threads of [0, 3]) {
+		using workers = useWorkerCount(threads);
+		const [row] = await loadDailyUsageData({ ...options, claudePath: fixture.path });
+		assert.equal(row?.inputTokens, 10);
+		assert.equal(row?.outputTokens, 2);
+		assert.equal(row?.totalCost, 0.11);
 	}
 });
 
@@ -205,6 +210,7 @@ void test('Claude joins response blocks across their own tool results and stops 
 	await using fixture = await createFixture({
 		projects: { p: { ...files, 's.jsonl': rows.join('\n') } },
 	});
+	using workers = useWorkerCount(2);
 	for (const singleThread of [true, false]) {
 		const config = { ...options, claudePath: fixture.path, singleThread };
 		for (const report of [await loadDailyUsageData(config), await loadSessionData(config)]) {
@@ -250,6 +256,7 @@ void test('Claude deduplicates each advisor separately from its requestless pare
 	await using fixture = await createFixture({
 		projects: { p: { ...files, 's.jsonl': lines.join('\n') } },
 	});
+	using workers = useWorkerCount(2);
 	for (const singleThread of [true, false]) {
 		const config = { ...options, claudePath: fixture.path, singleThread };
 		const [daily] = await loadDailyUsageData(config);
@@ -321,18 +328,12 @@ void test('Claude worker batches retain missing prices and replay order after a 
 		mode: 'calculate',
 		since: '20260601',
 	} as const;
-	const previous = process.env.CCUSAGE_JSONL_WORKER_THREADS;
-	try {
-		process.env.CCUSAGE_JSONL_WORKER_THREADS = '2';
-		const expected = await loadDailyUsageData({ ...config, singleThread: true });
-		assert.ok(expected[0]?.modelBreakdowns.some((model) => model.missingPricing));
-		assert.deepEqual(await loadDailyUsageData(config), expected);
-		assert.deepEqual(
-			await loadSessionData(config),
-			await loadSessionData({ ...config, singleThread: true }),
-		);
-	} finally {
-		if (previous == null) delete process.env.CCUSAGE_JSONL_WORKER_THREADS;
-		else process.env.CCUSAGE_JSONL_WORKER_THREADS = previous;
-	}
+	using workers = useWorkerCount(2);
+	const expected = await loadDailyUsageData({ ...config, singleThread: true });
+	assert.ok(expected[0]?.modelBreakdowns.some((model) => model.missingPricing));
+	assert.deepEqual(await loadDailyUsageData(config), expected);
+	assert.deepEqual(
+		await loadSessionData(config),
+		await loadSessionData({ ...config, singleThread: true }),
+	);
 });
