@@ -253,6 +253,7 @@ async function runAllReport(kind: ReportKind, options: AllOptions): Promise<void
 				outputTokens: row.outputTokens,
 				cacheCreationTokens: row.cacheCreationTokens,
 				cacheReadTokens: row.cacheReadTokens,
+				totalTokens: row.totalTokens,
 				totalCost: row.totalCost,
 				modelsUsed: row.agentBreakdowns == null ? row.modelsUsed : [],
 			}),
@@ -266,6 +267,7 @@ async function runAllReport(kind: ReportKind, options: AllOptions): Promise<void
 						outputTokens: breakdown.outputTokens,
 						cacheCreationTokens: breakdown.cacheCreationTokens,
 						cacheReadTokens: breakdown.cacheReadTokens,
+						totalTokens: breakdown.totalTokens,
 						totalCost: breakdown.totalCost,
 						modelsUsed: breakdown.modelsUsed,
 					}),
@@ -275,19 +277,7 @@ async function runAllReport(kind: ReportKind, options: AllOptions): Promise<void
 	}
 
 	addEmptySeparatorRow(table, 9);
-	table.push(
-		formatTotalsRow(
-			{
-				inputTokens: totals.inputTokens,
-				outputTokens: totals.outputTokens,
-				cacheCreationTokens: totals.cacheCreationTokens,
-				cacheReadTokens: totals.cacheReadTokens,
-				totalCost: totals.totalCost,
-			},
-			false,
-			true,
-		),
-	);
+	table.push(formatTotalsRow(totals, false, true));
 
 	const renderedTable = table.toString();
 	await writeStdoutLine(renderedTable);

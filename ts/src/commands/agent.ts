@@ -296,6 +296,7 @@ function renderStandardTable(
 				outputTokens: row.outputTokens,
 				cacheCreationTokens: row.cacheCreationTokens,
 				cacheReadTokens: row.cacheReadTokens,
+				totalTokens: row.totalTokens,
 				totalCost: row.totalCost,
 				modelsUsed: row.modelsUsed,
 			}),
@@ -380,6 +381,29 @@ export function createAgentCommand(agent: AgentId, kind: ReportKind, description
 
 if (import.meta.vitest != null) {
 	describe('agent command adapter rows', () => {
+		it('uses the reported Pi total in both the weekly row and the summary', () => {
+			const rows: AgentUsageRow[] = [
+				{
+					period: '2025-12-29',
+					agent: 'pi',
+					modelsUsed: ['gpt-5'],
+					inputTokens: 2,
+					outputTokens: 7,
+					cacheCreationTokens: 0,
+					cacheReadTokens: 0,
+					totalTokens: 27,
+					totalCost: 0,
+				},
+			];
+			vi.stubEnv('COLUMNS', '200');
+			try {
+				const table = renderStandardTable('weekly', rows, calculateAgentTotals('pi', rows), {});
+				expect(table.toString().match(/\b27\b/g)).toHaveLength(2);
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		});
+
 		it('builds daily JSON rows and totals from shared adapter rows', () => {
 			const payload = toAgentJsonPayload('opencode', 'daily', [
 				{

@@ -1,6 +1,7 @@
 import process from 'node:process';
 import * as pc from '@ccusage/internal/colors';
 import { regex } from 'arkregex';
+import { getTotalTokens } from '../token-utils.ts';
 import { getStringWidth } from './text-width.ts';
 
 /**
@@ -811,6 +812,7 @@ export type UsageData = {
 	outputTokens: number;
 	cacheCreationTokens: number;
 	cacheReadTokens: number;
+	totalTokens?: number;
 	totalCost: number;
 	modelsUsed?: string[];
 	agent?: string;
@@ -902,8 +904,7 @@ export function formatUsageDataRow(
 	data: UsageData,
 	lastActivity?: string,
 ): (string | number)[] {
-	const totalTokens =
-		data.inputTokens + data.outputTokens + data.cacheCreationTokens + data.cacheReadTokens;
+	const totalTokens = data.totalTokens ?? getTotalTokens(data);
 
 	const row: (string | number)[] = [
 		firstColumnValue,
@@ -938,8 +939,7 @@ export function formatTotalsRow(
 	includeLastActivity = false,
 	includeAgent = false,
 ): (string | number)[] {
-	const totalTokens =
-		totals.inputTokens + totals.outputTokens + totals.cacheCreationTokens + totals.cacheReadTokens;
+	const totalTokens = totals.totalTokens ?? getTotalTokens(totals);
 
 	const row: (string | number)[] = [
 		pc.yellow('Total'),
@@ -998,12 +998,14 @@ if (import.meta.vitest != null) {
 						outputTokens: 500_000,
 						cacheCreationTokens: 200_000,
 						cacheReadTokens: 300_000,
+						totalTokens: 2_010_000,
 						totalCost: 12_345.67,
 					}),
 				);
 
 				const output = table.toString();
 				expect(output).toContain('Total Tokens');
+				expect(output).toContain('2,010,000');
 				expect(output).toContain('$12345.67');
 				expect(output).not.toContain('Models');
 				expect(output).not.toContain('Input');
