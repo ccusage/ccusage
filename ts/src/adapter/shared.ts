@@ -271,17 +271,7 @@ export function mergeModelBreakdownLists(
 		if (item == null) {
 			continue;
 		}
-		addModelBreakdownUsage(merged, item.modelName, {
-			inputTokens: item.inputTokens,
-			outputTokens: item.outputTokens,
-			cacheCreationTokens: item.cacheCreationTokens,
-			cacheReadTokens: item.cacheReadTokens,
-			cost: item.cost,
-			cacheCreation1hTokens: item.cacheCreation1hTokens,
-			storedCost: item.storedCost,
-			missingPricing: item.missingPricing,
-			estimatedPricing: item.estimatedPricing,
-		});
+		addModelBreakdownUsage(merged, item.modelName, item);
 	}
 	return sortModelBreakdownsByCostDesc(Array.from(merged.values()));
 }
