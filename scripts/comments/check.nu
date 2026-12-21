@@ -272,9 +272,10 @@ def violations [
 
 export def scan-comments [files: list<string>, --include-fixtures]: nothing -> list<record> {
     let sources = $files | where {|file|
-        (($file | path type) == 'file' and ($include_fixtures or $file !~ $fixture_path)
-            and $file != 'pnpm-lock.yaml')
-            and not ($file | str starts-with 'ts/')
+        (($file | path type) == 'file'
+            and ($include_fixtures or $file !~ $fixture_path)
+            and $file != 'pnpm-lock.yaml'
+            and not ($file | str starts-with 'ts/'))
     } | each {|file| {file: $file, language: (language $file)} } | where language != ''
     let structural = $sources | where {|source|
         $source.language not-in ['nu' 'toml' 'just' 'clojure' 'config']

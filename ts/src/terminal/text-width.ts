@@ -189,7 +189,7 @@ if (import.meta.vitest != null) {
 			expect(getFallbackStringWidth('表')).toBe(2);
 			expect(getFallbackStringWidth('コンテキスト')).toBe(12);
 			expect(getFallbackStringWidth('á')).toBe(1);
-			expect(getFallbackStringWidth('🏳️‍🌈')).toBe(2);
+			expect(getFallbackStringWidth('🏳️\u200d🌈')).toBe(2);
 		});
 	});
 }
