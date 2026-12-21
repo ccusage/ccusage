@@ -1,9 +1,14 @@
-import type { GrokModelUsage, GrokUsageEntry, GrokWorkerData, GrokWorkerResponse } from './types.ts';
+import type {
+	GrokModelUsage,
+	GrokUsageEntry,
+	GrokWorkerData,
+	GrokWorkerResponse,
+} from './types.ts';
 import path from 'node:path';
 import process from 'node:process';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { readTextFile } from '@ccusage/internal/fs';
-import { processJSONLFileByMarkers } from '@ccusage/internal/jsonl';
+import { processJSONLValues } from '@ccusage/internal/jsonl-blocks';
 import { compareStrings } from '@ccusage/internal/sort';
 import {
 	collectIndexedFileWorkerResults,
@@ -15,7 +20,6 @@ import { Result } from '@praha/byethrow';
 import { logger } from '../../logger.ts';
 import { discoverGrokSessionFiles } from './paths.ts';
 
-const GROK_JSONL_MARKERS = ['"turn_completed"'];
 const COST_USD_TICKS_PER_USD = 1e10;
 
 type SessionMeta = {
@@ -39,7 +43,10 @@ function asNonEmptyString(value: unknown): string | undefined {
 }
 
 function lenientU64(value: unknown): number {
-	return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0
+	return typeof value === 'number' &&
+		Number.isFinite(value) &&
+		Number.isInteger(value) &&
+		value >= 0
 		? value
 		: 0;
 }
@@ -68,8 +75,7 @@ async function loadSessionMeta(updatesPath: string): Promise<SessionMeta> {
 	const sessionDirName = path.basename(sessionDirectory);
 	const projectDirName = path.basename(path.dirname(sessionDirectory));
 	let sessionId = sessionDirName === '' ? 'unknown' : sessionDirName;
-	let projectPath =
-		projectDirName === '' ? 'unknown' : decodeProjectPathSegment(projectDirName);
+	let projectPath = projectDirName === '' ? 'unknown' : decodeProjectPathSegment(projectDirName);
 	let defaultModel: string | undefined;
 
 	const summaryPath = path.join(sessionDirectory, 'summary.json');
@@ -177,110 +183,74 @@ async function parseGrokSessionFile(file: string): Promise<GrokUsageEntry[]> {
 
 	const result = await Result.try({
 		try: async () =>
-			processJSONLFileByMarkers(
-				file,
-				GROK_JSONL_MARKERS,
-				(line) => {
-					const parseResult = parseJsonRecord(line);
-					if (parseResult == null) {
-						return;
-					}
-					const params = asRecord(parseResult.params);
-					const update = asRecord(params?.update);
-					if (update?.sessionUpdate !== 'turn_completed') {
-						return;
-					}
-					const usage = asRecord(update.usage);
-					if (usage == null) {
-						return;
-					}
-					const rows = modelUsageRows(usage, meta.defaultModel);
-					if (rows == null || rows.length === 0) {
-						return;
-					}
+			processJSONLValues(file, '"turn_completed"', (value) => {
+				const parseResult = asRecord(value);
+				if (parseResult == null) {
+					return;
+				}
+				const params = asRecord(parseResult.params);
+				const update = asRecord(params?.update);
+				if (update?.sessionUpdate !== 'turn_completed') {
+					return;
+				}
+				const usage = asRecord(update.usage);
+				if (usage == null) {
+					return;
+				}
+				const rows = modelUsageRows(usage, meta.defaultModel);
+				if (rows == null || rows.length === 0) {
+					return;
+				}
 
-					const processed = rows
-						.map(([model, modelUsage]) => {
-							const cacheRead = Math.min(modelUsage.cacheReadTokens, modelUsage.inputTokens);
-							const uncached = modelUsage.inputTokens - cacheRead;
-							const cacheCreation = Math.min(modelUsage.cacheCreationTokens, uncached);
-							const uncachedInput = uncached - cacheCreation;
-							const totalTokens =
-								uncachedInput +
-								modelUsage.outputTokens +
-								cacheCreation +
-								cacheRead;
-							return {
-								model,
-								modelUsage,
-								uncachedInput,
-								cacheRead,
-								cacheCreation,
-								totalTokens,
-							};
-						})
-						.filter(
-							(row) => row.totalTokens + row.modelUsage.reasoningTokens > 0,
-						);
-					if (processed.length === 0) {
-						return;
-					}
+				const metaRecord = asRecord(params?._meta);
+				const timestampMs = resolveTimestampMs(parseResult.timestamp, metaRecord);
+				if (timestampMs == null) {
+					return;
+				}
+				const sessionId = asNonEmptyString(params?.sessionId) ?? meta.sessionId;
+				const eventId = asNonEmptyString(metaRecord?.eventId) ?? null;
+				const timestamp = new Date(timestampMs).toISOString();
 
-					const metaRecord = asRecord(params?._meta);
-					const timestampMs = resolveTimestampMs(parseResult.timestamp, metaRecord);
-					if (timestampMs == null) {
-						return;
+				for (const [model, modelUsage] of rows) {
+					const cacheRead = Math.min(modelUsage.cacheReadTokens, modelUsage.inputTokens);
+					const uncached = modelUsage.inputTokens - cacheRead;
+					const cacheCreation = Math.min(modelUsage.cacheCreationTokens, uncached);
+					const uncachedInput = uncached - cacheCreation;
+					const totalTokens = modelUsage.inputTokens + modelUsage.outputTokens;
+					if (totalTokens + modelUsage.reasoningTokens === 0) continue;
+					const dedupeKey =
+						eventId != null
+							? `event\0${eventId}\0${model}`
+							: `content\0${sessionId}\0${timestampMs}\0${model}\0${uncachedInput}\0${modelUsage.outputTokens}\0${cacheRead}\0${cacheCreation}\0${modelUsage.reasoningTokens}`;
+					if (seen.has(dedupeKey)) {
+						continue;
 					}
-					const sessionId = asNonEmptyString(params?.sessionId) ?? meta.sessionId;
-					const eventId = asNonEmptyString(metaRecord?.eventId) ?? null;
-					const timestamp = new Date(timestampMs).toISOString();
-
-					for (const row of processed) {
-						const dedupeKey =
-							eventId != null
-								? `event\0${eventId}\0${row.model}`
-								: `content\0${sessionId}\0${timestampMs}\0${row.model}\0${row.uncachedInput}\0${row.modelUsage.outputTokens}\0${row.cacheRead}\0${row.cacheCreation}\0${row.modelUsage.reasoningTokens}`;
-						if (seen.has(dedupeKey)) {
-							continue;
-						}
-						seen.add(dedupeKey);
-						const recordedCost =
-							row.modelUsage.costUsdTicks > 0
-								? row.modelUsage.costUsdTicks / COST_USD_TICKS_PER_USD
-								: null;
-						entries.push({
-							timestamp,
-							timestampMs,
-							sessionId,
-							projectPath: meta.projectPath,
-							model: row.model,
-							inputTokens: row.uncachedInput,
-							outputTokens: row.modelUsage.outputTokens,
-							cacheCreationTokens: row.cacheCreation,
-							cacheReadTokens: row.cacheRead,
-							totalTokens: row.totalTokens,
-							reasoningTokens: row.modelUsage.reasoningTokens,
-							recordedCost,
-							eventId,
-						});
-					}
-				},
-				{ callbackMode: 'sync' },
-			),
+					seen.add(dedupeKey);
+					const recordedCost =
+						modelUsage.costUsdTicks > 0 ? modelUsage.costUsdTicks / COST_USD_TICKS_PER_USD : null;
+					entries.push({
+						timestamp,
+						timestampMs,
+						sessionId,
+						projectPath: meta.projectPath,
+						model,
+						inputTokens: uncachedInput,
+						outputTokens: modelUsage.outputTokens,
+						cacheCreationTokens: cacheCreation,
+						cacheReadTokens: cacheRead,
+						totalTokens,
+						reasoningTokens: modelUsage.reasoningTokens,
+						recordedCost,
+						eventId,
+					});
+				}
+			}),
 		catch: (error) => error,
 	});
 	if (Result.isFailure(result)) {
 		logger.debug('Failed to read Grok session file', file, result.error);
 	}
 	return entries;
-}
-
-function parseJsonRecord(line: string): Record<string, unknown> | null {
-	try {
-		return asRecord(JSON.parse(line) as unknown);
-	} catch {
-		return null;
-	}
 }
 
 function getGrokWorkerThreadCount(fileCount: number): number {

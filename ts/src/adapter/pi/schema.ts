@@ -37,7 +37,7 @@ export type PiUsageEntry = {
 	outputTokens: number;
 	cacheCreationTokens: number;
 	cacheReadTokens: number;
-	cost: number;
+	cost: number | undefined;
 	project: string;
 	sessionId: string;
 	tokenTotal: number;
@@ -76,7 +76,7 @@ export function transformPiAgentUsage(data: PiAgentMessage): {
 	outputTokens: number;
 	cacheCreationTokens: number;
 	cacheReadTokens: number;
-	cost: number;
+	cost: number | undefined;
 	tokenTotal: number;
 } | null {
 	if (!isPiAgentUsageEntry(data)) {
@@ -90,12 +90,12 @@ export function transformPiAgentUsage(data: PiAgentMessage): {
 		usage.totalTokens ?? usage.input + usage.output + cacheReadTokens + cacheCreationTokens;
 
 	return {
-		model: data.message.model == null ? undefined : `[pi] ${data.message.model}`,
+		model: data.message.model,
 		inputTokens: usage.input,
 		outputTokens: usage.output,
 		cacheCreationTokens,
 		cacheReadTokens,
-		cost: usage.cost?.total ?? 0,
+		cost: usage.cost?.total,
 		tokenTotal,
 	};
 }

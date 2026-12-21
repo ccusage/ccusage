@@ -3,7 +3,7 @@ import type { PiUsageEntry } from './schema.ts';
 import process from 'node:process';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { collectFilesRecursive } from '@ccusage/internal/fs';
-import { processJSONLFileByMarkers } from '@ccusage/internal/jsonl';
+import { processJSONLValues } from '@ccusage/internal/jsonl-blocks';
 import {
 	collectIndexedFileWorkerResults,
 	getDefaultWorkerThreadCount,
@@ -21,16 +21,9 @@ import {
 	transformPiAgentUsage,
 } from './schema.ts';
 
-const PI_AGENT_JSONL_MARKERS = ['"usage"'];
-
 type PiWorkerData = IndexedWorkerData<'ccusage:pi-usage-worker', string>;
 
 type PiWorkerResponse = IndexedWorkerResultsMessage<PiUsageEntry[]>;
-
-const parseJsonLine = Result.fn({
-	try: (line: string): unknown => JSON.parse(line) as unknown,
-	catch: (error) => error,
-});
 
 async function globPiAgentFiles(paths: string[]): Promise<string[]> {
 	const allFiles: string[] = [];
@@ -57,17 +50,8 @@ async function parsePiAgentFile(file: string): Promise<PiUsageEntry[]> {
 	const entries: PiUsageEntry[] = [];
 	const result = await Result.try({
 		try: async () =>
-			processJSONLFileByMarkers(file, PI_AGENT_JSONL_MARKERS, (line) => {
-				if (!line.includes('"message"')) {
-					return;
-				}
-
-				const parseResult = parseJsonLine(line);
-				if (Result.isFailure(parseResult)) {
-					return;
-				}
-
-				const messageResult = v.safeParse(piAgentMessageSchema, parseResult.value);
+			processJSONLValues(file, '"usage"', (value) => {
+				const messageResult = v.safeParse(piAgentMessageSchema, value);
 				if (!messageResult.success) {
 					return;
 				}
@@ -216,7 +200,7 @@ if (import.meta.vitest != null) {
 			await expect(loadPiUsageEntries(fixture.getPath('sessions'))).resolves.toEqual([
 				{
 					timestamp: '2026-04-22T01:02:04.000Z',
-					model: '[pi] gpt-5.4',
+					model: 'gpt-5.4',
 					inputTokens: 100,
 					outputTokens: 50,
 					cacheCreationTokens: 20,

@@ -79,6 +79,7 @@ export const allArgs = {
 		default: false,
 	},
 	config: sharedArgs.config,
+	mode: sharedArgs.mode,
 } as const satisfies Args;
 
 function mergeAllOptions(
@@ -115,9 +116,14 @@ async function loadAllRowsWithContext(
 ): Promise<AllRow[]> {
 	const rows = (
 		await Promise.all(
-			agents.map(async (agent) => {
+			agents.toSorted(compareStrings).map(async (agent) => {
 				const agentOptions = options.agentOptions?.[agent] ?? options;
-				return loadAgentRows(agent, kind, agentOptions, context);
+				// Leave cores for the other readers when several adapters run together.
+				const loadOptions =
+					agent === 'claude' && agents.length > 1
+						? { ...agentOptions, maxWorkers: 8 }
+						: agentOptions;
+				return loadAgentRows(agent, kind, loadOptions, context);
 			}),
 		)
 	).flat();
@@ -128,7 +134,10 @@ async function loadAllRowsWithContext(
 		return aggregateRowsByPeriod(rows, (row) => row.period);
 	}
 	return rows.sort(
-		(a, b) => compareStrings(a.period, b.period) || compareStrings(a.agent, b.agent),
+		(a, b) =>
+			b.totalCost - a.totalCost ||
+			compareStrings(a.period, b.period) ||
+			compareStrings(a.agent, b.agent),
 	);
 }
 
@@ -177,7 +186,16 @@ function formatDetectedAgentLabels(rows: AllRow[]): string {
 }
 
 function toJsonRows(rows: AllRow[]): AllRow[] {
-	return rows.map(({ agentBreakdowns: _agentBreakdowns, ...row }) => row);
+	return rows.map(({ agentBreakdowns: _agentBreakdowns, metadata, ...row }) => {
+		if (metadata == null) {
+			return row;
+		}
+		const { firstActivity: _first, projectPath: _path, ...shared } = metadata;
+		if (row.agent === 'pi' && metadata.projectPath != null) {
+			return { ...row, metadata: { ...shared, projectPath: metadata.projectPath } };
+		}
+		return { ...row, metadata: shared };
+	});
 }
 
 async function runAllReport(kind: ReportKind, options: AllOptions): Promise<void> {

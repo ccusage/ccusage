@@ -222,7 +222,7 @@ export function toAgentJsonPayload(
 							modelBreakdowns: row.modelBreakdowns ?? [],
 						};
 			if (kind === 'session') {
-				if (row.metadata?.lastActivity != null) {
+				if (agent !== 'opencode' && row.metadata?.lastActivity != null) {
 					jsonRow.lastActivity = row.metadata.lastActivity;
 				}
 				if (row.metadata?.projectPath != null) {
@@ -244,7 +244,7 @@ async function loadRows(
 	options: AdapterOptions,
 	progress?: UsageLoadProgress,
 ): Promise<AgentUsageRow[]> {
-	if (options.offline === true || agent === 'pi') {
+	if (options.offline === true) {
 		return loadAgentRows(agent, kind, options, { progress });
 	}
 
@@ -490,6 +490,7 @@ if (import.meta.vitest != null) {
 						totalTokens: 100,
 						totalCost: 1.25,
 						modelsUsed: ['sonnet-4'],
+						modelBreakdowns: [],
 					},
 				],
 				totals: {
@@ -531,6 +532,7 @@ if (import.meta.vitest != null) {
 						credits: 2.5,
 						totalCost: 1.25,
 						modelsUsed: ['opus-4'],
+						modelBreakdowns: [],
 					},
 				],
 				totals: {

@@ -39,12 +39,12 @@ export const loadAmpRows = defineAgentLogLoader<AmpUsageEvent, AgentPricingConte
 	getTimestamp: (entry) => entry.timestamp,
 	getSessionId: (entry) => entry.threadId,
 	getModels: (entry) => [entry.model],
-	getUsage: async (entry, prepared) => ({
+	getUsage: async (entry, prepared, options) => ({
 		inputTokens: entry.inputTokens,
 		outputTokens: entry.outputTokens,
 		cacheCreationTokens: entry.cacheCreationInputTokens,
 		cacheReadTokens: entry.cacheReadInputTokens,
-		totalCost: await calculateAmpCost(prepared.fetcher, entry),
+		totalCost: options.mode === 'display' ? 0 : await calculateAmpCost(prepared.fetcher, entry),
 	}),
 	getMetadata: (entries) => ({
 		credits: entries.reduce((total, entry) => total + entry.credits, 0),

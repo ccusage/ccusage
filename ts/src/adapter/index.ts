@@ -28,20 +28,18 @@ function addModels(target: Set<string>, models: Iterable<string>): void {
 	}
 }
 
-export function resolveAllAgents(options: AdapterOptions): AgentId[] {
-	void options;
+export function resolveAllAgents(_options: AdapterOptions): AgentId[] {
 	return [...agentIds];
 }
 
 export async function detectAllAgents(options: AdapterOptions): Promise<AgentId[]> {
-	void options;
 	const [claude, codex, opencode, amp, pi, grok] = resolveDetectedAgents(
 		await Promise.allSettled([
 			detectClaude(),
 			detectCodex(),
 			detectOpenCode(),
 			detectAmp(),
-			detectPi(),
+			detectPi(options.piPath),
 			detectGrok(),
 		]),
 	);
@@ -67,9 +65,7 @@ export async function detectAllAgents(options: AdapterOptions): Promise<AgentId[
 	return detected;
 }
 
-function resolveDetectedAgents(
-	results: Array<PromiseSettledResult<boolean>>,
-): boolean[] {
+function resolveDetectedAgents(results: Array<PromiseSettledResult<boolean>>): boolean[] {
 	return results.map((result) => (result.status === 'fulfilled' ? result.value : false));
 }
 
@@ -171,7 +167,7 @@ async function loadAgentRowsWithoutProgress(
 		case 'amp':
 			return loadAmpRows(kind, options, context);
 		case 'pi':
-			return loadPiRows(kind, options);
+			return loadPiRows(kind, options, context);
 		case 'grok':
 			return loadGrokRows(kind, options, context);
 	}
