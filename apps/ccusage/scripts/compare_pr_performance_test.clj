@@ -128,14 +128,17 @@
 
 (deftest fork-timings-reject-skipped-work
   (doseq [[field message] [[:totalTokens #"PR / 200 forks, through expected 956800 tokens"]
-                           [:inputTokens #"PR produced different OpenCode reports for 200 forks"]]]
+                           [:inputTokens #"PR produced different OpenCode reports.*200 forks, before = 200 forks, indexed vs 200 forks, through"]]]
     (with-redefs [benchmark/measure-command (fn [& _] (throw (ex-info "already timing" {})))
                   system/run-checked (fn [argv _ label]
                                        (let [response (cond-> (fork-response argv)
                                                         (= label "PR / 200 forks, through") (assoc-in [:totals field] 0))]
                                          {:out (cheshire.core/generate-string response)}))]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo message
-                            (apply main/-main (into required-args ["--opencode-forks-fixture-dir" "forks"])))))))
+      (let [error (is (thrown-with-msg? clojure.lang.ExceptionInfo message
+                                         (apply main/-main (into required-args ["--opencode-forks-fixture-dir" "forks"]))))]
+        (when (= field :totalTokens)
+          (is (= :through-200 (:fixture (ex-data error))))
+          (is (= "200 forks, through" (:fixture-label (ex-data error)))))))))
 
 (deftest opencode-fork-comparisons
   (let [calls (atom [])

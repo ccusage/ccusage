@@ -8,22 +8,25 @@
 (defn command-args [command] (remove str/blank? (str/split command #" ")))
 (defn command-argv [bin command] (vec (concat [bin] (command-args command) ["--offline" "--json"])))
 
-(defn- fork-report [{:keys [bin label]} {:keys [forks env] fixture :label}]
+(defn- fork-report [{:keys [bin label]} {:keys [fixture forks env] shape-label :label}]
   (let [argv (data/benchmark-argv env (command-argv bin "opencode daily"))
-        title (str label " / " fixture)
+        title (str label " / " shape-label)
         report (json/parse-string (:out (system/run-checked argv {} title)) true)
         expected (* 16 (- 60000 forks))
         actual (get-in report [:totals :totalTokens])]
     (when-not (= actual expected)
       (data/fail! (str title " expected " expected " tokens, received " (pr-str actual))
-                  {:kind :unexpected-fork-total :fixture fixture}))
+                  {:kind :unexpected-fork-total :fixture fixture :fixture-label shape-label}))
     report))
 
 (defn verify-fork-reports! [variants shapes]
   (doseq [variant variants
-          [n cases] (group-by :forks (filter :forks shapes))]
-    (when-not (apply = (mapv #(fork-report variant %) cases))
-      (data/fail! (str (:label variant) " produced different OpenCode reports for " n " forks")
+          [n cases] (group-by :forks (filter :forks shapes))
+          :let [groups (vals (group-by #(fork-report variant %) cases))]
+          :when (next groups)]
+    (let [labels (for [group groups] (str/join " = " (sort (map :label group))))]
+      (data/fail! (str (:label variant) " produced different OpenCode reports for "
+                       (str/join " vs " (sort labels)))
                   {:kind :inconsistent-fork-reports :forks n}))))
 
 ;; NOTE(2026-11-21, #2449): Under hyperfine 2.0, ccusage's parallel OpenCode reads spent 1.6x the wall time and 1.6-3x the kernel time they do under /usr/bin/time, with or without hardware counters. Time each run with the shell's own `time`, and use hyperfine only for instruction counts.
