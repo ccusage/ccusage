@@ -338,28 +338,33 @@ fn a_worker_does_not_read_the_payload_of_an_ignored_message() {
 }
 
 #[test]
-fn a_later_worker_failing_to_prepare_reports_the_committed_prefix() {
-    let fixture = database("WAL", "");
-    let path = fixture.path("opencode.db");
-    let opened = AtomicUsize::new(0);
-    let open = || {
-        if opened.fetch_add(1, Ordering::Relaxed) == 3 {
-            let db = sqlite::open(&path).unwrap();
-            db.execute("CREATE TEMP TABLE session_message (id TEXT)")
-                .unwrap();
-            return Ok(db);
-        }
-        open_read_only(&path)
-    };
-    let (rows, entries, warnings) = load(&path, Some(&open));
-    assert_eq!(rows.unwrap().0 as usize, super::BATCH_ROWS);
-    assert!(!entries.is_empty());
-    assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.contains("earlier rows were kept")),
-        "{warnings:?}"
-    );
+fn a_reader_setup_error_only_reports_rows_kept_after_an_earlier_batch() {
+    for (lane, expected_rows) in [(0, 0), (1, super::BATCH_ROWS)] {
+        let fixture = database("WAL", "");
+        let path = fixture.path("opencode.db");
+        let opened = AtomicUsize::new(0);
+        let open = || {
+            if opened.fetch_add(1, Ordering::Relaxed) == 2 + lane {
+                let db = sqlite::open(&path).unwrap();
+                db.execute("CREATE TEMP TABLE session_message (id TEXT)")
+                    .unwrap();
+                return Ok(db);
+            }
+            open_read_only(&path)
+        };
+        let (rows, entries, warnings) = load(&path, Some(&open));
+        assert_eq!(rows.unwrap().0 as usize, expected_rows);
+        assert_eq!(entries.is_empty(), expected_rows == 0);
+        let expected = if expected_rows == 0 {
+            "database schema is not supported"
+        } else {
+            "earlier rows were kept"
+        };
+        assert!(
+            warnings.iter().any(|warning| warning.contains(expected)),
+            "{warnings:?}"
+        );
+    }
 }
 
 #[test]

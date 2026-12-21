@@ -204,8 +204,13 @@ fn load_rows_in_parallel(
             };
             let (assign, jobs) = sync_channel(1);
             let (send, results) = sync_channel(1);
+            let setup_failure = if pending.is_empty() {
+                sqlite_setup_failure
+            } else {
+                sqlite_rows_failure
+            };
             spawn_scoped_worker(scope, move || {
-                let mut reader = RangeReader::new(&db, schema, window);
+                let mut reader = RangeReader::new(&db, schema, window).map_err(setup_failure);
                 for range in jobs {
                     let batch = match &mut reader {
                         Ok(reader) => reader.read(range, fork_copies, context),
@@ -347,13 +352,10 @@ impl<'db> RangeReader<'db> {
         db: &'db sqlite::Connection,
         schema: &TableSchema,
         window: DateWindow,
-    ) -> Result<Self, UnitError> {
-        let rows = prepare_session_message_query(db, schema, window, Query::Range)
-            .map_err(sqlite_rows_failure)?;
+    ) -> sqlite::Result<Self> {
+        let rows = prepare_session_message_query(db, schema, window, Query::Range)?;
         // NOTE(2026-12-21): SQLite reads overflow pages before returning the selected columns. Defer the payload lookup to avoid reading ignored messages and copied history.
-        let payload = db
-            .prepare("SELECT data FROM session_message WHERE rowid = ?1")
-            .map_err(sqlite_rows_failure)?;
+        let payload = db.prepare("SELECT data FROM session_message WHERE rowid = ?1")?;
         Ok(Self { rows, payload })
     }
 
