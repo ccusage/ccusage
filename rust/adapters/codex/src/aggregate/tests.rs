@@ -1539,6 +1539,47 @@ fn fork_token_count_line(timestamp: &str, last: u64, total: u64) -> String {
 }
 
 #[test]
+fn uses_the_parent_usage_already_counted_when_a_rollout_moves_during_discovery() {
+    ccusage_test_support::install_pricing_snapshots();
+    let parent = [
+        session_meta_line("2026-05-12T08:00:00Z", "parent", None),
+        fork_token_count_line("2026-05-12T08:01:00Z", 1_000, 1_000),
+    ]
+    .join("\n");
+    let child = [
+        session_meta_line("2026-05-12T08:03:00Z", "child", Some("parent")),
+        fork_token_count_line("2026-05-12T08:03:00Z", 1_000, 1_000),
+        fork_token_count_line("2026-05-12T08:04:00Z", 100, 1_100),
+    ]
+    .join("\n");
+    let fixture = fs_fixture!({
+        "parent.jsonl": parent,
+        "child.jsonl": child,
+    });
+    let diagnostics = Diagnostics::new("codex");
+    let (groups, _) = aggregate_discovered(
+        &[&directory_source(fixture.root())],
+        &SharedArgs {
+            single_thread: true,
+            ..SharedArgs::default()
+        },
+        AgentReportKind::Session,
+        WeekDay::Monday,
+        None,
+        &diagnostics,
+        &mut |emit| {
+            emit(0, fixture.path("parent.jsonl"));
+            std::fs::rename(fixture.path("parent.jsonl"), fixture.path("moved.jsonl")).unwrap();
+            emit(0, fixture.path("child.jsonl"));
+        },
+    )
+    .unwrap();
+    assert_eq!(groups["parent"].input_tokens, 1_000);
+    assert_eq!(groups["child"].input_tokens, 100);
+    assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::Unreadable), 0);
+}
+
+#[test]
 fn skips_replayed_history_of_forks_read_during_the_pass() {
     ccusage_test_support::install_pricing_snapshots();
     let parent = [
