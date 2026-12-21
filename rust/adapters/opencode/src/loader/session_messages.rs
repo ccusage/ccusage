@@ -109,7 +109,7 @@ pub(super) fn load_session_message_rows(
 }
 
 const BYTES_PER_WORKER: u64 = 16 << 20;
-const MAX_WORKERS: usize = 8;
+const MAX_WORKERS: usize = 6;
 
 fn parallel_workers(context: &DatabaseLoadContext<'_>) -> usize {
     let bytes = std::fs::metadata(context.db_path).map_or(0, |metadata| metadata.len());
@@ -164,7 +164,7 @@ fn load_rows_in_order(
     Some((rows, entries))
 }
 
-const BATCH_ROWS: usize = 256;
+const BATCH_ROWS: usize = 512;
 
 fn load_rows_in_parallel(
     schema: &TableSchema,
@@ -180,107 +180,108 @@ fn load_rows_in_parallel(
         return None;
     }
     let (scan, lanes) = pin_snapshots(context.db_path, workers, open)?;
-    let mut seek = prepare_session_message_query(&scan, schema, window, Query::Boundary).ok()?;
+    let ranges = rowid_ranges(&scan)?;
     let mut part_links = PartLinks::new(&scan);
     let diagnostics = context.diagnostics.for_table(schema.table.name());
     let (mut rows, mut entries) = (0_u32, 0_u32);
-    let mut lower = Some(i64::MIN);
-    let mut failure = None;
-    let mut next_range = |filled: usize| {
-        let start = lower.take()?;
-        let mut range = None;
-        match scan_range(&mut seek, start, filled, &mut range) {
-            Ok(()) => lower = range.and_then(|(_, last)| last.checked_add(1)),
-            Err(error) => failure = Some(sqlite_rows_failure(error)),
-        }
-        range
-    };
-
     let result = thread::scope(|scope| {
-        let mut pending = VecDeque::with_capacity(lanes.len());
-        for db in lanes {
-            let Some(range) = next_range(BATCH_ROWS) else {
-                break;
-            };
-            let (assign, jobs) = sync_channel(1);
+        let width = lanes.len();
+        let mut pending = VecDeque::with_capacity(width);
+        for (lane, db) in lanes.into_iter().take(ranges.len()).enumerate() {
+            let jobs = ranges.iter().copied().skip(lane).step_by(width);
             let (send, results) = sync_channel(1);
-            let setup_failure = if pending.is_empty() {
-                sqlite_setup_failure
-            } else {
-                sqlite_rows_failure
-            };
             spawn_scoped_worker(scope, move || {
-                let mut reader = RangeReader::new(&db, schema, window).map_err(setup_failure);
-                for range in jobs {
-                    let batch = match &mut reader {
-                        Ok(reader) => reader.read(range, fork_copies, context),
-                        Err(error) => vec![Err(error.clone())],
+                let mut reader =
+                    match RangeReader::new(&db, schema, window, !fork_copies.is_empty()) {
+                        Ok(reader) => reader,
+                        Err(error) => {
+                            let _ = send.send(Err(error));
+                            return;
+                        }
                     };
-                    if send.send(batch).is_err() {
-                        break;
+                for range in jobs {
+                    if let Err(error) = reader.start(range) {
+                        let _ = send.send(Err(error));
+                        return;
+                    }
+                    loop {
+                        let batch = reader.read(fork_copies, context);
+                        let end =
+                            batch.len() < BATCH_ROWS || batch.last().is_some_and(Result::is_err);
+                        if send.send(Ok((batch, end))).is_err() {
+                            return;
+                        }
+                        if end {
+                            break;
+                        }
                     }
                 }
             });
-            assign.send(range).expect("worker awaits its first range");
-            pending.push_back((assign, results));
+            pending.push_back(results);
         }
 
         // NOTE(2026-12-21): A later worker can finish before an earlier one fails. Apply batches in order to keep the same rows and diagnostics as the serial scan.
-        while let Some((assign, results)) = pending.pop_front() {
-            let batch = results.recv().expect("worker returns one batch per range");
-            if let Some(next) = next_range(batch.len()) {
-                assign.send(next).expect("worker awaits another range");
-                pending.push_back((assign, results));
-            }
-            for result in batch {
-                let (id, outcome) = result?;
-                rows = rows.saturating_add(1);
-                apply_outcome(
-                    outcome,
-                    rows,
-                    &|| diagnostics.for_row(id.as_deref()),
-                    context,
-                    collector,
-                    &mut part_links,
-                    &mut entries,
-                );
+        while let Some(results) = pending.pop_front() {
+            while let Ok(received) = results.recv() {
+                let (batch, end) = received.map_err(if rows == 0 {
+                    sqlite_setup_failure
+                } else {
+                    sqlite_rows_failure
+                })?;
+                for result in batch {
+                    let (id, outcome) = result?;
+                    rows = rows.saturating_add(1);
+                    apply_outcome(
+                        outcome,
+                        rows,
+                        &|| diagnostics.for_row(id.as_deref()),
+                        context,
+                        collector,
+                        &mut part_links,
+                        &mut entries,
+                    );
+                }
+                if end {
+                    pending.push_back(results);
+                    break;
+                }
             }
         }
         Ok(())
     });
-    if let Some(error) = result.err().or(failure) {
+    if let Err(error) = result {
         record_rows_failure(error, context, schema.table);
     }
     Some((rows, entries))
 }
 
-fn scan_range(
-    seek: &mut sqlite::Statement<'_>,
-    start: i64,
-    filled: usize,
-    range: &mut Option<(i64, i64)>,
-) -> sqlite::Result<()> {
-    seek.reset()?;
-    seek.bind((3, start))?;
-    if seek.next()? == sqlite::State::Done {
-        return Ok(());
-    }
-    let first = seek.read::<i64, _>(0)?;
-    if filled >= BATCH_ROWS / 2 {
-        let span = i64::try_from(BATCH_ROWS - 1).expect("batch fits in a rowid");
-        *range = Some((first, first.saturating_add(span)));
-        return Ok(());
-    }
+// NOTE(2026-12-21): A fixed number of ranges bounds SQLite statement executions as histories grow. Keep the handoff batches smaller than a large range to bound queued entries per worker.
+const MAX_RANGES: u64 = 256;
+const MIN_SPAN: u64 = 32;
 
-    // NOTE(2026-12-21): OFFSET discards the entire lookahead if a page is damaged. Track the last readable rowid to preserve the partial batch.
-    *range = Some((first, first));
-    for _ in 1..BATCH_ROWS {
-        if seek.next()? == sqlite::State::Done {
-            break;
-        }
-        *range = Some((first, seek.read(0)?));
+fn rowid_ranges(connection: &sqlite::Connection) -> Option<Vec<(i64, i64)>> {
+    let mut limits = connection
+        .prepare(
+            "SELECT (SELECT rowid FROM session_message NOT INDEXED ORDER BY rowid LIMIT 1), \
+                (SELECT rowid FROM session_message NOT INDEXED ORDER BY rowid DESC LIMIT 1)",
+        )
+        .ok()?;
+    limits.next().ok()?;
+    let Some(mut first) = limits.read::<Option<i64>, _>(0).ok()? else {
+        return Some(Vec::new());
+    };
+    let last = limits.read::<i64, _>(1).ok()?;
+    let distance = first.abs_diff(last);
+    let mut remaining = (distance / MIN_SPAN + 1).min(MAX_RANGES);
+    let mut ranges = Vec::with_capacity(remaining as usize);
+    while remaining > 1 {
+        let end = first.saturating_add_unsigned(first.abs_diff(last) / remaining);
+        ranges.push((first, end));
+        first = end + 1;
+        remaining -= 1;
     }
-    Ok(())
+    ranges.push((first, last));
+    Some(ranges)
 }
 
 type OpenConnection<'a> =
@@ -344,7 +345,7 @@ type ScannedRow = std::result::Result<(Option<String>, RowOutcome), UnitError>;
 
 struct RangeReader<'db> {
     rows: sqlite::Statement<'db>,
-    payload: sqlite::Statement<'db>,
+    payload: Option<sqlite::Statement<'db>>,
 }
 
 impl<'db> RangeReader<'db> {
@@ -352,69 +353,125 @@ impl<'db> RangeReader<'db> {
         db: &'db sqlite::Connection,
         schema: &TableSchema,
         window: DateWindow,
+        has_forks: bool,
     ) -> sqlite::Result<Self> {
-        let rows = prepare_session_message_query(db, schema, window, Query::Range)?;
-        // NOTE(2026-12-21): SQLite reads overflow pages before returning the selected columns. Defer the payload lookup to avoid reading ignored messages and copied history.
-        let payload = db.prepare("SELECT data FROM session_message WHERE rowid = ?1")?;
+        let query = if has_forks {
+            Query::Deferred
+        } else {
+            Query::Range
+        };
+        let rows = prepare_session_message_query(db, schema, window, query)?;
+        // NOTE(2026-12-21): SQLite reads overflow pages before returning a row. In a forked history the Rust cutoff check must be able to skip even a damaged copied payload.
+        let payload = has_forks
+            .then(|| {
+                let ids = std::iter::repeat_n("?", BATCH_ROWS)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                db.prepare(format!(
+                    "SELECT id, data FROM session_message WHERE rowid IN ({ids}) ORDER BY rowid"
+                ))
+            })
+            .transpose()?;
         Ok(Self { rows, payload })
+    }
+
+    fn start(&mut self, (first, last): (i64, i64)) -> sqlite::Result<()> {
+        self.rows.reset()?;
+        self.rows.bind((3, first))?;
+        self.rows.bind((4, last))
     }
 
     fn read(
         &mut self,
-        (first, last): (i64, i64),
         fork_copies: &HashMap<String, i64>,
         context: &DatabaseLoadContext<'_>,
     ) -> Vec<ScannedRow> {
-        let bound = self
-            .rows
-            .reset()
-            .and_then(|()| self.rows.bind((3, first)))
-            .and_then(|()| self.rows.bind((4, last)));
-        if let Err(error) = bound {
-            return vec![Err(sqlite_rows_failure(error))];
-        }
         let mut batch = Vec::with_capacity(BATCH_ROWS);
-        loop {
-            match self.next(fork_copies, context) {
-                Ok(Some(record)) => batch.push(Ok(record)),
-                Ok(None) => break,
+        let mut pending = Vec::new();
+        while batch.len() < BATCH_ROWS {
+            match self.rows.next() {
+                Ok(sqlite::State::Done) => break,
                 Err(error) => {
                     batch.push(Err(sqlite_rows_failure(error)));
                     break;
                 }
+                Ok(sqlite::State::Row) => {}
             }
+            let outcome = match SessionMessageMeta::read(&self.rows) {
+                Ok(Some(meta)) if !meta.is_fork_copy(fork_copies) => {
+                    if self.payload.is_some() {
+                        match self.rows.read::<i64, _>(3) {
+                            Ok(rowid) => pending.push((batch.len(), rowid, meta)),
+                            Err(error) => {
+                                batch.push(Err(sqlite_rows_failure(error)));
+                                break;
+                            }
+                        }
+                        RowOutcome::Skipped
+                    } else {
+                        read_payload(&self.rows, 3, meta, context)
+                    }
+                }
+                Ok(_) => RowOutcome::Skipped,
+                Err(UnreadableRow) => RowOutcome::Unreadable,
+            };
+            batch.push(Ok(scanned_row(&self.rows, outcome)));
+        }
+        if let Some(payload) = &mut self.payload
+            && !pending.is_empty()
+        {
+            read_selected_payloads(payload, context, pending, &mut batch);
         }
         batch
     }
+}
 
-    fn next(
-        &mut self,
-        fork_copies: &HashMap<String, i64>,
-        context: &DatabaseLoadContext<'_>,
-    ) -> sqlite::Result<Option<(Option<String>, RowOutcome)>> {
-        if self.rows.next()? == sqlite::State::Done {
-            return Ok(None);
+fn scanned_row(
+    statement: &sqlite::Statement<'_>,
+    outcome: RowOutcome,
+) -> (Option<String>, RowOutcome) {
+    let id = match outcome {
+        RowOutcome::Entry(..) | RowOutcome::Skipped => None,
+        RowOutcome::Unreadable | RowOutcome::MissingTimestamp | RowOutcome::Decode(..) => {
+            statement.read(0).ok()
         }
-        let outcome = match SessionMessageMeta::read(&self.rows) {
-            Ok(Some(meta)) if !meta.is_fork_copy(fork_copies) => {
-                let rowid = self.rows.read::<i64, _>(3)?;
-                self.payload.reset()?;
-                self.payload.bind((1, rowid))?;
-                match self.payload.next()? {
-                    sqlite::State::Row => read_payload(&self.payload, 0, meta, context),
-                    sqlite::State::Done => RowOutcome::Unreadable,
-                }
-            }
-            Ok(_) => RowOutcome::Skipped,
-            Err(UnreadableRow) => RowOutcome::Unreadable,
-        };
-        let id = match outcome {
-            RowOutcome::Entry(..) | RowOutcome::Skipped => None,
-            RowOutcome::Unreadable | RowOutcome::MissingTimestamp | RowOutcome::Decode(..) => {
-                self.rows.read(0).ok()
-            }
-        };
-        Ok(Some((id, outcome)))
+    };
+    (id, outcome)
+}
+
+fn read_selected_payloads(
+    payload: &mut sqlite::Statement<'_>,
+    context: &DatabaseLoadContext<'_>,
+    pending: Vec<(usize, i64, SessionMessageMeta)>,
+    batch: &mut Vec<ScannedRow>,
+) {
+    let mut at = pending[0].0;
+    let fill = || -> sqlite::Result<()> {
+        payload.reset()?;
+        // NOTE(2026-12-21): Resetting a statement retains its bindings. Pad with the last selected rowid so a shorter batch cannot read stale payloads.
+        let last = pending.last().expect("has pending rows").1;
+        for (index, rowid) in pending
+            .iter()
+            .map(|(_, rowid, _)| *rowid)
+            .chain(std::iter::repeat(last))
+            .take(BATCH_ROWS)
+            .enumerate()
+        {
+            payload.bind((index + 1, rowid))?;
+        }
+        for (index, _, meta) in pending {
+            at = index;
+            let outcome = match payload.next()? {
+                sqlite::State::Row => read_payload(payload, 1, meta, context),
+                sqlite::State::Done => RowOutcome::Unreadable,
+            };
+            batch[at] = Ok(scanned_row(payload, outcome));
+        }
+        Ok(())
+    };
+    if let Err(error) = fill() {
+        batch.truncate(at);
+        batch.push(Err(sqlite_rows_failure(error)));
     }
 }
 
@@ -498,7 +555,7 @@ fn apply_outcome(
 enum Query {
     Ordered,
     Range,
-    Boundary,
+    Deferred,
 }
 
 fn prepare_session_message_query<'a>(
@@ -507,20 +564,18 @@ fn prepare_session_message_query<'a>(
     window: DateWindow,
     query: Query,
 ) -> sqlite::Result<sqlite::Statement<'a>> {
-    let columns = match query {
-        Query::Boundary => "rowid".to_string(),
-        Query::Ordered | Query::Range => format!(
-            "id, session_id, type, {}, {}, {}",
-            if matches!(query, Query::Range) {
-                "rowid"
-            } else {
-                "data"
-            },
-            schema.column_or("time_created", "NULL"),
-            schema.column_or("seq", "NULL"),
-        ),
+    let payload = match query {
+        Query::Ordered => "data",
+        Query::Range => {
+            "CASE WHEN id IS NOT NULL AND session_id IS NOT NULL AND (type GLOB 'assistant' OR type GLOB 'compaction') THEN data END"
+        }
+        Query::Deferred => "rowid",
     };
-    let mut sql = format!("SELECT {columns} FROM session_message NOT INDEXED");
+    let mut sql = format!(
+        "SELECT id, session_id, type, {payload}, {}, {} FROM session_message NOT INDEXED",
+        schema.column_or("time_created", "NULL"),
+        schema.column_or("seq", "NULL"),
+    );
     if let Some(condition) = pushdown_condition(window) {
         sql.push_str(" WHERE ");
         sql.push_str(&condition);
@@ -531,12 +586,7 @@ fn prepare_session_message_query<'a>(
         } else {
             " AND "
         });
-        sql.push_str("rowid >= ?3");
-    }
-    match query {
-        Query::Ordered => {}
-        Query::Range => sql.push_str(" AND rowid <= ?4 ORDER BY rowid"),
-        Query::Boundary => sql.push_str(" ORDER BY rowid"),
+        sql.push_str("rowid >= ?3 AND rowid <= ?4 ORDER BY rowid");
     }
     let mut statement = connection.prepare(sql)?;
     bind_window(&mut statement, window)?;

@@ -55,6 +55,15 @@ fn load_window(
     parallel: Option<&(dyn Fn() -> Result<sqlite::Connection, UnitError> + Sync)>,
     window: DateWindow,
 ) -> Loaded {
+    load_with_cutoffs(path, parallel, window, &HashMap::new())
+}
+
+fn load_with_cutoffs(
+    path: &Path,
+    parallel: Option<&(dyn Fn() -> Result<sqlite::Connection, UnitError> + Sync)>,
+    window: DateWindow,
+    fork_copies: &HashMap<String, i64>,
+) -> Loaded {
     let shared = SharedArgs {
         mode: CostMode::Display,
         debug: true,
@@ -74,12 +83,11 @@ fn load_window(
     let schema =
         TableSchema::probe(&connection, Table::SessionMessage, path, &diagnostics).unwrap();
     let mut collector = EntryCollector::default();
-    let fork_copies = HashMap::new();
     let rows = match parallel {
         Some(open) => load_rows_in_parallel(
             &schema,
             window,
-            &fork_copies,
+            fork_copies,
             &context,
             &mut collector,
             4,
@@ -89,7 +97,7 @@ fn load_window(
             &connection,
             &schema,
             window,
-            &fork_copies,
+            fork_copies,
             &context,
             &mut collector,
         ),
@@ -338,8 +346,88 @@ fn a_worker_does_not_read_the_payload_of_an_ignored_message() {
 }
 
 #[test]
+fn a_worker_does_not_read_the_payload_of_a_copied_message() {
+    let fixture = ccusage_test_support::Fixture::new();
+    let path = corrupt_overflow_database(&fixture, 601, "");
+    let (counts, _, diagnostics) = load_with_cutoffs(
+        &path,
+        Some(&|| open_read_only(&path)),
+        DateWindow::UNBOUNDED,
+        &HashMap::from([("s".to_owned(), 600)]),
+    );
+    assert_eq!(counts, Some((800, 199)));
+    assert!(diagnostics.is_empty());
+}
+
+#[test]
+fn a_failed_batch_of_selected_payloads_keeps_entries_before_the_error() {
+    let fixture = ccusage_test_support::Fixture::new();
+    let path = corrupt_overflow_database(&fixture, 601, "");
+    let (counts, entries, diagnostics) = load_with_cutoffs(
+        &path,
+        Some(&|| open_read_only(&path)),
+        DateWindow::UNBOUNDED,
+        &HashMap::from([("s".to_owned(), 230)]),
+    );
+    assert_eq!(counts, Some((600, 369)));
+    assert_eq!(entries.len(), 369);
+    assert_eq!(entries.last().unwrap().0.as_deref(), Some("m599"));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|s| s.contains("earlier rows were kept"))
+    );
+}
+
+#[test]
+fn ranges_cover_extreme_rowids_without_growing_with_the_number_of_records() {
+    let fixture = ccusage_test_support::Fixture::new();
+    let db = sqlite::open(fixture.path("opencode.db")).unwrap();
+    db.execute("CREATE TABLE session_message (id TEXT)")
+        .unwrap();
+    assert!(super::rowid_ranges(&db).unwrap().is_empty());
+    for (first, last) in [
+        (1, 1),
+        (1, 31),
+        (1, 8318),
+        (1, 66292),
+        (i64::MIN, i64::MAX),
+        (-50_000, 0),
+    ] {
+        db.execute("DELETE FROM session_message").unwrap();
+        db.execute(format!(
+            "INSERT INTO session_message(rowid) VALUES ({first})"
+        ))
+        .unwrap();
+        if first != last {
+            db.execute(format!(
+                "INSERT INTO session_message(rowid) VALUES ({last})"
+            ))
+            .unwrap();
+        }
+        let ranges = super::rowid_ranges(&db).unwrap();
+        assert_eq!(ranges.first().unwrap().0, first);
+        assert_eq!(ranges.last().unwrap().1, last);
+        assert!(ranges.iter().all(|(lo, hi)| lo <= hi));
+        assert!(
+            ranges
+                .windows(2)
+                .all(|pair| pair[0].1.checked_add(1) == Some(pair[1].0))
+        );
+        assert_eq!(
+            ranges.len(),
+            if first.abs_diff(last) < super::MIN_SPAN {
+                1
+            } else {
+                super::MAX_RANGES as usize
+            }
+        );
+    }
+}
+
+#[test]
 fn a_reader_setup_error_only_reports_rows_kept_after_an_earlier_batch() {
-    for (lane, expected_rows) in [(0, 0), (1, super::BATCH_ROWS)] {
+    for (lane, start, expected_rows) in [(0, None, 0), (1, None, 32), (1, Some(i64::MAX), 0)] {
         let fixture = database("WAL", "");
         let path = fixture.path("opencode.db");
         let opened = AtomicUsize::new(0);
@@ -352,7 +440,8 @@ fn a_reader_setup_error_only_reports_rows_kept_after_an_earlier_batch() {
             }
             open_read_only(&path)
         };
-        let (rows, entries, warnings) = load(&path, Some(&open));
+        let (rows, entries, warnings) =
+            load_window(&path, Some(&open), DateWindow { start, end: None });
         assert_eq!(rows.unwrap().0 as usize, expected_rows);
         assert_eq!(entries.is_empty(), expected_rows == 0);
         let expected = if expected_rows == 0 {
