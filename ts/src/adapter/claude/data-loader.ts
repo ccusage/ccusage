@@ -1944,7 +1944,11 @@ async function createCostCalculator(
 			return 0;
 		}
 
-		const baseCost = pricingCalculator.calculateCostFromPricing(data.message.usage, modelPricing);
+		const baseCost = pricingCalculator.calculateCostFromPricing(
+			data.message.usage,
+			modelPricing,
+			{ modelName: model, speed: data.message.usage.speed },
+		);
 		return (
 			baseCost *
 			(data.message.usage.speed === 'fast' ? (modelPricing.provider_specific_entry?.fast ?? 1) : 1)
@@ -2275,18 +2279,18 @@ function dedupeUsageEntries<T extends DedupeMetadata>(entries: readonly T[]): T[
 		let existingIndex: number | undefined;
 		if (entry.messageId != null && key != null) {
 			const exact = findExact(entry, key);
-			if (entry.requestId == null) {
-				existingIndex = exact;
+			const replay = findReplay(entry);
+			if (!entry.isSidechain) {
+				existingIndex =
+					exact != null
+						? replay != null && replay !== exact
+							? mergeSlots(exact, replay)
+							: exact
+						: replay;
 			} else if (exact != null) {
-				if (!entry.isSidechain) {
-					const replay = findReplay(entry);
-					existingIndex =
-						replay != null && replay !== exact ? mergeSlots(exact, replay) : exact;
-				} else {
-					existingIndex = exact;
-				}
+				existingIndex = exact;
 			} else {
-				existingIndex = findReplay(entry);
+				existingIndex = replay;
 			}
 		}
 		if (existingIndex != null) {
@@ -2845,9 +2849,16 @@ function createEntryDedupeMetadata(
 	const usage = data.message.usage;
 	const speed = usage.speed;
 	const dedupeSessionId = data.sessionId ?? (pathSessionId !== '' ? pathSessionId : undefined);
+	const messageId = data.message.id ?? null;
+	const uniqueHash =
+		messageId == null
+			? null
+			: data.requestId != null
+				? createUniqueHash(data)
+				: `${messageId}\0${dedupeSessionId ?? ''}\0${data.timestamp}`;
 	return {
-		uniqueHash: createUniqueHash(data),
-		messageId: data.message.id ?? null,
+		uniqueHash,
+		messageId,
 		requestId: data.requestId ?? null,
 		dedupeSessionId: dedupeSessionId == null ? null : String(dedupeSessionId),
 		isSidechain: meta.isSidechain,

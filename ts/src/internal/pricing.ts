@@ -13,6 +13,57 @@ export const LITELLM_PRICING_URL =
  */
 const DEFAULT_TIERED_THRESHOLD = 200_000;
 
+type WholeRequestLongContextRates = {
+	threshold: number;
+	input: number;
+	output: number;
+	cacheCreate: number;
+	cacheCreate1h: number;
+	cacheRead: number;
+};
+
+const SONNET_4_LONG_CONTEXT: WholeRequestLongContextRates = {
+	threshold: 200_000,
+	input: 6e-6,
+	output: 22.5e-6,
+	cacheCreate: 7.5e-6,
+	cacheCreate1h: 12e-6,
+	cacheRead: 0.6e-6,
+};
+
+const HAIKU_5_5_LONG_CONTEXT: WholeRequestLongContextRates = {
+	threshold: 100_000,
+	input: 0.5e-6,
+	output: 2.5e-6,
+	cacheCreate: 0.625e-6,
+	cacheCreate1h: 1e-6,
+	cacheRead: 0.05e-6,
+};
+
+function wholeRequestLongContextRates(
+	modelName: string | undefined,
+): WholeRequestLongContextRates | null {
+	if (modelName == null || modelName === '') {
+		return null;
+	}
+	const normalized = modelName
+		.trim()
+		.toLowerCase()
+		.replace(/^.*\//, '')
+		.replace(/^anthropic\./, '');
+	if (
+		normalized.startsWith('claude-sonnet-4-5') ||
+		normalized === 'claude-sonnet-4' ||
+		/^claude-sonnet-4-20\d{6}/.test(normalized)
+	) {
+		return SONNET_4_LONG_CONTEXT;
+	}
+	if (normalized.startsWith('claude-haiku-5-5')) {
+		return HAIKU_5_5_LONG_CONTEXT;
+	}
+	return null;
+}
+
 function calculateTieredCost(
 	totalTokens: number | undefined,
 	basePrice: number | undefined,
@@ -323,7 +374,32 @@ export class LiteLLMPricingFetcher implements Disposable {
 			cache_creation_1h_tokens?: number;
 		},
 		pricing: LiteLLMModelPricing,
+		options?: { modelName?: string; speed?: 'standard' | 'fast' },
 	): number {
+		const cacheCreationTokens = tokens.cache_creation_input_tokens ?? 0;
+		const cacheCreation1hTokens = Math.min(
+			tokens.cache_creation_1h_tokens ?? 0,
+			cacheCreationTokens,
+		);
+		const cacheCreation5mTokens = cacheCreationTokens - cacheCreation1hTokens;
+
+		const longContext = wholeRequestLongContextRates(options?.modelName);
+		if (longContext != null) {
+			const contextTokens =
+				tokens.input_tokens +
+				(tokens.cache_read_input_tokens ?? 0) +
+				cacheCreationTokens;
+			if (contextTokens > longContext.threshold) {
+				return (
+					tokens.input_tokens * longContext.input +
+					tokens.output_tokens * longContext.output +
+					cacheCreation5mTokens * longContext.cacheCreate +
+					cacheCreation1hTokens * longContext.cacheCreate1h +
+					(tokens.cache_read_input_tokens ?? 0) * longContext.cacheRead
+				);
+			}
+		}
+
 		const inputCost = calculateTieredCost(
 			tokens.input_tokens,
 			pricing.input_cost_per_token,
@@ -336,12 +412,6 @@ export class LiteLLMPricingFetcher implements Disposable {
 			pricing.output_cost_per_token_above_200k_tokens,
 		);
 
-		const cacheCreationTokens = tokens.cache_creation_input_tokens ?? 0;
-		const cacheCreation1hTokens = Math.min(
-			tokens.cache_creation_1h_tokens ?? 0,
-			cacheCreationTokens,
-		);
-		const cacheCreation5mTokens = cacheCreationTokens - cacheCreation1hTokens;
 		const cacheCreationCost =
 			calculateTieredCost(
 				cacheCreation5mTokens,
@@ -388,7 +458,10 @@ export class LiteLLMPricingFetcher implements Disposable {
 				if (pricing == null) {
 					return Result.fail(new Error(`Model pricing not found for ${modelName}`));
 				}
-				const baseCost = this.calculateCostFromPricing(tokens, pricing);
+				const baseCost = this.calculateCostFromPricing(tokens, pricing, {
+					modelName,
+					speed: options?.speed,
+				});
 				const multiplier =
 					options?.speed === 'fast' ? (pricing.provider_specific_entry?.fast ?? 1) : 1;
 				return Result.succeed(baseCost * multiplier);
