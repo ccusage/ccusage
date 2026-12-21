@@ -1,10 +1,10 @@
 use ccusage_core::cost::PriceTable;
 use ccusage_core::{
     cost::{EntryPricing, UsageGranularity, price_entry},
+    fast::FxHashMap,
     pricing::MatchKind,
 };
 use std::{
-    collections::HashMap,
     path::Path,
     sync::{Arc, LazyLock},
 };
@@ -37,6 +37,32 @@ fn ledger_events<'de, D: serde::Deserializer<'de>>(
     jsonl::lenient_array_field(deserializer, "events")
 }
 
+// The lenient array reader has already buffered and validated each element.
+// Decode its nested token maps directly, without rebuilding a second Value.
+fn usage_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Object<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a usage object")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    Ok(deserializer
+        .deserialize_map(Object(std::marker::PhantomData))
+        .ok())
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AmpLedgerEvent {
@@ -46,7 +72,7 @@ struct AmpLedgerEvent {
     timestamp: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
-    #[serde(default, deserialize_with = "jsonl::lenient_object")]
+    #[serde(default, deserialize_with = "usage_object")]
     tokens: Option<AmpLedgerTokens>,
     #[serde(default, deserialize_with = "jsonl::lenient_i64")]
     to_message_id: Option<i64>,
@@ -69,7 +95,7 @@ struct AmpLedgerTokens {
 struct AmpMessage {
     #[serde(rename = "role", default, deserialize_with = "is_assistant_role")]
     from_assistant: bool,
-    #[serde(default, deserialize_with = "jsonl::lenient_object")]
+    #[serde(default, deserialize_with = "usage_object")]
     usage: Option<AmpMessageUsage>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     timestamp: Option<String>,
@@ -212,7 +238,7 @@ fn parse_thread(
     let Some(thread_id) = thread.id else {
         let counts_usage = match ledger_events {
             Some(events) => {
-                let cache_tokens = cache_tokens_by_message_id(messages);
+                let cache_tokens = cache_tokens_by_message_id(messages, &events);
                 events
                     .iter()
                     .any(|event| ledger_event_usage(event, &cache_tokens).is_some())
@@ -232,7 +258,7 @@ fn parse_thread(
 
     let thread_id = Arc::from(thread_id);
     if let Some(events) = ledger_events {
-        let cache_tokens = cache_tokens_by_message_id(messages);
+        let cache_tokens = cache_tokens_by_message_id(messages, &events);
         return Ok(parse_ledger_events(
             events,
             &cache_tokens,
@@ -248,7 +274,7 @@ fn parse_thread(
 
 fn ledger_event_usage(
     event: &AmpLedgerEvent,
-    cache_tokens: &HashMap<i64, (u64, u64)>,
+    cache_tokens: &FxHashMap<i64, (u64, u64)>,
 ) -> Option<(TokenUsageRaw, AdditionalTokens)> {
     let tokens = event.tokens.as_ref()?;
     let (cache_creation, cache_read) = event
@@ -287,7 +313,7 @@ fn message_usage(
 
 fn parse_ledger_events(
     events: Vec<AmpLedgerEvent>,
-    cache_tokens: &HashMap<i64, (u64, u64)>,
+    cache_tokens: &FxHashMap<i64, (u64, u64)>,
     thread_id: &Arc<str>,
     unit: &ThreadUnit<'_>,
     tz: &JiffTimeZone,
@@ -426,22 +452,31 @@ fn amp_entry(
     }
 }
 
-fn cache_tokens_by_message_id(messages: Vec<AmpMessage>) -> HashMap<i64, (u64, u64)> {
-    messages
+fn cache_tokens_by_message_id(
+    messages: Vec<AmpMessage>,
+    events: &[AmpLedgerEvent],
+) -> FxHashMap<i64, (u64, u64)> {
+    if messages.is_empty() || !events.iter().any(|event| event.to_message_id.is_some()) {
+        return FxHashMap::default();
+    }
+    let mut cache =
+        FxHashMap::with_capacity_and_hasher(messages.len().min(events.len()), Default::default());
+    for message in messages
         .into_iter()
         .filter(|message| message.from_assistant)
-        .filter_map(|message| {
-            let id = message.message_id.as_ref()?.number()?;
-            let usage = message.usage.as_ref();
-            Some((
-                id,
-                (
-                    usage.map_or(0, |usage| usage.cache_creation_input_tokens),
-                    usage.map_or(0, |usage| usage.cache_read_input_tokens),
-                ),
-            ))
-        })
-        .collect()
+    {
+        let Some(id) = message.message_id.as_ref().and_then(AmpMessageId::number) else {
+            continue;
+        };
+        let tokens = message.usage.map_or((0, 0), |usage| {
+            (
+                usage.cache_creation_input_tokens,
+                usage.cache_read_input_tokens,
+            )
+        });
+        cache.insert(id, tokens);
+    }
+    cache
 }
 
 #[cfg(test)]
@@ -867,6 +902,27 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].usage.input_tokens, 10);
         assert_eq!(entries[0].usage.output_tokens, 178);
+    }
+
+    #[test]
+    fn nested_token_maps_keep_the_last_field_and_ignore_non_objects() {
+        let entries = parse(
+            br#"{"id":"T","messages":[
+                {"role":"assistant","messageId":1,"usage":{"cacheReadInputTokens":3}},
+                {"role":"assistant","messageId":1,"usage":false},
+                {"role":"assistant","messageId":2,"usage":{"cacheReadInputTokens":1,"cacheReadInputTokens":7}}
+            ],"usageLedger":{"events":[
+                {"timestamp":"2026-01-31T10:00:00Z","model":"gpt-5","tokens":[8,4,12]},
+                {"timestamp":"2026-01-31T10:00:00Z","model":"gpt-5","tokens":{"input":3,"input":11},"toMessageId":1},
+                {"timestamp":"2026-01-31T10:00:00Z","model":"gpt-5","tokens":{"input":5,"output":null},"toMessageId":2}
+            ]}}"#,
+            &Diagnostics::new("amp"),
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].usage.input_tokens, 11);
+        assert_eq!(entries[0].usage.cache_read_input_tokens, 0);
+        assert_eq!(entries[1].usage.cache_read_input_tokens, 7);
     }
 
     #[test]
