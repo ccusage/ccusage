@@ -321,13 +321,91 @@ void describe('generate-large-fixture', () => {
 		assert.ok(size > 7 * 1024 * 1024 && size < 10 * 1024 * 1024, `Database size: ${size}`);
 	});
 
-	void it('refuses a non-empty Codex directory before writing the Claude fixture', async () => {
-		const root = await mkdtemp(path.join(tmpdir(), 'ccusage-fixture-test-'));
-		try {
+	void it('holds the 60,000 messages fixed as OpenCode fork counts and indexes change', async (t) => {
+		const root = await mkdtemp(path.join(tmpdir(), 'ccusage-forks-'));
+		t.after(async () => rm(root, { recursive: true, force: true }));
+		const forks = path.join(root, 'forks');
+		const result = spawnSync(
+			process.execPath,
+			[
+				generator,
+				'--output-dir',
+				path.join(root, 'claude'),
+				'--size-mib',
+				'1',
+				'--opencode-forks-output-dir',
+				forks,
+			],
+			{ encoding: 'utf8' },
+		);
+		assert.equal(result.status, 0, result.stderr);
+
+		const baseline = path.join(forks, 'before-0', 'opencode.db');
+		const cases = await readdir(forks);
+		assert.equal(cases.length, 14);
+		for (const count of [0, 10, 50, 100, 200]) {
+			for (const kind of count === 0 ? ['before', 'indexed'] : ['before', 'indexed', 'through']) {
+				const name = `${kind}-${count}`;
+				const db = new DatabaseSync(path.join(forks, name, 'opencode.db'), { readOnly: true });
+				try {
+					db.prepare('ATTACH DATABASE ? AS baseline').run(baseline);
+					assert.equal(
+						db.prepare('SELECT count(*) AS n FROM main.session_v2').get()?.n,
+						count,
+						name,
+					);
+					assert.equal(
+						db.prepare('SELECT count(*) AS n FROM main.session_message').get()?.n,
+						60_000,
+						name,
+					);
+					assert.equal(
+						db
+							.prepare(`SELECT count(*) AS n FROM main.session_message AS m
+							JOIN baseline.session_message AS b USING (id, session_id, seq, type, time_created, data)
+							WHERE m.rowid = b.rowid`)
+							.get()?.n,
+						60_000,
+						name,
+					);
+					const through = kind === 'through';
+					assert.equal(
+						db
+							.prepare(`SELECT count(*) AS n FROM main.session_message AS copy
+							JOIN main.session_v2 AS fork ON fork.id = copy.session_id
+							JOIN main.session_message AS boundary ON boundary.id = json_extract(fork.fork_boundary, '$.messageID')
+							WHERE boundary.session_id = fork.fork_session_id AND boundary.seq = copy.seq + ?
+								AND json_extract(fork.fork_boundary, '$.type') = ?`)
+							.get(through ? 0 : 5, through ? 'through' : 'before')?.n,
+						count,
+						name,
+					);
+					assert.deepEqual(
+						db
+							.prepare(`SELECT group_concat(col.name ORDER BY col.seqno) AS columns
+							FROM pragma_index_list('session_message', 'main') AS idx
+							JOIN pragma_index_info(idx.name, 'main') AS col
+							WHERE idx.origin != 'pk' GROUP BY idx.name`)
+							.all()
+							.map((row) => row.columns),
+						kind === 'indexed' ? ['session_id,seq'] : [],
+						name,
+					);
+				} finally {
+					db.close();
+				}
+			}
+		}
+	});
+
+	for (const option of ['--codex-output-dir', '--opencode-forks-output-dir']) {
+		void it(`rejects a non-empty ${option} before writing the Claude fixture`, async (t) => {
+			const root = await mkdtemp(path.join(tmpdir(), 'ccusage-fixture-test-'));
+			t.after(async () => rm(root, { recursive: true, force: true }));
 			const claudeDir = path.join(root, 'claude');
-			const codexDir = path.join(root, 'codex');
-			await mkdir(codexDir);
-			await writeFile(path.join(codexDir, 'existing.jsonl'), '');
+			const occupied = path.join(root, 'occupied');
+			await mkdir(occupied);
+			await writeFile(path.join(occupied, 'existing.jsonl'), '');
 
 			const result = spawnSync(
 				process.execPath,
@@ -335,8 +413,8 @@ void describe('generate-large-fixture', () => {
 					generator,
 					'--output-dir',
 					claudeDir,
-					'--codex-output-dir',
-					codexDir,
+					option,
+					occupied,
 					'--size-mib',
 					'1',
 					'--codex-size-mib',
@@ -346,10 +424,8 @@ void describe('generate-large-fixture', () => {
 			);
 
 			assert.notEqual(result.status, 0);
-			assert.match(result.stderr, /--codex-output-dir must be absent or empty/);
+			assert.ok(result.stderr.includes(`${option} must be absent or empty`), result.stderr);
 			assert.deepEqual(await readdir(claudeDir), []);
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
-	});
+		});
+	}
 });

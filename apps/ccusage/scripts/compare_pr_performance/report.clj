@@ -101,8 +101,13 @@
                               (when (seq shape-results)
                                 (concat ["### Targeted shapes" ""
                                          "Commands and fixtures that reach code paths the table above does not:" ""]
-                                        (shape-lines shapes)
-                                        ["" (table-md (comparison-rows shape-results)) ""]))
+                                        (shape-lines (remove :forks shapes))
+                                        ["" (table-md (comparison-rows (remove :forks shape-results))) ""]))
+                              (when-let [forks (seq (filter :forks shape-results))]
+                                ["<details>" "<summary>OpenCode fork lookups on 60,000 messages</summary>" ""
+                                 "Each fork copies one message. `before` finds the preceding parent message without a sequence index. `indexed` adds an index on `(session_id, seq)`. `through` names the last copy directly without that index."
+                                 "Before timing, each build must count 16 tokens per unique message and return the same report for all variants at a given fork count."
+                                 "" (table-md (comparison-rows forks)) "" "</details>" ""])
                               ["### Binary size" ""
                                (table-md [(array-map "Artifact" "release binary" "Base" (data/format-optional-size (:base sizes))
                                                      "PR" (data/format-optional-size (:head sizes))
