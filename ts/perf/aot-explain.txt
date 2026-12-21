@@ -1,0 +1,268 @@
+201 | 		((moduleUrl, workerData) => new Worker(moduleUrl, { workerData }) as FileWorkerLike<TResult>);
+                                    ^
+warn: TS100082: The build can't tell which file this Worker starts from. If that file isn't an entry point, the Worker fails to load
+   at /Users/ryoppippi/.t3/worktrees/ccusage/t3-81ee608f-8baeeba10c49e5c9/ts/src/internal/workers.ts:201:31
+These lines make your compiled program slower, worst first. It works the same either way.
+
+2817 | 			grouped.set(groupKey, group);
+                  ^
+warn: Code that the compiler can't see can change the fields of these objects
+   at src/adapter/claude/data-loader.ts:2817:12
+
+2820 | 		addSummaryToSummaryAccumulator(group.summary, daily);
+                                        ^
+slow: This read needs an extra check on every iteration of a loop
+   at src/adapter/claude/data-loader.ts:2820:34
+
+also: Slows down src/adapter/claude/data-loader.ts:1169:19, src/adapter/claude/data-loader.ts:1172:4, src/adapter/claude/data-loader.ts:1174:3 and 61 more lines
+ fix: Pass on only the values that are needed, like { id: user.id }, not the object or a spread of it
+docs: https://bun.com/docs/compiler/explain#exposed-object
+
+
+93 | 			groups.set(period, group);
+               ^
+warn: Code that the compiler can't see can change the fields of these objects
+   at src/adapter/index.ts:93:11
+
+105 | 		group.agentBreakdowns.push({ ...row, period });
+        ^
+slow: This read needs an extra check on every iteration of a loop
+   at src/adapter/index.ts:105:3
+
+also: Slows down src/adapter/index.ts:95:3, src/adapter/index.ts:96:3, src/adapter/index.ts:97:3 and 5 more lines
+ fix: Pass on only the values that are needed, like { id: user.id }, not the object or a spread of it
+docs: https://bun.com/docs/compiler/explain#exposed-object
+
+
+590 | 			const dispose = vi.spyOn(fetcher, Symbol.dispose);
+                                  ^
+warn: Code that the compiler can't see can change the fields of 'LiteLLMPricingFetcher' objects
+   at src/adapter/shared.ts:590:29
+
+287 | 				this.modelPricingCache.set(modelName, null);
+          ^
+slow: This read needs an extra check on every iteration of a loop
+   at src/internal/pricing.ts:287:5
+
+also: Slows down src/internal/pricing.ts:144:3, src/internal/pricing.ts:264:7, src/internal/pricing.ts:283:6 and 25 more lines
+ fix: Pass on only the values that are needed, like { id: user.id }, not the object or a spread of it
+note: It may take the same fix at src/adapter/shared.ts:595:11
+docs: https://bun.com/docs/compiler/explain#exposed-object
+
+
+2962 | export async function loadSessionBlockData(options?: LoadOptions): Promise<SessionBlock[]> {
+                                                                          ^
+warn: Data from outside gets the type of your own objects, so the compiler can't trust their fields
+   at src/adapter/claude/data-loader.ts:2962:68
+
+103 | 			for (const model of group.models.keys()) {
+                             ^
+slow: This read needs an extra check on every iteration of a loop
+   at src/adapter/codex/index.ts:103:24
+
+also: Slows down src/adapter/codex/index.ts:91:23, src/adapter/codex/index.ts:92:9, src/adapter/codex/index.ts:93:5
+ fix: Type it as any or unknown, and copy what you need into an object of your own, like { id: Number(value.id) } or an instance of your class
+docs: https://bun.com/docs/compiler/explain#exposed-object
+
+
+313 | 				expect(stats.discrepancies).toHaveLength(0);
+                 ^
+warn: Code that the compiler can't see can change the fields of these objects
+   at src/debug.ts:313:12
+
+281 | 			logger.info(`Difference: $${disc.difference.toFixed(6)} (${disc.percentDiff.toFixed(2)}%)`);
+                                                                    ^
+slow: This read needs an extra check on every iteration of a loop
+   at src/debug.ts:281:63
+
+also: Slows down src/debug.ts:280:37
+ fix: Pass on only the values that are needed, like { id: user.id }, not the object or a spread of it
+note: It may take the same fix at src/debug.ts:338:12, src/debug.ts:445:12
+docs: https://bun.com/docs/compiler/explain#exposed-object
+
+
+2653 | 			groupedBySessions.set(entry.sessionKey, group);
+                            ^
+warn: Code that the compiler can't see can change the fields of these objects
+   at src/adapter/claude/data-loader.ts:2653:22
+
+2661 | 		addTokenFieldsToSummaryAccumulator(group.summary, entry.model, entry, entry.cost);
+                                            ^
+slow: This read needs an extra check on every iteration of a loop
+   at src/adapter/claude/data-loader.ts:2661:38
+
+also: Slows down src/adapter/claude/data-loader.ts:2659:4
+ fix: Pass on only the values that are needed, like { id: user.id }, not the object or a spread of it
+docs: https://bun.com/docs/compiler/explain#exposed-object
+
+
+198 | 							...baseRow,
+                ^
+warn: This can add, delete or redefine properties
+   at src/commands/agent.ts:198:11
+
+204 | 							[periodKey]: row.period,
+             ^
+slow: This write does a slow lookup on every iteration of a loop
+   at src/commands/agent.ts:204:8
+
+also: Slows down src/commands/agent.ts:197:8
+ fix: Declare every property up front and assign them one by one. To clear one, assign undefined
+note: It may take the same fix at src/config-loader-tokens.ts:36:5, src/config-loader-tokens.ts:338:5, src/config-loader-tokens.ts:339:4 and 29 more lines
+docs: https://bun.com/docs/compiler/explain#changed-shape
+
+
+92 | function calculateCodexTotals(rows: Awaited<ReturnType<typeof loadCodexReportRows>>): CodexTotals {
+                                                                                           ^
+warn: Data from outside gets the type of your own objects, so the compiler can't trust their fields
+   at src/commands/codex.ts:92:87
+
+86 | 			group.reasoningOutputTokens += event.reasoningOutputTokens;
+        ^
+slow: This read needs an extra check on every iteration of a loop
+   at src/adapter/codex/index.ts:86:4
+
+ fix: Type it as any or unknown, and copy what you need into an object of your own, like { id: Number(value.id) } or an instance of your class
+docs: https://bun.com/docs/compiler/explain#exposed-object
+
+
+5534 | 				const dataWithoutCost = { ...mockUsageData };
+                                        ^
+warn: This can add, delete or redefine properties
+   at src/adapter/claude/data-loader.ts:5534:34
+
+3396 | 				(entry) => entry.data.message.usage,
+                            ^
+slow: This read needs an extra check on every iteration of a loop
+   at src/adapter/claude/data-loader.ts:3396:22
+
+also: Slows down src/adapter/claude/data-loader.ts:957:30, src/adapter/claude/data-loader.ts:1385:16, src/adapter/claude/data-loader.ts:1389:10 and 6 more lines
+ fix: Declare every property up front and assign them one by one. To clear one, assign undefined
+note: It may take the same fix at src/config-loader-tokens.ts:36:5, src/config-loader-tokens.ts:338:5, src/config-loader-tokens.ts:339:4 and 29 more lines
+docs: https://bun.com/docs/compiler/explain#changed-shape
+
+
+2441 | 			groupedData.set(groupKey, group);
+                      ^
+warn: Code that the compiler can't see can change the fields of these objects
+   at src/adapter/claude/data-loader.ts:2441:16
+
+2447 | 			getGroupForEntry(entry).summary,
+                                ^
+slow: This read needs an extra check on every iteration of a loop
+   at src/adapter/claude/data-loader.ts:2447:26
+
+also: Slows down src/adapter/claude/data-loader.ts:2458:45, src/adapter/claude/data-loader.ts:2460:4, src/adapter/claude/data-loader.ts:2461:4 and 3 more lines
+ fix: Pass on only the values that are needed, like { id: user.id }, not the object or a spread of it
+docs: https://bun.com/docs/compiler/explain#exposed-object
+
+
+81 | 		? Buffer.byteLength(line.slice(0, markerIndex), options.bufferedEncoding ?? 'utf8')
+         ^
+warn: Code that the compiler can't see, like eval(), can assign anything to 'Buffer'
+   at src/internal/jsonl.ts:81:5
+
+slow: This read does a slow lookup on every iteration of a loop
+ fix: Make it a const
+docs: https://bun.com/docs/compiler/explain#exposed-variable
+
+
+127 | 	const markerBuffers = markers.map((marker) => Buffer.from(marker));
+                                                     ^
+warn: Code that the compiler can't see, like eval(), can assign anything to 'Buffer'
+   at src/internal/jsonl.ts:127:48
+
+slow: This read does a slow lookup on every iteration of a loop
+ fix: Make it a const
+docs: https://bun.com/docs/compiler/explain#exposed-variable
+
+
+332 | 	const markerBuffers = markers.map((marker) => Buffer.from(marker));
+                                                     ^
+warn: Code that the compiler can't see, like eval(), can assign anything to 'Buffer'
+   at src/internal/jsonl.ts:332:48
+
+slow: This read does a slow lookup on every iteration of a loop
+ fix: Make it a const
+docs: https://bun.com/docs/compiler/explain#exposed-variable
+
+
+336 | 		Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+        ^
+warn: Code that the compiler can't see, like eval(), can assign anything to 'Buffer'
+   at src/internal/jsonl.ts:336:3
+
+slow: This read does a slow lookup on every iteration of a loop
+ fix: Make it a const
+docs: https://bun.com/docs/compiler/explain#exposed-variable
+
+
+128 | 	return Object.freeze(obj);
+                     ^
+warn: This can add, delete or redefine properties
+   at node_modules/gunshi/lib/utils-jNy8sqR5.js:128:16
+
+154 | 			models[model] = { ...usage };
+         ^
+slow: This write does a slow lookup on every iteration of a loop
+   at src/adapter/codex/index.ts:154:4
+
+ fix: Pass 'gunshi' only the values that it needs, like { id: user.id }, not the object
+note: It may take the same fix at src/config-loader-tokens.ts:36:5, src/config-loader-tokens.ts:338:5, src/config-loader-tokens.ts:339:4 and 29 more lines
+docs: https://bun.com/docs/compiler/explain#changed-shape
+
+
+2827 | 			inputTokens: summary.inputTokens,
+                       ^
+warn: The object may not have this field yet
+   at src/adapter/claude/data-loader.ts:2827:17
+
+slow: This read needs an extra check on every iteration of a loop
+ fix: Set the field on every path of the constructor, or in every object literal
+docs: https://bun.com/docs/compiler/explain#missing-field
+
+
+2828 | 			outputTokens: summary.outputTokens,
+                        ^
+warn: The object may not have this field yet
+   at src/adapter/claude/data-loader.ts:2828:18
+
+slow: This read needs an extra check on every iteration of a loop
+ fix: Set the field on every path of the constructor, or in every object literal
+docs: https://bun.com/docs/compiler/explain#missing-field
+
+
+2829 | 			cacheCreationTokens: summary.cacheCreationTokens,
+                               ^
+warn: The object may not have this field yet
+   at src/adapter/claude/data-loader.ts:2829:25
+
+slow: This read needs an extra check on every iteration of a loop
+ fix: Set the field on every path of the constructor, or in every object literal
+docs: https://bun.com/docs/compiler/explain#missing-field
+
+
+2830 | 			cacheReadTokens: summary.cacheReadTokens,
+                           ^
+warn: The object may not have this field yet
+   at src/adapter/claude/data-loader.ts:2830:21
+
+slow: This read needs an extra check on every iteration of a loop
+ fix: Set the field on every path of the constructor, or in every object literal
+docs: https://bun.com/docs/compiler/explain#missing-field
+
+
+401 | 	for (let index = 0; index < encoded.timestamps.length; index++) {
+                                   ^
+warn: The object may not have this field yet
+   at src/adapter/codex/parser.ts:401:30
+
+slow: This read needs an extra check on every iteration of a loop
+ fix: Set the field on every path of the constructor, or in every object literal
+docs: https://bun.com/docs/compiler/explain#missing-field
+
+
+34% of property accesses in packages run at full speed (378 of 1,111), not counting those that need no fix.
+50.7% of property accesses in your code run at full speed (2,062 of 4,060), not counting those that need no fix.
+Not shown: 21 more warnings, 541 more notes, 112 places in packages (gunshi 62, picospinner 23, valibot 11 and 3 more), 4,626 places that need no fix. --explain=json lists everything.
+41 warnings: they slow down loops. Start with src/adapter/claude/data-loader.ts:2817:12, then run this again.
