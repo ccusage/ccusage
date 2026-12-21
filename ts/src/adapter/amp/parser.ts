@@ -1,7 +1,7 @@
 import type { IndexedWorkerData, IndexedWorkerResultsMessage } from '@ccusage/internal/workers';
 import type { AmpLedgerEvent, AmpMessage, AmpThread, AmpUsageEvent } from './schema.ts';
 import process from 'node:process';
-import { isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { readTextFile } from '@ccusage/internal/fs';
 import { compareStrings } from '@ccusage/internal/sort';
 import {
@@ -98,6 +98,8 @@ async function collectAmpEventsWithWorkers(files: string[]): Promise<AmpUsageEve
 				kind: 'ccusage:amp-worker',
 				items,
 			}) satisfies AmpWorkerData,
+		createWorker: (_moduleUrl, workerData) =>
+			new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
 	});
 }
 

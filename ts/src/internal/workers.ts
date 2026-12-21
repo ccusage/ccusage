@@ -24,7 +24,7 @@ export type IndexedWorkerResultsMessage<TResult> = {
 	results: Array<IndexedWorkerResult<TResult>>;
 };
 
-type FileWorkerLike<TResult> = {
+export type FileWorkerLike<TResult> = {
 	once: ((
 		event: 'message',
 		listener: (message: IndexedWorkerResultsMessage<TResult>) => void,
@@ -63,8 +63,7 @@ export function getFileWorkerThreadCount(options: {
 	if (
 		options.itemCount < (options.minItems ?? 64) ||
 		!options.isMainThread ||
-		options.isTest === true ||
-		!options.moduleUrl.includes('/dist/')
+		options.isTest === true
 	) {
 		return 0;
 	}

@@ -1,7 +1,7 @@
 import type { IndexedWorkerData, IndexedWorkerResultsMessage } from '@ccusage/internal/workers';
 import type { PiUsageEntry } from './schema.ts';
 import process from 'node:process';
-import { isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { collectFilesRecursive } from '@ccusage/internal/fs';
 import { processJSONLFileByMarkers } from '@ccusage/internal/jsonl';
 import {
@@ -102,6 +102,8 @@ async function collectWithPiWorkers(files: string[]): Promise<PiUsageEntry[][] |
 				kind: 'ccusage:pi-usage-worker',
 				items,
 			}) satisfies PiWorkerData,
+		createWorker: (_moduleUrl, workerData) =>
+			new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
 	});
 }
 
