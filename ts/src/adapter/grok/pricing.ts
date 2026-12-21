@@ -5,7 +5,25 @@ import grokPricing from '../../generated/grok-pricing.json' with { type: 'json' 
 export const GROK_PROVIDER_PREFIXES = ['xai/', 'x-ai/'];
 
 export function loadOfflineGrokPricing(): Promise<Record<string, LiteLLMModelPricing>> {
-	return Promise.resolve(grokPricing as Record<string, LiteLLMModelPricing>);
+	// Match the CLI's built-in xAI rates for turn totals without recorded cost ticks.
+	return Promise.resolve({
+		...(grokPricing as Record<string, LiteLLMModelPricing>),
+		'xai/grok-4.3': {
+			...grokPricing['xai/grok-4.3'],
+			cache_read_input_token_cost: 0.125e-6,
+			cache_creation_input_token_cost_above_200k_tokens: 3.125e-6,
+		},
+		'xai/grok-4.7-fast': {
+			input_cost_per_token: 4e-6,
+			output_cost_per_token: 12e-6,
+			cache_creation_input_token_cost: 4e-6,
+			cache_read_input_token_cost: 1e-6,
+			input_cost_per_token_above_200k_tokens: 6e-6,
+			output_cost_per_token_above_200k_tokens: 18e-6,
+			cache_creation_input_token_cost_above_200k_tokens: 6e-6,
+			cache_read_input_token_cost_above_200k_tokens: 1.5e-6,
+		},
+	});
 }
 
 export function getGrokPricingCandidates(rawModel: string): string[] {

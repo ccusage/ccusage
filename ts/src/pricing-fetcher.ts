@@ -2,6 +2,7 @@ import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { Result } from '@praha/byethrow';
 import { logger } from './logger.ts';
 import { prefetchClaudePricing } from './macro.ts';
+import { prefetchAmpPricing } from './adapter/amp/pricing-macro.ts';
 
 export const CLAUDE_PROVIDER_PREFIXES = [
 	'anthropic/',
@@ -11,7 +12,10 @@ export const CLAUDE_PROVIDER_PREFIXES = [
 	'openrouter/openai/',
 ];
 
-const PREFETCHED_CLAUDE_PRICING = prefetchClaudePricing();
+const PREFETCHED_CLAUDE_PRICING = {
+	...prefetchAmpPricing(),
+	...prefetchClaudePricing(),
+};
 
 export class PricingFetcher extends LiteLLMPricingFetcher {
 	constructor(offline = false) {

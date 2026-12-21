@@ -1,6 +1,10 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
+import { claudeDefaults, defaults, listPrices } from './pricing-supplements.ts';
+import { contextTier } from '../src/internal/model-catalogue.ts';
+import { modelWithoutDate } from '../src/internal/speed.ts';
+import sources from '../../rust/crates/ccusage-pricing-snapshots/src/litellm-sources.json' with { type: 'json' };
 
 type PricingRow = Record<string, unknown>;
 
@@ -40,10 +44,7 @@ async function loadRawPricing(): Promise<Record<string, unknown>> {
 	return (await response.json()) as Record<string, unknown>;
 }
 
-function normalizePricing(row: Record<string, unknown>): PricingRow | null {
-	if (typeof row !== 'object' || row == null) {
-		return null;
-	}
+function normalizePricing(row: PricingRow): PricingRow {
 	const pricing: PricingRow = {};
 	for (const field of LOADED_FIELDS) {
 		const value = row[field];
@@ -77,10 +78,8 @@ function filterPricing(
 		if (typeof value !== 'object' || value == null) {
 			continue;
 		}
-		const pricing = normalizePricing(value as Record<string, unknown>);
-		if (pricing != null && predicate(modelName, pricing)) {
-			filtered[modelName] = pricing;
-		}
+		const row = value as PricingRow;
+		if (predicate(modelName, row)) filtered[modelName] = normalizePricing(row);
 	}
 	return filtered;
 }
@@ -93,9 +92,12 @@ function isClaudeModel(modelName: string): boolean {
 	);
 }
 
-function isCodexModel(modelName: string): boolean {
+function isCodexModel(modelName: string, row: PricingRow): boolean {
+	if (typeof row.input_cost_per_token !== 'number' || typeof row.output_cost_per_token !== 'number')
+		return false;
 	return (
 		modelName.startsWith('gpt-') ||
+		/^(?:o3|o4-mini)(?:-|$)/.test(modelName) ||
 		modelName.startsWith('openai/') ||
 		modelName.startsWith('azure/') ||
 		modelName.startsWith('openrouter/openai/')
@@ -123,13 +125,51 @@ function isGrokModel(modelName: string): boolean {
 	);
 }
 
+function isAdditionalModel(name: string, row: PricingRow): boolean {
+	if (isClaudeModel(name) || isAmpModel(name) || isCodexModel(name, row) || isGrokModel(name)) {
+		return false;
+	}
+	const {
+		litellm_provider: provider,
+		input_cost_per_token: input,
+		output_cost_per_token: output,
+	} = row;
+	if (typeof input !== 'number' || typeof output !== 'number' || typeof provider !== 'string') {
+		return false;
+	}
+	if (input === 0 && output === 0 && sources.zeroTokenRateUnpricedProviders.includes(provider)) {
+		return false;
+	}
+	return sources.embedded.some(
+		({ key, keyPrefix = '', provider: expected, unqualified, modes }) =>
+			(key == null || name === key) &&
+			name.startsWith(keyPrefix) &&
+			(expected == null || provider === expected) &&
+			(!unqualified || !name.slice(keyPrefix.length).includes('/')) &&
+			(modes == null || modes.some((mode) => mode === row.mode)),
+	);
+}
+
 async function main(): Promise<void> {
 	const raw = await loadRawPricing();
+	const additional = filterPricing(raw, isAdditionalModel);
+	for (const [key, row] of Object.entries(defaults)) {
+		additional[key] = { ...row, ...additional[key] };
+	}
+	for (const [key, row] of Object.entries(listPrices)) {
+		additional[key] = { ...additional[key], ...row };
+	}
+	const codex = filterPricing(raw, isCodexModel);
+	for (const [model, row] of Object.entries(codex)) {
+		const tier = await contextTier(modelWithoutDate(model));
+		if (tier != null) row.long_context = tier;
+	}
 	const outputs = {
-		'claude-pricing.json': filterPricing(raw, isClaudeModel),
-		'codex-pricing.json': filterPricing(raw, isCodexModel),
+		'claude-pricing.json': { ...claudeDefaults, ...filterPricing(raw, isClaudeModel) },
+		'codex-pricing.json': codex,
 		'amp-pricing.json': filterPricing(raw, isAmpModel),
 		'grok-pricing.json': filterPricing(raw, isGrokModel),
+		'additional-pricing.json': additional,
 	} as const;
 	await mkdir(OUTPUT_DIR, { recursive: true });
 	for (const [fileName, data] of Object.entries(outputs)) {

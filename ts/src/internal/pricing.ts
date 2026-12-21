@@ -1,5 +1,6 @@
 import { Result } from '@praha/byethrow';
 import * as v from 'valibot';
+import { modelWithoutDate, speedMultiplier } from './speed.ts';
 
 export const LITELLM_PRICING_URL =
 	'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
@@ -40,15 +41,13 @@ const HAIKU_5_5_LONG_CONTEXT: WholeRequestLongContextRates = {
 	cacheRead: 0.05e-6,
 };
 
-function wholeRequestLongContextRates(
+export function wholeRequestLongContextRates(
 	modelName: string | undefined,
 ): WholeRequestLongContextRates | null {
 	if (modelName == null || modelName === '') {
 		return null;
 	}
-	const normalized = modelName
-		.trim()
-		.toLowerCase()
+	const normalized = claudePricingKey(modelName.trim())
 		.replace(/^.*\//, '')
 		.replace(/^anthropic\./, '');
 	if (
@@ -112,6 +111,15 @@ export const liteLLMModelPricingSchema = v.object({
 	max_tokens: v.optional(v.number()),
 	max_input_tokens: v.optional(v.number()),
 	max_output_tokens: v.optional(v.number()),
+	long_context: v.optional(
+		v.object({
+			threshold: v.number(),
+			input_cost_per_token: v.number(),
+			output_cost_per_token: v.number(),
+			cache_creation_input_token_cost: v.number(),
+			cache_read_input_token_cost: v.number(),
+		}),
+	),
 	// Claude/Anthropic: 1M context window pricing (200k threshold)
 	input_cost_per_token_above_200k_tokens: v.optional(v.number()),
 	output_cost_per_token_above_200k_tokens: v.optional(v.number()),
@@ -125,6 +133,8 @@ export const liteLLMModelPricingSchema = v.object({
 	provider_specific_entry: v.optional(
 		v.object({
 			fast: v.optional(v.number()),
+			flex: v.optional(v.number()),
+			ultrafast: v.optional(v.number()),
 		}),
 	),
 });
@@ -167,6 +177,53 @@ function createLogger(logger?: PricingLogger): PricingLogger {
 		info: () => {},
 		warn: () => {},
 	};
+}
+
+export function claudePricingKey(name: string): string {
+	return name
+		.toLowerCase()
+		.replace(/^(?:vertex_ai|anthropic|bedrock)\//, '')
+		.replace(/@default$|-v\d+:\d+$/, '')
+		.replace(/(claude-(?:haiku|opus|sonnet)-\d+)\.(\d+)/, '$1-$2');
+}
+
+export function findModelPricing(
+	prices: ReadonlyMap<string, LiteLLMModelPricing>,
+	model: string,
+	prefixes: readonly string[] = DEFAULT_PROVIDER_PREFIXES,
+): LiteLLMModelPricing | null {
+	const direct = prices.get(model);
+	if (direct != null) return direct;
+	const lower = model.toLowerCase();
+	if (lower.includes('claude-')) {
+		const key = claudePricingKey(lower);
+		const base = modelWithoutDate(key);
+		// Truncating an unknown Claude version can silently assign a different model's rate.
+		return (
+			prices.get(lower) ??
+			prices.get(key) ??
+			prices.get(base) ??
+			prices.get(`anthropic/${base}`) ??
+			prices.get(`anthropic.${key}-v1:0`) ??
+			prices.get(`anthropic.${base}-v1:0`) ??
+			null
+		);
+	}
+	for (const prefix of prefixes) {
+		const prefixed = prices.get(prefix + model);
+		if (prefixed != null) return prefixed;
+	}
+	let closest: LiteLLMModelPricing | null = null;
+	let distance = Infinity;
+	for (const [key, value] of prices) {
+		const comparison = key.toLowerCase();
+		const difference = Math.abs(comparison.length - lower.length);
+		if (difference < distance && (comparison.includes(lower) || lower.includes(comparison))) {
+			closest = value;
+			distance = difference;
+		}
+	}
+	return closest;
 }
 
 export class LiteLLMPricingFetcher implements Disposable {
@@ -292,17 +349,6 @@ export class LiteLLMPricingFetcher implements Disposable {
 		return this.ensurePricingLoaded();
 	}
 
-	private createMatchingCandidates(modelName: string): string[] {
-		const candidates = new Set<string>();
-		candidates.add(modelName);
-
-		for (const prefix of this.providerPrefixes) {
-			candidates.add(`${prefix}${modelName}`);
-		}
-
-		return Array.from(candidates);
-	}
-
 	async getModelPricing(modelName: string) {
 		if (this.modelPricingCache.has(modelName)) {
 			return Result.succeed(this.modelPricingCache.get(modelName) ?? null);
@@ -311,34 +357,9 @@ export class LiteLLMPricingFetcher implements Disposable {
 		return Result.pipe(
 			this.ensurePricingLoaded(),
 			Result.map((pricing) => {
-				for (const candidate of this.createMatchingCandidates(modelName)) {
-					const direct = pricing.get(candidate);
-					if (direct != null) {
-						this.modelPricingCache.set(modelName, direct);
-						return direct;
-					}
-				}
-
-				const lower = modelName.toLowerCase();
-				let bestMatch: { value: LiteLLMModelPricing; lengthDiff: number } | null = null;
-				for (const [key, value] of pricing) {
-					const comparison = key.toLowerCase();
-					if (!comparison.includes(lower) && !lower.includes(comparison)) {
-						continue;
-					}
-					const lengthDiff = Math.abs(comparison.length - lower.length);
-					if (bestMatch == null || lengthDiff < bestMatch.lengthDiff) {
-						bestMatch = { value, lengthDiff };
-					}
-				}
-
-				if (bestMatch != null) {
-					this.modelPricingCache.set(modelName, bestMatch.value);
-					return bestMatch.value;
-				}
-
-				this.modelPricingCache.set(modelName, null);
-				return null;
+				const match = findModelPricing(pricing, modelName, this.providerPrefixes);
+				this.modelPricingCache.set(modelName, match);
+				return match;
 			}),
 		);
 	}
@@ -383,19 +404,22 @@ export class LiteLLMPricingFetcher implements Disposable {
 		);
 		const cacheCreation5mTokens = cacheCreationTokens - cacheCreation1hTokens;
 
+		const multiplier =
+			options?.speed === 'fast' && options.modelName != null
+				? speedMultiplier(options.modelName, pricing, 'fast')
+				: 1;
 		const longContext = wholeRequestLongContextRates(options?.modelName);
 		if (longContext != null) {
 			const contextTokens =
-				tokens.input_tokens +
-				(tokens.cache_read_input_tokens ?? 0) +
-				cacheCreationTokens;
+				tokens.input_tokens + (tokens.cache_read_input_tokens ?? 0) + cacheCreationTokens;
 			if (contextTokens > longContext.threshold) {
 				return (
-					tokens.input_tokens * longContext.input +
-					tokens.output_tokens * longContext.output +
-					cacheCreation5mTokens * longContext.cacheCreate +
-					cacheCreation1hTokens * longContext.cacheCreate1h +
-					(tokens.cache_read_input_tokens ?? 0) * longContext.cacheRead
+					multiplier *
+					(tokens.input_tokens * longContext.input +
+						tokens.output_tokens * longContext.output +
+						cacheCreation5mTokens * longContext.cacheCreate +
+						cacheCreation1hTokens * longContext.cacheCreate1h +
+						(tokens.cache_read_input_tokens ?? 0) * longContext.cacheRead)
 				);
 			}
 		}
@@ -434,7 +458,7 @@ export class LiteLLMPricingFetcher implements Disposable {
 			pricing.cache_read_input_token_cost_above_200k_tokens,
 		);
 
-		return inputCost + outputCost + cacheCreationCost + cacheReadCost;
+		return multiplier * (inputCost + outputCost + cacheCreationCost + cacheReadCost);
 	}
 
 	async calculateCostFromTokens(
@@ -462,9 +486,7 @@ export class LiteLLMPricingFetcher implements Disposable {
 					modelName,
 					speed: options?.speed,
 				});
-				const multiplier =
-					options?.speed === 'fast' ? (pricing.provider_specific_entry?.fast ?? 1) : 1;
-				return Result.succeed(baseCost * multiplier);
+				return Result.succeed(baseCost);
 			}),
 		);
 	}
