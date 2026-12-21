@@ -1,6 +1,6 @@
 use ccusage_adapter_common::{
     jsonl,
-    sqlite::{open_read_only, read_i64},
+    sqlite::{TextColumn, open_read_only, read_i64},
     units::UnitError,
     worker_count,
 };
@@ -425,9 +425,10 @@ fn read_payload(
     meta: SessionMessageMeta,
     context: &DatabaseLoadContext<'_>,
 ) -> RowOutcome {
-    let Ok(data) = statement.read::<String, _>(column) else {
+    let Ok(Some(column)) = TextColumn::read(statement, column) else {
         return RowOutcome::Unreadable;
     };
+    let data = column.text();
     if !context.window.admits_payload(data.as_bytes()) {
         return RowOutcome::Skipped;
     }

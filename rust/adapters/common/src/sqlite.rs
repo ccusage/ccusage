@@ -143,6 +143,27 @@ pub fn read_count(statement: &Statement<'_>, index: usize) -> u64 {
         .unwrap_or(0)
 }
 
+/// A potentially large SQLite text column with the same decoding as `read::<String, _>`.
+pub struct TextColumn(Vec<u8>);
+
+impl TextColumn {
+    pub fn read(statement: &Statement<'_>, column: usize) -> sqlite::Result<Option<Self>> {
+        statement
+            .read::<Option<Vec<u8>>, _>(column)
+            .map(|data| data.map(Self))
+    }
+
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        // The driver's text reader stops at the first NUL and replaces invalid UTF-8.
+        let bytes = std::ffi::CStr::from_bytes_until_nul(&self.0)
+            .map_or(self.0.as_slice(), std::ffi::CStr::to_bytes);
+        match simdutf8::basic::from_utf8(bytes) {
+            Ok(text) => std::borrow::Cow::Borrowed(text),
+            Err(_) => String::from_utf8_lossy(bytes),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Number, read_count, read_f64, read_i64, read_number};
@@ -349,6 +370,28 @@ mod tests {
         let mut statement = connection.prepare(format!("SELECT {values}")).unwrap();
         assert_eq!(statement.next().unwrap(), sqlite::State::Row);
         check(&statement);
+    }
+
+    #[test]
+    fn text_columns_match_the_driver_for_all_storage_classes() {
+        let fixture = ccusage_test_support::Fixture::new();
+        let connection = sqlite::open(fixture.path("row.db")).unwrap();
+        let mut statement = connection
+            .prepare("SELECT NULL, '', '山🌱', 42, 1.25, zeroblob(0), ?1, ?2, ?3")
+            .unwrap();
+        statement.bind((1, &b"a\0b"[..])).unwrap();
+        statement.bind((2, &b"\xffd"[..])).unwrap();
+        statement.bind((3, &b"\xff\xed\x80\x80\xa0"[..])).unwrap();
+        assert_eq!(statement.next().unwrap(), sqlite::State::Row);
+        for index in 0..statement.column_count() {
+            let column = super::TextColumn::read(&statement, index).unwrap();
+            let driver = statement.read::<String, _>(index).ok();
+            assert_eq!(
+                column.as_ref().map(|value| value.text().into_owned()),
+                driver,
+                "column {index}"
+            );
+        }
     }
 
     #[test]
