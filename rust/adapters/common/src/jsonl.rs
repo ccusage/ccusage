@@ -25,8 +25,9 @@ use crate::{
 mod lenient;
 
 pub use lenient::{
-    FieldName, FirstField, LenientSeq, LenientString, lenient_array, lenient_f64, lenient_i64,
-    lenient_object, lenient_optional_u64, lenient_u64, lenient_vec, non_empty_string,
+    FieldName, FirstField, LenientSeq, LenientString, lenient_array, lenient_array_field,
+    lenient_f64, lenient_i64, lenient_object, lenient_optional_u64, lenient_u64, lenient_vec,
+    non_empty_string,
 };
 
 const DEFAULT_BUFFER_SIZE: usize = 8 * 1024;
@@ -1281,6 +1282,13 @@ mod tests {
         );
         assert_eq!(mixed.required, vec![Item { value: 4 }]);
 
+        let repeated = parse(r#"{"optional":[{"value":3,"value":5},null,{"value":6}]}"#);
+        assert_eq!(
+            repeated.optional,
+            Some(vec![Item { value: 5 }, Item { value: 6 }])
+        );
+        assert!(serde_json::from_str::<Outer>(r#"{"optional":[{"value":5},"#).is_err());
+
         let empty = parse(r#"{"optional":[],"required":[]}"#);
         assert_eq!(empty.optional, Some(vec![]));
         assert_eq!(empty.required, vec![]);
@@ -1288,6 +1296,7 @@ mod tests {
         for raw in [
             r#"{"optional":5,"required":"nope"}"#,
             r#"{"optional":null,"required":null}"#,
+            r#"{"optional":{"key":["x",2]},"required":{"nested":1}}"#,
             r#"{}"#,
         ] {
             let parsed = parse(raw);

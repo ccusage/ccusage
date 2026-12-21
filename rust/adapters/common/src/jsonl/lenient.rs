@@ -53,16 +53,20 @@ where
     D: Deserializer<'de>,
     T: DeserializeOwned,
 {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(match value {
-        Some(serde_json::Value::Array(items)) => Some(
-            items
-                .into_iter()
-                .filter_map(|item| serde_json::from_value(item).ok())
-                .collect(),
-        ),
-        _ => None,
-    })
+    deserializer.deserialize_any(ArrayVisitor(None, PhantomData))
+}
+
+/// Reads an array inside an optional object without retaining the whole object.
+/// As with `serde_json::Value`, the last occurrence of the field wins.
+pub fn lenient_array_field<'de, D, T>(
+    deserializer: D,
+    field: &'static str,
+) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    deserializer.deserialize_any(ArrayVisitor(Some(field), PhantomData))
 }
 
 pub fn lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
@@ -108,6 +112,57 @@ macro_rules! skip_scalars {
             Ok($empty)
         }
     };
+}
+
+struct ArrayVisitor<T>(Option<&'static str>, PhantomData<T>);
+
+impl<'de, T: DeserializeOwned> de::DeserializeSeed<'de> for ArrayVisitor<T> {
+    type Value = Option<Vec<T>>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de, T: DeserializeOwned> Visitor<'de> for ArrayVisitor<T> {
+    type Value = Option<Vec<T>>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        if self.0.is_some() {
+            while seq.next_element::<serde_json::Value>()?.is_some() {}
+            return Ok(None);
+        }
+        let mut items = Vec::new();
+        // A malformed item must be fully consumed before the next one can be read.
+        while let Some(item) = seq.next_element::<serde_json::Value>()? {
+            if let Ok(item) = serde_json::from_value(item) {
+                items.push(item);
+            }
+        }
+        Ok(Some(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut items = None;
+        while let Some(key) = map.next_key::<String>()? {
+            if self.0 == Some(key.as_str()) {
+                items = map.next_value_seed(ArrayVisitor(None, PhantomData))?;
+            } else {
+                map.next_value::<serde_json::Value>()?;
+            }
+        }
+        Ok(items)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    skip_scalars!(None);
 }
 
 pub trait Present {

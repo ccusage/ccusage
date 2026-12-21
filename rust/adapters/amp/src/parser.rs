@@ -27,14 +27,14 @@ struct AmpThread {
     id: Option<String>,
     #[serde(default, deserialize_with = "jsonl::lenient_vec")]
     messages: Vec<AmpMessage>,
-    #[serde(default, deserialize_with = "jsonl::lenient_object")]
-    usage_ledger: Option<AmpUsageLedger>,
+    #[serde(rename = "usageLedger", default, deserialize_with = "ledger_events")]
+    ledger_events: Option<Vec<AmpLedgerEvent>>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct AmpUsageLedger {
-    #[serde(default, deserialize_with = "jsonl::lenient_array")]
-    events: Option<Vec<AmpLedgerEvent>>,
+fn ledger_events<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<AmpLedgerEvent>>, D::Error> {
+    jsonl::lenient_array_field(deserializer, "events")
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -208,7 +208,7 @@ fn parse_thread(
 ) -> std::result::Result<Vec<LoadedEntry>, UnitError> {
     let messages = thread.messages;
     // NOTE(2026-05-25, #1145): Newer Amp threads store usage on assistant messages without a `usageLedger`. Older ledgers and their corresponding message usage describe the same calls.
-    let ledger_events = thread.usage_ledger.and_then(|ledger| ledger.events);
+    let ledger_events = thread.ledger_events;
     let Some(thread_id) = thread.id else {
         let counts_usage = match ledger_events {
             Some(events) => {
@@ -814,6 +814,25 @@ mod tests {
         assert_eq!(entries[0].usage.output_tokens, 0);
         assert_eq!(entries[0].extra_total_tokens, 345);
         assert_eq!(entries[0].cost, 0.0);
+    }
+
+    #[test]
+    fn only_a_final_array_in_the_ledger_suppresses_message_usage() {
+        let diagnostics = Diagnostics::new("amp");
+        for (ledger, count) in [
+            ("null", 2),
+            ("false", 2),
+            ("[]", 2),
+            (r#"{"events":null}"#, 2),
+            (r#"{"events":[], "events":{}}"#, 2),
+            (r#"{"events":false, "events":[]}"#, 0),
+            (r#"{"events":[null,1,{"tokens":"invalid"}]}"#, 0),
+            (r#"{"other":[1,2], "events":[], "more":true}"#, 0),
+        ] {
+            let input = MESSAGES_THREAD.replacen('{', &format!(r#"{{"usageLedger":{ledger},"#), 1);
+            let entries = parse(input.as_bytes(), &diagnostics).unwrap();
+            assert_eq!(entries.len(), count, "{ledger}");
+        }
     }
 
     #[test]
