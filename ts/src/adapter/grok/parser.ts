@@ -1,7 +1,7 @@
 import type { GrokModelUsage, GrokUsageEntry, GrokWorkerData, GrokWorkerResponse } from './types.ts';
 import path from 'node:path';
 import process from 'node:process';
-import { isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { readTextFile } from '@ccusage/internal/fs';
 import { processJSONLFileByMarkers } from '@ccusage/internal/jsonl';
 import { compareStrings } from '@ccusage/internal/sort';
@@ -306,6 +306,8 @@ async function collectWithGrokWorkers(files: string[]): Promise<GrokUsageEntry[]
 				kind: 'ccusage:grok-worker',
 				items,
 			}) satisfies GrokWorkerData,
+		createWorker: (_moduleUrl, workerData) =>
+			new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
 	});
 }
 

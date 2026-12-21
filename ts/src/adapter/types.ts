@@ -29,8 +29,22 @@ export type AgentUsageRow = {
 	cacheReadTokens: number;
 	totalTokens: number;
 	totalCost: number;
+	modelBreakdowns?: AgentModelBreakdown[];
 	metadata?: Record<string, unknown>;
 	agentBreakdowns?: AgentUsageRow[];
+};
+
+export type AgentModelBreakdown = {
+	modelName: string;
+	inputTokens: number;
+	outputTokens: number;
+	cacheCreationTokens: number;
+	cacheReadTokens: number;
+	cost: number;
+	cacheCreation1hTokens?: number;
+	storedCost?: number;
+	missingPricing?: boolean;
+	estimatedPricing?: boolean;
 };
 
 export type AdapterProgress = {

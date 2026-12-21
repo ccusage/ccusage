@@ -170,17 +170,32 @@ export async function loadCodexRows(
 	const { groups, pricingByModel } = await aggregateCodexUsageGroups(kind, options, context);
 	return Array.from(
 		groups.values(),
-		({ row, models, reasoningOutputTokens, lastActivity }) => ({
-			...row,
-			inputTokens: nonCachedInputTokens({
-				inputTokens: row.inputTokens,
-				cachedInputTokens: row.cacheReadTokens,
-				cacheCreationTokens: row.cacheCreationTokens,
-			}),
-			totalCost: calculateCodexGroupCost(models, pricingByModel),
-			modelsUsed: Array.from(models.keys()).sort(compareStrings),
-			metadata: { lastActivity, reasoningOutputTokens },
-		}),
+		({ row, models, reasoningOutputTokens, lastActivity }) => {
+			const modelBreakdowns = Array.from(models.entries(), ([model, usage]) => {
+				const report = reportModelUsage(usage);
+				const pricing = pricingByModel.get(model);
+				return {
+					modelName: model,
+					inputTokens: report.inputTokens,
+					outputTokens: report.outputTokens,
+					cacheCreationTokens: report.cacheCreationTokens ?? 0,
+					cacheReadTokens: report.cachedInputTokens,
+					cost: pricing == null ? 0 : calculateCodexCostUSD(usage, pricing),
+				};
+			}).sort((a, b) => b.cost - a.cost);
+			return {
+				...row,
+				inputTokens: nonCachedInputTokens({
+					inputTokens: row.inputTokens,
+					cachedInputTokens: row.cacheReadTokens,
+					cacheCreationTokens: row.cacheCreationTokens,
+				}),
+				totalCost: calculateCodexGroupCost(models, pricingByModel),
+				modelsUsed: Array.from(models.keys()).sort(compareStrings),
+				modelBreakdowns,
+				metadata: { lastActivity, reasoningOutputTokens },
+			};
+		},
 	).sort((a, b) => compareStrings(a.period, b.period));
 }
 

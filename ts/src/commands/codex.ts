@@ -69,6 +69,7 @@ type CodexCommandKind = Extract<ReportKind, 'daily' | 'monthly' | 'session'>;
 type CodexTotals = {
 	inputTokens: number;
 	cachedInputTokens: number;
+	cacheCreationTokens: number;
 	outputTokens: number;
 	reasoningOutputTokens: number;
 	totalTokens: number;
@@ -94,6 +95,7 @@ function calculateCodexTotals(rows: Awaited<ReturnType<typeof loadCodexReportRow
 		(total, row) => {
 			total.inputTokens += row.inputTokens;
 			total.cachedInputTokens += row.cachedInputTokens;
+			total.cacheCreationTokens += row.cacheCreationTokens ?? 0;
 			total.outputTokens += row.outputTokens;
 			total.reasoningOutputTokens += row.reasoningOutputTokens;
 			total.totalTokens += row.totalTokens;
@@ -103,12 +105,42 @@ function calculateCodexTotals(rows: Awaited<ReturnType<typeof loadCodexReportRow
 		{
 			inputTokens: 0,
 			cachedInputTokens: 0,
+			cacheCreationTokens: 0,
 			outputTokens: 0,
 			reasoningOutputTokens: 0,
 			totalTokens: 0,
 			costUSD: 0,
 		},
 	);
+}
+
+function toCodexJsonModel(usage: {
+	inputTokens: number;
+	cachedInputTokens: number;
+	cacheCreationTokens?: number;
+	outputTokens: number;
+	reasoningOutputTokens: number;
+	totalTokens: number;
+	isFallback?: boolean;
+}): Record<string, unknown> {
+	const { cachedInputTokens, ...rest } = usage;
+	return { ...rest, cacheReadTokens: cachedInputTokens };
+}
+
+function toCodexJsonRow(row: Awaited<ReturnType<typeof loadCodexReportRows>>[number]): Record<string, unknown> {
+	const { cachedInputTokens, models, ...rest } = row;
+	return {
+		...rest,
+		cacheReadTokens: cachedInputTokens,
+		models: Object.fromEntries(
+			Object.entries(models).map(([model, usage]) => [model, toCodexJsonModel(usage)]),
+		),
+	};
+}
+
+function toCodexJsonTotals(totals: CodexTotals): Record<string, number> {
+	const { cachedInputTokens, ...rest } = totals;
+	return { ...rest, cacheReadTokens: cachedInputTokens };
 }
 
 async function runCodexReport(kind: CodexCommandKind, options: AdapterOptions): Promise<void> {
@@ -160,8 +192,8 @@ async function runCodexReport(kind: CodexCommandKind, options: AdapterOptions): 
 		await writeStdoutLine(
 			JSON.stringify(
 				{
-					[rowsKey]: rows,
-					totals,
+					[rowsKey]: rows.map(toCodexJsonRow),
+					totals: toCodexJsonTotals(totals),
 				},
 				null,
 				2,

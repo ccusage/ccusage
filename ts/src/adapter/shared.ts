@@ -2,6 +2,7 @@ import type {
 	AdapterContext,
 	AdapterOptions,
 	AgentId,
+	AgentModelBreakdown,
 	AgentUsageRow,
 	ReportKind,
 } from './types.ts';
@@ -301,6 +302,82 @@ export function sortRows(rows: AgentUsageRow[]): AgentUsageRow[] {
 	);
 }
 
+export function sortModelBreakdownsByCostDesc(
+	breakdowns: AgentModelBreakdown[],
+): AgentModelBreakdown[] {
+	return breakdowns.sort((a, b) => b.cost - a.cost);
+}
+
+export function addModelBreakdownUsage(
+	target: Map<string, AgentModelBreakdown>,
+	modelName: string,
+	usage: {
+		inputTokens: number;
+		outputTokens: number;
+		cacheCreationTokens: number;
+		cacheReadTokens: number;
+		cost: number;
+		cacheCreation1hTokens?: number;
+		storedCost?: number;
+		missingPricing?: boolean;
+		estimatedPricing?: boolean;
+	},
+): void {
+	let breakdown = target.get(modelName);
+	if (breakdown == null) {
+		breakdown = {
+			modelName,
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheCreationTokens: 0,
+			cacheReadTokens: 0,
+			cost: 0,
+		};
+		target.set(modelName, breakdown);
+	}
+	breakdown.inputTokens += usage.inputTokens;
+	breakdown.outputTokens += usage.outputTokens;
+	breakdown.cacheCreationTokens += usage.cacheCreationTokens;
+	breakdown.cacheReadTokens += usage.cacheReadTokens;
+	breakdown.cost += usage.cost;
+	if (usage.cacheCreation1hTokens != null) {
+		breakdown.cacheCreation1hTokens =
+			(breakdown.cacheCreation1hTokens ?? 0) + usage.cacheCreation1hTokens;
+	}
+	if (usage.storedCost != null) {
+		breakdown.storedCost = (breakdown.storedCost ?? 0) + usage.storedCost;
+	}
+	if (usage.missingPricing === true) {
+		breakdown.missingPricing = true;
+	}
+	if (usage.estimatedPricing === true) {
+		breakdown.estimatedPricing = true;
+	}
+}
+
+export function mergeModelBreakdownLists(
+	items: Iterable<AgentModelBreakdown | undefined>,
+): AgentModelBreakdown[] {
+	const merged = new Map<string, AgentModelBreakdown>();
+	for (const item of items) {
+		if (item == null) {
+			continue;
+		}
+		addModelBreakdownUsage(merged, item.modelName, {
+			inputTokens: item.inputTokens,
+			outputTokens: item.outputTokens,
+			cacheCreationTokens: item.cacheCreationTokens,
+			cacheReadTokens: item.cacheReadTokens,
+			cost: item.cost,
+			cacheCreation1hTokens: item.cacheCreation1hTokens,
+			storedCost: item.storedCost,
+			missingPricing: item.missingPricing,
+			estimatedPricing: item.estimatedPricing,
+		});
+	}
+	return sortModelBreakdownsByCostDesc(Array.from(merged.values()));
+}
+
 export type AgentLogUsage = {
 	inputTokens: number;
 	outputTokens: number;
@@ -383,6 +460,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 			{
 				row: AgentUsageRow;
 				models: Set<string>;
+				modelBreakdowns: Map<string, AgentModelBreakdown>;
 				entries: Entry[];
 			}
 		>();
@@ -403,6 +481,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 				const group = groups.get(period) ?? {
 					row: createEmptyRow(period, config.agent),
 					models: new Set(),
+					modelBreakdowns: new Map<string, AgentModelBreakdown>(),
 					entries: [],
 				};
 				if (!groups.has(period)) {
@@ -421,13 +500,24 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 						usage.cacheCreationTokens +
 						usage.cacheReadTokens;
 				group.row.totalCost += usage.totalCost;
-				addModels(group.models, config.getModels(entry));
+				const models = Array.from(config.getModels(entry));
+				addModels(group.models, models);
+				for (const model of models) {
+					addModelBreakdownUsage(group.modelBreakdowns, model, {
+						inputTokens: usage.inputTokens,
+						outputTokens: usage.outputTokens,
+						cacheCreationTokens: usage.cacheCreationTokens,
+						cacheReadTokens: usage.cacheReadTokens,
+						cost: usage.totalCost,
+					});
+				}
 				group.entries.push(entry);
 			}
 
-			return Array.from(groups.values(), ({ row, models, entries }) => ({
+			return Array.from(groups.values(), ({ row, models, modelBreakdowns, entries }) => ({
 				...row,
 				modelsUsed: Array.from(models).sort(compareStrings),
+				modelBreakdowns: sortModelBreakdownsByCostDesc(Array.from(modelBreakdowns.values())),
 				metadata: config.getMetadata?.(entries, kind),
 			})).sort((a, b) => compareStrings(a.period, b.period));
 		} finally {

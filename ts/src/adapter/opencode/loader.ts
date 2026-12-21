@@ -8,7 +8,7 @@ import type {
 } from './schema.ts';
 import path from 'node:path';
 import process from 'node:process';
-import { isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { readTextFile } from '@ccusage/internal/fs';
 import { getSqliteDatabaseFactory, withSqliteDatabase } from '@ccusage/internal/sqlite';
 import {
@@ -129,6 +129,8 @@ async function collectOpenCodeMessagesWithWorkers(
 				kind: 'ccusage:opencode-worker',
 				items,
 			}) satisfies OpenCodeWorkerData,
+		createWorker: (_moduleUrl, workerData) =>
+			new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
 	});
 }
 

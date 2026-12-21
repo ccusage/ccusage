@@ -2,6 +2,7 @@ import type {
 	AdapterContext,
 	AdapterOptions,
 	AgentId,
+	AgentModelBreakdown,
 	AgentUsageRow,
 	ReportKind,
 } from './types.ts';
@@ -13,7 +14,12 @@ import { detectCodex, loadCodexRows } from './codex/index.ts';
 import { detectGrok, loadGrokRows } from './grok/index.ts';
 import { detectOpenCode, loadOpenCodeRows } from './opencode/index.ts';
 import { detectPi, loadPiRows } from './pi/index.ts';
-import { createEmptyRow, getRowAgents } from './shared.ts';
+import {
+	addModelBreakdownUsage,
+	createEmptyRow,
+	getRowAgents,
+	sortModelBreakdownsByCostDesc,
+} from './shared.ts';
 import { agentIds } from './types.ts';
 
 function addModels(target: Set<string>, models: Iterable<string>): void {
@@ -77,6 +83,7 @@ export function aggregateRowsByPeriod(
 			row: AgentUsageRow;
 			models: Set<string>;
 			agents: Set<AgentId>;
+			modelBreakdowns: Map<string, AgentModelBreakdown>;
 			agentBreakdowns: AgentUsageRow[];
 		}
 	>();
@@ -86,6 +93,7 @@ export function aggregateRowsByPeriod(
 			row: createEmptyRow(period, 'all'),
 			models: new Set(),
 			agents: new Set<AgentId>(),
+			modelBreakdowns: new Map<string, AgentModelBreakdown>(),
 			agentBreakdowns: [],
 		};
 		if (!groups.has(period)) {
@@ -98,17 +106,34 @@ export function aggregateRowsByPeriod(
 		group.row.totalTokens += row.totalTokens;
 		group.row.totalCost += row.totalCost;
 		addModels(group.models, row.modelsUsed);
+		for (const breakdown of row.modelBreakdowns ?? []) {
+			addModelBreakdownUsage(group.modelBreakdowns, breakdown.modelName, {
+				inputTokens: breakdown.inputTokens,
+				outputTokens: breakdown.outputTokens,
+				cacheCreationTokens: breakdown.cacheCreationTokens,
+				cacheReadTokens: breakdown.cacheReadTokens,
+				cost: breakdown.cost,
+				cacheCreation1hTokens: breakdown.cacheCreation1hTokens,
+				storedCost: breakdown.storedCost,
+				missingPricing: breakdown.missingPricing,
+				estimatedPricing: breakdown.estimatedPricing,
+			});
+		}
 		for (const agent of getRowAgents(row)) {
 			group.agents.add(agent);
 		}
 		group.agentBreakdowns.push({ ...row, period });
 	}
-	return Array.from(groups.values(), ({ row, models, agents, agentBreakdowns }) => ({
-		...row,
-		modelsUsed: Array.from(models).sort(compareStrings),
-		metadata: { ...row.metadata, agents: Array.from(agents).sort(compareStrings) },
-		agentBreakdowns: agentBreakdowns.sort((a, b) => compareStrings(a.agent, b.agent)),
-	})).sort((a, b) => compareStrings(a.period, b.period) || compareStrings(a.agent, b.agent));
+	return Array.from(
+		groups.values(),
+		({ row, models, agents, modelBreakdowns, agentBreakdowns }) => ({
+			...row,
+			modelsUsed: Array.from(models).sort(compareStrings),
+			modelBreakdowns: sortModelBreakdownsByCostDesc(Array.from(modelBreakdowns.values())),
+			metadata: { ...row.metadata, agents: Array.from(agents).sort(compareStrings) },
+			agentBreakdowns: agentBreakdowns.sort((a, b) => compareStrings(a.agent, b.agent)),
+		}),
+	).sort((a, b) => compareStrings(a.period, b.period) || compareStrings(a.agent, b.agent));
 }
 
 export async function loadAgentRows(

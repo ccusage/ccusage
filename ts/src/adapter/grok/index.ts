@@ -1,10 +1,25 @@
 import type { LiteLLMModelPricing } from '@ccusage/internal/pricing';
 import type { GrokUsageEntry } from './types.ts';
-import type { AdapterContext, AdapterOptions, AgentUsageRow, ReportKind } from '../types.ts';
+import type {
+	AdapterContext,
+	AdapterOptions,
+	AgentModelBreakdown,
+	AgentUsageRow,
+	ReportKind,
+} from '../types.ts';
 import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { compareStrings } from '@ccusage/internal/sort';
 import { logger } from '../../logger.ts';
-import { createEmptyRow, createAgentPricingContext, formatDateKey, formatMonthKey, isWithinRange, normalizeDateFilter } from '../shared.ts';
+import {
+	addModelBreakdownUsage,
+	createAgentPricingContext,
+	createEmptyRow,
+	formatDateKey,
+	formatMonthKey,
+	isWithinRange,
+	normalizeDateFilter,
+	sortModelBreakdownsByCostDesc,
+} from '../shared.ts';
 import { getDateStringWeek } from '../../date-utils.ts';
 import { loadGrokUsageEntries } from './parser.ts';
 import { calculateGrokCost, GROK_PROVIDER_PREFIXES, loadOfflineGrokPricing, resolveGrokPricing } from './pricing.ts';
@@ -64,7 +79,12 @@ export async function loadGrokRows(
 	try {
 		const groups = new Map<
 			string,
-			{ row: AgentUsageRow; models: Set<string>; entries: GrokUsageEntry[] }
+			{
+				row: AgentUsageRow;
+				models: Set<string>;
+				modelBreakdowns: Map<string, AgentModelBreakdown>;
+				entries: GrokUsageEntry[];
+			}
 		>();
 		for (const entry of entries) {
 			const date = formatDateKey(entry.timestamp, options.timezone);
@@ -82,6 +102,7 @@ export async function loadGrokRows(
 			const group = groups.get(period) ?? {
 				row: createEmptyRow(period, 'grok'),
 				models: new Set<string>(),
+				modelBreakdowns: new Map<string, AgentModelBreakdown>(),
 				entries: [],
 			};
 			if (!groups.has(period)) {
@@ -101,13 +122,27 @@ export async function loadGrokRows(
 			group.row.totalTokens += entry.totalTokens;
 			group.row.totalCost += cost;
 			group.models.add(entry.model);
+			addModelBreakdownUsage(group.modelBreakdowns, entry.model, {
+				inputTokens: entry.inputTokens,
+				outputTokens: entry.outputTokens,
+				cacheCreationTokens: entry.cacheCreationTokens,
+				cacheReadTokens: entry.cacheReadTokens,
+				cost,
+				storedCost:
+					mode === 'auto' && entry.recordedCost != null ? entry.recordedCost : undefined,
+			});
 			group.entries.push(entry);
 		}
 
-		const rows = Array.from(groups.values(), ({ row, models, entries: groupEntries }) => {
+		const rows = Array.from(
+			groups.values(),
+			({ row, models, modelBreakdowns, entries: groupEntries }) => {
 			const result: AgentUsageRow = {
 				...row,
 				modelsUsed: Array.from(models).sort(compareStrings),
+				modelBreakdowns: sortModelBreakdownsByCostDesc(
+					Array.from(modelBreakdowns.values()),
+				),
 			};
 			if (kind === 'session' && groupEntries.length > 0) {
 				let latest = groupEntries[0]!;
@@ -126,8 +161,9 @@ export async function loadGrokRows(
 					projectPath: latest.projectPath,
 				};
 			}
-			return result;
-		});
+				return result;
+			},
+		);
 		if (kind === 'session') {
 			rows.sort(
 				(a, b) => b.totalCost - a.totalCost || compareStrings(a.period, b.period),

@@ -1,17 +1,25 @@
 import type { AgentPricingContext } from '../shared.ts';
-import type { AdapterContext, AdapterOptions, AgentUsageRow, ReportKind } from '../types.ts';
+import type {
+	AdapterContext,
+	AdapterOptions,
+	AgentModelBreakdown,
+	AgentUsageRow,
+	ReportKind,
+} from '../types.ts';
 import type { OpenCodeUsageEntry } from './schema.ts';
 import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { compareStrings } from '@ccusage/internal/sort';
 import { createFixture } from 'fs-fixture';
 import { logger } from '../../logger.ts';
 import {
+	addModelBreakdownUsage,
 	createAgentPricingContext,
 	createEmptyRow,
 	formatDateKey,
 	formatMonthKey,
 	isWithinRange,
 	normalizeDateFilter,
+	sortModelBreakdownsByCostDesc,
 } from '../shared.ts';
 import { loadOpenCodeMessages } from './loader.ts';
 import { detectOpenCodeSources, getOpenCodePaths } from './paths.ts';
@@ -50,6 +58,7 @@ export async function loadOpenCodeRows(
 		{
 			row: AgentUsageRow;
 			models: string[];
+			modelBreakdowns: Map<string, AgentModelBreakdown>;
 			entries: OpenCodeUsageEntry[];
 		}
 	>();
@@ -73,6 +82,7 @@ export async function loadOpenCodeRows(
 				group = {
 					row: createEmptyRow(period, 'opencode'),
 					models: [],
+					modelBreakdowns: new Map<string, AgentModelBreakdown>(),
 					entries: [],
 				};
 				groups.set(period, group);
@@ -93,12 +103,24 @@ export async function loadOpenCodeRows(
 			if (!group.models.includes(entry.model)) {
 				group.models.push(entry.model);
 			}
+			addModelBreakdownUsage(group.modelBreakdowns, entry.model, {
+				inputTokens: entry.usage.inputTokens,
+				outputTokens: entry.usage.outputTokens,
+				cacheCreationTokens: entry.usage.cacheCreationInputTokens,
+				cacheReadTokens: entry.usage.cacheReadInputTokens,
+				cost: totalCost,
+				storedCost:
+					(options.mode ?? 'auto') === 'auto' && entry.costUSD != null
+						? entry.costUSD
+						: undefined,
+			});
 			group.entries.push(entry);
 		}
 
-		const rows = Array.from(groups.values(), ({ row, models }) => ({
+		const rows = Array.from(groups.values(), ({ row, models, modelBreakdowns }) => ({
 			...row,
 			modelsUsed: models,
+			modelBreakdowns: sortModelBreakdownsByCostDesc(Array.from(modelBreakdowns.values())),
 		}));
 		if (kind === 'session') {
 			rows.sort(

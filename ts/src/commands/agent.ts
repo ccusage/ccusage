@@ -3,6 +3,7 @@ import type {
 	AdapterContext,
 	AdapterOptions,
 	AgentId,
+	AgentModelBreakdown,
 	AgentUsageRow,
 	ReportKind,
 } from '../adapter/types.ts';
@@ -53,6 +54,7 @@ type AgentJsonRow = {
 	credits?: number;
 	totalCost: number;
 	modelsUsed: string[];
+	modelBreakdowns?: AgentModelBreakdown[];
 	lastActivity?: unknown;
 	projectPath?: unknown;
 	firstActivity?: unknown;
@@ -210,12 +212,14 @@ export function toAgentJsonPayload(
 							credits: credits ?? 0,
 							totalCost: row.totalCost,
 							modelsUsed: row.modelsUsed,
+							modelBreakdowns: row.modelBreakdowns ?? [],
 						}
 					: {
 							[periodKey]: row.period,
 							...baseRow,
 							totalCost: row.totalCost,
 							modelsUsed: row.modelsUsed,
+							modelBreakdowns: row.modelBreakdowns ?? [],
 						};
 			if (kind === 'session') {
 				if (row.metadata?.lastActivity != null) {

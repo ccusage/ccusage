@@ -1,9 +1,75 @@
 import type { CodexUsageSource } from './paths.ts';
 import type { DedupedCodexUsage } from './dedupe.ts';
+import type { ForkReplayInput } from './parser.ts';
+import type { TokenUsageEvent } from './types.ts';
+import type {
+	IndexedWorkerData,
+	IndexedWorkerResultsMessage,
+} from '@ccusage/internal/workers';
+import process from 'node:process';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import {
+	collectIndexedFileWorkerResults,
+	getDefaultWorkerThreadCount,
+	getFileWorkerThreadCount,
+	mapWithConcurrency,
+} from '@ccusage/internal/workers';
 import { collectCodexUsageFileGroups } from './paths.ts';
 import { CodexDedupe, createProvenance } from './dedupe.ts';
 import { parseCodexSessionFile } from './parser.ts';
 import { buildReplayPlan, probeFileMetadata, type CodexFile } from './replay.ts';
+
+export type CodexFileParseTask = {
+	sessionsDir: string;
+	filePath: string;
+	forkReplay?: ForkReplayInput;
+};
+
+type CodexWorkerData = IndexedWorkerData<'ccusage:codex-worker', CodexFileParseTask>;
+
+type CodexWorkerResponse = IndexedWorkerResultsMessage<TokenUsageEvent[]>;
+
+async function parseCodexTask(task: CodexFileParseTask): Promise<TokenUsageEvent[]> {
+	try {
+		const parsed = await parseCodexSessionFile({
+			sessionsDir: task.sessionsDir,
+			filePath: task.filePath,
+			...(task.forkReplay != null ? { forkReplay: task.forkReplay } : {}),
+		});
+		return parsed.events;
+	} catch {
+		return [];
+	}
+}
+
+async function collectWithCodexWorkers(
+	tasks: CodexFileParseTask[],
+): Promise<TokenUsageEvent[][] | null> {
+	const workerCount = getFileWorkerThreadCount({
+		itemCount: tasks.length,
+		isMainThread,
+		moduleUrl: import.meta.url,
+		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
+		isTest: import.meta.vitest != null,
+		minItems: 4,
+		maxWorkers: 9,
+		preferMoreWorkers: true,
+	});
+	if (workerCount === 0) {
+		return null;
+	}
+	return collectIndexedFileWorkerResults<CodexFileParseTask, TokenUsageEvent[], CodexWorkerData>(
+		{
+			items: tasks,
+			workerCount,
+			moduleUrl: import.meta.url,
+			errorMessage: 'ccusage codex worker exited with code {code}',
+			createWorkerData: (items) => ({ kind: 'ccusage:codex-worker', items }),
+			createWorker: (_moduleUrl, workerData) =>
+				new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
+		},
+	);
+}
 
 export async function loadCodexDedupedUsage(): Promise<DedupedCodexUsage[]> {
 	const groups = await collectCodexUsageFileGroups();
@@ -20,21 +86,17 @@ export async function loadCodexDedupedUsage(): Promise<DedupedCodexUsage[]> {
 
 	const metadataByPath = await probeFileMetadata(files);
 	const plan = await buildReplayPlan(files, metadataByPath);
-	const results = await Promise.all(
-		files.map(async (file) => {
-			try {
-				const forkReplay = plan.forkReplay(file.path);
-				const parsed = await parseCodexSessionFile({
-					sessionsDir: file.source.dir,
-					filePath: file.path,
-					...(forkReplay != null ? { forkReplay } : {}),
-				});
-				return parsed.events;
-			} catch {
-				return [];
-			}
-		}),
-	);
+	const tasks = files.map<CodexFileParseTask>((file) => {
+		const forkReplay = plan.forkReplay(file.path);
+		return {
+			sessionsDir: file.source.dir,
+			filePath: file.path,
+			...(forkReplay != null ? { forkReplay } : {}),
+		};
+	});
+	const results =
+		(await collectWithCodexWorkers(tasks)) ??
+		(await mapWithConcurrency(tasks, Math.max(1, getDefaultWorkerThreadCount(tasks.length)), parseCodexTask));
 
 	const dedupe = new CodexDedupe();
 	dedupe.recordLineageEdges(plan.lineageEdges);
@@ -54,4 +116,27 @@ export async function loadCodexDedupedUsage(): Promise<DedupedCodexUsage[]> {
 		}
 	}
 	return dedupe.intoUsage();
+}
+
+async function runCodexWorker(data: CodexWorkerData): Promise<void> {
+	const results: CodexWorkerResponse['results'] = [];
+	for (const { index, item } of data.items) {
+		results.push({ index, result: await parseCodexTask(item) });
+	}
+	parentPort?.postMessage({ results } satisfies CodexWorkerResponse);
+}
+
+function isCodexWorkerData(value: unknown): value is CodexWorkerData {
+	return (
+		value != null &&
+		typeof value === 'object' &&
+		'kind' in value &&
+		value.kind === 'ccusage:codex-worker'
+	);
+}
+
+if (!isMainThread && isCodexWorkerData(workerData)) {
+	void runCodexWorker(workerData).catch(() => {
+		process.exit(1);
+	});
 }
