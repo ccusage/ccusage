@@ -2,7 +2,6 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { isDirectorySyncSafe, collectFilesRecursive, hasFileRecursive } from '@ccusage/internal/fs';
-import { createFixture } from 'fs-fixture';
 import { normalizePathList } from '../path-list.ts';
 
 export const CODEX_HOME_ENV = 'CODEX_HOME';
@@ -93,6 +92,8 @@ export async function detectCodex(): Promise<boolean> {
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('Codex path discovery', () => {
 		afterEach(() => {
 			vi.unstubAllEnvs();

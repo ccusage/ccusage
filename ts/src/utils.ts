@@ -1,6 +1,5 @@
 import { stat, utimes, writeFile } from 'node:fs/promises';
 import { Result } from '@praha/byethrow';
-import { createFixture } from 'fs-fixture';
 
 export function unreachable(value: never): never {
 	throw new Error(`Unreachable code reached with value: ${value as any}`);
@@ -23,6 +22,8 @@ export async function getFileModifiedTime(filePath: string): Promise<number> {
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('unreachable', () => {
 		it('should throw an error when called', () => {
 			expect(() => unreachable('test' as never)).toThrow(

@@ -3,7 +3,6 @@ import type { CodexGroup, CodexModelUsage, CodexReportRow, CodexUsageBucket } fr
 import { isDirectorySyncSafe } from '@ccusage/internal/fs';
 import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { compareStrings } from '@ccusage/internal/sort';
-import { createFixture } from 'fs-fixture';
 import { logger } from '../../logger.ts';
 import {
 	createEmptyRow,
@@ -258,6 +257,8 @@ export async function loadCodexReportRows(
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('loadCodexRows', () => {
 		afterEach(() => {
 			vi.unstubAllEnvs();

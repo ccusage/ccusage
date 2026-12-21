@@ -10,7 +10,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Result } from '@praha/byethrow';
-import { createFixture } from 'fs-fixture';
 import * as v from 'valibot';
 import { CLAUDE_PROJECTS_DIR_NAME } from './adapter/claude/constants.ts';
 import {
@@ -286,6 +285,8 @@ export function printMismatchReport(stats: MismatchStats, sampleCount = 5): void
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('debug.ts', () => {
 		describe('detectMismatches', () => {
 			it('should detect no mismatches when costs match', async () => {

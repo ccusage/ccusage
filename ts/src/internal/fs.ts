@@ -2,7 +2,6 @@ import { Buffer } from 'node:buffer';
 import { statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { createFixture } from 'fs-fixture';
 import { compareStrings } from './sort.ts';
 
 export type CollectFilesOptions = {
@@ -178,6 +177,8 @@ export function isDirectorySyncSafe(pathname: string): boolean {
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('readTextFile', () => {
 		afterEach(() => {
 			vi.unstubAllGlobals();

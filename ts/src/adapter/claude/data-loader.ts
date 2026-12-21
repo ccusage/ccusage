@@ -55,7 +55,6 @@ import {
 } from '@ccusage/internal/workers';
 import { Result } from '@praha/byethrow';
 import { regex } from 'arkregex';
-import { createFixture } from 'fs-fixture';
 import * as v from 'valibot';
 import { USER_HOME_DIR } from '../../consts.ts';
 import {
@@ -3264,6 +3263,8 @@ if (!isMainThread && isRecord(workerData)) {
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	beforeEach(() => {
 		vi.stubGlobal(
 			'fetch',
@@ -6428,6 +6429,8 @@ invalid json line
 
 // duplication functionality tests
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('deduplication functionality', () => {
 		describe('createUniqueHash', () => {
 			it('should create hash from message id and request id', () => {

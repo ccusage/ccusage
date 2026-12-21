@@ -22,7 +22,6 @@ import {
 	collectIndexedWorkerResults,
 	getFileWorkerThreadCount,
 } from '@ccusage/internal/workers';
-import { createFixture } from 'fs-fixture';
 import { logger } from '../../logger.ts';
 import { discoverOpenCodeMessageFiles, getOpenCodeDbPath, getOpenCodePaths } from './paths.ts';
 import {
@@ -776,6 +775,8 @@ if (!isMainThread && isOpenCodeWorkerData(workerData)) {
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	it.skipIf(getSqliteDatabaseFactory() == null)(
 		'resolves sparse fork boundaries in a fixed number of queries',
 		() => {

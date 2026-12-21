@@ -1,7 +1,6 @@
 import type { MultiProviderPricing } from '../pricing.ts';
 import type { AmpUsageEvent } from './schema.ts';
 import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
-import { createFixture } from 'fs-fixture';
 import { createMultiProviderPricingContext } from '../pricing.ts';
 import { defineAgentLogLoader } from '../shared.ts';
 import { loadAmpUsageEvents } from './parser.ts';
@@ -55,6 +54,8 @@ export const loadAmpRows = defineAgentLogLoader<AmpUsageEvent, MultiProviderPric
 });
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('loadAmpRows', () => {
 		afterEach(() => {
 			vi.unstubAllEnvs();

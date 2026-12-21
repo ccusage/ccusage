@@ -1,7 +1,6 @@
 import { stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createFixture } from 'fs-fixture';
 import { createResultSlots } from './array.ts';
 
 export type IndexedWorkerItem<T> = {
@@ -318,6 +317,8 @@ export async function collectIndexedWorkerBatches<TItem, TResult>(
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('getFileWorkerThreadCount', () => {
 		it('allows workers from any main-thread entrypoint', () => {
 			expect(

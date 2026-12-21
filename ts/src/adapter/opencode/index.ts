@@ -5,7 +5,6 @@ import type {
 	AgentUsageRow,
 	ReportKind,
 } from '../types.ts';
-import { createFixture } from 'fs-fixture';
 import { createWeekFormatter } from '../../date-utils.ts';
 import { createMultiProviderPricingContext } from '../pricing.ts';
 import {
@@ -125,6 +124,8 @@ export async function loadOpenCodeRows(
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('loadOpenCodeRows', () => {
 		afterEach(() => {
 			vi.unstubAllEnvs();

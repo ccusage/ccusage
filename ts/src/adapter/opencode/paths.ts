@@ -5,7 +5,6 @@ import process from 'node:process';
 import { collectFilesRecursive, hasFileRecursive, isDirectorySyncSafe } from '@ccusage/internal/fs';
 import { Result } from '@praha/byethrow';
 import { regex } from 'arkregex';
-import { createFixture } from 'fs-fixture';
 import { logger } from '../../logger.ts';
 import { getExistingDirectories, normalizePathList } from '../path-list.ts';
 
@@ -123,6 +122,8 @@ export async function detectOpenCodeSources(openCodePath: string): Promise<boole
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('OpenCode path discovery', () => {
 		afterEach(() => {
 			vi.unstubAllEnvs();

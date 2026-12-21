@@ -1,7 +1,6 @@
 import path from 'node:path';
 import process from 'node:process';
 import { isDirectorySyncSafe } from '@ccusage/internal/fs';
-import { createFixture } from 'fs-fixture';
 import { USER_HOME_DIR } from '../../consts.ts';
 import { getExistingDirectories, normalizePathList } from '../path-list.ts';
 
@@ -24,6 +23,8 @@ export function getPiAgentPaths(customPath?: string): string[] {
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('getPiAgentPaths', () => {
 		afterEach(() => {
 			vi.unstubAllEnvs();

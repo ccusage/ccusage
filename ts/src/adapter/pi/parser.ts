@@ -12,7 +12,6 @@ import {
 	mapWithConcurrency,
 } from '@ccusage/internal/workers';
 import { Result } from '@praha/byethrow';
-import { createFixture } from 'fs-fixture';
 import { getTotalTokens } from '../../token-utils.ts';
 import { PI_SUBAGENT_ARTIFACTS_DIRECTORY, getPiAgentPaths } from './paths.ts';
 import { extractPiAgentProject, extractPiAgentSessionId, parsePiAgentRecord } from './schema.ts';
@@ -227,6 +226,8 @@ if (!isMainThread && isPiWorkerData(workerData)) {
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('loadPiUsageEntries', () => {
 		it('loads assistant usage entries from real JSONL files', async () => {
 			await using fixture = await createFixture({

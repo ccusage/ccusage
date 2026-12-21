@@ -11,7 +11,6 @@ import {
 	mapWithConcurrency,
 } from '@ccusage/internal/workers';
 import { Result } from '@praha/byethrow';
-import { createFixture } from 'fs-fixture';
 import { discoverAmpThreadFiles } from './paths.ts';
 import { parseAmpThread } from './schema.ts';
 
@@ -106,6 +105,8 @@ if (!isMainThread && isAmpWorkerData(workerData)) {
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('loadAmpUsageEvents', () => {
 		afterEach(() => {
 			vi.unstubAllEnvs();

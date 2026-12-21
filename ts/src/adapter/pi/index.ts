@@ -2,7 +2,6 @@ import type { MultiProviderPricing } from '../pricing.ts';
 import type { PiUsageEntry } from './schema.ts';
 import type { AdapterContext, AdapterOptions, AgentUsageRow, ReportKind } from '../types.ts';
 import { hasFileRecursive } from '@ccusage/internal/fs';
-import { createFixture } from 'fs-fixture';
 import { getTotalTokens } from '../../token-utils.ts';
 import { createMultiProviderPricingContext } from '../pricing.ts';
 import { defineAgentLogLoader } from '../shared.ts';
@@ -109,6 +108,8 @@ export async function loadPiRows(
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('pi adapter rows', () => {
 		it('detects only the selected session directory when a Pi path is supplied', async () => {
 			await using fixture = await createFixture({ selected: { 'pi.jsonl': '{}' }, empty: {} });

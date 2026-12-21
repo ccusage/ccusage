@@ -1,7 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { createFixture } from 'fs-fixture';
 import { readBufferedBytesFile, readBufferedTextFile } from './fs.ts';
 import { completeJSONLBlocks } from './jsonl-blocks.ts';
 
@@ -395,6 +394,8 @@ export async function processJSONLFileByMarkers(
 }
 
 if (import.meta.vitest != null) {
+	const { createFixture } = await import('fs-fixture');
+
 	describe('processJSONLFileByLine', () => {
 		it('skips empty lines and preserves order', async () => {
 			await using fixture = await createFixture({
