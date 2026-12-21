@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { createFixture } from 'fs-fixture';
 import { readBufferedBytesFile, readBufferedTextFile } from './fs.ts';
+import { completeJSONLBlocks } from './jsonl-blocks.ts';
 
 const MAX_BUFFERED_JSONL_BYTES = 128 * 1024 * 1024;
 
@@ -323,88 +324,6 @@ export async function readBufferedJSONLBytes(filePath: string): Promise<Uint8Arr
 	return readBufferedBytesFile(filePath, { maxBufferedBytes: MAX_BUFFERED_JSONL_BYTES });
 }
 
-async function processStreamedJSONLMarkerBytes(
-	filePath: string,
-	markers: readonly string[],
-	processLine: JSONLMarkerProcessLine,
-	options: JSONLMarkerProcessingOptions,
-): Promise<void> {
-	const markerBuffers = markers.map((marker) => Buffer.from(marker));
-	let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-
-	const chunkToBuffer = (chunk: Uint8Array): Buffer<ArrayBufferLike> =>
-		Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-
-	const findMarker = (lineBytes: Buffer): { index: number; marker: string } | null => {
-		let firstMarkerIndex = -1;
-		let firstMarker: string | undefined;
-		for (let markerBufferIndex = 0; markerBufferIndex < markerBuffers.length; markerBufferIndex++) {
-			const markerIndex = lineBytes.indexOf(markerBuffers[markerBufferIndex]!);
-			if (markerIndex !== -1 && (firstMarkerIndex === -1 || markerIndex < firstMarkerIndex)) {
-				firstMarkerIndex = markerIndex;
-				firstMarker = markers[markerBufferIndex];
-			}
-		}
-		return firstMarker == null ? null : { index: firstMarkerIndex, marker: firstMarker };
-	};
-
-	const lineBytesForBuffer = (lineBuffer: Buffer): Buffer => {
-		const decodeEnd =
-			lineBuffer.length > 0 && lineBuffer[lineBuffer.length - 1] === 13
-				? lineBuffer.length - 1
-				: lineBuffer.length;
-		return decodeEnd === lineBuffer.length ? lineBuffer : lineBuffer.subarray(0, decodeEnd);
-	};
-
-	const processLineBuffer = (lineBuffer: Buffer): Promise<void> | undefined => {
-		const lineBytes = lineBytesForBuffer(lineBuffer);
-		const found = findMarker(lineBytes);
-		if (found == null) {
-			return;
-		}
-
-		const line = lineBytes.toString(options.bufferedEncoding ?? 'utf8');
-		const callbackMarkerIndex =
-			options.markerIndex === 'byte' ? found.index : line.indexOf(found.marker);
-		const result = processLine(line, callbackMarkerIndex, found.marker);
-		if (options.callbackMode === 'sync') {
-			if (isPromiseLike(result)) {
-				throw new TypeError(
-					'processJSONLFileByMarkers callback returned a Promise while callbackMode is sync',
-				);
-			}
-			return;
-		}
-		if (result == null) {
-			return;
-		}
-		return result.then(() => {});
-	};
-
-	for await (const chunk of createReadStream(filePath) as AsyncIterable<Uint8Array>) {
-		const bytes = chunkToBuffer(chunk);
-		const content = pending.length === 0 ? bytes : Buffer.concat([pending, bytes]);
-		let lineStart = 0;
-		let lineEnd = content.indexOf(10, lineStart);
-		while (lineEnd !== -1) {
-			const result = processLineBuffer(content.subarray(lineStart, lineEnd));
-			if (result != null) {
-				await result;
-			}
-			lineStart = lineEnd + 1;
-			lineEnd = content.indexOf(10, lineStart);
-		}
-		pending = content.subarray(lineStart);
-	}
-
-	if (pending.length > 0) {
-		const result = processLineBuffer(pending);
-		if (result != null) {
-			await result;
-		}
-	}
-}
-
 /**
  * Processes a JSONL file line by line, skipping empty and whitespace-only lines.
  *
@@ -470,7 +389,9 @@ export async function processJSONLFileByMarkers(
 		return;
 	}
 
-	await processStreamedJSONLMarkerBytes(filePath, normalizedMarkers, processLine, options);
+	for await (const block of completeJSONLBlocks(createReadStream(filePath))) {
+		await processBufferedJSONLMarkerBytes(block, normalizedMarkers, processLine, options);
+	}
 }
 
 if (import.meta.vitest != null) {
@@ -634,6 +555,27 @@ if (import.meta.vitest != null) {
 			);
 
 			expect(seen).toEqual(['{"type":"event_msg","payload":{"type":"token_count"}}']);
+		});
+
+		it('reads a split marker in a multi-chunk record followed by an unterminated row', async () => {
+			const prefix = 'é' + 'x'.repeat(2 * 1024 * 1024 - 5);
+			const marker = 'token_count';
+			await using fixture = await createFixture({
+				'test.jsonl': `${prefix}${marker}\r\nnoise\nfinal ${marker}`,
+			});
+			const seen: [number, string][] = [];
+			await processJSONLFileByMarkers(
+				fixture.getPath('test.jsonl'),
+				[marker, 'other'],
+				(line, index) => {
+					seen.push([index, line.slice(index)]);
+				},
+				{ maxBufferedBytes: 1, callbackMode: 'sync' },
+			);
+			expect(seen).toEqual([
+				[prefix.length, marker],
+				[6, marker],
+			]);
 		});
 
 		it('preserves byte marker indexes while streaming', async () => {
