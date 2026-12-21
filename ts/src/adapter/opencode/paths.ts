@@ -8,7 +8,6 @@ import { regex } from 'arkregex';
 import { logger } from '../../logger.ts';
 import { getExistingDirectories, normalizePathList } from '../path-list.ts';
 
-const DEFAULT_OPENCODE_PATH = path.join(homedir(), '.local/share/opencode');
 export const OPENCODE_CONFIG_DIR_ENV = 'OPENCODE_DATA_DIR';
 export const OPENCODE_DB_FILE_NAME = 'opencode.db';
 export const OPENCODE_STORAGE_DIR_NAME = 'storage';
@@ -16,8 +15,10 @@ export const OPENCODE_MESSAGES_DIR_NAME = 'message';
 const OPENCODE_CHANNEL_DB_PATTERN = regex('^opencode-[\\w-]+\\.db$', 'u');
 
 export function getOpenCodePaths(): string[] {
+	const xdg = process.env.XDG_DATA_HOME;
+	const dataHome = xdg != null && path.isAbsolute(xdg) ? xdg : path.join(homedir(), '.local/share');
 	return getExistingDirectories(
-		normalizePathList(process.env[OPENCODE_CONFIG_DIR_ENV], [DEFAULT_OPENCODE_PATH]),
+		normalizePathList(process.env[OPENCODE_CONFIG_DIR_ENV], [path.join(dataHome, 'opencode')]),
 	);
 }
 
@@ -127,6 +128,20 @@ if (import.meta.vitest != null) {
 	describe('OpenCode path discovery', () => {
 		afterEach(() => {
 			vi.unstubAllEnvs();
+		});
+
+		it('uses the absolute XDG data home when no OpenCode override is set', async () => {
+			await using fixture = await createFixture({ opencode: {} });
+			vi.stubEnv(OPENCODE_CONFIG_DIR_ENV, undefined);
+			vi.stubEnv('XDG_DATA_HOME', fixture.path);
+			expect(getOpenCodePaths()).toEqual([fixture.getPath('opencode')]);
+		});
+
+		it('uses only the OpenCode override when both data roots exist', async () => {
+			await using fixture = await createFixture({ opencode: {}, custom: {} });
+			vi.stubEnv(OPENCODE_CONFIG_DIR_ENV, fixture.getPath('custom'));
+			vi.stubEnv('XDG_DATA_HOME', fixture.path);
+			expect(getOpenCodePaths()).toEqual([fixture.getPath('custom')]);
 		});
 
 		it('uses OPENCODE_DATA_DIR when it points to an existing directory', async () => {
