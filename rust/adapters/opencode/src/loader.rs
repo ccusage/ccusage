@@ -288,14 +288,9 @@ fn pushdown_condition(window: DateWindow) -> Option<String> {
     ))
 }
 
-fn bind_window(
-    statement: &mut sqlite::Statement<'_>,
-    window: DateWindow,
-) -> std::result::Result<(), UnitError> {
+fn bind_window(statement: &mut sqlite::Statement<'_>, window: DateWindow) -> sqlite::Result<()> {
     for (index, bound) in [window.start, window.end].into_iter().flatten().enumerate() {
-        statement
-            .bind((index + 1, bound))
-            .map_err(sqlite_setup_failure)?;
+        statement.bind((index + 1, bound))?;
     }
     Ok(())
 }

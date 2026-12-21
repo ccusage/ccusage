@@ -47,6 +47,14 @@ fn load(
     path: &Path,
     parallel: Option<&(dyn Fn() -> Result<sqlite::Connection, UnitError> + Sync)>,
 ) -> Loaded {
+    load_window(path, parallel, DateWindow::UNBOUNDED)
+}
+
+fn load_window(
+    path: &Path,
+    parallel: Option<&(dyn Fn() -> Result<sqlite::Connection, UnitError> + Sync)>,
+    window: DateWindow,
+) -> Loaded {
     let shared = SharedArgs {
         mode: CostMode::Display,
         debug: true,
@@ -57,7 +65,7 @@ fn load(
         tz: &jiff::tz::TimeZone::UTC,
         mode: CostMode::Display,
         pricing: PriceTable::Display,
-        window: DateWindow::UNBOUNDED,
+        window,
         shared: &shared,
         db_path: path,
         diagnostics: &diagnostics,
@@ -70,7 +78,7 @@ fn load(
     let rows = match parallel {
         Some(open) => load_rows_in_parallel(
             &schema,
-            DateWindow::UNBOUNDED,
+            window,
             &fork_copies,
             &context,
             &mut collector,
@@ -80,7 +88,7 @@ fn load(
         None => load_rows_in_order(
             &connection,
             &schema,
-            DateWindow::UNBOUNDED,
+            window,
             &fork_copies,
             &context,
             &mut collector,
@@ -124,6 +132,55 @@ fn open_after_a_write_at_the_first_worker(
         }
         open_read_only(&path)
     }
+}
+
+#[test]
+fn parallel_rows_preserve_filtered_order_across_sparse_and_extreme_rowids() {
+    let fixture = database("WAL", "");
+    let path = fixture.path("opencode.db");
+    sqlite::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE session_message SET time_created = 1767312000000 + rowid % 4;
+             UPDATE session_message SET session_id = NULL WHERE rowid IN (258, 518);
+             UPDATE session_message SET rowid = rowid - 800 WHERE rowid <= 100;
+             UPDATE session_message SET rowid = -9223372036854775808 WHERE rowid = -799;
+             UPDATE session_message SET rowid = 9223372036854775807 WHERE rowid = 700;",
+        )
+        .unwrap();
+    let time = 1_767_312_000_000;
+    for (start, end) in [
+        (None, None),
+        (Some(time + 1), None),
+        (None, Some(time + 3)),
+        (Some(time + 1), Some(time + 3)),
+        (Some(time + 10), None),
+    ] {
+        let window = DateWindow { start, end };
+        let ordered = load_window(&path, None, window);
+        let parallel = load_window(&path, Some(&|| open_read_only(&path)), window);
+        assert_eq!(parallel, ordered);
+    }
+}
+
+#[test]
+fn sparse_batches_keep_skips_and_entries_in_order_when_workers_are_reused() {
+    let fixture = database("WAL", "");
+    let path = fixture.path("opencode.db");
+    let db = sqlite::open(&path).unwrap();
+    db.execute(
+        "UPDATE session_message SET rowid = rowid * 10000;
+         INSERT INTO session_message (rowid, id, session_id, type, seq, time_created, data)
+         SELECT rowid + 8000000, 'copy-' || id, session_id, type, seq, time_created, data
+         FROM session_message;
+         UPDATE session_message SET session_id = NULL WHERE rowid = 14000000",
+    )
+    .unwrap();
+    drop(db);
+    let ordered = load(&path, None);
+    let parallel = load(&path, Some(&|| open_read_only(&path)));
+    assert_eq!(ordered.0.map(|counts| counts.0), Some(1400));
+    assert_eq!(parallel, ordered);
 }
 
 #[test]
@@ -265,6 +322,75 @@ fn corrupt_overflow_database(
     bytes[overflow_page..overflow_page + 4].fill(0xff);
     std::fs::write(&path, bytes).unwrap();
     path
+}
+
+#[test]
+fn a_worker_does_not_read_the_payload_of_an_ignored_message() {
+    let fixture = ccusage_test_support::Fixture::new();
+    let path = corrupt_overflow_database(
+        &fixture,
+        601,
+        "UPDATE session_message SET type = 'user' WHERE id = 'm600'",
+    );
+    let (counts, _, diagnostics) = load(&path, Some(&|| open_read_only(&path)));
+    assert_eq!(counts, Some((800, 799)));
+    assert!(diagnostics.is_empty());
+}
+
+#[test]
+fn a_later_worker_failing_to_prepare_reports_the_committed_prefix() {
+    let fixture = database("WAL", "");
+    let path = fixture.path("opencode.db");
+    let opened = AtomicUsize::new(0);
+    let open = || {
+        if opened.fetch_add(1, Ordering::Relaxed) == 3 {
+            // Shadow the table only on the second worker to force a prepare error.
+            let db = sqlite::open(&path).unwrap();
+            db.execute("CREATE TEMP TABLE session_message (id TEXT)")
+                .unwrap();
+            return Ok(db);
+        }
+        open_read_only(&path)
+    };
+    let (rows, entries, warnings) = load(&path, Some(&open));
+    assert_eq!(rows.unwrap().0 as usize, super::BATCH_ROWS);
+    assert!(!entries.is_empty());
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("earlier rows were kept")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_failed_sparse_range_scan_keeps_the_readable_part_of_its_last_batch() {
+    let fixture = database("DELETE", "");
+    let path = fixture.path("opencode.db");
+    sqlite::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE session_message SET rowid = rowid * 10000;
+             UPDATE session_message SET session_id = 'leaf-page-marker' WHERE rowid = 4000000",
+        )
+        .unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let page_size = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+    let marker = b"leaf-page-marker";
+    let position = bytes
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    let page = position / page_size * page_size;
+    assert_eq!(bytes[page], 0x0d);
+    bytes[page] = 0;
+    std::fs::write(&path, bytes).unwrap();
+
+    let ordered = load(&path, None);
+    let parallel = load(&path, Some(&|| open_read_only(&path)));
+    assert!(matches!(ordered.0, Some((300..=399, _))));
+    assert_eq!(parallel.0, ordered.0);
+    assert_eq!(parallel, ordered);
 }
 
 #[test]

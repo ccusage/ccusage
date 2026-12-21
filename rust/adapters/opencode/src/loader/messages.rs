@@ -102,6 +102,6 @@ fn prepare_message_query(
         None => select.to_string(),
     };
     let mut statement = connection.prepare(sql).map_err(sqlite_setup_failure)?;
-    bind_window(&mut statement, window)?;
+    bind_window(&mut statement, window).map_err(sqlite_setup_failure)?;
     Ok(statement)
 }
