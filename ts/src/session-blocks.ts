@@ -220,7 +220,9 @@ function createBlock(
 		tokenCounts.cacheReadInputTokens += entry.usage.cacheReadInputTokens;
 		costUSD += entry.costUSD ?? 0;
 		usageLimitResetTime = entry.usageLimitResetTime ?? usageLimitResetTime;
-		models.add(entry.model);
+		if (entry.model !== '<synthetic>') {
+			models.add(entry.model);
+		}
 	}
 
 	return {

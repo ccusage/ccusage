@@ -16,6 +16,7 @@ export type AdapterOptions = {
 	offline?: boolean;
 	speed?: string;
 	piPath?: string;
+	maxWorkers?: number;
 	mode?: CostMode;
 };
 

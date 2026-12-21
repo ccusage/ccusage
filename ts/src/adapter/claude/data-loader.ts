@@ -1,4 +1,3 @@
-import type { LiteLLMModelPricing } from '@ccusage/internal/pricing';
 /**
  * @fileoverview Data loading utilities for Claude Code usage analysis
  *
@@ -36,12 +35,17 @@ import path from 'node:path';
 import process from 'node:process';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { toArray } from '@antfu/utils';
-import { createResultSlots } from '@ccusage/internal/array';
 import { isDirectorySyncSafe, readTextFile } from '@ccusage/internal/fs';
-import { processJSONLFileByLine, processJSONLFileByMarkers } from '@ccusage/internal/jsonl';
+import { processJSONLFileByLine } from '@ccusage/internal/jsonl';
+import { processJSONLValues } from '@ccusage/internal/jsonl-blocks';
+import { findModelPricing, type LiteLLMModelPricing } from '@ccusage/internal/pricing';
+import { parseTsTimestamp } from '@ccusage/internal/timestamp';
+import { probeSessionFiles, selectSessionFiles, type SessionProbe } from './since.ts';
 import { compareStrings } from '@ccusage/internal/sort';
 import {
 	chunkIndexedItemsByFileSize,
+	collectIndexedWorkerBatches,
+	collectIndexedWorkerResults,
 	getDefaultWorkerThreadCount,
 	getFileWorkerThreadCount,
 	mapWithConcurrency,
@@ -60,6 +64,7 @@ import {
 	sortByDate,
 } from '../../date-utils.ts';
 import { logger } from '../../logger.ts';
+import { prefetchClaudePricing } from '../../macro.ts';
 import { CLAUDE_PROVIDER_PREFIXES, PricingFetcher } from '../../pricing-fetcher.ts';
 import { identifySessionBlocks } from '../../session-blocks.ts';
 import {
@@ -85,124 +90,18 @@ import {
 	DEFAULT_CLAUDE_CONFIG_PATH,
 } from './constants.ts';
 
-const USAGE_LINE_MARKER = '"usage":{';
-const CACHE_CREATION_INPUT_TOKENS_MARKER = '"cache_creation_input_tokens":';
-const CACHE_READ_INPUT_TOKENS_MARKER = '"cache_read_input_tokens":';
-const CONTENT_MARKER = '"content":';
-const COST_USD_MARKER = '"costUSD":';
-const INPUT_TOKENS_MARKER = '"input_tokens":';
-const ISO_TIMESTAMP_PATTERN = regex('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?Z$');
-const JSONL_WORKER_THREAD_LIMIT = 9;
-const MESSAGE_ID_MARKER = '"id":"';
-const MODEL_MARKER = '"model":"';
-const OUTPUT_TOKENS_MARKER = '"output_tokens":';
-const REQUEST_ID_MARKER = '"requestId":"';
-const SPEED_MARKER = '"speed":"';
+const JSONL_WORKER_THREAD_LIMIT = 12;
+const USAGE_LINE_MARKER = '"usage"';
 const TIMESTAMP_MARKER = '"timestamp":"';
-const VERSION_MARKER = '"version":"';
 const VERSION_PATTERN = regex('^\\d+\\.\\d+\\.\\d+');
 const pathSeparatorRegex = regex('[/\\\\]', 'g');
 const compactDateRegex = regex('^\\d{8}$');
 const usageLimitTimestampRegex = regex('\\|(\\d+)');
 const hyphenRegex = regex('-', 'g');
-function parseTwoDigits(value: string, offset: number): number {
-	return (value.charCodeAt(offset) - 48) * 10 + value.charCodeAt(offset + 1) - 48;
-}
-
-function parseFourDigits(value: string, offset: number): number {
-	return (
-		(value.charCodeAt(offset) - 48) * 1000 +
-		(value.charCodeAt(offset + 1) - 48) * 100 +
-		(value.charCodeAt(offset + 2) - 48) * 10 +
-		(value.charCodeAt(offset + 3) - 48)
-	);
-}
-
-function hasAsciiDigits(value: string, start: number, end: number): boolean {
-	for (let index = start; index < end; index++) {
-		const code = value.charCodeAt(index);
-		if (code < 48 || code > 57) {
-			return false;
-		}
-	}
-	return true;
-}
-
-function daysInMonth(year: number, month: number): number {
-	switch (month) {
-		case 1:
-		case 3:
-		case 5:
-		case 7:
-		case 8:
-		case 10:
-		case 12:
-			return 31;
-		case 4:
-		case 6:
-		case 9:
-		case 11:
-			return 30;
-		case 2:
-			return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
-		default:
-			return 0;
-	}
-}
-
-function parseIsoTimestampMs(value: string): number {
-	const length = value.length;
-	if (
-		(length !== 20 && length !== 24) ||
-		value.charCodeAt(length - 1) !== 90 ||
-		value.charCodeAt(4) !== 45 ||
-		value.charCodeAt(7) !== 45 ||
-		value.charCodeAt(10) !== 84 ||
-		value.charCodeAt(13) !== 58 ||
-		value.charCodeAt(16) !== 58 ||
-		(length === 24 && value.charCodeAt(19) !== 46) ||
-		!hasAsciiDigits(value, 0, 4) ||
-		!hasAsciiDigits(value, 5, 7) ||
-		!hasAsciiDigits(value, 8, 10) ||
-		!hasAsciiDigits(value, 11, 13) ||
-		!hasAsciiDigits(value, 14, 16) ||
-		!hasAsciiDigits(value, 17, 19) ||
-		(length === 24 && !hasAsciiDigits(value, 20, 23))
-	) {
-		return Number.NaN;
-	}
-
-	const year = parseFourDigits(value, 0);
-	const month = parseTwoDigits(value, 5);
-	const day = parseTwoDigits(value, 8);
-	const hour = parseTwoDigits(value, 11);
-	const minute = parseTwoDigits(value, 14);
-	const second = parseTwoDigits(value, 17);
-	const millisecond =
-		length === 24
-			? (value.charCodeAt(20) - 48) * 100 +
-				(value.charCodeAt(21) - 48) * 10 +
-				(value.charCodeAt(22) - 48)
-			: 0;
-	if (
-		month < 1 ||
-		month > 12 ||
-		day < 1 ||
-		day > daysInMonth(year, month) ||
-		hour > 23 ||
-		minute > 59 ||
-		second > 59 ||
-		millisecond > 999
-	) {
-		return Number.NaN;
-	}
-
-	return Date.UTC(year, month - 1, day, hour, minute, second, millisecond);
-}
 
 function dateFromIsoTimestamp(value: string): Date | null {
-	const timestamp = parseIsoTimestampMs(value);
-	return Number.isNaN(timestamp) ? null : new Date(timestamp);
+	const timestamp = parseTsTimestamp(value);
+	return timestamp == null ? null : new Date(timestamp);
 }
 
 function getJSONLFileReadConcurrency(fileCount: number, singleThread = false): number {
@@ -506,11 +405,7 @@ function normalizeUsage(rawUsage: Record<string, unknown>): NormalizedUsageInfo 
 	) {
 		return null;
 	}
-	if (
-		rawUsage.speed !== undefined &&
-		rawUsage.speed !== 'standard' &&
-		rawUsage.speed !== 'fast'
-	) {
+	if (rawUsage.speed !== undefined && rawUsage.speed !== 'standard' && rawUsage.speed !== 'fast') {
 		return null;
 	}
 
@@ -638,64 +533,6 @@ function formatUsageModelNameOrUnknown(
 	return formatUsageModelName(model, speed) ?? 'unknown';
 }
 
-function parseUsageDataFast(value: unknown): UsageData | null {
-	if (!isRecord(value)) {
-		return null;
-	}
-	if (
-		!isOptionalString(value.cwd) ||
-		!isOptionalNonEmptyString(value.sessionId) ||
-		!isOptionalNonEmptyString(value.requestId) ||
-		!isOptionalNumber(value.costUSD) ||
-		!isOptionalBoolean(value.isApiErrorMessage)
-	) {
-		return null;
-	}
-	if (
-		value.version !== undefined &&
-		(typeof value.version !== 'string' || !VERSION_PATTERN.test(value.version))
-	) {
-		return null;
-	}
-	if (typeof value.timestamp !== 'string' || !ISO_TIMESTAMP_PATTERN.test(value.timestamp)) {
-		return null;
-	}
-	if (!isRecord(value.message)) {
-		return null;
-	}
-	if (
-		!isOptionalNonEmptyString(value.message.model) ||
-		!isOptionalNonEmptyString(value.message.id)
-	) {
-		return null;
-	}
-	if (value.message.content !== undefined) {
-		if (!Array.isArray(value.message.content)) {
-			return null;
-		}
-		for (const part of value.message.content) {
-			if (!isRecord(part) || !isOptionalString(part.text)) {
-				return null;
-			}
-		}
-	}
-	if (!isRecord(value.message.usage)) {
-		return null;
-	}
-	const { usage } = value.message;
-	if (
-		typeof usage.input_tokens !== 'number' ||
-		typeof usage.output_tokens !== 'number' ||
-		!isOptionalNumber(usage.cache_creation_input_tokens) ||
-		!isOptionalNumber(usage.cache_read_input_tokens) ||
-		(usage.speed !== undefined && usage.speed !== 'standard' && usage.speed !== 'fast')
-	) {
-		return null;
-	}
-
-	return value as UsageData;
-}
-
 function extractStringMarker(line: string, marker: string, fromIndex = 0): string | undefined {
 	const start = line.indexOf(marker, fromIndex);
 	if (start === -1) {
@@ -706,274 +543,11 @@ function extractStringMarker(line: string, marker: string, fromIndex = 0): strin
 	return valueEnd === -1 ? undefined : line.slice(valueStart, valueEnd);
 }
 
-/**
- * Parse the numeric JSON value after a known field marker without allocating a substring.
- *
- * `costUSD` is absent on most local Claude rows, but when present it sits on the usage hot path.
- * The manual parser keeps that path compatible with JSON number forms, including signs, decimals,
- * and exponents, while avoiding `Number(line.slice(...))` allocation for every matched row. A local
- * mitata check measured this shape about 1.6x faster than slicing before `Number()`.
- */
-function extractJsonNumberMarker(line: string, marker: string, fromIndex = 0): number | undefined {
-	const start = line.indexOf(marker, fromIndex);
-	if (start === -1) {
-		return undefined;
-	}
-
-	let valueIndex = start + marker.length;
-	let sign = 1;
-	const signCode = line.charCodeAt(valueIndex);
-	if (signCode === 45) {
-		sign = -1;
-		valueIndex++;
-	} else if (signCode === 43) {
-		valueIndex++;
-	}
-
-	let value = 0;
-	let digitCount = 0;
-	while (valueIndex < line.length) {
-		const digit = line.charCodeAt(valueIndex) - 48;
-		if (digit < 0 || digit > 9) {
-			break;
-		}
-		value = value * 10 + digit;
-		valueIndex++;
-		digitCount++;
-	}
-
-	if (line.charCodeAt(valueIndex) === 46) {
-		valueIndex++;
-		let scale = 0.1;
-		while (valueIndex < line.length) {
-			const digit = line.charCodeAt(valueIndex) - 48;
-			if (digit < 0 || digit > 9) {
-				break;
-			}
-			value += digit * scale;
-			scale *= 0.1;
-			valueIndex++;
-			digitCount++;
-		}
-	}
-
-	if (digitCount === 0) {
-		return undefined;
-	}
-
-	const exponentMarker = line.charCodeAt(valueIndex);
-	if (exponentMarker === 69 || exponentMarker === 101) {
-		valueIndex++;
-		let exponentSign = 1;
-		const exponentSignCode = line.charCodeAt(valueIndex);
-		if (exponentSignCode === 45) {
-			exponentSign = -1;
-			valueIndex++;
-		} else if (exponentSignCode === 43) {
-			valueIndex++;
-		}
-
-		let exponent = 0;
-		let exponentDigitCount = 0;
-		while (valueIndex < line.length) {
-			const digit = line.charCodeAt(valueIndex) - 48;
-			if (digit < 0 || digit > 9) {
-				break;
-			}
-			exponent = exponent * 10 + digit;
-			valueIndex++;
-			exponentDigitCount++;
-		}
-		if (exponentDigitCount === 0) {
-			return undefined;
-		}
-		value *= 10 ** (exponentSign * exponent);
-	}
-
-	value *= sign;
-	return Number.isFinite(value) ? value : undefined;
-}
-
-/**
- * Parse token counters after a known field marker without slicing.
- *
- * Token fields are required for every fast-path usage row, so this avoids a small allocation in the
- * tightest parser loop. It intentionally accepts unsigned integer JSON values only; anything else
- * falls back by returning `undefined`, matching the surrounding fast parser's conservative contract.
- */
-function extractUnsignedIntegerMarker(
-	line: string,
-	marker: string,
-	fromIndex = 0,
-): number | undefined {
-	const start = line.indexOf(marker, fromIndex);
-	if (start === -1) {
-		return undefined;
-	}
-
-	let valueIndex = start + marker.length;
-	let value = 0;
-	let hasDigit = false;
-	while (valueIndex < line.length) {
-		const digit = line.charCodeAt(valueIndex) - 48;
-		if (digit < 0 || digit > 9) {
-			break;
-		}
-		value = value * 10 + digit;
-		valueIndex++;
-		hasDigit = true;
-	}
-
-	return hasDigit ? value : undefined;
-}
-
-/**
- * Parse the common Claude assistant usage row without building a full JSON object.
- *
- * The hot path is dominated by JSONL rows with stable field names and numeric token counters.
- * Extracting only those fields keeps the common case cheap, while returning null lets the caller
- * fall back to JSON.parse for uncommon shapes such as null-bearing rows and API error messages.
- */
-function parseUsageDataLineFast(
-	line: string,
-	allowContent = false,
-	usageMarkerIndex?: number,
-): UsageData | null {
-	const messageStart = line.indexOf('"message":{');
-	const usageStart =
-		usageMarkerIndex != null && usageMarkerIndex >= messageStart
-			? usageMarkerIndex
-			: line.indexOf(USAGE_LINE_MARKER, messageStart);
-	if (messageStart === -1 || usageStart === -1) {
-		return null;
-	}
-
-	// The fast path only accepts Claude assistant rows. Anchor the content check inside the
-	// message object so unrelated earlier JSON fields do not force a full-line marker scan.
-	const contentIndex = line.indexOf(CONTENT_MARKER, messageStart);
-	if (
-		(contentIndex !== -1 &&
-			(!allowContent || line.charCodeAt(contentIndex + CONTENT_MARKER.length) !== 91)) ||
-		line.includes('"isApiErrorMessage":true') ||
-		hasUnsupportedNullField(line)
-	) {
-		return null;
-	}
-
-	const timestamp = extractStringMarker(line, TIMESTAMP_MARKER);
-	if (timestamp == null || !ISO_TIMESTAMP_PATTERN.test(timestamp)) {
-		return null;
-	}
-
-	const roleStart = line.indexOf('"role":"assistant"', messageStart);
-	if (roleStart === -1 || roleStart > usageStart) {
-		return null;
-	}
-
-	const inputTokens = extractUnsignedIntegerMarker(line, INPUT_TOKENS_MARKER, usageStart);
-	const outputTokens = extractUnsignedIntegerMarker(line, OUTPUT_TOKENS_MARKER, usageStart);
-	if (inputTokens == null || outputTokens == null) {
-		return null;
-	}
-
-	const speed = extractStringMarker(line, SPEED_MARKER, usageStart);
-	if (speed != null && speed !== 'standard' && speed !== 'fast') {
-		return null;
-	}
-
-	const version = extractStringMarker(line, VERSION_MARKER, usageStart);
-	if (version != null && !VERSION_PATTERN.test(version)) {
-		return null;
-	}
-	const model = extractStringMarker(line, MODEL_MARKER, messageStart);
-	const messageId = extractStringMarker(line, MESSAGE_ID_MARKER, messageStart);
-	const requestId = extractStringMarker(line, REQUEST_ID_MARKER, usageStart);
-	if (model === '' || messageId === '' || requestId === '') {
-		return null;
-	}
-
-	return {
-		timestamp: timestamp as UsageData['timestamp'],
-		message: {
-			usage: {
-				input_tokens: inputTokens,
-				output_tokens: outputTokens,
-				cache_creation_input_tokens: extractUnsignedIntegerMarker(
-					line,
-					CACHE_CREATION_INPUT_TOKENS_MARKER,
-					usageStart,
-				),
-				cache_read_input_tokens: extractUnsignedIntegerMarker(
-					line,
-					CACHE_READ_INPUT_TOKENS_MARKER,
-					usageStart,
-				),
-				speed,
-			},
-			model: model as ModelName | undefined,
-			id: messageId as UsageData['message']['id'],
-		},
-		costUSD: extractJsonNumberMarker(line, COST_USD_MARKER, usageStart),
-		requestId: requestId as UsageData['requestId'],
-		version: version as Version | undefined,
-	};
-}
-
-/**
- * Detect nulls only for fields that would change the fast parser's semantics.
- *
- * A broad regexp is easy to read but expensive across large logs. Scanning `:null` occurrences keeps
- * unrelated nullable JSON fields on the fast path and sends only schema-sensitive nulls to the full
- * parser.
- */
-function hasUnsupportedNullField(line: string): boolean {
-	let nullIndex = line.indexOf(':null');
-	while (nullIndex !== -1) {
-		let fieldEnd = nullIndex - 1;
-		if (line.charCodeAt(fieldEnd) !== 34) {
-			while (fieldEnd >= 0 && line.charCodeAt(fieldEnd) !== 34) {
-				fieldEnd--;
-			}
-		}
-		if (fieldEnd !== -1) {
-			let fieldStart = fieldEnd - 1;
-			while (fieldStart >= 0 && line.charCodeAt(fieldStart) !== 34) {
-				fieldStart--;
-			}
-			if (fieldStart !== -1 && isUnsupportedNullableField(line, fieldStart + 1, fieldEnd)) {
-				return true;
-			}
-		}
-		nullIndex = line.indexOf(':null', nullIndex + 5);
-	}
-	return false;
-}
-
-function isFieldAt(line: string, start: number, end: number, field: string): boolean {
-	return end - start === field.length && line.startsWith(field, start);
-}
-
-function isUnsupportedNullableField(line: string, start: number, end: number): boolean {
-	switch (end - start) {
-		case 2:
-			return isFieldAt(line, start, end, 'id');
-		case 3:
-			return isFieldAt(line, start, end, 'cwd');
-		case 5:
-			return isFieldAt(line, start, end, 'model') || isFieldAt(line, start, end, 'speed');
-		case 7:
-			return isFieldAt(line, start, end, 'costUSD') || isFieldAt(line, start, end, 'version');
-		case 9:
-			return isFieldAt(line, start, end, 'sessionId') || isFieldAt(line, start, end, 'requestId');
-		case 17:
-			return isFieldAt(line, start, end, 'isApiErrorMessage');
-		case 23:
-			return isFieldAt(line, start, end, 'cache_read_input_tokens');
-		case 27:
-			return isFieldAt(line, start, end, 'cache_creation_input_tokens');
-		default:
-			return false;
-	}
+function usageTimestamp(value: unknown): ISOTimestamp | undefined {
+	if (typeof value !== 'string') return undefined;
+	const ms = parseTsTimestamp(value);
+	if (ms == null) return undefined;
+	return (value.length === 24 ? value : new Date(ms).toISOString()) as ISOTimestamp;
 }
 
 function parseUsageValue(value: unknown): ParsedUsageLine | null {
@@ -1043,13 +617,11 @@ function parseUsageValue(value: unknown): ParsedUsageLine | null {
 	) {
 		return null;
 	}
-	if (typeof timestampValue !== 'string' || !ISO_TIMESTAMP_PATTERN.test(timestampValue)) {
+	const timestamp = usageTimestamp(timestampValue);
+	if (timestamp == null) {
 		return null;
 	}
-	if (
-		!isOptionalNonEmptyString(messageValue.model) ||
-		!isOptionalNonEmptyString(messageValue.id)
-	) {
+	if (!isOptionalNonEmptyString(messageValue.model) || !isOptionalNonEmptyString(messageValue.id)) {
 		return null;
 	}
 	if (messageValue.content !== undefined) {
@@ -1078,21 +650,16 @@ function parseUsageValue(value: unknown): ParsedUsageLine | null {
 		forkedFromSessionId = value.forkedFrom.sessionId;
 	}
 	const costUSD = typeof costValue === 'number' ? costValue : undefined;
-	const requestId =
-		typeof requestIdValue === 'string' ? (requestIdValue as RequestId) : undefined;
+	const requestId = typeof requestIdValue === 'string' ? (requestIdValue as RequestId) : undefined;
 	const version = typeof versionValue === 'string' ? (versionValue as Version) : undefined;
 	const model =
-		typeof messageValue.model === 'string'
-			? (messageValue.model as ModelName)
-			: undefined;
+		typeof messageValue.model === 'string' ? (messageValue.model as ModelName) : undefined;
 	const messageId =
-		typeof messageValue.id === 'string'
-			? (messageValue.id as MessageId)
-			: undefined;
+		typeof messageValue.id === 'string' ? (messageValue.id as MessageId) : undefined;
 	const parentData: UsageData = {
 		...((cwdValue as string | undefined) != null ? { cwd: cwdValue as string } : {}),
 		...(sessionId != null ? { sessionId } : {}),
-		timestamp: timestampValue as ISOTimestamp,
+		timestamp,
 		...(version != null ? { version } : {}),
 		message: {
 			usage: normalized.usage,
@@ -1145,7 +712,7 @@ function parseUsageValue(value: unknown): ParsedUsageLine | null {
 				messageId != null ? (`${messageId}:advisor:${index}` as MessageId) : undefined;
 			const advisorData: UsageData = {
 				...(sessionId != null ? { sessionId } : {}),
-				timestamp: timestampValue as ISOTimestamp,
+				timestamp,
 				...(version != null ? { version } : {}),
 				message: {
 					usage: advisorNormalized.usage,
@@ -1169,43 +736,6 @@ function parseUsageValue(value: unknown): ParsedUsageLine | null {
 		}
 	}
 	return { parent: { data: parentData, meta: parentMeta }, advisors };
-}
-
-function parseUsageDataLine(
-	line: string,
-	options?: { allowContentFast?: boolean; usageMarkerIndex?: number },
-): ParsedUsageLine | null {
-	const fastData = parseUsageDataLineFast(
-		line,
-		options?.allowContentFast !== false,
-		options?.usageMarkerIndex,
-	);
-	if (
-		fastData != null &&
-		!line.includes('"iterations":') &&
-		!line.includes('"cache_creation":') &&
-		!line.includes('"data":{"message":{') &&
-		!line.includes('"isSidechain":') &&
-		!line.includes('"forkedFrom":')
-	) {
-		return {
-			parent: {
-				data: fastData,
-				meta: {
-					cacheCreation1hTokens: 0,
-					hasCacheCreationSplit: false,
-					isSidechain: false,
-					hasRecordedCost: fastData.costUSD !== undefined,
-					sessionId: fastData.sessionId,
-					forkedFromSessionId: undefined,
-				},
-			},
-			advisors: [],
-		};
-	}
-
-	const parsed = JSON.parse(line) as unknown;
-	return parseUsageValue(parsed);
 }
 
 /**
@@ -1266,9 +796,11 @@ export type ModelBreakdown = {
 	inputTokens: number;
 	outputTokens: number;
 	cacheCreationTokens: number;
-	cacheCreation1hTokens: number;
+	cacheCreation1hTokens?: number;
 	cacheReadTokens: number;
 	cost: number;
+	storedCost?: number;
+	missingPricing?: boolean;
 };
 
 /**
@@ -1353,14 +885,7 @@ export type BucketUsage = {
 /**
  * Internal type for aggregating token statistics and costs
  */
-type TokenStats = {
-	inputTokens: number;
-	outputTokens: number;
-	cacheCreationTokens: number;
-	cacheCreation1hTokens: number;
-	cacheReadTokens: number;
-	cost: number;
-};
+type TokenStats = Omit<ModelBreakdown, 'modelName'>;
 
 type UsageSummary = TokenStats & {
 	totalCost: number;
@@ -1387,7 +912,6 @@ function createEmptyTokenStats(): TokenStats {
 		inputTokens: 0,
 		outputTokens: 0,
 		cacheCreationTokens: 0,
-		cacheCreation1hTokens: 0,
 		cacheReadTokens: 0,
 		cost: 0,
 	};
@@ -1425,7 +949,10 @@ function addUsageToTokenStats(
 	stats.inputTokens += usage.input_tokens ?? 0;
 	stats.outputTokens += usage.output_tokens ?? 0;
 	stats.cacheCreationTokens += usage.cache_creation_input_tokens ?? 0;
-	stats.cacheCreation1hTokens += usage.cache_creation_1h_tokens ?? 0;
+	if (usage.cache_creation_1h_tokens != null) {
+		stats.cacheCreation1hTokens =
+			(stats.cacheCreation1hTokens ?? 0) + usage.cache_creation_1h_tokens;
+	}
 	stats.cacheReadTokens += usage.cache_read_input_tokens ?? 0;
 	stats.cost += cost;
 }
@@ -1468,97 +995,49 @@ function addUsageToSummaryAccumulator(
 	addUsageToTokenStats(existing, usage, cost);
 }
 
-function addTokenFieldsToSummaryAccumulator(
+function addEntryToSummary(
 	accumulator: UsageSummaryAccumulator,
-	model: string | undefined,
-	tokens: {
-		inputTokens: number;
-		outputTokens: number;
-		cacheCreationTokens: number;
-		cacheCreation1hTokens?: number;
-		cacheReadTokens: number;
-	},
-	cost: number,
+	entry: DailyDataEntry | SessionDataEntry,
+	mode: CostMode,
 ): void {
-	const modelName = model ?? 'unknown';
-	accumulator.totals.inputTokens += tokens.inputTokens;
-	accumulator.totals.outputTokens += tokens.outputTokens;
-	accumulator.totals.cacheCreationTokens += tokens.cacheCreationTokens;
-	accumulator.totals.cacheCreation1hTokens += tokens.cacheCreation1hTokens ?? 0;
-	accumulator.totals.cacheReadTokens += tokens.cacheReadTokens;
-	accumulator.totals.cost += cost;
-	accumulator.totals.totalCost += cost;
+	const {
+		model,
+		cost = 0,
+		inputTokens,
+		outputTokens,
+		cacheCreationTokens,
+		cacheReadTokens,
+	} = entry;
+	const { totals, modelAggregates } = accumulator;
+	totals.inputTokens += inputTokens;
+	totals.outputTokens += outputTokens;
+	totals.cacheCreationTokens += cacheCreationTokens;
+	totals.cacheReadTokens += cacheReadTokens;
+	totals.cost += cost;
+	totals.totalCost += cost;
 
-	if (modelName === '<synthetic>') {
+	if (model === '<synthetic>') {
 		return;
 	}
-
 	if (model != null) {
-		addModelUsed(accumulator, modelName);
+		addModelUsed(accumulator, model);
 	}
-
-	let existing = accumulator.modelAggregates[modelName];
-	if (existing == null) {
-		existing = createEmptyTokenStats();
-		accumulator.modelAggregates[modelName] = existing;
+	const name = model ?? 'unknown';
+	const breakdown = (modelAggregates[name] ??= createEmptyTokenStats());
+	breakdown.inputTokens += inputTokens;
+	breakdown.outputTokens += outputTokens;
+	breakdown.cacheCreationTokens += cacheCreationTokens;
+	breakdown.cacheReadTokens += cacheReadTokens;
+	breakdown.cost += cost;
+	if (entry.cost == null) breakdown.missingPricing = true;
+	if (entry.hasCacheCreationSplit) {
+		breakdown.cacheCreation1hTokens =
+			(breakdown.cacheCreation1hTokens ?? 0) + entry.cacheCreation1hTokens;
+		totals.cacheCreation1hTokens =
+			(totals.cacheCreation1hTokens ?? 0) + entry.cacheCreation1hTokens;
 	}
-	existing.inputTokens += tokens.inputTokens;
-	existing.outputTokens += tokens.outputTokens;
-	existing.cacheCreationTokens += tokens.cacheCreationTokens;
-	existing.cacheCreation1hTokens += tokens.cacheCreation1hTokens ?? 0;
-	existing.cacheReadTokens += tokens.cacheReadTokens;
-	existing.cost += cost;
-}
-
-function subtractTokenFieldsFromSummaryAccumulator(
-	accumulator: UsageSummaryAccumulator,
-	model: string | undefined,
-	tokens: {
-		inputTokens: number;
-		outputTokens: number;
-		cacheCreationTokens: number;
-		cacheCreation1hTokens?: number;
-		cacheReadTokens: number;
-	},
-	cost: number,
-): void {
-	const modelName = model ?? 'unknown';
-	accumulator.totals.inputTokens -= tokens.inputTokens;
-	accumulator.totals.outputTokens -= tokens.outputTokens;
-	accumulator.totals.cacheCreationTokens -= tokens.cacheCreationTokens;
-	accumulator.totals.cacheCreation1hTokens -= tokens.cacheCreation1hTokens ?? 0;
-	accumulator.totals.cacheReadTokens -= tokens.cacheReadTokens;
-	accumulator.totals.cost -= cost;
-	accumulator.totals.totalCost -= cost;
-
-	if (modelName === '<synthetic>') {
-		return;
-	}
-
-	const existing = accumulator.modelAggregates[modelName];
-	if (existing == null) {
-		return;
-	}
-	existing.inputTokens -= tokens.inputTokens;
-	existing.outputTokens -= tokens.outputTokens;
-	existing.cacheCreationTokens -= tokens.cacheCreationTokens;
-	existing.cacheCreation1hTokens -= tokens.cacheCreation1hTokens ?? 0;
-	existing.cacheReadTokens -= tokens.cacheReadTokens;
-	existing.cost -= cost;
-	if (
-		existing.inputTokens === 0 &&
-		existing.outputTokens === 0 &&
-		existing.cacheCreationTokens === 0 &&
-		existing.cacheCreation1hTokens === 0 &&
-		existing.cacheReadTokens === 0 &&
-		existing.cost === 0
-	) {
-		delete accumulator.modelAggregates[modelName];
-		delete accumulator.modelSeen[modelName];
-		const index = accumulator.modelsUsed.indexOf(modelName);
-		if (index !== -1) {
-			accumulator.modelsUsed.splice(index, 1);
-		}
+	if (mode === 'auto' && entry.hasRecordedCost) {
+		breakdown.storedCost = (breakdown.storedCost ?? 0) + cost;
 	}
 }
 
@@ -1586,7 +1065,10 @@ function addSummaryToSummaryAccumulator(
 	accumulator.totals.inputTokens += summary.inputTokens;
 	accumulator.totals.outputTokens += summary.outputTokens;
 	accumulator.totals.cacheCreationTokens += summary.cacheCreationTokens;
-	accumulator.totals.cacheCreation1hTokens += summary.cacheCreation1hTokens ?? 0;
+	if (summary.cacheCreation1hTokens != null) {
+		accumulator.totals.cacheCreation1hTokens =
+			(accumulator.totals.cacheCreation1hTokens ?? 0) + summary.cacheCreation1hTokens;
+	}
 	accumulator.totals.cacheReadTokens += summary.cacheReadTokens;
 	accumulator.totals.cost += summary.totalCost;
 	accumulator.totals.totalCost += summary.totalCost;
@@ -1609,9 +1091,16 @@ function addSummaryToSummaryAccumulator(
 		aggregate.inputTokens += breakdown.inputTokens;
 		aggregate.outputTokens += breakdown.outputTokens;
 		aggregate.cacheCreationTokens += breakdown.cacheCreationTokens;
-		aggregate.cacheCreation1hTokens += breakdown.cacheCreation1hTokens;
+		if (breakdown.cacheCreation1hTokens != null) {
+			aggregate.cacheCreation1hTokens =
+				(aggregate.cacheCreation1hTokens ?? 0) + breakdown.cacheCreation1hTokens;
+		}
+		if (breakdown.storedCost != null) {
+			aggregate.storedCost = (aggregate.storedCost ?? 0) + breakdown.storedCost;
+		}
 		aggregate.cacheReadTokens += breakdown.cacheReadTokens;
 		aggregate.cost += breakdown.cost;
+		if (breakdown.missingPricing) aggregate.missingPricing = true;
 	}
 }
 
@@ -1685,27 +1174,53 @@ function parseCompactDate(value: string | undefined): Date | null {
 	return date;
 }
 
+async function probeWithWorkers(
+	files: string[],
+	threshold: number,
+	workerCount: number,
+	ready: Worker[],
+): Promise<SessionProbe[]> {
+	const chunks = Array.from({ length: workerCount }, (): IndexedWorkerItem<string>[] => []);
+	files.forEach((item, index) => chunks[index % workerCount]!.push({ index, item }));
+	return collectIndexedWorkerResults<string, SessionProbe>(
+		chunks,
+		(chunk) => {
+			const worker = new Worker(new URL('./worker.ts', import.meta.url), {
+				workerData: {
+					kind: 'ccusage:usage-probe',
+					items: chunk,
+					threshold,
+				} satisfies ProbeWorkerData,
+			});
+			ready.push(worker);
+			return worker;
+		},
+		'ccusage probe worker exited with code {code}',
+	);
+}
+
 async function filterFilesByMtime<T>(
 	items: T[],
 	getFilePath: (item: T) => string,
 	since?: string,
 	minUpdateTime?: Date,
+	probe: (
+		paths: string[],
+		threshold: number,
+	) => SessionProbe[] | Promise<SessionProbe[]> = probeSessionFiles,
 ): Promise<T[]> {
 	const sinceDate = parseCompactDate(since);
-	const thresholdMsList: number[] = [];
-
-	if (sinceDate != null) {
+	if (sinceDate != null && sinceDate.getTime() <= Date.now()) {
 		sinceDate.setUTCDate(sinceDate.getUTCDate() - 1);
-		thresholdMsList.push(sinceDate.getTime());
+		const threshold = sinceDate.getTime();
+		const files = items.map(getFilePath);
+		const probes = await probe(files, threshold);
+		items = selectSessionFiles(items, getFilePath, extractSessionIdFromPath, probes);
 	}
-	if (minUpdateTime != null && !Number.isNaN(minUpdateTime.getTime())) {
-		thresholdMsList.push(minUpdateTime.getTime());
-	}
-	if (thresholdMsList.length === 0) {
+	if (minUpdateTime == null || Number.isNaN(minUpdateTime.getTime())) {
 		return items;
 	}
-
-	const thresholdMs = Math.max(...thresholdMsList);
+	const thresholdMs = minUpdateTime.getTime();
 	const keepFlags = await Promise.all(
 		items.map(async (item) => {
 			try {
@@ -1731,24 +1246,6 @@ export function createUniqueHash(data: UsageData): string | null {
 
 	const requestId = data.requestId;
 	return requestId == null ? messageId : `${messageId}:${requestId}`;
-}
-
-async function processJSONLUsageFileByLine(
-	filePath: string,
-	processLine: (line: string, usageMarkerIndex: number) => void,
-): Promise<void> {
-	await processJSONLFileByMarkers(
-		filePath,
-		[USAGE_LINE_MARKER],
-		(line, usageMarkerIndex) => {
-			processLine(line, usageMarkerIndex);
-		},
-		{
-			bufferedEncoding: 'latin1',
-			callbackMode: 'sync',
-			markerIndex: 'byte',
-		},
-	);
 }
 
 /**
@@ -1855,19 +1352,7 @@ export async function calculateCostForEntry(
 	unreachable(mode);
 }
 
-function getImmediateCostForEntry(data: UsageData, mode: CostMode): number | undefined {
-	if (mode === 'display') {
-		return data.costUSD ?? 0;
-	}
-
-	if (mode === 'auto' && data.costUSD != null) {
-		return data.costUSD;
-	}
-
-	return undefined;
-}
-
-type CostCalculator = (data: UsageData) => number;
+type CostCalculator = (data: UsageData) => number | undefined;
 
 async function createCostCalculator(
 	mode: CostMode,
@@ -1888,45 +1373,12 @@ async function createCostCalculator(
 	const pricingCalculator = fetcher ?? new PricingFetcher(true);
 	const modelPricingCache = new Map<string, LiteLLMModelPricing | null>();
 
-	const getModelPricing = (modelName: string): LiteLLMModelPricing | null => {
-		if (modelPricingCache.has(modelName)) {
-			return modelPricingCache.get(modelName) ?? null;
-		}
-
-		const direct = pricing.get(modelName);
-		if (direct != null) {
-			modelPricingCache.set(modelName, direct);
-			return direct;
-		}
-
-		for (const prefix of CLAUDE_PROVIDER_PREFIXES) {
-			const prefixed = pricing.get(`${prefix}${modelName}`);
-			if (prefixed != null) {
-				modelPricingCache.set(modelName, prefixed);
-				return prefixed;
-			}
-		}
-
-		const lower = modelName.toLowerCase();
-		let bestMatch: { value: LiteLLMModelPricing; lengthDiff: number } | null = null;
-		for (const [key, value] of pricing) {
-			const comparison = key.toLowerCase();
-			if (!comparison.includes(lower) && !lower.includes(comparison)) {
-				continue;
-			}
-			const lengthDiff = Math.abs(comparison.length - lower.length);
-			if (bestMatch == null || lengthDiff < bestMatch.lengthDiff) {
-				bestMatch = { value, lengthDiff };
-			}
-		}
-
-		if (bestMatch != null) {
-			modelPricingCache.set(modelName, bestMatch.value);
-			return bestMatch.value;
-		}
-
-		modelPricingCache.set(modelName, null);
-		return null;
+	const getModelPricing = (modelName: string) => {
+		const cached = modelPricingCache.get(modelName);
+		if (cached !== undefined) return cached;
+		const match = findModelPricing(pricing, modelName, CLAUDE_PROVIDER_PREFIXES);
+		modelPricingCache.set(modelName, match);
+		return match;
 	};
 
 	return (data) => {
@@ -1941,18 +1393,13 @@ async function createCostCalculator(
 
 		const modelPricing = getModelPricing(model);
 		if (modelPricing == null) {
-			return 0;
+			return undefined;
 		}
 
-		const baseCost = pricingCalculator.calculateCostFromPricing(
-			data.message.usage,
-			modelPricing,
-			{ modelName: model, speed: data.message.usage.speed },
-		);
-		return (
-			baseCost *
-			(data.message.usage.speed === 'fast' ? (modelPricing.provider_specific_entry?.fast ?? 1) : 1)
-		);
+		return pricingCalculator.calculateCostFromPricing(data.message.usage, modelPricing, {
+			modelName: model,
+			speed: data.message.usage.speed,
+		});
 	};
 }
 
@@ -2054,6 +1501,7 @@ export type LoadOptions = {
 	timezone?: string; // Timezone for date grouping (e.g., 'UTC', 'America/New_York'). Defaults to system timezone
 	minUpdateTime?: Date; // Only process files modified after this timestamp
 	singleThread?: boolean; // Disable parallel JSONL file loading
+	maxWorkers?: number;
 } & DateFilter;
 
 type DedupeMetadata = {
@@ -2071,7 +1519,7 @@ type DedupeMetadata = {
 
 type DailyDataEntry = DedupeMetadata & {
 	date: string;
-	cost: number;
+	cost: number | undefined;
 	inputTokens: number;
 	outputTokens: number;
 	cacheCreationTokens: number;
@@ -2100,7 +1548,7 @@ type SessionDataEntry = DedupeMetadata & {
 	sessionKey: string;
 	sessionId: string;
 	projectPath: string;
-	cost: number;
+	cost: number | undefined;
 	timestamp: string;
 	model: string | undefined;
 	inputTokens: number;
@@ -2144,8 +1592,15 @@ type EncodedBlockFileResult = {
 
 type UsageWorkerTask = 'daily' | 'session' | 'blocks';
 
+type ProbeWorkerData = {
+	kind: 'ccusage:usage-probe';
+	items: IndexedWorkerItem<string>[];
+	threshold: number;
+};
+
 type UsageWorkerData = {
 	kind: 'ccusage:usage-worker';
+	batched: boolean;
 	task: UsageWorkerTask;
 	items: Array<IndexedWorkerItem<unknown>>;
 	mode: CostMode;
@@ -2155,10 +1610,7 @@ type UsageWorkerData = {
 };
 type UsageWorkerResponse<TResult> = IndexedWorkerResultsMessage<TResult>;
 
-function shouldReplaceDedupedEntry(
-	candidate: DedupeMetadata,
-	existing: DedupeMetadata,
-): boolean {
+function shouldReplaceDedupedEntry(candidate: DedupeMetadata, existing: DedupeMetadata): boolean {
 	if (candidate.isSidechain !== existing.isSidechain) {
 		return existing.isSidechain;
 	}
@@ -2178,42 +1630,88 @@ function shouldReplaceDedupedEntry(
 }
 
 type DedupeBucketItem = { index: number; sessionAlias: string | null };
+type ExactBucketValue = number | number[];
+type ReplayBucketValue = number | DedupeBucketItem | DedupeBucketItem[];
+type ReplayBucketMap = Map<string, Map<string, ReplayBucketValue>>;
 
-function createBucketMap(): Map<string, DedupeBucketItem[]> {
-	return new Map<string, DedupeBucketItem[]>();
+function createReplayBucketMap(): ReplayBucketMap {
+	return new Map<string, Map<string, ReplayBucketValue>>();
 }
 
-function pushDedupeBucket(
-	buckets: Map<string, DedupeBucketItem[]>,
-	hash: string,
+function addExactBucket(buckets: Map<string, ExactBucketValue>, hash: string, index: number): void {
+	const existing = buckets.get(hash);
+	if (existing === undefined) {
+		buckets.set(hash, index);
+		return;
+	}
+	if (typeof existing === 'number') {
+		if (existing !== index) {
+			buckets.set(hash, [existing, index]);
+		}
+		return;
+	}
+	if (!existing.includes(index)) {
+		existing.push(index);
+	}
+}
+
+function addReplayBucket(
+	buckets: ReplayBucketMap,
+	sessionId: string,
+	messageId: string,
 	index: number,
 	sessionAlias: string | null,
 ): void {
-	let items = buckets.get(hash);
-	if (items == null) {
-		items = [];
-		buckets.set(hash, items);
+	let byMessage = buckets.get(sessionId);
+	if (byMessage == null) {
+		byMessage = new Map<string, ReplayBucketValue>();
+		buckets.set(sessionId, byMessage);
 	}
-	if (!items.some((item) => item.index === index && item.sessionAlias === sessionAlias)) {
-		items.push({ index, sessionAlias });
+	const existing = byMessage.get(messageId);
+	if (existing === undefined) {
+		byMessage.set(messageId, sessionAlias === null ? index : { index, sessionAlias });
+		return;
 	}
+	if (typeof existing === 'number') {
+		if (sessionAlias === null && existing === index) {
+			return;
+		}
+		byMessage.set(messageId, [
+			{ index: existing, sessionAlias: null },
+			{ index, sessionAlias },
+		]);
+		return;
+	}
+	if (Array.isArray(existing)) {
+		for (const item of existing) {
+			if (item.index === index && item.sessionAlias === sessionAlias) {
+				return;
+			}
+		}
+		existing.push({ index, sessionAlias });
+		return;
+	}
+	if (existing.index === index && existing.sessionAlias === sessionAlias) {
+		return;
+	}
+	byMessage.set(messageId, [existing, { index, sessionAlias }]);
 }
 
-function replayRouteHash(messageId: string, sessionId: string, route: 'S' | 'E'): string {
-	return `${route}\0${messageId}\0${sessionId}`;
-}
-
-function dedupeUsageEntries<T extends DedupeMetadata>(entries: readonly T[]): T[] {
+function forEachDedupedUsageEntry<T extends DedupeMetadata>(
+	entries: readonly T[],
+	onEntry: (entry: T) => void,
+): void {
 	const deduped: T[] = [];
-	const exactBuckets = createBucketMap();
-	const sidechainReplayBuckets = createBucketMap();
-	const sidechainEntryReplayBuckets = createBucketMap();
-	const merged = new Map<number, number>();
+	const exactBuckets = new Map<string, ExactBucketValue>();
+	const sidechainReplayBuckets = createReplayBucketMap();
+	const sidechainEntryReplayBuckets = createReplayBucketMap();
+	const merged = new Int32Array(entries.length);
+	merged.fill(-1);
 
 	const resolve = (index: number): number => {
 		let current = index;
-		while (merged.has(current)) {
-			current = merged.get(current)!;
+		while (merged[current]! >= 0) {
+			current = merged[current]!;
 		}
 		return current;
 	};
@@ -2221,11 +1719,15 @@ function dedupeUsageEntries<T extends DedupeMetadata>(entries: readonly T[]): T[
 		entry.messageId == null ? null : (entry.uniqueHash ?? entry.messageId);
 	const findExact = (entry: T, hash: string): number | undefined => {
 		const items = exactBuckets.get(hash);
-		if (items == null) {
+		if (items === undefined) {
 			return undefined;
 		}
-		for (const item of items) {
-			const index = resolve(item.index);
+		if (typeof items === 'number') {
+			const index = resolve(items);
+			return deduped[index]!.messageId === entry.messageId ? index : undefined;
+		}
+		for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+			const index = resolve(items[itemIndex]!);
 			if (deduped[index]!.messageId === entry.messageId) {
 				return index;
 			}
@@ -2237,30 +1739,43 @@ function dedupeUsageEntries<T extends DedupeMetadata>(entries: readonly T[]): T[
 			return undefined;
 		}
 		const candidateIsSidechain = entry.isSidechain;
-		const hash = replayRouteHash(
-			entry.messageId,
-			entry.dedupeSessionId,
-			candidateIsSidechain ? 'S' : 'E',
-		);
-		const items = (candidateIsSidechain
-			? sidechainReplayBuckets
-			: sidechainEntryReplayBuckets
-		).get(hash);
-		if (items == null) {
+		const byMessage = (
+			candidateIsSidechain ? sidechainReplayBuckets : sidechainEntryReplayBuckets
+		).get(entry.dedupeSessionId);
+		if (byMessage == null) {
 			return undefined;
 		}
-		for (const item of items) {
-			const index = resolve(item.index);
-			const existing = deduped[index]!;
-			const indexedSession = item.sessionAlias ?? existing.dedupeSessionId;
-			if (
+		const items = byMessage.get(entry.messageId);
+		if (items === undefined) {
+			return undefined;
+		}
+		const matches = (index: number, sessionAlias: string | null): boolean => {
+			const resolved = resolve(index);
+			const existing = deduped[resolved]!;
+			const indexedSession = sessionAlias ?? existing.dedupeSessionId;
+			return (
 				existing.messageId === entry.messageId &&
 				indexedSession === entry.dedupeSessionId &&
 				(candidateIsSidechain ||
 					existing.isSidechain ||
 					(entry.requestId != null && existing.requestId == null))
-			) {
-				return index;
+			);
+		};
+		if (typeof items === 'number') {
+			if (!matches(items, null)) {
+				return undefined;
+			}
+			return resolve(items);
+		}
+		if (!Array.isArray(items)) {
+			if (!matches(items.index, items.sessionAlias)) {
+				return undefined;
+			}
+			return resolve(items.index);
+		}
+		for (const item of items) {
+			if (matches(item.index, item.sessionAlias)) {
+				return resolve(item.index);
 			}
 		}
 		return undefined;
@@ -2271,9 +1786,36 @@ function dedupeUsageEntries<T extends DedupeMetadata>(entries: readonly T[]): T[
 			deduped[kept] = deduped[mergedIndex]!;
 			deduped[mergedIndex] = previous;
 		}
-		merged.set(mergedIndex, kept);
+		merged[mergedIndex] = kept;
 		return kept;
 	};
+	const indexEntry = (entry: T, index: number): void => {
+		const key = exactKey(entry);
+		if (key != null) {
+			addExactBucket(exactBuckets, key, index);
+			if (entry.messageId != null && entry.dedupeSessionId != null) {
+				addReplayBucket(
+					sidechainReplayBuckets,
+					entry.dedupeSessionId,
+					entry.messageId,
+					index,
+					null,
+				);
+				if (entry.isSidechain) {
+					addReplayBucket(
+						sidechainEntryReplayBuckets,
+						entry.dedupeSessionId,
+						entry.messageId,
+						index,
+						null,
+					);
+				}
+			}
+		}
+	};
+	// Most messages only have successive updates for one request. Build the replay
+	// indexes on the first change of request, session or sidechain and keep them thereafter.
+	const byMessage = new Map<string, number>();
 	const pushEntry = (entry: T): void => {
 		const key = exactKey(entry);
 		let existingIndex: number | undefined;
@@ -2301,16 +1843,13 @@ function dedupeUsageEntries<T extends DedupeMetadata>(entries: readonly T[]): T[
 				existing.dedupeSessionId !== entry.dedupeSessionId &&
 				entry.messageId != null
 			) {
+				const messageId = entry.messageId;
 				for (const sessionId of [entry.dedupeSessionId, existing.dedupeSessionId]) {
-					pushDedupeBucket(
-						sidechainReplayBuckets,
-						replayRouteHash(entry.messageId, sessionId, 'S'),
-						existingIndex,
-						sessionId,
-					);
-					pushDedupeBucket(
+					addReplayBucket(sidechainReplayBuckets, sessionId, messageId, existingIndex, sessionId);
+					addReplayBucket(
 						sidechainEntryReplayBuckets,
-						replayRouteHash(entry.messageId, sessionId, 'E'),
+						sessionId,
+						messageId,
 						existingIndex,
 						sessionId,
 					);
@@ -2321,23 +1860,25 @@ function dedupeUsageEntries<T extends DedupeMetadata>(entries: readonly T[]): T[
 				deduped[existingIndex] = entry;
 				const previousKey = exactKey(previous);
 				if (key != null && previousKey != null && previousKey !== key) {
-					pushDedupeBucket(exactBuckets, key, existingIndex, null);
+					addExactBucket(exactBuckets, key, existingIndex);
 				}
 				const routeChanged =
 					previous.dedupeSessionId !== entry.dedupeSessionId ||
 					previous.isSidechain !== entry.isSidechain ||
 					previous.messageId !== entry.messageId;
 				if (routeChanged && entry.messageId != null && entry.dedupeSessionId != null) {
-					pushDedupeBucket(
+					addReplayBucket(
 						sidechainReplayBuckets,
-						replayRouteHash(entry.messageId, entry.dedupeSessionId, 'S'),
+						entry.dedupeSessionId,
+						entry.messageId,
 						existingIndex,
 						null,
 					);
 					if (entry.isSidechain) {
-						pushDedupeBucket(
+						addReplayBucket(
 							sidechainEntryReplayBuckets,
-							replayRouteHash(entry.messageId, entry.dedupeSessionId, 'E'),
+							entry.dedupeSessionId,
+							entry.messageId,
 							existingIndex,
 							null,
 						);
@@ -2345,37 +1886,56 @@ function dedupeUsageEntries<T extends DedupeMetadata>(entries: readonly T[]): T[
 				}
 			}
 			if (key != null && entry.requestId == null) {
-				pushDedupeBucket(exactBuckets, key, existingIndex, null);
+				addExactBucket(exactBuckets, key, existingIndex);
 			}
 			return;
 		}
 		const index = deduped.length;
 		deduped.push(entry);
-		if (key != null) {
-			pushDedupeBucket(exactBuckets, key, index, null);
-			if (entry.messageId != null && entry.dedupeSessionId != null) {
-				pushDedupeBucket(
-					sidechainReplayBuckets,
-					replayRouteHash(entry.messageId, entry.dedupeSessionId, 'S'),
-					index,
-					null,
-				);
-				if (entry.isSidechain) {
-					pushDedupeBucket(
-						sidechainEntryReplayBuckets,
-						replayRouteHash(entry.messageId, entry.dedupeSessionId, 'E'),
-						index,
-						null,
-					);
-				}
-			}
-		}
+		indexEntry(entry, index);
 	};
 
 	for (const entry of entries) {
+		const id = entry.messageId;
+		if (id == null) {
+			deduped.push(entry);
+			continue;
+		}
+		const slot = byMessage.get(id);
+		if (slot == null) {
+			byMessage.set(id, deduped.length);
+			deduped.push(entry);
+			continue;
+		}
+		if (slot >= 0) {
+			const first = deduped[slot]!;
+			if (
+				first.dedupeSessionId === entry.dedupeSessionId &&
+				first.isSidechain === entry.isSidechain &&
+				first.requestId === entry.requestId &&
+				(entry.requestId != null || first.uniqueHash === entry.uniqueHash)
+			) {
+				if (shouldReplaceDedupedEntry(entry, first)) deduped[slot] = entry;
+				continue;
+			}
+			byMessage.set(id, -1);
+			indexEntry(first, slot);
+		}
 		pushEntry(entry);
 	}
-	return deduped.filter((_, index) => !merged.has(index));
+	for (let index = 0; index < deduped.length; index++) {
+		if (merged[index]! < 0) {
+			onEntry(deduped[index]!);
+		}
+	}
+}
+
+function dedupeUsageEntries<T extends DedupeMetadata>(entries: readonly T[]): T[] {
+	const deduped: T[] = [];
+	forEachDedupedUsageEntry(entries, (entry) => {
+		deduped.push(entry);
+	});
+	return deduped;
 }
 
 /**
@@ -2396,18 +1956,7 @@ function encodeDedupeFlags(entry: DedupeMetadata): number {
 	);
 }
 
-function decodeDedupeFlags(flag: number): Pick<
-	DedupeMetadata,
-	'hasSpeed' | 'isSidechain' | 'hasRecordedCost' | 'hasCacheCreationSplit' | 'speedRank'
-> {
-	return {
-		hasSpeed: (flag & 1) !== 0,
-		isSidechain: (flag & 2) !== 0,
-		hasRecordedCost: (flag & 4) !== 0,
-		hasCacheCreationSplit: (flag & 8) !== 0,
-		speedRank: (flag >> 4) & 3,
-	};
-}
+const MISSING_PRICE = 1 << 6;
 
 function encodeDailyDataEntries(entries: DailyDataEntry[]): EncodedDailyDataEntries {
 	const count = entries.length;
@@ -2420,14 +1969,14 @@ function encodeDailyDataEntries(entries: DailyDataEntry[]): EncodedDailyDataEntr
 	for (let index = 0; index < count; index++) {
 		const entry = entries[index]!;
 		const numberOffset = index * 7;
-		numbers[numberOffset] = entry.cost;
+		numbers[numberOffset] = entry.cost ?? 0;
 		numbers[numberOffset + 1] = entry.inputTokens;
 		numbers[numberOffset + 2] = entry.outputTokens;
 		numbers[numberOffset + 3] = entry.cacheCreationTokens;
 		numbers[numberOffset + 4] = entry.cacheReadTokens;
 		numbers[numberOffset + 5] = entry.tokenTotal;
 		numbers[numberOffset + 6] = entry.cacheCreation1hTokens;
-		flags[index] = encodeDedupeFlags(entry);
+		flags[index] = encodeDedupeFlags(entry) | (entry.cost == null ? MISSING_PRICE : 0);
 
 		const stringOffset = index * 6;
 		strings[stringOffset] = entry.date;
@@ -2517,26 +2066,35 @@ function forEachDailyDataEntry(
 	encoded: EncodedDailyDataEntries,
 	onEntry: (entry: DailyDataEntry) => void,
 ): void {
-	for (let index = 0; index < encoded.count; index++) {
-		const numberOffset = index * 7;
-		const stringOffset = index * 6;
+	const numbers = encoded.numbers;
+	const flags = encoded.flags;
+	const strings = encoded.strings;
+	const project = encoded.project;
+	for (let index = 0, numberOffset = 0, stringOffset = 0; index < encoded.count; index++) {
+		const flag = flags[index]!;
 		onEntry({
-			date: encoded.strings[stringOffset]!,
-			cost: encoded.numbers[numberOffset]!,
-			inputTokens: encoded.numbers[numberOffset + 1]!,
-			outputTokens: encoded.numbers[numberOffset + 2]!,
-			cacheCreationTokens: encoded.numbers[numberOffset + 3]!,
-			cacheCreation1hTokens: encoded.numbers[numberOffset + 6]!,
-			cacheReadTokens: encoded.numbers[numberOffset + 4]!,
-			model: encoded.strings[stringOffset + 1] ?? undefined,
-			project: encoded.project,
-			uniqueHash: encoded.strings[stringOffset + 2] ?? null,
-			messageId: encoded.strings[stringOffset + 3] ?? null,
-			requestId: encoded.strings[stringOffset + 4] ?? null,
-			dedupeSessionId: encoded.strings[stringOffset + 5] ?? null,
-			tokenTotal: encoded.numbers[numberOffset + 5]!,
-			...decodeDedupeFlags(encoded.flags[index]!),
+			date: strings[stringOffset]!,
+			cost: (flag & MISSING_PRICE) !== 0 ? undefined : numbers[numberOffset]!,
+			inputTokens: numbers[numberOffset + 1]!,
+			outputTokens: numbers[numberOffset + 2]!,
+			cacheCreationTokens: numbers[numberOffset + 3]!,
+			cacheCreation1hTokens: numbers[numberOffset + 6]!,
+			cacheReadTokens: numbers[numberOffset + 4]!,
+			model: strings[stringOffset + 1] ?? undefined,
+			project,
+			uniqueHash: strings[stringOffset + 2] ?? null,
+			messageId: strings[stringOffset + 3] ?? null,
+			requestId: strings[stringOffset + 4] ?? null,
+			dedupeSessionId: strings[stringOffset + 5] ?? null,
+			tokenTotal: numbers[numberOffset + 5]!,
+			hasSpeed: (flag & 1) !== 0,
+			isSidechain: (flag & 2) !== 0,
+			hasRecordedCost: (flag & 4) !== 0,
+			hasCacheCreationSplit: (flag & 8) !== 0,
+			speedRank: (flag >> 4) & 3,
 		});
+		numberOffset += 7;
+		stringOffset += 6;
 	}
 }
 
@@ -2558,14 +2116,14 @@ function encodeSessionDataEntries(entries: SessionDataEntry[]): EncodedSessionDa
 	for (let index = 0; index < count; index++) {
 		const entry = entries[index]!;
 		const numberOffset = index * 7;
-		numbers[numberOffset] = entry.cost;
+		numbers[numberOffset] = entry.cost ?? 0;
 		numbers[numberOffset + 1] = entry.inputTokens;
 		numbers[numberOffset + 2] = entry.outputTokens;
 		numbers[numberOffset + 3] = entry.cacheCreationTokens;
 		numbers[numberOffset + 4] = entry.cacheReadTokens;
 		numbers[numberOffset + 5] = entry.tokenTotal;
 		numbers[numberOffset + 6] = entry.cacheCreation1hTokens;
-		flags[index] = encodeDedupeFlags(entry);
+		flags[index] = encodeDedupeFlags(entry) | (entry.cost == null ? MISSING_PRICE : 0);
 
 		const stringOffset = index * 7;
 		strings[stringOffset] = entry.timestamp;
@@ -2608,29 +2166,40 @@ function forEachSessionDataEntry(
 	encoded: EncodedSessionDataEntries,
 	onEntry: (entry: SessionDataEntry) => void,
 ): void {
-	for (let index = 0; index < encoded.count; index++) {
-		const numberOffset = index * 7;
-		const stringOffset = index * 7;
+	const numbers = encoded.numbers;
+	const flags = encoded.flags;
+	const strings = encoded.strings;
+	const sessionKey = encoded.sessionKey;
+	const sessionId = encoded.sessionId;
+	const projectPath = encoded.projectPath;
+	for (let index = 0, numberOffset = 0, stringOffset = 0; index < encoded.count; index++) {
+		const flag = flags[index]!;
 		onEntry({
-			sessionKey: encoded.sessionKey,
-			sessionId: encoded.sessionId,
-			projectPath: encoded.projectPath,
-			cost: encoded.numbers[numberOffset]!,
-			timestamp: encoded.strings[stringOffset]!,
-			model: encoded.strings[stringOffset + 1] ?? undefined,
-			inputTokens: encoded.numbers[numberOffset + 1]!,
-			outputTokens: encoded.numbers[numberOffset + 2]!,
-			cacheCreationTokens: encoded.numbers[numberOffset + 3]!,
-			cacheCreation1hTokens: encoded.numbers[numberOffset + 6]!,
-			cacheReadTokens: encoded.numbers[numberOffset + 4]!,
-			uniqueHash: encoded.strings[stringOffset + 2] ?? null,
-			messageId: encoded.strings[stringOffset + 4] ?? null,
-			requestId: encoded.strings[stringOffset + 5] ?? null,
-			dedupeSessionId: encoded.strings[stringOffset + 6] ?? null,
-			tokenTotal: encoded.numbers[numberOffset + 5]!,
-			...decodeDedupeFlags(encoded.flags[index]!),
-			version: (encoded.strings[stringOffset + 3] ?? undefined) as Version | undefined,
+			sessionKey,
+			sessionId,
+			projectPath,
+			cost: (flag & MISSING_PRICE) !== 0 ? undefined : numbers[numberOffset]!,
+			timestamp: strings[stringOffset]!,
+			model: strings[stringOffset + 1] ?? undefined,
+			inputTokens: numbers[numberOffset + 1]!,
+			outputTokens: numbers[numberOffset + 2]!,
+			cacheCreationTokens: numbers[numberOffset + 3]!,
+			cacheCreation1hTokens: numbers[numberOffset + 6]!,
+			cacheReadTokens: numbers[numberOffset + 4]!,
+			uniqueHash: strings[stringOffset + 2] ?? null,
+			messageId: strings[stringOffset + 4] ?? null,
+			requestId: strings[stringOffset + 5] ?? null,
+			dedupeSessionId: strings[stringOffset + 6] ?? null,
+			tokenTotal: numbers[numberOffset + 5]!,
+			hasSpeed: (flag & 1) !== 0,
+			isSidechain: (flag & 2) !== 0,
+			hasRecordedCost: (flag & 4) !== 0,
+			hasCacheCreationSplit: (flag & 8) !== 0,
+			speedRank: (flag >> 4) & 3,
+			version: (strings[stringOffset + 3] ?? undefined) as Version | undefined,
 		});
+		numberOffset += 7;
+		stringOffset += 7;
 	}
 }
 
@@ -2707,35 +2276,43 @@ function forEachBlockEntry(
 	encoded: EncodedBlockFileResult,
 	onEntry: (entry: BlockEntryResult) => void,
 ): void {
-	for (let index = 0; index < encoded.count; index++) {
-		const numberOffset = index * 8;
-		const stringOffset = index * 6;
-		const timestampMs = encoded.numbers[numberOffset]!;
-		const usageLimitResetTimeMs = encoded.numbers[numberOffset + 7]!;
+	const numbers = encoded.numbers;
+	const flags = encoded.flags;
+	const strings = encoded.strings;
+	for (let index = 0, numberOffset = 0, stringOffset = 0; index < encoded.count; index++) {
+		const timestampMs = numbers[numberOffset]!;
+		const usageLimitResetTimeMs = numbers[numberOffset + 7]!;
+		const flag = flags[index]!;
 		onEntry({
 			entry: {
 				timestamp: new Date(timestampMs),
 				timestampMs,
 				usage: {
-					inputTokens: encoded.numbers[numberOffset + 2]!,
-					outputTokens: encoded.numbers[numberOffset + 3]!,
-					cacheCreationInputTokens: encoded.numbers[numberOffset + 4]!,
-					cacheReadInputTokens: encoded.numbers[numberOffset + 5]!,
+					inputTokens: numbers[numberOffset + 2]!,
+					outputTokens: numbers[numberOffset + 3]!,
+					cacheCreationInputTokens: numbers[numberOffset + 4]!,
+					cacheReadInputTokens: numbers[numberOffset + 5]!,
 				},
-				costUSD: encoded.numbers[numberOffset + 1]!,
-				model: encoded.strings[stringOffset] ?? 'unknown',
-				version: encoded.strings[stringOffset + 2] ?? undefined,
+				costUSD: numbers[numberOffset + 1]!,
+				model: strings[stringOffset] ?? 'unknown',
+				version: strings[stringOffset + 2] ?? undefined,
 				usageLimitResetTime: Number.isNaN(usageLimitResetTimeMs)
 					? undefined
 					: new Date(usageLimitResetTimeMs),
 			},
-			uniqueHash: encoded.strings[stringOffset + 1] ?? null,
-			messageId: encoded.strings[stringOffset + 3] ?? null,
-			requestId: encoded.strings[stringOffset + 4] ?? null,
-			dedupeSessionId: encoded.strings[stringOffset + 5] ?? null,
-			tokenTotal: encoded.numbers[numberOffset + 6]!,
-			...decodeDedupeFlags(encoded.flags[index]!),
+			uniqueHash: strings[stringOffset + 1] ?? null,
+			messageId: strings[stringOffset + 3] ?? null,
+			requestId: strings[stringOffset + 4] ?? null,
+			dedupeSessionId: strings[stringOffset + 5] ?? null,
+			tokenTotal: numbers[numberOffset + 6]!,
+			hasSpeed: (flag & 1) !== 0,
+			isSidechain: (flag & 2) !== 0,
+			hasRecordedCost: (flag & 4) !== 0,
+			hasCacheCreationSplit: (flag & 8) !== 0,
+			speedRank: (flag >> 4) & 3,
 		});
+		numberOffset += 8;
+		stringOffset += 6;
 	}
 }
 
@@ -2743,107 +2320,133 @@ function getJSONLWorkerThreadCount(
 	fileCount: number,
 	singleThread = false,
 	preferMoreWorkers = false,
+	maxWorkers = JSONL_WORKER_THREAD_LIMIT,
 ): number {
 	if (singleThread) {
 		return 0;
 	}
 	return getFileWorkerThreadCount({
 		itemCount: fileCount,
+		minItems: 8,
 		isMainThread,
 		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
 		isTest: import.meta.vitest != null,
-		maxWorkers: JSONL_WORKER_THREAD_LIMIT,
+		maxWorkers,
 		preferMoreWorkers,
 		reserveParallelism: 0,
 	});
 }
 
-function chunkIndexedItems<T>(
-	items: Array<IndexedWorkerItem<T>>,
-	chunkCount: number,
-): Array<Array<IndexedWorkerItem<T>>> {
-	const chunks: Array<Array<IndexedWorkerItem<T>>> = Array.from({ length: chunkCount }, () => []);
-	for (let index = 0; index < items.length; index++) {
-		chunks[index % chunkCount]!.push(items[index]!);
-	}
-	return chunks.filter((chunk) => chunk.length > 0);
-}
-
 async function collectWithUsageWorkers<TItem, TResult>(
 	task: UsageWorkerTask,
-	items: TItem[],
-	options: {
-		mode: CostMode;
-		offline: boolean | undefined;
-		timezone: string | undefined;
-		singleThread: boolean | undefined;
-		getFilePath?: (item: TItem) => string;
-	},
-): Promise<TResult[] | null> {
+	input: TItem[],
+	getFilePath: (item: TItem) => string,
+	options?: LoadOptions,
+): Promise<{ files: TItem[]; workerFileResults: TResult[] | null }> {
 	const workerCount = getJSONLWorkerThreadCount(
-		items.length,
-		options.singleThread,
-		task === 'daily' || task === 'session',
+		input.length,
+		options?.singleThread,
+		task !== 'blocks',
+		options?.maxWorkers,
 	);
-	if (workerCount === 0) {
-		return null;
-	}
-
-	const indexedItems = items.map<IndexedWorkerItem<TItem>>((item, index) => ({ index, item }));
-	const chunks =
-		options.getFilePath == null
-			? chunkIndexedItems(indexedItems, workerCount)
-			: await chunkIndexedItemsByFileSize(indexedItems, workerCount, options.getFilePath);
-	let pricing: Map<string, LiteLLMModelPricing> | undefined;
-	if (options.mode !== 'display' && options.offline !== true) {
-		using fetcher = new PricingFetcher(options.offline);
-		pricing = Result.unwrap(
-			await fetcher.fetchModelPricing(),
-			new Map<string, LiteLLMModelPricing>(),
+	const ready: Worker[] = [];
+	try {
+		const files = await filterFilesByMtime(
+			input,
+			getFilePath,
+			options?.since,
+			options?.minUpdateTime,
+			workerCount === 0
+				? probeSessionFiles
+				: (paths, threshold) => probeWithWorkers(paths, threshold, workerCount, ready),
 		);
-	}
-	const workerResults: Array<Promise<Array<{ index: number; result: TResult }>>> = [];
-	for (const chunk of chunks) {
-		workerResults.push(
-			new Promise<Array<{ index: number; result: TResult }>>((resolve, reject) => {
-				const worker = new Worker(new URL('./worker.ts', import.meta.url), {
-					workerData: {
-						kind: 'ccusage:usage-worker',
-						task,
-						items: chunk,
-						mode: options.mode,
-						offline: options.offline,
-						timezone: options.timezone,
-						pricing,
-					} satisfies UsageWorkerData,
-				});
-				worker.once('message', (message: UsageWorkerResponse<TResult>) => {
-					resolve(message.results);
-				});
-				worker.once('error', reject);
-				worker.once('exit', (code) => {
-					if (code !== 0) {
-						reject(new Error(`ccusage worker exited with code ${code}`));
-					}
-				});
-			}),
-		);
-	}
-	const resultGroups = await Promise.all(workerResults);
-	const orderedResults = createResultSlots<TResult>(items.length);
-	for (const results of resultGroups) {
-		for (const { index, result } of results) {
-			orderedResults[index] = result;
+		if (workerCount === 0 || files.length === 0) {
+			return { files, workerFileResults: null };
 		}
+		const indexedItems = files.map<IndexedWorkerItem<TItem>>((item, index) => ({ index, item }));
+		// With many files, giving idle workers another batch avoids a separate stat for every path.
+		const batchSize = 32;
+		const batched = files.length >= workerCount * batchSize * 2;
+		const chunks = batched
+			? null
+			: await chunkIndexedItemsByFileSize(
+					indexedItems,
+					workerCount,
+					getFilePath,
+					process.env.CCUSAGE_JSONL_WORKER_THREADS == null ? 8 * 1024 * 1024 : undefined,
+				);
+		if (chunks != null && chunks.length < 2 && ready.length === 0) {
+			return { files, workerFileResults: null };
+		}
+		let pricing: Map<string, LiteLLMModelPricing> | undefined;
+		const mode = options?.mode ?? 'auto';
+		if (mode !== 'display' && options?.offline !== true) {
+			using fetcher = new PricingFetcher(options?.offline);
+			pricing = Result.unwrap(
+				await fetcher.fetchModelPricing(),
+				new Map<string, LiteLLMModelPricing>(),
+			);
+		}
+		const start = (items: IndexedWorkerItem<TItem>[]) => {
+			const workerData: UsageWorkerData = {
+				kind: 'ccusage:usage-worker',
+				task,
+				items,
+				mode,
+				batched,
+				pricing,
+				offline: options?.offline,
+				timezone: options?.timezone,
+			};
+			// The --since probes can read their next batch without starting new runtimes.
+			const worker = ready.pop();
+			if (worker == null) {
+				return new Worker(new URL('./worker.ts', import.meta.url), { workerData });
+			}
+			worker.postMessage(workerData);
+			return worker;
+		};
+		const failure = 'ccusage worker exited with code {code}';
+		const workerFileResults =
+			chunks == null
+				? await collectIndexedWorkerBatches<TItem, TResult>(
+						indexedItems,
+						workerCount,
+						batchSize,
+						start,
+						failure,
+					)
+				: await collectIndexedWorkerResults<TItem, TResult>(chunks, start, failure);
+		return { files, workerFileResults };
+	} finally {
+		for (const worker of ready) void worker.terminate();
 	}
-
-	return orderedResults;
 }
 
-function createEntryDedupeMetadata(
-	record: ParsedUsageRecord,
-	pathSessionId: string,
-): DedupeMetadata {
+function isForkCopyRecord(record: ParsedUsageRecord, pathSessionId: string): boolean {
+	const forkedFromSessionId = record.meta.forkedFromSessionId;
+	if (forkedFromSessionId == null || forkedFromSessionId === '') {
+		return false;
+	}
+	const sessionId = record.data.sessionId ?? pathSessionId;
+	return forkedFromSessionId !== sessionId;
+}
+
+function visitUsageRecords(
+	file: string,
+	pathSessionId: string | undefined,
+	visit: (record: ParsedUsageRecord) => void,
+): Promise<void> {
+	return processJSONLValues(file, USAGE_LINE_MARKER, (value) => {
+		const parsed = parseUsageValue(value);
+		if (parsed == null || (pathSessionId != null && isForkCopyRecord(parsed.parent, pathSessionId)))
+			return;
+		visit(parsed.parent);
+		for (const advisor of parsed.advisors) visit(advisor);
+	});
+}
+
+function usageIdentity(record: ParsedUsageRecord, pathSessionId: string): DedupeMetadata {
 	const { data, meta } = record;
 	const usage = data.message.usage;
 	const speed = usage.speed;
@@ -2859,7 +2462,7 @@ function createEntryDedupeMetadata(
 		uniqueHash,
 		messageId,
 		requestId: data.requestId ?? null,
-		dedupeSessionId: dedupeSessionId == null ? null : String(dedupeSessionId),
+		dedupeSessionId: dedupeSessionId ?? null,
 		isSidechain: meta.isSidechain,
 		hasRecordedCost: meta.hasRecordedCost,
 		hasCacheCreationSplit: meta.hasCacheCreationSplit,
@@ -2867,15 +2470,6 @@ function createEntryDedupeMetadata(
 		tokenTotal: sumUsageTokens(usage),
 		hasSpeed: speed != null,
 	};
-}
-
-function isForkCopyRecord(record: ParsedUsageRecord, pathSessionId: string): boolean {
-	const forkedFromSessionId = record.meta.forkedFromSessionId;
-	if (forkedFromSessionId == null || forkedFromSessionId === '') {
-		return false;
-	}
-	const sessionId = record.data.sessionId ?? pathSessionId;
-	return forkedFromSessionId !== sessionId;
 }
 
 async function collectDailyEntriesFromFile(
@@ -2887,34 +2481,22 @@ async function collectDailyEntriesFromFile(
 	const pathSessionId = extractSessionIdFromPath(file);
 	const entries: DailyDataEntry[] = [];
 
-	await processJSONLUsageFileByLine(file, (line, usageMarkerIndex) => {
-		try {
-			const parsed = parseUsageDataLine(line, { usageMarkerIndex });
-			if (parsed == null) {
-				return;
-			}
-			for (const record of [parsed.parent, ...parsed.advisors]) {
-				if (isForkCopyRecord(record, pathSessionId)) {
-					continue;
-				}
-				const data = record.data;
-				const usage = data.message.usage;
-				entries.push({
-					...createEntryDedupeMetadata(record, pathSessionId),
-					date: formatUsageDate(data.timestamp),
-					cost: calculateCost(data),
-					inputTokens: usage.input_tokens,
-					outputTokens: usage.output_tokens,
-					cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
-					cacheCreation1hTokens: record.meta.cacheCreation1hTokens,
-					cacheReadTokens: usage.cache_read_input_tokens ?? 0,
-					model: formatUsageModelName(data.message.model, usage.speed),
-					project,
-				});
-			}
-		} catch {
-			// Skip invalid JSON lines
-		}
+	await visitUsageRecords(file, pathSessionId, (record) => {
+		const { data, meta } = record;
+		const usage = data.message.usage;
+		const speed = usage.speed;
+		entries.push({
+			...usageIdentity(record, pathSessionId),
+			date: formatUsageDate(data.timestamp),
+			cost: calculateCost(data),
+			inputTokens: usage.input_tokens,
+			outputTokens: usage.output_tokens,
+			cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
+			cacheCreation1hTokens: meta.cacheCreation1hTokens,
+			cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+			model: formatUsageModelName(data.message.model, speed),
+			project,
+		});
 	});
 
 	return entries;
@@ -2922,7 +2504,6 @@ async function collectDailyEntriesFromFile(
 
 async function collectSessionEntriesFromFile(
 	item: GlobResult,
-	mode: CostMode,
 	calculateCost: CostCalculator,
 ): Promise<SessionDataEntry[]> {
 	const { file, baseDir } = item;
@@ -2931,43 +2512,39 @@ async function collectSessionEntriesFromFile(
 		relativePath.split(path.sep).filter((part) => part !== ''),
 	);
 	const entries: SessionDataEntry[] = [];
+	let cachedEntrySessionId: SessionId | undefined;
+	let cachedResolved: { sessionKey: string; sessionId: string; projectPath: string } | undefined;
 
-	await processJSONLUsageFileByLine(file, (line, usageMarkerIndex) => {
-		try {
-			const parsed = parseUsageDataLine(line, { usageMarkerIndex });
-			if (parsed == null) {
-				return;
-			}
-			for (const record of [parsed.parent, ...parsed.advisors]) {
-				if (isForkCopyRecord(record, pathSessionId)) {
-					continue;
-				}
-				const data = record.data;
-				const immediateCost = getImmediateCostForEntry(data, mode);
-				const usage = data.message.usage;
-				const { projectPath, sessionId } = resolveClaudeSessionPath(
-					relativePath,
-					data.sessionId,
-				);
-				entries.push({
-					...createEntryDedupeMetadata(record, pathSessionId),
-					sessionKey: `${projectPath}/${sessionId}`,
-					sessionId,
-					projectPath,
-					cost: immediateCost ?? calculateCost(data),
-					timestamp: data.timestamp,
-					model: formatUsageModelName(data.message.model, usage.speed),
-					inputTokens: usage.input_tokens,
-					outputTokens: usage.output_tokens,
-					cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
-					cacheCreation1hTokens: record.meta.cacheCreation1hTokens,
-					cacheReadTokens: usage.cache_read_input_tokens ?? 0,
-					version: data.version,
-				});
-			}
-		} catch {
-			// Skip invalid JSON lines
+	await visitUsageRecords(file, pathSessionId, (record) => {
+		const { data, meta } = record;
+		const usage = data.message.usage;
+		const speed = usage.speed;
+		let resolved = cachedResolved;
+		if (resolved == null || data.sessionId !== cachedEntrySessionId) {
+			const pathResolved = resolveClaudeSessionPath(relativePath, data.sessionId);
+			resolved = {
+				sessionKey: `${pathResolved.projectPath}/${pathResolved.sessionId}`,
+				sessionId: pathResolved.sessionId,
+				projectPath: pathResolved.projectPath,
+			};
+			cachedResolved = resolved;
+			cachedEntrySessionId = data.sessionId;
 		}
+		entries.push({
+			...usageIdentity(record, pathSessionId),
+			sessionKey: resolved.sessionKey,
+			sessionId: resolved.sessionId,
+			projectPath: resolved.projectPath,
+			cost: calculateCost(data),
+			timestamp: data.timestamp,
+			model: formatUsageModelName(data.message.model, speed),
+			inputTokens: usage.input_tokens,
+			outputTokens: usage.output_tokens,
+			cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
+			cacheCreation1hTokens: meta.cacheCreation1hTokens,
+			cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+			version: data.version,
+		});
 	});
 
 	return entries;
@@ -2981,60 +2558,30 @@ async function collectBlockFileResult(
 	const pathSessionId = extractSessionIdFromPath(file);
 	const entries: BlockEntryResult[] = [];
 
-	const setEarliestTimestamp = (lineTimestamp: Date, lineTimestampMs: number): void => {
-		if (!Number.isNaN(lineTimestampMs) && (timestampMs == null || lineTimestampMs < timestampMs)) {
-			timestampMs = lineTimestampMs;
-		}
-	};
-
-	const processLine = (line: string, usageMarkerIndex: number): void => {
-		try {
-			const parsed = parseUsageDataLine(line, { usageMarkerIndex });
-			if (parsed == null) {
-				return;
-			}
-			for (const record of [parsed.parent, ...parsed.advisors]) {
-				if (isForkCopyRecord(record, pathSessionId)) {
-					continue;
-				}
-				const data = record.data;
-				const parsedTimestampMs = parseIsoTimestampMs(data.timestamp);
-				const lineTimestamp = Number.isNaN(parsedTimestampMs)
-					? new Date(data.timestamp)
-					: new Date(parsedTimestampMs);
-				setEarliestTimestamp(
-					lineTimestamp,
-					Number.isNaN(parsedTimestampMs) ? lineTimestamp.getTime() : parsedTimestampMs,
-				);
-				const usage = data.message.usage;
-				entries.push({
-					...createEntryDedupeMetadata(record, pathSessionId),
-					entry: {
-						timestamp: lineTimestamp,
-						timestampMs: Number.isNaN(parsedTimestampMs)
-							? lineTimestamp.getTime()
-							: parsedTimestampMs,
-						usage: {
-							inputTokens: usage.input_tokens,
-							outputTokens: usage.output_tokens,
-							cacheCreationInputTokens: usage.cache_creation_input_tokens ?? 0,
-							cacheReadInputTokens: usage.cache_read_input_tokens ?? 0,
-						},
-						costUSD: calculateCost(data),
-						model: formatUsageModelNameOrUnknown(data.message.model, usage.speed),
-						version: data.version,
-						usageLimitResetTime: getUsageLimitResetTime(data) ?? undefined,
-					},
-				});
-			}
-		} catch (error) {
-			logger.debug(
-				`Skipping invalid JSON line in 5-hour blocks: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
-	};
-
-	await processJSONLUsageFileByLine(file, processLine);
+	await visitUsageRecords(file, pathSessionId, (record) => {
+		const { data } = record;
+		const parsedTimestampMs = Date.parse(data.timestamp);
+		if (timestampMs == null || parsedTimestampMs < timestampMs) timestampMs = parsedTimestampMs;
+		const usage = data.message.usage;
+		const speed = usage.speed;
+		entries.push({
+			...usageIdentity(record, pathSessionId),
+			entry: {
+				timestamp: new Date(parsedTimestampMs),
+				timestampMs: parsedTimestampMs,
+				usage: {
+					inputTokens: usage.input_tokens,
+					outputTokens: usage.output_tokens,
+					cacheCreationInputTokens: usage.cache_creation_input_tokens ?? 0,
+					cacheReadInputTokens: usage.cache_read_input_tokens ?? 0,
+				},
+				costUSD: calculateCost(data) ?? 0,
+				model: formatUsageModelNameOrUnknown(data.message.model, speed),
+				version: data.version,
+				usageLimitResetTime: getUsageLimitResetTime(data) ?? undefined,
+			},
+		});
+	});
 
 	return {
 		file,
@@ -3067,13 +2614,6 @@ export async function loadDailyUsageData(options?: LoadOptions): Promise<DailyUs
 		(filePath) => extractProjectFromPath(filePath),
 		options?.project,
 	);
-	const mtimeFilteredFiles = await filterFilesByMtime(
-		projectFilteredFiles,
-		(filePath) => filePath,
-		options?.since,
-		options?.minUpdateTime,
-	);
-
 	// Fetch pricing data for cost calculation only when needed
 	const mode = options?.mode ?? 'auto';
 
@@ -3096,27 +2636,15 @@ export async function loadDailyUsageData(options?: LoadOptions): Promise<DailyUs
 		return group;
 	};
 	const addEntryToGroup = (entry: DailyDataEntry): void => {
-		addTokenFieldsToSummaryAccumulator(
-			getGroupForEntry(entry).summary,
-			entry.model,
-			entry,
-			entry.cost,
-		);
+		addEntryToSummary(getGroupForEntry(entry).summary, entry, mode);
 	};
 
 	const allEntries: DailyDataEntry[] = [];
 
-	const workerFileResults = await collectWithUsageWorkers<string, EncodedDailyDataEntries>(
-		'daily',
-		mtimeFilteredFiles,
-		{
-			mode,
-			offline: options?.offline,
-			timezone: options?.timezone,
-			singleThread: options?.singleThread,
-			getFilePath: (file) => file,
-		},
-	);
+	const { files: mtimeFilteredFiles, workerFileResults } = await collectWithUsageWorkers<
+		string,
+		EncodedDailyDataEntries
+	>('daily', projectFilteredFiles, (file) => file, options);
 	if (workerFileResults == null) {
 		using fetcher = mode === 'display' ? null : new PricingFetcher(options?.offline);
 		const calculateCost = await createCostCalculator(mode, fetcher);
@@ -3127,7 +2655,7 @@ export async function loadDailyUsageData(options?: LoadOptions): Promise<DailyUs
 				collectDailyEntriesFromFile(file, calculateCost, formatUsageDate),
 		);
 		for (const entries of fallbackFileResults) {
-			allEntries.push(...entries);
+			for (const entry of entries) allEntries.push(entry);
 		}
 	} else {
 		for (const encodedEntries of workerFileResults) {
@@ -3136,9 +2664,7 @@ export async function loadDailyUsageData(options?: LoadOptions): Promise<DailyUs
 			});
 		}
 	}
-	for (const entry of dedupeUsageEntries(allEntries)) {
-		addEntryToGroup(entry);
-	}
+	forEachDedupedUsageEntry(allEntries, addEntryToGroup);
 
 	const results = Array.from(groupedData.values(), (group) => ({
 		date: group.date as DailyDate,
@@ -3184,13 +2710,6 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 		(item) => extractProjectFromPath(item.file),
 		options?.project,
 	);
-	const mtimeFilteredWithBase = await filterFilesByMtime(
-		projectFilteredWithBase,
-		(item) => item.file,
-		options?.since,
-		options?.minUpdateTime,
-	);
-
 	// Fetch pricing data for cost calculation only when needed
 	const mode = options?.mode ?? 'auto';
 
@@ -3199,17 +2718,10 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 	// Collect all valid data entries with session info first
 	const allEntries: SessionDataEntry[] = [];
 
-	const workerFileResults = await collectWithUsageWorkers<GlobResult, EncodedSessionDataEntries>(
-		'session',
-		mtimeFilteredWithBase,
-		{
-			mode,
-			offline: options?.offline,
-			timezone: options?.timezone,
-			singleThread: options?.singleThread,
-			getFilePath: (item) => item.file,
-		},
-	);
+	const { files: mtimeFilteredWithBase, workerFileResults } = await collectWithUsageWorkers<
+		GlobResult,
+		EncodedSessionDataEntries
+	>('session', projectFilteredWithBase, (item) => item.file, options);
 	if (workerFileResults == null) {
 		using fetcher = mode === 'display' ? null : new PricingFetcher(options?.offline);
 		const calculateCost = await createCostCalculator(mode, fetcher);
@@ -3217,10 +2729,10 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 			mtimeFilteredWithBase,
 			getJSONLFileReadConcurrency(mtimeFilteredWithBase.length, options?.singleThread),
 			async (item): Promise<SessionDataEntry[]> =>
-				collectSessionEntriesFromFile(item, mode, calculateCost),
+				collectSessionEntriesFromFile(item, calculateCost),
 		);
 		for (const entries of fallbackFileResults) {
-			allEntries.push(...entries);
+			for (const entry of entries) allEntries.push(entry);
 		}
 	} else {
 		for (const encodedEntries of workerFileResults) {
@@ -3242,13 +2754,15 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 
 	const since = options?.since?.replaceAll('-', '');
 	const until = options?.until?.replaceAll('-', '');
-	for (const entry of dedupeUsageEntries(allEntries)) {
-		const entryDate = formatUsageDate(entry.timestamp).replaceAll('-', '');
-		if (since != null && entryDate < since) {
-			continue;
-		}
-		if (until != null && entryDate > until) {
-			continue;
+	forEachDedupedUsageEntry(allEntries, (entry) => {
+		if (since != null || until != null) {
+			const entryDate = formatUsageDate(entry.timestamp).replaceAll('-', '');
+			if (since != null && entryDate < since) {
+				return;
+			}
+			if (until != null && entryDate > until) {
+				return;
+			}
 		}
 		let group = groupedBySessions.get(entry.sessionKey);
 		if (group == null) {
@@ -3271,8 +2785,8 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 		if (entry.version != null) {
 			group.versions.add(entry.version);
 		}
-		addTokenFieldsToSummaryAccumulator(group.summary, entry.model, entry, entry.cost);
-	}
+		addEntryToSummary(group.summary, entry, mode);
+	});
 
 	const results = Array.from(groupedBySessions.values(), (group) => ({
 		sessionId: createSessionId(group.latestEntry.sessionId),
@@ -3285,19 +2799,19 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 	}));
 
 	// Filter by project if specified
-	const sessionFiltered = filterByProject(
-		results,
-		(item) => item.projectPath,
-		options?.project,
-	);
+	const sessionFiltered = filterByProject(results, (item) => item.projectPath, options?.project);
 
 	// Sort sessions by cost (highest first by default), as documented
 	const order = options?.order ?? 'desc';
 	switch (order) {
 		case 'asc':
-			return sessionFiltered.toSorted((a, b) => a.totalCost - b.totalCost);
+			return sessionFiltered.toSorted(
+				(a, b) => a.totalCost - b.totalCost || compareStrings(a.sessionId, b.sessionId),
+			);
 		case 'desc':
-			return sessionFiltered.toSorted((a, b) => b.totalCost - a.totalCost);
+			return sessionFiltered.toSorted(
+				(a, b) => b.totalCost - a.totalCost || compareStrings(a.sessionId, b.sessionId),
+			);
 		default:
 			unreachable(order);
 	}
@@ -3370,27 +2884,16 @@ export async function loadSessionUsageById(
 	using fetcher = mode === 'display' ? null : new PricingFetcher(options?.offline);
 	const calculateCost = await createCostCalculator(mode, fetcher);
 
-	const entries: Array<UsageData | undefined> = [];
+	const entries: UsageData[] = [];
 	let totalCost = 0;
 
-	await processJSONLUsageFileByLine(file, (line, usageMarkerIndex) => {
-		try {
-			const parsed = parseUsageDataLine(line, { usageMarkerIndex });
-			if (parsed == null) {
-				return;
-			}
-			for (const record of [parsed.parent, ...parsed.advisors]) {
-				const data = record.data;
-				const immediateCost = getImmediateCostForEntry(data, mode);
-				totalCost += immediateCost ?? calculateCost(data);
-				entries.push(data);
-			}
-		} catch {
-			// Skip invalid JSON lines
-		}
+	await visitUsageRecords(file, undefined, (record) => {
+		const data = record.data;
+		totalCost += calculateCost(data) ?? 0;
+		entries.push(data);
 	});
 
-	return { totalCost, entries: entries.filter((entry): entry is UsageData => entry != null) };
+	return { totalCost, entries };
 }
 
 export async function loadBucketUsageData(
@@ -3585,13 +3088,6 @@ export async function loadSessionBlockData(options?: LoadOptions): Promise<Sessi
 		(filePath) => extractProjectFromPath(filePath),
 		options?.project,
 	);
-	const mtimeFilteredFiles = await filterFilesByMtime(
-		blocksFilteredFiles,
-		(filePath) => filePath,
-		options?.since,
-		options?.minUpdateTime,
-	);
-
 	// Fetch pricing data for cost calculation only when needed
 	const mode = options?.mode ?? 'auto';
 
@@ -3600,16 +3096,10 @@ export async function loadSessionBlockData(options?: LoadOptions): Promise<Sessi
 	// Collect all valid data entries first
 	const allBlockEntries: BlockEntryResult[] = [];
 
-	const workerFileResults = await collectWithUsageWorkers<string, EncodedBlockFileResult>(
-		'blocks',
-		mtimeFilteredFiles,
-		{
-			mode,
-			offline: options?.offline,
-			timezone: options?.timezone,
-			singleThread: options?.singleThread,
-		},
-	);
+	const { files: mtimeFilteredFiles, workerFileResults } = await collectWithUsageWorkers<
+		string,
+		EncodedBlockFileResult
+	>('blocks', blocksFilteredFiles, (file) => file, options);
 	if (workerFileResults == null) {
 		using fetcher = mode === 'display' ? null : new PricingFetcher(options?.offline);
 		const calculateCost = await createCostCalculator(mode, fetcher);
@@ -3620,7 +3110,7 @@ export async function loadSessionBlockData(options?: LoadOptions): Promise<Sessi
 		);
 		fileResults.sort(compareBlockFileResults);
 		for (const { entries } of fileResults) {
-			allBlockEntries.push(...entries);
+			for (const entry of entries) allBlockEntries.push(entry);
 		}
 	} else {
 		workerFileResults.sort(compareBlockFileResults);
@@ -3630,9 +3120,10 @@ export async function loadSessionBlockData(options?: LoadOptions): Promise<Sessi
 			});
 		}
 	}
-	const allEntries: LoadedUsageEntry[] = dedupeUsageEntries(allBlockEntries).map(
-		(entry) => entry.entry,
-	);
+	const allEntries: LoadedUsageEntry[] = [];
+	forEachDedupedUsageEntry(allBlockEntries, (entry) => {
+		allEntries.push(entry.entry);
+	});
 
 	// Identify session blocks
 	const blocks = identifySessionBlocks(allEntries, options?.sessionDurationHours);
@@ -3665,11 +3156,30 @@ async function runUsageWorker(data: UsageWorkerData): Promise<void> {
 	const calculateCost = await createCostCalculator(data.mode, fetcher, data.pricing);
 	const formatUsageDate = createCachedDateFormatter(data.timezone);
 
-	switch (data.task) {
+	const readBatch = (items: UsageWorkerData['items']) =>
+		runUsageBatch(data.task, items, calculateCost, formatUsageDate);
+	if (!data.batched) return readBatch(data.items);
+	await new Promise<void>((resolve, reject) => {
+		parentPort!.once('close', resolve);
+		const processBatch = (items: UsageWorkerData['items']) => {
+			void readBatch(items).catch(reject);
+		};
+		parentPort!.on('message', processBatch);
+		processBatch(data.items);
+	});
+}
+
+async function runUsageBatch(
+	task: UsageWorkerTask,
+	items: UsageWorkerData['items'],
+	calculateCost: CostCalculator,
+	formatUsageDate: (timestamp: string) => string,
+): Promise<void> {
+	switch (task) {
 		case 'daily': {
 			const results = [];
 			const transferList: ArrayBuffer[] = [];
-			for (const { index, item } of data.items as Array<IndexedWorkerItem<string>>) {
+			for (const { index, item } of items as Array<IndexedWorkerItem<string>>) {
 				const result = encodeDailyDataEntries(
 					await collectDailyEntriesFromFile(item, calculateCost, formatUsageDate),
 				);
@@ -3688,9 +3198,9 @@ async function runUsageWorker(data: UsageWorkerData): Promise<void> {
 		case 'session': {
 			const results = [];
 			const transferList: ArrayBuffer[] = [];
-			for (const { index, item } of data.items as Array<IndexedWorkerItem<GlobResult>>) {
+			for (const { index, item } of items as Array<IndexedWorkerItem<GlobResult>>) {
 				const result = encodeSessionDataEntries(
-					await collectSessionEntriesFromFile(item, data.mode, calculateCost),
+					await collectSessionEntriesFromFile(item, calculateCost),
 				);
 				transferList.push(result.numbers.buffer as ArrayBuffer, result.flags.buffer as ArrayBuffer);
 				results.push({
@@ -3707,7 +3217,7 @@ async function runUsageWorker(data: UsageWorkerData): Promise<void> {
 		case 'blocks': {
 			const results = [];
 			const transferList: ArrayBuffer[] = [];
-			for (const { index, item } of data.items as Array<IndexedWorkerItem<string>>) {
+			for (const { index, item } of items as Array<IndexedWorkerItem<string>>) {
 				const result = encodeBlockFileResult(await collectBlockFileResult(item, calculateCost));
 				transferList.push(result.numbers.buffer as ArrayBuffer, result.flags.buffer as ArrayBuffer);
 				results.push({
@@ -3722,43 +3232,38 @@ async function runUsageWorker(data: UsageWorkerData): Promise<void> {
 			return;
 		}
 		default:
-			unreachable(data.task);
+			unreachable(task);
 	}
 }
 
-if (!isMainThread && isRecord(workerData) && workerData.kind === 'ccusage:usage-worker') {
-	void runUsageWorker(workerData as UsageWorkerData).catch(() => {
+function startUsageWorker(data: UsageWorkerData): void {
+	void runUsageWorker(data).catch(() => {
 		process.exit(1);
 	});
 }
 
+if (!isMainThread && isRecord(workerData)) {
+	if (workerData.kind === 'ccusage:usage-worker') {
+		startUsageWorker(workerData as UsageWorkerData);
+	} else if (workerData.kind === 'ccusage:usage-probe') {
+		const { items, threshold } = workerData as ProbeWorkerData;
+		const probes = probeSessionFiles(
+			items.map(({ item }) => item),
+			threshold,
+		);
+		parentPort!.once('message', startUsageWorker);
+		parentPort!.postMessage({
+			results: items.map(({ index }, i) => ({ index, result: probes[i]! })),
+		} satisfies UsageWorkerResponse<SessionProbe>);
+	}
+}
+
 if (import.meta.vitest != null) {
-	describe('fast JSONL parser helpers', () => {
-		it('parses token counters after fixed markers', () => {
-			const line = '{"usage":{"input_tokens":12345,"output_tokens":678}}';
-
-			expect(extractUnsignedIntegerMarker(line, INPUT_TOKENS_MARKER)).toBe(12345);
-			expect(extractUnsignedIntegerMarker(line, OUTPUT_TOKENS_MARKER)).toBe(678);
-			expect(extractUnsignedIntegerMarker(line, CACHE_READ_INPUT_TOKENS_MARKER)).toBeUndefined();
-			expect(
-				extractUnsignedIntegerMarker('{"input_tokens":-1}', INPUT_TOKENS_MARKER),
-			).toBeUndefined();
-		});
-
-		it('parses JSON number cost values after fixed markers', () => {
-			expect(extractJsonNumberMarker('{"costUSD":12}', COST_USD_MARKER)).toBe(12);
-			expect(extractJsonNumberMarker('{"costUSD":-0.125}', COST_USD_MARKER)).toBe(-0.125);
-			expect(extractJsonNumberMarker('{"costUSD":1.25e-3}', COST_USD_MARKER)).toBe(0.00125);
-			expect(extractJsonNumberMarker('{"costUSD":1e+2}', COST_USD_MARKER)).toBe(100);
-			expect(extractJsonNumberMarker('{"costUSD":null}', COST_USD_MARKER)).toBeUndefined();
-		});
-
-		it('detects only null fields that change fast parser semantics', () => {
-			expect(hasUnsupportedNullField('{"message":{"content":null}}')).toBe(false);
-			expect(hasUnsupportedNullField('{"message":{"model":null}}')).toBe(true);
-			expect(hasUnsupportedNullField('{"message":{"usage":{"speed":null}}}')).toBe(true);
-			expect(hasUnsupportedNullField('{"requestId":null}')).toBe(true);
-		});
+	beforeEach(() => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => Response.json(prefetchClaudePricing())),
+		);
 	});
 
 	describe('formatDate', () => {
@@ -4395,6 +3900,7 @@ invalid json line
 						cacheCreationTokens: 0,
 						cacheReadTokens: 0,
 						cost: 0.015,
+						storedCost: 0.015,
 					},
 				],
 			});
@@ -4414,6 +3920,7 @@ invalid json line
 						cacheCreationTokens: 0,
 						cacheReadTokens: 0,
 						cost: 0.03,
+						storedCost: 0.03,
 					},
 				],
 			});
@@ -4471,6 +3978,7 @@ invalid json line
 						cacheCreationTokens: 0,
 						cacheReadTokens: 0,
 						cost: 0.03,
+						storedCost: 0.03,
 					},
 				],
 			});
@@ -4747,6 +4255,7 @@ invalid json line
 						cacheCreationTokens: 0,
 						cacheReadTokens: 0,
 						cost: 0.015,
+						storedCost: 0.015,
 					},
 				],
 			});
@@ -4766,6 +4275,7 @@ invalid json line
 						cacheCreationTokens: 0,
 						cacheReadTokens: 0,
 						cost: 0.03,
+						storedCost: 0.03,
 					},
 				],
 			});
@@ -4823,6 +4333,7 @@ invalid json line
 						cacheCreationTokens: 0,
 						cacheReadTokens: 0,
 						cost: 0.03,
+						storedCost: 0.03,
 					},
 				],
 			});
@@ -5473,7 +4984,7 @@ invalid json line
 		});
 	});
 
-	describe('data-loader cost calculation with real pricing', () => {
+	describe('data-loader cost calculation with bundled pricing', () => {
 		describe('loadDailyUsageData with mixed schemas', () => {
 			it('should handle old schema with costUSD', async () => {
 				const oldData = {
@@ -5597,7 +5108,7 @@ invalid json line
 					timestamp: '2024-01-17T11:00:00Z',
 					message: {
 						usage: { input_tokens: 200, output_tokens: 100 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 				};
 
@@ -5666,7 +5177,7 @@ invalid json line
 					timestamp: '2024-01-16T10:00:00Z',
 					message: {
 						usage: { input_tokens: 2000, output_tokens: 1000 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 				};
 
@@ -5737,7 +5248,7 @@ invalid json line
 							cache_creation_input_tokens: 2000,
 							cache_read_input_tokens: 1500,
 						},
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 				};
 
@@ -5814,7 +5325,7 @@ invalid json line
 					timestamp: '2024-01-01T11:00:00Z',
 					message: {
 						usage: { input_tokens: 2000, output_tokens: 1000 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 				};
 
@@ -5842,7 +5353,7 @@ invalid json line
 					timestamp: createISOTimestamp('2024-01-01T10:00:00Z'),
 					message: {
 						usage: { input_tokens: 1000, output_tokens: 500 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 					costUSD: 99.99, // This should be ignored
 				};
@@ -5872,7 +5383,7 @@ invalid json line
 					timestamp: createISOTimestamp('2024-01-01T10:00:00Z'),
 					message: {
 						usage: { input_tokens: 1000, output_tokens: 500 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 					costUSD: 0.05,
 				};
@@ -5881,7 +5392,7 @@ invalid json line
 					timestamp: '2024-01-01T11:00:00Z',
 					message: {
 						usage: { input_tokens: 2000, output_tokens: 1000 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 					// No costUSD - should result in 0 cost
 				};
@@ -5910,7 +5421,7 @@ invalid json line
 					timestamp: createISOTimestamp('2024-01-01T10:00:00Z'),
 					message: {
 						usage: { input_tokens: 1000, output_tokens: 500 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 					costUSD: 99.99,
 				};
@@ -5947,7 +5458,7 @@ invalid json line
 					timestamp: createISOTimestamp('2024-01-01T10:00:00Z'),
 					message: {
 						usage: { input_tokens: 1000, output_tokens: 500 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 					costUSD: 0.05,
 				};
@@ -5969,6 +5480,7 @@ invalid json line
 				});
 
 				expect(results).toHaveLength(1);
+				expect(fetch).not.toHaveBeenCalled();
 				expect(results[0]?.totalCost).toBe(0.05);
 			});
 
@@ -5977,7 +5489,7 @@ invalid json line
 					timestamp: createISOTimestamp('2024-01-01T10:00:00Z'),
 					message: {
 						usage: { input_tokens: 1000, output_tokens: 500 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 					costUSD: 0.05,
 				};
@@ -5992,13 +5504,13 @@ invalid json line
 					},
 				});
 
-				// This should fetch pricing data (will call real fetch)
 				const results = await loadDailyUsageData({
 					claudePath: fixture.path,
 					mode: 'calculate',
 				});
 
 				expect(results).toHaveLength(1);
+				expect(fetch).toHaveBeenCalledTimes(1);
 				expect(results[0]?.totalCost).toBeGreaterThan(0);
 				expect(results[0]?.totalCost).not.toBe(0.05); // Should calculate, not use costUSD
 			});
@@ -6008,7 +5520,7 @@ invalid json line
 					timestamp: createISOTimestamp('2024-01-01T10:00:00Z'),
 					message: {
 						usage: { input_tokens: 1000, output_tokens: 500 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 					// No costUSD, so auto mode will need to calculate
 				};
@@ -6023,13 +5535,13 @@ invalid json line
 					},
 				});
 
-				// This should fetch pricing data (will call real fetch)
 				const results = await loadDailyUsageData({
 					claudePath: fixture.path,
 					mode: 'auto',
 				});
 
 				expect(results).toHaveLength(1);
+				expect(fetch).toHaveBeenCalledTimes(1);
 				expect(results[0]?.totalCost).toBeGreaterThan(0);
 			});
 
@@ -6038,7 +5550,7 @@ invalid json line
 					timestamp: createISOTimestamp('2024-01-01T10:00:00Z'),
 					message: {
 						usage: { input_tokens: 1000, output_tokens: 500 },
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 					costUSD: 0.05,
 				};
@@ -6147,7 +5659,7 @@ invalid json line
 							input_tokens: 1000,
 							output_tokens: 500,
 						},
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 				};
 
@@ -6230,7 +5742,7 @@ invalid json line
 							input_tokens: 1000,
 							output_tokens: 500,
 						},
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 				};
 
@@ -6256,7 +5768,7 @@ invalid json line
 							input_tokens: 1000,
 							output_tokens: 500,
 						},
-						model: createModelName('claude-4-sonnet-20250514'),
+						model: createModelName('claude-sonnet-4-20250514'),
 					},
 				};
 
@@ -7277,36 +6789,25 @@ if (import.meta.vitest != null) {
 				expect(data[0]?.totalCost).toBe(0.01);
 			});
 
-			it('deduplicates entries with the same message id when request id is missing', async () => {
+			it('deduplicates a message without a request id only at the same instant', async () => {
+				const event = (timestamp: string, input: number) =>
+					JSON.stringify({
+						timestamp,
+						message: {
+							id: 'msg_123',
+							model: 'claude-opus-4-6',
+							usage: { input_tokens: input, output_tokens: input / 2 },
+						},
+						costUSD: input / 100_000,
+					});
 				await using fixture = await createFixture({
 					projects: {
 						project1: {
 							session1: {
 								'chat.jsonl': [
-									JSON.stringify({
-										timestamp: '2025-01-10T10:00:00.000Z',
-										message: {
-											id: 'msg_123',
-											model: 'claude-opus-4-6',
-											usage: {
-												input_tokens: 100,
-												output_tokens: 50,
-											},
-										},
-										costUSD: 0.001,
-									}),
-									JSON.stringify({
-										timestamp: '2025-01-10T10:00:01.000Z',
-										message: {
-											id: 'msg_123',
-											model: 'claude-opus-4-6',
-											usage: {
-												input_tokens: 200,
-												output_tokens: 100,
-											},
-										},
-										costUSD: 0.002,
-									}),
+									event('2025-01-10T10:00:00.000Z', 100),
+									event('2025-01-10T10:00:01.000Z', 150),
+									event('2025-01-10T10:00:01.000Z', 200),
 								].join('\n'),
 							},
 						},
@@ -7319,9 +6820,9 @@ if (import.meta.vitest != null) {
 				});
 
 				expect(data).toHaveLength(1);
-				expect(data[0]?.inputTokens).toBe(200);
-				expect(data[0]?.outputTokens).toBe(100);
-				expect(data[0]?.totalCost).toBe(0.002);
+				expect(data[0]?.inputTokens).toBe(300);
+				expect(data[0]?.outputTokens).toBe(150);
+				expect(data[0]?.totalCost).toBe(0.003);
 			});
 		});
 
@@ -7628,16 +7129,16 @@ if (import.meta.vitest != null) {
 							version: '1.2.3',
 							usageLimitResetTime: new Date(Date.UTC(2026, 4, 14, 2, 0, 0)),
 						},
-							uniqueHash: 'message:request',
-							messageId: 'message',
-							requestId: 'request',
-							dedupeSessionId: 'session',
-							isSidechain: false,
-							hasRecordedCost: false,
-							hasCacheCreationSplit: false,
-							speedRank: 0,
-							tokenTotal: 10,
-							hasSpeed: true,
+						uniqueHash: 'message:request',
+						messageId: 'message',
+						requestId: 'request',
+						dedupeSessionId: 'session',
+						isSidechain: false,
+						hasRecordedCost: false,
+						hasCacheCreationSplit: false,
+						speedRank: 0,
+						tokenTotal: 10,
+						hasSpeed: true,
 					},
 					{
 						entry: {
@@ -7652,16 +7153,16 @@ if (import.meta.vitest != null) {
 							costUSD: 0,
 							model: 'unknown',
 						},
-							uniqueHash: null,
-							messageId: null,
-							requestId: null,
-							dedupeSessionId: null,
-							isSidechain: false,
-							hasRecordedCost: false,
-							hasCacheCreationSplit: false,
-							speedRank: 0,
-							tokenTotal: 11,
-							hasSpeed: false,
+						uniqueHash: null,
+						messageId: null,
+						requestId: null,
+						dedupeSessionId: null,
+						isSidechain: false,
+						hasRecordedCost: false,
+						hasCacheCreationSplit: false,
+						speedRank: 0,
+						tokenTotal: 11,
+						hasSpeed: false,
 					},
 				],
 			};
