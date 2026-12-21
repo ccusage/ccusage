@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { decodeJSONLRecord, readJSONLBlocksSync } from '@ccusage/internal/jsonl-blocks';
 import { parseTsTimestamp } from '@ccusage/internal/timestamp';
+import { isRecord, usageEnvelope } from './envelope.ts';
 
 const HEAD_BYTES = 4096;
 const READ_LIMIT = 1024 * 1024;
@@ -56,14 +57,10 @@ function judgeTimestamps(tail: Buffer, start: number, threshold: number): boolea
 		const end = newline === -1 ? tail.length : newline;
 		const row = decodeJSONLRecord(tail, start, end);
 		start = end + 1;
-		if (
-			row == null ||
-			typeof row !== 'object' ||
-			!('timestamp' in row) ||
-			typeof row.timestamp !== 'string'
-		)
-			continue;
-		const time = parseTsTimestamp(row.timestamp);
+		if (!isRecord(row)) continue;
+		const timestamp = usageEnvelope(row)?.timestamp ?? row.timestamp;
+		if (typeof timestamp !== 'string') continue;
+		const time = parseTsTimestamp(timestamp);
 		if (time == null) continue;
 		if (time >= threshold) return true;
 		dated = true;

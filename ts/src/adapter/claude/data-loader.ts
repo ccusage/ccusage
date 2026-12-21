@@ -40,6 +40,7 @@ import { processJSONLFileByLine } from '@ccusage/internal/jsonl';
 import { processJSONLValues } from '@ccusage/internal/jsonl-blocks';
 import { findModelPricing, type LiteLLMModelPricing } from '@ccusage/internal/pricing';
 import { parseTsTimestamp } from '@ccusage/internal/timestamp';
+import { isRecord, usageEnvelope } from './envelope.ts';
 import { probeSessionFiles, selectSessionFiles, type SessionProbe } from './since.ts';
 import { compareStrings } from '@ccusage/internal/sort';
 import {
@@ -483,10 +484,6 @@ function normalizeUsage(rawUsage: Record<string, unknown>): NormalizedUsageInfo 
 	};
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isOptionalString(value: unknown): value is string | undefined {
 	return value === undefined || typeof value === 'string';
 }
@@ -554,47 +551,18 @@ function parseUsageValue(value: unknown): ParsedUsageLine | null {
 		return null;
 	}
 
-	let messageValue: unknown;
-	let timestampValue: unknown;
-	let requestIdValue: unknown;
-	let costValue: unknown;
-	let apiErrorValue: unknown;
-	let isSidechainValue: unknown;
-	let versionValue: unknown;
-	let cwdValue: unknown;
-
-	const directMessage = value.message;
-	if (isRecord(directMessage) && isRecord(directMessage.usage)) {
-		messageValue = directMessage;
-		timestampValue = value.timestamp;
-		requestIdValue = value.requestId;
-		costValue = value.costUSD;
-		apiErrorValue = value.isApiErrorMessage;
-		isSidechainValue = value.isSidechain;
-		versionValue = value.version;
-		cwdValue = value.cwd;
-	} else if (
-		isRecord(value.data) &&
-		isRecord(value.data.message) &&
-		isRecord(value.data.message.message) &&
-		isRecord(value.data.message.message.usage)
-	) {
-		const envelope = value.data.message;
-		messageValue = envelope.message;
-		timestampValue = envelope.timestamp;
-		requestIdValue = envelope.requestId;
-		costValue = envelope.costUSD;
-		apiErrorValue = envelope.isApiErrorMessage;
-		isSidechainValue = envelope.isSidechain;
-		versionValue = undefined;
-		cwdValue = undefined;
-	} else {
-		return null;
-	}
-
-	if (!isRecord(messageValue)) {
-		return null;
-	}
+	const envelope = usageEnvelope(value);
+	if (envelope == null) return null;
+	const {
+		message: messageValue,
+		timestamp: timestampValue,
+		requestId: requestIdValue,
+		costUSD: costValue,
+		isApiErrorMessage: apiErrorValue,
+		isSidechain: isSidechainValue,
+	} = envelope;
+	const versionValue = envelope === value ? value.version : undefined;
+	const cwdValue = envelope === value ? value.cwd : undefined;
 	if (!isOptionalString(cwdValue)) {
 		return null;
 	}

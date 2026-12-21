@@ -60,6 +60,30 @@ void test('Restored logs survive --since and matching session costs sort by ID',
 	);
 });
 
+void test('restored agent progress uses the timestamp of its nested usage', async () => {
+	const progress = JSON.stringify({
+		sessionId: 's',
+		timestamp: '2026-05-01T00:00:00Z',
+		data: { message: entry },
+	});
+	for (const prefix of ['', '{"note":"' + 'x'.repeat(30_000) + '"}\n']) {
+		await using fixture = await createFixture({
+			projects: { p: { 's.jsonl': prefix + progress } },
+		});
+		const old = new Date('2026-05-01T00:00:00Z');
+		await utimes(fixture.getPath('projects/p/s.jsonl'), old, old);
+		const rows = await loadDailyUsageData({
+			...options,
+			claudePath: fixture.path,
+			since: '20260610',
+		});
+		assert.deepEqual(
+			rows.map((row) => row.inputTokens),
+			[usage.input_tokens],
+		);
+	}
+});
+
 void test('Claude blocks count synthetic usage without naming it as a billable model', () => {
 	const [block] = identifySessionBlocks([
 		{
