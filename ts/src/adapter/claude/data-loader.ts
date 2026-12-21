@@ -359,6 +359,31 @@ export function extractProjectFromPath(jsonlPath: string): string {
 	return projectName != null && projectName.trim() !== '' ? projectName : 'unknown';
 }
 
+function extractSessionIdFromParts(parts: readonly string[]): string {
+	const fileName = parts.at(-1) ?? '';
+	const fileSessionId = fileName.endsWith('.jsonl') ? path.basename(fileName, '.jsonl') : '';
+	if (parts.length === 2 && fileSessionId !== '') {
+		return fileSessionId;
+	}
+	const subagentsIndex = parts.findIndex(
+		(part, index) => index >= 2 && index < parts.length - 1 && part === 'subagents',
+	);
+	if (subagentsIndex !== -1) {
+		return parts[subagentsIndex - 1] ?? 'unknown';
+	}
+	return parts.at(-2) ?? 'unknown';
+}
+
+function extractSessionIdFromPath(jsonlPath: string): string {
+	const normalizedPath = jsonlPath.replace(pathSeparatorRegex, path.sep);
+	const segments = normalizedPath.split(path.sep);
+	const projectsIndex = segments.findIndex((segment) => segment === CLAUDE_PROJECTS_DIR_NAME);
+	if (projectsIndex === -1 || projectsIndex + 1 >= segments.length) {
+		return 'unknown';
+	}
+	return extractSessionIdFromParts(segments.slice(projectsIndex + 1).filter((part) => part !== ''));
+}
+
 /**
  * Valibot schema for validating Claude usage data from JSONL files
  */
@@ -389,6 +414,180 @@ export const usageDataSchema = v.object({
 	requestId: v.optional(requestIdSchema), // Request ID for deduplication
 	isApiErrorMessage: v.optional(v.boolean()),
 });
+
+type ParsedCacheCreationSplit = {
+	fiveMinutes: number;
+	oneHour: number;
+};
+
+type NormalizedUsageInfo = {
+	usage: UsageData['message']['usage'];
+	cacheCreation1hTokens: number;
+	hasCacheCreationSplit: boolean;
+	hasAdvisorIteration: boolean;
+	messageIterationReportsUsage: boolean;
+};
+
+type UsageRecordMetadata = {
+	cacheCreation1hTokens: number;
+	hasCacheCreationSplit: boolean;
+	isSidechain: boolean;
+	hasRecordedCost: boolean;
+	sessionId: SessionId | undefined;
+	forkedFromSessionId: string | undefined;
+};
+
+type ParsedUsageRecord = {
+	data: UsageData;
+	meta: UsageRecordMetadata;
+};
+
+type ParsedUsageLine = {
+	parent: ParsedUsageRecord;
+	advisors: ParsedUsageRecord[];
+};
+
+function parseCacheCreationSplit(value: unknown): ParsedCacheCreationSplit | null {
+	if (!isRecord(value)) {
+		return null;
+	}
+	const fiveMinutes = value.ephemeral_5m_input_tokens;
+	const oneHour = value.ephemeral_1h_input_tokens;
+	const isValidTokenCount = (candidate: unknown): candidate is number | undefined =>
+		candidate === undefined ||
+		(typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 0);
+	if (!isValidTokenCount(fiveMinutes) || !isValidTokenCount(oneHour)) {
+		return null;
+	}
+	return {
+		fiveMinutes: fiveMinutes ?? 0,
+		oneHour: oneHour ?? 0,
+	};
+}
+
+function iterationReportsUsage(
+	iteration: Record<string, unknown>,
+	split: ParsedCacheCreationSplit | null,
+): boolean {
+	if (iteration.type !== 'message') {
+		return false;
+	}
+	for (const field of [
+		'input_tokens',
+		'output_tokens',
+		'cache_creation_input_tokens',
+		'cache_read_input_tokens',
+	]) {
+		const value = iteration[field];
+		if (typeof value === 'number' && value > 0) {
+			return true;
+		}
+	}
+	return split != null && (split.fiveMinutes > 0 || split.oneHour > 0);
+}
+
+function isValidTokenCount(value: unknown): value is number {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function normalizeUsage(rawUsage: Record<string, unknown>): NormalizedUsageInfo | null {
+	if (!isValidTokenCount(rawUsage.input_tokens) || !isValidTokenCount(rawUsage.output_tokens)) {
+		return null;
+	}
+	if (
+		rawUsage.cache_creation_input_tokens !== undefined &&
+		!isValidTokenCount(rawUsage.cache_creation_input_tokens)
+	) {
+		return null;
+	}
+	if (
+		rawUsage.cache_read_input_tokens !== undefined &&
+		!isValidTokenCount(rawUsage.cache_read_input_tokens)
+	) {
+		return null;
+	}
+	if (
+		rawUsage.speed !== undefined &&
+		rawUsage.speed !== 'standard' &&
+		rawUsage.speed !== 'fast'
+	) {
+		return null;
+	}
+
+	let split: ParsedCacheCreationSplit | null = null;
+	let hasMessage = false;
+	let everyMessageHasSplit = true;
+	let hasAdvisorIteration = false;
+	let messageIterationReportsUsage = false;
+	if (Array.isArray(rawUsage.iterations)) {
+		let fiveMinutes = 0;
+		let oneHour = 0;
+		for (const rawIteration of rawUsage.iterations) {
+			if (!isRecord(rawIteration)) {
+				continue;
+			}
+			const type = rawIteration.type;
+			if (type === 'advisor_message') {
+				hasAdvisorIteration = true;
+				continue;
+			}
+			if (type !== 'message') {
+				continue;
+			}
+			hasMessage = true;
+			const iterationSplit = parseCacheCreationSplit(rawIteration.cache_creation);
+			if (iterationSplit == null) {
+				everyMessageHasSplit = false;
+			} else {
+				fiveMinutes += iterationSplit.fiveMinutes;
+				oneHour += iterationSplit.oneHour;
+			}
+			if (iterationReportsUsage(rawIteration, iterationSplit)) {
+				messageIterationReportsUsage = true;
+			}
+		}
+		if (hasMessage && everyMessageHasSplit) {
+			split = { fiveMinutes, oneHour };
+		}
+	}
+	const topLevelSplit = parseCacheCreationSplit(rawUsage.cache_creation);
+	if (!(hasMessage && everyMessageHasSplit)) {
+		split = topLevelSplit;
+	}
+
+	let cacheCreationTokens = 0;
+	let cacheCreation1hTokens = 0;
+	let hasCacheCreationSplit = false;
+	if (rawUsage.cache_creation_input_tokens !== undefined) {
+		cacheCreationTokens = rawUsage.cache_creation_input_tokens;
+		if (split != null) {
+			cacheCreation1hTokens = Math.min(split.oneHour, cacheCreationTokens);
+			hasCacheCreationSplit = true;
+		}
+	} else if (split != null) {
+		cacheCreationTokens = split.fiveMinutes + split.oneHour;
+		cacheCreation1hTokens = split.oneHour;
+		hasCacheCreationSplit = true;
+	}
+
+	const speed =
+		rawUsage.speed === 'standard' || rawUsage.speed === 'fast' ? rawUsage.speed : undefined;
+	const usage: UsageData['message']['usage'] = {
+		input_tokens: rawUsage.input_tokens,
+		output_tokens: rawUsage.output_tokens,
+		cache_creation_input_tokens: cacheCreationTokens,
+		cache_read_input_tokens: rawUsage.cache_read_input_tokens ?? 0,
+		...(speed != null ? { speed } : {}),
+		...(cacheCreation1hTokens > 0 ? { cache_creation_1h_tokens: cacheCreation1hTokens } : {}),
+	};
+	return {
+		usage,
+		cacheCreation1hTokens,
+		hasCacheCreationSplit,
+		hasAdvisorIteration,
+		messageIterationReportsUsage,
+	};
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -423,7 +622,13 @@ function formatUsageModelName(
 	model: UsageData['message']['model'],
 	speed: UsageData['message']['usage']['speed'],
 ): string | undefined {
-	return model == null ? undefined : speed === 'fast' ? `${model}-fast` : model;
+	if (model == null) {
+		return undefined;
+	}
+	if (model === '<synthetic>') {
+		return model;
+	}
+	return speed === 'fast' ? `${model}-fast` : model;
 }
 
 function formatUsageModelNameOrUnknown(
@@ -771,21 +976,236 @@ function isUnsupportedNullableField(line: string, start: number, end: number): b
 	}
 }
 
+function parseUsageValue(value: unknown): ParsedUsageLine | null {
+	if (!isRecord(value)) {
+		return null;
+	}
+
+	let messageValue: unknown;
+	let timestampValue: unknown;
+	let requestIdValue: unknown;
+	let costValue: unknown;
+	let apiErrorValue: unknown;
+	let isSidechainValue: unknown;
+	let versionValue: unknown;
+	let cwdValue: unknown;
+
+	const directMessage = value.message;
+	if (isRecord(directMessage) && isRecord(directMessage.usage)) {
+		messageValue = directMessage;
+		timestampValue = value.timestamp;
+		requestIdValue = value.requestId;
+		costValue = value.costUSD;
+		apiErrorValue = value.isApiErrorMessage;
+		isSidechainValue = value.isSidechain;
+		versionValue = value.version;
+		cwdValue = value.cwd;
+	} else if (
+		isRecord(value.data) &&
+		isRecord(value.data.message) &&
+		isRecord(value.data.message.message) &&
+		isRecord(value.data.message.message.usage)
+	) {
+		const envelope = value.data.message;
+		messageValue = envelope.message;
+		timestampValue = envelope.timestamp;
+		requestIdValue = envelope.requestId;
+		costValue = envelope.costUSD;
+		apiErrorValue = envelope.isApiErrorMessage;
+		isSidechainValue = envelope.isSidechain;
+		versionValue = undefined;
+		cwdValue = undefined;
+	} else {
+		return null;
+	}
+
+	if (!isRecord(messageValue)) {
+		return null;
+	}
+	if (!isOptionalString(cwdValue)) {
+		return null;
+	}
+	if (!isOptionalNonEmptyString(value.sessionId)) {
+		return null;
+	}
+	if (!isOptionalNonEmptyString(requestIdValue)) {
+		return null;
+	}
+	if (!isOptionalNumber(costValue)) {
+		return null;
+	}
+	if (!isOptionalBoolean(apiErrorValue)) {
+		return null;
+	}
+	if (
+		versionValue !== undefined &&
+		(typeof versionValue !== 'string' || !VERSION_PATTERN.test(versionValue))
+	) {
+		return null;
+	}
+	if (typeof timestampValue !== 'string' || !ISO_TIMESTAMP_PATTERN.test(timestampValue)) {
+		return null;
+	}
+	if (
+		!isOptionalNonEmptyString(messageValue.model) ||
+		!isOptionalNonEmptyString(messageValue.id)
+	) {
+		return null;
+	}
+	if (messageValue.content !== undefined) {
+		if (!Array.isArray(messageValue.content)) {
+			return null;
+		}
+		for (const part of messageValue.content) {
+			if (!isRecord(part) || !isOptionalString(part.text)) {
+				return null;
+			}
+		}
+	}
+	const rawUsage = messageValue.usage;
+	if (!isRecord(rawUsage)) {
+		return null;
+	}
+	const normalized = normalizeUsage(rawUsage);
+	if (normalized == null) {
+		return null;
+	}
+
+	const sessionId =
+		typeof value.sessionId === 'string' ? (value.sessionId as SessionId) : undefined;
+	let forkedFromSessionId: string | undefined;
+	if (isRecord(value.forkedFrom) && typeof value.forkedFrom.sessionId === 'string') {
+		forkedFromSessionId = value.forkedFrom.sessionId;
+	}
+	const costUSD = typeof costValue === 'number' ? costValue : undefined;
+	const requestId =
+		typeof requestIdValue === 'string' ? (requestIdValue as RequestId) : undefined;
+	const version = typeof versionValue === 'string' ? (versionValue as Version) : undefined;
+	const model =
+		typeof messageValue.model === 'string'
+			? (messageValue.model as ModelName)
+			: undefined;
+	const messageId =
+		typeof messageValue.id === 'string'
+			? (messageValue.id as MessageId)
+			: undefined;
+	const parentData: UsageData = {
+		...((cwdValue as string | undefined) != null ? { cwd: cwdValue as string } : {}),
+		...(sessionId != null ? { sessionId } : {}),
+		timestamp: timestampValue as ISOTimestamp,
+		...(version != null ? { version } : {}),
+		message: {
+			usage: normalized.usage,
+			...(model != null ? { model } : {}),
+			...(messageId != null ? { id: messageId } : {}),
+			...(messageValue.content !== undefined
+				? { content: messageValue.content as Array<{ text?: string }> }
+				: {}),
+		},
+		...(costUSD != null ? { costUSD } : {}),
+		...(requestId != null ? { requestId } : {}),
+		...(typeof apiErrorValue === 'boolean' ? { isApiErrorMessage: apiErrorValue } : {}),
+	};
+	const parentMeta: UsageRecordMetadata = {
+		cacheCreation1hTokens: normalized.cacheCreation1hTokens,
+		hasCacheCreationSplit: normalized.hasCacheCreationSplit,
+		isSidechain: isSidechainValue === true,
+		hasRecordedCost: costUSD !== undefined,
+		sessionId,
+		forkedFromSessionId,
+	};
+	const advisors: ParsedUsageRecord[] = [];
+	if (normalized.hasAdvisorIteration && Array.isArray(rawUsage.iterations)) {
+		const parentTokenTotal =
+			normalized.usage.input_tokens +
+			normalized.usage.output_tokens +
+			(normalized.usage.cache_creation_input_tokens ?? 0) +
+			(normalized.usage.cache_read_input_tokens ?? 0);
+		const compactionCopy = parentTokenTotal === 0 && normalized.messageIterationReportsUsage;
+		for (const rawIteration of rawUsage.iterations) {
+			if (!isRecord(rawIteration)) {
+				continue;
+			}
+			const advisorModel = rawIteration.model;
+			if (typeof advisorModel !== 'string' || advisorModel === '') {
+				continue;
+			}
+			if (rawIteration.type !== 'advisor_message') {
+				continue;
+			}
+			const advisorNormalized = normalizeUsage(rawIteration);
+			if (advisorNormalized == null) {
+				continue;
+			}
+			if (compactionCopy) {
+				continue;
+			}
+			const index = advisors.length;
+			const advisorMessageId =
+				messageId != null ? (`${messageId}:advisor:${index}` as MessageId) : undefined;
+			const advisorData: UsageData = {
+				...(sessionId != null ? { sessionId } : {}),
+				timestamp: timestampValue as ISOTimestamp,
+				...(version != null ? { version } : {}),
+				message: {
+					usage: advisorNormalized.usage,
+					model: advisorModel as ModelName,
+					...(advisorMessageId != null ? { id: advisorMessageId } : {}),
+				},
+				...(requestId != null ? { requestId } : {}),
+				...(typeof apiErrorValue === 'boolean' ? { isApiErrorMessage: apiErrorValue } : {}),
+			};
+			advisors.push({
+				data: advisorData,
+				meta: {
+					cacheCreation1hTokens: advisorNormalized.cacheCreation1hTokens,
+					hasCacheCreationSplit: advisorNormalized.hasCacheCreationSplit,
+					isSidechain: parentMeta.isSidechain,
+					hasRecordedCost: false,
+					sessionId,
+					forkedFromSessionId,
+				},
+			});
+		}
+	}
+	return { parent: { data: parentData, meta: parentMeta }, advisors };
+}
+
 function parseUsageDataLine(
 	line: string,
 	options?: { allowContentFast?: boolean; usageMarkerIndex?: number },
-): UsageData | null {
+): ParsedUsageLine | null {
 	const fastData = parseUsageDataLineFast(
 		line,
 		options?.allowContentFast !== false,
 		options?.usageMarkerIndex,
 	);
-	if (fastData != null) {
-		return fastData;
+	if (
+		fastData != null &&
+		!line.includes('"iterations":') &&
+		!line.includes('"cache_creation":') &&
+		!line.includes('"data":{"message":{') &&
+		!line.includes('"isSidechain":') &&
+		!line.includes('"forkedFrom":')
+	) {
+		return {
+			parent: {
+				data: fastData,
+				meta: {
+					cacheCreation1hTokens: 0,
+					hasCacheCreationSplit: false,
+					isSidechain: false,
+					hasRecordedCost: fastData.costUSD !== undefined,
+					sessionId: fastData.sessionId,
+					forkedFromSessionId: undefined,
+				},
+			},
+			advisors: [],
+		};
 	}
 
 	const parsed = JSON.parse(line) as unknown;
-	return parseUsageDataFast(parsed);
+	return parseUsageValue(parsed);
 }
 
 /**
@@ -824,6 +1244,7 @@ export type UsageData = {
 			output_tokens: number;
 			cache_creation_input_tokens?: number;
 			cache_read_input_tokens?: number;
+			cache_creation_1h_tokens?: number;
 			speed?: 'standard' | 'fast';
 		};
 		model?: ModelName;
@@ -845,6 +1266,7 @@ export type ModelBreakdown = {
 	inputTokens: number;
 	outputTokens: number;
 	cacheCreationTokens: number;
+	cacheCreation1hTokens: number;
 	cacheReadTokens: number;
 	cost: number;
 };
@@ -933,6 +1355,7 @@ type TokenStats = {
 	inputTokens: number;
 	outputTokens: number;
 	cacheCreationTokens: number;
+	cacheCreation1hTokens: number;
 	cacheReadTokens: number;
 	cost: number;
 };
@@ -962,6 +1385,7 @@ function createEmptyTokenStats(): TokenStats {
 		inputTokens: 0,
 		outputTokens: 0,
 		cacheCreationTokens: 0,
+		cacheCreation1hTokens: 0,
 		cacheReadTokens: 0,
 		cost: 0,
 	};
@@ -999,6 +1423,7 @@ function addUsageToTokenStats(
 	stats.inputTokens += usage.input_tokens ?? 0;
 	stats.outputTokens += usage.output_tokens ?? 0;
 	stats.cacheCreationTokens += usage.cache_creation_input_tokens ?? 0;
+	stats.cacheCreation1hTokens += usage.cache_creation_1h_tokens ?? 0;
 	stats.cacheReadTokens += usage.cache_read_input_tokens ?? 0;
 	stats.cost += cost;
 }
@@ -1048,6 +1473,7 @@ function addTokenFieldsToSummaryAccumulator(
 		inputTokens: number;
 		outputTokens: number;
 		cacheCreationTokens: number;
+		cacheCreation1hTokens?: number;
 		cacheReadTokens: number;
 	},
 	cost: number,
@@ -1056,6 +1482,7 @@ function addTokenFieldsToSummaryAccumulator(
 	accumulator.totals.inputTokens += tokens.inputTokens;
 	accumulator.totals.outputTokens += tokens.outputTokens;
 	accumulator.totals.cacheCreationTokens += tokens.cacheCreationTokens;
+	accumulator.totals.cacheCreation1hTokens += tokens.cacheCreation1hTokens ?? 0;
 	accumulator.totals.cacheReadTokens += tokens.cacheReadTokens;
 	accumulator.totals.cost += cost;
 	accumulator.totals.totalCost += cost;
@@ -1076,6 +1503,7 @@ function addTokenFieldsToSummaryAccumulator(
 	existing.inputTokens += tokens.inputTokens;
 	existing.outputTokens += tokens.outputTokens;
 	existing.cacheCreationTokens += tokens.cacheCreationTokens;
+	existing.cacheCreation1hTokens += tokens.cacheCreation1hTokens ?? 0;
 	existing.cacheReadTokens += tokens.cacheReadTokens;
 	existing.cost += cost;
 }
@@ -1087,6 +1515,7 @@ function subtractTokenFieldsFromSummaryAccumulator(
 		inputTokens: number;
 		outputTokens: number;
 		cacheCreationTokens: number;
+		cacheCreation1hTokens?: number;
 		cacheReadTokens: number;
 	},
 	cost: number,
@@ -1095,6 +1524,7 @@ function subtractTokenFieldsFromSummaryAccumulator(
 	accumulator.totals.inputTokens -= tokens.inputTokens;
 	accumulator.totals.outputTokens -= tokens.outputTokens;
 	accumulator.totals.cacheCreationTokens -= tokens.cacheCreationTokens;
+	accumulator.totals.cacheCreation1hTokens -= tokens.cacheCreation1hTokens ?? 0;
 	accumulator.totals.cacheReadTokens -= tokens.cacheReadTokens;
 	accumulator.totals.cost -= cost;
 	accumulator.totals.totalCost -= cost;
@@ -1110,12 +1540,14 @@ function subtractTokenFieldsFromSummaryAccumulator(
 	existing.inputTokens -= tokens.inputTokens;
 	existing.outputTokens -= tokens.outputTokens;
 	existing.cacheCreationTokens -= tokens.cacheCreationTokens;
+	existing.cacheCreation1hTokens -= tokens.cacheCreation1hTokens ?? 0;
 	existing.cacheReadTokens -= tokens.cacheReadTokens;
 	existing.cost -= cost;
 	if (
 		existing.inputTokens === 0 &&
 		existing.outputTokens === 0 &&
 		existing.cacheCreationTokens === 0 &&
+		existing.cacheCreation1hTokens === 0 &&
 		existing.cacheReadTokens === 0 &&
 		existing.cost === 0
 	) {
@@ -1147,11 +1579,12 @@ function addSummaryToSummaryAccumulator(
 		| 'totalCost'
 		| 'modelsUsed'
 		| 'modelBreakdowns'
-	>,
+	> & { cacheCreation1hTokens?: number },
 ): void {
 	accumulator.totals.inputTokens += summary.inputTokens;
 	accumulator.totals.outputTokens += summary.outputTokens;
 	accumulator.totals.cacheCreationTokens += summary.cacheCreationTokens;
+	accumulator.totals.cacheCreation1hTokens += summary.cacheCreation1hTokens ?? 0;
 	accumulator.totals.cacheReadTokens += summary.cacheReadTokens;
 	accumulator.totals.cost += summary.totalCost;
 	accumulator.totals.totalCost += summary.totalCost;
@@ -1174,6 +1607,7 @@ function addSummaryToSummaryAccumulator(
 		aggregate.inputTokens += breakdown.inputTokens;
 		aggregate.outputTokens += breakdown.outputTokens;
 		aggregate.cacheCreationTokens += breakdown.cacheCreationTokens;
+		aggregate.cacheCreation1hTokens += breakdown.cacheCreation1hTokens;
 		aggregate.cacheReadTokens += breakdown.cacheReadTokens;
 		aggregate.cost += breakdown.cost;
 	}
@@ -1616,18 +2050,29 @@ export type LoadOptions = {
 	singleThread?: boolean; // Disable parallel JSONL file loading
 } & DateFilter;
 
-type DailyDataEntry = {
+type DedupeMetadata = {
+	uniqueHash: string | null;
+	messageId: string | null;
+	requestId: string | null;
+	dedupeSessionId: string | null;
+	isSidechain: boolean;
+	hasRecordedCost: boolean;
+	hasCacheCreationSplit: boolean;
+	speedRank: number;
+	tokenTotal: number;
+	hasSpeed: boolean;
+};
+
+type DailyDataEntry = DedupeMetadata & {
 	date: string;
 	cost: number;
 	inputTokens: number;
 	outputTokens: number;
 	cacheCreationTokens: number;
+	cacheCreation1hTokens: number;
 	cacheReadTokens: number;
 	model: string | undefined;
 	project: string;
-	uniqueHash: string | null;
-	tokenTotal: number;
-	hasSpeed: boolean;
 };
 
 type DailyDataGroup = {
@@ -1645,7 +2090,7 @@ type EncodedDailyDataEntries = {
 	strings: Array<string | null>;
 };
 
-type SessionDataEntry = {
+type SessionDataEntry = DedupeMetadata & {
 	sessionKey: string;
 	sessionId: string;
 	projectPath: string;
@@ -1655,10 +2100,8 @@ type SessionDataEntry = {
 	inputTokens: number;
 	outputTokens: number;
 	cacheCreationTokens: number;
+	cacheCreation1hTokens: number;
 	cacheReadTokens: number;
-	uniqueHash: string | null;
-	tokenTotal: number;
-	hasSpeed: boolean;
 	version: Version | undefined;
 };
 
@@ -1673,11 +2116,8 @@ type EncodedSessionDataEntries = {
 	strings: Array<string | null>;
 };
 
-type BlockEntryResult = {
+type BlockEntryResult = DedupeMetadata & {
 	entry: LoadedUsageEntry;
-	uniqueHash: string | null;
-	tokenTotal: number;
-	hasSpeed: boolean;
 };
 
 type BlockFileResult = {
@@ -1685,34 +2125,6 @@ type BlockFileResult = {
 	timestampMs: number | null;
 	entries: BlockEntryResult[];
 };
-
-type DedupedEntryIndex = Record<string, number | undefined>;
-
-type DedupedBlockEntryMetadata = {
-	tokenTotal: number;
-	hasSpeed: boolean;
-	index: number;
-};
-
-type DedupedBlockEntryIndex = Record<string, DedupedBlockEntryMetadata | undefined>;
-
-/**
- * Create a null-prototype string lookup for hot dedupe indexes.
- *
- * Global dedupe uses Claude message/request IDs as plain string keys and only needs exact-key
- * lookup. Bun profiles showed native `Map#set` dominating the post-worker merge, so this avoids
- * the Map bucket machinery while staying safe for arbitrary keys through the null prototype.
- */
-function createDedupedEntryIndex(): DedupedEntryIndex {
-	return Object.create(null) as DedupedEntryIndex;
-}
-
-/**
- * Create the block variant of the string lookup, which stores replacement metadata with each key.
- */
-function createDedupedBlockEntryIndex(): DedupedBlockEntryIndex {
-	return Object.create(null) as DedupedBlockEntryIndex;
-}
 
 type EncodedBlockFileResult = {
 	kind: 'block-columns';
@@ -1737,25 +2149,227 @@ type UsageWorkerData = {
 };
 type UsageWorkerResponse<TResult> = IndexedWorkerResultsMessage<TResult>;
 
-function shouldReplaceEntryMetadata(
-	candidate: { tokenTotal: number; hasSpeed: boolean },
-	existing: { tokenTotal: number; hasSpeed: boolean },
+function shouldReplaceDedupedEntry(
+	candidate: DedupeMetadata,
+	existing: DedupeMetadata,
 ): boolean {
+	if (candidate.isSidechain !== existing.isSidechain) {
+		return existing.isSidechain;
+	}
 	if (candidate.tokenTotal !== existing.tokenTotal) {
 		return candidate.tokenTotal > existing.tokenTotal;
 	}
-
+	if (candidate.speedRank !== existing.speedRank) {
+		return candidate.speedRank > existing.speedRank;
+	}
+	if (candidate.hasCacheCreationSplit !== existing.hasCacheCreationSplit) {
+		return candidate.hasCacheCreationSplit;
+	}
+	if (candidate.hasRecordedCost !== existing.hasRecordedCost) {
+		return candidate.hasRecordedCost;
+	}
 	return candidate.hasSpeed && !existing.hasSpeed;
 }
 
-function markDedupedEntryMetadata(
-	processedEntries: DedupedEntryIndex,
-	entry: { uniqueHash: string | null },
-	entryIndex: number,
+type DedupeBucketItem = { index: number; sessionAlias: string | null };
+
+function createBucketMap(): Map<string, DedupeBucketItem[]> {
+	return new Map<string, DedupeBucketItem[]>();
+}
+
+function pushDedupeBucket(
+	buckets: Map<string, DedupeBucketItem[]>,
+	hash: string,
+	index: number,
+	sessionAlias: string | null,
 ): void {
-	if (entry.uniqueHash != null) {
-		processedEntries[entry.uniqueHash] = entryIndex;
+	let items = buckets.get(hash);
+	if (items == null) {
+		items = [];
+		buckets.set(hash, items);
 	}
+	if (!items.some((item) => item.index === index && item.sessionAlias === sessionAlias)) {
+		items.push({ index, sessionAlias });
+	}
+}
+
+function replayRouteHash(messageId: string, sessionId: string, route: 'S' | 'E'): string {
+	return `${route}\0${messageId}\0${sessionId}`;
+}
+
+function dedupeUsageEntries<T extends DedupeMetadata>(entries: readonly T[]): T[] {
+	const deduped: T[] = [];
+	const exactBuckets = createBucketMap();
+	const sidechainReplayBuckets = createBucketMap();
+	const sidechainEntryReplayBuckets = createBucketMap();
+	const merged = new Map<number, number>();
+
+	const resolve = (index: number): number => {
+		let current = index;
+		while (merged.has(current)) {
+			current = merged.get(current)!;
+		}
+		return current;
+	};
+	const exactKey = (entry: T): string | null =>
+		entry.messageId == null ? null : (entry.uniqueHash ?? entry.messageId);
+	const findExact = (entry: T, hash: string): number | undefined => {
+		const items = exactBuckets.get(hash);
+		if (items == null) {
+			return undefined;
+		}
+		for (const item of items) {
+			const index = resolve(item.index);
+			if (deduped[index]!.messageId === entry.messageId) {
+				return index;
+			}
+		}
+		return undefined;
+	};
+	const findReplay = (entry: T): number | undefined => {
+		if (entry.messageId == null || entry.dedupeSessionId == null) {
+			return undefined;
+		}
+		const candidateIsSidechain = entry.isSidechain;
+		const hash = replayRouteHash(
+			entry.messageId,
+			entry.dedupeSessionId,
+			candidateIsSidechain ? 'S' : 'E',
+		);
+		const items = (candidateIsSidechain
+			? sidechainReplayBuckets
+			: sidechainEntryReplayBuckets
+		).get(hash);
+		if (items == null) {
+			return undefined;
+		}
+		for (const item of items) {
+			const index = resolve(item.index);
+			const existing = deduped[index]!;
+			const indexedSession = item.sessionAlias ?? existing.dedupeSessionId;
+			if (
+				existing.messageId === entry.messageId &&
+				indexedSession === entry.dedupeSessionId &&
+				(candidateIsSidechain ||
+					existing.isSidechain ||
+					(entry.requestId != null && existing.requestId == null))
+			) {
+				return index;
+			}
+		}
+		return undefined;
+	};
+	const mergeSlots = (kept: number, mergedIndex: number): number => {
+		if (shouldReplaceDedupedEntry(deduped[mergedIndex]!, deduped[kept]!)) {
+			const previous = deduped[kept]!;
+			deduped[kept] = deduped[mergedIndex]!;
+			deduped[mergedIndex] = previous;
+		}
+		merged.set(mergedIndex, kept);
+		return kept;
+	};
+	const pushEntry = (entry: T): void => {
+		const key = exactKey(entry);
+		let existingIndex: number | undefined;
+		if (entry.messageId != null && key != null) {
+			const exact = findExact(entry, key);
+			if (entry.requestId == null) {
+				existingIndex = exact;
+			} else if (exact != null) {
+				if (!entry.isSidechain) {
+					const replay = findReplay(entry);
+					existingIndex =
+						replay != null && replay !== exact ? mergeSlots(exact, replay) : exact;
+				} else {
+					existingIndex = exact;
+				}
+			} else {
+				existingIndex = findReplay(entry);
+			}
+		}
+		if (existingIndex != null) {
+			const existing = deduped[existingIndex]!;
+			if (
+				existing.dedupeSessionId != null &&
+				entry.dedupeSessionId != null &&
+				existing.dedupeSessionId !== entry.dedupeSessionId &&
+				entry.messageId != null
+			) {
+				for (const sessionId of [entry.dedupeSessionId, existing.dedupeSessionId]) {
+					pushDedupeBucket(
+						sidechainReplayBuckets,
+						replayRouteHash(entry.messageId, sessionId, 'S'),
+						existingIndex,
+						sessionId,
+					);
+					pushDedupeBucket(
+						sidechainEntryReplayBuckets,
+						replayRouteHash(entry.messageId, sessionId, 'E'),
+						existingIndex,
+						sessionId,
+					);
+				}
+			}
+			if (shouldReplaceDedupedEntry(entry, existing)) {
+				const previous = existing;
+				deduped[existingIndex] = entry;
+				const previousKey = exactKey(previous);
+				if (key != null && previousKey != null && previousKey !== key) {
+					pushDedupeBucket(exactBuckets, key, existingIndex, null);
+				}
+				const routeChanged =
+					previous.dedupeSessionId !== entry.dedupeSessionId ||
+					previous.isSidechain !== entry.isSidechain ||
+					previous.messageId !== entry.messageId;
+				if (routeChanged && entry.messageId != null && entry.dedupeSessionId != null) {
+					pushDedupeBucket(
+						sidechainReplayBuckets,
+						replayRouteHash(entry.messageId, entry.dedupeSessionId, 'S'),
+						existingIndex,
+						null,
+					);
+					if (entry.isSidechain) {
+						pushDedupeBucket(
+							sidechainEntryReplayBuckets,
+							replayRouteHash(entry.messageId, entry.dedupeSessionId, 'E'),
+							existingIndex,
+							null,
+						);
+					}
+				}
+			}
+			if (key != null && entry.requestId == null) {
+				pushDedupeBucket(exactBuckets, key, existingIndex, null);
+			}
+			return;
+		}
+		const index = deduped.length;
+		deduped.push(entry);
+		if (key != null) {
+			pushDedupeBucket(exactBuckets, key, index, null);
+			if (entry.messageId != null && entry.dedupeSessionId != null) {
+				pushDedupeBucket(
+					sidechainReplayBuckets,
+					replayRouteHash(entry.messageId, entry.dedupeSessionId, 'S'),
+					index,
+					null,
+				);
+				if (entry.isSidechain) {
+					pushDedupeBucket(
+						sidechainEntryReplayBuckets,
+						replayRouteHash(entry.messageId, entry.dedupeSessionId, 'E'),
+						index,
+						null,
+					);
+				}
+			}
+		}
+	};
+
+	for (const entry of entries) {
+		pushEntry(entry);
+	}
+	return deduped.filter((_, index) => !merged.has(index));
 }
 
 /**
@@ -1766,29 +2380,56 @@ function markDedupedEntryMetadata(
  * row. This keeps worker messaging smaller than sending one object per parsed usage row while
  * preserving the main-thread dedupe and aggregation rules.
  */
+function encodeDedupeFlags(entry: DedupeMetadata): number {
+	return (
+		(entry.hasSpeed ? 1 : 0) |
+		(entry.isSidechain ? 2 : 0) |
+		(entry.hasRecordedCost ? 4 : 0) |
+		(entry.hasCacheCreationSplit ? 8 : 0) |
+		((entry.speedRank & 3) << 4)
+	);
+}
+
+function decodeDedupeFlags(flag: number): Pick<
+	DedupeMetadata,
+	'hasSpeed' | 'isSidechain' | 'hasRecordedCost' | 'hasCacheCreationSplit' | 'speedRank'
+> {
+	return {
+		hasSpeed: (flag & 1) !== 0,
+		isSidechain: (flag & 2) !== 0,
+		hasRecordedCost: (flag & 4) !== 0,
+		hasCacheCreationSplit: (flag & 8) !== 0,
+		speedRank: (flag >> 4) & 3,
+	};
+}
+
 function encodeDailyDataEntries(entries: DailyDataEntry[]): EncodedDailyDataEntries {
 	const count = entries.length;
-	const numbers = new Float64Array(count * 6);
+	const numbers = new Float64Array(count * 7);
 	const flags = new Uint8Array(count);
 	const strings: Array<string | null> = [];
-	strings.length = count * 3;
+	strings.length = count * 6;
 	const firstEntry = entries[0];
 
 	for (let index = 0; index < count; index++) {
 		const entry = entries[index]!;
-		const numberOffset = index * 6;
+		const numberOffset = index * 7;
 		numbers[numberOffset] = entry.cost;
 		numbers[numberOffset + 1] = entry.inputTokens;
 		numbers[numberOffset + 2] = entry.outputTokens;
 		numbers[numberOffset + 3] = entry.cacheCreationTokens;
 		numbers[numberOffset + 4] = entry.cacheReadTokens;
 		numbers[numberOffset + 5] = entry.tokenTotal;
-		flags[index] = entry.hasSpeed ? 1 : 0;
+		numbers[numberOffset + 6] = entry.cacheCreation1hTokens;
+		flags[index] = encodeDedupeFlags(entry);
 
-		const stringOffset = index * 3;
+		const stringOffset = index * 6;
 		strings[stringOffset] = entry.date;
 		strings[stringOffset + 1] = entry.model ?? null;
 		strings[stringOffset + 2] = entry.uniqueHash;
+		strings[stringOffset + 3] = entry.messageId;
+		strings[stringOffset + 4] = entry.requestId;
+		strings[stringOffset + 5] = entry.dedupeSessionId;
 	}
 
 	return {
@@ -1871,20 +2512,24 @@ function forEachDailyDataEntry(
 	onEntry: (entry: DailyDataEntry) => void,
 ): void {
 	for (let index = 0; index < encoded.count; index++) {
-		const numberOffset = index * 6;
-		const stringOffset = index * 3;
+		const numberOffset = index * 7;
+		const stringOffset = index * 6;
 		onEntry({
 			date: encoded.strings[stringOffset]!,
 			cost: encoded.numbers[numberOffset]!,
 			inputTokens: encoded.numbers[numberOffset + 1]!,
 			outputTokens: encoded.numbers[numberOffset + 2]!,
 			cacheCreationTokens: encoded.numbers[numberOffset + 3]!,
+			cacheCreation1hTokens: encoded.numbers[numberOffset + 6]!,
 			cacheReadTokens: encoded.numbers[numberOffset + 4]!,
 			model: encoded.strings[stringOffset + 1] ?? undefined,
 			project: encoded.project,
 			uniqueHash: encoded.strings[stringOffset + 2] ?? null,
+			messageId: encoded.strings[stringOffset + 3] ?? null,
+			requestId: encoded.strings[stringOffset + 4] ?? null,
+			dedupeSessionId: encoded.strings[stringOffset + 5] ?? null,
 			tokenTotal: encoded.numbers[numberOffset + 5]!,
-			hasSpeed: encoded.flags[index] === 1,
+			...decodeDedupeFlags(encoded.flags[index]!),
 		});
 	}
 }
@@ -1898,28 +2543,32 @@ function forEachDailyDataEntry(
  */
 function encodeSessionDataEntries(entries: SessionDataEntry[]): EncodedSessionDataEntries {
 	const count = entries.length;
-	const numbers = new Float64Array(count * 6);
+	const numbers = new Float64Array(count * 7);
 	const flags = new Uint8Array(count);
 	const strings: Array<string | null> = [];
-	strings.length = count * 4;
+	strings.length = count * 7;
 	const firstEntry = entries[0];
 
 	for (let index = 0; index < count; index++) {
 		const entry = entries[index]!;
-		const numberOffset = index * 6;
+		const numberOffset = index * 7;
 		numbers[numberOffset] = entry.cost;
 		numbers[numberOffset + 1] = entry.inputTokens;
 		numbers[numberOffset + 2] = entry.outputTokens;
 		numbers[numberOffset + 3] = entry.cacheCreationTokens;
 		numbers[numberOffset + 4] = entry.cacheReadTokens;
 		numbers[numberOffset + 5] = entry.tokenTotal;
-		flags[index] = entry.hasSpeed ? 1 : 0;
+		numbers[numberOffset + 6] = entry.cacheCreation1hTokens;
+		flags[index] = encodeDedupeFlags(entry);
 
-		const stringOffset = index * 4;
+		const stringOffset = index * 7;
 		strings[stringOffset] = entry.timestamp;
 		strings[stringOffset + 1] = entry.model ?? null;
 		strings[stringOffset + 2] = entry.uniqueHash;
 		strings[stringOffset + 3] = entry.version ?? null;
+		strings[stringOffset + 4] = entry.messageId;
+		strings[stringOffset + 5] = entry.requestId;
+		strings[stringOffset + 6] = entry.dedupeSessionId;
 	}
 
 	return {
@@ -1954,8 +2603,8 @@ function forEachSessionDataEntry(
 	onEntry: (entry: SessionDataEntry) => void,
 ): void {
 	for (let index = 0; index < encoded.count; index++) {
-		const numberOffset = index * 6;
-		const stringOffset = index * 4;
+		const numberOffset = index * 7;
+		const stringOffset = index * 7;
 		onEntry({
 			sessionKey: encoded.sessionKey,
 			sessionId: encoded.sessionId,
@@ -1966,10 +2615,14 @@ function forEachSessionDataEntry(
 			inputTokens: encoded.numbers[numberOffset + 1]!,
 			outputTokens: encoded.numbers[numberOffset + 2]!,
 			cacheCreationTokens: encoded.numbers[numberOffset + 3]!,
+			cacheCreation1hTokens: encoded.numbers[numberOffset + 6]!,
 			cacheReadTokens: encoded.numbers[numberOffset + 4]!,
 			uniqueHash: encoded.strings[stringOffset + 2] ?? null,
+			messageId: encoded.strings[stringOffset + 4] ?? null,
+			requestId: encoded.strings[stringOffset + 5] ?? null,
+			dedupeSessionId: encoded.strings[stringOffset + 6] ?? null,
 			tokenTotal: encoded.numbers[numberOffset + 5]!,
-			hasSpeed: encoded.flags[index] === 1,
+			...decodeDedupeFlags(encoded.flags[index]!),
 			version: (encoded.strings[stringOffset + 3] ?? undefined) as Version | undefined,
 		});
 	}
@@ -1986,7 +2639,7 @@ function encodeBlockFileResult(result: BlockFileResult): EncodedBlockFileResult 
 	const numbers = new Float64Array(count * 8);
 	const flags = new Uint8Array(count);
 	const strings: Array<string | null> = [];
-	strings.length = count * 3;
+	strings.length = count * 6;
 
 	for (let index = 0; index < count; index++) {
 		const entry = result.entries[index]!;
@@ -2000,12 +2653,15 @@ function encodeBlockFileResult(result: BlockFileResult): EncodedBlockFileResult 
 		numbers[numberOffset + 5] = entry.entry.usage.cacheReadInputTokens;
 		numbers[numberOffset + 6] = entry.tokenTotal;
 		numbers[numberOffset + 7] = entry.entry.usageLimitResetTime?.getTime() ?? Number.NaN;
-		flags[index] = entry.hasSpeed ? 1 : 0;
+		flags[index] = encodeDedupeFlags(entry);
 
-		const stringOffset = index * 3;
+		const stringOffset = index * 6;
 		strings[stringOffset] = entry.entry.model;
 		strings[stringOffset + 1] = entry.uniqueHash;
 		strings[stringOffset + 2] = entry.entry.version ?? null;
+		strings[stringOffset + 3] = entry.messageId;
+		strings[stringOffset + 4] = entry.requestId;
+		strings[stringOffset + 5] = entry.dedupeSessionId;
 	}
 
 	return {
@@ -2047,7 +2703,7 @@ function forEachBlockEntry(
 ): void {
 	for (let index = 0; index < encoded.count; index++) {
 		const numberOffset = index * 8;
-		const stringOffset = index * 3;
+		const stringOffset = index * 6;
 		const timestampMs = encoded.numbers[numberOffset]!;
 		const usageLimitResetTimeMs = encoded.numbers[numberOffset + 7]!;
 		onEntry({
@@ -2068,8 +2724,11 @@ function forEachBlockEntry(
 					: new Date(usageLimitResetTimeMs),
 			},
 			uniqueHash: encoded.strings[stringOffset + 1] ?? null,
+			messageId: encoded.strings[stringOffset + 3] ?? null,
+			requestId: encoded.strings[stringOffset + 4] ?? null,
+			dedupeSessionId: encoded.strings[stringOffset + 5] ?? null,
 			tokenTotal: encoded.numbers[numberOffset + 6]!,
-			hasSpeed: encoded.flags[index] === 1,
+			...decodeDedupeFlags(encoded.flags[index]!),
 		});
 	}
 }
@@ -2176,57 +2835,70 @@ async function collectWithUsageWorkers<TItem, TResult>(
 	return orderedResults;
 }
 
+function createEntryDedupeMetadata(
+	record: ParsedUsageRecord,
+	pathSessionId: string,
+): DedupeMetadata {
+	const { data, meta } = record;
+	const usage = data.message.usage;
+	const speed = usage.speed;
+	const dedupeSessionId = data.sessionId ?? (pathSessionId !== '' ? pathSessionId : undefined);
+	return {
+		uniqueHash: createUniqueHash(data),
+		messageId: data.message.id ?? null,
+		requestId: data.requestId ?? null,
+		dedupeSessionId: dedupeSessionId == null ? null : String(dedupeSessionId),
+		isSidechain: meta.isSidechain,
+		hasRecordedCost: meta.hasRecordedCost,
+		hasCacheCreationSplit: meta.hasCacheCreationSplit,
+		speedRank: speed === 'fast' ? 2 : speed === 'standard' ? 1 : 0,
+		tokenTotal: sumUsageTokens(usage),
+		hasSpeed: speed != null,
+	};
+}
+
+function isForkCopyRecord(record: ParsedUsageRecord, pathSessionId: string): boolean {
+	const forkedFromSessionId = record.meta.forkedFromSessionId;
+	if (forkedFromSessionId == null || forkedFromSessionId === '') {
+		return false;
+	}
+	const sessionId = record.data.sessionId ?? pathSessionId;
+	return forkedFromSessionId !== sessionId;
+}
+
 async function collectDailyEntriesFromFile(
 	file: string,
 	calculateCost: CostCalculator,
 	formatUsageDate: (dateStr: string) => string,
 ): Promise<DailyDataEntry[]> {
 	const project = extractProjectFromPath(file);
+	const pathSessionId = extractSessionIdFromPath(file);
 	const entries: DailyDataEntry[] = [];
-	const processedEntries = createDedupedEntryIndex();
 
 	await processJSONLUsageFileByLine(file, (line, usageMarkerIndex) => {
 		try {
-			const data = parseUsageDataLine(line, { usageMarkerIndex });
-			if (data == null) {
+			const parsed = parseUsageDataLine(line, { usageMarkerIndex });
+			if (parsed == null) {
 				return;
 			}
-
-			const date = formatUsageDate(data.timestamp);
-			const uniqueHash = createUniqueHash(data);
-			const usage = data.message.usage;
-			const tokenTotal = sumUsageTokens(usage);
-			const hasSpeed = usage.speed != null;
-			let existingEntryIndex: number | undefined;
-			if (uniqueHash != null) {
-				existingEntryIndex = processedEntries[uniqueHash];
-				if (
-					existingEntryIndex != null &&
-					!shouldReplaceEntryMetadata({ tokenTotal, hasSpeed }, entries[existingEntryIndex]!)
-				) {
-					return;
+			for (const record of [parsed.parent, ...parsed.advisors]) {
+				if (isForkCopyRecord(record, pathSessionId)) {
+					continue;
 				}
-			}
-
-			const model = data.message.model;
-			const entry = {
-				date,
-				cost: calculateCost(data),
-				inputTokens: usage.input_tokens,
-				outputTokens: usage.output_tokens,
-				cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
-				cacheReadTokens: usage.cache_read_input_tokens ?? 0,
-				model: formatUsageModelName(model, usage.speed),
-				project,
-				uniqueHash,
-				tokenTotal,
-				hasSpeed,
-			};
-			if (existingEntryIndex != null) {
-				entries[existingEntryIndex] = entry;
-			} else {
-				entries.push(entry);
-				markDedupedEntryMetadata(processedEntries, entry, entries.length - 1);
+				const data = record.data;
+				const usage = data.message.usage;
+				entries.push({
+					...createEntryDedupeMetadata(record, pathSessionId),
+					date: formatUsageDate(data.timestamp),
+					cost: calculateCost(data),
+					inputTokens: usage.input_tokens,
+					outputTokens: usage.output_tokens,
+					cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
+					cacheCreation1hTokens: record.meta.cacheCreation1hTokens,
+					cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+					model: formatUsageModelName(data.message.model, usage.speed),
+					project,
+				});
 			}
 		} catch {
 			// Skip invalid JSON lines
@@ -2243,55 +2915,43 @@ async function collectSessionEntriesFromFile(
 ): Promise<SessionDataEntry[]> {
 	const { file, baseDir } = item;
 	const relativePath = path.relative(baseDir, file);
+	const pathSessionId = extractSessionIdFromParts(
+		relativePath.split(path.sep).filter((part) => part !== ''),
+	);
 	const entries: SessionDataEntry[] = [];
-	const processedEntries = createDedupedEntryIndex();
 
 	await processJSONLUsageFileByLine(file, (line, usageMarkerIndex) => {
 		try {
-			const data = parseUsageDataLine(line, { usageMarkerIndex });
-			if (data == null) {
+			const parsed = parseUsageDataLine(line, { usageMarkerIndex });
+			if (parsed == null) {
 				return;
 			}
-
-			const immediateCost = getImmediateCostForEntry(data, mode);
-			const uniqueHash = createUniqueHash(data);
-			const usage = data.message.usage;
-			const tokenTotal = sumUsageTokens(usage);
-			const hasSpeed = usage.speed != null;
-			let existingEntryIndex: number | undefined;
-			if (uniqueHash != null) {
-				existingEntryIndex = processedEntries[uniqueHash];
-				if (
-					existingEntryIndex != null &&
-					!shouldReplaceEntryMetadata({ tokenTotal, hasSpeed }, entries[existingEntryIndex]!)
-				) {
-					return;
+			for (const record of [parsed.parent, ...parsed.advisors]) {
+				if (isForkCopyRecord(record, pathSessionId)) {
+					continue;
 				}
-			}
-
-			const model = data.message.model;
-			const { projectPath, sessionId } = resolveClaudeSessionPath(relativePath, data.sessionId);
-			const entry = {
-				sessionKey: `${projectPath}/${sessionId}`,
-				sessionId,
-				projectPath,
-				cost: immediateCost ?? calculateCost(data),
-				timestamp: data.timestamp,
-				model: formatUsageModelName(model, usage.speed),
-				inputTokens: usage.input_tokens,
-				outputTokens: usage.output_tokens,
-				cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
-				cacheReadTokens: usage.cache_read_input_tokens ?? 0,
-				version: data.version,
-				uniqueHash,
-				tokenTotal,
-				hasSpeed,
-			};
-			if (existingEntryIndex != null) {
-				entries[existingEntryIndex] = entry;
-			} else {
-				entries.push(entry);
-				markDedupedEntryMetadata(processedEntries, entry, entries.length - 1);
+				const data = record.data;
+				const immediateCost = getImmediateCostForEntry(data, mode);
+				const usage = data.message.usage;
+				const { projectPath, sessionId } = resolveClaudeSessionPath(
+					relativePath,
+					data.sessionId,
+				);
+				entries.push({
+					...createEntryDedupeMetadata(record, pathSessionId),
+					sessionKey: `${projectPath}/${sessionId}`,
+					sessionId,
+					projectPath,
+					cost: immediateCost ?? calculateCost(data),
+					timestamp: data.timestamp,
+					model: formatUsageModelName(data.message.model, usage.speed),
+					inputTokens: usage.input_tokens,
+					outputTokens: usage.output_tokens,
+					cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
+					cacheCreation1hTokens: record.meta.cacheCreation1hTokens,
+					cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+					version: data.version,
+				});
 			}
 		} catch {
 			// Skip invalid JSON lines
@@ -2306,8 +2966,8 @@ async function collectBlockFileResult(
 	calculateCost: CostCalculator,
 ): Promise<BlockFileResult> {
 	let timestampMs: number | null = null;
+	const pathSessionId = extractSessionIdFromPath(file);
 	const entries: BlockEntryResult[] = [];
-	const processedEntries = createDedupedEntryIndex();
 
 	const setEarliestTimestamp = (lineTimestamp: Date, lineTimestampMs: number): void => {
 		if (!Number.isNaN(lineTimestampMs) && (timestampMs == null || lineTimestampMs < timestampMs)) {
@@ -2317,62 +2977,43 @@ async function collectBlockFileResult(
 
 	const processLine = (line: string, usageMarkerIndex: number): void => {
 		try {
-			const data = parseUsageDataLine(line, { usageMarkerIndex });
-			if (data == null) {
+			const parsed = parseUsageDataLine(line, { usageMarkerIndex });
+			if (parsed == null) {
 				return;
 			}
-			const parsedTimestampMs = parseIsoTimestampMs(data.timestamp);
-			const lineTimestamp = Number.isNaN(parsedTimestampMs)
-				? new Date(data.timestamp)
-				: new Date(parsedTimestampMs);
-			setEarliestTimestamp(
-				lineTimestamp,
-				Number.isNaN(parsedTimestampMs) ? lineTimestamp.getTime() : parsedTimestampMs,
-			);
-
-			const uniqueHash = createUniqueHash(data);
-			const usage = data.message.usage;
-			const tokenTotal = sumUsageTokens(usage);
-			const hasSpeed = usage.speed != null;
-			let existingEntryIndex: number | undefined;
-			if (uniqueHash != null) {
-				existingEntryIndex = processedEntries[uniqueHash];
-				if (
-					existingEntryIndex != null &&
-					!shouldReplaceEntryMetadata({ tokenTotal, hasSpeed }, entries[existingEntryIndex]!)
-				) {
-					return;
+			for (const record of [parsed.parent, ...parsed.advisors]) {
+				if (isForkCopyRecord(record, pathSessionId)) {
+					continue;
 				}
-			}
-
-			const usageLimitResetTime = getUsageLimitResetTime(data);
-			const model = data.message.model;
-			const entry: BlockEntryResult = {
-				entry: {
-					timestamp: lineTimestamp,
-					timestampMs: Number.isNaN(parsedTimestampMs)
-						? lineTimestamp.getTime()
-						: parsedTimestampMs,
-					usage: {
-						inputTokens: usage.input_tokens,
-						outputTokens: usage.output_tokens,
-						cacheCreationInputTokens: usage.cache_creation_input_tokens ?? 0,
-						cacheReadInputTokens: usage.cache_read_input_tokens ?? 0,
+				const data = record.data;
+				const parsedTimestampMs = parseIsoTimestampMs(data.timestamp);
+				const lineTimestamp = Number.isNaN(parsedTimestampMs)
+					? new Date(data.timestamp)
+					: new Date(parsedTimestampMs);
+				setEarliestTimestamp(
+					lineTimestamp,
+					Number.isNaN(parsedTimestampMs) ? lineTimestamp.getTime() : parsedTimestampMs,
+				);
+				const usage = data.message.usage;
+				entries.push({
+					...createEntryDedupeMetadata(record, pathSessionId),
+					entry: {
+						timestamp: lineTimestamp,
+						timestampMs: Number.isNaN(parsedTimestampMs)
+							? lineTimestamp.getTime()
+							: parsedTimestampMs,
+						usage: {
+							inputTokens: usage.input_tokens,
+							outputTokens: usage.output_tokens,
+							cacheCreationInputTokens: usage.cache_creation_input_tokens ?? 0,
+							cacheReadInputTokens: usage.cache_read_input_tokens ?? 0,
+						},
+						costUSD: calculateCost(data),
+						model: formatUsageModelNameOrUnknown(data.message.model, usage.speed),
+						version: data.version,
+						usageLimitResetTime: getUsageLimitResetTime(data) ?? undefined,
 					},
-					costUSD: calculateCost(data),
-					model: formatUsageModelNameOrUnknown(model, usage.speed),
-					version: data.version,
-					usageLimitResetTime: usageLimitResetTime ?? undefined,
-				},
-				uniqueHash,
-				tokenTotal,
-				hasSpeed,
-			};
-			if (existingEntryIndex != null) {
-				entries[existingEntryIndex] = entry;
-			} else {
-				entries.push(entry);
-				markDedupedEntryMetadata(processedEntries, entry, entries.length - 1);
+				});
 			}
 		} catch (error) {
 			logger.debug(
@@ -2450,48 +3091,8 @@ export async function loadDailyUsageData(options?: LoadOptions): Promise<DailyUs
 			entry.cost,
 		);
 	};
-	const removeEntryFromGroup = (entry: DailyDataEntry): void => {
-		const group = groupedData.get(groupKeyForEntry(entry));
-		if (group == null) {
-			return;
-		}
-		subtractTokenFieldsFromSummaryAccumulator(group.summary, entry.model, entry, entry.cost);
-		if (
-			group.summary.totals.inputTokens === 0 &&
-			group.summary.totals.outputTokens === 0 &&
-			group.summary.totals.cacheCreationTokens === 0 &&
-			group.summary.totals.cacheReadTokens === 0 &&
-			group.summary.totals.totalCost === 0
-		) {
-			groupedData.delete(groupKeyForEntry(entry));
-		}
-	};
 
 	const allEntries: DailyDataEntry[] = [];
-	// The merge loop writes stable indexes for dedupe replacement, so a local length counter keeps
-	// appends explicit without asking Array#push to update and return the length on every usage row.
-	let allEntriesLength = 0;
-	const processedEntries = createDedupedEntryIndex();
-	const mergeEntry = (entry: DailyDataEntry): void => {
-		if (entry.uniqueHash != null) {
-			const existingEntryIndex = processedEntries[entry.uniqueHash];
-			if (existingEntryIndex != null) {
-				const existingEntry = allEntries[existingEntryIndex]!;
-				if (!shouldReplaceEntryMetadata(entry, existingEntry)) {
-					return;
-				}
-				removeEntryFromGroup(existingEntry);
-				allEntries[existingEntryIndex] = entry;
-				addEntryToGroup(entry);
-				return;
-			}
-
-			processedEntries[entry.uniqueHash] = allEntriesLength;
-		}
-
-		allEntries[allEntriesLength++] = entry;
-		addEntryToGroup(entry);
-	};
 
 	const workerFileResults = await collectWithUsageWorkers<string, EncodedDailyDataEntries>(
 		'daily',
@@ -2514,14 +3115,17 @@ export async function loadDailyUsageData(options?: LoadOptions): Promise<DailyUs
 				collectDailyEntriesFromFile(file, calculateCost, formatUsageDate),
 		);
 		for (const entries of fallbackFileResults) {
-			for (const entry of entries) {
-				mergeEntry(entry);
-			}
+			allEntries.push(...entries);
 		}
 	} else {
 		for (const encodedEntries of workerFileResults) {
-			forEachDailyDataEntry(encodedEntries, mergeEntry);
+			forEachDailyDataEntry(encodedEntries, (entry) => {
+				allEntries.push(entry);
+			});
 		}
+	}
+	for (const entry of dedupeUsageEntries(allEntries)) {
+		addEntryToGroup(entry);
 	}
 
 	const results = Array.from(groupedData.values(), (group) => ({
@@ -2582,25 +3186,6 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 
 	// Collect all valid data entries with session info first
 	const allEntries: SessionDataEntry[] = [];
-	// Keep the append index stable for dedupe replacement while avoiding Array#push in this hot loop.
-	let allEntriesLength = 0;
-	const processedEntries = createDedupedEntryIndex();
-	const mergeEntry = (entry: SessionDataEntry): void => {
-		if (entry.uniqueHash != null) {
-			const existingEntryIndex = processedEntries[entry.uniqueHash];
-			if (existingEntryIndex != null) {
-				if (!shouldReplaceEntryMetadata(entry, allEntries[existingEntryIndex]!)) {
-					return;
-				}
-				allEntries[existingEntryIndex] = entry;
-				return;
-			}
-
-			processedEntries[entry.uniqueHash] = allEntriesLength;
-		}
-
-		allEntries[allEntriesLength++] = entry;
-	};
 
 	const workerFileResults = await collectWithUsageWorkers<GlobResult, EncodedSessionDataEntries>(
 		'session',
@@ -2623,13 +3208,13 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 				collectSessionEntriesFromFile(item, mode, calculateCost),
 		);
 		for (const entries of fallbackFileResults) {
-			for (const entry of entries) {
-				mergeEntry(entry);
-			}
+			allEntries.push(...entries);
 		}
 	} else {
 		for (const encodedEntries of workerFileResults) {
-			forEachSessionDataEntry(encodedEntries, mergeEntry);
+			forEachSessionDataEntry(encodedEntries, (entry) => {
+				allEntries.push(entry);
+			});
 		}
 	}
 
@@ -2642,7 +3227,7 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 		}
 	>();
 
-	for (const entry of allEntries) {
+	for (const entry of dedupeUsageEntries(allEntries)) {
 		let group = groupedBySessions.get(entry.sessionKey);
 		if (group == null) {
 			group = {
@@ -2768,14 +3353,16 @@ export async function loadSessionUsageById(
 
 	await processJSONLUsageFileByLine(file, (line, usageMarkerIndex) => {
 		try {
-			const data = parseUsageDataLine(line, { usageMarkerIndex });
-			if (data == null) {
+			const parsed = parseUsageDataLine(line, { usageMarkerIndex });
+			if (parsed == null) {
 				return;
 			}
-
-			const immediateCost = getImmediateCostForEntry(data, mode);
-			totalCost += immediateCost ?? calculateCost(data);
-			entries.push(data);
+			for (const record of [parsed.parent, ...parsed.advisors]) {
+				const data = record.data;
+				const immediateCost = getImmediateCostForEntry(data, mode);
+				totalCost += immediateCost ?? calculateCost(data);
+				entries.push(data);
+			}
 		} catch {
 			// Skip invalid JSON lines
 		}
@@ -2989,29 +3576,7 @@ export async function loadSessionBlockData(options?: LoadOptions): Promise<Sessi
 	const formatUsageDate = createCachedDateFormatter(options?.timezone);
 
 	// Collect all valid data entries first
-	const allEntries: LoadedUsageEntry[] = [];
-	// Blocks keep replacement indexes in processedEntries, so the explicit length is the canonical
-	// append position for both unique and non-hashed rows.
-	let allEntriesLength = 0;
-	const processedEntries = createDedupedBlockEntryIndex();
-	const mergeBlockEntry = ({ entry, uniqueHash, tokenTotal, hasSpeed }: BlockEntryResult): void => {
-		if (uniqueHash == null) {
-			allEntries[allEntriesLength++] = entry;
-			return;
-		}
-
-		const existing = processedEntries[uniqueHash];
-		if (existing == null) {
-			const index = allEntriesLength++;
-			allEntries[index] = entry;
-			processedEntries[uniqueHash] = { tokenTotal, hasSpeed, index };
-			return;
-		}
-		if (shouldReplaceEntryMetadata({ tokenTotal, hasSpeed }, existing)) {
-			allEntries[existing.index] = entry;
-			processedEntries[uniqueHash] = { tokenTotal, hasSpeed, index: existing.index };
-		}
-	};
+	const allBlockEntries: BlockEntryResult[] = [];
 
 	const workerFileResults = await collectWithUsageWorkers<string, EncodedBlockFileResult>(
 		'blocks',
@@ -3033,16 +3598,19 @@ export async function loadSessionBlockData(options?: LoadOptions): Promise<Sessi
 		);
 		fileResults.sort(compareBlockFileResults);
 		for (const { entries } of fileResults) {
-			for (const entry of entries) {
-				mergeBlockEntry(entry);
-			}
+			allBlockEntries.push(...entries);
 		}
 	} else {
 		workerFileResults.sort(compareBlockFileResults);
 		for (const encodedResult of workerFileResults) {
-			forEachBlockEntry(encodedResult, mergeBlockEntry);
+			forEachBlockEntry(encodedResult, (entry) => {
+				allBlockEntries.push(entry);
+			});
 		}
 	}
+	const allEntries: LoadedUsageEntry[] = dedupeUsageEntries(allBlockEntries).map(
+		(entry) => entry.entry,
+	);
 
 	// Identify session blocks
 	const blocks = identifySessionBlocks(allEntries, options?.sessionDurationHours);
@@ -6373,17 +6941,32 @@ if (import.meta.vitest != null) {
 			});
 		});
 
-		describe('createDedupedEntryIndex', () => {
-			it('stores exact string keys without inherited prototype collisions', () => {
-				const index = createDedupedEntryIndex();
-				const protoKey = '__proto__';
-
-				index['msg_1:req_1'] = 1;
-				index[protoKey] = 2;
-
-				expect(index['msg_1:req_1']).toBe(1);
-				expect(index[protoKey]).toBe(2);
-				expect(Object.getPrototypeOf(index)).toBeNull();
+		describe('dedupeUsageEntries', () => {
+			it('keeps exact string keys without inherited prototype collisions', () => {
+				const entries: DailyDataEntry[] = [
+					{
+						date: '2026-06-01',
+						cost: 0,
+						inputTokens: 1,
+						outputTokens: 1,
+						cacheCreationTokens: 0,
+						cacheCreation1hTokens: 0,
+						cacheReadTokens: 0,
+						model: 'opus',
+						project: 'p',
+						uniqueHash: '__proto__:req',
+						messageId: '__proto__',
+						requestId: 'req',
+						dedupeSessionId: 's',
+						isSidechain: false,
+						hasRecordedCost: false,
+						hasCacheCreationSplit: false,
+						speedRank: 0,
+						tokenTotal: 2,
+						hasSpeed: false,
+					},
+				];
+				expect(dedupeUsageEntries(entries)).toEqual(entries);
 			});
 		});
 
@@ -6903,10 +7486,18 @@ if (import.meta.vitest != null) {
 					inputTokens: 1,
 					outputTokens: 2,
 					cacheCreationTokens: 3,
+					cacheCreation1hTokens: 1,
 					cacheReadTokens: 4,
 					model: 'opus-4-7-fast',
 					project: 'ccusage',
 					uniqueHash: 'message:request',
+					messageId: 'message',
+					requestId: 'request',
+					dedupeSessionId: 'session',
+					isSidechain: false,
+					hasRecordedCost: false,
+					hasCacheCreationSplit: true,
+					speedRank: 2,
 					tokenTotal: 10,
 					hasSpeed: true,
 				},
@@ -6916,10 +7507,18 @@ if (import.meta.vitest != null) {
 					inputTokens: 5,
 					outputTokens: 6,
 					cacheCreationTokens: 0,
+					cacheCreation1hTokens: 0,
 					cacheReadTokens: 0,
 					model: undefined,
 					project: 'ccusage',
 					uniqueHash: null,
+					messageId: null,
+					requestId: null,
+					dedupeSessionId: null,
+					isSidechain: false,
+					hasRecordedCost: false,
+					hasCacheCreationSplit: false,
+					speedRank: 0,
 					tokenTotal: 11,
 					hasSpeed: false,
 				},
@@ -6942,8 +7541,16 @@ if (import.meta.vitest != null) {
 					inputTokens: 1,
 					outputTokens: 2,
 					cacheCreationTokens: 3,
+					cacheCreation1hTokens: 1,
 					cacheReadTokens: 4,
 					uniqueHash: 'message:request',
+					messageId: 'message',
+					requestId: 'request',
+					dedupeSessionId: 'session',
+					isSidechain: false,
+					hasRecordedCost: false,
+					hasCacheCreationSplit: true,
+					speedRank: 0,
 					tokenTotal: 10,
 					hasSpeed: false,
 					version: '1.2.3' as Version,
@@ -6958,8 +7565,16 @@ if (import.meta.vitest != null) {
 					inputTokens: 5,
 					outputTokens: 6,
 					cacheCreationTokens: 0,
+					cacheCreation1hTokens: 0,
 					cacheReadTokens: 0,
 					uniqueHash: null,
+					messageId: null,
+					requestId: null,
+					dedupeSessionId: null,
+					isSidechain: false,
+					hasRecordedCost: false,
+					hasCacheCreationSplit: false,
+					speedRank: 0,
 					tokenTotal: 11,
 					hasSpeed: true,
 					version: undefined,
@@ -6991,9 +7606,16 @@ if (import.meta.vitest != null) {
 							version: '1.2.3',
 							usageLimitResetTime: new Date(Date.UTC(2026, 4, 14, 2, 0, 0)),
 						},
-						uniqueHash: 'message:request',
-						tokenTotal: 10,
-						hasSpeed: true,
+							uniqueHash: 'message:request',
+							messageId: 'message',
+							requestId: 'request',
+							dedupeSessionId: 'session',
+							isSidechain: false,
+							hasRecordedCost: false,
+							hasCacheCreationSplit: false,
+							speedRank: 0,
+							tokenTotal: 10,
+							hasSpeed: true,
 					},
 					{
 						entry: {
@@ -7008,9 +7630,16 @@ if (import.meta.vitest != null) {
 							costUSD: 0,
 							model: 'unknown',
 						},
-						uniqueHash: null,
-						tokenTotal: 11,
-						hasSpeed: false,
+							uniqueHash: null,
+							messageId: null,
+							requestId: null,
+							dedupeSessionId: null,
+							isSidechain: false,
+							hasRecordedCost: false,
+							hasCacheCreationSplit: false,
+							speedRank: 0,
+							tokenTotal: 11,
+							hasSpeed: false,
 					},
 				],
 			};
