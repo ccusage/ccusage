@@ -132,13 +132,13 @@ export function parseSelectedRows(
 
 export async function processJSONLValues(
 	filePath: string,
-	marker: string,
+	marker: string | ((line: string) => boolean),
 	visit: (value: unknown) => void,
 ): Promise<void> {
-	if (marker.length === 0) {
+	if (marker === '') {
 		return;
 	}
-	const include = (line: string) => line.includes(marker);
+	const include = typeof marker === 'string' ? (line: string) => line.includes(marker) : marker;
 	if (!isMainThread) {
 		for (const block of readJSONLBlocksSync(filePath)) {
 			parseSelectedRows(block, include, visit);

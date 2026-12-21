@@ -41,6 +41,7 @@ import { processJSONLValues } from '@ccusage/internal/jsonl-blocks';
 import { findModelPricing, type LiteLLMModelPricing } from '@ccusage/internal/pricing';
 import { parseTsTimestamp } from '@ccusage/internal/timestamp';
 import { isRecord, usageEnvelope } from './envelope.ts';
+import { ResponseChains } from './response-chains.ts';
 import { probeSessionFiles, selectSessionFiles, type SessionProbe } from './since.ts';
 import { compareStrings } from '@ccusage/internal/sort';
 import {
@@ -328,6 +329,7 @@ type NormalizedUsageInfo = {
 };
 
 type UsageRecordMetadata = {
+	responseUuid?: string;
 	cacheCreation1hTokens: number;
 	hasCacheCreationSplit: boolean;
 	isSidechain: boolean;
@@ -1473,6 +1475,7 @@ export type LoadOptions = {
 
 type DedupeMetadata = {
 	uniqueHash: string | null;
+	responseUuid?: string;
 	messageId: string | null;
 	requestId: string | null;
 	dedupeSessionId: string | null;
@@ -1670,6 +1673,9 @@ function forEachDedupedUsageEntry<T extends DedupeMetadata>(
 ): void {
 	const deduped: T[] = [];
 	const exactBuckets = new Map<string, ExactBucketValue>();
+	const responses = new Map<string, number>();
+	const responseKey = (entry: T): string =>
+		JSON.stringify([entry.dedupeSessionId, entry.messageId, entry.responseUuid]);
 	const sidechainReplayBuckets = createReplayBucketMap();
 	const sidechainEntryReplayBuckets = createReplayBucketMap();
 	const merged = new Int32Array(entries.length);
@@ -1757,6 +1763,7 @@ function forEachDedupedUsageEntry<T extends DedupeMetadata>(
 		return kept;
 	};
 	const indexEntry = (entry: T, index: number): void => {
+		if (entry.responseUuid != null) responses.set(responseKey(entry), index);
 		const key = exactKey(entry);
 		if (key != null) {
 			addExactBucket(exactBuckets, key, index);
@@ -1787,7 +1794,12 @@ function forEachDedupedUsageEntry<T extends DedupeMetadata>(
 		const key = exactKey(entry);
 		let existingIndex: number | undefined;
 		if (entry.messageId != null && key != null) {
-			const exact = findExact(entry, key);
+			let exact = findExact(entry, key);
+			const response = entry.responseUuid == null ? undefined : responses.get(responseKey(entry));
+			if (response != null) {
+				const matched = resolve(response);
+				exact = exact == null || exact === matched ? matched : mergeSlots(exact, matched);
+			}
 			const replay = findReplay(entry);
 			if (!entry.isSidechain) {
 				existingIndex =
@@ -1855,6 +1867,7 @@ function forEachDedupedUsageEntry<T extends DedupeMetadata>(
 			if (key != null && entry.requestId == null) {
 				addExactBucket(exactBuckets, key, existingIndex);
 			}
+			if (entry.responseUuid != null) responses.set(responseKey(entry), existingIndex);
 			return;
 		}
 		const index = deduped.length;
@@ -1880,7 +1893,8 @@ function forEachDedupedUsageEntry<T extends DedupeMetadata>(
 				first.dedupeSessionId === entry.dedupeSessionId &&
 				first.isSidechain === entry.isSidechain &&
 				first.requestId === entry.requestId &&
-				(entry.requestId != null || first.uniqueHash === entry.uniqueHash)
+				(entry.requestId != null ||
+					(first.uniqueHash === entry.uniqueHash && first.responseUuid === entry.responseUuid))
 			) {
 				if (shouldReplaceDedupedEntry(entry, first)) deduped[slot] = entry;
 				continue;
@@ -1919,11 +1933,14 @@ function encodeDedupeFlags(entry: DedupeMetadata): number {
 		(entry.isSidechain ? 2 : 0) |
 		(entry.hasRecordedCost ? 4 : 0) |
 		(entry.hasCacheCreationSplit ? 8 : 0) |
-		((entry.speedRank & 3) << 4)
+		((entry.speedRank & 3) << 4) |
+		(entry.responseUuid == null ? 0 : RESPONSE_UUID)
 	);
 }
 
 const MISSING_PRICE = 1 << 6;
+// Only requestless responses have chain keys, so they can share the worker's request ID column.
+const RESPONSE_UUID = 1 << 7;
 
 function encodeDailyDataEntries(entries: DailyDataEntry[]): EncodedDailyDataEntries {
 	const count = entries.length;
@@ -1950,7 +1967,7 @@ function encodeDailyDataEntries(entries: DailyDataEntry[]): EncodedDailyDataEntr
 		strings[stringOffset + 1] = entry.model ?? null;
 		strings[stringOffset + 2] = entry.uniqueHash;
 		strings[stringOffset + 3] = entry.messageId;
-		strings[stringOffset + 4] = entry.requestId;
+		strings[stringOffset + 4] = entry.responseUuid ?? entry.requestId;
 		strings[stringOffset + 5] = entry.dedupeSessionId;
 	}
 
@@ -2051,7 +2068,8 @@ function forEachDailyDataEntry(
 			project,
 			uniqueHash: strings[stringOffset + 2] ?? null,
 			messageId: strings[stringOffset + 3] ?? null,
-			requestId: strings[stringOffset + 4] ?? null,
+			requestId: (flag & RESPONSE_UUID) === 0 ? (strings[stringOffset + 4] ?? null) : null,
+			responseUuid: (flag & RESPONSE_UUID) !== 0 ? strings[stringOffset + 4]! : undefined,
 			dedupeSessionId: strings[stringOffset + 5] ?? null,
 			tokenTotal: numbers[numberOffset + 5]!,
 			hasSpeed: (flag & 1) !== 0,
@@ -2098,7 +2116,7 @@ function encodeSessionDataEntries(entries: SessionDataEntry[]): EncodedSessionDa
 		strings[stringOffset + 2] = entry.uniqueHash;
 		strings[stringOffset + 3] = entry.version ?? null;
 		strings[stringOffset + 4] = entry.messageId;
-		strings[stringOffset + 5] = entry.requestId;
+		strings[stringOffset + 5] = entry.responseUuid ?? entry.requestId;
 		strings[stringOffset + 6] = entry.dedupeSessionId;
 	}
 
@@ -2155,7 +2173,8 @@ function forEachSessionDataEntry(
 			cacheReadTokens: numbers[numberOffset + 4]!,
 			uniqueHash: strings[stringOffset + 2] ?? null,
 			messageId: strings[stringOffset + 4] ?? null,
-			requestId: strings[stringOffset + 5] ?? null,
+			requestId: (flag & RESPONSE_UUID) === 0 ? (strings[stringOffset + 5] ?? null) : null,
+			responseUuid: (flag & RESPONSE_UUID) !== 0 ? strings[stringOffset + 5]! : undefined,
 			dedupeSessionId: strings[stringOffset + 6] ?? null,
 			tokenTotal: numbers[numberOffset + 5]!,
 			hasSpeed: (flag & 1) !== 0,
@@ -2202,7 +2221,7 @@ function encodeBlockFileResult(result: BlockFileResult): EncodedBlockFileResult 
 		strings[stringOffset + 1] = entry.uniqueHash;
 		strings[stringOffset + 2] = entry.entry.version ?? null;
 		strings[stringOffset + 3] = entry.messageId;
-		strings[stringOffset + 4] = entry.requestId;
+		strings[stringOffset + 4] = entry.responseUuid ?? entry.requestId;
 		strings[stringOffset + 5] = entry.dedupeSessionId;
 	}
 
@@ -2269,7 +2288,8 @@ function forEachBlockEntry(
 			},
 			uniqueHash: strings[stringOffset + 1] ?? null,
 			messageId: strings[stringOffset + 3] ?? null,
-			requestId: strings[stringOffset + 4] ?? null,
+			requestId: (flag & RESPONSE_UUID) === 0 ? (strings[stringOffset + 4] ?? null) : null,
+			responseUuid: (flag & RESPONSE_UUID) !== 0 ? strings[stringOffset + 4]! : undefined,
 			dedupeSessionId: strings[stringOffset + 5] ?? null,
 			tokenTotal: numbers[numberOffset + 6]!,
 			hasSpeed: (flag & 1) !== 0,
@@ -2399,18 +2419,45 @@ function isForkCopyRecord(record: ParsedUsageRecord, pathSessionId: string): boo
 	return forkedFromSessionId !== sessionId;
 }
 
-function visitUsageRecords(
+function isResponseRow(line: string): boolean {
+	return line.includes(USAGE_LINE_MARKER) || line.includes('"parentUuid"');
+}
+
+async function collectUsageRecords<T>(
 	file: string,
 	pathSessionId: string | undefined,
-	visit: (record: ParsedUsageRecord) => void,
-): Promise<void> {
-	return processJSONLValues(file, USAGE_LINE_MARKER, (value) => {
-		const parsed = parseUsageValue(value);
-		if (parsed == null || (pathSessionId != null && isForkCopyRecord(parsed.parent, pathSessionId)))
-			return;
-		visit(parsed.parent);
-		for (const advisor of parsed.advisors) visit(advisor);
-	});
+	project: (record: ParsedUsageRecord) => T,
+): Promise<T[]> {
+	const entries: T[] = [];
+	// Requestless blocks usually follow their parent directly. Only an unresolved
+	// repeat needs a second pass over potentially large tool results and attachments.
+	for (const includeLinks of [false, true]) {
+		let chains: ResponseChains | undefined;
+		const marker = includeLinks ? isResponseRow : USAGE_LINE_MARKER;
+		await processJSONLValues(file, marker, (value) => {
+			if (chains?.needsLinks) return;
+			const parsed = parseUsageValue(value);
+			if (parsed == null) {
+				chains?.link(value);
+				return;
+			}
+			if (pathSessionId != null) {
+				if (isForkCopyRecord(parsed.parent, pathSessionId)) return;
+				if (parsed.parent.data.requestId == null && parsed.parent.data.message.id != null) {
+					chains ??= new ResponseChains(pathSessionId, includeLinks);
+					parsed.parent.meta.responseUuid = chains.block(value, parsed.parent.data);
+				}
+			}
+			entries.push(project(parsed.parent));
+			for (const advisor of parsed.advisors) {
+				advisor.meta.responseUuid = parsed.parent.meta.responseUuid;
+				entries.push(project(advisor));
+			}
+		});
+		if (!chains?.needsLinks) break;
+		entries.length = 0;
+	}
+	return entries;
 }
 
 function usageIdentity(record: ParsedUsageRecord, pathSessionId: string): DedupeMetadata {
@@ -2427,6 +2474,7 @@ function usageIdentity(record: ParsedUsageRecord, pathSessionId: string): Dedupe
 				: `${messageId}\0${dedupeSessionId ?? ''}\0${data.timestamp}`;
 	return {
 		uniqueHash,
+		responseUuid: meta.responseUuid,
 		messageId,
 		requestId: data.requestId ?? null,
 		dedupeSessionId: dedupeSessionId ?? null,
@@ -2446,13 +2494,12 @@ async function collectDailyEntriesFromFile(
 ): Promise<DailyDataEntry[]> {
 	const project = extractProjectFromPath(file);
 	const pathSessionId = extractSessionIdFromPath(file);
-	const entries: DailyDataEntry[] = [];
 
-	await visitUsageRecords(file, pathSessionId, (record) => {
+	return collectUsageRecords<DailyDataEntry>(file, pathSessionId, (record) => {
 		const { data, meta } = record;
 		const usage = data.message.usage;
 		const speed = usage.speed;
-		entries.push({
+		return {
 			...usageIdentity(record, pathSessionId),
 			date: formatUsageDate(data.timestamp),
 			cost: calculateCost(data),
@@ -2463,10 +2510,8 @@ async function collectDailyEntriesFromFile(
 			cacheReadTokens: usage.cache_read_input_tokens ?? 0,
 			model: formatUsageModelName(data.message.model, speed),
 			project,
-		});
+		};
 	});
-
-	return entries;
 }
 
 async function collectSessionEntriesFromFile(
@@ -2478,11 +2523,10 @@ async function collectSessionEntriesFromFile(
 	const pathSessionId = extractSessionIdFromParts(
 		relativePath.split(path.sep).filter((part) => part !== ''),
 	);
-	const entries: SessionDataEntry[] = [];
 	let cachedEntrySessionId: SessionId | undefined;
 	let cachedResolved: { sessionKey: string; sessionId: string; projectPath: string } | undefined;
 
-	await visitUsageRecords(file, pathSessionId, (record) => {
+	return collectUsageRecords<SessionDataEntry>(file, pathSessionId, (record) => {
 		const { data, meta } = record;
 		const usage = data.message.usage;
 		const speed = usage.speed;
@@ -2497,7 +2541,7 @@ async function collectSessionEntriesFromFile(
 			cachedResolved = resolved;
 			cachedEntrySessionId = data.sessionId;
 		}
-		entries.push({
+		return {
 			...usageIdentity(record, pathSessionId),
 			sessionKey: resolved.sessionKey,
 			sessionId: resolved.sessionId,
@@ -2511,27 +2555,22 @@ async function collectSessionEntriesFromFile(
 			cacheCreation1hTokens: meta.cacheCreation1hTokens,
 			cacheReadTokens: usage.cache_read_input_tokens ?? 0,
 			version: data.version,
-		});
+		};
 	});
-
-	return entries;
 }
 
 async function collectBlockFileResult(
 	file: string,
 	calculateCost: CostCalculator,
 ): Promise<BlockFileResult> {
-	let timestampMs: number | null = null;
 	const pathSessionId = extractSessionIdFromPath(file);
-	const entries: BlockEntryResult[] = [];
 
-	await visitUsageRecords(file, pathSessionId, (record) => {
+	const entries = await collectUsageRecords<BlockEntryResult>(file, pathSessionId, (record) => {
 		const { data } = record;
 		const parsedTimestampMs = Date.parse(data.timestamp);
-		if (timestampMs == null || parsedTimestampMs < timestampMs) timestampMs = parsedTimestampMs;
 		const usage = data.message.usage;
 		const speed = usage.speed;
-		entries.push({
+		return {
 			...usageIdentity(record, pathSessionId),
 			entry: {
 				timestamp: new Date(parsedTimestampMs),
@@ -2547,9 +2586,14 @@ async function collectBlockFileResult(
 				version: data.version,
 				usageLimitResetTime: getUsageLimitResetTime(data) ?? undefined,
 			},
-		});
+		};
 	});
 
+	let timestampMs: number | null = null;
+	for (const { entry } of entries) {
+		const ms = entry.timestampMs ?? entry.timestamp.getTime();
+		if (timestampMs == null || ms < timestampMs) timestampMs = ms;
+	}
 	return {
 		file,
 		timestampMs,
@@ -2847,13 +2891,10 @@ export async function loadSessionUsageById(
 	using fetcher = mode === 'display' ? null : new PricingFetcher(options?.offline);
 	const calculateCost = await createCostCalculator(mode, fetcher);
 
-	const entries: UsageData[] = [];
 	let totalCost = 0;
-
-	await visitUsageRecords(file, undefined, (record) => {
-		const data = record.data;
+	const entries = await collectUsageRecords(file, undefined, ({ data }) => {
 		totalCost += calculateCost(data) ?? 0;
-		entries.push(data);
+		return data;
 	});
 
 	return { totalCost, entries };

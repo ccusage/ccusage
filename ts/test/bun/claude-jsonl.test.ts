@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { utimes } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createFixture } from 'fs-fixture';
-import { loadDailyUsageData, loadSessionData } from '../../src/adapter/claude/data-loader.ts';
+import {
+	loadDailyUsageData,
+	loadSessionBlockData,
+	loadSessionData,
+} from '../../src/adapter/claude/data-loader.ts';
 import { identifySessionBlocks } from '../../src/session-blocks.ts';
 
 const timestamp = '2026-06-11T01:00:00.000Z';
@@ -167,6 +171,131 @@ void test('Claude keeps replay links across repeated requests and session change
 		if (previous == null) delete process.env.CCUSAGE_JSONL_WORKER_THREADS;
 		else process.env.CCUSAGE_JSONL_WORKER_THREADS = previous;
 	}
+});
+
+void test('Claude joins response blocks across their own tool results and stops at a new prompt', async () => {
+	const block = (uuid: string, parentUuid: string | null, second: number, output: number) =>
+		JSON.stringify({
+			type: 'assistant',
+			sessionId: 's',
+			uuid,
+			parentUuid,
+			timestamp: `2026-06-11T01:00:0${second}.000Z`,
+			message: {
+				...message,
+				usage: { input_tokens: 12, output_tokens: output },
+				content: [{ type: 'tool_use', id: uuid }],
+			},
+		});
+	const reply = (uuid: string, parentUuid: string, content: unknown) =>
+		JSON.stringify({ type: 'user', sessionId: 's', uuid, parentUuid, message: { content } });
+	const rows = [
+		block('a', null, 1, 1),
+		'{"parentUuid":"a","type":"system","uuid":',
+		reply('b', 'a', [{ type: 'tool_result', tool_use_id: 'a', content: 'あ'.repeat(90_000) }]),
+		block('c', 'b', 2, 3),
+		reply('d', 'c', 'another prompt'),
+		block('e', 'd', 3, 2),
+		reply('f', 'e', [{ type: 'tool_result', tool_use_id: 'a' }]),
+		block('g', 'f', 4, 4),
+	];
+	const files = Object.fromEntries(
+		Array.from({ length: 8 }, (_, i) => [`empty-${i}.jsonl`, '{}\n']),
+	);
+	await using fixture = await createFixture({
+		projects: { p: { ...files, 's.jsonl': rows.join('\n') } },
+	});
+	for (const singleThread of [true, false]) {
+		const config = { ...options, claudePath: fixture.path, singleThread };
+		for (const report of [await loadDailyUsageData(config), await loadSessionData(config)]) {
+			assert.deepEqual(
+				report.map((row) => [row.inputTokens, row.outputTokens]),
+				[[36, 9]],
+			);
+		}
+		const [block] = await loadSessionBlockData(config);
+		assert.equal(block?.tokenCounts.inputTokens, 36);
+		assert.equal(block?.tokenCounts.outputTokens, 9);
+	}
+});
+
+void test('Claude deduplicates each advisor separately from its requestless parent', async () => {
+	const block = (uuid: string, parentUuid: string | null, second: number) =>
+		JSON.stringify({
+			type: 'assistant',
+			sessionId: 's',
+			uuid,
+			parentUuid,
+			timestamp: `2026-06-11T01:00:0${second}.000Z`,
+			message: {
+				...message,
+				usage: {
+					input_tokens: 100,
+					output_tokens: second * 2 - 1,
+					iterations: [
+						{
+							type: 'advisor_message',
+							model: 'claude-opus-4-5',
+							input_tokens: 10,
+							output_tokens: second * 2,
+						},
+					],
+				},
+			},
+		});
+	const files = Object.fromEntries(
+		Array.from({ length: 8 }, (_, i) => [`empty-${i}.jsonl`, '{}\n']),
+	);
+	const lines = [block('a', null, 1), block('b', 'a', 2)];
+	await using fixture = await createFixture({
+		projects: { p: { ...files, 's.jsonl': lines.join('\n') } },
+	});
+	for (const singleThread of [true, false]) {
+		const config = { ...options, claudePath: fixture.path, singleThread };
+		const [daily] = await loadDailyUsageData(config);
+		const [session] = await loadSessionData(config);
+		const [block] = await loadSessionBlockData(config);
+		for (const usage of [daily, session, block?.tokenCounts]) {
+			assert.equal(usage?.inputTokens, 110);
+			assert.equal(usage?.outputTokens, 7);
+		}
+	}
+});
+
+void test('Claude joins overlapping timestamp and response matches only in their own session', async () => {
+	const row = (sessionId: string, uuid: string, parentUuid: string | null, second: number) =>
+		JSON.stringify({
+			type: 'assistant',
+			uuid,
+			parentUuid,
+			sessionId,
+			timestamp: `2026-06-${sessionId === 'first' ? 11 : 12}T01:00:0${second}.000Z`,
+			message,
+		});
+	const lines = [
+		row('first', 'a', null, 1),
+		row('first', 'b', null, 2),
+		row('first', 'c', 'a', 2),
+		row('first', 'd', 'b', 3),
+		row('second', 'a', null, 4),
+		row('second', 'e', 'd', 5),
+	];
+	await using fixture = await createFixture({
+		projects: { p: { 's.jsonl': lines.join('\n') } },
+	});
+	const config = { ...options, claudePath: fixture.path };
+	const daily = await loadDailyUsageData({ ...config, order: 'asc' });
+	assert.deepEqual(
+		daily.map((row) => [row.date, row.inputTokens]),
+		[
+			['2026-06-11', usage.input_tokens],
+			['2026-06-12', usage.input_tokens * 2],
+		],
+	);
+	assert.deepEqual(
+		(await loadSessionData(config)).map((row) => [row.sessionId, row.inputTokens]),
+		[['s', usage.input_tokens * 3]],
+	);
 });
 
 void test('Claude worker batches retain missing prices and replay order after a since probe', async () => {
