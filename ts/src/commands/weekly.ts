@@ -63,24 +63,9 @@ export const weeklyCommand = define({
 		logger.level = originalLoggerLevel;
 		const weeklyData = weeklyDataResult.value;
 
-		if (weeklyData.length === 0) {
-			if (useJson) {
-				const emptyOutput = {
-					weekly: [],
-					totals: {
-						inputTokens: 0,
-						outputTokens: 0,
-						cacheCreationTokens: 0,
-						cacheReadTokens: 0,
-						totalTokens: 0,
-						totalCost: 0,
-					},
-				};
-				await writeStdoutLine(JSON.stringify(emptyOutput, null, 2));
-			} else {
-				logger.warn('No Claude usage data found.');
-			}
-			process.exit(0);
+		if (!useJson && weeklyData.length === 0) {
+			logger.warn('No Claude usage data found.');
+			return;
 		}
 
 		// Calculate totals

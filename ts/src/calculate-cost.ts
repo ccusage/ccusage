@@ -8,12 +8,9 @@
  * @module calculate-cost
  */
 
-import type {
-	DailyUsage,
-	MonthlyUsage,
-	SessionUsage,
-	WeeklyUsage,
-} from './adapter/claude/data-loader.ts';
+import type { DailyUsage, SessionUsage } from './adapter/claude/data-loader.ts';
+import type { AgentModelBreakdown, AgentUsageRow } from './adapter/types.ts';
+import { compareStrings } from '@ccusage/internal/sort';
 import type { AggregatedTokenCounts } from './token-utils.ts';
 import { getTotalTokens } from './token-utils.ts';
 import {
@@ -45,30 +42,56 @@ type TotalsObject = TokenTotals & {
 	totalTokens: number;
 };
 
-/**
- * Calculates total token usage and cost across multiple usage data entries
- * @param data - Array of daily, monthly, or session usage data
- * @returns Aggregated token totals and cost
- */
-export function calculateTotals(
-	data: Array<DailyUsage | MonthlyUsage | WeeklyUsage | SessionUsage>,
-): TokenTotals {
-	return data.reduce(
-		(acc, item) => ({
-			inputTokens: acc.inputTokens + item.inputTokens,
-			outputTokens: acc.outputTokens + item.outputTokens,
-			cacheCreationTokens: acc.cacheCreationTokens + item.cacheCreationTokens,
-			cacheReadTokens: acc.cacheReadTokens + item.cacheReadTokens,
-			totalCost: acc.totalCost + item.totalCost,
-		}),
-		{
-			inputTokens: 0,
-			outputTokens: 0,
-			cacheCreationTokens: 0,
-			cacheReadTokens: 0,
-			totalCost: 0,
-		},
-	);
+type SummaryRow = TokenTotals & {
+	modelBreakdowns?: readonly AgentModelBreakdown[];
+};
+
+type PricingSummary = {
+	unpricedModels?: string[];
+	estimatedModels?: string[];
+};
+
+export function calculateTotals(data: readonly SummaryRow[]): TokenTotals & PricingSummary {
+	const totals: TokenTotals & PricingSummary = {
+		inputTokens: 0,
+		outputTokens: 0,
+		cacheCreationTokens: 0,
+		cacheReadTokens: 0,
+		totalCost: 0,
+	};
+	const unpriced = new Set<string>();
+	const estimated = new Set<string>();
+	for (const item of data) {
+		totals.inputTokens += item.inputTokens;
+		totals.outputTokens += item.outputTokens;
+		totals.cacheCreationTokens += item.cacheCreationTokens;
+		totals.cacheReadTokens += item.cacheReadTokens;
+		totals.totalCost += item.totalCost;
+		for (const model of item.modelBreakdowns ?? []) {
+			if (model.missingPricing) unpriced.add(model.modelName);
+			if (model.estimatedPricing) estimated.add(model.modelName);
+		}
+	}
+	if (unpriced.size > 0) totals.unpricedModels = [...unpriced].sort(compareStrings);
+	if (estimated.size > 0) totals.estimatedModels = [...estimated].sort(compareStrings);
+	return totals;
+}
+
+export function calculateReportTotals(
+	rows: readonly AgentUsageRow[],
+	includeCredits = false,
+): TotalsObject & PricingSummary & { credits?: number } {
+	const { totalCost, ...counts } = calculateTotals(rows);
+	let totalTokens = 0;
+	let credits: number | undefined;
+	for (const row of rows) {
+		// Some providers report extra tokens that have no input or output breakdown.
+		totalTokens += row.totalTokens;
+		if (includeCredits && typeof row.metadata?.credits === 'number') {
+			credits = (credits ?? 0) + row.metadata.credits;
+		}
+	}
+	return { ...counts, totalTokens, ...(credits == null ? {} : { credits }), totalCost };
 }
 
 // Re-export getTotalTokens from shared utilities for backward compatibility
@@ -79,7 +102,9 @@ export { getTotalTokens };
  * @param totals - Token totals with cost information
  * @returns Complete totals object including total token sum
  */
-export function createTotalsObject(totals: TokenTotals): TotalsObject {
+export function createTotalsObject(
+	totals: TokenTotals & PricingSummary,
+): TotalsObject & PricingSummary {
 	return {
 		...totals,
 		totalTokens: getTotalTokens(totals),
@@ -200,6 +225,30 @@ if (import.meta.vitest != null) {
 				totalTokens: 185,
 				totalCost: 0.01,
 			});
+		});
+
+		it('reports unpriced models once in sorted order for the whole period', () => {
+			const breakdown = (modelName: string, missingPricing: boolean) => ({
+				modelName,
+				missingPricing,
+				inputTokens: 1,
+				outputTokens: 0,
+				cacheCreationTokens: 0,
+				cacheReadTokens: 0,
+				cost: 0,
+			});
+			const row = {
+				inputTokens: 2,
+				outputTokens: 0,
+				cacheCreationTokens: 0,
+				cacheReadTokens: 0,
+				totalCost: 0,
+			};
+			const totals = calculateTotals([
+				{ ...row, modelBreakdowns: [breakdown('z', true), breakdown('m', false)] },
+				{ ...row, modelBreakdowns: [breakdown('a', true), breakdown('z', true)] },
+			]);
+			expect(totals.unpricedModels).toEqual(['a', 'z']);
 		});
 
 		it('calculateTotals should handle empty array', () => {

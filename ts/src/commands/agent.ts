@@ -26,21 +26,14 @@ import { Result } from '@praha/byethrow';
 import { define } from 'gunshi';
 import { loadAgentRows } from '../adapter/index.ts';
 import { agentLabels } from '../adapter/types.ts';
+import { calculateReportTotals } from '../calculate-cost.ts';
 import { formatDateCompact } from '../date-utils.ts';
 import { logger, writeStdoutLine } from '../logger.ts';
 import { startOfWeekArg } from '../shared-args.ts';
 import { createUsageLoadProgress, shouldShowUsageLoadProgress } from './loading-progress.ts';
 import { CostModes } from '../types.ts';
 
-type AgentTotals = {
-	inputTokens: number;
-	outputTokens: number;
-	cacheCreationTokens: number;
-	cacheReadTokens: number;
-	totalTokens: number;
-	totalCost: number;
-	credits?: number;
-};
+type AgentTotals = ReturnType<typeof calculateReportTotals>;
 
 type AgentJsonRow = {
 	date?: string;
@@ -146,47 +139,7 @@ function getCredits(row: AgentUsageRow): number | undefined {
 }
 
 export function calculateAgentTotals(agent: AgentId, rows: AgentUsageRow[]): AgentTotals {
-	const totals = rows.reduce(
-		(total, row) => {
-			total.inputTokens += row.inputTokens;
-			total.outputTokens += row.outputTokens;
-			total.cacheCreationTokens += row.cacheCreationTokens;
-			total.cacheReadTokens += row.cacheReadTokens;
-			total.totalTokens += row.totalTokens;
-			total.totalCost += row.totalCost;
-			if (agent === 'amp') {
-				total.credits = (total.credits ?? 0) + (getCredits(row) ?? 0);
-			}
-			return total;
-		},
-		{
-			inputTokens: 0,
-			outputTokens: 0,
-			cacheCreationTokens: 0,
-			cacheReadTokens: 0,
-			totalTokens: 0,
-			credits: agent === 'amp' ? 0 : undefined,
-			totalCost: 0,
-		} satisfies AgentTotals,
-	);
-	return agent === 'amp'
-		? {
-				inputTokens: totals.inputTokens,
-				outputTokens: totals.outputTokens,
-				cacheCreationTokens: totals.cacheCreationTokens,
-				cacheReadTokens: totals.cacheReadTokens,
-				totalTokens: totals.totalTokens,
-				credits: totals.credits ?? 0,
-				totalCost: totals.totalCost,
-			}
-		: {
-				inputTokens: totals.inputTokens,
-				outputTokens: totals.outputTokens,
-				cacheCreationTokens: totals.cacheCreationTokens,
-				cacheReadTokens: totals.cacheReadTokens,
-				totalTokens: totals.totalTokens,
-				totalCost: totals.totalCost,
-			};
+	return calculateReportTotals(rows, agent === 'amp');
 }
 
 export function toAgentJsonPayload(
@@ -197,31 +150,19 @@ export function toAgentJsonPayload(
 	const periodKey = getPeriodKey(kind);
 	return {
 		[getJsonKey(kind)]: rows.map<AgentJsonRow>((row) => {
-			const baseRow = {
+			const credits = agent === 'amp' ? getCredits(row) : undefined;
+			const jsonRow: AgentJsonRow = {
+				[periodKey]: row.period,
 				inputTokens: row.inputTokens,
 				outputTokens: row.outputTokens,
 				cacheCreationTokens: row.cacheCreationTokens,
 				cacheReadTokens: row.cacheReadTokens,
 				totalTokens: row.totalTokens,
+				...(credits == null ? {} : { credits }),
+				totalCost: row.totalCost,
+				modelsUsed: row.modelsUsed,
+				modelBreakdowns: row.modelBreakdowns ?? [],
 			};
-			const credits = getCredits(row);
-			const jsonRow: AgentJsonRow =
-				agent === 'amp'
-					? {
-							[periodKey]: row.period,
-							...baseRow,
-							credits: credits ?? 0,
-							totalCost: row.totalCost,
-							modelsUsed: row.modelsUsed,
-							modelBreakdowns: row.modelBreakdowns ?? [],
-						}
-					: {
-							[periodKey]: row.period,
-							...baseRow,
-							totalCost: row.totalCost,
-							modelsUsed: row.modelsUsed,
-							modelBreakdowns: row.modelBreakdowns ?? [],
-						};
 			if (kind === 'session') {
 				if (agent !== 'opencode' && row.metadata?.lastActivity != null) {
 					jsonRow.lastActivity = row.metadata.lastActivity;
@@ -235,7 +176,7 @@ export function toAgentJsonPayload(
 			}
 			return jsonRow;
 		}),
-		totals: rows.length === 0 ? null : calculateAgentTotals(agent, rows),
+		totals: calculateAgentTotals(agent, rows),
 	};
 }
 
@@ -401,12 +342,8 @@ async function runAgentReport(
 	logger.level = originalLoggerLevel;
 	const rows = rowsResult.value;
 
-	if (rows.length === 0) {
-		await writeStdoutLine(
-			options.json === true
-				? JSON.stringify(toAgentJsonPayload(agent, kind, []))
-				: getNoDataMessage(agent),
-		);
+	if (!options.json && rows.length === 0) {
+		await writeStdoutLine(getNoDataMessage(agent));
 		return;
 	}
 
@@ -504,6 +441,26 @@ if (import.meta.vitest != null) {
 					totalTokens: 100,
 					totalCost: 1.25,
 				},
+			});
+		});
+
+		it('keeps an empty report numeric and distinguishes missing credits from zero', () => {
+			const zeros = {
+				inputTokens: 0,
+				outputTokens: 0,
+				cacheCreationTokens: 0,
+				cacheReadTokens: 0,
+				totalTokens: 0,
+				totalCost: 0,
+			};
+			expect(toAgentJsonPayload('amp', 'daily', [])).toStrictEqual({ daily: [], totals: zeros });
+			const row = { ...zeros, agent: 'amp' as const, period: '2026-06-12', modelsUsed: [] };
+			const report = toAgentJsonPayload('amp', 'daily', [row]);
+			expect(report.totals).not.toHaveProperty('credits');
+			expect(report.daily).not.toHaveProperty('0.credits');
+			expect(calculateAgentTotals('amp', [{ ...row, metadata: { credits: 0 } }])).toStrictEqual({
+				...zeros,
+				credits: 0,
 			});
 		});
 

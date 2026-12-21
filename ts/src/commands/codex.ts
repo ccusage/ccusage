@@ -180,12 +180,8 @@ async function runCodexReport(kind: CodexCommandKind, options: AdapterOptions): 
 	const rows = rowsResult.value;
 
 	const rowsKey = getRowsKey(kind);
-	if (rows.length === 0) {
-		await writeStdoutLine(
-			options.json === true
-				? JSON.stringify({ [rowsKey]: [], totals: null })
-				: 'No Codex usage data found.',
-		);
+	if (!options.json && rows.length === 0) {
+		await writeStdoutLine('No Codex usage data found.');
 		return;
 	}
 

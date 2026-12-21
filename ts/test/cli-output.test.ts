@@ -494,6 +494,32 @@ describe('ccusage output snapshots', () => {
 
 describe('ccusage all-agent CLI', () => {
 	it.each([
+		['claude', 'daily', 'daily'],
+		['claude', 'session', 'sessions'],
+		['codex', 'monthly', 'monthly'],
+		['pi', 'daily', 'daily'],
+		['amp', 'session', 'sessions'],
+	])('keeps zero totals with no matching rows for %s %s', async (agent, command, key) => {
+		await using fixture = await createFixture(createAgentFixtureTree());
+		const result = runCcusage(
+			[agent, command, '--since', '20990101', '--offline', '--json'],
+			await createAgentCliEnv(fixture.path),
+		);
+		expect(result.status).toBe(0);
+		expect(JSON.parse(getStdout(result))).toEqual({
+			[key]: [],
+			totals: {
+				inputTokens: 0,
+				outputTokens: 0,
+				cacheCreationTokens: 0,
+				cacheReadTokens: 0,
+				totalTokens: 0,
+				...(agent === 'codex' ? { reasoningOutputTokens: 0, costUSD: 0 } : { totalCost: 0 }),
+			},
+		});
+	});
+
+	it.each([
 		{ command: 'claude weekly', expected: { week: '2025-12-28', totalTokens: 180 } },
 		{ command: 'opencode weekly', expected: { week: '2025-12-29', totalTokens: 180 } },
 		{ command: 'opencode weekly -w friday', expected: { week: '2025-12-26', totalTokens: 180 } },

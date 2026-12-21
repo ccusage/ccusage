@@ -23,6 +23,7 @@ import { aggregateRowsByPeriod, detectAllAgents, loadAgentRows } from '../adapte
 import { createEmptyRow, getRowAgents } from '../adapter/shared.ts';
 import { agentIds, agentLabels } from '../adapter/types.ts';
 import { loadConfig, mergeConfigWithArgs } from '../config-loader-tokens.ts';
+import { calculateReportTotals } from '../calculate-cost.ts';
 import { createWeekFormatter, formatDateCompact } from '../date-utils.ts';
 import { logger, writeStdoutLine } from '../logger.ts';
 import { sharedArgs, startOfWeekArg } from '../shared-args.ts';
@@ -153,29 +154,6 @@ async function loadAllRows(
 	return await loadAllRowsWithContext(kind, options, { pricingFetcher, progress }, agents);
 }
 
-function calculateTotals(rows: AllRow[]): Omit<AllRow, 'period' | 'agent' | 'modelsUsed'> {
-	return rows.reduce(
-		(total, row) => {
-			total.inputTokens += row.inputTokens;
-			total.outputTokens += row.outputTokens;
-			total.cacheCreationTokens += row.cacheCreationTokens;
-			total.cacheReadTokens += row.cacheReadTokens;
-			total.totalTokens += row.totalTokens;
-			total.totalCost += row.totalCost;
-			return total;
-		},
-		{
-			inputTokens: 0,
-			outputTokens: 0,
-			cacheCreationTokens: 0,
-			cacheReadTokens: 0,
-			totalTokens: 0,
-			totalCost: 0,
-			metadata: undefined,
-		},
-	);
-}
-
 function formatDetectedAgentLabels(rows: AllRow[]): string {
 	const detectedAgents = Array.from(new Set(rows.flatMap((row) => getRowAgents(row)))).sort(
 		compareStrings,
@@ -235,7 +213,7 @@ async function runAllReport(kind: ReportKind, options: AllOptions): Promise<void
 	logger.level = originalLoggerLevel;
 	const rows = rowsResult.value;
 
-	const totals = calculateTotals(rows);
+	const totals = calculateReportTotals(rows);
 	if (options.json === true) {
 		await writeStdoutLine(
 			JSON.stringify(

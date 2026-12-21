@@ -95,13 +95,9 @@ export const sessionCommand = define({
 		logger.level = originalLoggerLevel;
 		const sessionData = sessionDataResult.value;
 
-		if (sessionData.length === 0) {
-			if (useJson) {
-				await writeStdoutLine(JSON.stringify([]));
-			} else {
-				logger.warn('No Claude usage data found.');
-			}
-			process.exit(0);
+		if (!useJson && sessionData.length === 0) {
+			logger.warn('No Claude usage data found.');
+			return;
 		}
 
 		// Calculate totals
