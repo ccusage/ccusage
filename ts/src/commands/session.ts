@@ -11,7 +11,7 @@ import { Result } from '@praha/byethrow';
 import { define } from 'gunshi';
 import { loadSessionData } from '../adapter/claude/data-loader.ts';
 import { calculateTotals, createTotalsObject, getTotalTokens } from '../calculate-cost.ts';
-import { loadConfig, mergeConfigWithArgs } from '../config-loader-tokens.ts';
+import { resolveClaudeOptions } from '../config-loader-tokens.ts';
 import { formatDateCompact } from '../date-utils.ts';
 import { detectMismatches, printMismatchReport } from '../debug.ts';
 import { logger, writeStdoutLine } from '../logger.ts';
@@ -36,9 +36,7 @@ export const sessionCommand = define({
 	},
 	toKebab: true,
 	async run(ctx): Promise<void> {
-		// Load configuration and merge with CLI arguments
-		const config = loadConfig(ctx.values.config, ctx.values.debug);
-		const mergedOptions: typeof ctx.values = mergeConfigWithArgs(ctx, config, ctx.values.debug);
+		const mergedOptions = resolveClaudeOptions(ctx);
 
 		const useJson = mergedOptions.json;
 		const originalLoggerLevel = logger.level;
@@ -138,8 +136,8 @@ export const sessionCommand = define({
 			const tableConfig: UsageReportConfig = {
 				firstColumnName: 'Session',
 				includeLastActivity: true,
-				dateFormatter: (dateStr: string) => formatDateCompact(dateStr, ctx.values.timezone),
-				forceCompact: ctx.values.compact,
+				dateFormatter: (dateStr: string) => formatDateCompact(dateStr, mergedOptions.timezone),
+				forceCompact: mergedOptions.compact,
 			};
 			const table = createUsageReportTable(tableConfig);
 
@@ -166,7 +164,7 @@ export const sessionCommand = define({
 				table.push(row);
 
 				// Add model breakdown rows if flag is set
-				if (ctx.values.breakdown) {
+				if (mergedOptions.breakdown) {
 					// Session has 1 extra column before data and 1 trailing column
 					pushBreakdownRows(table, data.modelBreakdowns, 1, 1);
 				}

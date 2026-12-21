@@ -4,50 +4,23 @@ import process from 'node:process';
 import { toArray } from '@antfu/utils';
 import { Result } from '@praha/byethrow';
 import { getClaudePaths } from './adapter/claude/data-loader.ts';
+import { agentIds } from './adapter/types.ts';
 import { CONFIG_FILE_NAME } from './consts.ts';
 import { logger } from './logger.ts';
 
-/**
- * Minimal command context interface for config merging
- * Contains only the properties we need from Gunshi's CommandContext
- */
 export type ConfigMergeContext<T extends Record<string, unknown>> = {
-	/** Command values from CLI */
 	values: T;
-	/** Command tokens from CLI */
-	tokens: unknown[];
-	/** Command name being executed */
+	explicit: Readonly<Record<string, boolean>>;
 	name?: string;
 };
 
-/**
- * Extract explicitly provided arguments from gunshi tokens
- * @param tokens - Command tokens from ctx.tokens
- * @returns Object with keys as argument names and values as boolean (true if explicitly provided)
- */
-function extractExplicitArgs(tokens: unknown[]): Record<string, boolean> {
-	const explicit: Record<string, boolean> = {};
-
-	for (const token of tokens) {
-		if (typeof token === 'object' && token !== null) {
-			const t = token as { kind?: string; name?: string };
-			if (t.kind === 'option' && typeof t.name === 'string') {
-				explicit[t.name] = true;
-			}
-		}
-	}
-
-	return explicit;
-}
-
-const AGENT_CONFIG_KEYS = ['claude', 'codex', 'opencode', 'amp', 'pi'] as const;
 const UNSAFE_CONFIG_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isSafeConfigOptionKey(key: string): boolean {
 	return !UNSAFE_CONFIG_OPTION_KEYS.has(key);
 }
 
-type AgentConfigKey = (typeof AGENT_CONFIG_KEYS)[number];
+type AgentConfigKey = (typeof agentIds)[number];
 
 export type AgentConfigData = {
 	defaults?: Record<string, any>;
@@ -59,13 +32,8 @@ export type ConfigData = {
 	$schema?: string;
 	defaults?: Record<string, any>;
 	commands?: Record<string, Record<string, any>>;
-	claude?: AgentConfigData;
-	codex?: AgentConfigData;
-	opencode?: AgentConfigData;
-	amp?: AgentConfigData;
-	pi?: AgentConfigData;
 	source?: string;
-};
+} & Partial<Record<AgentConfigKey, AgentConfigData>>;
 
 /**
  * Get configuration file search paths in priority order (highest to lowest)
@@ -84,7 +52,7 @@ function getConfigSearchPaths(): string[] {
  * Basic JSON validation - just check if it can be parsed and has expected structure
  */
 function validateConfigJson(data: unknown): data is ConfigData {
-	if (typeof data !== 'object' || data === null) {
+	if (typeof data !== 'object' || data === null || Array.isArray(data)) {
 		return false;
 	}
 
@@ -118,7 +86,7 @@ function validateConfigJson(data: unknown): data is ConfigData {
 		return false;
 	}
 
-	for (const agent of AGENT_CONFIG_KEYS) {
+	for (const agent of agentIds) {
 		if (!validateAgentConfigJson(config[agent])) {
 			return false;
 		}
@@ -165,7 +133,7 @@ function parseCommandName(commandName: string | undefined): {
 	if (commandName == null) {
 		return {};
 	}
-	for (const agent of AGENT_CONFIG_KEYS) {
+	for (const agent of agentIds) {
 		const colonPrefix = `${agent}:`;
 		const spacePrefix = `${agent} `;
 		if (commandName.startsWith(colonPrefix)) {
@@ -291,6 +259,18 @@ export function loadConfig(configPath?: string, debug = false): ConfigData | und
 	return undefined;
 }
 
+export function resolveClaudeOptions<
+	T extends Record<string, unknown> & { config?: string; debug?: boolean },
+>(ctx: ConfigMergeContext<T>): T {
+	const report = ctx.name == null || ctx.name === 'claude' ? 'daily' : ctx.name;
+	const config = loadConfig(ctx.values.config, ctx.values.debug);
+	return mergeConfigWithArgs(
+		{ values: ctx.values, explicit: ctx.explicit, name: `claude ${report}` },
+		config,
+		ctx.values.debug,
+	);
+}
+
 /**
  * Merges configuration with CLI arguments
  * Priority order (highest to lowest):
@@ -299,7 +279,7 @@ export function loadConfig(configPath?: string, debug = false): ConfigData | und
  * 3. Default config
  * 4. Gunshi defaults
  *
- * @param ctx - Command context with values, tokens, and name
+ * @param ctx - Command values, explicit option names and report name
  * @param config - Loaded configuration data
  * @param debug - Whether to enable debug logging
  * @returns Merged arguments object
@@ -319,7 +299,6 @@ export function mergeConfigWithArgs<T extends Record<string, unknown>>(
 		return ctx.values;
 	}
 
-	// Start with an empty base
 	const merged = Object.create(null) as T;
 	const commandName = ctx.name;
 	const parsedCommand = parseCommandName(commandName);
@@ -339,15 +318,15 @@ export function mergeConfigWithArgs<T extends Record<string, unknown>>(
 		}
 	};
 
-	// 1. Apply defaults from config (lowest priority)
 	applyOptions(config.defaults, 'defaults');
 
-	// 2. Apply command-specific config
-	if (parsedCommand.raw != null) {
-		applyOptions(config.commands?.[parsedCommand.raw], 'command config');
+	if (parsedCommand.report != null) {
+		applyOptions(config.commands?.[parsedCommand.report], 'command config');
 	}
 	if (parsedCommand.agent != null && parsedCommand.report != null) {
-		applyOptions(config.commands?.[parsedCommand.report], 'command config');
+		if (parsedCommand.raw != null) {
+			applyOptions(config.commands?.[parsedCommand.raw], 'command config');
+		}
 		applyOptions(
 			config.commands?.[`${parsedCommand.agent}:${parsedCommand.report}`],
 			'command config',
@@ -360,14 +339,12 @@ export function mergeConfigWithArgs<T extends Record<string, unknown>>(
 		);
 	}
 
-	// 3. Apply CLI arguments (highest priority)
-	// Only override with CLI args that are explicitly provided by the user
-	const explicit = extractExplicitArgs(ctx.tokens);
 	for (const [key, value] of Object.entries(ctx.values)) {
-		if (value != null && explicit[key] === true && isSafeConfigOptionKey(key)) {
-			// eslint-disable-next-line ts/no-unsafe-member-access
-			(merged as any)[key] = value;
-			sources[key] = 'CLI';
+		if (value == null || !isSafeConfigOptionKey(key)) continue;
+		const explicit = ctx.explicit[key] === true;
+		if (explicit || !Object.hasOwn(merged, key)) {
+			(merged as Record<string, unknown>)[key] = value;
+			sources[key] = explicit ? 'CLI' : 'parser defaults';
 		}
 	}
 
@@ -386,6 +363,7 @@ export function mergeConfigWithArgs<T extends Record<string, unknown>>(
 		}
 
 		const sourceOrder = [
+			'parser defaults',
 			'defaults',
 			'command config',
 			parsedCommand.agent == null ? undefined : `${parsedCommand.agent} defaults`,
@@ -446,59 +424,6 @@ export function validateConfigFile(
 
 if (import.meta.vitest != null) {
 	const { createFixture } = await import('fs-fixture');
-
-	describe('extractExplicitArgs', () => {
-		it('should extract explicit arguments from tokens', () => {
-			const tokens = [
-				{ kind: 'option', name: 'json' },
-				{ kind: 'option', name: 'debug' },
-				{ kind: 'positional', value: 'daily' }, // Should be ignored
-				{ kind: 'option', name: 'mode' },
-			];
-
-			const result = extractExplicitArgs(tokens);
-			expect(result).toEqual({
-				json: true,
-				debug: true,
-				mode: true,
-			});
-		});
-
-		it('should handle empty tokens array', () => {
-			const result = extractExplicitArgs([]);
-			expect(result).toEqual({});
-		});
-
-		it('should handle invalid token structures', () => {
-			const tokens = [
-				null,
-				undefined,
-				'string',
-				123,
-				{ kind: 'option' }, // Missing name
-				{ name: 'test' }, // Missing kind
-				{ kind: 'other', name: 'ignored' }, // Wrong kind
-			];
-
-			const result = extractExplicitArgs(tokens);
-			expect(result).toEqual({});
-		});
-
-		it('should handle mixed valid and invalid tokens', () => {
-			const tokens = [
-				{ kind: 'option', name: 'valid' },
-				null,
-				{ kind: 'positional', value: 'ignored' },
-				{ kind: 'option', name: 'alsoValid' },
-			];
-
-			const result = extractExplicitArgs(tokens);
-			expect(result).toEqual({
-				valid: true,
-				alsoValid: true,
-			});
-		});
-	});
 
 	describe('loadConfig', () => {
 		beforeEach(() => {
@@ -669,6 +594,10 @@ if (import.meta.vitest != null) {
 			expect(config).toBeUndefined();
 		});
 
+		it('rejects arrays at the configuration root', () => {
+			expect(validateConfigJson([])).toBe(false);
+		});
+
 		it.each([{ defaults: [] }, { commands: [] }, { commands: { daily: [] } }])(
 			'should reject invalid top-level config shape %#',
 			async (configData) => {
@@ -758,10 +687,7 @@ if (import.meta.vitest != null) {
 			const merged = mergeConfigWithArgs(
 				{
 					values: cliArgs,
-					tokens: [
-						{ kind: 'option', name: 'json' },
-						{ kind: 'option', name: 'breakdown' },
-					],
+					explicit: { json: true, breakdown: true },
 					name: 'daily',
 				},
 				config,
@@ -781,10 +707,7 @@ if (import.meta.vitest != null) {
 			const cliArgs = { json: true, debug: false };
 			const merged = mergeConfigWithArgs({
 				values: cliArgs,
-				tokens: [
-					{ kind: 'option', name: 'json' },
-					{ kind: 'option', name: 'debug' },
-				],
+				explicit: { json: true, debug: true },
 				name: 'daily',
 			});
 			expect(merged).toEqual(cliArgs);
@@ -800,10 +723,7 @@ if (import.meta.vitest != null) {
 			const merged = mergeConfigWithArgs(
 				{
 					values: cliArgs,
-					tokens: [
-						{ kind: 'option', name: 'json' },
-						{ kind: 'option', name: 'instances' },
-					],
+					explicit: { json: true, instances: true },
 					name: 'daily',
 				},
 				config,
@@ -836,9 +756,7 @@ if (import.meta.vitest != null) {
 			const merged = mergeConfigWithArgs(
 				{
 					values: cliArgs,
-					tokens: [
-						{ kind: 'option', name: 'json' }, // Only json was explicitly provided
-					],
+					explicit: { json: true },
 					name: 'daily',
 				},
 				config,
@@ -863,7 +781,7 @@ if (import.meta.vitest != null) {
 			};
 
 			const merged = mergeConfigWithArgs(
-				{ values: cliArgs, tokens: [{ kind: 'option', name: 'project' }], name: 'daily' },
+				{ values: cliArgs, explicit: { project: true }, name: 'daily' },
 				config,
 			);
 
@@ -894,7 +812,7 @@ if (import.meta.vitest != null) {
 				const merged = mergeConfigWithArgs(
 					{
 						values: { json: true, speed: 'auto' },
-						tokens: [{ kind: 'option', name: 'json' }],
+						explicit: { json: true },
 						name,
 					},
 					config,
@@ -931,7 +849,7 @@ if (import.meta.vitest != null) {
 				const merged = mergeConfigWithArgs(
 					{
 						values: {},
-						tokens: [],
+						explicit: {},
 						name,
 					},
 					config,
@@ -945,6 +863,14 @@ if (import.meta.vitest != null) {
 			},
 		);
 
+		it('keeps parser defaults for unspecified settings and recognises Grok defaults', () => {
+			const merged = mergeConfigWithArgs(
+				{ values: { startOfWeek: 'monday', offline: false }, explicit: {}, name: 'grok weekly' },
+				{ grok: { defaults: { offline: true } } },
+			);
+			expect(merged).toEqual({ startOfWeek: 'monday', offline: true });
+		});
+
 		it('should skip unsafe config option keys while merging', () => {
 			const config = JSON.parse(
 				'{"defaults":{"__proto__":{"polluted":true},"constructor":{"polluted":true},"prototype":{"polluted":true},"json":true}}',
@@ -953,7 +879,7 @@ if (import.meta.vitest != null) {
 			const merged = mergeConfigWithArgs(
 				{
 					values: {},
-					tokens: [],
+					explicit: {},
 					name: 'daily',
 				},
 				config,
@@ -1109,10 +1035,7 @@ if (import.meta.vitest != null) {
 				const merged = mergeConfigWithArgs(
 					{
 						values: cliArgs,
-						tokens: [
-							{ kind: 'option', name: 'debug' },
-							{ kind: 'option', name: 'since' },
-						],
+						explicit: { debug: true, since: true },
 						name: 'daily',
 					},
 					config,
@@ -1146,10 +1069,7 @@ if (import.meta.vitest != null) {
 				const merged = mergeConfigWithArgs(
 					{
 						values: cliArgs,
-						tokens: [
-							{ kind: 'option', name: 'json' },
-							{ kind: 'option', name: 'debug' },
-						],
+						explicit: { json: true, debug: true },
 						name: 'daily',
 					},
 					undefined,

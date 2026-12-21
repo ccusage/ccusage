@@ -246,11 +246,16 @@ async function createAgentCliEnv(fixturePath: string): Promise<NodeJS.ProcessEnv
 	};
 }
 
-function runCcusage(args: string[], env: NodeJS.ProcessEnv): ReturnType<typeof spawnSync> {
+function runCcusage(
+	args: string[],
+	env: NodeJS.ProcessEnv,
+	input?: string,
+): ReturnType<typeof spawnSync> {
 	return spawnSync('bun', ['./src/index.ts', ...args], {
 		cwd: fileURLToPath(new URL('../', import.meta.url)),
 		encoding: 'utf8',
 		env,
+		input,
 	});
 }
 
@@ -658,6 +663,110 @@ describe('ccusage all-agent CLI', () => {
 			}),
 		);
 		expect(output.daily[0]?.metadata?.agents).toEqual(['amp', 'claude', 'codex', 'opencode', 'pi']);
+	});
+
+	it.each([
+		{ command: 'amp weekly', week: '2025-12-31' },
+		{ command: 'codex weekly -w sunday', week: '2025-12-28' },
+		{ command: 'pi weekly --start-of-week friday', week: '2025-12-26' },
+		{ command: 'claude weekly', week: '2026-01-01' },
+		{ command: 'opencode:weekly', week: '2025-12-27' },
+	])('uses the configured week unless overridden by $command', async ({ command, week }) => {
+		await using fixture = await createFixture({
+			...createAgentFixtureTree(),
+			'config.json': JSON.stringify({
+				commands: {
+					weekly: { startOfWeek: 'tuesday' },
+					'amp weekly': { startOfWeek: 'wednesday' },
+					'opencode:weekly': { startOfWeek: 'saturday' },
+				},
+				claude: { commands: { weekly: { startOfWeek: 'thursday' } } },
+				codex: { defaults: { startOfWeek: 'wednesday' } },
+				pi: { defaults: { startOfWeek: 'monday' } },
+			}),
+		});
+		const result = runCcusage(
+			[
+				...command.split(' '),
+				'--offline',
+				'--json',
+				'--timezone',
+				'America/Los_Angeles',
+				'--config',
+				fixture.getPath('config.json'),
+			],
+			await createAgentCliEnv(fixture.path),
+		);
+		expect(result.status).toBe(0);
+		expect(JSON.parse(getStdout(result))).toMatchObject({ weekly: [{ week }] });
+	});
+
+	it('applies explicit short options to every agent in a combined report', async () => {
+		await using fixture = await createFixture({
+			...createAgentFixtureTree(),
+			'config.json': JSON.stringify({
+				defaults: { json: false, timezone: 'UTC' },
+				codex: { defaults: { timezone: 'Asia/Tokyo' } },
+			}),
+		});
+		const result = runCcusage(
+			[
+				'daily',
+				'-j',
+				'-z',
+				'America/Los_Angeles',
+				'--offline',
+				'--config',
+				fixture.getPath('config.json'),
+			],
+			await createAgentCliEnv(fixture.path),
+		);
+		expect(result.status).toBe(0);
+		expect(JSON.parse(getStdout(result))).toMatchObject({
+			daily: [{ period: '2026-01-01', totalTokens: 870 }],
+		});
+	});
+
+	it.each([
+		{ flags: ['--no-cache'], cache: true },
+		{ flags: [], cache: false },
+	])('skips all statusline cache access with options %#', async ({ flags, cache }) => {
+		await using fixture = await createFixture({
+			...createAgentFixtureTree(),
+			'config.json': JSON.stringify({
+				claude: { commands: { statusline: { cache, costSource: 'cc' } } },
+			}),
+			'.isolated/tmp/ccusage-semaphore': 'unavailable',
+		});
+		const dir = fixture.path;
+		const input = JSON.stringify({
+			session_id: 'claude-session',
+			transcript_path: fixture.getPath('claude/projects/project/session-id.jsonl'),
+			cwd: dir,
+			workspace: { current_dir: dir, project_dir: dir },
+			model: { id: 'claude-sonnet-4-20250514', display_name: 'Sonnet' },
+			cost: { total_cost_usd: 2.5 },
+		});
+		const result = runCcusage(
+			['claude', 'statusline', '--offline', '--config', fixture.getPath('config.json'), ...flags],
+			await createAgentCliEnv(fixture.path),
+			input,
+		);
+		expect(result.status).toBe(0);
+		expect(getStdout(result)).toContain('$2.50');
+	});
+
+	it('applies the configured Claude date range before building blocks', async () => {
+		await using fixture = await createFixture({
+			...createAgentFixtureTree(),
+			'config.json': JSON.stringify({ claude: { commands: { blocks: { since: '20990101' } } } }),
+		});
+		const result = runCcusage(
+			['claude', 'blocks', '--offline', '--json', '--config', fixture.getPath('config.json')],
+			await createAgentCliEnv(fixture.path),
+		);
+		expect(result.status).toBe(0);
+		expect(JSON.parse(getStdout(result))).toEqual({ blocks: [] });
 	});
 
 	it('passes agent namespace config to all-agent loaders', async () => {

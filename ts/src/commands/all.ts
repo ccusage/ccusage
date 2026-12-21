@@ -95,7 +95,7 @@ function mergeAllOptions(
 			mergeConfigWithArgs(
 				{
 					values: ctx.values,
-					tokens: ctx.tokens,
+					explicit: ctx.explicit,
 					name: `${agent} ${kind}`,
 				},
 				config,
@@ -124,7 +124,9 @@ async function loadAllRowsWithContext(
 					agent === 'claude' && agents.length > 1
 						? { ...agentOptions, maxWorkers: 8 }
 						: agentOptions;
-				return loadAgentRows(agent, kind === 'weekly' ? 'daily' : kind, loadOptions, context);
+				const agentContext =
+					loadOptions.offline === true ? { progress: context.progress } : context;
+				return loadAgentRows(agent, kind === 'weekly' ? 'daily' : kind, loadOptions, agentContext);
 			}),
 		)
 	).flat();
@@ -141,7 +143,7 @@ async function loadAllRows(
 	agents: AgentId[],
 	progress?: AllLoadProgress,
 ): Promise<AllRow[]> {
-	if (options.offline === true) {
+	if (agents.every((agent) => (options.agentOptions?.[agent] ?? options).offline === true)) {
 		return loadAllRowsWithContext(kind, options, { progress }, agents);
 	}
 
@@ -311,7 +313,7 @@ function createAllCommand(kind: ReportKind, description: string) {
 				kind,
 				{
 					values: ctx.values,
-					tokens: ctx.tokens,
+					explicit: ctx.explicit,
 					name: kind,
 				},
 				config,
@@ -339,6 +341,21 @@ export const allSessionCommand = createAllCommand(
 );
 
 if (import.meta.vitest != null) {
+	it('keeps offline agents out of the shared online pricing fetcher', async () => {
+		const adapters = await import('../adapter/index.ts');
+		const load = vi.spyOn(adapters, 'loadAgentRows').mockResolvedValue([]);
+		try {
+			await loadAllRows('daily', { agentOptions: { pi: { offline: true } } }, ['amp', 'pi']);
+			expect(load.mock.calls.map(([agent]) => agent)).toEqual(['amp', 'pi']);
+			expect(load.mock.calls.find(([agent]) => agent === 'amp')?.[3]?.pricingFetcher).toBeDefined();
+			expect(
+				load.mock.calls.find(([agent]) => agent === 'pi')?.[3]?.pricingFetcher,
+			).toBeUndefined();
+		} finally {
+			load.mockRestore();
+		}
+	});
+
 	describe('formatDetectedAgentLabels', () => {
 		it('formats unique detected agents in stable order', () => {
 			expect(

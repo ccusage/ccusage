@@ -77,7 +77,7 @@ function withCcusageConfig<
 			const mergedValues = mergeConfigWithArgs(
 				{
 					values,
-					tokens: ctx.tokens,
+					explicit: ctx.explicit,
 					name: configCommandName,
 				},
 				config,

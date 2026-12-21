@@ -11,7 +11,7 @@ import { Result } from '@praha/byethrow';
 import { define } from 'gunshi';
 import { loadWeeklyUsageData } from '../adapter/claude/data-loader.ts';
 import { calculateTotals, createTotalsObject, getTotalTokens } from '../calculate-cost.ts';
-import { loadConfig, mergeConfigWithArgs } from '../config-loader-tokens.ts';
+import { resolveClaudeOptions } from '../config-loader-tokens.ts';
 import { formatDateCompact } from '../date-utils.ts';
 import { detectMismatches, printMismatchReport } from '../debug.ts';
 import { logger, writeStdoutLine } from '../logger.ts';
@@ -27,9 +27,7 @@ export const weeklyCommand = define({
 	},
 	toKebab: true,
 	async run(ctx) {
-		// Load configuration and merge with CLI arguments
-		const config = loadConfig(ctx.values.config, ctx.values.debug);
-		const mergedOptions = mergeConfigWithArgs(ctx, config, ctx.values.debug);
+		const mergedOptions = resolveClaudeOptions(ctx);
 
 		const useJson = Boolean(mergedOptions.json);
 		const originalLoggerLevel = logger.level;
@@ -103,7 +101,7 @@ export const weeklyCommand = define({
 			const tableConfig: UsageReportConfig = {
 				firstColumnName: 'Week',
 				dateFormatter: (dateStr: string) => formatDateCompact(dateStr, mergedOptions.timezone),
-				forceCompact: ctx.values.compact,
+				forceCompact: mergedOptions.compact,
 			};
 			const table = createUsageReportTable(tableConfig);
 

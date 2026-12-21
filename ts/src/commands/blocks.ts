@@ -9,7 +9,7 @@ import {
 } from '@ccusage/terminal/table';
 import { define } from 'gunshi';
 import { loadSessionBlockData } from '../adapter/claude/data-loader.ts';
-import { loadConfig, mergeConfigWithArgs } from '../config-loader-tokens.ts';
+import { resolveClaudeOptions } from '../config-loader-tokens.ts';
 import {
 	BLOCKS_COMPACT_WIDTH_THRESHOLD,
 	BLOCKS_DEFAULT_TERMINAL_WIDTH,
@@ -110,8 +110,8 @@ function parseTokenLimit(value: string | undefined, maxFromAll: number): number 
 		return maxFromAll > 0 ? maxFromAll : undefined;
 	}
 
-	const limit = Number.parseInt(value, 10);
-	return Number.isNaN(limit) ? undefined : limit;
+	const limit = Number(value);
+	return Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
 }
 
 export const blocksCommand = define({
@@ -145,9 +145,7 @@ export const blocksCommand = define({
 	},
 	toKebab: true,
 	async run(ctx) {
-		// Load configuration and merge with CLI arguments
-		const config = loadConfig(ctx.values.config, ctx.values.debug);
-		const mergedOptions = mergeConfigWithArgs(ctx, config, ctx.values.debug);
+		const mergedOptions = resolveClaudeOptions(ctx);
 
 		const useJson = mergedOptions.json;
 		if (useJson) {
@@ -155,20 +153,20 @@ export const blocksCommand = define({
 		}
 
 		// Validate session length
-		if (ctx.values.sessionLength <= 0) {
+		if (!Number.isFinite(mergedOptions.sessionLength) || mergedOptions.sessionLength <= 0) {
 			logger.error('Session length must be a positive number');
 			process.exit(1);
 		}
 
 		let blocks = await loadSessionBlockData({
-			since: ctx.values.since,
-			until: ctx.values.until,
-			mode: ctx.values.mode,
-			order: ctx.values.order,
-			offline: ctx.values.offline,
-			singleThread: ctx.values.singleThread,
-			sessionDurationHours: ctx.values.sessionLength,
-			timezone: ctx.values.timezone,
+			since: mergedOptions.since,
+			until: mergedOptions.until,
+			mode: mergedOptions.mode,
+			order: mergedOptions.order,
+			offline: mergedOptions.offline,
+			singleThread: mergedOptions.singleThread,
+			sessionDurationHours: mergedOptions.sessionLength,
+			timezone: mergedOptions.timezone,
 		});
 
 		if (blocks.length === 0) {
@@ -183,9 +181,9 @@ export const blocksCommand = define({
 		// Calculate max tokens from ALL blocks before applying filters
 		let maxTokensFromAll = 0;
 		if (
-			ctx.values.tokenLimit === 'max' ||
-			ctx.values.tokenLimit == null ||
-			ctx.values.tokenLimit === ''
+			mergedOptions.tokenLimit === 'max' ||
+			mergedOptions.tokenLimit == null ||
+			mergedOptions.tokenLimit === ''
 		) {
 			for (const block of blocks) {
 				if (!(block.isGap ?? false) && !block.isActive) {
@@ -201,11 +199,11 @@ export const blocksCommand = define({
 		}
 
 		// Apply filters
-		if (ctx.values.recent) {
+		if (mergedOptions.recent) {
 			blocks = filterRecentBlocks(blocks, DEFAULT_RECENT_DAYS);
 		}
 
-		if (ctx.values.active) {
+		if (mergedOptions.active) {
 			blocks = blocks.filter((block: SessionBlock) => block.isActive);
 			if (blocks.length === 0) {
 				if (useJson) {
@@ -239,9 +237,9 @@ export const blocksCommand = define({
 						burnRate,
 						projection,
 						tokenLimitStatus:
-							projection != null && ctx.values.tokenLimit != null
+							projection != null && mergedOptions.tokenLimit != null
 								? (() => {
-										const limit = parseTokenLimit(ctx.values.tokenLimit, maxTokensFromAll);
+										const limit = parseTokenLimit(mergedOptions.tokenLimit, maxTokensFromAll);
 										return limit != null
 											? {
 													limit,
@@ -265,7 +263,7 @@ export const blocksCommand = define({
 			await writeStdoutLine(JSON.stringify(jsonOutput, null, 2));
 		} else {
 			// Table output
-			if (ctx.values.active && blocks.length === 1) {
+			if (mergedOptions.active && blocks.length === 1) {
 				// Detailed active block view
 				const block = blocks[0] as SessionBlock;
 				if (block == null) {
@@ -302,9 +300,9 @@ export const blocksCommand = define({
 					log(`  Total Tokens:     ${formatNumber(projection.totalTokens)}`);
 					log(`  Total Cost:       ${formatCurrency(projection.totalCost)}\n`);
 
-					if (ctx.values.tokenLimit != null) {
+					if (mergedOptions.tokenLimit != null) {
 						// Parse token limit
-						const limit = parseTokenLimit(ctx.values.tokenLimit, maxTokensFromAll);
+						const limit = parseTokenLimit(mergedOptions.tokenLimit, maxTokensFromAll);
 						if (limit != null && limit > 0) {
 							const currentTokens = getTotalTokens(block.tokenCounts);
 							const remainingTokens = Math.max(0, limit - currentTokens);
@@ -331,7 +329,7 @@ export const blocksCommand = define({
 				logger.box('Claude Code Token Usage Report - Session Blocks');
 
 				// Calculate token limit if "max" is specified
-				const actualTokenLimit = parseTokenLimit(ctx.values.tokenLimit, maxTokensFromAll);
+				const actualTokenLimit = parseTokenLimit(mergedOptions.tokenLimit, maxTokensFromAll);
 
 				const tableHeaders = ['Block Start', 'Duration/Status', 'Models', 'Tokens'];
 				const tableAligns: ('left' | 'right' | 'center')[] = ['left', 'left', 'left', 'right'];
@@ -357,7 +355,7 @@ export const blocksCommand = define({
 				// 2. Terminal width is below threshold
 				const terminalWidth = process.stdout.columns || BLOCKS_DEFAULT_TERMINAL_WIDTH;
 				const isNarrowTerminal = terminalWidth < BLOCKS_COMPACT_WIDTH_THRESHOLD;
-				const useCompactFormat = ctx.values.compact || isNarrowTerminal;
+				const useCompactFormat = mergedOptions.compact || isNarrowTerminal;
 
 				for (const block of blocks) {
 					if (block.isGap ?? false) {

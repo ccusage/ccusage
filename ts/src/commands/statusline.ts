@@ -17,7 +17,7 @@ import {
 	loadSessionUsageById,
 } from '../adapter/claude/data-loader.ts';
 import { calculateTotals } from '../calculate-cost.ts';
-import { loadConfig, mergeConfigWithArgs } from '../config-loader-tokens.ts';
+import { resolveClaudeOptions } from '../config-loader-tokens.ts';
 import { DEFAULT_CONTEXT_USAGE_THRESHOLDS, DEFAULT_REFRESH_INTERVAL_SECONDS } from '../consts.ts';
 import { log, logger } from '../logger.ts';
 import { calculateBurnRate } from '../session-blocks.ts';
@@ -184,8 +184,9 @@ export const statuslineCommand = define({
 		// Set logger to silent for statusline output
 		logger.level = 0;
 
-		const contextLowThreshold = parseContextThreshold(ctx.values.contextLowThreshold);
-		const contextMediumThreshold = parseContextThreshold(ctx.values.contextMediumThreshold);
+		const mergedOptions = resolveClaudeOptions(ctx);
+		const contextLowThreshold = parseContextThreshold(mergedOptions.contextLowThreshold);
+		const contextMediumThreshold = parseContextThreshold(mergedOptions.contextMediumThreshold);
 
 		// Validate threshold ordering constraint: LOW must be less than MEDIUM
 		if (contextLowThreshold >= contextMediumThreshold) {
@@ -193,10 +194,6 @@ export const statuslineCommand = define({
 				`Context low threshold (${contextLowThreshold}) must be less than medium threshold (${contextMediumThreshold})`,
 			);
 		}
-
-		// Load configuration and merge with CLI args
-		const config = loadConfig(ctx.values.config, ctx.values.debug);
-		const mergedOptions = mergeConfigWithArgs(ctx, config, ctx.values.debug);
 
 		// Use refresh interval from merged options
 		const refreshInterval = mergedOptions.refreshInterval;
@@ -224,16 +221,12 @@ export const statuslineCommand = define({
 		 * Read initial semaphore state for cache validation and process checking
 		 * This is a snapshot taken at the beginning to avoid race conditions
 		 */
-		const initialSemaphoreState = Result.pipe(
-			Result.succeed(getSemaphore(sessionId)),
-			Result.map((semaphore) => semaphore.data),
-			Result.unwrap(undefined),
-		);
+		const initialSemaphoreState = mergedOptions.cache ? getSemaphore(sessionId).data : undefined;
+		const currentMtime = mergedOptions.cache
+			? await getFileModifiedTime(hookData.transcript_path)
+			: 0;
 
-		// Get current file modification time for cache validation and semaphore update
-		const currentMtime = await getFileModifiedTime(hookData.transcript_path);
-
-		if (mergedOptions.cache && initialSemaphoreState != null) {
+		if (initialSemaphoreState != null) {
 			/**
 			 * Hybrid cache validation:
 			 * 1. Time-based expiry: Cache expires after refreshInterval seconds
@@ -276,8 +269,7 @@ export const statuslineCommand = define({
 			}
 		}
 
-		// Acquisition phase: Mark as updating
-		{
+		if (mergedOptions.cache) {
 			const currentPid = process.pid;
 			using semaphore = getSemaphore(sessionId);
 			if (semaphore.data != null) {
@@ -287,13 +279,12 @@ export const statuslineCommand = define({
 					pid: currentPid,
 				} as const satisfies SemaphoreType;
 			} else {
-				const currentMtimeForInit = await getFileModifiedTime(hookData.transcript_path);
 				semaphore.data = {
 					date: new Date().toISOString(),
 					lastOutput: '',
 					lastUpdateTime: 0,
 					transcriptPath: hookData.transcript_path,
-					transcriptMtime: currentMtimeForInit,
+					transcriptMtime: currentMtime,
 					isUpdating: true,
 					pid: currentPid,
 				} as const satisfies SemaphoreType;
@@ -309,7 +300,7 @@ export const statuslineCommand = define({
 						ccCost?: number;
 						ccusageCost?: number;
 					}> => {
-						const costSource = ctx.values.costSource;
+						const costSource = mergedOptions.costSource;
 
 						// Helper function to get ccusage cost
 						const getCcusageCost = async (): Promise<number | undefined> => {
@@ -433,11 +424,11 @@ export const statuslineCommand = define({
 									burnRate != null
 										? (() => {
 												const renderEmojiStatus =
-													ctx.values.visualBurnRate === 'emoji' ||
-													ctx.values.visualBurnRate === 'emoji-text';
+													mergedOptions.visualBurnRate === 'emoji' ||
+													mergedOptions.visualBurnRate === 'emoji-text';
 												const renderTextStatus =
-													ctx.values.visualBurnRate === 'text' ||
-													ctx.values.visualBurnRate === 'emoji-text';
+													mergedOptions.visualBurnRate === 'text' ||
+													mergedOptions.visualBurnRate === 'emoji-text';
 												const costPerHour = burnRate.costPerHour;
 												const costPerHourStr = `${formatCurrency(costPerHour)}/hr`;
 

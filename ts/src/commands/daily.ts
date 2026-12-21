@@ -12,7 +12,7 @@ import { Result } from '@praha/byethrow';
 import { define } from 'gunshi';
 import { loadDailyUsageData } from '../adapter/claude/data-loader.ts';
 import { calculateTotals, createTotalsObject, getTotalTokens } from '../calculate-cost.ts';
-import { loadConfig, mergeConfigWithArgs } from '../config-loader-tokens.ts';
+import { resolveClaudeOptions } from '../config-loader-tokens.ts';
 import { groupByProject, groupDataByProject } from '../daily-grouping.ts';
 import { formatDateCompact } from '../date-utils.ts';
 import { detectMismatches, printMismatchReport } from '../debug.ts';
@@ -46,9 +46,7 @@ export const dailyCommand = define({
 		},
 	},
 	async run(ctx) {
-		// Load configuration and merge with CLI arguments
-		const config = loadConfig(ctx.values.config, ctx.values.debug);
-		const mergedOptions = mergeConfigWithArgs(ctx, config, ctx.values.debug);
+		const mergedOptions = resolveClaudeOptions(ctx);
 
 		// Convert projectAliases to Map if it exists
 		// Parse comma-separated key=value pairs
@@ -151,7 +149,7 @@ export const dailyCommand = define({
 			const tableConfig: UsageReportConfig = {
 				firstColumnName: 'Date',
 				dateFormatter: (dateStr: string) => formatDateCompact(dateStr, mergedOptions.timezone),
-				forceCompact: ctx.values.compact,
+				forceCompact: mergedOptions.compact,
 			};
 			const table = createUsageReportTable(tableConfig);
 
