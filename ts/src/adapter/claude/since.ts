@@ -1,8 +1,9 @@
 import { Buffer } from 'node:buffer';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { isRecord } from '@ccusage/internal/json-values';
 import { decodeJSONLRecord, readJSONLBlocksSync } from '@ccusage/internal/jsonl-blocks';
 import { parseTsTimestamp } from '@ccusage/internal/timestamp';
-import { isRecord, usageEnvelope } from './envelope.ts';
+import { usageEnvelope } from './envelope.ts';
 
 const HEAD_BYTES = 4096;
 const READ_LIMIT = 1024 * 1024;

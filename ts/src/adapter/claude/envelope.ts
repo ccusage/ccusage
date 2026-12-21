@@ -1,9 +1,7 @@
-type JsonObject = Record<string, unknown>;
-type UsageEnvelope = JsonObject & { message: JsonObject & { usage: JsonObject } };
+import type { JsonObject } from '@ccusage/internal/json-values';
+import { isRecord } from '@ccusage/internal/json-values';
 
-export function isRecord(value: unknown): value is JsonObject {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+type UsageEnvelope = JsonObject & { message: JsonObject & { usage: JsonObject } };
 
 function hasUsage(record: JsonObject): record is UsageEnvelope {
 	return isRecord(record.message) && isRecord(record.message.usage);

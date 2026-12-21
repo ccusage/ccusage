@@ -1,54 +1,57 @@
-import type { AgentPricingContext } from '../shared.ts';
-import type { AdapterContext, AdapterOptions } from '../types.ts';
+import type { MultiProviderPricing } from '../pricing.ts';
 import type { AmpUsageEvent } from './schema.ts';
 import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { createFixture } from 'fs-fixture';
-import { logger } from '../../logger.ts';
-import { createAgentPricingContext, defineAgentLogLoader } from '../shared.ts';
+import { createMultiProviderPricingContext } from '../pricing.ts';
+import { defineAgentLogLoader } from '../shared.ts';
 import { loadAmpUsageEvents } from './parser.ts';
 import { detectAmpThreadFiles } from './paths.ts';
-import { AMP_PROVIDER_PREFIXES, calculateAmpCost, loadOfflineAmpPricing } from './pricing.ts';
 
 export async function detectAmp(): Promise<boolean> {
 	return detectAmpThreadFiles();
 }
 
-function createAmpPricingContext(
-	options: AdapterOptions,
-	context: AdapterContext,
-): AgentPricingContext {
-	return createAgentPricingContext(
-		context,
-		() =>
-			new LiteLLMPricingFetcher({
-				offline: options.offline === true,
-				offlineLoader: loadOfflineAmpPricing,
-				logger,
-				providerPrefixes: AMP_PROVIDER_PREFIXES,
-			}),
-	);
-}
-
-export const loadAmpRows = defineAgentLogLoader<AmpUsageEvent, AgentPricingContext>({
+export const loadAmpRows = defineAgentLogLoader<AmpUsageEvent, MultiProviderPricing>({
 	agent: 'amp',
 	loadEntries: async () => loadAmpUsageEvents(),
-	prepare: createAmpPricingContext,
-	disposePrepared: (prepared) => {
-		prepared.dispose();
-	},
+	prepare: createMultiProviderPricingContext,
+	disposePrepared: (pricing) => pricing.dispose(),
 	getTimestamp: (entry) => entry.timestamp,
 	getSessionId: (entry) => entry.threadId,
 	getModels: (entry) => [entry.model],
-	getUsage: async (entry, prepared, options) => ({
-		inputTokens: entry.inputTokens,
-		outputTokens: entry.outputTokens,
-		cacheCreationTokens: entry.cacheCreationInputTokens,
-		cacheReadTokens: entry.cacheReadInputTokens,
-		totalCost: options.mode === 'display' ? 0 : await calculateAmpCost(prepared.fetcher, entry),
-	}),
-	getMetadata: (entries) => ({
-		credits: entries.reduce((total, entry) => total + entry.credits, 0),
-	}),
+	getUsage: async (entry, pricing, { mode }) => {
+		const { inputTokens, outputTokens, cacheCreationInputTokens, cacheReadInputTokens } = entry;
+		const billable = inputTokens + outputTokens + cacheCreationInputTokens + cacheReadInputTokens;
+		const cost =
+			mode === 'display' || billable === 0
+				? 0
+				: await pricing.cost(
+						entry.model,
+						{
+							input_tokens: inputTokens,
+							output_tokens: outputTokens,
+							cache_creation_input_tokens: cacheCreationInputTokens,
+							cache_read_input_tokens: cacheReadInputTokens,
+						},
+						entry.timestamp,
+					);
+		return {
+			inputTokens,
+			outputTokens,
+			cacheCreationTokens: cacheCreationInputTokens,
+			cacheReadTokens: cacheReadInputTokens,
+			totalTokens: entry.totalTokens,
+			totalCost: cost ?? 0,
+			missingPricing: cost == null,
+		};
+	},
+	getMetadata: (entries) => {
+		let credits: number | undefined;
+		for (const entry of entries) {
+			if (entry.credits != null) credits = (credits ?? 0) + entry.credits;
+		}
+		return credits == null ? undefined : { credits };
+	},
 });
 
 if (import.meta.vitest != null) {

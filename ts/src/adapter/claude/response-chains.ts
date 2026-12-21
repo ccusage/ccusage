@@ -1,5 +1,5 @@
 import type { UsageData } from './data-loader.ts';
-import { isRecord } from './envelope.ts';
+import { isRecord } from '@ccusage/internal/json-values';
 
 type Response = {
 	uuid: string;

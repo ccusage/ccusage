@@ -1,5 +1,5 @@
 import type { IndexedWorkerData, IndexedWorkerResultsMessage } from '@ccusage/internal/workers';
-import type { AmpLedgerEvent, AmpMessage, AmpThread, AmpUsageEvent } from './schema.ts';
+import type { AmpUsageEvent } from './schema.ts';
 import process from 'node:process';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { readTextFile } from '@ccusage/internal/fs';
@@ -12,9 +12,8 @@ import {
 } from '@ccusage/internal/workers';
 import { Result } from '@praha/byethrow';
 import { createFixture } from 'fs-fixture';
-import * as v from 'valibot';
 import { discoverAmpThreadFiles } from './paths.ts';
-import { ampThreadSchema } from './schema.ts';
+import { parseAmpThread } from './schema.ts';
 
 type AmpWorkerData = IndexedWorkerData<'ccusage:amp-worker', string>;
 
@@ -24,32 +23,6 @@ const parseJson = Result.fn({
 	try: (value: string): unknown => JSON.parse(value) as unknown,
 	catch: (error) => error,
 });
-
-function getAmpCacheTokens(
-	messages: AmpMessage[] | undefined,
-	toMessageId: number | undefined,
-): { cacheCreationInputTokens: number; cacheReadInputTokens: number } {
-	const message = messages?.find(
-		(item) => item.role === 'assistant' && item.messageId === toMessageId,
-	);
-	return {
-		cacheCreationInputTokens: message?.usage?.cacheCreationInputTokens ?? 0,
-		cacheReadInputTokens: message?.usage?.cacheReadInputTokens ?? 0,
-	};
-}
-
-function toAmpUsageEvent(thread: AmpThread, event: AmpLedgerEvent): AmpUsageEvent {
-	const cacheTokens = getAmpCacheTokens(thread.messages, event.toMessageId);
-	return {
-		timestamp: event.timestamp,
-		threadId: thread.id,
-		model: event.model,
-		credits: event.credits,
-		inputTokens: event.tokens.input ?? 0,
-		outputTokens: event.tokens.output ?? 0,
-		...cacheTokens,
-	};
-}
 
 async function loadAmpThreadEvents(filePath: string): Promise<AmpUsageEvent[]> {
 	const readResult = await Result.try({
@@ -65,14 +38,7 @@ async function loadAmpThreadEvents(filePath: string): Promise<AmpUsageEvent[]> {
 		return [];
 	}
 
-	const threadResult = v.safeParse(ampThreadSchema, parseResult.value);
-	if (!threadResult.success) {
-		return [];
-	}
-
-	return (threadResult.output.usageLedger?.events ?? []).map((event) =>
-		toAmpUsageEvent(threadResult.output, event),
-	);
+	return parseAmpThread(parseResult.value);
 }
 
 function getAmpWorkerThreadCount(fileCount: number): number {
@@ -189,6 +155,7 @@ if (import.meta.vitest != null) {
 					outputTokens: 50,
 					cacheCreationInputTokens: 20,
 					cacheReadInputTokens: 10,
+					totalTokens: 180,
 				},
 			]);
 		});
