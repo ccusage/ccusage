@@ -1,16 +1,12 @@
-import type {
-	CodexServiceTier,
-	ParsedTokenCountLine,
-	RawUsage,
-	TokenUsageEvent,
-} from './types.ts';
+import type { CodexServiceTier, ParsedTokenCountLine, RawUsage, TokenUsageEvent } from './types.ts';
 import { statSync } from 'node:fs';
 import path from 'node:path';
-import { iterateRolloutLines } from './reader.ts';
+import { parseTsTimestamp } from '@ccusage/internal/timestamp';
+import { visitRolloutValues } from './reader.ts';
+
+export { parseTsTimestamp } from '@ccusage/internal/timestamp';
 
 const LEGACY_FALLBACK_MODEL = 'gpt-5';
-const TIMESTAMP_PATTERN =
-	/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?(Z|[+-]\d{2}:\d{2})$/;
 
 type TimestampValue =
 	| { kind: 'string'; value: string }
@@ -22,14 +18,7 @@ type UsageCandidate =
 	| { kind: 'malformed' }
 	| { kind: 'decoded'; usage: RawUsage };
 
-export type ForkReplayInput = {
-	parentUsage: RawUsage[];
-	childId?: string;
-	endsAtUsageRecord: boolean;
-};
-
 export type SessionMetadata = {
-	isSessionMeta: boolean;
 	sessionId?: string;
 	parentId?: string;
 	lineageParentId?: string;
@@ -39,6 +28,8 @@ export type SessionMetadata = {
 
 export type ParseSessionFileResult = {
 	events: TokenUsageEvent[];
+	metadata?: SessionMetadata;
+	boundary?: { end: number; copiedStart?: number };
 	compactions?: Map<string, number>;
 };
 
@@ -88,23 +79,7 @@ function modelFromEntry(entry: Record<string, unknown>): string | undefined {
 	return modelFromParts(entry);
 }
 
-function parseUsageFields(
-	object: Record<string, unknown>,
-): { usage: RawUsage; invalid: boolean } {
-	let inputTokens: number | undefined;
-	let promptTokens: number | undefined;
-	let input: number | undefined;
-	let cachedInputTokens: number | undefined;
-	let cacheReadInputTokens: number | undefined;
-	let cacheCreationInputTokens: number | undefined;
-	let cacheWriteInputTokens: number | undefined;
-	let cachedTokens: number | undefined;
-	let outputTokens: number | undefined;
-	let completionTokens: number | undefined;
-	let output: number | undefined;
-	let reasoningOutputTokens: number | undefined;
-	let reasoningTokens: number | undefined;
-	let totalTokens: number | undefined;
+function parseUsageFields(object: Record<string, unknown>): { usage: RawUsage; invalid: boolean } {
 	let invalid = false;
 
 	const readNumber = (value: unknown): number | undefined => {
@@ -128,54 +103,20 @@ function parseUsageFields(
 		return undefined;
 	};
 
-	for (const [key, value] of Object.entries(object)) {
-		switch (key) {
-			case 'input_tokens':
-				inputTokens = readNumber(value);
-				break;
-			case 'prompt_tokens':
-				promptTokens = readNumber(value);
-				break;
-			case 'input':
-				input = readNumber(value);
-				break;
-			case 'cached_input_tokens':
-				cachedInputTokens = readNumber(value);
-				break;
-			case 'cache_read_input_tokens':
-				cacheReadInputTokens = readNumber(value);
-				break;
-			case 'cache_creation_input_tokens':
-				cacheCreationInputTokens = readNumber(value);
-				break;
-			case 'cache_write_input_tokens':
-				cacheWriteInputTokens = readNumber(value);
-				break;
-			case 'cached_tokens':
-				cachedTokens = readNumber(value);
-				break;
-			case 'output_tokens':
-				outputTokens = readNumber(value);
-				break;
-			case 'completion_tokens':
-				completionTokens = readNumber(value);
-				break;
-			case 'output':
-				output = readNumber(value);
-				break;
-			case 'reasoning_output_tokens':
-				reasoningOutputTokens = readNumber(value);
-				break;
-			case 'reasoning_tokens':
-				reasoningTokens = readNumber(value);
-				break;
-			case 'total_tokens':
-				totalTokens = readNumber(value);
-				break;
-			default:
-				break;
-		}
-	}
+	const inputTokens = readNumber(object.input_tokens);
+	const promptTokens = readNumber(object.prompt_tokens);
+	const input = readNumber(object.input);
+	const cachedInputTokens = readNumber(object.cached_input_tokens);
+	const cacheReadInputTokens = readNumber(object.cache_read_input_tokens);
+	const cacheCreationInputTokens = readNumber(object.cache_creation_input_tokens);
+	const cacheWriteInputTokens = readNumber(object.cache_write_input_tokens);
+	const cachedTokens = readNumber(object.cached_tokens);
+	const outputTokens = readNumber(object.output_tokens);
+	const completionTokens = readNumber(object.completion_tokens);
+	const output = readNumber(object.output);
+	const reasoningOutputTokens = readNumber(object.reasoning_output_tokens);
+	const reasoningTokens = readNumber(object.reasoning_tokens);
+	const totalTokens = readNumber(object.total_tokens);
 
 	const inputValue = inputTokens ?? promptTokens ?? input ?? 0;
 	const outputValue = outputTokens ?? completionTokens ?? output ?? 0;
@@ -260,7 +201,10 @@ function subtractRawUsage(current: RawUsage, previous: RawUsage | null): RawUsag
 	});
 }
 
-function rawUsageEqual(left: RawUsage | null | undefined, right: RawUsage | null | undefined): boolean {
+export function rawUsageEqual(
+	left: RawUsage | null | undefined,
+	right: RawUsage | null | undefined,
+): boolean {
 	if (left == null || right == null) {
 		return false;
 	}
@@ -296,62 +240,9 @@ export function parseCodexTimestampValue(value: unknown): TimestampValue | undef
 		return { kind: 'string', value };
 	}
 	if (typeof value === 'number') {
-		return Number.isInteger(value) && value >= 0
-			? { kind: 'number', value }
-			: { kind: 'invalid' };
+		return Number.isInteger(value) && value >= 0 ? { kind: 'number', value } : { kind: 'invalid' };
 	}
 	return { kind: 'invalid' };
-}
-
-function daysInMonth(year: number, month: number): number {
-	if (month === 2) {
-		const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-		return leap ? 29 : 28;
-	}
-	return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
-}
-
-export function parseTsTimestamp(value: string): number | undefined {
-	if (
-		value.length !== 20 &&
-		value.length !== 24 &&
-		value.length !== 25 &&
-		value.length !== 29
-	) {
-		return undefined;
-	}
-	const match = TIMESTAMP_PATTERN.exec(value);
-	if (match == null) {
-		return undefined;
-	}
-	const year = Number(match[1]);
-	const month = Number(match[2]);
-	const day = Number(match[3]);
-	const hour = Number(match[4]);
-	const minute = Number(match[5]);
-	const second = Number(match[6]);
-	const millisecond = match[7] == null ? 0 : Number(match[7]);
-	const zone = match[8]!;
-	if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
-		return undefined;
-	}
-	if (hour > 23 || minute > 59 || second > 59) {
-		return undefined;
-	}
-	let offsetMinutes = 0;
-	if (zone !== 'Z') {
-		const hours = Number(zone.slice(1, 3));
-		const minutes = Number(zone.slice(4, 6));
-		if (hours > 23 || minutes > 59) {
-			return undefined;
-		}
-		offsetMinutes = (hours * 60 + minutes) * (zone[0] === '+' ? 1 : -1);
-	}
-	const date = new Date(0);
-	date.setUTCFullYear(year, month - 1, day);
-	date.setUTCHours(hour, minute, second, millisecond);
-	const millis = date.getTime() - offsetMinutes * 60_000;
-	return Number.isFinite(millis) ? millis : undefined;
 }
 
 export function formatRfc3339Millis(timestampMs: number): string {
@@ -395,12 +286,13 @@ function codexUsageTimestamp(
 	if (instant == null || value == null || value.kind === 'invalid') {
 		return undefined;
 	}
-	const raw =
-		value.kind === 'string' ? value.value.trim() : formatRfc3339Millis(instant);
+	const raw = value.kind === 'string' ? value.value.trim() : formatRfc3339Millis(instant);
 	return { instant, raw };
 }
 
-function timestampFromResultFields(fields: Record<string, unknown> | undefined): number | undefined {
+function timestampFromResultFields(
+	fields: Record<string, unknown> | undefined,
+): number | undefined {
 	if (fields == null) {
 		return undefined;
 	}
@@ -505,8 +397,7 @@ function codexTokenCountUsage(
 	nextPreviousTotals: RawUsage | null;
 } {
 	const totalUsage = totalCandidate.kind === 'decoded' ? totalCandidate.usage : null;
-	const cumulativeAdvanced =
-		totalUsage == null || !rawUsageEqual(previousTotals, totalUsage);
+	const cumulativeAdvanced = totalUsage == null || !rawUsageEqual(previousTotals, totalUsage);
 	const lastUsage = lastCandidate.kind === 'decoded' ? lastCandidate.usage : null;
 	const rawUsage =
 		cumulativeAdvanced && lastUsage != null
@@ -517,12 +408,12 @@ function codexTokenCountUsage(
 	return {
 		totalUsage,
 		cumulativeAdvanced,
-		delta: rawUsage == null ? null : normalizeRawUsage(rawUsage),
+		delta: rawUsage,
 		nextPreviousTotals: totalUsage ?? previousTotals,
 	};
 }
 
-function eventRawUsage(event: TokenUsageEvent): RawUsage {
+export function rawUsageFromEvent(event: TokenUsageEvent): RawUsage {
 	return {
 		input_tokens: event.inputTokens,
 		cached_input_tokens: event.cachedInputTokens,
@@ -549,11 +440,7 @@ export function normalizeSessionId(value: string): string {
 export function isCodexUuid(value: string): boolean {
 	return (
 		value.length === 36 &&
-		[...value].every((character, index) =>
-			index === 8 || index === 13 || index === 18 || index === 23
-				? character === '-'
-				: /^[0-9a-fA-F]$/.test(character),
-		)
+		/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
 	);
 }
 
@@ -590,20 +477,8 @@ export function rolloutIdentity(value: string): [string, string] | undefined {
 	return isCodexUuid(threadId) && isCodexUuid(rolloutId) ? [threadId, rolloutId] : undefined;
 }
 
-export function parseSessionMetadataLine(line: string, filePath: string): SessionMetadata {
-	let value: unknown;
-	try {
-		value = JSON.parse(line) as unknown;
-	} catch {
-		return { isSessionMeta: false, spawned: false };
-	}
-	const entry = asObject(value);
-	if (entry == null) {
-		return { isSessionMeta: false, spawned: false };
-	}
-	const entryType = lossyString(entry.type);
-	const isSessionMeta = entryType === 'session_meta';
-	const payload = isSessionMeta ? asObject(entry.payload) : undefined;
+function sessionMetadata(entry: Record<string, unknown>, filePath: string): SessionMetadata {
+	const payload = asObject(entry.payload);
 	const source = asObject(payload?.source);
 	const subagent = asObject(source?.subagent);
 	const threadSpawn = asObject(subagent?.thread_spawn);
@@ -613,7 +488,12 @@ export function parseSessionMetadataLine(line: string, filePath: string): Sessio
 	const lineageParentId = forkedFromId ?? spawnParentId;
 	let parentId = lineageParentId;
 	const historyBase = payload?.history_base;
-	if (parentId != null && historyBase != null && typeof historyBase === 'object' && !Array.isArray(historyBase)) {
+	if (
+		parentId != null &&
+		historyBase != null &&
+		typeof historyBase === 'object' &&
+		!Array.isArray(historyBase)
+	) {
 		parentId = undefined;
 	}
 	if (parentId != null && payload != null) {
@@ -624,7 +504,6 @@ export function parseSessionMetadataLine(line: string, filePath: string): Sessio
 		}
 	}
 	return {
-		isSessionMeta,
 		sessionId,
 		parentId,
 		lineageParentId,
@@ -644,152 +523,6 @@ export function codexSessionId(sessionsDir: string, filePath: string): string {
 	const components = relative.split('/').filter((component) => component !== '');
 	const id = components.join('/');
 	return id === '' ? 'unknown' : id;
-}
-
-class CodexReplayFilter {
-	private fork: ForkReplayInput | undefined;
-	private pending: TokenUsageEvent[] = [];
-	private ownStart: number | undefined;
-	private foreignStart: number | undefined;
-
-	constructor(fork: ForkReplayInput | undefined) {
-		this.fork = fork;
-	}
-
-	get isDone(): boolean {
-		return this.fork == null;
-	}
-
-	visit(event: TokenUsageEvent, emit: (event: TokenUsageEvent) => void): void {
-		if (this.fork == null) {
-			emit(event);
-			return;
-		}
-		this.pending.push(event);
-	}
-
-	observeMarker(
-		marker: 'usage_record' | 'thread_settings',
-		rawThreadId: string | undefined,
-		emit: (event: TokenUsageEvent) => void,
-	): void {
-		const fork = this.fork;
-		if (fork == null) {
-			return;
-		}
-		const threadId =
-			rawThreadId != null && rawThreadId.trim() !== '' ? rawThreadId : undefined;
-		const isOwn = threadId != null && threadId === fork.childId;
-		if (isOwn) {
-			this.ownStart ??= this.pending.length;
-			if (marker === 'usage_record') {
-				this.resolveLeading(emit);
-			}
-			return;
-		}
-		if (marker === 'usage_record' && threadId == null && fork.endsAtUsageRecord) {
-			this.resolveLeading(emit);
-			return;
-		}
-		if (threadId != null && fork.childId != null && this.ownStart == null) {
-			this.foreignStart ??= this.pending.length;
-		}
-	}
-
-	finish(emit: (event: TokenUsageEvent) => void): void {
-		if (this.fork == null) {
-			return;
-		}
-		this.resolveLeading(emit);
-	}
-
-	private resolveLeading(emit: (event: TokenUsageEvent) => void): void {
-		const fork = this.fork;
-		if (fork == null) {
-			return;
-		}
-		const windowEnd = this.ownStart ?? this.pending.length;
-		const foreignStart = this.foreignStart;
-		const ownStart = this.ownStart;
-		const copiedStart = foreignStart != null && ownStart != null ? foreignStart : undefined;
-		const copiedEnd = copiedStart != null ? ownStart : undefined;
-		const leading: RawUsage[] = [];
-		for (const event of this.pending.slice(0, windowEnd)) {
-			if (event.responseId == null) {
-				leading.push(eventRawUsage(event));
-				if (leading.length >= fork.parentUsage.length) {
-					break;
-				}
-			}
-		}
-		let inherited = replayedParentLen(fork.parentUsage, leading);
-		this.fork = undefined;
-		const pending = this.pending;
-		this.pending = [];
-		for (let index = 0; index < pending.length; index++) {
-			const event = pending[index]!;
-			if (event.responseId != null) {
-				emit(event);
-			} else if (index < windowEnd && inherited > 0) {
-				inherited -= 1;
-			} else if (
-				copiedStart == null ||
-				copiedEnd == null ||
-				index < copiedStart ||
-				index >= copiedEnd
-			) {
-				emit(event);
-			}
-		}
-	}
-}
-
-function replayedParentLen(parent: RawUsage[], child: RawUsage[]): number {
-	let prefix = 0;
-	const shared = Math.min(parent.length, child.length);
-	while (prefix < shared && rawUsageEqual(parent[prefix], child[prefix])) {
-		prefix += 1;
-	}
-	return Math.max(prefix, longestParentSuffixPrefix(parent, child));
-}
-
-function longestParentSuffixPrefix(parent: RawUsage[], child: RawUsage[]): number {
-	const length = Math.min(child.length, parent.length);
-	if (length === 0) {
-		return 0;
-	}
-	const pattern = child.slice(0, length);
-	const failure = new Array<number>(length).fill(0);
-	let matched = 0;
-	for (let index = 1; index < pattern.length; index++) {
-		while (matched > 0 && !rawUsageEqual(pattern[index], pattern[matched])) {
-			matched = failure[matched - 1]!;
-		}
-		if (rawUsageEqual(pattern[index], pattern[matched])) {
-			matched += 1;
-		}
-		failure[index] = matched;
-	}
-	matched = 0;
-	for (const usage of parent.slice(parent.length - length)) {
-		while (matched > 0 && !rawUsageEqual(usage, pattern[matched])) {
-			matched = failure[matched - 1]!;
-		}
-		if (rawUsageEqual(usage, pattern[matched])) {
-			matched += 1;
-			if (matched === pattern.length) {
-				return matched;
-			}
-		}
-	}
-	return matched;
-}
-
-const relevantLinePattern =
-	/token_count|turn_context|token_usage_record|compacted|thread_settings_applied|"usage"|"input_tokens"|"prompt_tokens"/;
-
-function isRelevantLine(line: string): boolean {
-	return relevantLinePattern.test(line);
 }
 
 function firstDecodedUsage(candidates: UsageCandidate[]): UsageCandidate {
@@ -825,48 +558,35 @@ function resultModel(entry: Record<string, unknown>): string | undefined {
 export async function parseCodexSessionFile(params: {
 	sessionsDir: string;
 	filePath: string;
-	forkReplay?: ForkReplayInput;
-	collectCompactionHistory?: boolean;
 }): Promise<ParseSessionFileResult> {
-	const { sessionsDir, filePath, forkReplay, collectCompactionHistory } = params;
+	const { sessionsDir, filePath } = params;
 	const sessionId = codexSessionId(sessionsDir, filePath);
 	const events: TokenUsageEvent[] = [];
-	const emit = (event: TokenUsageEvent): void => {
-		events.push(event);
-	};
+	let metadata: SessionMetadata | undefined;
+	let boundary: ParseSessionFileResult['boundary'];
+	let foreignStart: number | undefined;
 
 	let previousTotals: RawUsage | null = null;
 	const modelState: ModelState = { model: undefined, isFallback: false };
 	let currentServiceTier: CodexServiceTier | undefined;
 	const compactedResponseIds = new Set<string>();
-	const pendingUsage = new Map<
-		string,
-		{ event: TokenUsageEvent; threadTokenUsage?: RawUsage }
-	>();
+	const pendingUsage = new Map<string, { event: TokenUsageEvent; threadTokenUsage?: RawUsage }>();
 	const emittedResponseIds = new Set<string>();
 	let latestUsageResponseId: string | undefined;
 	let latestRecordAwaitsSnapshot = false;
-	const recordedUsageTimestamps = collectCompactionHistory ? new Map<string, number>() : undefined;
-	const replay = new CodexReplayFilter(forkReplay);
+	const recordedUsageTimestamps = new Map<string, number>();
 	let fallbackTimestamp: number | undefined;
-	let firstContentLine = true;
 
-	const tokenCountLine = (line: string): void => {
-		if (!isRelevantLine(line)) {
-			return;
-		}
-		let value: unknown;
-		try {
-			value = JSON.parse(line) as unknown;
-		} catch {
-			return;
-		}
+	await visitRolloutValues(filePath, (value, first) => {
 		const entry = asObject(value);
 		if (entry == null) {
 			return;
 		}
 		const entryType = lossyString(entry.type);
 		if (entryType === 'session_meta') {
+			if (first) {
+				metadata = sessionMetadata(entry, filePath);
+			}
 			return;
 		}
 		const payload = asObject(entry.payload);
@@ -891,50 +611,51 @@ export async function parseCodexSessionFile(params: {
 			if (rawUsageCandidate.kind === 'missing') {
 				return;
 			}
-			const rawUsage = normalizeRawUsage(rawUsageCandidate.usage);
+			const rawUsage = rawUsageCandidate.usage;
 			if (rawUsageIsEmpty(rawUsage)) {
 				return;
 			}
 			const parsedModel = resultModel(entry);
 			const timestamp =
-				codexTimestampFromResult(entry) ??
-				(fallbackTimestamp ??= fileModifiedTimestamp(filePath));
+				codexTimestampFromResult(entry) ?? (fallbackTimestamp ??= fileModifiedTimestamp(filePath));
 			const resolved = resolveUsageModel(parsedModel, timestamp, modelState);
-			replay.visit(
-				{
-					timestampMs: timestamp,
-					lastActivity: formatRfc3339Millis(timestamp),
-					sessionId,
-					model: resolved.model,
-					inputTokens: rawUsage.input_tokens,
-					cachedInputTokens: rawUsage.cached_input_tokens,
-					cacheCreationTokens: rawUsage.cache_creation_tokens,
-					outputTokens: rawUsage.output_tokens,
-					reasoningOutputTokens: rawUsage.reasoning_output_tokens,
-					totalTokens: rawUsage.total_tokens,
-					isFallbackModel: resolved.isFallback,
-				},
-				emit,
-			);
+			events.push({
+				timestampMs: timestamp,
+				lastActivity: formatRfc3339Millis(timestamp),
+				sessionId,
+				model: resolved.model,
+				inputTokens: rawUsage.input_tokens,
+				cachedInputTokens: rawUsage.cached_input_tokens,
+				cacheCreationTokens: rawUsage.cache_creation_tokens,
+				outputTokens: rawUsage.output_tokens,
+				reasoningOutputTokens: rawUsage.reasoning_output_tokens,
+				totalTokens: rawUsage.total_tokens,
+				isFallbackModel: resolved.isFallback,
+			});
 			return;
 		}
 
 		const entryTimestamp = parseCodexTimestampValue(entry.timestamp);
 		if (
-			entryType === 'token_usage_record' ||
-			(entryType === 'event_msg' && payloadType === 'thread_settings_applied')
+			metadata?.parentId != null &&
+			boundary == null &&
+			(entryType === 'token_usage_record' ||
+				(entryType === 'event_msg' && payloadType === 'thread_settings_applied'))
 		) {
-			replay.observeMarker(
-				entryType === 'token_usage_record' ? 'usage_record' : 'thread_settings',
-				payload == null ? undefined : lossyString(payload.thread_id),
-				emit,
-			);
+			const threadId = lossyString(payload?.thread_id);
+			if (threadId == null || threadId.trim() === '') {
+				if (metadata.spawned && entryType === 'token_usage_record') {
+					boundary = { end: events.length };
+				}
+			} else if (threadId === metadata.sessionId) {
+				boundary = { end: events.length, copiedStart: foreignStart };
+			} else if (metadata.sessionId?.trim()) {
+				foreignStart ??= events.length;
+			}
 		}
 
 		if (entryType === 'compacted') {
-			const responseId = nonEmptyTrimmed(
-				lossyString(asObject(payload)?.compaction_response_id),
-			);
+			const responseId = nonEmptyTrimmed(lossyString(asObject(payload)?.compaction_response_id));
 			if (responseId == null) {
 				return;
 			}
@@ -944,7 +665,7 @@ export async function parseCodexSessionFile(params: {
 				pendingUsage.delete(responseId);
 				if (!emittedResponseIds.has(responseId)) {
 					emittedResponseIds.add(responseId);
-					replay.visit(pending.event, emit);
+					events.push(pending.event);
 				}
 			}
 			return;
@@ -965,7 +686,7 @@ export async function parseCodexSessionFile(params: {
 			if (usageCandidate.kind === 'malformed') {
 				return;
 			}
-			const rawUsage = normalizeRawUsage(usageCandidate.usage);
+			const rawUsage = usageCandidate.usage;
 			const threadCandidate = parseUsageCandidateLossyRaw(payload.thread_token_usage);
 			if (threadCandidate.kind === 'malformed') {
 				return;
@@ -977,7 +698,7 @@ export async function parseCodexSessionFile(params: {
 			if (rawUsageIsEmpty(rawUsage)) {
 				return;
 			}
-			if (recordedUsageTimestamps != null && !recordedUsageTimestamps.has(responseId)) {
+			if (!recordedUsageTimestamps.has(responseId)) {
 				recordedUsageTimestamps.set(responseId, timestamp.instant);
 			}
 			const parsedModel = modelFromPayload(payload);
@@ -1007,15 +728,12 @@ export async function parseCodexSessionFile(params: {
 			if (compactedResponseIds.has(responseId)) {
 				if (!emittedResponseIds.has(responseId)) {
 					emittedResponseIds.add(responseId);
-					replay.visit(event, emit);
+					events.push(event);
 				}
 			} else if (!pendingUsage.has(responseId)) {
 				pendingUsage.set(responseId, {
 					event,
-					threadTokenUsage:
-						threadCandidate.kind === 'decoded'
-							? normalizeRawUsage(threadCandidate.usage)
-							: undefined,
+					threadTokenUsage: threadCandidate.kind === 'decoded' ? threadCandidate.usage : undefined,
 				});
 			}
 			return;
@@ -1059,11 +777,7 @@ export async function parseCodexSessionFile(params: {
 				? ({ kind: 'missing' } as const)
 				: parseUsageCandidateLossyRaw(info.total_token_usage);
 		if (lastCandidate.kind === 'malformed' || totalCandidate.kind === 'malformed') {
-			const usage = codexTokenCountUsage(
-				lastCandidate,
-				totalCandidate,
-				previousTotals,
-			);
+			const usage = codexTokenCountUsage(lastCandidate, totalCandidate, previousTotals);
 			previousTotals = usage.nextPreviousTotals;
 			return;
 		}
@@ -1092,11 +806,11 @@ export async function parseCodexSessionFile(params: {
 			pendingUsage.has(latestUsageResponseId)
 		) {
 			const pending = pendingUsage.get(latestUsageResponseId)!;
-			const matchesUsage = rawUsageEqual(eventRawUsage(pending.event), rawUsage);
+			const matchesUsage = rawUsageEqual(rawUsageFromEvent(pending.event), rawUsage);
 			const matchesThread =
 				pending.threadTokenUsage != null &&
 				usage.totalUsage != null &&
-				rawUsageEqual(pending.threadTokenUsage, normalizeRawUsage(usage.totalUsage));
+				rawUsageEqual(pending.threadTokenUsage, usage.totalUsage);
 			if (matchesUsage || matchesThread) {
 				if (recordAwaitsSnapshot) {
 					recordResponseId = latestUsageResponseId;
@@ -1107,55 +821,30 @@ export async function parseCodexSessionFile(params: {
 		}
 		const parsedModel = modelFromPayload(payload) ?? modelFromInfo(info);
 		const resolved = resolveUsageModel(parsedModel, parsedTimestamp.instant, modelState);
-		replay.visit(
-			{
-				timestampMs: parsedTimestamp.instant,
-				lastActivity: parsedTimestamp.raw,
-				sessionId,
-				...(recordResponseId != null ? { recordResponseId } : {}),
-				model: resolved.model,
-				inputTokens: rawUsage.input_tokens,
-				cachedInputTokens: rawUsage.cached_input_tokens,
-				cacheCreationTokens: rawUsage.cache_creation_tokens,
-				outputTokens: rawUsage.output_tokens,
-				reasoningOutputTokens: rawUsage.reasoning_output_tokens,
-				totalTokens: rawUsage.total_tokens,
-				isFallbackModel: resolved.isFallback,
-				serviceTier: currentServiceTier,
-			},
-			emit,
-		);
-	};
-
-	for await (const line of iterateRolloutLines(filePath)) {
-		if (line.trim() === '') {
-			continue;
-		}
-		if (firstContentLine) {
-			firstContentLine = false;
-			if (line.includes('session_meta')) {
-				try {
-					const entry = asObject(JSON.parse(line) as unknown);
-					if (lossyString(entry?.type) === 'session_meta') {
-						continue;
-					}
-				} catch {}
-			}
-		}
-		tokenCountLine(line);
-	}
-	replay.finish(emit);
-
-	if (recordedUsageTimestamps == null) {
-		return { events };
-	}
-	const compactions = new Map<string, number>();
-	for (const [responseId, timestamp] of recordedUsageTimestamps) {
-		if (compactedResponseIds.has(responseId)) {
-			compactions.set(responseId, timestamp);
+		events.push({
+			timestampMs: parsedTimestamp.instant,
+			lastActivity: parsedTimestamp.raw,
+			sessionId,
+			...(recordResponseId != null ? { recordResponseId } : {}),
+			model: resolved.model,
+			inputTokens: rawUsage.input_tokens,
+			cachedInputTokens: rawUsage.cached_input_tokens,
+			cacheCreationTokens: rawUsage.cache_creation_tokens,
+			outputTokens: rawUsage.output_tokens,
+			reasoningOutputTokens: rawUsage.reasoning_output_tokens,
+			totalTokens: rawUsage.total_tokens,
+			isFallbackModel: resolved.isFallback,
+			serviceTier: currentServiceTier,
+		});
+	});
+	let compactions: Map<string, number> | undefined;
+	for (const id of compactedResponseIds) {
+		const timestamp = recordedUsageTimestamps.get(id);
+		if (timestamp != null) {
+			(compactions ??= new Map()).set(id, timestamp);
 		}
 	}
-	return { events, compactions };
+	return { events, metadata, boundary, compactions };
 }
 
 export function parseTokenCountLineFast(line: string): ParsedTokenCountLine | null {
@@ -1199,12 +888,4 @@ export function parseTokenCountLineFast(line: string): ParsedTokenCountLine | nu
 
 export function createTokenUsageKey(timestampMs: number, model: string, usage: RawUsage): string {
 	return `${timestampMs}\0${model}\0${rawUsageKey(usage)}`;
-}
-
-export function rawUsageFromEvent(event: TokenUsageEvent): RawUsage {
-	return eventRawUsage(event);
-}
-
-export function rawUsageFromFields(usage: RawUsage): RawUsage {
-	return normalizeRawUsage(usage);
 }

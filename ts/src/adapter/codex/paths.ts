@@ -2,7 +2,6 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { isDirectorySyncSafe, collectFilesRecursive, hasFileRecursive } from '@ccusage/internal/fs';
-import { compareStrings } from '@ccusage/internal/sort';
 import { createFixture } from 'fs-fixture';
 import { normalizePathList } from '../path-list.ts';
 
@@ -10,6 +9,7 @@ export const CODEX_HOME_ENV = 'CODEX_HOME';
 const DEFAULT_CODEX_DIR = path.join(os.homedir(), '.codex');
 const SESSION_SUBDIR = 'sessions';
 const ARCHIVED_SESSION_SUBDIR = 'archived_sessions';
+const ROLLOUT_FILES = { extension: ['.jsonl', '.jsonl.zst'] } as const;
 
 export type CodexUsageSource = {
 	dir: string;
@@ -54,11 +54,10 @@ export function getCodexSessionsPaths(): string[] {
 }
 
 export function getCodexSessionsPath(): string {
-	return getCodexSessionsPaths()[0] ?? path.join(getCodexHomePaths()[0] ?? DEFAULT_CODEX_DIR, SESSION_SUBDIR);
-}
-
-export function isCodexRolloutFile(filePath: string): boolean {
-	return /.jsonl$/i.test(filePath) || /.jsonl\.zst$/i.test(filePath);
+	return (
+		getCodexSessionsPaths()[0] ??
+		path.join(getCodexHomePaths()[0] ?? DEFAULT_CODEX_DIR, SESSION_SUBDIR)
+	);
 }
 
 function uncompressedRelativePath(relativePath: string): string {
@@ -71,13 +70,7 @@ export async function collectCodexUsageFileGroups(): Promise<CodexUsageFileGroup
 	const seenFiles = new Set<string>();
 	for (let groupIndex = 0; groupIndex < sources.length; groupIndex++) {
 		const source = sources[groupIndex]!;
-		const [plainFiles, compressedFiles] = await Promise.all([
-			collectFilesRecursive(source.dir, { extension: '.jsonl' }),
-			collectFilesRecursive(source.dir, { extension: '.jsonl.zst' }),
-		]);
-		const files = [...plainFiles, ...compressedFiles]
-			.filter(isCodexRolloutFile)
-			.sort(compareStrings);
+		const files = await collectFilesRecursive(source.dir, ROLLOUT_FILES);
 		for (const file of files) {
 			const relative = path.relative(source.dir, file).split(path.sep).join('/');
 			const key = `${source.dedupeScope}\0${uncompressedRelativePath(relative)}`;
@@ -94,10 +87,7 @@ export async function collectCodexUsageFileGroups(): Promise<CodexUsageFileGroup
 export async function detectCodex(): Promise<boolean> {
 	const sources = getCodexUsageSources();
 	const results = await Promise.all(
-		sources.flatMap((source) => [
-			hasFileRecursive(source.dir, { extension: '.jsonl' }),
-			hasFileRecursive(source.dir, { extension: '.jsonl.zst' }),
-		]),
+		sources.map((source) => hasFileRecursive(source.dir, ROLLOUT_FILES)),
 	);
 	return results.some(Boolean);
 }

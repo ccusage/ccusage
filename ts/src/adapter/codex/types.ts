@@ -1,4 +1,3 @@
-import type { IndexedWorkerData, IndexedWorkerResultsMessage } from '@ccusage/internal/workers';
 import type { AgentUsageRow } from '../types.ts';
 
 export type RawUsage = {
@@ -46,40 +45,17 @@ export type CodexModelUsage = {
 	isFallback?: boolean;
 };
 
+export type CodexUsageBucket = CodexModelUsage & { longContext?: CodexModelUsage };
+export type CodexPricedUsage = CodexUsageBucket & { tiers?: Map<number, CodexUsageBucket> };
+
 export type CodexGroup = {
 	row: AgentUsageRow;
-	models: Map<string, CodexModelUsage>;
+	models: Map<string, CodexPricedUsage>;
 	reasoningOutputTokens: number;
 	lastActivity: string;
 };
 
-export type CodexSpeed = 'standard' | 'fast';
-
-export type CodexWorkerFilePlan = {
-	parentUsage: RawUsage[];
-	childId?: string;
-	endsAtUsageRecord: boolean;
-};
-
-export type CodexWorkerData = IndexedWorkerData<'ccusage:codex-worker', string> & {
-	directoryPath: string;
-	plans: Record<string, CodexWorkerFilePlan | null>;
-};
-
-export type EncodedTokenUsageEvents = {
-	timestamps: string[];
-	sessionIds: string[];
-	models: string[];
-	responseIds: string[];
-	recordResponseIds: string[];
-	serviceTiers: string[];
-	modelIndexes: Int32Array;
-	serviceTierIndexes: Int32Array;
-	numbers: Float64Array;
-	flags: Uint8Array;
-};
-
-export type CodexWorkerResponse = IndexedWorkerResultsMessage<EncodedTokenUsageEvents>;
+export type CodexSpeed = 'auto' | 'standard' | 'fast' | 'flex';
 
 export type CodexReportRow =
 	| {

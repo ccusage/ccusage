@@ -13,6 +13,7 @@ import { define } from 'gunshi';
 import { loadCodexReportRows } from '../adapter/codex/index.ts';
 import { formatDateCompact } from '../date-utils.ts';
 import { logger, writeStdoutLine } from '../logger.ts';
+import { sharedArgs } from '../shared-args.ts';
 import { createUsageLoadProgress, shouldShowUsageLoadProgress } from './loading-progress.ts';
 
 const codexArgs = {
@@ -44,10 +45,11 @@ const codexArgs = {
 		description: 'Use cached pricing data instead of fetching from LiteLLM',
 		default: false,
 	},
+	mode: sharedArgs.mode,
 	speed: {
 		type: 'string',
 		description:
-			'Cost speed tier: auto reads Codex config.toml service_tier; use standard or fast to override',
+			'Use recorded and configured pricing tiers, or force standard, fast or flex',
 		default: 'auto',
 	},
 	compact: {
@@ -340,6 +342,7 @@ if (import.meta.vitest != null) {
 
 			expect(totals).toEqual({
 				inputTokens: 10,
+				cacheCreationTokens: 0,
 				cachedInputTokens: 4,
 				outputTokens: 3,
 				reasoningOutputTokens: 2,

@@ -1,4 +1,4 @@
-import type { CodexModelUsage } from './types.ts';
+import type { CodexModelUsage, CodexUsageBucket } from './types.ts';
 
 export type CodexUsageInput = {
 	inputTokens: number;
@@ -9,7 +9,16 @@ export type CodexUsageInput = {
 	totalTokens: number;
 };
 
-export function addCodexUsage(target: CodexModelUsage, event: CodexUsageInput): void {
+export function addCodexUsage(
+	target: CodexUsageBucket,
+	event: CodexUsageInput,
+	longContext: boolean,
+): void {
+	accumulate(target, event);
+	if (longContext) accumulate((target.longContext ??= createCodexUsage()), event);
+}
+
+function accumulate(target: CodexModelUsage, event: CodexUsageInput): void {
 	target.inputTokens += event.inputTokens;
 	target.cachedInputTokens += event.cachedInputTokens;
 	target.cacheCreationTokens = (target.cacheCreationTokens ?? 0) + (event.cacheCreationTokens ?? 0);

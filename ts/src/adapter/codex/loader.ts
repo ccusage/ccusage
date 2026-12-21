@@ -1,11 +1,6 @@
-import type { CodexUsageSource } from './paths.ts';
 import type { DedupedCodexUsage } from './dedupe.ts';
-import type { ForkReplayInput } from './parser.ts';
-import type { TokenUsageEvent } from './types.ts';
-import type {
-	IndexedWorkerData,
-	IndexedWorkerResultsMessage,
-} from '@ccusage/internal/workers';
+import type { ParseSessionFileResult } from './parser.ts';
+import type { IndexedWorkerData, IndexedWorkerResultsMessage } from '@ccusage/internal/workers';
 import process from 'node:process';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import {
@@ -15,113 +10,119 @@ import {
 	mapWithConcurrency,
 } from '@ccusage/internal/workers';
 import { collectCodexUsageFileGroups } from './paths.ts';
-import { CodexDedupe, createProvenance } from './dedupe.ts';
+import { CodexDedupe, createProvenance, tierBit } from './dedupe.ts';
+import { configuredServiceTier } from './pricing.ts';
 import { parseCodexSessionFile } from './parser.ts';
-import { buildReplayPlan, probeFileMetadata, type CodexFile } from './replay.ts';
+import { createReplayFilter } from './replay.ts';
 
-export type CodexFileParseTask = {
+type CodexFileParseTask = {
 	sessionsDir: string;
 	filePath: string;
-	forkReplay?: ForkReplayInput;
 };
 
 type CodexWorkerData = IndexedWorkerData<'ccusage:codex-worker', CodexFileParseTask>;
 
-type CodexWorkerResponse = IndexedWorkerResultsMessage<TokenUsageEvent[]>;
+type CodexWorkerResponse = IndexedWorkerResultsMessage<ParseSessionFileResult>;
 
-async function parseCodexTask(task: CodexFileParseTask): Promise<TokenUsageEvent[]> {
+async function parseCodexTask(task: CodexFileParseTask): Promise<ParseSessionFileResult> {
 	try {
-		const parsed = await parseCodexSessionFile({
-			sessionsDir: task.sessionsDir,
-			filePath: task.filePath,
-			...(task.forkReplay != null ? { forkReplay: task.forkReplay } : {}),
-		});
-		return parsed.events;
+		return await parseCodexSessionFile(task);
 	} catch {
-		return [];
+		return { events: [] };
 	}
 }
 
 async function collectWithCodexWorkers(
 	tasks: CodexFileParseTask[],
-): Promise<TokenUsageEvent[][] | null> {
+): Promise<ParseSessionFileResult[] | null> {
 	const workerCount = getFileWorkerThreadCount({
 		itemCount: tasks.length,
 		isMainThread,
 		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
 		isTest: import.meta.vitest != null,
 		minItems: 4,
-		maxWorkers: 9,
 		preferMoreWorkers: true,
 	});
 	if (workerCount === 0) {
 		return null;
 	}
-	return collectIndexedFileWorkerResults<CodexFileParseTask, TokenUsageEvent[], CodexWorkerData>(
-		{
-			items: tasks,
-			workerCount,
-			errorMessage: 'ccusage codex worker exited with code {code}',
-			createWorkerData: (items) => ({ kind: 'ccusage:codex-worker', items }),
-			createWorker: (workerData) =>
-				new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
-		},
-	);
+	return collectIndexedFileWorkerResults<
+		CodexFileParseTask,
+		ParseSessionFileResult,
+		CodexWorkerData
+	>({
+		items: tasks,
+		workerCount,
+		minBytesPerWorker:
+			process.env.CCUSAGE_JSONL_WORKER_THREADS == null ? 3 * 1024 * 1024 : undefined,
+		errorMessage: 'ccusage codex worker exited with code {code}',
+		createWorkerData: (items) => ({ kind: 'ccusage:codex-worker', items }),
+		createWorker: (workerData) =>
+			new Worker(new URL('./worker.ts', import.meta.url), { workerData }),
+	});
 }
 
-export async function loadCodexDedupedUsage(): Promise<DedupedCodexUsage[]> {
+export async function loadCodexDedupedUsage(
+	useConfiguredTiers = true,
+): Promise<DedupedCodexUsage[]> {
 	const groups = await collectCodexUsageFileGroups();
-	const files: CodexFile[] = [];
-	for (const group of groups) {
-		const source: CodexUsageSource = group.source;
-		for (const filePath of group.files) {
-			files.push({ source, path: filePath, index: files.length });
-		}
-	}
-	if (files.length === 0) {
+	const tasks = groups.flatMap(({ source, files }) =>
+		files.map((filePath) => ({ sessionsDir: source.dir, filePath })),
+	);
+	if (tasks.length === 0) {
 		return [];
 	}
 
-	const metadataByPath = await probeFileMetadata(files);
-	const plan = await buildReplayPlan(files, metadataByPath);
-	const tasks = files.map<CodexFileParseTask>((file) => {
-		const forkReplay = plan.forkReplay(file.path);
-		return {
-			sessionsDir: file.source.dir,
-			filePath: file.path,
-			...(forkReplay != null ? { forkReplay } : {}),
-		};
-	});
-	const results =
+	const homes = new Map<string, string>();
+	if (useConfiguredTiers) {
+		for (const { source, files } of groups) {
+			if (files.length > 0) homes.set(source.dir, source.dedupeScope);
+		}
+	}
+	const readSessions = async () =>
 		(await collectWithCodexWorkers(tasks)) ??
-		(await mapWithConcurrency(tasks, Math.max(1, getDefaultWorkerThreadCount(tasks.length)), parseCodexTask));
-
+		mapWithConcurrency(tasks, getDefaultWorkerThreadCount(tasks.length), parseCodexTask);
+	const [sessions, configured] = await Promise.all([
+		readSessions(),
+		Promise.all(
+			Array.from(
+				new Set(homes.values()),
+				async (home) => [home, tierBit(await configuredServiceTier(home))] as const,
+			),
+		),
+	]);
+	const tiers = new Map(configured);
+	const filterReplay = createReplayFilter(sessions);
 	const dedupe = new CodexDedupe();
-	dedupe.recordLineageEdges(plan.lineageEdges);
-	for (let index = 0; index < files.length; index++) {
-		const file = files[index]!;
-		const provenance = createProvenance(file.index, 0);
-		const events = results[index]!;
-		for (const event of events) {
-			if (plan.isReplayedCompaction(file.path, event.responseId)) {
-				continue;
-			}
+	for (const [index, session] of sessions.entries()) {
+		const home = homes.get(tasks[index]!.sessionsDir);
+		const provenance = createProvenance(index, home == null ? undefined : tiers.get(home));
+		for (const event of filterReplay(session)) {
 			dedupe.record(event, provenance);
 		}
-		const metadata = metadataByPath.get(file.path);
-		if (metadata != null) {
-			dedupe.recordLineage(provenance, metadata);
+		if (session.metadata != null) {
+			dedupe.recordLineage(provenance, session.metadata);
 		}
 	}
 	return dedupe.intoUsage();
 }
 
 async function runCodexWorker(data: CodexWorkerData): Promise<void> {
-	const results: CodexWorkerResponse['results'] = [];
+	// Keep parsed events moving to the parent while other rollouts are still decompressing.
+	const maxEventsPerMessage = 4096;
+	let results: CodexWorkerResponse['results'] = [];
+	let count = 0;
 	for (const { index, item } of data.items) {
-		results.push({ index, result: await parseCodexTask(item) });
+		const result = await parseCodexTask(item);
+		results.push({ index, result });
+		count += result.events.length;
+		if (count >= maxEventsPerMessage) {
+			parentPort?.postMessage({ results } satisfies CodexWorkerResponse);
+			results = [];
+			count = 0;
+		}
 	}
-	parentPort?.postMessage({ results } satisfies CodexWorkerResponse);
+	if (results.length > 0) parentPort?.postMessage({ results } satisfies CodexWorkerResponse);
 }
 
 function isCodexWorkerData(value: unknown): value is CodexWorkerData {

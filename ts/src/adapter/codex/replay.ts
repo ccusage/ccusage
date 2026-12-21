@@ -1,196 +1,118 @@
-import type { RawUsage } from './types.ts';
-import type { CodexUsageSource } from './paths.ts';
-import type { ForkReplayInput, SessionMetadata } from './parser.ts';
-import {
-	parseCodexSessionFile,
-	parseSessionMetadataLine,
-	rawUsageFromEvent,
-	rawUsageFromFields,
-} from './parser.ts';
-import { readFirstNonEmptyRolloutLine } from './reader.ts';
+import type { ParseSessionFileResult } from './parser.ts';
+import type { RawUsage, TokenUsageEvent } from './types.ts';
+import { rawUsageEqual, rawUsageFromEvent } from './parser.ts';
 
-export type CodexFile = {
-	source: CodexUsageSource;
-	path: string;
-	index: number;
-};
-
-type ParentReplay = {
-	path?: string;
-	parentId: string;
-	childId?: string;
-	forkedAt?: number;
-	spawned: boolean;
-};
-
-type ParentUsage = {
+type ParentHistory = {
 	timestamps: number[];
 	usage: RawUsage[];
-	compactions: Map<string, number>;
 };
 
-export type ReplayPlan = {
-	forkReplay: (childPath: string) => ForkReplayInput | undefined;
-	isReplayedCompaction: (childPath: string, responseId: string | undefined) => boolean;
-	lineageEdges: Array<[string, string]>;
-	hasForks: boolean;
-};
-
-export const EMPTY_METADATA: SessionMetadata = {
-	isSessionMeta: false,
-	spawned: false,
-};
-
-export async function probeFileMetadata(files: CodexFile[]): Promise<Map<string, SessionMetadata>> {
-	const entries = await Promise.all(
-		files.map(async (file): Promise<[string, SessionMetadata]> => {
-			try {
-				const line = await readFirstNonEmptyRolloutLine(file.path);
-				if (line == null) {
-					return [file.path, { ...EMPTY_METADATA }];
-				}
-				return [file.path, parseSessionMetadataLine(line, file.path)];
-			} catch {
-				return [file.path, { ...EMPTY_METADATA }];
-			}
-		}),
-	);
-	return new Map(entries);
+function parentHistory(parent: ParseSessionFileResult): ParentHistory {
+	const timestamps: number[] = [];
+	const usage: RawUsage[] = [];
+	for (const event of parent.events) {
+		if (event.responseId == null) {
+			timestamps.push(event.timestampMs);
+			usage.push(rawUsageFromEvent(event));
+		}
+	}
+	return { timestamps, usage };
 }
 
-export async function buildReplayPlan(
-	files: CodexFile[],
-	metadataByPath: Map<string, SessionMetadata>,
-): Promise<ReplayPlan> {
-	const children = files.filter((file) => metadataByPath.get(file.path)?.parentId != null);
-	const lineageEdges: Array<[string, string]> = [];
-	for (const file of files) {
-		const metadata = metadataByPath.get(file.path);
-		if (metadata?.sessionId != null && metadata.lineageParentId != null) {
-			lineageEdges.push([metadata.sessionId, metadata.lineageParentId]);
-		}
-	}
-	if (children.length === 0) {
-		return {
-			forkReplay: () => undefined,
-			isReplayedCompaction: () => false,
-			lineageEdges,
-			hasForks: false,
-		};
-	}
-
-	const filesBySessionId = new Map<string, string[]>();
-	for (const file of files) {
-		const sessionId = metadataByPath.get(file.path)?.sessionId;
-		if (sessionId == null) {
-			continue;
-		}
-		const paths = filesBySessionId.get(sessionId) ?? [];
-		paths.push(file.path);
-		filesBySessionId.set(sessionId, paths);
-	}
-	const fileByPath = new Map(files.map((file) => [file.path, file]));
-	const parentByChild = new Map<string, ParentReplay>();
-	for (const child of children) {
-		const metadata = metadataByPath.get(child.path)!;
-		const parentId = metadata.parentId!;
-		const parentPath = filesBySessionId
-			.get(parentId)
-			?.find((candidate) => candidate !== child.path);
-		const childId =
-			metadata.sessionId != null && metadata.sessionId.trim() !== ''
-				? metadata.sessionId
-				: undefined;
-		parentByChild.set(child.path, {
-			path: parentPath,
-			parentId,
-			childId,
-			forkedAt: metadata.timestampMs,
-			spawned: metadata.spawned,
-		});
-	}
-
-	const parentPaths = new Set<string>();
-	for (const parent of parentByChild.values()) {
-		if (parent.path != null) {
-			parentPaths.add(parent.path);
-		}
-	}
-	const usageByParent = new Map<string, ParentUsage>();
-	await Promise.all(
-		[...parentPaths].map(async (parentPath) => {
-			const file = fileByPath.get(parentPath);
-			if (file == null) {
-				return;
+export function createReplayFilter(sessions: ParseSessionFileResult[]) {
+	const byId = new Map<string, ParseSessionFileResult[]>();
+	const histories = new Map<ParseSessionFileResult, ParentHistory>();
+	for (const session of sessions) {
+		const id = session.metadata?.sessionId;
+		if (id != null) {
+			const group = byId.get(id);
+			if (group == null) {
+				byId.set(id, [session]);
+			} else {
+				group.push(session);
 			}
-			try {
-				const result = await parseCodexSessionFile({
-					sessionsDir: file.source.dir,
-					filePath: parentPath,
-					collectCompactionHistory: true,
-				});
-				const stream: ParentUsage = {
-					timestamps: [],
-					usage: [],
-					compactions: result.compactions ?? new Map(),
-				};
-				for (const event of result.events) {
-					if (event.responseId != null) {
-						continue;
-					}
-					stream.timestamps.push(event.timestampMs);
-					stream.usage.push(rawUsageFromFields(rawUsageFromEvent(event)));
+		}
+	}
+
+	return (session: ParseSessionFileResult): TokenUsageEvent[] => {
+		const { metadata, events, boundary } = session;
+		if (metadata?.parentId == null) {
+			return events;
+		}
+		const parent = byId.get(metadata.parentId)?.find((other) => other !== session);
+		const forkedAt = metadata.timestampMs;
+		const end = boundary?.end ?? events.length;
+		let inherited = 0;
+		if (parent != null && end > 0) {
+			// Children can be parents themselves. Match against the unfiltered history.
+			const history = histories.get(parent) ?? parentHistory(parent);
+			histories.set(parent, history);
+			const cut = forkedAt == null ? -1 : history.timestamps.findIndex((time) => time > forkedAt);
+			const prefix = cut === -1 ? history.usage : history.usage.slice(0, cut);
+			const leading: RawUsage[] = [];
+			for (let i = 0; i < end && leading.length < prefix.length; i++) {
+				const event = events[i]!;
+				if (event.responseId == null) {
+					leading.push(rawUsageFromEvent(event));
 				}
-				usageByParent.set(parentPath, stream);
-			} catch {
-				usageByParent.set(parentPath, {
-					timestamps: [],
-					usage: [],
-					compactions: new Map(),
-				});
 			}
-		}),
-	);
-
-	const replayPrefix = (parent: ParentReplay): RawUsage[] => {
-		const stream = parent.path != null ? usageByParent.get(parent.path) : undefined;
-		if (stream == null) {
-			return [];
+			inherited = replayedParentLen(prefix, leading);
 		}
-		if (parent.forkedAt == null) {
-			return stream.usage;
-		}
-		const end = stream.timestamps.findIndex((timestamp) => timestamp > parent.forkedAt!);
-		return end === -1 ? stream.usage : stream.usage.slice(0, end);
-	};
 
-	return {
-		hasForks: true,
-		lineageEdges,
-		forkReplay: (childPath) => {
-			const parent = parentByChild.get(childPath);
-			if (parent == null) {
-				return undefined;
+		return events.filter((event, index) => {
+			if (event.responseId != null) {
+				const time = parent?.compactions?.get(event.responseId);
+				return time == null || (forkedAt != null && time > forkedAt);
 			}
-			return {
-				parentUsage: replayPrefix(parent),
-				...(parent.childId != null ? { childId: parent.childId } : {}),
-				endsAtUsageRecord: parent.spawned,
-			};
-		},
-		isReplayedCompaction: (childPath, responseId) => {
-			if (responseId == null) {
+			if (index >= end) {
+				return true;
+			}
+			if (inherited > 0) {
+				inherited--;
 				return false;
 			}
-			const parent = parentByChild.get(childPath);
-			if (parent == null || parent.path == null) {
-				return false;
-			}
-			const timestamp = usageByParent.get(parent.path)?.compactions.get(responseId);
-			if (timestamp === undefined) {
-				return false;
-			}
-			return parent.forkedAt == null || timestamp <= parent.forkedAt;
-		},
+			return boundary?.copiedStart == null || index < boundary.copiedStart;
+		});
 	};
+}
+
+function replayedParentLen(parent: RawUsage[], child: RawUsage[]): number {
+	let prefix = 0;
+	const shared = Math.min(parent.length, child.length);
+	while (prefix < shared && rawUsageEqual(parent[prefix], child[prefix])) {
+		prefix += 1;
+	}
+	return prefix === shared ? prefix : Math.max(prefix, longestParentSuffixPrefix(parent, child));
+}
+
+function longestParentSuffixPrefix(parent: RawUsage[], child: RawUsage[]): number {
+	const length = Math.min(child.length, parent.length);
+	if (length === 0) {
+		return 0;
+	}
+	const failure = new Uint32Array(length);
+	let matched = 0;
+	for (let index = 1; index < length; index++) {
+		while (matched > 0 && !rawUsageEqual(child[index], child[matched])) {
+			matched = failure[matched - 1]!;
+		}
+		if (rawUsageEqual(child[index], child[matched])) {
+			matched += 1;
+		}
+		failure[index] = matched;
+	}
+	matched = 0;
+	for (let i = parent.length - length; i < parent.length; i++) {
+		const usage = parent[i]!;
+		while (matched > 0 && !rawUsageEqual(usage, child[matched])) {
+			matched = failure[matched - 1]!;
+		}
+		if (rawUsageEqual(usage, child[matched])) {
+			matched += 1;
+			if (matched === length) {
+				return matched;
+			}
+		}
+	}
+	return matched;
 }

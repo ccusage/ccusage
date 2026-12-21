@@ -1,6 +1,6 @@
 import type { CodexServiceTier, RawUsage, TokenUsageEvent } from './types.ts';
 import type { SessionMetadata } from './parser.ts';
-import { rawUsageFromEvent } from './parser.ts';
+import { createTokenUsageKey, rawUsageEqual, rawUsageFromEvent } from './parser.ts';
 
 export type DedupedCodexUsage = {
 	timestampMs: number;
@@ -9,10 +9,10 @@ export type DedupedCodexUsage = {
 	sessionId: string;
 	lastActivity: string;
 	isFallback: boolean;
-	serviceTier?: CodexServiceTier;
+	tierBits: number;
 };
 
-function tierBit(tier: CodexServiceTier | undefined): number {
+export function tierBit(tier: CodexServiceTier | undefined): number {
 	if (tier === undefined) {
 		return 0;
 	}
@@ -26,28 +26,6 @@ function tierBit(tier: CodexServiceTier | undefined): number {
 		case 'ultrafast':
 			return 1 << 3;
 	}
-}
-
-function singleTier(bits: number): CodexServiceTier | undefined {
-	if (bits !== 0 && (bits & (bits - 1)) === 0) {
-		switch (bits) {
-			case 1:
-				return 'standard';
-			case 2:
-				return 'fast';
-			case 4:
-				return 'flex';
-			case 8:
-				return 'ultrafast';
-			default:
-				return undefined;
-		}
-	}
-	return undefined;
-}
-
-function isMixedTiers(bits: number): boolean {
-	return bits !== 0 && (bits & (bits - 1)) !== 0;
 }
 
 function mergeServiceTiers(
@@ -126,24 +104,18 @@ class Attribution {
 	}
 }
 
-function rawUsageKey(usage: RawUsage): string {
-	return `${usage.input_tokens},${usage.cached_input_tokens},${usage.cache_creation_tokens},${usage.output_tokens},${usage.reasoning_output_tokens},${usage.total_tokens}`;
-}
+type Signature = string | number;
 
 type UsageKey = {
 	timestampMs: number;
 	model: string;
 	usage: RawUsage;
-	signature: string;
+	signature: Signature;
 	occurrence: number;
 };
 
-function usageSignature(timestampMs: number, model: string, usage: RawUsage): string {
-	return `${timestampMs}\0${model}\0${rawUsageKey(usage)}`;
-}
-
-function fullKey(signature: string, occurrence: number): string {
-	return `${signature}\0${occurrence}`;
+function fullKey(signature: Signature, occurrence: number): Signature {
+	return occurrence === 0 ? signature : `${signature}\0${occurrence}`;
 }
 
 type RecordedUsage = {
@@ -189,8 +161,7 @@ export class CodexLineage {
 			}
 		}
 		return sessions.map(
-			(session) =>
-				this.ancestors(session).filter((ancestor) => threads.includes(ancestor)).length,
+			(session) => this.ancestors(session).filter((ancestor) => threads.includes(ancestor)).length,
 		);
 	}
 
@@ -215,7 +186,7 @@ export class CodexLineage {
 type Provenance = {
 	fileIndex: number;
 	configuredTierBits: number;
-	occurrences: Map<string, { total: number; recordless: number }>;
+	occurrences: Map<Signature, { total: number; recordless: number }>;
 	session?: string;
 };
 
@@ -236,10 +207,10 @@ type OtherSessionEntry = {
 
 export class CodexDedupe {
 	lineage = new CodexLineage();
-	private usage = new Map<string, LegacyEntry>();
+	private usage = new Map<Signature, LegacyEntry>();
 	private responses = new Map<string, ResponseEntry>();
-	private recorded = new Map<string, RecordedEntry>();
-	private otherSessions = new Map<string, OtherSessionEntry>();
+	private recorded = new Map<Signature, RecordedEntry>();
+	private otherSessions = new Map<Signature, OtherSessionEntry>();
 
 	record(event: TokenUsageEvent, provenance: Provenance): void {
 		if (provenance.session == null) {
@@ -247,7 +218,13 @@ export class CodexDedupe {
 		}
 		const session = provenance.session;
 		const usage = rawUsageFromEvent(event);
-		const signature = usageSignature(event.timestampMs, event.model, usage);
+		const timestamp = event.timestampMs;
+		// Only distinct requests at the same instant need a composite key.
+		const first = this.recorded.get(timestamp)?.key ?? this.usage.get(timestamp)?.key;
+		const signature =
+			first == null || (first.model === event.model && rawUsageEqual(first.usage, usage))
+				? timestamp
+				: createTokenUsageKey(timestamp, event.model, usage);
 		const key: UsageKey = {
 			timestampMs: event.timestampMs,
 			model: event.model,
@@ -287,36 +264,34 @@ export class CodexDedupe {
 		if (!recorded) {
 			key.occurrence = occurrence;
 		}
-		const keyString = fullKey(signature, key.occurrence);
+		const requestKey = fullKey(signature, key.occurrence);
 		if (event.recordResponseId != null) {
-			const entry = this.recorded.get(keyString) ?? { key, requests: [] };
-			const existing = entry.requests.find(
-				(request) => request.id === event.recordResponseId,
-			);
+			const entry = this.recorded.get(requestKey) ?? { key, requests: [] };
+			const existing = entry.requests.find((request) => request.id === event.recordResponseId);
 			if (existing != null) {
 				existing.attribution.merge(attribution);
 			} else {
 				entry.requests.push({ id: event.recordResponseId, attribution });
 			}
-			this.recorded.set(keyString, entry);
+			this.recorded.set(requestKey, entry);
 		} else {
-			this.recordLegacy(key, keyString, attribution);
+			this.recordLegacy(key, requestKey, attribution);
 		}
 	}
 
-	private recordLegacy(key: UsageKey, keyString: string, attribution: Attribution): void {
-		const existing = this.usage.get(keyString);
+	private recordLegacy(key: UsageKey, requestKey: Signature, attribution: Attribution): void {
+		const existing = this.usage.get(requestKey);
 		if (existing == null) {
-			this.usage.set(keyString, { key, attribution });
+			this.usage.set(requestKey, { key, attribution });
 			return;
 		}
 		if (existing.attribution.session === attribution.session) {
 			existing.attribution.merge(attribution);
 			return;
 		}
-		const existingOther = this.otherSessions.get(keyString);
+		const existingOther = this.otherSessions.get(requestKey);
 		if (existingOther == null) {
-			this.otherSessions.set(keyString, { key, attributions: [attribution] });
+			this.otherSessions.set(requestKey, { key, attributions: [attribution] });
 			return;
 		}
 		const sameSession = existingOther.attributions.find(
@@ -341,15 +316,12 @@ export class CodexDedupe {
 		}
 	}
 
-	recordLineageEdges(edges: Array<[string, string]>): void {
-		for (const [thread, parent] of edges) {
-			this.lineage.addParent(thread, parent);
-		}
-	}
-
 	intoUsage(): DedupedCodexUsage[] {
-		const pairingSessions = new Map<string, string[]>();
+		const pairingSessions = new Map<Signature, string[]>();
 		for (const entry of this.recorded.values()) {
+			if (this.usage.size === 0) {
+				break;
+			}
 			const signature = entry.key.signature;
 			const requests = entry.requests;
 			const recordless: Array<{
@@ -359,12 +331,12 @@ export class CodexDedupe {
 			}> = [];
 			let standOccurrence = 0;
 			while (true) {
-				const standString = fullKey(signature, standOccurrence);
-				const entry = this.usage.get(standString);
+				const legacyKey = fullKey(signature, standOccurrence);
+				const entry = this.usage.get(legacyKey);
 				if (entry == null) {
 					break;
 				}
-				const sessions = this.otherSessions.get(standString)?.attributions ?? [];
+				const sessions = this.otherSessions.get(legacyKey)?.attributions ?? [];
 				for (const attribution of [entry.attribution, ...sessions]) {
 					recordless.push({
 						occurrence: standOccurrence,
@@ -394,13 +366,9 @@ export class CodexDedupe {
 				if (named === 0) {
 					continue;
 				}
-				const atDepth = recordless.filter(
-					(_item, index) => recordlessDepths[index] === depth,
-				);
+				const atDepth = recordless.filter((_item, index) => recordlessDepths[index] === depth);
 				const recordlessCount =
-					atDepth.length === 0
-						? 0
-						: Math.max(...atDepth.map((item) => item.occurrence + 1));
+					atDepth.length === 0 ? 0 : Math.max(...atDepth.map((item) => item.occurrence + 1));
 				const maxInRollout = Math.max(
 					0,
 					...requests
@@ -426,13 +394,13 @@ export class CodexDedupe {
 					}
 				};
 				for (let occurrence = 0; occurrence < paired; occurrence++) {
-					const standString = fullKey(signature, occurrence);
-					const existing = this.usage.get(standString);
+					const legacyKey = fullKey(signature, occurrence);
+					const existing = this.usage.get(legacyKey);
 					if (existing != null && isCopy(existing.attribution)) {
 						reportCopy(existing.attribution);
-						this.usage.delete(standString);
+						this.usage.delete(legacyKey);
 					}
-					const other = this.otherSessions.get(standString);
+					const other = this.otherSessions.get(legacyKey);
 					if (other != null) {
 						const remaining: Attribution[] = [];
 						for (const attribution of other.attributions) {
@@ -443,7 +411,7 @@ export class CodexDedupe {
 							}
 						}
 						if (remaining.length === 0) {
-							this.otherSessions.delete(standString);
+							this.otherSessions.delete(legacyKey);
 						} else {
 							other.attributions = remaining;
 						}
@@ -461,14 +429,14 @@ export class CodexDedupe {
 			sessionId: attribution.session,
 			lastActivity: attribution.lastActivity,
 			isFallback: attribution.isFallback,
-			...(attribution.serviceTier != null ? { serviceTier: attribution.serviceTier } : {}),
+			tierBits: tierBit(attribution.serviceTier) || attribution.configuredTierBits,
 		});
 
-		for (const [keyString, other] of [...this.otherSessions]) {
+		for (const [requestKey, other] of this.otherSessions) {
 			const matches: Attribution[] = [];
-			const existing = this.usage.get(keyString);
+			const existing = this.usage.get(requestKey);
 			if (existing != null) {
-				this.usage.delete(keyString);
+				this.usage.delete(requestKey);
 				matches.push(existing.attribution);
 			}
 			matches.push(...other.attributions);
@@ -480,13 +448,11 @@ export class CodexDedupe {
 		for (const entry of this.usage.values()) {
 			results.push(toDeduped(entry.key, entry.attribution));
 		}
-		const recordedEntries: DedupedCodexUsage[] = [];
 		for (const entry of this.recorded.values()) {
 			for (const request of entry.requests) {
-				recordedEntries.push(toDeduped(entry.key, request.attribution));
+				results.push(toDeduped(entry.key, request.attribution));
 			}
 		}
-		results.push(...recordedEntries);
 		for (const response of this.responses.values()) {
 			results.push(toDeduped(response.key, response.attribution));
 		}
@@ -494,15 +460,7 @@ export class CodexDedupe {
 	}
 }
 
-export function createProvenance(
-	fileIndex: number,
-	configuredTierBits = 0,
-): {
-	fileIndex: number;
-	configuredTierBits: number;
-	occurrences: Map<string, { total: number; recordless: number }>;
-	session?: string;
-} {
+export function createProvenance(fileIndex: number, configuredTierBits = 0): Provenance {
 	return {
 		fileIndex,
 		configuredTierBits,
@@ -511,23 +469,3 @@ export function createProvenance(
 }
 
 export type { Provenance };
-
-export function configuredTierBits(tier: CodexServiceTier | undefined): number {
-	return tierBit(tier);
-}
-
-export function pricingTierForAttribution(attribution: {
-	serviceTier?: CodexServiceTier;
-	configuredTierBits: number;
-}): {
-	tier: CodexServiceTier | undefined;
-	candidates: number | undefined;
-} {
-	const single = singleTier(attribution.configuredTierBits);
-	const tier = attribution.serviceTier ?? single;
-	const candidates =
-		tier === undefined && isMixedTiers(attribution.configuredTierBits)
-			? attribution.configuredTierBits
-			: undefined;
-	return { tier, candidates };
-}
