@@ -1017,6 +1017,33 @@ fn fails_open_for_missing_malformed_and_unrelated_same_token_sessions() {
 }
 
 #[test]
+fn keeps_copied_usage_when_journal_links_cycle_or_point_outside_the_file() {
+    let fixture = Fixture::new();
+    let parent = fixture.path("sessions/project/agent_parent.jsonl");
+    let usage = linked_usage_line("root", None, "2026-01-02T10:00:00.000Z", 12);
+    let start = session_line("parent", "2026-01-02T09:00:00.000Z", None);
+    fixture.write_file(&parent, [start.as_str(), &usage].join("\n"));
+    for (child, next) in [("valid", "root"), ("cycle", "a"), ("broken", "missing")] {
+        fixture.write_file(
+            format!("sessions/project/agent_{child}.jsonl"),
+            [
+                session_line(child, "2026-01-02T11:00:00.000Z", Some(&parent)),
+                usage.clone(),
+                omp_user_line("a", Some("b"), "2026-01-02T11:01:00.000Z"),
+                omp_user_line("b", Some(next), "2026-01-02T11:02:00.000Z"),
+            ]
+            .join("\n"),
+        );
+    }
+
+    let entries = load_default(&SharedArgs::default(), fixture.path("sessions"), None);
+    assert_eq!(
+        sessions_and_inputs(&entries),
+        [("broken", 12), ("cycle", 12), ("parent", 12)],
+    );
+}
+
+#[test]
 fn fails_open_for_self_referential_and_cyclic_sessions() {
     let fixture = Fixture::new();
     let self_path = fixture.path("sessions/project-a/self.jsonl");

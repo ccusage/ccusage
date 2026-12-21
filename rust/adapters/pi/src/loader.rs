@@ -148,6 +148,15 @@ struct PiReplayPlan {
 
 impl PiReplayPlan {
     fn new(files: &[PathBuf], loaded: &[Option<parser::PiSessionData>]) -> Self {
+        if !loaded.iter().flatten().any(|data| {
+            data.header
+                .as_ref()
+                .is_some_and(|header| matches!(header.parent_session, ParentSession::Path(_)))
+        }) {
+            return Self {
+                skip_by_file: HashMap::new(),
+            };
+        }
         let normalized_files = files
             .iter()
             .map(|file| normalize_path(file))

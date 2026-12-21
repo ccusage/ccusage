@@ -648,7 +648,9 @@ fn read_session_file_data_with_context(
                 None => leading = false,
             }
         }
-        if let Ok(link) = line.decode::<PiEntryLink>()
+        // Without a session header the journal cannot be a replay parent or child.
+        if header.is_some()
+            && let Ok(link) = line.decode::<PiEntryLink>()
             && !matches!(link.r#type.as_deref(), Some("session" | "title"))
         {
             if link.r#type.as_deref() == Some("custom")
@@ -670,12 +672,13 @@ fn read_session_file_data_with_context(
         if !line.selected(Some(&prefilter)) {
             return;
         }
-        let Some(record) =
+        let Some(mut record) =
             line.record::<PiRecord<'_>>(path, diagnostics, Some(is_pi_usage_envelope))
         else {
             return;
         };
         let number = line.number();
+        let timestamp_text = record.fields.timestamp.take();
         let Some(call) = pi_call_usage(&record) else {
             return;
         };
@@ -743,14 +746,11 @@ fn read_session_file_data_with_context(
             ));
             return;
         };
-        let parsed_timestamp = record.timestamp.as_ref().and_then(|text| {
-            crate::parse_ts_timestamp(text).map(|timestamp| (text.clone(), timestamp))
-        });
-        let raw_model = raw_model.map(str::to_owned);
-        let display_cost = usage_value.cost.as_ref().and_then(PiCost::total);
-        let identity = raw_model
+        let parsed_timestamp = timestamp_text
             .as_deref()
-            .map(|model| AgentModel::new(context.name, model));
+            .and_then(crate::parse_ts_timestamp);
+        let display_cost = usage_value.cost.as_ref().and_then(PiCost::total);
+        let identity = raw_model.map(|model| AgentModel::new(context.name, model));
         let override_candidate = identity
             .as_ref()
             .and_then(|model| model.overriding_candidate(pricing.as_map()));
@@ -768,7 +768,7 @@ fn read_session_file_data_with_context(
                     reported_model: identity.as_ref().map(AgentModel::display),
                     candidates: &candidates,
                     stored_cost,
-                    timestamp: parsed_timestamp.as_ref().map(|(_, timestamp)| *timestamp),
+                    timestamp: parsed_timestamp,
                 },
                 pricing,
             )
@@ -776,17 +776,8 @@ fn read_session_file_data_with_context(
         let source_cost = source_cost_for_mode(display_cost, mode, has_override);
         let priced = price(source_cost);
         let cost = priced.cost;
-        let replay_cost = match call
-            .omp_fills_usage
-            .then(|| omp_filled_cost_total(usage_value.cost.as_ref()))
-        {
-            Some(filled) if filled != display_cost => {
-                price(source_cost_for_mode(filled, mode, has_override)).cost
-            }
-            _ => cost,
-        };
         let reported = counted_tokens > 0 || cost > 0.0;
-        let Some((timestamp_text, timestamp)) = parsed_timestamp else {
+        let Some((timestamp_text, timestamp)) = timestamp_text.zip(parsed_timestamp) else {
             if reported {
                 diagnostics.record(Skip::record(
                     path,
@@ -799,24 +790,35 @@ fn read_session_file_data_with_context(
         };
         let estimated_pricing = priced.estimated;
         let extra_total_tokens = additional.report_remainder;
-        usage_records.push(PiUsageRecord {
-            signature: PiUsageSignature {
-                timestamp,
-                model: raw_model.clone(),
-                input_tokens: usage.input_tokens,
-                output_tokens: additional.replay_counts(usage.output_tokens).0,
-                cache_creation_input_tokens: usage.cache_creation_input_tokens,
-                cache_read_input_tokens: usage.cache_read_input_tokens,
-                effective_total_tokens: crate::total_usage_tokens(usage)
-                    .saturating_add(extra_total_tokens),
-                billed_cost_bits: replay_billed_cost_bits(mode, replay_cost),
-                carrier,
-            },
-            entry_id: record.id.clone(),
-            replaces_entry_id: None,
-            line_index: line.index,
-            reported,
-        });
+        if header.is_some() {
+            let replay_cost = match call
+                .omp_fills_usage
+                .then(|| omp_filled_cost_total(usage_value.cost.as_ref()))
+            {
+                Some(filled) if filled != display_cost => {
+                    price(source_cost_for_mode(filled, mode, has_override)).cost
+                }
+                _ => cost,
+            };
+            usage_records.push(PiUsageRecord {
+                signature: PiUsageSignature {
+                    timestamp,
+                    model: raw_model.map(str::to_owned),
+                    input_tokens: usage.input_tokens,
+                    output_tokens: additional.replay_counts(usage.output_tokens).0,
+                    cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                    cache_read_input_tokens: usage.cache_read_input_tokens,
+                    effective_total_tokens: crate::total_usage_tokens(usage)
+                        .saturating_add(extra_total_tokens),
+                    billed_cost_bits: replay_billed_cost_bits(mode, replay_cost),
+                    carrier,
+                },
+                entry_id: record.id.clone(),
+                replaces_entry_id: None,
+                line_index: line.index,
+                reported,
+            });
+        }
         // NOTE(2026-12-14, omp 19.4.1, #2728): omp `/tan` zeroes the cost of a zero-token copy whose original has a positive cost, so only the parent reports that record. Fork matching keeps unreported records so the copied history still lines up.
         if !reported {
             return;
@@ -824,9 +826,7 @@ fn read_session_file_data_with_context(
         let missing_pricing_model = priced
             .missing_pricing
             .then(|| {
-                raw_model
-                    .as_deref()
-                    .map(|model| crate::model_aliases::resolve_model_name(model).into_owned())
+                raw_model.map(|model| crate::model_aliases::resolve_model_name(model).into_owned())
             })
             .flatten();
         let stored_cost = stored_cost_for_mode(source_cost, mode);
