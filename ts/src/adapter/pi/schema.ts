@@ -10,7 +10,9 @@ export type PiUsageCarrier =
 	| 'usage'
 	| 'model_usage';
 
-export type PiParsedRecord = {
+export type PiUsageEntry = {
+	project: string;
+	sessionId: string;
 	timestamp: string;
 	timestampMs: number;
 	model: string | undefined;
@@ -22,11 +24,7 @@ export type PiParsedRecord = {
 	tokenTotal: number;
 	carrier: PiUsageCarrier;
 	entryId: string | undefined;
-};
-
-export type PiUsageEntry = PiParsedRecord & {
-	project: string;
-	sessionId: string;
+	filledCost?: number;
 };
 
 function tokenCount(value: unknown): number {
@@ -59,7 +57,27 @@ function usageCarrier(
 	}
 }
 
-export function parsePiAgentRecord(value: unknown): PiParsedRecord | null {
+function costComponent(value: unknown): number {
+	return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function filledAssistantCost(cost: unknown): number | undefined {
+	if (!isRecord(cost)) return 0;
+	if (cost.total != null) return;
+	return (
+		costComponent(cost.input) +
+		costComponent(cost.output) +
+		costComponent(cost.cacheRead) +
+		costComponent(cost.cacheWrite)
+	);
+}
+
+export function parsePiAgentRecord(
+	value: unknown,
+	project: string,
+	sessionId: string,
+	withHistory: boolean,
+): PiUsageEntry | null {
 	if (!isRecord(value)) {
 		return null;
 	}
@@ -75,8 +93,10 @@ export function parsePiAgentRecord(value: unknown): PiParsedRecord | null {
 	}
 
 	const source = carrier === 'assistant' || carrier === 'toolResult' ? rawMessage : value;
-	if (source == null || !isRecord(source.usage)) return null;
-	const rawUsage = source.usage;
+	if (source == null) return null;
+	const fill = withHistory && carrier === 'assistant';
+	const rawUsage = fill && !('usage' in source) ? {} : source.usage;
+	if (!isRecord(rawUsage)) return null;
 
 	const timestamp = nonEmptyString(value.timestamp);
 	if (timestamp == null) return null;
@@ -91,7 +111,9 @@ export function parsePiAgentRecord(value: unknown): PiParsedRecord | null {
 	const cacheReadTokens = tokenCount(rawUsage.cacheRead);
 	const totalTokens = tokenCount(rawUsage.totalTokens);
 	const summedTokens = inputTokens + outputTokens + cacheCreationTokens + cacheReadTokens;
-	return {
+	const parsed: PiUsageEntry = {
+		project,
+		sessionId,
 		timestamp,
 		timestampMs,
 		model: nonEmptyString(source.model),
@@ -104,6 +126,11 @@ export function parsePiAgentRecord(value: unknown): PiParsedRecord | null {
 		carrier,
 		entryId: nonEmptyString(value.id),
 	};
+	if (fill && parsed.cost == null) {
+		// NOTE(2026-12-21): omp normalises missing usage and cost totals when copying a turn. Only replay matching should see the filled total.
+		parsed.filledCost = filledAssistantCost(rawUsage.cost);
+	}
+	return parsed;
 }
 
 export function extractPiAgentSessionId(filePath: string): string {

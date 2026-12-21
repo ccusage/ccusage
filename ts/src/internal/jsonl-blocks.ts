@@ -84,9 +84,11 @@ export function decodeJSONLRecord(bytes: Buffer, start: number, end: number): un
 	}
 }
 
+type SelectRow = (line: string, block: Buffer, start: number, end: number) => boolean;
+
 export function parseSelectedRows(
 	block: Buffer,
-	include: (line: string) => boolean,
+	include: SelectRow,
 	visit: (value: unknown) => void,
 ): void {
 	// Latin-1 preserves byte offsets. Decode only selected records as UTF-8.
@@ -98,7 +100,7 @@ export function parseSelectedRows(
 		const newline = text.indexOf('\n', start);
 		const end = newline === -1 ? text.length : newline + 1;
 		const line = text.slice(start, end);
-		if (include(line) || line.includes('\\u00')) {
+		if (include(line, block, start, end) || line.includes('\\u00')) {
 			block.copyWithin(used, start, end);
 			used += end - start;
 			count++;
@@ -132,7 +134,7 @@ export function parseSelectedRows(
 
 export async function processJSONLValues(
 	filePath: string,
-	marker: string | ((line: string) => boolean),
+	marker: string | SelectRow,
 	visit: (value: unknown) => void,
 ): Promise<void> {
 	if (marker === '') {

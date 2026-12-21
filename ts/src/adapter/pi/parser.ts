@@ -1,10 +1,15 @@
 import type { IndexedWorkerData, IndexedWorkerResultsMessage } from '@ccusage/internal/workers';
+import type { CostMode } from '../../types.ts';
+import type { CostForIdentity, PiJournal } from './replay.ts';
 import type { PiUsageEntry } from './schema.ts';
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
 import process from 'node:process';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { collectFilesRecursive } from '@ccusage/internal/fs';
 import { compareStrings } from '@ccusage/internal/sort';
-import { processJSONLValues } from '@ccusage/internal/jsonl-blocks';
+import { isRecord, nonEmptyString } from '@ccusage/internal/json-values';
+import { decodeJSONLRecord, processJSONLValues } from '@ccusage/internal/jsonl-blocks';
 import {
 	collectIndexedFileWorkerResults,
 	getDefaultWorkerThreadCount,
@@ -12,7 +17,7 @@ import {
 	mapWithConcurrency,
 } from '@ccusage/internal/workers';
 import { Result } from '@praha/byethrow';
-import { getTotalTokens } from '../../token-utils.ts';
+import { PiHistory, copiedPrefixes, replayOutput } from './replay.ts';
 import { PI_SUBAGENT_ARTIFACTS_DIRECTORY, getPiAgentPaths } from './paths.ts';
 import { extractPiAgentProject, extractPiAgentSessionId, parsePiAgentRecord } from './schema.ts';
 
@@ -23,24 +28,28 @@ type PiFileItem = {
 
 type PiWorkerData = IndexedWorkerData<'ccusage:pi-usage-worker', PiFileItem>;
 
-type PiWorkerResponse = IndexedWorkerResultsMessage<PiUsageEntry[]>;
+type PiWorkerResponse = IndexedWorkerResultsMessage<PiJournal>;
 
-async function globPiAgentFiles(paths: string[]): Promise<PiFileItem[]> {
-	const allFiles: PiFileItem[] = [];
-	const seen = paths.length > 1 ? new Set<string>() : undefined;
+async function globPiAgentFiles(paths: string[]) {
+	const files: PiFileItem[] = [];
+	const byPath = new Map<string, number>();
 	for (const storeRoot of paths) {
-		const files = await collectFilesRecursive(storeRoot, {
+		const base = await realpath(storeRoot).catch(() => storeRoot);
+		const pathsInStore = await collectFilesRecursive(storeRoot, {
 			extension: '.jsonl',
 			excludeDirectory: PI_SUBAGENT_ARTIFACTS_DIRECTORY,
 		});
-		for (const filePath of files) {
-			// A nested root would otherwise give the same journal a second project identity.
-			if (seen?.has(filePath)) continue;
-			seen?.add(filePath);
-			allFiles.push({ filePath, storeRoot });
+		for (const filePath of pathsInStore) {
+			const name =
+				base === storeRoot ? filePath : path.join(base, path.relative(storeRoot, filePath));
+			const previous = byPath.get(name);
+			byPath.set(filePath, previous ?? files.length);
+			if (previous != null) continue;
+			if (name !== filePath) byPath.set(name, files.length);
+			files.push({ filePath, storeRoot });
 		}
 	}
-	return allFiles;
+	return { files, byPath };
 }
 
 function getJSONLWorkerThreadCount(fileCount: number): number {
@@ -53,32 +62,43 @@ function getJSONLWorkerThreadCount(fileCount: number): number {
 	});
 }
 
-async function parsePiAgentFile({ filePath, storeRoot }: PiFileItem): Promise<PiUsageEntry[]> {
+async function parsePiAgentFile({ filePath, storeRoot }: PiFileItem): Promise<PiJournal> {
 	const project = extractPiAgentProject(filePath, storeRoot);
 	const sessionId = extractPiAgentSessionId(filePath);
 	const entries: PiUsageEntry[] = [];
+	let leading = true;
+	let history: PiHistory | undefined;
 	const result = await Result.try({
 		try: async () =>
-			processJSONLValues(filePath, '"usage"', (value) => {
-				const parsed = parsePiAgentRecord(value);
-				if (parsed == null) {
-					return;
-				}
-
-				entries.push({
-					...parsed,
-					project,
-					sessionId,
-				});
-			}),
+			processJSONLValues(
+				filePath,
+				(line, block, start, end) => {
+					if (!leading) return history != null || line.includes('"usage"');
+					leading = false;
+					if (!line.includes('session') && !line.includes('title') && !line.includes('\\u00')) {
+						return line.includes('"usage"');
+					}
+					const value = decodeJSONLRecord(block, start, end);
+					if (!isRecord(value)) return false;
+					const type = nonEmptyString(value.type);
+					leading = type === 'title';
+					if (type === 'session') history = new PiHistory(value);
+					return type !== 'session' && !leading && line.includes('"usage"');
+				},
+				(value) => {
+					const parsed = parsePiAgentRecord(value, project, sessionId, history != null);
+					if (parsed != null) entries.push(parsed);
+					history?.record(value, entries.length);
+				},
+			),
 		catch: (error) => error,
 	});
-	return Result.isFailure(result) ? [] : entries;
+	return Result.isFailure(result) ? { entries: [] } : { entries, history: history?.finish() };
 }
 
-async function collectWithPiWorkers(files: PiFileItem[]): Promise<PiUsageEntry[][] | null> {
+async function collectWithPiWorkers(files: PiFileItem[]): Promise<PiJournal[] | null> {
 	const workerCount = getJSONLWorkerThreadCount(files.length);
-	return collectIndexedFileWorkerResults<PiFileItem, PiUsageEntry[], PiWorkerData>({
+	return collectIndexedFileWorkerResults<PiFileItem, PiJournal, PiWorkerData>({
 		items: files,
 		workerCount,
 		minBytesPerWorker:
@@ -95,7 +115,6 @@ async function collectWithPiWorkers(files: PiFileItem[]): Promise<PiUsageEntry[]
 }
 
 type JournalRecord = { entry: PiUsageEntry; file: number };
-type CostForIdentity = (entry: PiUsageEntry) => number | undefined | Promise<number | undefined>;
 
 function compareCalls({ entry: a }: JournalRecord, { entry: b }: JournalRecord): number {
 	return (
@@ -108,12 +127,15 @@ function compareCalls({ entry: a }: JournalRecord, { entry: b }: JournalRecord):
 }
 
 async function dedupePiEntries(
-	files: PiUsageEntry[][],
+	journals: PiJournal[],
+	skips: Map<number, number>,
 	costOf: CostForIdentity,
 ): Promise<PiUsageEntry[]> {
 	const records: JournalRecord[] = [];
-	for (const [file, entries] of files.entries()) {
-		for (const entry of entries) records.push({ entry, file });
+	for (const [file, { entries }] of journals.entries()) {
+		for (let i = skips.get(file) ?? 0; i < entries.length; i++) {
+			records.push({ entry: entries[i]!, file });
+		}
 	}
 	records.sort(compareCalls);
 	const result: PiUsageEntry[] = [];
@@ -141,7 +163,9 @@ async function appendDistinctCalls(
 	for (const { entry, file } of calls) {
 		// A partial copy can include output in the reported total alone. Only
 		// compare that remainder as output when the billed cost also matches.
-		const output = entry.outputTokens || entry.tokenTotal - getTotalTokens(entry);
+		const output = replayOutput(entry);
+		const price = costOf(entry);
+		const cost = price == null || typeof price === 'number' ? price : await price;
 		const key = JSON.stringify([
 			entry.carrier,
 			entry.inputTokens,
@@ -149,7 +173,7 @@ async function appendDistinctCalls(
 			entry.cacheCreationTokens,
 			entry.cacheReadTokens,
 			entry.tokenTotal,
-			(await costOf(entry)) ?? 0,
+			cost ?? 0,
 		]);
 		if (entry.entryId != null) {
 			let group = groups.get(key);
@@ -186,13 +210,14 @@ async function appendDistinctCalls(
 export async function loadPiUsageEntries(
 	piPath?: string,
 	costOf: CostForIdentity = (entry) => entry.cost,
+	mode: CostMode = 'auto',
 ): Promise<PiUsageEntry[]> {
 	const piPaths = getPiAgentPaths(piPath);
 	if (piPaths.length === 0) {
 		return [];
 	}
 
-	const files = await globPiAgentFiles(piPaths);
+	const { files, byPath } = await globPiAgentFiles(piPaths);
 	if (files.length === 0) {
 		return [];
 	}
@@ -200,18 +225,27 @@ export async function loadPiUsageEntries(
 	const fileResults =
 		(await collectWithPiWorkers(files)) ??
 		(await mapWithConcurrency(files, getDefaultWorkerThreadCount(files.length), parsePiAgentFile));
-	return dedupePiEntries(fileResults, costOf);
+	const skips = await copiedPrefixes(files, byPath, fileResults, costOf, mode);
+	return dedupePiEntries(fileResults, skips, costOf);
 }
 
+const WORKER_BATCH_ENTRIES = 256;
+
 async function runPiUsageWorker(data: PiWorkerData): Promise<void> {
-	const results: PiWorkerResponse['results'] = [];
-	for (const { index, item } of data.items) {
-		results.push({
-			index,
-			result: await parsePiAgentFile(item),
-		});
+	let results: PiWorkerResponse['results'] = [];
+	let count = 0;
+	function flush(): void {
+		parentPort?.postMessage({ results } satisfies PiWorkerResponse);
+		results = [];
+		count = 0;
 	}
-	parentPort?.postMessage({ results } satisfies PiWorkerResponse);
+	for (const { index, item } of data.items) {
+		const journal = await parsePiAgentFile(item);
+		results.push({ index, result: journal });
+		count += journal.entries.length;
+		if (count >= WORKER_BATCH_ENTRIES) flush();
+	}
+	if (results.length !== 0) flush();
 }
 
 function isPiWorkerData(value: unknown): value is PiWorkerData {
@@ -390,6 +424,166 @@ if (import.meta.vitest != null) {
 			});
 
 			await expect(loadPiUsageEntries(fixture.getPath('sessions'))).resolves.toHaveLength(2);
+		});
+
+		describe('forked journals', () => {
+			const timestamp = '2026-06-12T02:03:04.000Z';
+			const header = { type: 'session', id: 'original', timestamp };
+			const fork = { ...header, id: 'fork', parentSession: 'original' };
+			const call = {
+				type: 'message',
+				timestamp,
+				message: { role: 'assistant', model: 'gpt-5.4', usage: { input: 10, cost: { total: 2 } } },
+			};
+			const root = { type: 'message', id: 'root', message: { role: 'user' } };
+			const paid = { ...call, id: 'paid', parentId: 'root' };
+			const zeroed = {
+				...paid,
+				message: { ...call.message, usage: { input: 10, cost: { total: 0 } } },
+			};
+
+			async function journalCalls(journals: Record<string, unknown[]>) {
+				const files = Object.fromEntries(
+					Object.entries(journals).map(([name, rows]) => [
+						name + '.jsonl',
+						rows.map((row) => JSON.stringify(row)).join('\n'),
+					]),
+				);
+				await using fixture = await createFixture({ sessions: { project: files } });
+				const entries = await loadPiUsageEntries(fixture.getPath('sessions'));
+				return entries.map((entry) => entry.sessionId).sort();
+			}
+
+			it('matches a branched path by entry ID and keeps new calls with identical tokens', async () => {
+				expect(
+					await journalCalls({
+						parent: [header, root, { ...paid, id: 'sibling' }, paid],
+						child: [{ type: 'title' }, fork, root, paid, { ...paid, id: 'new' }],
+					}),
+				).toEqual(['child', 'parent', 'parent']);
+			});
+
+			it('matches by position across generations without consuming the parent twice', async () => {
+				const local = { ...call, timestamp: '2026-06-12T02:03:05.000Z' };
+				const later = {
+					...fork,
+					id: 'third',
+					timestamp: local.timestamp,
+					parentSession: './child.jsonl',
+				};
+				expect(
+					await journalCalls({
+						parent: [header, call],
+						child: [fork, call, local],
+						grandchild: [later, call, local],
+					}),
+				).toEqual(['child', 'parent']);
+			});
+
+			it('requires the copied prefix to predate the fork and stop at the first difference', async () => {
+				const later = { ...call, timestamp: '2026-06-12T02:03:05.000Z' };
+				const tail = { ...call, message: { ...call.message, model: 'another' } };
+				expect(
+					await journalCalls({
+						parent: [header, call, later, tail],
+						child: [fork, call, later, tail],
+					}),
+				).toEqual(['child', 'child', 'parent', 'parent', 'parent']);
+			});
+
+			it('accepts a zeroed bill only through a known inheritance marker', async () => {
+				const boundary = {
+					type: 'custom',
+					customType: 'tan-fork-boundary',
+					id: 'mark',
+					parentId: 'paid',
+				};
+				for (const [marker, expected] of [
+					[undefined, 1],
+					['paid', 1],
+					['absent', 2],
+				] as const) {
+					const child = { ...fork, inheritedThroughEntryId: marker };
+					expect(
+						await journalCalls({
+							parent: [header, root, paid],
+							child: [child, root, zeroed, boundary],
+						}),
+					).toHaveLength(expected);
+				}
+			});
+
+			it('uses the discarded-turn marker to identify a re-journalled assistant call', async () => {
+				const replacement = {
+					id: 'replacement',
+					parentId: 'root',
+					type: 'model_usage',
+					purpose: 'discarded-turn',
+					timestamp,
+					model: paid.message.model,
+					usage: paid.message.usage,
+				};
+				const marker = {
+					type: 'branch_summary',
+					id: 'marker',
+					parentId: 'root',
+					details: { kind: 'discarded-entry-branch', discardedEntryId: 'paid' },
+				};
+				expect(
+					await journalCalls({
+						parent: [header, root, replacement, marker],
+						child: [fork, root, paid],
+					}),
+				).toEqual(['parent']);
+				expect(
+					await journalCalls({ parent: [header, root, replacement], child: [fork, root, paid] }),
+				).toEqual(['child', 'parent']);
+			});
+
+			it('matches filled cost components without replacing the reported cost', async () => {
+				const amount = 0.000125 + 0.00007000000000000001;
+				const source = {
+					...call,
+					message: {
+						...call.message,
+						usage: { input: 10, cost: { input: 0.000125, output: 0.00007000000000000001 } },
+					},
+				};
+				const copy = {
+					...call,
+					message: { ...call.message, usage: { input: 10, cost: { total: amount } } },
+				};
+				expect(await journalCalls({ parent: [header, source], child: [fork, copy] })).toEqual([
+					'parent',
+				]);
+				expect(await journalCalls({ parent: [header, source], child: [fork, zeroed] })).toEqual([
+					'child',
+					'parent',
+				]);
+			});
+
+			it('keeps unrelated usage on ambiguous, broken or circular ancestry', async () => {
+				expect(
+					await journalCalls({ parent: [header, call], other: [header], child: [fork, call] }),
+				).toEqual(['child', 'parent']);
+				for (const ref of ['fork', 'missing']) {
+					expect(
+						await journalCalls({
+							parent: [{ ...header, parentSession: ref }, call],
+							child: [fork, call],
+						}),
+					).toEqual(['child', 'parent']);
+				}
+				for (const link of [
+					{ ...root, parentId: 'root' },
+					{ ...root, parentId: 'missing' },
+					{ ...root, id: 'paid' },
+				]) {
+					expect(
+						await journalCalls({ parent: [header, root, paid], child: [fork, link, paid] }),
+					).toEqual(['child', 'parent']);
+				}
+			});
 		});
 
 		it.skipIf(getPiAgentPaths().length === 0)(

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { symlink } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createFixture } from 'fs-fixture';
 import { detectPi, loadPiRows } from '../../src/adapter/pi/index.ts';
@@ -78,6 +79,25 @@ void test('Pi skips subagent-artifacts during detection and loading but keeps ru
 			['2026-01-03', 50],
 		],
 	);
+});
+
+void test('Pi recognises the same journal through an aliased store root', async () => {
+	await using fixture = await createFixture({
+		store: { project: { '2026_one.jsonl': message(50) } },
+	});
+	const store = fixture.getPath('store');
+	const alias = fixture.getPath('alias');
+	await symlink(fixture.getPath('store/project'), alias, 'junction');
+	for (const [paths, project] of [
+		[[store, alias], 'project'],
+		[[alias, store], 'unknown'],
+	] as const) {
+		const rows = await report(paths.join(','), 'session');
+		assert.deepEqual(
+			rows.map((r) => [r.period, r.metadata?.projectPath, r.inputTokens]),
+			[['one', project, 50]],
+		);
+	}
 });
 
 void test('Pi assigns each journal to its first matching root when store roots overlap', async () => {
@@ -345,5 +365,33 @@ void test('Pi matches serial and worker JSONL results', async () => {
 		} else {
 			process.env.CCUSAGE_JSONL_WORKER_THREADS = previousWorkers;
 		}
+	}
+});
+
+void test('Pi workers drop only a verified replay prefix across result batches', async () => {
+	const files: Record<string, string> = {};
+	for (let i = 0; i < 70; i++) {
+		const header = {
+			type: 'session',
+			id: 'h' + i,
+			timestamp: first,
+			parentSession: i === 0 ? undefined : 'h' + (i - 1),
+		};
+		const rows = Array.from({ length: 12 }, (_, j) => message(j + 1, first, 'm' + j));
+		rows.push(message(20 + i, first, 'own'));
+		files['2026_f' + i + '.jsonl'] = [JSON.stringify(header), ...rows].join('\n');
+	}
+	await using fixture = await createFixture({ store: { project: files } });
+	const store = fixture.getPath('store');
+	const previous = process.env.CCUSAGE_JSONL_WORKER_THREADS;
+	try {
+		process.env.CCUSAGE_JSONL_WORKER_THREADS = '0';
+		const serial = await loadPiUsageEntries(store);
+		assert.equal(serial.length, 12 + 70);
+		process.env.CCUSAGE_JSONL_WORKER_THREADS = '2';
+		assert.deepEqual(await loadPiUsageEntries(store), serial);
+	} finally {
+		if (previous == null) delete process.env.CCUSAGE_JSONL_WORKER_THREADS;
+		else process.env.CCUSAGE_JSONL_WORKER_THREADS = previous;
 	}
 });

@@ -64,8 +64,10 @@ const loadPiRowsFromLogs = defineAgentLogLoader<PiUsageEntry, MultiProviderPrici
 	disposePrepared: (pricing) => pricing.dispose(),
 	agent: 'pi',
 	loadEntries: async (options, _context, pricing) => {
-		const entries = await loadPiUsageEntries(options.piPath, (entry) =>
-			piCost(entry, pricing, options.mode),
+		const entries = await loadPiUsageEntries(
+			options.piPath,
+			(entry) => piCost(entry, pricing, options.mode),
+			options.mode,
 		);
 		return entries.filter((entry) => isReportablePiEntry(entry, options.mode));
 	},
