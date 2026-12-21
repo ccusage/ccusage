@@ -309,13 +309,16 @@ export function mergeConfigWithArgs<T extends Record<string, unknown>>(
 		if (options == null) {
 			return;
 		}
-		for (const [key, value] of Object.entries(options)) {
-			if (!isSafeConfigOptionKey(key)) {
-				continue;
-			}
+		const setOption = (key: string, value: unknown): void => {
 			(merged as Record<string, unknown>)[key] = value;
 			sources[key] = source;
+		};
+		for (const [key, value] of Object.entries(options)) {
+			if (key === 'noOffline' || key === 'noCache' || !isSafeConfigOptionKey(key)) continue;
+			setOption(key, value);
 		}
+		if (options.noOffline === true) setOption('offline', false);
+		if (options.noCache === true) setOption('cache', false);
 	};
 
 	applyOptions(config.defaults, 'defaults');
@@ -862,6 +865,36 @@ if (import.meta.vitest != null) {
 				});
 			},
 		);
+
+		it('handles negated options within each layer before applying CLI values', () => {
+			const ctx = {
+				name: 'claude statusline',
+				values: { cache: true, offline: true },
+				explicit: {},
+			};
+			const config = {
+				defaults: { noCache: true, noOffline: true, cache: true, offline: true },
+				claude: { commands: { statusline: { noCache: false, noOffline: false } } },
+			};
+			expect(mergeConfigWithArgs(ctx, config)).toEqual({ cache: false, offline: false });
+			expect(mergeConfigWithArgs({ ...ctx, explicit: { cache: true } }, config)).toEqual({
+				cache: true,
+				offline: false,
+			});
+			expect(mergeConfigWithArgs({ ...ctx, explicit: { offline: true } }, config)).toEqual({
+				cache: false,
+				offline: true,
+			});
+		});
+
+		it('lets a more specific positive option override a negated default', () => {
+			const config = {
+				defaults: { noOffline: true },
+				grok: { commands: { daily: { offline: true } } },
+			};
+			const ctx = { name: 'grok daily', values: { offline: false }, explicit: {} };
+			expect(mergeConfigWithArgs(ctx, config)).toEqual({ offline: true });
+		});
 
 		it('keeps parser defaults for unspecified settings and recognises Grok defaults', () => {
 			const merged = mergeConfigWithArgs(

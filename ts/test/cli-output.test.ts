@@ -728,13 +728,14 @@ describe('ccusage all-agent CLI', () => {
 	});
 
 	it.each([
-		{ flags: ['--no-cache'], cache: true },
-		{ flags: [], cache: false },
-	])('skips all statusline cache access with options %#', async ({ flags, cache }) => {
+		{ flags: ['--no-cache'], options: { cache: true } },
+		{ flags: [], options: { cache: false } },
+		{ flags: [], options: { noCache: true } },
+	])('skips all statusline cache access with options %#', async ({ flags, options }) => {
 		await using fixture = await createFixture({
 			...createAgentFixtureTree(),
 			'config.json': JSON.stringify({
-				claude: { commands: { statusline: { cache, costSource: 'cc' } } },
+				claude: { commands: { statusline: { ...options, costSource: 'cc' } } },
 			}),
 			'.isolated/tmp/ccusage-semaphore': 'unavailable',
 		});
