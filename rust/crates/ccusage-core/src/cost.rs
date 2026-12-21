@@ -52,8 +52,13 @@ impl<'a> PriceTable<'a> {
     }
 
     pub fn as_map(&self) -> Option<&PricingMap> {
+        self.map_for_entry(None)
+    }
+
+    pub fn map_for_entry(&self, stored_cost: Option<f64>) -> Option<&PricingMap> {
         match self {
             Self::Display => None,
+            Self::Auto(_) if stored_cost.is_some() => None,
             Self::Auto(map) | Self::Calculate(map) => Some(map),
         }
     }
@@ -85,7 +90,7 @@ fn price_entry_with<'a>(
     pricing: PriceTable<'_>,
     resolve: impl FnOnce(&PricingMap, &EntryPricing<'a>) -> Option<(&'a str, Pricing)>,
 ) -> EntryPrice<'a> {
-    let Some(map) = pricing.as_map() else {
+    let Some(map) = pricing.map_for_entry(entry.stored_cost) else {
         return EntryPrice {
             cost: entry.stored_cost.unwrap_or(0.0),
             matched: None,
@@ -93,16 +98,6 @@ fn price_entry_with<'a>(
             estimated: false,
         };
     };
-    if matches!(pricing, PriceTable::Auto(_))
-        && let Some(cost) = entry.stored_cost
-    {
-        return EntryPrice {
-            cost,
-            matched: None,
-            missing_pricing: false,
-            estimated: false,
-        };
-    }
     let usage = crate::TokenUsageRaw {
         output_tokens: entry
             .usage
