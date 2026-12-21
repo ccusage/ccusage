@@ -1,0 +1,34 @@
+{
+	"name": "ccusage",
+	"version": "20.1.4",
+	"private": true,
+	"type": "module",
+	"description": "Analyze coding (agent) CLI token usage and costs from local data",
+	"license": "MIT",
+	"bin": {
+		"ccusage-ts": "./dist/ccusage"
+	},
+	"scripts": {
+		"start": "bun src/main.ts",
+		"compile": "bun run scripts/compile.ts",
+		"bench": "bun run scripts/bench.ts",
+		"typecheck": "bun build --check src/main.ts"
+	},
+	"dependencies": {
+		"@antfu/utils": "^9.2.1",
+		"@praha/byethrow": "^0.11.2",
+		"ansi-escapes": "^7.0.0",
+		"arkregex": "^0.0.5",
+		"fs-fixture": "^2.8.1",
+		"get-stdin": "^9.0.0",
+		"gunshi": "^0.31.0",
+		"picospinner": "^3.0.0",
+		"type-fest": "^4.41.0",
+		"valibot": "^1.1.0",
+		"xdg-basedir": "^5.1.0"
+	},
+	"devDependencies": {
+		"@types/bun": "^1.3.5",
+		"vitest": "4.1.2"
+	}
+}
