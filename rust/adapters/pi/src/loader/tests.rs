@@ -61,6 +61,20 @@ fn default_store_uses_its_root_for_project_names() {
 }
 
 #[test]
+fn keeps_distinct_textual_timestamps_in_the_same_millisecond() {
+    let fixture = Fixture::new();
+    let utc = usage_line("2026-01-02T00:00:00.000Z", 10, 1, 0, 0);
+    let offset = usage_line("2026-01-02T01:00:00.000+01:00", 10, 1, 0, 0);
+    fixture.write_file(
+        "sessions/project/agent_session.jsonl",
+        [utc.as_str(), &offset, &utc].join("\n"),
+    );
+    let entries = load_default(&SharedArgs::default(), fixture.path("sessions"), None);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].timestamp, entries[1].timestamp);
+}
+
+#[test]
 fn tied_timestamps_are_ordered_by_usage_identity() {
     let fixture = ccusage_test_support::fs_fixture!({});
     let timestamp = "2026-01-02T00:00:00.000Z";
@@ -1000,6 +1014,33 @@ fn fails_open_for_missing_malformed_and_unrelated_same_token_sessions() {
             "single_thread={single_thread}"
         );
     }
+}
+
+#[test]
+fn keeps_copied_usage_when_journal_links_cycle_or_point_outside_the_file() {
+    let fixture = Fixture::new();
+    let parent = fixture.path("sessions/project/agent_parent.jsonl");
+    let usage = linked_usage_line("root", None, "2026-01-02T10:00:00.000Z", 12);
+    let start = session_line("parent", "2026-01-02T09:00:00.000Z", None);
+    fixture.write_file(&parent, [start.as_str(), &usage].join("\n"));
+    for (child, next) in [("valid", "root"), ("cycle", "a"), ("broken", "missing")] {
+        fixture.write_file(
+            format!("sessions/project/agent_{child}.jsonl"),
+            [
+                session_line(child, "2026-01-02T11:00:00.000Z", Some(&parent)),
+                usage.clone(),
+                omp_user_line("a", Some("b"), "2026-01-02T11:01:00.000Z"),
+                omp_user_line("b", Some(next), "2026-01-02T11:02:00.000Z"),
+            ]
+            .join("\n"),
+        );
+    }
+
+    let entries = load_default(&SharedArgs::default(), fixture.path("sessions"), None);
+    assert_eq!(
+        sessions_and_inputs(&entries),
+        [("broken", 12), ("cycle", 12), ("parent", 12)],
+    );
 }
 
 #[test]
@@ -1982,6 +2023,36 @@ fn keeps_a_distinct_call_without_an_entry_id_beside_a_migrated_copy_of_its_journ
             "mode={mode:?}"
         );
     }
+}
+
+#[test]
+fn compares_anonymous_calls_against_the_union_of_ids_across_journal_copies() {
+    let fixture = Fixture::new();
+    let timestamp = "2026-01-02T10:00:00.000Z";
+    let anonymous = usage_line(timestamp, 50, 10, 20, 3);
+    let a = linked_usage_line("a", None, timestamp, 50);
+    let b = linked_usage_line("b", None, timestamp, 50);
+    let (a, b, anonymous) = (a.as_str(), b.as_str(), anonymous.as_str());
+    for (session, tail) in [("split", a), ("complete", b)] {
+        for (file, lines) in [
+            ("older", [a, anonymous, a].join("\n")),
+            ("middle", [b, anonymous].join("\n")),
+            ("newer", [a, anonymous, tail, anonymous].join("\n")),
+        ] {
+            fixture.write_file(format!("sessions/project/{file}_{session}.jsonl"), lines);
+        }
+    }
+    let entries = load_default(&SharedArgs::default(), fixture.path("sessions"), None);
+    assert_eq!(
+        sessions_and_inputs(&entries),
+        [
+            ("complete", 50),
+            ("complete", 50),
+            ("complete", 50),
+            ("split", 50),
+            ("split", 50)
+        ],
+    );
 }
 
 #[test]

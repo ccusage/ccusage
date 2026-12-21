@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::{PiEntryLink, PiEntryLinks, PiUsageRecord, PiUsageSignature, UsageCarrier};
 use crate::cli::CostMode;
@@ -97,7 +97,7 @@ pub(super) fn entry_links(links: Vec<PiEntryLink>) -> PiEntryLinks {
         return PiEntryLinks::Absent;
     }
 
-    let mut parents_by_id = HashMap::new();
+    let mut parents_by_id = HashMap::with_capacity(links.len());
     for link in links {
         let Some(id) = link.id else {
             return PiEntryLinks::Invalid;
@@ -106,39 +106,29 @@ pub(super) fn entry_links(links: Vec<PiEntryLink>) -> PiEntryLinks {
             return PiEntryLinks::Invalid;
         }
     }
-    if parents_by_id
-        .values()
-        .flatten()
-        .any(|parent| !parents_by_id.contains_key(parent))
-        || has_cyclic_entry_links(&parents_by_id)
-    {
+    if invalid_entry_links(&parents_by_id) {
         return PiEntryLinks::Invalid;
     }
     PiEntryLinks::Linked(parents_by_id)
 }
 
-fn has_cyclic_entry_links(parents_by_id: &HashMap<String, Option<String>>) -> bool {
-    let mut validated = HashSet::new();
-    for start in parents_by_id.keys() {
-        if validated.contains(start) {
-            continue;
-        }
-
-        let mut path = HashSet::new();
-        let mut entry_id = start.clone();
-        while !validated.contains(&entry_id) {
-            if !path.insert(entry_id.clone()) {
-                return true;
-            }
-            let Some(parent_id) = parents_by_id.get(&entry_id) else {
-                return true;
-            };
-            let Some(parent_id) = parent_id else {
+fn invalid_entry_links(parents: &HashMap<String, Option<String>>) -> bool {
+    let mut visited = HashMap::with_capacity(parents.len());
+    for (chain, start) in parents.keys().enumerate() {
+        let mut current = Some(start.as_str());
+        while let Some(id) = current {
+            // NOTE(2026-12-21): Two paths may share an ancestor. Only revisiting a node in the same traversal closes a cycle.
+            if let Some(previous) = visited.insert(id, chain) {
+                if previous == chain {
+                    return true;
+                }
                 break;
+            }
+            let Some(parent) = parents.get(id) else {
+                return true;
             };
-            entry_id = parent_id.clone();
+            current = parent.as_deref();
         }
-        validated.extend(path);
     }
     false
 }

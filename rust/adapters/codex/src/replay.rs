@@ -1,18 +1,19 @@
 use ccusage_adapter_common::{json::JsonText, jsonl};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     ops::ControlFlow,
     path::{Path, PathBuf},
 };
 
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 
-use crate::{CodexRawUsage, TimestampMs};
+use crate::{
+    CodexRawUsage, CodexTokenUsageEvent, TimestampMs,
+    fast::{FxHashMap, FxHashSet},
+};
 
 use super::{
-    parser::{
-        CodexForkReplay, codex_timestamp_instant, visit_codex_session_file_with_compaction_history,
-    },
+    parser::{CodexForkReplay, codex_timestamp_instant, read_parent_history},
     reader::{PROBE_BUFFER_SIZE, rollout_policy},
     types::CodexSessionMeta,
 };
@@ -32,10 +33,96 @@ struct ParentReplay {
     spawned: bool,
 }
 
-struct ParentUsage {
+#[derive(Default)]
+pub(super) struct ParentUsage {
     timestamps: Vec<TimestampMs>,
     usage: Vec<CodexRawUsage>,
-    compactions: HashMap<String, Option<TimestampMs>>,
+    compactions: FxHashMap<String, TimestampMs>,
+}
+
+impl ParentUsage {
+    fn event_bytes(&self) -> usize {
+        self.timestamps.capacity() * size_of::<TimestampMs>()
+            + self.usage.capacity() * size_of::<CodexRawUsage>()
+    }
+
+    pub(super) fn over_budget(
+        &self,
+        timestamps: &FxHashMap<String, TimestampMs>,
+        id_bytes: usize,
+    ) -> bool {
+        self.event_bytes() + id_bytes + timestamps.capacity() * size_of::<(String, TimestampMs)>()
+            > HISTORY_BYTES
+    }
+
+    fn bytes(&self) -> usize {
+        self.event_bytes()
+            + self.compactions.capacity() * size_of::<(String, TimestampMs)>()
+            + self.compactions.keys().map(String::capacity).sum::<usize>()
+    }
+
+    pub(super) fn record(&mut self, event: &CodexTokenUsageEvent) {
+        if event.response_id.is_none() {
+            self.timestamps.push(event.timestamp);
+            self.usage.push(event.raw_usage());
+        }
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        compacted: FxHashSet<String>,
+        recorded: FxHashMap<String, TimestampMs>,
+    ) {
+        self.timestamps.shrink_to_fit();
+        self.usage.shrink_to_fit();
+        for id in compacted {
+            if let Some(&timestamp) = recorded.get(&id) {
+                self.compactions.insert(id, timestamp);
+            }
+        }
+    }
+}
+
+// NOTE(2026-12-21): A child may be discovered after its parent. This limit applies both to the queue and to each worker's unconfirmed candidate.
+const HISTORY_BYTES: usize = 4 << 20;
+
+#[derive(Default)]
+pub(super) struct ReplayHistories {
+    parents: FxHashSet<String>,
+    recent: VecDeque<(usize, String, Box<ParentUsage>)>,
+    bytes: usize,
+    retained: FxHashMap<usize, Box<ParentUsage>>,
+}
+
+impl ReplayHistories {
+    pub(super) fn observe(&mut self, index: usize, metadata: &mut CodexSessionMetadata) {
+        if let Some(id) = &metadata.parent_id {
+            self.parents.insert(id.clone());
+        }
+        if let (Some(id), Some(history)) = (&metadata.session_id, metadata.history.take()) {
+            self.bytes += size_of::<(usize, String, ParentUsage)>() + id.len() + history.bytes();
+            self.recent.push_back((index, id.clone(), history));
+            while self.bytes > HISTORY_BYTES {
+                self.settle_oldest();
+            }
+        }
+    }
+
+    fn settle_oldest(&mut self) {
+        if let Some((index, id, history)) = self.recent.pop_front() {
+            self.bytes -= size_of::<(usize, String, ParentUsage)>() + id.len() + history.bytes();
+            if self.parents.contains(&id) {
+                self.retained.insert(index, history);
+            }
+        }
+    }
+
+    pub(super) fn finish(mut self) -> FxHashMap<usize, Box<ParentUsage>> {
+        while !self.recent.is_empty() {
+            self.settle_oldest();
+        }
+        self.retained
+    }
 }
 
 pub(super) struct CodexReplayFile<'a> {
@@ -179,15 +266,30 @@ impl CodexReplayPlan {
             .values()
             .filter_map(|parent| parent.path.as_ref())
             .collect::<HashSet<_>>();
-        let parents = files
-            .iter()
-            .filter(|file| parent_paths.contains(&file.path))
-            .map(|file| (file.path.clone(), file.sessions_dir))
-            .collect::<Vec<_>>();
+        let lineage_edges = files.iter().filter_map(lineage_edge).collect();
+        let mut usage_by_parent = HashMap::with_capacity(parent_paths.len());
+        let mut missing = Vec::new();
+        for file in files {
+            if !parent_paths.contains(&file.path) {
+                continue;
+            }
+            // NOTE(2026-12-21): A rollout can move to the archive between discovery and replay. Reuse the events that actually contributed to this report.
+            if let Some(history) = file.metadata.history {
+                usage_by_parent.insert(file.path, *history);
+            } else {
+                missing.push((file.path, file.sessions_dir));
+            }
+        }
+        usage_by_parent.extend(ccusage_adapter_common::map_parallel(
+            &missing,
+            single_thread,
+            ccusage_adapter_common::Split::BySize(|(path, _)| path.as_path()),
+            |(path, dir)| (path.clone(), read_parent_history(dir, path, diagnostics)),
+        ));
         Self {
-            usage_by_parent: read_parent_usage(&parents, single_thread, diagnostics),
+            usage_by_parent,
             parent_by_child,
-            lineage_edges: files.iter().filter_map(lineage_edge).collect(),
+            lineage_edges,
         }
     }
 
@@ -241,7 +343,7 @@ impl CodexReplayPlan {
         };
         parent
             .forked_at
-            .is_none_or(|forked_at| timestamp.is_none_or(|timestamp| timestamp <= forked_at))
+            .is_none_or(|forked_at| *timestamp <= forked_at)
     }
 }
 
@@ -332,65 +434,9 @@ fn decode_probes<'a>(
         .collect()
 }
 
-fn read_parent_usage(
-    parents: &[(PathBuf, &Path)],
-    single_thread: bool,
-    diagnostics: &Diagnostics,
-) -> HashMap<PathBuf, ParentUsage> {
-    let read = |(path, sessions_dir): &(PathBuf, &Path)| {
-        read_parent_usage_file(path, sessions_dir, diagnostics)
-    };
-    ccusage_adapter_common::map_parallel(
-        parents,
-        single_thread,
-        ccusage_adapter_common::Split::BySize(|(path, _)| path.as_path()),
-        read,
-    )
-    .into_iter()
-    .collect()
-}
-
-fn read_parent_usage_file(
-    path: &Path,
-    sessions_dir: &Path,
-    diagnostics: &Diagnostics,
-) -> (PathBuf, ParentUsage) {
-    (
-        path.to_path_buf(),
-        read_usage_events(sessions_dir, path, diagnostics),
-    )
-}
-
-fn read_usage_events(sessions_dir: &Path, path: &Path, diagnostics: &Diagnostics) -> ParentUsage {
-    let mut stream = ParentUsage {
-        timestamps: Vec::new(),
-        usage: Vec::new(),
-        compactions: HashMap::new(),
-    };
-    let ParentUsage {
-        timestamps,
-        usage,
-        compactions,
-    } = &mut stream;
-    visit_codex_session_file_with_compaction_history(
-        sessions_dir,
-        path,
-        None,
-        Some(compactions),
-        |event| {
-            if event.response_id.is_some() {
-                return;
-            }
-            timestamps.push(event.timestamp);
-            usage.push(event.raw_usage());
-        },
-        diagnostics,
-    );
-    stream
-}
-
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct CodexSessionMetadata {
+    pub(super) history: Option<Box<ParentUsage>>,
     pub(super) is_session_meta: bool,
     session_id: Option<String>,
     parent_id: Option<String>,
@@ -466,6 +512,7 @@ pub(super) fn session_metadata_from_line(path: &Path, line: &[u8]) -> CodexSessi
         parent_id,
         lineage_parent_id: lineage_parent_id.map(str::to_string),
         spawned: spawn_parent_id.is_some(),
+        history: None,
     }
 }
 
@@ -474,6 +521,67 @@ mod tests {
     use ccusage_test_support::fs_fixture;
 
     use super::*;
+
+    #[test]
+    fn discovery_charges_each_distinct_response_id_once() {
+        use crate::parser::visit_codex_session_file_unless_fork;
+        let id = "x".repeat(HISTORY_BYTES / 2);
+        let usage = |suffix| {
+            format!(
+                r#"{{"timestamp":"2026-01-02T00:00:00Z","type":"token_usage_record","payload":{{"response_id":"{id}{suffix}","usage":{{"input_tokens":1}}}}}}"#
+            )
+        };
+        for (second, retained) in [('a', true), ('b', false)] {
+            let fixture = fs_fixture!({
+                "session.jsonl": [
+                    r#"{"type":"session_meta","payload":{"id":"parent"}}"#.to_owned(),
+                    usage('a'),
+                    usage(second),
+                ].join("\n"),
+            });
+            let metadata = visit_codex_session_file_unless_fork(
+                fixture.root(),
+                &fixture.root().join("session.jsonl"),
+                |_| {},
+                &Diagnostics::new("codex"),
+            )
+            .unwrap();
+            assert_eq!(metadata.history.is_some(), retained);
+        }
+    }
+
+    #[test]
+    fn discovery_keeps_known_parents_and_evicts_unreferenced_histories() {
+        let mut histories = ReplayHistories::default();
+        let mut observe = |index: usize, id: &str, parent: Option<&str>| {
+            let mut metadata = CodexSessionMetadata {
+                session_id: Some(id.to_string()),
+                parent_id: parent.map(str::to_string),
+                history: parent.is_none().then(|| {
+                    Box::new(ParentUsage {
+                        usage: Vec::with_capacity(
+                            HISTORY_BYTES / size_of::<CodexRawUsage>() / 2 + 1,
+                        ),
+                        ..ParentUsage::default()
+                    })
+                }),
+                ..CodexSessionMetadata::default()
+            };
+            histories.observe(index, &mut metadata);
+            assert!(histories.bytes <= HISTORY_BYTES);
+            assert!(metadata.history.is_none());
+        };
+        observe(0, "parent", None);
+        observe(1, "child", Some("parent"));
+        observe(2, "earlier", None);
+        observe(3, "later", None);
+        observe(4, "late-child", Some("earlier"));
+        observe(5, "recent-child", Some("later"));
+        let retained = histories.finish();
+        assert_eq!(retained.len(), 2);
+        assert!(retained.contains_key(&0));
+        assert!(retained.contains_key(&3));
+    }
 
     #[test]
     fn metadata_keeps_a_spawn_parent_when_optional_fields_are_malformed() {

@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 use crate::{
@@ -219,13 +220,28 @@ fn aggregate_discovered(
 ) -> Result<(BTreeMap<String, CodexGroup>, bool)> {
     let seen = CodexDedupe::new(usize::MAX, pricing);
     let eligibility = paths::CodexFileEligibility::from_shared(shared);
+    let histories = Mutex::new(replay::ReplayHistories::default());
     let mut loaded = read_discovered_files(shared.single_thread, discover, |file| {
         let source = sources[file.group];
         eligibility
             .is_none_or(|filter| filter.contains_file(source.dir(), &file.path))
-            .then(|| fold_rollout(&seen, None, source, &file.path, file.index, diagnostics))
+            .then(|| -> Result<_> {
+                let mut metadata =
+                    fold_rollout(&seen, None, source, &file.path, file.index, diagnostics)?;
+                if let Some(meta) = &mut metadata {
+                    histories
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .observe(file.index, meta);
+                }
+                Ok(metadata)
+            })
             .transpose()
     });
+    let mut histories = histories
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .finish();
     let detected = !loaded.is_empty();
     let has_forks = loaded.iter().any(|(_, result)| {
         result
@@ -243,7 +259,10 @@ fn aggregate_discovered(
         let mut replay_files = Vec::new();
         let mut forks = Vec::new();
         for (file, result) in loaded {
-            let metadata = result?;
+            let mut metadata = result?;
+            if let Some(Some(meta)) = &mut metadata {
+                meta.history = histories.remove(&file.index);
+            }
             let dir = sources[file.group].dir();
             if metadata
                 .as_ref()

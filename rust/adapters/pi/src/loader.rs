@@ -65,53 +65,76 @@ fn load_entries_for_context(
     }
 
     let replay_plan = PiReplayPlan::new(&discovered_files, &loaded_files);
-    let records = loaded_files
+    let mut records = loaded_files
         .into_iter()
         .enumerate()
-        .flat_map(|(index, data)| {
+        .flat_map(|(file, data)| {
             data.into_iter()
                 .flat_map(|data| data.entries)
-                .skip(replay_plan.skip_prefix(index))
-                .map(move |entry| (index, parser::entry_id(&entry), entry))
-        })
-        .collect::<Vec<_>>();
-    // NOTE(2026-12-17, omp 19.4.1, #2728): omp assigns entry IDs when it migrates a version 1 session, so an older file of the same session can hold the same call without one. A call without an ID is taken for a copy only when another file holds an identified call with the same usage whose ID its own file lacks, so a distinct call beside an identified one stays counted.
-    let mut identified_ids = HashMap::<&parser::PiUsageKey, HashMap<usize, HashSet<&str>>>::new();
-    for (file, id, _) in &records {
-        if let Some(entry_id) = id.source_entry_id.as_deref() {
-            identified_ids
-                .entry(&id.usage)
-                .or_default()
-                .entry(*file)
-                .or_default()
-                .insert(entry_id);
-        }
-    }
-    let copied_elsewhere = records
-        .iter()
-        .map(|(file, id, _)| {
-            id.source_entry_id.is_none()
-                && identified_ids.get(&id.usage).is_some_and(|files| {
-                    let own = files.get(file);
-                    files.iter().any(|(other, ids)| {
-                        other != file
-                            && ids
-                                .iter()
-                                .any(|entry_id| !own.is_some_and(|own| own.contains(entry_id)))
-                    })
+                .skip(replay_plan.skip_prefix(file))
+                .map(move |entry| JournalCall {
+                    file,
+                    entry,
+                    keep: true,
                 })
         })
         .collect::<Vec<_>>();
-    let mut seen = HashSet::new();
-    let mut entries = records
+    records.sort_by(|left, right| {
+        left.entry
+            .timestamp
+            .cmp(&right.entry.timestamp)
+            .then_with(|| left.id().cmp(&right.id()))
+    });
+    for calls in records
+        .chunk_by_mut(|a, b| a.entry.timestamp == b.entry.timestamp && a.id().usage == b.id().usage)
+    {
+        if calls.len() > 1 {
+            select_distinct_calls(calls);
+        }
+    }
+    Ok(records
         .into_iter()
-        .zip(copied_elsewhere)
-        .filter_map(|((_, id, entry), copied_elsewhere)| {
-            (!copied_elsewhere && seen.insert(id)).then_some(entry)
-        })
-        .collect::<Vec<_>>();
-    entries.sort_by_cached_key(|entry| (entry.timestamp, parser::entry_id(entry)));
-    Ok(entries.into_iter().map(|entry| entry.entry).collect())
+        .filter(|call| call.keep)
+        .map(|call| call.entry.entry)
+        .collect())
+}
+
+struct JournalCall {
+    file: usize,
+    entry: parser::PiLoadedEntry,
+    keep: bool,
+}
+
+impl JournalCall {
+    fn id(&self) -> parser::PiEntryId<'_> {
+        parser::entry_id(&self.entry)
+    }
+}
+
+fn select_distinct_calls(calls: &mut [JournalCall]) {
+    let first_id = calls.partition_point(|call| call.id().source_entry_id.is_none());
+    let (anonymous, identified) = calls.split_at_mut(first_id);
+    let mut ids_per_file = HashMap::<usize, usize>::new();
+    let mut distinct_ids = 0;
+    for copies in identified.chunk_by_mut(|a, b| a.id().source_entry_id == b.id().source_entry_id) {
+        if !anonymous.is_empty() {
+            distinct_ids += 1;
+            // NOTE(2026-12-21): The stable sort preserves file order within an ID. This makes repeated copies from the same file adjacent.
+            for file in copies.chunk_by(|a, b| a.file == b.file) {
+                *ids_per_file.entry(file[0].file).or_default() += 1;
+            }
+        }
+        for duplicate in &mut copies[1..] {
+            duplicate.keep = false;
+        }
+    }
+    // NOTE(2026-12-17, omp 19.4.1, #2728): Migration assigns IDs to older calls. An anonymous call is distinct only if its own file already contains every ID with the same usage.
+    let mut kept = false;
+    for call in anonymous {
+        call.keep =
+            !kept && ids_per_file.get(&call.file).copied().unwrap_or_default() == distinct_ids;
+        kept |= call.keep;
+    }
 }
 
 struct ParentReplay {
@@ -125,6 +148,15 @@ struct PiReplayPlan {
 
 impl PiReplayPlan {
     fn new(files: &[PathBuf], loaded: &[Option<parser::PiSessionData>]) -> Self {
+        if !loaded.iter().flatten().any(|data| {
+            data.header
+                .as_ref()
+                .is_some_and(|header| matches!(header.parent_session, ParentSession::Path(_)))
+        }) {
+            return Self {
+                skip_by_file: HashMap::new(),
+            };
+        }
         let normalized_files = files
             .iter()
             .map(|file| normalize_path(file))
