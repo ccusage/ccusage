@@ -12,7 +12,8 @@ import {
 	isWithinRange,
 	normalizeDateFilter,
 } from '../shared.ts';
-import { loadTokenUsageEvents } from './parser.ts';
+import { formatRfc3339Millis } from './parser.ts';
+import { loadCodexDedupedUsage } from './loader.ts';
 import { getCodexSessionsPath } from './paths.ts';
 import {
 	calculateCodexCostUSD,
@@ -33,6 +34,17 @@ type AggregatedCodexUsage = {
 	pricingByModel: Map<string, CodexPricing>;
 };
 
+function nonCachedInputTokens(usage: {
+	inputTokens: number;
+	cachedInputTokens: number;
+	cacheCreationTokens?: number;
+}): number {
+	return Math.max(
+		usage.inputTokens - usage.cachedInputTokens - (usage.cacheCreationTokens ?? 0),
+		0,
+	);
+}
+
 async function aggregateCodexUsageGroups(
 	kind: ReportKind,
 	options: AdapterOptions,
@@ -41,7 +53,7 @@ async function aggregateCodexUsageGroups(
 	const since = normalizeDateFilter(options.since);
 	const until = normalizeDateFilter(options.until);
 	const speed = await resolveCodexSpeed(options.speed);
-	const events = await loadTokenUsageEvents();
+	const events = await loadCodexDedupedUsage();
 	const ownedFetcher =
 		context.pricingFetcher == null
 			? new LiteLLMPricingFetcher({
@@ -55,11 +67,12 @@ async function aggregateCodexUsageGroups(
 	try {
 		const groups = new Map<string, CodexGroup>();
 		for (const event of events) {
-			const modelName = event.model?.trim();
-			if (modelName == null || modelName === '') {
+			const modelName = event.model.trim();
+			if (modelName === '') {
 				continue;
 			}
-			const date = formatDateKey(event.timestamp, options.timezone);
+			const timestamp = formatRfc3339Millis(event.timestampMs);
+			const date = formatDateKey(timestamp, options.timezone);
 			if (!isWithinRange(date, since, until)) {
 				continue;
 			}
@@ -67,44 +80,54 @@ async function aggregateCodexUsageGroups(
 				kind === 'session'
 					? event.sessionId
 					: kind === 'monthly'
-						? formatMonthKey(event.timestamp, options.timezone)
+						? formatMonthKey(timestamp, options.timezone)
 						: date;
 			const group = groups.get(period) ?? {
 				row: createEmptyRow(period, 'codex'),
 				models: new Map<string, CodexModelUsage>(),
 				reasoningOutputTokens: 0,
-				lastActivity: event.timestamp,
+				lastActivity: event.lastActivity,
 			};
 			if (!groups.has(period)) {
 				groups.set(period, group);
 			}
 
-			group.row.inputTokens += event.inputTokens;
-			group.row.outputTokens += event.outputTokens;
-			group.row.cacheReadTokens += event.cachedInputTokens;
-			group.row.totalTokens += event.totalTokens;
-			group.reasoningOutputTokens += event.reasoningOutputTokens;
-			if (event.timestamp > group.lastActivity) {
-				group.lastActivity = event.timestamp;
+			group.row.inputTokens += event.usage.input_tokens;
+			group.row.outputTokens += event.usage.output_tokens;
+			group.row.cacheCreationTokens += event.usage.cache_creation_tokens;
+			group.row.cacheReadTokens += event.usage.cached_input_tokens;
+			group.row.totalTokens += event.usage.total_tokens;
+			group.reasoningOutputTokens += event.usage.reasoning_output_tokens;
+			if (event.lastActivity > group.lastActivity) {
+				group.lastActivity = event.lastActivity;
 			}
 
 			const modelUsage = group.models.get(modelName) ?? createCodexUsage();
 			if (!group.models.has(modelName)) {
 				group.models.set(modelName, modelUsage);
 			}
-			addCodexUsage(modelUsage, event);
-			if (event.isFallbackModel === true) {
+			addCodexUsage(modelUsage, {
+				inputTokens: event.usage.input_tokens,
+				cachedInputTokens: event.usage.cached_input_tokens,
+				cacheCreationTokens: event.usage.cache_creation_tokens,
+				outputTokens: event.usage.output_tokens,
+				reasoningOutputTokens: event.usage.reasoning_output_tokens,
+				totalTokens: event.usage.total_tokens,
+			});
+			if (event.isFallback) {
 				modelUsage.isFallback = true;
 			}
 		}
 
 		const pricingByModel = new Map<string, CodexPricing>();
+		const modelNames = new Set<string>();
 		for (const group of groups.values()) {
 			for (const model of group.models.keys()) {
-				if (!pricingByModel.has(model)) {
-					pricingByModel.set(model, await getCodexPricing(model, fetcher, speed));
-				}
+				modelNames.add(model);
 			}
+		}
+		for (const model of [...modelNames].sort(compareStrings)) {
+			pricingByModel.set(model, await getCodexPricing(model, fetcher, speed));
 		}
 
 		return { groups, pricingByModel };
@@ -127,18 +150,38 @@ function calculateCodexGroupCost(
 	return totalCost;
 }
 
+function reportModelUsage(usage: CodexModelUsage): CodexModelUsage {
+	return {
+		inputTokens: nonCachedInputTokens(usage),
+		cachedInputTokens: usage.cachedInputTokens,
+		cacheCreationTokens: usage.cacheCreationTokens ?? 0,
+		outputTokens: usage.outputTokens,
+		reasoningOutputTokens: usage.reasoningOutputTokens,
+		totalTokens: usage.totalTokens,
+		isFallback: usage.isFallback ?? false,
+	};
+}
+
 export async function loadCodexRows(
 	kind: ReportKind,
 	options: AdapterOptions,
 	context: AdapterContext,
 ): Promise<AgentUsageRow[]> {
 	const { groups, pricingByModel } = await aggregateCodexUsageGroups(kind, options, context);
-	return Array.from(groups.values(), ({ row, models, reasoningOutputTokens, lastActivity }) => ({
-		...row,
-		totalCost: calculateCodexGroupCost(models, pricingByModel),
-		modelsUsed: Array.from(models.keys()).sort(compareStrings),
-		metadata: { lastActivity, reasoningOutputTokens },
-	})).sort((a, b) => compareStrings(a.period, b.period));
+	return Array.from(
+		groups.values(),
+		({ row, models, reasoningOutputTokens, lastActivity }) => ({
+			...row,
+			inputTokens: nonCachedInputTokens({
+				inputTokens: row.inputTokens,
+				cachedInputTokens: row.cacheReadTokens,
+				cacheCreationTokens: row.cacheCreationTokens,
+			}),
+			totalCost: calculateCodexGroupCost(models, pricingByModel),
+			modelsUsed: Array.from(models.keys()).sort(compareStrings),
+			metadata: { lastActivity, reasoningOutputTokens },
+		}),
+	).sort((a, b) => compareStrings(a.period, b.period));
 }
 
 export async function loadCodexReportRows(
@@ -150,12 +193,17 @@ export async function loadCodexReportRows(
 	return Array.from(groups.entries(), ([period, group]) => {
 		const { row, reasoningOutputTokens, lastActivity } = group;
 		const models: Record<string, CodexModelUsage> = {};
-		for (const [model, usage] of group.models) {
-			models[model] = { ...usage };
+		for (const model of [...group.models.keys()].sort(compareStrings)) {
+			models[model] = reportModelUsage(group.models.get(model)!);
 		}
 		const base = {
-			inputTokens: row.inputTokens,
+			inputTokens: nonCachedInputTokens({
+				inputTokens: row.inputTokens,
+				cachedInputTokens: row.cacheReadTokens,
+				cacheCreationTokens: row.cacheCreationTokens,
+			}),
 			cachedInputTokens: row.cacheReadTokens,
+			cacheCreationTokens: row.cacheCreationTokens,
 			outputTokens: row.outputTokens,
 			reasoningOutputTokens,
 			totalTokens: row.totalTokens,
@@ -248,7 +296,7 @@ if (import.meta.vitest != null) {
 				period: '2026-01-01',
 				agent: 'codex',
 				modelsUsed: ['gpt-5'],
-				inputTokens: 100,
+				inputTokens: 80,
 				outputTokens: 10,
 				cacheReadTokens: 20,
 				totalTokens: 110,
@@ -355,16 +403,18 @@ if (import.meta.vitest != null) {
 			expect(rows).toHaveLength(1);
 			expect(rows[0]).toEqual({
 				date: '2026-01-02',
-				inputTokens: 120,
+				inputTokens: 90,
 				cachedInputTokens: 30,
+				cacheCreationTokens: 0,
 				outputTokens: 11,
 				reasoningOutputTokens: 3,
 				totalTokens: 131,
 				costUSD: rows[0]!.costUSD,
 				models: {
 					'gpt-5': {
-						inputTokens: 120,
+						inputTokens: 90,
 						cachedInputTokens: 30,
+						cacheCreationTokens: 0,
 						outputTokens: 11,
 						reasoningOutputTokens: 3,
 						totalTokens: 131,

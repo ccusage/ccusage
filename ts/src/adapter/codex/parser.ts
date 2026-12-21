@@ -1,104 +1,254 @@
 import type {
-	CodexWorkerData,
-	CodexWorkerResponse,
-	EncodedTokenUsageEvents,
+	CodexServiceTier,
 	ParsedTokenCountLine,
 	RawUsage,
 	TokenUsageEvent,
 } from './types.ts';
-import { stat } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import path from 'node:path';
-import process from 'node:process';
-import { isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { collectFilesRecursive } from '@ccusage/internal/fs';
-import { processJSONLFileByMarkers } from '@ccusage/internal/jsonl';
-import { compareStrings } from '@ccusage/internal/sort';
-import {
-	collectIndexedFileWorkerResults,
-	getFileWorkerThreadCount,
-} from '@ccusage/internal/workers';
-import { Result } from '@praha/byethrow';
-import { regex } from 'arkregex';
-import { createFixture } from 'fs-fixture';
-import { logger } from '../../logger.ts';
-import { getCodexSessionsPaths } from './paths.ts';
+import { iterateRolloutLines } from './reader.ts';
 
 const LEGACY_FALLBACK_MODEL = 'gpt-5';
-const CODEX_JSONL_MARKERS = ['turn_context', '"type":"token_count"', '"type": "token_count"'];
-const ENCODED_CODEX_EVENT_NUMBER_STRIDE = 5;
-const TOKEN_USAGE_EVENT_KEY_SEPARATOR = '\0';
-const jsonlExtensionRegex = regex('\\.jsonl$', 'i');
+const TIMESTAMP_PATTERN =
+	/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?(Z|[+-]\d{2}:\d{2})$/;
 
-const parseJsonLine = Result.fn({
-	try: (line: string): unknown => JSON.parse(line) as unknown,
-	catch: (error) => error,
-});
+type TimestampValue =
+	| { kind: 'string'; value: string }
+	| { kind: 'number'; value: number }
+	| { kind: 'invalid' };
 
-export function parseTokenCountLineFast(_line: string): ParsedTokenCountLine | null {
-	if (!hasTokenCountPayload(_line)) {
-		return null;
+type UsageCandidate =
+	| { kind: 'missing' }
+	| { kind: 'malformed' }
+	| { kind: 'decoded'; usage: RawUsage };
+
+export type ForkReplayInput = {
+	parentUsage: RawUsage[];
+	childId?: string;
+	endsAtUsageRecord: boolean;
+};
+
+export type SessionMetadata = {
+	isSessionMeta: boolean;
+	sessionId?: string;
+	parentId?: string;
+	lineageParentId?: string;
+	timestampMs?: number;
+	spawned: boolean;
+};
+
+export type ParseSessionFileResult = {
+	events: TokenUsageEvent[];
+	compactions?: Map<string, number>;
+};
+
+function asObject(value: unknown): Record<string, unknown> | undefined {
+	return value != null && typeof value === 'object' && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function lossyString(value: unknown): string | undefined {
+	return typeof value === 'string' ? value : undefined;
+}
+
+function nonEmptyTrimmed(value: string | undefined): string | undefined {
+	if (value == null) {
+		return undefined;
+	}
+	const trimmed = value.trim();
+	return trimmed === '' ? undefined : trimmed;
+}
+
+function modelFromParts(parts: Record<string, unknown> | undefined): string | undefined {
+	if (parts == null) {
+		return undefined;
+	}
+	const metadata = asObject(parts.metadata);
+	return (
+		nonEmptyTrimmed(lossyString(parts.model)) ??
+		nonEmptyTrimmed(lossyString(parts.model_name)) ??
+		nonEmptyTrimmed(lossyString(metadata?.model))
+	);
+}
+
+function modelFromPayload(payload: Record<string, unknown> | undefined): string | undefined {
+	return modelFromParts(payload);
+}
+
+function modelFromInfo(info: Record<string, unknown> | undefined): string | undefined {
+	return modelFromParts(info);
+}
+
+function modelFromResultFields(fields: Record<string, unknown> | undefined): string | undefined {
+	return modelFromParts(fields);
+}
+
+function modelFromEntry(entry: Record<string, unknown>): string | undefined {
+	return modelFromParts(entry);
+}
+
+function parseUsageFields(
+	object: Record<string, unknown>,
+): { usage: RawUsage; invalid: boolean } {
+	let inputTokens: number | undefined;
+	let promptTokens: number | undefined;
+	let input: number | undefined;
+	let cachedInputTokens: number | undefined;
+	let cacheReadInputTokens: number | undefined;
+	let cacheCreationInputTokens: number | undefined;
+	let cacheWriteInputTokens: number | undefined;
+	let cachedTokens: number | undefined;
+	let outputTokens: number | undefined;
+	let completionTokens: number | undefined;
+	let output: number | undefined;
+	let reasoningOutputTokens: number | undefined;
+	let reasoningTokens: number | undefined;
+	let totalTokens: number | undefined;
+	let invalid = false;
+
+	const readNumber = (value: unknown): number | undefined => {
+		if (value == null) {
+			return undefined;
+		}
+		if (typeof value === 'number') {
+			return Number.isInteger(value) && value >= 0 ? value : undefined;
+		}
+		if (typeof value === 'string') {
+			const trimmed = value.trim();
+			if (!/^\d+$/.test(trimmed)) {
+				return undefined;
+			}
+			const parsed = Number(trimmed);
+			return Number.isFinite(parsed) ? parsed : undefined;
+		}
+		if (typeof value === 'object') {
+			invalid = true;
+		}
+		return undefined;
+	};
+
+	for (const [key, value] of Object.entries(object)) {
+		switch (key) {
+			case 'input_tokens':
+				inputTokens = readNumber(value);
+				break;
+			case 'prompt_tokens':
+				promptTokens = readNumber(value);
+				break;
+			case 'input':
+				input = readNumber(value);
+				break;
+			case 'cached_input_tokens':
+				cachedInputTokens = readNumber(value);
+				break;
+			case 'cache_read_input_tokens':
+				cacheReadInputTokens = readNumber(value);
+				break;
+			case 'cache_creation_input_tokens':
+				cacheCreationInputTokens = readNumber(value);
+				break;
+			case 'cache_write_input_tokens':
+				cacheWriteInputTokens = readNumber(value);
+				break;
+			case 'cached_tokens':
+				cachedTokens = readNumber(value);
+				break;
+			case 'output_tokens':
+				outputTokens = readNumber(value);
+				break;
+			case 'completion_tokens':
+				completionTokens = readNumber(value);
+				break;
+			case 'output':
+				output = readNumber(value);
+				break;
+			case 'reasoning_output_tokens':
+				reasoningOutputTokens = readNumber(value);
+				break;
+			case 'reasoning_tokens':
+				reasoningTokens = readNumber(value);
+				break;
+			case 'total_tokens':
+				totalTokens = readNumber(value);
+				break;
+			default:
+				break;
+		}
 	}
 
-	const timestamp = findJSONStringValue(_line, 'timestamp');
-	if (timestamp == null) {
-		return null;
-	}
-
-	const infoText = findJSONObjectText(_line, 'info');
-	if (infoText == null) {
-		return null;
-	}
-
-	const lastUsageText = findJSONObjectText(infoText, 'last_token_usage');
-	const totalUsageText = findJSONObjectText(infoText, 'total_token_usage');
-	if (lastUsageText == null && totalUsageText == null) {
-		return null;
-	}
-
+	const inputValue = inputTokens ?? promptTokens ?? input ?? 0;
+	const outputValue = outputTokens ?? completionTokens ?? output ?? 0;
+	const reasoningValue = reasoningOutputTokens ?? reasoningTokens ?? 0;
+	const cachedInput = Math.min(
+		cachedInputTokens ?? cacheReadInputTokens ?? cachedTokens ?? 0,
+		inputValue,
+	);
+	const cacheCreation = Math.min(
+		cacheWriteInputTokens ?? cacheCreationInputTokens ?? 0,
+		Math.max(inputValue - cachedInput, 0),
+	);
+	const totalValue =
+		totalTokens != null && totalTokens > 0 ? totalTokens : inputValue + outputValue;
 	return {
-		timestamp,
-		lastUsage: lastUsageText == null ? null : parseRawUsageText(lastUsageText),
-		totalUsage: totalUsageText == null ? null : parseRawUsageText(totalUsageText),
-		model:
-			asNonEmptyString(findJSONStringValue(infoText, 'model')) ??
-			asNonEmptyString(findJSONStringValue(infoText, 'model_name')),
+		invalid,
+		usage: {
+			input_tokens: inputValue,
+			cached_input_tokens: cachedInput,
+			cache_creation_tokens: cacheCreation,
+			output_tokens: outputValue,
+			reasoning_output_tokens: reasoningValue,
+			total_tokens: totalValue,
+		},
 	};
 }
 
-function ensureNumber(value: unknown): number {
-	return typeof value === 'number' && Number.isFinite(value) ? value : 0;
-}
-
-function calculateFallbackTotalTokens(input: number, output: number, reasoning: number): number {
-	return input + output + reasoning;
-}
-
-function normalizeRawUsage(value: unknown): RawUsage | null {
-	if (value == null || typeof value !== 'object') {
-		return null;
+function parseUsageCandidateTop(value: unknown): UsageCandidate {
+	if (value == null) {
+		return { kind: 'missing' };
 	}
+	const object = asObject(value);
+	if (object == null) {
+		return { kind: 'malformed' };
+	}
+	const parsed = parseUsageFields(object);
+	return parsed.invalid ? { kind: 'malformed' } : { kind: 'decoded', usage: parsed.usage };
+}
 
-	const record = value as Record<string, unknown>;
-	const input = ensureNumber(record.input_tokens);
-	const cached = ensureNumber(record.cached_input_tokens ?? record.cache_read_input_tokens);
-	const output = ensureNumber(record.output_tokens);
-	const reasoning = ensureNumber(record.reasoning_output_tokens);
-	const total = ensureNumber(record.total_tokens);
+function parseUsageCandidateLossyRaw(value: unknown): UsageCandidate {
+	if (value == null) {
+		return { kind: 'missing' };
+	}
+	const object = asObject(value);
+	if (object == null) {
+		return { kind: 'missing' };
+	}
+	const parsed = parseUsageFields(object);
+	return parsed.invalid ? { kind: 'malformed' } : { kind: 'decoded', usage: parsed.usage };
+}
 
+function normalizeRawUsage(usage: RawUsage): RawUsage {
+	const cached = Math.min(usage.cached_input_tokens, usage.input_tokens);
+	const cacheCreation = Math.min(
+		usage.cache_creation_tokens,
+		Math.max(usage.input_tokens - cached, 0),
+	);
 	return {
-		input_tokens: input,
+		...usage,
 		cached_input_tokens: cached,
-		output_tokens: output,
-		reasoning_output_tokens: reasoning,
-		total_tokens: total > 0 ? total : calculateFallbackTotalTokens(input, output, reasoning),
+		cache_creation_tokens: cacheCreation,
 	};
 }
 
 function subtractRawUsage(current: RawUsage, previous: RawUsage | null): RawUsage {
-	return {
+	return normalizeRawUsage({
 		input_tokens: Math.max(current.input_tokens - (previous?.input_tokens ?? 0), 0),
 		cached_input_tokens: Math.max(
 			current.cached_input_tokens - (previous?.cached_input_tokens ?? 0),
+			0,
+		),
+		cache_creation_tokens: Math.max(
+			current.cache_creation_tokens - (previous?.cache_creation_tokens ?? 0),
 			0,
 		),
 		output_tokens: Math.max(current.output_tokens - (previous?.output_tokens ?? 0), 0),
@@ -107,744 +257,960 @@ function subtractRawUsage(current: RawUsage, previous: RawUsage | null): RawUsag
 			0,
 		),
 		total_tokens: Math.max(current.total_tokens - (previous?.total_tokens ?? 0), 0),
-	};
+	});
 }
 
-function convertToEventUsage(
-	raw: RawUsage,
-): Omit<TokenUsageEvent, 'timestamp' | 'sessionId' | 'model'> {
-	const cached = Math.min(raw.cached_input_tokens, raw.input_tokens);
-	return {
-		inputTokens: raw.input_tokens,
-		cachedInputTokens: cached,
-		outputTokens: raw.output_tokens,
-		reasoningOutputTokens: raw.reasoning_output_tokens,
-		totalTokens:
-			raw.total_tokens > 0
-				? raw.total_tokens
-				: calculateFallbackTotalTokens(
-						raw.input_tokens,
-						raw.output_tokens,
-						raw.reasoning_output_tokens,
-					),
-	};
-}
-
-function createTokenUsageEventKey(event: TokenUsageEvent): string {
-	const separator = TOKEN_USAGE_EVENT_KEY_SEPARATOR;
-	return `${event.timestamp}${separator}${event.model ?? ''}${separator}${event.inputTokens}${separator}${event.cachedInputTokens}${separator}${event.outputTokens}${separator}${event.reasoningOutputTokens}${separator}${event.totalTokens}`;
-}
-
-function deduplicateTokenUsageEvents(events: TokenUsageEvent[]): TokenUsageEvent[] {
-	const seen = new Set<string>();
-	const deduplicated: TokenUsageEvent[] = [];
-	for (const event of events) {
-		const key = createTokenUsageEventKey(event);
-		if (seen.has(key)) {
-			continue;
-		}
-		seen.add(key);
-		deduplicated.push(event);
+function rawUsageEqual(left: RawUsage | null | undefined, right: RawUsage | null | undefined): boolean {
+	if (left == null || right == null) {
+		return false;
 	}
-	return deduplicated;
+	return (
+		left.input_tokens === right.input_tokens &&
+		left.cached_input_tokens === right.cached_input_tokens &&
+		left.cache_creation_tokens === right.cache_creation_tokens &&
+		left.output_tokens === right.output_tokens &&
+		left.reasoning_output_tokens === right.reasoning_output_tokens &&
+		left.total_tokens === right.total_tokens
+	);
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-	return value != null && typeof value === 'object' && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: null;
+export function rawUsageIsEmpty(usage: RawUsage): boolean {
+	return (
+		usage.input_tokens === 0 &&
+		usage.cached_input_tokens === 0 &&
+		usage.cache_creation_tokens === 0 &&
+		usage.output_tokens === 0 &&
+		usage.reasoning_output_tokens === 0
+	);
 }
 
-function extractModel(value: unknown): string | undefined {
-	const payload = asRecord(value);
-	if (payload == null) {
+function rawUsageKey(usage: RawUsage): string {
+	return `${usage.input_tokens},${usage.cached_input_tokens},${usage.cache_creation_tokens},${usage.output_tokens},${usage.reasoning_output_tokens},${usage.total_tokens}`;
+}
+
+export function parseCodexTimestampValue(value: unknown): TimestampValue | undefined {
+	if (value === undefined || value === null) {
 		return undefined;
 	}
-
-	const info = asRecord(payload.info);
-	if (info != null) {
-		const model = asNonEmptyString(info.model) ?? asNonEmptyString(info.model_name);
-		if (model != null) {
-			return model;
-		}
-		const metadata = asRecord(info.metadata);
-		const metadataModel = asNonEmptyString(metadata?.model);
-		if (metadataModel != null) {
-			return metadataModel;
-		}
+	if (typeof value === 'string') {
+		return { kind: 'string', value };
 	}
-
-	const fallbackModel = asNonEmptyString(payload.model);
-	if (fallbackModel != null) {
-		return fallbackModel;
+	if (typeof value === 'number') {
+		return Number.isInteger(value) && value >= 0
+			? { kind: 'number', value }
+			: { kind: 'invalid' };
 	}
-
-	const metadata = asRecord(payload.metadata);
-	return asNonEmptyString(metadata?.model);
+	return { kind: 'invalid' };
 }
 
-function extractTurnContextModelFast(line: string): string | undefined {
-	if (!line.includes('"type":"turn_context"') && !line.includes('"type": "turn_context"')) {
+function daysInMonth(year: number, month: number): number {
+	if (month === 2) {
+		const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+		return leap ? 29 : 28;
+	}
+	return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+export function parseTsTimestamp(value: string): number | undefined {
+	if (
+		value.length !== 20 &&
+		value.length !== 24 &&
+		value.length !== 25 &&
+		value.length !== 29
+	) {
 		return undefined;
 	}
-	const payloadText = findJSONObjectText(line, 'payload');
-	if (payloadText == null) {
+	const match = TIMESTAMP_PATTERN.exec(value);
+	if (match == null) {
+		return undefined;
+	}
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	const hour = Number(match[4]);
+	const minute = Number(match[5]);
+	const second = Number(match[6]);
+	const millisecond = match[7] == null ? 0 : Number(match[7]);
+	const zone = match[8]!;
+	if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+		return undefined;
+	}
+	if (hour > 23 || minute > 59 || second > 59) {
+		return undefined;
+	}
+	let offsetMinutes = 0;
+	if (zone !== 'Z') {
+		const hours = Number(zone.slice(1, 3));
+		const minutes = Number(zone.slice(4, 6));
+		if (hours > 23 || minutes > 59) {
+			return undefined;
+		}
+		offsetMinutes = (hours * 60 + minutes) * (zone[0] === '+' ? 1 : -1);
+	}
+	const date = new Date(0);
+	date.setUTCFullYear(year, month - 1, day);
+	date.setUTCHours(hour, minute, second, millisecond);
+	const millis = date.getTime() - offsetMinutes * 60_000;
+	return Number.isFinite(millis) ? millis : undefined;
+}
+
+export function formatRfc3339Millis(timestampMs: number): string {
+	return new Date(timestampMs).toISOString();
+}
+
+export function codexTimestampInstant(value: TimestampValue | undefined): number | undefined {
+	if (value == null || value.kind === 'invalid') {
+		return undefined;
+	}
+	if (value.kind === 'string') {
+		return parseTsTimestamp(value.value.trim());
+	}
+	const millis = value.value > 10_000_000_000 ? value.value : value.value * 1000;
+	if (!Number.isSafeInteger(millis)) {
+		return undefined;
+	}
+	const date = new Date(millis);
+	return Number.isFinite(date.getTime()) ? millis : undefined;
+}
+
+function codexSessionTimestamp(value: TimestampValue | undefined): string | undefined {
+	if (value == null) {
+		return undefined;
+	}
+	if (value.kind === 'string') {
+		const trimmed = value.value.trim();
+		return trimmed === '' ? undefined : trimmed;
+	}
+	if (value.kind === 'number') {
+		const instant = codexTimestampInstant(value);
+		return instant == null ? undefined : formatRfc3339Millis(instant);
+	}
+	return undefined;
+}
+
+function codexUsageTimestamp(
+	value: TimestampValue | undefined,
+): { instant: number; raw: string } | undefined {
+	const instant = codexTimestampInstant(value);
+	if (instant == null || value == null || value.kind === 'invalid') {
+		return undefined;
+	}
+	const raw =
+		value.kind === 'string' ? value.value.trim() : formatRfc3339Millis(instant);
+	return { instant, raw };
+}
+
+function timestampFromResultFields(fields: Record<string, unknown> | undefined): number | undefined {
+	if (fields == null) {
 		return undefined;
 	}
 	return (
-		asNonEmptyString(findJSONStringValue(payloadText, 'model')) ??
-		asNonEmptyString(findJSONStringValue(payloadText, 'model_name'))
+		codexTimestampInstant(parseCodexTimestampValue(fields.timestamp)) ??
+		codexTimestampInstant(parseCodexTimestampValue(fields.created_at)) ??
+		codexTimestampInstant(parseCodexTimestampValue(fields.createdAt))
 	);
 }
 
-async function parseCodexSessionFile(
-	directoryPath: string,
-	file: string,
-): Promise<TokenUsageEvent[]> {
-	const relativeSessionPath = path.relative(directoryPath, file);
-	const normalizedSessionPath = relativeSessionPath.split(path.sep).join('/');
-	const sessionId = normalizedSessionPath.replace(jsonlExtensionRegex, '');
-	const events: TokenUsageEvent[] = [];
-	let previousTotals: RawUsage | null = null;
-	let currentModel: string | undefined;
-	let currentModelIsFallback = false;
+function codexTimestampFromResult(entry: Record<string, unknown>): number | undefined {
+	return (
+		codexTimestampInstant(parseCodexTimestampValue(entry.timestamp)) ??
+		codexTimestampInstant(parseCodexTimestampValue(entry.created_at)) ??
+		codexTimestampInstant(parseCodexTimestampValue(entry.createdAt)) ??
+		timestampFromResultFields(asObject(entry.data)) ??
+		timestampFromResultFields(asObject(entry.result)) ??
+		timestampFromResultFields(asObject(entry.response))
+	);
+}
 
-	const addTokenCountEvent = (parsed: ParsedTokenCountLine): void => {
-		let raw = parsed.lastUsage;
-		if (raw == null && parsed.totalUsage != null) {
-			raw = subtractRawUsage(parsed.totalUsage, previousTotals);
-		}
-		if (parsed.totalUsage != null) {
-			previousTotals = parsed.totalUsage;
-		}
-		if (raw == null) {
-			return;
-		}
+export function parseCodexServiceTier(name: string): CodexServiceTier | undefined {
+	switch (name) {
+		case 'default':
+		case 'standard':
+			return 'standard';
+		case 'fast':
+		case 'priority':
+			return 'fast';
+		case 'flex':
+			return 'flex';
+		case 'ultrafast':
+			return 'ultrafast';
+		default:
+			return undefined;
+	}
+}
 
-		const usage = convertToEventUsage(raw);
+const AUTO_REVIEW_FALLBACKS: Array<{ year: number; month: number; day: number; model: string }> = [
+	{ year: 2026, month: 7, day: 30, model: 'gpt-5.6-luna' },
+	{ year: 2026, month: 3, day: 5, model: 'gpt-5.4' },
+	{ year: 2026, month: 2, day: 5, model: 'gpt-5.3-codex' },
+	{ year: 2025, month: 12, day: 11, model: 'gpt-5.2-codex' },
+	{ year: 2025, month: 11, day: 13, model: 'gpt-5.1-codex' },
+	{ year: 2025, month: 9, day: 15, model: 'gpt-5-codex' },
+	{ year: 2025, month: 8, day: 7, model: 'gpt-5' },
+];
+
+function autoReviewFallback(model: string, timestampMs: number): string | undefined {
+	if (model !== 'codex-auto-review') {
+		return undefined;
+	}
+	const date = new Date(timestampMs);
+	const year = date.getUTCFullYear();
+	const month = date.getUTCMonth() + 1;
+	const day = date.getUTCDate();
+	for (const fallback of AUTO_REVIEW_FALLBACKS) {
 		if (
-			usage.inputTokens === 0 &&
-			usage.cachedInputTokens === 0 &&
-			usage.outputTokens === 0 &&
-			usage.reasoningOutputTokens === 0
+			year > fallback.year ||
+			(year === fallback.year &&
+				(month > fallback.month || (month === fallback.month && day >= fallback.day)))
 		) {
-			return;
+			return fallback.model;
 		}
+	}
+	return LEGACY_FALLBACK_MODEL;
+}
 
-		let isFallbackModel = false;
-		if (parsed.model != null) {
-			currentModel = parsed.model;
-			currentModelIsFallback = false;
-		}
+type ModelState = {
+	model?: string;
+	isFallback: boolean;
+};
 
-		let model = parsed.model ?? currentModel;
-		if (model == null) {
-			model = LEGACY_FALLBACK_MODEL;
-			isFallbackModel = true;
-			currentModel = model;
-			currentModelIsFallback = true;
-		} else if (parsed.model == null && currentModelIsFallback) {
-			isFallbackModel = true;
-		}
+function resolveUsageModel(
+	parsedModel: string | undefined,
+	timestampMs: number,
+	state: ModelState,
+): { model: string; isFallback: boolean } {
+	if (parsedModel != null) {
+		state.model = parsedModel;
+		state.isFallback = false;
+	}
+	if (state.model == null) {
+		state.model = LEGACY_FALLBACK_MODEL;
+		state.isFallback = true;
+	}
+	const fallback = autoReviewFallback(state.model, timestampMs);
+	if (fallback != null) {
+		return { model: fallback, isFallback: true };
+	}
+	return { model: state.model, isFallback: state.isFallback };
+}
 
-		events.push({
-			sessionId,
-			timestamp: parsed.timestamp,
-			model,
-			...usage,
-			...(isFallbackModel ? { isFallbackModel: true } : {}),
-		});
+function codexTokenCountUsage(
+	lastCandidate: UsageCandidate,
+	totalCandidate: UsageCandidate,
+	previousTotals: RawUsage | null,
+): {
+	totalUsage: RawUsage | null;
+	cumulativeAdvanced: boolean;
+	delta: RawUsage | null;
+	nextPreviousTotals: RawUsage | null;
+} {
+	const totalUsage = totalCandidate.kind === 'decoded' ? totalCandidate.usage : null;
+	const cumulativeAdvanced =
+		totalUsage == null || !rawUsageEqual(previousTotals, totalUsage);
+	const lastUsage = lastCandidate.kind === 'decoded' ? lastCandidate.usage : null;
+	const rawUsage =
+		cumulativeAdvanced && lastUsage != null
+			? lastUsage
+			: totalUsage != null
+				? subtractRawUsage(totalUsage, previousTotals)
+				: null;
+	return {
+		totalUsage,
+		cumulativeAdvanced,
+		delta: rawUsage == null ? null : normalizeRawUsage(rawUsage),
+		nextPreviousTotals: totalUsage ?? previousTotals,
 	};
+}
 
-	await Result.pipe(
-		Result.try({
-			try: async () =>
-				processJSONLFileByMarkers(
-					file,
-					CODEX_JSONL_MARKERS,
-					(line) => {
-						const contextModel = extractTurnContextModelFast(line);
-						if (contextModel != null) {
-							currentModel = contextModel;
-							currentModelIsFallback = false;
-							return;
-						}
+function eventRawUsage(event: TokenUsageEvent): RawUsage {
+	return {
+		input_tokens: event.inputTokens,
+		cached_input_tokens: event.cachedInputTokens,
+		cache_creation_tokens: event.cacheCreationTokens ?? 0,
+		output_tokens: event.outputTokens,
+		reasoning_output_tokens: event.reasoningOutputTokens,
+		total_tokens: event.totalTokens,
+	};
+}
 
-						const parsedFast = parseTokenCountLineFast(line);
-						if (parsedFast != null) {
-							addTokenCountEvent(parsedFast);
-							return;
-						}
+export function normalizeSessionId(value: string): string {
+	let normalized = value.startsWith('codex://threads/')
+		? value.slice('codex://threads/'.length)
+		: value;
+	if (normalized.endsWith('.zst')) {
+		normalized = normalized.slice(0, -4);
+	}
+	if (normalized.endsWith('.jsonl')) {
+		normalized = normalized.slice(0, -6);
+	}
+	return normalized;
+}
 
-						const parseResult = parseJsonLine(line);
-						if (Result.isFailure(parseResult)) {
-							return;
-						}
-						const entry = asRecord(parseResult.value);
-						if (entry == null) {
-							return;
-						}
-						const entryType = typeof entry.type === 'string' ? entry.type : undefined;
-						const payload = entry.payload;
-						const timestamp = typeof entry.timestamp === 'string' ? entry.timestamp : undefined;
-						if (entryType === 'turn_context') {
-							const model = extractModel(payload);
-							if (model != null) {
-								currentModel = model;
-								currentModelIsFallback = false;
-							}
-							return;
-						}
-						if (entryType !== 'event_msg' || timestamp == null) {
-							return;
-						}
-						const payloadRecord = asRecord(payload);
-						if (payloadRecord?.type !== 'token_count') {
-							return;
-						}
-						const info = asRecord(payloadRecord.info);
-						addTokenCountEvent({
-							timestamp,
-							lastUsage: normalizeRawUsage(info?.last_token_usage),
-							totalUsage: normalizeRawUsage(info?.total_token_usage),
-							model: extractModel({ info, ...payloadRecord }),
-						});
-					},
-					{
-						bufferedEncoding: 'latin1',
-						callbackMode: 'sync',
-						scanMode: 'line',
-					},
-				),
-			catch: (error) => error,
-		}),
-		Result.inspectError((error) => logger.debug('Failed to read Codex session file', error)),
+export function isCodexUuid(value: string): boolean {
+	return (
+		value.length === 36 &&
+		[...value].every((character, index) =>
+			index === 8 || index === 13 || index === 18 || index === 23
+				? character === '-'
+				: /^[0-9a-fA-F]$/.test(character),
+		)
 	);
-
-	return events;
 }
 
-function getCodexWorkerThreadCount(fileCount: number): number {
-	return getFileWorkerThreadCount({
-		itemCount: fileCount,
-		isMainThread,
-		moduleUrl: import.meta.url,
-		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
-		isTest: import.meta.vitest != null,
-		preferMoreWorkers: true,
-	});
-}
-
-async function collectCodexEventsWithWorkers(
-	directoryPath: string,
-	files: string[],
-): Promise<TokenUsageEvent[] | null> {
-	const workerCount = getCodexWorkerThreadCount(files.length);
-	const fileEvents = await collectIndexedFileWorkerResults<
-		string,
-		EncodedTokenUsageEvents,
-		CodexWorkerData
-	>({
-		items: files,
-		workerCount,
-		moduleUrl: import.meta.url,
-		errorMessage: 'ccusage codex worker exited with code {code}',
-		createWorkerData: (items) =>
-			({
-				kind: 'ccusage:codex-worker',
-				directoryPath,
-				items,
-			}) satisfies CodexWorkerData,
-	});
-	return fileEvents?.flatMap(decodeTokenUsageEvents) ?? null;
-}
-
-function encodeTokenUsageEvents(events: TokenUsageEvent[]): EncodedTokenUsageEvents {
-	const timestamps: string[] = [];
-	const sessionIds: string[] = [];
-	const models: string[] = [];
-	const modelIndexes = new Int32Array(events.length);
-	const numbers = new Float64Array(events.length * ENCODED_CODEX_EVENT_NUMBER_STRIDE);
-	const flags = new Uint8Array(events.length);
-	const modelIndexByName = new Map<string, number>();
-
-	for (let index = 0; index < events.length; index++) {
-		const event = events[index]!;
-		timestamps.push(event.timestamp);
-		sessionIds.push(event.sessionId);
-		if (event.model == null) {
-			modelIndexes[index] = -1;
-		} else {
-			let modelIndex = modelIndexByName.get(event.model);
-			if (modelIndex == null) {
-				modelIndex = models.length;
-				modelIndexByName.set(event.model, modelIndex);
-				models.push(event.model);
+export function rolloutIdentity(value: string): [string, string] | undefined {
+	const normalized = normalizeSessionId(value);
+	const slashIndex = normalized.lastIndexOf('/');
+	const name = slashIndex >= 0 ? normalized.slice(slashIndex + 1) : normalized;
+	if (!name.startsWith('rollout-')) {
+		return undefined;
+	}
+	const rest = name.slice('rollout-'.length);
+	if (rest.length < 20) {
+		return undefined;
+	}
+	const timestamp = rest.slice(0, 20);
+	for (let index = 0; index < timestamp.length; index++) {
+		const character = timestamp[index]!;
+		if (index === 4 || index === 7 || index === 13 || index === 16 || index === 19) {
+			if (character !== '-') {
+				return undefined;
 			}
-			modelIndexes[index] = modelIndex;
-		}
-
-		const numberOffset = index * ENCODED_CODEX_EVENT_NUMBER_STRIDE;
-		numbers[numberOffset] = event.inputTokens;
-		numbers[numberOffset + 1] = event.cachedInputTokens;
-		numbers[numberOffset + 2] = event.outputTokens;
-		numbers[numberOffset + 3] = event.reasoningOutputTokens;
-		numbers[numberOffset + 4] = event.totalTokens;
-		flags[index] = event.isFallbackModel === true ? 1 : 0;
-	}
-
-	return { timestamps, sessionIds, models, modelIndexes, numbers, flags };
-}
-
-function decodeTokenUsageEvents(encoded: EncodedTokenUsageEvents): TokenUsageEvent[] {
-	const events: TokenUsageEvent[] = [];
-	for (let index = 0; index < encoded.timestamps.length; index++) {
-		const numberOffset = index * ENCODED_CODEX_EVENT_NUMBER_STRIDE;
-		const modelIndex = encoded.modelIndexes[index] ?? -1;
-		events.push({
-			timestamp: encoded.timestamps[index]!,
-			sessionId: encoded.sessionIds[index]!,
-			...(modelIndex >= 0 ? { model: encoded.models[modelIndex] } : {}),
-			inputTokens: encoded.numbers[numberOffset] ?? 0,
-			cachedInputTokens: encoded.numbers[numberOffset + 1] ?? 0,
-			outputTokens: encoded.numbers[numberOffset + 2] ?? 0,
-			reasoningOutputTokens: encoded.numbers[numberOffset + 3] ?? 0,
-			totalTokens: encoded.numbers[numberOffset + 4] ?? 0,
-			...(encoded.flags[index] === 1 ? { isFallbackModel: true } : {}),
-		});
-	}
-	return events;
-}
-
-async function loadTokenUsageEventsFromDirectory(
-	directoryPath: string,
-): Promise<TokenUsageEvent[]> {
-	const statResult = await Result.try({
-		try: async () => stat(directoryPath),
-		catch: (error) => error,
-	});
-	if (Result.isFailure(statResult) || !statResult.value.isDirectory()) {
-		return [];
-	}
-
-	const files = await collectFilesRecursive(directoryPath, { extension: '.jsonl' });
-	const workerEvents = await collectCodexEventsWithWorkers(directoryPath, files);
-	if (workerEvents != null) {
-		return workerEvents.sort((a, b) => compareStrings(a.timestamp, b.timestamp));
-	}
-
-	const fileEvents = await Promise.all(
-		files.map(async (file) => parseCodexSessionFile(directoryPath, file)),
-	);
-	return fileEvents.flat().sort((a, b) => compareStrings(a.timestamp, b.timestamp));
-}
-
-export async function loadTokenUsageEvents(): Promise<TokenUsageEvent[]> {
-	const directoryEvents = await Promise.all(
-		getCodexSessionsPaths().map(loadTokenUsageEventsFromDirectory),
-	);
-	return deduplicateTokenUsageEvents(directoryEvents.flat()).sort((a, b) =>
-		compareStrings(a.timestamp, b.timestamp),
-	);
-}
-
-async function runCodexWorker(data: CodexWorkerData): Promise<void> {
-	const results = [];
-	const transferList: ArrayBuffer[] = [];
-	for (const { index, item } of data.items) {
-		const result = encodeTokenUsageEvents(await parseCodexSessionFile(data.directoryPath, item));
-		transferList.push(
-			result.modelIndexes.buffer as ArrayBuffer,
-			result.numbers.buffer as ArrayBuffer,
-			result.flags.buffer as ArrayBuffer,
-		);
-		results.push({
-			index,
-			result,
-		});
-	}
-	parentPort!.postMessage({ results } satisfies CodexWorkerResponse, transferList);
-}
-
-if (!isMainThread && asRecord(workerData)?.kind === 'ccusage:codex-worker') {
-	void runCodexWorker(workerData as CodexWorkerData).catch(() => {
-		process.exit(1);
-	});
-}
-
-function hasTokenCountPayload(line: string): boolean {
-	if (!line.includes('"type":"event_msg"') && !line.includes('"type": "event_msg"')) {
-		return false;
-	}
-	return line.includes('"type":"token_count"') || line.includes('"type": "token_count"');
-}
-
-function asNonEmptyString(value: unknown): string | undefined {
-	if (typeof value !== 'string') {
-		return undefined;
-	}
-	const trimmed = value.trim();
-	return trimmed === '' ? undefined : trimmed;
-}
-
-function findJSONStringValue(value: string, key: string): string | undefined {
-	const marker = `"${key}":`;
-	const markerIndex = value.indexOf(marker);
-	if (markerIndex === -1) {
-		return undefined;
-	}
-
-	let index = markerIndex + marker.length;
-	while (value.charCodeAt(index) === 32 || value.charCodeAt(index) === 9) {
-		index++;
-	}
-	if (value.charCodeAt(index) !== 34) {
-		return undefined;
-	}
-
-	const start = index + 1;
-	index = start;
-	while (index < value.length) {
-		const code = value.charCodeAt(index);
-		if (code === 92) {
+		} else if (index === 10) {
+			if (character !== 'T') {
+				return undefined;
+			}
+		} else if (character < '0' || character > '9') {
 			return undefined;
 		}
-		if (code === 34) {
-			return value.slice(start, index);
-		}
-		index++;
 	}
-	return undefined;
+	const ids = rest.slice(20);
+	const underscoreIndex = ids.indexOf('_');
+	const threadId = underscoreIndex >= 0 ? ids.slice(0, underscoreIndex) : ids;
+	const rolloutId = underscoreIndex >= 0 ? ids.slice(underscoreIndex + 1) : ids;
+	return isCodexUuid(threadId) && isCodexUuid(rolloutId) ? [threadId, rolloutId] : undefined;
 }
 
-function findJSONObjectText(value: string, key: string): string | undefined {
-	const marker = `"${key}":`;
-	const markerIndex = value.indexOf(marker);
-	if (markerIndex === -1) {
-		return undefined;
+export function parseSessionMetadataLine(line: string, filePath: string): SessionMetadata {
+	let value: unknown;
+	try {
+		value = JSON.parse(line) as unknown;
+	} catch {
+		return { isSessionMeta: false, spawned: false };
 	}
-
-	let index = markerIndex + marker.length;
-	while (value.charCodeAt(index) === 32 || value.charCodeAt(index) === 9) {
-		index++;
+	const entry = asObject(value);
+	if (entry == null) {
+		return { isSessionMeta: false, spawned: false };
 	}
-	if (value.charCodeAt(index) !== 123) {
-		return undefined;
+	const entryType = lossyString(entry.type);
+	const isSessionMeta = entryType === 'session_meta';
+	const payload = isSessionMeta ? asObject(entry.payload) : undefined;
+	const source = asObject(payload?.source);
+	const subagent = asObject(source?.subagent);
+	const threadSpawn = asObject(subagent?.thread_spawn);
+	const spawnParentId = nonEmptyTrimmed(lossyString(threadSpawn?.parent_thread_id));
+	const sessionId = lossyString(payload?.id);
+	const forkedFromId = nonEmptyTrimmed(lossyString(payload?.forked_from_id));
+	const lineageParentId = forkedFromId ?? spawnParentId;
+	let parentId = lineageParentId;
+	const historyBase = payload?.history_base;
+	if (parentId != null && historyBase != null && typeof historyBase === 'object' && !Array.isArray(historyBase)) {
+		parentId = undefined;
 	}
-
-	const start = index;
-	let depth = 0;
-	let inString = false;
-	let escaped = false;
-	while (index < value.length) {
-		const code = value.charCodeAt(index);
-		if (inString) {
-			if (escaped) {
-				escaped = false;
-			} else if (code === 92) {
-				escaped = true;
-			} else if (code === 34) {
-				inString = false;
-			}
-			index++;
-			continue;
+	if (parentId != null && payload != null) {
+		const fileName = path.basename(filePath);
+		const identity = rolloutIdentity(fileName);
+		if (identity != null && identity[0] !== identity[1] && sessionId === identity[0]) {
+			parentId = undefined;
 		}
-		if (code === 34) {
-			inString = true;
-		} else if (code === 123) {
-			depth++;
-		} else if (code === 125) {
-			depth--;
-			if (depth === 0) {
-				return value.slice(start, index + 1);
-			}
-		}
-		index++;
 	}
-
-	return undefined;
-}
-
-function findJSONNumberValue(value: string, key: string): number | undefined {
-	const marker = `"${key}":`;
-	const markerIndex = value.indexOf(marker);
-	if (markerIndex === -1) {
-		return undefined;
-	}
-
-	let index = markerIndex + marker.length;
-	while (value.charCodeAt(index) === 32 || value.charCodeAt(index) === 9) {
-		index++;
-	}
-	const start = index;
-	while (index < value.length) {
-		const code = value.charCodeAt(index);
-		if (code < 48 || code > 57) {
-			break;
-		}
-		index++;
-	}
-	if (index === start) {
-		return undefined;
-	}
-
-	const parsed = Number(value.slice(start, index));
-	return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function parseRawUsageText(value: string): RawUsage {
-	const input = findJSONNumberValue(value, 'input_tokens') ?? 0;
-	const cached =
-		findJSONNumberValue(value, 'cached_input_tokens') ??
-		findJSONNumberValue(value, 'cache_read_input_tokens') ??
-		0;
-	const output = findJSONNumberValue(value, 'output_tokens') ?? 0;
-	const reasoning = findJSONNumberValue(value, 'reasoning_output_tokens') ?? 0;
-	const total = findJSONNumberValue(value, 'total_tokens') ?? 0;
 	return {
-		input_tokens: input,
-		cached_input_tokens: cached,
-		output_tokens: output,
-		reasoning_output_tokens: reasoning,
-		total_tokens: total > 0 ? total : calculateFallbackTotalTokens(input, output, reasoning),
+		isSessionMeta,
+		sessionId,
+		parentId,
+		lineageParentId,
+		timestampMs: codexTimestampInstant(parseCodexTimestampValue(entry.timestamp)),
+		spawned: spawnParentId != null,
 	};
 }
 
-if (import.meta.vitest != null) {
-	describe('Codex worker event encoding', () => {
-		it('round-trips token usage events without losing fallback model metadata', () => {
-			const events: TokenUsageEvent[] = [
-				{
-					timestamp: '2026-05-14T00:00:00.000Z',
-					sessionId: 'project/session-a',
-					model: 'gpt-5.4',
-					inputTokens: 100,
-					cachedInputTokens: 20,
-					outputTokens: 30,
-					reasoningOutputTokens: 40,
-					totalTokens: 170,
-				},
-				{
-					timestamp: '2026-05-14T00:00:01.000Z',
-					sessionId: 'project/session-a',
-					model: 'gpt-5',
-					isFallbackModel: true,
-					inputTokens: 10,
-					cachedInputTokens: 0,
-					outputTokens: 5,
-					reasoningOutputTokens: 0,
-					totalTokens: 15,
-				},
-			];
+export function codexSessionId(sessionsDir: string, filePath: string): string {
+	let relative = path.relative(sessionsDir, filePath).split(path.sep).join('/');
+	if (relative.endsWith('.zst')) {
+		relative = relative.slice(0, -4);
+	}
+	if (relative.endsWith('.jsonl')) {
+		relative = relative.slice(0, -6);
+	}
+	const components = relative.split('/').filter((component) => component !== '');
+	const id = components.join('/');
+	return id === '' ? 'unknown' : id;
+}
 
-			expect(decodeTokenUsageEvents(encodeTokenUsageEvents(events))).toEqual(events);
-		});
-	});
+class CodexReplayFilter {
+	private fork: ForkReplayInput | undefined;
+	private pending: TokenUsageEvent[] = [];
+	private ownStart: number | undefined;
+	private foreignStart: number | undefined;
 
-	describe('Codex adapter JSONL fast parser', () => {
-		it('parses token_count usage without parsing surrounding turn context history', () => {
-			const line = JSON.stringify({
-				timestamp: '2026-02-15T02:27:08.541Z',
-				type: 'event_msg',
-				payload: {
-					type: 'token_count',
-					info: {
-						total_token_usage: {
-							input_tokens: 12_127,
-							cached_input_tokens: 6_912,
-							output_tokens: 623,
-							reasoning_output_tokens: 454,
-							total_tokens: 12_750,
-						},
-						last_token_usage: {
-							input_tokens: 12_127,
-							cached_input_tokens: 6_912,
-							output_tokens: 623,
-							reasoning_output_tokens: 454,
-							total_tokens: 12_750,
-						},
-						model: 'gpt-5.2-codex',
-					},
-				},
-			});
+	constructor(fork: ForkReplayInput | undefined) {
+		this.fork = fork;
+	}
 
-			expect(parseTokenCountLineFast(line)).toEqual({
-				timestamp: '2026-02-15T02:27:08.541Z',
-				lastUsage: {
-					input_tokens: 12_127,
-					cached_input_tokens: 6_912,
-					output_tokens: 623,
-					reasoning_output_tokens: 454,
-					total_tokens: 12_750,
-				},
-				totalUsage: {
-					input_tokens: 12_127,
-					cached_input_tokens: 6_912,
-					output_tokens: 623,
-					reasoning_output_tokens: 454,
-					total_tokens: 12_750,
-				},
-				model: 'gpt-5.2-codex',
-			});
-		});
+	get isDone(): boolean {
+		return this.fork == null;
+	}
 
-		it('includes reasoning tokens when token_count omits total tokens', () => {
-			const line = JSON.stringify({
-				timestamp: '2026-02-15T02:27:08.541Z',
-				type: 'event_msg',
-				payload: {
-					type: 'token_count',
-					info: {
-						last_token_usage: {
-							input_tokens: 12_127,
-							cached_input_tokens: 6_912,
-							output_tokens: 623,
-							reasoning_output_tokens: 454,
-						},
-						model: 'gpt-5.2-codex',
-					},
-				},
-			});
+	visit(event: TokenUsageEvent, emit: (event: TokenUsageEvent) => void): void {
+		if (this.fork == null) {
+			emit(event);
+			return;
+		}
+		this.pending.push(event);
+	}
 
-			expect(parseTokenCountLineFast(line)?.lastUsage?.total_tokens).toBe(13_204);
-		});
+	observeMarker(
+		marker: 'usage_record' | 'thread_settings',
+		rawThreadId: string | undefined,
+		emit: (event: TokenUsageEvent) => void,
+	): void {
+		const fork = this.fork;
+		if (fork == null) {
+			return;
+		}
+		const threadId =
+			rawThreadId != null && rawThreadId.trim() !== '' ? rawThreadId : undefined;
+		const isOwn = threadId != null && threadId === fork.childId;
+		if (isOwn) {
+			this.ownStart ??= this.pending.length;
+			if (marker === 'usage_record') {
+				this.resolveLeading(emit);
+			}
+			return;
+		}
+		if (marker === 'usage_record' && threadId == null && fork.endsAtUsageRecord) {
+			this.resolveLeading(emit);
+			return;
+		}
+		if (threadId != null && fork.childId != null && this.ownStart == null) {
+			this.foreignStart ??= this.pending.length;
+		}
+	}
 
-		it('does not treat token_count text inside turn_context history as a usage event', () => {
-			const line = JSON.stringify({
-				timestamp: '2026-02-15T02:27:07.541Z',
-				type: 'turn_context',
-				payload: {
-					model: 'gpt-5.2-codex',
-					history: [{ type: 'token_count' }],
-				},
-			});
+	finish(emit: (event: TokenUsageEvent) => void): void {
+		if (this.fork == null) {
+			return;
+		}
+		this.resolveLeading(emit);
+	}
 
-			expect(parseTokenCountLineFast(line)).toBeNull();
-		});
-	});
+	private resolveLeading(emit: (event: TokenUsageEvent) => void): void {
+		const fork = this.fork;
+		if (fork == null) {
+			return;
+		}
+		const windowEnd = this.ownStart ?? this.pending.length;
+		const foreignStart = this.foreignStart;
+		const ownStart = this.ownStart;
+		const copiedStart = foreignStart != null && ownStart != null ? foreignStart : undefined;
+		const copiedEnd = copiedStart != null ? ownStart : undefined;
+		const leading: RawUsage[] = [];
+		for (const event of this.pending.slice(0, windowEnd)) {
+			if (event.responseId == null) {
+				leading.push(eventRawUsage(event));
+				if (leading.length >= fork.parentUsage.length) {
+					break;
+				}
+			}
+		}
+		let inherited = replayedParentLen(fork.parentUsage, leading);
+		this.fork = undefined;
+		const pending = this.pending;
+		this.pending = [];
+		for (let index = 0; index < pending.length; index++) {
+			const event = pending[index]!;
+			if (event.responseId != null) {
+				emit(event);
+			} else if (index < windowEnd && inherited > 0) {
+				inherited -= 1;
+			} else if (
+				copiedStart == null ||
+				copiedEnd == null ||
+				index < copiedStart ||
+				index >= copiedEnd
+			) {
+				emit(event);
+			}
+		}
+	}
+}
 
-	describe('loadTokenUsageEvents', () => {
-		afterEach(() => {
-			vi.unstubAllEnvs();
-		});
+function replayedParentLen(parent: RawUsage[], child: RawUsage[]): number {
+	let prefix = 0;
+	const shared = Math.min(parent.length, child.length);
+	while (prefix < shared && rawUsageEqual(parent[prefix], child[prefix])) {
+		prefix += 1;
+	}
+	return Math.max(prefix, longestParentSuffixPrefix(parent, child));
+}
 
-		it('loads Codex usage events from comma-separated CODEX_HOME entries', async () => {
-			const sessionLines = (model: string, inputTokens: number): string =>
-				[
-					JSON.stringify({
-						timestamp: '2026-01-01T00:00:00.000Z',
-						type: 'turn_context',
-						payload: { model },
-					}),
-					JSON.stringify({
-						timestamp: '2026-01-01T00:00:01.000Z',
-						type: 'event_msg',
-						payload: {
-							type: 'token_count',
-							info: {
-								last_token_usage: {
-									input_tokens: inputTokens,
-									output_tokens: 1,
-									total_tokens: inputTokens + 1,
-								},
-							},
-						},
-					}),
-				].join('\n');
-			await using fixture1 = await createFixture({
-				sessions: {
-					'a.jsonl': sessionLines('gpt-5.1', 10),
-				},
-			});
-			await using fixture2 = await createFixture({
-				sessions: {
-					'b.jsonl': sessionLines('gpt-5.2', 20),
-				},
-			});
-			vi.stubEnv('CODEX_HOME', `${fixture1.path},${fixture2.path}`);
+function longestParentSuffixPrefix(parent: RawUsage[], child: RawUsage[]): number {
+	const length = Math.min(child.length, parent.length);
+	if (length === 0) {
+		return 0;
+	}
+	const pattern = child.slice(0, length);
+	const failure = new Array<number>(length).fill(0);
+	let matched = 0;
+	for (let index = 1; index < pattern.length; index++) {
+		while (matched > 0 && !rawUsageEqual(pattern[index], pattern[matched])) {
+			matched = failure[matched - 1]!;
+		}
+		if (rawUsageEqual(pattern[index], pattern[matched])) {
+			matched += 1;
+		}
+		failure[index] = matched;
+	}
+	matched = 0;
+	for (const usage of parent.slice(parent.length - length)) {
+		while (matched > 0 && !rawUsageEqual(usage, pattern[matched])) {
+			matched = failure[matched - 1]!;
+		}
+		if (rawUsageEqual(usage, pattern[matched])) {
+			matched += 1;
+			if (matched === pattern.length) {
+				return matched;
+			}
+		}
+	}
+	return matched;
+}
 
-			await expect(loadTokenUsageEvents()).resolves.toMatchObject([
-				{ sessionId: 'a', model: 'gpt-5.1', inputTokens: 10 },
-				{ sessionId: 'b', model: 'gpt-5.2', inputTokens: 20 },
+function isRelevantLine(line: string): boolean {
+	return (
+		line.includes('token_count') ||
+		line.includes('turn_context') ||
+		line.includes('token_usage_record') ||
+		line.includes('compacted') ||
+		line.includes('thread_settings_applied') ||
+		line.includes('"usage"') ||
+		line.includes('"input_tokens"') ||
+		line.includes('"prompt_tokens"')
+	);
+}
+
+function firstDecodedUsage(candidates: UsageCandidate[]): UsageCandidate {
+	let malformed = false;
+	for (const candidate of candidates) {
+		if (candidate.kind === 'decoded') {
+			return candidate;
+		}
+		if (candidate.kind === 'malformed') {
+			malformed = true;
+		}
+	}
+	return malformed ? { kind: 'malformed' } : { kind: 'missing' };
+}
+
+function fileModifiedTimestamp(filePath: string): number {
+	try {
+		return Math.trunc(statSync(filePath).mtimeMs);
+	} catch {
+		return 0;
+	}
+}
+
+function resultModel(entry: Record<string, unknown>): string | undefined {
+	return (
+		modelFromEntry(entry) ??
+		modelFromResultFields(asObject(entry.data)) ??
+		modelFromResultFields(asObject(entry.result)) ??
+		modelFromResultFields(asObject(entry.response))
+	);
+}
+
+export async function parseCodexSessionFile(params: {
+	sessionsDir: string;
+	filePath: string;
+	forkReplay?: ForkReplayInput;
+	collectCompactionHistory?: boolean;
+}): Promise<ParseSessionFileResult> {
+	const { sessionsDir, filePath, forkReplay, collectCompactionHistory } = params;
+	const sessionId = codexSessionId(sessionsDir, filePath);
+	const events: TokenUsageEvent[] = [];
+	const emit = (event: TokenUsageEvent): void => {
+		events.push(event);
+	};
+
+	let previousTotals: RawUsage | null = null;
+	const modelState: ModelState = { model: undefined, isFallback: false };
+	let currentServiceTier: CodexServiceTier | undefined;
+	const compactedResponseIds = new Set<string>();
+	const pendingUsage = new Map<
+		string,
+		{ event: TokenUsageEvent; threadTokenUsage?: RawUsage }
+	>();
+	const emittedResponseIds = new Set<string>();
+	let latestUsageResponseId: string | undefined;
+	let latestRecordAwaitsSnapshot = false;
+	const recordedUsageTimestamps = collectCompactionHistory ? new Map<string, number>() : undefined;
+	const replay = new CodexReplayFilter(forkReplay);
+	let fallbackTimestamp: number | undefined;
+	let firstContentLine = true;
+
+	const tokenCountLine = (line: string): void => {
+		if (!isRelevantLine(line)) {
+			return;
+		}
+		let value: unknown;
+		try {
+			value = JSON.parse(line) as unknown;
+		} catch {
+			return;
+		}
+		const entry = asObject(value);
+		if (entry == null) {
+			return;
+		}
+		const entryType = lossyString(entry.type);
+		if (entryType === 'session_meta') {
+			return;
+		}
+		const payload = asObject(entry.payload);
+		const payloadType = payload == null ? undefined : lossyString(payload.type);
+		const sessionUsageType =
+			entryType === 'turn_context' ||
+			entryType === 'token_usage_record' ||
+			entryType === 'compacted' ||
+			(entryType === 'event_msg' &&
+				(payloadType === 'token_count' || payloadType === 'thread_settings_applied'));
+
+		if (!sessionUsageType) {
+			const rawUsageCandidate = firstDecodedUsage([
+				parseUsageCandidateTop(entry.usage),
+				parseUsageCandidateTop(asObject(entry.data)?.usage),
+				parseUsageCandidateTop(asObject(entry.result)?.usage),
+				parseUsageCandidateTop(asObject(entry.response)?.usage),
 			]);
-		});
-
-		it('deduplicates copied branch history across session files', async () => {
-			const copiedHistory = [
-				JSON.stringify({
-					timestamp: '2026-05-12T08:00:00.000Z',
-					type: 'turn_context',
-					payload: {
-						model: 'gpt-5.2',
-					},
-				}),
-				JSON.stringify({
-					timestamp: '2026-05-12T08:01:00.000Z',
-					type: 'event_msg',
-					payload: {
-						type: 'token_count',
-						info: {
-							total_token_usage: {
-								input_tokens: 1_000,
-								cached_input_tokens: 100,
-								output_tokens: 200,
-								reasoning_output_tokens: 20,
-								total_tokens: 1_200,
-							},
-						},
-					},
-				}),
-			].join('\n');
-
-			await using fixture = await createFixture({
-				sessions: {
-					'project-parent.jsonl': copiedHistory,
-					'project-branch.jsonl': [
-						copiedHistory,
-						JSON.stringify({
-							timestamp: '2026-05-12T08:02:00.000Z',
-							type: 'event_msg',
-							payload: {
-								type: 'token_count',
-								info: {
-									total_token_usage: {
-										input_tokens: 1_600,
-										cached_input_tokens: 300,
-										output_tokens: 450,
-										reasoning_output_tokens: 40,
-										total_tokens: 2_050,
-									},
-								},
-							},
-						}),
-					].join('\n'),
-				},
-			});
-			vi.stubEnv('CODEX_HOME', fixture.path);
-
-			const events = await loadTokenUsageEvents();
-			expect(events).toMatchObject([
+			if (rawUsageCandidate.kind === 'malformed') {
+				return;
+			}
+			if (rawUsageCandidate.kind === 'missing') {
+				return;
+			}
+			const rawUsage = normalizeRawUsage(rawUsageCandidate.usage);
+			if (rawUsageIsEmpty(rawUsage)) {
+				return;
+			}
+			const parsedModel = resultModel(entry);
+			const timestamp =
+				codexTimestampFromResult(entry) ??
+				(fallbackTimestamp ??= fileModifiedTimestamp(filePath));
+			const resolved = resolveUsageModel(parsedModel, timestamp, modelState);
+			replay.visit(
 				{
-					inputTokens: 1_000,
-					cachedInputTokens: 100,
-					outputTokens: 200,
-					totalTokens: 1_200,
+					timestampMs: timestamp,
+					lastActivity: formatRfc3339Millis(timestamp),
+					sessionId,
+					model: resolved.model,
+					inputTokens: rawUsage.input_tokens,
+					cachedInputTokens: rawUsage.cached_input_tokens,
+					cacheCreationTokens: rawUsage.cache_creation_tokens,
+					outputTokens: rawUsage.output_tokens,
+					reasoningOutputTokens: rawUsage.reasoning_output_tokens,
+					totalTokens: rawUsage.total_tokens,
+					isFallbackModel: resolved.isFallback,
 				},
-				{
-					sessionId: 'project-branch',
-					inputTokens: 600,
-					cachedInputTokens: 200,
-					outputTokens: 250,
-					totalTokens: 850,
-				},
-			]);
-			expect(events).toHaveLength(2);
-		});
-	});
+				emit,
+			);
+			return;
+		}
 
-	describe('getCodexWorkerThreadCount', () => {
-		it('uses Claude-style bundled worker gating', () => {
-			expect(getCodexWorkerThreadCount(100)).toBe(0);
-		});
-	});
+		const entryTimestamp = parseCodexTimestampValue(entry.timestamp);
+		if (
+			entryType === 'token_usage_record' ||
+			(entryType === 'event_msg' && payloadType === 'thread_settings_applied')
+		) {
+			replay.observeMarker(
+				entryType === 'token_usage_record' ? 'usage_record' : 'thread_settings',
+				payload == null ? undefined : lossyString(payload.thread_id),
+				emit,
+			);
+		}
+
+		if (entryType === 'compacted') {
+			const responseId = nonEmptyTrimmed(
+				lossyString(asObject(payload)?.compaction_response_id),
+			);
+			if (responseId == null) {
+				return;
+			}
+			compactedResponseIds.add(responseId);
+			const pending = pendingUsage.get(responseId);
+			if (pending != null) {
+				pendingUsage.delete(responseId);
+				if (!emittedResponseIds.has(responseId)) {
+					emittedResponseIds.add(responseId);
+					replay.visit(pending.event, emit);
+				}
+			}
+			return;
+		}
+
+		if (entryType === 'token_usage_record') {
+			if (payload == null) {
+				return;
+			}
+			const responseId = nonEmptyTrimmed(lossyString(payload.response_id));
+			if (responseId == null || emittedResponseIds.has(responseId)) {
+				return;
+			}
+			const usageCandidate = parseUsageCandidateTop(payload.usage);
+			if (usageCandidate.kind === 'missing') {
+				return;
+			}
+			if (usageCandidate.kind === 'malformed') {
+				return;
+			}
+			const rawUsage = normalizeRawUsage(usageCandidate.usage);
+			const threadCandidate = parseUsageCandidateLossyRaw(payload.thread_token_usage);
+			if (threadCandidate.kind === 'malformed') {
+				return;
+			}
+			const timestamp = codexUsageTimestamp(entryTimestamp);
+			if (timestamp == null) {
+				return;
+			}
+			if (rawUsageIsEmpty(rawUsage)) {
+				return;
+			}
+			if (recordedUsageTimestamps != null && !recordedUsageTimestamps.has(responseId)) {
+				recordedUsageTimestamps.set(responseId, timestamp.instant);
+			}
+			const parsedModel = modelFromPayload(payload);
+			const modelWasInferred = parsedModel == null;
+			const requestState: ModelState = {
+				model: modelState.model,
+				isFallback: modelState.isFallback,
+			};
+			const resolved = resolveUsageModel(parsedModel, timestamp.instant, requestState);
+			const event: TokenUsageEvent = {
+				timestampMs: timestamp.instant,
+				lastActivity: timestamp.raw,
+				sessionId,
+				responseId,
+				model: resolved.model,
+				inputTokens: rawUsage.input_tokens,
+				cachedInputTokens: rawUsage.cached_input_tokens,
+				cacheCreationTokens: rawUsage.cache_creation_tokens,
+				outputTokens: rawUsage.output_tokens,
+				reasoningOutputTokens: rawUsage.reasoning_output_tokens,
+				totalTokens: rawUsage.total_tokens,
+				isFallbackModel: resolved.isFallback || modelWasInferred,
+				serviceTier: currentServiceTier,
+			};
+			latestUsageResponseId = responseId;
+			latestRecordAwaitsSnapshot = true;
+			if (compactedResponseIds.has(responseId)) {
+				if (!emittedResponseIds.has(responseId)) {
+					emittedResponseIds.add(responseId);
+					replay.visit(event, emit);
+				}
+			} else if (!pendingUsage.has(responseId)) {
+				pendingUsage.set(responseId, {
+					event,
+					threadTokenUsage:
+						threadCandidate.kind === 'decoded'
+							? normalizeRawUsage(threadCandidate.usage)
+							: undefined,
+				});
+			}
+			return;
+		}
+
+		if (entryType === 'turn_context') {
+			const model = modelFromPayload(payload);
+			if (model != null) {
+				modelState.model = model;
+				modelState.isFallback = false;
+			}
+			return;
+		}
+
+		if (entryType !== 'event_msg' || payload == null) {
+			return;
+		}
+		if (payloadType === 'thread_settings_applied') {
+			if (codexSessionTimestamp(entryTimestamp) == null) {
+				return;
+			}
+			const settings = asObject(payload.thread_settings);
+			if (settings != null) {
+				const recorded = lossyString(settings.service_tier);
+				if (recorded !== undefined) {
+					currentServiceTier = parseCodexServiceTier(recorded);
+				}
+			}
+			return;
+		}
+		if (payloadType !== 'token_count') {
+			return;
+		}
+		const info = asObject(payload.info);
+		const lastCandidate =
+			info == null
+				? ({ kind: 'missing' } as const)
+				: parseUsageCandidateLossyRaw(info.last_token_usage);
+		const totalCandidate =
+			info == null
+				? ({ kind: 'missing' } as const)
+				: parseUsageCandidateLossyRaw(info.total_token_usage);
+		if (lastCandidate.kind === 'malformed' || totalCandidate.kind === 'malformed') {
+			const usage = codexTokenCountUsage(
+				lastCandidate,
+				totalCandidate,
+				previousTotals,
+			);
+			previousTotals = usage.nextPreviousTotals;
+			return;
+		}
+		const parsedTimestamp = codexUsageTimestamp(entryTimestamp);
+		const usage = codexTokenCountUsage(lastCandidate, totalCandidate, previousTotals);
+		previousTotals = usage.nextPreviousTotals;
+		let recordAwaitsSnapshot = false;
+		if (usage.cumulativeAdvanced) {
+			recordAwaitsSnapshot = latestRecordAwaitsSnapshot;
+			latestRecordAwaitsSnapshot = false;
+		}
+		if (parsedTimestamp == null) {
+			return;
+		}
+		const rawUsage = usage.delta;
+		if (rawUsage == null) {
+			return;
+		}
+		if (rawUsageIsEmpty(rawUsage)) {
+			return;
+		}
+		let recordResponseId: string | undefined;
+		if (
+			usage.cumulativeAdvanced &&
+			latestUsageResponseId != null &&
+			pendingUsage.has(latestUsageResponseId)
+		) {
+			const pending = pendingUsage.get(latestUsageResponseId)!;
+			const matchesUsage = rawUsageEqual(eventRawUsage(pending.event), rawUsage);
+			const matchesThread =
+				pending.threadTokenUsage != null &&
+				usage.totalUsage != null &&
+				rawUsageEqual(pending.threadTokenUsage, normalizeRawUsage(usage.totalUsage));
+			if (matchesUsage || matchesThread) {
+				if (recordAwaitsSnapshot) {
+					recordResponseId = latestUsageResponseId;
+				}
+				pendingUsage.delete(latestUsageResponseId);
+				emittedResponseIds.add(latestUsageResponseId);
+			}
+		}
+		const parsedModel = modelFromPayload(payload) ?? modelFromInfo(info);
+		const resolved = resolveUsageModel(parsedModel, parsedTimestamp.instant, modelState);
+		replay.visit(
+			{
+				timestampMs: parsedTimestamp.instant,
+				lastActivity: parsedTimestamp.raw,
+				sessionId,
+				...(recordResponseId != null ? { recordResponseId } : {}),
+				model: resolved.model,
+				inputTokens: rawUsage.input_tokens,
+				cachedInputTokens: rawUsage.cached_input_tokens,
+				cacheCreationTokens: rawUsage.cache_creation_tokens,
+				outputTokens: rawUsage.output_tokens,
+				reasoningOutputTokens: rawUsage.reasoning_output_tokens,
+				totalTokens: rawUsage.total_tokens,
+				isFallbackModel: resolved.isFallback,
+				serviceTier: currentServiceTier,
+			},
+			emit,
+		);
+	};
+
+	for await (const line of iterateRolloutLines(filePath)) {
+		if (line.trim() === '') {
+			continue;
+		}
+		if (firstContentLine) {
+			firstContentLine = false;
+			if (line.includes('session_meta')) {
+				try {
+					const entry = asObject(JSON.parse(line) as unknown);
+					if (lossyString(entry?.type) === 'session_meta') {
+						continue;
+					}
+				} catch {}
+			}
+		}
+		tokenCountLine(line);
+	}
+	replay.finish(emit);
+
+	if (recordedUsageTimestamps == null) {
+		return { events };
+	}
+	const compactions = new Map<string, number>();
+	for (const [responseId, timestamp] of recordedUsageTimestamps) {
+		if (compactedResponseIds.has(responseId)) {
+			compactions.set(responseId, timestamp);
+		}
+	}
+	return { events, compactions };
+}
+
+export function parseTokenCountLineFast(line: string): ParsedTokenCountLine | null {
+	let value: unknown;
+	try {
+		value = JSON.parse(line) as unknown;
+	} catch {
+		return null;
+	}
+	const entry = asObject(value);
+	if (entry == null || lossyString(entry.type) !== 'event_msg') {
+		return null;
+	}
+	const payload = asObject(entry.payload);
+	if (payload == null || lossyString(payload.type) !== 'token_count') {
+		return null;
+	}
+	const timestampValue = parseCodexTimestampValue(entry.timestamp);
+	const timestamp =
+		typeof entry.timestamp === 'string'
+			? entry.timestamp
+			: codexTimestampInstant(timestampValue) != null
+				? formatRfc3339Millis(codexTimestampInstant(timestampValue)!)
+				: undefined;
+	if (timestamp == null) {
+		return null;
+	}
+	const info = asObject(payload.info);
+	const last = parseUsageCandidateLossyRaw(info?.last_token_usage);
+	const total = parseUsageCandidateLossyRaw(info?.total_token_usage);
+	if (last.kind !== 'decoded' && total.kind !== 'decoded') {
+		return null;
+	}
+	return {
+		timestamp,
+		lastUsage: last.kind === 'decoded' ? last.usage : null,
+		totalUsage: total.kind === 'decoded' ? total.usage : null,
+		model: modelFromPayload(payload) ?? modelFromInfo(info),
+	};
+}
+
+export function createTokenUsageKey(timestampMs: number, model: string, usage: RawUsage): string {
+	return `${timestampMs}\0${model}\0${rawUsageKey(usage)}`;
+}
+
+export function rawUsageFromEvent(event: TokenUsageEvent): RawUsage {
+	return eventRawUsage(event);
+}
+
+export function rawUsageFromFields(usage: RawUsage): RawUsage {
+	return normalizeRawUsage(usage);
 }
