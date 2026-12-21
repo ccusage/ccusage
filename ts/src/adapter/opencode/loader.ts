@@ -1,10 +1,12 @@
 import type { IndexedWorkerData, IndexedWorkerResultsMessage } from '@ccusage/internal/workers';
+import type { ReportKind } from '../types.ts';
 import type {
-	OpenCodeMessage,
 	OpenCodeMessageResult,
-	OpenCodeTokens,
+	OpenCodeParsedMessage,
+	OpenCodeTokensNormalized,
 	OpenCodeUsageEntry,
 } from './schema.ts';
+import path from 'node:path';
 import process from 'node:process';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { readTextFile } from '@ccusage/internal/fs';
@@ -13,90 +15,93 @@ import {
 	collectIndexedFileWorkerResults,
 	getFileWorkerThreadCount,
 } from '@ccusage/internal/workers';
-import { Result } from '@praha/byethrow';
 import { createFixture } from 'fs-fixture';
-import * as v from 'valibot';
 import { logger } from '../../logger.ts';
 import { discoverOpenCodeMessageFiles, getOpenCodeDbPath, getOpenCodePaths } from './paths.ts';
-import { openCodeDbMessageRowSchema, openCodeMessageSchema } from './schema.ts';
+import {
+	parseJsonObject,
+	parseOpenCodeMessagePayload,
+	readSqliteF64,
+	readSqliteI64,
+	readSqliteU64,
+} from './schema.ts';
 
 type OpenCodeWorkerData = IndexedWorkerData<'ccusage:opencode-worker', string>;
 
 type OpenCodeWorkerResponse = IndexedWorkerResultsMessage<OpenCodeMessageResult | null>;
 
-const parseJson = Result.fn({
-	try: (value: string): unknown => JSON.parse(value) as unknown,
-	catch: (error) => error,
-});
+export type OpenCodeLoadOptions = {
+	reportKind?: ReportKind;
+	since?: string;
+	until?: string;
+};
 
-function parseJsonObject(value: string): Record<string, unknown> | null {
-	const result = parseJson(value);
-	if (Result.isFailure(result)) {
+type OpenCodeEntryWithId = {
+	id: string | null;
+	entry: OpenCodeUsageEntry;
+};
+
+function parseOpenCodeMessageRecord(
+	parsed: OpenCodeParsedMessage,
+	columnId: string | null = null,
+	columnSessionId: string | null = null,
+	columnCreated: number | null = null,
+): OpenCodeEntryWithId | null {
+	const tokens: OpenCodeTokensNormalized | null = parsed.tokens;
+	if (tokens == null) {
 		return null;
 	}
-	if (typeof result.value !== 'object' || result.value == null || Array.isArray(result.value)) {
+	const baseTokens =
+		tokens.input + tokens.output + tokens.cacheWrite + tokens.cacheRead;
+	const reportRemainder = Math.max(0, tokens.total - (baseTokens + tokens.reasoning));
+	const extraTotalTokens = tokens.reasoning + reportRemainder;
+	if (baseTokens + extraTotalTokens === 0) {
 		return null;
 	}
-	return result.value as Record<string, unknown>;
-}
-
-function hasBillableTokenUsage(tokens: OpenCodeTokens): boolean {
-	return (
-		(tokens.input ?? 0) > 0 ||
-		(tokens.output ?? 0) > 0 ||
-		(tokens.reasoning ?? 0) > 0 ||
-		(tokens.cache?.read ?? 0) > 0 ||
-		(tokens.cache?.write ?? 0) > 0
-	);
-}
-
-function shouldLoadOpenCodeMessage(message: OpenCodeMessage): boolean {
-	return (
-		message.tokens != null &&
-		hasBillableTokenUsage(message.tokens) &&
-		message.providerID != null &&
-		message.modelID != null
-	);
-}
-
-function convertOpenCodeMessageToUsageEntry(message: OpenCodeMessage): OpenCodeUsageEntry {
+	if (parsed.model == null || parsed.providerID == null) {
+		return null;
+	}
+	const created = parsed.created ?? columnCreated;
+	if (created == null || created <= 0) {
+		return null;
+	}
 	return {
-		timestamp: new Date(message.time.created ?? Date.now()),
-		sessionID: message.sessionID ?? 'unknown',
-		usage: {
-			inputTokens: message.tokens?.input ?? 0,
-			outputTokens: message.tokens?.output ?? 0,
-			cacheCreationInputTokens: message.tokens?.cache?.write ?? 0,
-			cacheReadInputTokens: message.tokens?.cache?.read ?? 0,
+		id: columnId ?? parsed.id,
+		entry: {
+			timestamp: new Date(created),
+			sessionID: columnSessionId ?? parsed.sessionID ?? 'unknown',
+			usage: {
+				inputTokens: tokens.input,
+				outputTokens: tokens.output,
+				cacheCreationInputTokens: tokens.cacheWrite,
+				cacheReadInputTokens: tokens.cacheRead,
+			},
+			reasoningTokens: tokens.reasoning,
+			extraTotalTokens,
+			model: parsed.model,
+			providerID: parsed.providerID,
+			costUSD: parsed.cost,
+			aggregate: false,
 		},
-		model: message.modelID ?? 'unknown',
-		providerID: message.providerID ?? 'unknown',
-		costUSD: message.cost ?? null,
-	};
-}
-
-function parseOpenCodeMessageRecord(value: unknown): OpenCodeMessageResult | null {
-	const parsed = v.safeParse(openCodeMessageSchema, value);
-	if (!parsed.success || !shouldLoadOpenCodeMessage(parsed.output)) {
-		return null;
-	}
-	return {
-		id: parsed.output.id,
-		entry: convertOpenCodeMessageToUsageEntry(parsed.output),
 	};
 }
 
 function parseOpenCodeMessageText(value: string): OpenCodeMessageResult | null {
 	const data = parseJsonObject(value);
-	return data == null ? null : parseOpenCodeMessageRecord(data);
+	if (data == null) {
+		return null;
+	}
+	const result = parseOpenCodeMessageRecord(parseOpenCodeMessagePayload(data));
+	return result == null ? null : { id: result.id, entry: result.entry };
 }
 
 async function loadOpenCodeMessageFile(filePath: string): Promise<OpenCodeMessageResult | null> {
-	const content = await Result.try({
-		try: async () => readTextFile(filePath),
-		catch: (error) => error,
-	});
-	return Result.isFailure(content) ? null : parseOpenCodeMessageText(content.value);
+	try {
+		const content = await readTextFile(filePath);
+		return parseOpenCodeMessageText(content);
+	} catch {
+		return null;
+	}
 }
 
 function getOpenCodeWorkerThreadCount(fileCount: number): number {
@@ -127,87 +132,465 @@ async function collectOpenCodeMessagesWithWorkers(
 	});
 }
 
-function loadOpenCodeMessagesFromDb(openCodePath: string): OpenCodeMessageResult[] {
-	const dbPath = getOpenCodeDbPath(openCodePath);
-	if (dbPath == null || getSqliteDatabaseFactory() == null) {
-		return [];
+class EntryCollector {
+	readonly claimedIds = new Set<string>();
+	readonly messageSessions = new Set<string>();
+	messages: OpenCodeEntryWithId[] = [];
+	compactions: OpenCodeEntryWithId[] = [];
+	aggregates: OpenCodeEntryWithId[] = [];
+
+	claim(id: string | null): boolean {
+		if (id == null || id === '') {
+			return true;
+		}
+		if (this.claimedIds.has(id)) {
+			return false;
+		}
+		this.claimedIds.add(id);
+		return true;
 	}
 
-	const result = Result.try({
-		try: () =>
-			withSqliteDatabase(
-				dbPath,
-				{ readOnly: true },
-				(db) => {
-					const rows = db.prepare('SELECT id, session_id, data FROM message').all();
-					const records: OpenCodeMessageResult[] = [];
-					for (const rawRow of rows) {
-						const rowResult = v.safeParse(openCodeDbMessageRowSchema, rawRow);
-						if (!rowResult.success) {
-							continue;
-						}
-
-						const data = parseJsonObject(rowResult.output.data);
-						if (data == null) {
-							continue;
-						}
-
-						const result = parseOpenCodeMessageRecord({
-							...data,
-							id: rowResult.output.id,
-							sessionID: rowResult.output.session_id,
-						});
-						if (result == null) {
-							continue;
-						}
-
-						records.push(result);
-					}
-					return records;
-				},
-				logger.warn,
-			),
-		catch: (error) => error,
-	});
-	if (Result.isFailure(result)) {
-		logger.warn('Failed to load OpenCode messages from DB:', result.error);
-		return [];
+	hasClaimed(id: string): boolean {
+		return this.claimedIds.has(id);
 	}
-	return result.value ?? [];
+
+	pushMessage(record: OpenCodeEntryWithId): void {
+		this.messageSessions.add(record.entry.sessionID);
+		if (this.claim(record.id)) {
+			this.messages.push(record);
+		}
+	}
+
+	pushCompaction(record: OpenCodeEntryWithId): void {
+		this.compactions.push(record);
+	}
+
+	pushAggregate(record: OpenCodeEntryWithId): void {
+		this.aggregates.push(record);
+	}
+
+	finish(): OpenCodeUsageEntry[] {
+		const entries: OpenCodeEntryWithId[] = [...this.messages];
+		const aggregateSessions = new Set<string>();
+		for (const record of this.aggregates) {
+			if (this.messageSessions.has(record.entry.sessionID) || !this.claim(record.id)) {
+				continue;
+			}
+			aggregateSessions.add(record.entry.sessionID);
+			entries.push(record);
+		}
+		for (const record of this.compactions) {
+			if (!aggregateSessions.has(record.entry.sessionID) && this.claim(record.id)) {
+				entries.push(record);
+			}
+		}
+		entries.sort((a, b) => a.entry.timestamp.getTime() - b.entry.timestamp.getTime());
+		return entries.map((record) => record.entry);
+	}
 }
 
-export async function loadOpenCodeMessages(): Promise<OpenCodeUsageEntry[]> {
+function getTableColumns(db: { prepare: (sql: string) => { all: () => unknown[] } }, table: string): string[] {
+	try {
+		const rows = db.prepare(`PRAGMA table_info(${table})`).all();
+		const columns: string[] = [];
+		for (const row of rows) {
+			if (typeof row === 'object' && row != null && 'name' in row) {
+				const name = (row as { name?: unknown }).name;
+				if (typeof name === 'string') {
+					columns.push(name);
+				}
+			}
+		}
+		return columns;
+	} catch {
+		return [];
+	}
+}
+
+function hasAllColumns(columns: readonly string[], required: readonly string[]): boolean {
+	return required.every((column) => columns.includes(column));
+}
+
+function queryAll(
+	db: { prepare: (sql: string) => { all: (...params: unknown[]) => unknown[] } },
+	sql: string,
+	...params: unknown[]
+): unknown[] {
+	try {
+		return db.prepare(sql).all(...params);
+	} catch (error) {
+		logger.debug('Failed to query OpenCode database:', error);
+		return [];
+	}
+}
+
+function loadLegacyMessageRows(
+	db: { prepare: (sql: string) => { all: (...params: unknown[]) => unknown[] } },
+	collector: EntryCollector,
+): void {
+	const columns = getTableColumns(db, 'message');
+	if (!hasAllColumns(columns, ['id', 'session_id', 'data'])) {
+		return;
+	}
+	for (const rawRow of queryAll(db, 'SELECT id, session_id, data FROM message')) {
+		if (typeof rawRow !== 'object' || rawRow == null) {
+			continue;
+		}
+		const row = rawRow as { id?: unknown; session_id?: unknown; data?: unknown };
+		if (
+			typeof row.id !== 'string' ||
+			typeof row.session_id !== 'string' ||
+			typeof row.data !== 'string'
+		) {
+			continue;
+		}
+		const data = parseJsonObject(row.data);
+		if (data == null) {
+			continue;
+		}
+		const result = parseOpenCodeMessageRecord(
+			parseOpenCodeMessagePayload(data),
+			row.id,
+			row.session_id,
+		);
+		if (result != null) {
+			collector.pushMessage(result);
+		}
+	}
+}
+
+type ForkCutoffs = Map<string, number>;
+
+function loadForkCutoffs(
+	db: { prepare: (sql: string) => { all: (...params: unknown[]) => unknown[] } },
+	sessionV2Columns: readonly string[],
+	sessionMessageColumns: readonly string[],
+): ForkCutoffs {
+	const cutoffs: ForkCutoffs = new Map();
+	if (
+		!hasAllColumns(sessionV2Columns, ['id', 'fork_session_id', 'fork_boundary']) ||
+		!hasAllColumns(sessionMessageColumns, ['id', 'session_id', 'seq'])
+	) {
+		return cutoffs;
+	}
+	const forks = queryAll(
+		db,
+		'SELECT id, fork_session_id, fork_boundary FROM session_v2 WHERE fork_session_id IS NOT NULL AND fork_boundary IS NOT NULL',
+	);
+	for (const rawFork of forks) {
+		if (typeof rawFork !== 'object' || rawFork == null) {
+			continue;
+		}
+		const fork = rawFork as {
+			id?: unknown;
+			fork_session_id?: unknown;
+			fork_boundary?: unknown;
+		};
+		if (
+			typeof fork.id !== 'string' ||
+			typeof fork.fork_session_id !== 'string' ||
+			typeof fork.fork_boundary !== 'string' ||
+			fork.id === '' ||
+			fork.fork_session_id === ''
+		) {
+			continue;
+		}
+		const boundary = parseJsonObject(fork.fork_boundary);
+		if (boundary == null) {
+			continue;
+		}
+		const boundaryType = boundary.type;
+		const boundaryMessageId = boundary.messageID;
+		if (typeof boundaryType !== 'string' || typeof boundaryMessageId !== 'string') {
+			continue;
+		}
+		const parentRows = queryAll(
+			db,
+			'SELECT seq FROM session_message WHERE session_id = ? AND id = ? LIMIT 1',
+			fork.fork_session_id,
+			boundaryMessageId,
+		);
+		const parentRow = parentRows[0];
+		if (typeof parentRow !== 'object' || parentRow == null) {
+			continue;
+		}
+		const boundarySeq = readSqliteI64((parentRow as { seq?: unknown }).seq);
+		if (boundarySeq == null) {
+			continue;
+		}
+		if (boundaryType === 'through') {
+			cutoffs.set(fork.id, boundarySeq);
+		} else if (boundaryType === 'before') {
+			const maxRows = queryAll(
+				db,
+				'SELECT MAX(seq) AS max_seq FROM session_message WHERE session_id = ? AND seq < ?',
+				fork.fork_session_id,
+				boundarySeq,
+			);
+			const maxRow = maxRows[0];
+			if (typeof maxRow !== 'object' || maxRow == null) {
+				continue;
+			}
+			const lastSeq = readSqliteI64((maxRow as { max_seq?: unknown }).max_seq);
+			if (lastSeq != null) {
+				cutoffs.set(fork.id, lastSeq);
+			}
+		}
+	}
+	return cutoffs;
+}
+
+function loadSessionMessageRows(
+	db: { prepare: (sql: string) => { all: (...params: unknown[]) => unknown[] } },
+	columns: readonly string[],
+	forkCutoffs: ForkCutoffs,
+	collector: EntryCollector,
+): void {
+	if (!hasAllColumns(columns, ['id', 'session_id', 'type', 'data'])) {
+		return;
+	}
+	const timeColumn = columns.includes('time_created') ? 'time_created' : 'NULL';
+	const seqColumn = columns.includes('seq') ? 'seq' : 'NULL';
+	const rows = queryAll(
+		db,
+		`SELECT id, session_id, type, data, ${timeColumn} AS time_created, ${seqColumn} AS seq FROM session_message WHERE type IN ('assistant', 'compaction')`,
+	);
+	for (const rawRow of rows) {
+		if (typeof rawRow !== 'object' || rawRow == null) {
+			continue;
+		}
+		const row = rawRow as {
+			id?: unknown;
+			session_id?: unknown;
+			type?: unknown;
+			data?: unknown;
+			time_created?: unknown;
+			seq?: unknown;
+		};
+		if (
+			typeof row.id !== 'string' ||
+			typeof row.session_id !== 'string' ||
+			(row.type !== 'assistant' && row.type !== 'compaction') ||
+			typeof row.data !== 'string'
+		) {
+			continue;
+		}
+		const seq = readSqliteI64(row.seq);
+		const cutoff = forkCutoffs.get(row.session_id);
+		if (cutoff != null && seq != null && seq <= cutoff) {
+			continue;
+		}
+		const data = parseJsonObject(row.data);
+		if (data == null) {
+			continue;
+		}
+		const parsed = parseOpenCodeMessagePayload(data, true);
+		if (row.type === 'compaction' && parsed.status !== 'completed') {
+			continue;
+		}
+		const result = parseOpenCodeMessageRecord(
+			parsed,
+			row.id,
+			row.session_id,
+			readSqliteI64(row.time_created),
+		);
+		if (result == null) {
+			continue;
+		}
+		if (row.type === 'compaction') {
+			collector.pushCompaction(result);
+		} else {
+			collector.pushMessage(result);
+		}
+	}
+}
+
+function parseSessionModel(value: unknown): { model: string; provider: string } {
+	if (typeof value !== 'string') {
+		return { model: 'unknown', provider: 'unknown' };
+	}
+	const trimmed = value.trim();
+	if (trimmed === '') {
+		return { model: 'unknown', provider: 'unknown' };
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(trimmed) as unknown;
+	} catch {
+		return { model: trimmed, provider: 'unknown' };
+	}
+	if (typeof parsed === 'string') {
+		const model = parsed.trim();
+		return model === ''
+			? { model: 'unknown', provider: 'unknown' }
+			: { model, provider: 'unknown' };
+	}
+	if (typeof parsed === 'object' && parsed != null && !Array.isArray(parsed)) {
+		const object = parsed as Record<string, unknown>;
+		const rawModel = typeof object.id === 'string' ? object.id : object.modelID;
+		const model = typeof rawModel === 'string' ? rawModel.trim() : '';
+		if (model === '') {
+			return { model: 'unknown', provider: 'unknown' };
+		}
+		const rawProvider =
+			typeof object.providerID === 'string' ? object.providerID : object.provider;
+		const provider = typeof rawProvider === 'string' ? rawProvider.trim() : '';
+		return { model, provider: provider === '' ? 'unknown' : provider };
+	}
+	return { model: trimmed, provider: 'unknown' };
+}
+
+function loadSessionAggregateRows(
+	db: { prepare: (sql: string) => { all: (...params: unknown[]) => unknown[] } },
+	table: 'session_v2' | 'session',
+	columns: readonly string[],
+	collector: EntryCollector,
+): void {
+	if (
+		!hasAllColumns(columns, [
+			'id',
+			'time_created',
+			'cost',
+			'tokens_input',
+			'tokens_output',
+			'tokens_cache_read',
+			'tokens_cache_write',
+		])
+	) {
+		return;
+	}
+	const reasoningColumn = columns.includes('tokens_reasoning') ? 'tokens_reasoning' : '0';
+	const modelColumn = columns.includes('model') ? 'model' : 'NULL';
+	const rows = queryAll(
+		db,
+		`SELECT id, time_created, cost, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, ${reasoningColumn} AS tokens_reasoning, ${modelColumn} AS model FROM ${table}`,
+	);
+	for (const rawRow of rows) {
+		if (typeof rawRow !== 'object' || rawRow == null) {
+			continue;
+		}
+		const row = rawRow as Record<string, unknown>;
+		if (typeof row.id !== 'string') {
+			continue;
+		}
+		const parsedModel = parseSessionModel(row.model);
+		const input = readSqliteU64(row.tokens_input);
+		const output = readSqliteU64(row.tokens_output);
+		const cacheRead = readSqliteU64(row.tokens_cache_read);
+		const cacheWrite = readSqliteU64(row.tokens_cache_write);
+		const reasoning = readSqliteU64(row.tokens_reasoning);
+		const cost = readSqliteF64(row.cost);
+		const baseTokens = input + output + cacheRead + cacheWrite;
+		const extraTotalTokens = reasoning;
+		const recordedCost = cost != null && cost > 0 ? cost : null;
+		const costOnly = recordedCost != null;
+		if (baseTokens + extraTotalTokens === 0 && !costOnly) {
+			continue;
+		}
+		const created = readSqliteI64(row.time_created);
+		if (created == null || created <= 0) {
+			continue;
+		}
+		collector.pushAggregate({
+			id: `session:${row.id}`,
+			entry: {
+				timestamp: new Date(created),
+				sessionID: row.id,
+				usage: {
+					inputTokens: input,
+					outputTokens: output,
+					cacheCreationInputTokens: cacheWrite,
+					cacheReadInputTokens: cacheRead,
+				},
+				reasoningTokens: reasoning,
+				extraTotalTokens,
+				model: parsedModel.model,
+				providerID: parsedModel.provider,
+				costUSD: cost,
+				aggregate: true,
+			},
+		});
+	}
+}
+
+function loadDatabaseEntries(
+	openCodePath: string,
+	options: OpenCodeLoadOptions,
+	collector: EntryCollector,
+): void {
+	const dbPath = getOpenCodeDbPath(openCodePath);
+	if (dbPath == null || getSqliteDatabaseFactory() == null) {
+		return;
+	}
+	const allowAggregateFallback =
+		(options.reportKind ?? 'daily') === 'session' &&
+		options.since == null &&
+		options.until == null;
+	const result = withSqliteDatabase(
+		dbPath,
+		{ readOnly: true },
+		(db) => {
+			const messageColumns = getTableColumns(db, 'message');
+			if (messageColumns.length > 0) {
+				loadLegacyMessageRows(db, collector);
+			}
+			const sessionMessageColumns = getTableColumns(db, 'session_message');
+			const sessionMessageExists = sessionMessageColumns.length > 0;
+			if (sessionMessageExists) {
+				const sessionV2Columns = getTableColumns(db, 'session_v2');
+				const forkCutoffs = loadForkCutoffs(db, sessionV2Columns, sessionMessageColumns);
+				loadSessionMessageRows(db, sessionMessageColumns, forkCutoffs, collector);
+			}
+			if (allowAggregateFallback) {
+				const sessionV2Columns = getTableColumns(db, 'session_v2');
+				if (sessionV2Columns.length > 0) {
+					loadSessionAggregateRows(db, 'session_v2', sessionV2Columns, collector);
+				}
+				if (sessionMessageExists) {
+					const sessionColumns = getTableColumns(db, 'session');
+					if (sessionColumns.length > 0) {
+						loadSessionAggregateRows(db, 'session', sessionColumns, collector);
+					}
+				}
+			}
+			return true;
+		},
+		logger.warn,
+	);
+	if (result == null) {
+		return;
+	}
+}
+
+export async function loadOpenCodeMessages(
+	options: OpenCodeLoadOptions = {},
+): Promise<OpenCodeUsageEntry[]> {
 	const openCodePaths = getOpenCodePaths();
 	if (openCodePaths.length === 0) {
 		return [];
 	}
 
-	const entries: OpenCodeUsageEntry[] = [];
-	const seenIds = new Set<string>();
+	const collector = new EntryCollector();
 	for (const openCodePath of openCodePaths) {
-		const dbMessages = loadOpenCodeMessagesFromDb(openCodePath);
-		for (const result of dbMessages) {
-			if (seenIds.has(result.id)) {
-				continue;
-			}
-			seenIds.add(result.id);
-			entries.push(result.entry);
-		}
+		loadDatabaseEntries(openCodePath, options, collector);
 
 		const files = await discoverOpenCodeMessageFiles(openCodePath);
+		const retainedFiles = files.filter((file) => {
+			const stem = path.parse(file).name;
+			return stem === '' || !collector.hasClaimed(stem);
+		});
 		const messageResults =
-			(await collectOpenCodeMessagesWithWorkers(files)) ??
-			(await Promise.all(files.map(loadOpenCodeMessageFile)));
+			(await collectOpenCodeMessagesWithWorkers(retainedFiles)) ??
+			(await Promise.all(retainedFiles.map(loadOpenCodeMessageFile)));
 		for (const result of messageResults) {
-			if (result == null || seenIds.has(result.id)) {
+			if (result == null) {
 				continue;
 			}
-			seenIds.add(result.id);
-			entries.push(result.entry);
+			collector.pushMessage({ id: result.id, entry: result.entry });
 		}
 	}
 
-	return entries;
+	return collector.finish();
 }
 
 async function runOpenCodeWorker(data: OpenCodeWorkerData): Promise<void> {

@@ -1,10 +1,18 @@
 import type { AgentPricingContext } from '../shared.ts';
-import type { AdapterContext, AdapterOptions } from '../types.ts';
+import type { AdapterContext, AdapterOptions, AgentUsageRow, ReportKind } from '../types.ts';
 import type { OpenCodeUsageEntry } from './schema.ts';
 import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
+import { compareStrings } from '@ccusage/internal/sort';
 import { createFixture } from 'fs-fixture';
 import { logger } from '../../logger.ts';
-import { createAgentPricingContext, defineAgentLogLoader } from '../shared.ts';
+import {
+	createAgentPricingContext,
+	createEmptyRow,
+	formatDateKey,
+	formatMonthKey,
+	isWithinRange,
+	normalizeDateFilter,
+} from '../shared.ts';
 import { loadOpenCodeMessages } from './loader.ts';
 import { detectOpenCodeSources, getOpenCodePaths } from './paths.ts';
 import { calculateOpenCodeCost } from './pricing.ts';
@@ -24,24 +32,86 @@ function createOpenCodePricingContext(
 	);
 }
 
-export const loadOpenCodeRows = defineAgentLogLoader<OpenCodeUsageEntry, AgentPricingContext>({
-	agent: 'opencode',
-	loadEntries: async () => loadOpenCodeMessages(),
-	prepare: createOpenCodePricingContext,
-	disposePrepared: (prepared) => {
+export async function loadOpenCodeRows(
+	kind: ReportKind,
+	options: AdapterOptions,
+	context: AdapterContext,
+): Promise<AgentUsageRow[]> {
+	const since = normalizeDateFilter(options.since);
+	const until = normalizeDateFilter(options.until);
+	const entries = await loadOpenCodeMessages({
+		reportKind: kind,
+		since: options.since,
+		until: options.until,
+	});
+	const prepared = createOpenCodePricingContext(options, context);
+	const groups = new Map<
+		string,
+		{
+			row: AgentUsageRow;
+			models: string[];
+			entries: OpenCodeUsageEntry[];
+		}
+	>();
+
+	try {
+		for (const entry of entries) {
+			const timestamp = entry.timestamp.toISOString();
+			const date = formatDateKey(timestamp, options.timezone);
+			if (!isWithinRange(date, since, until)) {
+				continue;
+			}
+
+			const period =
+				kind === 'session'
+					? entry.sessionID
+					: kind === 'monthly'
+						? formatMonthKey(timestamp, options.timezone)
+						: date;
+			let group = groups.get(period);
+			if (group == null) {
+				group = {
+					row: createEmptyRow(period, 'opencode'),
+					models: [],
+					entries: [],
+				};
+				groups.set(period, group);
+			}
+
+			const totalCost = await calculateOpenCodeCost(entry, prepared.fetcher);
+			group.row.inputTokens += entry.usage.inputTokens;
+			group.row.outputTokens += entry.usage.outputTokens;
+			group.row.cacheCreationTokens += entry.usage.cacheCreationInputTokens;
+			group.row.cacheReadTokens += entry.usage.cacheReadInputTokens;
+			group.row.totalTokens +=
+				entry.usage.inputTokens +
+				entry.usage.outputTokens +
+				entry.usage.cacheCreationInputTokens +
+				entry.usage.cacheReadInputTokens +
+				entry.extraTotalTokens;
+			group.row.totalCost += totalCost;
+			if (!group.models.includes(entry.model)) {
+				group.models.push(entry.model);
+			}
+			group.entries.push(entry);
+		}
+
+		const rows = Array.from(groups.values(), ({ row, models }) => ({
+			...row,
+			modelsUsed: models,
+		}));
+		if (kind === 'session') {
+			rows.sort(
+				(a, b) => b.totalCost - a.totalCost || compareStrings(a.period, b.period),
+			);
+		} else {
+			rows.sort((a, b) => compareStrings(a.period, b.period));
+		}
+		return rows;
+	} finally {
 		prepared.dispose();
-	},
-	getTimestamp: (entry) => entry.timestamp.toISOString(),
-	getSessionId: (entry) => entry.sessionID,
-	getModels: (entry) => [entry.model],
-	getUsage: async (entry, prepared) => ({
-		inputTokens: entry.usage.inputTokens,
-		outputTokens: entry.usage.outputTokens,
-		cacheCreationTokens: entry.usage.cacheCreationInputTokens,
-		cacheReadTokens: entry.usage.cacheReadInputTokens,
-		totalCost: await calculateOpenCodeCost(entry, prepared.fetcher),
-	}),
-});
+	}
+}
 
 if (import.meta.vitest != null) {
 	describe('loadOpenCodeRows', () => {
