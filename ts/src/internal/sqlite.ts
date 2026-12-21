@@ -3,6 +3,7 @@ import process from 'node:process';
 
 export type SqliteStatement = {
 	all: (...params: unknown[]) => unknown[];
+	iterate?: (...params: unknown[]) => Iterable<unknown>;
 	run: (...params: unknown[]) => unknown;
 };
 

@@ -1,4 +1,3 @@
-import type { AgentPricingContext } from '../shared.ts';
 import type {
 	AdapterContext,
 	AdapterOptions,
@@ -6,18 +5,14 @@ import type {
 	AgentUsageRow,
 	ReportKind,
 } from '../types.ts';
-import type { OpenCodeUsageEntry } from './schema.ts';
-import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
 import { compareStrings } from '@ccusage/internal/sort';
 import { createFixture } from 'fs-fixture';
 import { getDateStringWeek } from '../../date-utils.ts';
-import { logger } from '../../logger.ts';
+import { createMultiProviderPricingContext } from '../pricing.ts';
 import {
 	addModelBreakdownUsage,
-	createAgentPricingContext,
 	createEmptyRow,
-	formatDateKey,
-	formatMonthKey,
+	createReportDateFormatter,
 	isWithinRange,
 	normalizeDateFilter,
 	sortModelBreakdownsByCostDesc,
@@ -31,21 +26,12 @@ export async function detectOpenCode(): Promise<boolean> {
 	return results.some(Boolean);
 }
 
-function createOpenCodePricingContext(
-	options: AdapterOptions,
-	context: AdapterContext,
-): AgentPricingContext {
-	return createAgentPricingContext(
-		context,
-		() => new LiteLLMPricingFetcher({ offline: options.offline === true, logger }),
-	);
-}
-
 export async function loadOpenCodeRows(
 	kind: ReportKind,
 	options: AdapterOptions,
 	context: AdapterContext,
 ): Promise<AgentUsageRow[]> {
+	const formatDate = createReportDateFormatter(options.timezone);
 	const since = normalizeDateFilter(options.since);
 	const until = normalizeDateFilter(options.until);
 	const entries = await loadOpenCodeMessages({
@@ -53,21 +39,22 @@ export async function loadOpenCodeRows(
 		since: options.since,
 		until: options.until,
 	});
-	const prepared = createOpenCodePricingContext(options, context);
+	const prepared = createMultiProviderPricingContext(options, context);
+	const mode = options.mode ?? 'auto';
 	const groups = new Map<
 		string,
 		{
 			row: AgentUsageRow;
+			lastActivity: string;
 			models: string[];
 			modelBreakdowns: Map<string, AgentModelBreakdown>;
-			entries: OpenCodeUsageEntry[];
 		}
 	>();
 
 	try {
 		for (const entry of entries) {
 			const timestamp = entry.timestamp.toISOString();
-			const date = formatDateKey(timestamp, options.timezone);
+			const date = formatDate(timestamp);
 			if (!isWithinRange(date, since, until)) {
 				continue;
 			}
@@ -76,7 +63,7 @@ export async function loadOpenCodeRows(
 				kind === 'session'
 					? entry.sessionID
 					: kind === 'monthly'
-						? formatMonthKey(timestamp, options.timezone)
+						? date.slice(0, 7)
 						: kind === 'weekly'
 							? getDateStringWeek(date, 1)
 							: date;
@@ -84,14 +71,23 @@ export async function loadOpenCodeRows(
 			if (group == null) {
 				group = {
 					row: createEmptyRow(period, 'opencode'),
+					lastActivity: timestamp,
 					models: [],
 					modelBreakdowns: new Map<string, AgentModelBreakdown>(),
-					entries: [],
 				};
 				groups.set(period, group);
+			} else if (kind === 'session' && timestamp > group.lastActivity) {
+				group.lastActivity = timestamp;
 			}
 
-			const totalCost = await calculateOpenCodeCost(entry, prepared.fetcher);
+			const storedCost = entry.costUSD != null && entry.costUSD > 0 ? entry.costUSD : undefined;
+			const cost =
+				mode === 'display'
+					? (storedCost ?? 0)
+					: mode === 'auto' && storedCost != null
+						? storedCost
+						: await calculateOpenCodeCost(entry, prepared);
+			const totalCost = cost ?? 0;
 			group.row.inputTokens += entry.usage.inputTokens;
 			group.row.outputTokens += entry.usage.outputTokens;
 			group.row.cacheCreationTokens += entry.usage.cacheCreationInputTokens;
@@ -112,23 +108,19 @@ export async function loadOpenCodeRows(
 				cacheCreationTokens: entry.usage.cacheCreationInputTokens,
 				cacheReadTokens: entry.usage.cacheReadInputTokens,
 				cost: totalCost,
-				storedCost:
-					(options.mode ?? 'auto') === 'auto' && entry.costUSD != null
-						? entry.costUSD
-						: undefined,
+				missingPricing: cost == null,
+				storedCost: mode === 'auto' ? storedCost : undefined,
 			});
-			group.entries.push(entry);
 		}
 
-		const rows = Array.from(groups.values(), ({ row, models, modelBreakdowns }) => ({
+		const rows = Array.from(groups.values(), ({ row, lastActivity, models, modelBreakdowns }) => ({
 			...row,
+			metadata: kind === 'session' ? { lastActivity } : undefined,
 			modelsUsed: models,
 			modelBreakdowns: sortModelBreakdownsByCostDesc(Array.from(modelBreakdowns.values())),
 		}));
 		if (kind === 'session') {
-			rows.sort(
-				(a, b) => b.totalCost - a.totalCost || compareStrings(a.period, b.period),
-			);
+			rows.sort((a, b) => b.totalCost - a.totalCost || compareStrings(a.period, b.period));
 		} else {
 			rows.sort((a, b) => compareStrings(a.period, b.period));
 		}

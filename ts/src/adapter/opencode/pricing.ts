@@ -1,6 +1,5 @@
-import type { LiteLLMPricingFetcher, LiteLLMModelPricing } from '@ccusage/internal/pricing';
 import type { OpenCodeUsageEntry } from './schema.ts';
-import { Result } from '@praha/byethrow';
+import type { MultiProviderPricing } from '../pricing.ts';
 import { regex } from 'arkregex';
 
 const dottedClaudeModelRegex = regex('^(claude-(?:haiku|opus|sonnet)-\\d+)\\.(\\d+)(-.*)?$', 'u');
@@ -12,7 +11,7 @@ const MODEL_ALIASES: Record<string, string> = {
 };
 
 function resolveModelName(modelName: string): string {
-	return MODEL_ALIASES[modelName] ?? modelName;
+	return Object.hasOwn(MODEL_ALIASES, modelName) ? MODEL_ALIASES[modelName]! : modelName;
 }
 
 function normalizeOpenCodeProviderID(providerID: string): string {
@@ -104,67 +103,30 @@ if (import.meta.vitest != null) {
 					costUSD: null,
 					aggregate: false,
 				}),
-			).toEqual([
-				'k2p6',
-				'kimi-k2.6',
-				'kimi_for_coding/k2p6',
-				'kimi_for_coding/kimi-k2.6',
-			]);
+			).toEqual(['k2p6', 'kimi-k2.6', 'kimi_for_coding/k2p6', 'kimi_for_coding/kimi-k2.6']);
 		});
 	});
 }
 
-function baseCostFromPricing(
-	tokens: {
-		input_tokens: number;
-		output_tokens: number;
-		cache_creation_input_tokens: number;
-		cache_read_input_tokens: number;
-	},
-	pricing: LiteLLMModelPricing,
-): number {
-	return (
-		tokens.input_tokens * (pricing.input_cost_per_token ?? 0) +
-		tokens.output_tokens * (pricing.output_cost_per_token ?? 0) +
-		tokens.cache_creation_input_tokens * (pricing.cache_creation_input_token_cost ?? 0) +
-		tokens.cache_read_input_tokens * (pricing.cache_read_input_token_cost ?? 0)
-	);
-}
-
 export async function calculateOpenCodeCost(
 	entry: OpenCodeUsageEntry,
-	fetcher: LiteLLMPricingFetcher,
-): Promise<number> {
-	if (entry.costUSD != null && entry.costUSD > 0) {
-		return entry.costUSD;
-	}
-
+	pricing: MultiProviderPricing,
+): Promise<number | undefined> {
 	const tokens = {
 		input_tokens: entry.usage.inputTokens,
 		output_tokens: entry.usage.outputTokens + entry.reasoningTokens,
 		cache_creation_input_tokens: entry.usage.cacheCreationInputTokens,
 		cache_read_input_tokens: entry.usage.cacheReadInputTokens,
 	};
-	const breakdownTokens = {
-		input_tokens: tokens.input_tokens,
-		output_tokens: tokens.output_tokens,
-		cache_creation_input_tokens: tokens.cache_creation_input_tokens,
-		cache_read_input_tokens: tokens.cache_read_input_tokens,
-	};
-
 	for (const candidate of createModelCandidates(entry)) {
-		if (entry.aggregate) {
-			const pricingResult = await fetcher.getModelPricing(candidate);
-			if (Result.isSuccess(pricingResult) && pricingResult.value != null) {
-				return baseCostFromPricing(breakdownTokens, pricingResult.value);
-			}
-			continue;
-		}
-		const result = await fetcher.calculateCostFromTokens(tokens, candidate);
-		if (Result.isSuccess(result)) {
-			return result.value;
-		}
+		const cost = await pricing.cost(
+			candidate,
+			tokens,
+			entry.timestamp,
+			entry.aggregate,
+			entry.providerID,
+		);
+		if (cost != null) return cost;
 	}
-
-	return 0;
+	return undefined;
 }

@@ -1,4 +1,9 @@
-import type { IndexedWorkerData, IndexedWorkerResultsMessage } from '@ccusage/internal/workers';
+import type { SqliteDatabase, SqliteStatement } from '@ccusage/internal/sqlite';
+import type {
+	IndexedWorkerItem,
+	IndexedWorkerData,
+	IndexedWorkerResultsMessage,
+} from '@ccusage/internal/workers';
 import type { ReportKind } from '../types.ts';
 import type {
 	OpenCodeMessageResult,
@@ -6,6 +11,7 @@ import type {
 	OpenCodeTokensNormalized,
 	OpenCodeUsageEntry,
 } from './schema.ts';
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
@@ -13,6 +19,7 @@ import { readTextFile } from '@ccusage/internal/fs';
 import { getSqliteDatabaseFactory, withSqliteDatabase } from '@ccusage/internal/sqlite';
 import {
 	collectIndexedFileWorkerResults,
+	collectIndexedWorkerResults,
 	getFileWorkerThreadCount,
 } from '@ccusage/internal/workers';
 import { createFixture } from 'fs-fixture';
@@ -36,23 +43,37 @@ export type OpenCodeLoadOptions = {
 	until?: string;
 };
 
-type OpenCodeEntryWithId = {
-	id: string | null;
-	entry: OpenCodeUsageEntry;
-};
+const MAX_SESSION_WORKERS = 8;
+const SQLITE_BYTES_PER_WORKER = 16 * 1024 * 1024;
+const RANGES_PER_WORKER = 12;
+
+function prepareMessageQuery(db: SqliteDatabase, sql: (data: string) => string): SqliteStatement {
+	if (typeof Bun !== 'undefined') {
+		try {
+			// Avoid copying large message bodies into JS while preserving invalid rows for the usual parser.
+			return db.prepare(
+				sql(
+					"CASE WHEN typeof(data) = 'text' AND json_valid(data) THEN json_remove(data, '$.content') ELSE data END AS data",
+				),
+			);
+		} catch (error) {
+			logger.debug('Unable to omit SQLite message bodies:', error);
+		}
+	}
+	return db.prepare(sql('data'));
+}
 
 function parseOpenCodeMessageRecord(
 	parsed: OpenCodeParsedMessage,
 	columnId: string | null = null,
 	columnSessionId: string | null = null,
 	columnCreated: number | null = null,
-): OpenCodeEntryWithId | null {
+): OpenCodeMessageResult | null {
 	const tokens: OpenCodeTokensNormalized | null = parsed.tokens;
 	if (tokens == null) {
 		return null;
 	}
-	const baseTokens =
-		tokens.input + tokens.output + tokens.cacheWrite + tokens.cacheRead;
+	const baseTokens = tokens.input + tokens.output + tokens.cacheWrite + tokens.cacheRead;
 	const reportRemainder = Math.max(0, tokens.total - (baseTokens + tokens.reasoning));
 	const extraTotalTokens = tokens.reasoning + reportRemainder;
 	if (baseTokens + extraTotalTokens === 0) {
@@ -135,9 +156,9 @@ async function collectOpenCodeMessagesWithWorkers(
 class EntryCollector {
 	readonly claimedIds = new Set<string>();
 	readonly messageSessions = new Set<string>();
-	messages: OpenCodeEntryWithId[] = [];
-	compactions: OpenCodeEntryWithId[] = [];
-	aggregates: OpenCodeEntryWithId[] = [];
+	messages: OpenCodeMessageResult[] = [];
+	compactions: OpenCodeMessageResult[] = [];
+	aggregates: OpenCodeMessageResult[] = [];
 
 	claim(id: string | null): boolean {
 		if (id == null || id === '') {
@@ -154,23 +175,23 @@ class EntryCollector {
 		return this.claimedIds.has(id);
 	}
 
-	pushMessage(record: OpenCodeEntryWithId): void {
+	pushMessage(record: OpenCodeMessageResult): void {
 		this.messageSessions.add(record.entry.sessionID);
 		if (this.claim(record.id)) {
 			this.messages.push(record);
 		}
 	}
 
-	pushCompaction(record: OpenCodeEntryWithId): void {
+	pushCompaction(record: OpenCodeMessageResult): void {
 		this.compactions.push(record);
 	}
 
-	pushAggregate(record: OpenCodeEntryWithId): void {
+	pushAggregate(record: OpenCodeMessageResult): void {
 		this.aggregates.push(record);
 	}
 
 	finish(): OpenCodeUsageEntry[] {
-		const entries: OpenCodeEntryWithId[] = [...this.messages];
+		const entries: OpenCodeMessageResult[] = [...this.messages];
 		const aggregateSessions = new Set<string>();
 		for (const record of this.aggregates) {
 			if (this.messageSessions.has(record.entry.sessionID) || !this.claim(record.id)) {
@@ -189,7 +210,7 @@ class EntryCollector {
 	}
 }
 
-function getTableColumns(db: { prepare: (sql: string) => { all: () => unknown[] } }, table: string): string[] {
+function getTableColumns(db: SqliteDatabase, table: string): string[] {
 	try {
 		const rows = db.prepare(`PRAGMA table_info(${table})`).all();
 		const columns: string[] = [];
@@ -211,11 +232,7 @@ function hasAllColumns(columns: readonly string[], required: readonly string[]):
 	return required.every((column) => columns.includes(column));
 }
 
-function queryAll(
-	db: { prepare: (sql: string) => { all: (...params: unknown[]) => unknown[] } },
-	sql: string,
-	...params: unknown[]
-): unknown[] {
+function queryAll(db: SqliteDatabase, sql: string, ...params: unknown[]): unknown[] {
 	try {
 		return db.prepare(sql).all(...params);
 	} catch (error) {
@@ -224,15 +241,26 @@ function queryAll(
 	}
 }
 
-function loadLegacyMessageRows(
-	db: { prepare: (sql: string) => { all: (...params: unknown[]) => unknown[] } },
-	collector: EntryCollector,
-): void {
+function* messageRows(prepare: () => SqliteStatement, range?: RowRange): Generator<unknown> {
+	try {
+		const statement = prepare();
+		const args = range == null ? [] : [range.first, range.last];
+		yield* statement.iterate?.(...args) ?? statement.all(...args);
+	} catch (error) {
+		if (range != null) throw error;
+		logger.debug('Unable to read all OpenCode messages:', error);
+	}
+}
+
+function loadLegacyMessageRows(db: SqliteDatabase, collector: EntryCollector): void {
 	const columns = getTableColumns(db, 'message');
 	if (!hasAllColumns(columns, ['id', 'session_id', 'data'])) {
 		return;
 	}
-	for (const rawRow of queryAll(db, 'SELECT id, session_id, data FROM message')) {
+	const rows = messageRows(() =>
+		prepareMessageQuery(db, (data) => `SELECT id, session_id, ${data} FROM message NOT INDEXED`),
+	);
+	for (const rawRow of rows) {
 		if (typeof rawRow !== 'object' || rawRow == null) {
 			continue;
 		}
@@ -262,7 +290,7 @@ function loadLegacyMessageRows(
 type ForkCutoffs = Map<string, number>;
 
 function loadForkCutoffs(
-	db: { prepare: (sql: string) => { all: (...params: unknown[]) => unknown[] } },
+	db: SqliteDatabase,
 	sessionV2Columns: readonly string[],
 	sessionMessageColumns: readonly string[],
 ): ForkCutoffs {
@@ -340,33 +368,42 @@ function loadForkCutoffs(
 	return cutoffs;
 }
 
-function loadSessionMessageRows(
-	db: { prepare: (sql: string) => { all: (...params: unknown[]) => unknown[] } },
-	columns: readonly string[],
-	forkCutoffs: ForkCutoffs,
-	collector: EntryCollector,
-): void {
-	if (!hasAllColumns(columns, ['id', 'session_id', 'type', 'data'])) {
-		return;
-	}
-	const timeColumn = columns.includes('time_created') ? 'time_created' : 'NULL';
-	const seqColumn = columns.includes('seq') ? 'seq' : 'NULL';
-	const rows = queryAll(
+type RowRange = { first: number; last: number };
+type SessionBatch = { messages: OpenCodeMessageResult[]; compactions: OpenCodeMessageResult[] };
+type SessionWorkerData = IndexedWorkerData<'ccusage:opencode-sqlite', RowRange> & {
+	dbPath: string;
+	identity: string;
+	columns: string[];
+	forkCutoffs: ForkCutoffs;
+};
+
+function sessionMessageQuery(
+	db: SqliteDatabase,
+	columns: string[],
+	partitioned: boolean,
+): SqliteStatement {
+	const time = columns.includes('time_created') ? 'time_created' : 'NULL';
+	const seq = columns.includes('seq') ? 'seq' : 'NULL';
+	const range = partitioned ? 'AND rowid BETWEEN ? AND ? ORDER BY rowid' : '';
+	return prepareMessageQuery(
 		db,
-		`SELECT id, session_id, type, data, ${timeColumn} AS time_created, ${seqColumn} AS seq FROM session_message WHERE type IN ('assistant', 'compaction')`,
+		(data) =>
+			`SELECT id, session_id, type, ${data}, ${time} AS time_created, ${seq} AS seq
+		 FROM session_message NOT INDEXED WHERE type IN ('assistant', 'compaction') ${range}`,
 	);
-	for (const rawRow of rows) {
+}
+
+function readSessionMessages(
+	prepare: () => SqliteStatement,
+	forkCutoffs: ForkCutoffs,
+	range?: RowRange,
+): SessionBatch {
+	const batch: SessionBatch = { messages: [], compactions: [] };
+	for (const rawRow of messageRows(prepare, range)) {
 		if (typeof rawRow !== 'object' || rawRow == null) {
 			continue;
 		}
-		const row = rawRow as {
-			id?: unknown;
-			session_id?: unknown;
-			type?: unknown;
-			data?: unknown;
-			time_created?: unknown;
-			seq?: unknown;
-		};
+		const row = rawRow as Record<string, unknown>;
 		if (
 			typeof row.id !== 'string' ||
 			typeof row.session_id !== 'string' ||
@@ -394,15 +431,113 @@ function loadSessionMessageRows(
 			row.session_id,
 			readSqliteI64(row.time_created),
 		);
-		if (result == null) {
-			continue;
-		}
-		if (row.type === 'compaction') {
-			collector.pushCompaction(result);
-		} else {
-			collector.pushMessage(result);
+		if (result != null) {
+			(row.type === 'compaction' ? batch.compactions : batch.messages).push(result);
 		}
 	}
+	return batch;
+}
+
+function databaseIdentity(dbPath: string): string | undefined {
+	try {
+		const { dev, ino } = statSync(dbPath, { bigint: true });
+		return `${dev}:${ino}`;
+	} catch {
+		return undefined;
+	}
+}
+
+function runSessionWorker(data: SessionWorkerData): void {
+	if (databaseIdentity(data.dbPath) !== data.identity) throw new Error('OpenCode database changed');
+	const results = withSqliteDatabase(data.dbPath, { readOnly: true }, (db) => {
+		if (databaseIdentity(data.dbPath) !== data.identity)
+			throw new Error('OpenCode database changed');
+		queryAll(db, 'PRAGMA mmap_size=268435456');
+		const statement = sessionMessageQuery(db, data.columns, true);
+		return data.items.map(({ index, item }) => ({
+			index,
+			result: readSessionMessages(() => statement, data.forkCutoffs, item),
+		}));
+	});
+	if (results != null) {
+		parentPort?.postMessage({ results } satisfies IndexedWorkerResultsMessage<SessionBatch>);
+	}
+}
+
+function dataVersion(db: SqliteDatabase): number | undefined {
+	const row = queryAll(db, 'PRAGMA data_version')[0];
+	return row != null &&
+		typeof row === 'object' &&
+		'data_version' in row &&
+		typeof row.data_version === 'number'
+		? row.data_version
+		: undefined;
+}
+
+type PartitionedMessages = { version: number; batches: SessionBatch[] };
+
+async function readPartitionedMessages(
+	db: SqliteDatabase,
+	dbPath: string,
+	identity: string,
+): Promise<PartitionedMessages | null> {
+	const workerCount = getFileWorkerThreadCount({
+		itemCount: MAX_SESSION_WORKERS,
+		isMainThread,
+		isTest: import.meta.vitest != null,
+		minItems: 1,
+		envValue: process.env.CCUSAGE_JSONL_WORKER_THREADS,
+		maxWorkers: Math.floor(statSync(dbPath).size / SQLITE_BYTES_PER_WORKER),
+		preferMoreWorkers: true,
+	});
+	if (workerCount < 2) return null;
+	const version = dataVersion(db);
+	const columns = getTableColumns(db, 'session_message');
+	if (
+		version == null ||
+		columns.some((name) => name.toLowerCase() === 'rowid') ||
+		!hasAllColumns(columns, ['id', 'session_id', 'type', 'data'])
+	) {
+		return null;
+	}
+	const bounds = queryAll(
+		db,
+		`SELECT (SELECT MIN(rowid) FROM session_message) AS first,
+		(SELECT MAX(rowid) FROM session_message) AS last`,
+	)[0] as RowRange | undefined;
+	if (bounds == null || !Number.isSafeInteger(bounds.first) || !Number.isSafeInteger(bounds.last)) {
+		return null;
+	}
+	const span = bounds.last - bounds.first + 1;
+	if (span < workerCount || !Number.isSafeInteger(span)) return null;
+
+	const chunks = Array.from({ length: workerCount }, (): IndexedWorkerItem<RowRange>[] => []);
+	// Payloads often grow with session history. Alternate direction to spread adjacent large rows.
+	const width = Math.ceil(span / (workerCount * RANGES_PER_WORKER));
+	for (let index = 0; index * width < span; index++) {
+		const first = bounds.first + index * width;
+		const last = Math.min(bounds.last, first + width - 1);
+		const column = index % workerCount;
+		const target = Math.floor(index / workerCount) % 2 === 0 ? column : workerCount - column - 1;
+		chunks[target]!.push({ index, item: { first, last } });
+	}
+	const forkCutoffs = loadForkCutoffs(db, getTableColumns(db, 'session_v2'), columns);
+	const batches = await collectIndexedWorkerResults<RowRange, SessionBatch>(
+		chunks,
+		(items) =>
+			new Worker(new URL('./worker.ts', import.meta.url), {
+				workerData: {
+					kind: 'ccusage:opencode-sqlite',
+					dbPath,
+					identity,
+					columns,
+					forkCutoffs,
+					items,
+				} satisfies SessionWorkerData,
+			}),
+		'ccusage OpenCode SQLite worker exited with code {code}',
+	);
+	return { version, batches };
 }
 
 function parseSessionModel(value: unknown): { model: string; provider: string } {
@@ -432,8 +567,7 @@ function parseSessionModel(value: unknown): { model: string; provider: string } 
 		if (model === '') {
 			return { model: 'unknown', provider: 'unknown' };
 		}
-		const rawProvider =
-			typeof object.providerID === 'string' ? object.providerID : object.provider;
+		const rawProvider = typeof object.providerID === 'string' ? object.providerID : object.provider;
 		const provider = typeof rawProvider === 'string' ? rawProvider.trim() : '';
 		return { model, provider: provider === '' ? 'unknown' : provider };
 	}
@@ -441,7 +575,7 @@ function parseSessionModel(value: unknown): { model: string; provider: string } 
 }
 
 function loadSessionAggregateRows(
-	db: { prepare: (sql: string) => { all: (...params: unknown[]) => unknown[] } },
+	db: SqliteDatabase,
 	table: 'session_v2' | 'session',
 	columns: readonly string[],
 	collector: EntryCollector,
@@ -513,52 +647,62 @@ function loadSessionAggregateRows(
 	}
 }
 
-function loadDatabaseEntries(
+async function loadDatabaseEntries(
 	openCodePath: string,
 	options: OpenCodeLoadOptions,
 	collector: EntryCollector,
-): void {
+): Promise<void> {
 	const dbPath = getOpenCodeDbPath(openCodePath);
-	if (dbPath == null || getSqliteDatabaseFactory() == null) {
-		return;
-	}
-	const allowAggregateFallback =
-		(options.reportKind ?? 'daily') === 'session' &&
-		options.since == null &&
-		options.until == null;
-	const result = withSqliteDatabase(
-		dbPath,
-		{ readOnly: true },
-		(db) => {
-			const messageColumns = getTableColumns(db, 'message');
-			if (messageColumns.length > 0) {
-				loadLegacyMessageRows(db, collector);
+	const open = getSqliteDatabaseFactory();
+	if (dbPath == null || open == null) return;
+	const identity = databaseIdentity(dbPath);
+	let db = open(dbPath, { readOnly: true });
+	try {
+		let parallel: PartitionedMessages | null = null;
+		if (identity != null && databaseIdentity(dbPath) === identity) {
+			parallel = await readPartitionedMessages(db, dbPath, identity).catch((error: unknown) => {
+				logger.debug('Unable to partition OpenCode messages:', error);
+				return null;
+			});
+			// data_version belongs to a connection and cannot detect a replaced database file.
+			if (databaseIdentity(dbPath) !== identity) {
+				const currentPath = getOpenCodeDbPath(openCodePath);
+				if (currentPath == null) return;
+				const replacement = open(currentPath, { readOnly: true });
+				db.close();
+				db = replacement;
+				parallel = null;
 			}
-			const sessionMessageColumns = getTableColumns(db, 'session_message');
-			const sessionMessageExists = sessionMessageColumns.length > 0;
-			if (sessionMessageExists) {
-				const sessionV2Columns = getTableColumns(db, 'session_v2');
-				const forkCutoffs = loadForkCutoffs(db, sessionV2Columns, sessionMessageColumns);
-				loadSessionMessageRows(db, sessionMessageColumns, forkCutoffs, collector);
+		}
+		// Pin one snapshot for the legacy rows, the version check and any serial fallback.
+		db.exec('BEGIN');
+		loadLegacyMessageRows(db, collector);
+		const columns = getTableColumns(db, 'session_message');
+		const sessionV2 = getTableColumns(db, 'session_v2');
+		if (hasAllColumns(columns, ['id', 'session_id', 'type', 'data'])) {
+			const batches =
+				parallel != null && parallel.version === dataVersion(db)
+					? parallel.batches
+					: [
+							readSessionMessages(
+								() => sessionMessageQuery(db, columns, false),
+								loadForkCutoffs(db, sessionV2, columns),
+							),
+						];
+			for (const { messages, compactions } of batches) {
+				for (const message of messages) collector.pushMessage(message);
+				for (const compaction of compactions) collector.pushCompaction(compaction);
 			}
-			if (allowAggregateFallback) {
-				const sessionV2Columns = getTableColumns(db, 'session_v2');
-				if (sessionV2Columns.length > 0) {
-					loadSessionAggregateRows(db, 'session_v2', sessionV2Columns, collector);
-				}
-				if (sessionMessageExists) {
-					const sessionColumns = getTableColumns(db, 'session');
-					if (sessionColumns.length > 0) {
-						loadSessionAggregateRows(db, 'session', sessionColumns, collector);
-					}
-				}
+		}
+		if (options.reportKind === 'session' && options.since == null && options.until == null) {
+			loadSessionAggregateRows(db, 'session_v2', sessionV2, collector);
+			if (columns.length > 0) {
+				loadSessionAggregateRows(db, 'session', getTableColumns(db, 'session'), collector);
 			}
-			return true;
-		},
-		logger.warn,
-	);
-	if (result == null) {
-		return;
+		}
+		db.exec('COMMIT');
+	} finally {
+		db.close();
 	}
 }
 
@@ -572,7 +716,11 @@ export async function loadOpenCodeMessages(
 
 	const collector = new EntryCollector();
 	for (const openCodePath of openCodePaths) {
-		loadDatabaseEntries(openCodePath, options, collector);
+		try {
+			await loadDatabaseEntries(openCodePath, options, collector);
+		} catch (error) {
+			logger.debug('Unable to load the OpenCode database:', error);
+		}
 
 		const files = await discoverOpenCodeMessageFiles(openCodePath);
 		const retainedFiles = files.filter((file) => {
@@ -604,19 +752,25 @@ async function runOpenCodeWorker(data: OpenCodeWorkerData): Promise<void> {
 	parentPort?.postMessage({ results } satisfies OpenCodeWorkerResponse);
 }
 
-function isOpenCodeWorkerData(value: unknown): value is OpenCodeWorkerData {
+function isOpenCodeWorkerData(value: unknown): value is OpenCodeWorkerData | SessionWorkerData {
 	return (
 		value != null &&
 		typeof value === 'object' &&
 		'kind' in value &&
-		value.kind === 'ccusage:opencode-worker'
+		(value.kind === 'ccusage:opencode-worker' || value.kind === 'ccusage:opencode-sqlite') &&
+		'items' in value &&
+		Array.isArray(value.items)
 	);
 }
 
 if (!isMainThread && isOpenCodeWorkerData(workerData)) {
-	void runOpenCodeWorker(workerData).catch(() => {
-		process.exit(1);
-	});
+	if (workerData.kind === 'ccusage:opencode-sqlite') {
+		runSessionWorker(workerData);
+	} else {
+		void runOpenCodeWorker(workerData).catch(() => {
+			process.exit(1);
+		});
+	}
 }
 
 if (import.meta.vitest != null) {
