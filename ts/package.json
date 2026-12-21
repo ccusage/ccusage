@@ -5,9 +5,6 @@
 	"type": "module",
 	"description": "Analyze coding (agent) CLI token usage and costs from local data",
 	"license": "MIT",
-	"bin": {
-		"ccusage-ts": "./dist/ccusage"
-	},
 	"scripts": {
 		"start": "bun src/index.ts",
 		"compile": "bun run scripts/compile.ts",
