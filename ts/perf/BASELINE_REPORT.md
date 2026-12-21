@@ -1,5 +1,8 @@
 # TypeScript ccusage baseline performance report
 
+> These measurements predate the JSONL and worker changes. See the
+> [current benchmark instructions](../README.md#benchmarking) to compare builds.
+
 Date: 2026-12-21 (local research worktree at `422840b10`)
 
 ## Environment and fixtures

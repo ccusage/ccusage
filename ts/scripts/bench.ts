@@ -1,23 +1,21 @@
-import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 
 const TS_DIR = path.resolve(import.meta.dir, '..');
 const DEFAULT_TS_BINARY = path.join(TS_DIR, 'dist', 'ccusage');
-// The real Rust 20.1.4 binary. Never use /etc/profiles-per-user/ccusage; that
-// wrapper overrides CLAUDE_CONFIG_DIR to iCloud and is not a clean baseline.
-const REAL_RUST_BINARY =
-	process.env.CCUSAGE_BENCH_RUST_BIN ??
-	'/nix/store/q5l6pz1m3sqq7gjxgky667i1krgny57l-ccusage-20.1.4/bin/ccusage';
-const EMPTY_HOME = process.env.CCUSAGE_BENCH_HOME ?? '/tmp/ccusage-empty-home2';
-const FIXTURE_ROOT = process.env.CCUSAGE_BENCH_FIXTURE_ROOT ?? '/tmp/ccusage-fixtures';
+const FIXTURE_ROOT = path.resolve(
+	process.env.CCUSAGE_BENCH_FIXTURE_ROOT ?? '/tmp/ccusage-fixtures',
+);
 
 type Fixture = {
 	name: string;
-	dir: string;
 	env: Record<string, string>;
 };
+
+type Workload = { fixture: Fixture; command: string };
 
 type BenchmarkBin = {
 	label: string;
@@ -50,68 +48,31 @@ type ResultGroup = {
 	bins: Aggregate[];
 };
 
-const KNOWN_FIXTURES: Record<string, Fixture> = {
-	small: {
-		name: 'small',
-		dir: path.join(FIXTURE_ROOT, 'small'),
-		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'small') },
-	},
-	'many-smoke': {
-		name: 'many-smoke',
-		dir: path.join(FIXTURE_ROOT, 'many-smoke'),
-		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'many-smoke') },
-	},
-	'claude-tiny': {
-		name: 'claude-tiny',
-		dir: path.join(FIXTURE_ROOT, 'claude-tiny'),
-		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'claude-tiny') },
-	},
-	'codex-small': {
-		name: 'codex-small',
-		dir: path.join(FIXTURE_ROOT, 'codex-small'),
-		env: { CODEX_HOME: path.join(FIXTURE_ROOT, 'codex-small') },
-	},
-	'large-all': {
-		name: 'large-all',
-		dir: path.join(FIXTURE_ROOT, 'large-claude'),
-		env: {
-			CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'large-claude'),
-			CODEX_HOME: path.join(FIXTURE_ROOT, 'large-codex'),
-			GROK_HOME: path.join(FIXTURE_ROOT, 'large-grok'),
-			OPENCODE_DATA_DIR: path.join(FIXTURE_ROOT, 'opencode'),
-		},
-	},
-	'large-claude': {
-		name: 'large-claude',
-		dir: path.join(FIXTURE_ROOT, 'large-claude'),
-		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'large-claude') },
-	},
-	'large-codex': {
-		name: 'large-codex',
-		dir: path.join(FIXTURE_ROOT, 'large-codex'),
-		env: { CODEX_HOME: path.join(FIXTURE_ROOT, 'large-codex') },
-	},
-	'large-grok': {
-		name: 'large-grok',
-		dir: path.join(FIXTURE_ROOT, 'large-grok'),
-		env: { GROK_HOME: path.join(FIXTURE_ROOT, 'large-grok') },
-	},
-	opencode: {
-		name: 'opencode',
-		dir: path.join(FIXTURE_ROOT, 'opencode'),
-		env: { OPENCODE_DATA_DIR: path.join(FIXTURE_ROOT, 'opencode') },
-	},
-	'many-files': {
-		name: 'many-files',
-		dir: path.join(FIXTURE_ROOT, 'many-files'),
-		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'many-files') },
-	},
-	proxy: {
-		name: 'proxy',
-		dir: path.join(FIXTURE_ROOT, 'proxy'),
-		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'proxy') },
-	},
-};
+const SUITE: [string, string][] = [
+	['large-claude', 'claude daily'],
+	['large-claude', 'claude session'],
+	['large-claude', 'claude daily --since 20260726'],
+	['large-claude', 'claude daily --since 20260916'],
+	['large-codex', 'codex daily'],
+	['large-codex', 'codex session'],
+	['large-grok', 'grok daily'],
+	['large-grok', 'grok session'],
+	['opencode', 'opencode daily'],
+	['opencode', 'opencode session'],
+	['large-all', 'daily'],
+	['many-files', 'claude daily'],
+	['proxy', 'claude daily'],
+	['small', 'daily'],
+];
+
+const FIXTURE_VARS = [
+	'CLAUDE_CONFIG_DIR',
+	'CODEX_HOME',
+	'GROK_HOME',
+	'OPENCODE_DATA_DIR',
+	'PI_AGENT_DIR',
+	'AMP_DATA_DIR',
+];
 
 const PYTHON_MEASURE = [
 	'import json, os, sys, time',
@@ -143,8 +104,8 @@ const PYTHON_MEASURE = [
 ].join('\n');
 
 type Options = {
-	fixtures: Fixture[];
-	commands: string[];
+	workloads: Workload[];
+	verify?: BenchmarkBin;
 	bins: BenchmarkBin[];
 	warmup: number;
 	runs: number;
@@ -191,43 +152,70 @@ function splitCommand(command: string): string[] {
 	return args;
 }
 
+function fixtureDirectory(dir: string): string {
+	const resolved = realpathSync(dir);
+	if (!statSync(resolved).isDirectory()) {
+		throw new Error(`Expected a fixture directory at ${dir}`);
+	}
+	if (
+		resolved.includes('/Library/Mobile Documents/') ||
+		resolved.includes('/Library/CloudStorage/')
+	) {
+		throw new Error('Use generated fixtures outside cloud storage');
+	}
+	return resolved;
+}
+
+function claudeFixture(): string {
+	const standalone = path.join(FIXTURE_ROOT, 'large-claude');
+	return existsSync(standalone) ? standalone : path.join(FIXTURE_ROOT, 'large');
+}
+
 function resolveFixture(spec: string): Fixture {
-	const known = KNOWN_FIXTURES[spec];
-	if (known != null) {
-		if (!existsSync(known.dir)) {
-			throw new Error(`Fixture directory does not exist: ${known.dir}`);
-		}
-		return known;
+	if (spec === 'large-claude')
+		return { name: spec, env: { CLAUDE_CONFIG_DIR: fixtureDirectory(claudeFixture()) } };
+	if (spec === 'large-all') {
+		return {
+			name: spec,
+			env: {
+				CLAUDE_CONFIG_DIR: fixtureDirectory(claudeFixture()),
+				CODEX_HOME: fixtureDirectory(path.join(FIXTURE_ROOT, 'large-codex')),
+				GROK_HOME: fixtureDirectory(path.join(FIXTURE_ROOT, 'large-grok')),
+				OPENCODE_DATA_DIR: fixtureDirectory(path.join(FIXTURE_ROOT, 'opencode')),
+			},
+		};
 	}
 	const [nameAndDir, ...envParts] = spec.split('|');
 	const separator = nameAndDir!.indexOf('=');
 	const name = separator === -1 ? path.basename(nameAndDir!) : nameAndDir!.slice(0, separator);
-	const dir = separator === -1 ? nameAndDir! : nameAndDir!.slice(separator + 1);
-	if (name === '' || dir === '') {
-		throw new Error(`Invalid --fixture value: ${spec}`);
-	}
-	if (!existsSync(dir)) {
-		throw new Error(`Fixture directory does not exist: ${dir}`);
-	}
-	if (envParts.length > 0) {
-		const env: Record<string, string> = {};
-		for (const part of envParts) {
-			const envSeparator = part.indexOf('=');
-			if (envSeparator <= 0) {
-				throw new Error(`Invalid fixture env entry: ${part}`);
-			}
-			env[part.slice(0, envSeparator)] = part.slice(envSeparator + 1);
+	const dir =
+		separator === -1
+			? nameAndDir!.includes(path.sep)
+				? nameAndDir!
+				: path.join(FIXTURE_ROOT, name)
+			: nameAndDir!.slice(separator + 1);
+	if (!name || !dir) throw new Error(`Invalid --fixture value: ${spec}`);
+	const root = fixtureDirectory(dir);
+	const env: Record<string, string> = {};
+	for (const part of envParts) {
+		const index = part.indexOf('=');
+		const variable = part.slice(0, index);
+		if (index <= 0 || !FIXTURE_VARS.includes(variable) || index === part.length - 1) {
+			throw new Error(`Invalid fixture variable: ${variable}`);
 		}
-		return { name, dir: path.resolve(dir), env };
+		env[variable] = fixtureDirectory(path.resolve(root, part.slice(index + 1)));
 	}
-	const envKey = /codex/i.test(name)
-		? 'CODEX_HOME'
-		: /grok/i.test(name)
-			? 'GROK_HOME'
-			: /opencode/i.test(name)
-				? 'OPENCODE_DATA_DIR'
-				: 'CLAUDE_CONFIG_DIR';
-	return { name, dir: path.resolve(dir), env: { [envKey]: path.resolve(dir) } };
+	if (envParts.length === 0) {
+		const key = /codex/i.test(name)
+			? 'CODEX_HOME'
+			: /grok/i.test(name)
+				? 'GROK_HOME'
+				: /opencode/i.test(name)
+					? 'OPENCODE_DATA_DIR'
+					: 'CLAUDE_CONFIG_DIR';
+		env[key] = root;
+	}
+	return { name, env };
 }
 
 function parseArgs(argv: string[]): Options {
@@ -238,6 +226,8 @@ function parseArgs(argv: string[]): Options {
 	let runs = 10;
 	let outPath: string | undefined;
 	let includeSamples = false;
+	let suite = false;
+	let verifyLabel: string | undefined;
 
 	for (let index = 0; index < argv.length; index++) {
 		const arg = argv[index]!;
@@ -252,7 +242,13 @@ function parseArgs(argv: string[]): Options {
 			printHelp();
 			process.exit(0);
 		}
-		if (arg === '--fixture') {
+		if (arg === '--suite') {
+			suite = true;
+		} else if (arg === '--verify') {
+			verifyLabel = next();
+		} else if (arg.startsWith('--verify=')) {
+			verifyLabel = arg.slice('--verify='.length);
+		} else if (arg === '--fixture') {
 			fixtureSpecs.push(next());
 		} else if (arg.startsWith('--fixture=')) {
 			fixtureSpecs.push(arg.slice('--fixture='.length));
@@ -283,10 +279,13 @@ function parseArgs(argv: string[]): Options {
 		}
 	}
 
-	if (!existsSync(REAL_RUST_BINARY)) {
-		throw new Error(`Real Rust binary not found: ${REAL_RUST_BINARY}`);
+	const rustBinary = process.env.CCUSAGE_BENCH_RUST_BIN;
+	if (!rustBinary || !path.isAbsolute(rustBinary)) {
+		throw new Error(
+			'Set CCUSAGE_BENCH_RUST_BIN to the absolute path of the unwrapped Rust executable',
+		);
 	}
-	const bins: BenchmarkBin[] = [{ label: 'rust', path: REAL_RUST_BINARY }];
+	const bins: BenchmarkBin[] = [{ label: 'rust', path: realpathSync(rustBinary) }];
 	if (binSpecs.length === 0) {
 		if (!existsSync(DEFAULT_TS_BINARY)) {
 			throw new Error(
@@ -314,18 +313,27 @@ function parseArgs(argv: string[]): Options {
 		}
 	}
 
-	const fixtures =
-		fixtureSpecs.length === 0
-			? [resolveFixture('small'), resolveFixture('many-smoke')]
-			: fixtureSpecs.map(resolveFixture);
-	const resolvedCommands = commands.length === 0 ? ['claude daily --offline --json'] : commands;
-	const python = Bun.which('python3');
-	if (python == null) {
-		throw new Error('python3 is required to measure wall/CPU/max RSS per child process');
+	if (suite && (commands.length > 0 || fixtureSpecs.length > 0)) {
+		throw new Error('--suite cannot be combined with --fixture or --command');
 	}
+	const label = verifyLabel ?? (suite ? 'ts' : undefined);
+	const verify = bins.find((bin) => bin.label === label);
+	if (label != null && (verify == null || label === 'rust')) {
+		throw new Error(`Select a candidate with --verify and --bin ${label}=path`);
+	}
+	if (commands.length === 0) commands.push('claude daily --offline --json');
+	if (fixtureSpecs.length === 0) fixtureSpecs.push('small');
+	const workloads = suite
+		? SUITE.map(([name, args]) => ({
+				fixture: resolveFixture(name),
+				command: `${args} --offline --json`,
+			}))
+		: fixtureSpecs
+				.map(resolveFixture)
+				.flatMap((fixture) => commands.map((command) => ({ fixture, command })));
 	const options: Options = {
-		fixtures,
-		commands: resolvedCommands,
+		workloads,
+		verify,
 		bins,
 		warmup,
 		runs,
@@ -359,7 +367,9 @@ function printHelp(): void {
 			'benchmark binaries across warmups and measured rounds.',
 			'',
 			'Options:',
-			'  --fixture <name|name=path>  Fixture (repeatable). Known: small, many-smoke, claude-tiny, codex-small',
+			'  --suite                     Run the 14 reference cases and verify the ts binary against Rust',
+			'  --verify <label>            Compare full JSON against Rust before timing a candidate',
+			'  --fixture <name|name=path>  Generated fixture under CCUSAGE_BENCH_FIXTURE_ROOT or at path',
 			'  --command <args>            Command arguments after the binary (repeatable)',
 			'                              Default: "claude daily --offline --json"',
 			'  --bin <label=path>          TS/variant binary (repeatable; Rust real binary is always included)',
@@ -369,18 +379,20 @@ function printHelp(): void {
 			'  --samples                   Include raw per-run samples in JSON output',
 			'  -h, --help                  Show this help',
 			'',
-			'Environment: HOME=/tmp/ccusage-empty-home2, TZ=UTC, NO_COLOR=1,',
-			'COLUMNS=200, LOG_LEVEL=0, plus the fixture path variable. The real Rust',
-			`binary is always ${REAL_RUST_BINARY}`,
+			'Set CCUSAGE_BENCH_RUST_BIN to an unwrapped Rust executable and',
+			'CCUSAGE_BENCH_FIXTURE_ROOT to a local directory of generated fixtures.',
+			'Each run uses a temporary HOME, UTC and disabled telemetry.',
 			'',
 		].join('\n'),
 	);
 }
 
-function makeEnv(fixture: Fixture): Record<string, string> {
+function makeEnv(fixture: Fixture, home: string): Record<string, string> {
 	return {
 		PATH: '/usr/bin:/bin',
-		HOME: EMPTY_HOME,
+		HOME: home,
+		DO_NOT_TRACK: '1',
+		CCUSAGE_TELEMETRY_DISABLED: '1',
 		TZ: 'UTC',
 		NO_COLOR: '1',
 		COLUMNS: '200',
@@ -396,7 +408,7 @@ async function measureOnce(
 	env: Record<string, string>,
 ): Promise<Sample> {
 	const proc = Bun.spawn([python, '-c', PYTHON_MEASURE, binary, ...commandArgs], {
-		cwd: EMPTY_HOME,
+		cwd: env.HOME,
 		env,
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -433,7 +445,12 @@ function median(values: number[]): number {
 	return sorted[middle]!;
 }
 
-function summarize(label: string, binPath: string, samples: Sample[], includeSamples: boolean): Aggregate {
+function summarize(
+	label: string,
+	binPath: string,
+	samples: Sample[],
+	includeSamples: boolean,
+): Aggregate {
 	const walls = samples.map((sample) => sample.wallMs);
 	const users = samples.map((sample) => sample.userMs);
 	const systems = samples.map((sample) => sample.sysMs);
@@ -480,15 +497,54 @@ function formatRow(group: ResultGroup, aggregate: Aggregate): string {
 	].join('  ');
 }
 
-async function main(): Promise<void> {
-	const options = parseArgs(process.argv.slice(2));
-	const python = Bun.which('python3');
-	if (python == null) {
-		throw new Error('python3 is required');
+async function checkExecutable(bin: BenchmarkBin): Promise<void> {
+	// A launcher can silently replace CLAUDE_CONFIG_DIR with an iCloud-backed directory.
+	const header = await Bun.file(bin.path).slice(0, 4).arrayBuffer();
+	const magic = header.byteLength === 4 ? new DataView(header).getUint32(0) : 0;
+	if (![0x7f454c46, 0xcffaedfe, 0xfeedfacf, 0xcafebabe, 0xcafebabf].includes(magic)) {
+		throw new Error(`Use an ELF or Mach-O executable for ${bin.label}, without a wrapper`);
 	}
-	if (!existsSync(EMPTY_HOME)) {
-		await mkdir(EMPTY_HOME, { recursive: true });
+}
+
+function difference(a: unknown, b: unknown, key = '$'): string | undefined {
+	if (a === b) return;
+	if (typeof a === 'number' && typeof b === 'number' && /cost/i.test(key.split('.').at(-1)!)) {
+		if (Math.abs(a - b) <= Math.max(1e-10, 1e-12 * Math.max(Math.abs(a), Math.abs(b)))) return;
 	}
+	if (
+		!a ||
+		!b ||
+		typeof a !== 'object' ||
+		typeof b !== 'object' ||
+		Array.isArray(a) !== Array.isArray(b)
+	)
+		return key;
+	for (const field of new Set([...Object.keys(a), ...Object.keys(b)])) {
+		const child = `${key}.${field}`;
+		if (!Object.hasOwn(a, field) || !Object.hasOwn(b, field)) return child;
+		const mismatch = difference(Reflect.get(a, field), Reflect.get(b, field), child);
+		if (mismatch != null) return mismatch;
+	}
+}
+
+async function readReport(
+	bin: BenchmarkBin,
+	args: string[],
+	env: Record<string, string>,
+): Promise<unknown> {
+	const proc = Bun.spawn([bin.path, ...args], {
+		env,
+		cwd: env.HOME,
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'ignore',
+	});
+	const [text, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+	if (code !== 0) throw new Error(`${bin.label} failed verification with exit code ${code}`);
+	return JSON.parse(text) as unknown;
+}
+
+async function run(options: Options, home: string, python: string): Promise<void> {
 	const results: ResultGroup[] = [];
 	const header = [
 		'fixture'.padEnd(12),
@@ -503,45 +559,48 @@ async function main(): Promise<void> {
 	process.stdout.write(`${header}\n`);
 	process.stdout.write(`${'-'.repeat(header.length)}\n`);
 
-	for (const fixture of options.fixtures) {
-		const env = makeEnv(fixture);
-		for (const command of options.commands) {
-			const commandArgs = splitCommand(command);
-			// Warm up every binary before any measured round.
-			for (let round = 0; round < options.warmup; round++) {
-				for (let index = 0; index < options.bins.length; index++) {
-					const bin = options.bins[(index + round) % options.bins.length]!;
-					await measureOnce(python, bin.path, commandArgs, env);
-				}
+	for (const { fixture, command } of options.workloads) {
+		const env = makeEnv(fixture, home);
+		const commandArgs = splitCommand(command);
+		if (options.verify != null) {
+			if (!commandArgs.includes('--json') || !commandArgs.includes('--offline')) {
+				throw new Error('Verification requires --json and --offline');
 			}
-			const samplesByBin = new Map<string, Sample[]>();
-			for (const bin of options.bins) {
-				samplesByBin.set(bin.label, []);
+			const reference = await readReport(options.bins[0]!, commandArgs, env);
+			const candidate = await readReport(options.verify, commandArgs, env);
+			const mismatch = difference(reference, candidate);
+			if (mismatch != null) throw new Error(`${fixture.name} ${command} differs at ${mismatch}`);
+		}
+		process.stdout.write(`${command}\n`);
+		// Warm up every binary before any measured round.
+		for (let round = 0; round < options.warmup; round++) {
+			for (let index = 0; index < options.bins.length; index++) {
+				const bin = options.bins[(index + round) % options.bins.length]!;
+				await measureOnce(python, bin.path, commandArgs, env);
 			}
-			// Rotate order every round so no binary always runs first/last.
-			for (let round = 0; round < options.runs; round++) {
-				for (let index = 0; index < options.bins.length; index++) {
-					const bin = options.bins[(index + round) % options.bins.length]!;
-					const sample = await measureOnce(python, bin.path, commandArgs, env);
-					samplesByBin.get(bin.label)!.push(sample);
-				}
+		}
+		const samplesByBin = new Map<string, Sample[]>();
+		for (const bin of options.bins) {
+			samplesByBin.set(bin.label, []);
+		}
+		// Rotate order every round so no binary always runs first/last.
+		for (let round = 0; round < options.runs; round++) {
+			for (let index = 0; index < options.bins.length; index++) {
+				const bin = options.bins[(index + round) % options.bins.length]!;
+				const sample = await measureOnce(python, bin.path, commandArgs, env);
+				samplesByBin.get(bin.label)!.push(sample);
 			}
-			const group: ResultGroup = {
-				fixture: fixture.name,
-				command,
-				bins: options.bins.map((bin) =>
-					summarize(
-						bin.label,
-						bin.path,
-						samplesByBin.get(bin.label)!,
-						options.includeSamples,
-					),
-				),
-			};
-			results.push(group);
-			for (const aggregate of group.bins) {
-				process.stdout.write(`${formatRow(group, aggregate)}\n`);
-			}
+		}
+		const group: ResultGroup = {
+			fixture: fixture.name,
+			command,
+			bins: options.bins.map((bin) =>
+				summarize(bin.label, bin.path, samplesByBin.get(bin.label)!, options.includeSamples),
+			),
+		};
+		results.push(group);
+		for (const aggregate of group.bins) {
+			process.stdout.write(`${formatRow(group, aggregate)}\n`);
 		}
 	}
 
@@ -551,9 +610,8 @@ async function main(): Promise<void> {
 			measuredAt: new Date().toISOString(),
 			platform: process.platform,
 			arch: process.arch,
-			cwd: EMPTY_HOME,
-			emptyHome: EMPTY_HOME,
-			rustBinary: REAL_RUST_BINARY,
+			verified: options.verify?.label,
+			rustBinary: options.bins[0]!.path,
 			warmup: options.warmup,
 			runs: options.runs,
 			results,
@@ -563,4 +621,15 @@ async function main(): Promise<void> {
 	}
 }
 
-await main();
+const options = parseArgs(process.argv.slice(2));
+const python = Bun.which('python3');
+if (python == null) throw new Error('python3 is required to measure child processes');
+for (const bin of options.bins) await checkExecutable(bin);
+const parent = path.resolve(process.env.CCUSAGE_BENCH_HOME ?? tmpdir());
+await mkdir(parent, { recursive: true });
+const home = await mkdtemp(path.join(parent, 'ccusage-bench-'));
+try {
+	await run(options, home, python);
+} finally {
+	await rm(home, { recursive: true, force: true });
+}

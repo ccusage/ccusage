@@ -67,19 +67,32 @@ The generic `Source` type should represent the agent's actual source units. For 
 
 Keep the lifecycle explicit even when an adapter needs a custom fast path. The shared hooks document where file discovery, worker launch, parsing, and aggregation happen.
 
-## Optimization Baseline
+## Optimisation baseline
 
-Adapters should share the same optimized primitives instead of reimplementing file IO, worker fan-out, pricing fetch lifecycle, or terminal progress. The current baseline is:
+Discover files in a stable order and restore that order before resolving
+duplicates, replayed sessions or equal-cost rows. Use the shared worker limits
+and indexed results in `@ccusage/internal/workers`. When workers are disabled,
+bound concurrent file reads with `mapWithConcurrency()`.
 
-- Claude: `collectFilesRecursive()`, shared JSONL byte marker scanning with `processJSONLFileByMarkers()`, worker parsing, columnar typed-array worker payloads, bounded non-worker fallback through `mapWithConcurrency()`, and the separate `data-loader` chunk introduced by PR #984.
-- Codex: `hasFileRecursive()` for detection, `collectFilesRecursive()`, shared JSONL byte marker scanning with `processJSONLFileByMarkers()`, `collectIndexedFileWorkerResults()`, typed-array worker event payloads, shared pricing fetcher lifecycle, shared usage load progress, and `readTextFile()` for `config.toml`.
-- OpenCode: `hasFileRecursive()` for JSON detection, `collectFilesRecursive()`, `readTextFile()` for legacy message JSON files, `collectIndexedFileWorkerResults()`, SQLite loading through `@ccusage/internal/sqlite`, shared pricing fetcher lifecycle, and shared usage load progress.
-- Amp: `hasFileRecursive()` for detection, `collectFilesRecursive()`, `readTextFile()` for thread JSON files, `collectIndexedFileWorkerResults()`, bounded non-worker fallback through `mapWithConcurrency()`, shared pricing fetcher lifecycle, and shared usage load progress.
-- pi-agent: `hasFileRecursive()` for detection, `collectFilesRecursive()`, shared JSONL byte marker scanning with `processJSONLFileByMarkers()`, `collectIndexedFileWorkerResults()`, bounded non-worker fallback through `mapWithConcurrency()`, and shared usage load progress.
+- Claude hands out small batches on demand for large file counts. Keep file
+  indices in the results so the fastest worker cannot decide which copy wins.
+- Codex balances files by size and reads plain and Zstandard rollouts through
+  the same record parser. Resolve parent history before pricing child usage.
+- OpenCode partitions large SQLite reads by row ID. Check the database identity
+  and data version before accepting parallel results. Use the serial reader
+  when a consistent snapshot cannot be established.
+- Amp reads whole JSON thread files. Pi and Grok read JSONL logs.
 
-When adding a new coding agent, start from this list before adding adapter-specific code. Use `hasFileRecursive()` for cheap source detection and `collectFilesRecursive()` for deterministic file discovery. JSONL adapters should use `processJSONLFileByMarkers()` when they can identify useful rows by stable marker strings, so they avoid decoding unrelated log lines. Use `processJSONLFileByLine()` only when every non-empty line must be inspected. Use `readTextFile()` for whole JSON, TOML, or other text files, and keep SQLite sources behind `@ccusage/internal/sqlite`. If an adapter needs deterministic worker result ordering, use `collectIndexedFileWorkerResults()`. If workers are disabled or unavailable, use `mapWithConcurrency()` instead of unbounded `Promise.all(files.map(...))`.
+For JSONL, `@ccusage/internal/jsonl-blocks` keeps partial records across reads.
+Filter complete rows by stable markers before passing them to
+`Bun.JSONL.parseChunk()`. Include escaped keys and recover valid neighbours
+when a row is malformed. The selected rows are compacted in place, so a
+consumer must finish with each block before the buffer is reused.
 
-Worker results are part of the optimization baseline. Large JSONL adapters should not return large arrays of object records from workers when a compact payload is practical. Prefer typed arrays plus string tables and transfer their buffers, or aggregate rows in the worker when that preserves the report semantics. Whole-JSON and SQLite adapters do not automatically benefit from JSONL byte marker scanning, but they should still share worker gating, result ordering, pricing lifecycle, output formatting, and any compact payload or worker-side aggregation helpers that fit their source shape.
+Keep worker messages compact. Aggregate rows where accounting permits it,
+or transfer typed arrays and string tables where the parent needs individual
+events. Share the pricing lifecycle and keep source-specific pricing rules in
+the adapter.
 
 ## Testing Policy
 
