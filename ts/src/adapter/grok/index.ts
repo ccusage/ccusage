@@ -19,7 +19,7 @@ import {
 	normalizeDateFilter,
 	sortModelBreakdownsByCostDesc,
 } from '../shared.ts';
-import { getDateStringWeek } from '../../date-utils.ts';
+import { createWeekFormatter } from '../../date-utils.ts';
 import { loadGrokUsageEntries } from './parser.ts';
 import {
 	calculateGrokCost,
@@ -40,6 +40,7 @@ export async function loadGrokRows(
 		return [];
 	}
 	const formatDate = createReportDateFormatter(options.timezone);
+	const formatWeek = kind === 'weekly' ? createWeekFormatter(options.startOfWeek) : undefined;
 	const since = normalizeDateFilter(options.since);
 	const until = normalizeDateFilter(options.until);
 	const mode = options.mode ?? 'auto';
@@ -78,9 +79,7 @@ export async function loadGrokRows(
 					? entry.sessionId
 					: kind === 'monthly'
 						? date.slice(0, 7)
-						: kind === 'weekly'
-							? getDateStringWeek(date, 1)
-							: date;
+						: (formatWeek?.(date) ?? date);
 			let group = groups.get(period);
 			if (group == null) {
 				group = {

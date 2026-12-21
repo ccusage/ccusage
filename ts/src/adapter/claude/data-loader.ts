@@ -57,10 +57,9 @@ import * as v from 'valibot';
 import { USER_HOME_DIR } from '../../consts.ts';
 import {
 	createCachedDateFormatter,
+	createWeekFormatter,
 	filterByDateRange,
 	formatDate,
-	getDateStringWeek,
-	getDayNumber,
 	sortByDate,
 } from '../../date-utils.ts';
 import { logger } from '../../logger.ts';
@@ -2836,13 +2835,9 @@ export async function loadMonthlyUsageData(options?: LoadOptions): Promise<Month
 }
 
 export async function loadWeeklyUsageData(options?: LoadOptions): Promise<WeeklyUsage[]> {
-	const startDay =
-		options?.startOfWeek != null ? getDayNumber(options.startOfWeek) : getDayNumber('sunday');
+	const formatWeek = createWeekFormatter(options?.startOfWeek ?? 'sunday');
 
-	return loadBucketUsageData(
-		(data: DailyUsage) => getDateStringWeek(data.date, startDay),
-		options,
-	).then((usages) =>
+	return loadBucketUsageData((data: DailyUsage) => formatWeek(data.date), options).then((usages) =>
 		usages.map<WeeklyUsage>(({ bucket, ...rest }) => ({
 			week: bucket as WeeklyDate,
 			...rest,

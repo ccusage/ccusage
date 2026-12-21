@@ -123,28 +123,25 @@ export function filterByDateRange<T>(
  * @param startDay - The day to start the week on (0 = Sunday, 1 = Monday, ..., 6 = Saturday)
  * @returns The date of the first day of the week for the given date
  */
-export function getDateWeek(date: Date, startDay: DayOfWeek): WeeklyDate {
+export function getDateWeek(date: Date | string, startDay: DayOfWeek): WeeklyDate {
+	// A daily key already represents the report timezone. Keep calendar arithmetic in UTC.
 	const d = new Date(date);
-	const day = d.getDay();
-	const shift = (day - startDay + 7) % 7;
-	d.setDate(d.getDate() - shift);
-
-	return createWeeklyDate(d.toISOString().substring(0, 10));
+	const shift = (d.getUTCDay() - startDay + 7) % 7;
+	d.setUTCDate(d.getUTCDate() - shift);
+	return createWeeklyDate(formatUTCDate(d));
 }
 
-/**
- * Get the first day of the week for an existing YYYY-MM-DD daily bucket key.
- *
- * This preserves `getDateWeek(new Date(date), startDay)` semantics while avoiding the extra Date
- * clone inside `getDateWeek` when weekly aggregation is already working from daily strings.
- */
-export function getDateStringWeek(date: string, startDay: DayOfWeek): WeeklyDate {
-	const d = new Date(date);
-	const day = d.getDay();
-	const shift = (day - startDay + 7) % 7;
-	d.setDate(d.getDate() - shift);
-
-	return createWeeklyDate(d.toISOString().substring(0, 10));
+export function createWeekFormatter(start: WeekDay = 'monday'): (date: string) => WeeklyDate {
+	const startDay = getDayNumber(start);
+	const weeks = new Map<string, WeeklyDate>();
+	return (date) => {
+		let week = weeks.get(date);
+		if (week == null) {
+			week = getDateWeek(date, startDay);
+			weeks.set(date, week);
+		}
+		return week;
+	};
 }
 
 /**
@@ -257,14 +254,15 @@ if (import.meta.vitest != null) {
 		});
 	});
 
-	describe('getDateStringWeek', () => {
-		it('matches getDateWeek for daily usage date strings', () => {
-			const dates = ['2023-12-31', '2024-01-01', '2024-01-03', '2024-01-07'];
-
-			for (const date of dates) {
-				expect(getDateStringWeek(date, 0)).toBe(getDateWeek(new Date(date), 0));
-				expect(getDateStringWeek(date, 1)).toBe(getDateWeek(new Date(date), 1));
-			}
+	describe('createWeekFormatter', () => {
+		it('uses the selected weekday across year and daylight saving boundaries', () => {
+			const sunday = createWeekFormatter('sunday');
+			const monday = createWeekFormatter();
+			expect(sunday('2024-01-01')).toBe('2023-12-31');
+			expect(monday('2024-01-01')).toBe('2024-01-01');
+			expect(sunday('2024-03-11')).toBe('2024-03-10');
+			expect(monday('2024-11-03')).toBe('2024-10-28');
+			expect(sunday('2024-01-01')).toBe('2023-12-31');
 		});
 	});
 

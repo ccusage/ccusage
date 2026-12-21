@@ -493,6 +493,24 @@ describe('ccusage output snapshots', () => {
 });
 
 describe('ccusage all-agent CLI', () => {
+	it.each([
+		{ command: 'claude weekly', expected: { week: '2025-12-28', totalTokens: 180 } },
+		{ command: 'opencode weekly', expected: { week: '2025-12-29', totalTokens: 180 } },
+		{ command: 'opencode weekly -w friday', expected: { week: '2025-12-26', totalTokens: 180 } },
+		{
+			command: 'weekly --start-of-week friday --timezone America/New_York',
+			expected: { period: '2025-12-26', totalTokens: 870 },
+		},
+	])('keeps calendar dates west of UTC for $command', async ({ command, expected }) => {
+		await using fixture = await createFixture(createAgentFixtureTree());
+		const result = runCcusage([...command.split(' '), '--offline', '--json'], {
+			...(await createAgentCliEnv(fixture.path)),
+			TZ: 'America/Los_Angeles',
+		});
+		expect(result.status).toBe(0);
+		expect(JSON.parse(getStdout(result))).toMatchObject({ weekly: [expected] });
+	});
+
 	it('loads all configured agents from the main ccusage command', async () => {
 		await using fixture = await createFixture(createAgentFixtureTree());
 

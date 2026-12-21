@@ -28,6 +28,7 @@ import { loadAgentRows } from '../adapter/index.ts';
 import { agentLabels } from '../adapter/types.ts';
 import { formatDateCompact } from '../date-utils.ts';
 import { logger, writeStdoutLine } from '../logger.ts';
+import { startOfWeekArg } from '../shared-args.ts';
 import { createUsageLoadProgress, shouldShowUsageLoadProgress } from './loading-progress.ts';
 import { CostModes } from '../types.ts';
 
@@ -433,10 +434,12 @@ function createCommonAgentCommand(
 	kind: AgentCommandKind,
 	description: string,
 ) {
+	const args =
+		kind === 'weekly' ? { ...commonAgentArgs, startOfWeek: startOfWeekArg } : commonAgentArgs;
 	return define({
 		name: kind,
 		description,
-		args: commonAgentArgs,
+		args,
 		toKebab: true,
 		async run(ctx) {
 			await runAgentReport(agent, kind, ctx.values);

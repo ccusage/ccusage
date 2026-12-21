@@ -23,9 +23,9 @@ import { aggregateRowsByPeriod, detectAllAgents, loadAgentRows } from '../adapte
 import { createEmptyRow, getRowAgents } from '../adapter/shared.ts';
 import { agentIds, agentLabels } from '../adapter/types.ts';
 import { loadConfig, mergeConfigWithArgs } from '../config-loader-tokens.ts';
-import { formatDateCompact, getDateStringWeek } from '../date-utils.ts';
+import { createWeekFormatter, formatDateCompact } from '../date-utils.ts';
 import { logger, writeStdoutLine } from '../logger.ts';
-import { sharedArgs } from '../shared-args.ts';
+import { sharedArgs, startOfWeekArg } from '../shared-args.ts';
 import { createUsageLoadProgress, shouldShowUsageLoadProgress } from './loading-progress.ts';
 
 type AllRow = AgentUsageRow;
@@ -123,15 +123,13 @@ async function loadAllRowsWithContext(
 					agent === 'claude' && agents.length > 1
 						? { ...agentOptions, maxWorkers: 8 }
 						: agentOptions;
-				return loadAgentRows(agent, kind, loadOptions, context);
+				return loadAgentRows(agent, kind === 'weekly' ? 'daily' : kind, loadOptions, context);
 			}),
 		)
 	).flat();
-	if (kind === 'weekly') {
-		return aggregateRowsByPeriod(rows, (row) => getDateStringWeek(row.period, 1));
-	}
-	if (kind === 'daily' || kind === 'monthly') {
-		return aggregateRowsByPeriod(rows, (row) => row.period);
+	if (kind !== 'session') {
+		const week = kind === 'weekly' ? createWeekFormatter(options.startOfWeek) : undefined;
+		return aggregateRowsByPeriod(rows, (row) => week?.(row.period) ?? row.period, !options.json);
 	}
 	return rows.sort(
 		(a, b) =>
@@ -327,10 +325,11 @@ async function runAllReport(kind: ReportKind, options: AllOptions): Promise<void
 }
 
 function createAllCommand(kind: ReportKind, description: string) {
+	const args = kind === 'weekly' ? { ...allArgs, startOfWeek: startOfWeekArg } : allArgs;
 	return define({
 		name: kind,
 		description,
-		args: allArgs,
+		args,
 		toKebab: true,
 		async run(ctx) {
 			const configPath = typeof ctx.values.config === 'string' ? ctx.values.config : undefined;

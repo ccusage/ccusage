@@ -7,7 +7,7 @@ import type {
 } from '../types.ts';
 import { compareStrings } from '@ccusage/internal/sort';
 import { createFixture } from 'fs-fixture';
-import { getDateStringWeek } from '../../date-utils.ts';
+import { createWeekFormatter } from '../../date-utils.ts';
 import { createMultiProviderPricingContext } from '../pricing.ts';
 import {
 	addModelBreakdownUsage,
@@ -32,6 +32,7 @@ export async function loadOpenCodeRows(
 	context: AdapterContext,
 ): Promise<AgentUsageRow[]> {
 	const formatDate = createReportDateFormatter(options.timezone);
+	const formatWeek = kind === 'weekly' ? createWeekFormatter(options.startOfWeek) : undefined;
 	const since = normalizeDateFilter(options.since);
 	const until = normalizeDateFilter(options.until);
 	const entries = await loadOpenCodeMessages({
@@ -64,9 +65,7 @@ export async function loadOpenCodeRows(
 					? entry.sessionID
 					: kind === 'monthly'
 						? date.slice(0, 7)
-						: kind === 'weekly'
-							? getDateStringWeek(date, 1)
-							: date;
+						: (formatWeek?.(date) ?? date);
 			let group = groups.get(period);
 			if (group == null) {
 				group = {

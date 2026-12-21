@@ -198,16 +198,11 @@ function createDatePartsFormatter(timezone: string | undefined): Intl.DateTimeFo
  * @returns Formatted date string with newline separator (YYYY\nMM-DD)
  */
 export function formatDateCompact(dateStr: string, timezone?: string): string {
-	const isSimpleDateFormat = simpleDateRegex.test(dateStr);
-	if (isSimpleDateFormat && (timezone == null || timezone === 'UTC')) {
+	if (simpleDateRegex.test(dateStr)) {
 		return `${dateStr.slice(0, 4)}\n${dateStr.slice(5)}`;
 	}
 
-	const date = isSimpleDateFormat
-		? timezone != null
-			? new Date(`${dateStr}T00:00:00Z`)
-			: new Date(`${dateStr}T00:00:00`)
-		: new Date(dateStr);
+	const date = new Date(dateStr);
 	if (timezone == null) {
 		return formatDateParts(date.getFullYear(), date.getMonth() + 1, date.getDate());
 	}
@@ -1710,9 +1705,9 @@ if (import.meta.vitest != null) {
 			expect(result).toBe('2024\n08-04');
 		});
 
-		it('should handle non-UTC timezone with YYYY-MM-DD format', () => {
-			const result = formatDateCompact('2024-08-04', 'America/New_York');
-			expect(result).toBe('2024\n08-03');
+		it('converts timestamps but preserves dates already grouped in the report timezone', () => {
+			expect(formatDateCompact('2024-08-04', 'America/New_York')).toBe('2024\n08-04');
+			expect(formatDateCompact('2024-08-04T00:00:00Z', 'America/New_York')).toBe('2024\n08-03');
 		});
 
 		it('should use default locale when not specified', () => {

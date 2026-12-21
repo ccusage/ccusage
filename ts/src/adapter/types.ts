@@ -1,4 +1,5 @@
 import type { LiteLLMPricingFetcher, PricingLogger } from '@ccusage/internal/pricing';
+import type { WeekDay } from '../consts.ts';
 import type { CostMode } from '../types.ts';
 
 export const agentIds = ['claude', 'codex', 'opencode', 'amp', 'pi', 'grok'] as const;
@@ -6,6 +7,7 @@ export type AgentId = (typeof agentIds)[number];
 export type ReportKind = 'daily' | 'weekly' | 'monthly' | 'session';
 
 export type AdapterOptions = {
+	startOfWeek?: WeekDay;
 	all?: boolean;
 	config?: string;
 	json?: boolean;

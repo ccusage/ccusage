@@ -1,7 +1,16 @@
 import type { Args } from 'gunshi';
 import type { CostMode, SortOrder } from './types.ts';
 import * as v from 'valibot';
+import { WEEK_DAYS } from './consts.ts';
 import { CostModes, filterDateSchema, SortOrders } from './types.ts';
+
+export const startOfWeekArg = {
+	type: 'enum',
+	short: 'w',
+	description: 'Day to start the week on',
+	default: 'monday',
+	choices: WEEK_DAYS,
+} as const;
 
 /**
  * Parses and validates a date argument in YYYYMMDD format

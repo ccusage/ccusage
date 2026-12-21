@@ -69,9 +69,19 @@ function resolveDetectedAgents(results: Array<PromiseSettledResult<boolean>>): b
 	return results.map((result) => (result.status === 'fulfilled' ? result.value : false));
 }
 
+function addUsage(target: AgentUsageRow, source: AgentUsageRow): void {
+	target.inputTokens += source.inputTokens;
+	target.outputTokens += source.outputTokens;
+	target.cacheCreationTokens += source.cacheCreationTokens;
+	target.cacheReadTokens += source.cacheReadTokens;
+	target.totalTokens += source.totalTokens;
+	target.totalCost += source.totalCost;
+}
+
 export function aggregateRowsByPeriod(
 	rows: AgentUsageRow[],
 	getPeriod: (row: AgentUsageRow) => string,
+	includeAgentBreakdowns = true,
 ): AgentUsageRow[] {
 	const groups = new Map<
 		string,
@@ -80,27 +90,23 @@ export function aggregateRowsByPeriod(
 			models: Set<string>;
 			agents: Set<AgentId>;
 			modelBreakdowns: Map<string, AgentModelBreakdown>;
-			agentBreakdowns: AgentUsageRow[];
+			agentBreakdowns?: Map<AgentUsageRow['agent'], AgentUsageRow>;
 		}
 	>();
 	for (const row of rows) {
 		const period = getPeriod(row);
-		const group = groups.get(period) ?? {
-			row: createEmptyRow(period, 'all'),
-			models: new Set(),
-			agents: new Set<AgentId>(),
-			modelBreakdowns: new Map<string, AgentModelBreakdown>(),
-			agentBreakdowns: [],
-		};
-		if (!groups.has(period)) {
+		let group = groups.get(period);
+		if (group == null) {
+			group = {
+				row: createEmptyRow(period, 'all'),
+				models: new Set(),
+				agents: new Set(),
+				modelBreakdowns: new Map(),
+				agentBreakdowns: includeAgentBreakdowns ? new Map() : undefined,
+			};
 			groups.set(period, group);
 		}
-		group.row.inputTokens += row.inputTokens;
-		group.row.outputTokens += row.outputTokens;
-		group.row.cacheCreationTokens += row.cacheCreationTokens;
-		group.row.cacheReadTokens += row.cacheReadTokens;
-		group.row.totalTokens += row.totalTokens;
-		group.row.totalCost += row.totalCost;
+		addUsage(group.row, row);
 		addModels(group.models, row.modelsUsed);
 		for (const breakdown of row.modelBreakdowns ?? []) {
 			addModelBreakdownUsage(group.modelBreakdowns, breakdown.modelName, {
@@ -118,7 +124,17 @@ export function aggregateRowsByPeriod(
 		for (const agent of getRowAgents(row)) {
 			group.agents.add(agent);
 		}
-		group.agentBreakdowns.push({ ...row, period });
+		if (group.agentBreakdowns != null) {
+			const agent = group.agentBreakdowns.get(row.agent);
+			if (agent == null) {
+				group.agentBreakdowns.set(row.agent, { ...row, period });
+			} else {
+				addUsage(agent, row);
+				agent.modelsUsed = [...new Set([...agent.modelsUsed, ...row.modelsUsed])].sort(
+					compareStrings,
+				);
+			}
+		}
 	}
 	return Array.from(
 		groups.values(),
@@ -127,7 +143,10 @@ export function aggregateRowsByPeriod(
 			modelsUsed: Array.from(models).sort(compareStrings),
 			modelBreakdowns: sortModelBreakdownsByCostDesc(Array.from(modelBreakdowns.values())),
 			metadata: { ...row.metadata, agents: Array.from(agents).sort(compareStrings) },
-			agentBreakdowns: agentBreakdowns.sort((a, b) => compareStrings(a.agent, b.agent)),
+			agentBreakdowns:
+				agentBreakdowns == null
+					? undefined
+					: Array.from(agentBreakdowns.values()).sort((a, b) => compareStrings(a.agent, b.agent)),
 		}),
 	).sort((a, b) => compareStrings(a.period, b.period) || compareStrings(a.agent, b.agent));
 }
@@ -215,6 +234,39 @@ if (import.meta.vitest != null) {
 				metadata: { agents: ['claude', 'codex'] },
 			});
 			expect(rows[0]!.agentBreakdowns).toHaveLength(2);
+		});
+
+		it('combines days from one agent into a single weekly table row', () => {
+			const days = [
+				{
+					...createEmptyRow('2026-01-01', 'claude'),
+					inputTokens: 5,
+					totalCost: 1,
+					modelsUsed: ['b'],
+				},
+				{
+					...createEmptyRow('2026-01-02', 'claude'),
+					inputTokens: 9,
+					totalCost: 2,
+					modelsUsed: ['a', 'b'],
+				},
+				{
+					...createEmptyRow('2026-01-02', 'codex'),
+					inputTokens: 4,
+					totalCost: 1,
+					modelsUsed: ['c'],
+				},
+			];
+			const [week] = aggregateRowsByPeriod(days, () => '2025-12-29');
+			expect(week).toMatchObject({
+				inputTokens: 18,
+				totalCost: 4,
+				agentBreakdowns: [
+					{ agent: 'claude', inputTokens: 14, totalCost: 3, modelsUsed: ['a', 'b'] },
+					{ agent: 'codex', inputTokens: 4, totalCost: 1, modelsUsed: ['c'] },
+				],
+			});
+			expect(days[0]?.inputTokens).toBe(5);
 		});
 
 		it('defaults to every supported coding agent', () => {
