@@ -71,7 +71,7 @@ pub(super) fn fork_copy_cutoffs(
         };
         resolved.push((fork, cutoff));
     }
-    let indexed = !before.is_empty() && has_sequence_index(connection);
+    let indexed = before.values().any(|group| group.len() > 2) && has_sequence_index(connection);
     for (parent, mut pending) in before {
         if !indexed && pending.len() > 2 {
             resolve_predecessors(connection, &parent, &mut pending, &mut resolved);
@@ -88,16 +88,56 @@ pub(super) fn fork_copy_cutoffs(
     cutoffs
 }
 
-// NOTE(2026-12-21): The bundled SQLite omits schema pragmas. Use the index definition only to choose between equivalent queries.
+// NOTE(2026-12-21): The bundled SQLite omits schema pragmas and EXPLAIN. Use point lookups only for a recognized key prefix, or a covering index can still scan the whole parent for each fork.
 fn has_sequence_index(connection: &sqlite::Connection) -> bool {
-    connection
-        .prepare(
-            "SELECT 1 FROM sqlite_master WHERE tbl_name = 'session_message' AND \
-             ((type = 'index' AND sql LIKE '%(%seq%') OR \
-              (type = 'table' AND (sql LIKE '%UNIQUE%(%seq%' OR sql LIKE '%PRIMARY KEY%(%session_id%seq%'))) LIMIT 1",
-        )
-        .and_then(|mut statement| statement.next())
-        .is_ok_and(|state| state == sqlite::State::Row)
+    let Ok(mut definitions) = connection.prepare(
+        "SELECT type, sql FROM sqlite_master WHERE tbl_name = 'session_message' \
+         AND type IN ('table', 'index') AND sql IS NOT NULL",
+    ) else {
+        return false;
+    };
+    while matches!(definitions.next(), Ok(sqlite::State::Row)) {
+        let (Ok(kind), Ok(sql)) = (
+            definitions.read::<String, _>(0),
+            definitions.read::<String, _>(1),
+        ) else {
+            continue;
+        };
+        let sql = sql.to_ascii_lowercase();
+        for (at, _) in sql.match_indices('(') {
+            let prefix = sql[..at].trim_end();
+            let Some((key, tail)) = sql[at + 1..].split_once(')') else {
+                break;
+            };
+            if kind == "index" {
+                if tail.trim().is_empty() && has_session_sequence_prefix(key) {
+                    return true;
+                }
+                break;
+            }
+            if (prefix.ends_with("unique") || prefix.ends_with("primary key"))
+                && has_session_sequence_prefix(key)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_session_sequence_prefix(key: &str) -> bool {
+    let mut columns = key.split(',');
+    ["session_id", "seq"].into_iter().all(|name| {
+        let Some(column) = columns.next() else {
+            return false;
+        };
+        let mut parts = column.split_ascii_whitespace();
+        parts
+            .next()
+            .is_some_and(|s| s.trim_matches(['"', '`', '[', ']', '\'']) == name)
+            && matches!(parts.next(), None | Some("asc" | "desc"))
+            && parts.next().is_none()
+    })
 }
 
 fn boundary_seq(
@@ -181,5 +221,38 @@ fn last_parent_seq_before(
     match statement.next() {
         Ok(sqlite::State::Row) => statement.read::<Option<i64>, _>(0).ok()?,
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_sequence_index;
+
+    #[test]
+    fn only_use_point_lookups_for_a_session_sequence_prefix() {
+        let fixture = ccusage_test_support::Fixture::new();
+        let db = sqlite::open(fixture.path("opencode.db")).unwrap();
+        db.execute(
+            "CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER)",
+        )
+        .unwrap();
+        assert!(!has_sequence_index(&db));
+        for (definition, usable) in [
+            ("(id, session_id, seq)", false),
+            ("(session_id, id, seq)", false),
+            ("(session_id, seq + 1)", false),
+            ("(session_id, seq) WHERE seq > 0", false),
+            ("(session_id, seq)", true),
+            (r#"("session_id", "seq" DESC, id)"#, true),
+        ] {
+            db.execute(format!(
+                "CREATE INDEX by_seq ON session_message {definition}"
+            ))
+            .unwrap();
+            assert_eq!(has_sequence_index(&db), usable, "{definition}");
+            db.execute("DROP INDEX by_seq").unwrap();
+        }
+        db.execute("DROP TABLE session_message; CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, UNIQUE(session_id, seq))").unwrap();
+        assert!(has_sequence_index(&db));
     }
 }
