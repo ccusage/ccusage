@@ -13,57 +13,158 @@ pub(super) fn fork_copy_cutoffs(
     {
         return cutoffs;
     }
+    // A missing final boundary can leave both cursors at DONE. Pin one read
+    // snapshot until the deferred predecessor lookups have also finished.
+    let Ok(mut snapshot) = connection.prepare("SELECT 1 FROM session_v2 LIMIT 1") else {
+        return cutoffs;
+    };
+    if !matches!(snapshot.next(), Ok(sqlite::State::Row)) {
+        return cutoffs;
+    }
     let Ok(mut forks) = connection.prepare(
         "SELECT id, fork_session_id, fork_boundary FROM session_v2 \
          WHERE fork_session_id IS NOT NULL AND fork_boundary IS NOT NULL",
     ) else {
         return cutoffs;
     };
+    let mut before = HashMap::<String, Vec<(i64, usize)>>::new();
+    let mut resolved = Vec::new();
+    let Ok(mut lookup) = connection
+        .prepare("SELECT seq FROM session_message WHERE session_id = ?1 AND id = ?2 LIMIT 1")
+    else {
+        return cutoffs;
+    };
     while matches!(forks.next(), Ok(sqlite::State::Row)) {
-        let Ok(fork_id) = forks.read::<String, _>(0) else {
+        let (Ok(fork), Ok(parent), Ok(boundary)) = (
+            forks.read::<String, _>(0),
+            forks.read::<String, _>(1),
+            forks.read::<String, _>(2),
+        ) else {
             continue;
         };
-        let Ok(parent_id) = forks.read::<String, _>(1) else {
-            continue;
-        };
-        let Ok(boundary) = forks.read::<String, _>(2) else {
-            continue;
-        };
-        if fork_id.is_empty() || parent_id.is_empty() {
+        if fork.is_empty() || parent.is_empty() {
             continue;
         }
-        if let Some(cutoff) = fork_copy_cutoff(connection, &parent_id, &boundary) {
-            cutoffs.insert(fork_id, cutoff);
+        let Ok(boundary) = serde_json::from_str::<serde_json::Value>(&boundary) else {
+            continue;
+        };
+        let Some(message) = boundary
+            .get("messageID")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        // NOTE(2026-09-25, OpenCode 2.0.16, #1782): OpenCode fork copies get new message IDs and preserve seq. Resolve the boundary ID in the parent session.
+        let Some((seq, integer)) = boundary_seq(&mut lookup, &parent, message) else {
+            continue;
+        };
+        let cutoff = match boundary.get("type").and_then(serde_json::Value::as_str) {
+            Some("through") => Some(seq),
+            Some("before") if integer => {
+                before
+                    .entry(parent)
+                    .or_default()
+                    .push((seq, resolved.len()));
+                None
+            }
+            Some("before") => last_parent_seq_before(connection, &parent, seq),
+            _ => continue,
+        };
+        resolved.push((fork, cutoff));
+    }
+    let indexed = !before.is_empty() && has_sequence_index(connection);
+    for (parent, mut pending) in before {
+        if !indexed && pending.len() > 2 {
+            resolve_predecessors(connection, &parent, &mut pending, &mut resolved);
+        }
+        for (boundary, index) in pending {
+            resolved[index].1 = last_parent_seq_before(connection, &parent, boundary);
+        }
+    }
+    for (fork, cutoff) in resolved {
+        if let Some(cutoff) = cutoff {
+            cutoffs.insert(fork, cutoff);
         }
     }
     cutoffs
 }
 
-fn fork_copy_cutoff(
-    connection: &sqlite::Connection,
-    parent_id: &str,
-    boundary: &str,
-) -> Option<i64> {
-    let boundary: serde_json::Value = serde_json::from_str(boundary).ok()?;
-    let boundary_type = boundary.get("type")?.as_str()?;
-    // NOTE(2026-09-25, OpenCode 2.0.16, #1782): OpenCode fork copies get new message IDs and preserve seq. Resolve the boundary ID in the parent session.
-    let parent_message_id = boundary.get("messageID")?.as_str()?;
-    let Ok(mut statement) = connection
-        .prepare("SELECT seq FROM session_message WHERE session_id = ?1 AND id = ?2 LIMIT 1")
-    else {
-        return None;
-    };
-    statement.bind((1, parent_id)).ok()?;
-    statement.bind((2, parent_message_id)).ok()?;
-    let boundary_seq = match statement.next() {
-        Ok(sqlite::State::Row) => statement.read::<Option<i64>, _>(0).ok().flatten()?,
-        _ => return None,
-    };
-    match boundary_type {
-        "through" => Some(boundary_seq),
-        // NOTE(2026-09-25, OpenCode 2.0.16, #1782): OpenCode seq values can be sparse, and fork-local rows follow the last copy. Use the preceding parent seq so the cutoff keeps fork-local rows.
-        "before" => last_parent_seq_before(connection, parent_id, boundary_seq),
+// This SQLite build omits schema pragmas. Use the index definition only
+// to choose a query plan. Either query resolves the same sparse cutoffs.
+fn has_sequence_index(connection: &sqlite::Connection) -> bool {
+    connection
+        .prepare(
+            "SELECT 1 FROM sqlite_master WHERE tbl_name = 'session_message' AND \
+             ((type = 'index' AND sql LIKE '%(%seq%') OR \
+              (type = 'table' AND (sql LIKE '%UNIQUE%(%seq%' OR sql LIKE '%PRIMARY KEY%(%session_id%seq%'))) LIMIT 1",
+        )
+        .and_then(|mut statement| statement.next())
+        .is_ok_and(|state| state == sqlite::State::Row)
+}
+
+fn boundary_seq(
+    lookup: &mut sqlite::Statement<'_>,
+    parent: &str,
+    message: &str,
+) -> Option<(i64, bool)> {
+    lookup.reset().ok()?;
+    lookup.bind((1, parent)).ok()?;
+    lookup.bind((2, message)).ok()?;
+    match lookup.next() {
+        Ok(sqlite::State::Row) => {
+            let integer = matches!(lookup.column_type(0), Ok(sqlite::Type::Integer));
+            let seq = lookup.read::<Option<i64>, _>(0).ok()??;
+            Some((seq, integer))
+        }
         _ => None,
+    }
+}
+
+// NOTE(2026-09-25, OpenCode 2.0.16, #1782): Parent seq values can be sparse. Only the greatest smaller seq excludes copies without hiding fork-local messages.
+fn resolve_predecessors(
+    connection: &sqlite::Connection,
+    parent: &str,
+    pending: &mut Vec<(i64, usize)>,
+    resolved: &mut [(String, Option<i64>)],
+) {
+    pending.sort_unstable();
+    let Some(&(upper, _)) = pending.last() else {
+        return;
+    };
+    let Ok(mut rows) = connection.prepare(
+        "SELECT seq FROM session_message WHERE session_id = ?1 AND seq < ?2 ORDER BY seq DESC",
+    ) else {
+        return;
+    };
+    if rows
+        .bind((1, parent))
+        .and_then(|()| rows.bind((2, upper)))
+        .is_err()
+    {
+        return;
+    }
+    while !pending.is_empty() {
+        match rows.next() {
+            Ok(sqlite::State::Done) => {
+                pending.clear();
+                break;
+            }
+            Ok(sqlite::State::Row) => {}
+            Err(_) => return,
+        }
+        // Leave non-integer comparisons to SQLite's original MAX query.
+        if !matches!(rows.column_type(0), Ok(sqlite::Type::Integer)) {
+            return;
+        }
+        let Ok(seq) = rows.read::<i64, _>(0) else {
+            return;
+        };
+        while let Some(&(boundary, index)) = pending.last()
+            && boundary > seq
+        {
+            resolved[index].1 = Some(seq);
+            pending.pop();
+        }
     }
 }
 

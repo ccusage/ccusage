@@ -1216,6 +1216,56 @@ fn excludes_copied_history_through_the_fork_boundary() {
 }
 
 #[test]
+fn resolves_sparse_fork_boundaries_per_parent_with_or_without_a_sequence_index() {
+    use super::{Table, TableSchema, fork_copy_cutoffs};
+
+    let fixture = fs_fixture!({});
+    let path = fixture.path("opencode.db");
+    create_db_session_message_table(&path, true);
+    create_db_session_aggregate_table_with_fork_columns(&path, "session_v2", true);
+    let db = sqlite::open(&path).unwrap();
+    db.execute(
+        "INSERT INTO session_message (id, session_id, seq) VALUES
+            ('first','p',-3), ('second','p',9), ('same','p',9),
+            ('third','p',40), ('other','q',37), ('last','q',40)",
+    )
+    .unwrap();
+    for (child, parent, kind, id) in [
+        ("a", "p", "before", "third"),
+        ("b", "p", "before", "second"),
+        ("c", "p", "before", "first"),
+        ("d", "p", "before", "third"),
+        ("e", "q", "before", "last"),
+        ("f", "p", "through", "second"),
+        ("g", "p", "before", "last"),
+        ("h", "p", "unknown", "third"),
+    ] {
+        insert_db_session_fork(
+            &path,
+            "session_v2",
+            child,
+            parent,
+            &format!(r#"{{"type":"{kind}","messageID":"{id}"}}"#),
+        );
+    }
+    let diagnostics = Diagnostics::new("opencode");
+    let probe = |table| TableSchema::probe(&db, table, &path, &diagnostics).unwrap();
+    let sessions = probe(Table::SessionV2);
+    let messages = probe(Table::SessionMessage);
+    for indexed in [false, true] {
+        if indexed {
+            db.execute("CREATE INDEX by_seq ON session_message(session_id, seq)")
+                .unwrap();
+        }
+        let cutoffs = fork_copy_cutoffs(&db, &sessions, &messages);
+        assert_eq!(cutoffs.len(), 5);
+        for (id, seq) in [("a", 9), ("b", -3), ("d", 9), ("e", 37), ("f", 9)] {
+            assert_eq!(cutoffs.get(id), Some(&seq), "child={id} indexed={indexed}");
+        }
+    }
+}
+
+#[test]
 fn excludes_copied_history_before_the_fork_boundary() {
     let fixture = fs_fixture!({});
     let db_path = fixture.path("opencode.db");
