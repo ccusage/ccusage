@@ -131,6 +131,26 @@ const piSessionCommand = createAgentCommand(
 	'session',
 	'Show pi-agent usage grouped by session',
 );
+const grokDailyCommand = createAgentCommand(
+	'grok',
+	'daily',
+	'Show Grok Build CLI usage grouped by date',
+);
+const grokWeeklyCommand = createAgentCommand(
+	'grok',
+	'weekly',
+	'Show Grok Build CLI usage grouped by week',
+);
+const grokMonthlyCommand = createAgentCommand(
+	'grok',
+	'monthly',
+	'Show Grok Build CLI usage grouped by month',
+);
+const grokSessionCommand = createAgentCommand(
+	'grok',
+	'session',
+	'Show Grok Build CLI usage grouped by session',
+);
 
 const claudeSubCommands = new Map<string, GunshiSubCommand>([
 	['daily', dailyCommand],
@@ -160,6 +180,12 @@ const piSubCommands = new Map<string, GunshiSubCommand>([
 	['daily', withCcusageConfig(piDailyCommand, 'pi daily', 'daily')],
 	['monthly', withCcusageConfig(piMonthlyCommand, 'pi monthly', 'monthly')],
 	['session', withCcusageConfig(piSessionCommand, 'pi session', 'session')],
+]);
+const grokSubCommands = new Map<string, GunshiSubCommand>([
+	['daily', withCcusageConfig(grokDailyCommand, 'grok daily', 'daily')],
+	['weekly', withCcusageConfig(grokWeeklyCommand, 'grok weekly', 'weekly')],
+	['monthly', withCcusageConfig(grokMonthlyCommand, 'grok monthly', 'monthly')],
+	['session', withCcusageConfig(grokSessionCommand, 'grok session', 'session')],
 ]);
 
 /**
@@ -205,6 +231,14 @@ export const subCommandUnion = [
 			'pi',
 		),
 	],
+	[
+		'grok',
+		withCcusageConfig(
+			withCommandName(withSubCommands(grokDailyCommand, grokSubCommands), 'grok'),
+			'grok daily',
+			'grok',
+		),
+	],
 ] as const;
 
 /**
@@ -225,7 +259,7 @@ for (const [name, command] of subCommandUnion) {
  */
 const mainCommand = allDailyCommand;
 
-const agentCommands = new Set(['claude', 'codex', 'opencode', 'amp', 'pi']);
+const agentCommands = new Set(['claude', 'codex', 'opencode', 'amp', 'pi', 'grok']);
 const agentReports = new Set(['daily', 'weekly', 'monthly', 'session', 'blocks', 'statusline']);
 const agentReportCapabilities = new Map<string, Set<string>>([
 	['claude', new Set(['daily', 'weekly', 'monthly', 'session', 'blocks', 'statusline'])],
@@ -233,6 +267,7 @@ const agentReportCapabilities = new Map<string, Set<string>>([
 	['opencode', new Set(['daily', 'weekly', 'monthly', 'session'])],
 	['amp', new Set(['daily', 'monthly', 'session'])],
 	['pi', new Set(['daily', 'monthly', 'session'])],
+	['grok', new Set(['daily', 'weekly', 'monthly', 'session'])],
 ]);
 const agentDisplayNames = new Map([
 	['claude', 'Claude Code'],
@@ -240,6 +275,7 @@ const agentDisplayNames = new Map([
 	['opencode', 'OpenCode'],
 	['amp', 'Amp'],
 	['pi', 'pi-agent'],
+	['grok', 'Grok'],
 ]);
 const reportFlagAliases = new Set([
 	'--daily',

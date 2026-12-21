@@ -7,6 +7,7 @@ import type {
 	ReportKind,
 } from '../adapter/types.ts';
 import type { UsageLoadProgress } from './loading-progress.ts';
+import type { CostMode } from '../types.ts';
 import process from 'node:process';
 import * as pc from '@ccusage/internal/colors';
 import { LiteLLMPricingFetcher } from '@ccusage/internal/pricing';
@@ -27,6 +28,7 @@ import { agentLabels } from '../adapter/types.ts';
 import { formatDateCompact } from '../date-utils.ts';
 import { logger, writeStdoutLine } from '../logger.ts';
 import { createUsageLoadProgress, shouldShowUsageLoadProgress } from './loading-progress.ts';
+import { CostModes } from '../types.ts';
 
 type AgentTotals = {
 	inputTokens: number;
@@ -53,6 +55,7 @@ type AgentJsonRow = {
 	modelsUsed: string[];
 	lastActivity?: unknown;
 	projectPath?: unknown;
+	firstActivity?: unknown;
 };
 
 const commonAgentArgs = {
@@ -83,6 +86,14 @@ const commonAgentArgs = {
 		short: 'O',
 		description: 'Use cached pricing data instead of fetching from LiteLLM',
 		default: false,
+	},
+	mode: {
+		type: 'enum',
+		short: 'm',
+		description:
+			'Cost calculation mode: auto (use stored cost if present, otherwise calculate), calculate (always calculate), display (always use stored cost)',
+		default: 'auto' as const satisfies CostMode,
+		choices: CostModes,
 	},
 	compact: {
 		type: 'boolean',
@@ -212,6 +223,9 @@ export function toAgentJsonPayload(
 				}
 				if (row.metadata?.projectPath != null) {
 					jsonRow.projectPath = row.metadata.projectPath;
+				}
+				if (row.metadata?.firstActivity != null) {
+					jsonRow.firstActivity = row.metadata.firstActivity;
 				}
 			}
 			return jsonRow;

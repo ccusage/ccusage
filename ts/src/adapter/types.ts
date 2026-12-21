@@ -1,6 +1,7 @@
 import type { LiteLLMPricingFetcher, PricingLogger } from '@ccusage/internal/pricing';
+import type { CostMode } from '../types.ts';
 
-export const agentIds = ['claude', 'codex', 'opencode', 'amp', 'pi'] as const;
+export const agentIds = ['claude', 'codex', 'opencode', 'amp', 'pi', 'grok'] as const;
 export type AgentId = (typeof agentIds)[number];
 export type ReportKind = 'daily' | 'weekly' | 'monthly' | 'session';
 
@@ -15,6 +16,7 @@ export type AdapterOptions = {
 	offline?: boolean;
 	speed?: string;
 	piPath?: string;
+	mode?: CostMode;
 };
 
 export type AgentUsageRow = {
@@ -51,4 +53,5 @@ export const agentLabels = {
 	opencode: 'OpenCode',
 	amp: 'Amp',
 	pi: 'pi-agent',
+	grok: 'Grok',
 } as const satisfies Record<AgentId | 'all', string>;
