@@ -7,6 +7,7 @@
 		"coverage",
 		".void",
 		".git",
+		"ts",
 		".claude/settings.local.json",
 		"nix/tools/models-dev-gen/gen.ts"
 	],
