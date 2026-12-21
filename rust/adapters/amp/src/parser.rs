@@ -3,7 +3,11 @@ use ccusage_core::{
     cost::{EntryPricing, UsageGranularity, price_entry},
     pricing::MatchKind,
 };
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, LazyLock},
+};
 
 use ccusage_adapter_common::{
     jsonl,
@@ -110,10 +114,10 @@ impl AmpMessageId {
         }
     }
 
-    fn to_text(&self) -> String {
+    fn into_text(self) -> String {
         match self {
             Self::Number(number) => number.to_string(),
-            Self::Text(text) => text.clone(),
+            Self::Text(text) => text,
         }
     }
 }
@@ -202,12 +206,9 @@ fn parse_thread(
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> std::result::Result<Vec<LoadedEntry>, UnitError> {
-    let messages = &thread.messages;
+    let messages = thread.messages;
     // NOTE(2026-05-25, #1145): Newer Amp threads store usage on assistant messages without a `usageLedger`. Older ledgers and their corresponding message usage describe the same calls.
-    let ledger_events = thread
-        .usage_ledger
-        .as_ref()
-        .and_then(|ledger| ledger.events.as_ref());
+    let ledger_events = thread.usage_ledger.and_then(|ledger| ledger.events);
     let Some(thread_id) = thread.id else {
         let counts_usage = match ledger_events {
             Some(events) => {
@@ -217,8 +218,8 @@ fn parse_thread(
                     .any(|event| ledger_event_usage(event, &cache_tokens).is_some())
             }
             None => messages
-                .iter()
-                .any(|message| message_usage(message).is_some()),
+                .into_iter()
+                .any(|mut message| message_usage(&mut message).is_some()),
         };
         if counts_usage {
             return Err(UnitError::new(
@@ -229,6 +230,7 @@ fn parse_thread(
         return Ok(Vec::new());
     };
 
+    let thread_id = Arc::from(thread_id);
     if let Some(events) = ledger_events {
         let cache_tokens = cache_tokens_by_message_id(messages);
         return Ok(parse_ledger_events(
@@ -265,12 +267,12 @@ fn ledger_event_usage(
 }
 
 fn message_usage(
-    message: &AmpMessage,
-) -> Option<(&AmpMessageUsage, TokenUsageRaw, AdditionalTokens)> {
+    message: &mut AmpMessage,
+) -> Option<(AmpMessageUsage, TokenUsageRaw, AdditionalTokens)> {
     if !message.from_assistant {
         return None;
     }
-    let record = message.usage.as_ref()?;
+    let record = message.usage.take()?;
     let usage = TokenUsageRaw {
         input_tokens: record.input_tokens,
         output_tokens: record.output_tokens,
@@ -284,19 +286,19 @@ fn message_usage(
 }
 
 fn parse_ledger_events(
-    events: &[AmpLedgerEvent],
+    events: Vec<AmpLedgerEvent>,
     cache_tokens: &HashMap<i64, (u64, u64)>,
-    thread_id: &str,
+    thread_id: &Arc<str>,
     unit: &ThreadUnit<'_>,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> Vec<LoadedEntry> {
-    let mut entries = Vec::new();
-    for (index, event) in events.iter().enumerate() {
-        let Some((usage, additional)) = ledger_event_usage(event, cache_tokens) else {
+    let mut entries = Vec::with_capacity(events.len());
+    for (index, event) in events.into_iter().enumerate() {
+        let Some((usage, additional)) = ledger_event_usage(&event, cache_tokens) else {
             continue;
         };
-        let Some(model) = event.model.clone() else {
+        let Some(model) = event.model else {
             unit.missing_model(index);
             continue;
         };
@@ -314,7 +316,7 @@ fn parse_ledger_events(
                 additional,
                 model,
                 timestamp,
-                id: event.id.clone(),
+                id: event.id,
                 credits: event.credits,
             },
             thread_id,
@@ -326,18 +328,18 @@ fn parse_ledger_events(
 }
 
 fn parse_message_usage(
-    messages: &[AmpMessage],
-    thread_id: &str,
+    messages: Vec<AmpMessage>,
+    thread_id: &Arc<str>,
     unit: &ThreadUnit<'_>,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> Vec<LoadedEntry> {
     let mut entries = Vec::new();
-    for (index, message) in messages.iter().enumerate() {
-        let Some((record, usage, additional)) = message_usage(message) else {
+    for (index, mut message) in messages.into_iter().enumerate() {
+        let Some((record, usage, additional)) = message_usage(&mut message) else {
             continue;
         };
-        let Some(model) = record.model.clone().or_else(|| message.model.clone()) else {
+        let Some(model) = record.model.or(message.model) else {
             unit.missing_model(index);
             continue;
         };
@@ -361,7 +363,7 @@ fn parse_message_usage(
                 additional,
                 model,
                 timestamp,
-                id: message.message_id.as_ref().map(AmpMessageId::to_text),
+                id: message.message_id.map(AmpMessageId::into_text),
                 credits: record.credits,
             },
             thread_id,
@@ -372,9 +374,12 @@ fn parse_message_usage(
     entries
 }
 
+static PROJECT: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("amp"));
+static PROJECT_PATH: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Amp"));
+
 fn amp_entry(
     record: AmpUsage,
-    thread_id: &str,
+    thread_id: &Arc<str>,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> LoadedEntry {
@@ -402,9 +407,9 @@ fn amp_entry(
     LoadedEntry {
         date: date_at(record.timestamp, tz),
         timestamp: record.timestamp,
-        project: Arc::from("amp"),
-        session_id: Arc::from(thread_id),
-        project_path: Arc::from("Amp"),
+        project: Arc::clone(&PROJECT),
+        session_id: Arc::clone(thread_id),
+        project_path: Arc::clone(&PROJECT_PATH),
         cost,
         extra_total_tokens: record.additional.total(),
         credits: record.credits,
@@ -421,9 +426,9 @@ fn amp_entry(
     }
 }
 
-fn cache_tokens_by_message_id(messages: &[AmpMessage]) -> HashMap<i64, (u64, u64)> {
+fn cache_tokens_by_message_id(messages: Vec<AmpMessage>) -> HashMap<i64, (u64, u64)> {
     messages
-        .iter()
+        .into_iter()
         .filter(|message| message.from_assistant)
         .filter_map(|message| {
             let id = message.message_id.as_ref()?.number()?;
