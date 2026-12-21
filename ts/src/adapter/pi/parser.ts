@@ -27,12 +27,16 @@ type PiWorkerResponse = IndexedWorkerResultsMessage<PiUsageEntry[]>;
 
 async function globPiAgentFiles(paths: string[]): Promise<PiFileItem[]> {
 	const allFiles: PiFileItem[] = [];
+	const seen = paths.length > 1 ? new Set<string>() : undefined;
 	for (const storeRoot of paths) {
 		const files = await collectFilesRecursive(storeRoot, {
 			extension: '.jsonl',
 			excludeDirectory: PI_SUBAGENT_ARTIFACTS_DIRECTORY,
 		});
 		for (const filePath of files) {
+			// A nested root would otherwise give the same journal a second project identity.
+			if (seen?.has(filePath)) continue;
+			seen?.add(filePath);
 			allFiles.push({ filePath, storeRoot });
 		}
 	}

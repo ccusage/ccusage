@@ -80,6 +80,29 @@ void test('Pi skips subagent-artifacts during detection and loading but keeps ru
 	);
 });
 
+void test('Pi assigns each journal to its first matching root when store roots overlap', async () => {
+	await using fixture = await createFixture({
+		store: { project: { '2026_one.jsonl': message(50) } },
+		other: { project: { '2026_two.jsonl': message(30) } },
+	});
+	const parent = fixture.getPath('store');
+	const child = fixture.getPath('store/project');
+	const other = fixture.getPath('other');
+	for (const [paths, project] of [
+		[[parent, child, other], 'project'],
+		[[child, parent, other], 'unknown'],
+	] as const) {
+		const rows = await report(paths.join(','), 'session');
+		assert.deepEqual(
+			rows.map((row) => [row.period, row.metadata?.projectPath, row.inputTokens]),
+			[
+				['one', project, 50],
+				['two', 'project', 30],
+			],
+		);
+	}
+});
+
 void test('Pi resolves projects and session IDs against each selected store root', async () => {
 	const file = (n: number) => ({ ['2026-01-01T00-00-00-000Z_s' + n + '.jsonl']: message(n * 11) });
 	await using fixture = await createFixture({

@@ -18,7 +18,9 @@ against Rust 20.1.4. Separate tests cover Amp ledgers and message usage, plus
 Pi journal copies and project-scoped sessions. The order of floating-point
 additions can produce small differences in costs.
 
-Pi accepts store roots via `--pi-path` or `PI_AGENT_DIR`. It skips copies under
+Pi accepts store roots via `--pi-path` or `PI_AGENT_DIR`. When roots overlap,
+the first matching root owns each journal. Rust 20.1.4 can count the same
+path twice under different projects in that case. Pi skips copies under
 `subagent-artifacts` and keeps independent child sessions. Named `pi.stores`
 and cross-session replay via `parentSession` remain unsupported, so inherited
 history in forks can still inflate totals.
