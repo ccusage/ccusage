@@ -82,12 +82,34 @@ export async function secondaryPricing(
 	return providerRow?.exactOnly ? undefined : providerRow?.cost;
 }
 
-export async function contextTier(model: string) {
+function matchesRate(perToken: number | undefined, ratePerMillion: number): boolean {
+	return perToken != null && Math.abs(perToken - ratePerMillion / 1e6) < Number.EPSILON;
+}
+
+export async function contextTier(model: string, base?: LiteLLMModelPricing) {
 	const cost = await secondaryPricing(model);
-	const tier = cost?.tiers
+	if (cost == null) return undefined;
+	// A reseller can list the same model ID with a different tariff.
+	if (
+		base != null &&
+		(!matchesRate(base.input_cost_per_token, cost.input) ||
+			!matchesRate(base.output_cost_per_token, cost.output))
+	)
+		return undefined;
+	const tier = cost.tiers
 		?.filter(({ tier }) => tier.type === 'context' && tier.size > 0)
 		.sort((a, b) => a.tier.size - b.tier.size)[0];
 	if (tier == null) return undefined;
 	const bare = model.slice(model.lastIndexOf('/') + 1);
 	return { ...withCacheRates(bare, perMillion(tier)), threshold: tier.tier.size };
+}
+
+if (import.meta.vitest != null) {
+	it('uses a secondary context tier only when both base rates match', async () => {
+		const name = 'us.anthropic.claude-haiku-5-5';
+		const row = { input_cost_per_token: 0.11e-6, output_cost_per_token: 0.55e-6 };
+		expect((await contextTier(name, row))?.threshold).toBe(100_000);
+		expect(await contextTier(name, { ...row, input_cost_per_token: 0.1e-6 })).toBeUndefined();
+		expect(await contextTier(name, { ...row, output_cost_per_token: 0.5e-6 })).toBeUndefined();
+	});
 }

@@ -44,6 +44,7 @@ if (import.meta.vitest != null) {
 			['us.anthropic.claude-sonnet-4-5-20250929-v2:1', 290_000, 0.3465],
 			['us.anthropic.claude-haiku-5-5', 290_000, 0.0352],
 			['us-gov.anthropic.claude-haiku-5-5', 290_000, 0.00768],
+			['apac.anthropic.claude-haiku-5-5', 290_000, 0.00704],
 			['jp.anthropic.claude-haiku-5-5', 290_000, 0.0352],
 			['claude-sonnet-4-5-thinking', 290_000, 0.3465],
 			['claude-sonnet-4-5-20250929-high', 290_000, 0.3465],
@@ -60,6 +61,26 @@ if (import.meta.vitest != null) {
 					),
 				);
 				expect(cost).toBeCloseTo(expected, 10);
+			},
+		);
+
+		it.each([
+			['claude-sonnet-4-5', 200_000, 6e-6, 22.5e-6, 7.5e-6, 0.6e-6],
+			['claude-sonnet-4-5-20250929', 200_000, 6e-6, 22.5e-6, 7.5e-6, 0.6e-6],
+			['anthropic.claude-haiku-5-5', 100_000, 0.5e-6, 2.5e-6, 0.625e-6, 0.05e-6],
+			['us.anthropic.claude-haiku-5-5', 100_000, 0.55e-6, 2.75e-6, 0.6875e-6, 0.055e-6],
+		] as const)(
+			'exposes the same long-context prices used for %s',
+			async (model, threshold, input, output, create, read) => {
+				using fetcher = new PricingFetcher(true);
+				const row = await Result.unwrap(fetcher.getModelPricing(model));
+				expect(row?.long_context).toEqual({
+					threshold,
+					input_cost_per_token: input,
+					output_cost_per_token: output,
+					cache_creation_input_token_cost: create,
+					cache_read_input_token_cost: read,
+				});
 			},
 		);
 

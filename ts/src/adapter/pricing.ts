@@ -115,7 +115,7 @@ async function longContext(model: string, row: LiteLLMModelPricing, context: num
 			cache_read_input_token_cost: row.cache_read_input_token_cost_above_200k_tokens,
 		});
 	}
-	const tier = await contextTier(model);
+	const tier = await contextTier(model, model.includes('claude-') ? row : undefined);
 	return tier != null && context > tier.threshold ? tier : undefined;
 }
 

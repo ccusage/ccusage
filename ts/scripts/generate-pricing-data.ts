@@ -3,6 +3,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { claudeDefaults, defaults, listPrices } from './pricing-supplements.ts';
 import { contextTier } from '../src/internal/model-catalogue.ts';
+import { wholeRequestLongContextRates } from '../src/internal/pricing.ts';
 import { modelWithoutDate } from '../src/internal/speed.ts';
 import sources from '../../rust/crates/ccusage-pricing-snapshots/src/litellm-sources.json' with { type: 'json' };
 
@@ -151,7 +152,18 @@ async function main(): Promise<void> {
 	const codex = filterPricing(raw, isCodexModel);
 	for (const [model, row] of Object.entries({ ...claude, ...codex })) {
 		if (row.input_cost_per_token_above_200k_tokens != null) continue;
-		const tier = await contextTier(modelWithoutDate(model));
+		const rates = wholeRequestLongContextRates(model, row);
+		if (rates != null) {
+			row.long_context = {
+				threshold: rates.threshold,
+				input_cost_per_token: rates.input,
+				output_cost_per_token: rates.output,
+				cache_creation_input_token_cost: rates.cacheCreate,
+				cache_read_input_token_cost: rates.cacheRead,
+			};
+			continue;
+		}
+		const tier = await contextTier(modelWithoutDate(model), claude[model]);
 		if (tier != null) row.long_context = tier;
 	}
 	const outputs = {
