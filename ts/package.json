@@ -9,10 +9,10 @@
 		"ccusage-ts": "./dist/ccusage"
 	},
 	"scripts": {
-		"start": "bun src/main.ts",
+		"start": "bun src/index.ts",
 		"compile": "bun run scripts/compile.ts",
 		"bench": "bun run scripts/bench.ts",
-		"typecheck": "bun build --check src/main.ts"
+		"typecheck": "bun build --check --target=bun src/index.ts"
 	},
 	"dependencies": {
 		"@antfu/utils": "^9.2.1",

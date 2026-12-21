@@ -1,9 +1,36 @@
-import type { AdapterOptions, AgentUsageRow, ReportKind } from '../types.ts';
+import type {
+	AdapterOptions,
+	AgentModelBreakdown,
+	AgentUsageRow,
+	ReportKind,
+} from '../types.ts';
 import process from 'node:process';
 import { hasFileRecursive, isDirectorySyncSafe } from '@ccusage/internal/fs';
 import { normalizeDateFilter, toCompactDate } from '../shared.ts';
 import { loadDailyUsageData, loadMonthlyUsageData, loadSessionData } from './data-loader.ts';
 import { getClaudeProjectPaths } from './paths.ts';
+
+function toAgentModelBreakdowns(
+	breakdowns: Array<{
+		modelName: string;
+		inputTokens: number;
+		outputTokens: number;
+		cacheCreationTokens: number;
+		cacheCreation1hTokens: number;
+		cacheReadTokens: number;
+		cost: number;
+	}>,
+): AgentModelBreakdown[] {
+	return breakdowns.map((breakdown) => ({
+		modelName: breakdown.modelName,
+		inputTokens: breakdown.inputTokens,
+		outputTokens: breakdown.outputTokens,
+		cacheCreationTokens: breakdown.cacheCreationTokens,
+		cacheReadTokens: breakdown.cacheReadTokens,
+		cost: breakdown.cost,
+		cacheCreation1hTokens: breakdown.cacheCreation1hTokens,
+	}));
+}
 
 async function hasFiles(root: string, extension: `.${string}`): Promise<boolean> {
 	return hasFileRecursive(root, { extension });
@@ -42,8 +69,11 @@ export async function loadClaudeRows(
 			totalTokens:
 				row.inputTokens + row.outputTokens + row.cacheCreationTokens + row.cacheReadTokens,
 			totalCost: row.totalCost,
+			modelBreakdowns: toAgentModelBreakdowns(row.modelBreakdowns),
 			metadata: {
-				lastActivity: row.lastActivity,
+				lastActivity: row.lastActivityTimestamp ?? row.lastActivity,
+				firstActivity: row.firstActivity,
+				projectPath: row.projectPath,
 			},
 		}));
 	}
@@ -61,6 +91,7 @@ export async function loadClaudeRows(
 			totalTokens:
 				row.inputTokens + row.outputTokens + row.cacheCreationTokens + row.cacheReadTokens,
 			totalCost: row.totalCost,
+			modelBreakdowns: toAgentModelBreakdowns(row.modelBreakdowns),
 		}));
 	}
 
@@ -75,6 +106,7 @@ export async function loadClaudeRows(
 		cacheReadTokens: row.cacheReadTokens,
 		totalTokens: row.inputTokens + row.outputTokens + row.cacheCreationTokens + row.cacheReadTokens,
 		totalCost: row.totalCost,
+		modelBreakdowns: toAgentModelBreakdowns(row.modelBreakdowns),
 	}));
 }
 

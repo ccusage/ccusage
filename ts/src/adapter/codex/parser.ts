@@ -785,17 +785,11 @@ function longestParentSuffixPrefix(parent: RawUsage[], child: RawUsage[]): numbe
 	return matched;
 }
 
+const relevantLinePattern =
+	/token_count|turn_context|token_usage_record|compacted|thread_settings_applied|"usage"|"input_tokens"|"prompt_tokens"/;
+
 function isRelevantLine(line: string): boolean {
-	return (
-		line.includes('token_count') ||
-		line.includes('turn_context') ||
-		line.includes('token_usage_record') ||
-		line.includes('compacted') ||
-		line.includes('thread_settings_applied') ||
-		line.includes('"usage"') ||
-		line.includes('"input_tokens"') ||
-		line.includes('"prompt_tokens"')
-	);
+	return relevantLinePattern.test(line);
 }
 
 function firstDecodedUsage(candidates: UsageCandidate[]): UsageCandidate {

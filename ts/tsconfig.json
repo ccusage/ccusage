@@ -24,7 +24,6 @@
 		"verbatimModuleSyntax": true,
 		"erasableSyntaxOnly": true,
 		"skipLibCheck": true,
-		"baseUrl": ".",
 		"paths": {
 			"@ccusage/internal/*": [
 				"./src/internal/*"

@@ -7,8 +7,11 @@ const TS_DIR = path.resolve(import.meta.dir, '..');
 const DEFAULT_TS_BINARY = path.join(TS_DIR, 'dist', 'ccusage');
 // The real Rust 20.1.4 binary. Never use /etc/profiles-per-user/ccusage; that
 // wrapper overrides CLAUDE_CONFIG_DIR to iCloud and is not a clean baseline.
-const REAL_RUST_BINARY = '/nix/store/q5l6pz1m3sqq7gjxgky667i1krgny57l-ccusage-20.1.4/bin/ccusage';
-const EMPTY_HOME = '/tmp/ccusage-empty-home2';
+const REAL_RUST_BINARY =
+	process.env.CCUSAGE_BENCH_RUST_BIN ??
+	'/nix/store/q5l6pz1m3sqq7gjxgky667i1krgny57l-ccusage-20.1.4/bin/ccusage';
+const EMPTY_HOME = process.env.CCUSAGE_BENCH_HOME ?? '/tmp/ccusage-empty-home2';
+const FIXTURE_ROOT = process.env.CCUSAGE_BENCH_FIXTURE_ROOT ?? '/tmp/ccusage-fixtures';
 
 type Fixture = {
 	name: string;
@@ -50,23 +53,63 @@ type ResultGroup = {
 const KNOWN_FIXTURES: Record<string, Fixture> = {
 	small: {
 		name: 'small',
-		dir: '/tmp/ccusage-fixtures/small',
-		env: { CLAUDE_CONFIG_DIR: '/tmp/ccusage-fixtures/small' },
+		dir: path.join(FIXTURE_ROOT, 'small'),
+		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'small') },
 	},
 	'many-smoke': {
 		name: 'many-smoke',
-		dir: '/tmp/ccusage-fixtures/many-smoke',
-		env: { CLAUDE_CONFIG_DIR: '/tmp/ccusage-fixtures/many-smoke' },
+		dir: path.join(FIXTURE_ROOT, 'many-smoke'),
+		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'many-smoke') },
 	},
 	'claude-tiny': {
 		name: 'claude-tiny',
-		dir: '/tmp/ccusage-fixtures/claude-tiny',
-		env: { CLAUDE_CONFIG_DIR: '/tmp/ccusage-fixtures/claude-tiny' },
+		dir: path.join(FIXTURE_ROOT, 'claude-tiny'),
+		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'claude-tiny') },
 	},
 	'codex-small': {
 		name: 'codex-small',
-		dir: '/tmp/ccusage-fixtures/codex-small',
-		env: { CODEX_HOME: '/tmp/ccusage-fixtures/codex-small' },
+		dir: path.join(FIXTURE_ROOT, 'codex-small'),
+		env: { CODEX_HOME: path.join(FIXTURE_ROOT, 'codex-small') },
+	},
+	'large-all': {
+		name: 'large-all',
+		dir: path.join(FIXTURE_ROOT, 'large-claude'),
+		env: {
+			CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'large-claude'),
+			CODEX_HOME: path.join(FIXTURE_ROOT, 'large-codex'),
+			GROK_HOME: path.join(FIXTURE_ROOT, 'large-grok'),
+			OPENCODE_DATA_DIR: path.join(FIXTURE_ROOT, 'opencode'),
+		},
+	},
+	'large-claude': {
+		name: 'large-claude',
+		dir: path.join(FIXTURE_ROOT, 'large-claude'),
+		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'large-claude') },
+	},
+	'large-codex': {
+		name: 'large-codex',
+		dir: path.join(FIXTURE_ROOT, 'large-codex'),
+		env: { CODEX_HOME: path.join(FIXTURE_ROOT, 'large-codex') },
+	},
+	'large-grok': {
+		name: 'large-grok',
+		dir: path.join(FIXTURE_ROOT, 'large-grok'),
+		env: { GROK_HOME: path.join(FIXTURE_ROOT, 'large-grok') },
+	},
+	opencode: {
+		name: 'opencode',
+		dir: path.join(FIXTURE_ROOT, 'opencode'),
+		env: { OPENCODE_DATA_DIR: path.join(FIXTURE_ROOT, 'opencode') },
+	},
+	'many-files': {
+		name: 'many-files',
+		dir: path.join(FIXTURE_ROOT, 'many-files'),
+		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'many-files') },
+	},
+	proxy: {
+		name: 'proxy',
+		dir: path.join(FIXTURE_ROOT, 'proxy'),
+		env: { CLAUDE_CONFIG_DIR: path.join(FIXTURE_ROOT, 'proxy') },
 	},
 };
 
@@ -156,17 +199,35 @@ function resolveFixture(spec: string): Fixture {
 		}
 		return known;
 	}
-	const separator = spec.indexOf('=');
-	const name = separator === -1 ? path.basename(spec) : spec.slice(0, separator);
-	const dir = separator === -1 ? spec : spec.slice(separator + 1);
+	const [nameAndDir, ...envParts] = spec.split('|');
+	const separator = nameAndDir!.indexOf('=');
+	const name = separator === -1 ? path.basename(nameAndDir!) : nameAndDir!.slice(0, separator);
+	const dir = separator === -1 ? nameAndDir! : nameAndDir!.slice(separator + 1);
 	if (name === '' || dir === '') {
 		throw new Error(`Invalid --fixture value: ${spec}`);
 	}
 	if (!existsSync(dir)) {
 		throw new Error(`Fixture directory does not exist: ${dir}`);
 	}
-	const envKey = /codex/i.test(name) ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR';
-	return { name, dir, env: { [envKey]: path.resolve(dir) } };
+	if (envParts.length > 0) {
+		const env: Record<string, string> = {};
+		for (const part of envParts) {
+			const envSeparator = part.indexOf('=');
+			if (envSeparator <= 0) {
+				throw new Error(`Invalid fixture env entry: ${part}`);
+			}
+			env[part.slice(0, envSeparator)] = part.slice(envSeparator + 1);
+		}
+		return { name, dir: path.resolve(dir), env };
+	}
+	const envKey = /codex/i.test(name)
+		? 'CODEX_HOME'
+		: /grok/i.test(name)
+			? 'GROK_HOME'
+			: /opencode/i.test(name)
+				? 'OPENCODE_DATA_DIR'
+				: 'CLAUDE_CONFIG_DIR';
+	return { name, dir: path.resolve(dir), env: { [envKey]: path.resolve(dir) } };
 }
 
 function parseArgs(argv: string[]): Options {

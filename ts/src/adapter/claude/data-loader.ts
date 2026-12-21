@@ -1297,7 +1297,9 @@ export type SessionUsage = {
 	cacheCreationTokens: number;
 	cacheReadTokens: number;
 	totalCost: number;
+	firstActivity?: string;
 	lastActivity: ActivityDate;
+	lastActivityTimestamp?: string;
 	versions: Version[];
 	modelsUsed: ModelName[];
 	modelBreakdowns: ModelBreakdown[];
@@ -2801,7 +2803,7 @@ async function collectWithUsageWorkers<TItem, TResult>(
 	for (const chunk of chunks) {
 		workerResults.push(
 			new Promise<Array<{ index: number; result: TResult }>>((resolve, reject) => {
-				const worker = new Worker(new URL(import.meta.url), {
+				const worker = new Worker(new URL('./worker.ts', import.meta.url), {
 					workerData: {
 						kind: 'ccusage:usage-worker',
 						task,
@@ -3221,6 +3223,7 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 	const groupedBySessions = new Map<
 		string,
 		{
+			earliestEntry: SessionDataEntry;
 			latestEntry: SessionDataEntry;
 			summary: UsageSummaryAccumulator;
 			versions: Set<string>;
@@ -3231,13 +3234,19 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 		let group = groupedBySessions.get(entry.sessionKey);
 		if (group == null) {
 			group = {
+				earliestEntry: entry,
 				latestEntry: entry,
 				summary: createUsageSummaryAccumulator(),
 				versions: new Set<string>(),
 			};
 			groupedBySessions.set(entry.sessionKey, group);
-		} else if (entry.timestamp > group.latestEntry.timestamp) {
-			group.latestEntry = entry;
+		} else {
+			if (entry.timestamp > group.latestEntry.timestamp) {
+				group.latestEntry = entry;
+			}
+			if (entry.timestamp < group.earliestEntry.timestamp) {
+				group.earliestEntry = entry;
+			}
 		}
 
 		if (entry.version != null) {
@@ -3251,6 +3260,8 @@ export async function loadSessionData(options?: LoadOptions): Promise<SessionUsa
 		projectPath: group.latestEntry.projectPath as ProjectPath,
 		...finalizeUsageSummary(group.summary),
 		lastActivity: formatUsageDate(group.latestEntry.timestamp) as ActivityDate,
+		lastActivityTimestamp: group.latestEntry.timestamp,
+		firstActivity: group.earliestEntry.timestamp,
 		versions: Array.from(group.versions).sort() as Version[],
 	}));
 

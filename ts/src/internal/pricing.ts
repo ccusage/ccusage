@@ -56,6 +56,7 @@ export const liteLLMModelPricingSchema = v.object({
 	input_cost_per_token: v.optional(v.number()),
 	output_cost_per_token: v.optional(v.number()),
 	cache_creation_input_token_cost: v.optional(v.number()),
+	cache_creation_input_token_cost_above_1hr: v.optional(v.number()),
 	cache_read_input_token_cost: v.optional(v.number()),
 	max_tokens: v.optional(v.number()),
 	max_input_tokens: v.optional(v.number()),
@@ -64,6 +65,7 @@ export const liteLLMModelPricingSchema = v.object({
 	input_cost_per_token_above_200k_tokens: v.optional(v.number()),
 	output_cost_per_token_above_200k_tokens: v.optional(v.number()),
 	cache_creation_input_token_cost_above_200k_tokens: v.optional(v.number()),
+	cache_creation_input_token_cost_above_1hr_above_200k_tokens: v.optional(v.number()),
 	cache_read_input_token_cost_above_200k_tokens: v.optional(v.number()),
 	// Gemini: Tiered pricing (128k threshold) - NOT implemented in calculations
 	input_cost_per_token_above_128k_tokens: v.optional(v.number()),
@@ -318,6 +320,7 @@ export class LiteLLMPricingFetcher implements Disposable {
 			output_tokens: number;
 			cache_creation_input_tokens?: number;
 			cache_read_input_tokens?: number;
+			cache_creation_1h_tokens?: number;
 		},
 		pricing: LiteLLMModelPricing,
 	): number {
@@ -333,11 +336,27 @@ export class LiteLLMPricingFetcher implements Disposable {
 			pricing.output_cost_per_token_above_200k_tokens,
 		);
 
-		const cacheCreationCost = calculateTieredCost(
-			tokens.cache_creation_input_tokens,
-			pricing.cache_creation_input_token_cost,
-			pricing.cache_creation_input_token_cost_above_200k_tokens,
+		const cacheCreationTokens = tokens.cache_creation_input_tokens ?? 0;
+		const cacheCreation1hTokens = Math.min(
+			tokens.cache_creation_1h_tokens ?? 0,
+			cacheCreationTokens,
 		);
+		const cacheCreation5mTokens = cacheCreationTokens - cacheCreation1hTokens;
+		const cacheCreationCost =
+			calculateTieredCost(
+				cacheCreation5mTokens,
+				pricing.cache_creation_input_token_cost,
+				pricing.cache_creation_input_token_cost_above_200k_tokens,
+			) +
+			(cacheCreation1hTokens > 0
+				? calculateTieredCost(
+						cacheCreation1hTokens,
+						pricing.cache_creation_input_token_cost_above_1hr ??
+							pricing.cache_creation_input_token_cost,
+						pricing.cache_creation_input_token_cost_above_1hr_above_200k_tokens ??
+							pricing.cache_creation_input_token_cost_above_200k_tokens,
+					)
+				: 0);
 
 		const cacheReadCost = calculateTieredCost(
 			tokens.cache_read_input_tokens,
@@ -354,6 +373,7 @@ export class LiteLLMPricingFetcher implements Disposable {
 			output_tokens: number;
 			cache_creation_input_tokens?: number;
 			cache_read_input_tokens?: number;
+			cache_creation_1h_tokens?: number;
 		},
 		modelName?: string,
 		options?: { speed?: 'standard' | 'fast' },
