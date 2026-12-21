@@ -117,13 +117,13 @@
     "litellm": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-5rQd0gNYkrA2+QFSQ4jJI1FJRpgIsv+ALt5cZBlzWYA=",
+        "narHash": "sha256-wUKsSxJi5p4/XRPYUdri8J2lN0nx2wrwc8zKqlrS8QE=",
         "type": "file",
-        "url": "https://raw.githubusercontent.com/BerriAI/litellm/43efc4b0dcdf1f540ff18194cbd51a78ea1def98/model_prices_and_context_window.json"
+        "url": "https://raw.githubusercontent.com/BerriAI/litellm/a63fcb231ed8703fc93d0ca258fd6a6945ac7195/model_prices_and_context_window.json"
       },
       "original": {
         "type": "file",
-        "url": "https://raw.githubusercontent.com/BerriAI/litellm/43efc4b0dcdf1f540ff18194cbd51a78ea1def98/model_prices_and_context_window.json"
+        "url": "https://raw.githubusercontent.com/BerriAI/litellm/a63fcb231ed8703fc93d0ca258fd6a6945ac7195/model_prices_and_context_window.json"
       }
     },
     "models-dev": {
