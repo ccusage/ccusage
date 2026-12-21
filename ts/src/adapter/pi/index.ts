@@ -3,13 +3,17 @@ import type { PiUsageEntry } from './schema.ts';
 import type { AdapterContext, AdapterOptions, AgentUsageRow, ReportKind } from '../types.ts';
 import { hasFileRecursive } from '@ccusage/internal/fs';
 import { createFixture } from 'fs-fixture';
+import { getTotalTokens } from '../../token-utils.ts';
 import { createMultiProviderPricingContext } from '../pricing.ts';
 import { defineAgentLogLoader } from '../shared.ts';
 import { loadPiUsageEntries } from './parser.ts';
-import { getPiAgentPaths } from './paths.ts';
+import { PI_SUBAGENT_ARTIFACTS_DIRECTORY, getPiAgentPaths } from './paths.ts';
 
 async function hasFiles(root: string, extension: `.${string}`): Promise<boolean> {
-	return hasFileRecursive(root, { extension });
+	return hasFileRecursive(root, {
+		extension,
+		excludeDirectory: PI_SUBAGENT_ARTIFACTS_DIRECTORY,
+	});
 }
 
 export async function detectPi(piPath?: string): Promise<boolean> {
@@ -19,12 +23,26 @@ export async function detectPi(piPath?: string): Promise<boolean> {
 	return results.some(Boolean);
 }
 
-async function calculatePiCost(
+function storedPiCost(entry: PiUsageEntry, mode: AdapterOptions['mode']) {
+	return (mode ?? 'auto') === 'auto' && entry.cost != null && entry.cost >= 0
+		? entry.cost
+		: undefined;
+}
+
+function piCost(
 	entry: PiUsageEntry,
 	pricing: MultiProviderPricing,
-): Promise<number | undefined> {
+	mode: AdapterOptions['mode'],
+): number | undefined | Promise<number | undefined> {
+	if (mode === 'display') return entry.cost ?? 0;
+	const stored = storedPiCost(entry, mode);
+	if (stored != null) return stored;
+	if (getTotalTokens(entry) === 0) return 0;
+	if (entry.model == null) {
+		return undefined;
+	}
 	return pricing.cost(
-		entry.model ?? 'unknown',
+		entry.model,
 		{
 			input_tokens: entry.inputTokens,
 			output_tokens: entry.outputTokens,
@@ -35,21 +53,30 @@ async function calculatePiCost(
 	);
 }
 
+function isReportablePiEntry(entry: PiUsageEntry, mode: AdapterOptions['mode']): boolean {
+	if (entry.tokenTotal > 0) {
+		return true;
+	}
+	return (mode ?? 'auto') !== 'calculate' && entry.cost != null && entry.cost > 0;
+}
+
 const loadPiRowsFromLogs = defineAgentLogLoader<PiUsageEntry, MultiProviderPricing>({
 	prepare: createMultiProviderPricingContext,
 	disposePrepared: (pricing) => pricing.dispose(),
 	agent: 'pi',
-	loadEntries: async (options: AdapterOptions) => loadPiUsageEntries(options.piPath),
+	loadEntries: async (options, _context, pricing) => {
+		const entries = await loadPiUsageEntries(options.piPath, (entry) =>
+			piCost(entry, pricing, options.mode),
+		);
+		return entries.filter((entry) => isReportablePiEntry(entry, options.mode));
+	},
 	getTimestamp: (entry) => entry.timestamp,
 	getSessionId: (entry) => entry.sessionId,
-	getModels: (entry) => [entry.model == null ? 'unknown' : `[pi] ${entry.model}`],
+	getSessionKey: (entry) => `${entry.project}\0${entry.sessionId}`,
+	getModels: (entry) => (entry.model == null ? [] : [`[pi] ${entry.model}`]),
 	getUsage: async (entry, pricing, { mode = 'auto' }) => {
-		const storedCost =
-			mode === 'auto' && entry.cost != null && entry.cost >= 0 ? entry.cost : undefined;
-		const cost =
-			mode === 'display'
-				? (entry.cost ?? 0)
-				: (storedCost ?? (await calculatePiCost(entry, pricing)));
+		const price = piCost(entry, pricing, mode);
+		const cost = typeof price === 'number' ? price : await price;
 		return {
 			inputTokens: entry.inputTokens,
 			outputTokens: entry.outputTokens,
@@ -57,23 +84,17 @@ const loadPiRowsFromLogs = defineAgentLogLoader<PiUsageEntry, MultiProviderPrici
 			cacheReadTokens: entry.cacheReadTokens,
 			totalTokens: entry.tokenTotal,
 			totalCost: cost ?? 0,
-			missingPricing: cost == null,
-			storedCost,
+			missingPricing: cost == null && entry.model != null,
+			storedCost: storedPiCost(entry, mode),
 		};
 	},
 	getMetadata: (entries, kind) => {
-		if (kind !== 'session') {
+		if (kind !== 'session' || entries.length === 0) {
 			return undefined;
 		}
-		let firstActivity = entries[0]!.timestamp;
-		let lastActivity = firstActivity;
-		for (const { timestamp } of entries) {
-			if (timestamp < firstActivity) firstActivity = timestamp;
-			if (timestamp > lastActivity) lastActivity = timestamp;
-		}
 		return {
-			firstActivity,
-			lastActivity,
+			firstActivity: new Date(entries[0]!.timestampMs).toISOString(),
+			lastActivity: new Date(entries[entries.length - 1]!.timestampMs).toISOString(),
 			projectPath: entries[0]?.project,
 		};
 	},

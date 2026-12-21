@@ -6,6 +6,7 @@ import { USER_HOME_DIR } from '../../consts.ts';
 import { getExistingDirectories, normalizePathList } from '../path-list.ts';
 
 export const PI_AGENT_DIR_ENV = 'PI_AGENT_DIR';
+export const PI_SUBAGENT_ARTIFACTS_DIRECTORY = 'subagent-artifacts';
 const PI_AGENT_SESSIONS_DIR_NAME = 'sessions';
 const DEFAULT_PI_AGENT_PATH = path.join('.pi', 'agent');
 

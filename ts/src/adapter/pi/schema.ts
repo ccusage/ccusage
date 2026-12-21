@@ -1,57 +1,109 @@
 import path from 'node:path';
-import { regex } from 'arkregex';
-import * as v from 'valibot';
-import { isoTimestampSchema } from '../../types.ts';
+import { isRecord, nonEmptyString } from '@ccusage/internal/json-values';
+import { parseTsTimestamp } from '@ccusage/internal/timestamp';
 
-const pathSeparatorRegex = regex('[/\\\\]', 'g');
+export type PiUsageCarrier =
+	| 'assistant'
+	| 'toolResult'
+	| 'compaction'
+	| 'branch_summary'
+	| 'usage'
+	| 'model_usage';
 
-const piAgentUsageSchema = v.object({
-	input: v.number(),
-	output: v.number(),
-	cacheRead: v.optional(v.number()),
-	cacheWrite: v.optional(v.number()),
-	totalTokens: v.optional(v.number()),
-	cost: v.optional(
-		v.object({
-			total: v.optional(v.number()),
-		}),
-	),
-});
-
-export const piAgentMessageSchema = v.object({
-	type: v.optional(v.string()),
-	timestamp: isoTimestampSchema,
-	message: v.object({
-		role: v.optional(v.string()),
-		model: v.optional(v.string()),
-		usage: v.optional(piAgentUsageSchema),
-	}),
-});
-
-export type PiAgentMessage = v.InferOutput<typeof piAgentMessageSchema>;
-
-export type PiUsageEntry = {
+export type PiParsedRecord = {
 	timestamp: string;
+	timestampMs: number;
 	model: string | undefined;
 	inputTokens: number;
 	outputTokens: number;
 	cacheCreationTokens: number;
 	cacheReadTokens: number;
 	cost: number | undefined;
-	project: string;
-	sessionId: string;
 	tokenTotal: number;
+	carrier: PiUsageCarrier;
+	entryId: string | undefined;
 };
 
-export function isPiAgentUsageEntry(data: PiAgentMessage): boolean {
-	const isMessage = data.type == null || data.type === 'message';
-	return (
-		isMessage &&
-		data.message.role === 'assistant' &&
-		data.message.usage != null &&
-		typeof data.message.usage.input === 'number' &&
-		typeof data.message.usage.output === 'number'
-	);
+export type PiUsageEntry = PiParsedRecord & {
+	project: string;
+	sessionId: string;
+};
+
+function tokenCount(value: unknown): number {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function costTotal(value: unknown): number | undefined {
+	if (!isRecord(value)) {
+		return undefined;
+	}
+	const total = value.total;
+	return typeof total === 'number' && Number.isFinite(total) ? total : undefined;
+}
+
+function usageCarrier(
+	type: string | undefined,
+	role: string | undefined,
+): PiUsageCarrier | undefined {
+	if (type == null || type === 'message') {
+		return role === 'assistant' || role === 'toolResult' ? role : undefined;
+	}
+	switch (type) {
+		case 'usage':
+		case 'model_usage':
+		case 'compaction':
+		case 'branch_summary':
+			return type;
+		default:
+			return undefined;
+	}
+}
+
+export function parsePiAgentRecord(value: unknown): PiParsedRecord | null {
+	if (!isRecord(value)) {
+		return null;
+	}
+	const rawMessage = value.message;
+	if (rawMessage != null && !isRecord(rawMessage)) {
+		return null;
+	}
+	const type = nonEmptyString(value.type);
+	const role = rawMessage != null ? nonEmptyString(rawMessage.role) : undefined;
+	const carrier = usageCarrier(type, role);
+	if (carrier == null) {
+		return null;
+	}
+
+	const source = carrier === 'assistant' || carrier === 'toolResult' ? rawMessage : value;
+	if (source == null || !isRecord(source.usage)) return null;
+	const rawUsage = source.usage;
+
+	const timestamp = nonEmptyString(value.timestamp);
+	if (timestamp == null) return null;
+	const timestampMs = parseTsTimestamp(timestamp);
+	if (timestampMs == null) {
+		return null;
+	}
+
+	const inputTokens = tokenCount(rawUsage.input);
+	const outputTokens = tokenCount(rawUsage.output);
+	const cacheCreationTokens = tokenCount(rawUsage.cacheWrite);
+	const cacheReadTokens = tokenCount(rawUsage.cacheRead);
+	const totalTokens = tokenCount(rawUsage.totalTokens);
+	const summedTokens = inputTokens + outputTokens + cacheCreationTokens + cacheReadTokens;
+	return {
+		timestamp,
+		timestampMs,
+		model: nonEmptyString(source.model),
+		inputTokens,
+		outputTokens,
+		cacheCreationTokens,
+		cacheReadTokens,
+		cost: costTotal(rawUsage.cost),
+		tokenTotal: Math.max(summedTokens, totalTokens),
+		carrier,
+		entryId: nonEmptyString(value.id),
+	};
 }
 
 export function extractPiAgentSessionId(filePath: string): string {
@@ -60,42 +112,17 @@ export function extractPiAgentSessionId(filePath: string): string {
 	return index === -1 ? filename : filename.slice(index + 1);
 }
 
-export function extractPiAgentProject(filePath: string): string {
-	const normalizedPath = filePath.replace(pathSeparatorRegex, path.sep);
-	const segments = normalizedPath.split(path.sep);
-	const sessionsIndex = segments.findIndex((segment) => segment === 'sessions');
-	if (sessionsIndex === -1 || sessionsIndex + 1 >= segments.length) {
+export function extractPiAgentProject(filePath: string, storeRoot: string): string {
+	const relative = path.relative(storeRoot, path.dirname(filePath));
+	if (
+		relative === '' ||
+		relative === '.' ||
+		relative === '..' ||
+		relative.startsWith(`..${path.sep}`) ||
+		path.isAbsolute(relative)
+	) {
 		return 'unknown';
 	}
-	return segments[sessionsIndex + 1] ?? 'unknown';
-}
-
-export function transformPiAgentUsage(data: PiAgentMessage): {
-	model: string | undefined;
-	inputTokens: number;
-	outputTokens: number;
-	cacheCreationTokens: number;
-	cacheReadTokens: number;
-	cost: number | undefined;
-	tokenTotal: number;
-} | null {
-	if (!isPiAgentUsageEntry(data)) {
-		return null;
-	}
-
-	const usage = data.message.usage!;
-	const cacheCreationTokens = usage.cacheWrite ?? 0;
-	const cacheReadTokens = usage.cacheRead ?? 0;
-	const tokenTotal =
-		usage.totalTokens ?? usage.input + usage.output + cacheReadTokens + cacheCreationTokens;
-
-	return {
-		model: data.message.model,
-		inputTokens: usage.input,
-		outputTokens: usage.output,
-		cacheCreationTokens,
-		cacheReadTokens,
-		cost: usage.cost?.total,
-		tokenTotal,
-	};
+	const separatorIndex = relative.indexOf(path.sep);
+	return separatorIndex === -1 ? relative : relative.slice(0, separatorIndex);
 }

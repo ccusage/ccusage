@@ -3,6 +3,7 @@ import type { PiUsageEntry } from './schema.ts';
 import process from 'node:process';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { collectFilesRecursive } from '@ccusage/internal/fs';
+import { compareStrings } from '@ccusage/internal/sort';
 import { processJSONLValues } from '@ccusage/internal/jsonl-blocks';
 import {
 	collectIndexedFileWorkerResults,
@@ -12,24 +13,29 @@ import {
 } from '@ccusage/internal/workers';
 import { Result } from '@praha/byethrow';
 import { createFixture } from 'fs-fixture';
-import * as v from 'valibot';
-import { getPiAgentPaths } from './paths.ts';
-import {
-	extractPiAgentProject,
-	extractPiAgentSessionId,
-	piAgentMessageSchema,
-	transformPiAgentUsage,
-} from './schema.ts';
+import { getTotalTokens } from '../../token-utils.ts';
+import { PI_SUBAGENT_ARTIFACTS_DIRECTORY, getPiAgentPaths } from './paths.ts';
+import { extractPiAgentProject, extractPiAgentSessionId, parsePiAgentRecord } from './schema.ts';
 
-type PiWorkerData = IndexedWorkerData<'ccusage:pi-usage-worker', string>;
+type PiFileItem = {
+	filePath: string;
+	storeRoot: string;
+};
+
+type PiWorkerData = IndexedWorkerData<'ccusage:pi-usage-worker', PiFileItem>;
 
 type PiWorkerResponse = IndexedWorkerResultsMessage<PiUsageEntry[]>;
 
-async function globPiAgentFiles(paths: string[]): Promise<string[]> {
-	const allFiles: string[] = [];
-	for (const basePath of paths) {
-		const files = await collectFilesRecursive(basePath, { extension: '.jsonl' });
-		allFiles.push(...files);
+async function globPiAgentFiles(paths: string[]): Promise<PiFileItem[]> {
+	const allFiles: PiFileItem[] = [];
+	for (const storeRoot of paths) {
+		const files = await collectFilesRecursive(storeRoot, {
+			extension: '.jsonl',
+			excludeDirectory: PI_SUBAGENT_ARTIFACTS_DIRECTORY,
+		});
+		for (const filePath of files) {
+			allFiles.push({ filePath, storeRoot });
+		}
 	}
 	return allFiles;
 }
@@ -44,28 +50,22 @@ function getJSONLWorkerThreadCount(fileCount: number): number {
 	});
 }
 
-async function parsePiAgentFile(file: string): Promise<PiUsageEntry[]> {
-	const project = extractPiAgentProject(file);
-	const sessionId = extractPiAgentSessionId(file);
+async function parsePiAgentFile({ filePath, storeRoot }: PiFileItem): Promise<PiUsageEntry[]> {
+	const project = extractPiAgentProject(filePath, storeRoot);
+	const sessionId = extractPiAgentSessionId(filePath);
 	const entries: PiUsageEntry[] = [];
 	const result = await Result.try({
 		try: async () =>
-			processJSONLValues(file, '"usage"', (value) => {
-				const messageResult = v.safeParse(piAgentMessageSchema, value);
-				if (!messageResult.success) {
-					return;
-				}
-
-				const usage = transformPiAgentUsage(messageResult.output);
-				if (usage == null) {
+			processJSONLValues(filePath, '"usage"', (value) => {
+				const parsed = parsePiAgentRecord(value);
+				if (parsed == null) {
 					return;
 				}
 
 				entries.push({
-					timestamp: messageResult.output.timestamp,
+					...parsed,
 					project,
 					sessionId,
-					...usage,
 				});
 			}),
 		catch: (error) => error,
@@ -73,11 +73,13 @@ async function parsePiAgentFile(file: string): Promise<PiUsageEntry[]> {
 	return Result.isFailure(result) ? [] : entries;
 }
 
-async function collectWithPiWorkers(files: string[]): Promise<PiUsageEntry[][] | null> {
+async function collectWithPiWorkers(files: PiFileItem[]): Promise<PiUsageEntry[][] | null> {
 	const workerCount = getJSONLWorkerThreadCount(files.length);
-	return collectIndexedFileWorkerResults<string, PiUsageEntry[], PiWorkerData>({
+	return collectIndexedFileWorkerResults<PiFileItem, PiUsageEntry[], PiWorkerData>({
 		items: files,
 		workerCount,
+		minBytesPerWorker:
+			process.env.CCUSAGE_JSONL_WORKER_THREADS == null ? 2 * 1024 * 1024 : undefined,
 		errorMessage: 'pi-agent usage worker exited with code {code}',
 		createWorkerData: (items) =>
 			({
@@ -89,7 +91,99 @@ async function collectWithPiWorkers(files: string[]): Promise<PiUsageEntry[][] |
 	});
 }
 
-export async function loadPiUsageEntries(piPath?: string): Promise<PiUsageEntry[]> {
+type JournalRecord = { entry: PiUsageEntry; file: number };
+type CostForIdentity = (entry: PiUsageEntry) => number | undefined | Promise<number | undefined>;
+
+function compareCalls({ entry: a }: JournalRecord, { entry: b }: JournalRecord): number {
+	return (
+		a.timestampMs - b.timestampMs ||
+		compareStrings(a.project, b.project) ||
+		compareStrings(a.sessionId, b.sessionId) ||
+		compareStrings(a.timestamp, b.timestamp) ||
+		compareStrings(a.model ?? '', b.model ?? '')
+	);
+}
+
+async function dedupePiEntries(
+	files: PiUsageEntry[][],
+	costOf: CostForIdentity,
+): Promise<PiUsageEntry[]> {
+	const records: JournalRecord[] = [];
+	for (const [file, entries] of files.entries()) {
+		for (const entry of entries) records.push({ entry, file });
+	}
+	records.sort(compareCalls);
+	const result: PiUsageEntry[] = [];
+	for (let start = 0; start < records.length;) {
+		const first = records[start]!;
+		let end = start + 1;
+		while (end < records.length && compareCalls(first, records[end]!) === 0) end++;
+		if (end === start + 1) {
+			result.push(first.entry);
+		} else {
+			await appendDistinctCalls(result, records.slice(start, end), costOf);
+		}
+		start = end;
+	}
+	return result;
+}
+
+async function appendDistinctCalls(
+	result: PiUsageEntry[],
+	calls: JournalRecord[],
+	costOf: CostForIdentity,
+): Promise<void> {
+	const groups = new Map<string, { ids: Set<string>; files: Map<number, Set<string>> }>();
+	const keys: string[] = [];
+	for (const { entry, file } of calls) {
+		// A partial copy can include output in the reported total alone. Only
+		// compare that remainder as output when the billed cost also matches.
+		const output = entry.outputTokens || entry.tokenTotal - getTotalTokens(entry);
+		const key = JSON.stringify([
+			entry.carrier,
+			entry.inputTokens,
+			output,
+			entry.cacheCreationTokens,
+			entry.cacheReadTokens,
+			entry.tokenTotal,
+			(await costOf(entry)) ?? 0,
+		]);
+		if (entry.entryId != null) {
+			let group = groups.get(key);
+			if (group == null) {
+				group = { ids: new Set(), files: new Map() };
+				groups.set(key, group);
+			}
+			let own = group.files.get(file);
+			if (own == null) {
+				own = new Set();
+				group.files.set(file, own);
+			}
+			own.add(entry.entryId);
+			group.ids.add(entry.entryId);
+		}
+		keys.push(key);
+	}
+	const seen = new Set<string>();
+	for (const [index, { entry, file }] of calls.entries()) {
+		const key = keys[index]!;
+		if (entry.entryId == null) {
+			// A migrated journal adds IDs. A legacy call can be a copy only if another
+			// file has a matching ID absent from this one.
+			const group = groups.get(key);
+			if (group != null && group.files.get(file)?.size !== group.ids.size) continue;
+		}
+		const identity = entry.entryId == null ? key : `${key}\0${entry.entryId}`;
+		if (seen.has(identity)) continue;
+		seen.add(identity);
+		result.push(entry);
+	}
+}
+
+export async function loadPiUsageEntries(
+	piPath?: string,
+	costOf: CostForIdentity = (entry) => entry.cost,
+): Promise<PiUsageEntry[]> {
 	const piPaths = getPiAgentPaths(piPath);
 	if (piPaths.length === 0) {
 		return [];
@@ -100,36 +194,10 @@ export async function loadPiUsageEntries(piPath?: string): Promise<PiUsageEntry[
 		return [];
 	}
 
-	const processedHashes = new Set<string>();
-	const entries: PiUsageEntry[] = [];
 	const fileResults =
 		(await collectWithPiWorkers(files)) ??
 		(await mapWithConcurrency(files, getDefaultWorkerThreadCount(files.length), parsePiAgentFile));
-
-	for (const fileEntries of fileResults) {
-		for (const entry of fileEntries) {
-			const hash = [
-				'pi',
-				entry.project,
-				entry.sessionId,
-				entry.timestamp,
-				entry.model,
-				entry.inputTokens,
-				entry.outputTokens,
-				entry.cacheCreationTokens,
-				entry.cacheReadTokens,
-				entry.cost,
-				entry.tokenTotal,
-			].join(':');
-			if (processedHashes.has(hash)) {
-				continue;
-			}
-			processedHashes.add(hash);
-			entries.push(entry);
-		}
-	}
-
-	return entries;
+	return dedupePiEntries(fileResults, costOf);
 }
 
 async function runPiUsageWorker(data: PiWorkerData): Promise<void> {
@@ -200,6 +268,7 @@ if (import.meta.vitest != null) {
 			await expect(loadPiUsageEntries(fixture.getPath('sessions'))).resolves.toEqual([
 				{
 					timestamp: '2026-04-22T01:02:04.000Z',
+					timestampMs: Date.parse('2026-04-22T01:02:04.000Z'),
 					model: 'gpt-5.4',
 					inputTokens: 100,
 					outputTokens: 50,
@@ -209,6 +278,8 @@ if (import.meta.vitest != null) {
 					project: 'project',
 					sessionId: 'session-id',
 					tokenTotal: 180,
+					carrier: 'assistant',
+					entryId: undefined,
 				},
 			]);
 		});

@@ -7,6 +7,7 @@ import { compareStrings } from './sort.ts';
 
 export type CollectFilesOptions = {
 	extension?: `.${string}` | readonly `.${string}`[];
+	excludeDirectory?: string;
 };
 
 function matchesExtension(name: string, extension: CollectFilesOptions['extension']): boolean {
@@ -88,40 +89,41 @@ export async function readBufferedBytesFile(
 	return stats.size <= options.maxBufferedBytes ? readFile(filePath) : null;
 }
 
+function isExcludedRoot(root: string, { excludeDirectory }: CollectFilesOptions): boolean {
+	return excludeDirectory != null && path.resolve(root).split(path.sep).includes(excludeDirectory);
+}
+
+async function readDirectory(directory: string) {
+	try {
+		return await readdir(directory, { withFileTypes: true });
+	} catch (error) {
+		const code =
+			typeof error === 'object' && error != null && 'code' in error ? error.code : undefined;
+		if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM') {
+			return [];
+		}
+		throw error;
+	}
+}
+
 export async function collectFilesRecursive(
 	root: string,
 	options: CollectFilesOptions = {},
 ): Promise<string[]> {
+	if (isExcludedRoot(root, options)) return [];
 	const files: string[] = [];
 	const walkDirectory = async (directory: string): Promise<void> => {
-		let entries;
-		try {
-			entries = await readdir(directory, { withFileTypes: true });
-		} catch (error) {
-			const code =
-				typeof error === 'object' && error != null && 'code' in error
-					? (error as { code?: string }).code
-					: undefined;
-			if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM') {
-				return;
-			}
-			throw error;
-		}
-
 		const childWalks: Array<Promise<void>> = [];
-		for (const entry of entries) {
-			const filePath = path.join(directory, entry.name);
+		for (const entry of await readDirectory(directory)) {
 			if (entry.isDirectory()) {
-				childWalks.push(walkDirectory(filePath));
+				if (entry.name !== options.excludeDirectory) {
+					childWalks.push(walkDirectory(path.join(directory, entry.name)));
+				}
 				continue;
 			}
-			if (!entry.isFile()) {
-				continue;
+			if (entry.isFile() && matchesExtension(entry.name, options.extension)) {
+				files.push(path.join(directory, entry.name));
 			}
-			if (!matchesExtension(entry.name, options.extension)) {
-				continue;
-			}
-			files.push(filePath);
 		}
 
 		await Promise.all(childWalks);
@@ -135,31 +137,21 @@ export async function collectFilesRecursive(
  * Checks whether a directory tree contains at least one matching file.
  *
  * @param root - Directory to search.
- * @param options - Optional file extension filter.
+ * @param options - Optional extension and directory filters.
  * @returns True when a matching file is found; false for missing, inaccessible, or non-directory paths.
  */
 export async function hasFileRecursive(
 	root: string,
 	options: CollectFilesOptions = {},
 ): Promise<boolean> {
+	if (isExcludedRoot(root, options)) return false;
 	const walkDirectory = async (directory: string): Promise<boolean> => {
-		let entries;
-		try {
-			entries = await readdir(directory, { withFileTypes: true });
-		} catch (error) {
-			const code =
-				typeof error === 'object' && error != null && 'code' in error
-					? (error as { code?: string }).code
-					: undefined;
-			if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM') {
-				return false;
-			}
-			throw error;
-		}
-
-		for (const entry of entries) {
-			const filePath = path.join(directory, entry.name);
-			if (entry.isDirectory() && (await walkDirectory(filePath))) {
+		for (const entry of await readDirectory(directory)) {
+			if (
+				entry.isDirectory() &&
+				entry.name !== options.excludeDirectory &&
+				(await walkDirectory(path.join(directory, entry.name)))
+			) {
 				return true;
 			}
 			if (entry.isFile() && matchesExtension(entry.name, options.extension)) {
@@ -275,6 +267,23 @@ if (import.meta.vitest != null) {
 	});
 
 	describe('collectFilesRecursive', () => {
+		it('prunes exact directory segments during both detection and collection', async () => {
+			await using fixture = await createFixture({
+				project: { derived: { child: { 'copy.jsonl': '{}' } } },
+				'derived-live': { 'original.jsonl': '{}' },
+			});
+			const options = { extension: '.jsonl', excludeDirectory: 'derived' } as const;
+			for (const root of ['project', 'project/derived', 'project/derived/child']) {
+				const directory = fixture.getPath(root);
+				expect(await hasFileRecursive(directory, options)).toBe(false);
+				expect(await collectFilesRecursive(directory, options)).toEqual([]);
+			}
+			expect(await hasFileRecursive(fixture.path, options)).toBe(true);
+			expect(await collectFilesRecursive(fixture.path, options)).toEqual([
+				fixture.getPath('derived-live/original.jsonl'),
+			]);
+		});
+
 		it('collects matching files recursively in stable order', async () => {
 			await using fixture = await createFixture({
 				'a.jsonl': '{}',

@@ -205,7 +205,8 @@ export function sortRows(rows: AgentUsageRow[], kind: ReportKind): AgentUsageRow
 		(a, b) =>
 			(kind === 'session' ? b.totalCost - a.totalCost : 0) ||
 			compareStrings(a.period, b.period) ||
-			compareStrings(a.agent, b.agent),
+			compareStrings(a.agent, b.agent) ||
+			compareStrings(String(a.metadata?.projectPath ?? ''), String(b.metadata?.projectPath ?? '')),
 	);
 }
 
@@ -314,7 +315,11 @@ export function createAgentPricingContext(
 
 export type AgentLogLoaderConfig<Entry, Prepared = undefined> = {
 	agent: AgentId;
-	loadEntries: (options: AdapterOptions, context: AdapterContext) => Promise<Entry[]>;
+	loadEntries: (
+		options: AdapterOptions,
+		context: AdapterContext,
+		prepared: Prepared,
+	) => Promise<Entry[]>;
 	prepare?: (options: AdapterOptions, context: AdapterContext) => Promise<Prepared> | Prepared;
 	disposePrepared?: (prepared: Prepared) => void;
 	getTimestamp: (entry: Entry) => string;
@@ -364,8 +369,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 		const since = normalizeDateFilter(options.since);
 		const until = normalizeDateFilter(options.until);
 		const formatDate = createReportDateFormatter(options.timezone);
-		const entries = await config.loadEntries(options, context);
-		const prepared = config.prepare == null ? undefined : await config.prepare(options, context);
+		const prepared = (await config.prepare?.(options, context)) as Prepared;
 		const groups = new Map<
 			string,
 			{
@@ -376,6 +380,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 		>();
 
 		try {
+			const entries = await config.loadEntries(options, context, prepared);
 			for (const entry of entries) {
 				const date = formatDate(config.getTimestamp(entry));
 				if (!isWithinRange(date, since, until)) {
@@ -399,7 +404,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 					groups.set(key, group);
 				}
 
-				const usage = await config.getUsage(entry, prepared as Prepared, options, context);
+				const usage = await config.getUsage(entry, prepared, options, context);
 				group.row.inputTokens += usage.inputTokens;
 				group.row.outputTokens += usage.outputTokens;
 				group.row.cacheCreationTokens += usage.cacheCreationTokens;
@@ -434,7 +439,7 @@ export function defineAgentLogLoader<Entry, Prepared = undefined>(
 			return sortRows(rows, kind);
 		} finally {
 			if (prepared !== undefined) {
-				config.disposePrepared?.(prepared as Prepared);
+				config.disposePrepared?.(prepared);
 			}
 		}
 	};
