@@ -625,8 +625,8 @@ fn read_session_file_data_with_context(
     context: PiStoreContext<'_>,
     diagnostics: &Diagnostics,
 ) -> std::result::Result<PiSessionData, UnitError> {
-    let project = extract_project_for_store(path, context.root);
-    let session_id = extract_session_id(path);
+    let project: Arc<str> = extract_project_for_store(path, context.root).into();
+    let session_id: Arc<str> = extract_session_id(path).into();
     let mut header = None;
     let mut leading = true;
     let mut links = Vec::new();
@@ -838,9 +838,9 @@ fn read_session_file_data_with_context(
             entry: LoadedEntry {
                 date: date_at(timestamp, tz),
                 timestamp,
-                project: Arc::from(project.as_str()),
-                session_id: Arc::from(session_id.as_str()),
-                project_path: Arc::from(project.as_str()),
+                project: Arc::clone(&project),
+                session_id: Arc::clone(&session_id),
+                project_path: Arc::clone(&project),
                 cost,
                 extra_total_tokens,
                 credits: None,
@@ -1022,24 +1022,24 @@ fn source_cost_for_mode(
     }
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct PiEntryId {
-    pub(crate) usage: PiUsageKey,
-    pub(crate) source_entry_id: Option<String>,
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PiEntryId<'a> {
+    pub(crate) usage: PiUsageKey<'a>,
+    pub(crate) source_entry_id: Option<&'a str>,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct PiUsageKey {
-    project: Arc<str>,
-    session_id: Arc<str>,
-    timestamp: String,
-    model: Option<String>,
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PiUsageKey<'a> {
+    project: &'a str,
+    session_id: &'a str,
+    timestamp: &'a str,
+    model: Option<&'a str>,
     tokens: [u64; 5],
     cost_bits: u64,
     carrier: UsageCarrier,
 }
 
-pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
+pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId<'_> {
     let usage = entry.usage;
     let (output_tokens, remainder) = ccusage_core::AdditionalTokens {
         reasoning: 0,
@@ -1048,10 +1048,10 @@ pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
     .replay_counts(usage.output_tokens);
     PiEntryId {
         usage: PiUsageKey {
-            project: Arc::clone(&entry.project),
-            session_id: Arc::clone(&entry.session_id),
-            timestamp: entry.source_timestamp.clone(),
-            model: entry.model.clone(),
+            project: &entry.project,
+            session_id: &entry.session_id,
+            timestamp: &entry.source_timestamp,
+            model: entry.model.as_deref(),
             tokens: [
                 usage.input_tokens,
                 output_tokens,
@@ -1062,7 +1062,7 @@ pub(crate) fn entry_id(entry: &PiLoadedEntry) -> PiEntryId {
             cost_bits: entry.cost.to_bits(),
             carrier: entry.carrier,
         },
-        source_entry_id: entry.source_entry_id.clone(),
+        source_entry_id: entry.source_entry_id.as_deref(),
     }
 }
 

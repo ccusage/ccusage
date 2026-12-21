@@ -61,6 +61,20 @@ fn default_store_uses_its_root_for_project_names() {
 }
 
 #[test]
+fn keeps_distinct_textual_timestamps_in_the_same_millisecond() {
+    let fixture = Fixture::new();
+    let utc = usage_line("2026-01-02T00:00:00.000Z", 10, 1, 0, 0);
+    let offset = usage_line("2026-01-02T01:00:00.000+01:00", 10, 1, 0, 0);
+    fixture.write_file(
+        "sessions/project/agent_session.jsonl",
+        [utc.as_str(), &offset, &utc].join("\n"),
+    );
+    let entries = load_default(&SharedArgs::default(), fixture.path("sessions"), None);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].timestamp, entries[1].timestamp);
+}
+
+#[test]
 fn tied_timestamps_are_ordered_by_usage_identity() {
     let fixture = ccusage_test_support::fs_fixture!({});
     let timestamp = "2026-01-02T00:00:00.000Z";
@@ -1982,6 +1996,36 @@ fn keeps_a_distinct_call_without_an_entry_id_beside_a_migrated_copy_of_its_journ
             "mode={mode:?}"
         );
     }
+}
+
+#[test]
+fn compares_anonymous_calls_against_the_union_of_ids_across_journal_copies() {
+    let fixture = Fixture::new();
+    let timestamp = "2026-01-02T10:00:00.000Z";
+    let anonymous = usage_line(timestamp, 50, 10, 20, 3);
+    let a = linked_usage_line("a", None, timestamp, 50);
+    let b = linked_usage_line("b", None, timestamp, 50);
+    let (a, b, anonymous) = (a.as_str(), b.as_str(), anonymous.as_str());
+    for (session, tail) in [("split", a), ("complete", b)] {
+        for (file, lines) in [
+            ("older", [a, anonymous, a].join("\n")),
+            ("middle", [b, anonymous].join("\n")),
+            ("newer", [a, anonymous, tail, anonymous].join("\n")),
+        ] {
+            fixture.write_file(format!("sessions/project/{file}_{session}.jsonl"), lines);
+        }
+    }
+    let entries = load_default(&SharedArgs::default(), fixture.path("sessions"), None);
+    assert_eq!(
+        sessions_and_inputs(&entries),
+        [
+            ("complete", 50),
+            ("complete", 50),
+            ("complete", 50),
+            ("split", 50),
+            ("split", 50)
+        ],
+    );
 }
 
 #[test]
