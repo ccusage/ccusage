@@ -36,6 +36,18 @@ export function modelWithoutDate(model: string): string {
 	return model.replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})$/, '');
 }
 
+// A partial date or an unrecognised variant can name a separately priced model.
+const priceNeutralSuffix =
+	/(?:\[[^\]]*\]|[-._:@](?:\d{8}|\d{4}-\d{2}-\d{2}|v\d+:\d+|minimal|low|medium|high|xhigh|extra-low|extra-high|latest|default|beta))$/;
+
+export function withoutPriceNeutralSuffix(name: string): string {
+	const suffix = priceNeutralSuffix.exec(name);
+	if (suffix != null) return name.slice(0, suffix.index);
+	if (name.includes('claude-')) return name.replace(/[-._:@]thinking$/, '');
+	if (name.includes('grok-')) return name.replace(/[-._:@](?:non-)?reasoning$/, '');
+	return name;
+}
+
 function matchesModelSuffix(part: string, base: string): boolean {
 	const index = part.lastIndexOf(base);
 	if (index < 0 || (index > 0 && /[\p{L}\p{N}]$/u.test(part.slice(0, index)))) return false;

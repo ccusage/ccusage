@@ -1,6 +1,7 @@
 import { Result } from '@praha/byethrow';
 import * as v from 'valibot';
-import { modelWithoutDate, speedMultiplier } from './speed.ts';
+import { withCacheRates } from './model-catalogue.ts';
+import { speedMultiplier, withoutPriceNeutralSuffix } from './speed.ts';
 
 export const LITELLM_PRICING_URL =
 	'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
@@ -43,24 +44,53 @@ const HAIKU_5_5_LONG_CONTEXT: WholeRequestLongContextRates = {
 
 export function wholeRequestLongContextRates(
 	modelName: string | undefined,
+	pricing: LiteLLMModelPricing,
 ): WholeRequestLongContextRates | null {
-	if (modelName == null || modelName === '') {
+	if (modelName == null || !modelName.toLowerCase().includes('claude-')) return null;
+	const listed = claudeModel(modelName);
+	let model = listed.replace(CLAUDE_PREFIX, '');
+	const direct = listed === model;
+	for (;;) {
+		const next = withoutPriceNeutralSuffix(model);
+		if (next === model) break;
+		model = next;
+	}
+	if (model !== 'claude-sonnet-4-5' && model !== 'claude-sonnet-4' && model !== 'claude-haiku-5-5')
 		return null;
-	}
-	const normalized = claudePricingKey(modelName.trim())
-		.replace(/^.*\//, '')
-		.replace(/^anthropic\./, '');
+	// Regional Bedrock listings can have their own rates for the entire request.
 	if (
-		normalized.startsWith('claude-sonnet-4-5') ||
-		normalized === 'claude-sonnet-4' ||
-		/^claude-sonnet-4-20\d{6}/.test(normalized)
-	) {
+		model !== 'claude-haiku-5-5' &&
+		(direct || (pricing.input_cost_per_token === 3e-6 && pricing.output_cost_per_token === 15e-6))
+	)
 		return SONNET_4_LONG_CONTEXT;
-	}
-	if (normalized.startsWith('claude-haiku-5-5')) {
+	if (
+		model === 'claude-haiku-5-5' &&
+		(direct ||
+			(pricing.input_cost_per_token === 0.1e-6 && pricing.output_cost_per_token === 0.5e-6))
+	)
 		return HAIKU_5_5_LONG_CONTEXT;
-	}
-	return null;
+
+	const tier = pricing.long_context;
+	const input = pricing.input_cost_per_token_above_200k_tokens ?? tier?.input_cost_per_token;
+	if (input == null) return null;
+	return {
+		threshold: tier?.threshold ?? DEFAULT_TIERED_THRESHOLD,
+		input,
+		output:
+			pricing.output_cost_per_token_above_200k_tokens ??
+			tier?.output_cost_per_token ??
+			pricing.output_cost_per_token ??
+			0,
+		cacheCreate:
+			pricing.cache_creation_input_token_cost_above_200k_tokens ??
+			tier?.cache_creation_input_token_cost ??
+			input * 1.25,
+		cacheCreate1h: pricing.cache_creation_input_token_cost_above_1hr_above_200k_tokens ?? input * 2,
+		cacheRead:
+			pricing.cache_read_input_token_cost_above_200k_tokens ??
+			tier?.cache_read_input_token_cost ??
+			input * 0.1,
+	};
 }
 
 function calculateTieredCost(
@@ -179,12 +209,44 @@ function createLogger(logger?: PricingLogger): PricingLogger {
 	};
 }
 
-export function claudePricingKey(name: string): string {
+const CLAUDE_PREFIX = /^(?:[a-z0-9-]+\.)?anthropic\.(?=claude-)/;
+const CLAUDE_HOST = /^(?:vertex_ai|anthropic|bedrock)\//;
+
+function claudeModel(name: string): string {
 	return name
+		.trim()
 		.toLowerCase()
-		.replace(/^(?:vertex_ai|anthropic|bedrock)\//, '')
-		.replace(/@default$|-v\d+:\d+$/, '')
+		.replace(CLAUDE_HOST, '')
 		.replace(/(claude-(?:haiku|opus|sonnet)-\d+)\.(\d+)/, '$1-$2');
+}
+
+export function claudePricingKey(name: string): string {
+	return claudeModel(name).replace(/@default$|-v\d+:\d+$/, '');
+}
+
+function claudeRate(
+	prices: ReadonlyMap<string, LiteLLMModelPricing>,
+	model: string,
+): LiteLLMModelPricing | null {
+	let id = claudeModel(model);
+	for (;;) {
+		const listed =
+			prices.get(id) ??
+			prices.get(`anthropic/${id}`) ??
+			prices.get(`anthropic.${id}`) ??
+			prices.get(`anthropic.${id}-v1:0`);
+		if (listed != null) return listed;
+		const next = withoutPriceNeutralSuffix(id);
+		if (next === id) break;
+		id = next;
+	}
+	const base = id.replace(CLAUDE_PREFIX, '');
+	return (
+		prices.get(base) ??
+		prices.get(`anthropic/${base}`) ??
+		prices.get(`anthropic.${base}-v1:0`) ??
+		null
+	);
 }
 
 export function findModelPricing(
@@ -193,22 +255,14 @@ export function findModelPricing(
 	prefixes: readonly string[] = DEFAULT_PROVIDER_PREFIXES,
 ): LiteLLMModelPricing | null {
 	const direct = prices.get(model);
-	if (direct != null) return direct;
 	const lower = model.toLowerCase();
 	if (lower.includes('claude-')) {
-		const key = claudePricingKey(lower);
-		const base = modelWithoutDate(key);
-		// Truncating an unknown Claude version can silently assign a different model's rate.
-		return (
-			prices.get(lower) ??
-			prices.get(key) ??
-			prices.get(base) ??
-			prices.get(`anthropic/${base}`) ??
-			prices.get(`anthropic.${key}-v1:0`) ??
-			prices.get(`anthropic.${base}-v1:0`) ??
-			null
-		);
+		const row = direct ?? prices.get(lower) ?? claudeRate(prices, lower);
+		if (row == null || (row.input_cost_per_token == null && row.output_cost_per_token == null))
+			return null;
+		return withCacheRates(lower, row);
 	}
+	if (direct != null) return direct;
 	for (const prefix of prefixes) {
 		const prefixed = prices.get(prefix + model);
 		if (prefixed != null) return prefixed;
@@ -408,20 +462,22 @@ export class LiteLLMPricingFetcher implements Disposable {
 			options?.speed === 'fast' && options.modelName != null
 				? speedMultiplier(options.modelName, pricing, 'fast')
 				: 1;
-		const longContext = wholeRequestLongContextRates(options?.modelName);
-		if (longContext != null) {
-			const contextTokens =
-				tokens.input_tokens + (tokens.cache_read_input_tokens ?? 0) + cacheCreationTokens;
-			if (contextTokens > longContext.threshold) {
-				return (
-					multiplier *
-					(tokens.input_tokens * longContext.input +
-						tokens.output_tokens * longContext.output +
-						cacheCreation5mTokens * longContext.cacheCreate +
-						cacheCreation1hTokens * longContext.cacheCreate1h +
-						(tokens.cache_read_input_tokens ?? 0) * longContext.cacheRead)
-				);
-			}
+		const contextTokens =
+			tokens.input_tokens + (tokens.cache_read_input_tokens ?? 0) + cacheCreationTokens;
+		const longContext =
+			contextTokens > HAIKU_5_5_LONG_CONTEXT.threshold ||
+			tokens.output_tokens > DEFAULT_TIERED_THRESHOLD
+				? wholeRequestLongContextRates(options?.modelName, pricing)
+				: null;
+		if (longContext != null && contextTokens > longContext.threshold) {
+			return (
+				multiplier *
+				(tokens.input_tokens * longContext.input +
+					tokens.output_tokens * longContext.output +
+					cacheCreation5mTokens * longContext.cacheCreate +
+					cacheCreation1hTokens * longContext.cacheCreate1h +
+					(tokens.cache_read_input_tokens ?? 0) * longContext.cacheRead)
+			);
 		}
 
 		const inputCost = calculateTieredCost(
@@ -433,7 +489,7 @@ export class LiteLLMPricingFetcher implements Disposable {
 		const outputCost = calculateTieredCost(
 			tokens.output_tokens,
 			pricing.output_cost_per_token,
-			pricing.output_cost_per_token_above_200k_tokens,
+			longContext == null ? pricing.output_cost_per_token_above_200k_tokens : undefined,
 		);
 
 		const cacheCreationCost =
@@ -446,7 +502,10 @@ export class LiteLLMPricingFetcher implements Disposable {
 				? calculateTieredCost(
 						cacheCreation1hTokens,
 						pricing.cache_creation_input_token_cost_above_1hr ??
-							pricing.cache_creation_input_token_cost,
+							(options?.modelName?.toLowerCase().includes('claude-') &&
+							pricing.input_cost_per_token != null
+								? pricing.input_cost_per_token * 2
+								: pricing.cache_creation_input_token_cost),
 						pricing.cache_creation_input_token_cost_above_1hr_above_200k_tokens ??
 							pricing.cache_creation_input_token_cost_above_200k_tokens,
 					)

@@ -2,6 +2,7 @@ import type { LiteLLMModelPricing } from '@ccusage/internal/pricing';
 import type { AdapterContext, AdapterOptions } from './types.ts';
 import {
 	claudePricingKey,
+	findModelPricing,
 	LiteLLMPricingFetcher,
 	wholeRequestLongContextRates,
 } from '@ccusage/internal/pricing';
@@ -15,7 +16,6 @@ import { pricingAlias } from '@ccusage/internal/speed';
 import { Result } from '@praha/byethrow';
 import { prefetchClaudePricing } from '../macro.ts';
 import { logger } from '../logger.ts';
-import { prefetchAmpPricing } from './amp/pricing-macro.ts';
 import { prefetchCodexPricing } from './codex/pricing-macro.ts';
 import { loadOfflineGrokPricing } from './grok/pricing.ts';
 import { createAgentPricingContext } from './shared.ts';
@@ -34,7 +34,6 @@ async function loadOfflinePricing(): Promise<Catalogue> {
 		with: { type: 'json' },
 	});
 	return {
-		...prefetchAmpPricing(),
 		...prefetchClaudePricing(),
 		...prefetchCodexPricing(),
 		...(await loadOfflineGrokPricing()),
@@ -70,13 +69,17 @@ async function lookup(
 	if (Result.isFailure(result)) return null;
 	// Unlisted variants must not inherit a shorter model's price by substring.
 	const prices = result.value;
-	let row = prices.get(key) ?? prices.get(model);
-	if (row == null && model.startsWith('claude-')) {
-		row = prices.get(`anthropic.${model}-v1:0`);
-	}
-	for (const prefix of prefixes) {
-		if (row != null) break;
-		row = prices.get(prefix + model);
+	let row: LiteLLMModelPricing | undefined;
+	if (key.includes('claude-')) {
+		const match =
+			findModelPricing(prices, key) ?? (model !== key ? findModelPricing(prices, model) : null);
+		if (match != null) return match;
+	} else {
+		row = prices.get(key) ?? prices.get(model);
+		for (const prefix of prefixes) {
+			if (row != null) break;
+			row = prices.get(prefix + model);
+		}
 	}
 	if (row == null) {
 		const cost =
@@ -97,7 +100,7 @@ function flatCost(tokens: RequestTokens, row: LiteLLMModelPricing): number {
 
 async function longContext(model: string, row: LiteLLMModelPricing, context: number) {
 	// The shared calculator owns curated whole-request rates, which take precedence over resale tiers.
-	if (wholeRequestLongContextRates(model) != null) return undefined;
+	if (wholeRequestLongContextRates(model, row) != null) return undefined;
 	if (row.long_context != null) {
 		return context > row.long_context.threshold ? row.long_context : undefined;
 	}

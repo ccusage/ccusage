@@ -87,7 +87,7 @@ function filterPricing(
 function isClaudeModel(modelName: string): boolean {
 	return (
 		modelName.startsWith('claude-') ||
-		modelName.startsWith('anthropic.claude-') ||
+		/^(?:bedrock\/)?(?:[a-z0-9-]+\.)?anthropic\.claude-/.test(modelName) ||
 		modelName.startsWith('anthropic/claude-')
 	);
 }
@@ -104,18 +104,6 @@ function isCodexModel(modelName: string, row: PricingRow): boolean {
 	);
 }
 
-const AMP_MODEL_PREFIXES = [
-	'claude-',
-	'anthropic/',
-	'anthropic.',
-	'us.anthropic.',
-	'eu.anthropic.',
-];
-
-function isAmpModel(modelName: string): boolean {
-	return AMP_MODEL_PREFIXES.some((prefix) => modelName.startsWith(prefix));
-}
-
 function isGrokModel(modelName: string): boolean {
 	return (
 		modelName.startsWith('grok-') ||
@@ -126,7 +114,7 @@ function isGrokModel(modelName: string): boolean {
 }
 
 function isAdditionalModel(name: string, row: PricingRow): boolean {
-	if (isClaudeModel(name) || isAmpModel(name) || isCodexModel(name, row) || isGrokModel(name)) {
+	if (isClaudeModel(name) || isCodexModel(name, row) || isGrokModel(name)) {
 		return false;
 	}
 	const {
@@ -159,15 +147,16 @@ async function main(): Promise<void> {
 	for (const [key, row] of Object.entries(listPrices)) {
 		additional[key] = { ...additional[key], ...row };
 	}
+	const claude = filterPricing(raw, isClaudeModel);
 	const codex = filterPricing(raw, isCodexModel);
-	for (const [model, row] of Object.entries(codex)) {
+	for (const [model, row] of Object.entries({ ...claude, ...codex })) {
+		if (row.input_cost_per_token_above_200k_tokens != null) continue;
 		const tier = await contextTier(modelWithoutDate(model));
 		if (tier != null) row.long_context = tier;
 	}
 	const outputs = {
-		'claude-pricing.json': { ...claudeDefaults, ...filterPricing(raw, isClaudeModel) },
+		'claude-pricing.json': { ...claudeDefaults, ...claude },
 		'codex-pricing.json': codex,
-		'amp-pricing.json': filterPricing(raw, isAmpModel),
 		'grok-pricing.json': filterPricing(raw, isGrokModel),
 		'additional-pricing.json': additional,
 	} as const;

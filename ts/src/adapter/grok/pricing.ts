@@ -2,6 +2,7 @@ import type { LiteLLMModelPricing, LiteLLMPricingFetcher } from '@ccusage/intern
 import { Result } from '@praha/byethrow';
 import { catalogueRate, perMillion, secondaryCatalogue } from '../../internal/model-catalogue.ts';
 import grokPricing from '../../generated/grok-pricing.json' with { type: 'json' };
+import { withoutPriceNeutralSuffix } from '../../internal/speed.ts';
 import { scheduledRate } from '../price-schedules.ts';
 
 const builtInRates: Record<string, LiteLLMModelPricing> = {
@@ -72,17 +73,13 @@ function* qualifiedNames(name: string) {
 	}
 }
 
-// Strip only price-neutral suffixes. A partial date or a new product variant may carry its own price.
-const neutralSuffix =
-	/(?:\[[^\]]*\]|[-._:@](?:\d{8}|\d{4}-\d{2}-\d{2}|v\d+:\d+|minimal|low|medium|high|xhigh|extra-low|extra-high|latest|default|beta|non-reasoning|reasoning))$/;
-
 function* neutralNames(name: string) {
 	let base = name;
-	while (true) {
-		const suffix = neutralSuffix.exec(base);
-		if (suffix == null) return;
-		base = base.slice(0, suffix.index);
-		yield* qualifiedNames(base);
+	for (;;) {
+		const next = withoutPriceNeutralSuffix(base);
+		if (next === base) return;
+		yield* qualifiedNames(next);
+		base = next;
 	}
 }
 
