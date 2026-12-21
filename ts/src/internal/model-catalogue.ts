@@ -54,10 +54,9 @@ export function catalogueRate<T>(prices: ReadonlyMap<string, T>, key: string): T
 	return name == null ? undefined : prices.get(name);
 }
 
-export async function secondaryPricing(
-	model: string,
-	allowProvider = false,
-): Promise<ModelCost | undefined> {
+export async function secondaryCatalogue(): Promise<
+	ReadonlyMap<string, SecondaryCatalogue[string]>
+> {
 	if (catalogue == null) {
 		const { default: data } = await import(
 			'../../../rust/crates/ccusage-pricing-snapshots/src/models-dev-pricing.json',
@@ -69,6 +68,14 @@ export async function secondaryPricing(
 				: (data as SecondaryCatalogue);
 		catalogue = new Map(Object.entries(rows));
 	}
+	return catalogue;
+}
+
+export async function secondaryPricing(
+	model: string,
+	allowProvider = false,
+): Promise<ModelCost | undefined> {
+	const catalogue = await secondaryCatalogue();
 	const row = catalogueRate(catalogue, model);
 	if (row != null || !allowProvider || model.includes('/')) return row?.cost;
 	const providerRow = catalogue.get(`openai/${model}`);
