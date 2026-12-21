@@ -119,7 +119,7 @@ fn select_distinct_calls(calls: &mut [JournalCall]) {
     for copies in identified.chunk_by_mut(|a, b| a.id().source_entry_id == b.id().source_entry_id) {
         if !anonymous.is_empty() {
             distinct_ids += 1;
-            // The stable sort preserves file order within each ID, including repeated rows in one file.
+            // NOTE(2026-12-21): The stable sort preserves file order within an ID. This makes repeated copies from the same file adjacent.
             for file in copies.chunk_by(|a, b| a.file == b.file) {
                 *ids_per_file.entry(file[0].file).or_default() += 1;
             }

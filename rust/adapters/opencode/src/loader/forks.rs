@@ -13,8 +13,7 @@ pub(super) fn fork_copy_cutoffs(
     {
         return cutoffs;
     }
-    // A missing final boundary can leave both cursors at DONE. Pin one read
-    // snapshot until the deferred predecessor lookups have also finished.
+    // NOTE(2026-12-21): A missing final boundary can leave both cursors at DONE. Keep a read cursor open so deferred lookups see the same snapshot.
     let Ok(mut snapshot) = connection.prepare("SELECT 1 FROM session_v2 LIMIT 1") else {
         return cutoffs;
     };
@@ -89,8 +88,7 @@ pub(super) fn fork_copy_cutoffs(
     cutoffs
 }
 
-// This SQLite build omits schema pragmas. Use the index definition only
-// to choose a query plan. Either query resolves the same sparse cutoffs.
+// NOTE(2026-12-21): The bundled SQLite omits schema pragmas. Use the index definition only to choose between equivalent queries.
 fn has_sequence_index(connection: &sqlite::Connection) -> bool {
     connection
         .prepare(
@@ -152,7 +150,7 @@ fn resolve_predecessors(
             Ok(sqlite::State::Row) => {}
             Err(_) => return,
         }
-        // Leave non-integer comparisons to SQLite's original MAX query.
+        // NOTE(2026-12-21): SQLite orders mixed storage classes differently from integer comparisons. Leave the remaining boundaries for MAX.
         if !matches!(rows.column_type(0), Ok(sqlite::Type::Integer)) {
             return;
         }

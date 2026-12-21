@@ -154,7 +154,7 @@ impl TextColumn {
     }
 
     pub fn text(&self) -> std::borrow::Cow<'_, str> {
-        // The driver's text reader stops at the first NUL and replaces invalid UTF-8.
+        // NOTE(2026-12-21): The SQLite driver reads text through a C string. Bytes after an embedded NUL must stay invisible to the JSON reader.
         let bytes = std::ffi::CStr::from_bytes_until_nul(&self.0)
             .map_or(self.0.as_slice(), std::ffi::CStr::to_bytes);
         match simdutf8::basic::from_utf8(bytes) {

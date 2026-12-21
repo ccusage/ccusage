@@ -83,9 +83,7 @@ impl ParentUsage {
     }
 }
 
-// A fork can be discovered after its parent. Keep a bounded window of
-// candidates, then reopen any that fell out. The same limit applies to
-// each worker's in-progress candidate before it reaches this queue.
+// NOTE(2026-12-21): A child may be discovered after its parent. This limit applies both to the queue and to each worker's unconfirmed candidate.
 const HISTORY_BYTES: usize = 4 << 20;
 
 #[derive(Default)]
@@ -275,8 +273,7 @@ impl CodexReplayPlan {
             if !parent_paths.contains(&file.path) {
                 continue;
             }
-            // A parent may move to the archive between discovery and replay.
-            // Prefer the same history that contributed to the report.
+            // NOTE(2026-12-21): A rollout can move to the archive between discovery and replay. Reuse the events that actually contributed to this report.
             if let Some(history) = file.metadata.history {
                 usage_by_parent.insert(file.path, *history);
             } else {

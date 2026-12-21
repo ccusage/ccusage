@@ -37,8 +37,7 @@ fn ledger_events<'de, D: serde::Deserializer<'de>>(
     jsonl::lenient_array_field(deserializer, "events")
 }
 
-// The lenient array reader has already buffered and validated each element.
-// Decode its nested token maps directly, without rebuilding a second Value.
+// NOTE(2026-12-21): The array reader has already consumed the entire record. A wrong type can be discarded here without leaving the JSON stream between fields.
 fn usage_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,

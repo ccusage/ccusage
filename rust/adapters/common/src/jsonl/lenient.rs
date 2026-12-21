@@ -137,7 +137,7 @@ impl<'de, T: DeserializeOwned> Visitor<'de> for ArrayVisitor<T> {
             return Ok(None);
         }
         let mut items = Vec::new();
-        // A malformed item must be fully consumed before the next one can be read.
+        // NOTE(2026-12-21): A failed typed decode can leave a sequence inside the bad item. Consume it in full so later records are still reachable.
         while let Some(item) = seq.next_element::<serde_json::Value>()? {
             if let Ok(item) = serde_json::from_value(item) {
                 items.push(item);

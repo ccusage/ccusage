@@ -108,7 +108,6 @@ pub(super) fn load_session_message_rows(
     }
 }
 
-// Independent read transactions only pay for themselves on larger stores.
 const BYTES_PER_WORKER: u64 = 16 << 20;
 const MAX_WORKERS: usize = 8;
 
@@ -221,8 +220,7 @@ fn load_rows_in_parallel(
             pending.push_back((assign, results));
         }
 
-        // Commit batches in scan order so a read error leaves exactly the
-        // same prefix of rows and diagnostics as the ordered reader.
+        // NOTE(2026-12-21): A later worker can finish before an earlier one fails. Apply batches in order to keep the same rows and diagnostics as the serial scan.
         while let Some((assign, results)) = pending.pop_front() {
             let batch = results.recv().expect("worker returns one batch per range");
             if let Some(next) = next_range(batch.len()) {
@@ -269,8 +267,7 @@ fn scan_range(
         return Ok(());
     }
 
-    // After a sparse batch, count records instead of rowids. OFFSET would
-    // lose the readable prefix if the scan reached a damaged page.
+    // NOTE(2026-12-21): OFFSET discards the entire lookahead if a page is damaged. Track the last readable rowid to preserve the partial batch.
     *range = Some((first, first));
     for _ in 1..BATCH_ROWS {
         if seek.next()? == sqlite::State::Done {
@@ -353,7 +350,7 @@ impl<'db> RangeReader<'db> {
     ) -> Result<Self, UnitError> {
         let rows = prepare_session_message_query(db, schema, window, Query::Range)
             .map_err(sqlite_rows_failure)?;
-        // Selecting data with the metadata would pull in large tool outputs and copied history.
+        // NOTE(2026-12-21): SQLite reads overflow pages before returning the selected columns. Defer the payload lookup to avoid reading ignored messages and copied history.
         let payload = db
             .prepare("SELECT data FROM session_message WHERE rowid = ?1")
             .map_err(sqlite_rows_failure)?;

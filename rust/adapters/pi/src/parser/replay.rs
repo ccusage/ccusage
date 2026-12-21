@@ -117,7 +117,7 @@ fn invalid_entry_links(parents: &HashMap<String, Option<String>>) -> bool {
     for (chain, start) in parents.keys().enumerate() {
         let mut current = Some(start.as_str());
         while let Some(id) = current {
-            // Joining an earlier path is valid. Only revisiting this path closes a cycle.
+            // NOTE(2026-12-21): Two paths may share an ancestor. Only revisiting a node in the same traversal closes a cycle.
             if let Some(previous) = visited.insert(id, chain) {
                 if previous == chain {
                     return true;

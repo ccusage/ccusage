@@ -648,7 +648,6 @@ fn read_session_file_data_with_context(
                 None => leading = false,
             }
         }
-        // Without a session header the journal cannot be a replay parent or child.
         if header.is_some()
             && let Ok(link) = line.decode::<PiEntryLink>()
             && !matches!(link.r#type.as_deref(), Some("session" | "title"))

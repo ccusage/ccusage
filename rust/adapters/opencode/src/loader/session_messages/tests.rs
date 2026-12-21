@@ -344,7 +344,6 @@ fn a_later_worker_failing_to_prepare_reports_the_committed_prefix() {
     let opened = AtomicUsize::new(0);
     let open = || {
         if opened.fetch_add(1, Ordering::Relaxed) == 3 {
-            // Shadow the table only on the second worker to force a prepare error.
             let db = sqlite::open(&path).unwrap();
             db.execute("CREATE TEMP TABLE session_message (id TEXT)")
                 .unwrap();
