@@ -1541,26 +1541,52 @@ fn fork_token_count_line(timestamp: &str, last: u64, total: u64) -> String {
 #[test]
 fn uses_the_parent_usage_already_counted_when_a_rollout_moves_during_discovery() {
     ccusage_test_support::install_pricing_snapshots();
+    for compressed in [false, true] {
+        for bounded in [false, true] {
+            assert_parent_usage_reused(compressed, bounded);
+        }
+    }
+}
+
+fn assert_parent_usage_reused(compressed: bool, bounded: bool) {
     let parent = [
         session_meta_line("2026-05-12T08:00:00Z", "parent", None),
         fork_token_count_line("2026-05-12T08:01:00Z", 1_000, 1_000),
     ]
     .join("\n");
-    let child = [
-        session_meta_line("2026-05-12T08:03:00Z", "child", Some("parent")),
-        fork_token_count_line("2026-05-12T08:03:00Z", 1_000, 1_000),
-        fork_token_count_line("2026-05-12T08:04:00Z", 100, 1_100),
-    ]
-    .join("\n");
-    let fixture = fs_fixture!({
-        "parent.jsonl": parent,
-        "child.jsonl": child,
-    });
+    let fixture = fs_fixture!({});
+    let path = if compressed {
+        let path = fixture.path("parent.jsonl.zst");
+        std::fs::write(
+            &path,
+            zstd::stream::encode_all(parent.as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        path
+    } else {
+        fixture.write_file("parent.jsonl", parent)
+    };
+    let children = [("child", 100), ("sibling", 200)];
+    for (id, tokens) in children {
+        fixture.write_file(
+            format!("{id}.jsonl"),
+            [
+                session_meta_line("2026-05-12T08:03:00Z", id, Some("parent")),
+                fork_token_count_line("2026-05-12T08:03:00Z", 1_000, 1_000),
+                fork_token_count_line("2026-05-12T08:04:00Z", tokens, 1_000 + tokens),
+            ]
+            .join("\n"),
+        );
+    }
+    let day = bounded.then(|| "20260512".parse().unwrap());
     let diagnostics = Diagnostics::new("codex");
     let (groups, _) = aggregate_discovered(
         &[&directory_source(fixture.root())],
         &SharedArgs {
             single_thread: true,
+            since: day,
+            until: day,
+            timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
             ..SharedArgs::default()
         },
         AgentReportKind::Session,
@@ -1568,14 +1594,21 @@ fn uses_the_parent_usage_already_counted_when_a_rollout_moves_during_discovery()
         None,
         &diagnostics,
         &mut |emit| {
-            emit(0, fixture.path("parent.jsonl"));
-            std::fs::rename(fixture.path("parent.jsonl"), fixture.path("moved.jsonl")).unwrap();
-            emit(0, fixture.path("child.jsonl"));
+            emit(0, path.clone());
+            std::fs::rename(&path, fixture.path("moved")).unwrap();
+            for (id, _) in children {
+                emit(0, fixture.path(format!("{id}.jsonl")));
+            }
         },
     )
     .unwrap();
     assert_eq!(groups["parent"].input_tokens, 1_000);
-    assert_eq!(groups["child"].input_tokens, 100);
+    for (id, expected) in children {
+        assert_eq!(
+            groups[id].input_tokens, expected,
+            "{id} compressed={compressed} bounded={bounded}"
+        );
+    }
     assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::Unreadable), 0);
 }
 

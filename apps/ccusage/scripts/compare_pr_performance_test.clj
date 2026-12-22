@@ -91,7 +91,8 @@
     (let [shape (first (filter #(= :opencode (:fixture %)) data/shape-fixtures))]
       (is (= "env -i OPENCODE_DATA_DIR=/f/o HOME=/e COLUMNS=200 LOG_LEVEL=0 NO_COLOR=1 TZ=UTC /b opencode daily --offline --json"
              (data/benchmark-command-text (system/shape-env shape "/f/o" "/e") (benchmark/command-argv "/b" "opencode daily"))))
-      (is (some #{{:fixture :opencode :command "opencode daily"}} data/shape-commands))))
+      (is (some #{{:fixture :opencode :command "opencode daily"}} data/shape-commands))
+      (is (some #{{:fixture :opencode :command "opencode daily --single-thread"}} data/shape-commands))))
   (testing "a shape fixture without its own variable is a Claude fixture"
     (is (= "env -i CLAUDE_CONFIG_DIR=/f/c HOME=/e COLUMNS=200 LOG_LEVEL=0 NO_COLOR=1 TZ=UTC /b daily --offline --json"
            (data/benchmark-command-text (system/shape-env {:fixture :small} "/f/c" "/e") (benchmark/command-argv "/b" "daily"))))))
@@ -120,6 +121,45 @@
    "PR" {:wall (* 0.2 head-cpu) :cpu head-cpu :rss 100 :instructions nil}})
 
 (def limits {:threshold 0.1 :wall-threshold 0.05})
+
+(defn fork-response [argv]
+  (let [n (some #(second (re-find #"^OPENCODE_DATA_DIR=.+-(\d+)$" %)) argv)]
+    {:totals {:totalTokens (- 960000 (* 16 (parse-long n)))}}))
+
+(deftest fork-timings-reject-skipped-work
+  (doseq [[field message] [[:totalTokens #"PR / 200 forks, through expected 956800 tokens"]
+                           [:inputTokens #"PR produced different OpenCode reports.*200 forks, before = 200 forks, indexed vs 200 forks, through"]]]
+    (with-redefs [benchmark/measure-command (fn [& _] (throw (ex-info "already timing" {})))
+                  system/run-checked (fn [argv _ label]
+                                       (let [response (cond-> (fork-response argv)
+                                                        (= label "PR / 200 forks, through") (assoc-in [:totals field] 0))]
+                                         {:out (cheshire.core/generate-string response)}))]
+      (let [error (is (thrown-with-msg? clojure.lang.ExceptionInfo message
+                                         (apply main/-main (into required-args ["--opencode-forks-fixture-dir" "forks"]))))]
+        (when (= field :totalTokens)
+          (is (= :through-200 (:fixture (ex-data error))))
+          (is (= "200 forks, through" (:fixture-label (ex-data error)))))))))
+
+(deftest opencode-fork-comparisons
+  (let [calls (atom [])
+        root (system/expand "opencode-forks")
+        measure (fn [_ command env _]
+                  (let [dir (get-in env [:vars "OPENCODE_DATA_DIR"])]
+                    (when dir (swap! calls conj [command dir]))
+                    {:rounds (repeat 3 (round 100 (if (= dir (system/path root "before-200")) 200 100)))}))
+        report (fn [argv _ _] {:out (cheshire.core/generate-string (fork-response argv))})
+        markdown (with-redefs [benchmark/measure-command measure
+                               system/run-checked report
+                               system/mtime-date (constantly "20261201")]
+                   (with-out-str (apply main/-main (into required-args ["--opencode-forks-fixture-dir" root]))))]
+    (is (= (set (for [n [0 10 50 100 200] mode ["before" "indexed" "through"]
+                      :when (not (and (zero? n) (= mode "through")))]
+                  ["opencode daily" (system/path root (str mode "-" n))]))
+           (set @calls)))
+    (is (= 14 (count @calls)))
+    (is (.contains markdown "possible regression** in `opencode daily` on 200 forks, before"))
+    (is (.contains markdown "| 200 forks, indexed | `opencode daily` |"))
+    (is (.contains markdown "| 200 forks, through | `opencode daily` |"))))
 
 (defn timed-round [[base-wall head-wall] [base-cpu head-cpu]]
   {"base" {:wall base-wall :cpu base-cpu :rss 100 :instructions nil}

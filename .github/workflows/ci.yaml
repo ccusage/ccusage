@@ -443,6 +443,7 @@ jobs:
             --proxy-fixture-dir "$fixtures/proxy" \
             --small-fixture-dir "$fixtures/small" \
             --opencode-fixture-dir "$fixtures/opencode" \
+            --opencode-forks-fixture-dir "$fixtures/opencode-forks" \
             --warmup 2 \
             --runs 11 \
             --output "$RUNNER_TEMP/ccusage-perf-comment.md"
