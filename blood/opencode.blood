@@ -1,0 +1,183 @@
+namespace ccusage
+
+priv struct Boundary {
+    child: str
+    target: i64
+}
+
+priv fn target_sequence(db: Database, parent: str, id: str) -> Option<i64> needs { SQLite } fails { DbError } {
+    provide { std.mem.Arena } {
+        let q = db.query(c"SELECT seq FROM session_message WHERE id=?1 AND session_id=?2")?
+        defer q.close()
+        q.bind(1, id)?
+        q.bind(2, parent)?
+        if q.next()? { return .Some(q.integer(0)) }
+        .None
+    }
+}
+
+priv fn predecessors(db: Database, parent: str, mut pending: Vec<Boundary>, mut cutoffs: Map<str, i64>)
+    needs { SQLite } fails { DbError } {
+    pending.sort_by { a, b => std.Ord.cmp(a.target, b.target) }
+    provide { std.mem.Arena } {
+        let q = db.query(c"SELECT seq FROM session_message WHERE session_id=?1 ORDER BY seq")?
+        defer q.close()
+        q.bind(1, parent)?
+        let previous: Option<i64> = .None
+        let i: u64 = 0
+        while i < pending.len() && q.next()? {
+            let seq = q.integer(0)
+            while i < pending.len() && pending[i].target <= seq {
+                if previous is .Some(value) { cutoffs.insert(pending[i].child.clone(), value) }
+                i += 1
+            }
+            previous = .Some(seq)
+        }
+    }
+}
+
+priv fn fork_cutoffs(db: Database) -> Map<str, i64> needs { SQLite } fails { DbError } {
+    let cutoffs: Map<str, i64> = Map.new()
+    let schema = db.query(c"SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_v2'")?
+    defer schema.close()
+    if !schema.next()? { return cutoffs }
+    let forks = db.query(c"SELECT id, fork_session_id, fork_boundary FROM session_v2 WHERE fork_session_id IS NOT NULL AND fork_boundary IS NOT NULL")?
+    defer forks.close()
+    let parents: Map<str, Vec<Boundary>> = Map.new()
+    while forks.next()? {
+        let child = forks.text(0)?
+        let parent = forks.text(1)?
+        let value = forks.text(2)?
+        let data = Fields.new(value)
+        let kind = data.str_or("type", "") ?? ""
+        let id = data.str_or("messageID", "") ?? ""
+        if parent.is_empty() || child.is_empty() || id.is_empty() { continue }
+        let .Some(target) = target_sequence(db, parent, id)? else { continue }
+        if kind == "through" { cutoffs.insert(child, target) } else if kind == "before" {
+            let pending = parents.remove(parent) ?? []
+            pending.push(Boundary { child, target })
+            parents.insert(parent, pending)
+        }
+    }
+    for (parent, pending) in move parents.into_entries() {
+        predecessors(db, parent, mut pending, mut cutoffs)?
+    }
+    cutoffs
+}
+
+priv fn opencode_entry(line: [u8], created: i64) -> Option<Usage> fails { std.json.Bad } {
+    let p = Scan.new(line)
+    let counts = Tokens {}
+    let total: u64 = 0
+    let ms = created
+    let cost: Option<f64> = .None
+    let model = ""
+    let provider = ""
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "model") {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(k) {
+                if key_is(k, "id") { model = p.read_str()? }
+                else if key_is(k, "modelID") && model.is_empty() { model = p.read_str()? }
+                else if key_is(k, "providerID") { provider = p.read_str()? }
+                else { p.skip_value()? }
+            }
+        } else if key_is(key, "tokens") {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(k) {
+                if key_is(k, "input") { counts.input = p.read_u64()? }
+                else if key_is(k, "output") { counts.output = p.read_u64()? }
+                else if key_is(k, "reasoning") { counts.reasoning = p.read_u64()? }
+                else if key_is(k, "total") { total = p.read_u64()? }
+                else if key_is(k, "cache") && p.peek_kind()? == .Object {
+                    p.enter_object()?
+                    while p.next_field_key()? is .Some(name) {
+                        if key_is(name, "read") { counts.read = p.read_u64()? }
+                        else if key_is(name, "write") { counts.write = p.read_u64()? }
+                        else { p.skip_value()? }
+                    }
+                } else { p.skip_value()? }
+            }
+        } else if key_is(key, "modelID") && model.is_empty() { model = p.read_str()? }
+        else if key_is(key, "providerID") && provider.is_empty() { provider = p.read_str()? }
+        else if key_is(key, "time") {
+            if p.peek_kind()? != .Object { p.skip_value()?; continue }
+            p.enter_object()?
+            while p.next_field_key()? is .Some(k) {
+                if key_is(k, "created") { ms = p.read_i64()? }
+                else { p.skip_value()? }
+            }
+        } else if key_is(key, "cost") && p.peek_kind()? == .Number {
+            let amount = p.read_f64()?
+            if amount > 0.0 { cost = .Some(amount) }
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() || model.is_empty() || provider.is_empty() || !valid_ms(ms) { return .None }
+    counts.additional = std.num.max(counts.reasoning, std.u64.saturating_sub(total, counts.total()))
+    if counts.total() == 0 { return .None }
+    .Some(Usage { when_ms: ms, model, tokens: counts, recorded: cost })
+}
+
+@derive(Copy)
+priv struct Message {
+    session: u64
+    time: i64
+    start: u64
+    end: u64
+}
+
+priv fn decode_messages(messages: [Message], data: [u8], mut sessions: Vec<Session>) needs { std.tasks.Tasks } {
+    let decoded = std.tasks.par_map_dynamic(messages, 8) { m =>
+        opencode_entry(data[m.start..m.end], m.time) ?? .None
+    }
+    let i: u64 = 0
+    for result in move decoded {
+        if result is .Some(entry) { sessions[messages[i].session].entries.push(entry) }
+        i += 1
+    }
+}
+
+priv fn read_opencode(path: str) -> Vec<Session> needs { SQLite, std.tasks.Tasks } fails { DbError } {
+    let db = Database.read_only(path)?
+    defer db.close()
+    let begin = db.query(c"BEGIN")?
+    defer begin.close()
+    let _ = begin.next()?
+    let cutoffs = fork_cutoffs(db)?
+    let q = db.query(c"SELECT session_id,seq,time_created,data FROM session_message WHERE type='assistant' ORDER BY rowid")?
+    defer q.close()
+    let limit: u64 = 4194304
+    let data = std.bytes.Bytes.zeroed(0)
+    let batch: Vec<Message> = []
+    let at: u64 = 0
+    let sessions: Vec<Session> = []
+    let keys: Map<str, u64> = Map.new()
+    while q.next()? {
+        let id = q.text(0)?
+        if (try cutoffs.get(id)) is .Ok(last) {
+            if q.integer(1) <= last { continue }
+        }
+        let length = q.read(3, mut data, at)?
+        let i = keys.ensure(id.clone(), sessions.len())
+        if i == sessions.len() { sessions.push(Session { id, agent: .Opencode }) }
+        batch.push(Message { session: i, start: at, end: at + length, time: q.integer(2) })
+        at += length
+        if at >= limit || batch.len() >= 4096 {
+            decode_messages(batch, data.view_of(), mut sessions)
+            batch.clear()
+            at = 0
+        }
+    }
+    if !batch.is_empty() { decode_messages(batch, data.view_of(), mut sessions) }
+    sessions
+}
+
+test "OpenCode adds separate reasoning to totals only once" {
+    let line = r#"{"model":{"id":"gpt-5","providerID":"openai"},"time":{"created":200},"tokens":{"input":20,"output":10,"reasoning":8,"cache":{"read":120}},"cost":0}"#
+    let .Some(e) = opencode_entry(line, 100)? else { assert false; return }
+    assert e.tokens.total() == 158
+    assert e.tokens.output == 10
+    assert e.when_ms == 200
+    assert e.recorded.is_none()
+}

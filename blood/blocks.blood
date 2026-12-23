@@ -1,0 +1,134 @@
+namespace ccusage
+
+priv const HOUR: i64 = 3600000
+
+priv struct Block {
+    start: i64
+    end: i64
+    usage: Group = Group { label: "" }
+}
+
+priv fn blocks(move sessions: Vec<Session>, opt: Options) -> Vec<Block> needs { Prices } {
+    let entries: Vec<Usage> = []
+    for s in move sessions { entries.append_move(s.entries) }
+    entries.sort_by { a, b => std.Ord.cmp(a.when_ms, b.when_ms) }
+    let rows: Vec<Block> = []
+    let duration = opt.duration
+    let end: i64 = 0
+    let last: i64 = 0
+    for e in entries {
+        let gap = last > 0 && e.when_ms - last > duration
+        if e.when_ms > end || gap {
+            if gap { rows.push(Block { start: last.saturating_add(duration), end: e.when_ms }) }
+            let start = e.when_ms / HOUR * HOUR
+            end = start.saturating_add(duration)
+            rows.push(Block { start, end })
+        }
+        rows[rows.len() - 1].usage.add(.Claude, e, opt)
+        last = e.when_ms
+    }
+    rows.sort_by { a, b => std.Ord.cmp(a.start, b.start) }
+    if opt.order == .Desc {
+        for i in 0..rows.len() / 2 { rows.swap(i, rows.len() - 1 - i) }
+    }
+    rows
+}
+
+priv fn write_projection(mut w: std.json.Writer, b: Block, active: bool, now: i64) {
+    let g = b.usage
+    if !active || g.first >= g.last {
+        w.field_null("burnRate")
+        w.field_null("projection")
+        return
+    }
+    let minutes = (g.last - g.first).to_f64() / 60000.0
+    let per_minute = g.tokens.total().to_f64() / minutes
+    let cost_per_hour = g.cost / minutes * 60.0
+    let remaining = std.f64.round((b.end - now).to_f64() / 60000.0)
+    w.key("burnRate")
+    w.begin_object()
+    w.field_f64("tokensPerMinute", per_minute)
+    w.field_f64("tokensPerMinuteForIndicator", (g.tokens.input + g.tokens.output).to_f64() / minutes)
+    w.field_f64("costPerHour", cost_per_hour)
+    w.end_object()
+    w.key("projection")
+    w.begin_object()
+    w.field_u64("totalTokens", std.f64.round(g.tokens.total().to_f64() + per_minute * remaining).to_u64())
+    w.field_f64("totalCost", std.f64.round((g.cost + cost_per_hour / 60.0 * remaining) * 100.0) / 100.0)
+    w.field_u64("remainingMinutes", remaining.to_u64())
+    w.end_object()
+}
+
+priv fn block_report(move sessions: Vec<Session>, opt: Options) -> std.bytes.Bytes needs { std.sys.Clock, Prices } {
+    let now = std.sys.Clock.wall().ns / 1000000
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("blocks")
+    w.begin_array()
+    for block in blocks(move sessions, opt) {
+        if block.start < opt.since || block.start >= opt.until { continue }
+        let g = block.usage
+        let gap = g.count == 0
+        let active = !gap && now < block.end && now - g.last < opt.duration
+        if opt.active && !active { continue }
+        if opt.recent && !active && block.start < now - 3 * 86400000 { continue }
+        let start = iso(block.start)
+        w.begin_object()
+        w.field_str("id", if gap { "gap-$start" } else { start })
+        w.field_str("startTime", start)
+        w.field_str("endTime", iso(block.end))
+        if gap { w.field_null("actualEndTime") } else { w.field_str("actualEndTime", iso(g.last)) }
+        w.field_bool("isActive", active)
+        w.field_bool("isGap", gap)
+        w.field_u64("entries", g.count)
+        w.key("tokenCounts")
+        w.begin_object()
+        w.field_u64("inputTokens", g.tokens.input)
+        w.field_u64("outputTokens", g.tokens.output)
+        w.field_u64("cacheCreationInputTokens", g.tokens.write)
+        w.field_u64("cacheReadInputTokens", g.tokens.read)
+        w.end_object()
+        w.field_u64("totalTokens", g.tokens.total())
+        w.field_f64("costUSD", g.cost)
+        let names: Vec<str> = []
+        for model in g.models { names.push(model.name.clone()) }
+        w.field("models", names)
+        write_projection(mut w, block, active, now)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.newline()
+    w.finish_bytes()
+}
+
+test "a fixed clock makes the active block projection deterministic" {
+    let t = Tokens { input: 45, read: 15 }
+    let e = Usage { model: "m", when_ms: HOUR, tokens: t, recorded: .Some(0.3) }
+    let s = Session { id: "s", agent: .Claude, entries: [e.clone(), Usage { when_ms: 2 * HOUR, ..e }] }
+    provide { std.sys.Clock.Test, Prices.Offline } {
+        std.sys.Clock.Test.advance(std.time.millis(2 * HOUR))
+        let opt = Options { active: true, report: .Blocks, agent: .Claude }
+        let data = block_report([s.clone()], opt)
+        let report = std.json.Cursor.new(data.view_of())
+        let block = report.field("blocks")?.index(0)?
+        assert block.field("projection")?.u64_or("remainingMinutes", 0)? == 240
+        assert block.field("projection")?.u64_or("totalTokens", 0)? == 600
+        std.sys.Clock.Test.advance(std.time.millis(4 * HOUR))
+        let later = block_report([s], opt)
+        let it = std.json.Cursor.new(later.view_of()).field("blocks")?
+        assert it.next_elem()?.is_none()
+    }
+}
+
+test "rounding the new block down to the hour can put it before its gap" {
+    let entry = Usage { when_ms: HOUR + 60000, model: "m", tokens: Tokens { input: 2 } }
+    let next = Usage { when_ms: 6 * HOUR + 120000, ..entry.clone() }
+    let s = Session { id: "s", agent: .Claude, entries: [entry, next] }
+    provide { Prices.Offline } {
+        let rows = blocks([s], Options { agent: .Claude, report: .Blocks })
+        assert rows.len() == 3
+        assert rows[1].start == 6 * HOUR
+        assert rows[2].usage.count == 0
+    }
+}

@@ -1,0 +1,200 @@
+namespace ccusage
+
+priv struct Link {
+    id: str
+    parent: str
+}
+
+priv struct Journal {
+    path: str
+    header: str = ""
+    parent: str = ""
+    fork_ms: i64 = 0
+    session: Session
+    links: Vec<Link> = []
+}
+
+priv struct PiUse {
+    role: str = ""
+    model: str = ""
+    tokens: Tokens = Tokens {}
+    cost: Option<f64> = .None
+    found: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum PiField { Role, Model, Usage, Kind, Timestamp, Id, Parent, ParentSession, Message, Other }
+
+priv fn pi_key(key: [u8]) -> PiField {
+    if key_is(key, "role") { return .Role }
+    if key_is(key, "model") { return .Model }
+    if key_is(key, "usage") { return .Usage }
+    if key_is(key, "type") { return .Kind }
+    if key_is(key, "timestamp") { return .Timestamp }
+    if key_is(key, "id") { return .Id }
+    if key_is(key, "parentId") { return .Parent }
+    if key_is(key, "parentSession") { return .ParentSession }
+    if key_is(key, "message") { return .Message }
+    .Other
+}
+
+priv fn pi_field(mut p: Scan, key: PiField, mut data: PiUse) fails { std.json.Bad } {
+    if key == .Role { data.role = p.read_str()? }
+    else if key == .Model && p.peek_kind()? == .Str { data.model = p.read_str()? }
+    else if key == .Usage && p.peek_kind()? == .Object {
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if key_is(k, "input") { data.tokens.input = p.read_u64()? }
+            else if key_is(k, "output") { data.tokens.output = p.read_u64()? }
+            else if key_is(k, "cacheRead") { data.tokens.read = p.read_u64()? }
+            else if key_is(k, "cacheWrite") { data.tokens.write = p.read_u64()? }
+            else if key_is(k, "cost") && p.peek_kind()? == .Object {
+                data.cost = Fields.new(p.read_raw()?).opt_f64("total")?
+            } else { p.skip_value()? }
+        }
+        data.found = true
+    } else { p.skip_value()? }
+}
+
+priv fn pi_row(mut log: Journal, line: [u8]) fails { std.json.Bad } {
+    let p = Scan.new(line)
+    let id = ""
+    let parent = ""
+    let parent_session = ""
+    let kind = ""
+    let time = ""
+    let top = PiUse {}
+    let message = PiUse {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        let field = pi_key(key)
+        if field == .Kind { kind = p.read_str()? }
+        else if field == .Timestamp { time = p.read_str()? }
+        else if field == .Id { id = p.read_str()? }
+        else if field == .Parent && p.peek_kind()? == .Str { parent = p.read_str()? }
+        else if field == .ParentSession && p.peek_kind()? == .Str { parent_session = p.read_str()? }
+        else if field == .Message && p.peek_kind()? == .Object {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(k) {
+                let member = pi_key(k)
+                pi_field(mut p, member, mut message)?
+            }
+        } else { pi_field(mut p, field, mut top)? }
+    }
+    if !p.at_end() { fail std.json.Bad { at: line.len(), expected: "end of row", found: .Other } }
+    let ms = timestamp(time)
+    if kind == "session" {
+        log.header = id
+        log.parent = parent_session
+        log.fork_ms = ms
+        return
+    }
+    if ms <= 0 { return }
+    let data = match kind {
+        "message" => {
+            if message.role != "assistant" && message.role != "toolResult" { return }
+            message
+        }
+        "usage" | "model_usage" | "branch_summary" | "compaction" => top
+        _ => return
+    }
+    if !data.found { return }
+    let model = if data.model.is_empty() { "" } else { "[pi] ${data.model}" }
+    log.links.push(Link { id, parent })
+    log.session.entries.push(Usage { when_ms: ms, model, tokens: data.tokens, recorded: data.cost })
+}
+
+priv fn read_pi(f: File) -> Journal needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = stem(f.relative[f.relative.rfind("/") ?? 0..].clone())
+    let leaf = file.strip_prefix("/") ?? file
+    let id = if (try leaf.split_once("_")) is .Ok(pair) { pair.after } else { leaf }
+    let s = Session { agent: .Pi, id, project: project_id(f.relative) }
+    let log = Journal { path: f.path.clone(), session: s }
+    read_lines(f.path) { line =>
+        if may_have_usage(line) || has(line, "\"session\"") {
+            if (try pi_row(mut log, line)).is_err() { return }
+        }
+    }?
+    log
+}
+
+priv fn pi_prefix(log: Journal, parent: Journal) -> u64 {
+    if log.links.is_empty() || parent.links.is_empty() || log.fork_ms <= 0 { return 0 }
+    let by_id = !log.links[0].id.is_empty() && log.links[0].id == parent.links[0].id
+        && log.links[0].parent.is_empty() && parent.links[0].parent.is_empty()
+    let index: Map<str, u64> = Map.new()
+    if by_id {
+        for i in 0..parent.links.len() { index.insert(parent.links[i].id.clone(), i) }
+    }
+    for i in 0..log.links.len() {
+        let j = if by_id { index.get(log.links[i].id) ?? parent.links.len() } else { i }
+        if j >= parent.links.len() || (by_id && log.links[i].parent != parent.links[j].parent) { return i }
+        let a = log.session.entries[i]
+        let b = parent.session.entries[j]
+        if b.when_ms > log.fork_ms || a.when_ms != b.when_ms || a.tokens != b.tokens || a.model != b.model { return i }
+    }
+    log.links.len()
+}
+
+priv fn load_pi(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let files = discover(root, .Pi)?
+    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { f => try read_pi(f) }
+    let journals = collect_results(move reads)?
+    let by_path: Map<str, u64> = Map.new()
+    let by_id: Map<str, u64> = Map.new()
+    for i in 0..journals.len() {
+        by_path.insert(journals[i].path.clone(), i)
+        let id = journals[i].header.clone()
+        if !id.is_empty() {
+            let value = if by_id.contains(id) { journals.len() } else { i }
+            by_id.insert(id, value)
+        }
+    }
+    let skip: Vec<u64> = []
+    for i in 0..journals.len() {
+        let parent = journals[i].parent
+        let n: u64 = 0
+        if !parent.is_empty() {
+            let dir = std.path.parent(journals[i].path) ?? ""
+            let path = if parent.starts_with("/") { parent.clone() } else { std.path.join(dir, parent) }
+            let p = by_path.get(std.path.normalize(path)) ?? by_id.get(parent) ?? journals.len()
+            if p != i && p < journals.len() { n = pi_prefix(journals[i], journals[p]) }
+        }
+        skip.push(n)
+    }
+    let sessions: Vec<Session> = []
+    let i: u64 = 0
+    for log in move journals {
+        let s = log.session
+        if skip[i] > 0 { s.entries = s.entries.slice(skip[i], s.entries.len()) }
+        s.entries.retain { e => e.tokens.total() > 0 || (e.recorded ?? 0.0) > 0.0 }
+        sessions.push(s)
+        i += 1
+    }
+    sessions
+}
+
+test "Pi keeps new work after a copied prefix and ignores subagent debug files" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/store/project/subagent-artifacts")?
+        let a = r#"{"type":"usage","id":"a","timestamp":"2026-06-01T01:00:00Z","model":"m","usage":{"input":4}}"#
+        let b = r#"{"type":"usage","id":"b","parentId":"a","timestamp":"2026-06-01T01:00:00Z","model":"m","usage":{"input":4}}"#
+        let h = r#"{"type":"session","id":"c","parentSession":"./p.jsonl","timestamp":"2026-06-01T01:00:01Z"}"#
+        std.sys.write_text("/store/project/p.jsonl", a)?
+        std.sys.write_text("/store/project/c.jsonl", "$h\n$a\n$b")?
+        std.sys.write_text("/store/project/subagent-artifacts/debug.jsonl", a)?
+        let sessions = load_pi("/store")?
+        assert sessions.len() == 2
+        assert sessions[0].entries.len() == 1
+        assert sessions[1].entries.len() == 1
+    }
+}
+test "a broken Pi row cannot update the journal or add usage" {
+    let log = Journal { path: "p", session: Session { id: "s", agent: .Pi } }
+    let row = r#"{"type":"usage","timestamp":"2026-04-01T01:00:00Z","usage":{"input":11}} trailing"#
+    assert (try pi_row(mut log, row)).is_err()
+    assert log.session.entries.is_empty()
+    assert log.header.is_empty()
+    pi_row(mut log, r#"{"message":{"usage":{"input":5},"model":"a","role":"assistant"},"type":"message","timestamp":"2026-04-01T01:00:00Z"}"#)?
+    assert log.session.entries[0].tokens.input == 5
+}

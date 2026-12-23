@@ -1,0 +1,80 @@
+namespace ccusage
+
+priv const CHUNK_SIZE: u64 = 524288
+
+priv fn feed_lines(mut carry: std.bytes.Bytes, data: [u8], accept: |[u8]| -> () from { accept }) {
+    let pos: u64 = 0
+    while pos < data.len() {
+        let end = std.bytes.find_byte(data, pos, data.len(), 10)
+        if end == data.len() {
+            carry.push_bytes(data[pos..])
+            return
+        }
+        if carry.len() == 0 { accept(data[pos..end]) }
+        else {
+            carry.push_bytes(data[pos..end])
+            accept(carry.view_of())
+            carry.clear()
+        }
+        pos = end + 1
+    }
+}
+
+priv fn read_lines(path: str, accept: |[u8]| -> () from { accept }) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let compressed = path.ends_with(".zst")
+    let data = std.bytes.Bytes.with_capacity(std.num.min(size, CHUNK_SIZE))
+    let carry = std.bytes.Bytes.new()
+    let decoder = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: std.u64.MAX })
+    let at: u64 = 0
+    while at < size {
+        data.clear()
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(size - at, CHUNK_SIZE), mut data)?
+        if n == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: path.clone() } }
+        at += n
+        if compressed {
+            let result = try decoder.drain_with(data.view_of(), 0) { bytes => feed_lines(mut carry, bytes, accept) }
+            if result.is_err() { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+        } else {
+            feed_lines(mut carry, data.view_of(), accept)
+        }
+    }
+    if compressed {
+        let result = try decoder.finish_with() { bytes => feed_lines(mut carry, bytes, accept) }
+        if result.is_err() { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+    }
+    if carry.len() > 0 { feed_lines(mut carry, "\n", accept) }
+}
+
+priv fn collect_results<T>(move results: Vec<Result<T, std.sys.IoError>>) -> Vec<T> fails { std.sys.IoError } {
+    let values: Vec<T> = Vec.with_capacity(results.len())
+    for result in move results {
+        match result {
+            .Ok(v) => values.push(v)
+            .Err(e) => fail e
+        }
+    }
+    values
+}
+
+test "a chunk can stop halfway through a UTF-8 character or a JSON line" {
+    let bytes: [u8] = "研究\nb\n"
+    for i in 0..bytes.len() + 1 {
+        let lines: Vec<str> = []
+        let carry = std.bytes.Bytes.new()
+        feed_lines(mut carry, bytes[0..i]) { line => lines.push(std.bytes.to_str(line) ?? "") }
+        feed_lines(mut carry, bytes[i..]) { line => lines.push(std.bytes.to_str(line) ?? "") }
+        assert lines == ["研究", "b"]
+        assert carry.len() == 0
+    }
+}
+
+test "a damaged compressed file cannot silently report zero usage" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/bad.jsonl.zst", "incomplete")?
+        let result = try read_lines("/bad.jsonl.zst") { _line => () }
+        assert result.is_err()
+    }
+}

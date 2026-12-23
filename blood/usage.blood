@@ -1,0 +1,131 @@
+namespace ccusage
+
+@derive(Copy, Eq, Hash)
+pub struct Tokens {
+    input: u64 = 0
+    output: u64 = 0
+    read: u64 = 0
+    write: u64 = 0
+    hour: u64 = 0
+    reasoning: u64 = 0
+    additional: u64 = 0
+}
+
+pub fn Tokens.total(t: Tokens) -> u64 {
+    t.input + t.output + t.read + t.write + t.additional
+}
+
+pub fn Tokens.billable(t: Tokens) -> Tokens {
+    let read = std.num.min(t.input, t.read)
+    let write = std.num.min(t.input - read, t.write)
+    Tokens { input: t.input - read - write, read, write, ..t }
+}
+
+test "cached prompt and reasoning are subsets, not additional tokens" {
+    let usage = Tokens { input: 125, read: 100, write: 5, output: 25, reasoning: 12 }.billable()
+    assert usage.input == 20
+    assert usage.total() == 150
+}
+pub fn Tokens.add(mut t: Tokens, more: Tokens) {
+    t.input += more.input
+    t.output += more.output
+    t.read += more.read
+    t.write += more.write
+    t.hour += more.hour
+    t.reasoning += more.reasoning
+    t.additional += more.additional
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Agent { Amp, Claude, Codex, Grok, Opencode, Pi, All }
+
+pub fn Agent.name(a: Agent) -> str {
+    match a {
+        .Amp => "amp"
+        .Claude => "claude"
+        .Codex => "codex"
+        .Grok => "grok"
+        .Opencode => "opencode"
+        .Pi => "pi"
+        .All => "all"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Report { Daily, Weekly, Monthly, Session, Blocks }
+
+@derive(Copy, Eq)
+pub enum Mode { Auto, Display, Calculate }
+
+@derive(Copy, Eq)
+pub enum Order { Default, Asc, Desc }
+
+@derive(Copy)
+pub struct Options {
+    agent: Agent = .All
+    report: Report = .Daily
+    mode: Mode = .Auto
+    since: i64 = 0
+    until: i64 = std.i64.MAX
+    order: Order = .Default
+    active: bool = false
+    recent: bool = false
+    duration: i64 = 18000000
+}
+
+pub struct Usage {
+    when_ms: i64
+    model: str
+    tokens: Tokens
+    recorded: Option<f64> = .None
+    credits: f64 = 0.0
+    fallback: bool = false
+    hour_detail: bool = false
+    aggregate: bool = false
+}
+
+@derive(Hash, Eq)
+priv struct Signature {
+    when_ms: i64
+    model: str
+    tokens: Tokens
+}
+
+pub struct Session {
+    id: str
+    project: str = ""
+    agent: Agent
+    entries: Vec<Usage> = []
+}
+
+priv fn timestamp(s: str) -> i64 {
+    let value = std.time.parse_rfc3339(s) ?? std.time.Timestamp { ns: 0 }
+    value.ns / 1000000
+}
+
+priv fn iso(ms: i64) -> str {
+    let full = std.time.format_rfc3339(std.time.Timestamp { ns: ms * 1000000 })
+    if full.len() == 24 { return full }
+    let prefix = full[0..19]
+    let digits = std.text.show(1000 + ms % 1000)
+    "$prefix.${digits[1..]}Z"
+}
+
+priv fn period(ms: i64, opt: Options) -> str {
+    let day = ms / 86400000
+    let weekday = if opt.agent == .Claude { 4 } else { 3 }
+    let start = if opt.report == .Weekly { day - (day + weekday) % 7 } else { day }
+    let date = std.time.format_date(std.time.civil_from_days(start))
+    if opt.report == .Monthly { date[0..7].clone() } else { date }
+}
+
+test "UTC milliseconds and the two week starts" {
+    let t = timestamp("2026-06-01T00:30:00.070+01:00")
+    assert iso(t) == "2026-05-31T23:30:00.070Z"
+    assert iso(0) == "1970-01-01T00:00:00.000Z"
+    assert period(t, Options { report: .Weekly }) == "2026-05-25"
+    assert period(t, Options { agent: .Claude, report: .Weekly }) == "2026-05-31"
+}
+priv fn valid_ms(ms: i64) -> bool {
+    ms > 0 && ms <= std.i64.MAX / 1000000
+}

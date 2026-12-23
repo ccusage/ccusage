@@ -1,0 +1,102 @@
+namespace ccusage
+
+@derive(Copy)
+pub struct Rate {
+    input: f64
+    output: f64
+    read: f64
+    write: f64
+    hour: f64
+    fast: f64 = 1.0
+    long_prompt: bool = false
+}
+
+priv fn anthropic(input: f64, output: f64, fast: f64) -> Rate {
+    Rate { input, output, read: input * 0.1, write: input * 1.25, hour: input * 2.0, fast }
+}
+
+priv fn openai(input: f64, output: f64, fast: f64) -> Rate {
+    Rate { input, output, read: input * 0.1, write: input, hour: input, fast }
+}
+
+pub service Prices {
+    fn lookup(model: str) -> Option<Rate>
+}
+
+pub layer Prices.Offline: Prices {
+    fn lookup(model: str) -> Option<Rate> { offline_rate(model) }
+}
+
+priv layer Prices.Fixed(move rate: Rate): Prices {
+    fn lookup(_model: str) -> Option<Rate> { .Some(rate) }
+}
+
+priv fn offline_rate(model: str) -> Option<Rate> {
+    let name = model.strip_prefix("[pi] ") ?? model.clone()
+    let fast = name.ends_with("-fast")
+    let base = name.strip_suffix("-fast") ?? name
+    let r = match base {
+        "claude-opus-4-5" | "claude-opus-4-5-20251101" => anthropic(5.0, 25.0, 1.0)
+        "claude-opus-4-6" | "claude-opus-4-7" => anthropic(5.0, 25.0, 6.0)
+        "claude-sonnet-4" | "claude-sonnet-4-20250514" | "claude-sonnet-4-5" | "claude-sonnet-4-5-20250929" | "claude-sonnet-4-6" => anthropic(3.0, 15.0, 1.0)
+        "claude-haiku-4-5" | "claude-haiku-4-5-20251001" => anthropic(1.0, 5.0, 1.0)
+        "gpt-5.1-codex-mini" | "gpt-5-mini" => openai(0.25, 2.0, 1.0)
+        "gpt-5" | "gpt-5-codex" | "gpt-5.1" | "gpt-5.1-codex" => openai(1.25, 10.0, 1.0)
+        "gpt-5.2" | "gpt-5.2-codex" => openai(1.75, 14.0, 1.0)
+        "gpt-5.3-codex" => openai(1.75, 14.0, 2.0)
+        "grok-4.3" | "grok-4.3-build" => Rate { input: 1.25, output: 2.5, read: 0.125, write: 1.25, hour: 1.25, long_prompt: true }
+        "grok-4.5" | "grok-4.5-build" => Rate { input: 2.0, output: 6.0, read: 0.3, write: 2.0, hour: 2.0, long_prompt: true }
+        _ => return .None
+    }
+    .Some(Rate { fast: if fast { r.fast } else { 1.0 }, ..r })
+}
+
+priv fn cost_of(e: Usage, mode: Mode, quoted: Option<Rate>) -> f64 {
+    if mode != .Calculate {
+        if e.recorded is .Some(cost) { return cost }
+        if mode == .Display { return 0.0 }
+    }
+    let .Some(base) = quoted else { return 0.0 }
+    let t = e.tokens
+    let prompt = t.input + t.read + t.write
+    let rate = if !e.aggregate && prompt > 200000 && e.model.contains("claude-sonnet-4") && !e.model.contains("sonnet-4-6") {
+        anthropic(6.0, 22.5, 1.0)
+    } else { base }
+    let extra = if t.additional > 0 { t.reasoning } else { 0 }
+    let amount = t.input.to_f64() * rate.input + (t.output + extra).to_f64() * rate.output
+        + (t.write - t.hour).to_f64() * rate.write + t.hour.to_f64() * rate.hour + t.read.to_f64() * rate.read
+    let factor = if !e.aggregate && rate.long_prompt && prompt >= 200000 { 2.0 } else { 1.0 }
+    amount * rate.fast * factor / 1000000.0
+}
+
+test "cache TTL affects calculated cost and explicitly stored zero wins in auto" {
+    let e = Usage {
+        when_ms: 1, model: "claude-sonnet-4-5-20250929", recorded: .Some(0.0)
+        tokens: Tokens { input: 1000000, output: 1000000, read: 1000000, write: 2000000, hour: 1000000 }
+    }
+    assert cost_of(e, .Auto, offline_rate(e.model)) == 0.0
+    assert cost_of(e, .Calculate, offline_rate(e.model)) == 48.6
+}
+test "Sonnet 4.5 prices the entire prompt when cache reads cross 200k" {
+    let t = Tokens { input: 1, read: 200000, output: 10 }
+    let u = Usage { model: "claude-sonnet-4-5", tokens: t, when_ms: 1 }
+    let amount = cost_of(u, .Auto, offline_rate(u.model))
+    assert amount > 0.12023099999999 && amount < 0.12023100000001
+}
+
+test "the report can run with a different price service and no I/O" {
+    let e = Usage { when_ms: 1000, model: "local", tokens: Tokens { input: 500000 } }
+    let sample = Session { id: "test", agent: .Claude, entries: [e] }
+    let sessions = [sample]
+    let rate = anthropic(4.0, 20.0, 1.0)
+    provide { Prices.Fixed(move rate) } {
+        let groups = aggregate(sessions, Options {})
+        assert groups[0].cost == 2.0
+        assert !groups[0].models[0].missing
+    }
+    provide { Prices.Offline } {
+        let groups = aggregate(sessions, Options {})
+        assert groups[0].cost == 0.0
+        assert groups[0].models[0].missing
+    }
+}

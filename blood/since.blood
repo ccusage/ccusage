@@ -1,0 +1,143 @@
+namespace ccusage
+
+priv struct Probe {
+    id: str
+    stale: bool
+}
+
+priv fn first_id(head: [u8]) -> str {
+    let i: u64 = 0
+    while i < head.len() {
+        let end = std.bytes.find_byte(head, i, head.len(), 10)
+        let row = Fields.new(head[i..end])
+        if (row.opt_str("sessionId") ?? .None) is .Some(id) { return id }
+        i = end + 1
+    }
+    ""
+}
+
+// An imported transcript can retain an old mtime. Require a dated tail too.
+priv fn stale_tail(data: [u8], partial: bool, threshold: i64) -> Option<bool> {
+    let i: u64 = if partial { std.bytes.find_byte(data, 0, data.len(), 10) + 1 } else { 0 }
+    let dated = false
+    while i < data.len() {
+        let end = std.bytes.find_byte(data, i, data.len(), 10)
+        let line = data[i..end]
+        i = end + 1
+        if line.is_empty() { continue }
+        let row = Fields.new(line)
+        let .Ok(time) = try row.opt_str("timestamp") else { return .Some(false) }
+        if time is .Some(text) {
+            let ms = timestamp(text)
+            if ms <= 0 || ms >= threshold { return .Some(false) }
+            dated = true
+        }
+        if may_have_usage(line) && has(line, "\"data\"") {
+            if (claude_row(line) ?? .None) is .Some(r) {
+                if r.entry.when_ms >= threshold { return .Some(false) }
+            }
+        }
+    }
+    if dated { .Some(true) } else { .None }
+}
+
+priv fn probe(f: File, threshold: i64) -> Probe needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(f.path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    let head = std.sys.Fs.read_exact_at(fd, 0, std.num.min(st.len, 4096))?
+    let id = first_id(head.view_of())
+    if st.modified.ns / 1000000 >= threshold || id.is_empty() { return Probe { id, stale: false } }
+    let window: u64 = 16385
+    loop {
+        let start = st.len.saturating_sub(window)
+        let tail = std.sys.Fs.read_exact_at(fd, start, st.len - start)?
+        if stale_tail(tail.view_of(), start > 0, threshold) is .Some(stale) {
+            return Probe { id, stale }
+        }
+        if start == 0 || window >= CHUNK_SIZE {
+            return Probe { id, stale: start == 0 && !may_have_usage(tail.view_of()) }
+        }
+        window = std.num.min(window * 4, CHUNK_SIZE)
+    }
+}
+
+priv fn representative(mut parents: Vec<u64>, from: u64) -> u64 {
+    let i = from
+    while parents[i] != i {
+        parents[i] = parents[parents[i]]
+        i = parents[i]
+    }
+    i
+}
+
+// Replays can be stored under another directory and link several IDs transitively.
+priv fn keep_sessions(move files: Vec<File>, info: [Probe]) -> Vec<File> {
+    let labels: Map<str, u64> = Map.new()
+    let parents: Vec<u64> = []
+    for i in 0..files.len() {
+        if info[i].id.is_empty() { return files }
+        parents.push(i)
+        let dir = session_id(files[i].relative)
+        let aliases: Vec<str> = [dir, info[i].id.clone()]
+        for label in move aliases {
+            let k = labels.ensure(label, i)
+            let a = representative(mut parents, i)
+            let b = representative(mut parents, labels.values_view()[k])
+            parents[a] = b
+        }
+    }
+    let live: Set<u64> = Set.new()
+    for i in 0..files.len() {
+        if !info[i].stale { let _ = live.insert(representative(mut parents, i)) }
+    }
+    let selected: Vec<File> = []
+    let index: u64 = 0
+    for f in move files {
+        if live.contains(representative(mut parents, index)) { selected.push(f) }
+        index += 1
+    }
+    selected
+}
+
+priv fn recent_files(move files: Vec<File>, threshold: i64) -> Vec<File> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    if threshold <= 0 { return files }
+    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { f => try probe(f, threshold) }
+    let info = collect_results(move reads)?
+    keep_sessions(move files, info)
+}
+
+
+test "a stale modification time cannot hide restored or undated transcripts" {
+    let old = r#"{"sessionId":"a","timestamp":"2026-02-01T00:00:00Z"}"#
+    let new = r#"{"sessionId":"b","time\u0073tamp":"2026-06-01T00:00:00Z"}"#
+    let at = timestamp("2026-05-31T00:00:00Z")
+    assert stale_tail("$old\n", false, at) == .Some(true)
+    assert stale_tail("$old\n$new\n", false, at) != .Some(true)
+    assert stale_tail("cut off", true, at) != .Some(true)
+    assert stale_tail(r#"{"sessionId":"a"}"#, false, at) != .Some(true)
+}
+
+test "live sessions bring back parents across path and recorded ID aliases" {
+    let files: Vec<File> = []
+    for id in ["a", "b", "c", "d"] {
+        files.push(File { path: id.clone(), relative: "proj/$id.jsonl" })
+    }
+    let info = [
+        Probe { id: "b", stale: true }, Probe { id: "c", stale: true }
+        Probe { id: "c", stale: false }, Probe { id: "d", stale: true }
+    ]
+    let selected = keep_sessions(move files, info)
+    assert selected.len() == 3
+    assert selected[0].path == "a" && selected[2].path == "c"
+}
+test "a long final record still gives a dated tail and restored logs are kept" {
+    provide { std.sys.MemFs } {
+        let pad = "x".repeat(20000)
+        let data = "{\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"content\":\"$pad\"}"
+        let file = File { path: "/s.jsonl", relative: "p/s.jsonl" }
+        std.sys.write_text(file.path, data)?
+        assert probe(file, timestamp("2026-03-01T00:00:00Z"))?.stale
+        assert !probe(file, timestamp("2025-12-01T00:00:00Z"))?.stale
+    }
+}

@@ -1,0 +1,367 @@
+namespace ccusage
+
+priv struct Request {
+    entry: Usage
+    id: str = ""
+    compact: bool = false
+}
+
+priv struct Rollout {
+    file: str
+    id: str = ""
+    parent: str = ""
+    spawned: bool = false
+    fork_ms: i64 = 0
+    first_own: u64 = std.u64.MAX
+    foreign: u64 = std.u64.MAX
+    events: Vec<Request> = []
+}
+
+priv struct Pending {
+    request: Request
+    cumulative: Option<Tokens>
+}
+
+priv struct Turn {
+    model: str = ""
+    previous: Option<Tokens> = .None
+    latest: str = ""
+    pending: Map<str, Pending> = Map.new()
+    markers: Set<str> = Set.new()
+    covered: Set<str> = Set.new()
+}
+
+priv struct Payload {
+    event: str = ""
+    model: str = ""
+    info_model: str = ""
+    thread: str = ""
+    response: str = ""
+    id: str = ""
+    parent: str = ""
+    spawned: bool = false
+    last: Option<Tokens> = .None
+    cumulative: Option<Tokens> = .None
+}
+
+priv fn codex_tokens(mut p: Scan) -> Tokens fails { std.json.Bad } {
+    let t = Tokens {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "input_tokens") { t.input = p.read_u64()? }
+        else if key_is(k, "output_tokens") { t.output = p.read_u64()? }
+        else if key_is(k, "cached_input_tokens") { t.read = p.read_u64()? }
+        else if key_is(k, "cache_write_input_tokens") { t.write = p.read_u64()? }
+        else if key_is(k, "reasoning_output_tokens") { t.reasoning = p.read_u64()? }
+        else { p.skip_value()? }
+    }
+    t
+}
+
+priv fn count_info(mut p: Scan, mut payload: Payload) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "last_token_usage") {
+            if p.peek_kind()? == .Object { payload.last = .Some(codex_tokens(mut p)?) }
+            else { p.skip_value()? }
+        } else if key_is(k, "total_token_usage") {
+            if p.peek_kind()? == .Object { payload.cumulative = .Some(codex_tokens(mut p)?) }
+            else { p.skip_value()? }
+        } else if key_is(k, "model") || key_is(k, "model_name") { payload.info_model = p.read_str()? }
+        else if key_is(k, "metadata") && payload.info_model.is_empty() {
+            payload.info_model = Fields.new(p.read_raw()?).str_or("model", "") ?? ""
+        } else { p.skip_value()? }
+    }
+}
+
+priv fn payload_fields(mut p: Scan, kind: str, mut data: Payload) -> bool fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "type") {
+            data.event = p.read_str()?
+            if kind == "event_msg" && data.event != "token_count" && data.event != "thread_settings_applied" { return false }
+        } else if key_is(k, "model") || key_is(k, "model_name") && data.model.is_empty() {
+            if p.peek_kind()? == .Str { data.model = p.read_str()? } else { p.skip_value()? }
+        } else if key_is(k, "info") {
+            if p.peek_kind()? == .Object { count_info(mut p, mut data)? } else { p.skip_value()? }
+        } else if key_is(k, "thread_id") { data.thread = p.read_str()? }
+        else if key_is(k, "usage") { data.last = .Some(codex_tokens(mut p)?) }
+        else if key_is(k, "thread_token_usage") {
+            if p.peek_kind()? == .Object { data.cumulative = .Some(codex_tokens(mut p)?) } else { p.skip_value()? }
+        } else if key_is(k, "response_id") || key_is(k, "compaction_response_id") { data.response = p.read_str()? }
+        else if key_is(k, "id") || key_is(k, "session_id") && data.id.is_empty() { data.id = p.read_str()? }
+        else if key_is(k, "forked_from_id") {
+            if p.peek_kind()? == .Str { data.parent = p.read_str()? } else { p.skip_value()? }
+        } else if key_is(k, "source") {
+            if p.peek_kind()? == .Object {
+                let src = Fields.new(p.read_raw()?)
+                if src.opt_field("subagent")? is .Some(agent) {
+                    data.spawned = agent.opt_field("thread_spawn")?.is_some()
+                }
+            } else { p.skip_value()? }
+        } else if key_is(k, "metadata") && data.model.is_empty() {
+            data.model = Fields.new(p.read_raw()?).str_or("model", "") ?? ""
+        } else { p.skip_value()? }
+    }
+    true
+}
+
+priv fn delta(now: Tokens, prev: Tokens) -> Tokens {
+    Tokens {
+        input: std.u64.saturating_sub(now.input, prev.input)
+        output: std.u64.saturating_sub(now.output, prev.output)
+        read: std.u64.saturating_sub(now.read, prev.read)
+        write: std.u64.saturating_sub(now.write, prev.write)
+        reasoning: std.u64.saturating_sub(now.reasoning, prev.reasoning)
+    }
+}
+
+priv fn mark_owner(mut log: Rollout, thread: str, record: bool) {
+    if log.parent.is_empty() || log.first_own != std.u64.MAX { return }
+    if record && log.spawned || !thread.is_empty() && thread == log.id {
+        log.first_own = log.events.len()
+    } else if !log.spawned && !thread.is_empty() {
+        log.foreign = std.num.min(log.foreign, log.events.len())
+    }
+}
+
+priv fn save_record(mut log: Rollout, mut turn: Turn, data: Payload, ms: i64) {
+    let id = data.response.clone()
+    mark_owner(mut log, data.thread, true)
+    if id.is_empty() || ms <= 0 || turn.covered.contains(id) { return }
+    let .Some(raw) = data.last else { return }
+    let cumulative = data.cumulative
+    let named = data.model.clone()
+    let fallback = named.is_empty()
+    let model = if !fallback { named } else if !turn.model.is_empty() { turn.model.clone() } else { "gpt-5" }
+    let entry = Usage { when_ms: ms, model, tokens: raw.billable(), fallback }
+    let req = Request { entry, id: id.clone(), compact: true }
+    if turn.markers.contains(id) {
+        let _ = turn.covered.insert(id)
+        log.events.push(req)
+    } else {
+        turn.latest = id.clone()
+        turn.pending.insert(id, Pending { request: req, cumulative })
+    }
+}
+
+priv fn read_count(mut log: Rollout, mut turn: Turn, data: Payload, ms: i64) {
+    let total = data.cumulative
+    let prev = turn.previous
+    if total.is_some() { turn.previous = total }
+    if ms <= 0 || total.is_some() && prev == total { return }
+    let last = data.last
+    let raw = last ?? delta(total ?? Tokens {}, prev ?? Tokens {})
+    let t = raw.billable()
+    if t.total() == 0 { return }
+    let named = if data.model.is_empty() { data.info_model.clone() } else { data.model.clone() }
+    if !named.is_empty() { turn.model = named }
+    let model = if turn.model.is_empty() { "gpt-5" } else { turn.model.clone() }
+    let entry = Usage { when_ms: ms, model, tokens: t, fallback: turn.model.is_empty() }
+    let id = ""
+    if !turn.latest.is_empty() {
+        let key = std.mem.take(mut turn.latest)
+        if turn.pending.get_view(key) is .Some(p) {
+            let matched = p.request.entry.tokens == t || (total.is_some() && p.cumulative == total)
+            if matched {
+                let _ = turn.pending.remove(key)
+                let _ = turn.covered.insert(key.clone())
+                id = key
+            }
+        }
+    }
+    log.events.push(Request { entry, id })
+}
+
+priv fn codex_line(mut log: Rollout, mut turn: Turn, line: [u8]) fails { std.json.Bad } {
+    let p = Scan.new(line)
+    let time = ""
+    let kind = ""
+    let data = Payload {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "type") {
+            kind = p.read_str()?
+            match kind {
+                "session_meta" | "event_msg" | "turn_context" | "token_usage_record" | "compacted" => ()
+                _ => return
+            }
+        } else if key_is(k, "timestamp") { time = p.read_str()? }
+        else if key_is(k, "payload") {
+            if !payload_fields(mut p, kind, mut data)? { return }
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() { return }
+    if kind == "session_meta" {
+        log.id = data.id
+        log.parent = data.parent
+        log.fork_ms = timestamp(time)
+        log.spawned = data.spawned
+    } else if kind == "turn_context" {
+        if !data.model.is_empty() { turn.model = data.model }
+    } else if kind == "event_msg" {
+        if data.event == "token_count" { read_count(mut log, mut turn, data, timestamp(time)) }
+        if data.event == "thread_settings_applied" { mark_owner(mut log, data.thread, false) }
+    } else if kind == "token_usage_record" {
+        save_record(mut log, mut turn, data, timestamp(time))
+    } else if kind == "compacted" {
+        let id = data.response
+        if id.is_empty() || turn.covered.contains(id) { return }
+        if turn.pending.remove(id) is .Some(pending) {
+            let _ = turn.covered.insert(id)
+            log.events.push(pending.request)
+        } else { let _ = turn.markers.insert(id) }
+    }
+}
+
+priv fn read_rollout(file: File) -> Rollout needs { std.sys.Fs } fails { std.sys.IoError } {
+    let log = Rollout { file: stem(file.relative) }
+    let turn = Turn {}
+    read_lines(file.path) { line =>
+        if (try codex_line(mut log, mut turn, line)).is_err() { return }
+    }?
+    log
+}
+
+test "cumulative snapshots skip repeats, advance past bad dates and subtract cached input once" {
+    let log = Rollout { file: "demo" }
+    let turn = Turn {}
+    let first = Payload { cumulative: .Some(Tokens { input: 240, read: 200 }) }
+    let second = Payload { cumulative: .Some(Tokens { input: 330, read: 220 }), last: .Some(Tokens { input: 90, read: 20 }) }
+    read_count(mut log, mut turn, first, 0)
+    read_count(mut log, mut turn, second, 1)
+    read_count(mut log, mut turn, second, 2)
+    assert log.events.len() == 1
+    assert log.events[0].entry.tokens.input == 70
+    assert log.events[0].entry.fallback
+}
+priv fn replay_len(log: Rollout, parent: Rollout) -> u64 {
+    let history: Vec<Tokens> = []
+    for e in parent.events {
+        if log.fork_ms > 0 && e.entry.when_ms > log.fork_ms { break }
+        if !e.compact { history.push(e.entry.tokens) }
+    }
+    let copied: Vec<Tokens> = []
+    for i in 0..std.num.min(log.first_own, log.events.len()) {
+        if !log.events[i].compact { copied.push(log.events[i].entry.tokens) }
+    }
+    let prefix: u64 = 0
+    while prefix < history.len() && prefix < copied.len() && history[prefix] == copied[prefix] { prefix += 1 }
+    if prefix == copied.len() { return prefix }
+    let size = std.num.min(history.len(), copied.len())
+    while size > prefix {
+        if history[history.len() - size..].eq(copied[0..size]) { return size }
+        size -= 1
+    }
+    prefix
+}
+
+
+
+@derive(Copy)
+priv struct Copies {
+    file: u64
+    occurrences: u64 = 0
+    max_seen: u64 = 0
+}
+
+// Count repeated, identical requests in a rollout, but only once across its copies.
+priv fn new_occurrence(mut seen: Map<Signature, Copies>, e: Usage, file: u64) -> bool {
+    let key = Signature { when_ms: e.when_ms, model: e.model.clone(), tokens: e.tokens }
+    let i = seen.ensure(key, Copies { file })
+    let fresh = false
+    seen.with_value_mut(i) { mut record =>
+        if record.file != file {
+            record.file = file
+            record.occurrences = 0
+        }
+        record.occurrences += 1
+        if record.occurrences > record.max_seen {
+            record.max_seen = record.occurrences
+            fresh = true
+        }
+    }
+    fresh
+}
+
+priv fn settle_codex(move logs: Vec<Rollout>) -> Vec<Session> {
+    let by_id: Map<str, u64> = Map.new()
+    for i in 0..logs.len() {
+        if !logs[i].id.is_empty() { let _ = by_id.ensure(logs[i].id.clone(), i) }
+    }
+    let skip: Vec<u64> = []
+    for log in logs {
+        if by_id.lookup(log.parent) is .Some(p) { skip.push(replay_len(log, logs[p])) }
+        else { skip.push(0) }
+    }
+    let seen: Set<str> = Set.new()
+    let anonymous: Map<Signature, Copies> = Map.new()
+    let sessions: Vec<Session> = []
+    let i: u64 = 0
+    for log in move logs {
+        let session = Session { agent: .Codex, id: log.file }
+        let ordinal: u64 = 0
+        let n: u64 = 0
+        for event in move log.events {
+            let index = n
+            n += 1
+            if !event.compact {
+                ordinal += 1
+                if ordinal <= skip[i] { continue }
+            }
+            if log.first_own != std.u64.MAX && index >= log.foreign && index < log.first_own { continue }
+            let e = event.entry
+            if event.id.is_empty() {
+                if !new_occurrence(mut anonymous, e, i) { continue }
+            } else if !seen.insert(event.id) { continue }
+            session.entries.push(e)
+        }
+        i += 1
+        if !session.entries.is_empty() { sessions.push(session) }
+    }
+    sessions
+}
+
+priv fn load_codex(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let files: Vec<File> = []
+    let selected: Set<str> = Set.new()
+    for sub in ["sessions", "archived_sessions"] {
+        let paths = discover(std.path.join(root, sub), .Codex)?
+        for f in move paths {
+            if selected.insert(stem(f.relative)) { files.push(f) }
+        }
+    }
+    let logs = std.tasks.par_map_dynamic(files.view_of(), 1) { f => try read_rollout(f) }
+    settle_codex(collect_results(move logs)?)
+}
+
+test "a child's own response counts even when it matches its parent's usage" {
+    let u = Usage { model: "gpt-5", when_ms: 1, tokens: Tokens { input: 2 } }
+    let e = Request { entry: u, id: "original" }
+    let parent = Rollout { file: "p", id: "p", events: [e.clone()] }
+    let child = Rollout { file: "c", parent: "p", first_own: 1, events: [e.clone(), Request { id: "new", ..e }] }
+    let rows = settle_codex([child, parent])
+    assert rows.len() == 2
+    assert rows[0].entries.len() == 1
+}
+test "CLI parent metadata survives string sources and out-of-order envelope keys" {
+    let log = Rollout { file: "parent" }
+    let turn = Turn {}
+    codex_line(mut log, mut turn, r#"{"payload":{"id":"parent","source":"cli"},"type":"session_meta"}"#)?
+    assert log.id == "parent"
+    assert !log.spawned
+    let child = Rollout { file: "child" }
+    codex_line(mut child, mut turn, r#"{"type":"session_meta","payload":{"forked_from_id":"parent","source":{"subagent":{"thread_spawn":{}}},"id":"child"}}"#)?
+    assert child.spawned
+    assert child.parent == log.id
+}
+test "unnamed Codex records keep within-file repeats and cannot collide with IDs" {
+    let entry = Usage { model: "gpt-5", when_ms: 1, tokens: Tokens { input: 2 } }
+    let a = Request { entry: entry.clone(), id: "" }
+    let b = Request { entry, id: "1:gpt-5:2:0:0:0:0:0" }
+    let parent = Rollout { file: "a", events: [a.clone(), a.clone()] }
+    let copy = Rollout { file: "b", events: [a, b] }
+    let sessions = settle_codex([parent, copy])
+    assert sessions.len() == 2
+    assert sessions[0].entries.len() == 2 && sessions[1].entries.len() == 1
+}

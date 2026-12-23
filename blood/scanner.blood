@@ -1,0 +1,351 @@
+namespace ccusage
+
+@derive(Copy)
+pub struct Scan {
+    src: [u8]
+    at: u64 = 0
+    depth: u64 = 0
+    first: bool = false
+}
+
+priv const MAX_NESTING: u64 = 128
+
+priv fn invalid(at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, expected: expected.clone(), found: .Other }
+}
+
+@inline(always)
+priv fn ws(src: [u8], from: u64) -> u64 {
+    let i = from
+    while i < src.len() {
+        let b = src[i]
+        if b != 32 && b != 9 && b != 10 && b != 13 { break }
+        i += 1
+    }
+    i
+}
+
+priv fn hex_quad(data: [u8], start: u64) -> u32 fails { std.json.Bad } {
+    if start + 4 > data.len() { fail invalid(start, "four hexadecimal digits") }
+    let code: u32 = 0
+    for i in start..start + 4 {
+        let b = data[i]
+        let digit = if b >= 48 && b <= 57 { b - 48 }
+            else if b >= 65 && b <= 70 { b - 55 }
+            else if b >= 97 && b <= 102 { b - 87 }
+            else { fail invalid(i, "hexadecimal digit") }
+        code = code * 16 + digit.to_u32()
+    }
+    code
+}
+
+priv fn escape_code(data: [u8], mut pos: u64) -> u32 fails { std.json.Bad } {
+    if pos >= data.len() { fail invalid(pos, "escape code") }
+    let b = data[pos]
+    pos += 1
+    match b {
+        34 | 47 | 92 => b.to_u32()
+        98 => 8
+        102 => 12
+        110 => 10
+        114 => 13
+        116 => 9
+        117 => {
+            let first = hex_quad(data, pos)?
+            pos += 4
+            if first < 0xd800 || first > 0xdfff { return first }
+            if first <= 0xdbff && pos + 6 <= data.len() && data[pos] == 92 && data[pos + 1] == 117 {
+                let second = hex_quad(data, pos + 2)?
+                if second >= 0xdc00 && second <= 0xdfff {
+                    pos += 6
+                    return 0x10000 + (first - 0xd800) * 1024 + (second - 0xdc00)
+                }
+            }
+            0xfffd
+        }
+        _ => fail invalid(pos - 1, "escape code")
+    }
+}
+
+priv const STRING_STOP: std.bytes.ByteSet = std.bytes.ByteSet.ascii_ctrl_or("\"\\")
+
+priv fn string_end(data: [u8], start: u64) -> u64 fails { std.json.Bad } {
+    if start >= data.len() || data[start] != 34 { fail invalid(start, "string") }
+    let i = start + 1
+    while i + 16 <= data.len() {
+        let bytes = std.simd.u8x16.load(data, i)
+        let mask = ((bytes < 32u8) | (bytes == 34u8) | (bytes == 92u8) | (bytes >= 128u8)).bitmask()
+        if mask != 0 {
+            i += mask.trailing_zeros().to_u64()
+            if data[i] == 34 { return i + 1 }
+            break
+        } else { i += 16 }
+    }
+    while i < data.len() {
+        let end = STRING_STOP.find_first(data, i) ?? data.len()
+        if end >= data.len() { break }
+        if !std.bytes.is_valid_utf8_range(data, i, end) { fail invalid(i, "UTF-8") }
+        if data[end] == 34 { return end + 1 }
+        if data[end] != 92 { fail invalid(end, "escaped control character") }
+        i = end + 1
+        let _ = escape_code(data, mut i)?
+    }
+    fail invalid(i, "closing quote")
+}
+
+priv fn unquote(raw: [u8]) -> str fails { std.json.Bad } {
+    let i = std.bytes.find_byte(raw, 0, raw.len(), 92)
+    if i == raw.len() {
+        let .Ok(s) = try std.bytes.to_str(raw) else { fail invalid(0, "UTF-8") }
+        return s
+    }
+    let s = ""
+    let start: u64 = 0
+    loop {
+        if (try std.text.push_utf8(mut s, raw[start..i])).is_err() { fail invalid(start, "UTF-8") }
+        if i == raw.len() { return s }
+        i += 1
+        let cp = escape_code(raw, mut i)?
+        std.text.push_scalar(mut s, cp)
+        start = i
+        i = std.bytes.find_byte(raw, i, raw.len(), 92)
+    }
+}
+
+@inline(always)
+priv fn key_is(raw: [u8], name: str) -> bool {
+    if raw.len() == name.len() { return std.bytes.eq(raw, name) }
+    if raw.len() < name.len() || std.bytes.find_byte(raw, 0, raw.len(), 92) == raw.len() { return false }
+    (unquote(raw) ?? "") == name
+}
+
+@inline(always)
+priv fn digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+priv fn digits(src: [u8], pos: u64) -> u64 fails { std.json.Bad } {
+    let i = pos
+    while i < src.len() && digit(src[i]) { i += 1 }
+    if i == pos { fail invalid(i, "digit") }
+    i
+}
+
+priv fn number_end(src: [u8], from: u64) -> u64 fails { std.json.Bad } {
+    let i = from
+    if i < src.len() && src[i] == 45 { i += 1 }
+    if i < src.len() && src[i] == 48 { i += 1 } else { i = digits(src, i)? }
+    if i < src.len() && src[i] == 46 { i = digits(src, i + 1)? }
+    if i < src.len() && (src[i] == 69 || src[i] == 101) {
+        i += 1
+        if i < src.len() && (src[i] == 43 || src[i] == 45) { i += 1 }
+        i = digits(src, i)?
+    }
+    i
+}
+
+pub fn Scan.new(src: [u8]) -> Scan {
+    Scan { src, at: ws(src, 0) }
+}
+
+pub fn Scan.at_end(p: Scan) -> bool { p.depth == 0 && ws(p.src, p.at) == p.src.len() }
+
+@inline(always)
+pub fn Scan.peek_kind(p: Scan) -> std.json.Kind fails { std.json.Bad } {
+    if p.at >= p.src.len() { fail invalid(p.at, "value") }
+    match p.src[p.at] {
+        123 => .Object
+        91 => .Array
+        34 => .Str
+        116 | 102 => .Bool
+        110 => .Null
+        b => if digit(b) || b == 45 { .Number } else { fail invalid(p.at, "value") }
+    }
+}
+
+priv fn Scan.enter(mut p: Scan, opening: u8) fails { std.json.Bad } {
+    if p.depth >= MAX_NESTING { fail invalid(p.at, "shallower container") }
+    if p.at == p.src.len() || p.src[p.at] != opening { fail invalid(p.at, "container") }
+    p.at = ws(p.src, p.at + 1)
+    p.depth += 1
+    p.first = true
+}
+
+pub fn Scan.enter_object(mut p: Scan) fails { std.json.Bad } { p.enter(123)? }
+pub fn Scan.enter_array(mut p: Scan) fails { std.json.Bad } { p.enter(91)? }
+
+@inline(always)
+priv fn Scan.more(mut p: Scan, close: u8) -> bool fails { std.json.Bad } {
+    let i = ws(p.src, p.at)
+    if i == p.src.len() || p.depth == 0 { fail invalid(i, "container end") }
+    if p.src[i] == close {
+        p.depth -= 1
+        p.first = false
+        p.at = i + 1
+        return false
+    }
+    if !p.first {
+        if p.src[i] != 44 { fail invalid(i, "comma") }
+        i = ws(p.src, i + 1)
+    }
+    p.first = false
+    p.at = i
+    true
+}
+
+@inline(always)
+pub fn Scan.key_range(mut p: Scan) -> Option<(u64, u64)> fails { std.json.Bad } {
+    if !p.more(125)? { return .None }
+    let start = p.at
+    let end = string_end(p.src, start)?
+    let colon = ws(p.src, end)
+    if colon == p.src.len() || p.src[colon] != 58 { fail invalid(colon, "colon") }
+    p.at = ws(p.src, colon + 1)
+    .Some((start + 1, end - 1))
+}
+
+@inline(always)
+pub fn Scan.next_field_key(mut p: Scan) -> Option<[u8]> fails { std.json.Bad } {
+    let .Some(span) = p.key_range()? else { return .None }
+    .Some(p.src[span.0..span.1])
+}
+
+pub fn Scan.next_elem_kind(mut p: Scan) -> Option<std.json.Kind> fails { std.json.Bad } {
+    if !p.more(93)? { return .None }
+    .Some(p.peek_kind()?)
+}
+
+pub fn Scan.read_str(mut p: Scan) -> str fails { std.json.Bad } {
+    let from = p.at
+    p.at = string_end(p.src, from)?
+    unquote(p.src[from + 1..p.at - 1])?
+}
+
+priv fn Scan.word(mut p: Scan, expected: str) fails { std.json.Bad } {
+    if !std.bytes.starts_with(p.src[p.at..], expected) { fail invalid(p.at, expected) }
+    p.at += expected.len()
+}
+
+pub fn Scan.read_bool(mut p: Scan) -> bool fails { std.json.Bad } {
+    if p.at < p.src.len() && p.src[p.at] == 116 { p.word("true")?; return true }
+    p.word("false")?
+    false
+}
+
+@inline(always)
+priv fn delimiter(src: [u8], at: u64) -> bool {
+    if at == src.len() { return true }
+    match src[at] {
+        9 | 10 | 13 | 32 | 44 | 93 | 125 => true
+        _ => false
+    }
+}
+
+@inline(always)
+pub fn Scan.read_u64(mut p: Scan) -> u64 fails { std.json.Bad } {
+    let i = p.at
+    if i >= p.src.len() || !digit(p.src[i]) { fail invalid(i, "unsigned integer") }
+    let n = (p.src[i] - 48).to_u64()
+    i += 1
+    if n > 0 {
+        while i < p.src.len() && digit(p.src[i]) {
+            let d = (p.src[i] - 48).to_u64()
+            if n > (std.u64.MAX - d) / 10 { fail invalid(i, "integer in range") }
+            n = n * 10 + d
+            i += 1
+        }
+    }
+    if !delimiter(p.src, i) { fail invalid(i, "integer delimiter") }
+    p.at = i
+    n
+}
+
+pub fn Scan.read_i64(mut p: Scan) -> i64 fails { std.json.Bad } {
+    let negative = p.at < p.src.len() && p.src[p.at] == 45
+    if negative { p.at += 1 }
+    let n = p.read_u64()?
+    if negative && n == std.i64.MAX.to_u64() + 1 { return std.i64.MIN }
+    if n > std.i64.MAX.to_u64() { fail invalid(p.at, "signed integer in range") }
+    if negative { -n.to_i64() } else { n.to_i64() }
+}
+
+pub fn Scan.read_f64(mut p: Scan) -> f64 fails { std.json.Bad } {
+    let from = p.at
+    p.at = number_end(p.src, from)?
+    let .Ok(n) = try std.num.parse_f64_bytes(p.src[from..p.at]) else { fail invalid(from, "number") }
+    if !std.f64.is_finite(n) { fail invalid(from, "finite number") }
+    n
+}
+
+pub fn Scan.skip_value(mut p: Scan) fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Null => p.word("null")?
+        .Bool => { let _ = p.read_bool()? }
+        .Number => p.at = number_end(p.src, p.at)?
+        .Str => p.at = string_end(p.src, p.at)?
+        .Object => {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(_) { p.skip_value()? }
+        }
+        .Array => {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { p.skip_value()? }
+        }
+    }
+}
+
+pub fn Scan.read_raw(mut p: Scan) -> [u8] fails { std.json.Bad } {
+    let start = p.at
+    p.skip_value()?
+    p.src[start..p.at]
+}
+
+test "the scanner validates ignored JSON and leaves the next field available" {
+    let p = Scan.new(r#"{"content":[null,false,{"usage":"\"input\":900", "n":-1.75e+3}],"\u0069nput":42}"#)
+    p.enter_object()?
+    let .Some(first) = p.next_field_key()? else { assert false; return }
+    assert key_is(first, "content")
+    p.skip_value()?
+    let .Some(second) = p.next_field_key()? else { assert false; return }
+    assert key_is(second, "input")
+    assert p.read_u64()? == 42
+    assert p.next_field_key()?.is_none()
+    assert p.at_end()
+}
+
+test "escaped UTF-16 and UTF-8 survive across plain and escaped spans" {
+    let p = Scan.new(r#""研究\uD83E\uDE78\n\\\"!""#)
+    assert p.read_str()? == "研究🩸\n\\\"!"
+    assert p.at_end()
+}
+
+test "the scanner rejects malformed or truncated ignored values" {
+    for bad in ["[1,]", "{\"a\":1,}", "[,3]", "[00]", "[-]", "[-1.]", "1e+", "[true null]", "[false}", "\"\n\"", "\"\\q\"", "\"\\uDE0\"", "{\"a\" 4}", "[", "{"] {
+        let p = Scan.new(bad)
+        assert (try p.skip_value()).is_err() || !p.at_end()
+    }
+}
+
+test "integer decoding accepts exact limits and rejects overflow" {
+    let a = Scan.new("18446744073709551615")
+    let b = Scan.new("18446744073709551616")
+    let c = Scan.new("-9223372036854775808")
+    assert a.read_u64()? == std.u64.MAX
+    assert (try b.read_u64()).is_err()
+    assert c.read_i64()? == std.i64.MIN
+}
+test "ignored strings reject invalid UTF-8 at SIMD boundaries" {
+    let s: Vec<u8> = [34]
+    for _ in 0..75 {
+        let input = s.clone()
+        input.push(0xc3)
+        input.push(34)
+        let p = Scan.new(input)
+        assert (try p.skip_value()).is_err()
+        s.push(97)
+    }
+}
+test "a JSON number must end at a delimiter" {
+    for invalid in ["00", "1x", "123.", "123e10"] {
+        let p = Scan.new(invalid)
+        assert (try p.read_u64()).is_err()
+    }
+}

@@ -1,0 +1,113 @@
+namespace ccusage
+
+priv fn grok_usage(c: Fields, model: str, ms: i64) -> Usage fails { std.json.Bad } {
+    let t = Tokens {
+        input: c.u64_or("inputTokens", 0)?
+        output: c.u64_or("outputTokens", 0)?
+        read: c.u64_or("cachedReadTokens", 0)?
+        write: c.u64_or("cacheCreationTokens", 0)?
+        reasoning: c.u64_or("reasoningTokens", 0)?
+    }
+    let ticks = c.u64_or("costUsdTicks", 0)?
+    let cost: Option<f64> = if ticks == 0 { .None } else { .Some(ticks.to_f64() / 10000000000.0) }
+    Usage { when_ms: ms, model: model.clone(), tokens: t.billable(), recorded: cost, aggregate: true }
+}
+
+priv struct GrokRow { event: str, session: str, entry: Usage }
+priv struct GrokLog { id: str, project: str, rows: Vec<GrokRow> = [] }
+
+priv fn grok_update(mut s: GrokLog, line: [u8], fallback: str) fails { std.json.Bad } {
+    let c = Fields.new(line)
+    let params = c.field("params")?
+    let update = params.field("update")?
+    if update.str_or("sessionUpdate", "")? != "turn_completed" { return }
+    let named = params.str_or("sessionId", "")?
+    let session = if named.is_empty() { s.id.clone() } else { named }
+    let counts = update.field("usage")?
+    let ms: i64 = 0
+    let id = ""
+    if params.opt_field("_meta")? is .Some(meta) {
+        ms = meta.i64_or("agentTimestampMs", 0)?
+        id = meta.str_or("eventId", "")?
+    }
+    if ms <= 0 { ms = std.i64.saturating_mul(c.i64_or("timestamp", 0)?, 1000) }
+    if !valid_ms(ms) { return }
+    let entries: Vec<Usage> = []
+    if counts.opt_field("modelUsage")? is .Some(models) {
+        let it = models
+        while it.next_field()? is .Some(field) {
+            entries.push(grok_usage(field.value, field.key_str()?, ms)?)
+        }
+    }
+    if entries.is_empty() { entries.push(grok_usage(counts, fallback, ms)?) }
+    if entries.len() > 1 { entries.sort_by { a, b => std.text.cmp(a.model, b.model) } }
+    for e in move entries {
+        if e.tokens.total() == 0 && e.tokens.reasoning == 0 { continue }
+        s.rows.push(GrokRow { event: id.clone(), session: session.clone(), entry: e })
+    }
+}
+
+
+priv fn settle_grok(move logs: Vec<GrokLog>) -> Vec<Session> {
+    let named: Set<(str, str)> = Set.new()
+    let sessions: Vec<Session> = []
+    for log in move logs {
+        let anonymous: Set<(str, Signature)> = Set.new()
+        let start = sessions.len()
+        for row in move log.rows {
+            let e = row.entry
+            if row.event.is_empty() {
+                let sig = Signature { when_ms: e.when_ms, tokens: e.tokens, model: e.model.clone() }
+                if !anonymous.insert((row.session.clone(), sig)) { continue }
+            } else if !named.insert((row.event, e.model.clone())) { continue }
+            if sessions.len() == start || sessions[sessions.len() - 1].id != row.session {
+                sessions.push(Session { agent: .Grok, id: row.session, project: log.project.clone() })
+            }
+            sessions[sessions.len() - 1].entries.push(e)
+        }
+    }
+    sessions
+}
+
+priv fn read_grok(f: File) -> GrokLog needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(f.path) ?? ""
+    let summary = std.sys.Fs.read(std.path.join(dir, "summary.json")) ?? []
+    let meta = Fields.new(summary.view_of())
+    let info = meta.field("info") ?? Fields.new("{}")
+    let id = info.str_or("id", session_id(f.relative)) ?? session_id(f.relative)
+    let project = info.str_or("cwd", project_id(f.relative)) ?? project_id(f.relative)
+    let fallback = meta.str_or("current_model_id", "unknown") ?? "unknown"
+    let s = GrokLog { id, project }
+    read_lines(f.path) { line =>
+        if has(line, "turn_completed") || has(line, "\\u") {
+            if (try grok_update(mut s, line, fallback)).is_err() { return }
+        }
+    }?
+    s
+}
+
+test "Grok uses agent millisecond time and charges ticks once per model" {
+    let s = GrokLog { id: "g", project: "p" }
+    let text = r#"{"timestamp":1,"params":{"_meta":{"agentTimestampMs":2001,"eventId":"a"},"update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok":{"inputTokens":130,"cachedReadTokens":100,"costUsdTicks":5000000000}}}}}}"#
+    grok_update(mut s, text, "")?
+    grok_update(mut s, text, "")?
+    let groups = settle_grok([s])
+    assert groups[0].entries.len() == 1
+    assert groups[0].entries[0].when_ms == 2001
+    assert groups[0].entries[0].tokens.input == 30
+    assert groups[0].entries[0].recorded == .Some(0.5)
+}
+test "event IDs deduplicate across Grok sessions while anonymous updates remain local" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let text = r#"{"timestamp":100,"params":{"_meta":{"eventId":"e"},"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":4}}}}"#
+        let other = r#"{"timestamp":100,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":4}}}}"#
+        for id in ["a", "b"] {
+            std.sys.Fs.make_dir_all("/g/sessions/$id")?
+            std.sys.write_text("/g/sessions/$id/updates.jsonl", "$text\n$other\n$other")?
+        }
+        let groups = read_root(Root { agent: .Grok, path: "/g" })?
+        let n: u64 = 0
+        for s in groups { n += s.entries.len() }
+        assert n == 3
+    }
+}

@@ -1,0 +1,133 @@
+namespace ccusage
+
+priv fn write_counts(mut w: std.json.Writer, t: Tokens, totals: bool, codex: bool) {
+    w.field_u64("inputTokens", t.input)
+    w.field_u64("outputTokens", t.output)
+    w.field_u64("cacheReadTokens", t.read)
+    w.field_u64("cacheCreationTokens", t.write)
+    if totals { w.field_u64("totalTokens", t.total()) }
+    if codex { w.field_u64("reasoningOutputTokens", t.reasoning) }
+}
+
+priv fn write_amount(mut w: std.json.Writer, g: Group, opt: Options) {
+    let codex = opt.agent == .Codex
+    write_counts(mut w, g.tokens, true, codex)
+    w.field_f64(if codex { "costUSD" } else { "totalCost" }, g.cost)
+    if opt.agent == .Amp && g.count > 0 { w.field_f64("credits", g.credits) }
+}
+
+priv fn write_models(mut w: std.json.Writer, mut g: Group, opt: Options) {
+    if opt.agent == .Codex {
+        w.key("models")
+        w.begin_object()
+        for m in g.models {
+            w.key(m.name)
+            w.begin_object()
+            write_counts(mut w, m.tokens, true, true)
+            w.field_bool("isFallback", m.fallback)
+            w.end_object()
+        }
+        w.end_object()
+        return
+    }
+    if opt.report == .Weekly || opt.report == .Monthly || g.agent == .Grok || g.agent == .Amp || g.agent == .Opencode {
+        g.models.sort_by { a, b =>
+            if a.first_seen == b.first_seen { std.Ord.cmp(a.seen_order, b.seen_order) }
+            else { std.Ord.cmp(a.first_seen, b.first_seen) }
+        }
+    }
+    let names: Vec<str> = []
+    for m in g.models { names.push(m.name.clone()) }
+    if opt.agent == .All && (opt.report != .Session || g.agent == .Codex) { names.sort() }
+    w.field("modelsUsed", names)
+    g.models.sort_by { a, b =>
+        if a.cost == b.cost && a.source == .Codex && b.source == .Codex { std.text.cmp(a.name, b.name) }
+        else { by_cost(a.cost, b.cost) }
+    }
+    w.key("modelBreakdowns")
+    w.begin_array()
+    for m in g.models {
+        w.begin_object()
+        w.field_str("modelName", m.name)
+        write_counts(mut w, m.tokens, false, false)
+        if m.has_hour { w.field_u64("cacheCreation1hTokens", m.tokens.hour) }
+        w.field_f64("cost", m.cost)
+        if m.stored is .Some(cost) { w.field_f64("storedCost", cost) }
+        if m.missing { w.field_bool("missingPricing", true) }
+        w.end_object()
+    }
+    w.end_array()
+}
+
+priv fn write_label(mut w: std.json.Writer, mut g: Group, opt: Options) {
+    if opt.agent == .All {
+        w.field_str("agent", g.agent.name())
+        w.field_str("period", g.label)
+        w.key("metadata")
+        w.begin_object()
+        if opt.report == .Session {
+            if g.agent == .Amp { w.field_f64("credits", g.credits) }
+            else { w.field_str("lastActivity", iso(g.last)) }
+            if g.agent == .Pi { w.field_str("projectPath", g.project) }
+            if g.agent == .Codex { w.field_u64("reasoningOutputTokens", g.tokens.reasoning) }
+        } else {
+            g.agents.sort()
+            w.field("agents", g.agents)
+        }
+        w.end_object()
+    } else if opt.report == .Session {
+        w.field_str("sessionId", g.label)
+        if g.agent == .Codex {
+            let slash = g.label.rfind("/") ?? g.label.len()
+            let offset = if slash == g.label.len() { 0 } else { slash + 1 }
+            w.field_str("directory", g.label[0..if offset == 0 { 0 } else { slash }])
+            w.field_str("sessionFile", g.label[offset..])
+            w.field_str("lastActivity", iso(g.last))
+        } else if g.agent != .Opencode && g.agent != .Amp {
+            w.field_str("firstActivity", iso(g.first))
+            w.field_str("lastActivity", iso(g.last))
+            w.field_str("projectPath", g.project)
+        }
+    } else {
+        let field = match opt.report {
+            .Weekly => "week"
+            .Monthly => "month"
+            _ => "date"
+        }
+        w.field_str(field, g.label)
+    }
+}
+
+priv fn json_report(mut groups: Vec<Group>, opt: Options) -> std.bytes.Bytes {
+    let key = match opt.report {
+        .Weekly => "weekly"
+        .Monthly => "monthly"
+        .Session => if opt.agent == .All { "session" } else { "sessions" }
+        .Blocks => "blocks"
+        .Daily => "daily"
+    }
+    let w = std.json.Writer.new()
+    let total = Group { label: "" }
+    w.begin_object()
+    w.key(key)
+    w.begin_array()
+    for group in mut groups {
+        total.count += group.count
+        total.tokens.add(group.tokens)
+        total.cost += group.cost
+        total.credits += group.credits
+        w.begin_object()
+        write_label(mut w, mut group, opt)
+        write_amount(mut w, group, opt)
+        write_models(mut w, mut group, opt)
+        w.end_object()
+    }
+    w.end_array()
+    w.key("totals")
+    w.begin_object()
+    write_amount(mut w, total, opt)
+    w.end_object()
+    w.end_object()
+    w.newline()
+    w.finish_bytes()
+}

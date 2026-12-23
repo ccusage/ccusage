@@ -1,0 +1,119 @@
+namespace ccusage
+
+pub struct Breakdown {
+    name: str
+    source: Agent
+    rate: Option<Rate> = .None
+    tokens: Tokens = Tokens {}
+    cost: f64 = 0.0
+    stored: Option<f64> = .None
+    has_hour: bool = false
+    fallback: bool = false
+    missing: bool = false
+    first_seen: i64 = std.i64.MAX
+    seen_order: u64 = 0
+}
+
+pub struct Group {
+    label: str
+    project: str = ""
+    agent: Agent = .All
+    agents: Vec<str> = []
+    first: i64 = std.i64.MAX
+    last: i64 = 0
+    tokens: Tokens = Tokens {}
+    cost: f64 = 0.0
+    credits: f64 = 0.0
+    models: Vec<Breakdown> = []
+    count: u64 = 0
+}
+
+pub fn Group.add(mut g: Group, agent: Agent, e: Usage, opt: Options) needs { Prices } {
+    let mode = opt.mode
+    let source = agent.name()
+    if !g.agents.contains(source) { g.agents.push(source) }
+    g.tokens.add(e.tokens)
+    g.count += 1
+    g.credits += e.credits
+    g.first = std.num.min(g.first, e.when_ms)
+    g.last = std.num.max(g.last, e.when_ms)
+    if e.model.is_empty() { g.cost += cost_of(e, mode, .None); return }
+    let i: u64 = 0
+    while i < g.models.len() && g.models[i].name != e.model { i += 1 }
+    if i == g.models.len() {
+        g.models.push(Breakdown { name: e.model.clone(), source: agent, rate: Prices.lookup(e.model) })
+    }
+    let cost = cost_of(e, mode, g.models[i].rate)
+    g.cost += cost
+    let seen = match agent {
+        .Grok | .Amp | .Opencode => e.when_ms
+        _ => e.when_ms / 86400000 * 86400000
+    }
+    if opt.agent == .Claude && opt.order == .Desc { seen = -seen }
+    if seen < g.models[i].first_seen {
+        g.models[i].first_seen = seen
+        g.models[i].seen_order = g.count
+    }
+    g.models[i].tokens.add(e.tokens)
+    g.models[i].cost += cost
+    if e.hour_detail { g.models[i].has_hour = true }
+    if e.fallback { g.models[i].fallback = true }
+    if mode == .Auto && e.recorded.is_some() {
+        g.models[i].stored = .Some((g.models[i].stored ?? 0.0) + (e.recorded ?? 0.0))
+    } else if mode != .Display && g.models[i].rate.is_none() {
+        g.models[i].missing = true
+    }
+}
+
+priv fn by_cost(a: f64, b: f64) -> Ordering {
+    if a > b { return .Less }
+    if a < b { return .Greater }
+    .Equal
+}
+
+priv fn aggregate(sessions: [Session], opt: Options) -> Vec<Group> needs { Prices } {
+    let groups: Vec<Group> = []
+    let keys: Map<(Agent, str, str), u64> = Map.new()
+    for s in sessions {
+        let previous_day: i64 = -1
+        let index: u64 = 0
+        for e in s.entries {
+            if e.when_ms < opt.since || e.when_ms >= opt.until { continue }
+            let day = if opt.report == .Session { 0 } else { e.when_ms / 86400000 }
+            if day != previous_day {
+                let label = if opt.report == .Session { s.id.clone() } else { period(e.when_ms, opt) }
+                let agent = if opt.report == .Session { s.agent } else { opt.agent }
+                let project = if opt.report == .Session { s.project.clone() } else { "" }
+                let key = (agent, project.clone(), label.clone())
+                index = keys.ensure(key, groups.len())
+                if index == groups.len() { groups.push(Group { label, project, agent }) }
+                previous_day = day
+            }
+            groups[index].add(s.agent, e, opt)
+        }
+    }
+    if opt.report == .Session {
+        groups.sort_by { a, b =>
+            if a.cost == b.cost { std.text.cmp(a.label, b.label) }
+            else if opt.order == .Asc { by_cost(b.cost, a.cost) } else { by_cost(a.cost, b.cost) }
+        }
+    } else if opt.order == .Desc {
+        groups.sort_by { a, b => std.text.cmp(b.label, a.label) }
+    } else {
+        groups.sort_by { a, b => std.text.cmp(a.label, b.label) }
+    }
+    groups
+}
+
+test "combined usage is filtered before grouping and preserves recorded cost" {
+    let o = Options { since: timestamp("2026-06-02T00:00:00Z") }
+    let s = Session { id: "s", agent: .Grok, entries: [
+        Usage { when_ms: o.since - 1, model: "grok", tokens: Tokens { input: 10 } }
+        Usage { when_ms: o.since, model: "grok", tokens: Tokens { input: 20 }, recorded: .Some(1.5) }
+    ] }
+    let groups = provide { Prices.Offline } { aggregate([s], o) }
+    assert groups.len() == 1
+    assert groups[0].label == "2026-06-02"
+    assert groups[0].tokens.input == 20
+    assert groups[0].models[0].stored == .Some(1.5)
+}

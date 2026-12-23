@@ -1,0 +1,124 @@
+namespace ccusage
+
+priv struct AmpCall {
+    id: Option<i64> = .None
+    tokens: Tokens = Tokens {}
+    total: u64 = 0
+    model: str = ""
+    time: str = ""
+    credits: f64 = 0.0
+    assistant: bool = false
+}
+
+priv fn amp_id(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    if p.peek_kind()? == .Number { return .Some(p.read_i64()?) }
+    if p.peek_kind()? == .Str {
+        let s = p.read_str()?
+        let parsed: Option<i64> = try std.num.parse_i64(s)
+        return parsed
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn amp_counts(mut p: Scan, mut call: AmpCall) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "input") || key_is(k, "inputTokens") { call.tokens.input = p.read_u64()? }
+        else if key_is(k, "output") || key_is(k, "outputTokens") { call.tokens.output = p.read_u64()? }
+        else if key_is(k, "cacheCreationInputTokens") { call.tokens.write = p.read_u64()? }
+        else if key_is(k, "cacheReadInputTokens") { call.tokens.read = p.read_u64()? }
+        else if key_is(k, "total") || key_is(k, "totalTokens") { call.total = p.read_u64()? }
+        else if key_is(k, "model") { call.model = p.read_str()? }
+        else if key_is(k, "timestamp") { call.time = p.read_str()? }
+        else if key_is(k, "credits") { call.credits = p.read_f64()? }
+        else { p.skip_value()? }
+    }
+}
+
+priv fn amp_call(mut p: Scan, ledger: bool) -> AmpCall fails { std.json.Bad } {
+    let call = AmpCall { assistant: ledger }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "role") { call.assistant = p.read_str()? == "assistant" }
+        else if key_is(k, "messageId") || key_is(k, "toMessageId") { call.id = amp_id(mut p)? }
+        else if key_is(k, "model") && call.model.is_empty() { call.model = p.read_str()? }
+        else if key_is(k, "timestamp") && call.time.is_empty() { call.time = p.read_str()? }
+        else if ledger && key_is(k, "credits") { call.credits = p.read_f64()? }
+        else if ledger && key_is(k, "tokens") || !ledger && key_is(k, "usage") {
+            if p.peek_kind()? == .Object { amp_counts(mut p, mut call)? } else { p.skip_value()? }
+        } else { p.skip_value()? }
+    }
+    call
+}
+
+priv fn amp_thread(data: [u8]) -> Session fails { std.json.Bad } {
+    let p = Scan.new(data)
+    let messages: Vec<AmpCall> = []
+    let events: Vec<AmpCall> = []
+    let ledger = false
+    let id = ""
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "id") { id = p.read_str()? }
+        else if key_is(k, "usageLedger") {
+            if p.peek_kind()? != .Object { p.skip_value()?; continue }
+            p.enter_object()?
+            while p.next_field_key()? is .Some(key) {
+                if !key_is(key, "events") || p.peek_kind()? != .Array { p.skip_value()?; continue }
+                ledger = true
+                p.enter_array()?
+                while p.next_elem_kind()? is .Some(_) { events.push(amp_call(mut p, true)?) }
+            }
+        } else if key_is(k, "messages") && p.peek_kind()? == .Array {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) {
+                let call = amp_call(mut p, false)?
+                if call.assistant { messages.push(call) }
+            }
+        } else { p.skip_value()? }
+    }
+    let session = Session { agent: .Amp, id }
+    if !p.at_end() || session.id.is_empty() { return session }
+    let cache: Map<i64, (u64, u64)> = Map.new()
+    if ledger {
+        cache.reserve(std.num.min(events.len(), messages.len()))
+        for message in messages {
+            if message.id is .Some(key) { cache.insert(key, (message.tokens.write, message.tokens.read)) }
+        }
+    }
+    let calls = if ledger { events } else { messages }
+    session.entries.reserve(calls.len())
+    for call in move calls {
+        let t = call.tokens
+        if ledger && call.id is .Some(key) {
+            if cache.lookup(key) is .Some((write, read)) { t.write = write; t.read = read }
+        }
+        t.additional = std.u64.saturating_sub(call.total, t.total())
+        let when_ms = timestamp(call.time)
+        if t.total() == 0 || call.model.is_empty() || !valid_ms(when_ms) { continue }
+        session.entries.push(Usage { when_ms, tokens: t, model: call.model, credits: call.credits })
+    }
+    session
+}
+
+priv fn read_amp(f: File) -> Session needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(f.path)?
+    amp_thread(data) ?? Session { agent: .Amp, id: "" }
+}
+
+test "a message-only thread keeps unclassified tokens out of the input price" {
+    let data = r#"{"id":"T-s","messages":[{"role":"assistant","timestamp":"2026-06-02T00:00:00Z","model":"claude-sonnet-4","usage":{"totalTokens":345}}]}"#
+    let s = amp_thread(data)?
+    assert s.entries.len() == 1
+    assert s.entries[0].tokens.total() == 345
+    assert s.entries[0].tokens.input == 0
+}
+
+test "an Amp ledger borrows cache counters by message id without replaying the message" {
+    let data = r#"{"id":"T-s","messages":[{"role":"assistant","messageId":9,"usage":{"cacheReadInputTokens":3,"inputTokens":2000}}],"usageLedger":{"events":[{"toMessageId":9,"model":"m","timestamp":"2026-06-02T03:04:05Z","tokens":{"input":50,"output":5},"credits":1.5}]}}"#
+    let session = amp_thread(data)?
+    assert session.entries.len() == 1
+    assert session.entries[0].tokens.total() == 58
+    assert session.entries[0].credits == 1.5
+}

@@ -1,0 +1,106 @@
+namespace ccusage
+
+@derive(Copy)
+pub struct Fields { p: Scan }
+
+@derive(Copy)
+pub struct Member {
+    key: [u8]
+    value: Fields
+}
+
+pub fn Member.key_str(m: Member) -> str fails { std.json.Bad } { unquote(m.key)? }
+
+pub fn Fields.new(data: [u8]) -> Fields {
+    Fields { p: Scan.new(data) }
+}
+
+pub fn Fields.next_field(mut fields: Fields) -> Option<Member> fails { std.json.Bad } {
+    if fields.p.depth == 0 { fields.p.enter_object()? }
+    let .Some(span) = fields.p.key_range()? else { return .None }
+    let start = fields.p.at
+    fields.p.skip_value()?
+    let data = fields.p.src
+    .Some(Member { key: data[span.0..span.1], value: Fields.new(data[start..fields.p.at]) })
+}
+
+priv fn Fields.lookup(fields: Fields, name: str) -> Option<Fields> fails { std.json.Bad } {
+    let p = fields.p
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, name) {
+            let start = p.at
+            p.skip_value()?
+            return .Some(Fields.new(fields.p.src[start..p.at]))
+        }
+        p.skip_value()?
+    }
+    .None
+}
+
+pub fn Fields.field(fields: Fields, name: str) -> Fields fails { std.json.Bad } {
+    if fields.lookup(name)? is .Some(f) { return f }
+    fail invalid(fields.p.at, name)
+}
+
+pub fn Fields.opt_field(fields: Fields, name: str) -> Option<Fields> fails { std.json.Bad } {
+    if fields.lookup(name)? is .Some(f) {
+        if f.p.peek_kind()? != .Null { return .Some(f) }
+    }
+    .None
+}
+
+pub fn Fields.as_str(f: Fields) -> str fails { std.json.Bad } {
+    let p = f.p
+    p.read_str()?
+}
+
+pub fn Fields.as_i64(f: Fields) -> i64 fails { std.json.Bad } {
+    let p = f.p
+    let n = p.read_i64()?
+    if !p.at_end() { fail invalid(p.at, "integer") }
+    n
+}
+
+pub fn Fields.opt_str(f: Fields, name: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(v) = f.opt_field(name)? else { return .None }
+    .Some(v.as_str()?)
+}
+
+pub fn Fields.str_or(f: Fields, name: str, fallback: str) -> str fails { std.json.Bad } {
+    if f.opt_str(name)? is .Some(s) { return s }
+    fallback.clone()
+}
+
+pub fn Fields.u64_or(f: Fields, name: str, fallback: u64) -> u64 fails { std.json.Bad } {
+    let .Some(v) = f.opt_field(name)? else { return fallback }
+    let p = v.p
+    let n = p.read_u64()?
+    if !p.at_end() { fail invalid(p.at, "unsigned integer") }
+    n
+}
+
+pub fn Fields.i64_or(f: Fields, name: str, fallback: i64) -> i64 fails { std.json.Bad } {
+    let .Some(v) = f.opt_field(name)? else { return fallback }
+    v.as_i64()?
+}
+
+pub fn Fields.opt_f64(f: Fields, name: str) -> Option<f64> fails { std.json.Bad } {
+    let .Some(v) = f.opt_field(name)? else { return .None }
+    let p = v.p
+    .Some(p.read_f64()?)
+}
+
+pub fn Fields.f64_or(f: Fields, name: str, fallback: f64) -> f64 fails { std.json.Bad } {
+    f.opt_f64(name)? ?? fallback
+}
+
+test "field lookups ignore nested names, preserve order and distinguish null" {
+    let root = Fields.new(r#"{"meta":{"n":2},"n":3,"x":null,"events":{"a":-5,"b":-6}}"#)
+    assert root.u64_or("n", 0)? == 3
+    assert root.opt_field("x")?.is_none()
+    let iter = root.field("events")?
+    let values: Vec<i64> = []
+    while iter.next_field()? is .Some(v) { values.push(v.value.as_i64()?) }
+    assert values == [-5, -6]
+}

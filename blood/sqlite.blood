@@ -1,0 +1,102 @@
+namespace ccusage
+
+priv extern service SQLite {
+    fn open(path: std.ffi.CStr, mut db: std.ffi.MutPtr<u8>, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
+    fn close(db: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_close"
+    fn prepare(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, size: i32, mut stmt: std.ffi.MutPtr<u8>, tail: Option<std.ffi.MutPtr<u8>>) -> i32 = "sqlite3_prepare_v2"
+    fn bind(stmt: std.ffi.MutPtr<u8>, index: i32, value: std.ffi.CStr, size: i32, dispose: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_bind_text"
+    fn step(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_step"
+    fn blob(stmt: std.ffi.MutPtr<u8>, col: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_blob"
+    fn len(stmt: std.ffi.MutPtr<u8>, col: i32) -> i32 = "sqlite3_column_bytes"
+    fn value(stmt: std.ffi.MutPtr<u8>, col: i32) -> i64 = "sqlite3_column_int64"
+    fn finish(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_finalize"
+    fn copy(@ptr mut dest: [u8], src: std.ffi.Ptr<u8>, n: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "memcpy"
+}
+
+@derive(Copy)
+pub struct DbError { code: i32 }
+
+@derive(Copy)
+pub struct Database { ptr: std.ffi.MutPtr<u8> }
+
+@derive(Copy)
+pub struct Query { ptr: std.ffi.MutPtr<u8> }
+
+priv fn sql_check(code: i32) fails { DbError } {
+    if code != 0 { fail DbError { code } }
+}
+
+pub fn Database.read_only(path: str) -> Database needs { SQLite } fails { DbError } {
+    provide { std.mem.Arena } {
+        let ptr = std.ffi.MutPtr.null<u8>()
+        let .Ok(name) = try std.ffi.CStr.from_str(path) else { fail DbError { code: 14 } }
+        let rc = SQLite.open(name, mut ptr, 1, .None)
+        if rc != 0 {
+            if !ptr.is_null() { let _ = SQLite.close(ptr) }
+            fail DbError { code: rc }
+        }
+        Database { ptr }
+    }
+}
+
+pub fn Database.close(db: Database) needs { SQLite } {
+    let _ = SQLite.close(db.ptr)
+}
+
+pub fn Database.query(db: Database, sql: std.ffi.CStr) -> Query needs { SQLite } fails { DbError } {
+    let ptr = std.ffi.MutPtr.null<u8>()
+    sql_check(SQLite.prepare(db.ptr, sql, -1, mut ptr, .None))?
+    Query { ptr }
+}
+
+pub fn Query.close(q: Query) needs { SQLite } {
+    let _ = SQLite.finish(q.ptr)
+}
+
+pub fn Query.bind(q: Query, index: i32, s: str) needs { SQLite, std.mem.Arena } fails { DbError } {
+    let .Ok(value) = try std.ffi.CStr.from_str(s) else { fail DbError { code: 20 } }
+    sql_check(SQLite.bind(q.ptr, index, value, -1, .None))?
+}
+
+pub fn Query.next(q: Query) -> bool needs { SQLite } fails { DbError } {
+    let code = SQLite.step(q.ptr)
+    if code == 100 { return true }
+    if code == 101 { return false }
+    fail DbError { code }
+}
+
+pub fn Query.integer(q: Query, col: i32) -> i64 needs { SQLite } {
+    SQLite.value(q.ptr, col)
+}
+
+pub fn Query.read(q: Query, col: i32, mut buffer: std.bytes.Bytes, at: u64) -> u64 needs { SQLite } fails { DbError } {
+    let ptr = SQLite.blob(q.ptr, col)
+    let len = SQLite.len(q.ptr, col)
+    if len <= 0 { return 0 }
+    let .Some(source) = ptr else { fail DbError { code: 7 } }
+    let n = len.to_u64()
+    if buffer.len() < at + n { buffer.resize(at + n, 0) }
+    let _ = SQLite.copy(mut buffer.slice_mut(at, at + n), source, std.ffi.CSize.from_u64(n))
+    n
+}
+
+pub fn Query.text(q: Query, col: i32) -> str needs { SQLite } fails { DbError } {
+    let bytes = std.bytes.Bytes.zeroed(0)
+    let _ = q.read(col, mut bytes, 0)?
+    let .Ok(s) = try bytes.into_str() else { fail DbError { code: 20 } }
+    s
+}
+
+test "SQLite effects only read the bound text until the statement closes" {
+    provide { SQLite, std.mem.Arena } {
+        let db = Database.read_only(":memory:")?
+        defer db.close()
+        let q = db.query(c"SELECT ?1, 42")?
+        defer q.close()
+        q.bind(1, "データ")?
+        assert q.next()?
+        assert q.text(0)? == "データ"
+        assert q.integer(1) == 42
+        assert !q.next()?
+    }
+}

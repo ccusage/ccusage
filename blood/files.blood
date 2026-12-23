@@ -1,0 +1,103 @@
+namespace ccusage
+
+pub struct File {
+    path: str
+    relative: str
+}
+
+priv fn may_have_usage(data: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 33 <= data.len() {
+        let a = std.simd.u8x32.load(data, i)
+        let b = std.simd.u8x32.load(data, i + 1)
+        let hits = (((a == 34u8) | (a == 92u8)) & (b == 117u8)).bitmask()
+        while hits != 0 {
+            let pos = i + hits.trailing_zeros().to_u64()
+            if data[pos] == 92 || std.bytes.starts_with(data[pos..], "\"usage\"") { return true }
+            hits = hits & (hits - 1)
+        }
+        i += 32
+    }
+    while i + 1 < data.len() {
+        if data[i + 1] == 117 && (data[i] == 92 || std.bytes.starts_with(data[i..], "\"usage\"")) { return true }
+        i += 1
+    }
+    false
+}
+
+test "usage detection accepts escaped keys across vector boundaries" {
+    let padding = ""
+    let usage = r#"{"usage":{}}"#
+    let escaped = r#"{"us\u0061ge":{}}"#
+    let other = r#"{"cwd":"/tmp/ccusage","uuid":"id"}"#
+    for _ in 0..68 {
+        assert may_have_usage("$padding$usage")
+        assert may_have_usage("$padding$escaped")
+        assert !may_have_usage("$padding$other")
+        padding.push(" ")
+    }
+}
+
+priv fn has(line: [u8], needle: str) -> bool {
+    std.bytes.find(line, 0, line.len(), needle) != line.len()
+}
+
+priv fn stem(s: str) -> str from {} {
+    let plain = s.strip_suffix(".zst") ?? s.clone()
+    plain.strip_suffix(".jsonl") ?? plain
+}
+
+priv fn project_id(relative: str) -> str {
+    let end = relative.find("/") ?? 0
+    if end == 0 { return "unknown" }
+    relative[0..end].clone()
+}
+
+priv fn session_id(relative: str) -> str {
+    let first = relative.find("/") ?? relative.len()
+    if first == relative.len() { return stem(relative) }
+    let rest = relative[first + 1..]
+    let end = rest.find("/") ?? rest.len()
+    stem(rest[0..end].clone())
+}
+
+priv fn collect_files(base: str, dir: str, agent: Agent, mut files: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        _ => ?
+    }
+    for e in entries {
+        if e.kind == .Dir {
+            if agent == .Pi && e.name == "subagent-artifacts" { continue }
+            collect_files(base, std.path.join(dir, e.name), agent, mut files)?
+        } else if e.kind == .File {
+            let matches = match agent {
+                .Amp => e.name.ends_with(".json")
+                .Grok => e.name == "updates.jsonl"
+                .Codex => e.name.ends_with(".jsonl") || e.name.ends_with(".jsonl.zst")
+                _ => e.name.ends_with(".jsonl")
+            }
+            if !matches { continue }
+            let path = std.path.join(dir, e.name)
+            let relative = path[base.len() + 1..].clone()
+            files.push(File { path, relative })
+        }
+    }
+}
+
+priv fn discover(root: str, agent: Agent) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<File> = []
+    if root.is_empty() { return files }
+    let base = std.path.normalize(root)
+    collect_files(base, base, agent, mut files)?
+    files.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    files
+}
+
+test "the project and session survive nested subagent storage" {
+    let path = "sample/uuid/subagents/agent-a.jsonl"
+    assert project_id(path) == "sample"
+    assert session_id(path) == "uuid"
+    assert session_id("sample/uuid.jsonl") == "uuid"
+    assert stem("2026/01/rollout.jsonl.zst") == "2026/01/rollout"
+}

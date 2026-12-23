@@ -1,0 +1,314 @@
+namespace ccusage
+
+priv struct Response {
+    session: str = ""
+    request: str = ""
+    message: str = ""
+    side: bool = false
+    fork: str = ""
+    saw_usage: bool = false
+    detail: u64 = 0
+    entry: Usage = Usage { when_ms: 0, model: "", tokens: Tokens {} }
+    advisors: Vec<Usage> = []
+}
+
+priv fn split_cache(mut p: Scan) -> (u64, u64) fails { std.json.Bad } {
+    let five: u64 = 0
+    let hour: u64 = 0
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "ephemeral_5m_input_tokens") { five = p.read_u64()? }
+        else if key_is(k, "ephemeral_1h_input_tokens") { hour = p.read_u64()? }
+        else { p.skip_value()? }
+    }
+    (five, hour)
+}
+
+priv fn claude_usage(mut p: Scan, mut row: Response) fails { std.json.Bad } {
+    let t = Tokens {}
+    let split: (u64, u64) = (0, 0)
+    let has_write = false
+    let has_split = false
+    let iter_five: u64 = 0
+    let iter_hour: u64 = 0
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "input_tokens") { t.input = p.read_u64()? }
+        else if key_is(k, "output_tokens") { t.output = p.read_u64()? }
+        else if key_is(k, "cache_read_input_tokens") { t.read = p.read_u64()? }
+        else if key_is(k, "cache_creation_input_tokens") {
+            t.write = p.read_u64()?
+            has_write = true
+        } else if key_is(k, "cache_creation") {
+            split = split_cache(mut p)?
+            has_split = true
+        } else if key_is(k, "speed") {
+            row.detail = if p.read_str()? == "fast" { 4 } else { 2 }
+        } else if key_is(k, "iterations") {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) {
+                let c = Fields.new(p.read_raw()?)
+                let kind = c.str_or("type", "")?
+                if kind == "advisor_message" {
+                    let model = c.str_or("model", "") ?? ""
+                    if !model.is_empty() {
+                        let tokens = Tokens {
+                            input: c.u64_or("input_tokens", 0)?
+                            output: c.u64_or("output_tokens", 0)?
+                            read: c.u64_or("cache_read_input_tokens", 0)?
+                            write: c.u64_or("cache_creation_input_tokens", 0)?
+                        }
+                        let detail = c.opt_field("cache_creation")?.is_some()
+                        row.advisors.push(Usage { when_ms: 0, model, tokens, hour_detail: detail })
+                    }
+                } else if kind == "message" && !has_split {
+                    if c.opt_field("cache_creation")? is .Some(cache) {
+                        iter_hour += cache.u64_or("ephemeral_1h_input_tokens", 0)?
+                        iter_five += cache.u64_or("ephemeral_5m_input_tokens", 0)?
+                    }
+                }
+            }
+        } else { p.skip_value()? }
+    }
+    let (five, hour) = if has_split { split } else { (iter_five, iter_hour) }
+    if !has_write { t.write = five + hour }
+    t.hour = std.num.min(t.write, hour)
+    if has_split || iter_five + iter_hour > 0 { row.detail += 1 }
+    row.entry.hour_detail = has_split || iter_five + iter_hour > 0
+    row.entry.tokens = t
+    row.saw_usage = true
+}
+
+priv fn claude_message(mut p: Scan, mut row: Response) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "model") { row.entry.model = p.read_str()? }
+        else if key_is(k, "id") { row.message = p.read_str()? }
+        else if key_is(k, "usage") { claude_usage(mut p, mut row)? }
+        else { p.skip_value()? }
+    }
+}
+
+priv fn envelope(mut p: Scan, mut row: Response, nested: bool) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "message") {
+            if p.peek_kind()? == .Object { claude_message(mut p, mut row)? }
+            else { p.skip_value()? }
+        } else if key_is(k, "timestamp") {
+            let ms = timestamp(p.read_str()?)
+            if nested || row.entry.when_ms == 0 { row.entry.when_ms = ms }
+        } else if key_is(k, "requestId") { row.request = p.read_str()? }
+        else if key_is(k, "sessionId") { row.session = p.read_str()? }
+        else if key_is(k, "isSidechain") { row.side = p.read_bool()? }
+        else if key_is(k, "costUSD") { row.entry.recorded = .Some(p.read_f64()?) }
+        else if key_is(k, "forkedFrom") {
+            row.fork = Fields.new(p.read_raw()?).str_or("sessionId", "") ?? ""
+        } else if !nested && key_is(k, "data") {
+            if p.peek_kind()? != .Object { p.skip_value()?; continue }
+            p.enter_object()?
+            while p.next_field_key()? is .Some(key) {
+                if key_is(key, "message") && p.peek_kind()? == .Object {
+                    envelope(mut p, mut row, true)?
+                } else { p.skip_value()? }
+            }
+        } else { p.skip_value()? }
+    }
+}
+
+priv fn claude_row(line: [u8]) -> Option<Response> fails { std.json.Bad } {
+    let p = Scan.new(line)
+    let r = Response {}
+    envelope(mut p, mut r, false)?
+    if !p.at_end() || !r.saw_usage || r.entry.when_ms <= 0 { return .None }
+    if r.entry.model == "<synthetic>" { r.entry.model = "" }
+    if r.detail >= 4 && !r.entry.model.is_empty() { r.entry.model.push("-fast") }
+    if r.entry.tokens.total() == 0 { r.advisors.clear() }
+    for entry in mut r.advisors { entry.when_ms = r.entry.when_ms }
+    .Some(r)
+}
+
+test "a wrapped Claude response keeps TTL and advisor usage separate" {
+    let line = r#"{"type":"progress","sessionId":"s","data":{"message":{"timestamp":"2026-07-12T00:00:01Z","requestId":"r","message":{"id":"m","model":"sonnet","usage":{"input_tokens":12,"output_tokens":3,"cache_creation_input_tokens":40,"cache_creation":{"ephemeral_1h_input_tokens":25},"iterations":[{"type":"message","input_tokens":12},{"type":"advisor_message","model":"opus","input_tokens":3,"output_tokens":4}]}}}}}"#
+    let parsed = claude_row(line)?
+    assert parsed.is_some()
+    if parsed is .Some(r) {
+        assert r.entry.tokens.hour == 25
+        assert r.entry.tokens.total() == 55
+        assert r.advisors.len() == 1
+        assert r.advisors[0].tokens.total() == 7
+    }
+}
+priv struct Transcript {
+    id: str
+    project: str
+    rows: Vec<Response> = []
+}
+
+priv fn parse_claude(f: File) -> Transcript needs { std.sys.Fs } fails { std.sys.IoError } {
+    let result = Transcript { id: session_id(f.relative), project: project_id(f.relative) }
+    read_lines(f.path) { line =>
+        if !may_have_usage(line) { return }
+        let .Some(row) = claude_row(line) ?? .None else { return }
+        if row.session.is_empty() { row.session = result.id.clone() }
+        if !row.fork.is_empty() && row.fork != row.session { return }
+        push_response(mut result, move row)
+    }?
+    result
+}
+
+priv fn load_claude(paths: [File]) -> Vec<Transcript> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let files = std.tasks.par_map_dynamic(paths, 1) { f => try parse_claude(f) }
+    collect_results(move files)?
+}
+
+test "a main response replaces a sidechain replay even with different request IDs" {
+    let main = Response { session: "s", message: "m", request: "r" }
+    let side = Response { session: "s", message: "m", request: "q", side: true }
+    let logs: Vec<Transcript> = [
+        Transcript { id: "s", project: "p", rows: [side] }
+        Transcript { id: "s", project: "p", rows: [main] }
+    ]
+    let sessions = settle_claude(move logs)
+    assert sessions.len() == 1
+    assert sessions[0].entries.len() == 1
+}
+
+@derive(Hash, Eq)
+priv struct RequestKey {
+    message: str
+    owner: str
+    time: i64
+}
+
+priv struct Choice {
+    entry: Usage
+    source: u64
+    side: bool
+    detail: u64
+}
+
+priv fn more_complete(a: Usage, detail: u64, b: Usage, other: u64) -> bool {
+    if a.tokens.total() != b.tokens.total() { return a.tokens.total() > b.tokens.total() }
+    if detail != other { return detail > other }
+    a.recorded.is_some() && b.recorded.is_none()
+}
+
+priv fn better_response(a: Choice, b: Choice) -> bool {
+    if a.side != b.side { return b.side }
+    more_complete(a.entry, a.detail, b.entry, b.detail)
+}
+
+priv fn same_request(a: Response, b: Response) -> bool {
+    !a.message.is_empty() && a.message == b.message && a.session == b.session &&
+        a.side == b.side && a.request == b.request &&
+        (!a.request.is_empty() || a.entry.when_ms == b.entry.when_ms)
+}
+
+priv fn push_response(mut log: Transcript, move row: Response) {
+    if row.advisors.is_empty() && !log.rows.is_empty() {
+        let i = log.rows.len() - 1
+        if same_request(log.rows[i], row) {
+            if more_complete(row.entry, row.detail, log.rows[i].entry, log.rows[i].detail) {
+                log.rows[i] = row
+            }
+            return
+        }
+    }
+    let advisors = std.mem.take(mut row.advisors)
+    let index = log.rows.len()
+    log.rows.push(row)
+    let i: u64 = 0
+    for entry in move advisors {
+        let message = if log.rows[index].message.is_empty() { "" } else { "${log.rows[index].message}:advisor:$i" }
+        let advisor = Response {
+            session: log.rows[index].session.clone(), request: log.rows[index].request.clone()
+            side: log.rows[index].side, message, entry
+        }
+        log.rows.push(advisor)
+        i += 1
+    }
+}
+
+priv fn settle_claude(move logs: Vec<Transcript>) -> Vec<Session> {
+    let n: u64 = 0
+    let replays: Map<(str, str), u64> = Map.new()
+    for log in logs {
+        n += log.rows.len()
+        for row in log.rows {
+            if row.side && !row.message.is_empty() {
+                replays.insert((row.session.clone(), row.message.clone()), std.u64.MAX)
+            }
+        }
+    }
+    let exact: Map<RequestKey, u64> = Map.with_capacity(n)
+    let choices: Vec<Choice> = Vec.with_capacity(n)
+    let sessions: Vec<Session> = Vec.with_capacity(logs.len())
+    for log in move logs {
+        let source = sessions.len()
+        sessions.push(Session { agent: .Claude, id: log.id, project: log.project })
+        for row in move log.rows {
+            let next = choices.len()
+            let choice = Choice { source, entry: row.entry, side: row.side, detail: row.detail }
+            if row.message.is_empty() { choices.push(choice); continue }
+            let alias: Option<u64> = if replays.is_empty() { .None } else {
+                replays.index_of_opt((row.session.clone(), row.message.clone()))
+            }
+            let key = if row.request.is_empty() {
+                RequestKey { message: row.message, owner: row.session, time: choice.entry.when_ms }
+            } else {
+                RequestKey { message: row.message, owner: row.request, time: -1 }
+            }
+            let slot = next
+            if alias is .Some(i) {
+                let saved = replays.values_view()[i]
+                if saved < next && (choice.side || choices[saved].side) { slot = saved }
+            }
+            let k = exact.ensure(key, slot)
+            let winner = exact.values_view()[k]
+            if alias is .Some(i) { replays.with_value_mut(i) { mut index => index = winner } }
+            if winner == next { choices.push(choice) }
+            else if better_response(choice, choices[winner]) { choices[winner] = choice }
+        }
+    }
+    let ordered: Vec<Session> = Vec.with_capacity(sessions.len())
+    let previous = std.u64.MAX
+    for item in move choices {
+        if previous != item.source {
+            ordered.push(sessions[item.source].clone())
+            previous = item.source
+        }
+        ordered[ordered.len() - 1].entries.push(item.entry)
+    }
+    ordered
+}
+
+test "a replay may have an advisor request absent from its parent" {
+    let parent = Response { session: "s", message: "m", request: "r" }
+    let extra = Usage { model: "advisor", when_ms: 2, tokens: Tokens { input: 13 } }
+    let replay = Response { session: "s", message: "m", request: "q", side: true, advisors: [extra] }
+    let log = Transcript { id: "s", project: "p", rows: [parent] }
+    push_response(mut log, move replay)
+    let sessions = settle_claude([log])
+    assert sessions[0].entries.len() == 2
+    assert sessions[0].entries[1].tokens.input == 13
+}
+test "streamed content blocks keep the strongest accounting before global replay matching" {
+    let log = Transcript { id: "s", project: "p" }
+    let part = Response {
+        session: "s", request: "r", message: "m"
+        entry: Usage { model: "m", when_ms: 1, tokens: Tokens { output: 8 } }
+    }
+    push_response(mut log, part.clone())
+    part.entry.tokens.output = 22
+    push_response(mut log, part.clone())
+    part.entry.tokens.output = 12
+    push_response(mut log, part.clone())
+    assert log.rows.len() == 1
+    assert log.rows[0].entry.tokens.output == 22
+    part.request = ""
+    push_response(mut log, part.clone())
+    part.entry.when_ms = 2
+    push_response(mut log, part)
+    assert log.rows.len() == 3
+}
