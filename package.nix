@@ -147,6 +147,14 @@ bloodStdenv.mkDerivation {
           # NOTE(2026-12-23, #2786): Intel Mach-O needs trap locations in one object. PGO also needs stable function identities between builds.
           llvm-link "$TMPDIR"/ir/*.ll -o "$TMPDIR/ccusage.bc"
         ''}
+        ${lib.optionalString intelMac ''
+          # NOTE(2026-12-23, #2786): Blood 0.0.20 uses Darwin's 64-bit inode layout. Intel libSystem binds bare stat names to the legacy layout.
+          for symbol in stat fstat lstat fstatat; do
+            printf -- '---\nfunction: {source: %s, target: %s$INODE64}\n' "$symbol" "$symbol"
+          done > "$TMPDIR/inode64.yaml"
+          opt -passes=rewrite-symbols -rewrite-map-file="$TMPDIR/inode64.yaml" \
+            "$TMPDIR/ccusage.bc" -o "$TMPDIR/intel.bc"
+        ''}
         ${lib.optionalString pgo ''
           # NOTE(2026-12-23, #2786): Blood 0.0.20 accepts --pgo generate without emitting counters on Darwin. Instrument and optimise the same linked IR with Clang.
           cc=${lib.getExe llvmPackages.clang}
@@ -184,7 +192,7 @@ bloodStdenv.mkDerivation {
                   if pgo then
                     ''"$TMPDIR/ccusage.o"''
                   else if intelMac then
-                    ''"$TMPDIR/ccusage.bc"''
+                    ''"$TMPDIR/intel.bc"''
                   else
                     ''"$TMPDIR"/ir/*.ll''
                 } "$TMPDIR/sqlite3.c" \
@@ -250,6 +258,13 @@ bloodStdenv.mkDerivation {
     ${lib.optionalString canRun ''test "$("$binary" --version)" = "ccusage ${version}"''}
     ${lib.optionalString linux ''file "$binary" | grep -q "statically linked"''}
     ${lib.optionalString windows ''file "$binary" | grep -q "PE32+"''}
+    ${lib.optionalString intelMac ''
+      llvm-nm -uj "$binary" > "$TMPDIR/imports"
+      if grep -Ex '_(stat|fstat|lstat|fstatat)' "$TMPDIR/imports"; then
+        echo "The Intel macOS binary imports the legacy stat ABI" >&2
+        exit 1
+      fi
+    ''}
     ${lib.optionalString (host.isDarwin && !linux && !windows) ''
       if otool -L "$binary" | awk '/^\t/ { print $1 }' | grep -Ev '^(/usr/lib/|/System/Library/)'; then
         echo "The macOS binary depends on an external library" >&2
