@@ -931,6 +931,17 @@ def run_qwen_cli(fixture, args):
 
 
 class QwenCliTest(SourceCliTestCase):
+    def test_no_qwen_rows_has_null_totals_for_every_report(self):
+        with qwen_fixture() as fixture:
+            for report in ("daily", "weekly", "monthly", "session"):
+                with self.subTest(report=report):
+                    args = ["qwen", report, "--since", "20260301", "--offline", "--json"]
+                    rows = "sessions" if report == "session" else report
+                    self.assertEqual(
+                        json.loads(run_qwen_cli(fixture, args)),
+                        {rows: [], "totals": None},
+                    )
+
     def test_qwen_session_window_keeps_sessions_last_active_on_the_until_day(self):
         with qwen_fixture() as fixture:
             report = json.loads(

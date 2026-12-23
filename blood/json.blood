@@ -192,6 +192,10 @@ priv fn write_rows(mut w: std.json.Writer, mut groups: Vec<Group>, opt: Options)
 }
 
 priv fn write_totals(mut w: std.json.Writer, groups: [Group], opt: Options) {
+    if groups.is_empty() && opt.agent == .Qwen {
+        w.field_null("totals")
+        return
+    }
     let total = Group { label: "" }
     let notes = price_notices(groups)
     let costs: Vec<f64> = []
