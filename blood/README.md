@@ -104,7 +104,7 @@ record filters, pricing and output code.
 ```sh
 work=$(mktemp -d)
 target=ccusage-release-darwin-arm64
-base=604665151c24143c16f0905899d3428fd97ddd6a
+base=14fc1e5e33520a2dbb16c9c4500e36af5fa9d8eb
 rust=$(nix build --no-link --print-out-paths "git+file://$PWD?ref=$(git branch --show-current)&rev=$base#$target")
 blood=$(nix build --no-link --print-out-paths ".#$target")
 standard=$(nix build --no-link --print-out-paths --impure --expr \
@@ -121,6 +121,9 @@ compare_reports --suite compact --rounds 18 --out "$work/compact.json"
 compare_reports --suite full --rounds 12 --out "$work/full.json"
 compare_reports --suite forks --rounds 12 --out "$work/forks.json"
 compare_reports --suite all --rounds 12 --out "$work/all.json"
+compare_reports --suite full --only combined --rounds 24 --out "$work/confirm-full.json"
+compare_reports --suite compact --only combined --rounds 24 --out "$work/confirm-compact.json"
+compare_reports --suite all --only all-daily --rounds 24 --out "$work/confirm-all.json"
 ```
 
 Each generator expects a fresh output directory. The full suite uses about 25 GiB. Compact also
@@ -136,3 +139,6 @@ commands stop the run. Three warm-ups per binary precede fresh-process measureme
 output sent to the null device. The runner cycles through every ordering of the binaries.
 The results contain SHA-256 digests, byte counts, token totals, individual samples and medians
 for wall time, user plus system CPU time and peak RSS. The OS file cache stays warm.
+The confirmation runs repeat the primary workloads in a separate session. When summarising
+results, count changes within 3% of the Rust median as ties. This is a practical comparison
+threshold. It does not provide a statistical significance test.
