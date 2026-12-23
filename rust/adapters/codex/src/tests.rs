@@ -854,7 +854,13 @@ fn applies_documented_gpt_6_fast_multipliers() {
         )
     };
 
-    for model in ["gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"] {
+    for model in [
+        "gpt-6-sol",
+        "gpt-6.1-sol",
+        "gpt-6-luna",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+    ] {
         let standard = calculate_codex_model_cost(
             model,
             &usage,
@@ -869,6 +875,71 @@ fn applies_documented_gpt_6_fast_multipliers() {
         );
 
         assert!(standard > 0.0, "{model} has embedded pricing");
+        assert!((fast - (standard * 2.0)).abs() < 1e-9, "{model}");
+    }
+}
+
+#[test]
+fn applies_documented_gpt_6_2_and_6_3_fast_multipliers_to_long_context_usage() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = PricingMap::default();
+    let entry = |input: f64, output: f64, cache_read: f64| {
+        json!({
+            "input_cost_per_token": input,
+            "output_cost_per_token": output,
+            "cache_read_input_token_cost": cache_read,
+            "input_cost_per_token_above_200k_tokens": input * 2.0,
+            "output_cost_per_token_above_200k_tokens": output * 1.5,
+            "cache_read_input_token_cost_above_200k_tokens": cache_read * 2.0,
+        })
+    };
+    let loaded = pricing.load_json(
+        &json!({
+            "gpt-6.2-sol": entry(2e-6, 10e-6, 0.1e-6),
+            "gpt-6.2-astra": entry(8e-6, 40e-6, 0.4e-6),
+            "gpt-6.3-astra": entry(8e-6, 40e-6, 0.4e-6),
+        })
+        .to_string(),
+    );
+    assert_eq!(loaded, 3);
+    let usage = CodexModelUsage {
+        total_tokens: 1_100_000,
+        ..CodexModelUsage::from_buckets(
+            crate::CodexUsageBucket {
+                input_tokens: 1_000_000,
+                cached_input_tokens: 500_000,
+                output_tokens: 100_000,
+                long_context_input_tokens: 1_000_000,
+                long_context_cached_input_tokens: 500_000,
+                long_context_output_tokens: 100_000,
+                ..Default::default()
+            },
+            Default::default(),
+        )
+    };
+
+    for (model, expected_standard) in [
+        ("gpt-6.2-sol", 3.6),
+        ("gpt-6.2-astra", 14.4),
+        ("gpt-6.3-astra", 14.4),
+    ] {
+        let standard = calculate_codex_model_cost(
+            model,
+            &usage,
+            Some(&pricing),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+        );
+        let fast = calculate_codex_model_cost(
+            model,
+            &usage,
+            Some(&pricing),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Fast),
+        );
+
+        assert!(
+            (standard - expected_standard).abs() < 1e-9,
+            "{model}: {standard}"
+        );
         assert!((fast - (standard * 2.0)).abs() < 1e-9, "{model}");
     }
 }
