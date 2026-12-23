@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import unittest
+from compression import zstd
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -14,7 +15,6 @@ from codex_cases.support import (  # noqa: E402
     assert_json_snapshot,
     assert_snapshot_equal,
     compact_json,
-    fixture_bytes,
     fixture_text,
     run_cli,
     run_cli_output,
@@ -937,8 +937,7 @@ class CodexCliTests(unittest.TestCase):
             b'"payload":{"type":"token_count","info":{"total_token_usage":'
             b'{"input_tokens":100,"output_tokens":20}}}}\n'
         )
-        block = ((len(record) << 3) | 1).to_bytes(3, "little")
-        frame = b"\x28\xb5\x2f\xfd\x20" + bytes([len(record)]) + block + record
+        frame = zstd.compress(record, level=3)
         torn = frame[:len(frame) // 2]
         cases = [
             (torn, 0, "invalid data", "zstd stream ends inside its first frame"),
@@ -962,7 +961,7 @@ class CodexCliTests(unittest.TestCase):
             seed_codex_fixture(fixture)
             fixture.write_file(
                 f"codex/archived_sessions/2026/09/21/{SESSION_FILE}-zst.jsonl.zst",
-                fixture_bytes("usage_2026_09_21.jsonl.zst"),
+                zstd.compress(usage("2026-09-21T08:00:00.000Z", 300, 25).encode(), level=3),
             )
             daily = json.loads(run_cli(fixture, ["codex", "daily", "--json"]))
             session = json.loads(

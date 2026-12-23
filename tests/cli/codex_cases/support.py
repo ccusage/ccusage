@@ -122,10 +122,6 @@ def fixture_text(name):
     return (FIXTURES / name).read_text(encoding="utf-8")
 
 
-def fixture_bytes(name):
-    return (FIXTURES / name).read_bytes()
-
-
 class Fixture:
     def __init__(self):
         self._temp = tempfile.TemporaryDirectory(prefix="ccusage-codex-")
