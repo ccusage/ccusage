@@ -1,0 +1,361 @@
+namespace ccusage
+
+priv fn detail_test_claude_cmd(id: str) -> Invocation {
+    Invocation {
+        id: id.clone()
+        timezone: "UTC"
+        opt: Options { agent: .Claude, report: .Session }
+    }
+}
+
+priv fn detail_test_codex_cmd(id: str) -> Invocation {
+    Invocation {
+        id: id.clone()
+        timezone: "UTC"
+        opt: Options { agent: .Codex, report: .Session }
+    }
+}
+
+priv fn detail_test_two_model_session() -> Session {
+    Session {
+        id: "session-a"
+        agent: .Claude
+        entries: [
+            Usage {
+                when_ms: timestamp("2026-09-15T12:01:00.000Z")
+                model: "claude-opus-4-20250514"
+                tokens: Tokens { input: 30, output: 4, read: 100 }
+                recorded: .Some(1.5)
+            }
+            Usage {
+                when_ms: timestamp("2026-09-15T12:00:00.000Z")
+                model: "claude-sonnet-4-20250514"
+                tokens: Tokens { input: 10, output: 2 }
+                recorded: .Some(0.25)
+            }
+        ]
+    }
+}
+
+test "claude session id json orders tied entries stably and includes model breakdowns" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = read_zone("UTC")?
+        let entries: Vec<Usage> = []
+        let times = ["2026-09-15T12:01:00.000Z", "2026-09-15T12:00:00.000Z", "2026-09-15T12:01:00.000Z", "2026-09-15T12:00:00.000Z", "2026-09-15T12:02:00.000Z", "2026-09-15T12:01:00.000Z"]
+        let inputs = [1u64, 2u64, 3u64, 4u64, 5u64, 6u64]
+        for i in 0..times.len() {
+            entries.push(Usage {
+                when_ms: timestamp(times[i])
+                model: "claude-sonnet-4-20250514"
+                tokens: Tokens { input: inputs[i], output: 1 }
+                recorded: .Some(0.5)
+            })
+        }
+        let session = Session { id: "session-a", agent: .Claude, entries }
+        let asc_cmd = detail_test_claude_cmd("session-a")
+        asc_cmd.opt.json = true
+        let asc = session_detail([session.clone()], asc_cmd, zone, 200, false)?
+        assert asc.contains("\"totalCost\":3.0")
+        assert asc.contains("\"totalTokens\":27")
+        assert asc.contains("\"modelsUsed\":[\"claude-sonnet-4-20250514\"]")
+        assert asc.contains("\"entries\":[{\"timestamp\":\"2026-09-15T12:00:00.000Z\",\"inputTokens\":2,\"outputTokens\":1")
+        assert asc.contains("\"inputTokens\":4,\"outputTokens\":1")
+        assert asc.contains("{\"timestamp\":\"2026-09-15T12:02:00.000Z\",\"inputTokens\":5")
+        let desc_cmd = detail_test_claude_cmd("session-a")
+        desc_cmd.opt.json = true
+        desc_cmd.opt.order = .Desc
+        let desc = session_detail([session.clone()], desc_cmd, zone, 200, false)?
+        assert desc.contains("\"entries\":[{\"timestamp\":\"2026-09-15T12:02:00.000Z\",\"inputTokens\":5")
+        assert desc.contains("\"entries\":[{\"timestamp\":\"2026-09-15T12:02:00.000Z\",\"inputTokens\":5,\"outputTokens\":1,\"cacheCreationTokens\":0,\"cacheReadTokens\":0,\"model\":\"claude-sonnet-4-20250514\",\"costUSD\":0.5},{\"timestamp\":\"2026-09-15T12:01:00.000Z\",\"inputTokens\":1")
+        assert desc.contains("\"inputTokens\":3,\"outputTokens\":1")
+        assert desc.contains("\"inputTokens\":6,\"outputTokens\":1")
+        // Explicit asc order is the default for --id entries even though session lists default desc.
+        let asc_cmd2 = detail_test_claude_cmd("session-a")
+        asc_cmd2.opt.json = true
+        asc_cmd2.opt.order = .Asc
+        let asc2 = session_detail([session], asc_cmd2, zone, 200, false)?
+        assert asc2.contains("\"entries\":[{\"timestamp\":\"2026-09-15T12:00:00.000Z\",\"inputTokens\":2")
+    }
+}
+
+test "claude session id json keeps canonical model suffixes and entry fallbacks" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = read_zone("UTC")?
+        let session = Session {
+            id: "s"
+            agent: .Claude
+            entries: [
+                Usage { when_ms: timestamp("2026-01-02T08:00:00Z"), model: "claude-opus-5-fast", tokens: Tokens { input: 200, output: 50, read: 300 } }
+                Usage { when_ms: timestamp("2026-01-02T08:30:00Z"), model: "", tokens: Tokens {} }
+                Usage { when_ms: timestamp("2026-01-02T09:00:00Z"), model: "mystery-model-9000", tokens: Tokens { input: 10 } }
+            ]
+        }
+        let cmd = detail_test_claude_cmd("s")
+        cmd.opt.json = true
+        let json = session_detail([session], cmd, zone, 200, false)?
+        assert json.contains("\"model\":\"claude-opus-5\"")
+        assert json.contains("\"model\":\"<synthetic>\"")
+        assert json.contains("\"modelsUsed\":[\"claude-opus-5-fast\",\"mystery-model-9000\"]")
+        assert json.contains("\"missingPricing\":true")
+        assert json.contains("\"costUSD\":0.0")
+    }
+}
+
+test "claude session id table matches the breakdown snapshot with and without title" {
+    let no_env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move no_env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = read_zone("UTC")?
+        let cmd = detail_test_claude_cmd("session-a")
+        cmd.opt.breakdown = true
+        cmd.opt.offline = true
+        let table = session_detail([detail_test_two_model_session()], cmd, zone, 200, false)?
+        let expected: Vec<str> = []
+        expected.push("┌───────────────┬───────────────┬───────────┬───────────┬───────────────┬─────────────┬───────────────┬─────────────┬───────────────┐")
+        expected.push("│ Session       │ Models        │     Input │    Output │  Cache Create │  Cache Read │  Total Tokens │  Cost (USD) │ Last Activity │")
+        expected.push("├───────────────┼───────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤")
+        expected.push("│ session-a     │ - opus-4      │        40 │         6 │             0 │         100 │           146 │       $1.75 │ 2026-09-15    │")
+        expected.push("│               │ - sonnet-4    │           │           │               │             │               │             │               │")
+        expected.push("├───────────────┼───────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤")
+        expected.push("│   └─ opus-4   │               │        30 │         4 │             0 │         100 │           134 │       $1.50 │               │")
+        expected.push("├───────────────┼───────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤")
+        expected.push("│   └─ sonnet-4 │               │        10 │         2 │             0 │           0 │            12 │       $0.25 │               │")
+        expected.push("├───────────────┼───────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤")
+        expected.push("│ Total         │               │        40 │         6 │             0 │         100 │           146 │       $1.75 │               │")
+        expected.push("└───────────────┴───────────────┴───────────┴───────────┴───────────────┴─────────────┴───────────────┴─────────────┴───────────────┘")
+        let joined = std.text.join(expected, "\n")
+        let wanted = "${joined}\n"
+        assert table == wanted
+        assert table.starts_with("┌")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        let compact_cmd = detail_test_claude_cmd("session-a")
+        compact_cmd.opt.compact = true
+        let compact = session_detail([detail_test_two_model_session()], compact_cmd, zone, 200, false)?
+        assert compact.contains("Cost (USD)")
+        assert !compact.contains("Cache Create")
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Running in Compact Mode")
+    }
+    let empty = std.sys.EnvMap.from([])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move empty), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = read_zone("UTC")?
+        let cmd = detail_test_claude_cmd("session-a")
+        let table = session_detail([detail_test_two_model_session()], cmd, zone, 200, false)?
+        assert table.starts_with("\n╭────────────────────────────────────────────╮\n")
+        assert table.contains("│   Claude Code Session Usage - session-a    │")
+    }
+}
+
+test "claude session id tables honor no-cost and warnings, and missing sessions print notices" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = read_zone("UTC")?
+        let session = Session {
+            id: "session-a"
+            agent: .Claude
+            entries: [
+                Usage { when_ms: timestamp("2026-09-15T12:00:00Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 10, output: 2 }, recorded: .Some(0.25) }
+                Usage { when_ms: timestamp("2026-09-15T12:01:00Z"), model: "mystery-model-9000", tokens: Tokens { input: 300, output: 70, read: 800 } }
+            ]
+        }
+        let cmd = detail_test_claude_cmd("session-a")
+        cmd.opt.offline = true
+        cmd.opt.no_cost = true
+        let table = session_detail([session.clone()], cmd, zone, 200, false)?
+        assert !table.contains("Cost (USD)")
+        assert !table.contains("$")
+        let warn = std.sys.Stdio.Capture.stderr_text()?
+        assert warn == "WARN  Missing embedded pricing for mystery-model-9000; cost excludes this model. Run without --offline or update ccusage after pricing is added.\n"
+        std.sys.Stdio.Capture.clear_stderr()
+        let missing = detail_test_claude_cmd("sess-missing")
+        let text = session_detail([session.clone()], missing, zone, 200, false)?
+        assert text == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "No session found with ID: sess-missing\n"
+        std.sys.Stdio.Capture.clear_stderr()
+        let missing_json = detail_test_claude_cmd("sess-missing")
+        missing_json.opt.json = true
+        assert session_detail([session.clone()], missing_json, zone, 200, false)? == "null"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        let missing_jq = detail_test_claude_cmd("sess-missing")
+        missing_jq.jq = .Some(".")
+        assert session_detail([session], missing_jq, zone, 200, false)? == "null"
+    }
+}
+
+test "codex session id resolves all id forms and uses totalCost with session metadata" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = read_zone("UTC")?
+        let label = "2026/09/19/rollout-2026-09-19T23-22-40-01a0bb8c-c7c0-7630-9d82-860b875930f0"
+        let session = Session {
+            id: label.clone()
+            agent: .Codex
+            entries: [
+                Usage {
+                    when_ms: timestamp("2026-09-19T23:22:40Z")
+                    model: "gpt-5"
+                    tokens: Tokens { input: 100, output: 20, read: 10, write: 5, reasoning: 3 }
+                    recorded: .Some(2.0)
+                    provider: "openai"
+                }
+            ]
+        }
+        let uuid = "01a0bb8c-c7c0-7630-9d82-860b875930f0"
+        let ids = [label.clone(), "rollout-2026-09-19T23-22-40-01a0bb8c-c7c0-7630-9d82-860b875930f0", "rollout-2026-09-19T23-22-40-01a0bb8c-c7c0-7630-9d82-860b875930f0.jsonl", uuid.clone(), "codex://threads/${uuid}"]
+        for requested in ids {
+            let cmd = detail_test_codex_cmd(requested)
+            cmd.opt.json = true
+            let json = session_detail([session.clone()], cmd, zone, 200, false)?
+            assert json.contains("\"sessionId\":\"${label}\"")
+            assert json.contains("\"directory\":\"2026/09/19\"")
+            assert json.contains("\"sessionFile\":\"rollout-2026-09-19T23-22-40-01a0bb8c-c7c0-7630-9d82-860b875930f0\"")
+            assert json.contains("\"lastActivity\":\"2026-09-19T23:22:40.000Z\"")
+            assert json.contains("\"totalCost\":0")
+            assert !json.contains("costUSD")
+            assert !json.contains("\"sessions\"")
+        }
+        let missing = detail_test_codex_cmd("missing")
+        let result: Result<str, CliError> = try session_detail([session.clone()], missing, zone, 200, false)
+        match result {
+            .Ok(_) => assert false
+            .Err(err) => assert err.message == "No Codex session found with ID: missing"
+        }
+        let first = Session { id: "2026/09/19/rollout-a-${uuid}", agent: .Codex, entries: [Usage { when_ms: 1, model: "gpt-5", tokens: Tokens { input: 1 } }] }
+        let second = Session { id: "2026/09/20/rollout-b-${uuid}", agent: .Codex, entries: [Usage { when_ms: 2, model: "gpt-5", tokens: Tokens { input: 2 } }] }
+        let ambiguous = detail_test_codex_cmd(uuid)
+        let outcome: Result<str, CliError> = try session_detail([first, second], ambiguous, zone, 200, false)
+        match outcome {
+            .Ok(_) => assert false
+            .Err(err) => assert err.message == "Codex session ID '${uuid}' is ambiguous and matches 2 sessions."
+        }
+        // Entries outside the resolved window do not leave a matching session behind.
+        let bounded = detail_test_codex_cmd(uuid)
+        bounded.opt.since = timestamp("2099-01-01T00:00:00Z")
+        bounded.opt.until = timestamp("2099-01-02T00:00:00Z")
+        let empty: Result<str, CliError> = try session_detail([session], bounded, zone, 200, false)
+        match empty {
+            .Ok(_) => assert false
+            .Err(err) => assert err.message == "No Codex session found with ID: ${uuid}"
+        }
+    }
+}
+
+test "codex session id json and table report tiers, fallbacks and warnings" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = read_zone("UTC")?
+        let session = Session {
+            id: "exec/headless-run"
+            agent: .Codex
+            entries: [
+                Usage {
+                    when_ms: timestamp("2026-01-02T04:00:00Z")
+                    model: "gpt-5"
+                    tokens: Tokens { input: 10, output: 2, read: 3, write: 4, reasoning: 1 }
+                    recorded: .Some(1.0)
+                    provider: "openai"
+                    service_tier: "fast"
+                }
+                Usage {
+                    when_ms: timestamp("2026-01-02T05:00:00Z")
+                    model: "gpt-5.2-codex"
+                    tokens: Tokens { input: 5, output: 1, read: 2 }
+                    recorded: .Some(0.5)
+                    fallback: true
+                    provider: "openai"
+                    service_tier: "standard"
+                }
+            ]
+        }
+        let json_cmd = detail_test_codex_cmd("headless-run")
+        json_cmd.opt.json = true
+        let json = session_detail([session.clone()], json_cmd, zone, 200, false)?
+        assert json.contains("\"sessionId\":\"exec/headless-run\"")
+        assert json.contains("\"directory\":\"exec\"")
+        assert json.contains("\"sessionFile\":\"headless-run\"")
+        assert json.contains("\"inputTokens\":15")
+        assert json.contains("\"outputTokens\":3")
+        assert json.contains("\"cacheReadTokens\":5")
+        assert json.contains("\"cacheCreationTokens\":4")
+        assert json.contains("\"reasoningOutputTokens\":1")
+        assert json.contains("\"totalTokens\":27")
+        assert json.contains("\"totalCost\":0")
+        assert json.contains("\"tierBreakdowns\":[{\"tier\":\"fast\"")
+        assert json.contains("\"tier\":\"standard\"")
+        assert json.contains("\"isFallback\":true")
+        let table_cmd = detail_test_codex_cmd("headless-run")
+        table_cmd.opt.breakdown = true
+        table_cmd.opt.no_cost = true
+        let table = session_detail([session.clone()], table_cmd, zone, 200, false)?
+        assert table.contains("│ Session")
+        assert table.contains("Reasoning")
+        assert table.contains("  └─ gpt-5")
+        assert table.contains("  └─ gpt-5.2-codex")
+        assert table.contains("│ Total")
+        assert !table.contains("Cost (USD)")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        let wsession = Session {
+            id: "missing-model"
+            agent: .Codex
+            entries: [Usage { when_ms: 1, model: "codex-mystery-1", tokens: Tokens { input: 10 } }]
+        }
+        let warn_cmd = detail_test_codex_cmd("missing-model")
+        warn_cmd.opt.offline = true
+        let _ = session_detail([wsession], warn_cmd, zone, 200, false)?
+        assert std.sys.Stdio.Capture.stderr_text()? == "WARN  Missing embedded pricing for codex-mystery-1; cost excludes this model. Run without --offline or update ccusage after pricing is added.\n"
+    }
+}
+
+test "unified top-level session id uses Claude detail semantics" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = read_zone("UTC")?
+        let cmd = detail_test_claude_cmd("session-a")
+        cmd.opt.agent = .All
+        cmd.opt.json = true
+        let json = session_detail([detail_test_two_model_session()], cmd, zone, 200, false)?
+        assert json.contains("\"sessionId\":\"session-a\"")
+        assert json.contains("\"entries\":[")
+        assert json.contains("\"modelBreakdowns\":[")
+    }
+}
+
+test "json number helper keeps whole Codex costs integral and fractions decimal" {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    detail_write_json_number(mut w, "whole", 2.0)
+    detail_write_json_number(mut w, "fraction", 1.5)
+    w.end_object()
+    assert w.finish() == "{\"whole\":2,\"fraction\":1.5}"
+}
+
+test "claude session id matches recorded session aliases and uses source metadata" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = read_zone("UTC")?
+        let session = Session {
+            id: "path-session"
+            agent: .Claude
+            entries: [Usage {
+                when_ms: timestamp("2026-09-15T12:00:00Z")
+                model: "display-model-fast"
+                logged_model: "raw-model"
+                timestamp_text: "2026-09-15T14:00:00.000+02:00"
+                native_session: "recorded-session"
+                tokens: Tokens { input: 10, output: 2 }
+                recorded: .Some(0.25)
+            }]
+        }
+        let recorded_cmd = detail_test_claude_cmd("recorded-session")
+        recorded_cmd.opt.json = true
+        let recorded = session_detail([session.clone()], recorded_cmd, zone, 200, false)?
+        assert recorded.contains("\"sessionId\":\"recorded-session\"")
+        assert recorded.contains("\"timestamp\":\"2026-09-15T14:00:00.000+02:00\"")
+        assert recorded.contains("\"model\":\"raw-model\"")
+        let path_cmd = detail_test_claude_cmd("path-session")
+        path_cmd.opt.json = true
+        let path = session_detail([session], path_cmd, zone, 200, false)?
+        assert path.contains("\"sessionId\":\"path-session\"")
+        assert path.contains("\"model\":\"raw-model\"")
+    }
+}

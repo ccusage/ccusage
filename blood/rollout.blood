@@ -1,0 +1,1186 @@
+namespace ccusage
+
+@derive(Copy, Eq, Hash)
+priv struct CodexRawCounts {
+    input: u64 = 0
+    cached: u64 = 0
+    creation: u64 = 0
+    output: u64 = 0
+    reasoning: u64 = 0
+    total: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum RolloutTier { Standard, Fast, Flex, Ultrafast }
+
+@derive(Copy, Eq)
+priv enum RolloutCandidateKind { Missing, Decoded, Malformed }
+
+@derive(Copy)
+priv struct RolloutCandidate {
+    kind: RolloutCandidateKind = .Missing
+    usage: CodexRawCounts = CodexRawCounts {}
+}
+
+priv struct RolloutMeta {
+    is_meta: bool = false
+    has_id: bool = false
+    id: str = ""
+    has_forked: bool = false
+    forked: str = ""
+    has_history_base: bool = false
+    has_spawn_parent: bool = false
+    spawn_parent: str = ""
+    has_parent: bool = false
+    parent_id: str = ""
+    has_lineage_parent: bool = false
+    lineage_parent: str = ""
+    spawned: bool = false
+    has_timestamp: bool = false
+    timestamp: i64 = 0
+}
+
+priv struct RolloutModels {
+    model: str = ""
+    model_name: str = ""
+    metadata: str = ""
+}
+
+priv struct RolloutInfo {
+    models: RolloutModels = RolloutModels {}
+    last: RolloutCandidate = RolloutCandidate {}
+    total: RolloutCandidate = RolloutCandidate {}
+}
+
+priv struct RolloutThreadSettings {
+    has_tier: bool = false
+    tier: str = ""
+}
+
+priv struct RolloutPayload {
+    present: bool = false
+    kind: str = ""
+    info: RolloutInfo = RolloutInfo {}
+    models: RolloutModels = RolloutModels {}
+    response_id: str = ""
+    thread_id: str = ""
+    compaction_response_id: str = ""
+    usage: RolloutCandidate = RolloutCandidate {}
+    thread_usage: RolloutCandidate = RolloutCandidate {}
+    settings: RolloutThreadSettings = RolloutThreadSettings {}
+    has_id: bool = false
+    id: str = ""
+    has_forked: bool = false
+    forked: str = ""
+    has_history_base: bool = false
+    has_spawn_parent: bool = false
+    spawn_parent: str = ""
+}
+
+priv struct RolloutResult {
+    timestamp: Option<i64> = .None
+    created_at: Option<i64> = .None
+    created_at_camel: Option<i64> = .None
+    usage: RolloutCandidate = RolloutCandidate {}
+    models: RolloutModels = RolloutModels {}
+}
+
+priv struct RolloutEnvelope {
+    timestamp_text: str = ""
+    kind: str = ""
+    timestamp: Option<i64> = .None
+    session_timestamp_ok: bool = false
+    bad_timestamp_type: bool = false
+    created_at: Option<i64> = .None
+    created_at_camel: Option<i64> = .None
+    payload: RolloutPayload = RolloutPayload {}
+    data: RolloutResult = RolloutResult {}
+    result: RolloutResult = RolloutResult {}
+    response: RolloutResult = RolloutResult {}
+    usage: RolloutCandidate = RolloutCandidate {}
+    models: RolloutModels = RolloutModels {}
+}
+
+priv struct RolloutUsageFields {
+    input_tokens: Option<u64> = .None
+    prompt_tokens: Option<u64> = .None
+    input: Option<u64> = .None
+    cached_input_tokens: Option<u64> = .None
+    cache_read_input_tokens: Option<u64> = .None
+    cache_creation_input_tokens: Option<u64> = .None
+    cache_write_input_tokens: Option<u64> = .None
+    cached_tokens: Option<u64> = .None
+    output_tokens: Option<u64> = .None
+    completion_tokens: Option<u64> = .None
+    output: Option<u64> = .None
+    reasoning_output_tokens: Option<u64> = .None
+    reasoning_tokens: Option<u64> = .None
+    total_tokens: Option<u64> = .None
+    bad_bits: u16 = 0
+    any_bad: bool = false
+}
+
+priv fn rollout_trim_copy(s: str) -> str {
+    let t = s.trim()
+    if t.is_empty() { "" } else { t.clone() }
+}
+
+@inline(always)
+priv fn rollout_ascii_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+priv fn rollout_digits_at(bytes: [u8], pos: u64, len: u64) -> bool {
+    if pos + len > bytes.len() { return false }
+    let i: u64 = 0
+    while i < len {
+        if !rollout_ascii_digit(bytes[pos + i]) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn rollout_u64_bytes(raw: [u8]) -> Option<u64> {
+    if raw.len() == 0 { return .None }
+    let n: u64 = 0
+    for b in raw {
+        if !rollout_ascii_digit(b) { return .None }
+        let d = (b - 48).to_u64()
+        if n > (std.u64.MAX - d) / 10 { return .None }
+        n = n * 10 + d
+    }
+    .Some(n)
+}
+
+priv fn rollout_u64_str(raw: str) -> Option<u64> {
+    let text = raw.trim()
+    if text.is_empty() { return .None }
+    let bytes: [u8] = text
+    let start: u64 = if bytes[0] == 43 { 1 } else { 0 }
+    if start == bytes.len() { return .None }
+    rollout_u64_bytes(bytes[start..bytes.len()])
+}
+
+priv fn rollout_timestamp_ms_from_ns(ns: i64) -> i64 {
+    if ns >= 0 { ns / 1000000 } else { (ns - 999999) / 1000000 }
+}
+
+priv fn rollout_parse_timestamp_str(raw: str) -> Option<i64> {
+    let text = raw.trim()
+    let bytes: [u8] = text
+    let len = bytes.len()
+    if len != 20 && len != 24 && len != 25 && len != 29 { return .None }
+    if bytes[4] != 45 || bytes[7] != 45 || bytes[10] != 84 || bytes[13] != 58 || bytes[16] != 58 { return .None }
+    if !rollout_digits_at(bytes, 0, 4) || !rollout_digits_at(bytes, 5, 2) || !rollout_digits_at(bytes, 8, 2)
+        || !rollout_digits_at(bytes, 11, 2) || !rollout_digits_at(bytes, 14, 2) || !rollout_digits_at(bytes, 17, 2) {
+        return .None
+    }
+    if len == 24 || len == 29 {
+        if bytes[19] != 46 || !rollout_digits_at(bytes, 20, 3) { return .None }
+    } else if bytes[19] != 90 && bytes[19] != 43 && bytes[19] != 45 {
+        return .None
+    }
+    let hour = ((bytes[11] - 48).to_u64() * 10 + (bytes[12] - 48).to_u64())
+    let minute = ((bytes[14] - 48).to_u64() * 10 + (bytes[15] - 48).to_u64())
+    let second = ((bytes[17] - 48).to_u64() * 10 + (bytes[18] - 48).to_u64())
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let .Ok(value) = try std.time.parse_rfc3339(text) else { return .None }
+    .Some(rollout_timestamp_ms_from_ns(value.ns))
+}
+
+priv fn rollout_parse_timestamp_number(raw: [u8]) -> Option<i64> {
+    let .Some(value) = rollout_u64_bytes(raw) else { return .None }
+    let millis: u64 = if value > 10000000000 { value } else { value * 1000 }
+    if millis > (std.i64.MAX / 1000000).to_u64() { return .None }
+    .Some(millis.to_i64())
+}
+
+priv fn rollout_take_timestamp(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Str => { let text = p.read_str()?; rollout_parse_timestamp_str(text) }
+        .Number => { let raw = p.read_raw()?; rollout_parse_timestamp_number(raw) }
+        _ => { p.skip_value()?; .None }
+    }
+}
+
+priv fn rollout_take_session_timestamp(mut p: Scan) -> (Option<i64>, bool) fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Str => {
+            let text = p.read_str()?
+            let ok = !text.trim().is_empty()
+            (rollout_parse_timestamp_str(text), ok)
+        }
+        .Number => {
+            let raw = p.read_raw()?
+            let instant = rollout_parse_timestamp_number(raw)
+            let ok = instant is .Some(_)
+            (instant, ok)
+        }
+        _ => { p.skip_value()?; (.None, false) }
+    }
+}
+
+priv fn rollout_take_lossy_str(mut p: Scan) -> str fails { std.json.Bad } {
+    if p.peek_kind()? == .Str { return p.read_str()? }
+    p.skip_value()?
+    ""
+}
+
+priv fn rollout_take_metadata_model(mut p: Scan) -> str fails { std.json.Bad } {
+    let text = ""
+    if p.peek_kind()? != .Object { p.skip_value()?; return "" }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "model") { text = rollout_take_lossy_str(mut p)? }
+        else { p.skip_value()? }
+    }
+    text
+}
+
+priv fn rollout_take_optional_u64(mut p: Scan) -> (Option<u64>, bool) fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Null => { p.skip_value()?; (.None, false) }
+        .Bool => { p.skip_value()?; (.None, false) }
+        .Number => { let raw = p.read_raw()?; (rollout_u64_bytes(raw), false) }
+        .Str => { let text = p.read_str()?; (rollout_u64_str(text), false) }
+        _ => { p.skip_value()?; (.None, true) }
+    }
+}
+
+priv fn rollout_take_usage_object(mut p: Scan, top_style: bool) -> RolloutCandidate fails { std.json.Bad } {
+    let fields = RolloutUsageFields {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        let slot: u64 = if key_is(k, "input_tokens") { 0 }
+            else if key_is(k, "prompt_tokens") { 1 }
+            else if key_is(k, "input") { 2 }
+            else if key_is(k, "cached_input_tokens") { 3 }
+            else if key_is(k, "cache_read_input_tokens") { 4 }
+            else if key_is(k, "cache_creation_input_tokens") { 5 }
+            else if key_is(k, "cache_write_input_tokens") { 6 }
+            else if key_is(k, "cached_tokens") { 7 }
+            else if key_is(k, "output_tokens") { 8 }
+            else if key_is(k, "completion_tokens") { 9 }
+            else if key_is(k, "output") { 10 }
+            else if key_is(k, "reasoning_output_tokens") { 11 }
+            else if key_is(k, "reasoning_tokens") { 12 }
+            else if key_is(k, "total_tokens") { 13 }
+            else { 99 }
+        if slot == 99 { p.skip_value()?; continue }
+        let (value, invalid) = rollout_take_optional_u64(mut p)?
+        let bit = 1u16 << slot.to_u16()
+        if invalid {
+            fields.any_bad = true
+            fields.bad_bits = fields.bad_bits | bit
+        } else {
+            fields.bad_bits = fields.bad_bits & (65535u16 ^ bit)
+        }
+        if slot == 0 { fields.input_tokens = value }
+        else if slot == 1 { fields.prompt_tokens = value }
+        else if slot == 2 { fields.input = value }
+        else if slot == 3 { fields.cached_input_tokens = value }
+        else if slot == 4 { fields.cache_read_input_tokens = value }
+        else if slot == 5 { fields.cache_creation_input_tokens = value }
+        else if slot == 6 { fields.cache_write_input_tokens = value }
+        else if slot == 7 { fields.cached_tokens = value }
+        else if slot == 8 { fields.output_tokens = value }
+        else if slot == 9 { fields.completion_tokens = value }
+        else if slot == 10 { fields.output = value }
+        else if slot == 11 { fields.reasoning_output_tokens = value }
+        else if slot == 12 { fields.reasoning_tokens = value }
+        else { fields.total_tokens = value }
+    }
+    let malformed = if top_style { fields.bad_bits != 0 } else { fields.any_bad }
+    if malformed { return RolloutCandidate { kind: .Malformed } }
+    let input: u64 = fields.input ?? 0
+    if fields.input_tokens is .Some(v) { input = v }
+    else if fields.prompt_tokens is .Some(v) { input = v }
+    let output: u64 = fields.output ?? 0
+    if fields.output_tokens is .Some(v) { output = v }
+    else if fields.completion_tokens is .Some(v) { output = v }
+    let reasoning: u64 = fields.reasoning_tokens ?? 0
+    if fields.reasoning_output_tokens is .Some(v) { reasoning = v }
+    let cached_raw: u64 = fields.cached_tokens ?? 0
+    if fields.cached_input_tokens is .Some(v) { cached_raw = v }
+    else if fields.cache_read_input_tokens is .Some(v) { cached_raw = v }
+    let cached = std.num.min(cached_raw, input)
+    let creation_raw: u64 = fields.cache_creation_input_tokens ?? 0
+    if fields.cache_write_input_tokens is .Some(v) { creation_raw = v }
+    let creation = std.num.min(creation_raw, input.saturating_sub(cached))
+    let total_field: u64 = fields.total_tokens ?? 0
+    let total = if total_field > 0 { total_field } else { input.saturating_add(output) }
+    let usage = CodexRawCounts { input, cached, creation, output, reasoning, total }
+    RolloutCandidate { kind: .Decoded, usage }
+}
+
+priv fn rollout_take_usage_candidate(mut p: Scan, top_style: bool) -> RolloutCandidate fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Null => { p.skip_value()?; RolloutCandidate {} }
+        .Object => rollout_take_usage_object(mut p, top_style)?
+        _ => {
+            p.skip_value()?
+            if top_style { RolloutCandidate { kind: .Malformed } } else { RolloutCandidate {} }
+        }
+    }
+}
+
+priv fn rollout_combine_model(models: RolloutModels) -> str {
+    let a = rollout_trim_copy(models.model)
+    if !a.is_empty() { return a }
+    let b = rollout_trim_copy(models.model_name)
+    if !b.is_empty() { return b }
+    rollout_trim_copy(models.metadata)
+}
+
+priv fn rollout_take_info(mut p: Scan) -> RolloutInfo fails { std.json.Bad } {
+    let info = RolloutInfo {}
+    if p.peek_kind()? != .Object { p.skip_value()?; return info }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "last_token_usage") { info.last = rollout_take_usage_candidate(mut p, false)? }
+        else if key_is(k, "total_token_usage") { info.total = rollout_take_usage_candidate(mut p, false)? }
+        else if key_is(k, "model") { info.models.model = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "model_name") { info.models.model_name = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "metadata") { info.models.metadata = rollout_take_metadata_model(mut p)? }
+        else { p.skip_value()? }
+    }
+    info
+}
+
+priv fn rollout_take_thread_settings(mut p: Scan) -> RolloutThreadSettings fails { std.json.Bad } {
+    let settings = RolloutThreadSettings {}
+    if p.peek_kind()? != .Object { p.skip_value()?; return settings }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "service_tier") {
+            if p.peek_kind()? == .Str {
+                settings.has_tier = true
+                settings.tier = p.read_str()?
+            } else {
+                p.skip_value()?
+                settings.has_tier = false
+                settings.tier = ""
+            }
+        } else { p.skip_value()? }
+    }
+    settings
+}
+
+priv fn rollout_take_source_parent(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    let parent: Option<str> = .None
+    if p.peek_kind()? != .Object { p.skip_value()?; return .None }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "subagent") {
+            if p.peek_kind()? != .Object { p.skip_value()?; parent = .None; continue }
+            p.enter_object()?
+            while p.next_field_key()? is .Some(k2) {
+                if key_is(k2, "thread_spawn") {
+                    if p.peek_kind()? != .Object { p.skip_value()?; parent = .None; continue }
+                    p.enter_object()?
+                    while p.next_field_key()? is .Some(k3) {
+                        if key_is(k3, "parent_thread_id") {
+                            let text = rollout_take_lossy_str(mut p)?
+                            if text.is_empty() { parent = .None } else { parent = .Some(text) }
+                        } else { p.skip_value()? }
+                    }
+                } else { p.skip_value()? }
+            }
+        } else { p.skip_value()? }
+    }
+    parent
+}
+
+priv fn rollout_take_payload(mut p: Scan) -> RolloutPayload fails { std.json.Bad } {
+    let data = RolloutPayload {}
+    if p.peek_kind()? != .Object { p.skip_value()?; return data }
+    data.present = true
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "type") { data.kind = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "info") { data.info = rollout_take_info(mut p)? }
+        else if key_is(k, "model") { data.models.model = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "model_name") { data.models.model_name = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "metadata") { data.models.metadata = rollout_take_metadata_model(mut p)? }
+        else if key_is(k, "response_id") { data.response_id = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "thread_id") { data.thread_id = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "compaction_response_id") { data.compaction_response_id = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "usage") { data.usage = rollout_take_usage_candidate(mut p, true)? }
+        else if key_is(k, "thread_token_usage") { data.thread_usage = rollout_take_usage_candidate(mut p, false)? }
+        else if key_is(k, "thread_settings") { data.settings = rollout_take_thread_settings(mut p)? }
+        else if key_is(k, "id") {
+            if p.peek_kind()? == .Str {
+                data.has_id = true
+                data.id = p.read_str()?
+            } else { p.skip_value()?; data.has_id = false; data.id = "" }
+        } else if key_is(k, "forked_from_id") {
+            if p.peek_kind()? == .Str {
+                data.has_forked = true
+                data.forked = p.read_str()?
+            } else { p.skip_value()?; data.has_forked = false; data.forked = "" }
+        } else if key_is(k, "history_base") {
+            if p.peek_kind()? == .Object { p.skip_value()?; data.has_history_base = true }
+            else { p.skip_value()?; data.has_history_base = false }
+        } else if key_is(k, "source") {
+            if rollout_take_source_parent(mut p)? is .Some(parent) {
+                data.has_spawn_parent = true
+                data.spawn_parent = parent
+            } else {
+                data.has_spawn_parent = false
+                data.spawn_parent = ""
+            }
+        } else { p.skip_value()? }
+    }
+    data
+}
+
+priv fn rollout_take_result(mut p: Scan) -> RolloutResult fails { std.json.Bad } {
+    let data = RolloutResult {}
+    if p.peek_kind()? != .Object { p.skip_value()?; return data }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "timestamp") { data.timestamp = rollout_take_timestamp(mut p)? }
+        else if key_is(k, "created_at") { data.created_at = rollout_take_timestamp(mut p)? }
+        else if key_is(k, "createdAt") { data.created_at_camel = rollout_take_timestamp(mut p)? }
+        else if key_is(k, "usage") { data.usage = rollout_take_usage_candidate(mut p, true)? }
+        else if key_is(k, "model") { data.models.model = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "model_name") { data.models.model_name = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "metadata") { data.models.metadata = rollout_take_metadata_model(mut p)? }
+        else { p.skip_value()? }
+    }
+    data
+}
+
+priv fn rollout_parse_envelope(line: [u8]) -> RolloutEnvelope fails { std.json.Bad } {
+    let p = Scan.new(line)
+    let env = RolloutEnvelope {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "type") { env.kind = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "timestamp") {
+            if p.peek_kind()? == .Str {
+                let timestamp = p.read_str()?
+                env.session_timestamp_ok = !timestamp.trim().is_empty()
+                env.timestamp = rollout_parse_timestamp_str(timestamp)
+                env.timestamp_text = timestamp
+            } else {
+                env.bad_timestamp_type = p.peek_kind()? != .Null && p.peek_kind()? != .Number
+                let (instant, ok) = rollout_take_session_timestamp(mut p)?
+                env.timestamp = instant
+                env.session_timestamp_ok = ok
+            }
+        }
+        else if key_is(k, "created_at") { env.created_at = rollout_take_timestamp(mut p)? }
+        else if key_is(k, "createdAt") { env.created_at_camel = rollout_take_timestamp(mut p)? }
+        else if key_is(k, "payload") { env.payload = rollout_take_payload(mut p)? }
+        else if key_is(k, "data") { env.data = rollout_take_result(mut p)? }
+        else if key_is(k, "result") { env.result = rollout_take_result(mut p)? }
+        else if key_is(k, "response") { env.response = rollout_take_result(mut p)? }
+        else if key_is(k, "usage") { env.usage = rollout_take_usage_candidate(mut p, true)? }
+        else if key_is(k, "model") { env.models.model = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "model_name") { env.models.model_name = rollout_take_lossy_str(mut p)? }
+        else if key_is(k, "metadata") { env.models.metadata = rollout_take_metadata_model(mut p)? }
+        else { p.skip_value()? }
+    }
+    if !p.at_end() { fail std.json.Bad { at: line.len(), expected: "end of line", found: .Other } }
+    env
+}
+
+priv fn rollout_replacement_filename(path: str, session_id: str) -> bool {
+    let slash = path.rfind("/") ?? path.len()
+    let base = if slash >= path.len() { path.clone() } else { path[slash + 1..].clone() }
+    let value = if base.starts_with("codex://threads/") { base["codex://threads/".len()..].clone() } else { base }
+    let trimmed = if value.ends_with(".zst") { value[0..value.len() - 4].clone() } else { value }
+    let plain = if trimmed.ends_with(".jsonl") { trimmed[0..trimmed.len() - 6].clone() } else { trimmed }
+    if !plain.starts_with("rollout-") { return false }
+    let rest = plain["rollout-".len()..].clone()
+    let bytes: [u8] = rest
+    if bytes.len() <= 20 { return false }
+    let i: u64 = 0
+    while i < 20 {
+        let b = bytes[i]
+        if i == 4 || i == 7 || i == 13 || i == 16 || i == 19 {
+            if b != 45 { return false }
+        } else if i == 10 {
+            if b != 84 { return false }
+        } else if !rollout_ascii_digit(b) { return false }
+        i += 1
+    }
+    let ids = rest[20..].clone()
+    let sep = ids.find("_") ?? ids.len()
+    let thread = ids[0..sep].clone()
+    let rollout = if sep < ids.len() { ids[sep + 1..].clone() } else { thread.clone() }
+    if !rollout_is_uuid(thread) || !rollout_is_uuid(rollout) { return false }
+    thread != rollout && session_id == thread
+}
+
+priv fn rollout_is_uuid(value: str) -> bool {
+    let bytes: [u8] = value
+    if bytes.len() != 36 { return false }
+    let i: u64 = 0
+    while i < 36 {
+        let b = bytes[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+        } else if !(rollout_ascii_digit(b) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn rollout_meta_from_envelope(path: str, env: RolloutEnvelope) -> RolloutMeta {
+    let meta = RolloutMeta {}
+    meta.is_meta = env.kind == "session_meta"
+    if env.timestamp is .Some(value) {
+        meta.has_timestamp = true
+        meta.timestamp = value
+    }
+    if !meta.is_meta || !env.payload.present { return meta }
+    meta.has_id = env.payload.has_id
+    meta.id = env.payload.id.clone()
+    meta.has_forked = env.payload.has_forked
+    meta.forked = env.payload.forked.clone()
+    meta.has_history_base = env.payload.has_history_base
+    meta.has_spawn_parent = env.payload.has_spawn_parent
+    meta.spawn_parent = env.payload.spawn_parent.clone()
+    meta.spawned = meta.has_spawn_parent
+    if meta.has_forked && !meta.forked.is_empty() {
+        meta.has_lineage_parent = true
+        meta.lineage_parent = meta.forked.clone()
+    } else if meta.has_spawn_parent && !meta.spawn_parent.is_empty() {
+        meta.has_lineage_parent = true
+        meta.lineage_parent = meta.spawn_parent.clone()
+    }
+    if meta.has_lineage_parent && !meta.has_history_base {
+        let excluded = meta.has_id && rollout_replacement_filename(path, meta.id)
+        if !excluded {
+            meta.has_parent = true
+            meta.parent_id = meta.lineage_parent.clone()
+        }
+    }
+    meta
+}
+
+priv fn rollout_tier_from_name(name: str) -> Option<RolloutTier> {
+    match name {
+        "default" | "standard" => .Some(.Standard)
+        "fast" | "priority" => .Some(.Fast)
+        "flex" => .Some(.Flex)
+        "ultrafast" => .Some(.Ultrafast)
+        _ => .None
+    }
+}
+
+priv fn rollout_normalize(usage: CodexRawCounts) -> CodexRawCounts {
+    let cached = std.num.min(usage.input, usage.cached)
+    let creation = std.num.min(usage.creation, usage.input.saturating_sub(cached))
+    CodexRawCounts { cached, creation, ..usage }
+}
+
+priv fn rollout_is_empty(usage: CodexRawCounts) -> bool {
+    usage.input == 0 && usage.cached == 0 && usage.creation == 0 && usage.output == 0 && usage.reasoning == 0
+}
+
+priv fn rollout_subtract(current: CodexRawCounts, previous: Option<CodexRawCounts>) -> CodexRawCounts {
+    let prev = CodexRawCounts {}
+    if previous is .Some(value) { prev = value }
+    rollout_normalize(CodexRawCounts {
+        input: current.input.saturating_sub(prev.input)
+        cached: current.cached.saturating_sub(prev.cached)
+        creation: current.creation.saturating_sub(prev.creation)
+        output: current.output.saturating_sub(prev.output)
+        reasoning: current.reasoning.saturating_sub(prev.reasoning)
+        total: current.total.saturating_sub(prev.total)
+    })
+}
+
+priv fn rollout_auto_review_model(ms: i64) -> str {
+    let day = if ms >= 0 { ms / 86400000 } else { (ms - 86399999) / 86400000 }
+    if day >= 20664 { return "gpt-5.6-luna" }
+    if day >= 20517 { return "gpt-5.4" }
+    if day >= 20489 { return "gpt-5.3-codex" }
+    if day >= 20433 { return "gpt-5.2-codex" }
+    if day >= 20405 { return "gpt-5.1-codex" }
+    if day >= 20346 { return "gpt-5-codex" }
+    "gpt-5"
+}
+
+priv struct RolloutModelState {
+    model: str = ""
+    fallback: bool = false
+}
+
+priv struct RolloutModelResult {
+    state: RolloutModelState = RolloutModelState {}
+    model: str = ""
+    fallback: bool = false
+}
+
+priv fn rollout_resolve_model(state: RolloutModelState, parsed: str, ms: i64) -> RolloutModelResult {
+    let next = RolloutModelState { model: state.model.clone(), fallback: state.fallback }
+    if !parsed.is_empty() {
+        next.model = parsed.clone()
+        next.fallback = false
+    }
+    if next.model.is_empty() {
+        next.model = "gpt-5"
+        next.fallback = true
+    }
+    if next.model == "codex-auto-review" {
+        let routed = rollout_auto_review_model(ms)
+        return RolloutModelResult { state: next, model: routed, fallback: true }
+    }
+    let model = next.model.clone()
+    let fallback = next.fallback
+    RolloutModelResult { state: next, model, fallback }
+}
+
+priv struct RolloutEvent {
+    timestamp_text: str = ""
+    when_ms: i64 = 0
+    model: str = ""
+    usage: CodexRawCounts = CodexRawCounts {}
+    response_id: str = ""
+    record_id: str = ""
+    fallback: bool = false
+    tier: Option<RolloutTier> = .None
+}
+
+priv struct RolloutPending {
+    event: RolloutEvent = RolloutEvent {}
+    thread_usage: Option<CodexRawCounts> = .None
+}
+
+priv struct ReplayWindow {
+    own: Option<u64> = .None
+    foreign: Option<u64> = .None
+    end: Option<u64> = .None
+}
+
+priv struct RolloutParseState {
+    read_error: Option<Skip> = .None
+    fallback_ms: i64 = 0
+    lines_seen: u64 = 0
+    eof_column: Option<u64> = .None
+    meta: RolloutMeta = RolloutMeta {}
+    previous: Option<CodexRawCounts> = .None
+    model: RolloutModelState = RolloutModelState {}
+    tier: Option<RolloutTier> = .None
+    compacted_ids: Set<str> = Set.new()
+    pending: Map<str, RolloutPending> = Map.new()
+    emitted: Set<str> = Set.new()
+    latest_id: str = ""
+    latest_awaits: bool = false
+    recorded_timestamps: Map<str, i64> = Map.new()
+    events: Vec<RolloutEvent> = []
+    replay: ReplayWindow = ReplayWindow {}
+}
+
+priv fn rollout_replayed_len(parent: [CodexRawCounts], child: [CodexRawCounts]) -> u64 {
+    let prefix: u64 = 0
+    let max = std.num.min(parent.len(), child.len())
+    while prefix < max && parent[prefix] == child[prefix] { prefix += 1 }
+    if max == 0 { return 0 }
+    let failure: Vec<u64> = Vec.with_capacity(max)
+    for _ in 0..max { failure.push(0) }
+    let matched: u64 = 0
+    let idx: u64 = 1
+    while idx < max {
+        while matched > 0 && child[idx] != child[matched] {
+            matched = failure[matched - 1]
+        }
+        if child[idx] == child[matched] { matched += 1 }
+        failure[idx] = matched
+        idx += 1
+    }
+    matched = 0
+    let start = parent.len() - max
+    let j: u64 = 0
+    while j < max {
+        let usage = parent[start + j]
+        while matched > 0 && usage != child[matched] {
+            matched = failure[matched - 1]
+        }
+        if usage == child[matched] {
+            matched += 1
+            if matched == max { return std.num.max(prefix, matched) }
+        }
+        j += 1
+    }
+    std.num.max(prefix, matched)
+}
+
+priv fn rollout_replay_observe(mut st: RolloutParseState, usage_record: bool, raw_thread_id: str) {
+    if !st.meta.has_parent || st.replay.end.is_some() { return }
+    let known = st.meta.has_id && !st.meta.id.trim().is_empty()
+    let thread = !raw_thread_id.trim().is_empty()
+    if thread && known && raw_thread_id == st.meta.id {
+        if st.replay.own.is_none() { st.replay.own = .Some(st.events.len()) }
+        if usage_record { st.replay.end = .Some(st.events.len()) }
+    } else if usage_record && !thread && st.meta.spawned {
+        st.replay.end = .Some(st.events.len())
+    } else if thread && known && st.replay.own.is_none() && st.replay.foreign.is_none() {
+        st.replay.foreign = .Some(st.events.len())
+    }
+}
+
+priv struct RolloutTokenCountResult {
+    total: Option<CodexRawCounts> = .None
+    cumulative_advanced: bool = false
+    delta: Option<CodexRawCounts> = .None
+    previous: Option<CodexRawCounts> = .None
+}
+
+priv fn rollout_token_count_usage(info: RolloutInfo, previous: Option<CodexRawCounts>) -> RolloutTokenCountResult {
+    let total: Option<CodexRawCounts> = if info.total.kind == .Decoded { .Some(info.total.usage) } else { .None }
+    let advanced = true
+    if total is .Some(value) && previous is .Some(prev) && prev == value { advanced = false }
+    let delta: Option<CodexRawCounts> = if info.last.kind == .Decoded && advanced {
+        .Some(info.last.usage)
+    } else if total is .Some(value) {
+        .Some(rollout_subtract(value, previous))
+    } else { .None }
+    let new_previous: Option<CodexRawCounts> = if total is .Some(value) { Option.Some(value) } else { previous }
+    let normalized: Option<CodexRawCounts> = if delta is .Some(value) { Option.Some(rollout_normalize(value)) } else { Option.None }
+    RolloutTokenCountResult { total, cumulative_advanced: advanced, delta: normalized, previous: new_previous }
+}
+
+priv fn rollout_process_headless(mut st: RolloutParseState, env: RolloutEnvelope) {
+    let chosen = env.usage
+    if chosen.kind != .Decoded {
+        if env.data.usage.kind == .Decoded { chosen = env.data.usage }
+        else if env.result.usage.kind == .Decoded { chosen = env.result.usage }
+        else if env.response.usage.kind == .Decoded { chosen = env.response.usage }
+    }
+    if chosen.kind != .Decoded { return }
+    let raw = rollout_normalize(chosen.usage)
+    if rollout_is_empty(raw) { return }
+    let when: i64 = if env.timestamp is .Some(v) { v }
+        else if env.created_at is .Some(v) { v }
+        else if env.created_at_camel is .Some(v) { v }
+        else if env.data.timestamp is .Some(v) { v }
+        else if env.data.created_at is .Some(v) { v }
+        else if env.data.created_at_camel is .Some(v) { v }
+        else if env.result.timestamp is .Some(v) { v }
+        else if env.result.created_at is .Some(v) { v }
+        else if env.result.created_at_camel is .Some(v) { v }
+        else if env.response.timestamp is .Some(v) { v }
+        else if env.response.created_at is .Some(v) { v }
+        else if env.response.created_at_camel is .Some(v) { v }
+        else { st.fallback_ms }
+    let model_text = rollout_combine_model(env.models)
+    if model_text.is_empty() { model_text = rollout_combine_model(env.data.models) }
+    if model_text.is_empty() { model_text = rollout_combine_model(env.result.models) }
+    if model_text.is_empty() { model_text = rollout_combine_model(env.response.models) }
+    let resolved = rollout_resolve_model(st.model, model_text, when)
+    st.model = resolved.state
+    let event = RolloutEvent {
+        when_ms: when
+        model: resolved.model
+        usage: raw
+        response_id: ""
+        record_id: ""
+        fallback: resolved.fallback
+        tier: .None
+    }
+    st.events.push(event)
+}
+
+priv fn rollout_invalid(path: str, line: u64, detail: str) needs { Diagnostics } {
+    Diagnostics.record(Skip { agent: .Codex, path: path.clone(), line, kind: .InvalidData, detail: detail.clone() })
+}
+
+priv fn rollout_invalid_time(path: str, line: u64, env: RolloutEnvelope) needs { Diagnostics } {
+    if env.bad_timestamp_type {
+        rollout_invalid(path, line, "field `timestamp` did not decode")
+    } else {
+        Diagnostics.record(Skip { agent: .Codex, path: path.clone(), line, kind: .InvalidTimestamp, detail: "invalid usage timestamp" })
+    }
+}
+
+priv fn rollout_process_session(mut st: RolloutParseState, env: RolloutEnvelope, path: str) needs { Diagnostics } {
+    let entry_type = env.kind.clone()
+    let payload_type = env.payload.kind.clone()
+    let is_session_usage = entry_type == "turn_context" || entry_type == "token_usage_record" || entry_type == "compacted"
+        || (entry_type == "event_msg" && (payload_type == "token_count" || payload_type == "thread_settings_applied"))
+    if !is_session_usage {
+        rollout_process_headless(mut st, env)
+        return
+    }
+    if entry_type == "token_usage_record" {
+        rollout_replay_observe(mut st, true, env.payload.thread_id)
+    } else if entry_type == "event_msg" && payload_type == "thread_settings_applied" {
+        rollout_replay_observe(mut st, false, env.payload.thread_id)
+    }
+    if entry_type == "compacted" {
+        let id = rollout_trim_copy(env.payload.compaction_response_id)
+        if id.is_empty() { return }
+        let _ = st.compacted_ids.insert(id.clone())
+        if st.pending.remove(id.clone()) is .Some(pending) {
+            if st.emitted.insert(id) {
+                st.events.push(pending.event)
+            }
+        }
+        return
+    }
+    if entry_type == "token_usage_record" {
+        if !env.payload.present { return }
+        let rid = rollout_trim_copy(env.payload.response_id)
+        if rid.is_empty() { return }
+        if st.emitted.contains(rid) { return }
+        if env.payload.usage.kind == .Missing { return }
+        if env.payload.usage.kind == .Malformed {
+            rollout_invalid(path, st.lines_seen, "field `payload.usage` did not decode")
+            return
+        }
+        if env.payload.thread_usage.kind == .Malformed {
+            rollout_invalid(path, st.lines_seen, "field `payload.thread_token_usage` did not decode")
+            return
+        }
+        let raw = rollout_normalize(env.payload.usage.usage)
+        let thread: Option<CodexRawCounts> = if env.payload.thread_usage.kind == .Decoded {
+            .Some(rollout_normalize(env.payload.thread_usage.usage))
+        } else { .None }
+        let .Some(timestamp) = env.timestamp else { rollout_invalid_time(path, st.lines_seen, env); return }
+        if rollout_is_empty(raw) { return }
+        if !st.recorded_timestamps.contains(rid) {
+            st.recorded_timestamps.insert(rid.clone(), timestamp)
+        }
+        let parsed_text = rollout_combine_model(env.payload.models)
+        let inferred = parsed_text.is_empty()
+        let request = RolloutModelState { model: st.model.model.clone(), fallback: st.model.fallback }
+        let resolved = rollout_resolve_model(request, parsed_text, timestamp)
+        let event = RolloutEvent {
+            when_ms: timestamp
+            timestamp_text: env.timestamp_text.clone()
+            model: resolved.model
+            usage: raw
+            response_id: rid.clone()
+            record_id: ""
+            fallback: resolved.fallback || inferred
+            tier: st.tier
+        }
+        st.latest_id = rid.clone()
+        st.latest_awaits = true
+        if st.compacted_ids.contains(rid) {
+            if st.emitted.insert(rid) { st.events.push(event) }
+        } else if !st.pending.contains(rid) {
+            st.pending.insert(rid, RolloutPending { event, thread_usage: thread })
+        }
+        return
+    }
+    if entry_type == "turn_context" {
+        let parsed = rollout_combine_model(env.payload.models)
+        if !parsed.is_empty() {
+            st.model.model = parsed
+            st.model.fallback = false
+        }
+        return
+    }
+    if entry_type != "event_msg" { return }
+    if !env.payload.present { return }
+    if payload_type == "thread_settings_applied" {
+        if !env.session_timestamp_ok { return }
+        if env.payload.settings.has_tier {
+            st.tier = rollout_tier_from_name(env.payload.settings.tier)
+        }
+        return
+    }
+    if payload_type != "token_count" { return }
+    let info = env.payload.info
+    let malformed = info.last.kind == .Malformed || info.total.kind == .Malformed
+    let result = rollout_token_count_usage(info, st.previous)
+    st.previous = result.previous
+    if malformed {
+        let field = if info.last.kind == .Malformed { "last_token_usage" } else { "total_token_usage" }
+        rollout_invalid(path, st.lines_seen, "field `payload.info.$field` did not decode")
+        return
+    }
+    let record_awaits = result.cumulative_advanced && st.latest_awaits
+    if result.cumulative_advanced { st.latest_awaits = false }
+    let .Some(timestamp) = env.timestamp else {
+        if info.last.kind != .Missing || info.total.kind != .Missing { rollout_invalid_time(path, st.lines_seen, env) }
+        return
+    }
+    let .Some(raw_delta) = result.delta else { return }
+    if rollout_is_empty(raw_delta) { return }
+    let record_id = ""
+    if result.cumulative_advanced && !st.latest_id.is_empty() {
+        let id = st.latest_id.clone()
+        if st.pending.lookup(id) is .Some(pending) {
+            let raw_equal = pending.event.usage == raw_delta
+            let thread_equal = false
+            if pending.thread_usage is .Some(recorded) && result.total is .Some(total_count) {
+                thread_equal = recorded == rollout_normalize(total_count)
+            }
+            if raw_equal || thread_equal {
+                if record_awaits { record_id = id.clone() }
+                let _ = st.pending.remove(id.clone())
+                let _ = st.emitted.insert(id)
+            }
+        }
+    }
+    let parsed_text = rollout_combine_model(env.payload.models)
+    if parsed_text.is_empty() { parsed_text = rollout_combine_model(env.payload.info.models) }
+    let resolved = rollout_resolve_model(st.model, parsed_text, timestamp)
+    st.model = resolved.state
+    let event = RolloutEvent {
+        when_ms: timestamp
+        timestamp_text: env.timestamp_text.clone()
+        model: resolved.model
+        usage: raw_delta
+        response_id: ""
+        record_id
+        fallback: resolved.fallback
+        tier: st.tier
+    }
+    st.events.push(event)
+}
+
+priv fn rollout_process_line(mut st: RolloutParseState, path: str, line: [u8]) needs { Diagnostics } {
+    let index = st.lines_seen
+    if st.eof_column is .Some(_) {
+        rollout_invalid(path, index, "JSON EOF error at column 0")
+        st.eof_column = .None
+    }
+    st.lines_seen += 1
+    if index > 0 && !contains_usage_marker(line, true) { return }
+    let env = try { rollout_parse_envelope(line)? } catch {
+        std.json.Bad { at, expected, .. } => {
+            if index == 0 && !contains_usage_marker(line, true) { return }
+            if json_failure_at_end(line, at, expected) { st.eof_column = .Some(line.len()) }
+            else { rollout_invalid(path, st.lines_seen, "JSON syntax error at column ${at + 1}") }
+            return
+        }
+    }
+    if index == 0 {
+        st.meta = rollout_meta_from_envelope(path, env)
+        if st.meta.is_meta { return }
+    }
+    rollout_process_session(mut st, env, path)
+}
+
+priv fn rollout_parse_file(path: str, actual_path: str) -> RolloutParseState needs { std.sys.Fs, Diagnostics } {
+    let fallback_ms: i64 = try { std.sys.Fs.stat(actual_path)?.modified.ns / 1000000 } catch { std.sys.IoError { .. } => 0 }
+    let st = RolloutParseState { fallback_ms }
+    try {
+        let end = read_line_stream(actual_path) { line => rollout_process_line(mut st, path, line) }?
+        if end == .ChangingFrame {
+            Diagnostics.note(.Codex, path, "codex: $path: incomplete, read as still being written")
+        } else if end == .IncompleteZstd {
+            let detail = if st.lines_seen == 0 { "zstd stream ends inside its first frame" }
+                else { "zstd stream ends inside a frame; earlier records were kept" }
+            st.read_error = .Some(Skip { agent: .Codex, path: path.clone(), kind: .InvalidData, detail })
+        } else if end == .InvalidZstd {
+            st.read_error = .Some(Skip { agent: .Codex, path: path.clone(), kind: .ReadInterrupted, detail: "rollout read failed" })
+        }
+        if st.eof_column.is_some() && end == .ChangingTail {
+            changing_tail_note(.Codex, path, st.lines_seen)
+        } else if st.eof_column is .Some(column) {
+            let detail = if end == .Unterminated { "last line is truncated at column $column" } else { "JSON EOF error at column 0" }
+            rollout_invalid(path, st.lines_seen, detail)
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let interrupted = kind == .Invalid || kind == .UnexpectedEof || st.lines_seen > 0
+            let reason = if interrupted { SkipKind.ReadInterrupted } else { SkipKind.Unreadable }
+            st.read_error = .Some(Skip { agent: .Codex, path: path.clone(), kind: reason, detail: "rollout read failed" })
+        }
+    }
+    st
+}
+
+priv fn rollout_toml_key(text: str) -> Option<str> {
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let bytes: [u8] = t
+    if bytes[0] == 34 || bytes[0] == 39 {
+        let quote = bytes[0]
+        let i: u64 = 1
+        while i < bytes.len() {
+            if bytes[i] == 92 && quote == 34 { i += 2; continue }
+            if bytes[i] == quote {
+                if i + 1 != bytes.len() { return .None }
+                return .Some(t[1..i].clone())
+            }
+            i += 1
+        }
+        return .None
+    }
+    .Some(t.clone())
+}
+
+priv fn rollout_toml_value(text: str) -> (bool, Option<str>) {
+    let t = text.trim()
+    if t.is_empty() { return (false, .None) }
+    let bytes: [u8] = t
+    if bytes[0] == 34 || bytes[0] == 39 {
+        let quote = bytes[0]
+        let out = std.bytes.Bytes.new()
+        let i: u64 = 1
+        while i < bytes.len() {
+            let b = bytes[i]
+            if quote == 34 && b == 92 {
+                i += 1
+                if i >= bytes.len() { return (false, .None) }
+                let esc = bytes[i]
+                if esc == 110 { out.push_byte(10) }
+                else if esc == 116 { out.push_byte(9) }
+                else if esc == 114 { out.push_byte(13) }
+                else if esc == 34 { out.push_byte(34) }
+                else if esc == 92 { out.push_byte(92) }
+                else if esc == 39 { out.push_byte(39) }
+                else { return (false, .None) }
+                i += 1
+                continue
+            }
+            if b == quote {
+                let rest = t[i + 1..].trim()
+                if !rest.is_empty() && !rest.starts_with("#") { return (false, .None) }
+                let decoded = try out.to_str()
+                if decoded is .Ok(s) { return (true, .Some(s.clone())) }
+                return (false, .None)
+            }
+            if b == 10 || b == 13 { return (false, .None) }
+            out.push_byte(b)
+            i += 1
+        }
+        return (false, .None)
+    }
+    if t.starts_with("[") {
+        let close = t.find("]") ?? 0
+        if close == 0 { return (false, .None) }
+        return (true, .None)
+    }
+    if t.starts_with("{") {
+        let close = t.find("}") ?? 0
+        if close == 0 { return (false, .None) }
+        return (true, .None)
+    }
+    (true, .None)
+}
+
+priv fn rollout_toml_strip_comment(line: str) -> str {
+    let bytes: [u8] = line
+    let quote: u8 = 0
+    let escaped = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if quote == 0 {
+            if b == 35 { return line[0..i].clone() }
+            if b == 34 || b == 39 { quote = b; escaped = false }
+        } else if quote == 34 && b == 92 && !escaped {
+            escaped = true
+            i += 1
+            continue
+        } else if b == quote && !escaped {
+            quote = 0
+        }
+        escaped = false
+        i += 1
+    }
+    line.clone()
+}
+
+priv fn rollout_config_tier(content: str) -> Option<RolloutTier> {
+    let valid = true
+    let table_kind: u64 = 0
+    let current_profile = ""
+    let top_has_tier = false
+    let top_tier: Option<RolloutTier> = .None
+    let profile_name = ""
+    let profiles: Map<str, bool> = Map.new()
+    let profile_tiers: Map<str, Option<RolloutTier>> = Map.new()
+    let multiline = ""
+    for raw_line in content.lines() {
+        if !multiline.is_empty() {
+            if raw_line.contains(multiline) { multiline = "" }
+            continue
+        }
+        let stripped = rollout_toml_strip_comment(raw_line)
+        let line = stripped.trim()
+        if line.is_empty() { continue }
+        if line.starts_with("[") {
+            let close = line.find("]") ?? line.len()
+            if close >= line.len() || close <= 1 {
+                valid = false
+                break
+            }
+            let header = line[1..close].trim()
+            let rest = line[close + 1..].trim()
+            if !rest.is_empty() && !rest.starts_with("#") {
+                valid = false
+                break
+            }
+            if header.starts_with("profiles.") {
+                let .Some(key) = rollout_toml_key(header["profiles.".len()..]) else {
+                    valid = false
+                    break
+                }
+                table_kind = 1
+                current_profile = key
+            } else {
+                table_kind = 2
+                current_profile = ""
+            }
+            continue
+        }
+        let eq = line.find("=") ?? line.len()
+        if eq >= line.len() || eq == 0 {
+            valid = false
+            break
+        }
+        let key = line[0..eq].trim().clone()
+        let raw_value = line[eq + 1..].trim()
+        let value_valid = true
+        let value: Option<str> = .None
+        let opens_multiline = false
+        if raw_value.starts_with("'''") || raw_value.starts_with("\"\"\"") {
+            let delim = raw_value[0..3].clone()
+            let after = raw_value[3..]
+            let close = after.find(delim) ?? after.len()
+            if close >= after.len() {
+                multiline = delim
+                opens_multiline = true
+            } else {
+                value = .Some(after[0..close].clone())
+            }
+        } else {
+            let (ok, parsed) = rollout_toml_value(raw_value)
+            value_valid = ok
+            value = parsed
+        }
+        if !value_valid {
+            valid = false
+            break
+        }
+        if table_kind == 0 && key == "profile" {
+            if value is .Some(name) { profile_name = name }
+            else { profile_name = "" }
+        } else if key == "service_tier" && table_kind == 0 {
+            top_has_tier = true
+            if value is .Some(text) { top_tier = rollout_tier_from_name(text) }
+            else { top_tier = .None }
+        } else if key == "service_tier" && table_kind == 1 {
+            profiles.insert(current_profile.clone(), true)
+            if value is .Some(text) { profile_tiers.insert(current_profile.clone(), rollout_tier_from_name(text)) }
+            else { profile_tiers.insert(current_profile.clone(), .None) }
+        }
+        if opens_multiline { continue }
+    }
+    if !valid { return .None }
+    if !profile_name.is_empty() && profiles.contains(profile_name) {
+        if profile_tiers.lookup(profile_name) is .Some(tier) { return tier }
+    }
+    if top_has_tier { top_tier } else { .None }
+}
+
+priv fn rollout_configured_tier(home: str) -> Option<RolloutTier> needs { std.sys.Fs } {
+    let path = local_join(home, "config.toml")
+    let outcome = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None
+    }
+    rollout_config_tier(outcome)
+}

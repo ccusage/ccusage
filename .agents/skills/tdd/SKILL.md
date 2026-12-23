@@ -1,6 +1,6 @@
 ---
 name: tdd
-description: Guides t-wada Red-Green-Refactor TDD for ccusage logic changes. Use when implementing a feature, writing a regression test for a bug, or refactoring Rust or TypeScript behavior test-first.
+description: Guides t-wada Red-Green-Refactor TDD for ccusage logic changes. Use when implementing a feature, writing a regression test for a bug, or refactoring Blood or TypeScript behaviour test-first.
 ---
 
 # TDD
@@ -14,9 +14,7 @@ pricing, model names, snapshots, and CLI output.
 
 ## Cycle
 
-1. Sketch the behaviors as placeholders — `it.todo(...)` in Node test, `#[ignore]` in
-   Rust — then take them one at a time, simplest first. Bug fixes start with a
-   regression test that reproduces the bug.
+1. List behaviours in order of increasing complexity. Reproduce a bug in a focused test first.
 2. **Red** — write the failing test and confirm it fails for the expected reason.
 3. **Green** — write the minimum production code that passes. Fake it, make it real,
    then triangulate with more tests.
@@ -36,15 +34,12 @@ pricing fetches and agent log directories.
 
 ## Focused runs
 
-Rust tests live in the `rust/Cargo.toml` workspace. Prefix with `direnv exec .` when
-`cargo` is not already on `PATH`.
+Use the pinned dev shell for focused tests.
 
 ```sh
-direnv exec . cargo test --manifest-path rust/Cargo.toml --workspace <name-filter>
-direnv exec . cargo test --manifest-path rust/Cargo.toml --workspace -- --ignored
-
+just blood::test-unit '<name-filter>'
 node --test --test-name-pattern '<name-filter>' apps/ccusage/src/cli.test.ts
 ```
 
-`just test` runs both suites, `just rust::test` the Rust one, `just test-node` the
-Node one.
+`just test` runs both suites. `just blood::test` runs the native CLI checks, and
+`just test-node` runs the Node tests.

@@ -1,0 +1,240 @@
+namespace ccusage
+
+priv const PROJECT_NOTE: str = "The project filter applies only to Claude Code usage."
+
+priv struct PriceNotices {
+    missing: Vec<str> = []
+    estimated: Vec<str> = []
+}
+
+priv fn price_notices(groups: [Group]) -> PriceNotices {
+    let result = PriceNotices {}
+    for group in groups {
+        for m in group.models {
+            if m.missing && !result.missing.contains(m.name) { result.missing.push(m.name.clone()) }
+            if m.estimated && !result.estimated.contains(m.name) { result.estimated.push(m.name.clone()) }
+        }
+    }
+    result.missing.sort()
+    result.estimated.sort()
+    result
+}
+
+priv fn warn_prices(groups: [Group], offline: bool) needs { std.sys.Stdio, Prices } {
+    let notes = price_notices(groups)
+    for model in notes.estimated {
+        std.sys.Stdio.eprintln("INFO  Estimated pricing for $model: no listed rate covers this usage as logged; cost uses the closest listing.")
+    }
+    for model in notes.missing {
+        if offline {
+            std.sys.Stdio.eprintln("WARN  Missing embedded pricing for $model; cost excludes this model. Run without --offline or update ccusage after pricing is added.")
+        } else {
+            let issue = Prices.refresh_advice()
+            let advice = if issue.is_empty() { "Update pricing or run again after LiteLLM or models.dev lists the model." } else { issue }
+            std.sys.Stdio.eprintln("WARN  Missing pricing for $model; cost excludes this model. $advice")
+        }
+    }
+}
+
+test "notices combine distinct missing and estimated prices across days" {
+    let rows: Vec<Group> = [
+        Group { label: "a", models: [Breakdown { name: "reader", source: .Droid, missing: true }] },
+        Group { label: "b", models: [
+            Breakdown { name: "reader", source: .Droid, missing: true },
+            Breakdown { name: "booster", source: .Droid, missing: true, estimated: true },
+        ] },
+    ]
+    let notices = price_notices(rows)
+    assert notices.missing.len() == 2 && notices.estimated.len() == 1
+    assert notices.missing[0] == "booster" && notices.missing[1] == "reader"
+}
+
+priv fn merge_periods(move days: Vec<Group>, opt: Options) -> Vec<Group> {
+    let rows: Vec<Group> = []
+    let periods: Map<str, u64> = Map.new()
+    for day in move days {
+        if day.agent == .Codex {
+            day.models.sort_by { a, b => std.text.cmp(a.name, b.name) }
+        }
+        let label = if opt.report == .Daily { day.label.clone() } else { day_label(day.day, opt) }
+        let k = periods.ensure(label.clone(), rows.len())
+        if k == rows.len() { rows.push(Group { label, day: day.day }) }
+        rows[k].combined = true
+        rows[k].tokens.add(day.tokens)
+        rows[k].cost += day.cost
+        let id = day.source_name()
+        let j: u64 = 0
+        while j < rows[k].sources.len() && rows[k].sources[j].source_name() != id { j += 1 }
+        if j == rows[k].sources.len() {
+            rows[k].agents.push(id)
+            rows[k].sources.push(day)
+        } else {
+            merge_group(mut rows[k].sources[j], day)
+        }
+        if rows[k].sources[j].combined {
+            rows[k].sources[j].models.sort_by { a, b => by_cost(a.cost, b.cost) }
+        }
+    }
+    for row in mut rows {
+        let sources = std.mem.take(mut row.sources)
+        sources.sort_by { a, b => std.text.cmp(a.source_name(), b.source_name()) }
+        for source in sources { merge_models(mut row, source) }
+        if opt.by_agent { row.sources = move sources }
+    }
+    order_groups(mut rows, opt)
+    rows
+}
+
+priv fn report_groups(sessions: [Session], inputs: [Input], opt: Options, zone: Zone) -> Vec<Group> needs { Prices } {
+    if opt.agent != .All { return aggregate_in(sessions, opt, .Some(zone.clone())) }
+    let rows: Vec<Group> = []
+    let first: u64 = 0
+    while first < sessions.len() {
+        let agent = sessions[first].agent
+        let end = first + 1
+        while end < sessions.len() && sessions[end].agent == agent &&
+            (agent != .Pi || sessions[end].title == sessions[first].title) { end += 1 }
+        for input in inputs {
+            if input.agent != agent { continue }
+            let local = Options {
+                agent
+                report: if opt.report == .Session { .Session } else { .Daily }
+                order: .Default
+                instances: false
+                ..input.cmd.opt
+            }
+            let part = if input.prices is .Some(book) {
+                provide { Prices.Configured(book.clone()) } { aggregate_in(sessions[first..end], local, input.zone) }
+            } else { aggregate_in(sessions[first..end], local, input.zone) }
+            if agent == .Pi && !sessions[first].title.is_empty() {
+                for row in mut part { row.title = sessions[first].title.clone() }
+            }
+            rows.append_move(move part)
+            break
+        }
+        first = end
+    }
+    if opt.report == .Session {
+        order_groups(mut rows, opt)
+        return rows
+    }
+    merge_periods(move rows, opt)
+}
+
+priv fn report_document(sessions: [Session], inputs: [Input], cmd: Invocation, zone: Zone, note: bool) -> str needs { Prices } {
+    let w = std.json.Writer.new()
+    let primary: Vec<Group> = []
+    w.begin_object()
+    for period in selected_reports(cmd) {
+        let opt = Options { report: period, ..cmd.opt }
+        let rows = report_groups(sessions, inputs, opt, zone)
+        if opt.agent == .Claude && period == .Daily && !cmd.project.is_empty() {
+            for row in mut rows { row.project = cmd.project.clone() }
+        }
+        write_rows(mut w, mut rows, opt)
+        if period == cmd.opt.report { primary = move rows }
+    }
+    write_totals(mut w, primary, cmd.opt)
+    if note {
+        let notes: Vec<str> = [PROJECT_NOTE]
+        w.field("notes", notes)
+    }
+    w.end_object()
+    w.finish()
+}
+
+priv fn run_filter(filter: str, data: str) needs { std.sys.Process } fails { CliError } {
+    let process = std.sys.command("jq")
+    process.args.push(filter.clone())
+    process.stdout = .Inherit
+    process.stderr = .Inherit
+    let child = try { std.sys.spawn_stdin(process)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail CliError { message: "failed to run jq: No such file or directory (os error 2)" }
+        _ => fail CliError { message: "failed to run jq" }
+    }
+    let sent = try child.write_all(data)
+    let status = try child.close_exit()
+    if !(status is .Ok(.Code { code: 0 })) || sent.is_err() { fail CliError { message: "jq failed" } }
+}
+
+priv fn emit_report(text: str, cmd: Invocation)
+    needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, CliError } {
+    if cmd.opt.json || cmd.jq.is_some() {
+        let result: Option<str> = try formatted_json(text, cmd.opt.no_cost, !cmd.sections.is_empty(), cmd.jq.is_none())
+        let .Some(output) = result else { fail CliError { message: "Could not serialise the report as JSON" } }
+        if cmd.jq is .Some(filter) { run_filter(filter, output)?; return }
+        std.sys.Stdio.write_out(output)?
+    } else {
+        std.sys.Stdio.write_out(text)?
+    }
+}
+
+priv extern service WinConsole {
+    fn handle(id: i32) -> u64 = "GetStdHandle"
+    fn info(handle: u64, @ptr mut data: [i16]) -> i32 = "GetConsoleScreenBufferInfo"
+}
+
+priv fn report_width() -> u64 needs { std.sys.Env, std.os.Libc, WinConsole } {
+    let cols = std.sys.Env.var("COLUMNS")
+    let detected: Option<u64> = .None
+    if std.os.target() is .Windows {
+        let info: [i16; 11] = [0; 11]
+        if WinConsole.info(WinConsole.handle(-11), mut info) != 0 {
+            let width = info[7].to_i64() - info[5].to_i64() + 1
+            if width > 0 { detected = .Some(width.to_u64()) }
+        }
+    } else if (try std.os.term_winsize(1)) is .Ok(size) {
+        detected = .Some(size.cols.to_u64())
+    }
+    select_terminal_width(cols, detected)
+}
+
+priv fn report_colour(cmd: Invocation) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if cmd.colour == .Never || std.sys.Env.var("NO_COLOR").is_some() { return false }
+    cmd.colour == .Always || std.sys.Env.var("FORCE_COLOR").is_some() || std.sys.Stdio.is_tty(1)
+}
+
+priv fn render_usage(move sessions: Vec<Session>, inputs: [Input], cmd: Invocation, zone: Zone, note: bool)
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.os.Libc, WinConsole, Prices } fails { std.sys.IoError, CliError } {
+    let columns = report_width()
+    let colour = report_colour(cmd)
+    if cmd.opt.report == .Blocks {
+        let text = render_blocks(move sessions, cmd, zone, columns, colour)?
+        emit_report(text, cmd)?
+    } else if cmd.has_id() {
+        let text = session_detail(sessions, cmd, zone, columns, colour)?
+        emit_report(text, cmd)?
+    } else if cmd.opt.json || cmd.jq.is_some() {
+        let document = report_document(sessions, inputs, cmd, zone, note)
+        emit_report(document, cmd)?
+    } else {
+        let show = (std.sys.Env.var("LOG_LEVEL") ?? "") != "0"
+        for period in selected_reports(cmd) {
+            let opt = Options { report: period, by_agent: cmd.opt.agent == .All || cmd.opt.by_agent, ..cmd.opt }
+            let groups = report_groups(sessions, inputs, opt, zone)
+            let section = Invocation { opt, ..cmd.clone() }
+            if show && opt.agent == .All {
+                let seen: Vec<str> = []
+                for s in sessions {
+                    let agent = if s.agent == .Pi && !s.title.is_empty() { s.title.clone() } else { s.agent.name() }
+                    if !seen.contains(agent) { seen.push(agent.clone()) }
+                }
+                let sources = [Group { label: "", agents: seen }]
+                std.sys.Stdio.write_out(box_title_text(report_title(sources, section), colour))?
+            }
+            if groups.is_empty() {
+                std.sys.Stdio.eprintln("No usage data found.")
+                continue
+            }
+            section.opt.compact = should_use_compact_layout(opt.compact, std.sys.Stdio.is_tty(1), columns, USAGE_COMPACT_WIDTH_THRESHOLD)
+            std.sys.Stdio.write_out(table_report_with_title(groups, section, columns, colour, show && opt.agent != .All, .Some(zone.clone())))?
+            if focused_table_style(opt.agent) != .Credits { warn_prices(groups, opt.offline) }
+            let style = focused_table_style(opt.agent)
+            if section.opt.compact && style != .Credits && style != .Codex {
+                std.sys.Stdio.eprintln("\nRunning in Compact Mode")
+                std.sys.Stdio.eprintln("Expand terminal width to see cache metrics and total tokens")
+            }
+        }
+        if show && note { std.sys.Stdio.eprintln("INFO  $PROJECT_NOTE") }
+    }
+}

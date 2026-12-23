@@ -1,0 +1,340 @@
+namespace ccusage
+
+priv fn grok_test_meta(model: str) -> GrokMeta {
+    GrokMeta { session_id: "meta-session", project_path: "/meta/proj", default_model: model.clone() }
+}
+
+priv fn grok_entries(line: str, model: str) -> Vec<Usage> {
+    let meta = grok_test_meta(model)
+    if grok_parse_turn(line, meta) is .Some(turn) { return turn.entries }
+    []
+}
+
+test "Grok splits cache input and creation and clamps cache reads" {
+    let line = r#"{"timestamp":1750000000,"params":{"sessionId":"sess-1","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":100,"outputTokens":20,"cachedReadTokens":40,"cacheCreationTokens":25,"reasoningTokens":10,"costUsdTicks":50000000,"modelUsage":{"grok-4.5-build":{"inputTokens":100,"outputTokens":20,"cachedReadTokens":40,"cacheCreationTokens":25,"reasoningTokens":10,"costUsdTicks":50000000}}}},"_meta":{"eventId":"evt-1"}}}"#
+    let entries = grok_entries(line, "")
+    assert entries.len() == 1
+    let e = entries[0]
+    assert e.when_ms == 1750000000000
+    assert e.model == "grok-4.5-build"
+    assert e.tokens.input == 35
+    assert e.tokens.read == 40
+    assert e.tokens.write == 25
+    assert e.tokens.output == 20
+    assert e.tokens.reasoning == 10
+    assert e.tokens.total() == 120
+    assert e.recorded == .Some(0.005)
+    assert e.aggregate
+    assert !e.has_credits
+    let clamp = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":-1,"modelUsage":{"m":{"inputTokens":10,"outputTokens":1,"cachedReadTokens":40,"cacheCreationTokens":99}}}}}}"#
+    let clamped = grok_entries(clamp, "")
+    assert clamped[0].tokens.input == 0
+    assert clamped[0].tokens.read == 10
+    assert clamped[0].tokens.write == 0
+}
+
+test "Grok reasoning only rows survive while zero rows and ticks are ignored" {
+    let reasoning = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.7-build":{"reasoningTokens":42}}}},"_meta":{"eventId":"evt-r"}}}"#
+    let entries = grok_entries(reasoning, "")
+    assert entries.len() == 1
+    assert entries[0].tokens.total() == 0
+    assert entries[0].tokens.reasoning == 42
+    assert entries[0].recorded is .None
+    let zero = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":0,"outputTokens":0,"costUsdTicks":9999000000}}}},"_meta":{"eventId":"evt-zero"}}}"#
+    assert grok_entries(zero, "").is_empty()
+    let top_zero = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":0,"outputTokens":0,"reasoningTokens":0}}}}"#
+    assert grok_entries(top_zero, "").is_empty()
+}
+
+test "Grok falls back to top level usage and summary default model" {
+    let line = r#"{"timestamp":1750000000,"params":{"sessionId":"sess-top","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":50,"outputTokens":5,"cachedReadTokens":10,"reasoningTokens":2,"costUsdTicks":30000000}},"_meta":{"eventId":"evt-top"}}}"#
+    let named = grok_entries(line, "grok-4.5-build")
+    assert named.len() == 1
+    assert named[0].model == "grok-4.5-build"
+    assert named[0].tokens.input == 40
+    assert named[0].tokens.read == 10
+    assert named[0].tokens.output == 5
+    assert named[0].recorded == .Some(0.003)
+    let unknown = grok_entries(line, "")
+    assert unknown[0].model == "unknown"
+    let empty_models = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":12,"outputTokens":3,"modelUsage":{}}},"_meta":{"eventId":"evt-empty"}}}"#
+    let fallback = grok_entries(empty_models, "fallback-model")
+    assert fallback[0].model == "fallback-model"
+    assert fallback[0].tokens.input == 12
+    let multi = r#"{"timestamp":1750000100,"params":{"sessionId":"sess-m","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":9999,"costUsdTicks":9999000000,"modelUsage":{"model-b":{"inputTokens":20,"outputTokens":4,"cachedReadTokens":5},"model-a":{"inputTokens":10,"outputTokens":2,"reasoningTokens":1}}}},"_meta":{"eventId":"evt-multi"}}}"#
+    let rows = grok_entries(multi, "")
+    assert rows.len() == 2
+    assert rows[0].model == "model-a"
+    assert rows[0].tokens.input == 10
+    assert rows[0].recorded is .None
+    assert rows[1].model == "model-b"
+    assert rows[1].tokens.input == 15
+    assert rows[1].tokens.read == 5
+}
+
+test "Grok resolves agent milliseconds before envelope seconds and validates bounds" {
+    let preferred = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":10,"outputTokens":1}},"_meta":{"agentTimestampMs":1785328986355}}}"#
+    let pref = grok_entries(preferred, "")
+    assert pref[0].when_ms == 1785328986355
+    let zero_agent = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":10,"outputTokens":1}},"_meta":{"agentTimestampMs":0}}}"#
+    assert grok_entries(zero_agent, "")[0].when_ms == 1750000000000
+    let fractional = r#"{"timestamp":1767348000.9,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":10,"outputTokens":1}},"_meta":{"agentTimestampMs":"1785328986355"}}}"#
+    assert grok_entries(fractional, "")[0].when_ms == 1767348000000
+    let string_envelope = r#"{"timestamp":"1750000000","params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":10,"outputTokens":1}}}}"#
+    assert grok_entries(string_envelope, "").is_empty()
+    let max_agent = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":10,"outputTokens":1}},"_meta":{"agentTimestampMs":253402207200999}}}"#
+    assert grok_entries(max_agent, "")[0].when_ms == 253402207200999
+    let overflow_agent = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":10,"outputTokens":1}},"_meta":{"agentTimestampMs":253402207201000}}}"#
+    assert grok_entries(overflow_agent, "")[0].when_ms == 1750000000000
+    let huge_seconds = r#"{"timestamp":10000000000000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":10,"outputTokens":1}}}}"#
+    assert grok_entries(huge_seconds, "").is_empty()
+    let no_time = r#"{"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":1,"outputTokens":1}}}}"#
+    assert grok_entries(no_time, "").is_empty()
+    let undated_zero = r#"{"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":0,"outputTokens":0}}}}"#
+    assert grok_entries(undated_zero, "").is_empty()
+    let negative_agent = r#"{"timestamp":100,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":10,"outputTokens":1}},"_meta":{"agentTimestampMs":-100}}}"#
+    assert grok_entries(negative_agent, "")[0].when_ms == 100000
+}
+
+test "Grok lenient numeric fields ignore strings negatives floats and null" {
+    let line = r#"{"timestamp":1767270600,"params":{"sessionId":"sess-a6","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-code-fast-1":{"inputTokens":"9999","outputTokens":40,"cachedReadTokens":-5,"cacheCreationTokens":7777.5,"reasoningTokens":null,"costUsdTicks":"9999"}}}},"_meta":{"eventId":"evt-a6"}}}"#
+    let entries = grok_entries(line, "")
+    assert entries.len() == 1
+    assert entries[0].tokens.input == 0
+    assert entries[0].tokens.output == 40
+    assert entries[0].tokens.read == 0
+    assert entries[0].tokens.write == 0
+    assert entries[0].tokens.reasoning == 0
+    assert entries[0].recorded is .None
+}
+
+test "Grok skips malformed and wrong type lines but keeps later records" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/grok/sessions/proj/sess")?
+        let good = r#"{"timestamp":1750000000,"params":{"sessionId":"sess","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":100,"outputTokens":20}}}},"_meta":{"eventId":"evt-good"}}}"#
+        let tool = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"tool_call","usage":{"inputTokens":9999,"outputTokens":9999}}}}"#
+        let chunk = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"agent_message_chunk","usage":{"inputTokens":9999,"note":"turn_completed"}}}}"#
+        let bad_usage = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":"SECRET_CANARY"}}}"#
+        let bad_models = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":"SECRET_CANARY"}}}}"#
+        let bad_entry = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"m":[]}}}}}"#
+        let no_usage = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed"},"_meta":{"eventId":"evt-none"}}}"#
+        let content = "$tool\n$chunk\n{broken turn_completed\n$bad_usage\n$bad_models\n$bad_entry\n$no_usage\n$good"
+        std.sys.write_text("/grok/sessions/proj/sess/updates.jsonl", content)?
+        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 100
+    }
+}
+
+test "Grok percent decoding matches project path segment rules" {
+    assert grok_percent_decode("%2Ftmp%2F%E6%97%A5%E6%9C%AC") == "/tmp/日本"
+    assert grok_percent_decode("D%3A%5Cwork%5Cproj") == "D:\\work\\proj"
+    assert grok_percent_decode("%2Ftmp%2Fa+b") == "/tmp/a+b"
+    assert grok_percent_decode("%2Ftmp%2F%zz") == "/tmp/%zz"
+    assert grok_percent_decode("%2Ftmp%2F%FFx") == "%2Ftmp%2F%FFx"
+    assert grok_percent_decode("%2Ftmp%2F%FFx") != grok_percent_decode("%2Ftmp%2F%FEx")
+}
+
+test "Grok uses summary metadata with path fallbacks and errors" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let line = r#"{"timestamp":1750000000,"params":{"sessionId":"line-sess","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":10,"outputTokens":1}}}},"_meta":{"eventId":"evt-meta"}}}"#
+        let fallback = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":10,"outputTokens":1}},"_meta":{"eventId":"evt-fallback"}}}"#
+        std.sys.Fs.make_dir_all("/grok/sessions/%2Fwork%2Falpha/sess-a")?
+        std.sys.write_text("/grok/sessions/%2Fwork%2Falpha/sess-a/updates.jsonl", line)?
+        std.sys.write_text("/grok/sessions/%2Fwork%2Falpha/sess-a/summary.json", r#"{"info":{"id":"canonical","cwd":"D:\\canonical\\cwd"},"git_root_dir":"nope","current_model_id":"grok-4.5"}"#)?
+        std.sys.Fs.make_dir_all("/grok/sessions/plain-project/sess-b")?
+        std.sys.write_text("/grok/sessions/plain-project/sess-b/updates.jsonl", fallback)?
+        std.sys.write_text("/grok/sessions/plain-project/sess-b/summary.json", r#"{"info":{"id":"","cwd":""},"git_root_dir":"/git/delta"}"#)?
+        std.sys.Fs.make_dir_all("/grok/sessions/%2Fwork%2Fbeta/sess-c")?
+        std.sys.write_text("/grok/sessions/%2Fwork%2Fbeta/sess-c/updates.jsonl", r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":7,"outputTokens":1}},"_meta":{"eventId":"evt-c"}}}"#)?
+        std.sys.write_text("/grok/sessions/%2Fwork%2Fbeta/sess-c/summary.json", r#"{"info":{"id":"never-used","cwd":"/never/us"#)?
+        std.sys.Fs.make_dir_all("/grok/sessions/%2Fwork%2Falpha/nested/deeper/sess-e")?
+        std.sys.write_text("/grok/sessions/%2Fwork%2Falpha/nested/deeper/sess-e/updates.jsonl", r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"m":{"inputTokens":5,"outputTokens":1}}}},"_meta":{"eventId":"evt-e"}}}"#)?
+        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        assert sessions.len() == 4
+        for session in sessions {
+            if session.id == "line-sess" {
+                assert session.project == "D:\\canonical\\cwd"
+            } else if session.id == "sess-b" {
+                assert session.project == "/git/delta"
+                assert session.entries[0].model == "unknown"
+            } else if session.id == "sess-c" {
+                assert session.project == "/work/beta"
+                assert session.entries[0].model == "unknown"
+            } else if session.id == "sess-e" {
+                assert session.project == "deeper"
+            } else {
+                assert false
+            }
+        }
+    }
+}
+
+test "Grok URL encoded and invalid UTF-8 project names stay distinct" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let first = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":10,"outputTokens":1}},"_meta":{"eventId":"evt-a"}}}"#
+        let second = r#"{"timestamp":1750000100,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":20,"outputTokens":2}},"_meta":{"eventId":"evt-b"}}}"#
+        std.sys.Fs.make_dir_all("/grok/sessions/%2Ftmp%2F%FFproject/sess-a")?
+        std.sys.Fs.make_dir_all("/grok/sessions/%2Ftmp%2F%FEproject/sess-b")?
+        std.sys.write_text("/grok/sessions/%2Ftmp%2F%FFproject/sess-a/updates.jsonl", first)?
+        std.sys.write_text("/grok/sessions/%2Ftmp%2F%FEproject/sess-b/updates.jsonl", second)?
+        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        assert sessions.len() == 2
+        assert sessions[0].project == "%2Ftmp%2F%FFproject"
+        assert sessions[1].project == "%2Ftmp%2F%FEproject"
+    }
+}
+
+test "Grok deduplicates events within a file and only events across files" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let shared = r#"{"timestamp":1750000000,"params":{"sessionId":"a","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":100,"outputTokens":20,"reasoningTokens":10}}}},"_meta":{"eventId":"evt-shared"}}}"#
+        let other = r#"{"timestamp":1750000100,"params":{"sessionId":"a","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":50,"outputTokens":5}}}},"_meta":{"eventId":"evt-shared"}}}"#
+        let anon = r#"{"timestamp":1750000200,"params":{"sessionId":"a","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":100,"outputTokens":20,"reasoningTokens":10}}}}}}"#
+        let anon2 = r#"{"timestamp":1750000200,"params":{"sessionId":"a","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":100,"outputTokens":20,"reasoningTokens":20}}}}}}"#
+        std.sys.Fs.make_dir_all("/grok/sessions/proj/sess-a")?
+        std.sys.Fs.make_dir_all("/grok/sessions/proj/sess-b")?
+        std.sys.write_text("/grok/sessions/proj/sess-a/updates.jsonl", "$shared\n$shared\n$other\n$anon\n$anon\n$anon2")?
+        std.sys.write_text("/grok/sessions/proj/sess-b/updates.jsonl", "$shared\n$anon")?
+        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        let count: u64 = 0
+        let inputs: u64 = 0
+        for session in sessions {
+            count += session.entries.len()
+            for entry in session.entries { inputs += entry.tokens.input }
+        }
+        assert count == 4
+        assert inputs == 400
+    }
+}
+
+test "Grok keeps anonymous rows differing only in cache creation" {
+    let creation = r#"{"timestamp":1750000000,"params":{"sessionId":"sess-cc","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":100,"outputTokens":5,"cachedReadTokens":0,"cacheCreationTokens":20,"reasoningTokens":0}}}}}}"#
+    let plain = r#"{"timestamp":1750000000,"params":{"sessionId":"sess-cc","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":80,"outputTokens":5,"cachedReadTokens":0,"reasoningTokens":0}}}}}}"#
+    let entries = grok_entries(creation, "")
+    assert entries.len() == 1
+    assert entries[0].tokens.write == 20
+    assert entries[0].tokens.input == 80
+    let meta = grok_test_meta("")
+    let .Some(turn) = grok_parse_turn(plain, meta) else { assert false; return }
+    assert turn.entries[0].tokens.write == 0
+}
+
+test "Grok file discovery ignores non update jsonl files and empty files" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let line = r#"{"timestamp":1750000000,"params":{"sessionId":"sess","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":10,"outputTokens":1}}}},"_meta":{"eventId":"evt-1"}}}"#
+        std.sys.Fs.make_dir_all("/grok/sessions/proj/sess-a")?
+        std.sys.Fs.make_dir_all("/grok/sessions/proj/sess-b")?
+        std.sys.Fs.make_dir_all("/grok/logs")?
+        std.sys.write_text("/grok/sessions/proj/sess-a/updates.jsonl", line)?
+        std.sys.write_text("/grok/sessions/proj/sess-a/events.jsonl", line)?
+        std.sys.write_text("/grok/sessions/proj/sess-a/updates.jsonl.bak", line)?
+        std.sys.write_text("/grok/logs/unified.jsonl", line)?
+        std.sys.write_text("/grok/sessions/proj/sess-b/updates.jsonl", "")?
+        std.sys.write_text("/grok/sessions/proj/sess-a/summary.json", "{}")?
+        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        let missing = load_grok_roots(["/missing"], Invocation {})?
+        assert missing.is_empty()
+    }
+}
+
+test "Grok pricing model candidates follow Rust order and override precedence" {
+    let none: [PriceOverride] = []
+    assert grok_pricing_model("grok-4.5-build", none) == "grok-4.5"
+    assert grok_pricing_model(" grok-4.5-build ", none) == "grok-4.5"
+    assert grok_pricing_model("grok-4.7-build-fast", none) == "xai/grok-4.7-fast"
+    assert grok_pricing_model("grok-4.5", none) == "grok-4.5"
+    assert grok_pricing_model("   ", none) == ""
+    let exact = [PriceOverride { model: "grok-4.3-build" }]
+    assert grok_pricing_model("grok-4.3-build", exact) == "grok-4.3-build"
+    let stripped = [PriceOverride { model: "xai/grok-unreleased-9.9" }]
+    assert grok_pricing_model("grok-unreleased-9.9-build", stripped) == "xai/grok-unreleased-9.9"
+    let base = [PriceOverride { model: "grok-4.3" }]
+    assert grok_pricing_model("grok-4.3-build", base) == "grok-4.3"
+}
+
+test "Grok loader applies pricing model with configured overrides" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let line = r#"{"timestamp":1750000000,"params":{"sessionId":"sess","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.3-build":{"inputTokens":1,"outputTokens":1}}}},"_meta":{"eventId":"evt-1"}}}"#
+        std.sys.Fs.make_dir_all("/grok/sessions/proj/sess")?
+        std.sys.write_text("/grok/sessions/proj/sess/updates.jsonl", line)?
+        let cmd = Invocation { overrides: [PriceOverride { model: "grok-4.3-build" }] }
+        let sessions = load_grok_roots(["/grok"], cmd)?
+        assert sessions[0].entries[0].pricing_model == "grok-4.3-build"
+    }
+}
+
+test "Grok diagnoses malformed lines and invalid timestamps without leaking payloads" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        std.sys.Fs.make_dir_all("/grok/sessions/proj/sess")?
+        let good = r#"{"timestamp":1750000000,"params":{"sessionId":"sess","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":10,"outputTokens":1}}}},"_meta":{"eventId":"evt-good"}}}"#
+        let untimed = r#"{"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":2,"outputTokens":1}}}}"#
+        let zero = r#"{"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":0,"outputTokens":0}}}}"#
+        let bad_data = r#"{"params":{"update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":"SECRET_CANARY"}}}}"#
+        let bad_usage = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":"SECRET_CANARY"}}}"#
+        let ignored = r#"{"this is not json"#
+        std.sys.write_text("/grok/sessions/proj/sess/updates.jsonl", "$bad_data\n$bad_usage\n$ignored\n$untimed\n$zero\n$good")?
+        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 10
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 2
+        assert warnings[0] == "WARN  grok: skipped 1 record in 1 input (invalid timestamp)"
+        assert warnings[1] == "WARN  grok: skipped 1 record in 1 input (invalid data)"
+        let debug = Diagnostics.lines(false, true)
+        let text = ""
+        for line in debug { text.push(line); text.push("\n") }
+        assert text.contains("grok: invalid timestamp: /grok/sessions/proj/sess/updates.jsonl:4: Grok usage has no valid timestamp")
+        assert text.contains("grok: invalid data: /grok/sessions/proj/sess/updates.jsonl:1: JSON data error at column ")
+        assert text.contains("grok: undecoded usage: /grok/sessions/proj/sess/updates.jsonl:2: JSON data error at column ")
+        assert !text.contains("SECRET_CANARY")
+        assert !text.contains("/grok/sessions/proj/sess/updates.jsonl:3")
+    }
+}
+
+test "Grok notes malformed summaries and classifies truncated and unterminated lines" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        std.sys.Fs.make_dir_all("/grok/sessions/proj/good")?
+        std.sys.write_text("/grok/sessions/proj/good/updates.jsonl", r#"{"timestamp":1750000000,"params":{"sessionId":"good","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":10,"outputTokens":1}}}},"_meta":{"eventId":"evt-good"}}}"#)?
+        std.sys.write_text("/grok/sessions/proj/good/summary.json", r#"{"info":{"id":"SECRET_CANARY""#)?
+        std.sys.Fs.make_dir_all("/grok/sessions/proj/truncated")?
+        let truncated_content = r#"{"timestamp":1750000000,"params":{"sessionId":"truncated","update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":20,"outputTokens":2}}}},"_meta":{"eventId":"evt-truncated"}}}"#
+        truncated_content.push("\n")
+        truncated_content.push(r#"{"timestamp":1750000001,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":2"#)
+        std.sys.write_text("/grok/sessions/proj/truncated/updates.jsonl", truncated_content)?
+        std.sys.Fs.make_dir_all("/grok/sessions/proj/eof")?
+        let eof_content = r#"{"timestamp":1750000000,"params":{"sessionId":"eof","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":3"#
+        eof_content.push("\n")
+        std.sys.write_text("/grok/sessions/proj/eof/updates.jsonl", eof_content)?
+        let sessions = load_grok_roots(["/grok"], Invocation { opt: Options { single_thread: true } })?
+        assert sessions.len() == 2
+        let count: u64 = 0
+        for session in sessions { count += session.entries.len() }
+        assert count == 2
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  grok: skipped 2 records in 2 inputs (invalid data)"
+        let debug = Diagnostics.lines(false, true)
+        let text = ""
+        for line in debug { text.push(line); text.push("\n") }
+        assert text.contains("summary.json")
+        assert text.contains("JSON document is truncated at line 1, column ")
+        assert text.contains("truncated/updates.jsonl:2: last line is truncated at column ")
+        assert text.contains("eof/updates.jsonl:1: JSON EOF error at column ")
+        assert !text.contains("SECRET_CANARY")
+    }
+}
+
+test "Grok notes a missing updates file without a skip" {
+    provide { std.sys.MemFs, Diagnostics.Collect } {
+        let rows = grok_read_file("/grok/sessions/proj/missing/updates.jsonl")
+        assert rows.rows.is_empty()
+        assert Diagnostics.lines(true, false).is_empty()
+        let debug = Diagnostics.lines(false, true)
+        assert debug.len() == 1
+        assert debug[0] == "grok: /grok/sessions/proj/missing/updates.jsonl: removed after discovery, read as absent"
+    }
+}

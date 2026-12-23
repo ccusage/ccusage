@@ -1,0 +1,17 @@
+{
+  "env": {
+    "CODEBUFF_DATA_DIR": "[ROOT]/codebuff/manicode"
+  },
+  "dirs": [],
+  "files": {
+    "codebuff/manicode/projects/ties/chats/same-time/chat-messages.json": {
+      "lines": [
+        "[",
+        "      {\"id\":\"tie-b\",\"role\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"model\":\"claude-haiku-4-5-20251001\",\"usage\":{\"inputTokens\":20}}},",
+        "      {\"id\":\"tie-a\",\"role\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"inputTokens\":100}},\"credits\":1.0},",
+        "      {\"id\":\"tie-a\",\"role\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"metadata\":{\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"inputTokens\":10}},\"credits\":2.75}",
+        "    ]"
+      ]
+    }
+  }
+}

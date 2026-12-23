@@ -1,0 +1,12 @@
+namespace ccusage
+
+priv fn model_aliases(raw: str) -> Map<str, str> { pk_parse_aliases(raw) }
+
+test "model aliases accept JSON and delimited assignments" {
+    let env = model_aliases(" {alpha=beta, z=x; z = y\npi=m} ")
+    assert price_alias(env, "alpha-fast") == "beta-fast"
+    assert price_alias(env, "z") == "y"
+    assert price_alias(env, "pi") == "m"
+    let aliases = model_aliases(r#"{"foo":"claude-sonnet-4-5"}"#)
+    assert price_alias(aliases, "foo") == "claude-sonnet-4-5"
+}

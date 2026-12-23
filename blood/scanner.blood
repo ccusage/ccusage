@@ -61,7 +61,7 @@ priv fn escape_code(data: [u8], mut pos: u64) -> u32 fails { std.json.Bad } {
                     return 0x10000 + (first - 0xd800) * 1024 + (second - 0xdc00)
                 }
             }
-            0xfffd
+            fail invalid(pos - 4, "UTF-16 surrogate pair")
         }
         _ => fail invalid(pos - 1, "escape code")
     }
@@ -290,6 +290,7 @@ pub fn Scan.skip_value(mut p: Scan) fails { std.json.Bad } {
             while p.next_elem_kind()? is .Some(_) { p.skip_value()? }
         }
     }
+    if !delimiter(p.src, p.at) { fail invalid(p.at, "value delimiter") }
 }
 
 pub fn Scan.read_raw(mut p: Scan) -> [u8] fails { std.json.Bad } {
@@ -347,5 +348,19 @@ test "a JSON number must end at a delimiter" {
     for invalid in ["00", "1x", "123.", "123e10"] {
         let p = Scan.new(invalid)
         assert (try p.read_u64()).is_err()
+    }
+}
+
+test "skipping a value requires a delimiter even for a valid prefix" {
+    for bad in ["1x", "00", "truex", "falsex", "nullx", "\"ok\"x", "[]x", "{}x"] {
+        let p = Scan.new(bad)
+        assert (try p.skip_value()).is_err()
+    }
+}
+
+test "a surrogate escape must form a complete UTF-16 pair" {
+    for bad in [r#""\uD800""#, r#""\uDC00""#, r#""\uD800\u00ff""#, r#""\uD800\uD800""#] {
+        let p = Scan.new(bad)
+        assert (try p.skip_value()).is_err()
     }
 }

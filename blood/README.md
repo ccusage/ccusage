@@ -1,110 +1,138 @@
-# Offline reports in Blood
+# The native ccusage CLI
 
-This experiment measures end-to-end ccusage reports produced by a native Blood executable.
-The published CLI, Cargo workspace, npm launcher and root flake are unchanged.
-Use synthetic histories with the experiment. The Rust CLI remains the reference for billing.
+The `ccusage` executable and the npm launcher use the same command, configuration and report
+formats. [main.blood](main.blood) is the native entry point. Python generates data and runs
+compatibility checks at build time. No interpreter is needed to read histories or calculate prices.
 
-## Build on Apple silicon
+## Build and test
 
-Use the repository's Rust toolchain, Node 24 with TypeScript and SQLite support, Python 3.9 or later,
-and the macOS command line developer tools. Run these commands from the repository root.
-The [Blood 0.0.19 addition to nixpkgs](https://github.com/NixOS/nixpkgs/pull/606197)
-[was reverted](https://github.com/NixOS/nixpkgs/pull/606380).
-This pins the [separate flake](https://github.com/polyvariant/blood-nix/tree/2a03691a9dabfdaacde49936a4664600a4cd279c)
-used for this experiment.
+From the repository root, use the development shell pinned by [flake.lock](../flake.lock).
+The Blood overlay provides the compiler. [nix/system.nix](../nix/system.nix) selects the upstream
+0.0.20 distribution for each supported build host. [package.lock](package.lock) pins the
+test-only `verify` package to the same upstream tag.
 
 ```sh
-cargo build --manifest-path rust/Cargo.toml --locked --release --bin ccusage
-nix shell github:polyvariant/blood-nix/2a03691a9dabfdaacde49936a4664600a4cd279c#blood
+nix build .#ccusage
+nix build .#ccusage-tests --no-link
+nix develop --command just blood::test-unit
+nix flake check
 ```
 
-In that shell, use a local temporary directory with enough free space.
-The compact inputs, including OpenCode forks, take a few GiB.
-Allow another 20 GiB for the full run. Keep the inputs on the same volume for all three builds.
+The first command writes `result/bin/ccusage`. The test derivation runs the compiler checks,
+unit tests, model checks, [snapshot matrix](../tests/cli/matrix.py) and
+[CLI integration tests](../tests/cli/). The matrix compares exit status and both output streams.
+It uses the [frozen catalogues](../tests/prices/) so a new market price cannot silently change a
+test. Update individual expectations only after reviewing the output change.
 
-```sh
-export BLOOD_CC=/usr/bin/clang
-work=$(mktemp -d /private/tmp/ccusage-blood.XXXXXXXX)
-cd blood
-blood --version
-blood check
-blood lint
-blood test --release
-blood build --release --opt 3 --lto full -o ccusage
-uv run --no-project python experiments.py standard "$work/standard"
-uv run --no-project python experiments.py effects
-```
+For a fast development build, run `just blood::build` in the shell. This regenerates the local
+catalogue from the locked inputs. `just blood::test-unit` regenerates it from the test data.
+Use the Nix release package for distribution and measurements. It builds SQLite from the
+locked amalgamation and links it into the executable. A direct compiler invocation uses the
+SQLite library supplied by the host toolchain, which can have different WAL behaviour.
+
+## Following a report
+
+1. [cli.blood](cli.blood) parses arguments and [config.blood](config.blood) merges configuration.
+   Edit the command and help specs in [cli-commands.json](cli-commands.json) and
+   [cli-help.json](cli-help.json). Run `python3 blood/generate_help.py` after changing them.
+   The config and telemetry generators are [config_schema.py](config_schema.py) and
+   [telemetry_schema.py](telemetry_schema.py). `just fmt` runs all three.
+2. [roots.blood](roots.blood) resolves source directories. [loaders.blood](loaders.blood) dispatches
+   to each source. Keep stored-cost semantics and replay rules with the adapter. See the
+   [adapter conventions](AGENTS.md) and the source notes below.
+3. [scanner.blood](scanner.blood) and [fields.blood](fields.blood) walk JSON bytes and expose just
+   the fields the caller asks for. [sqlite.blood](sqlite.blood) owns the read-only database
+   interface. [diagnostics.blood](diagnostics.blood) groups rejected records without printing
+   the underlying messages.
+4. [pricing.blood](pricing.blood) resolves provider and model keys. [cost.blood](cost.blood)
+   applies rates, context tiers and cache accounting. [report.blood](report.blood) aggregates
+   usage before the JSON, table and statusline renderers format it.
+
+[Amp](sources/amp.md), [Antigravity](sources/antigravity.md), [Claude Code](sources/claude.md), [Cline](sources/cline.md),
+[Codebuff](sources/codebuff.md), [Codex](sources/codex.md), [GitHub Copilot CLI](sources/copilot.md), [Factory Droid](sources/droid.md),
+[DeepSeek Harness](sources/dsh.md), [Gemini CLI](sources/gemini.md), [Goose](sources/goose.md), [Grok Build CLI](sources/grok.md),
+[Hermes](sources/hermes.md), [Kilo Code](sources/kilo.md), [Kimi CLI](sources/kimi.md), [OpenClaw](sources/openclaw.md),
+[OpenCode](sources/opencode.md), [Pi](sources/pi.md), [Qwen Code](sources/qwen.md), [ZCode](sources/zcode.md).
+
+## Prices, network access and release packages
+
+[build_prices.py](build_prices.py) compacts the locked LiteLLM and models.dev data and
+[local rate rules](prices/) into the untracked `catalogue_data.blood`. The package also
+supplies timezone data on hosts that cannot rely on a system zoneinfo tree.
+`--offline` uses the embedded prices and local configuration. The online path in
+[refresh.blood](refresh.blood) uses the system `curl` for HTTPS, caching and conditional
+requests. If the fetch fails it can fall back to bundled prices. Install `curl` in `PATH` for
+online refresh and telemetry. `--jq` uses the external `jq` executable.
+
+[package.nix](../package.nix) defines the release builds. [nix/platforms.nix](../nix/platforms.nix)
+exports `ccusage-release-<platform>-<arch>` for `darwin`, `linux` and `win32` on `arm64` and `x64`.
+The Darwin packages require a Darwin builder. Linux packages link musl statically. The matching
+`-telemetry` variants embed the release endpoint. The test and default packages omit it.
+See the [runtime requirements](../docs/guide/installation.md#runtime-requirements) for CPU support.
+
+Native Apple silicon and Linux releases train on the same 27 synthetic reports as the Rust
+release. Clang instruments the linked Blood IR and uses the merged counts for the final build.
+The [training script](../nix/pgo-profile.nix) checks each report and requires a profile from each
+invocation. The SQLite amalgamation is compiled separately. Cross builds skip training because
+they cannot run the target executable.
+
+## Effects and bounded verification
+
+Functions declare the services they use in `needs` and propagate recoverable errors in `fails`.
+The entry point supplies the host, SQLite and the diagnostic collector. After parsing and
+loading, it supplies `Prices.Configured` for the report. A unit test can supply `Prices.Fixed`
+and run the same aggregation without a filesystem or network. `--single-thread` selects the
+deterministic task implementation during loading.
+
+[experiments.py](experiments.py) checks negative examples in a temporary package. The compiler
+must reject unwired pricing, filesystem and diagnostics services and an unhandled I/O failure.
+The [cache model](accounting_tests.blood) explores 24 starting configurations through three
+iterations of six event choices. The [price models](price_model_tests.blood) exercise the
+boundary between split and whole-request long-context prices, historical cut-offs and overrides.
+Each model requires an exhausted state space and a proved verdict. The price tests also inject
+faults and require counterexamples. These checks establish the stated invariants for the finite
+models. Parsing, source discovery, platform integration and the catalogue data still need tests.
 
 ## Reproduce the comparison
 
-Run from this directory in the same shell. Each generator expects fresh output directories.
-The harness passes only the corresponding fixture roots to the CLIs, sets an isolated home and
-working directory, disables telemetry, uses UTC and runs every command with `--offline --json`.
-No account, network access or existing history is required to run the binaries.
+Run in the pinned shell on a POSIX host with Node, Python and Nix. The following commands use
+the Apple silicon release builds with telemetry omitted and the last Rust revision before the migration.
+The standard-parser control substitutes [standard.blood.in](controls/standard.blood.in) for
+the scanner and field cursor in the build directory. Both variants share the same adapters,
+record filters, pricing and output code.
 
 ```sh
-uv run --no-project python fixtures.py --data "$work" --suite compact
-CLAUDE_CONFIG_DIR="$work/compact/small" ./ccusage claude daily --offline --json
+work=$(mktemp -d)
+target=ccusage-release-darwin-arm64
+base=604665151c24143c16f0905899d3428fd97ddd6a
+rust=$(nix build --no-link --print-out-paths "git+file://$PWD?ref=$(git branch --show-current)&rev=$base#$target")
+blood=$(nix build --no-link --print-out-paths ".#$target")
+standard=$(nix build --no-link --print-out-paths --impure --expr \
+  '(builtins.getFlake ("git+file://" + toString ./.)).packages.aarch64-darwin.ccusage-release-darwin-arm64.override { parserControl = true; }')
+python3 blood/fixtures.py --data "$work" --suite compact
+python3 blood/fixtures.py --data "$work" --suite full
+python3 blood/all_agents.py --out "$work/all" --scale 1000
+
 compare_reports() {
-  uv run --no-project python bench.py --data "$work" \
-    --rust ../rust/target/release/ccusage --blood ./ccusage --standard "$work/standard" "$@"
+  python3 blood/bench.py --data "$work" --rust "$rust/bin/ccusage" \
+    --blood "$blood/bin/ccusage" --standard "$standard/bin/ccusage" "$@"
 }
 compare_reports --suite compact --rounds 18 --out "$work/compact.json"
-uv run --no-project python fixtures.py --data "$work" --suite full
 compare_reports --suite full --rounds 12 --out "$work/full.json"
-compare_reports --suite forks --rounds 6 --out "$work/forks.json"
+compare_reports --suite forks --rounds 12 --out "$work/forks.json"
+compare_reports --suite all --rounds 12 --out "$work/all.json"
 ```
 
-Use `--only combined` for the main comparison or `--rounds 0` for just the equivalence checks.
-The primary workload is a single `daily` command over Claude, Codex, Grok and OpenCode.
-The compact set adds separate Amp and Pi workloads. The fork suite varies the number of children,
-the boundary type and the presence of a sequence index. The large inputs use the repository's
-[fixture generator](../apps/ccusage/scripts/generate-large-fixture.ts) and its CI size profiles.
+Each generator expects a fresh output directory. The full suite uses about 25 GiB. Compact also
+generates the fork, Amp and Pi cases. `--only combined` selects the single `daily` invocation over
+Claude, Codex, Grok and OpenCode. The all-agent suite includes daily and session reports for every
+adapter and three unified commands. Use `--rounds 0` to verify outputs alone.
 
-Before timing a suite, the runner compares every JSON document with Rust, including array order,
-model breakdowns and token counts. Only cost fields have floating-point tolerances
-(`rel_tol=1e-12`, `abs_tol=1e-10`). It rejects an empty reference report or a failed command.
-Every trial launches a fresh process and includes parsing, aggregation and writing JSON to
-the null device. Three warm-ups per binary precede the timed runs. Process order cycles through
-all six permutations. The output contains binary hashes, token totals, raw samples and medians
-for elapsed time, user plus system CPU time and peak resident memory. Use the same binaries on
-each machine. Compare each workload independently. The OS file cache stays warm.
-
-## What the experiment covers
-
-- Daily, weekly, monthly and session JSON for six sources, plus Claude usage blocks.
-  See `./ccusage --help` for flags and source environment variables. Directories must be explicit.
-- The input reader in [scanner.blood](scanner.blood) and [fields.blood](fields.blood) consumes
-  borrowed byte slices. It validates skipped values, decodes escapes and reads integers directly.
-  It uses Blood's UTF-8, numeric and SIMD primitives, JSON error and token types, and JSON output writer.
-  The control build removes the custom parser and uses `std.json.Pull`, `std.json.Cursor` and
-  `std.json.key_eq` in a temporary copy. Both builds share the file filters, adapters and report code.
-- The CLI streams JSONL and compressed Codex rollouts. It reconciles repeated responses and copied
-  history before aggregating. Claude date pruning assumes append-ordered transcripts. It checks
-  the tail of old files and retains related session paths together. OpenCode uses a read-only
-  SQLite connection, a single snapshot and batched decoding of assistant messages.
-- The scope is UTC and offline JSON. [pricing.blood](pricing.blood) covers a small set of model
-  families. Unsupported model rates, older database layouts, other adapters, arbitrary configurations,
-  terminal rendering and online pricing are outside the comparison. Output agreement on these
-  synthetic inputs cannot establish agreement on every user history.
-
-## Effects in this program
-
-`aggregate` declares `needs { Prices }`. The executable supplies `Prices.Offline` once at the root.
-A unit test supplies `Prices.Fixed` for the same call. Other tests substitute an in-memory filesystem,
-a fixed environment, deterministic tasks and a controlled clock. File and SQLite failures travel in
-`fails` clauses until handled. A scoped task loads file sources while the caller owns the database.
-
-The `effects` command above checks three intentionally invalid callers in a temporary copy.
-The compiler must reject missing `Prices` and transitive `std.sys.Fs` requirements with
-`service_wiring` and an unhandled `std.sys.IoError` with `unhandled_failure`.
-To inspect how the price provider is wired, emit LLVM IR separately from the timed release build.
-
-```sh
-blood build --emit ir -o "$work/ir"
-rg 'call .*ccusage\.(Prices\.Offline|offline_rate)' "$work/ir"
-```
-
-With this toolchain the IR contains direct calls to the offline layer and price lookup.
-This observation applies to that binding. The timings measure the complete program and do
-not isolate the cost of effects.
+[bench.py](bench.py) creates a temporary home and working directory, sets only the generated
+roots, disables telemetry and runs `--offline --json` in UTC. Before timing, it compares every
+JSON document including key sets, array order and token counts. Only money fields allow a
+rounding difference (`rel_tol=1e-12`, `abs_tol=1e-10`). Empty reference reports and failed
+commands stop the run. Three warm-ups per binary precede fresh-process measurements with
+output sent to the null device. The runner cycles through every ordering of the binaries.
+The results contain SHA-256 digests, byte counts, token totals, individual samples and medians
+for wall time, user plus system CPU time and peak RSS. The OS file cache stays warm.

@@ -1,0 +1,36 @@
+namespace ccusage
+
+test "only linked requestless blocks with the same billed input are one Claude response" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let file = File { path: "/log", relative: "a/s.jsonl" }
+        let common = r#""type":"assistant","sessionId":"s","message":{"id":"m","model":"x","usage":{"input_tokens":100,"output_tokens":"#
+        let first = "{\"uuid\":\"a\",\"timestamp\":\"2026-01-01T00:00:00Z\",${common}10}}}"
+        let second = "{\"uuid\":\"b\",\"parentUuid\":\"a\",\"timestamp\":\"2026-01-01T00:00:02Z\",${common}50}}}"
+        let next = "{\"uuid\":\"c\",\"timestamp\":\"2026-01-01T00:00:05Z\",${common}70}}}"
+        std.sys.write_text(file.path, "$first\n$second\n$next")?
+        let parsed = parse_claude(file)?
+        let sessions = settle_claude([parsed])
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+        assert sessions[0].entries[0].tokens.output == 50
+        assert sessions[0].entries[1].tokens.output == 70
+    }
+}
+
+test "tool results can bridge a response but fresh prompts and foreign tool results cannot" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let file = File { path: "/log", relative: "a/s.jsonl" }
+        let a = r#"{"uuid":"a","type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m","model":"x","content":[{"type":"tool_use","id":"tool_1"}],"usage":{"input_tokens":100,"output_tokens":1}}}"#
+        let b = r#"{"uuid":"b","type":"assistant","parentUuid":"link","timestamp":"2026-01-01T00:01:00Z","message":{"id":"m","model":"x","usage":{"input_tokens":100,"output_tokens":20}}}"#
+        for response in ["tool_1", "tool_2"] {
+            let bridge = "{\"type\":\"user\",\"uuid\":\"link\",\"parentUuid\":\"a\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"$response\"}]}}"
+            std.sys.write_text(file.path, "$a\n$bridge\n$b")?
+            let groups = settle_claude([parse_claude(file)?])
+            assert groups[0].entries.len() == if response == "tool_1" { 1 } else { 2 }
+        }
+        let bridge = r#"{"type":"user","uuid":"link","parentUuid":"a","message":{"content":"next"}}"#
+        std.sys.write_text(file.path, "$a\n$bridge\n$b")?
+        let groups = settle_claude([parse_claude(file)?])
+        assert groups[0].entries.len() == 2
+    }
+}

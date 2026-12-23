@@ -9,28 +9,54 @@ priv fn write_counts(mut w: std.json.Writer, t: Tokens, totals: bool, codex: boo
     if codex { w.field_u64("reasoningOutputTokens", t.reasoning) }
 }
 
+priv fn write_json_number(mut w: std.json.Writer, key: str, value: f64) {
+    if value >= 0.0 && value < std.i64.MAX.to_f64() && std.f64.fract(value) == 0.0 {
+        w.field_i64(key, value.to_i64())
+    } else { w.field_f64(key, value) }
+}
+
 priv fn write_amount(mut w: std.json.Writer, g: Group, opt: Options) {
     let codex = opt.agent == .Codex
     write_counts(mut w, g.tokens, true, codex)
-    w.field_f64(if codex { "costUSD" } else { "totalCost" }, g.cost)
-    if opt.agent == .Amp && g.count > 0 { w.field_f64("credits", g.credits) }
+    if codex || opt.agent == .All {
+        write_json_number(mut w, if codex { "costUSD" } else { "totalCost" }, g.cost)
+    } else { w.field_f64("totalCost", g.cost) }
+    if (opt.agent == .Amp || opt.agent == .Codebuff) && g.has_credits { w.field_f64("credits", g.credits) }
+}
+
+priv fn write_model_details(mut w: std.json.Writer, mut m: Breakdown) {
+    if m.missing { w.field_bool("missingPricing", true) }
+    if m.estimated { w.field_bool("estimatedPricing", true) }
+    if m.tiers.is_empty() { return }
+    m.tiers.sort_by { a, b => std.text.cmp(a.tier, b.tier) }
+    w.key("tierBreakdowns")
+    w.begin_array()
+    for item in m.tiers {
+        if item.tokens.total() == 0 { continue }
+        w.begin_object()
+        w.field_str("tier", item.tier)
+        write_counts(mut w, item.tokens, false, false)
+        w.end_object()
+    }
+    w.end_array()
 }
 
 priv fn write_models(mut w: std.json.Writer, mut g: Group, opt: Options) {
     if opt.agent == .Codex {
         w.key("models")
         w.begin_object()
-        for m in g.models {
+        for m in mut g.models {
             w.key(m.name)
             w.begin_object()
             write_counts(mut w, m.tokens, true, true)
             w.field_bool("isFallback", m.fallback)
+            write_model_details(mut w, mut m)
             w.end_object()
         }
         w.end_object()
         return
     }
-    if opt.report == .Weekly || opt.report == .Monthly || g.agent == .Grok || g.agent == .Amp || g.agent == .Opencode {
+    if (opt.agent != .All || opt.report == .Session) && (opt.report == .Weekly || opt.report == .Monthly || (g.agent != .Claude && g.agent != .Pi)) {
         g.models.sort_by { a, b =>
             if a.first_seen == b.first_seen { std.Ord.cmp(a.seen_order, b.seen_order) }
             else { std.Ord.cmp(a.first_seen, b.first_seen) }
@@ -38,43 +64,73 @@ priv fn write_models(mut w: std.json.Writer, mut g: Group, opt: Options) {
     }
     let names: Vec<str> = []
     for m in g.models { names.push(m.name.clone()) }
-    if opt.agent == .All && (opt.report != .Session || g.agent == .Codex) { names.sort() }
+    if opt.agent == .All && (g.agent == .All || g.agent == .Codex || opt.report != .Session && g.combined) { names.sort() }
     w.field("modelsUsed", names)
+    let codex = g.agent == .Codex && !g.combined
     g.models.sort_by { a, b =>
-        if a.cost == b.cost && a.source == .Codex && b.source == .Codex { std.text.cmp(a.name, b.name) }
+        if codex && a.cost == b.cost { std.text.cmp(a.name, b.name) }
         else { by_cost(a.cost, b.cost) }
     }
     w.key("modelBreakdowns")
     w.begin_array()
-    for m in g.models {
+    for m in mut g.models {
         w.begin_object()
         w.field_str("modelName", m.name)
         write_counts(mut w, m.tokens, false, false)
         if m.has_hour { w.field_u64("cacheCreation1hTokens", m.tokens.hour) }
         w.field_f64("cost", m.cost)
         if m.stored is .Some(cost) { w.field_f64("storedCost", cost) }
-        if m.missing { w.field_bool("missingPricing", true) }
+        write_model_details(mut w, mut m)
         w.end_object()
     }
     w.end_array()
 }
 
+priv fn session_metadata(a: Agent) -> bool {
+    match a {
+        .Claude | .Qwen | .Grok | .Antigravity | .Zcode | .Cline | .Openclaw | .Pi | .Copilot => true
+        _ => false
+    }
+}
+
 priv fn write_label(mut w: std.json.Writer, mut g: Group, opt: Options) {
     if opt.agent == .All {
-        w.field_str("agent", g.agent.name())
+        w.field_str("agent", g.source_name())
         w.field_str("period", g.label)
-        w.key("metadata")
-        w.begin_object()
         if opt.report == .Session {
-            if g.agent == .Amp { w.field_f64("credits", g.credits) }
-            else { w.field_str("lastActivity", iso(g.last)) }
-            if g.agent == .Pi { w.field_str("projectPath", g.project) }
-            if g.agent == .Codex { w.field_u64("reasoningOutputTokens", g.tokens.reasoning) }
+            if g.agent == .Amp || g.agent == .Codebuff {
+                if !g.has_credits { return }
+                w.key("metadata")
+                w.begin_object()
+                write_json_number(mut w, "credits", g.credits)
+                w.end_object()
+            } else if session_metadata(g.agent) || g.agent == .Opencode || g.agent == .Codex {
+                w.key("metadata")
+                w.begin_object()
+                w.field_str("lastActivity", if g.last_text.is_empty() { iso(g.last) } else { g.last_text.clone() })
+                if g.agent == .Pi { w.field_str("projectPath", g.project) }
+                if g.agent == .Codex { w.field_u64("reasoningOutputTokens", g.tokens.reasoning) }
+                w.end_object()
+            }
         } else {
             g.agents.sort()
+            w.key("metadata")
+            w.begin_object()
             w.field("agents", g.agents)
+            w.end_object()
+            if opt.by_agent {
+                w.key("agents")
+                w.begin_array()
+                for source in mut g.sources {
+                    w.begin_object()
+                    w.field_str("agent", source.source_name())
+                    write_amount(mut w, source, opt)
+                    write_models(mut w, mut source, opt)
+                    w.end_object()
+                }
+                w.end_array()
+            }
         }
-        w.end_object()
     } else if opt.report == .Session {
         w.field_str("sessionId", g.label)
         if g.agent == .Codex {
@@ -82,8 +138,8 @@ priv fn write_label(mut w: std.json.Writer, mut g: Group, opt: Options) {
             let offset = if slash == g.label.len() { 0 } else { slash + 1 }
             w.field_str("directory", g.label[0..if offset == 0 { 0 } else { slash }])
             w.field_str("sessionFile", g.label[offset..])
-            w.field_str("lastActivity", iso(g.last))
-        } else if g.agent != .Opencode && g.agent != .Amp {
+            w.field_str("lastActivity", if g.last_text.is_empty() { iso(g.last) } else { g.last_text.clone() })
+        } else if session_metadata(g.agent) {
             w.field_str("firstActivity", iso(g.first))
             w.field_str("lastActivity", iso(g.last))
             w.field_str("projectPath", g.project)
@@ -95,39 +151,85 @@ priv fn write_label(mut w: std.json.Writer, mut g: Group, opt: Options) {
             _ => "date"
         }
         w.field_str(field, g.label)
+        if opt.agent == .Claude && (opt.instances || !g.project.is_empty()) { w.field_str("project", g.project) }
     }
 }
 
-priv fn json_report(mut groups: Vec<Group>, opt: Options) -> std.bytes.Bytes {
-    let key = match opt.report {
-        .Weekly => "weekly"
-        .Monthly => "monthly"
-        .Session => if opt.agent == .All { "session" } else { "sessions" }
-        .Blocks => "blocks"
-        .Daily => "daily"
-    }
-    let w = std.json.Writer.new()
-    let total = Group { label: "" }
+priv fn write_json_group(mut w: std.json.Writer, mut g: Group, opt: Options) {
     w.begin_object()
-    w.key(key)
-    w.begin_array()
-    for group in mut groups {
-        total.count += group.count
-        total.tokens.add(group.tokens)
-        total.cost += group.cost
-        total.credits += group.credits
+    write_label(mut w, mut g, opt)
+    write_amount(mut w, g, opt)
+    if (opt.agent == .Copilot && g.count > 0) || opt.agent == .Hermes { w.field_u64("messageCount", g.count) }
+    write_models(mut w, mut g, opt)
+    w.end_object()
+}
+
+priv fn write_rows(mut w: std.json.Writer, mut groups: Vec<Group>, opt: Options) {
+    if opt.instances && opt.agent == .Claude {
+        w.key("projects")
         w.begin_object()
-        write_label(mut w, mut group, opt)
-        write_amount(mut w, group, opt)
-        write_models(mut w, mut group, opt)
+        let projects: Vec<str> = []
+        for g in groups {
+            if !projects.contains(g.project) { projects.push(g.project.clone()) }
+        }
+        projects.sort()
+        for project in projects {
+            w.key(project)
+            w.begin_array()
+            for group in mut groups {
+                if group.project == project { write_json_group(mut w, mut group, opt) }
+            }
+            w.end_array()
+        }
         w.end_object()
+    } else {
+        let key = if opt.report == .Session && opt.agent != .All { "sessions" } else { opt.report.name() }
+        w.key(key)
+        w.begin_array()
+        for group in mut groups { write_json_group(mut w, mut group, opt) }
+        w.end_array()
     }
-    w.end_array()
+}
+
+priv fn write_totals(mut w: std.json.Writer, groups: [Group], opt: Options) {
+    let total = Group { label: "" }
+    let notes = price_notices(groups)
+    let costs: Vec<f64> = []
+    for group in groups {
+        total.tokens.add(group.tokens)
+        costs.push(group.cost)
+        total.credits += group.credits
+        if group.has_credits { total.has_credits = true }
+    }
+    costs.sort_by { a, b => by_cost(b, a) }
+    for cost in costs { total.cost += cost }
     w.key("totals")
     w.begin_object()
     write_amount(mut w, total, opt)
+    if !notes.missing.is_empty() { w.field("unpricedModels", notes.missing) }
+    if !notes.estimated.is_empty() { w.field("estimatedModels", notes.estimated) }
     w.end_object()
+}
+
+priv fn json_report(mut groups: Vec<Group>, opt: Options) -> std.bytes.Bytes {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    write_rows(mut w, mut groups, opt)
+    write_totals(mut w, groups, opt)
     w.end_object()
-    w.newline()
     w.finish_bytes()
+}
+
+test "unified JSON preserves per-source rows and distinct unpriced models" {
+    let logs = [
+        Session { agent: .Claude, id: "a", entries: [Usage { when_ms: 9, model: "m", tokens: Tokens { input: 10 } }] }
+        Session { agent: .Amp, id: "b", entries: [Usage { when_ms: 10, model: "m", tokens: Tokens { input: 20 } }] }
+    ]
+    let opt = Options { by_agent: true }
+    let groups = provide { Prices.Offline } { aggregate(logs, opt) }
+    let doc = json_report(mut groups, opt)
+    let rendered = formatted_json(doc.view_of(), false, false, false)?
+    assert rendered.contains("\"unpricedModels\":[\"m\"]")
+    assert rendered.contains("\"agents\":[\"amp\",\"claude\"]")
+    assert rendered.contains("\"inputTokens\":30")
 }

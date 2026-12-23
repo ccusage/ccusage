@@ -1,5 +1,5 @@
-// Generated from `rust/crates/ccusage-telemetry` by `just telemetry::generate-schema`.
-// Do not edit; change the Rust `Ping` type instead.
+// Generated from `blood/telemetry.blood` by `just telemetry::generate-schema`.
+// Do not edit; change the Blood telemetry contract instead.
 export const pingJsonSchema = {
 	$schema: 'http://json-schema.org/draft-07/schema#',
 	title: 'Ping',

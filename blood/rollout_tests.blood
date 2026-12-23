@@ -1,0 +1,281 @@
+namespace ccusage
+
+priv fn codex_test_write(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let slash = path.rfind("/") ?? path.len()
+    if slash > 0 && slash < path.len() {
+        std.sys.Fs.make_dir_all(path[0..slash].clone())?
+    }
+    std.sys.write_text(path, content)?
+}
+
+test "codex resolves config service tiers and rejects invalid TOML" {
+    assert rollout_config_tier("service_tier = \"fast\"") == .Some(.Fast)
+    assert rollout_config_tier("service_tier = 'priority' # higher tier") == .Some(.Fast)
+    assert rollout_config_tier("service_tier = \"flex\"") == .Some(.Flex)
+    assert rollout_config_tier("service_tier = \"standard\"") == .Some(.Standard)
+    assert rollout_config_tier("service_tier = \"breakfast\"") == .None
+    assert rollout_config_tier("service_tier_override = \"fast\"") == .None
+    assert rollout_config_tier("service_tier = \"flex") == .None
+    let profile = "service_tier = \"standard\"\n[profiles.flex]\nservice_tier = \"flex\"\n"
+    assert rollout_config_tier(profile) == .Some(.Standard)
+    let selected = "service_tier = \"standard\"\nprofile = \"flex.#\"\n[profiles.\"flex.#\"]\nservice_tier = \"flex\"\n[profiles.fast]\nservice_tier = \"priority\"\n"
+    assert rollout_config_tier(selected) == .Some(.Flex)
+    let inherited = "service_tier = \"flex\"\nprofile = \"work\"\n[profiles.work]\nmodel = \"gpt-6.1-sol\"\n"
+    assert rollout_config_tier(inherited) == .Some(.Flex)
+    let multiline = "service_tier = \"standard\"\ninstructions = '''\nservice_tier = \"flex\"\n'''\n"
+    assert rollout_config_tier(multiline) == .Some(.Standard)
+}
+
+test "codex cumulative counts skip repeats advance baselines and subtract cache tokens" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/sessions/session.jsonl", r#"{"timestamp":"2026-01-02T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":240,"cached_input_tokens":200,"output_tokens":7,"total_tokens":247}}}}
+{"timestamp":"2026-01-02T00:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":330,"cached_input_tokens":220,"output_tokens":8,"total_tokens":338},"last_token_usage":{"input_tokens":90,"cached_input_tokens":20,"output_tokens":1,"total_tokens":91}}}}
+{"timestamp":"bad-date","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":430,"cached_input_tokens":220,"output_tokens":9,"total_tokens":439}}}}
+{"timestamp":"2026-01-02T00:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":450,"cached_input_tokens":220,"output_tokens":10,"total_tokens":460}}}}"#)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 3
+        let first = sessions[0].entries[0]
+        assert first.tokens.input == 40 && first.tokens.read == 200 && first.tokens.output == 7
+        assert first.model == "gpt-5" && first.fallback
+        let second = sessions[0].entries[1]
+        assert second.tokens.input == 70 && second.tokens.read == 20 && second.tokens.output == 1
+        let third = sessions[0].entries[2]
+        assert third.tokens.input == 20 && third.tokens.read == 0 && third.tokens.output == 1
+    }
+}
+
+test "codex headless aliases derive totals and resolve auto review dates" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/sessions/run.jsonl", r#"{"type":"turn.completed","timestamp":"2026-01-02T03:04:05.000Z","model":"gpt-5.2-codex","usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":30,"total_tokens":150}}
+{"type":"result","data":{"timestamp":"2026-01-02T03:05:05.000Z","model_name":"gpt-5.2-codex","usage":{"prompt_tokens":50,"cached_tokens":5,"completion_tokens":12}}}
+{"type":"turn.completed","timestamp":"2026-01-02T03:06:05.000Z","model":"gpt-5.2-codex","usage":{"input_tokens":9,"output_tokens":4,"reasoning_output_tokens":1,"total_tokens":0}}
+{"timestamp":"2026-01-02T03:07:00Z","usage":"n/a"}
+{"result":{"usage":{"input":10,"output":2}}}
+{"type":"turn.completed","timestamp":"2025-09-15T00:00:00Z","model":"codex-auto-review","usage":{"input_tokens":10,"output_tokens":5}}
+{"type":"turn.completed","timestamp":"2026-07-30T00:30:00+01:00","model":"codex-auto-review","usage":{"input_tokens":20,"output_tokens":10}}"#)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        let entries = sessions[0].entries
+        assert entries.len() == 6
+        assert entries[0].tokens.input == 100 && entries[0].tokens.read == 20 && entries[0].tokens.output == 30
+        assert entries[1].tokens.input == 45 && entries[1].tokens.read == 5 && entries[1].tokens.total() == 62
+        assert entries[2].tokens.output == 4 && entries[2].tokens.reasoning == 1 && entries[2].tokens.total() == 13
+        assert entries[3].tokens.total() == 12
+        assert entries[4].model == "gpt-5-codex" && entries[4].fallback
+        assert entries[5].model == "gpt-5.4" && entries[5].fallback
+        assert entries[5].when_ms == timestamp("2026-07-29T23:30:00Z")
+    }
+}
+
+test "codex compaction counts only matched records once and pairs local snapshots" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/sessions/c.jsonl", r#"{"type":"turn_context","payload":{"model":"gpt-5"}}
+{"timestamp":"2026-09-01T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":20}}}}
+{"timestamp":"2026-09-01T00:00:02Z","type":"token_usage_record","payload":{"response_id":"remote-1","usage":{"input_tokens":300,"cached_input_tokens":200,"output_tokens":30}}}
+{"timestamp":"2026-09-01T00:00:03Z","type":"compacted","payload":{"compaction_response_id":"remote-1"}}
+{"timestamp":"2026-09-01T00:00:03Z","type":"compacted","payload":{"compaction_response_id":"remote-1"}}
+{"timestamp":"2026-09-01T00:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":150,"output_tokens":30}}}}
+{"timestamp":"2026-09-01T00:00:05Z","type":"token_usage_record","payload":{"response_id":"local-1","usage":{"input_tokens":50,"output_tokens":5}}}
+{"timestamp":"2026-09-01T00:00:06Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"output_tokens":35},"last_token_usage":{"input_tokens":50,"output_tokens":5}}}}
+{"timestamp":"2026-09-01T00:00:07Z","type":"compacted","payload":{"compaction_response_id":"local-1"}}
+{"type":"compacted","payload":{"compaction_response_id":"before-1"}}
+{"timestamp":"2026-09-01T00:00:08Z","type":"token_usage_record","payload":{"response_id":"before-1","usage":{"input_tokens":60,"output_tokens":6}}}
+{"timestamp":"2026-09-01T00:00:09Z","type":"token_usage_record","payload":{"response_id":"thread-1","thread_token_usage":{"input_tokens":400,"output_tokens":50},"usage":{"input_tokens":70,"output_tokens":7}}}
+{"timestamp":"2026-09-01T00:00:10Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":400,"output_tokens":50}}}}
+{"timestamp":"2026-09-01T00:00:11Z","type":"compacted","payload":{"compaction_response_id":"thread-1"}}
+{"timestamp":"2026-09-01T00:00:12Z","type":"token_usage_record","payload":{"response_id":"unpaired","usage":{"input_tokens":999,"output_tokens":9}}}"#)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        let entries = sessions[0].entries
+        let inputs: Vec<u64> = []
+        for entry in entries { inputs.push(entry.tokens.input + entry.tokens.read) }
+        inputs.sort()
+        assert inputs == [50, 50, 60, 100, 200, 300]
+    }
+}
+
+test "codex fork replay removes copied prefix suffix and marked foreign history" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/sessions/parent.jsonl", r#"{"timestamp":"2026-11-01T08:00:00.000Z","type":"session_meta","payload":{"id":"parent"}}
+{"timestamp":"2026-11-01T08:01:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":100,"output_tokens":1,"total_tokens":101}}}}
+{"timestamp":"2026-11-01T08:02:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":200,"output_tokens":1,"total_tokens":201}}}}
+{"timestamp":"2026-11-01T08:03:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":300,"output_tokens":1,"total_tokens":301}}}}"#)?
+        codex_test_write("/root/sessions/child.jsonl", r#"{"timestamp":"2026-11-01T09:00:00.000Z","type":"session_meta","payload":{"id":"child","forked_from_id":"parent"}}
+{"timestamp":"2026-11-01T09:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":200,"output_tokens":1,"total_tokens":201}}}}
+{"timestamp":"2026-11-01T09:00:03.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":300,"output_tokens":1,"total_tokens":301}}}}
+{"timestamp":"2026-11-01T09:05:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":400,"output_tokens":1,"total_tokens":401}}}}"#)?
+        codex_test_write("/root/sessions/marked.jsonl", r#"{"timestamp":"2026-11-01T09:00:00.000Z","type":"session_meta","payload":{"id":"marked","forked_from_id":"parent"}}
+{"timestamp":"2026-11-01T09:00:01.000Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"parent","thread_settings":{}}}
+{"timestamp":"2026-11-01T09:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":100,"output_tokens":1,"total_tokens":101}}}}
+{"timestamp":"2026-11-01T09:00:03.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":200,"output_tokens":1,"total_tokens":201}}}}
+{"timestamp":"2026-11-01T09:00:04.000Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"marked","thread_settings":{}}}
+{"timestamp":"2026-11-01T09:00:05.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":700,"output_tokens":1,"total_tokens":701}}}}"#)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        assert sessions.len() == 3
+        let child_inputs: Vec<u64> = []
+        let marked_inputs: Vec<u64> = []
+        for session in sessions {
+            if session.id == "child" {
+                for entry in session.entries { child_inputs.push(entry.tokens.input) }
+            }
+            if session.id == "marked" {
+                for entry in session.entries { marked_inputs.push(entry.tokens.input) }
+            }
+        }
+        assert child_inputs == [400]
+        assert marked_inputs == [700]
+    }
+}
+
+test "codex missing fork parent honours own boundary and spawned records" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/sessions/child.jsonl", r#"{"timestamp":"2026-11-01T09:00:00.000Z","type":"session_meta","payload":{"id":"child","forked_from_id":"missing"}}
+{"timestamp":"2026-11-01T09:00:00.010Z","type":"token_usage_record","payload":{"thread_id":"missing","response_id":"r1","usage":{"input_tokens":100,"output_tokens":1}}}
+{"timestamp":"2026-11-01T09:00:00.010Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"output_tokens":1}}}}
+{"timestamp":"2026-11-01T09:00:00.040Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"child","thread_settings":{}}}
+{"timestamp":"2026-11-01T09:00:00.500Z","type":"token_usage_record","payload":{"thread_id":"child","response_id":"r2","usage":{"input_tokens":400,"output_tokens":1}}}
+{"timestamp":"2026-11-01T09:00:00.500Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":400,"output_tokens":1}}}}"#)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 400
+    }
+}
+
+test "codex dedupes copies keeps repeats and separates fork depth requests" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let request = r#"{"timestamp":"2026-11-01T09:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":100,"cached_input_tokens":10,"output_tokens":1,"total_tokens":101}}}}"#
+        codex_test_write("/root/sessions/a.jsonl", request)?
+        codex_test_write("/root/sessions/b.jsonl", request)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        assert sessions.len() == 1
+        assert sessions[0].id == "a"
+        assert sessions[0].entries.len() == 1
+    }
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/sessions/repeat.jsonl", r#"{"timestamp":"2026-11-01T09:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":100,"cached_input_tokens":10,"output_tokens":1,"total_tokens":101}}}}
+{"timestamp":"2026-11-01T09:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":100,"cached_input_tokens":10,"output_tokens":1,"total_tokens":101}}}}"#)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+    }
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/sessions/parent.jsonl", r#"{"timestamp":"2026-05-12T08:00:00.000Z","type":"session_meta","payload":{"id":"p"}}
+{"timestamp":"2026-05-12T08:01:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":1000,"output_tokens":1,"total_tokens":1001},"total_token_usage":{"input_tokens":1000,"output_tokens":1,"total_tokens":1001}}}}
+{"timestamp":"2026-05-12T09:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":100,"output_tokens":1,"total_tokens":101},"total_token_usage":{"input_tokens":1100,"output_tokens":2,"total_tokens":1101}}}}"#)?
+        codex_test_write("/root/sessions/fork.jsonl", r#"{"timestamp":"2026-05-12T08:30:00.000Z","type":"session_meta","payload":{"id":"c","forked_from_id":"p"}}
+{"timestamp":"2026-05-12T08:30:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":1000,"output_tokens":1,"total_tokens":1001},"total_token_usage":{"input_tokens":1000,"output_tokens":1,"total_tokens":1001}}}}
+{"timestamp":"2026-05-12T09:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":100,"output_tokens":1,"total_tokens":101},"total_token_usage":{"input_tokens":1100,"output_tokens":2,"total_tokens":1101}}}}"#)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        let total: u64 = 0
+        for session in sessions {
+            for entry in session.entries { total += entry.tokens.input + entry.tokens.read }
+        }
+        assert total == 1200
+    }
+}
+
+test "codex pairs recordless copies with recorded requests" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/sessions/recorded.jsonl", r#"{"timestamp":"2026-11-01T09:00:00.000Z","type":"turn_context","payload":{"model":"gpt-5.2"}}
+{"timestamp":"2026-11-01T09:01:00.000Z","type":"token_usage_record","payload":{"response_id":"resp_a","usage":{"input_tokens":1000,"cached_input_tokens":100,"output_tokens":10,"total_tokens":1010}}}
+{"timestamp":"2026-11-01T09:01:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":100,"output_tokens":10,"total_tokens":1010},"total_token_usage":{"input_tokens":1000,"cached_input_tokens":100,"output_tokens":10,"total_tokens":1010}}}}"#)?
+        codex_test_write("/root/sessions/copy.jsonl", r#"{"timestamp":"2026-11-01T09:01:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5.2","last_token_usage":{"input_tokens":1000,"cached_input_tokens":100,"output_tokens":10,"total_tokens":1010}}}}"#)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        assert sessions.len() == 1
+        assert sessions[0].id == "recorded"
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input + sessions[0].entries[0].tokens.read == 1000
+    }
+}
+
+test "codex roots merge relative sessions and prefer active and plain rollouts" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let event_a = r#"{"timestamp":"2026-10-14T00:00:10Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":100,"output_tokens":1}}}}"#
+        let event_b = r#"{"timestamp":"2026-10-14T00:00:11Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":200,"output_tokens":1}}}}"#
+        let event_both = r#"{"timestamp":"2026-10-15T00:00:12Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":150,"output_tokens":1}}}}"#
+        codex_test_write("/one/sessions/2026/10/14/s.jsonl", event_a)?
+        codex_test_write("/one/archived_sessions/2026/10/14/s.jsonl", event_b)?
+        codex_test_write("/one/sessions/2026/10/15/both.jsonl", event_both)?
+        codex_test_write("/one/sessions/2026/10/15/both.jsonl.zst", "not a zstd frame")?
+        codex_test_write("/two/sessions/2026/10/14/s.jsonl", event_b)?
+        let sessions = load_rollouts(["/one", "/two"], Invocation {})?
+        assert sessions.len() == 2
+        let shared_entries: Vec<u64> = []
+        let both_entries: Vec<u64> = []
+        for session in sessions {
+            if session.id.ends_with("/s") {
+                for entry in session.entries { shared_entries.push(entry.tokens.input) }
+            }
+            if session.id.ends_with("/both") {
+                for entry in session.entries { both_entries.push(entry.tokens.input) }
+            }
+        }
+        assert shared_entries == [100, 200]
+        assert both_entries == [150]
+    }
+}
+
+test "codex records service tier pricing models and fallback attribution" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/config.toml", "service_tier = \"fast\"")?
+        codex_test_write("/root/sessions/s.jsonl", r#"{"timestamp":"2026-07-22T00:00:00Z","type":"turn_context","payload":{"model":"gpt-5.6-sol"}}
+{"timestamp":"2026-07-22T00:00:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"default"}}}
+{"timestamp":"2026-07-22T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":1}}}}
+{"timestamp":"2026-07-22T00:00:02Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}
+{"timestamp":"2026-07-22T00:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":20,"output_tokens":1}}}}
+{"timestamp":"2026-07-22T00:00:04Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"flex"}}}
+{"timestamp":"2026-07-22T00:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30,"output_tokens":1}}}}
+{"timestamp":"2026-07-22T00:00:06Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"ultrafast"}}}
+{"timestamp":"2026-07-22T00:00:07Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":40,"output_tokens":1}}}}
+{"timestamp":"2026-07-22T00:00:08Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"warp"}}}
+{"timestamp":"2026-07-22T00:00:09Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"output_tokens":1}}}}"#)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        let entries = sessions[0].entries
+        assert entries.len() == 5
+        for entry in entries { assert entry.model == "gpt-5.6-sol" }
+        assert entries[0].service_tier == "standard" && entries[0].pricing_tiers == 1
+        assert entries[1].service_tier == "fast" && entries[1].pricing_tiers == 2
+        assert entries[2].service_tier == "flex" && entries[2].pricing_tiers == 4
+        assert entries[3].service_tier == "ultrafast" && entries[3].pricing_tiers == 8
+        assert entries[4].service_tier == "unknown" && entries[4].pricing_tiers == 2
+        assert entries[0].provider == "openai" && !entries[0].fallback
+    }
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/sessions/s.jsonl", r#"{"timestamp":"2026-07-22T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":1}}}}"#)?
+        let sessions = load_rollouts(["/root"], Invocation {})?
+        assert sessions[0].entries[0].model == "gpt-5"
+        assert sessions[0].entries[0].fallback
+        assert sessions[0].entries[0].service_tier == "unknown"
+        assert sessions[0].entries[0].pricing_tiers == 0
+    }
+}
+
+test "codex functional entry points keep focused load_codex and explicit roots" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        codex_test_write("/root/sessions/s.jsonl", r#"{"timestamp":"2026-01-02T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":2}}}}"#)?
+        let focused = load_codex("/root")?
+        assert focused.len() == 1 && focused[0].entries.len() == 1
+        let multi = load_rollouts(["/root"], Invocation { opt: Options { agent: .Codex } })?
+        assert multi.len() == 1
+        let none = load_rollouts([], Invocation {})?
+        assert none.len() == 0
+    }
+}
+test "a bounded Codex read keeps only the child's new tokens when the parent is outside the window" {
+    provide { Diagnostics.Collect, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let root = "/work/sessions"
+        let prefix = r#"{"type":"event_msg","timestamp":"2026-11-01T08:10:00.000Z","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":42,"output_tokens":3}}}}"#
+        let before = r#"{"type":"session_meta","timestamp":"2026-11-01T08:00:00.000Z","payload":{"id":"ancestor"}}"#
+        let fork = r#"{"type":"session_meta","timestamp":"2026-11-02T09:00:00.000Z","payload":{"id":"child","forked_from_id":"ancestor"}}"#
+        let after = r#"{"type":"event_msg","timestamp":"2026-11-02T09:45:00.000Z","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":19,"output_tokens":5}}}}"#
+        codex_test_write("$root/2026/11/01/base.jsonl", "$before\n$prefix\n")?
+        codex_test_write("$root/2026/11/02/child.jsonl", "$fork\n$prefix\n$after\n")?
+        let cmd = Invocation { opt: Options { agent: .Codex, since: timestamp("2026-11-02T00:00:00Z") } }
+        let sessions = load_rollouts(["/work"], cmd)?
+        assert sessions.len() == 1
+        assert sessions[0].id == "2026/11/02/child"
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 19
+        assert Diagnostics.lines(true, true).is_empty()
+    }
+}

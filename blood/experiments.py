@@ -1,23 +1,19 @@
 """Run controlled compiler experiments without modifying the package."""
 
 import argparse
-import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent
-INTERFACE = {"Scan": "std.json.Pull", "Fields": "std.json.Cursor", "key_is": "std.json.key_eq"}
 
 
 def build_standard(work, output):
-    for path in work.glob("*.blood"):
-        if path.name in {"scanner.blood", "fields.blood"}:
-            path.unlink()
-            continue
-        source = re.sub(r"\b(Scan|Fields|key_is)\b", lambda m: INTERFACE[m[0]], path.read_text())
-        path.write_text(source)
-    subprocess.run(["blood", "test"], cwd=work, check=True)
+    for module in ("scanner.blood", "fields.blood"):
+        (work / module).unlink()
+    shutil.copyfile(PACKAGE / "controls/standard.blood.in", work / "standard.blood")
+    subprocess.run(["blood", "test", "--release"], cwd=work, check=True)
     subprocess.run(
         ["blood", "build", "--release", "--opt", "3", "--lto", "full", "-o", output.resolve()],
         cwd=work, check=True,
@@ -28,7 +24,8 @@ def check_effects(work):
     source = work / "negative.blood"
     for diagnostic, effect, body in [
         ("service_wiring", "Prices", "fn f() { let _ = aggregate([], Options {}) }"),
-        ("service_wiring", "std.sys.Fs", "fn f() fails { std.sys.IoError } { let _ = read_amp(File { path: \"\", relative: \"\" })? }"),
+        ("service_wiring", "std.sys.Fs", "fn f() fails { std.sys.IoError } { let _ = discover(\"\", .Amp)? }"),
+        ("service_wiring", "Diagnostics", 'fn f() { Diagnostics.note(.Claude, "", "") }'),
         ("unhandled_failure", "std.sys.IoError", "fn f() needs { std.sys.Fs } { let _ = std.sys.Fs.read(\"\")? }"),
     ]:
         source.write_text(f"namespace ccusage\n\npriv {body}\n")
@@ -46,6 +43,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        shutil.copyfile(PACKAGE / "package.lock", work / "package.lock")
         for source in PACKAGE.glob("*.blood"):
             if source.is_file():
                 (work / source.name).write_bytes(source.read_bytes())

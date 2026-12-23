@@ -1,0 +1,145 @@
+namespace ccusage
+
+priv fn blocks_percent(value: f64) -> str {
+    "${std.text.fmt_f64_fixed_ties_even(value, 1)}%"
+}
+
+priv fn blocks_table_push_aligned(mut table: SimpleTable, cells: Vec<str>, align: Align) {
+    table_push(mut table, cells)
+    let last = table.rows.len() - 1
+    table.rows[last].first_align = .Some(align)
+}
+
+priv fn blocks_table_text(blocks_in: [Block], token_limit: Option<u64>, opt: Options, zone: Zone,
+    columns: u64, colour: bool, compact: bool) -> str needs { std.sys.Env } fails { CliError } {
+    let headers: Vec<str> = ["Block Start", "Duration/Status", "Models", "Tokens"]
+    let kinds: Vec<ColumnKind> = [.Primary, .Detail, .Models, .Numeric]
+    if token_limit.is_some() {
+        headers.push("%")
+        kinds.push(.Numeric)
+    }
+    if !opt.no_cost {
+        headers.push("Cost")
+        kinds.push(.Numeric)
+    }
+    let table = table_new(headers, kinds, colour)
+    table_set_width(mut table, columns)
+    for block in blocks_in {
+        if block.is_gap {
+            let cells: Vec<str> = []
+            cells.push(terminal_colour(colour, blocks_format_time(block, compact, opt.now, zone)?, .Grey))
+            cells.push(terminal_colour(colour, "(inactive)", .Grey))
+            cells.push(terminal_colour(colour, "-", .Grey))
+            cells.push(terminal_colour(colour, "-", .Grey))
+            if token_limit.is_some() { cells.push(terminal_colour(colour, "-", .Grey)) }
+            if !opt.no_cost { cells.push(terminal_colour(colour, "-", .Grey)) }
+            table_push(mut table, cells)
+            continue
+        }
+        let total = block.usage.tokens.total()
+        let cells: Vec<str> = []
+        cells.push(blocks_format_time(block, compact, opt.now, zone)?)
+        if block.is_active { cells.push(terminal_colour(colour, "ACTIVE", .Green)) }
+        else { cells.push("") }
+        let models = blocks_canonical_models(block.models)
+        if models.is_empty() { cells.push("-") }
+        else { cells.push(format_models_multiline(models)) }
+        cells.push(format_number(total))
+        if token_limit is .Some(limit) {
+            let percentage = total.to_f64() / limit.to_f64() * 100.0
+            let text = blocks_percent(percentage)
+            if blocks_limit_status(total, limit) == "exceeds" {
+                cells.push(terminal_colour(colour, text, .Red))
+            } else {
+                cells.push(text)
+            }
+        }
+        if !opt.no_cost { cells.push(format_currency(block.usage.cost)) }
+        table_push(mut table, cells)
+        if block.is_active {
+            if token_limit is .Some(limit) {
+                table_separator(mut table)
+                let remaining = std.u64.saturating_sub(limit, total)
+                let remaining_percent = remaining.to_f64() / limit.to_f64() * 100.0
+                let remaining_cells: Vec<str> = []
+                remaining_cells.push(terminal_colour(colour, "(assuming ${format_number(limit)} token limit)", .Grey))
+                remaining_cells.push(terminal_colour(colour, "REMAINING", .Blue))
+                remaining_cells.push("")
+                if remaining > 0 { remaining_cells.push(format_number(remaining)) }
+                else { remaining_cells.push(terminal_colour(colour, "0", .Red)) }
+                if remaining_percent > 0.0 { remaining_cells.push(blocks_percent(remaining_percent)) }
+                else { remaining_cells.push(terminal_colour(colour, "0.0%", .Red)) }
+                if !opt.no_cost { remaining_cells.push("") }
+                blocks_table_push_aligned(mut table, remaining_cells, .Right)
+            }
+            if blocks_project_block(block, opt.now) is .Some(projected) {
+                table_separator(mut table)
+                let projected_cells: Vec<str> = []
+                projected_cells.push(terminal_colour(colour, "(assuming current burn rate)", .Grey))
+                projected_cells.push(terminal_colour(colour, "PROJECTED", .Yellow))
+                projected_cells.push("")
+                if token_limit is .Some(limit) && blocks_limit_status(projected.total_tokens, limit) == "exceeds" {
+                    projected_cells.push(terminal_colour(colour, format_number(projected.total_tokens), .Red))
+                } else {
+                    projected_cells.push(format_number(projected.total_tokens))
+                }
+                if token_limit is .Some(limit) {
+                    let percentage = projected.total_tokens.to_f64() / limit.to_f64() * 100.0
+                    projected_cells.push(blocks_percent(percentage))
+                }
+                if !opt.no_cost { projected_cells.push(format_currency(projected.total_cost)) }
+                blocks_table_push_aligned(mut table, projected_cells, .Right)
+            }
+        }
+    }
+    table_render_text(table)
+}
+
+priv fn blocks_active_detail(block: Block, token_limit: Option<u64>, opt: Options, zone: Zone,
+    colour: bool) -> str fails { CliError } {
+    let out = ""
+    let started = blocks_format_started(block.start, zone)?
+    out.push("Block Started:   $started\n")
+    let elapsed = std.i64.saturating_sub(opt.now, block.start) / BLOCKS_MINUTE
+    let remaining = std.i64.saturating_sub(block.end, opt.now) / BLOCKS_MINUTE
+    out.push("Time Elapsed:    ${elapsed / 60}h ${elapsed % 60}m\n")
+    let remaining_text = terminal_colour(colour, "${remaining / 60}h ${remaining % 60}m", .Green)
+    out.push("Time Remaining:  $remaining_text\n")
+    out.push("\n")
+    out.push(terminal_colour(colour, "Current Usage:", .Blue))
+    out.push("\n")
+    out.push("  Input Tokens:     ${format_number(block.usage.tokens.input)}\n")
+    out.push("  Output Tokens:    ${format_number(block.usage.tokens.output)}\n")
+    if !opt.no_cost { out.push("  Total Cost:       ${format_currency(block.usage.cost)}\n") }
+    if blocks_burn_rate(block) is .Some(rate) {
+        out.push("\n")
+        out.push(terminal_colour(colour, "Burn Rate:", .Blue))
+        out.push("\n")
+        out.push("  Tokens/minute:    ${format_number(std.f64.round(rate.tokens_per_minute).to_u64())}\n")
+        if !opt.no_cost { out.push("  Cost/hour:        ${format_currency(rate.cost_per_hour)}\n") }
+    }
+    if blocks_project_block(block, opt.now) is .Some(projected) {
+        out.push("\n")
+        out.push(terminal_colour(colour, "Projected Usage (if current rate continues):", .Blue))
+        out.push("\n")
+        out.push("  Total Tokens:     ${format_number(projected.total_tokens)}\n")
+        if !opt.no_cost { out.push("  Total Cost:       ${format_currency(projected.total_cost)}\n") }
+        if token_limit is .Some(limit) {
+            let code = blocks_limit_status(projected.total_tokens, limit)
+            let status = if code == "exceeds" { terminal_colour(colour, "EXCEEDS LIMIT", .Red) }
+                else if code == "warning" { terminal_colour(colour, "WARNING", .Yellow) }
+                else { terminal_colour(colour, "OK", .Green) }
+            let current = block.usage.tokens.total()
+            let remaining_tokens = std.u64.saturating_sub(limit, current)
+            let percent = projected.total_tokens.to_f64() / limit.to_f64() * 100.0
+            out.push("\n")
+            out.push(terminal_colour(colour, "Token Limit Status:", .Blue))
+            out.push("\n")
+            out.push("  Limit:            ${format_number(limit)} tokens\n")
+            out.push("  Current Usage:    ${format_number(current)} (${blocks_percent(current.to_f64() / limit.to_f64() * 100.0)})\n")
+            out.push("  Remaining:        ${format_number(remaining_tokens)} tokens\n")
+            out.push("  Projected Usage:  ${blocks_percent(percent)} $status\n")
+        }
+    }
+    out
+}

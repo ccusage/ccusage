@@ -1,0 +1,244 @@
+namespace ccusage
+
+priv const CR_WRITES_AT_INPUT_RATE: CacheRatios = CacheRatios { read: 0.1, write: 1.0, hour: 1.0 }
+priv const CR_WRITES_SURCHARGED: CacheRatios = CacheRatios { read: 0.1, write: 1.25, hour: 2.0 }
+priv const CR_ANTHROPIC_5_5: CacheRatios = CacheRatios { read: 0.05, write: 1.25, hour: 2.0 }
+priv const CR_ANTHROPIC_FABLE_MYTHOS_5: CacheRatios = CacheRatios { read: 0.025, write: 1.25, hour: 2.0 }
+priv const CR_OPENAI_GPT_5_6: CacheRatios = CacheRatios { read: 0.1, write: 1.25, hour: 2.5 }
+priv const CR_OPENAI_GPT_6_REDUCED_READ: CacheRatios = CacheRatios { read: 0.05, write: 1.25, hour: 2.5 }
+priv const CR_GEMINI: CacheRatios = CacheRatios { read: 0.1, write: 1.0, hour: 1.0 }
+priv const CR_GEMINI_4: CacheRatios = CacheRatios { read: 0.05, write: 1.0, hour: 1.0 }
+priv const CR_DEEPSEEK: CacheRatios = CacheRatios { read: 0.02, write: 1.0, hour: 1.0 }
+priv const CR_XAI: CacheRatios = CacheRatios { read: 0.25, write: 1.0, hour: 1.0 }
+priv const CR_XAI_GROK_4_5: CacheRatios = CacheRatios { read: 0.15, write: 1.0, hour: 1.0 }
+priv const CR_MOONSHOT_KIMI_K3: CacheRatios = CacheRatios { read: 0.1, write: 1.0, hour: 2.0 }
+priv const CR_ZAI_GLM: CacheRatios = CacheRatios { read: 0.2, write: 1.0, hour: 1.0 }
+priv const CR_QWEN: CacheRatios = CacheRatios { read: 0.2, write: 1.0, hour: 1.0 }
+priv const CR_MINIMAX: CacheRatios = CacheRatios { read: 0.2, write: 1.0, hour: 1.0 }
+priv const CR_MISTRAL: CacheRatios = CacheRatios { read: 0.1, write: 1.0, hour: 1.0 }
+priv const CR_AMAZON_NOVA: CacheRatios = CacheRatios { read: 0.25, write: 1.0, hour: 1.0 }
+
+priv const CR_DEFAULT_LONG_CONTEXT_THRESHOLD: u64 = 200000
+priv const CR_XAI_LONG_CONTEXT_THRESHOLD: u64 = 199999
+
+priv fn cr_ascii_lower(byte: u8) -> u8 {
+    if byte >= 65 && byte <= 90 { byte + 32 } else { byte }
+}
+
+priv fn cr_norm_key_byte(byte: u8) -> u8 {
+    let lowered = cr_ascii_lower(byte)
+    if lowered == 46 || lowered == 64 { 45 } else { lowered }
+}
+
+priv fn cr_prefix_matches(part: str, start: u64, key: str) -> bool {
+    if part.len() - start < key.len() { return false }
+    let i: u64 = 0
+    while i < key.len() {
+        if cr_norm_key_byte(part.byte(start + i)) != cr_ascii_lower(key.byte(i)) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn cr_suffix_default(part: str, start: u64) -> Option<(u64, CacheRatios)> {
+    let prefixes: [(str, CacheRatios)] = [
+        ("claude-fable-5-1", CR_ANTHROPIC_FABLE_MYTHOS_5),
+        ("claude-fable-5-2", CR_ANTHROPIC_FABLE_MYTHOS_5),
+        ("claude-mythos-5-1", CR_ANTHROPIC_FABLE_MYTHOS_5),
+        ("claude-mythos-5-2", CR_ANTHROPIC_FABLE_MYTHOS_5),
+        ("claude-opus-5-5", CR_ANTHROPIC_5_5),
+        ("claude-sonnet-5-5", CR_ANTHROPIC_5_5),
+        ("claude-", CR_WRITES_SURCHARGED),
+        ("gpt-6-2-astra", CR_OPENAI_GPT_6_REDUCED_READ),
+        ("gpt-6-2-sol", CR_OPENAI_GPT_6_REDUCED_READ),
+        ("gpt-6-1-sol", CR_OPENAI_GPT_6_REDUCED_READ),
+        ("gpt-6-1-terra", CR_OPENAI_GPT_6_REDUCED_READ),
+        ("openai-gpt-6-2-astra", CR_OPENAI_GPT_6_REDUCED_READ),
+        ("openai-gpt-6-2-sol", CR_OPENAI_GPT_6_REDUCED_READ),
+        ("openai-gpt-6-1-sol", CR_OPENAI_GPT_6_REDUCED_READ),
+        ("openai-gpt-6-1-terra", CR_OPENAI_GPT_6_REDUCED_READ),
+        ("gpt-5-6", CR_OPENAI_GPT_5_6),
+        ("gpt-5-7", CR_OPENAI_GPT_5_6),
+        ("gpt-5-8", CR_OPENAI_GPT_5_6),
+        ("gpt-5-9", CR_OPENAI_GPT_5_6),
+        ("gpt-6", CR_OPENAI_GPT_5_6),
+        ("openai-gpt-5-6", CR_OPENAI_GPT_5_6),
+        ("openai-gpt-5-7", CR_OPENAI_GPT_5_6),
+        ("openai-gpt-5-8", CR_OPENAI_GPT_5_6),
+        ("openai-gpt-5-9", CR_OPENAI_GPT_5_6),
+        ("openai-gpt-6", CR_OPENAI_GPT_5_6),
+        ("codex-", CR_WRITES_AT_INPUT_RATE),
+        ("gpt-", CR_WRITES_AT_INPUT_RATE),
+        ("chatgpt-", CR_WRITES_AT_INPUT_RATE),
+        ("o1-", CR_WRITES_AT_INPUT_RATE),
+        ("o3-", CR_WRITES_AT_INPUT_RATE),
+        ("o4-", CR_WRITES_AT_INPUT_RATE),
+        ("openai-codex-", CR_WRITES_AT_INPUT_RATE),
+        ("openai-gpt-", CR_WRITES_AT_INPUT_RATE),
+        ("openai-chatgpt-", CR_WRITES_AT_INPUT_RATE),
+        ("openai-o1-", CR_WRITES_AT_INPUT_RATE),
+        ("openai-o3-", CR_WRITES_AT_INPUT_RATE),
+        ("openai-o4-", CR_WRITES_AT_INPUT_RATE),
+        ("gemini-4", CR_GEMINI_4),
+        ("gemini-", CR_GEMINI),
+        ("deepseek-", CR_DEEPSEEK),
+        ("grok-4-5", CR_XAI_GROK_4_5),
+        ("grok-", CR_XAI),
+        ("kimi-k3", CR_MOONSHOT_KIMI_K3),
+        ("glm-", CR_ZAI_GLM),
+        ("qwen", CR_QWEN),
+        ("minimax-m", CR_MINIMAX),
+        ("mistral-", CR_MISTRAL),
+        ("devstral-", CR_MISTRAL),
+        ("codestral-", CR_MISTRAL),
+        ("ministral-", CR_MISTRAL),
+        ("magistral-", CR_MISTRAL),
+        ("pixtral-", CR_MISTRAL),
+        ("nova-", CR_AMAZON_NOVA),
+    ]
+    let i: u64 = 0
+    while i < prefixes.len() {
+        let (key, ratios) = prefixes[i]
+        if cr_prefix_matches(part, start, key) { return .Some((key.len(), ratios)) }
+        i += 1
+    }
+    let segments: [(str, CacheRatios)] = [
+        ("o1", CR_WRITES_AT_INPUT_RATE),
+        ("o3", CR_WRITES_AT_INPUT_RATE),
+        ("o4", CR_WRITES_AT_INPUT_RATE),
+        ("openai-o1", CR_WRITES_AT_INPUT_RATE),
+        ("openai-o3", CR_WRITES_AT_INPUT_RATE),
+        ("openai-o4", CR_WRITES_AT_INPUT_RATE),
+    ]
+    i = 0
+    while i < segments.len() {
+        let (key, ratios) = segments[i]
+        if part.len() - start == key.len() && cr_prefix_matches(part, start, key) {
+            return .Some((key.len(), ratios))
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn cr_model_cache_defaults(model: str) -> Option<CacheRatios> {
+    let best: Option<CacheRatios> = .None
+    let best_len: u64 = 0
+    for part in model.split("/") {
+        let start: u64 = 0
+        while start <= part.len() {
+            if cr_suffix_default(part, start) is .Some(found) {
+                let key_len = found.0
+                let ratios = found.1
+                let take = true
+                if best is .Some(current) {
+                    take = ratios.write < current.write || (ratios.write == current.write && key_len > best_len)
+                }
+                if take {
+                    best = .Some(ratios)
+                    best_len = key_len
+                }
+            }
+            let next: Option<u64> = .None
+            let i: u64 = start
+            while i < part.len() {
+                if part.byte(i) == 46 {
+                    next = .Some(i + 1)
+                    break
+                }
+                i += 1
+            }
+            if next is .Some(position) { start = position } else { break }
+        }
+    }
+    best
+}
+
+priv fn cr_provider_cache_defaults(provider: str) -> CacheRatios {
+    if provider == "openai" || provider == "text-completion-openai" || provider == "azure" || provider == "azure_text" {
+        return CR_WRITES_AT_INPUT_RATE
+    }
+    if provider == "anthropic" || provider == "bedrock" || provider == "bedrock_converse" || provider == "vertex_ai-anthropic_models" {
+        return CR_WRITES_SURCHARGED
+    }
+    CR_WRITES_SURCHARGED
+}
+
+priv fn cache_ratios(model: str, provider: str) -> CacheRatios {
+    if cr_model_cache_defaults(model) is .Some(ratios) { return ratios }
+    cr_provider_cache_defaults(provider)
+}
+
+priv fn cr_family_at(text: str, start: u64, family: str) -> bool {
+    if text.len() - start <= family.len() { return false }
+    let i: u64 = 0
+    while i < family.len() {
+        if cr_ascii_lower(text.byte(start + i)) != cr_ascii_lower(family.byte(i)) { return false }
+        i += 1
+    }
+    let next = text.byte(start + family.len())
+    next == 45 || next == 46 || next == 64
+}
+
+priv fn cr_claude_family_at(text: str, start: u64) -> bool {
+    cr_family_at(text, start, "claude") || cr_family_at(text, start, "anthropic-claude") || cr_family_at(text, start, "anthropic--claude") || cr_family_at(text, start, "databricks-claude")
+}
+
+priv fn cr_gemini_family_at(text: str, start: u64) -> bool {
+    cr_family_at(text, start, "gemini") || cr_family_at(text, start, "google-gemini") || cr_family_at(text, start, "databricks-gemini")
+}
+
+priv fn cr_grok_family_at(text: str, start: u64) -> bool {
+    cr_family_at(text, start, "grok") || cr_family_at(text, start, "grok4") || cr_family_at(text, start, "xai-grok") || cr_family_at(text, start, "x-ai-grok") || cr_family_at(text, start, "spacexai-grok") || cr_family_at(text, start, "databricks-grok")
+}
+
+priv fn whole_threshold(model: str, provider: str, max_input: u64) -> Option<u64> {
+    let last = if (try std.text.rsplit_once(model, "/")) is .Ok(parts) { parts.after.clone() } else { model.clone() }
+    let start: u64 = 0
+    while start <= last.len() {
+        if cr_claude_family_at(last, start) || cr_gemini_family_at(last, start) {
+            return .Some(CR_DEFAULT_LONG_CONTEXT_THRESHOLD)
+        }
+        if cr_grok_family_at(last, start) { return .Some(CR_XAI_LONG_CONTEXT_THRESHOLD) }
+        let next: Option<u64> = .None
+        let i: u64 = start
+        while i < last.len() {
+            let byte = last.byte(i)
+            if byte == 46 || byte == 64 {
+                next = .Some(i + 1)
+                break
+            }
+            i += 1
+        }
+        if next is .Some(position) { start = position } else { break }
+    }
+    .None
+}
+
+priv fn cr_fill_whole_tier(rate: Rate, tier: LongRate) -> LongRate {
+    let result = tier
+    if !result.whole { return result }
+    if result.input is .Some(input) {
+        if result.write is .None {
+            let candidate = input * rate.write_x
+            result.write = .Some(if candidate > rate.write { candidate } else { rate.write })
+        }
+        if result.hour is .None {
+            let candidate = input * rate.hour_x
+            result.hour = .Some(if candidate > rate.hour { candidate } else { rate.hour })
+        }
+        if result.read is .None {
+            let candidate = input * rate.read_x
+            result.read = .Some(if candidate > rate.read { candidate } else { rate.read })
+        }
+    }
+    result
+}
+
+priv fn cr_whole_tier_rates(rate: Rate) -> Rate {
+    let result = rate
+    if result.tier is .Some(tier) {
+        result.tier = .Some(cr_fill_whole_tier(result, tier))
+    }
+    result
+}

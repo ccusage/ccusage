@@ -1,0 +1,2143 @@
+namespace ccusage
+
+priv struct ClaudeStatusHookModel {
+    id: Option<str> = .None
+    display_name: str
+}
+
+@derive(Copy)
+priv struct ClaudeStatusHookCost {
+    total_cost_usd: f64
+}
+
+priv struct ClaudeStatusHookEffort {
+    level: str
+}
+
+@derive(Copy)
+priv struct ClaudeStatusHookContext {
+    total_input_tokens: u64
+    context_window_size: u64
+}
+
+priv struct ClaudeStatusHook {
+    session_id: str
+    transcript_path: str
+    model: ClaudeStatusHookModel
+    cost: Option<ClaudeStatusHookCost> = .None
+    context_window: Option<ClaudeStatusHookContext> = .None
+    effort: Option<ClaudeStatusHookEffort> = .None
+}
+
+@derive(Copy)
+priv struct ClaudeStatusContext {
+    total_input_tokens: u64
+    context_window_size: u64
+}
+
+@derive(Copy)
+priv struct ClaudeStatusTranscriptUsage {
+    input_tokens: Option<u64> = .None
+    cache_creation_input_tokens: u64 = 0
+    cache_read_input_tokens: u64 = 0
+}
+
+priv struct ClaudeStatusContextRecord {
+    kind: str
+    usage: ClaudeStatusTranscriptUsage
+}
+
+priv struct ClaudeStatusCache {
+    date: str
+    last_output: str
+    last_update_time: u64
+    transcript_path: str
+    transcript_mtime: u64
+    is_updating: bool = false
+    pid: Option<u32> = .None
+}
+
+priv struct ClaudeStatusBlock {
+    start: i64
+    end: i64
+    first: i64
+    last: i64
+    entries: u64
+    usage: Group
+}
+
+@derive(Copy, Eq)
+priv enum ClaudeStatusBlockAnchor {
+    NoActiveBlock
+    From(i64)
+    NeedsMoreHistory
+    NeedsFullHistory
+}
+
+@derive(Copy, Eq)
+priv enum ClaudeStatusContextColour {
+    Green
+    Yellow
+    Red
+}
+
+priv const CLAUDE_STATUS_SESSION_MS: i64 = 18000000
+priv const CLAUDE_STATUS_DAY_MS: i64 = 86400000
+priv const CLAUDE_STATUS_DEFAULT_WINDOW: u64 = 200000
+priv const CLAUDE_STATUS_LOOKBACK_DAYS: [i64; 3] = [1, 7, 30]
+
+priv struct ClaudeStatusParseError { message: str }
+
+@derive(Copy)
+priv struct ClaudeStatusCursor {
+    src: [u8]
+    at: u64 = 0
+}
+
+priv struct ClaudeStatusNumberInfo {
+    desc: str
+    is_integer: bool
+    negative: bool
+    u: u64
+    i: i64
+    f: f64
+}
+
+priv fn claude_status_cursor_error(c: ClaudeStatusCursor, message: str) -> ClaudeStatusParseError {
+    let line: u64 = 1
+    let col: u64 = 0
+    let i: u64 = 0
+    while i < c.at && i < c.src.len() {
+        if c.src[i] == 10 { line += 1; col = 0 } else { col += 1 }
+        i += 1
+    }
+    ClaudeStatusParseError { message: "${message} at line $line column $col" }
+}
+
+priv fn ClaudeStatusCursor.err(c: ClaudeStatusCursor, message: str) -> ClaudeStatusParseError {
+    claude_status_cursor_error(c, message)
+}
+
+priv fn ClaudeStatusCursor.skip_ws(mut c: ClaudeStatusCursor) {
+    while c.at < c.src.len() {
+        let b = c.src[c.at]
+        if b == 32 || b == 9 || b == 10 || b == 13 { c.at += 1 } else { break }
+    }
+}
+
+priv fn claude_status_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn claude_status_hex_value(b: u8) -> Option<u32> {
+    if b >= 48 && b <= 57 { return .Some((b - 48).to_u32()) }
+    if b >= 65 && b <= 70 { return .Some((b - 55).to_u32()) }
+    if b >= 97 && b <= 102 { return .Some((b - 87).to_u32()) }
+    .None
+}
+
+priv fn claude_status_hex_lower(n: u64) -> str {
+    if n == 0 { return "0" }
+    let digits = "0123456789abcdef"
+    let buf: Vec<u8> = []
+    let value = n
+    while value > 0 {
+        buf.push(digits.byte(value % 16))
+        value = value / 16
+    }
+    let out = ""
+    let i = buf.len()
+    while i > 0 {
+        i -= 1
+        std.text.push_scalar(mut out, buf[i].to_u32())
+    }
+    out
+}
+
+priv fn claude_status_wiki_ws(code: u32) -> bool {
+    code == 9 || code == 10 || code == 11 || code == 12 || code == 13 || code == 32 ||
+        code == 0x85 || code == 0xa0 || code == 0x1680 ||
+        (code >= 0x2000 && code <= 0x200a) || code == 0x2028 || code == 0x2029 ||
+        code == 0x202f || code == 0x205f || code == 0x3000
+}
+
+priv fn claude_status_trim_unicode(text: str) -> str {
+    let start: u64 = 0
+    while start < text.len() {
+        let code = std.text.scalar_at(text, start)
+        if !claude_status_wiki_ws(code) { break }
+        start += std.text.scalar_len(text.byte(start))
+    }
+    let end = text.len()
+    while end > start {
+        let prev = end - 1
+        while prev > start && (text.byte(prev) & 0xc0) == 0x80 { prev -= 1 }
+        let code = std.text.scalar_at(text, prev)
+        if !claude_status_wiki_ws(code) { break }
+        end = prev
+    }
+    if start >= end { return "" }
+    text[start..end].clone()
+}
+
+priv fn claude_status_debug_str(text: str) -> str {
+    let out = ""
+    std.text.push_scalar(mut out, 34)
+    for ch in text.chars() {
+        let code = ch.to_u64()
+        if code == 34 { std.text.push_scalar(mut out, 92); std.text.push_scalar(mut out, 34) }
+        else if code == 92 { std.text.push_scalar(mut out, 92); std.text.push_scalar(mut out, 92) }
+        else if code == 10 { std.text.push_scalar(mut out, 92); std.text.push_scalar(mut out, 110) }
+        else if code == 13 { std.text.push_scalar(mut out, 92); std.text.push_scalar(mut out, 114) }
+        else if code == 9 { std.text.push_scalar(mut out, 92); std.text.push_scalar(mut out, 116) }
+        else if code == 0 { std.text.push_scalar(mut out, 92); std.text.push_scalar(mut out, 48) }
+        else if code < 32 || (code >= 127 && code <= 159) {
+            std.text.push_scalar(mut out, 92)
+            out.push("u{")
+            out.push(claude_status_hex_lower(code))
+            out.push("}")
+        } else { std.text.push_scalar(mut out, ch) }
+    }
+    std.text.push_scalar(mut out, 34)
+    out
+}
+
+priv fn claude_status_parse_f64_bytes(raw: [u8]) -> Option<f64> {
+    let parsed = try std.num.parse_f64_bytes(raw)
+    let .Ok(value) = parsed else { return .None }
+    if !std.f64.is_finite(value) { return .None }
+    .Some(value)
+}
+
+priv fn claude_status_parse_uint_raw(raw: [u8]) -> Option<u64> {
+    if raw.len() == 0 { return .None }
+    let n: u64 = 0
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b < 48 || b > 57 { return .None }
+        let d = (b - 48).to_u64()
+        if n > (std.u64.MAX - d) / 10 { return .None }
+        n = n * 10 + d
+    }
+    .Some(n)
+}
+
+priv fn claude_status_parse_signed_raw(raw: [u8]) -> Option<i64> {
+    if raw.len() == 0 { return .None }
+    let negative = raw[0] == 45
+    let body = if negative { raw[1..] } else { raw[0..] }
+    let .Some(mag) = claude_status_parse_uint_raw(body) else { return .None }
+    if negative {
+        let limit = std.i64.MAX.to_u64() + 1
+        if mag > limit { return .None }
+        if mag == limit { return .Some(std.i64.MIN) }
+        .Some(0 - mag.to_i64())
+    } else {
+        if mag > std.i64.MAX.to_u64() { return .None }
+        .Some(mag.to_i64())
+    }
+}
+
+priv fn claude_status_float_text(value: f64) -> str {
+    let text = std.text.show(value)
+    if (try text.find("e")) is .Ok(index) {
+        if index + 1 < text.len() && text.byte(index + 1) != 45 {
+            return "${text[0..index + 1]}+${text[index + 1..]}"
+        }
+    }
+    text
+}
+
+priv fn ClaudeStatusCursor.scan_literal(mut c: ClaudeStatusCursor, word: str) fails { ClaudeStatusParseError } {
+    let i: u64 = 0
+    while i < word.len() {
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        let b = c.src[c.at]
+        c.at += 1
+        if b != word.byte(i) { fail c.err("expected ident") }
+        i += 1
+    }
+}
+
+priv fn ClaudeStatusCursor.scan_number(mut c: ClaudeStatusCursor) -> (u64, u64) fails { ClaudeStatusParseError } {
+    let start = c.at
+    if c.at < c.src.len() && c.src[c.at] == 45 {
+        c.at += 1
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    }
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 48 {
+        c.at += 1
+        if c.at < c.src.len() && claude_status_is_digit(c.src[c.at]) {
+            c.at += 1
+            fail c.err("invalid number")
+        }
+    } else if claude_status_is_digit(b) {
+        c.at += 1
+        while c.at < c.src.len() && claude_status_is_digit(c.src[c.at]) { c.at += 1 }
+    } else {
+        c.at += 1
+        fail c.err("invalid number")
+    }
+    if c.at < c.src.len() && c.src[c.at] == 46 {
+        c.at += 1
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        if !claude_status_is_digit(c.src[c.at]) { c.at += 1; fail c.err("invalid number") }
+        while c.at < c.src.len() && claude_status_is_digit(c.src[c.at]) { c.at += 1 }
+    }
+    if c.at < c.src.len() && (c.src[c.at] == 101 || c.src[c.at] == 69) {
+        c.at += 1
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        let exp = c.src[c.at]
+        if exp == 43 || exp == 45 {
+            c.at += 1
+            if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        }
+        if !claude_status_is_digit(c.src[c.at]) { c.at += 1; fail c.err("invalid number") }
+        while c.at < c.src.len() && claude_status_is_digit(c.src[c.at]) { c.at += 1 }
+    }
+    (start, c.at)
+}
+
+priv fn ClaudeStatusCursor.read_hex4(mut c: ClaudeStatusCursor) -> (u32, bool) fails { ClaudeStatusParseError } {
+    if c.at + 4 > c.src.len() {
+        c.at = c.src.len()
+        fail c.err("EOF while parsing a string")
+    }
+    let code: u32 = 0
+    let bad = false
+    let i: u64 = 0
+    while i < 4 {
+        let b = c.src[c.at]
+        c.at += 1
+        if claude_status_hex_value(b) is .Some(d) { code = code * 16 + d } else { bad = true }
+        i += 1
+    }
+    (code, bad)
+}
+
+priv fn ClaudeStatusCursor.read_string(mut c: ClaudeStatusCursor) -> str fails { ClaudeStatusParseError } {
+    c.at += 1
+    let chunk_start = c.at
+    let out = ""
+    while true {
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a string") }
+        let b = c.src[c.at]
+        if b == 34 {
+            if c.at > chunk_start {
+                if (try std.text.push_utf8(mut out, c.src[chunk_start..c.at])).is_err() { fail c.err("invalid UTF-8") }
+            }
+            c.at += 1
+            return out
+        }
+        if b == 92 {
+            if c.at > chunk_start {
+                if (try std.text.push_utf8(mut out, c.src[chunk_start..c.at])).is_err() { fail c.err("invalid UTF-8") }
+            }
+            c.at += 1
+            if c.at >= c.src.len() { fail c.err("EOF while parsing a string") }
+            let esc = c.src[c.at]
+            c.at += 1
+            if esc == 34 { std.text.push_scalar(mut out, 34) }
+            else if esc == 47 { std.text.push_scalar(mut out, 47) }
+            else if esc == 92 { std.text.push_scalar(mut out, 92) }
+            else if esc == 98 { std.text.push_scalar(mut out, 8) }
+            else if esc == 102 { std.text.push_scalar(mut out, 12) }
+            else if esc == 110 { std.text.push_scalar(mut out, 10) }
+            else if esc == 114 { std.text.push_scalar(mut out, 13) }
+            else if esc == 116 { std.text.push_scalar(mut out, 9) }
+            else if esc == 117 {
+                let (code, bad) = c.read_hex4()?
+                if bad { fail c.err("invalid escape") }
+                if code >= 0xd800 && code <= 0xdbff {
+                    if c.at >= c.src.len() { fail c.err("EOF while parsing a string") }
+                    if c.src[c.at] != 92 { c.at += 1; fail c.err("unexpected end of hex escape") }
+                    if c.at + 1 >= c.src.len() {
+                        c.at = c.src.len()
+                        fail c.err("EOF while parsing a string")
+                    }
+                    if c.src[c.at + 1] != 117 { c.at += 1; fail c.err("unexpected end of hex escape") }
+                    c.at += 2
+                    let (low, bad_low) = c.read_hex4()?
+                    if bad_low { fail c.err("invalid escape") }
+                    if low < 0xdc00 || low > 0xdfff { fail c.err("lone leading surrogate in hex escape") }
+                    let pair = 0x10000 + (code - 0xd800) * 1024 + (low - 0xdc00)
+                    std.text.push_scalar(mut out, pair)
+                } else if code >= 0xdc00 && code <= 0xdfff {
+                    fail c.err("lone leading surrogate in hex escape")
+                } else {
+                    std.text.push_scalar(mut out, code)
+                }
+            } else {
+                fail c.err("invalid escape")
+            }
+            chunk_start = c.at
+        } else if b < 32 {
+            c.at += 1
+            fail c.err(r#"control character (\u0000-\u001F) found while parsing a string"#)
+        } else {
+            c.at += 1
+        }
+    }
+    out
+}
+
+priv fn ClaudeStatusCursor.skip_string(mut c: ClaudeStatusCursor) fails { ClaudeStatusParseError } {
+    c.at += 1
+    while true {
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a string") }
+        let b = c.src[c.at]
+        if b == 34 { c.at += 1; return }
+        if b == 92 {
+            c.at += 1
+            if c.at >= c.src.len() { fail c.err("EOF while parsing a string") }
+            let esc = c.src[c.at]
+            c.at += 1
+            if esc == 117 {
+                let (_, bad) = c.read_hex4()?
+                if bad { fail c.err("invalid escape") }
+            } else if !(esc == 34 || esc == 47 || esc == 92 || esc == 98 || esc == 102 || esc == 110 || esc == 114 || esc == 116) {
+                fail c.err("invalid escape")
+            }
+        } else if b < 32 {
+            c.at += 1
+            fail c.err(r#"control character (\u0000-\u001F) found while parsing a string"#)
+        } else {
+            c.at += 1
+        }
+    }
+}
+
+priv fn ClaudeStatusCursor.skip_value(mut c: ClaudeStatusCursor) fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 34 { c.skip_string()?; return }
+    if b == 123 { c.skip_object()?; return }
+    if b == 91 { c.skip_array()?; return }
+    if b == 116 { c.scan_literal("true")?; return }
+    if b == 102 { c.scan_literal("false")?; return }
+    if b == 110 { c.scan_literal("null")?; return }
+    if b == 45 || claude_status_is_digit(b) { let _ = c.scan_number()?; return }
+    c.at += 1
+    fail c.err("expected value")
+}
+
+priv fn ClaudeStatusCursor.skip_object(mut c: ClaudeStatusCursor) fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    if c.src[c.at] == 125 { c.at += 1; return }
+    while true {
+        if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+        if c.src[c.at] != 34 { c.at += 1; fail c.err("key must be a string") }
+        c.skip_string()?
+        c.expect_colon()?
+        c.skip_value()?
+        if c.field_separator()? { return }
+        c.skip_ws()
+    }
+}
+
+priv fn ClaudeStatusCursor.skip_array(mut c: ClaudeStatusCursor) fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; return }
+    while true {
+        c.skip_value()?
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+        let next = c.src[c.at]
+        if next == 44 {
+            c.at += 1
+            c.skip_ws()
+            if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+            continue
+        }
+        if next == 93 { c.at += 1; return }
+        c.at += 1
+        fail c.err("expected `,` or `]`")
+    }
+}
+
+priv fn ClaudeStatusCursor.expect_colon(mut c: ClaudeStatusCursor) fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    if c.src[c.at] == 58 { c.at += 1 } else { c.at += 1; fail c.err("expected `:`") }
+}
+
+priv fn ClaudeStatusCursor.field_separator(mut c: ClaudeStatusCursor) -> bool fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    let next = c.src[c.at]
+    if next == 44 {
+        c.at += 1
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        if c.src[c.at] == 125 { c.at += 1; fail c.err("trailing comma") }
+        return false
+    }
+    if next == 125 { c.at += 1; return true }
+    c.at += 1
+    fail c.err("expected `,` or `}`")
+}
+
+priv fn ClaudeStatusCursor.number_checked(mut c: ClaudeStatusCursor) -> ClaudeStatusNumberInfo fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let (start, end) = c.scan_number()?
+    let raw = c.src[start..end]
+    let has_float = raw.len() > 0 && (std.bytes.find_byte(raw, 0, raw.len(), 46) < raw.len() ||
+        std.bytes.find_byte(raw, 0, raw.len(), 101) < raw.len() ||
+        std.bytes.find_byte(raw, 0, raw.len(), 69) < raw.len())
+    let negative = raw.len() > 0 && raw[0] == 45
+    if !has_float && !negative {
+        if claude_status_parse_uint_raw(raw) is .Some(u) {
+            let .Some(f) = claude_status_parse_f64_bytes(raw) else { fail c.err("number out of range") }
+            return ClaudeStatusNumberInfo { desc: "integer `$u`", is_integer: true, negative: false, u, i: 0, f }
+        }
+    }
+    if !has_float && negative {
+        if claude_status_parse_signed_raw(raw) is .Some(i) {
+            let .Some(f) = claude_status_parse_f64_bytes(raw) else { fail c.err("number out of range") }
+            if i >= 0 {
+                return ClaudeStatusNumberInfo { desc: "integer `${std.text.show(i)}`", is_integer: true, negative: false, u: i.to_u64(), i, f }
+            }
+            return ClaudeStatusNumberInfo { desc: "integer `${std.text.show(i)}`", is_integer: true, negative: true, u: 0, i, f }
+        }
+    }
+    let .Some(f) = claude_status_parse_f64_bytes(raw) else { fail c.err("number out of range") }
+    ClaudeStatusNumberInfo { desc: "floating point `${claude_status_float_text(f)}`", is_integer: false, negative, u: 0, i: 0, f }
+}
+
+priv fn ClaudeStatusCursor.scalar_desc(mut c: ClaudeStatusCursor) -> str fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 123 { return "map" }
+    if b == 91 { return "sequence" }
+    if b == 34 {
+        let text = c.read_string()?
+        return "string ${claude_status_debug_str(text)}"
+    }
+    if b == 110 { c.scan_literal("null")?; return "null" }
+    if b == 116 { c.scan_literal("true")?; return "boolean `true`" }
+    if b == 102 { c.scan_literal("false")?; return "boolean `false`" }
+    if b == 45 || claude_status_is_digit(b) {
+        let info = c.number_checked()?
+        return info.desc
+    }
+    c.at += 1
+    fail c.err("expected value")
+}
+
+priv fn ClaudeStatusCursor.read_string_value(mut c: ClaudeStatusCursor) -> str fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 34 { return c.read_string()? }
+    let desc = c.scalar_desc()?
+    fail c.err("invalid type: $desc, expected a string")
+}
+
+priv fn ClaudeStatusCursor.read_opt_string(mut c: ClaudeStatusCursor) -> Option<str> fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 110 { c.scan_literal("null")?; return .None }
+    .Some(c.read_string_value()?)
+}
+
+priv fn ClaudeStatusCursor.read_u64_value(mut c: ClaudeStatusCursor) -> u64 fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 45 || claude_status_is_digit(b) {
+        let info = c.number_checked()?
+        if info.is_integer && !info.negative { return info.u }
+        if info.is_integer && info.negative { fail c.err("invalid value: ${info.desc}, expected u64") }
+        fail c.err("invalid type: ${info.desc}, expected u64")
+    }
+    let desc = c.scalar_desc()?
+    fail c.err("invalid type: $desc, expected u64")
+}
+
+priv fn ClaudeStatusCursor.read_opt_u64(mut c: ClaudeStatusCursor) -> Option<u64> fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 110 { c.scan_literal("null")?; return .None }
+    .Some(c.read_u64_value()?)
+}
+
+priv fn ClaudeStatusCursor.read_f64_value(mut c: ClaudeStatusCursor) -> f64 fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 45 || claude_status_is_digit(b) {
+        let info = c.number_checked()?
+        return info.f
+    }
+    let desc = c.scalar_desc()?
+    fail c.err("invalid type: $desc, expected f64")
+}
+
+priv fn ClaudeStatusCursor.read_bool_value(mut c: ClaudeStatusCursor) -> bool fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 116 { c.scan_literal("true")?; return true }
+    if b == 102 { c.scan_literal("false")?; return false }
+    let desc = c.scalar_desc()?
+    fail c.err("invalid type: $desc, expected a boolean")
+}
+
+priv fn claude_status_parse_model_value(mut c: ClaudeStatusCursor) -> ClaudeStatusHookModel fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 123 { return claude_status_parse_model_object(mut c)? }
+    if b == 91 { return claude_status_parse_model_array(mut c)? }
+    let desc = c.scalar_desc()?
+    fail c.err("invalid type: $desc, expected struct HookModel")
+}
+
+priv fn claude_status_parse_model_object(mut c: ClaudeStatusCursor) -> ClaudeStatusHookModel fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    let id: Option<str> = .None
+    let display_name: Option<str> = .None
+    let seen_id = false
+    let seen_display = false
+    if c.src[c.at] != 125 {
+        while true {
+            if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+            if c.src[c.at] != 34 { c.at += 1; fail c.err("key must be a string") }
+            let key = c.read_string()?
+            if key == "id" {
+                if seen_id { fail c.err("duplicate field `id`") }
+                seen_id = true
+                c.expect_colon()?
+                id = c.read_opt_string()?
+            } else if key == "display_name" {
+                if seen_display { fail c.err("duplicate field `display_name`") }
+                seen_display = true
+                c.expect_colon()?
+                display_name = .Some(c.read_string_value()?)
+            } else {
+                c.expect_colon()?
+                c.skip_value()?
+            }
+            if c.field_separator()? { break }
+        }
+    } else {
+        c.at += 1
+    }
+    if !seen_display { fail c.err("missing field `display_name`") }
+    let .Some(display_name) = display_name else { fail c.err("missing field `display_name`") }
+    ClaudeStatusHookModel { id, display_name }
+}
+
+priv fn claude_status_parse_model_array(mut c: ClaudeStatusCursor) -> ClaudeStatusHookModel fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 0, expected struct HookModel with 2 elements") }
+    let id = c.read_opt_string()?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 1, expected struct HookModel with 2 elements") }
+    if c.src[c.at] == 44 { c.at += 1 } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+    let display_name = c.read_string_value()?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1 }
+    else if c.src[c.at] == 44 {
+        c.at += 1
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+        c.skip_value()?
+        fail c.err("trailing characters")
+    } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    ClaudeStatusHookModel { id, display_name }
+}
+
+priv fn claude_status_parse_cost_value(mut c: ClaudeStatusCursor) -> ClaudeStatusHookCost fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 123 { return claude_status_parse_cost_object(mut c)? }
+    if b == 91 { return claude_status_parse_cost_array(mut c)? }
+    let desc = c.scalar_desc()?
+    fail c.err("invalid type: $desc, expected struct HookCost")
+}
+
+priv fn claude_status_parse_cost_object(mut c: ClaudeStatusCursor) -> ClaudeStatusHookCost fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    let total: Option<f64> = .None
+    let seen_total = false
+    if c.src[c.at] != 125 {
+        while true {
+            if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+            if c.src[c.at] != 34 { c.at += 1; fail c.err("key must be a string") }
+            let key = c.read_string()?
+            if key == "total_cost_usd" {
+                if seen_total { fail c.err("duplicate field `total_cost_usd`") }
+                seen_total = true
+                c.expect_colon()?
+                total = .Some(c.read_f64_value()?)
+            } else {
+                c.expect_colon()?
+                c.skip_value()?
+            }
+            if c.field_separator()? { break }
+        }
+    } else {
+        c.at += 1
+    }
+    if !seen_total { fail c.err("missing field `total_cost_usd`") }
+    let .Some(total_cost_usd) = total else { fail c.err("missing field `total_cost_usd`") }
+    ClaudeStatusHookCost { total_cost_usd }
+}
+
+priv fn claude_status_parse_cost_array(mut c: ClaudeStatusCursor) -> ClaudeStatusHookCost fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 0, expected struct HookCost with 1 element") }
+    let total_cost_usd = c.read_f64_value()?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1 }
+    else if c.src[c.at] == 44 {
+        c.at += 1
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+        c.skip_value()?
+        fail c.err("trailing characters")
+    } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    ClaudeStatusHookCost { total_cost_usd }
+}
+
+priv fn claude_status_parse_context_value(mut c: ClaudeStatusCursor) -> ClaudeStatusHookContext fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 123 { return claude_status_parse_context_object(mut c)? }
+    if b == 91 { return claude_status_parse_context_array(mut c)? }
+    let desc = c.scalar_desc()?
+    fail c.err("invalid type: $desc, expected struct HookContext")
+}
+
+priv fn claude_status_parse_context_object(mut c: ClaudeStatusCursor) -> ClaudeStatusHookContext fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    let input: Option<u64> = .None
+    let size: Option<u64> = .None
+    let seen_input = false
+    let seen_size = false
+    if c.src[c.at] != 125 {
+        while true {
+            if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+            if c.src[c.at] != 34 { c.at += 1; fail c.err("key must be a string") }
+            let key = c.read_string()?
+            if key == "total_input_tokens" {
+                if seen_input { fail c.err("duplicate field `total_input_tokens`") }
+                seen_input = true
+                c.expect_colon()?
+                input = .Some(c.read_u64_value()?)
+            } else if key == "context_window_size" {
+                if seen_size { fail c.err("duplicate field `context_window_size`") }
+                seen_size = true
+                c.expect_colon()?
+                size = .Some(c.read_u64_value()?)
+            } else {
+                c.expect_colon()?
+                c.skip_value()?
+            }
+            if c.field_separator()? { break }
+        }
+    } else {
+        c.at += 1
+    }
+    if !seen_input { fail c.err("missing field `total_input_tokens`") }
+    if !seen_size { fail c.err("missing field `context_window_size`") }
+    let .Some(total_input_tokens) = input else { fail c.err("missing field `total_input_tokens`") }
+    let .Some(context_window_size) = size else { fail c.err("missing field `context_window_size`") }
+    ClaudeStatusHookContext { total_input_tokens, context_window_size }
+}
+
+priv fn claude_status_parse_context_array(mut c: ClaudeStatusCursor) -> ClaudeStatusHookContext fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 0, expected struct HookContext with 2 elements") }
+    let total_input_tokens = c.read_u64_value()?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 1, expected struct HookContext with 2 elements") }
+    if c.src[c.at] == 44 { c.at += 1 } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+    let context_window_size = c.read_u64_value()?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1 }
+    else if c.src[c.at] == 44 {
+        c.at += 1
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+        c.skip_value()?
+        fail c.err("trailing characters")
+    } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    ClaudeStatusHookContext { total_input_tokens, context_window_size }
+}
+
+priv fn claude_status_parse_effort_value(mut c: ClaudeStatusCursor) -> ClaudeStatusHookEffort fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 123 { return claude_status_parse_effort_object(mut c)? }
+    if b == 91 { return claude_status_parse_effort_array(mut c)? }
+    let desc = c.scalar_desc()?
+    fail c.err("invalid type: $desc, expected struct HookEffort")
+}
+
+priv fn claude_status_parse_effort_object(mut c: ClaudeStatusCursor) -> ClaudeStatusHookEffort fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    let level: Option<str> = .None
+    let seen_level = false
+    if c.src[c.at] != 125 {
+        while true {
+            if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+            if c.src[c.at] != 34 { c.at += 1; fail c.err("key must be a string") }
+            let key = c.read_string()?
+            if key == "level" {
+                if seen_level { fail c.err("duplicate field `level`") }
+                seen_level = true
+                c.expect_colon()?
+                level = .Some(c.read_string_value()?)
+            } else {
+                c.expect_colon()?
+                c.skip_value()?
+            }
+            if c.field_separator()? { break }
+        }
+    } else {
+        c.at += 1
+    }
+    if !seen_level { fail c.err("missing field `level`") }
+    let .Some(level) = level else { fail c.err("missing field `level`") }
+    ClaudeStatusHookEffort { level }
+}
+
+priv fn claude_status_parse_effort_array(mut c: ClaudeStatusCursor) -> ClaudeStatusHookEffort fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 0, expected struct HookEffort with 1 element") }
+    let level = c.read_string_value()?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1 }
+    else if c.src[c.at] == 44 {
+        c.at += 1
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+        c.skip_value()?
+        fail c.err("trailing characters")
+    } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    ClaudeStatusHookEffort { level }
+}
+
+priv fn claude_status_parse_hook_value(mut c: ClaudeStatusCursor) -> ClaudeStatusHook fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let b = c.src[c.at]
+    if b == 123 { return claude_status_parse_hook_object(mut c)? }
+    if b == 91 { return claude_status_parse_hook_array(mut c)? }
+    let desc = c.scalar_desc()?
+    fail c.err("invalid type: $desc, expected struct StatuslineHook")
+}
+
+priv fn claude_status_parse_hook_object(mut c: ClaudeStatusCursor) -> ClaudeStatusHook fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    let session_id: Option<str> = .None
+    let transcript_path: Option<str> = .None
+    let model: Option<ClaudeStatusHookModel> = .None
+    let cost: Option<ClaudeStatusHookCost> = .None
+    let context_window: Option<ClaudeStatusHookContext> = .None
+    let effort: Option<ClaudeStatusHookEffort> = .None
+    let seen_session = false
+    let seen_transcript = false
+    let seen_model = false
+    let seen_cost = false
+    let seen_context = false
+    let seen_effort = false
+    if c.src[c.at] != 125 {
+        while true {
+            if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+            if c.src[c.at] != 34 { c.at += 1; fail c.err("key must be a string") }
+            let key = c.read_string()?
+            if key == "session_id" {
+                if seen_session { fail c.err("duplicate field `session_id`") }
+                seen_session = true
+                c.expect_colon()?
+                session_id = .Some(c.read_string_value()?)
+            } else if key == "transcript_path" {
+                if seen_transcript { fail c.err("duplicate field `transcript_path`") }
+                seen_transcript = true
+                c.expect_colon()?
+                transcript_path = .Some(c.read_string_value()?)
+            } else if key == "model" {
+                if seen_model { fail c.err("duplicate field `model`") }
+                seen_model = true
+                c.expect_colon()?
+                model = .Some(claude_status_parse_model_value(mut c)?)
+            } else if key == "cost" {
+                if seen_cost { fail c.err("duplicate field `cost`") }
+                seen_cost = true
+                c.expect_colon()?
+                c.skip_ws()
+                if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+                if c.src[c.at] == 110 { c.scan_literal("null")? }
+                else { cost = .Some(claude_status_parse_cost_value(mut c)?) }
+            } else if key == "context_window" {
+                if seen_context { fail c.err("duplicate field `context_window`") }
+                seen_context = true
+                c.expect_colon()?
+                c.skip_ws()
+                if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+                if c.src[c.at] == 110 { c.scan_literal("null")? }
+                else { context_window = .Some(claude_status_parse_context_value(mut c)?) }
+            } else if key == "effort" {
+                if seen_effort { fail c.err("duplicate field `effort`") }
+                seen_effort = true
+                c.expect_colon()?
+                c.skip_ws()
+                if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+                if c.src[c.at] == 110 { c.scan_literal("null")? }
+                else { effort = .Some(claude_status_parse_effort_value(mut c)?) }
+            } else {
+                c.expect_colon()?
+                c.skip_value()?
+            }
+            if c.field_separator()? { break }
+        }
+    } else {
+        c.at += 1
+    }
+    if !seen_session { fail c.err("missing field `session_id`") }
+    if !seen_transcript { fail c.err("missing field `transcript_path`") }
+    if !seen_model { fail c.err("missing field `model`") }
+    let .Some(session_id) = session_id else { fail c.err("missing field `session_id`") }
+    let .Some(transcript_path) = transcript_path else { fail c.err("missing field `transcript_path`") }
+    let .Some(model) = model else { fail c.err("missing field `model`") }
+    ClaudeStatusHook { session_id, transcript_path, model, cost, context_window, effort }
+}
+
+priv fn claude_status_parse_hook_array(mut c: ClaudeStatusCursor) -> ClaudeStatusHook fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 0, expected struct StatuslineHook with 6 elements") }
+    let session_id = c.read_string_value()?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 1, expected struct StatuslineHook with 6 elements") }
+    if c.src[c.at] == 44 { c.at += 1 } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+    let transcript_path = c.read_string_value()?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 2, expected struct StatuslineHook with 6 elements") }
+    if c.src[c.at] == 44 { c.at += 1 } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+    let model = claude_status_parse_model_value(mut c)?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 3, expected struct StatuslineHook with 6 elements") }
+    if c.src[c.at] == 44 { c.at += 1 } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+    let cost: Option<ClaudeStatusHookCost> = .None
+    if c.src[c.at] == 110 { c.scan_literal("null")? } else { cost = .Some(claude_status_parse_cost_value(mut c)?) }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 4, expected struct StatuslineHook with 6 elements") }
+    if c.src[c.at] == 44 { c.at += 1 } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+    let context_window: Option<ClaudeStatusHookContext> = .None
+    if c.src[c.at] == 110 { c.scan_literal("null")? } else { context_window = .Some(claude_status_parse_context_value(mut c)?) }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 5, expected struct StatuslineHook with 6 elements") }
+    if c.src[c.at] == 44 { c.at += 1 } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+    let effort: Option<ClaudeStatusHookEffort> = .None
+    if c.src[c.at] == 110 { c.scan_literal("null")? } else { effort = .Some(claude_status_parse_effort_value(mut c)?) }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1 }
+    else if c.src[c.at] == 44 {
+        c.at += 1
+        c.skip_ws()
+        if c.at < c.src.len() && c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+        c.skip_value()?
+        fail c.err("trailing characters")
+    } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    ClaudeStatusHook { session_id, transcript_path, model, cost, context_window, effort }
+}
+
+priv fn claude_status_parse_hook(src: [u8]) -> ClaudeStatusHook fails { ClaudeStatusParseError } {
+    claude_status_parse_hook_text(src)?
+}
+
+priv fn claude_status_parse_hook_text(src: [u8]) -> ClaudeStatusHook fails { ClaudeStatusParseError } {
+    let c = ClaudeStatusCursor { src, at: 0 }
+    let hook = claude_status_parse_hook_value(mut c)?
+    c.skip_ws()
+    if c.at < c.src.len() {
+        c.at += 1
+        fail c.err("trailing characters")
+    }
+    hook
+}
+
+priv fn claude_status_lenient_u64(raw: [u8]) -> u64 {
+    if raw.len() == 0 { return 0 }
+    let n: u64 = 0
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b < 48 || b > 57 { return 0 }
+        let d = (b - 48).to_u64()
+        if n > (std.u64.MAX - d) / 10 { return 0 }
+        n = n * 10 + d
+    }
+    n
+}
+
+priv fn claude_status_parse_transcript_usage_object(mut c: ClaudeStatusCursor) -> ClaudeStatusTranscriptUsage fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    let input: Option<u64> = .None
+    let cache_creation: u64 = 0
+    let cache_read: u64 = 0
+    let seen_input = false
+    let seen_creation = false
+    let seen_read = false
+    if c.src[c.at] != 125 {
+        while true {
+            if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+            if c.src[c.at] != 34 { c.at += 1; fail c.err("key must be a string") }
+            let key = c.read_string()?
+            if key == "input_tokens" {
+                if seen_input { fail c.err("duplicate field `input_tokens`") }
+                seen_input = true
+                c.expect_colon()?
+                input = c.read_opt_u64()?
+            } else if key == "cache_creation_input_tokens" {
+                if seen_creation { fail c.err("duplicate field `cache_creation_input_tokens`") }
+                seen_creation = true
+                c.expect_colon()?
+                c.skip_ws()
+                let start = c.at
+                c.skip_value()?
+                cache_creation = claude_status_lenient_u64(c.src[start..c.at])
+            } else if key == "cache_read_input_tokens" {
+                if seen_read { fail c.err("duplicate field `cache_read_input_tokens`") }
+                seen_read = true
+                c.expect_colon()?
+                c.skip_ws()
+                let start = c.at
+                c.skip_value()?
+                cache_read = claude_status_lenient_u64(c.src[start..c.at])
+            } else {
+                c.expect_colon()?
+                c.skip_value()?
+            }
+            if c.field_separator()? { break }
+        }
+    } else {
+        c.at += 1
+    }
+    ClaudeStatusTranscriptUsage {
+        input_tokens: input
+        cache_creation_input_tokens: cache_creation
+        cache_read_input_tokens: cache_read
+    }
+}
+
+priv fn claude_status_parse_transcript_usage_array(mut c: ClaudeStatusCursor) -> ClaudeStatusTranscriptUsage fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 0, expected struct TranscriptContextUsage with 3 elements") }
+    let input = c.read_opt_u64()?
+    let cache_creation: u64 = 0
+    let cache_read: u64 = 0
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 44 {
+        c.at += 1
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+        let start = c.at
+        c.skip_value()?
+        cache_creation = claude_status_lenient_u64(c.src[start..c.at])
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+        if c.src[c.at] == 44 {
+            c.at += 1
+            c.skip_ws()
+            if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+            if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+            let start2 = c.at
+            c.skip_value()?
+            cache_read = claude_status_lenient_u64(c.src[start2..c.at])
+            c.skip_ws()
+            if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+            if c.src[c.at] == 44 {
+                c.at += 1
+                c.skip_ws()
+                if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+                if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+                c.skip_value()?
+                fail c.err("trailing characters")
+            }
+            if c.src[c.at] != 93 { c.at += 1; fail c.err("expected `,` or `]`") }
+            c.at += 1
+        } else if c.src[c.at] == 93 {
+            c.at += 1
+        } else {
+            c.at += 1
+            fail c.err("expected `,` or `]`")
+        }
+    } else if c.src[c.at] == 93 {
+        c.at += 1
+    } else {
+        c.at += 1
+        fail c.err("expected `,` or `]`")
+    }
+    ClaudeStatusTranscriptUsage {
+        input_tokens: input
+        cache_creation_input_tokens: cache_creation
+        cache_read_input_tokens: cache_read
+    }
+}
+
+priv fn claude_status_parse_transcript_usage(mut c: ClaudeStatusCursor) -> ClaudeStatusTranscriptUsage fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 123 { return claude_status_parse_transcript_usage_object(mut c)? }
+    if c.src[c.at] == 91 { return claude_status_parse_transcript_usage_array(mut c)? }
+    fail c.err("invalid type: map, expected struct TranscriptContextUsage")
+}
+
+priv fn claude_status_parse_context_message_object(mut c: ClaudeStatusCursor) -> ClaudeStatusTranscriptUsage fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    let usage: Option<ClaudeStatusTranscriptUsage> = .None
+    let seen_usage = false
+    if c.src[c.at] != 125 {
+        while true {
+            if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+            if c.src[c.at] != 34 { c.at += 1; fail c.err("key must be a string") }
+            let key = c.read_string()?
+            if key == "usage" {
+                if seen_usage { fail c.err("duplicate field `usage`") }
+                seen_usage = true
+                c.expect_colon()?
+                usage = .Some(claude_status_parse_transcript_usage(mut c)?)
+            } else {
+                c.expect_colon()?
+                c.skip_value()?
+            }
+            if c.field_separator()? { break }
+        }
+    } else {
+        c.at += 1
+    }
+    if !seen_usage { fail c.err("missing field `usage`") }
+    let .Some(usage) = usage else { fail c.err("missing field `usage`") }
+    usage
+}
+
+priv fn claude_status_parse_context_message_array(mut c: ClaudeStatusCursor) -> ClaudeStatusTranscriptUsage fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 0, expected struct ContextMessage with 1 element") }
+    let usage = claude_status_parse_transcript_usage(mut c)?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1 }
+    else if c.src[c.at] == 44 {
+        c.at += 1
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+        c.skip_value()?
+        fail c.err("trailing characters")
+    } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    usage
+}
+
+priv fn claude_status_parse_context_message(mut c: ClaudeStatusCursor) -> ClaudeStatusTranscriptUsage fails { ClaudeStatusParseError } {
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 123 { return claude_status_parse_context_message_object(mut c)? }
+    if c.src[c.at] == 91 { return claude_status_parse_context_message_array(mut c)? }
+    fail c.err("invalid type: sequence, expected struct ContextMessage")
+}
+
+priv fn claude_status_decode_context_record_object(mut c: ClaudeStatusCursor) -> ClaudeStatusContextRecord fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    let kind: Option<str> = .None
+    let message: Option<ClaudeStatusTranscriptUsage> = .None
+    let seen_kind = false
+    let seen_message = false
+    if c.src[c.at] != 125 {
+        while true {
+            if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+            if c.src[c.at] != 34 { c.at += 1; fail c.err("key must be a string") }
+            let key = c.read_string()?
+            if key == "type" {
+                if seen_kind { fail c.err("duplicate field `type`") }
+                seen_kind = true
+                c.expect_colon()?
+                kind = .Some(c.read_string_value()?)
+            } else if key == "message" {
+                if seen_message { fail c.err("duplicate field `message`") }
+                seen_message = true
+                c.expect_colon()?
+                message = .Some(claude_status_parse_context_message(mut c)?)
+            } else {
+                c.expect_colon()?
+                c.skip_value()?
+            }
+            if c.field_separator()? { break }
+        }
+    } else {
+        c.at += 1
+    }
+    if !seen_kind { fail c.err("missing field `type`") }
+    if !seen_message { fail c.err("missing field `message`") }
+    let .Some(kind) = kind else { fail c.err("missing field `type`") }
+    let .Some(usage) = message else { fail c.err("missing field `message`") }
+    ClaudeStatusContextRecord { kind, usage }
+}
+
+priv fn claude_status_decode_context_record_array(mut c: ClaudeStatusCursor) -> ClaudeStatusContextRecord fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 0, expected struct ContextRecord with 2 elements") }
+    let kind = c.read_string_value()?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("invalid length 1, expected struct ContextRecord with 2 elements") }
+    if c.src[c.at] == 44 { c.at += 1 } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+    let usage = claude_status_parse_context_message(mut c)?
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    if c.src[c.at] == 93 { c.at += 1 }
+    else if c.src[c.at] == 44 {
+        c.at += 1
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+        if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+        c.skip_value()?
+        fail c.err("trailing characters")
+    } else { c.at += 1; fail c.err("expected `,` or `]`") }
+    ClaudeStatusContextRecord { kind, usage }
+}
+
+priv fn claude_status_decode_context_record(inner: [u8]) -> ClaudeStatusContextRecord fails { ClaudeStatusParseError } {
+    let c = ClaudeStatusCursor { src: inner, at: 0 }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    let record = if c.src[c.at] == 123 {
+        claude_status_decode_context_record_object(mut c)?
+    } else if c.src[c.at] == 91 {
+        claude_status_decode_context_record_array(mut c)?
+    } else {
+        fail c.err("invalid type: map, expected struct ContextRecord")
+    }
+    c.skip_ws()
+    if c.at < c.src.len() { fail c.err("trailing characters") }
+    record
+}
+
+priv fn claude_status_ascii_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 11 || b == 12 || b == 13
+}
+
+priv fn claude_status_parse_context_line(line: [u8]) -> Option<ClaudeStatusTranscriptUsage> {
+    if line.len() == 0 { return .None }
+    if std.bytes.find(line, 0, line.len(), "\"input_tokens\"") == line.len() &&
+        std.bytes.find_byte(line, 0, line.len(), 92) == line.len() { return .None }
+    let lo: u64 = 0
+    while lo < line.len() && claude_status_ascii_space(line[lo]) { lo += 1 }
+    let hi = line.len()
+    while hi > lo && claude_status_ascii_space(line[hi - 1]) { hi -= 1 }
+    if lo >= hi { return .None }
+    let start = std.bytes.find_byte2(line, lo, hi, 123, 91)
+    if start == hi { return .None }
+    let pos = hi
+    let end: u64 = 0
+    while pos > start {
+        pos -= 1
+        if line[pos] == 125 || line[pos] == 93 {
+            end = pos + 1
+            break
+        }
+    }
+    if end <= start { return .None }
+    if start > lo {
+        let prefix = try { std.bytes.to_str(line[lo..start])? } catch { std.Malformed { .. } => return .None }
+        if !claude_status_trim_unicode(prefix).is_empty() { return .None }
+    }
+    if end < hi {
+        let suffix = try { std.bytes.to_str(line[end..hi])? } catch { std.Malformed { .. } => return .None }
+        if !claude_status_trim_unicode(suffix).is_empty() { return .None }
+    }
+    let decoded = try { claude_status_decode_context_record(line[start..end])? } catch { ClaudeStatusParseError { .. } => return .None }
+    if decoded.kind == "assistant" && decoded.usage.input_tokens is .Some(_) {
+        return .Some(decoded.usage)
+    }
+    .None
+}
+
+priv fn claude_status_read_last_context_usage(path: str) -> Option<ClaudeStatusTranscriptUsage> needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = try { std.sys.Fs.stat_fd(fd)? } catch { std.sys.IoError { .. } => return .None }
+    let size = st.len
+    let chunk_size: u64 = 8192
+    let line_end = size
+    let offset = size
+    while offset > 0 {
+        let chunk_end = offset
+        let chunk_start = if chunk_end > chunk_size { chunk_end - chunk_size } else { 0 }
+        let chunk_len = chunk_end - chunk_start
+        let chunk_result = try { std.sys.Fs.read_exact_at(fd, chunk_start, chunk_len)? } catch { std.sys.IoError { .. } => return .None }
+        let bytes = chunk_result.view_of()
+        let pos = chunk_len
+        while pos > 0 {
+            pos -= 1
+            if bytes[pos] == 10 {
+                let start_abs = chunk_start + pos + 1
+                if start_abs != line_end {
+                    if line_end <= chunk_end {
+                        let raw = bytes[(start_abs - chunk_start)..(line_end - chunk_start)]
+                        if claude_status_parse_context_line(raw) is .Some(usage) { return .Some(usage) }
+                    } else {
+                        let span = try { std.sys.Fs.read_exact_at(fd, start_abs, line_end - start_abs)? } catch { std.sys.IoError { .. } => return .None }
+                        let raw = span.view_of()
+                        if claude_status_parse_context_line(raw) is .Some(usage) { return .Some(usage) }
+                    }
+                    line_end = start_abs
+                }
+            }
+        }
+        offset = chunk_start
+        if chunk_start == 0 {
+            if line_end > 0 {
+                if line_end <= chunk_end {
+                    let raw = bytes[0..line_end]
+                    if claude_status_parse_context_line(raw) is .Some(usage) { return .Some(usage) }
+                } else {
+                    let span = try { std.sys.Fs.read_exact_at(fd, 0, line_end)? } catch { std.sys.IoError { .. } => return .None }
+                    let raw = span.view_of()
+                    if claude_status_parse_context_line(raw) is .Some(usage) { return .Some(usage) }
+                }
+            }
+            line_end = 0
+        }
+    }
+    .None
+}
+
+priv fn claude_status_context_limit(model_id: Option<str>, overrides: [PriceOverride]) -> u64 needs { Prices } {
+    let .Some(model) = model_id else { return CLAUDE_STATUS_DEFAULT_WINDOW }
+    if model.is_empty() { return CLAUDE_STATUS_DEFAULT_WINDOW }
+    let normalized = model.replace(".", "-")
+    let override_limit: Option<u64> = .None
+    for change in overrides {
+        if change.max_input_tokens is .Some(limit) &&
+            (change.model == model || change.model.replace(".", "-") == normalized) {
+            override_limit = .Some(limit)
+        }
+    }
+    if override_limit is .Some(limit) { return limit }
+    if Prices.lookup(model) is .Some(rate) {
+        if rate.max_input > 0 { return rate.max_input }
+    }
+    for name in [
+        "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8",
+        "claude-sonnet-4-6", "claude-4-6-sonnet", "claude-fable-5",
+        "claude-opus-5", "claude-haiku-5-5"
+    ] {
+        if normalized == name.replace(".", "-") { return 1000000 }
+    }
+    if normalized == "grok-4-3" { return 1000000 }
+    CLAUDE_STATUS_DEFAULT_WINDOW
+}
+
+priv fn claude_status_context_from_transcript(path: str, model_id: Option<str>, overrides: [PriceOverride]) -> Option<ClaudeStatusContext> needs { std.sys.Fs, Prices } {
+    let .Some(usage) = claude_status_read_last_context_usage(path) else { return .None }
+    let .Some(input) = usage.input_tokens else { return .None }
+    if input > std.u64.MAX - usage.cache_creation_input_tokens { return .None }
+    let sum = input + usage.cache_creation_input_tokens
+    if sum > std.u64.MAX - usage.cache_read_input_tokens { return .None }
+    let total = sum + usage.cache_read_input_tokens
+    let window = claude_status_context_limit(model_id, overrides)
+    .Some(ClaudeStatusContext { total_input_tokens: total, context_window_size: window })
+}
+
+priv fn claude_status_format_number(value: u64) -> str {
+    let digits = std.text.show(value)
+    if digits.len() <= 3 { return digits }
+    let out = ""
+    let i: u64 = 0
+    while i < digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1].clone())
+        i += 1
+    }
+    out
+}
+
+priv fn claude_status_currency(value: f64) -> str {
+    let out = "$"
+    out.push(std.text.fmt_f64_fixed_ties_even(value, 2))
+    out
+}
+
+priv fn claude_status_percentage(input_tokens: u64, context_limit: u64) -> u64 {
+    if context_limit == 0 { return 0 }
+    std.f64.round((input_tokens.to_f64() / context_limit.to_f64()) * 100.0).to_u64()
+}
+
+priv fn claude_status_context_colour(percentage: u64, low: u64, medium: u64) -> ClaudeStatusContextColour {
+    if percentage < low { return .Green }
+    if percentage < medium { return .Yellow }
+    .Red
+}
+
+priv fn claude_status_colourise(value: str, colour: ClaudeStatusContextColour, enabled: bool) -> str {
+    if !enabled { return value.clone() }
+    let code = match colour {
+        .Green => "32"
+        .Yellow => "33"
+        .Red => "31"
+    }
+    "\x1b[${code}m$value\x1b[0m"
+}
+
+priv fn claude_status_use_colour(cmd: Invocation) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if cmd.colour == .Never { return false }
+    if std.sys.Env.var("NO_COLOR") is .Some(_) { return false }
+    if cmd.colour == .Always { return true }
+    if std.sys.Env.var("FORCE_COLOR") is .Some(_) { return true }
+    std.sys.Stdio.is_tty(1)
+}
+
+priv fn claude_status_format_context(input_tokens: u64, context_limit: u64, cmd: Invocation, colour_on: bool) -> str {
+    let percentage = claude_status_percentage(input_tokens, context_limit)
+    let colour = claude_status_context_colour(percentage, cmd.context_low, cmd.context_medium)
+    let label = claude_status_colourise("${percentage}%", colour, colour_on)
+    "${claude_status_format_number(input_tokens)} (${label})"
+}
+
+priv fn claude_status_remaining_time(minutes: i64) -> str {
+    let hours = minutes / 60
+    let mins = minutes % 60
+    if hours > 0 { return "${hours}h ${mins}m left" }
+    "${mins}m left"
+}
+
+priv fn claude_status_resolve_model_label(aliases: [LabelAlias], display_name: str) -> str {
+    let label: Option<str> = .None
+    for alias in aliases {
+        if alias.model == display_name {
+            label = .Some(alias.label.clone())
+        }
+    }
+    if label is .Some(value) { return value }
+    display_name.clone()
+}
+
+priv fn claude_status_format_model_segment(label: str, effort_level: str) -> str {
+    if effort_level.is_empty() { return label.clone() }
+    "${label} (${effort_level})"
+}
+
+priv fn claude_status_floor_hour(ms: i64) -> i64 {
+    let h: i64 = 3600000
+    let q = ms / h
+    if ms % h < 0 { (q - 1) * h } else { q * h }
+}
+
+priv fn claude_status_block_end(start: i64, duration: i64) -> i64 {
+    if start > std.i64.MAX - duration { return start }
+    start + duration
+}
+
+priv fn claude_status_block_active(block: ClaudeStatusBlock, now: i64, duration: i64) -> bool {
+    if block.entries == 0 { return false }
+    now.saturating_sub(block.last) < duration && now < block.end
+}
+
+priv fn claude_status_find_active_block_entries(move entries: Vec<Usage>, now: i64, opt: Options) -> Option<ClaudeStatusBlock> needs { Prices } {
+    if entries.len() == 0 { return .None }
+    entries.sort_by { a, b => std.Ord.cmp(a.when_ms, b.when_ms) }
+    let started = false
+    let current = ClaudeStatusBlock { start: 0, end: 0, first: 0, last: 0, entries: 0, usage: Group { label: "" } }
+    for e in move entries {
+        if started {
+            let since_start = e.when_ms - current.start
+            let fresh = e.when_ms - current.last > CLAUDE_STATUS_SESSION_MS
+            if since_start > CLAUDE_STATUS_SESSION_MS || fresh {
+                if claude_status_block_active(current, now, CLAUDE_STATUS_SESSION_MS) {
+                    return .Some(current)
+                }
+                let start = claude_status_floor_hour(e.when_ms)
+                current = ClaudeStatusBlock {
+                    start: start
+                    end: claude_status_block_end(start, CLAUDE_STATUS_SESSION_MS)
+                    first: e.when_ms
+                    last: e.when_ms
+                    entries: 0
+                    usage: Group { label: "" }
+                }
+            }
+        } else {
+            started = true
+            let start = claude_status_floor_hour(e.when_ms)
+            current = ClaudeStatusBlock {
+                start: start
+                end: claude_status_block_end(start, CLAUDE_STATUS_SESSION_MS)
+                first: e.when_ms
+                last: e.when_ms
+                entries: 0
+                usage: Group { label: "" }
+            }
+        }
+        if current.entries == 0 { current.first = e.when_ms }
+        current.last = e.when_ms
+        current.entries += 1
+        current.usage.add(.Claude, e, opt)
+    }
+    if started && claude_status_block_active(current, now, CLAUDE_STATUS_SESSION_MS) {
+        return .Some(current)
+    }
+    .None
+}
+
+priv fn claude_status_active_block_from_sessions(move sessions: Vec<Session>, now: i64, opt: Options) -> Option<ClaudeStatusBlock> needs { Prices } {
+    let entries: Vec<Usage> = []
+    for s in move sessions {
+        entries.append_move(s.entries)
+    }
+    claude_status_find_active_block_entries(move entries, now, opt)
+}
+
+priv fn claude_status_collect_window(move sessions: Vec<Session>, since: i64, until: i64) -> Vec<Usage> {
+    let entries: Vec<Usage> = []
+    for s in move sessions {
+        for e in s.entries {
+            if e.when_ms >= since && e.when_ms < until {
+                entries.push(e.clone())
+            }
+        }
+    }
+    entries
+}
+
+priv fn claude_status_block_anchor(timestamps: [i64], now: i64, session_ms: i64) -> ClaudeStatusBlockAnchor {
+    if timestamps.len() == 0 { return .NoActiveBlock }
+    let last = timestamps[timestamps.len() - 1]
+    if last > now { return .NeedsFullHistory }
+    if now - last >= session_ms { return .NoActiveBlock }
+    let i = timestamps.len() - 1
+    while i > 0 {
+        i -= 1
+        if timestamps[i + 1] - timestamps[i] > session_ms {
+            return .From(timestamps[i + 1])
+        }
+    }
+    .NeedsMoreHistory
+}
+
+priv fn claude_status_history(cmd: Invocation, opt: Options) -> Option<Vec<Session>>
+    needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, Diagnostics } {
+    let .Ok(paths) = try source_roots(.Claude, cmd) else { return .None }
+    if paths.is_empty() { return .None }
+    let input = Input { agent: .Claude, paths, cmd: Invocation { opt, ..cmd.clone() } }
+    let sessions: Option<Vec<Session>> = try load_projects(input)
+    sessions
+}
+
+priv fn claude_status_history_options(cmd: Invocation, since: i64, until: i64) -> Options {
+    let opt = cmd.opt
+    opt.agent = .Claude
+    opt.report = .Daily
+    opt.since = since
+    opt.until = until
+    opt
+}
+
+priv fn claude_status_today_bounds(zone: Zone, now: i64) -> (i64, i64) {
+    let day = Zone.day(zone, now)
+    let start = Zone.midnight(zone, day)
+    let end = Zone.midnight(zone, day + 1)
+    (start, end)
+}
+
+priv fn claude_status_block_since(zone: Zone, now: i64, lookback_days: i64) -> i64 {
+    let lookback = CLAUDE_STATUS_SESSION_MS + lookback_days * CLAUDE_STATUS_DAY_MS
+    let day = Zone.day(zone, now - lookback)
+    Zone.midnight(zone, day)
+}
+
+priv fn claude_status_entry_cost(e: Usage, opt: Options) -> f64 needs { Prices } {
+    if e.model.is_empty() { return cost_of(e, opt.mode, .None) }
+    let key = if e.pricing_model.is_empty() { e.model } else { e.pricing_model }
+    let rate = lookup_usage(.Claude, e, key)
+    usage_price(e, opt.mode, rate)
+}
+
+priv fn claude_status_sum_costs(mut costs: Vec<f64>) -> f64 {
+    costs.sort_by { a, b =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let total = 0.0
+    for cost in costs { total += cost }
+    total
+}
+
+priv fn claude_status_session_cost(session_id: str, sessions: [Session], opt: Options) -> f64 needs { Prices } {
+    let costs: Vec<f64> = []
+    for s in sessions {
+        for e in s.entries {
+            if s.id == session_id || (!e.native_session.is_empty() && e.native_session == session_id) {
+                costs.push(claude_status_entry_cost(e, opt))
+            }
+        }
+    }
+    claude_status_sum_costs(mut costs)
+}
+
+priv fn claude_status_cost_between(sessions: [Session], since: i64, until: i64, opt: Options) -> f64 needs { Prices } {
+    let costs: Vec<f64> = []
+    for s in sessions {
+        for e in s.entries {
+            if e.when_ms >= since && e.when_ms < until {
+                costs.push(claude_status_entry_cost(e, opt))
+            }
+        }
+    }
+    claude_status_sum_costs(mut costs)
+}
+
+priv fn claude_status_load_today_cost(cmd: Invocation, zone: Zone) -> f64
+    needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks, SQLite, Prices, Diagnostics } {
+    let (since, until) = claude_status_today_bounds(zone, cmd.opt.now)
+    let opt = claude_status_history_options(cmd, since, until)
+    let loaded = claude_status_history(cmd, opt)
+    if loaded is .Some(sessions) {
+        return claude_status_cost_between(sessions, since, until, opt)
+    }
+    0.0
+}
+
+priv fn claude_status_load_active_block(cmd: Invocation, zone: Zone, now: i64) -> Option<ClaudeStatusBlock>
+    needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks, SQLite, Prices, Diagnostics } {
+    for days in CLAUDE_STATUS_LOOKBACK_DAYS {
+        let since = claude_status_block_since(zone, now, days)
+        let opt = claude_status_history_options(cmd, since, std.i64.MAX)
+        let loaded = claude_status_history(cmd, opt)
+        let .Some(sessions) = loaded else { return .None }
+        let entries = claude_status_collect_window(move sessions, since, std.i64.MAX)
+        entries.sort_by { a, b => std.Ord.cmp(a.when_ms, b.when_ms) }
+        let timestamps: Vec<i64> = []
+        for e in entries { timestamps.push(e.when_ms) }
+        match claude_status_block_anchor(timestamps, now, CLAUDE_STATUS_SESSION_MS) {
+            .NoActiveBlock => return .None
+            .From(start) => {
+                let filtered: Vec<Usage> = []
+                for e in move entries {
+                    if e.when_ms >= start { filtered.push(e) }
+                }
+                return claude_status_find_active_block_entries(move filtered, now, opt)
+            }
+            .NeedsMoreHistory => {}
+            .NeedsFullHistory => break
+        }
+    }
+    let opt = claude_status_history_options(cmd, 0, std.i64.MAX)
+    let loaded = claude_status_history(cmd, opt)
+    let .Some(sessions) = loaded else { return .None }
+    claude_status_active_block_from_sessions(move sessions, now, opt)
+}
+
+priv fn claude_status_burn(block: ClaudeStatusBlock, cmd: Invocation) -> str {
+    if block.entries == 0 { return "" }
+    let duration_minutes = (block.last - block.first).to_f64() / 60000.0
+    if duration_minutes <= 0.0 { return "" }
+    let non_cache = block.usage.tokens.input.saturating_add(block.usage.tokens.output).to_f64()
+    let indicator = non_cache / duration_minutes
+    let cost_per_hour = block.usage.cost / duration_minutes * 60.0
+    let emoji = "🟢"
+    let status_text = "Normal"
+    if indicator >= 2000.0 && indicator < 5000.0 {
+        emoji = "⚠️"
+        status_text = "Moderate"
+    } else if indicator >= 5000.0 {
+        emoji = "🚨"
+        status_text = "High"
+    }
+    let segments: Vec<str> = []
+    segments.push("${claude_status_currency(cost_per_hour)}/hr")
+    if cmd.visual_burn_rate == "emoji" || cmd.visual_burn_rate == "emoji-text" {
+        segments.push(emoji.clone())
+    }
+    if cmd.visual_burn_rate == "text" || cmd.visual_burn_rate == "emoji-text" {
+        segments.push("(${status_text})")
+    }
+    " | 🔥 ${std.text.join(segments, " ")}"
+}
+
+priv fn claude_status_cache_date(millis: u64) -> str {
+    let clamped = if millis > std.i64.MAX.to_u64() { std.i64.MAX } else { millis.to_i64() }
+    let full = std.time.format_rfc3339(std.time.Timestamp { ns: clamped * 1000000 })
+    if full.len() == 24 { return full }
+    let prefix = full[0..19]
+    let digits = std.text.show(1000 + clamped % 1000)
+    "$prefix.${digits[1..]}Z"
+}
+
+priv fn claude_status_u64_time(ms: i64) -> u64 {
+    if ms < 0 { 0 } else { ms.to_u64() }
+}
+
+priv fn claude_status_now_ms() -> u64 needs { std.sys.Clock } {
+    claude_status_u64_time(std.sys.Clock.wall().ns / 1000000)
+}
+
+priv fn claude_status_cache_path(session_id: str) -> str needs { std.sys.Env } {
+    let dir = local_join(std.sys.temp_dir(), "ccusage-semaphore")
+    local_join(dir, "$session_id.lock")
+}
+
+priv fn claude_status_parent(path: str) -> Option<str> {
+    let idx = std.bytes.rfind_byte(path, 47)
+    let .Some(i) = idx else { return .None }
+    if i == 0 { return .Some("/") }
+    .Some(path[0..i].clone())
+}
+
+priv fn claude_status_decode_cache_array(mut c: ClaudeStatusCursor) -> ClaudeStatusCache fails { ClaudeStatusParseError } {
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+    let date: Option<str> = .None
+    let last_output: Option<str> = .None
+    let last_update_time: Option<u64> = .None
+    let transcript_path: Option<str> = .None
+    let transcript_mtime: Option<u64> = .None
+    let is_updating = false
+    let pid: Option<u32> = .None
+    let i: u64 = 0
+    while i < 7 {
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+        if c.src[c.at] == 93 { c.at += 1; fail c.err("cache tuple is too short") }
+        if i == 0 { date = .Some(c.read_string_value()?) }
+        else if i == 1 { last_output = .Some(c.read_string_value()?) }
+        else if i == 2 { last_update_time = .Some(c.read_u64_value()?) }
+        else if i == 3 { transcript_path = .Some(c.read_string_value()?) }
+        else if i == 4 { transcript_mtime = .Some(c.read_u64_value()?) }
+        else if i == 5 { is_updating = c.read_bool_value()? }
+        else {
+            c.skip_ws()
+            if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+            if c.src[c.at] == 110 { c.scan_literal("null")? }
+            else {
+                let raw = c.read_u64_value()?
+                if raw > 4294967295 { fail c.err("pid out of range") }
+                pid = .Some(raw.to_u32())
+            }
+        }
+        c.skip_ws()
+        if c.at >= c.src.len() { fail c.err("EOF while parsing a list") }
+        if i < 6 {
+            if c.src[c.at] == 44 {
+                c.at += 1
+                c.skip_ws()
+                if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+                if c.src[c.at] == 93 { c.at += 1; fail c.err("cache tuple is missing elements") }
+            } else if c.src[c.at] == 93 {
+                c.at += 1
+                fail c.err("cache tuple is too short")
+            } else { c.at += 1; fail c.err("expected `,` or `]`") }
+        } else {
+            if c.src[c.at] == 93 { c.at += 1 }
+            else if c.src[c.at] == 44 {
+                c.at += 1
+                c.skip_ws()
+                if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+                if c.src[c.at] == 93 { c.at += 1; fail c.err("trailing comma") }
+                c.skip_value()?
+                fail c.err("trailing characters")
+            } else { c.at += 1; fail c.err("expected `,` or `]`") }
+        }
+        i += 1
+    }
+    let .Some(date) = date else { fail c.err("missing field `date`") }
+    let .Some(last_output) = last_output else { fail c.err("missing field `lastOutput`") }
+    let .Some(last_update_time) = last_update_time else { fail c.err("missing field `lastUpdateTime`") }
+    let .Some(transcript_path) = transcript_path else { fail c.err("missing field `transcriptPath`") }
+    let .Some(transcript_mtime) = transcript_mtime else { fail c.err("missing field `transcriptMtime`") }
+    c.skip_ws()
+    if c.at < c.src.len() { fail c.err("trailing characters") }
+    ClaudeStatusCache { date, last_output, last_update_time, transcript_path, transcript_mtime, is_updating, pid }
+}
+
+priv fn claude_status_decode_cache(text: [u8]) -> ClaudeStatusCache fails { ClaudeStatusParseError } {
+    let c = ClaudeStatusCursor { src: text, at: 0 }
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+    if c.src[c.at] == 91 { return claude_status_decode_cache_array(mut c)? }
+    if c.src[c.at] != 123 { fail c.err("invalid type: sequence, expected struct StatuslineCache") }
+    c.at += 1
+    c.skip_ws()
+    if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+    let date: Option<str> = .None
+    let last_output: Option<str> = .None
+    let last_update_time: Option<u64> = .None
+    let transcript_path: Option<str> = .None
+    let transcript_mtime: Option<u64> = .None
+    let is_updating = false
+    let pid: Option<u32> = .None
+    let seen_date = false
+    let seen_output = false
+    let seen_update = false
+    let seen_path = false
+    let seen_mtime = false
+    let seen_updating = false
+    let seen_pid = false
+    if c.src[c.at] != 125 {
+        while true {
+            if c.at >= c.src.len() { fail c.err("EOF while parsing an object") }
+            if c.src[c.at] != 34 { c.at += 1; fail c.err("key must be a string") }
+            let key = c.read_string()?
+            if key == "date" {
+                if seen_date { fail c.err("duplicate field `date`") }
+                seen_date = true
+                c.expect_colon()?
+                date = .Some(c.read_string_value()?)
+            } else if key == "lastOutput" {
+                if seen_output { fail c.err("duplicate field `lastOutput`") }
+                seen_output = true
+                c.expect_colon()?
+                last_output = .Some(c.read_string_value()?)
+            } else if key == "lastUpdateTime" {
+                if seen_update { fail c.err("duplicate field `lastUpdateTime`") }
+                seen_update = true
+                c.expect_colon()?
+                last_update_time = .Some(c.read_u64_value()?)
+            } else if key == "transcriptPath" {
+                if seen_path { fail c.err("duplicate field `transcriptPath`") }
+                seen_path = true
+                c.expect_colon()?
+                transcript_path = .Some(c.read_string_value()?)
+            } else if key == "transcriptMtime" {
+                if seen_mtime { fail c.err("duplicate field `transcriptMtime`") }
+                seen_mtime = true
+                c.expect_colon()?
+                transcript_mtime = .Some(c.read_u64_value()?)
+            } else if key == "isUpdating" {
+                if seen_updating { fail c.err("duplicate field `isUpdating`") }
+                seen_updating = true
+                c.expect_colon()?
+                is_updating = c.read_bool_value()?
+            } else if key == "pid" {
+                if seen_pid { fail c.err("duplicate field `pid`") }
+                seen_pid = true
+                c.expect_colon()?
+                c.skip_ws()
+                if c.at >= c.src.len() { fail c.err("EOF while parsing a value") }
+                if c.src[c.at] == 110 { c.scan_literal("null")? }
+                else {
+                    let raw = c.read_u64_value()?
+                    if raw > 4294967295 { fail c.err("pid out of range") }
+                    pid = .Some(raw.to_u32())
+                }
+            } else {
+                c.expect_colon()?
+                c.skip_value()?
+            }
+            if c.field_separator()? { break }
+        }
+    } else {
+        c.at += 1
+    }
+    if !seen_date { fail c.err("missing field `date`") }
+    if !seen_output { fail c.err("missing field `lastOutput`") }
+    if !seen_update { fail c.err("missing field `lastUpdateTime`") }
+    if !seen_path { fail c.err("missing field `transcriptPath`") }
+    if !seen_mtime { fail c.err("missing field `transcriptMtime`") }
+    let .Some(date) = date else { fail c.err("missing field `date`") }
+    let .Some(last_output) = last_output else { fail c.err("missing field `lastOutput`") }
+    let .Some(last_update_time) = last_update_time else { fail c.err("missing field `lastUpdateTime`") }
+    let .Some(transcript_path) = transcript_path else { fail c.err("missing field `transcriptPath`") }
+    let .Some(transcript_mtime) = transcript_mtime else { fail c.err("missing field `transcriptMtime`") }
+    c.skip_ws()
+    if c.at < c.src.len() { fail c.err("trailing characters") }
+    ClaudeStatusCache { date, last_output, last_update_time, transcript_path, transcript_mtime, is_updating, pid }
+}
+
+priv fn claude_status_read_cache(path: str) -> Option<ClaudeStatusCache> needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    let decoded = try { claude_status_decode_cache(bytes.view_of())? } catch { ClaudeStatusParseError { .. } => return .None }
+    .Some(decoded)
+}
+
+priv fn claude_status_write_cache(path: str, cache: ClaudeStatusCache) needs { std.sys.Fs } {
+    if claude_status_parent(path) is .Some(parent) {
+        let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("date", cache.date)
+    w.field_str("lastOutput", cache.last_output)
+    w.field_u64("lastUpdateTime", cache.last_update_time)
+    w.field_str("transcriptPath", cache.transcript_path)
+    w.field_u64("transcriptMtime", cache.transcript_mtime)
+    w.field_bool("isUpdating", cache.is_updating)
+    if cache.pid is .Some(pid) {
+        w.field_u64("pid", pid.to_u64())
+    } else {
+        w.field_null("pid")
+    }
+    w.end_object()
+    let bytes = w.finish_bytes()
+    let text = try { bytes.to_str()? } catch { std.Malformed { .. } => return }
+    let _ = try { std.sys.write_text(path, text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn claude_status_transcript_mtime(path: str) -> u64 needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return 0 }
+    if st.modified.ns < 0 { return 0 }
+    (st.modified.ns / 1000000).to_u64()
+}
+
+priv fn claude_status_process_alive(pid: u32) -> bool needs { std.sys.Process } {
+    if pid == 0 || pid > 2147483647 { return false }
+    let killed = try std.sys.Process.kill(pid.to_u64(), 0)
+    match killed {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+}
+
+priv fn claude_status_cache_pid_alive(cache: ClaudeStatusCache) -> bool needs { std.sys.Process } {
+    if !cache.is_updating { return false }
+    let .Some(pid) = cache.pid else { return false }
+    claude_status_process_alive(pid)
+}
+
+priv fn claude_status_cached_output(cache: ClaudeStatusCache, current_mtime: u64, now: u64, refresh_interval: u64, pid_alive: bool) -> Option<str> {
+    if cache.last_output.is_empty() { return .None }
+    let expired = now.saturating_sub(cache.last_update_time) >= refresh_interval.saturating_mul(1000)
+    let modified = cache.transcript_mtime != current_mtime
+    if expired || modified {
+        if cache.is_updating && pid_alive { return .Some(cache.last_output.clone()) }
+        return .None
+    }
+    .Some(cache.last_output.clone())
+}
+
+priv fn claude_status_render(cmd: Invocation, hook: ClaudeStatusHook, now: i64, zone: Zone) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, SQLite, Prices, Diagnostics } {
+    let (today_since, today_until) = claude_status_today_bounds(zone, now)
+    let needs_history = cmd.cost_source == "ccusage" || cmd.cost_source == "both" ||
+        (cmd.cost_source == "auto" && hook.cost is .None)
+    let full_opt = claude_status_history_options(cmd, 0, std.i64.MAX)
+    let ccusage_cost: Option<f64> = .None
+    let today_cost: f64 = 0.0
+    let active_block: Option<ClaudeStatusBlock> = .None
+    let history_loaded = false
+    if needs_history {
+        let loaded = claude_status_history(cmd, full_opt)
+        if loaded is .Some(sessions) {
+            history_loaded = true
+            ccusage_cost = .Some(claude_status_session_cost(hook.session_id, sessions, full_opt))
+            today_cost = claude_status_cost_between(sessions, today_since, today_until, full_opt)
+            active_block = claude_status_active_block_from_sessions(move sessions, now, full_opt)
+        }
+    }
+    if !history_loaded {
+        today_cost = claude_status_load_today_cost(cmd, zone)
+        active_block = claude_status_load_active_block(cmd, zone, now)
+    }
+    let cc_cost: Option<f64> = match hook.cost {
+        .Some(c) => .Some(c.total_cost_usd)
+        .None => .None
+    }
+    let session_cost: Option<f64> = match cmd.cost_source {
+        "cc" => cc_cost
+        "ccusage" => ccusage_cost
+        "both" => .None
+        _ => if cc_cost is .Some(_) { cc_cost } else { ccusage_cost }
+    }
+    let session_display = if cmd.cost_source == "both" {
+        let cc_text = if cc_cost is .Some(v) { claude_status_currency(v) } else { "N/A" }
+        let usage_text = if ccusage_cost is .Some(v) { claude_status_currency(v) } else { "N/A" }
+        "(${cc_text} cc / ${usage_text} ccusage)"
+    } else if session_cost is .Some(v) {
+        claude_status_currency(v)
+    } else {
+        "N/A"
+    }
+    let block_info: str = "No active block"
+    let burn_info: str = ""
+    if active_block is .Some(block) {
+        let remaining = block.end.saturating_sub(now) / 60000
+        block_info = "${claude_status_currency(block.usage.cost)} block (${claude_status_remaining_time(remaining)})"
+        burn_info = claude_status_burn(block, cmd)
+    }
+    let colour_on = claude_status_use_colour(cmd)
+    let context_text: str = if hook.context_window is .Some(context) {
+        claude_status_format_context(context.total_input_tokens, context.context_window_size, cmd, colour_on)
+    } else {
+        let from_transcript = claude_status_context_from_transcript(hook.transcript_path, hook.model.id, cmd.overrides)
+        if from_transcript is .Some(context) {
+            claude_status_format_context(context.total_input_tokens, context.context_window_size, cmd, colour_on)
+        } else {
+            "N/A"
+        }
+    }
+    let model_label = claude_status_resolve_model_label(cmd.model_labels, hook.model.display_name)
+    let effort_level = if hook.effort is .Some(effort) { effort.level.clone() } else { "" }
+    let model_segment = claude_status_format_model_segment(model_label, effort_level)
+    "🤖 ${model_segment} | 💰 ${session_display} session / ${claude_status_currency(today_cost)} today / ${block_info}${burn_info} | 🧠 ${context_text}"
+}
+
+priv fn claude_status_report_error(message: str) -> u8 needs { std.sys.Stdio } {
+    let escaped = claude_status_debug_str(message)
+    std.sys.Stdio.eprintln("Error: CliError($escaped)")
+    1
+}
+
+priv fn claude_statusline(cmd: Invocation) -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, SQLite, Prices, Diagnostics } {
+    let input = std.bytes.Bytes.new()
+    while true {
+        let read = try std.sys.Stdio.read_in(mut input)
+        match read {
+            .Ok(n) => if n == 0 { break }
+            .Err(_) => return claude_status_report_error("Failed to read standard input")
+        }
+    }
+    let text = try { input.to_str()? } catch {
+        std.Malformed { .. } => return claude_status_report_error("stream did not contain valid UTF-8")
+    }
+    let trimmed = claude_status_trim_unicode(text)
+    if trimmed.is_empty() {
+        return claude_status_report_error("❌ No input provided")
+    }
+    let hook = try { claude_status_parse_hook(trimmed)? } catch {
+        ClaudeStatusParseError { message } => return claude_status_report_error("Invalid input format: $message")
+    }
+    let now = cmd.opt.now
+    let zone_name = if cmd.timezone.is_empty() { "local" } else { cmd.timezone }
+    let zone = try { read_zone(zone_name)? } catch {
+        CliError { message } => return claude_status_report_error(message)
+    }
+    let cache_path = claude_status_cache_path(hook.session_id)
+    let current_mtime = claude_status_transcript_mtime(hook.transcript_path)
+    let cache_enabled = cmd.cache
+    let initial_output: str = ""
+    let initial_update_time: u64 = 0
+    let cache_hit: Option<str> = .None
+    if cache_enabled {
+        let initial = claude_status_read_cache(cache_path)
+        match initial {
+            .Some(cache) => {
+                initial_output = cache.last_output.clone()
+                initial_update_time = cache.last_update_time
+                let alive = claude_status_cache_pid_alive(cache)
+                cache_hit = claude_status_cached_output(cache, current_mtime, claude_status_now_ms(), cmd.refresh_interval, alive)
+            }
+            .None => {}
+        }
+    }
+    if cache_hit is .Some(output) {
+        if (try std.sys.Stdio.write_out("${output}\n")).is_err() { return 1 }
+        return 0
+    }
+    if cache_enabled {
+        let updating = ClaudeStatusCache {
+            date: claude_status_cache_date(claude_status_now_ms())
+            last_output: initial_output
+            last_update_time: initial_update_time
+            transcript_path: hook.transcript_path.clone()
+            transcript_mtime: current_mtime
+            is_updating: true
+            pid: .Some(std.sys.Process.pid())
+        }
+        claude_status_write_cache(cache_path, updating)
+    }
+    let rendered = claude_status_render(cmd, hook, now, zone)
+    if (try std.sys.Stdio.write_out("${rendered}\n")).is_err() { return 1 }
+    if cache_enabled {
+        let cache_now = claude_status_now_ms()
+        let completed = ClaudeStatusCache {
+            date: claude_status_cache_date(cache_now)
+            last_output: rendered
+            last_update_time: cache_now
+            transcript_path: hook.transcript_path.clone()
+            transcript_mtime: current_mtime
+            is_updating: false
+            pid: .None
+        }
+        claude_status_write_cache(cache_path, completed)
+    }
+    0
+}

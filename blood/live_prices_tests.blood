@@ -1,0 +1,732 @@
+namespace ccusage
+
+priv fn live_test_close(a: f64, b: f64) -> bool {
+    let diff = if a > b { a - b } else { b - a }
+    diff <= 1e-12 * if b > 1.0 { b } else { 1.0 }
+}
+
+priv fn live_test_some(value: Option<f64>) -> f64 { value ?? -999.0 }
+
+test "litellm parses every rate field, including long context and published speeds" {
+    let payload = r#"{
+        "gpt-every-rate": {
+            "input_cost_per_token": 1e-6,
+            "output_cost_per_token": 10e-6,
+            "cache_creation_input_token_cost": 1.25e-6,
+            "cache_read_input_token_cost": 0.1e-6,
+            "cache_creation_input_token_cost_above_1hr": 2e-6,
+            "input_cost_per_token_above_200k_tokens": 2e-6,
+            "output_cost_per_token_above_200k_tokens": 20e-6,
+            "cache_creation_input_token_cost_above_200k_tokens": 2.5e-6,
+            "cache_read_input_token_cost_above_200k_tokens": 0.2e-6,
+            "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 4e-6,
+            "max_input_tokens": 123456,
+            "provider_specific_entry": { "fast": 1.5, "flex": 0.25 }
+        },
+        "gpt-default-cache": {
+            "input_cost_per_token": 2e-6,
+            "output_cost_per_token": 4e-6,
+            "max_input_tokens": 123
+        }
+    }"#
+    let rates = parse_lite_prices(payload)
+    assert rates.len() == 2
+    let Full = rates.lookup_str("gpt-every-rate") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(Full.input, 1e-6) && live_test_close(Full.output, 10e-6)
+    assert live_test_close(Full.write, 1.25e-6) && live_test_close(Full.read, 0.1e-6)
+    assert live_test_close(Full.hour, 2e-6) && Full.max_input == 123456
+    assert live_test_close(Full.fast, 1.5) && live_test_close(Full.flex, 0.25)
+    let .Some(tier) = Full.tier else { assert false; return }
+    assert !tier.whole && tier.threshold == 200000
+    assert live_test_close(live_test_some(tier.input), 2e-6)
+    assert live_test_close(live_test_some(tier.output), 20e-6)
+    assert live_test_close(live_test_some(tier.write), 2.5e-6)
+    assert live_test_close(live_test_some(tier.read), 0.2e-6)
+    assert live_test_close(live_test_some(tier.hour), 4e-6)
+    let defaulted = rates.lookup_str("gpt-default-cache") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(defaulted.write, 2e-6)
+    assert live_test_close(defaulted.read, 0.2e-6)
+    assert live_test_close(defaulted.hour, 2e-6)
+    assert live_test_close(defaulted.read_x, 0.1)
+    assert live_test_close(defaulted.write_x, 1.0)
+    assert live_test_close(defaulted.hour_x, 1.0)
+    assert defaulted.tier.is_none() && defaulted.max_input == 123
+}
+
+test "litellm skips unpaid hosted rows and zero token Gemini rows" {
+    let payload = r#"{
+        "free-hosted": { "input_cost_per_token": 0, "output_cost_per_token": 0 },
+        "free-hosted/path": {
+            "input_cost_per_token": 0, "output_cost_per_token": 0,
+            "litellm_provider": "openrouter"
+        },
+        "free-direct": {
+            "input_cost_per_token": 0, "output_cost_per_token": 0,
+            "litellm_provider": "openai"
+        },
+        "gemini-free": {
+            "input_cost_per_token": 0, "output_cost_per_token": 0,
+            "litellm_provider": "gemini"
+        },
+        "gemini/gemini-paid": {
+            "input_cost_per_token": 3e-7, "output_cost_per_token": 2.5e-6,
+            "litellm_provider": "gemini"
+        }
+    }"#
+    let rates = parse_lite_prices(payload)
+    assert rates.lookup_str("free-hosted").is_none()
+    assert rates.lookup_str("gemini-free").is_none()
+    let .Some(free_slash) = rates.lookup_str("free-hosted/path") else { assert false; return }
+    assert free_slash.input == 0.0 && free_slash.output == 0.0
+    let .Some(free_direct) = rates.lookup_str("free-direct") else { assert false; return }
+    assert free_direct.input == 0.0 && free_direct.output == 0.0
+    let .Some(paid) = rates.lookup_str("gemini/gemini-paid") else { assert false; return }
+    assert live_test_close(paid.input, 3e-7) && live_test_close(paid.read, 3e-8)
+}
+
+test "litellm skips invalid entries without discarding valid pricing" {
+    let payload = r#"{
+        "sample_spec": { "max_input_tokens": "max input tokens, if the provider specifies it" },
+        "gpt-valid": {
+            "input_cost_per_token": 1e-6,
+            "output_cost_per_token": 10e-6,
+            "max_input_tokens": 123
+        },
+        "wrong-cache": {
+            "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
+            "cache_read_input_token_cost": "oops"
+        },
+        "wrong-provider": {
+            "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
+            "litellm_provider": 5
+        },
+        "wrong-speed": {
+            "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
+            "provider_specific_entry": "fast"
+        },
+        "missing-output": { "input_cost_per_token": 1e-6 },
+        "null-fields": {
+            "input_cost_per_token": 2e-6, "output_cost_per_token": 4e-6,
+            "cache_read_input_token_cost": null, "litellm_provider": null,
+            "provider_specific_entry": null
+        }
+    }"#
+    let rates = parse_lite_prices(payload)
+    assert rates.len() == 2
+    let .Some(valid) = rates.lookup_str("gpt-valid") else { assert false; return }
+    assert live_test_close(valid.input, 1e-6) && valid.max_input == 123
+    let .Some(nulled) = rates.lookup_str("null-fields") else { assert false; return }
+    assert live_test_close(nulled.input, 2e-6)
+    assert live_test_close(nulled.read, 2e-7)
+}
+
+test "litellm rejects malformed documents and unusable values" {
+    assert parse_lite_prices("").is_empty()
+    assert parse_lite_prices("[]").is_empty()
+    assert parse_lite_prices(r#"{ "a": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}}"#).len() == 1
+    assert parse_lite_prices(r#"{ "a": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}} trailing"#).is_empty()
+    assert parse_lite_prices(r#"{ "a": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}, }"#).is_empty()
+    assert parse_lite_prices(r#"{ "a": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}, "b": 3}"#).len() == 1
+}
+
+test "litellm applies curated Anthropic tiers and old models.dev long context fallback" {
+    let payload = r#"{
+        "claude-sonnet-4-5": {
+            "input_cost_per_token": 3e-6, "output_cost_per_token": 15e-6,
+            "litellm_provider": "anthropic"
+        },
+        "claude-sonnet-4-6": {
+            "input_cost_per_token": 3e-6, "output_cost_per_token": 15e-6,
+            "litellm_provider": "anthropic"
+        },
+        "gpt-5.5": {
+            "input_cost_per_token": 6e-6, "output_cost_per_token": 31e-6,
+            "litellm_provider": "openai"
+        },
+        "router/anthropic/claude-sonnet-4-5": {
+            "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
+            "input_cost_per_token_above_200k_tokens": 3e-6,
+            "output_cost_per_token_above_200k_tokens": 5e-6,
+            "litellm_provider": "router"
+        },
+        "gemini-test-model": {
+            "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
+            "input_cost_per_token_above_200k_tokens": 3e-6,
+            "output_cost_per_token_above_200k_tokens": 5e-6,
+            "litellm_provider": "gemini"
+        }
+    }"#
+    let rates = parse_lite_prices(payload)
+    let sonnet45 = rates.lookup_str("claude-sonnet-4-5") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    let .Some(sonnet_tier) = sonnet45.tier else { assert false; return }
+    assert sonnet_tier.whole && sonnet_tier.threshold == 200000
+    assert live_test_close(live_test_some(sonnet_tier.input), 6e-6)
+    assert live_test_close(live_test_some(sonnet_tier.output), 22.5e-6)
+    assert live_test_close(live_test_some(sonnet_tier.write), 7.5e-6)
+    assert live_test_close(live_test_some(sonnet_tier.hour), 12e-6)
+    assert live_test_close(live_test_some(sonnet_tier.read), 0.6e-6)
+    let sonnet46 = rates.lookup_str("claude-sonnet-4-6") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert sonnet46.tier.is_none() && sonnet46.schedule == 4 && sonnet46.max_input == 1000000
+    let gpt55 = rates.lookup_str("gpt-5.5") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(gpt55.fast, 2.5) && live_test_close(gpt55.flex, 0.5)
+    let .Some(gpt_tier) = gpt55.tier else { assert false; return }
+    assert gpt_tier.whole && gpt_tier.threshold == 272000
+    assert live_test_close(live_test_some(gpt_tier.input), 10e-6)
+    assert live_test_close(live_test_some(gpt_tier.output), 45e-6)
+    assert live_test_close(live_test_some(gpt_tier.read), 1e-6)
+    let routed = rates.lookup_str("router/anthropic/claude-sonnet-4-5") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    let .Some(routed_tier) = routed.tier else { assert false; return }
+    assert routed_tier.whole && routed_tier.threshold == 200000
+    let gemini = rates.lookup_str("gemini-test-model") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    let .Some(gemini_tier) = gemini.tier else { assert false; return }
+    assert gemini_tier.whole && gemini_tier.threshold == 200000
+}
+
+test "litellm resolves published speed overrides without provider specific entries" {
+    let payload = r#"{
+        "gpt-6-astra": {
+            "input_cost_per_token": 10e-6, "output_cost_per_token": 50e-6
+        },
+        "gpt-6-astra-2026-11-01": {
+            "input_cost_per_token": 10e-6, "output_cost_per_token": 50e-6
+        },
+        "gpt-5.5": {
+            "input_cost_per_token": 5e-6, "output_cost_per_token": 30e-6,
+            "provider_specific_entry": { "fast": 9.0 }
+        },
+        "openai/gpt-6-astra-fast": {
+            "input_cost_per_token": 10e-6, "output_cost_per_token": 50e-6
+        }
+    }"#
+    let rates = parse_lite_prices(payload)
+    let astra = rates.lookup_str("gpt-6-astra") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(astra.fast, 2.0) && live_test_close(astra.flex, 0.5) && live_test_close(astra.ultra, 6.0)
+    let dated = rates.lookup_str("gpt-6-astra-2026-11-01") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(dated.fast, 2.0) && live_test_close(dated.flex, 0.5)
+    let explicit = rates.lookup_str("gpt-5.5") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(explicit.fast, 9.0) && live_test_close(explicit.flex, 0.5)
+}
+
+test "litellm applies curated list prices while preserving published cache write rates" {
+    let payload = r#"{
+        "deepseek/deepseek-v3.2": {
+            "input_cost_per_token": 2.8e-7, "output_cost_per_token": 4e-7,
+            "cache_creation_input_token_cost": 0,
+            "cache_read_input_token_cost": 2.8e-8,
+            "litellm_provider": "deepseek"
+        },
+        "moonshot/kimi-k2-thinking": {
+            "input_cost_per_token": 6e-7, "output_cost_per_token": 4e-7,
+            "cache_creation_input_token_cost": 5e-7,
+            "litellm_provider": "moonshot"
+        }
+    }"#
+    let rates = parse_lite_prices(payload)
+    let deepseek = rates.lookup_str("deepseek/deepseek-v3.2") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(deepseek.input, 2.8e-7)
+    assert live_test_close(deepseek.output, 4.2e-7)
+    assert live_test_close(deepseek.read, 2.8e-8)
+    assert deepseek.write == 0.0
+    let kimi = rates.lookup_str("moonshot/kimi-k2-thinking") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(kimi.input, 6e-7)
+    assert live_test_close(kimi.output, 2.5e-6)
+    assert live_test_close(kimi.read, 1.5e-7)
+    assert live_test_close(kimi.write, 5e-7)
+    assert kimi.max_input == 262144
+}
+
+test "litellm fills supplement context only when the payload omits it" {
+    let payload = r#"{
+        "gpt-5.6-sol": {
+            "input_cost_per_token": 4e-6, "output_cost_per_token": 2e-5,
+            "max_input_tokens": 922000, "litellm_provider": "openai"
+        },
+        "gpt-5.4": {
+            "input_cost_per_token": 2.5e-6, "output_cost_per_token": 1.5e-5,
+            "litellm_provider": "openai"
+        },
+        "zai/glm-4.5": {
+            "input_cost_per_token": 0.6e-6, "output_cost_per_token": 2.2e-6,
+            "cache_read_input_token_cost": 0.11e-6,
+            "max_input_tokens": 128000, "litellm_provider": "zai"
+        }
+    }"#
+    let rates = parse_lite_prices(payload)
+    let sol = rates.lookup_str("gpt-5.6-sol") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert sol.max_input == 922000
+    assert live_test_close(sol.input, 4e-6) && live_test_close(sol.output, 2e-5)
+    assert live_test_close(sol.write, 6.25e-6) && live_test_close(sol.read, 5e-7)
+    let gpt54 = rates.lookup_str("gpt-5.4") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert gpt54.max_input == 1050000
+    let glm = rates.lookup_str("zai/glm-4.5") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert glm.max_input == 128000
+    assert live_test_close(glm.read, 0.11e-6)
+}
+
+test "litellm sets direct vendor schedules and keeps hosted rows on their own prices" {
+    let payload = r#"{
+        "deepseek/deepseek-v4-flash": {
+            "input_cost_per_token": 2.2e-7, "output_cost_per_token": 6.6e-7,
+            "cache_creation_input_token_cost": 2.2e-7,
+            "cache_read_input_token_cost": 7e-9,
+            "litellm_provider": "deepseek"
+        },
+        "openrouter/deepseek/deepseek-v4-flash": {
+            "input_cost_per_token": 2.2e-7, "output_cost_per_token": 6.6e-7,
+            "cache_creation_input_token_cost": 2.2e-7,
+            "cache_read_input_token_cost": 7e-9,
+            "litellm_provider": "openrouter"
+        },
+        "gemini/gemini-2.5-pro": {
+            "input_cost_per_token": 1.25e-6, "output_cost_per_token": 10e-6,
+            "cache_creation_input_token_cost": 1.25e-6,
+            "cache_read_input_token_cost": 1.25e-7,
+            "litellm_provider": "gemini"
+        }
+    }"#
+    let rates = parse_lite_prices(payload)
+    let direct = rates.lookup_str("deepseek/deepseek-v4-flash") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert direct.schedule == 2 && direct.explicit == 0
+    let hosted = rates.lookup_str("openrouter/deepseek/deepseek-v4-flash") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert hosted.schedule == 0
+    let gemini = rates.lookup_str("gemini/gemini-2.5-pro") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert gemini.schedule == 9 && gemini.explicit == 0
+}
+
+test "models.dev ranks owner catalogues above platforms and resellers" {
+    let payload = r#"{
+        "302ai": {
+            "models": {
+                "kimi-k2.7-code": { "cost": { "input": 0.6, "output": 3.0 } }
+            }
+        },
+        "openrouter": {
+            "models": {
+                "kimi-k2.7-code": { "cost": { "input": 0.73, "output": 3.5 } }
+            }
+        },
+        "moonshotai": {
+            "id": "moonshotai",
+            "models": {
+                "kimi-k2.7-code": {
+                    "cost": { "input": 0.95, "output": 4.0, "cache_read": 0.19 },
+                    "limit": { "context": 262144 }
+                }
+            }
+        }
+    }"#
+    let rates = parse_model_prices(payload)
+    assert rates.len() == 1
+    let .Some(rate) = rates.lookup_str("kimi-k2.7-code") else { assert false; return }
+    assert live_test_close(rate.input, 0.95e-6)
+    assert live_test_close(rate.output, 4e-6)
+    assert live_test_close(rate.read, 0.19e-6)
+    assert live_test_close(rate.write, 0.95e-6 * 1.25)
+    assert live_test_close(rate.hour, 0.95e-6 * 2.0)
+    assert rate.max_input == 262144 && rate.schedule == 0
+}
+
+test "models.dev ranks by the catalogue provider id and map key" {
+    let payload = r#"{
+        "aaa-filed-under-another-key": {
+            "id": "moonshotai",
+            "models": {
+                "kimi-k2.6-nitro": { "cost": { "input": 3, "output": 4 } }
+            }
+        },
+        "302ai": {
+            "models": {
+                "kimi-k2.6-nitro": { "cost": { "input": 1, "output": 2 } }
+            }
+        }
+    }"#
+    let rates = parse_model_prices(payload)
+    let rate = rates.lookup_str("kimi-k2.6-nitro") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(rate.input, 3e-6) && live_test_close(rate.output, 4e-6)
+
+    let same_id = r#"{
+        "zzz-alias": {
+            "id": "some-gateway",
+            "models": { "model": { "cost": { "input": 9, "output": 9 } } }
+        },
+        "aaa-alias": {
+            "id": "some-gateway",
+            "models": { "model": { "cost": { "input": 1, "output": 2 } } }
+        }
+    }"#
+    let rates2 = parse_model_prices(same_id)
+    let rate2 = rates2.lookup_str("model") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(rate2.input, 1e-6)
+
+    let source_tie = r#"{
+        "aaa-key": {
+            "id": "some-gateway",
+            "models": {
+                "zz-spelling": {
+                    "id": "shared-model",
+                    "cost": { "input": 9, "output": 9 }
+                }
+            }
+        },
+        "zzz-key": {
+            "id": "some-gateway",
+            "models": {
+                "aa-spelling": {
+                    "id": "shared-model",
+                    "cost": { "input": 1, "output": 2 }
+                }
+            }
+        }
+    }"#
+    let rates3 = parse_model_prices(source_tie)
+    assert rates3.len() == 1
+    let .Some(rate3) = rates3.lookup_str("shared-model") else { assert false; return }
+    assert live_test_close(rate3.input, 1e-6)
+}
+
+test "models.dev orders detail the way generation does and prefers tiers within a trust tier" {
+    let details = r#"{
+        "302ai": {
+            "models": {
+                "kimi-k2.6-nitro": {
+                    "cost": { "input": 1, "output": 2, "cache_read": 0.1 }
+                }
+            }
+        },
+        "openrouter": {
+            "models": {
+                "kimi-k2.6-nitro": {
+                    "cost": { "input": 1, "output": 2, "cache_write": 1.25 },
+                    "limit": { "context": 128000 }
+                }
+            }
+        }
+    }"#
+    let rates = parse_model_prices(details)
+    let rate = rates.lookup_str("kimi-k2.6-nitro") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(rate.read, 0.1e-6)
+    assert live_test_close(rate.write, 1e-6 * 1.25)
+
+    let tiered = r#"{
+        "llmgateway": {
+            "models": {
+                "some-reseller-only-model": {
+                    "cost": { "input": 1, "output": 2, "cache_read": 0.1, "cache_write": 1.25 },
+                    "limit": { "context": 500000 }
+                }
+            }
+        },
+        "venice": {
+            "models": {
+                "some-reseller-only-model": {
+                    "cost": {
+                        "input": 1, "output": 2,
+                        "tiers": [{
+                            "input": 2, "output": 4,
+                            "tier": { "type": "context", "size": 200000 }
+                        }]
+                    }
+                }
+            }
+        }
+    }"#
+    let rates2 = parse_model_prices(tiered)
+    let .Some(tiered_rate) = rates2.lookup_str("some-reseller-only-model") else { assert false; return }
+    let .Some(tier) = tiered_rate.tier else { assert false; return }
+    assert tier.whole && tier.threshold == 200000
+    assert live_test_close(live_test_some(tier.input), 2e-6)
+    assert live_test_close(live_test_some(tier.output), 4e-6)
+    assert tier.write.is_none() && tier.read.is_none() && tier.hour.is_none()
+}
+
+test "models.dev merges spelling duplicates and removes the replaced row" {
+    let payload = r#"{
+        "llmgateway": {
+            "models": {
+                "grok-9-5": { "cost": { "input": 2, "output": 6 } }
+            }
+        },
+        "xai": {
+            "models": {
+                "grok-9.5": {
+                    "cost": {
+                        "input": 2, "output": 6, "cache_read": 0.3,
+                        "tiers": [{
+                            "input": 4, "output": 12, "cache_read": 0.6,
+                            "tier": { "type": "context", "size": 200000 }
+                        }]
+                    }
+                }
+            }
+        }
+    }"#
+    let rates = parse_model_prices(payload)
+    assert rates.len() == 1
+    assert rates.lookup_str("grok-9-5").is_none()
+    let .Some(rate) = rates.lookup_str("grok-9.5") else { assert false; return }
+    assert live_test_close(rate.input, 2e-6)
+    assert live_test_close(rate.read, 0.3e-6)
+    let .Some(tier) = rate.tier else { assert false; return }
+    assert tier.whole && tier.threshold == 200000
+    assert live_test_close(live_test_some(tier.input), 4e-6)
+    assert live_test_close(live_test_some(tier.read), 0.6e-6)
+}
+
+test "models.dev skips flat fee and asset priced rows and validates modalities" {
+    let flat_fee = r#"{
+        "kimi-for-coding": {
+            "models": { "kimi-for-coding": { "cost": { "input": 0, "output": 0 } } }
+        },
+        "moonshotai": {
+            "models": { "kimi-k3": { "cost": { "input": 0, "output": 0 } } }
+        }
+    }"#
+    assert parse_model_prices(flat_fee).is_empty()
+
+    let assets = r#"{
+        "302ai": {
+            "models": {
+                "gemini-2.5-flash-image": {
+                    "modalities": { "input": ["text", "image"], "output": ["text"] },
+                    "cost": { "input": 0.3, "output": 30 }
+                }
+            }
+        },
+        "scaleway": {
+            "models": {
+                "some-unlisted-transcriber": {
+                    "modalities": { "input": ["audio"], "output": ["text"] },
+                    "cost": { "input": 0.003, "output": 0 }
+                }
+            }
+        },
+        "moonshotai": {
+            "models": {
+                "kimi-k3": {
+                    "modalities": { "input": ["text", "image", "video"], "output": ["text"] },
+                    "cost": { "input": 3, "output": 15 }
+                }
+            }
+        }
+    }"#
+    let rates = parse_model_prices(assets)
+    assert rates.len() == 1
+    let .Some(kimi) = rates.lookup_str("kimi-k3") else { assert false; return }
+    assert live_test_close(kimi.input, 3e-6) && live_test_close(kimi.output, 15e-6)
+
+    let validation = r#"{
+        "moonshotai": {
+            "models": {
+                "empty-output-model": {
+                    "modalities": { "input": ["text"], "output": [] },
+                    "cost": { "input": 1, "output": 2 }
+                },
+                "empty-input-model": {
+                    "modalities": { "input": [], "output": ["text"] },
+                    "cost": { "input": 1, "output": 2 }
+                },
+                "no-modalities-model": {
+                    "cost": { "input": 1, "output": 2 }
+                },
+                "claude-opus-5": {
+                    "modalities": { "input": ["text"], "output": ["text", "image"] },
+                    "cost": { "input": 5, "output": 25 }
+                }
+            }
+        }
+    }"#
+    let rates2 = parse_model_prices(validation)
+    assert rates2.lookup_str("empty-output-model").is_none()
+    assert rates2.lookup_str("empty-input-model").is_none()
+    assert rates2.lookup_str("no-modalities-model").is_some()
+    assert rates2.lookup_str("claude-opus-5").is_some()
+}
+
+test "models.dev accepts flat model maps and converts per million prices" {
+    let payload = r#"{
+        "claude-fallback": {
+            "cost": { "input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75 },
+            "limit": { "context": 200000 }
+        },
+        "gpt-6-astra": { "cost": { "input": 10.0, "output": 50.0 } },
+        "global.openai.gpt-5.4-mini-2026-03-17": { "cost": { "input": 10.0, "output": 50.0 } }
+    }"#
+    let rates = parse_model_prices(payload)
+    assert rates.len() == 3
+    let claude = rates.lookup_str("claude-fallback") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(claude.input, 3e-6) && live_test_close(claude.output, 15e-6)
+    assert live_test_close(claude.read, 0.3e-6) && live_test_close(claude.write, 3.75e-6)
+    assert claude.max_input == 200000
+    let astra = rates.lookup_str("gpt-6-astra") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(astra.fast, 2.0) && live_test_close(astra.flex, 0.5) && live_test_close(astra.ultra, 6.0)
+    let qualified = rates.lookup_str("global.openai.gpt-5.4-mini-2026-03-17") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(qualified.fast, 1.0) && live_test_close(qualified.flex, 0.5)
+}
+
+test "models.dev stores declared ids, respects empty ids and replaces context limits" {
+    let empty_id = r#"{
+        "moonshotai": {
+            "models": {
+                "kimi-k9": { "id": "", "cost": { "input": 3, "output": 15 } }
+            }
+        }
+    }"#
+    let rates = parse_model_prices(empty_id)
+    assert rates.len() == 1
+    assert rates.lookup_str("kimi-k9").is_some()
+    assert rates.lookup_str("").is_none()
+
+    let replaced = r#"{
+        "302ai": {
+            "models": {
+                "kimi-k2.6-nitro": {
+                    "cost": { "input": 1, "output": 2 },
+                    "limit": { "context": 128000 }
+                }
+            }
+        },
+        "moonshotai": {
+            "models": {
+                "kimi-k2.6-nitro": { "cost": { "input": 3, "output": 4 } }
+            }
+        }
+    }"#
+    let rates2 = parse_model_prices(replaced)
+    let rate = rates2.lookup_str("kimi-k2.6-nitro") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert live_test_close(rate.input, 3e-6)
+    assert rate.max_input == 0
+    assert rate.tier.is_none()
+}
+
+test "models.dev applies Anthropic curated tiers and direct vendor schedules" {
+    let payload = r#"{
+        "anthropic": {
+            "models": {
+                "claude-sonnet-4-5": { "cost": { "input": 3, "output": 15 } },
+                "claude-opus-4-6": { "cost": { "input": 5, "output": 25 } }
+            }
+        },
+        "deepseek": {
+            "models": {
+                "deepseek-v4-flash": { "cost": { "input": 0.22, "output": 0.66 } }
+            }
+        },
+        "302ai": {
+            "models": {
+                "claude-sonnet-4-5": { "cost": { "input": 1, "output": 2 } }
+            }
+        }
+    }"#
+    let rates = parse_model_prices(payload)
+    let sonnet = rates.lookup_str("claude-sonnet-4-5") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    let .Some(sonnet_tier) = sonnet.tier else { assert false; return }
+    assert sonnet_tier.whole && sonnet_tier.threshold == 200000
+    assert live_test_close(live_test_some(sonnet_tier.input), 6e-6)
+    assert sonnet.schedule == 0
+    let opus = rates.lookup_str("claude-opus-4-6") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert opus.tier.is_none() && opus.schedule == 5
+    let deepseek = rates.lookup_str("deepseek-v4-flash") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert deepseek.schedule == 2
+    // The owner's claude-sonnet-4-5 keeps its curated tier; a reseller at other prices does not.
+    let lower = r#"{
+        "302ai": {
+            "models": {
+                "claude-sonnet-4-5": { "cost": { "input": 1, "output": 2 } }
+            }
+        }
+    }"#
+    let rates2 = parse_model_prices(lower)
+    let cheap = rates2.lookup_str("claude-sonnet-4-5") ?? Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    assert cheap.tier.is_none() && cheap.schedule == 0
+}
+
+test "models.dev keeps authored id boundaries through exactOnly flags" {
+    let payload = r#"{
+        "moonshotai": {
+            "models": {
+                "kimi-k2.7-code": { "cost": { "input": 1, "output": 2 } },
+                "kimi-k2.7-code-highspeed": {
+                    "exactOnly": true,
+                    "cost": { "input": 9, "output": 9 }
+                },
+                "auto": { "cost": { "input": 1, "output": 2 } }
+            }
+        }
+    }"#
+    let rates = parse_model_prices(payload)
+    assert rates.len() == 3
+    let .Some(high) = rates.lookup_str("kimi-k2.7-code-highspeed") else { assert false; return }
+    assert live_test_close(high.input, 9e-6)
+    let .Some(auto_rate) = rates.lookup_str("auto") else { assert false; return }
+    assert live_test_close(auto_rate.input, 1e-6)
+}
+
+test "models.dev stores canonical declared ids and keys asset checks on the source id" {
+    let payload = r#"{
+        "moonshotai": {
+            "models": {
+                "alias-id": {
+                    "id": "canonical-model",
+                    "cost": { "input": 1, "output": 2 }
+                }
+            }
+        },
+        "google": {
+            "models": {
+                "gemini-2.5-flash-image": {
+                    "id": "models/gemini-2.5-flash-image",
+                    "modalities": { "input": ["text"], "output": ["text"] },
+                    "cost": { "input": 0.3, "output": 30 }
+                }
+            }
+        }
+    }"#
+    let rates = parse_model_prices(payload)
+    assert rates.len() == 1
+    assert rates.lookup_str("alias-id").is_none()
+    let .Some(canonical) = rates.lookup_str("canonical-model") else { assert false; return }
+    assert live_test_close(canonical.input, 1e-6)
+    assert rates.lookup_str("models/gemini-2.5-flash-image").is_none()
+}
+
+test "models.dev chooses the smallest valid context tier and ignores other bounds" {
+    let payload = r#"{
+        "m-tiers": {
+            "cost": {
+                "input": 1, "output": 2,
+                "tiers": [
+                    { "input": 3, "tier": { "type": "context", "size": 300000 } },
+                    { "input": 4, "tier": { "type": "context", "size": 200000 } },
+                    { "input": 5, "tier": { "type": "output", "size": 100000 } },
+                    { "input": 6, "tier": { "type": "context", "size": 0 } }
+                ]
+            }
+        }
+    }"#
+    let rates = parse_model_prices(payload)
+    let .Some(rate) = rates.lookup_str("m-tiers") else { assert false; return }
+    let .Some(tier) = rate.tier else { assert false; return }
+    assert tier.whole && tier.threshold == 200000
+    assert live_test_close(live_test_some(tier.input), 4e-6)
+    assert tier.output.is_none() && tier.write.is_none() && tier.read.is_none() && tier.hour.is_none()
+}
+
+test "models.dev rejects malformed payloads and wrong field types" {
+    let mixed = r#"{
+        "openai": {
+            "models": {
+                "gpt-fallback": { "cost": { "input": 2.0, "output": 8.0 } }
+            }
+        },
+        "broken-provider": { "name": "Broken Provider" }
+    }"#
+    assert parse_model_prices(mixed).is_empty()
+    assert parse_model_prices(r#"[]"#).is_empty()
+    assert parse_model_prices("{}").is_empty()
+    assert parse_model_prices(r#"{ "a": 1 }"#).is_empty()
+    assert parse_model_prices(r#"{ "m": { "cost": { "input": "1", "output": 2 } } }"#).is_empty()
+    assert parse_model_prices(r#"{ "m": { "cost": { "input": 1, "output": 2 }, "limit": { "context": "many" } } }"#).is_empty()
+    assert parse_model_prices(r#"{ "openai": { "models": { "gpt-test": { "cost": { "input": 1.0, "output": 2.0 } } } } trailing"#).is_empty()
+    assert parse_model_prices(r#"{ "openai": { "models": { "gpt-test": { "cost": { "input": 1.0, "output": 2.0 } } }, "id": 4 } }"#).is_empty()
+    assert parse_model_prices(r#"{ "openai": { "models": { "gpt-test": { "cost": { "input": 1.0, "output": 2.0 }, "exactOnly": "yes" } } } }"#).is_empty()
+}

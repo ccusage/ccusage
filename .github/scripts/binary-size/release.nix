@@ -5,10 +5,9 @@
 }:
 let
   shipped = (builtins.getFlake flake).packages.${system}.${package};
-in
-{
-  inherit shipped;
-  symbols = shipped.overrideAttrs (
+  isBlood = shipped ? compiler;
+  bloodSymbols = shipped.override { keepSymbols = true; };
+  rustSymbols = shipped.overrideAttrs (
     old:
     {
       pname = "${old.pname}-symbols";
@@ -27,4 +26,8 @@ in
         }
     )
   );
+in
+{
+  inherit shipped;
+  symbols = if isBlood then bloodSymbols else rustSymbols;
 }

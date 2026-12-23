@@ -1,0 +1,511 @@
+namespace ccusage
+
+priv const ROOTS_CLAUDE_PROJECTS: str = "projects"
+
+priv struct SourceRootDiscovery {
+    configured: bool
+    candidates: Vec<str>
+    roots: Vec<str>
+}
+
+priv fn roots_env_non_empty(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(value) {
+        if value.len() > 0 { return .Some(value) }
+    }
+    .None
+}
+
+priv fn roots_home() -> str needs { std.sys.Env } {
+    if roots_env_non_empty("HOME") is .Some(value) { return value }
+    if roots_env_non_empty("USERPROFILE") is .Some(value) { return value }
+    let drive = roots_env_non_empty("HOMEDRIVE")
+    let path = roots_env_non_empty("HOMEPATH")
+    if drive is .Some(drive_value) && path is .Some(path_value) {
+        return "$drive_value$path_value"
+    }
+    ""
+}
+
+priv fn roots_node_home() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        if roots_env_non_empty("USERPROFILE") is .Some(value) { return value }
+    }
+    roots_home()
+}
+
+priv fn roots_config_home(home: str) -> str needs { std.sys.Env } {
+    if roots_env_non_empty("XDG_CONFIG_HOME") is .Some(value) { return value }
+    if home.len() > 0 { return local_join(home, ".config") }
+    ""
+}
+
+priv fn roots_app_config_dirs(home: str) -> Vec<str> needs { std.sys.Env } {
+    let dirs: Vec<str> = []
+    if home.len() > 0 { dirs.push(local_join(home, "Library/Application Support")) }
+    let config = roots_config_home(home)
+    if config.len() > 0 { dirs.push(config) }
+    let roaming = if roots_env_non_empty("APPDATA") is .Some(value) {
+        value
+    } else if roots_env_non_empty("USERPROFILE") is .Some(value) {
+        local_join(value, "AppData/Roaming")
+    } else if home.len() > 0 {
+        local_join(home, "AppData/Roaming")
+    } else {
+        ""
+    }
+    if roaming.len() > 0 { dirs.push(roaming) }
+    dirs
+}
+
+priv fn roots_home_one(home: str, relative: str) -> Vec<str> {
+    if home.len() == 0 { return [] }
+    [local_join(home, relative)]
+}
+
+priv fn roots_home_many(home: str, relatives: [str]) -> Vec<str> {
+    let paths: Vec<str> = []
+    if home.len() == 0 { return paths }
+    for relative in relatives {
+        paths.push(local_join(home, relative))
+    }
+    paths
+}
+
+priv fn roots_expand_home(entry: str, home: str) -> Option<str> {
+    if entry == "~" {
+        if home.len() == 0 { return .None }
+        return .Some(home.clone())
+    }
+    if entry.starts_with("~/") {
+        if home.len() == 0 { return .None }
+        let after = entry[2..]
+        let bytes: [u8] = after
+        let len = bytes.len()
+        let start: u64 = 0
+        let found = false
+        while start < len {
+            if bytes[start] == 47u8 { start += 1; continue }
+            let end = start
+            while end < len && bytes[end] != 47u8 { end += 1 }
+            if end - start == 1 && bytes[start] == 46u8 {
+                start = end
+                continue
+            }
+            found = true
+            break
+        }
+        if !found { return .Some(home.clone()) }
+        let index: u64 = start
+        let last_end: u64 = start
+        while index < len {
+            while index < len && bytes[index] == 47u8 { index += 1 }
+            if index >= len { break }
+            let segment_start = index
+            while index < len && bytes[index] != 47u8 { index += 1 }
+            if index - segment_start == 1 && bytes[segment_start] == 46u8 { continue }
+            last_end = index
+        }
+        if last_end <= start { return .Some(home.clone()) }
+        let rest = after[start..last_end].clone()
+        return .Some(local_join(home, rest))
+    }
+    .Some(entry.clone())
+}
+
+priv fn roots_parse_paths(raw: str, comma_separated: bool, home: str) -> Option<Vec<str>> {
+    let entries: Vec<str> = []
+    if comma_separated {
+        for part in raw.split(",") {
+            let trimmed = part.trim()
+            if trimmed.len() > 0 { entries.push(trimmed.clone()) }
+        }
+    } else {
+        let trimmed = raw.trim()
+        if trimmed.len() > 0 { entries.push(trimmed.clone()) }
+    }
+    if entries.is_empty() { return .None }
+    let paths: Vec<str> = []
+    for entry in entries {
+        if roots_expand_home(entry, home) is .Some(path) { paths.push(path) }
+    }
+    .Some(paths)
+}
+
+priv fn roots_env_configured(name: str, comma_separated: bool, home: str) -> Option<Vec<str>> needs { std.sys.Env } {
+    let raw = std.sys.Env.var(name) ?? ""
+    roots_parse_paths(raw, comma_separated, home)
+}
+
+priv fn roots_env_list(name: str, home: str) -> Option<Vec<str>> needs { std.sys.Env } {
+    roots_env_configured(name, true, home)
+}
+
+priv fn roots_env_single(name: str, home: str) -> Option<Vec<str>> needs { std.sys.Env } {
+    roots_env_configured(name, false, home)
+}
+
+priv fn roots_from_list(raw: str, home: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let parsed = roots_parse_paths(raw, true, home)
+    let .Some(paths) = parsed else { return .None }
+    let discovery = roots_discover(paths, true)
+    .Some(discovery.roots)
+}
+
+priv fn roots_identity(path: str) -> str needs { std.sys.Fs } {
+    let result = try std.sys.Fs.resolve(path)
+    let .Ok(resolved) = result else { return path.clone() }
+    let exists = try std.sys.Fs.exists(resolved)
+    let .Ok(flag) = exists else { return path.clone() }
+    if flag { resolved } else { path.clone() }
+}
+
+priv fn roots_dir_identity(path: str) -> Option<str> needs { std.sys.Fs } {
+    let result = try std.sys.Fs.resolve(path)
+    let .Ok(resolved) = result else { return .None }
+    let stat = try std.sys.Fs.stat(resolved)
+    let .Ok(info) = stat else { return .None }
+    if info.kind == .Dir { .Some(resolved) } else { .None }
+}
+
+priv fn roots_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    roots_dir_identity(path) is .Some(_)
+}
+
+priv fn roots_discover(paths: Vec<str>, configured: bool) -> SourceRootDiscovery needs { std.sys.Fs } {
+    let candidates: Vec<str> = []
+    let roots: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for path in paths {
+        let identity = roots_dir_identity(path)
+        if identity is .Some(value) {
+            if seen.insert(value) { roots.push(path.clone()) }
+        }
+        candidates.push(path.clone())
+    }
+    SourceRootDiscovery { configured, candidates, roots }
+}
+
+priv fn roots_discover_first(paths: Vec<str>, configured: bool) -> SourceRootDiscovery needs { std.sys.Fs } {
+    let candidates: Vec<str> = []
+    let roots: Vec<str> = []
+    for path in paths {
+        let identity = roots_dir_identity(path)
+        if identity is .Some(_) {
+            if roots.is_empty() { roots.push(path.clone()) }
+        }
+        candidates.push(path.clone())
+    }
+    SourceRootDiscovery { configured, candidates, roots }
+}
+
+priv fn roots_discover_list(env_name: str, home: str, defaults: Vec<str>) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
+    let configured = roots_env_list(env_name, home)
+    if configured is .Some(paths) {
+        return roots_discover(paths, true)
+    }
+    roots_discover(defaults, false)
+}
+
+priv fn roots_discover_single_first(env_name: str, home: str, defaults: Vec<str>) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
+    let configured = roots_env_single(env_name, home)
+    if configured is .Some(paths) {
+        return roots_discover_first(paths, true)
+    }
+    roots_discover_first(defaults, false)
+}
+
+priv fn roots_path_name(path: str) -> str {
+    let normalized = local_normalize(path)
+    local_file_name(normalized) ?? ""
+}
+
+priv fn roots_claude_normalize(path: str) -> str needs { std.sys.Fs } {
+    let normalized = local_normalize(path)
+    let name = roots_path_name(path)
+    if name == ROOTS_CLAUDE_PROJECTS && roots_is_dir(path) {
+        return local_parent(normalized) ?? path.clone()
+    }
+    path.clone()
+}
+
+priv fn roots_claude(home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let dirs: Vec<str> = []
+    let env_mode = false
+    let raw_value = ""
+    let raw = std.sys.Env.var("CLAUDE_CONFIG_DIR")
+    if raw is .Some(value) {
+        raw_value = value.clone()
+        let parsed = roots_parse_paths(value, true, home)
+        if parsed is .Some(paths) {
+            env_mode = true
+            let seen: Set<str> = Set.new()
+            for path in paths {
+                let normalized = roots_claude_normalize(path)
+                let identity = roots_identity(normalized)
+                if seen.insert(identity) { dirs.push(normalized) }
+            }
+        }
+    }
+    if !env_mode {
+        if home.len() == 0 { fail CliError { message: "home directory is not set" } }
+        let config = roots_config_home(home)
+        dirs.push(local_join(config, "claude"))
+        dirs.push(local_join(home, ".claude"))
+    }
+    let candidates: Vec<str> = []
+    let valid: Vec<str> = []
+    for dir in dirs {
+        if roots_is_dir(local_join(dir, ROOTS_CLAUDE_PROJECTS)) { valid.push(dir.clone()) }
+        candidates.push(dir.clone())
+    }
+    if env_mode && valid.is_empty() {
+        fail CliError {
+            message: "No valid Claude data directories found in CLAUDE_CONFIG_DIR. Expected each path to be a Claude config directory containing 'projects/', or the 'projects/' directory itself: $raw_value"
+        }
+    }
+    SourceRootDiscovery { configured: env_mode, candidates, roots: valid }
+}
+
+priv fn roots_codebuff(home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
+    let candidates: Vec<str> = []
+    let from_env = false
+    let configured = roots_env_list("CODEBUFF_DATA_DIR", home)
+    if configured is .Some(paths) {
+        from_env = true
+        for path in paths { candidates.push(path.clone()) }
+    } else if home.len() > 0 {
+        for channel in ["manicode", "manicode-dev", "manicode-staging"] {
+            candidates.push(local_join(home, ".config/$channel"))
+        }
+    }
+    let mapped: Vec<str> = []
+    for root in candidates {
+        let name = roots_path_name(root)
+        if name == "projects" {
+            mapped.push(root.clone())
+        } else {
+            mapped.push(local_join(root, "projects"))
+        }
+    }
+    roots_discover(mapped, from_env)
+}
+
+priv fn roots_cline(home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
+    let configured = roots_env_list("CLINE_DATA_DIR", home)
+    if configured is .Some(paths) { return roots_discover(paths, true) }
+    let roots: Vec<str> = []
+    if home.len() > 0 { roots.push(local_join(home, ".cline")) }
+    for config_dir in roots_app_config_dirs(home) {
+        for editor in ["Code", "Code - Insiders", "Cursor", "Windsurf", "VSCodium"] {
+            roots.push(local_join(config_dir, "$editor/User/globalStorage/saoudrizwan.claude-dev"))
+        }
+    }
+    roots_discover(roots, false)
+}
+
+priv fn roots_goose(home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
+    let candidates: Vec<str> = []
+    let from_env = false
+    let configured = roots_env_single("GOOSE_PATH_ROOT", home)
+    if configured is .Some(paths) {
+        from_env = true
+        for root in paths { candidates.push(local_join(root, "data/sessions")) }
+    } else if home.len() > 0 {
+        candidates.push(local_join(home, ".local/share/goose/sessions"))
+        candidates.push(local_join(home, "Library/Application Support/goose/sessions"))
+        candidates.push(local_join(home, ".local/share/Block/goose/sessions"))
+    }
+    roots_discover(candidates, from_env)
+}
+
+priv fn roots_opencode(home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
+    let configured = roots_env_list("OPENCODE_DATA_DIR", home)
+    if configured is .Some(paths) { return roots_discover(paths, true) }
+    let data_home = ""
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(value) {
+        if local_absolute(value) { data_home = value }
+    }
+    if data_home.len() == 0 && home.len() > 0 {
+        data_home = local_join(home, ".local/share")
+    }
+    let candidates: Vec<str> = []
+    if data_home.len() > 0 { candidates.push(local_join(data_home, "opencode")) }
+    roots_discover(candidates, false)
+}
+
+priv fn roots_pi(cmd: Invocation, home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
+    let stores = roots_parse_paths(cmd.pi_path, true, home)
+    let agents = roots_parse_paths(cmd.pi_agent_dir, true, home)
+    let store_list: Vec<str> = []
+    let agent_list: Vec<str> = []
+    let has_override = false
+    if stores is .Some(paths) {
+        has_override = true
+        for path in paths {
+            if roots_is_dir(path) { store_list.push(path.clone()) }
+        }
+    }
+    if agents is .Some(paths) {
+        has_override = true
+        for path in paths {
+            if roots_is_dir(path) { agent_list.push(path.clone()) }
+        }
+    }
+    if has_override {
+        let candidates: Vec<str> = []
+        for path in store_list { candidates.push(path.clone()) }
+        for path in agent_list { candidates.push(local_join(path, "sessions")) }
+        return roots_discover(candidates, true)
+    }
+    let configured = roots_env_list("PI_AGENT_DIR", home)
+    if configured is .Some(paths) { return roots_discover(paths, true) }
+    let candidates: Vec<str> = []
+    if home.len() > 0 {
+        candidates.push(local_join(home, ".pi/agent/sessions"))
+    }
+    roots_discover(candidates, false)
+}
+
+priv fn roots_openclaw(cmd: Invocation, home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
+    let custom = roots_parse_paths(cmd.open_claw_path, true, home)
+    if custom is .Some(paths) { return roots_discover(paths, true) }
+    let defaults = roots_home_many(home, [".openclaw", ".clawdbot", ".moltbot", ".moldbot"])
+    roots_discover_list("OPENCLAW_DIR", home, defaults)
+}
+
+priv fn roots_antigravity_custom(root: str) -> str needs { std.sys.Fs } {
+    let nested = local_join(root, "conversations")
+    if roots_is_dir(nested) { nested } else { root.clone() }
+}
+
+priv fn roots_antigravity_orca_bases(home: str) -> Vec<str> needs { std.sys.Env } {
+    let dirs: Vec<str> = []
+    let raw = std.sys.Env.var("ORCA_USER_DATA_PATH") ?? ""
+    if roots_parse_paths(raw, false, home) is .Some(paths) {
+        for path in paths { dirs.push(path.clone()) }
+    }
+    for base in roots_app_config_dirs(home) {
+        dirs.push(local_join(base, "orca"))
+    }
+    dirs
+}
+
+priv fn roots_antigravity_t3_bases() -> Vec<str> needs { std.sys.Env } {
+    let dirs: Vec<str> = []
+    let node_home = roots_node_home()
+    let raw_opt = std.sys.Env.var("T3CODE_HOME")
+    if raw_opt is .Some(raw) {
+        let trimmed = raw.trim_start()
+        let fixed = if trimmed.starts_with("~\\") {
+            local_join("~", trimmed[2..].clone())
+        } else {
+            raw.clone()
+        }
+        if roots_parse_paths(fixed, false, node_home) is .Some(paths) {
+            if paths.len() > 0 { dirs.push(paths[0].clone()) }
+        }
+    }
+    if node_home.len() > 0 { dirs.push(local_join(node_home, ".t3")) }
+    dirs
+}
+
+priv fn roots_antigravity_expand_layout(bases: Vec<str>, pattern: str) -> Vec<str> needs { std.sys.Fs } {
+    let current: Vec<str> = []
+    for base in bases { current.push(base.clone()) }
+    for segment in pattern.split("/") {
+        let next: Vec<str> = []
+        if segment == "*" {
+            let seen: Set<str> = Set.new()
+            for dir in current {
+                let identity = roots_dir_identity(dir)
+                let .Some(value) = identity else { continue }
+                if !seen.insert(value) { continue }
+                let listing = try std.sys.Fs.list(dir)
+                let .Ok(entries) = listing else { continue }
+                entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+                for entry in entries {
+                    let path = local_join(dir, entry.name)
+                    if entry.kind == .Dir || (entry.kind == .Symlink && roots_is_dir(path)) {
+                        next.push(path)
+                    }
+                }
+            }
+        } else {
+            for dir in current { next.push(local_join(dir, segment)) }
+        }
+        current = next
+    }
+    current
+}
+
+priv fn roots_antigravity_push_layout(mut dirs: Vec<str>, bases: Vec<str>, pattern: str) needs { std.sys.Fs } {
+    for root in roots_antigravity_expand_layout(bases, pattern) {
+        dirs.push(local_join(root, "conversations"))
+    }
+}
+
+priv fn roots_antigravity_defaults(home: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let dirs: Vec<str> = []
+    let node_home = roots_node_home()
+    let home_bases = roots_home_one(home, "")
+    let node_bases = roots_home_one(node_home, "")
+    let config_home = roots_config_home(home)
+    let config_bases: Vec<str> = []
+    if config_home.len() > 0 { config_bases.push(config_home) }
+    roots_antigravity_push_layout(mut dirs, home_bases, ".gemini/antigravity")
+    roots_antigravity_push_layout(mut dirs, home_bases, ".gemini/antigravity-cli")
+    roots_antigravity_push_layout(mut dirs, home_bases, ".gemini/antigravity-ide")
+    roots_antigravity_push_layout(mut dirs, home_bases, ".gemini/antigravity-backup")
+    roots_antigravity_push_layout(mut dirs, home_bases, ".gemini/antigravity-acp")
+    roots_antigravity_push_layout(mut dirs, home_bases, ".config/antigravity")
+    roots_antigravity_push_layout(mut dirs, node_bases, ".config/antigravity")
+    roots_antigravity_push_layout(mut dirs, config_bases, "antigravity")
+    roots_antigravity_push_layout(mut dirs, roots_antigravity_orca_bases(home), "agy-sessions/*")
+    roots_antigravity_push_layout(mut dirs, node_bases, ".gemini/sessions/*")
+    let t3_bases = roots_antigravity_t3_bases()
+    roots_antigravity_push_layout(mut dirs, t3_bases, "userdata/providers/antigravity/*/antigravity-acp")
+    roots_antigravity_push_layout(mut dirs, t3_bases, "dev/providers/antigravity/*/antigravity-acp")
+    dirs
+}
+
+priv fn roots_antigravity(home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
+    let configured = roots_env_list("ANTIGRAVITY_DATA_DIR", home)
+    if configured is .Some(paths) {
+        let custom: Vec<str> = []
+        for path in paths { custom.push(roots_antigravity_custom(path)) }
+        return roots_discover(custom, true)
+    }
+    roots_discover(roots_antigravity_defaults(home), false)
+}
+
+priv fn source_root_discovery(agent: Agent, cmd: Invocation) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let home = roots_home()
+    match agent {
+        .Amp => roots_discover_list("AMP_DATA_DIR", home, roots_home_one(home, ".local/share/amp")),
+        .Antigravity => roots_antigravity(home),
+        .Claude => roots_claude(home)?,
+        .Cline => roots_cline(home),
+        .Codebuff => roots_codebuff(home),
+        .Codex => roots_discover_list("CODEX_HOME", home, roots_home_one(home, ".codex")),
+        .Copilot => roots_discover_single_first("COPILOT_HOME", home, roots_home_one(home, ".copilot")),
+        .Droid => roots_discover_list("DROID_SESSIONS_DIR", home, roots_home_one(home, ".factory/sessions")),
+        .Dsh => roots_discover_list("DSH_HOME", home, roots_home_one(home, ".dsh")),
+        .Gemini => roots_discover_list("GEMINI_DATA_DIR", home, roots_home_one(home, ".gemini/tmp")),
+        .Goose => roots_goose(home),
+        .Grok => roots_discover_single_first("GROK_HOME", home, roots_home_one(home, ".grok")),
+        .Hermes => roots_discover_list("HERMES_HOME", home, roots_home_one(home, ".hermes")),
+        .Kilo => roots_discover_list("KILO_DATA_DIR", home, roots_home_one(home, ".local/share/kilo")),
+        .Kimi => roots_discover_list("KIMI_DATA_DIR", home, roots_home_many(home, [".kimi", ".kimi-code"])),
+        .Openclaw => roots_openclaw(cmd, home),
+        .Opencode => roots_opencode(home),
+        .Pi => roots_pi(cmd, home),
+        .Qwen => roots_discover_list("QWEN_DATA_DIR", home, roots_home_one(home, ".qwen")),
+        .Zcode => roots_discover_list("ZCODE_HOME", home, roots_home_one(home, ".zcode")),
+        .All => SourceRootDiscovery { configured: false, candidates: [], roots: [] },
+    }
+}
+
+priv fn source_roots(agent: Agent, cmd: Invocation) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let discovery = source_root_discovery(agent, cmd)?
+    discovery.roots
+}

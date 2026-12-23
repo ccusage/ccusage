@@ -1,0 +1,110 @@
+namespace ccusage
+
+// NOTE(2026-12-23, #2786): The context limit applies to each request. Sum classified tokens before multiplying so file order cannot change the invoice.
+priv struct CodexBill {
+    by_time: Map<i64, u64> = Map.new()
+    windows: Vec<CodexWindow> = []
+}
+
+priv struct CodexWindow {
+    time: i64
+    base: CodexAmounts = CodexAmounts {}
+    fast: CodexAmounts = CodexAmounts {}
+    flex: CodexAmounts = CodexAmounts {}
+    ultra: CodexAmounts = CodexAmounts {}
+}
+
+priv struct CodexAmounts {
+    short: Tokens = Tokens {}
+    long: Tokens = Tokens {}
+}
+
+priv fn CodexAmounts.include(mut amounts: CodexAmounts, tokens: Tokens, long: bool) {
+    if long { amounts.long.add(tokens) } else { amounts.short.add(tokens) }
+}
+
+priv fn CodexAmounts.usd(amounts: CodexAmounts, rate: Rate) -> f64 {
+    let short = amounts.short
+    let long = amounts.long
+    let high = if rate.tier is .Some(tier) { cr_fill_whole_tier(rate, tier) } else { LongRate {} }
+    short.input.to_f64() * rate.input + short.read.to_f64() * rate.read
+        + short.write.to_f64() * rate.write + short.output.to_f64() * rate.output
+        + long.input.to_f64() * (high.input ?? rate.input)
+        + long.read.to_f64() * (high.read ?? rate.read)
+        + long.write.to_f64() * (high.write ?? rate.write)
+        + long.output.to_f64() * (high.output ?? rate.output)
+}
+
+priv fn codex_charge_tier(speed: Speed, mask: u8, rate: Rate) -> u8 {
+    if speed == .Standard { return 1 }
+    if speed == .Fast { return 2 }
+    if speed == .Flex { return 4 }
+    if mask == 0 || mask == 1 || mask == 2 || mask == 4 || mask == 8 { return mask }
+    let highest = -1.0
+    let chosen: u8 = 0
+    for (bit, scale) in [(4u8, rate.flex), (2u8, rate.fast), (8u8, rate.ultra), (1u8, 1.0)] {
+        if mask & bit != 0 && scale >= highest {
+            highest = scale
+            chosen = bit
+        }
+    }
+    chosen
+}
+
+priv fn CodexWindow.include(mut window: CodexWindow, usage: Usage, rate: Rate, speed: Speed) {
+    let threshold = if rate.tier is .Some(tier) { tier.threshold } else { 200000 }
+    let t = usage.tokens
+    let long = t.input.saturating_add(t.read).saturating_add(t.write) > threshold
+    window.base.include(t, long)
+    let tier = codex_charge_tier(speed, usage.pricing_tiers, rate)
+    if tier == 2 { window.fast.include(t, long) }
+    if tier == 4 { window.flex.include(t, long) }
+    if tier == 8 { window.ultra.include(t, long) }
+}
+
+priv fn bill_codex(mut bill: CodexBill, usage: Usage, rate: Rate, speed: Speed) {
+    if rate.schedule == 0 {
+        if bill.windows.is_empty() { bill.windows.push(CodexWindow { time: 0 }) }
+        bill.windows[0].include(usage, rate, speed)
+    } else {
+        let i = bill.by_time.ensure(usage.when_ms, bill.windows.len())
+        if i == bill.windows.len() { bill.windows.push(CodexWindow { time: usage.when_ms }) }
+        bill.windows[i].include(usage, rate, speed)
+    }
+}
+
+priv fn CodexBill.usd(bill: CodexBill, rate: Rate) -> f64 {
+    let costs: Vec<f64> = []
+    for w in bill.windows {
+        let r = if rate.schedule == 0 { rate } else { scheduled_rates(rate, w.time) }
+        costs.push(w.base.usd(r) + w.flex.usd(r) * (r.flex - 1.0)
+            + w.fast.usd(r) * (r.fast - 1.0) + w.ultra.usd(r) * (r.ultra - 1.0))
+    }
+    sum_costs(costs)
+}
+
+priv fn finish_codex(mut group: Group) {
+    let costs: Vec<f64> = []
+    for m in mut group.models {
+        if m.tiers.len() == 1 && m.tiers[0].tier == "unknown" { m.tiers = [] }
+        if m.rate is .Some(rate) {
+            m.cost = m.bill.usd(rate)
+            m.bill = CodexBill {}
+            costs.push(m.cost)
+        }
+    }
+    group.cost = sum_costs(costs)
+}
+
+test "Codex separates reported tiers from the speed used to bill ambiguous copies" {
+    let r = Rate { input: 1.0, output: 2.0, read: 0.5, write: 1.25, hour: 2.0,
+        fast: 2.0, flex: 0.5, ultra: 5.0, tier: .Some(LongRate { threshold: 10, input: .Some(2.0) }) }
+    assert codex_charge_tier(.Auto, 6, r) == 2
+    assert codex_charge_tier(.Auto, 14, r) == 8
+    let entry = Usage { model: "m", when_ms: 1, pricing_tiers: 2, tokens: Tokens { input: 9, read: 1 } }
+    let bill = CodexBill {}
+    bill_codex(mut bill, entry, r, .Auto)
+    bill_codex(mut bill, entry, r, .Flex)
+    bill_codex(mut bill, Usage { tokens: Tokens { input: 9, read: 2 }, ..entry }, r, .Standard)
+    assert bill.usd(r) == 42.75
+}

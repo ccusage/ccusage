@@ -1,134 +1,324 @@
 namespace ccusage
 
-priv const HOUR: i64 = 3600000
+priv const BLOCKS_HOUR: i64 = 3600000
+priv const BLOCKS_MINUTE: i64 = 60000
+priv const BLOCKS_DAY: i64 = 86400000
+priv const BLOCKS_RECENT_DAYS: i64 = 3
+priv const BLOCKS_WARNING_THRESHOLD: f64 = 0.8
+priv const BLOCKS_COMPACT_WIDTH_THRESHOLD: u64 = 120
 
 priv struct Block {
     start: i64
     end: i64
     usage: Group = Group { label: "" }
+    actual_end_time: Option<i64> = .None
+    is_active: bool = false
+    is_gap: bool = false
+    entry_count: u64 = 0
+    models: Vec<str> = []
+    reset_time: Option<i64> = .None
 }
 
-priv fn blocks(move sessions: Vec<Session>, opt: Options) -> Vec<Block> needs { Prices } {
-    let entries: Vec<Usage> = []
-    for s in move sessions { entries.append_move(s.entries) }
+@derive(Copy)
+priv struct BlocksBurn {
+    tokens_per_minute: f64
+    tokens_per_minute_for_indicator: f64
+    cost_per_hour: f64
+}
+
+@derive(Copy)
+priv struct BlocksProjection {
+    total_tokens: u64
+    total_cost: f64
+    remaining_minutes: u64
+}
+
+priv fn blocks_add_duration(start: i64, duration: i64) -> i64 {
+    if duration > 0 && start > std.i64.MAX - duration { start } else { start + duration }
+}
+
+priv fn blocks_create_gap(last: i64, next: i64, duration: i64) -> Block {
+    let start = last
+    if duration > 0 && !(last > std.i64.MAX - duration) { start = last + duration }
+    Block { start, end: next, is_gap: true }
+}
+
+priv fn blocks_create_block(start: i64, entries: Vec<Usage>, now: i64, duration: i64, opt: Options) -> Block needs { Prices } {
+    let end = blocks_add_duration(start, duration)
+    let actual_end: Option<i64> = .None
+    let models: Vec<str> = []
+    let block = Block { start, end }
+    block.entry_count = entries.len()
+    for entry in entries {
+        if block.reset_time.is_none() && entry.reset_time is .Some(value) {
+            block.reset_time = .Some(value)
+        }
+        actual_end = .Some(entry.when_ms)
+        if !entry.model.is_empty() && !models.contains(entry.model) {
+            models.push(entry.model.clone())
+        }
+        block.usage.add(.Claude, entry, opt)
+    }
+    block.actual_end_time = actual_end
+    block.models = models
+    if actual_end is .Some(last) {
+        block.is_active = std.i64.saturating_sub(now, last) < duration && now < end
+    }
+    block
+}
+
+priv fn blocks_identify(move entries: Vec<Usage>, duration: i64, now: i64, opt: Options) -> Vec<Block> needs { Prices } {
+    if entries.is_empty() { return [] }
     entries.sort_by { a, b => std.Ord.cmp(a.when_ms, b.when_ms) }
     let rows: Vec<Block> = []
-    let duration = opt.duration
-    let end: i64 = 0
-    let last: i64 = 0
-    for e in entries {
-        let gap = last > 0 && e.when_ms - last > duration
-        if e.when_ms > end || gap {
-            if gap { rows.push(Block { start: last.saturating_add(duration), end: e.when_ms }) }
-            let start = e.when_ms / HOUR * HOUR
-            end = start.saturating_add(duration)
-            rows.push(Block { start, end })
+    let current_start: Option<i64> = .None
+    let current_entries: Vec<Usage> = []
+    for entry in move entries {
+        if current_start is .Some(start) {
+            let last_time = start
+            if !current_entries.is_empty() {
+                last_time = current_entries[current_entries.len() - 1].when_ms
+            }
+            let since_start = std.i64.saturating_sub(entry.when_ms, start)
+            let starts_fresh = std.i64.saturating_sub(entry.when_ms, last_time) > duration
+            if since_start > duration || starts_fresh {
+                rows.push(blocks_create_block(start, std.mem.take(mut current_entries), now, duration, opt))
+                if starts_fresh {
+                    rows.push(blocks_create_gap(last_time, entry.when_ms, duration))
+                }
+                current_start = .Some(std.i64.div_floor(entry.when_ms, BLOCKS_HOUR) * BLOCKS_HOUR)
+            }
+        } else {
+            current_start = .Some(std.i64.div_floor(entry.when_ms, BLOCKS_HOUR) * BLOCKS_HOUR)
         }
-        rows[rows.len() - 1].usage.add(.Claude, e, opt)
-        last = e.when_ms
+        current_entries.push(entry)
     }
-    rows.sort_by { a, b => std.Ord.cmp(a.start, b.start) }
-    if opt.order == .Desc {
-        for i in 0..rows.len() / 2 { rows.swap(i, rows.len() - 1 - i) }
+    if current_start is .Some(start) {
+        if !current_entries.is_empty() {
+            rows.push(blocks_create_block(start, std.mem.take(mut current_entries), now, duration, opt))
+        }
     }
     rows
 }
 
-priv fn write_projection(mut w: std.json.Writer, b: Block, active: bool, now: i64) {
-    let g = b.usage
-    if !active || g.first >= g.last {
-        w.field_null("burnRate")
-        w.field_null("projection")
-        return
+priv fn blocks(move sessions: Vec<Session>, opt: Options) -> Vec<Block> needs { Prices } {
+    let entries: Vec<Usage> = []
+    for session in move sessions { entries.append_move(session.entries) }
+    let rows = blocks_identify(move entries, opt.duration, opt.now, opt)
+    rows.sort_by { a, b => std.Ord.cmp(a.start, b.start) }
+    if opt.order == .Desc {
+        for i in 0..rows.len() / 2 {
+            rows.swap(i, rows.len() - 1 - i)
+        }
     }
-    let minutes = (g.last - g.first).to_f64() / 60000.0
-    let per_minute = g.tokens.total().to_f64() / minutes
-    let cost_per_hour = g.cost / minutes * 60.0
-    let remaining = std.f64.round((b.end - now).to_f64() / 60000.0)
-    w.key("burnRate")
+    rows
+}
+
+priv fn blocks_burn_rate(block: Block) -> Option<BlocksBurn> {
+    if block.entry_count == 0 || block.is_gap { return .None }
+    let first = block.usage.first
+    let last = block.usage.last
+    let duration_minutes = std.i64.saturating_sub(last, first).to_f64() / BLOCKS_MINUTE.to_f64()
+    if duration_minutes <= 0.0 { return .None }
+    let total_tokens = block.usage.tokens.total().to_f64()
+    let non_cache = std.u64.saturating_add(block.usage.tokens.input, block.usage.tokens.output).to_f64()
+    .Some(BlocksBurn {
+        tokens_per_minute: total_tokens / duration_minutes
+        tokens_per_minute_for_indicator: non_cache / duration_minutes
+        cost_per_hour: block.usage.cost / duration_minutes * 60.0
+    })
+}
+
+priv fn blocks_project_block(block: Block, now: i64) -> Option<BlocksProjection> {
+    if !block.is_active || block.is_gap { return .None }
+    let .Some(burn) = blocks_burn_rate(block) else { return .None }
+    let remaining_minutes = std.f64.round(std.i64.saturating_sub(block.end, now).to_f64() / BLOCKS_MINUTE.to_f64())
+    let total_tokens = block.usage.tokens.total().to_f64() + burn.tokens_per_minute * remaining_minutes
+    let total_cost = block.usage.cost + (burn.cost_per_hour / 60.0) * remaining_minutes
+    .Some(BlocksProjection {
+        total_tokens: std.f64.round(total_tokens).to_u64()
+        total_cost: std.f64.round(total_cost * 100.0) / 100.0
+        remaining_minutes: remaining_minutes.to_u64()
+    })
+}
+
+priv fn blocks_limit_status(projected: u64, limit: u64) -> str {
+    if projected > limit { return "exceeds" }
+    if projected.to_f64() > limit.to_f64() * BLOCKS_WARNING_THRESHOLD { return "warning" }
+    "ok"
+}
+
+priv fn blocks_canonical_models(models: [str]) -> Vec<str> needs { std.sys.Env } {
+    let names: Vec<str> = []
+    for model in models {
+        let name = canonical_model(model)
+        if !names.contains(name) { names.push(name) }
+    }
+    names
+}
+
+priv fn blocks_write_json_float(mut w: std.json.Writer, key: str, value: f64) {
+    if value.is_finite() && std.f64.fract(value) == 0.0 &&
+        value >= std.i64.MIN.to_f64() && value <= std.i64.MAX.to_f64() {
+        w.field_i64(key, value.to_i64())
+    } else {
+        w.field_f64(key, value)
+    }
+}
+
+priv fn blocks_write_projection(mut w: std.json.Writer, block: Block, now: i64, token_limit: Option<u64>) {
+    let burn: Option<BlocksBurn> = if block.is_active { blocks_burn_rate(block) } else { .None }
+    let projection: Option<BlocksProjection> = if block.is_active { blocks_project_block(block, now) } else { .None }
+    if burn is .Some(rate) {
+        w.key("burnRate")
+        w.begin_object()
+        w.field_f64("tokensPerMinute", rate.tokens_per_minute)
+        w.field_f64("tokensPerMinuteForIndicator", rate.tokens_per_minute_for_indicator)
+        w.field_f64("costPerHour", rate.cost_per_hour)
+        w.end_object()
+    } else {
+        w.field_null("burnRate")
+    }
+    if projection is .Some(projected) {
+        w.key("projection")
+        w.begin_object()
+        w.field_u64("totalTokens", projected.total_tokens)
+        w.field_f64("totalCost", projected.total_cost)
+        w.field_u64("remainingMinutes", projected.remaining_minutes)
+        w.end_object()
+    } else {
+        w.field_null("projection")
+    }
+    if token_limit is .Some(limit) && projection is .Some(projected) {
+        let status = blocks_limit_status(projected.total_tokens, limit)
+        let percent = projected.total_tokens.to_f64() / limit.to_f64() * 100.0
+        w.key("tokenLimitStatus")
+        w.begin_object()
+        w.field_u64("limit", limit)
+        w.field_u64("projectedUsage", projected.total_tokens)
+        w.field_f64("percentUsed", percent)
+        w.field_str("status", status)
+        w.end_object()
+    }
+}
+
+priv fn blocks_write_json_block(mut w: std.json.Writer, block: Block, token_limit: Option<u64>, now: i64) needs { std.sys.Env } {
+    let start = iso(block.start)
+    let id = if block.is_gap { "gap-$start" } else { start.clone() }
+    let models = blocks_canonical_models(block.models)
     w.begin_object()
-    w.field_f64("tokensPerMinute", per_minute)
-    w.field_f64("tokensPerMinuteForIndicator", (g.tokens.input + g.tokens.output).to_f64() / minutes)
-    w.field_f64("costPerHour", cost_per_hour)
+    w.field_str("id", id)
+    w.field_str("startTime", start)
+    w.field_str("endTime", iso(block.end))
+    if block.actual_end_time is .Some(end) { w.field_str("actualEndTime", iso(end)) }
+    else { w.field_null("actualEndTime") }
+    w.field_bool("isActive", block.is_active)
+    w.field_bool("isGap", block.is_gap)
+    w.field_u64("entries", block.entry_count)
+    w.key("tokenCounts")
+    w.begin_object()
+    w.field_u64("inputTokens", block.usage.tokens.input)
+    w.field_u64("outputTokens", block.usage.tokens.output)
+    w.field_u64("cacheCreationInputTokens", block.usage.tokens.write)
+    w.field_u64("cacheReadInputTokens", block.usage.tokens.read)
     w.end_object()
-    w.key("projection")
-    w.begin_object()
-    w.field_u64("totalTokens", std.f64.round(g.tokens.total().to_f64() + per_minute * remaining).to_u64())
-    w.field_f64("totalCost", std.f64.round((g.cost + cost_per_hour / 60.0 * remaining) * 100.0) / 100.0)
-    w.field_u64("remainingMinutes", remaining.to_u64())
+    w.field_u64("totalTokens", block.usage.tokens.total())
+    blocks_write_json_float(mut w, "costUSD", block.usage.cost)
+    w.field("models", models)
+    blocks_write_projection(mut w, block, now, token_limit)
+    if block.reset_time is .Some(reset) {
+        w.field_str("usageLimitResetTime", iso(reset))
+    }
     w.end_object()
 }
 
-priv fn block_report(move sessions: Vec<Session>, opt: Options) -> std.bytes.Bytes needs { std.sys.Clock, Prices } {
-    let now = std.sys.Clock.wall().ns / 1000000
+priv fn blocks_json_text(blocks_in: [Block], token_limit: Option<u64>, now: i64) -> str needs { std.sys.Env } {
     let w = std.json.Writer.new()
     w.begin_object()
     w.key("blocks")
     w.begin_array()
-    for block in blocks(move sessions, opt) {
-        if block.start < opt.since || block.start >= opt.until { continue }
-        let g = block.usage
-        let gap = g.count == 0
-        let active = !gap && now < block.end && now - g.last < opt.duration
-        if opt.active && !active { continue }
-        if opt.recent && !active && block.start < now - 3 * 86400000 { continue }
-        let start = iso(block.start)
-        w.begin_object()
-        w.field_str("id", if gap { "gap-$start" } else { start })
-        w.field_str("startTime", start)
-        w.field_str("endTime", iso(block.end))
-        if gap { w.field_null("actualEndTime") } else { w.field_str("actualEndTime", iso(g.last)) }
-        w.field_bool("isActive", active)
-        w.field_bool("isGap", gap)
-        w.field_u64("entries", g.count)
-        w.key("tokenCounts")
-        w.begin_object()
-        w.field_u64("inputTokens", g.tokens.input)
-        w.field_u64("outputTokens", g.tokens.output)
-        w.field_u64("cacheCreationInputTokens", g.tokens.write)
-        w.field_u64("cacheReadInputTokens", g.tokens.read)
-        w.end_object()
-        w.field_u64("totalTokens", g.tokens.total())
-        w.field_f64("costUSD", g.cost)
-        let names: Vec<str> = []
-        for model in g.models { names.push(model.name.clone()) }
-        w.field("models", names)
-        write_projection(mut w, block, active, now)
-        w.end_object()
+    for block in blocks_in {
+        blocks_write_json_block(mut w, block, token_limit, now)
     }
     w.end_array()
     w.end_object()
-    w.newline()
-    w.finish_bytes()
+    w.finish()
 }
 
-test "a fixed clock makes the active block projection deterministic" {
-    let t = Tokens { input: 45, read: 15 }
-    let e = Usage { model: "m", when_ms: HOUR, tokens: t, recorded: .Some(0.3) }
-    let s = Session { id: "s", agent: .Claude, entries: [e.clone(), Usage { when_ms: 2 * HOUR, ..e }] }
-    provide { std.sys.Clock.Test, Prices.Offline } {
-        std.sys.Clock.Test.advance(std.time.millis(2 * HOUR))
-        let opt = Options { active: true, report: .Blocks, agent: .Claude }
-        let data = block_report([s.clone()], opt)
-        let report = std.json.Cursor.new(data.view_of())
-        let block = report.field("blocks")?.index(0)?
-        assert block.field("projection")?.u64_or("remainingMinutes", 0)? == 240
-        assert block.field("projection")?.u64_or("totalTokens", 0)? == 600
-        std.sys.Clock.Test.advance(std.time.millis(4 * HOUR))
-        let later = block_report([s], opt)
-        let it = std.json.Cursor.new(later.view_of()).field("blocks")?
-        assert it.next_elem()?.is_none()
+priv fn blocks_recent_cutoff(now: i64) -> i64 {
+    let span = BLOCKS_RECENT_DAYS * BLOCKS_DAY
+    if now < std.i64.MIN + span { 0 } else { now - span }
+}
+
+priv fn blocks_filter(move rows: Vec<Block>, cmd: Invocation) -> Vec<Block> {
+    let opt = cmd.opt
+    let cutoff = blocks_recent_cutoff(opt.now)
+    let kept: Vec<Block> = []
+    for block in move rows {
+        if block.start < opt.since || block.start >= opt.until { continue }
+        if opt.recent && !(block.start >= cutoff || block.is_active) { continue }
+        if opt.active && !block.is_active { continue }
+        kept.push(block)
+    }
+    kept
+}
+
+priv fn blocks_max_completed_tokens(blocks_in: [Block]) -> u64 {
+    let max: u64 = 0
+    for block in blocks_in {
+        if !block.is_gap && !block.is_active {
+            max = std.num.max(max, block.usage.tokens.total())
+        }
+    }
+    max
+}
+
+priv fn blocks_resolve_limit(cmd: Invocation, max_tokens: u64) -> Option<u64> {
+    match cmd.token_limit {
+        .Some(0) => if max_tokens > 0 { .Some(max_tokens) } else { .None }
+        .Some(value) => .Some(value)
+        .None => if max_tokens > 0 { .Some(max_tokens) } else { .None }
     }
 }
 
-test "rounding the new block down to the hour can put it before its gap" {
-    let entry = Usage { when_ms: HOUR + 60000, model: "m", tokens: Tokens { input: 2 } }
-    let next = Usage { when_ms: 6 * HOUR + 120000, ..entry.clone() }
-    let s = Session { id: "s", agent: .Claude, entries: [entry, next] }
-    provide { Prices.Offline } {
-        let rows = blocks([s], Options { agent: .Claude, report: .Blocks })
-        assert rows.len() == 3
-        assert rows[1].start == 6 * HOUR
-        assert rows[2].usage.count == 0
+priv fn blocks_json_limit(cmd: Invocation, resolved: Option<u64>) -> Option<u64> {
+    if cmd.token_limit.is_some() { resolved } else { .None }
+}
+
+priv fn blocks_log_enabled() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("LOG_LEVEL") is .Some(raw) {
+        let level: Option<u64> = try std.num.parse_u64(raw)
+        if level is .Some(value) { return value != 0 }
     }
+    true
+}
+
+priv fn render_blocks(move sessions: Vec<Session>, cmd: Invocation, zone: Zone, columns: u64, colour: bool)
+    -> str needs { std.sys.Env, std.sys.Stdio, Prices } fails { CliError } {
+    let opt = cmd.opt
+    let rows = blocks(move sessions, opt)
+    let visible = blocks_filter(move rows, cmd)
+    let max_tokens = blocks_max_completed_tokens(visible)
+    let limit = blocks_resolve_limit(cmd, max_tokens)
+    if cmd.opt.json || cmd.jq.is_some() {
+        return blocks_json_text(visible, blocks_json_limit(cmd, limit), opt.now)
+    }
+    if opt.active && visible.is_empty() { return "No active session block found.\n" }
+    let show_title = blocks_log_enabled()
+    if opt.active && visible.len() == 1 {
+        let title = if show_title { box_title_text("Current Session Block Status", colour) } else { "" }
+        return "${title}${blocks_active_detail(visible[0], limit, opt, zone, colour)?}"
+    }
+    if visible.is_empty() {
+        std.sys.Stdio.eprintln("No Claude usage data found.")
+        return ""
+    }
+    let compact = opt.compact || (std.sys.Stdio.is_tty(1) && columns < BLOCKS_COMPACT_WIDTH_THRESHOLD)
+    let title = if show_title { box_title_text("Claude Code Token Usage Report - Session Blocks", colour) } else { "" }
+    "${title}${blocks_table_text(visible, limit, opt, zone, columns, colour, compact)?}"
+}
+
+priv fn blocks_live_frame(move sessions: Vec<Session>, cmd: Invocation, zone: Zone, columns: u64, colour: bool)
+    -> str needs { std.sys.Env, std.sys.Stdio, Prices } fails { CliError } {
+    render_blocks(move sessions, cmd, zone, columns, colour)?
 }

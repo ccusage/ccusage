@@ -10,13 +10,15 @@ priv fn first_id(head: [u8]) -> str {
     while i < head.len() {
         let end = std.bytes.find_byte(head, i, head.len(), 10)
         let row = Fields.new(head[i..end])
-        if (row.opt_str("sessionId") ?? .None) is .Some(id) { return id }
+        while (row.next_field() ?? .None) is .Some(field) {
+            if key_is(field.key, "sessionId") && (try field.value.as_str()) is .Ok(id) { return id }
+        }
         i = end + 1
     }
     ""
 }
 
-// An imported transcript can retain an old mtime. Require a dated tail too.
+// NOTE(2026-12-23, #2786): Imported histories can retain an old mtime. Require a dated tail before pruning.
 priv fn stale_tail(data: [u8], partial: bool, threshold: i64) -> Option<bool> {
     let i: u64 = if partial { std.bytes.find_byte(data, 0, data.len(), 10) + 1 } else { 0 }
     let dated = false
@@ -26,13 +28,14 @@ priv fn stale_tail(data: [u8], partial: bool, threshold: i64) -> Option<bool> {
         i = end + 1
         if line.is_empty() { continue }
         let row = Fields.new(line)
-        let .Ok(time) = try row.opt_str("timestamp") else { return .Some(false) }
+        let .Ok(time) = try row.opt_str("timestamp") else { continue }
         if time is .Some(text) {
             let ms = timestamp(text)
-            if ms <= 0 || ms >= threshold { return .Some(false) }
+            if ms >= threshold { return .Some(false) }
+            if ms == 0 { continue }
             dated = true
         }
-        if may_have_usage(line) && has(line, "\"data\"") {
+        if may_have_usage(line) {
             if (claude_row(line) ?? .None) is .Some(r) {
                 if r.entry.when_ms >= threshold { return .Some(false) }
             }
@@ -51,8 +54,10 @@ priv fn probe(f: File, threshold: i64) -> Probe needs { std.sys.Fs } fails { std
     let window: u64 = 16385
     loop {
         let start = st.len.saturating_sub(window)
-        let tail = std.sys.Fs.read_exact_at(fd, start, st.len - start)?
-        if stale_tail(tail.view_of(), start > 0, threshold) is .Some(stale) {
+        let offset = start.saturating_sub(1)
+        let tail = std.sys.Fs.read_exact_at(fd, offset, st.len - offset)?
+        let partial = start > 0 && tail[0] != 10
+        if stale_tail(tail.view_of()[start - offset..], partial, threshold) is .Some(stale) {
             return Probe { id, stale }
         }
         if start == 0 || window >= CHUNK_SIZE {
@@ -71,7 +76,7 @@ priv fn representative(mut parents: Vec<u64>, from: u64) -> u64 {
     i
 }
 
-// Replays can be stored under another directory and link several IDs transitively.
+// NOTE(2026-12-23, #2786): Replays can span directories. Preserve every linked transcript when pruning by date.
 priv fn keep_sessions(move files: Vec<File>, info: [Probe]) -> Vec<File> {
     let labels: Map<str, u64> = Map.new()
     let parents: Vec<u64> = []
@@ -107,7 +112,6 @@ priv fn recent_files(move files: Vec<File>, threshold: i64) -> Vec<File> needs {
     keep_sessions(move files, info)
 }
 
-
 test "a stale modification time cannot hide restored or undated transcripts" {
     let old = r#"{"sessionId":"a","timestamp":"2026-02-01T00:00:00Z"}"#
     let new = r#"{"sessionId":"b","time\u0073tamp":"2026-06-01T00:00:00Z"}"#
@@ -140,4 +144,21 @@ test "a long final record still gives a dated tail and restored logs are kept" {
         assert probe(file, timestamp("2026-03-01T00:00:00Z"))?.stale
         assert !probe(file, timestamp("2025-12-01T00:00:00Z"))?.stale
     }
+}
+
+test "a complete first record at the tail boundary can keep the transcript live" {
+    provide { std.sys.MemFs } {
+        let old = r#"{"sessionId":"s","timestamp":"2026-01-01T00:00:00Z"}"#
+        let new = r#"{"sessionId":"s","timestamp":"2026-09-01T00:00:00Z"}"#
+        let suffix = "$new\n$old\n"
+        let padding = " ".repeat(16385 - suffix.len())
+        let file = File { path: "/restored.jsonl", relative: "p/restored.jsonl" }
+        std.sys.write_text(file.path, "$old\n$suffix$padding")?
+        assert !probe(file, timestamp("2026-06-01T00:00:00Z"))?.stale
+    }
+}
+
+test "a restored Claude wrapper can spell its data key with an escape" {
+    let wrapped = r#"{"sessionId":"s","timestamp":"2026-01-01T00:00:00Z","d\u0061ta":{"message":{"timestamp":"2026-09-01T00:00:00Z","message":{"id":"m","model":"sonnet","usage":{"input_tokens":1,"output_tokens":2}}}}}"#
+    assert stale_tail(wrapped, false, timestamp("2026-06-01T00:00:00Z")) == .Some(false)
 }

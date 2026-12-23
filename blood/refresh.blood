@@ -1,0 +1,77 @@
+namespace ccusage
+
+priv const LITE_URL: str = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+priv const MODELS_URL: str = "https://models.dev/api.json"
+
+priv fn read_catalogue(secondary: bool, verbose: bool) -> PriceIndex
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { CliError } {
+    let url = if secondary { MODELS_URL } else { LITE_URL }
+    let source = if secondary { "models.dev" } else { "LiteLLM" }
+    let fallback = if secondary { "LiteLLM" } else { "embedded" }
+    let value = try { fetch_catalogue(url)? } catch {
+        CliError { message } => {
+            if verbose { std.sys.Stdio.eprintln("WARN  Failed to fetch $source pricing ($message); using $fallback pricing.") }
+            fail CliError { message: "$source: $message" }
+        }
+    }
+    let index = read_prices(value.body, secondary)
+    cache_catalogue(value, !index.rows.is_empty())
+    if index.rows.is_empty() {
+        if verbose { std.sys.Stdio.eprintln("WARN  Failed to parse $source pricing; using $fallback pricing.") }
+        fail CliError { message: "$source: response listed no usable pricing" }
+    }
+    if !secondary { complete_lite_prices(mut index) }
+    index
+}
+
+priv fn needs_secondary(book: PriceBook, sessions: [Session], mode: Mode) -> bool {
+    let seen: Set<(str, str)> = Set.new()
+    for session in sessions {
+        for e in session.entries {
+            if e.model.is_empty() || (mode == .Auto && e.recorded.is_some()) { continue }
+            let model = if e.pricing_model.is_empty() { e.model } else { e.pricing_model }
+            let key = (model.clone(), e.provider.clone())
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            let alias = price_alias(book.aliases, model)
+            let id = price_alias(book.aliases, unlabelled_model(alias))
+            if primary_quote(book, id, e.provider).is_some() { continue }
+            if matching_override(book.overrides, id, e.provider) is .Some(change) {
+                if change.input_cost_per_token.is_some() && change.output_cost_per_token.is_some() { continue }
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn refresh_advice(primary: str, secondary: str) -> str {
+    if primary.is_empty() && secondary.is_empty() { return "" }
+    let reasons = if primary.is_empty() { secondary } else if secondary.is_empty() { primary } else { "$primary; $secondary" }
+    let fallback = if primary.is_empty() { "LiteLLM pricing and embedded models.dev pricing" }
+        else if secondary.is_empty() { "embedded LiteLLM pricing" } else { "embedded pricing" }
+    "Online pricing refresh failed ($reasons); using $fallback. Check your network or TLS proxy settings."
+}
+
+priv fn prepare_prices(cmd: Invocation, sessions: [Session]) -> PriceBook
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let aliases = model_aliases(std.sys.Env.var("CCUSAGE_MODEL_ALIASES") ?? "")
+    let book = PriceBook { aliases, overrides: cmd.overrides.clone() }
+    if cmd.opt.offline || cmd.opt.mode == .Display || cmd.opt.no_cost { return book }
+    if sessions.is_empty() && cmd.action == .UsageReport { return book }
+    let verbose = (std.num.parse_u64(std.sys.Env.var("LOG_LEVEL") ?? "") ?? 0) >= 4
+    let primary = ""
+    let secondary = ""
+    match (try read_catalogue(false, verbose)) {
+        .Ok(index) => { book.live = move index }
+        .Err(problem) => { primary = problem.message.clone() }
+    }
+    if needs_secondary(book, sessions, cmd.opt.mode) {
+        match (try read_catalogue(true, verbose)) {
+            .Ok(index) => { book.models = move index }
+            .Err(problem) => { secondary = problem.message.clone() }
+        }
+    }
+    book.issue = refresh_advice(primary, secondary)
+    book
+}

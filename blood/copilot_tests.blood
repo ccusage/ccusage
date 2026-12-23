@@ -1,0 +1,398 @@
+namespace ccusage
+
+test "copilot shutdown metrics normalize model and record credits" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/session-state/session-1")?
+        std.sys.write_text("/copilot/session-state/session-1/events.jsonl", r#"{"type":"session.shutdown","id":"shutdown-1","timestamp":"2026-04-15T09:52:27.352Z","data":{"modelMetrics":{"claude-opus-4.6-1m":{"usage":{"inputTokens":100,"outputTokens":50,"cacheReadTokens":10,"cacheWriteTokens":20,"reasoningTokens":5},"requests":{"count":3,"cost":999},"totalNanoAiu":42000000000}}}}"#)?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "session-1"
+        assert sessions[0].project == "GitHub Copilot CLI"
+        assert sessions[0].entries.len() == 1
+        let e = sessions[0].entries[0]
+        assert e.model == "claude-opus-4.6"
+        assert e.pricing_model == "claude-opus-4.6-1m"
+        assert e.tokens.input == 70
+        assert e.tokens.output == 50
+        assert e.tokens.read == 10
+        assert e.tokens.write == 20
+        assert e.tokens.reasoning == 0
+        assert e.tokens.additional == 0
+        assert e.tokens.total() == 150
+        assert e.message_count == 3
+        let .Some(cost) = e.recorded else { assert false; return }
+        assert cost == 0.42
+        assert e.aggregate
+        assert e.when_ms == timestamp("2026-04-15T09:52:27.352Z")
+    }
+}
+
+test "copilot splits cumulative shutdown intervals and subtracts credits" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/session-state/session-1")?
+        let first = r#"{"type":"session.shutdown","id":"shutdown-old","timestamp":"2026-01-02T01:20:00.000Z","data":{"totalNanoAiu":30000000000,"modelMetrics":{"test-model":{"usage":{"inputTokens":100,"outputTokens":50,"cacheReadTokens":10,"cacheWriteTokens":20},"requests":{"count":1},"totalNanoAiu":10000000000}}}}"#
+        let second = r#"{"type":"session.shutdown","id":"shutdown-latest","timestamp":"2026-01-03T01:20:00.000Z","data":{"totalNanoAiu":50000000000,"modelMetrics":{"test-model":{"usage":{"inputTokens":200,"outputTokens":80,"cacheReadTokens":20,"cacheWriteTokens":30},"requests":{"count":3},"totalNanoAiu":35000000000}}}}"#
+        std.sys.write_text("/copilot/session-state/session-1/events.jsonl", "$first\n$second")?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+        let a = sessions[0].entries[0]
+        let b = sessions[0].entries[1]
+        assert a.tokens.input == 70
+        assert a.tokens.output == 50
+        assert a.message_count == 1
+        let .Some(cost_a) = a.recorded else { assert false; return }
+        assert cost_a == 0.1
+        assert !a.aggregate
+        assert b.tokens.input == 80
+        assert b.tokens.output == 30
+        assert b.tokens.read == 10
+        assert b.tokens.write == 10
+        assert b.message_count == 2
+        let .Some(cost_b) = b.recorded else { assert false; return }
+        assert cost_b == 0.25
+        assert b.aggregate
+    }
+}
+
+test "copilot otel dedupes exported spans and separates cached and reasoning tokens" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        let line = r#"{"type":"span","traceId":"trace-1","spanId":"span-1","name":"chat test-model","endTime":[1775934264,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"test-model","gen_ai.conversation.id":"conv-1","gen_ai.usage.input_tokens":100,"gen_ai.usage.output_tokens":50,"gen_ai.usage.cache_read.input_tokens":10,"gen_ai.usage.cache_creation.input_tokens":20,"gen_ai.usage.reasoning.output_tokens":5,"gen_ai.usage.total_tokens":162}}"#
+        std.sys.write_text("/copilot/otel/a.jsonl", line)?
+        std.sys.write_text("/copilot/otel/b.jsonl", line)?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "conv-1"
+        assert sessions[0].entries.len() == 1
+        let e = sessions[0].entries[0]
+        assert e.model == "test-model"
+        assert e.tokens.input == 70
+        assert e.tokens.output == 50
+        assert e.tokens.read == 10
+        assert e.tokens.write == 20
+        assert e.tokens.reasoning == 5
+        assert e.tokens.additional == 12
+        assert e.tokens.total() == 162
+        assert e.recorded is .None
+        assert e.when_ms == 1775934264000
+    }
+}
+
+test "copilot credits fill checkpoint gaps and respect watermarks" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/session-state/session-1")?
+        let c1 = r#"{"type":"session.usage_checkpoint","id":"checkpoint-1","timestamp":"2026-01-02T10:00:00.000Z","data":{"totalNanoAiu":51000000000}}"#
+        let c2 = r#"{"type":"session.usage_checkpoint","id":"checkpoint-2","timestamp":"2026-01-02T10:10:00.000Z","data":{"totalNanoAiu":73000000000}}"#
+        let c3 = r#"{"type":"session.shutdown","id":"shutdown-1","timestamp":"2026-01-02T10:20:00.000Z","data":{"totalNanoAiu":93000000000,"modelMetrics":{"test-model":{"usage":{"inputTokens":100,"outputTokens":50},"requests":{"count":1},"totalNanoAiu":42000000000}}}}"#
+        std.sys.write_text("/copilot/session-state/session-1/events.jsonl", "$c1\n$c2\n$c3")?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+        let a = sessions[0].entries[0]
+        let b = sessions[0].entries[1]
+        assert a.model == "test-model"
+        let .Some(cost_a) = a.recorded else { assert false; return }
+        assert cost_a == 0.42
+        assert b.model == "unknown"
+        assert b.tokens.total() == 0
+        assert b.message_count == 0
+        let .Some(cost_b) = b.recorded else { assert false; return }
+        assert cost_b == 0.51
+        assert b.aggregate
+    }
+}
+
+test "copilot watermarkedreceipts reconcile checkpoint residuals once" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/session-state/session-1")?
+        std.sys.Fs.make_dir_all("/copilot/session-state/copy")?
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        let receipt_a = r#"{"type":"session.usage_record","id":"response-a","timestamp":"2026-01-02T09:00:00.000Z","data":{"usage":{"model":"test-model","inputTokens":100,"apiCallId":"response-a","serviceRequestId":"svc-a","accounting":{"sourceSessionId":"session-1","sequence":1},"copilotUsage":{"totalNanoAiu":10000000000}}}}"#
+        let receipt_b = r#"{"type":"session.usage_record","id":"response-b","timestamp":"2026-01-03T09:00:00.000Z","data":{"usage":{"model":"test-model","inputTokens":100,"apiCallId":"response-b","serviceRequestId":"svc-b","accounting":{"sourceSessionId":"session-1","sequence":2},"copilotUsage":{"totalNanoAiu":5000000000}}}}"#
+        let legacy = r#"{"type":"session.shutdown","id":"legacy","timestamp":"2026-01-01T09:00:00.000Z","data":{"totalNanoAiu":4000000000,"modelMetrics":{"test-model":{"usage":{"inputTokens":100,"outputTokens":50},"requests":{"count":1},"totalNanoAiu":4000000000}}}}"#
+        let cp1 = r#"{"type":"session.usage_checkpoint","id":"first","timestamp":"2026-01-02T10:00:00.000Z","data":{"totalNanoAiu":14000000000,"usageAccountingWatermarks":{"session-1":1}}}"#
+        let cp2 = r#"{"type":"session.usage_checkpoint","id":"second","timestamp":"2026-01-03T10:00:00.000Z","data":{"totalNanoAiu":39000000000,"usageAccountingWatermarks":{"session-1":2}}}"#
+        std.sys.write_text("/copilot/session-state/session-1/events.jsonl", "$legacy\n$receipt_a\n$cp1\n$receipt_b\n$cp2")?
+        std.sys.write_text("/copilot/session-state/copy/events.jsonl", receipt_a)?
+        let span = r#"{"type":"span","traceId":"trace-1","spanId":"span-1","name":"chat test-model","endTime":[1767344400,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"test-model","gen_ai.conversation.id":"session-1","gen_ai.response.id":"response-a","gen_ai.usage.input_tokens":1,"gen_ai.usage.output_tokens":1}}"#
+        std.sys.write_text("/copilot/otel/a.jsonl", span)?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        let entries = sessions[0].entries
+        assert entries.len() == 4
+        assert entries[0].when_ms == timestamp("2026-01-01T09:00:00.000Z")
+        assert entries[0].tokens.input == 100
+        assert entries[0].tokens.output == 50
+        assert entries[1].when_ms == timestamp("2026-01-02T09:00:00.000Z")
+        assert entries[1].tokens.input == 100
+        assert entries[2].when_ms == timestamp("2026-01-03T09:00:00.000Z")
+        assert entries[2].tokens.input == 100
+        assert entries[3].when_ms == timestamp("2026-01-03T10:00:00.000Z")
+        assert entries[3].model == "unknown"
+        let .Some(cost) = entries[3].recorded else { assert false; return }
+        assert cost == 0.2
+    }
+}
+
+test "copilot watermarked receipts with unpriced or missing sequence suppress checkpoint gaps" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/session-state/session-1")?
+        let r1 = r#"{"type":"session.usage_record","id":"response-a","timestamp":"2026-01-02T09:00:00.000Z","data":{"usage":{"model":"test-model","inputTokens":100,"accounting":{"sourceSessionId":"session-1","sequence":1},"copilotUsage":{"totalNanoAiu":10000000000}}}}"#
+        let r2 = r#"{"type":"session.usage_record","id":"response-b","timestamp":"2026-01-03T09:00:00.000Z","data":{"usage":{"model":"test-model","inputTokens":100,"accounting":{"sourceSessionId":"session-1","sequence":2}}}}"#
+        let cp1 = r#"{"type":"session.usage_checkpoint","id":"first","timestamp":"2026-01-02T10:00:00.000Z","data":{"totalNanoAiu":14000000000,"usageAccountingWatermarks":{"session-1":1}}}"#
+        let cp2 = r#"{"type":"session.usage_checkpoint","id":"second","timestamp":"2026-01-03T10:00:00.000Z","data":{"totalNanoAiu":39000000000,"usageAccountingWatermarks":{"session-1":2}}}"#
+        std.sys.write_text("/copilot/session-state/session-1/events.jsonl", "$r1\n$cp1\n$r2\n$cp2")?
+        let sessions = load_copilot("/copilot")?
+        let entries = sessions[0].entries
+        assert entries.len() == 2
+        assert entries[0].model == "test-model"
+        assert entries[1].model == "test-model"
+    }
+}
+
+test "copilot otel trace context crosses files and keeps earliest copy with later request ids" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        let a = r#"{"type":"span","traceId":"trace-1","spanId":"span-1","name":"chat gpt-5","endTime":[1767344400,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"gpt-5","gen_ai.conversation.id":"conv-1","gen_ai.response.id":"response-1","gen_ai.usage.input_tokens":1,"gen_ai.usage.output_tokens":1}}"#
+        let b = r#"{"type":"span","traceId":"trace-1","spanId":"span-2","name":"chat gpt-5","endTime":[1767344700,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.id":"response-1","gen_ai.usage.input_tokens":1,"gen_ai.usage.output_tokens":1}}"#
+        std.sys.write_text("/copilot/otel/a.jsonl", a)?
+        std.sys.write_text("/copilot/otel/b.jsonl", b)?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].when_ms == 1767344400000
+        assert sessions[0].entries[0].model == "gpt-5"
+    }
+}
+
+test "copilot explicit exporter file and duplicate session lines behave like discovery" {
+    let env = std.sys.EnvMap.from([("COPILOT_OTEL_FILE_EXPORTER_PATH", "/export/explicit.jsonl")])?
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        std.sys.Fs.make_dir_all("/copilot/session-state/session-1")?
+        std.sys.Fs.make_dir_all("/export")?
+        let shutdown = r#"{"type":"session.shutdown","id":"s1","timestamp":"2026-04-15T09:52:27.352Z","data":{"modelMetrics":{"test-model":{"usage":{"inputTokens":10,"outputTokens":20},"requests":{"count":1}}}}}"#
+        std.sys.write_text("/copilot/session-state/session-1/events.jsonl", "$shutdown\n$shutdown")?
+        let exported = r#"{"type":"span","traceId":"trace-export","spanId":"span-x1","name":"chat gpt-5","endTime":[1767366000,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"gpt-5","gen_ai.conversation.id":"conv-export","gen_ai.usage.input_tokens":900,"gen_ai.usage.output_tokens":90}}"#
+        std.sys.write_text("/export/explicit.jsonl", exported)?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 2
+        assert sessions[0].id == "conv-export"
+        assert sessions[0].entries[0].tokens.input == 900
+        assert sessions[1].entries[0].tokens.input == 10
+    }
+}
+
+test "copilot otel preserves calls of one turn sharing a response id when usage differs" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        let a = r#"{"type":"span","traceId":"trace-1","spanId":"span-1","name":"chat test-model","endTime":[1767344400,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"test-model","gen_ai.conversation.id":"conv-1","gen_ai.response.id":"turn-1","gen_ai.usage.input_tokens":1000,"gen_ai.usage.output_tokens":10}}"#
+        let b = r#"{"type":"span","traceId":"trace-1","spanId":"span-2","name":"chat test-model","endTime":[1767344460,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"test-model","gen_ai.conversation.id":"conv-1","gen_ai.response.id":"turn-1","gen_ai.usage.input_tokens":1200,"gen_ai.usage.output_tokens":10}}"#
+        let c = r#"{"type":"span","traceId":"trace-1","spanId":"span-3","name":"chat test-model","endTime":[1767344520,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"test-model","gen_ai.conversation.id":"conv-1","gen_ai.response.id":"turn-1","gen_ai.usage.input_tokens":1400,"gen_ai.usage.output_tokens":10}}"#
+        std.sys.write_text("/copilot/otel/a.jsonl", "$a\n$b\n$c")?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 3
+    }
+}
+
+test "copilot otel distinguishes distinct service requests of one response id" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        let a = r#"{"type":"span","traceId":"trace-1","spanId":"span-1","name":"chat test-model","endTime":[1767344400,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"test-model","gen_ai.conversation.id":"conv-1","gen_ai.response.id":"turn-response","github.copilot.service_request_id":"request-1","gen_ai.usage.input_tokens":1,"gen_ai.usage.output_tokens":1}}"#
+        let b = r#"{"type":"span","traceId":"trace-2","spanId":"span-2","name":"chat test-model","endTime":[1767344400,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"test-model","gen_ai.conversation.id":"conv-1","gen_ai.response.id":"turn-response","github.copilot.service_request_id":"request-2","gen_ai.usage.input_tokens":1,"gen_ai.usage.output_tokens":1}}"#
+        std.sys.write_text("/copilot/otel/a.jsonl", "$a\n$b")?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+    }
+}
+
+test "copilot otel scalar timestamps follow epoch units" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        let a = r#"{"body":"GenAI inference:","timestamp":1767312000,"attributes":{"gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":2}}"#
+        let b = r#"{"body":"GenAI inference:","timestamp":10000000000,"attributes":{"gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":2}}"#
+        let c = r#"{"body":"GenAI inference:","timestamp":1767312000000,"attributes":{"gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":2}}"#
+        let d = r#"{"body":"GenAI inference:","timestamp":1767312000000000,"attributes":{"gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":2}}"#
+        let e = r#"{"body":"GenAI inference:","timestamp":1767312000000000000,"attributes":{"gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":2}}"#
+        std.sys.write_text("/copilot/otel/a.jsonl", "$a\n$b\n$c\n$d\n$e")?
+        let sessions = load_copilot("/copilot")?
+        let all: Vec<Usage> = []
+        for s in sessions { for item in s.entries { all.push(item.clone()) } }
+        assert all.len() == 5
+        let found: Set<i64> = Set.new()
+        for item in all { found.insert(item.when_ms) }
+        assert found.contains(1767312000000)
+        assert found.contains(10000000000)
+    }
+}
+
+test "copilot discovers generated fixture files on disk" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let dir = std.r#test.TempDir.with_prefix("copilot-test")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        let sdir = std.path.join(root, "session-state/session-disk")
+        std.sys.Fs.make_dir_all(sdir)?
+        let line = r#"{"type":"session.shutdown","id":"disk-1","timestamp":"2026-04-15T09:52:27.352Z","data":{"modelMetrics":{"test-model":{"usage":{"inputTokens":10,"outputTokens":20},"requests":{"count":1},"totalNanoAiu":5000000000}}}}"#
+        std.sys.write_text(std.path.join(sdir, "events.jsonl"), line)?
+        let odir = std.path.join(root, "otel/nested")
+        std.sys.Fs.make_dir_all(odir)?
+        let span = r#"{"type":"span","traceId":"t1","spanId":"s1","name":"chat gpt-5","endTime":[1767366000,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"gpt-5","gen_ai.conversation.id":"conv-disk","gen_ai.usage.input_tokens":100,"gen_ai.usage.output_tokens":10}}"#
+        std.sys.write_text(std.path.join(odir, "trace.jsonl"), span)?
+        let sessions = load_copilot(root)?
+        assert sessions.len() == 2
+        let total: u64 = 0
+        for s in sessions { for e in s.entries { total += e.tokens.total() } }
+        assert total == 140
+    }
+}
+
+test "copilot window reconciliation uses the shutdown snapshot as of until" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/session-state/session-1")?
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        let s1 = r#"{"type":"session.shutdown","id":"shutdown-old","timestamp":"2026-01-02T01:20:00.000Z","data":{"modelMetrics":{"test-model":{"usage":{"inputTokens":100,"outputTokens":50,"cacheReadTokens":10,"cacheWriteTokens":20}}}}}"#
+        let s2 = r#"{"type":"session.shutdown","id":"shutdown-latest","timestamp":"2026-01-03T01:20:00.000Z","data":{"modelMetrics":{"test-model":{"usage":{"inputTokens":200,"outputTokens":80,"cacheReadTokens":20,"cacheWriteTokens":30}}}}}"#
+        std.sys.write_text("/copilot/session-state/session-1/events.jsonl", "$s1\n$s2")?
+        let span = r#"{"type":"span","traceId":"trace-between","spanId":"span-between","name":"chat test-model","endTime":[1767320400,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"test-model","gen_ai.conversation.id":"session-1","gen_ai.usage.input_tokens":11,"gen_ai.usage.output_tokens":12}}"#
+        std.sys.write_text("/copilot/otel/otel.jsonl", span)?
+        let until = timestamp("2026-01-03T00:00:00Z")
+        let all = load_copilot("/copilot")?
+        assert all[0].entries.len() == 2
+        let bounded = load_copilot_for("/copilot", 0, until)?
+        assert bounded.len() == 1
+        assert bounded[0].entries.len() == 2
+        assert bounded[0].entries[0].tokens.input == 70
+        assert bounded[0].entries[0].tokens.output == 50
+        assert bounded[0].entries[1].tokens.input == 11
+        assert bounded[0].entries[1].tokens.output == 12
+    }
+}
+
+test "copilot diagnoses malformed overflowing and undated otel usage without leaking records" {
+    provide { Diagnostics.Collect, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        let bad = r#"{"attributes":{"gen_ai.usage.input_tokens": "#
+        let undecoded = r#"{"attributes":"SECRET_CANARY"}"#
+        let overflow = r#"{"type":"span","traceId":"t-huge","spanId":"s-huge","name":"chat gpt-5","endTime":[1767312000,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"gpt-5","gen_ai.conversation.id":"conv-huge","gen_ai.usage.input_tokens":18446744073709551615,"gen_ai.usage.output_tokens":1}}"#
+        let undated = r#"{"type":"span","traceId":"t-undated","spanId":"s-undated","name":"chat gpt-5","attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"gpt-5","gen_ai.conversation.id":"conv-undated","gen_ai.usage.input_tokens":99,"gen_ai.usage.output_tokens":9}}"#
+        let healthy = r#"{"type":"span","traceId":"t-ok","spanId":"s-ok","name":"chat gpt-5","endTime":[1767312000,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"gpt-5","gen_ai.conversation.id":"conv-ok","gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":2}}"#
+        std.sys.write_text("/copilot/otel/a.jsonl", "${bad}\n${undecoded}\n${overflow}\n${undated}\n${healthy}")?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "conv-ok"
+        assert sessions[0].entries.len() == 1
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 2
+        assert warnings[0] == "WARN  copilot: skipped 1 record in 1 input (invalid timestamp)"
+        assert warnings[1] == "WARN  copilot: skipped 2 records in 1 input (invalid data)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("JSON EOF error at column")
+        assert debug.contains("undecoded usage")
+        assert debug.contains("JSON data error at column")
+        assert debug.contains("Copilot token counts exceed the u64 range")
+        assert debug.contains("Copilot usage has no valid timestamp")
+        assert debug.contains("/copilot/otel/a.jsonl:1:")
+        assert debug.contains("/copilot/otel/a.jsonl:2:")
+        assert debug.contains("/copilot/otel/a.jsonl:2: JSON data error at column 29")
+        assert debug.contains("/copilot/otel/a.jsonl:3:")
+        assert debug.contains("/copilot/otel/a.jsonl:4:")
+        assert !debug.contains("SECRET_CANARY")
+    }
+}
+
+test "copilot diagnoses duplicate undated and truncated session-state usage" {
+    provide { Diagnostics.Collect, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        std.sys.Fs.make_dir_all("/copilot/session-state/session-1")?
+        let healthy = r#"{"type":"session.shutdown","id":"ok","timestamp":"2026-01-02T09:00:00.000Z","data":{"modelMetrics":{"gpt-5":{"usage":{"inputTokens":10,"outputTokens":2},"requests":{"count":1}}}}}"#
+        let duplicate = r#"{"type":"session.usage_record","id":"record-1","id":"record-1","timestamp":"2026-01-02T09:10:00.000Z","data":{"usage":{"model":"gpt-5","inputTokens":10}}}"#
+        let undated = r#"{"type":"session.shutdown","id":"undated","data":{"modelMetrics":{"gpt-5":{"usage":{"inputTokens":9,"outputTokens":2}}}}}"#
+        let other = r#"{"type":"session.start","id":"start","timestamp":"2026-01-02T08:00:00.000Z","data":{"message":"SECRET_CANARY"}}"#
+        let truncated = r#"{"type":"session.shutdown","id":"trunc","timestamp":"2026-01-02T10:00:00.000Z","data":{"modelMetrics":{"gpt-5":{"usage":{"inputTokens":9,"outp"#
+        std.sys.write_text("/copilot/session-state/session-1/events.jsonl", "${healthy}\n${duplicate}\n${undated}\n${other}\n${truncated}")?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 10
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 2
+        assert warnings[0] == "WARN  copilot: skipped 1 record in 1 input (invalid timestamp)"
+        assert warnings[1] == "WARN  copilot: skipped 2 records in 1 input (invalid data)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("JSON data error at column")
+        assert debug.contains("last line is truncated at column ${truncated.len()}")
+        assert debug.contains("/copilot/session-state/session-1/events.jsonl:2: JSON data error at column 51")
+        assert debug.contains("/copilot/session-state/session-1/events.jsonl:5: last line is truncated at column ${truncated.len()}")
+        assert debug.contains("Copilot usage has no valid timestamp")
+        assert debug.contains("/copilot/session-state/session-1/events.jsonl:2:")
+        assert debug.contains("/copilot/session-state/session-1/events.jsonl:3:")
+        assert debug.contains("/copilot/session-state/session-1/events.jsonl:5:")
+        assert !debug.contains("SECRET_CANARY")
+    }
+}
+
+test "copilot exporter discovery ignores mismatched paths and deduplicates explicit files" {
+    let missing_env = std.sys.EnvMap.from([("COPILOT_OTEL_FILE_EXPORTER_PATH", "/export/missing.jsonl")])?
+    provide { Diagnostics.Collect, std.sys.MemFs, std.sys.Env.Fixed(move missing_env) } {
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        let healthy = r#"{"type":"span","traceId":"t-ok","spanId":"s-ok","name":"chat gpt-5","endTime":[1767312000,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"gpt-5","gen_ai.conversation.id":"conv-ok","gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":2}}"#
+        std.sys.write_text("/copilot/otel/a.jsonl", healthy)?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert Diagnostics.lines(true, false).is_empty()
+        assert Diagnostics.lines(false, true).is_empty()
+    }
+    let same_env = std.sys.EnvMap.from([("COPILOT_OTEL_FILE_EXPORTER_PATH", " /copilot/otel/a.jsonl ")])?
+    provide { Diagnostics.Collect, std.sys.MemFs, std.sys.Env.Fixed(move same_env) } {
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        let healthy = r#"{"type":"span","traceId":"t-ok","spanId":"s-ok","name":"chat gpt-5","endTime":[1767312000,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"gpt-5","gen_ai.conversation.id":"conv-ok","gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":2}}"#
+        std.sys.write_text("/copilot/otel/a.jsonl", healthy)?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert Diagnostics.lines(true, false).is_empty()
+    }
+    let dir_env = std.sys.EnvMap.from([("COPILOT_OTEL_FILE_EXPORTER_PATH", "/export/dir")])?
+    provide { Diagnostics.Collect, std.sys.MemFs, std.sys.Env.Fixed(move dir_env) } {
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        std.sys.Fs.make_dir_all("/export/dir")?
+        let healthy = r#"{"type":"span","traceId":"t-ok","spanId":"s-ok","name":"chat gpt-5","endTime":[1767312000,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"gpt-5","gen_ai.conversation.id":"conv-ok","gen_ai.usage.input_tokens":10,"gen_ai.usage.output_tokens":2}}"#
+        std.sys.write_text("/copilot/otel/a.jsonl", healthy)?
+        let sessions = load_copilot("/copilot")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert Diagnostics.lines(true, false).is_empty()
+    }
+    let only_env = std.sys.EnvMap.from([("COPILOT_OTEL_FILE_EXPORTER_PATH", "/export/only.jsonl")])?
+    provide { Diagnostics.Collect, std.sys.MemFs, std.sys.Env.Fixed(move only_env) } {
+        std.sys.Fs.make_dir_all("/export")?
+        let exported = r#"{"type":"span","traceId":"t-export","spanId":"s-export","name":"chat gpt-5","endTime":[1767312000,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.response.model":"gpt-5","gen_ai.conversation.id":"conv-export","gen_ai.usage.input_tokens":900,"gen_ai.usage.output_tokens":90}}"#
+        std.sys.write_text("/export/only.jsonl", exported)?
+        let sessions = load_copilot("/missing")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "conv-export"
+        assert sessions[0].entries[0].tokens.input == 900
+        assert Diagnostics.lines(true, false).is_empty()
+    }
+}
+
+test "copilot unreadable source diagnostics keep healthy siblings and note vanished files" {
+    provide { Diagnostics.Collect, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/copilot/otel")?
+        std.sys.write_text("/copilot/otel/locked.jsonl", "{}\n")?
+        std.sys.write_text("/copilot/otel/empty.jsonl", "")?
+        copilot_report_source_error("/copilot/otel/locked.jsonl", .Denied)
+        copilot_report_source_error("/copilot/otel/empty.jsonl", .Denied)
+        copilot_report_source_error("/copilot/otel/gone.jsonl", .NotFound)
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  copilot: skipped 1 input (unreadable)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("I/O error (PermissionDenied)")
+        assert debug.contains("empty, read as not yet written")
+        assert debug.contains("removed after discovery, read as absent")
+    }
+}

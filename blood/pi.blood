@@ -1,200 +1,1749 @@
 namespace ccusage
 
-priv struct Link {
-    id: str
-    parent: str
+@derive(Copy)
+priv struct PiCost {
+    total: Option<f64> = .None
+    total_present: bool = false
+    input: Option<f64> = .None
+    output: Option<f64> = .None
+    cache_read: Option<f64> = .None
+    cache_write: Option<f64> = .None
 }
 
-priv struct Journal {
-    path: str
-    header: str = ""
-    parent: str = ""
-    fork_ms: i64 = 0
-    session: Session
-    links: Vec<Link> = []
-}
-
-priv struct PiUse {
-    role: str = ""
-    model: str = ""
-    tokens: Tokens = Tokens {}
-    cost: Option<f64> = .None
-    found: bool = false
+@derive(Copy)
+priv struct PiUsage {
+    input: u64 = 0
+    output: u64 = 0
+    cache_read: u64 = 0
+    cache_write: u64 = 0
+    total_tokens: u64 = 0
+    cost: Option<PiCost> = .None
 }
 
 @derive(Copy, Eq)
-priv enum PiField { Role, Model, Usage, Kind, Timestamp, Id, Parent, ParentSession, Message, Other }
-
-priv fn pi_key(key: [u8]) -> PiField {
-    if key_is(key, "role") { return .Role }
-    if key_is(key, "model") { return .Model }
-    if key_is(key, "usage") { return .Usage }
-    if key_is(key, "type") { return .Kind }
-    if key_is(key, "timestamp") { return .Timestamp }
-    if key_is(key, "id") { return .Id }
-    if key_is(key, "parentId") { return .Parent }
-    if key_is(key, "parentSession") { return .ParentSession }
-    if key_is(key, "message") { return .Message }
-    .Other
+priv enum PiCarrier {
+    Assistant, ToolResult, ModelUsage, UsageEntry, Compaction, BranchSummary
 }
 
-priv fn pi_field(mut p: Scan, key: PiField, mut data: PiUse) fails { std.json.Bad } {
-    if key == .Role { data.role = p.read_str()? }
-    else if key == .Model && p.peek_kind()? == .Str { data.model = p.read_str()? }
-    else if key == .Usage && p.peek_kind()? == .Object {
-        p.enter_object()?
-        while p.next_field_key()? is .Some(k) {
-            if key_is(k, "input") { data.tokens.input = p.read_u64()? }
-            else if key_is(k, "output") { data.tokens.output = p.read_u64()? }
-            else if key_is(k, "cacheRead") { data.tokens.read = p.read_u64()? }
-            else if key_is(k, "cacheWrite") { data.tokens.write = p.read_u64()? }
-            else if key_is(k, "cost") && p.peek_kind()? == .Object {
-                data.cost = Fields.new(p.read_raw()?).opt_f64("total")?
-            } else { p.skip_value()? }
-        }
-        data.found = true
-    } else { p.skip_value()? }
-}
-
-priv fn pi_row(mut log: Journal, line: [u8]) fails { std.json.Bad } {
-    let p = Scan.new(line)
-    let id = ""
-    let parent = ""
-    let parent_session = ""
-    let kind = ""
-    let time = ""
-    let top = PiUse {}
-    let message = PiUse {}
-    p.enter_object()?
-    while p.next_field_key()? is .Some(key) {
-        let field = pi_key(key)
-        if field == .Kind { kind = p.read_str()? }
-        else if field == .Timestamp { time = p.read_str()? }
-        else if field == .Id { id = p.read_str()? }
-        else if field == .Parent && p.peek_kind()? == .Str { parent = p.read_str()? }
-        else if field == .ParentSession && p.peek_kind()? == .Str { parent_session = p.read_str()? }
-        else if field == .Message && p.peek_kind()? == .Object {
-            p.enter_object()?
-            while p.next_field_key()? is .Some(k) {
-                let member = pi_key(k)
-                pi_field(mut p, member, mut message)?
-            }
-        } else { pi_field(mut p, field, mut top)? }
+priv fn pi_carrier_rank(c: PiCarrier) -> u8 {
+    match c {
+        .Assistant => 0
+        .ToolResult => 1
+        .ModelUsage => 2
+        .UsageEntry => 3
+        .Compaction => 4
+        .BranchSummary => 5
     }
-    if !p.at_end() { fail std.json.Bad { at: line.len(), expected: "end of row", found: .Other } }
-    let ms = timestamp(time)
-    if kind == "session" {
-        log.header = id
-        log.parent = parent_session
-        log.fork_ms = ms
+}
+
+priv fn pi_usage_carrier(kind: str, role: str) -> Option<PiCarrier> {
+    if kind.len() == 0 || kind == "message" {
+        if role == "assistant" { return .Some(.Assistant) }
+        if role == "toolResult" { return .Some(.ToolResult) }
+        return .None
+    }
+    if kind == "model_usage" { return .Some(.ModelUsage) }
+    if kind == "usage" { return .Some(.UsageEntry) }
+    if kind == "compaction" { return .Some(.Compaction) }
+    if kind == "branch_summary" { return .Some(.BranchSummary) }
+    .None
+}
+
+priv fn pi_bad() -> std.json.Bad {
+    std.json.Bad { at: 0, expected: "pi record", found: .Other }
+}
+
+priv fn pi_carrier_is_message(c: PiCarrier) -> bool {
+    c == .Assistant || c == .ToolResult
+}
+
+priv fn pi_read_nonempty(mut p: Scan) -> str fails { std.json.Bad } {
+    if p.peek_kind()? == .Str {
+        let value = p.read_str()?
+        let trimmed = value.trim()
+        if trimmed.len() == 0 { return "" }
+        return trimmed.clone()
+    }
+    p.skip_value()?
+    ""
+}
+
+priv fn pi_digits(value: str, start: u64, count: u64) -> Option<i64> {
+    if start + count > value.len() { return .None }
+    let n: i64 = 0
+    let i = start
+    while i < start + count {
+        let b = value.byte(i)
+        if b < 48 || b > 57 { return .None }
+        n = n * 10 + (b - 48).to_i64()
+        i += 1
+    }
+    .Some(n)
+}
+
+priv fn pi_is_leap(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+priv fn pi_days_in_month(year: i64, month: i64) -> i64 {
+    if month == 2 {
+        if pi_is_leap(year) { return 29 }
+        return 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 { return 30 }
+    31
+}
+
+priv fn pi_days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year
+    if month <= 2 { y -= 1 }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+priv fn pi_parse_timestamp(value: str) -> Option<i64> {
+    let len = value.len()
+    let bytes: [u8] = value
+    let millis: i64 = 0
+    let tz_start: u64 = 0
+    if (len == 20 || len == 25) && (bytes[19] == 90 || bytes[19] == 43 || bytes[19] == 45) {
+        millis = 0
+        tz_start = 19
+    } else if (len == 24 || len == 29) && bytes[19] == 46 {
+        let .Some(ms) = pi_digits(value, 20, 3) else { return .None }
+        millis = ms
+        tz_start = 23
+    } else {
+        return .None
+    }
+    if bytes[4] != 45 || bytes[7] != 45 || bytes[10] != 84 || bytes[13] != 58 || bytes[16] != 58 {
+        return .None
+    }
+    let .Some(year) = pi_digits(value, 0, 4) else { return .None }
+    let .Some(month) = pi_digits(value, 5, 2) else { return .None }
+    let .Some(day) = pi_digits(value, 8, 2) else { return .None }
+    let .Some(hour) = pi_digits(value, 11, 2) else { return .None }
+    let .Some(minute) = pi_digits(value, 14, 2) else { return .None }
+    let .Some(second) = pi_digits(value, 17, 2) else { return .None }
+    if month < 1 || month > 12 || day < 1 || day > pi_days_in_month(year, month) { return .None }
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let offset: i64 = 0
+    if bytes[tz_start] == 90 && len == tz_start + 1 {
+        offset = 0
+    } else if len == tz_start + 6 && (bytes[tz_start] == 43 || bytes[tz_start] == 45) && bytes[tz_start + 3] == 58 {
+        let .Some(oh) = pi_digits(value, tz_start + 1, 2) else { return .None }
+        let .Some(om) = pi_digits(value, tz_start + 4, 2) else { return .None }
+        if oh > 23 || om > 59 { return .None }
+        offset = oh * 60 + om
+        if bytes[tz_start] == 45 { offset = -offset }
+    } else {
+        return .None
+    }
+    let days = pi_days_from_civil(year, month, day)
+    .Some(days * 86400000 + hour * 3600000 + minute * 60000 + second * 1000 + millis - offset * 60000)
+}
+
+priv fn pi_finite_number(raw: [u8]) -> f64 fails { std.json.Bad } {
+    let .Ok(n) = try std.num.parse_f64_bytes(raw) else { fail pi_bad() }
+    if !std.f64.is_finite(n) { fail pi_bad() }
+    n
+}
+
+priv fn pi_read_lenient_u64(mut p: Scan) -> u64 fails { std.json.Bad } {
+    let kind = p.peek_kind()?
+    if kind != .Number {
+        p.skip_value()?
+        return 0
+    }
+    let raw = p.read_raw()?
+    let .Ok(n) = try std.num.parse_f64_bytes(raw) else { fail pi_bad() }
+    if !std.f64.is_finite(n) { fail pi_bad() }
+    let plain = true
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b == 45 || b == 46 || b == 101 || b == 69 {
+            plain = false
+            break
+        }
+        i += 1
+    }
+    if !plain { return 0 }
+    let text = std.bytes.to_str(raw) ?? ""
+    let parsed: Option<u64> = try std.num.parse_u64(text)
+    match parsed {
+        .Some(value) => value
+        .None => 0
+    }
+}
+
+priv fn pi_read_cost_number(mut p: Scan) -> Option<f64> fails { std.json.Bad } {
+    let kind = p.peek_kind()?
+    if kind == .Null {
+        p.skip_value()?
+        return .None
+    }
+    if kind == .Number {
+        let raw = p.read_raw()?
+        return .Some(pi_finite_number(raw)?)
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn pi_read_cost_total(mut p: Scan, mut cost: PiCost) fails { std.json.Bad } {
+    let kind = p.peek_kind()?
+    if kind == .Null {
+        p.skip_value()?
         return
     }
-    if ms <= 0 { return }
-    let data = match kind {
-        "message" => {
-            if message.role != "assistant" && message.role != "toolResult" { return }
-            message
-        }
-        "usage" | "model_usage" | "branch_summary" | "compaction" => top
-        _ => return
+    cost.total_present = true
+    if kind == .Number {
+        let raw = p.read_raw()?
+        cost.total = .Some(pi_finite_number(raw)?)
+    } else {
+        p.skip_value()?
     }
-    if !data.found { return }
-    let model = if data.model.is_empty() { "" } else { "[pi] ${data.model}" }
-    log.links.push(Link { id, parent })
-    log.session.entries.push(Usage { when_ms: ms, model, tokens: data.tokens, recorded: data.cost })
 }
 
-priv fn read_pi(f: File) -> Journal needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = stem(f.relative[f.relative.rfind("/") ?? 0..].clone())
-    let leaf = file.strip_prefix("/") ?? file
-    let id = if (try leaf.split_once("_")) is .Ok(pair) { pair.after } else { leaf }
-    let s = Session { agent: .Pi, id, project: project_id(f.relative) }
-    let log = Journal { path: f.path.clone(), session: s }
-    read_lines(f.path) { line =>
-        if may_have_usage(line) || has(line, "\"session\"") {
-            if (try pi_row(mut log, line)).is_err() { return }
+priv fn pi_parse_cost(mut p: Scan) -> Option<PiCost> fails { std.json.Bad } {
+    let kind = p.peek_kind()?
+    if kind != .Object {
+        p.skip_value()?
+        return .None
+    }
+    let cost = PiCost {}
+    let seen_total = false
+    let seen_input = false
+    let seen_output = false
+    let seen_read = false
+    let seen_write = false
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "total") {
+            if seen_total { fail pi_bad() }
+            seen_total = true
+            pi_read_cost_total(mut p, mut cost)?
+        } else if key_is(k, "input") {
+            if seen_input { fail pi_bad() }
+            seen_input = true
+            cost.input = pi_read_cost_number(mut p)?
+        } else if key_is(k, "output") {
+            if seen_output { fail pi_bad() }
+            seen_output = true
+            cost.output = pi_read_cost_number(mut p)?
+        } else if key_is(k, "cacheRead") {
+            if seen_read { fail pi_bad() }
+            seen_read = true
+            cost.cache_read = pi_read_cost_number(mut p)?
+        } else if key_is(k, "cacheWrite") {
+            if seen_write { fail pi_bad() }
+            seen_write = true
+            cost.cache_write = pi_read_cost_number(mut p)?
+        } else {
+            p.skip_value()?
         }
+    }
+    .Some(cost)
+}
+
+priv fn pi_parse_usage_raw(raw: [u8]) -> PiUsage fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    let usage = PiUsage {}
+    let seen_input = false
+    let seen_output = false
+    let seen_read = false
+    let seen_write = false
+    let seen_total = false
+    let seen_cost = false
+    if p.peek_kind()? != .Object { fail pi_bad() }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "input") {
+            if seen_input { fail pi_bad() }
+            seen_input = true
+            usage.input = pi_read_lenient_u64(mut p)?
+        } else if key_is(k, "output") {
+            if seen_output { fail pi_bad() }
+            seen_output = true
+            usage.output = pi_read_lenient_u64(mut p)?
+        } else if key_is(k, "cacheRead") {
+            if seen_read { fail pi_bad() }
+            seen_read = true
+            usage.cache_read = pi_read_lenient_u64(mut p)?
+        } else if key_is(k, "cacheWrite") {
+            if seen_write { fail pi_bad() }
+            seen_write = true
+            usage.cache_write = pi_read_lenient_u64(mut p)?
+        } else if key_is(k, "totalTokens") {
+            if seen_total { fail pi_bad() }
+            seen_total = true
+            usage.total_tokens = pi_read_lenient_u64(mut p)?
+        } else if key_is(k, "cost") {
+            if seen_cost { fail pi_bad() }
+            seen_cost = true
+            usage.cost = pi_parse_cost(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { fail pi_bad() }
+    usage
+}
+
+priv fn pi_parse_usage_value(raw: [u8]) -> Option<PiUsage> {
+    let p = Scan.new(raw)
+    let kind = try p.peek_kind()
+    match kind {
+        .Ok(k) => {
+            if k != .Object { return .None }
+            let result = try pi_parse_usage_raw(raw)
+            match result {
+                .Ok(u) => .Some(u)
+                .Err(_) => .None
+            }
+        }
+        .Err(_) => .None
+    }
+}
+
+priv struct PiLine {
+    kind: str = ""
+    timestamp: str = ""
+    id: str = ""
+    model: str = ""
+    role: str = ""
+    message_model: str = ""
+    has_message: bool = false
+    message_usage_state: u8 = 0
+    message_usage_start: u64 = 0
+    message_usage_end: u64 = 0
+    top_usage_state: u8 = 0
+    top_usage_start: u64 = 0
+    top_usage_end: u64 = 0
+    parent_id: str = ""
+    custom_type: str = ""
+    purpose: str = ""
+    details_kind: str = ""
+    discarded_id: str = ""
+    link_valid: bool = true
+}
+
+priv fn pi_parse_details(mut p: Scan, mut info: PiLine) fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return
+    }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "kind") {
+            info.details_kind = pi_read_nonempty(mut p)?
+        } else if key_is(k, "discardedEntryId") {
+            info.discarded_id = pi_read_nonempty(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+}
+
+priv struct PiUsageCapture {
+    state: u8 = 0
+    start: u64 = 0
+    end: u64 = 0
+}
+
+priv fn pi_read_usage_capture(mut p: Scan, mut capture: PiUsageCapture) fails { std.json.Bad } {
+    let from = p.at
+    p.skip_value()?
+    if capture.state == 0 {
+        capture.state = 1
+        capture.start = from
+        capture.end = p.at
+    } else {
+        capture.state = 2
+    }
+}
+
+priv fn pi_duplicate_key(p: Scan) -> std.json.Bad {
+    let i = p.at
+    while i > 0 && p.src[i - 1] != 34 { i -= 1 }
+    invalid(if i == 0 { 0 } else { i - 1 }, "pi record")
+}
+
+priv fn pi_parse_message(mut p: Scan, mut info: PiLine) fails { std.json.Bad } {
+    if p.peek_kind()? == .Null {
+        p.skip_value()?
+        return
+    }
+    if p.peek_kind()? != .Object { fail invalid(p.at, "pi record") }
+    info.has_message = true
+    let seen_role = false
+    let seen_model = false
+    let capture = PiUsageCapture {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "usage") {
+            pi_read_usage_capture(mut p, mut capture)?
+        } else if key_is(k, "role") {
+            if seen_role { fail pi_duplicate_key(p) }
+            seen_role = true
+            info.role = pi_read_nonempty(mut p)?
+        } else if key_is(k, "model") {
+            if seen_model { fail pi_duplicate_key(p) }
+            seen_model = true
+            info.message_model = pi_read_nonempty(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    info.message_usage_state = capture.state
+    info.message_usage_start = capture.start
+    info.message_usage_end = capture.end
+}
+
+priv fn pi_parse_line_raw(line: [u8]) -> PiLine fails { std.json.Bad } {
+    let info = PiLine {}
+    let top_capture = PiUsageCapture {}
+    let seen_kind = false
+    let seen_timestamp = false
+    let seen_id = false
+    let seen_model = false
+    let seen_message = false
+    let seen_parent = false
+    let seen_custom = false
+    let seen_purpose = false
+    let seen_details = false
+    let p = Scan.new(line)
+    if p.peek_kind()? != .Object { fail invalid(p.at, "pi record") }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "type") {
+            if seen_kind { fail pi_duplicate_key(p) }
+            seen_kind = true
+            info.kind = pi_read_nonempty(mut p)?
+        } else if key_is(k, "timestamp") {
+            if seen_timestamp { fail pi_duplicate_key(p) }
+            seen_timestamp = true
+            info.timestamp = pi_read_nonempty(mut p)?
+        } else if key_is(k, "id") {
+            if seen_id { fail pi_duplicate_key(p) }
+            seen_id = true
+            info.id = pi_read_nonempty(mut p)?
+        } else if key_is(k, "model") {
+            if seen_model { fail pi_duplicate_key(p) }
+            seen_model = true
+            info.model = pi_read_nonempty(mut p)?
+        } else if key_is(k, "message") {
+            if seen_message { fail pi_duplicate_key(p) }
+            seen_message = true
+            pi_parse_message(mut p, mut info)?
+        } else if key_is(k, "usage") {
+            pi_read_usage_capture(mut p, mut top_capture)?
+        } else if key_is(k, "parentId") {
+            if seen_parent { info.link_valid = false }
+            seen_parent = true
+            info.parent_id = pi_read_nonempty(mut p)?
+        } else if key_is(k, "customType") {
+            if seen_custom { info.link_valid = false }
+            seen_custom = true
+            info.custom_type = pi_read_nonempty(mut p)?
+        } else if key_is(k, "purpose") {
+            if seen_purpose { info.link_valid = false }
+            seen_purpose = true
+            info.purpose = pi_read_nonempty(mut p)?
+        } else if key_is(k, "details") {
+            if seen_details { info.link_valid = false }
+            seen_details = true
+            pi_parse_details(mut p, mut info)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { fail invalid(p.at, "pi record") }
+    info.top_usage_state = top_capture.state
+    info.top_usage_start = top_capture.start
+    info.top_usage_end = top_capture.end
+    info
+}
+
+priv fn pi_parse_line(line: [u8]) -> Option<PiLine> {
+    let result = try pi_parse_line_raw(line)
+    match result {
+        .Ok(info) => .Some(info)
+        .Err(_) => .None
+    }
+}
+
+@derive(Copy, Eq)
+priv enum PiParent { Absent, Malformed, Path }
+
+priv struct PiHeader {
+    session_id: str = ""
+    parent_kind: PiParent = .Absent
+    parent_path: str = ""
+    timestamp: Option<i64> = .None
+    inherited_through: str = ""
+}
+
+priv fn pi_parse_header_raw(line: [u8]) -> PiHeader fails { std.json.Bad } {
+    let header = PiHeader {}
+    let kind = ""
+    let seen_kind = false
+    let seen_id = false
+    let seen_timestamp = false
+    let seen_parent = false
+    let seen_inherited = false
+    let p = Scan.new(line)
+    if p.peek_kind()? != .Object { fail pi_bad() }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "type") {
+            if seen_kind { fail pi_bad() }
+            seen_kind = true
+            kind = pi_read_nonempty(mut p)?
+        } else if key_is(k, "id") {
+            if seen_id { fail pi_bad() }
+            seen_id = true
+            header.session_id = pi_read_nonempty(mut p)?
+        } else if key_is(k, "timestamp") {
+            if seen_timestamp { fail pi_bad() }
+            seen_timestamp = true
+            let text = pi_read_nonempty(mut p)?
+            header.timestamp = pi_parse_timestamp(text)
+        } else if key_is(k, "parentSession") {
+            if seen_parent { fail pi_bad() }
+            seen_parent = true
+            if p.peek_kind()? == .Str {
+                let raw = p.read_str()?
+                let trimmed = raw.trim()
+                if trimmed.len() == 0 {
+                    header.parent_kind = .Malformed
+                } else {
+                    header.parent_kind = .Path
+                    header.parent_path = trimmed.clone()
+                }
+            } else {
+                p.skip_value()?
+                header.parent_kind = .Malformed
+            }
+        } else if key_is(k, "inheritedThroughEntryId") {
+            if seen_inherited { fail pi_bad() }
+            seen_inherited = true
+            header.inherited_through = pi_read_nonempty(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { fail pi_bad() }
+    if kind != "session" { fail pi_bad() }
+    header
+}
+
+priv fn pi_parse_header(line: [u8]) -> Option<PiHeader> {
+    let result = try pi_parse_header_raw(line)
+    match result {
+        .Ok(h) => .Some(h)
+        .Err(_) => .None
+    }
+}
+
+priv fn pi_is_title_line(line: [u8]) -> bool {
+    let parsed = pi_parse_line(line)
+    if parsed is .Some(info) { return info.kind == "title" }
+    false
+}
+
+priv struct PiHeaderFeed {
+    done: bool = false
+    header: Option<PiHeader> = .None
+}
+
+priv fn pi_header_feed_line(line: [u8], mut feed: PiHeaderFeed) {
+    if feed.done { return }
+    let parsed = pi_parse_header(line)
+    if parsed is .Some(h) {
+        feed.done = true
+        feed.header = .Some(h)
+        return
+    }
+    if pi_is_title_line(line) { return }
+    feed.done = true
+    feed.header = .None
+}
+
+priv fn pi_line_may_have_usage(line: [u8]) -> bool {
+    may_have_usage(line) || has(line, "\"assistant\"") || has(line, "\\u")
+}
+
+priv fn pi_finite_cost(cost: Option<f64>) -> Option<f64> {
+    let .Some(value) = cost else { return .None }
+    if std.f64.is_finite(value) && value >= 0.0 { return .Some(value) }
+    .None
+}
+
+priv fn pi_source_cost_for_mode(display_cost: Option<f64>, mode: Mode, has_override: bool) -> Option<f64> {
+    if mode == .Auto {
+        if has_override { return .None }
+        return pi_finite_cost(display_cost)
+    }
+    display_cost
+}
+
+priv fn pi_recorded_for_mode(display_cost: Option<f64>, mode: Mode, has_override: bool) -> Option<f64> {
+    if mode == .Calculate { return .None }
+    pi_source_cost_for_mode(display_cost, mode, has_override)
+}
+
+priv fn pi_override_exact(overrides: [PriceOverride], model: str) -> bool {
+    for change in overrides {
+        if change.model == model { return true }
+    }
+    false
+}
+
+priv fn pi_has_override(overrides: [PriceOverride], display: str, raw: str) -> bool {
+    if raw.len() == 0 { return false }
+    if pi_override_exact(overrides, display) { return true }
+    if pi_override_exact(overrides, raw) { return true }
+    false
+}
+
+priv fn pi_has_prefixed_override(overrides: [PriceOverride], display: str) -> bool {
+    pi_override_exact(overrides, display)
+}
+
+@derive(Copy, Eq)
+priv enum PiCostKind { Priced, Ignored, Pending }
+
+@derive(Copy, Eq)
+priv struct PiCostKey {
+    kind: PiCostKind = .Priced
+    bits: u64 = 0
+}
+
+priv fn pi_bits(value: f64) -> u64 {
+    std.f64.to_bits(value)
+}
+
+priv fn pi_normal_bits(value: f64) -> u64 {
+    if value == 0.0 { return 0 }
+    std.f64.to_bits(value)
+}
+
+priv fn pi_replay_cost_eq(a: PiCostKey, b: PiCostKey) -> bool {
+    if a.kind == .Ignored || b.kind == .Ignored { return a.kind == b.kind }
+    a.kind == b.kind && a.bits == b.bits
+}
+
+priv fn pi_option_f64_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    if a is .None { return b is .None }
+    if b is .None { return false }
+    let .Some(x) = a else { return false }
+    let .Some(y) = b else { return false }
+    x == y
+}
+
+priv fn pi_omp_filled_cost_total(cost: Option<PiCost>) -> Option<f64> {
+    if cost is .None { return .Some(0.0) }
+    let .Some(c) = cost else { return .Some(0.0) }
+    if c.total_present { return c.total }
+    let total: f64 = 0.0
+    if c.input is .Some(v) { total += v }
+    if c.output is .Some(v) { total += v }
+    if c.cache_read is .Some(v) { total += v }
+    if c.cache_write is .Some(v) { total += v }
+    .Some(total)
+}
+
+priv fn pi_checked_tokens(input: u64, output: u64, write: u64, read: u64, additional: u64) -> Option<u64> {
+    let total = input
+    if output > std.u64.MAX - total { return .None }
+    total += output
+    if write > std.u64.MAX - total { return .None }
+    total += write
+    if read > std.u64.MAX - total { return .None }
+    total += read
+    if additional > std.u64.MAX - total { return .None }
+    total += additional
+    .Some(total)
+}
+
+priv struct PiUsageSignature {
+    timestamp: i64 = 0
+    model: str = ""
+    input: u64 = 0
+    output_replay: u64 = 0
+    output_raw: u64 = 0
+    write: u64 = 0
+    read: u64 = 0
+    effective_total: u64 = 0
+    billed_cost: PiCostKey = PiCostKey {}
+    carrier: PiCarrier = .Assistant
+}
+
+priv struct PiUsageRecord {
+    signature: PiUsageSignature = PiUsageSignature {}
+    entry_id: str = ""
+    replaces_entry_id: str = ""
+    line_index: u64 = 0
+    reported: bool = false
+}
+
+priv struct PiLinkPair {
+    id: str = ""
+    parent: str = ""
+}
+
+priv struct PiLink {
+    kind: str = ""
+    id: str = ""
+    parent_id: str = ""
+    custom_type: str = ""
+    purpose: str = ""
+    details_kind: str = ""
+    discarded_id: str = ""
+}
+
+priv struct PiLoaded {
+    file: u64 = 0
+    keep: bool = true
+    entry: Usage
+    source_timestamp: str = ""
+    source_entry_id: str = ""
+    carrier: PiCarrier = .Assistant
+    project: str = ""
+    session_id: str = ""
+    output_replay: u64 = 0
+    cost_bits: u64 = 0
+    cost_calculated: bool = false
+}
+
+priv struct PiParseState {
+    project: str = ""
+    session_id: str = ""
+    leading: bool = true
+    header_present: bool = false
+    header: PiHeader = PiHeader {}
+    links: Vec<PiLinkPair> = []
+    prev_link: PiLink = PiLink {}
+    has_prev_link: bool = false
+    replacements: Map<str, str> = Map.new()
+    usage: Vec<PiUsageRecord> = []
+    entries: Vec<PiLoaded> = []
+    inherited_marker_end: Option<u64> = .None
+    tan_boundary_line: Option<u64> = .None
+    line_index: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum PiLinkState { Absent, Linked, Invalid }
+
+priv struct PiFileData {
+    has_header: bool = false
+    header: PiHeader = PiHeader {}
+    usage: Vec<PiUsageRecord> = []
+    inherited_usage: u64 = 0
+    entries: Vec<PiLoaded> = []
+    links_kind: PiLinkState = .Absent
+    link_parents: Map<str, str> = Map.new()
+}
+
+priv fn pi_project_from_relative(relative: str) -> str {
+    let end = relative.find("/") ?? 0
+    if end == 0 { return "unknown" }
+    relative[0..end].clone()
+}
+
+priv fn pi_file_stem(relative: str) -> str {
+    let leaf_raw = if relative.contains("/") {
+        let index = relative.rfind("/") ?? 0
+        relative[index + 1..].clone()
+    } else { relative.clone() }
+    leaf_raw.strip_suffix(".jsonl") ?? leaf_raw.clone()
+}
+
+priv fn pi_session_from_relative(relative: str) -> str {
+    let leaf = pi_file_stem(relative)
+    let split = try leaf.split_once("_")
+    match split {
+        .Ok(pair) => pair.after.clone()
+        .Err(_) => leaf.clone()
+    }
+}
+
+priv fn pi_link_step(mut state: PiParseState, info: PiLine, line_index: u64) {
+    if !state.header_present { return }
+    if info.kind == "session" || info.kind == "title" || !info.link_valid { return }
+    if info.kind == "custom" && info.custom_type == "tan-fork-boundary" {
+        state.tan_boundary_line = .Some(line_index)
+    }
+    if state.inherited_marker_end is .None && info.id.len() > 0 && state.header.inherited_through.len() > 0 && info.id == state.header.inherited_through {
+        state.inherited_marker_end = .Some(line_index + 1)
+    }
+    if state.has_prev_link {
+        if state.prev_link.kind == "model_usage" && state.prev_link.purpose == "discarded-turn"
+            && info.kind == "branch_summary" && info.details_kind == "discarded-entry-branch"
+            && state.prev_link.parent_id == info.parent_id
+            && state.prev_link.id.len() > 0 && info.discarded_id.len() > 0 {
+            state.replacements.insert(state.prev_link.id.clone(), info.discarded_id.clone())
+        }
+    }
+    state.prev_link = PiLink {
+        kind: info.kind.clone()
+        id: info.id.clone()
+        parent_id: info.parent_id.clone()
+        custom_type: info.custom_type.clone()
+        purpose: info.purpose.clone()
+        details_kind: info.details_kind.clone()
+        discarded_id: info.discarded_id.clone()
+    }
+    state.has_prev_link = true
+    state.links.push(PiLinkPair { id: info.id.clone(), parent: info.parent_id.clone() })
+}
+
+priv fn pi_skip(store: str, path: str, index: u64, kind: SkipKind, detail: str) needs { Diagnostics } {
+    Diagnostics.record(Skip { agent: .Pi, store: store.clone(), path: path.clone(), line: index + 1, kind, detail: detail.clone() })
+}
+
+priv fn pi_confirmed_usage(line: [u8]) -> bool fails { std.json.Bad } {
+    let fields = Fields.new(line)
+    let kind = ""
+    let role = ""
+    let nested = false
+    let top = false
+    while fields.next_field()? is .Some(member) {
+        if key_is(member.key, "type") { kind = member.value.as_str() ?? "" }
+        else if key_is(member.key, "usage") { top = true }
+        else if key_is(member.key, "message") {
+            role = ""
+            nested = false
+            let msg = member.value
+            if msg.p.peek_kind()? != .Object { continue }
+            while msg.next_field()? is .Some(field) {
+                if key_is(field.key, "role") { role = field.value.as_str() ?? "" }
+                if key_is(field.key, "usage") { nested = true }
+            }
+        }
+    }
+    let .Some(carrier) = pi_usage_carrier(kind, role) else { return false }
+    if pi_carrier_is_message(carrier) { nested } else { top }
+}
+
+priv fn pi_report_failure(line: [u8], error: std.json.Bad, store: str, path: str, index: u64) needs { Diagnostics } {
+    let kind = SkipKind.InvalidData
+    let column = error.at + 1
+    let label = "syntax"
+    if error.expected == "pi record" {
+        label = "data"
+        if !(pi_confirmed_usage(line) ?? false) { kind = .UndecodedUsage }
+    } else if json_failure_at_end(line, error.at, error.expected) {
+        label = "EOF"
+        column = line.len()
+    }
+    pi_skip(store, path, index, kind, "JSON $label error at column $column")
+}
+
+priv fn pi_process_line(mut state: PiParseState, line: [u8], cmd: Invocation, store_name: str, path: str) needs { Diagnostics } {
+    let line_index = state.line_index
+    state.line_index += 1
+
+    if state.leading {
+        let parsed = pi_parse_header(line)
+        if parsed is .Some(h) {
+            state.header = h
+            state.header_present = true
+            state.leading = false
+        } else if pi_is_title_line(line) {
+        } else {
+            state.leading = false
+        }
+    }
+
+    let wants_usage = pi_line_may_have_usage(line)
+    if !state.header_present && !wants_usage { return }
+    let info = try { pi_parse_line_raw(line)? } catch {
+        std.json.Bad { at, expected, found } => {
+            if wants_usage { pi_report_failure(line, std.json.Bad { at, expected, found }, store_name, path, line_index) }
+            return
+        }
+    }
+    pi_link_step(mut state, info, line_index)
+    if !wants_usage { return }
+
+    let carrier_opt = pi_usage_carrier(info.kind, info.role)
+    let .Some(carrier) = carrier_opt else { return }
+
+    let raw_model = ""
+    let usage_state: u8 = 0
+    let usage_start: u64 = 0
+    let usage_end: u64 = 0
+    let omp_fills = false
+    if pi_carrier_is_message(carrier) {
+        if !info.has_message { return }
+        raw_model = info.message_model.clone()
+        usage_state = info.message_usage_state
+        usage_start = info.message_usage_start
+        usage_end = info.message_usage_end
+        omp_fills = carrier == .Assistant
+    } else {
+        raw_model = info.model.clone()
+        usage_state = info.top_usage_state
+        usage_start = info.top_usage_start
+        usage_end = info.top_usage_end
+    }
+
+    let usage = PiUsage {}
+    if usage_state == 0 {
+        if !omp_fills { return }
+        usage = PiUsage {}
+    } else if usage_state == 2 {
+        pi_skip(store_name, path, line_index, .InvalidData, "pi usage appears more than once")
+        return
+    } else {
+        let parsed_usage = pi_parse_usage_value(line[usage_start..usage_end])
+        let .Some(u) = parsed_usage else {
+            let p = Scan.new(line[usage_start..usage_end])
+            let detail = if (try p.peek_kind()) is .Ok(.Object) { "pi usage fields do not decode" } else { "pi usage is not an object" }
+            pi_skip(store_name, path, line_index, .InvalidData, detail)
+            return
+        }
+        usage = u
+    }
+
+    let input = usage.input
+    let output = usage.output
+    let cache_read = usage.cache_read
+    let cache_write = usage.cache_write
+    let total_tokens = usage.total_tokens
+    let sum_buckets = input.saturating_add(output).saturating_add(cache_read).saturating_add(cache_write)
+    let additional = total_tokens.saturating_sub(sum_buckets)
+    let checked = pi_checked_tokens(input, output, cache_write, cache_read, additional)
+    let .Some(counted_tokens) = checked else {
+        pi_skip(store_name, path, line_index, .InvalidData, "Pi token counts exceed the u64 range")
+        return
+    }
+
+    let parsed_timestamp = pi_parse_timestamp(info.timestamp)
+    let display_cost: Option<f64> = if usage.cost is .Some(c) { c.total } else { .None }
+    let mode = cmd.opt.mode
+    let display_name = if raw_model.len() == 0 { "" } else { "[${store_name}] ${raw_model}" }
+    let has_override = pi_has_override(cmd.overrides, display_name, raw_model)
+    let source_cost = pi_source_cost_for_mode(display_cost, mode, has_override)
+    let recorded = pi_recorded_for_mode(display_cost, mode, has_override)
+    let .Some(when_ms) = parsed_timestamp else {
+        if counted_tokens > 0 || (mode != .Calculate && (source_cost ?? 0.0) > 0.0) {
+            pi_skip(store_name, path, line_index, .InvalidTimestamp, "pi usage has no valid timestamp")
+        }
+        return
+    }
+    let cost_positive = if mode == .Display {
+        let cost = source_cost ?? 0.0
+        cost > 0.0
+    } else if mode == .Auto {
+        if source_cost is .Some(cost) { cost > 0.0 } else { false }
+    } else { false }
+    let reported = counted_tokens > 0 || cost_positive
+
+    let output_replay = if output == 0 { additional } else { output }
+    let effective_total = sum_buckets.saturating_add(additional)
+    let replay_source = display_cost
+    if omp_fills {
+        let filled = pi_omp_filled_cost_total(usage.cost)
+        if !pi_option_f64_eq(filled, display_cost) { replay_source = filled }
+    }
+    let replay_key = PiCostKey {}
+    if mode == .Calculate {
+        replay_key = PiCostKey { kind: .Ignored, bits: 0 }
+    } else if mode == .Display {
+        let cost = replay_source ?? 0.0
+        replay_key = PiCostKey { kind: .Priced, bits: pi_normal_bits(cost) }
+    } else if !has_override && pi_finite_cost(replay_source) is .Some(cost) {
+        replay_key = PiCostKey { kind: .Priced, bits: pi_normal_bits(cost) }
+    } else {
+        replay_key = PiCostKey { kind: .Pending, bits: 0 }
+    }
+
+    if state.header_present {
+        state.usage.push(PiUsageRecord {
+            signature: PiUsageSignature {
+                timestamp: when_ms
+                model: raw_model.clone()
+                input: input
+                output_replay: output_replay
+                output_raw: output
+                write: cache_write
+                read: cache_read
+                effective_total: effective_total
+                billed_cost: replay_key
+                carrier: carrier
+            }
+            entry_id: info.id.clone()
+            replaces_entry_id: ""
+            line_index: line_index
+            reported: reported
+        })
+    }
+    if !reported { return }
+
+    let pricing_model = if raw_model.len() == 0 { "" } else if pi_has_prefixed_override(cmd.overrides, display_name) { display_name.clone() } else { raw_model.clone() }
+    let tokens = Tokens {
+        input: input
+        output: output
+        read: cache_read
+        write: cache_write
+        hour: 0
+        reasoning: 0
+        additional: additional
+    }
+    let entry = Usage { when_ms: when_ms, model: display_name, tokens: tokens, recorded: recorded, pricing_model: pricing_model }
+    let cost_calculated = if mode == .Calculate { true } else if mode == .Auto && source_cost is .None { true } else { false }
+    let cost_bits: u64 = 0
+    if !cost_calculated {
+        if source_cost is .Some(value) { cost_bits = pi_bits(value) }
+        else if mode == .Display { cost_bits = pi_bits(0.0) }
+    }
+    state.entries.push(PiLoaded {
+        entry: entry
+        source_timestamp: info.timestamp.clone()
+        source_entry_id: info.id.clone()
+        carrier: carrier
+        project: state.project.clone()
+        session_id: state.session_id.clone()
+        output_replay: output_replay
+        cost_bits: cost_bits
+        cost_calculated: cost_calculated
+    })
+}
+
+priv fn pi_entry_links(links: Vec<PiLinkPair>) -> (PiLinkState, Map<str, str>) {
+    let empty_parents: Map<str, str> = Map.new()
+    let all_absent = true
+    for link in links {
+        if link.id.len() > 0 || link.parent.len() > 0 { all_absent = false; break }
+    }
+    if all_absent { return (.Absent, empty_parents) }
+    let parents: Map<str, str> = Map.new()
+    for link in links {
+        if link.id.len() == 0 { return (.Invalid, empty_parents) }
+        if parents.contains_str(link.id) { return (.Invalid, empty_parents) }
+        parents.insert(link.id.clone(), link.parent.clone())
+    }
+    if pi_invalid_entry_links(parents) { return (.Invalid, empty_parents) }
+    (.Linked, parents)
+}
+
+priv fn pi_invalid_entry_links(parents: Map<str, str>) -> bool {
+    let visited: Map<str, u64> = Map.new()
+    let chain: u64 = 0
+    for key in parents.keys_view() {
+        let start = key.clone()
+        let current = start
+        let walking = true
+        while walking {
+            let id = current.clone()
+            let previous = visited.lookup_str(id)
+            if previous is .Some(chain_no) {
+                if chain_no == chain { return true }
+                walking = false
+            } else {
+                visited.insert(id.clone(), chain)
+                if !parents.contains_str(id) { return true }
+                let parent = parents.lookup_str(id) ?? ""
+                if parent.len() == 0 { walking = false } else { current = parent }
+            }
+        }
+        chain += 1
+    }
+    false
+}
+
+priv fn pi_finish_file(move state: PiParseState) -> PiFileData {
+    if !state.replacements.is_empty() {
+        let i: u64 = 0
+        while i < state.usage.len() {
+            let entry_id = state.usage[i].entry_id.clone()
+            if entry_id.len() > 0 {
+                if state.replacements.lookup_str(entry_id) is .Some(replaced) {
+                    state.usage[i].replaces_entry_id = replaced.clone()
+                }
+            }
+            i += 1
+        }
+    }
+    let inherited_end: Option<u64> = .None
+    if state.header_present {
+        if state.header.inherited_through.len() > 0 {
+            inherited_end = state.inherited_marker_end
+        } else {
+            inherited_end = state.tan_boundary_line
+        }
+    }
+    let inherited_usage: u64 = 0
+    if inherited_end is .Some(end) {
+        for record in state.usage {
+            if record.line_index < end { inherited_usage += 1 } else { break }
+        }
+    }
+    let link_result = pi_entry_links(state.links)
+    let links_kind = link_result.0
+    let link_parents = link_result.1
+    PiFileData {
+        has_header: state.header_present
+        header: state.header
+        usage: state.usage
+        inherited_usage: inherited_usage
+        entries: state.entries
+        links_kind: links_kind
+        link_parents: link_parents
+    }
+}
+
+priv fn pi_read_full(path: str, relative: str, store_name: str, cmd: Invocation) -> PiFileData needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let state = PiParseState {
+        project: pi_project_from_relative(relative)
+        session_id: pi_session_from_relative(relative)
+    }
+    read_lines(path) { line =>
+        pi_process_line(mut state, line, cmd, store_name, path)
     }?
-    log
+    pi_finish_file(move state)
 }
 
-priv fn pi_prefix(log: Journal, parent: Journal) -> u64 {
-    if log.links.is_empty() || parent.links.is_empty() || log.fork_ms <= 0 { return 0 }
-    let by_id = !log.links[0].id.is_empty() && log.links[0].id == parent.links[0].id
-        && log.links[0].parent.is_empty() && parent.links[0].parent.is_empty()
-    let index: Map<str, u64> = Map.new()
+priv fn pi_read_header_only(path: str) -> Option<PiHeader> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let chunk = std.bytes.Bytes.with_capacity(std.num.min(size, 65536))
+    let carry = std.bytes.Bytes.new()
+    let feed = PiHeaderFeed {}
+    let pos: u64 = 0
+    while pos < size {
+        chunk.clear()
+        let want = std.num.min(size - pos, 65536)
+        let n = std.sys.Fs.read_at(fd, pos, want, mut chunk)?
+        if n == 0 { break }
+        pos += n
+        let data = chunk.view_of()
+        let i: u64 = 0
+        while i < data.len() {
+            let nl = std.bytes.find_byte(data, i, data.len(), 10)
+            if nl == data.len() {
+                carry.push_bytes(data[i..])
+                i = data.len()
+            } else {
+                if carry.len() == 0 {
+                    pi_header_feed_line(data[i..nl], mut feed)
+                } else {
+                    carry.push_bytes(data[i..nl])
+                    pi_header_feed_line(carry.view_of(), mut feed)
+                    carry.clear()
+                }
+                if feed.done { return feed.header }
+                i = nl + 1
+            }
+        }
+    }
+    if carry.len() > 0 {
+        pi_header_feed_line(carry.view_of(), mut feed)
+    }
+    feed.header
+}
+
+priv fn pi_stale_file(path: str, cutoff: i64) -> bool needs { std.sys.Fs } {
+    if cutoff <= 0 { return false }
+    let stat = try std.sys.Fs.stat(path)
+    match stat {
+        .Ok(info) => {
+            let modified = info.modified.ns / 1000000
+            let changed = info.changed.ns / 1000000
+            let latest = std.num.max(modified, changed)
+            latest < cutoff
+        }
+        .Err(_) => false
+    }
+}
+
+priv fn pi_read_one(file: File, store_name: str, cmd: Invocation, cutoff: i64) -> PiFileData needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    if pi_stale_file(file.path, cutoff) {
+        let data = PiFileData {}
+        let header = pi_read_header_only(file.path)?
+        if header is .Some(h) {
+            data.has_header = true
+            data.header = h
+        }
+        return data
+    }
+    pi_read_full(file.path, file.relative.clone(), store_name, cmd)?
+}
+
+priv fn pi_normalize_path(path: str) -> str needs { std.sys.Fs } {
+    let normalized = local_normalize(path)
+    if local_absolute(normalized) { return normalized }
+    let resolved = try std.sys.Fs.resolve(normalized)
+    match resolved {
+        .Ok(abs) => abs
+        .Err(_) => normalized.clone()
+    }
+}
+
+priv fn pi_parent_matches(parent_path: str, child_path: str, files_by_path: Map<str, u64>) -> Option<u64> needs { std.sys.Fs } {
+    let normalized = pi_normalize_path(parent_path)
+    if files_by_path.lookup_str(normalized) is .Some(index) { return .Some(index) }
+    if !local_absolute(parent_path) {
+        let child_parent = local_parent(child_path) ?? ""
+        if child_parent.len() > 0 {
+            let joined = local_join(child_parent, parent_path)
+            let normalized_joined = pi_normalize_path(joined)
+            if files_by_path.lookup_str(normalized_joined) is .Some(index) { return .Some(index) }
+        }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct PiParentReplay {
+    parent: u64 = 0
+    fork_ms: i64 = 0
+}
+
+@derive(Copy)
+priv struct PiOwner {
+    index: u64 = 0
+    valid: bool = true
+}
+
+@derive(Copy)
+priv struct PiParentRef {
+    index: u64 = 0
+    replacement: bool = false
+}
+
+priv fn pi_sig_fields_match(a: PiUsageSignature, b: PiUsageSignature) -> bool {
+    a.timestamp == b.timestamp && a.model == b.model && a.input == b.input
+        && a.output_replay == b.output_replay && a.write == b.write && a.read == b.read
+        && a.effective_total == b.effective_total
+}
+
+priv fn pi_is_copy_of(index: u64, inherited: u64, child: PiUsageSignature, parent: PiUsageSignature, replacement: bool) -> bool {
+    let carrier_matches = child.carrier == parent.carrier
+        || (replacement && child.carrier == .Assistant && parent.carrier == .ModelUsage)
+    if !carrier_matches { return false }
+    if !pi_sig_fields_match(child, parent) { return false }
+    if index < inherited { return true }
+    pi_replay_cost_eq(child.billed_cost, parent.billed_cost)
+}
+
+priv fn pi_matching_replay_prefix(parent: PiFileData, child: PiFileData, fork_ms: i64) -> Option<u64> {
+    if parent.links_kind == .Invalid || child.links_kind == .Invalid { return .None }
+    let by_id = false
+    if parent.links_kind == .Linked && child.links_kind == .Linked {
+        for key in child.link_parents.keys_view() {
+            let id = key.clone()
+            let child_parent = child.link_parents.lookup_str(id) ?? ""
+            if child_parent.len() == 0 {
+                if child.link_parents.contains_str(id) {
+                    if parent.link_parents.lookup_str(id) is .Some(p) {
+                        if p.len() == 0 { by_id = true; break }
+                    }
+                }
+            }
+        }
+    }
+    let copied: u64 = 0
     if by_id {
-        for i in 0..parent.links.len() { index.insert(parent.links[i].id.clone(), i) }
+        let parent_by_id: Map<str, PiParentRef> = Map.new()
+        let i: u64 = 0
+        while i < parent.usage.len() {
+            let replaced = parent.usage[i].replaces_entry_id.clone()
+            if replaced.len() > 0 {
+                parent_by_id.insert(replaced, PiParentRef { index: i, replacement: true })
+            }
+            i += 1
+        }
+        i = 0
+        while i < parent.usage.len() {
+            let id = parent.usage[i].entry_id.clone()
+            if id.len() > 0 {
+                parent_by_id.insert(id, PiParentRef { index: i, replacement: false })
+            }
+            i += 1
+        }
+        let c: u64 = 0
+        while c < child.usage.len() {
+            let id = child.usage[c].entry_id.clone()
+            if id.len() == 0 { break }
+            let original = parent_by_id.lookup_str(id)
+            let .Some(orig) = original else { break }
+            let parent_sig = parent.usage[orig.index].signature
+            if parent_sig.timestamp > fork_ms { break }
+            if !pi_is_copy_of(c, child.inherited_usage, child.usage[c].signature, parent_sig, orig.replacement) { break }
+            c += 1
+        }
+        copied = c
+    } else {
+        let limit = std.num.min(child.usage.len(), parent.usage.len())
+        let c: u64 = 0
+        while c < limit {
+            let parent_sig = parent.usage[c].signature
+            if parent_sig.timestamp > fork_ms { break }
+            if !pi_is_copy_of(c, child.inherited_usage, child.usage[c].signature, parent_sig, false) { break }
+            c += 1
+        }
+        copied = c
     }
-    for i in 0..log.links.len() {
-        let j = if by_id { index.get(log.links[i].id) ?? parent.links.len() } else { i }
-        if j >= parent.links.len() || (by_id && log.links[i].parent != parent.links[j].parent) { return i }
-        let a = log.session.entries[i]
-        let b = parent.session.entries[j]
-        if b.when_ms > log.fork_ms || a.when_ms != b.when_ms || a.tokens != b.tokens || a.model != b.model { return i }
+    let reported: u64 = 0
+    let i: u64 = 0
+    while i < copied {
+        if child.usage[i].reported { reported += 1 }
+        i += 1
     }
-    log.links.len()
+    .Some(reported)
 }
 
-priv fn load_pi(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
-    let files = discover(root, .Pi)?
-    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { f => try read_pi(f) }
-    let journals = collect_results(move reads)?
-    let by_path: Map<str, u64> = Map.new()
-    let by_id: Map<str, u64> = Map.new()
-    for i in 0..journals.len() {
-        by_path.insert(journals[i].path.clone(), i)
-        let id = journals[i].header.clone()
-        if !id.is_empty() {
-            let value = if by_id.contains(id) { journals.len() } else { i }
-            by_id.insert(id, value)
+priv fn pi_has_valid_lineage(child: u64, parent_by_child: [Option<PiParentReplay>], invalid: Set<u64>) -> bool {
+    let visited: Set<u64> = Set.new()
+    let current = child
+    while current < parent_by_child.len() {
+        let entry = parent_by_child[current]
+        if entry is .None { break }
+        if invalid.contains(current) { return false }
+        if !visited.insert(current) { return false }
+        let .Some(replay) = entry else { break }
+        current = replay.parent
+    }
+    !invalid.contains(current)
+}
+
+priv fn pi_replay_plan(files: [File], loaded: [PiFileData]) -> Vec<u64> needs { std.sys.Fs } {
+    let skip: Vec<u64> = Vec.with_capacity(loaded.len())
+    for _ in 0..loaded.len() { skip.push(0) }
+    let any_parent = false
+    for data in loaded {
+        if data.has_header && data.header.parent_kind == .Path { any_parent = true; break }
+    }
+    if !any_parent { return skip }
+
+    let normalized: Vec<str> = Vec.with_capacity(files.len())
+    for file in files { normalized.push(pi_normalize_path(file.path)) }
+    let files_by_path: Map<str, u64> = Map.new()
+    for index in 0..normalized.len() {
+        if !files_by_path.contains_str(normalized[index]) {
+            files_by_path.insert(normalized[index].clone(), index)
         }
     }
-    let skip: Vec<u64> = []
-    for i in 0..journals.len() {
-        let parent = journals[i].parent
-        let n: u64 = 0
-        if !parent.is_empty() {
-            let dir = std.path.parent(journals[i].path) ?? ""
-            let path = if parent.starts_with("/") { parent.clone() } else { std.path.join(dir, parent) }
-            let p = by_path.get(std.path.normalize(path)) ?? by_id.get(parent) ?? journals.len()
-            if p != i && p < journals.len() { n = pi_prefix(journals[i], journals[p]) }
+    let files_by_session_id: Map<str, PiOwner> = Map.new()
+    for index in 0..loaded.len() {
+        if !loaded[index].has_header { continue }
+        let session_id = loaded[index].header.session_id.clone()
+        if session_id.len() == 0 { continue }
+        let file_index = files_by_path.lookup_str(normalized[index]) ?? index
+        let existing = files_by_session_id.lookup_str(session_id)
+        if existing is .Some(owner) {
+            if owner.valid && owner.index != file_index {
+                files_by_session_id.insert(session_id, PiOwner { index: owner.index, valid: false })
+            }
+        } else {
+            files_by_session_id.insert(session_id, PiOwner { index: file_index, valid: true })
         }
-        skip.push(n)
+    }
+
+    let invalid: Set<u64> = Set.new()
+    for index in 0..loaded.len() {
+        if !loaded[index].has_header {
+            let _ = invalid.insert(index)
+        } else if loaded[index].header.timestamp is .None || loaded[index].header.parent_kind == .Malformed {
+            let _ = invalid.insert(index)
+        }
+    }
+
+    let parent_by_child: Vec<Option<PiParentReplay>> = Vec.with_capacity(loaded.len())
+    for _ in 0..loaded.len() { parent_by_child.push(.None) }
+    for child_index in 0..loaded.len() {
+        if !loaded[child_index].has_header { continue }
+        if loaded[child_index].header.parent_kind != .Path { continue }
+        let parent_path = loaded[child_index].header.parent_path.clone()
+        let fork_ms = loaded[child_index].header.timestamp ?? 0
+        let child_path = files[child_index].path.clone()
+        let resolved_path = pi_parent_matches(parent_path, child_path, files_by_path)
+        let resolved: Option<u64> = resolved_path
+        let parent_index_opt = resolved
+        if parent_index_opt is .None {
+            if !local_absolute(parent_path) && !parent_path.contains("/") {
+                let owner = files_by_session_id.lookup_str(parent_path)
+                if owner is .Some(o) {
+                    if o.valid { parent_index_opt = .Some(o.index) }
+                }
+            }
+        }
+        let .Some(parent_index) = parent_index_opt else {
+            let _ = invalid.insert(child_index)
+            continue
+        }
+        if parent_index == child_index {
+            let _ = invalid.insert(child_index)
+            continue
+        }
+        parent_by_child[child_index] = .Some(PiParentReplay { parent: parent_index, fork_ms: fork_ms })
+    }
+
+    for child_index in 0..loaded.len() {
+        let replay = parent_by_child[child_index]
+        if replay is .None { continue }
+        let .Some(info) = replay else { continue }
+        if !pi_has_valid_lineage(child_index, parent_by_child, invalid) { continue }
+        if !loaded[info.parent].has_header || !loaded[child_index].has_header { continue }
+        let matched = pi_matching_replay_prefix(loaded[info.parent], loaded[child_index], info.fork_ms)
+        if matched is .Some(count) {
+            if count > 0 { skip[child_index] = count }
+        }
+    }
+    skip
+}
+
+priv fn pi_cmp_u64(a: u64, b: u64) -> Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+priv fn pi_compare_loaded(a: PiLoaded, b: PiLoaded) -> Ordering {
+    if a.entry.when_ms < b.entry.when_ms { return .Less }
+    if a.entry.when_ms > b.entry.when_ms { return .Greater }
+    let order = std.text.cmp(a.project, b.project)
+    if order != .Equal { return order }
+    order = std.text.cmp(a.session_id, b.session_id)
+    if order != .Equal { return order }
+    order = std.text.cmp(a.source_timestamp, b.source_timestamp)
+    if order != .Equal { return order }
+    order = std.text.cmp(a.entry.model, b.entry.model)
+    if order != .Equal { return order }
+    order = pi_cmp_u64(a.entry.tokens.input, b.entry.tokens.input)
+    if order != .Equal { return order }
+    order = pi_cmp_u64(a.output_replay, b.output_replay)
+    if order != .Equal { return order }
+    order = pi_cmp_u64(a.entry.tokens.write, b.entry.tokens.write)
+    if order != .Equal { return order }
+    order = pi_cmp_u64(a.entry.tokens.read, b.entry.tokens.read)
+    if order != .Equal { return order }
+    order = pi_cmp_u64(a.entry.tokens.additional, b.entry.tokens.additional)
+    if order != .Equal { return order }
+    order = pi_cmp_u64(a.cost_bits, b.cost_bits)
+    if order != .Equal { return order }
+    order = pi_cmp_u64(pi_carrier_rank(a.carrier).to_u64(), pi_carrier_rank(b.carrier).to_u64())
+    if order != .Equal { return order }
+    std.text.cmp(a.source_entry_id, b.source_entry_id)
+}
+
+priv fn pi_same_call_group(a: PiLoaded, b: PiLoaded) -> bool {
+    a.entry.when_ms == b.entry.when_ms && a.project == b.project && a.session_id == b.session_id
+        && a.source_timestamp == b.source_timestamp && a.entry.model == b.entry.model
+        && a.entry.tokens.input == b.entry.tokens.input && a.output_replay == b.output_replay
+        && a.entry.tokens.write == b.entry.tokens.write && a.entry.tokens.read == b.entry.tokens.read
+        && a.entry.tokens.additional == b.entry.tokens.additional
+        && a.cost_bits == b.cost_bits && a.carrier == b.carrier
+}
+
+priv fn pi_select_distinct_calls(mut records: Vec<PiLoaded>, start: u64, end: u64) {
+    let first_id = start
+    while first_id < end && records[first_id].source_entry_id.len() == 0 { first_id += 1 }
+    let distinct_ids: u64 = 0
+    let ids_per_file: Map<u64, u64> = Map.new()
+    let g = first_id
+    while g < end {
+        let hid = records[g].source_entry_id.clone()
+        let ge = g + 1
+        while ge < end && records[ge].source_entry_id == hid { ge += 1 }
+        if first_id > start {
+            distinct_ids += 1
+            let h = g
+            while h < ge {
+                let file = records[h].file
+                let old = ids_per_file.lookup(file) ?? 0
+                ids_per_file.insert(file, old + 1)
+                h += 1
+                while h < ge && records[h].file == file { h += 1 }
+            }
+        }
+        let d = g + 1
+        while d < ge {
+            records[d].keep = false
+            d += 1
+        }
+        g = ge
+    }
+    let kept = false
+    let a = start
+    while a < first_id {
+        let file = records[a].file
+        let count = ids_per_file.lookup(file) ?? 0
+        let keep = !kept && count == distinct_ids
+        records[a].keep = keep
+        if keep { kept = true }
+        a += 1
+    }
+}
+
+priv fn pi_display_for(store_name: str, raw: str) -> str {
+    if raw.len() == 0 { return "" }
+    "[${store_name}] ${raw}"
+}
+
+priv fn pi_pricing_key(overrides: [PriceOverride], store_name: str, raw: str) -> str {
+    if raw.len() == 0 { return "" }
+    let display = pi_display_for(store_name, raw)
+    if pi_has_prefixed_override(overrides, display) { return display }
+    raw.clone()
+}
+
+priv fn pi_rate_for(pricing_key: str, fallback: str) -> Option<Rate> needs { Prices } {
+    if pricing_key.len() > 0 {
+        let found = Prices.lookup(pricing_key)
+        if found is .Some(rate) { return .Some(rate) }
+    }
+    if fallback.len() > 0 && fallback != pricing_key {
+        return Prices.lookup(fallback)
+    }
+    .None
+}
+
+priv fn pi_usage_calculated_cost(record: PiUsageRecord, cmd: Invocation, store_name: str) -> f64 needs { Prices } {
+    let raw = record.signature.model.clone()
+    if raw.len() == 0 { return 0.0 }
+    let display = pi_display_for(store_name, raw)
+    let key = pi_pricing_key(cmd.overrides, store_name, raw)
+    let rate = pi_rate_for(key, display)
+    let tokens = Tokens {
+        input: record.signature.input
+        output: record.signature.output_raw
+        read: record.signature.read
+        write: record.signature.write
+        hour: 0
+        reasoning: 0
+        additional: 0
+    }
+    let entry = Usage { when_ms: record.signature.timestamp, model: display, tokens: tokens, pricing_model: key }
+    cost_of(entry, .Calculate, rate)
+}
+
+priv fn pi_entry_calculated_cost(entry: Usage) -> f64 needs { Prices } {
+    if entry.model.len() == 0 { return 0.0 }
+    let rate = pi_rate_for(entry.pricing_model, entry.model)
+    cost_of(entry, .Calculate, rate)
+}
+
+priv fn pi_price_loaded(mut loaded: Vec<PiFileData>, cmd: Invocation, store_name: str) needs { Prices } {
+    let i: u64 = 0
+    while i < loaded.len() {
+        let j: u64 = 0
+        while j < loaded[i].usage.len() {
+            if loaded[i].usage[j].signature.billed_cost.kind == .Pending {
+                let cost = pi_usage_calculated_cost(loaded[i].usage[j], cmd, store_name)
+                loaded[i].usage[j].signature.billed_cost = PiCostKey { kind: .Priced, bits: pi_normal_bits(cost) }
+            }
+            j += 1
+        }
+        j = 0
+        while j < loaded[i].entries.len() {
+            if loaded[i].entries[j].cost_calculated {
+                let cost = pi_entry_calculated_cost(loaded[i].entries[j].entry)
+                loaded[i].entries[j].cost_bits = pi_bits(cost)
+            }
+            j += 1
+        }
+        i += 1
+    }
+}
+
+priv fn pi_load_store(roots: [str], store_name: str, cmd: Invocation) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Prices, Diagnostics } fails { std.sys.IoError } {
+    let files: Vec<File> = []
+    for root in roots {
+        if root.len() == 0 { continue }
+        let found = discover(root, .Pi)?
+        files.append_move(found)
+    }
+    if files.is_empty() { return [] }
+
+    let cutoff: i64 = 0
+    if cmd.opt.since > 0 && cmd.opt.since <= cmd.opt.now {
+        cutoff = cmd.opt.since - 86400000
+    }
+    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { file => try pi_read_one(file, store_name, cmd, cutoff) }
+    let loaded = collect_results(move reads)?
+    pi_price_loaded(mut loaded, cmd, store_name)
+    let plan = pi_replay_plan(files, loaded)
+    let records: Vec<PiLoaded> = []
+    let fi: u64 = 0
+    for data in move loaded {
+        let skip = plan[fi]
+        let idx: u64 = 0
+        for item in move data.entries {
+            item.file = fi
+            if idx >= skip { records.push(item) }
+            idx += 1
+        }
+        fi += 1
+    }
+    records.sort_by { a, b => pi_compare_loaded(a, b) }
+    let i: u64 = 0
+    while i < records.len() {
+        let j = i + 1
+        while j < records.len() && pi_same_call_group(records[i], records[j]) { j += 1 }
+        if j > i + 1 { pi_select_distinct_calls(mut records, i, j) }
+        i = j
     }
     let sessions: Vec<Session> = []
-    let i: u64 = 0
-    for log in move journals {
-        let s = log.session
-        if skip[i] > 0 { s.entries = s.entries.slice(skip[i], s.entries.len()) }
-        s.entries.retain { e => e.tokens.total() > 0 || (e.recorded ?? 0.0) > 0.0 }
-        sessions.push(s)
-        i += 1
+    let keys: Map<(str, str), u64> = Map.new()
+    let title = if store_name == "pi" { "" } else { store_name.clone() }
+    let ordinal: u64 = 0
+    for rec in move records {
+        if !rec.keep { continue }
+        ordinal += 1
+        rec.entry.ordinal = ordinal
+        let key = (rec.project.clone(), rec.session_id.clone())
+        let index = keys.ensure(key, sessions.len())
+        if index == sessions.len() {
+            sessions.push(Session {
+                id: rec.session_id.clone()
+                project: rec.project.clone()
+                agent: .Pi
+                title: title.clone()
+            })
+        }
+        sessions[index].entries.push(rec.entry)
     }
     sessions
 }
 
-test "Pi keeps new work after a copied prefix and ignores subagent debug files" {
-    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
-        std.sys.Fs.make_dir_all("/store/project/subagent-artifacts")?
-        let a = r#"{"type":"usage","id":"a","timestamp":"2026-06-01T01:00:00Z","model":"m","usage":{"input":4}}"#
-        let b = r#"{"type":"usage","id":"b","parentId":"a","timestamp":"2026-06-01T01:00:00Z","model":"m","usage":{"input":4}}"#
-        let h = r#"{"type":"session","id":"c","parentSession":"./p.jsonl","timestamp":"2026-06-01T01:00:01Z"}"#
-        std.sys.write_text("/store/project/p.jsonl", a)?
-        std.sys.write_text("/store/project/c.jsonl", "$h\n$a\n$b")?
-        std.sys.write_text("/store/project/subagent-artifacts/debug.jsonl", a)?
-        let sessions = load_pi("/store")?
-        assert sessions.len() == 2
-        assert sessions[0].entries.len() == 1
-        assert sessions[1].entries.len() == 1
+priv fn load_pi(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Prices, Diagnostics } fails { std.sys.IoError } {
+    pi_load_store([root.clone()], "pi", Invocation {})?
+}
+
+priv fn pi_home() -> str needs { std.sys.Env } {
+    let value = std.sys.Env.var("HOME")
+    if value is .Some(home) {
+        if home.len() > 0 { return home.clone() }
+    }
+    value = std.sys.Env.var("USERPROFILE")
+    if value is .Some(home) {
+        if home.len() > 0 { return home.clone() }
+    }
+    let drive = std.sys.Env.var("HOMEDRIVE")
+    let path = std.sys.Env.var("HOMEPATH")
+    if drive is .Some(d) && path is .Some(p) {
+        return "${d}${p}"
+    }
+    ""
+}
+
+priv fn pi_expand_home(entry: str, home: str) -> Option<str> {
+    if entry == "~" {
+        if home.len() == 0 { return .None }
+        return .Some(home.clone())
+    }
+    if entry.starts_with("~/") {
+        if home.len() == 0 { return .None }
+        let rest = entry[2..].clone()
+        let parts: Vec<str> = []
+        for part in rest.split("/") {
+            if part.len() == 0 || part == "." { continue }
+            parts.push(part.clone())
+        }
+        if parts.is_empty() { return .Some(home.clone()) }
+        return .Some(local_join(home, std.text.join(parts, "/")))
+    }
+    .Some(entry.clone())
+}
+
+priv fn pi_named_store_paths(raw: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = pi_home()
+    let entries: Vec<str> = []
+    for part in raw.split(",") {
+        let trimmed = part.trim()
+        if trimmed.len() > 0 { entries.push(trimmed.clone()) }
+    }
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for entry in entries {
+        let expanded = pi_expand_home(entry, home)
+        let .Some(path) = expanded else { continue }
+        let stat = try std.sys.Fs.stat(path)
+        if stat is .Ok(info) {
+            if info.kind == .Dir {
+                let resolved = try std.sys.Fs.resolve(path)
+                let identity = match resolved {
+                    .Ok(value) => value
+                    .Err(_) => local_normalize(path.clone())
+                }
+                if seen.insert(identity) { paths.push(path.clone()) }
+            }
+        }
+    }
+    paths
+}
+
+priv fn pi_path_key(path: str) -> str needs { std.sys.Fs } {
+    let resolved = try std.sys.Fs.resolve(path)
+    match resolved {
+        .Ok(value) => value
+        .Err(_) => local_normalize(path)
     }
 }
-test "a broken Pi row cannot update the journal or add usage" {
-    let log = Journal { path: "p", session: Session { id: "s", agent: .Pi } }
-    let row = r#"{"type":"usage","timestamp":"2026-04-01T01:00:00Z","usage":{"input":11}} trailing"#
-    assert (try pi_row(mut log, row)).is_err()
-    assert log.session.entries.is_empty()
-    assert log.header.is_empty()
-    pi_row(mut log, r#"{"message":{"usage":{"input":5},"model":"a","role":"assistant"},"type":"message","timestamp":"2026-04-01T01:00:00Z"}"#)?
-    assert log.session.entries[0].tokens.input == 5
+
+priv fn pi_path_overlap(left: str, right: str) -> bool {
+    let flavor = std.path.host_flavor()
+    left == right || std.path.is_under_in(flavor, left, right) || std.path.is_under_in(flavor, right, left)
+}
+
+priv struct PiOwnerPath {
+    key: str = ""
+    label: str = ""
+}
+
+pub fn load_pi_stores(roots: [str], cmd: Invocation) -> Vec<Session>
+    needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, Prices, Diagnostics }
+    fails { std.sys.IoError, CliError } {
+    let sessions: Vec<Session> = []
+    if !roots.is_empty() {
+        let batch = pi_load_store(roots, "pi", cmd)?
+        sessions.append_move(batch)
+    }
+    let owners: Vec<PiOwnerPath> = []
+    for root in roots {
+        owners.push(PiOwnerPath { key: pi_path_key(root), label: "default pi store" })
+    }
+    for store in cmd.pi_stores {
+        let paths = pi_named_store_paths(store.path.clone())
+        let collisions: Vec<str> = []
+        let selected: Vec<str> = []
+        for path in paths {
+            let key = pi_path_key(path)
+            let found: Option<str> = .None
+            for owner in owners {
+                if pi_path_overlap(key, owner.key) {
+                    found = .Some(owner.label.clone())
+                    break
+                }
+            }
+            if found is .Some(label) {
+                if !collisions.contains(label) { collisions.push(label) }
+            } else {
+                owners.push(PiOwnerPath { key: key.clone(), label: "pi.stores name '${store.name}'" })
+                selected.push(path.clone())
+            }
+        }
+        if !collisions.is_empty() {
+            collisions.sort()
+            let joined = std.text.join(collisions, ", ")
+            fail CliError { message: "Invalid ccusage config: pi.stores name '${store.name}' paths overlap $joined" }
+        }
+        if !selected.is_empty() {
+            let batch = pi_load_store(selected, store.name, cmd)?
+            sessions.append_move(batch)
+        }
+    }
+    sessions
 }

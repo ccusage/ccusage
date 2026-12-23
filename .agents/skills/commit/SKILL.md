@@ -30,7 +30,7 @@ PR branches are squash-merged, so review fixes stack as follow-up commits. Amend
 
 The subject names the artifact or behavior changed and reads sensibly alone in a commit list; reviewer context goes in the body. Prefer `docs(skills): clarify reference routing` with a body citing the CodeRabbit feedback over `chore: address review feedback`. The body wraps at 72 columns and covers problem, rationale, decisions, and impact.
 
-The `commit-msg` hook runs `scripts/validate-commit-scope.nu`: when staged paths live under `rust/adapters/<agent>/`, the scope must be that agent (`fix(kimi)`), one of the cross-cutting scopes, or — for a change spanning several agents — a workspace scope. `rust/adapters/common/` derives `adapter`, not `common`. Read the script for the current lists; no other part of the tree derives a scope.
+The `commit-msg` hook and PR title check share `scripts/validate-commit-scope.nu`. Use an agent's command name when the change is specific to its adapter. Use `blood` for a native rewrite that spans adapters.
 
 When a commit carries code, tests, or a design from someone else's commit, branch, fork, or PR, including one linked from an issue, end the message with a trailer such as `Co-authored-by: Jane Doe <jane@example.com>`, angle brackets included, for each person who wrote the part you reuse: a human author of that commit, or a person its own `Co-authored-by` trailers name, never a bot such as `github-actions[bot]` or `pullfrog[bot]`. Take the email from that author line or trailer when the source commit is public, or from their public profile, or else use `<id>+<login>@users.noreply.github.com` for accounts created after 2017-07-18; for an older account with none of these, ask the user. Never invent an identity.
 
@@ -40,4 +40,4 @@ Formatter-only changes are `chore: format`, or `chore(<scope>): format` when the
 
 Changes reach `main` through a PR, so commit on a feature branch; `references/push.md` has the branch and upstream checks.
 
-Push once every commit is in place and let the hooks in `nix/repo-hooks.nix` run — treefmt and gitleaks on commit; treefmt, gitleaks, oxlint, `clippy -D warnings`, node test, and cargo test on push. Their failures are part of normal validation, so fix them in a new small commit.
+Push when the requested commits are ready and let the checks in `nix/repo-hooks.nix` run. Treat hook failures as validation failures. Fix them in a focused commit.

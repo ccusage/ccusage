@@ -1,0 +1,1319 @@
+namespace ccusage
+
+priv struct CodebuffUsageRecord {
+    input_tokens: u64 = 0
+    input_tokens_snake: u64 = 0
+    prompt_tokens: u64 = 0
+    prompt_tokens_snake: u64 = 0
+    output_tokens: Option<u64> = .None
+    output_tokens_snake: Option<u64> = .None
+    completion_tokens: Option<u64> = .None
+    completion_tokens_snake: Option<u64> = .None
+    cache_read: u64 = 0
+    cache_read_snake: u64 = 0
+    prompt_details_cached: u64 = 0
+    prompt_details_snake_cached: u64 = 0
+    cache_creation: u64 = 0
+    cache_creation_snake: u64 = 0
+    cache_creation_tokens: u64 = 0
+    cache_creation_tokens_snake: u64 = 0
+    cached_tokens_created: u64 = 0
+    cached_tokens_created_snake: u64 = 0
+    total_tokens: u64 = 0
+    total_tokens_snake: u64 = 0
+    total: u64 = 0
+    credits: f64 = 0.0
+    model: str = ""
+}
+
+priv struct CodebuffAssistantUsage {
+    model: str = ""
+    credits: f64 = 0.0
+    input: u64 = 0
+    output: Option<u64> = .None
+    cache_creation: u64 = 0
+    cache_read: u64 = 0
+    total: u64 = 0
+}
+
+priv struct CodebuffParsedMetadata {
+    usage: CodebuffAssistantUsage = CodebuffAssistantUsage {}
+    timestamp: Option<i64> = .None
+}
+
+priv struct CodebuffMessage {
+    id: str = ""
+    timestamp: Option<i64> = .None
+    usage: CodebuffAssistantUsage = CodebuffAssistantUsage {}
+}
+
+priv struct CodebuffCodebuffFields {
+    usage: CodebuffAssistantUsage = CodebuffAssistantUsage {}
+    model: str = ""
+}
+
+priv struct CodebuffContext {
+    chat_id: str
+    session_id: str
+}
+
+priv struct CodebuffEntry {
+    session_id: str
+    timestamp: i64
+    model: str
+    credits: f64
+    tokens: Tokens
+    dedup_key: str
+}
+
+priv struct CodebuffWalk {
+    seen: Set<str> = Set.new()
+    links: Vec<str> = []
+    files: Vec<str> = []
+}
+
+priv fn codebuff_digits(value: str, from: u64, count: u64) -> Option<u64> {
+    let result: u64 = 0
+    for i in from..from + count {
+        let byte = value.byte(i)
+        if byte < '0' || byte > '9' { return .None }
+        result = result * 10 + (byte - '0').to_u64()
+    }
+    .Some(result)
+}
+
+priv fn codebuff_parse_timestamp(value: str) -> Option<i64> {
+    let length = value.len()
+    let millis: i64 = 0
+    let zone_at: u64 = 0
+    if length == 20 || length == 25 {
+        let marker = value.byte(19)
+        if marker != 'Z' && marker != '+' && marker != '-' { return .None }
+        zone_at = 19
+    } else if length == 24 || length == 29 {
+        if value.byte(19) != '.' { return .None }
+        let .Some(ms) = codebuff_digits(value, 20, 3) else { return .None }
+        millis = ms.to_i64()
+        zone_at = 23
+    } else {
+        return .None
+    }
+    if value.byte(4) != '-' || value.byte(7) != '-' || value.byte(10) != 'T'
+        || value.byte(13) != ':' || value.byte(16) != ':' {
+        return .None
+    }
+    let .Some(year) = codebuff_digits(value, 0, 4) else { return .None }
+    let .Some(month) = codebuff_digits(value, 5, 2) else { return .None }
+    let .Some(day) = codebuff_digits(value, 8, 2) else { return .None }
+    let .Some(hour) = codebuff_digits(value, 11, 2) else { return .None }
+    let .Some(minute) = codebuff_digits(value, 14, 2) else { return .None }
+    let .Some(second) = codebuff_digits(value, 17, 2) else { return .None }
+    let _ = year
+    let _ = month
+    let _ = day
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let zone_length = length - zone_at
+    let offset_minutes: i64 = 0
+    if zone_length == 1 {
+        if value.byte(zone_at) != 'Z' { return .None }
+    } else if zone_length == 6 {
+        let sign = value.byte(zone_at)
+        if sign != '+' && sign != '-' { return .None }
+        if value.byte(zone_at + 3) != ':' { return .None }
+        let .Some(zone_hour) = codebuff_digits(value, zone_at + 1, 2) else { return .None }
+        let .Some(zone_minute) = codebuff_digits(value, zone_at + 4, 2) else { return .None }
+        if zone_hour > 23 || zone_minute > 59 { return .None }
+        let total = (zone_hour * 60 + zone_minute).to_i64()
+        offset_minutes = if sign == '+' { total } else { -total }
+    } else {
+        return .None
+    }
+    let date_text = value[0..10].clone()
+    let .Ok(date) = try std.time.parse_date(date_text) else { return .None }
+    let days = std.time.days_from_civil(date)
+    let total = days * 86400000 + hour.to_i64() * 3600000 + minute.to_i64() * 60000
+        + second.to_i64() * 1000 + millis - offset_minutes * 60000
+    .Some(total)
+}
+
+priv fn codebuff_epoch_millis(raw: i64) -> Option<i64> {
+    if raw <= 0 { return .None }
+    let millis = if raw < 10000000000 { raw * 1000 } else { raw }
+    if millis < -377705023201000 || millis > 253402207200999 { return .None }
+    .Some(millis)
+}
+
+priv fn codebuff_chat_timestamp(chat_id: str) -> Option<i64> {
+    let .Ok(pair) = try chat_id.split_once("T") else { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str(pair.before)
+    out.push_byte('T')
+    let replaced: u64 = 0
+    let time = pair.after
+    for i in 0..time.len() {
+        let byte = time.byte(i)
+        if byte == '-' && replaced < 2 {
+            out.push_byte(':')
+            replaced += 1
+        } else {
+            out.push_byte(byte)
+        }
+    }
+    let text = try { out.to_str()? } catch { std.Malformed { .. } => return .None }
+    codebuff_parse_timestamp(text)
+}
+
+priv fn codebuff_prefer_recorded_output(primary: Option<u64>, fallback: Option<u64>) -> Option<u64> {
+    if primary is .Some(count) && count > 0 { return primary }
+    if fallback is .Some(_) { return fallback }
+    primary
+}
+
+priv fn codebuff_pick4(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    if a > 0 { return a }
+    if b > 0 { return b }
+    if c > 0 { return c }
+    if d > 0 { return d }
+    0
+}
+
+priv fn codebuff_pick6(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {
+    if a > 0 { return a }
+    if b > 0 { return b }
+    if c > 0 { return c }
+    if d > 0 { return d }
+    if e > 0 { return e }
+    if f > 0 { return f }
+    0
+}
+
+priv fn codebuff_pick3(a: u64, b: u64, c: u64) -> u64 {
+    if a > 0 { return a }
+    if b > 0 { return b }
+    if c > 0 { return c }
+    0
+}
+
+priv fn codebuff_merge_fallback(mut target: CodebuffAssistantUsage, fallback: CodebuffAssistantUsage) {
+    if target.input == 0 { target.input = fallback.input }
+    target.output = codebuff_prefer_recorded_output(target.output, fallback.output)
+    if target.cache_creation == 0 { target.cache_creation = fallback.cache_creation }
+    if target.cache_read == 0 { target.cache_read = fallback.cache_read }
+    if target.total == 0 { target.total = fallback.total }
+    if target.credits <= 0.0 { target.credits = fallback.credits }
+    if target.model.is_empty() && !fallback.model.is_empty() { target.model = fallback.model.clone() }
+}
+
+priv fn codebuff_output_value(output: Option<u64>) -> u64 {
+    if output is .Some(value) { return value }
+    0
+}
+
+priv fn codebuff_has_signal(usage: CodebuffAssistantUsage) -> bool {
+    if usage.input > 0 { return true }
+    if codebuff_output_value(usage.output) > 0 { return true }
+    if usage.cache_creation > 0 { return true }
+    if usage.cache_read > 0 { return true }
+    if usage.total > 0 { return true }
+    if usage.credits > 0.0 { return true }
+    false
+}
+
+priv fn codebuff_raw_u64(raw: [u8]) -> Option<u64> {
+    if raw.is_empty() { return .None }
+    let first = raw[0]
+    if first < '0' || first > '9' { return .None }
+    for byte in raw {
+        if byte < '0' || byte > '9' { return .None }
+    }
+    let q = Scan.new(raw)
+    if (try q.read_u64()) is .Ok(n) { return .Some(n) }
+    .None
+}
+
+priv fn codebuff_scan_u64(mut p: Scan) -> u64 fails { std.json.Bad } {
+    let raw = p.read_raw()?
+    codebuff_raw_u64(raw) ?? 0
+}
+
+priv fn codebuff_scan_optional_u64(mut p: Scan) -> Option<u64> fails { std.json.Bad } {
+    let raw = p.read_raw()?
+    codebuff_raw_u64(raw)
+}
+
+priv fn codebuff_scan_number(mut p: Scan) -> f64 fails { std.json.Bad } {
+    let raw = p.read_raw()?
+    if raw.is_empty() { return 0.0 }
+    let q = Scan.new(raw)
+    if (try q.read_f64()) is .Ok(value) {
+        if value > 0.0 && std.f64.is_finite(value) { return value }
+    }
+    0.0
+}
+
+priv fn codebuff_scan_string(mut p: Scan) -> str fails { std.json.Bad } {
+    if p.peek_kind()? == .Str {
+        let value = p.read_str()?
+        let trimmed = value.trim()
+        if trimmed.is_empty() { return "" }
+        return trimmed.clone()
+    }
+    p.skip_value()?
+    ""
+}
+
+priv fn codebuff_scan_timestamp_value(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    let raw = p.read_raw()?
+    if raw.is_empty() { return .None }
+    let first = raw[0]
+    if first == '"' {
+        let q = Scan.new(raw)
+        let text = q.read_str()?
+        return codebuff_parse_timestamp(text)
+    }
+    if first == '-' || (first >= '0' && first <= '9') {
+        let q = Scan.new(raw)
+        if (try q.read_i64()) is .Ok(value) {
+            return codebuff_epoch_millis(value)
+        }
+    }
+    .None
+}
+
+priv fn codebuff_scan_nested_cached(mut p: Scan, name: str) -> u64 fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return 0
+    }
+    p.enter_object()?
+    let value: u64 = 0
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, name) {
+            value = codebuff_scan_u64(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    value
+}
+
+priv fn codebuff_record_usage(rec: CodebuffUsageRecord) -> CodebuffAssistantUsage {
+    let output: Option<u64> = .None
+    output = codebuff_prefer_recorded_output(output, rec.output_tokens)
+    output = codebuff_prefer_recorded_output(output, rec.output_tokens_snake)
+    output = codebuff_prefer_recorded_output(output, rec.completion_tokens)
+    output = codebuff_prefer_recorded_output(output, rec.completion_tokens_snake)
+    let direct_read = if rec.cache_read > 0 { rec.cache_read } else { rec.cache_read_snake }
+    let cache_read = std.num.max(direct_read, std.num.max(rec.prompt_details_cached, rec.prompt_details_snake_cached))
+    CodebuffAssistantUsage {
+        model: rec.model.clone()
+        credits: rec.credits
+        input: codebuff_pick4(rec.input_tokens, rec.input_tokens_snake, rec.prompt_tokens, rec.prompt_tokens_snake)
+        output
+        cache_creation: codebuff_pick6(rec.cache_creation, rec.cache_creation_snake, rec.cache_creation_tokens, rec.cache_creation_tokens_snake, rec.cached_tokens_created, rec.cached_tokens_created_snake)
+        cache_read
+        total: codebuff_pick3(rec.total_tokens, rec.total_tokens_snake, rec.total)
+    }
+}
+
+priv fn codebuff_parse_usage_value(mut p: Scan) -> CodebuffAssistantUsage fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return CodebuffAssistantUsage {}
+    }
+    p.enter_object()?
+    let rec = CodebuffUsageRecord {}
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "inputTokens") { rec.input_tokens = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "input_tokens") { rec.input_tokens_snake = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "promptTokens") { rec.prompt_tokens = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "prompt_tokens") { rec.prompt_tokens_snake = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "outputTokens") { rec.output_tokens = codebuff_scan_optional_u64(mut p)? }
+        else if key_is(key, "output_tokens") { rec.output_tokens_snake = codebuff_scan_optional_u64(mut p)? }
+        else if key_is(key, "completionTokens") { rec.completion_tokens = codebuff_scan_optional_u64(mut p)? }
+        else if key_is(key, "completion_tokens") { rec.completion_tokens_snake = codebuff_scan_optional_u64(mut p)? }
+        else if key_is(key, "cacheReadInputTokens") { rec.cache_read = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "cache_read_input_tokens") { rec.cache_read_snake = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "promptTokensDetails") { rec.prompt_details_cached = codebuff_scan_nested_cached(mut p, "cachedTokens")? }
+        else if key_is(key, "prompt_tokens_details") { rec.prompt_details_snake_cached = codebuff_scan_nested_cached(mut p, "cached_tokens")? }
+        else if key_is(key, "cacheCreationInputTokens") { rec.cache_creation = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "cache_creation_input_tokens") { rec.cache_creation_snake = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "cacheCreationTokens") { rec.cache_creation_tokens = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "cache_creation_tokens") { rec.cache_creation_tokens_snake = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "cachedTokensCreated") { rec.cached_tokens_created = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "cached_tokens_created") { rec.cached_tokens_created_snake = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "totalTokens") { rec.total_tokens = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "total_tokens") { rec.total_tokens_snake = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "total") { rec.total = codebuff_scan_u64(mut p)? }
+        else if key_is(key, "credits") { rec.credits = codebuff_scan_number(mut p)? }
+        else if key_is(key, "model") { rec.model = codebuff_scan_string(mut p)? }
+        else { p.skip_value()? }
+    }
+    codebuff_record_usage(rec)
+}
+
+priv fn codebuff_parse_codebuff_fields(mut p: Scan) -> CodebuffCodebuffFields fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return CodebuffCodebuffFields {}
+    }
+    p.enter_object()?
+    let usage = CodebuffAssistantUsage {}
+    let model = ""
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "usage") { usage = codebuff_parse_usage_value(mut p)? }
+        else if key_is(key, "model") { model = codebuff_scan_string(mut p)? }
+        else { p.skip_value()? }
+    }
+    CodebuffCodebuffFields { usage, model }
+}
+
+priv fn codebuff_parse_provider_options(mut p: Scan) -> CodebuffAssistantUsage fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return CodebuffAssistantUsage {}
+    }
+    p.enter_object()?
+    let usage = CodebuffAssistantUsage {}
+    let codebuff_usage = CodebuffAssistantUsage {}
+    let codebuff_model = ""
+    let codebuff_present = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "usage") {
+            usage = codebuff_parse_usage_value(mut p)?
+        } else if key_is(key, "codebuff") {
+            if p.peek_kind()? == .Object {
+                let parsed = codebuff_parse_codebuff_fields(mut p)?
+                codebuff_present = true
+                codebuff_usage = parsed.usage
+                codebuff_model = parsed.model
+            } else {
+                p.skip_value()?
+                codebuff_present = false
+                codebuff_usage = CodebuffAssistantUsage {}
+                codebuff_model = ""
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    let result = CodebuffAssistantUsage {}
+    codebuff_merge_fallback(mut result, usage)
+    if codebuff_present {
+        codebuff_merge_fallback(mut result, codebuff_usage)
+        if !codebuff_model.is_empty() { result.model = codebuff_model }
+    }
+    result
+}
+
+priv fn codebuff_history_entry(mut p: Scan) -> Option<CodebuffAssistantUsage> fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let role = ""
+    let provider_present = false
+    let provider_usage = CodebuffAssistantUsage {}
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "role") {
+            role = codebuff_scan_string(mut p)?
+        } else if key_is(key, "providerOptions") {
+            if p.peek_kind()? == .Object {
+                provider_present = true
+                provider_usage = codebuff_parse_provider_options(mut p)?
+            } else {
+                p.skip_value()?
+                provider_present = false
+                provider_usage = CodebuffAssistantUsage {}
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    if role != "assistant" { return .None }
+    if !provider_present { return .None }
+    if !codebuff_has_signal(provider_usage) && provider_usage.model.is_empty() { return .None }
+    .Some(provider_usage)
+}
+
+priv fn codebuff_history_usage(mut p: Scan) -> Option<CodebuffAssistantUsage> fails { std.json.Bad } {
+    if p.peek_kind()? != .Array {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_array()?
+    let usages: Vec<CodebuffAssistantUsage> = []
+    while p.next_elem_kind()? is .Some(kind) {
+        if kind == .Object {
+            if codebuff_history_entry(mut p)? is .Some(usage) {
+                usages.push(usage)
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    if usages.is_empty() { return .None }
+    let merged = CodebuffAssistantUsage {}
+    let i: u64 = 0
+    while i < usages.len() {
+        let index = usages.len() - 1 - i
+        codebuff_merge_fallback(mut merged, usages[index])
+        i += 1
+    }
+    .Some(merged)
+}
+
+priv fn codebuff_main_agent_state(mut p: Scan) -> Option<CodebuffAssistantUsage> fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let history: Option<CodebuffAssistantUsage> = .None
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "messageHistory") {
+            history = codebuff_history_usage(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    history
+}
+
+priv fn codebuff_session_state(mut p: Scan) -> Option<CodebuffAssistantUsage> fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let state: Option<CodebuffAssistantUsage> = .None
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "mainAgentState") {
+            state = codebuff_main_agent_state(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    state
+}
+
+priv fn codebuff_run_state(mut p: Scan) -> Option<CodebuffAssistantUsage> fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let state: Option<CodebuffAssistantUsage> = .None
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "sessionState") {
+            state = codebuff_session_state(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    state
+}
+
+priv fn codebuff_parse_metadata(mut p: Scan) -> CodebuffParsedMetadata fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return CodebuffParsedMetadata {}
+    }
+    p.enter_object()?
+    let model = ""
+    let usage = CodebuffAssistantUsage {}
+    let codebuff_usage = CodebuffAssistantUsage {}
+    let run_state_usage = CodebuffAssistantUsage {}
+    let timestamp: Option<i64> = .None
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "model") {
+            model = codebuff_scan_string(mut p)?
+        } else if key_is(key, "usage") {
+            usage = codebuff_parse_usage_value(mut p)?
+        } else if key_is(key, "codebuff") {
+            if p.peek_kind()? == .Object {
+                let parsed = codebuff_parse_codebuff_fields(mut p)?
+                codebuff_usage = parsed.usage
+            } else {
+                p.skip_value()?
+                codebuff_usage = CodebuffAssistantUsage {}
+            }
+        } else if key_is(key, "runState") {
+            if codebuff_run_state(mut p)? is .Some(value) {
+                run_state_usage = value
+            } else {
+                run_state_usage = CodebuffAssistantUsage {}
+            }
+        } else if key_is(key, "timestamp") {
+            timestamp = codebuff_scan_timestamp_value(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    let result = CodebuffAssistantUsage { model: model.clone() }
+    codebuff_merge_fallback(mut result, usage)
+    codebuff_merge_fallback(mut result, codebuff_usage)
+    codebuff_merge_fallback(mut result, run_state_usage)
+    CodebuffParsedMetadata { usage: result, timestamp }
+}
+
+priv fn codebuff_parse_message(mut p: Scan) -> Option<CodebuffMessage> fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let variant = ""
+    let role = ""
+    let message_credits: f64 = 0.0
+    let id = ""
+    let timestamp: Option<i64> = .None
+    let created_at: Option<i64> = .None
+    let metadata_usage = CodebuffAssistantUsage {}
+    let metadata_timestamp: Option<i64> = .None
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "variant") { variant = codebuff_scan_string(mut p)? }
+        else if key_is(key, "role") { role = codebuff_scan_string(mut p)? }
+        else if key_is(key, "credits") { message_credits = codebuff_scan_number(mut p)? }
+        else if key_is(key, "id") { id = codebuff_scan_string(mut p)? }
+        else if key_is(key, "timestamp") { timestamp = codebuff_scan_timestamp_value(mut p)? }
+        else if key_is(key, "createdAt") { created_at = codebuff_scan_timestamp_value(mut p)? }
+        else if key_is(key, "metadata") {
+            let parsed = codebuff_parse_metadata(mut p)?
+            metadata_usage = parsed.usage
+            metadata_timestamp = parsed.timestamp
+        } else { p.skip_value()? }
+    }
+    let kind = if !variant.is_empty() { variant } else { role }
+    if kind != "ai" && kind != "agent" && kind != "assistant" { return .None }
+    if message_credits > 0.0 && metadata_usage.credits <= 0.0 {
+        metadata_usage.credits = message_credits
+    }
+    if !codebuff_has_signal(metadata_usage) { return .None }
+    let resolved: Option<i64> = .None
+    if timestamp is .Some(ms) { resolved = .Some(ms) }
+    else if created_at is .Some(ms) { resolved = .Some(ms) }
+    else if metadata_timestamp is .Some(ms) { resolved = .Some(ms) }
+    .Some(CodebuffMessage { id, timestamp: resolved, usage: metadata_usage })
+}
+
+priv fn codebuff_path_name(path: str) -> str {
+    std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+}
+
+priv fn codebuff_path_parent(path: str) -> str {
+    local_parent(path) ?? ""
+}
+
+priv fn codebuff_context(path: str) -> CodebuffContext {
+    let chat_dir = codebuff_path_parent(path)
+    let chat_name = codebuff_path_name(chat_dir)
+    let chat_id = if chat_name.is_empty() { "unknown" } else { chat_name }
+    let chats_dir = codebuff_path_parent(chat_dir)
+    let project_dir = codebuff_path_parent(chats_dir)
+    let project_name = codebuff_path_name(project_dir)
+    let project = if project_name.is_empty() { "unknown" } else { project_name }
+    let channel_dir = codebuff_path_parent(codebuff_path_parent(project_dir))
+    let channel_name = codebuff_path_name(channel_dir)
+    let channel = if channel_name.is_empty() { "manicode" } else { channel_name }
+    let session_id = "${channel}/${project}/${chat_id}"
+    CodebuffContext { chat_id, session_id }
+}
+
+priv fn codebuff_infer_provider(model: str) -> str {
+    let lower = std.text.ascii_lower_str(model)
+    if lower.starts_with("claude-") || lower.starts_with("anthropic/") || lower.starts_with("anthropic.") {
+        return "anthropic"
+    }
+    if lower.starts_with("gpt-") || lower.starts_with("o1") || lower.starts_with("o3")
+        || lower.starts_with("o4") || lower.starts_with("openai/") {
+        return "openai"
+    }
+    if lower.starts_with("gemini") || lower.starts_with("google/") { return "google" }
+    if lower.starts_with("grok") || lower.starts_with("xai/") { return "xai" }
+    if lower.starts_with("openrouter/") { return "openrouter" }
+    "unknown"
+}
+
+priv fn codebuff_append_entry(mut entries: Vec<CodebuffEntry>, mut missing: Vec<u64>, context: CodebuffContext, chat_timestamp: Option<i64>, ordinal: u64, message: CodebuffMessage) {
+    let timestamp: i64 = 0
+    if message.timestamp is .Some(ms) { timestamp = ms }
+    else if chat_timestamp is .Some(ms) { timestamp = ms }
+    else {
+        missing.push(ordinal + 1)
+        return
+    }
+    let usage = message.usage
+    let model = if usage.model.is_empty() { "codebuff-unknown" } else { usage.model.clone() }
+    let input = usage.input
+    let output_present = usage.output is .Some(_)
+    let output = codebuff_output_value(usage.output)
+    let read = usage.cache_read
+    let write = usage.cache_creation
+    let raw_total = std.u64.saturating_add(std.u64.saturating_add(input, output), std.u64.saturating_add(write, read))
+    let remainder = std.u64.saturating_sub(usage.total, raw_total)
+    let matching_output: u64 = 0
+    let matching_remainder: u64 = 0
+    if output_present {
+        matching_output = output
+        matching_remainder = remainder
+    } else {
+        matching_output = remainder
+        matching_remainder = 0
+    }
+    let dedup_key = if !message.id.is_empty() {
+        "codebuff:${context.session_id}:${message.id}"
+    } else {
+        "codebuff:${context.session_id}:${iso(timestamp)}:${model}:${ordinal}:${input}:${matching_output}:${read}:${write}:${matching_remainder}"
+    }
+    entries.push(CodebuffEntry {
+        session_id: context.session_id.clone()
+        timestamp
+        model
+        credits: usage.credits
+        tokens: Tokens { input, output, read, write, reasoning: 0, additional: remainder }
+        dedup_key
+    })
+}
+
+priv fn codebuff_parse_file(data: [u8], path: str, mut entries: Vec<CodebuffEntry>, mut missing: Vec<u64>) fails { std.json.Bad } {
+    let context = codebuff_context(path)
+    let chat_timestamp = codebuff_chat_timestamp(context.chat_id)
+    let p = Scan.new(data)
+    p.enter_array()?
+    let ordinal: u64 = 0
+    while p.next_elem_kind()? is .Some(kind) {
+        if kind == .Object {
+            if codebuff_parse_message(mut p)? is .Some(message) {
+                codebuff_append_entry(mut entries, mut missing, context, chat_timestamp, ordinal, message)
+            }
+        } else {
+            p.skip_value()?
+        }
+        ordinal += 1
+    }
+    if !p.at_end() {
+        fail std.json.Bad { at: data.len(), expected: "end of document", found: .Other }
+    }
+}
+
+priv fn codebuff_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let first = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    if first.kind != .Symlink { return .Some(first) }
+    let target = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => return .None }
+    if target == path { return .None }
+    let followed = try { std.sys.Fs.stat(target)? } catch { std.sys.IoError { .. } => return .None }
+    if followed.kind == .Symlink { return .None }
+    .Some(followed)
+}
+
+priv fn codebuff_blank(data: [u8]) -> bool {
+    for byte in data {
+        if byte != 32 && (byte < 9 || byte > 13) { return false }
+    }
+    true
+}
+
+priv fn codebuff_line_column(data: [u8], at: u64) -> (u64, u64) {
+    let limit = std.num.min(at, data.len())
+    let line: u64 = 1
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < limit {
+        if data[i] == 10 { line += 1; start = i + 1 }
+        i += 1
+    }
+    (line, limit - start + 1)
+}
+
+priv fn codebuff_first_token_at(data: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < data.len() {
+        let b = data[i]
+        if b != 32 && (b < 9 || b > 13) { return i }
+        i += 1
+    }
+    i
+}
+
+priv fn codebuff_json_failure_detail(data: [u8], at: u64, expected: str) -> str {
+    let (line, column) = codebuff_line_column(data, at)
+    if expected != "end of document" && at >= data.len() {
+        "JSON document is truncated at line $line, column $column"
+    } else {
+        "JSON syntax error at line $line, column $column"
+    }
+}
+
+priv fn codebuff_io_detail(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "I/O error (NotFound)"
+        .Denied => "I/O error (PermissionDenied)"
+        .Exists => "I/O error (AlreadyExists)"
+        .NotDir => "I/O error (NotADirectory)"
+        .IsDir => "I/O error (IsADirectory)"
+        .Invalid => "I/O error (InvalidInput)"
+        .Other { .. } => "I/O error (Other)"
+        .NotEmpty => "I/O error (DirectoryNotEmpty)"
+        .TimedOut => "I/O error (TimedOut)"
+        .BrokenPipe => "I/O error (BrokenPipe)"
+        .UnexpectedEof => "I/O error (UnexpectedEof)"
+        .WouldBlock => "I/O error (WouldBlock)"
+    }
+}
+
+priv fn codebuff_read_failure(path: str, kind: std.sys.IoKind) needs { std.sys.Fs, Diagnostics } {
+    let info = codebuff_stat(path)
+    if info is .Some(meta) {
+        if meta.kind == .File && meta.len == 0 {
+            Diagnostics.note(.Codebuff, path, "codebuff: $path: empty, read as not yet written")
+            return
+        }
+        Diagnostics.record(Skip {
+            agent: .Codebuff, path: path.clone(), kind: .Unreadable, detail: codebuff_io_detail(kind),
+        })
+    } else {
+        Diagnostics.note(.Codebuff, path, "codebuff: $path: removed after discovery, read as absent")
+    }
+}
+
+priv fn codebuff_record_json_failure(path: str, data: [u8], at: u64, expected: str, before: Option<std.sys.Stat>) needs { std.sys.Fs, Diagnostics } {
+    if expected != "end of document" && at >= data.len() && before is .Some(old) {
+        if codebuff_stat(path) is .Some(current) {
+            if current.len != old.len || current.modified.ns != old.modified.ns {
+                Diagnostics.note(.Codebuff, path, "codebuff: $path: incomplete, read as still being written")
+                return
+            }
+        }
+    }
+    let detail = codebuff_json_failure_detail(data, at, expected)
+    Diagnostics.record(Skip { agent: .Codebuff, path: path.clone(), kind: .InvalidData, detail })
+}
+
+priv fn codebuff_read_chat(path: str) -> Vec<CodebuffEntry> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let before = codebuff_stat(path)
+    let data = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            codebuff_read_failure(path, kind)
+            return []
+        }
+    }
+    if codebuff_blank(data.view_of()) {
+        Diagnostics.note(.Codebuff, path, "codebuff: $path: empty, read as not yet written")
+        return []
+    }
+    let probe = Scan.new(data.view_of())
+    let root = try {
+        probe.peek_kind()?
+    } catch { std.json.Bad { at, expected, .. } => {
+        codebuff_record_json_failure(path, data.view_of(), at, expected, before)
+        return []
+    } }
+    if root != .Array {
+        let valid = try {
+            probe.skip_value()?
+            probe.at_end()
+        } catch { std.json.Bad { at, expected, .. } => {
+            codebuff_record_json_failure(path, data.view_of(), at, expected, before)
+            return []
+        } }
+        if !valid {
+            codebuff_record_json_failure(path, data.view_of(), data.len(), "end of document", before)
+            return []
+        }
+        let at = codebuff_first_token_at(data.view_of())
+        let (line, column) = codebuff_line_column(data.view_of(), at)
+        Diagnostics.record(Skip {
+            agent: .Codebuff, path: path.clone(), kind: .InvalidData,
+            detail: "JSON data error at line $line, column $column",
+        })
+        return []
+    }
+    let entries: Vec<CodebuffEntry> = []
+    let missing: Vec<u64> = []
+    let ok = try {
+        codebuff_parse_file(data.view_of(), path, mut entries, mut missing)?
+        true
+    } catch { std.json.Bad { at, expected, .. } => {
+        codebuff_record_json_failure(path, data.view_of(), at, expected, before)
+        false
+    } }
+    if !ok { return [] }
+    for line in missing {
+        Diagnostics.record(Skip {
+            agent: .Codebuff, path: path.clone(), kind: .InvalidTimestamp, line,
+            detail: "Codebuff usage record has no valid message or chat timestamp",
+        })
+    }
+    entries
+}
+
+priv fn CodebuffWalk.visit(mut walk: CodebuffWalk, path: str, identity: str, kind: std.sys.FileKind) needs { std.sys.Fs, Diagnostics } {
+    if kind == .Symlink { walk.links.push(path.clone()); return }
+    if kind == .File {
+        if !path.ends_with(".json") || !walk.seen.insert_str_view(identity) { return }
+        walk.files.push(path.clone())
+        return
+    }
+    if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
+    let entries = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        std.sys.IoError { .. } => {
+            Diagnostics.record(Skip { agent: .Codebuff, path: path.clone(), kind: .Unreadable, detail: "cannot read directory" })
+            return
+        }
+    }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for entry in entries {
+        walk.visit(local_join(path, entry.name), local_join(identity, entry.name), entry.kind)
+    }
+}
+
+priv fn CodebuffWalk.finish(mut walk: CodebuffWalk) needs { std.sys.Fs, Diagnostics } {
+    let i: u64 = 0
+    while i < walk.links.len() {
+        let link = walk.links[i].clone()
+        i += 1
+        let resolved = try {
+            std.sys.Fs.resolve(link)?
+        } catch {
+            std.sys.IoError { .. } => {
+                Diagnostics.record(Skip { agent: .Codebuff, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
+                continue
+            }
+        }
+        let info = try {
+            std.sys.Fs.stat(resolved)?
+        } catch {
+            std.sys.IoError { .. } => {
+                Diagnostics.record(Skip { agent: .Codebuff, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
+                continue
+            }
+        }
+        if resolved == link {
+            Diagnostics.record(Skip { agent: .Codebuff, path: link.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
+            continue
+        }
+        if info.kind == .Dir {
+            walk.visit(link, resolved, .Dir)
+        } else if info.kind == .File && link.ends_with(".json") {
+            walk.visit(link, resolved, .File)
+        }
+    }
+}
+
+priv fn codebuff_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let all: Vec<str> = []
+    let roots: Set<str> = Set.new()
+    for part in root.split(",") {
+        let raw = part.trim()
+        if raw.is_empty() { continue }
+        let base = local_normalize(raw)
+        let name = std.path.file_name_in(std.path.host_flavor(), base) ?? ""
+        let projects = if name == "projects" { base } else { local_join(base, "projects") }
+        let info = try { std.sys.Fs.stat(projects)? } catch { std.sys.IoError { .. } => continue }
+        let identity = try { std.sys.Fs.resolve(projects)? } catch { std.sys.IoError { .. } => projects.clone() }
+        if info.kind == .Symlink {
+            let followed = try { std.sys.Fs.stat(identity)? } catch { std.sys.IoError { .. } => continue }
+            if followed.kind != .Dir { continue }
+        } else if info.kind != .Dir { continue }
+        if !roots.insert(identity.clone()) { continue }
+        let walk = CodebuffWalk {}
+        walk.visit(projects, identity, .Dir)
+        walk.finish()
+        for path in move walk.files { all.push(path) }
+    }
+    all.sort_by { a, b => std.text.cmp(a, b) }
+    let files: Vec<str> = []
+    for path in move all {
+        if codebuff_path_name(path) != "chat-messages.json" { continue }
+        if files.is_empty() || files[files.len() - 1] != path { files.push(path) }
+    }
+    files
+}
+
+priv fn load_codebuff(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    load_codebuff_stores([root.clone()])?
+}
+
+priv fn load_codebuff_stores(roots: [str]) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    let files: Vec<str> = []
+    for root in roots { files.append_move(codebuff_discover(root)?) }
+    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { path => try codebuff_read_chat(path) }
+    let batches = collect_results(move reads)?
+    let entries: Vec<CodebuffEntry> = []
+    for batch in move batches { entries.append_move(batch) }
+    let reversed: Vec<CodebuffEntry> = []
+    let seen: Set<str> = Set.new()
+    while (try entries.pop()).ok() is .Some(entry) {
+        if seen.insert(entry.dedup_key.clone()) { reversed.push(entry) }
+    }
+    let survivors: Vec<CodebuffEntry> = []
+    while (try reversed.pop()).ok() is .Some(entry) { survivors.push(entry) }
+    survivors.sort_by { a, b =>
+        if a.timestamp != b.timestamp { std.Ord.cmp(a.timestamp, b.timestamp) }
+        else { std.text.cmp(a.dedup_key, b.dedup_key) }
+    }
+    let sessions: Vec<Session> = []
+    let slots: Map<str, u64> = Map.new()
+    let rank: u64 = 0
+    for entry in move survivors {
+        rank += 1
+        let provider = codebuff_infer_provider(entry.model)
+        let slot = slots.ensure(entry.session_id.clone(), sessions.len())
+        if slot == sessions.len() {
+            sessions.push(Session { agent: .Codebuff, id: entry.session_id.clone(), project: "Codebuff" })
+        }
+        sessions[slot].entries.push(Usage {
+            when_ms: entry.timestamp
+            charge_by_date: false
+            model: entry.model
+            tokens: entry.tokens
+            credits: entry.credits
+            provider
+            ordinal: rank
+        })
+    }
+    sessions
+}
+
+test "Codebuff parses timestamps and chat directory timestamps" {
+    assert codebuff_parse_timestamp("2026-01-02T03:04:05.123Z") == .Some(timestamp("2026-01-02T03:04:05.123Z"))
+    assert codebuff_parse_timestamp("2026-01-02T03:04:05+09:00") == .Some(timestamp("2026-01-02T03:04:05+09:00"))
+    assert codebuff_parse_timestamp("2026-01-02T03:04:05Z") == .Some(timestamp("2026-01-02T03:04:05Z"))
+    assert codebuff_parse_timestamp("invalid").is_none()
+    assert codebuff_parse_timestamp("2026-01-02T03:04:05.5Z").is_none()
+    assert codebuff_chat_timestamp("2026-01-02T03-04-05.000Z") == .Some(timestamp("2026-01-02T03:04:05Z"))
+    assert codebuff_chat_timestamp("chat-a").is_none()
+    assert codebuff_epoch_millis(1767225600) == .Some(1767225600000)
+    assert codebuff_epoch_millis(1767225600000) == .Some(1767225600000)
+    assert codebuff_epoch_millis(0).is_none()
+    assert codebuff_epoch_millis(std.i64.MAX).is_none()
+    assert iso(timestamp("2026-01-02T03:04:05Z")) == "2026-01-02T03:04:05.000Z"
+    assert iso(timestamp("2026-01-02T03:04:05.123Z")) == "2026-01-02T03:04:05.123Z"
+    assert iso(timestamp("2026-01-02T03:04:05.123+09:00")) == "2026-01-01T18:04:05.123Z"
+}
+
+test "Codebuff loads assistant usage and credits from chat messages" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z")?
+        let data = r#"[{"role":"user","text":"hello"},{"id":"assistant-message","role":"assistant","timestamp":"2026-01-02T03:04:06.000Z","metadata":{"model":"claude-sonnet-4-20250514","usage":{"inputTokens":100,"outputTokens":50,"cacheCreationInputTokens":20,"cacheReadInputTokens":10}},"credits":1.25}]"#
+        std.sys.write_text("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.len() == 1
+        let session = sessions[0]
+        assert session.id == "cb/project-a/2026-01-02T03-04-05.000Z"
+        assert session.project == "Codebuff"
+        assert session.entries.len() == 1
+        let entry = session.entries[0]
+        assert entry.model == "claude-sonnet-4-20250514"
+        assert entry.tokens.input == 100
+        assert entry.tokens.output == 50
+        assert entry.tokens.write == 20
+        assert entry.tokens.read == 10
+        assert entry.credits == 1.25
+        assert entry.provider == "anthropic"
+        assert entry.when_ms == timestamp("2026-01-02T03:04:06Z")
+        assert entry.tokens.total() == 180
+    }
+}
+
+test "Codebuff diagnoses missing timestamps and keeps the epoch timestamp" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/chat-a")?
+        let data = r#"[{"role":"assistant","metadata":{"usage":{"inputTokens":1}}},{"role":"assistant","timestamp":"invalid","metadata":{"usage":{"inputTokens":1}}},{"role":"assistant","timestamp":"1970-01-01T00:00:00Z","metadata":{"usage":{"inputTokens":1}}},{"role":"assistant","metadata":{"usage":{}}}]"#
+        std.sys.write_text("/cb/projects/project-a/chats/chat-a/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].when_ms == 0
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  codebuff: skipped 2 records in 1 input (invalid timestamp)"
+        let samples = Diagnostics.lines(false, true)
+        assert samples.len() == 2
+        assert samples[0] == "codebuff: invalid timestamp: /cb/projects/project-a/chats/chat-a/chat-messages.json:1: Codebuff usage record has no valid message or chat timestamp"
+        assert samples[1] == "codebuff: invalid timestamp: /cb/projects/project-a/chats/chat-a/chat-messages.json:2: Codebuff usage record has no valid message or chat timestamp"
+    }
+}
+
+test "Codebuff skips malformed and empty chat files" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z")?
+        std.sys.Fs.make_dir_all("/cb/projects/project-b/chats/2026-01-03T03-04-05.000Z")?
+        std.sys.Fs.make_dir_all("/cb/projects/project-c/chats/2026-01-04T03-04-05.000Z")?
+        let good = r#"[{"id":"assistant-message","role":"assistant","timestamp":"2026-01-02T03:04:06.000Z","metadata":{"model":"claude-sonnet-4-20250514","usage":{"inputTokens":100,"outputTokens":50}}}]"#
+        std.sys.write_text("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z/chat-messages.json", good)?
+        std.sys.write_text("/cb/projects/project-b/chats/2026-01-03T03-04-05.000Z/chat-messages.json", "[broken")?
+        std.sys.write_text("/cb/projects/project-c/chats/2026-01-04T03-04-05.000Z/chat-messages.json", "")?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.len() == 1
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  codebuff: skipped 1 input (invalid data)"
+        let samples = Diagnostics.lines(false, true)
+        assert samples.len() == 2
+        assert samples[0] == "codebuff: /cb/projects/project-c/chats/2026-01-04T03-04-05.000Z/chat-messages.json: empty, read as not yet written"
+        assert samples[1].starts_with("codebuff: invalid data: /cb/projects/project-b/chats/2026-01-03T03-04-05.000Z/chat-messages.json: JSON ")
+    }
+}
+
+test "Codebuff deduplicates by message id and orders tied timestamps by dedup key" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/chat-a")?
+        let rows: Vec<str> = []
+        let i: u64 = 0
+        while i < 32 {
+            let n = 31 - i
+            let id = if n < 10 { "message-0${n}" } else { "message-${n}" }
+            let input = n + 1
+            let row = "{\"id\":\"$id\",\"role\":\"assistant\",\"timestamp\":\"2026-01-02T03:04:06.000Z\",\"metadata\":{\"model\":\"test-model\",\"usage\":{\"inputTokens\":$input}}}"
+            rows.push(row)
+            i += 1
+        }
+        rows.push(r#"{"id":"message-00","role":"assistant","timestamp":"2026-01-02T03:04:06.000Z","metadata":{"model":"test-model","usage":{"inputTokens":99}}}"#)
+        let joined = std.text.join(rows, ",")
+        let data = "[$joined]"
+        std.sys.write_text("/cb/projects/project-a/chats/chat-a/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 32
+        assert sessions[0].entries[0].tokens.input == 99
+        assert sessions[0].entries[1].tokens.input == 2
+        assert sessions[0].entries[31].tokens.input == 32
+    }
+}
+
+test "Codebuff falls back to run state provider usage" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z")?
+        let data = r#"[{"variant":"agent","metadata":{"runState":{"sessionState":{"mainAgentState":{"messageHistory":[{"role":"user","providerOptions":{}},{"role":"assistant","providerOptions":{"codebuff":{"model":"openai/gpt-5","usage":{"prompt_tokens":100,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":10}}}}}]}}}}}]"#
+        std.sys.write_text("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.len() == 1
+        let entry = sessions[0].entries[0]
+        assert entry.model == "openai/gpt-5"
+        assert entry.tokens.input == 100
+        assert entry.tokens.output == 50
+        assert entry.tokens.read == 10
+        assert entry.provider == "openai"
+    }
+}
+
+test "Codebuff prefers recorded output across metadata sources and keeps total-only tokens aside" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
+        let data = r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:01Z","metadata":{"model":"sample","usage":{"inputTokens":100,"outputTokens":0},"codebuff":{"usage":{"outputTokens":50}}}},{"role":"assistant","timestamp":"2026-01-02T03:04:02Z","metadata":{"model":"sample","usage":{"inputTokens":100,"outputTokens":0,"completionTokens":50}}},{"role":"assistant","timestamp":"2026-01-02T03:04:03Z","metadata":{"model":"sample","usage":{"inputTokens":100,"outputTokens":25,"completionTokens":50},"codebuff":{"usage":{"outputTokens":75}}}},{"role":"assistant","timestamp":"2026-01-02T03:04:04Z","metadata":{"model":"sample","usage":{"inputTokens":100,"totalTokens":150},"codebuff":{"usage":{"outputTokens":0}}}}]"#
+        std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.len() == 1
+        let entries = sessions[0].entries
+        assert entries.len() == 4
+        assert entries[0].tokens.output == 50 && entries[0].tokens.additional == 0
+        assert entries[1].tokens.output == 50 && entries[1].tokens.additional == 0
+        assert entries[2].tokens.output == 25 && entries[2].tokens.additional == 0
+        assert entries[3].tokens.output == 0 && entries[3].tokens.additional == 50
+    }
+}
+
+test "Codebuff keeps total-only usage out of output tokens and parses nested metadata" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
+        let data = r#"[{"role":"assistant","metadata":{"model":"sample","usage":{"totalTokens":789}}},{"role":"assistant","metadata":{"model":"sample","usage":{"totalTokens":789,"outputTokens":0}}}]"#
+        std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.len() == 1
+        let entries = sessions[0].entries
+        assert entries.len() == 2
+        assert entries[0].tokens.output == 0 && entries[0].tokens.additional == 789
+        assert entries[1].tokens.output == 0 && entries[1].tokens.additional == 789
+    }
+}
+
+test "Codebuff uses the chat directory timestamp when the message has none" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
+        let data = r#"[{"role":"assistant","metadata":{"model":"sample","usage":{"inputTokens":100}}}]"#
+        std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.len() == 1
+        assert sessions[0].entries[0].when_ms == timestamp("2026-01-02T03:04:05Z")
+    }
+}
+
+test "Codebuff parses usage aliases and duplicate keys with the last value winning" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/p/chats/chat")?
+        let data = r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"model":"outside","usage":{"model":"inside","inputTokens":0,"input_tokens":5,"promptTokens":7,"inputTokens":3,"outputTokens":0,"output_tokens":4,"completionTokens":8,"cacheReadInputTokens":0,"cache_read_input_tokens":5,"promptTokensDetails":{"cachedTokens":9},"cacheCreationInputTokens":0,"cache_creation_input_tokens":0,"cacheCreationTokens":0,"cache_creation_tokens":6,"cachedTokensCreated":8,"cached_tokens_created":9,"totalTokens":0,"total_tokens":11,"total":12,"credits":2.5},"timestamp":"2026-01-02T03:04:06Z"},"timestamp":"2026-01-02T03:04:07Z"}]"#
+        std.sys.write_text("/cb/projects/p/chats/chat/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.len() == 1
+        let entry = sessions[0].entries[0]
+        assert entry.model == "outside"
+        assert entry.tokens.input == 3
+        assert entry.tokens.output == 4
+        assert entry.tokens.read == 9
+        assert entry.tokens.write == 6
+        assert entry.tokens.additional == 0
+        assert entry.credits == 2.5
+        assert entry.when_ms == timestamp("2026-01-02T03:04:07Z")
+    }
+}
+
+test "Codebuff prefers message timestamps then created time then metadata timestamp" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/p/chats/chat")?
+        let data = r#"[{"role":"assistant","createdAt":1767225600,"metadata":{"timestamp":"2026-01-02T03:04:05Z","usage":{"inputTokens":1}}},{"role":"assistant","timestamp":"bad","createdAt":1767225600000,"metadata":{"usage":{"inputTokens":1}}},{"role":"assistant","metadata":{"timestamp":"2026-01-02T03:04:05Z","usage":{"inputTokens":1}}},{"role":"assistant","timestamp":"2026-01-02T03:04:01Z","createdAt":1767225600,"metadata":{"timestamp":"2026-01-02T03:04:05Z","usage":{"inputTokens":1}}}]"#
+        std.sys.write_text("/cb/projects/p/chats/chat/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        let entries = sessions[0].entries
+        assert entries.len() == 4
+        assert entries[0].when_ms == 1767225600000
+        assert entries[1].when_ms == 1767225600000
+        assert entries[2].when_ms == timestamp("2026-01-02T03:04:01Z")
+        assert entries[3].when_ms == timestamp("2026-01-02T03:04:05Z")
+    }
+}
+
+test "Codebuff ignores file modification time for untimed chat documents and discards damaged files" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("codebuff-chat")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("projects/p/chats/chat/chat-messages.json")?
+        std.sys.Fs.make_dir_all(local_parent(path) ?? ".")?
+        std.sys.write_text(path, r#"[{"role":"assistant","metadata":{"usage":{"inputTokens":1}}}]"#)?
+        let sessions = load_codebuff(dir.path())?
+        assert sessions.len() == 0
+        let damaged = dir.join("projects/p/chats/chat2/chat-messages.json")?
+        std.sys.Fs.make_dir_all(local_parent(damaged) ?? ".")?
+        std.sys.write_text(damaged, r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"usage":{"inputTokens":1}}},broken]"#)?
+        let sessions = load_codebuff(dir.path())?
+        assert sessions.len() == 0
+    }
+}
+
+test "Codebuff prefers the last history entry and fills missing fields from earlier ones" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
+        let data = r#"[{"variant":"agent","metadata":{"runState":{"sessionState":{"mainAgentState":{"messageHistory":[{"role":"assistant","providerOptions":{"usage":{"inputTokens":70,"outputTokens":7,"cacheReadInputTokens":3},"codebuff":{"model":"old/model"}}},{"role":"assistant","providerOptions":{"usage":{"inputTokens":10,"outputTokens":0},"codebuff":{"model":"new/model"}}},{"role":"user","providerOptions":{"usage":{"inputTokens":999}}}]}}}}}]"#
+        std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.len() == 1
+        let entry = sessions[0].entries[0]
+        assert entry.model == "new/model"
+        assert entry.tokens.input == 10
+        assert entry.tokens.output == 7
+        assert entry.tokens.read == 3
+        assert entry.provider == "unknown"
+    }
+}
+
+test "Codebuff applies message credits only when usage credits are missing" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
+        let data = r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:01Z","credits":1.25,"metadata":{"usage":{"inputTokens":1}}},{"role":"assistant","timestamp":"2026-01-02T03:04:02Z","credits":1.25,"metadata":{"usage":{"inputTokens":1,"credits":2.5}}},{"role":"assistant","timestamp":"2026-01-02T03:04:03Z","credits":-4,"metadata":{"usage":{"inputTokens":1}}}]"#
+        std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        let entries = sessions[0].entries
+        assert entries.len() == 3
+        assert entries[0].credits == 1.25
+        assert entries[1].credits == 2.5
+        assert entries[2].credits == 0.0
+    }
+}
+
+test "Codebuff prices request usage and reports credits" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z")?
+        let data = r#"[{"id":"assistant-message","role":"assistant","timestamp":"2026-01-02T03:04:06.000Z","metadata":{"model":"claude-sonnet-4-20250514","usage":{"inputTokens":100,"outputTokens":50,"cacheCreationInputTokens":20,"cacheReadInputTokens":10}},"credits":1.25}]"#
+        std.sys.write_text("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb")?
+        let groups = provide { Prices.Offline } { aggregate(sessions, Options { agent: .Codebuff, mode: .Calculate }) }
+        assert groups.len() == 1
+        let cost = groups[0].cost
+        assert cost > 0.001127999 && cost < 0.001128001
+        assert groups[0].credits == 1.25
+    }
+}
+
+test "Codebuff merges comma separated roots and projects roots" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb1/projects/p1/chats/chat1")?
+        std.sys.Fs.make_dir_all("/cb2/projects/p2/chats/chat2")?
+        let one = r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"model":"sample","usage":{"inputTokens":1}}}]"#
+        let two = r#"[{"role":"assistant","timestamp":"2026-01-03T03:04:05Z","metadata":{"model":"sample","usage":{"inputTokens":2}}}]"#
+        std.sys.write_text("/cb1/projects/p1/chats/chat1/chat-messages.json", one)?
+        std.sys.write_text("/cb2/projects/p2/chats/chat2/chat-messages.json", two)?
+        let sessions = load_codebuff(" /cb1, /missing, /cb1/projects, /cb2 ")?
+        assert sessions.len() == 2
+        assert sessions[0].id == "cb1/p1/chat1"
+        assert sessions[1].id == "cb2/p2/chat2"
+    }
+}
+
+test "Codebuff accepts a projects root directly and infers providers from model names" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
+        let data = r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"model":"gpt-5.2","usage":{"inputTokens":1}}}]"#
+        std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
+        let sessions = load_codebuff("/cb/projects")?
+        assert sessions.len() == 1
+        let entry = sessions[0].entries[0]
+        assert entry.provider == "openai"
+        assert entry.pricing_model == ""
+        assert codebuff_infer_provider("Claude-Opus") == "anthropic"
+        assert codebuff_infer_provider("anthropic.claude") == "anthropic"
+        assert codebuff_infer_provider("o1-mini") == "openai"
+        assert codebuff_infer_provider("openai/gpt-5") == "openai"
+        assert codebuff_infer_provider("gemini-3") == "google"
+        assert codebuff_infer_provider("google/gemini") == "google"
+        assert codebuff_infer_provider("grok-4") == "xai"
+        assert codebuff_infer_provider("xai/grok") == "xai"
+        assert codebuff_infer_provider("openrouter/m") == "openrouter"
+        assert codebuff_infer_provider("mystery") == "unknown"
+    }
+}
+
+test "Codebuff diagnoses non-array documents and notes unwritten files" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/chat-a")?
+        std.sys.Fs.make_dir_all("/cb/projects/project-b/chats/chat-b")?
+        std.sys.Fs.make_dir_all("/cb/projects/project-c/chats/chat-c")?
+        std.sys.write_text("/cb/projects/project-a/chats/chat-a/chat-messages.json", r#"{"version":2,"messages":[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"usage":{"inputTokens":1}}}]}"#)?
+        std.sys.write_text("/cb/projects/project-b/chats/chat-b/chat-messages.json", "")?
+        std.sys.write_text("/cb/projects/project-c/chats/chat-c/chat-messages.json", " \n\t")?
+        let sessions = load_codebuff("/cb")?
+        assert sessions.is_empty()
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  codebuff: skipped 1 input (invalid data)"
+        let samples = Diagnostics.lines(false, true)
+        assert samples.len() == 3
+        assert samples[0] == "codebuff: /cb/projects/project-b/chats/chat-b/chat-messages.json: empty, read as not yet written"
+        assert samples[1] == "codebuff: /cb/projects/project-c/chats/chat-c/chat-messages.json: empty, read as not yet written"
+        assert samples[2] == "codebuff: invalid data: /cb/projects/project-a/chats/chat-a/chat-messages.json: JSON data error at line 1, column 1"
+    }
+}
+
+test "Codebuff reports dangling symlinks as unreadable" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        let dir = std.r#test.TempDir.with_prefix("codebuff-link")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let chat = "${root}/projects/p/chats/chat"
+        std.sys.Fs.make_dir_all(chat)?
+        std.sys.write_text("${chat}/chat-messages.json", r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"model":"sample","usage":{"inputTokens":1}}}]"#)?
+        std.sys.Fs.symlink("${root}/missing.json", "${chat}/dangling.json")?
+        let sessions = load_codebuff(root)?
+        assert sessions.len() == 1
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  codebuff: skipped 1 input (unreadable)"
+        let samples = Diagnostics.lines(false, true)
+        assert samples.len() == 1
+        assert samples[0].starts_with("codebuff: unreadable: ${chat}/dangling.json: cannot ")
+    }
+}

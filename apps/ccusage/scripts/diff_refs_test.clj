@@ -100,66 +100,43 @@
           "LOG_LEVEL" "0" "COLUMNS" "200" "CCUSAGE_TEST_NOW" "2026-01-02T12:00:00Z"}})
 
 (deftest environments
-  (let [env (diff/golden-env pinned-manifest true)]
+  (let [env (diff/golden-env pinned-manifest)]
     (is (true? (:clean? env)))
-    (testing "the golden environment at the default log level"
+    (testing "the fixture environment drops the log level and the test clock"
       (is (= {"HOME" "/f/home" "CLAUDE_CONFIG_DIR" "/f/claude,/f/opencode/claude"
-              "CCUSAGE_TEST_NOW" "2026-01-02T12:00:00Z" "COLUMNS" "200" "NO_COLOR" "1" "TZ" "UTC"}
+              "CCUSAGE_TELEMETRY_DISABLED" "1" "COLUMNS" "200" "NO_COLOR" "1" "TZ" "UTC"}
              (:vars env))))
     (testing "nothing from the caller leaks into a fixture run"
       (is (= (:vars env) (diff/process-env env {"CODEX_HOME" "/real" "PATH" "/bin"})))))
-  (testing "binaries that cannot pin the clock both run under the wall clock"
-    (is (not (contains? (:vars (diff/golden-env pinned-manifest false)) "CCUSAGE_TEST_NOW"))))
   (testing "a real run inherits the caller's environment at the default log level and the wall clock"
-    (is (= {"HOME" "/h" "CODEX_HOME" "/real" "COLUMNS" "200" "NO_COLOR" "1" "TZ" "UTC"}
+    (is (= {"HOME" "/h" "CODEX_HOME" "/real" "CCUSAGE_TELEMETRY_DISABLED" "1" "COLUMNS" "200" "NO_COLOR" "1" "TZ" "UTC"}
            (diff/process-env (diff/real-env) {"HOME" "/h" "CODEX_HOME" "/real" "LOG_LEVEL" "0" "COLUMNS" "80"
                                     "CCUSAGE_TEST_NOW" "2026-01-02T12:00:00Z"})))))
-
-(deftest pinned-clock-builds
-  (testing "a ref is built with the test clock only when its ccusage-core declares it"
-    (is (true? (diff/declares-test-clock? "[features]\ntest-snapshots = [\"dep:x\"]\ntest-clock = []\n")))
-    (is (false? (diff/declares-test-clock? "[features]\ntest-snapshots = [\"dep:x\"]\n")))
-    (is (false? (diff/declares-test-clock? nil))))
-  (testing "refs use the binary feature when present, with the core feature for older refs"
-    (doseq [[ref expected] [["old" ["ccusage-core/test-clock"]] ["new" ["ccusage/test-clock"]] ["none" []]]]
-      (with-redefs [system/run-process
-                    (fn [[_ _ source] _]
-                      (if (#{"old:rust/crates/ccusage-core/Cargo.toml" "new:rust/crates/ccusage/Cargo.toml"} source)
-                        {:exit 0 :out "[features]\ntest-clock = []\n"}
-                        {:exit 1}))]
-        (is (= expected (diff/clock-features "." ref))))))
-  (testing "a test-clock build is cached apart from the plain release build"
-    (is (= "abc" (history/build-key "abc" [])))
-    (is (not= (history/build-key "abc" []) (history/build-key "abc" ["ccusage/test-clock"])))))
 
 (defn- run-diff-main
   [variants]
   (let [dir (babashka.fs/create-temp-dir {:prefix "ccusage-diff-clock."})
-        envs (atom []) progress (atom []) features-for (atom nil)]
+        envs (atom []) progress (atom [])]
     (try
-      (with-redefs [history/resolve-variants (fn [_ _ _ f] (reset! features-for f) variants)
+      (with-redefs [history/resolve-variants (fn [_ _ _] variants)
                     diff/prepare-golden-fixture! (fn [& _] (assoc pinned-manifest "cwd" (str dir)))
                     diff/report-commands (fn [_] ["daily"])
                     diff/compare-command! (fn [_ env & _] (swap! envs conj env) {:status :identical :args ["daily"]})
                     system/write-progress #(swap! progress conj %)]
         (with-out-str (diff/diff-main "HEAD" "HEAD" "--output-dir" (str dir))))
-      {:envs @envs :progress @progress :features-for @features-for}
+      {:envs @envs :progress @progress}
       (finally (babashka.fs/delete-tree dir)))))
 
-(deftest pinned-clock-comparisons
-  (testing "refs are built with the test clock where they declare it"
-    (let [features-for (:features-for (run-diff-main [{:bin "b" :features []} {:bin "h" :features []}]))]
-      (is (some #{(first (features-for "HEAD"))} diff/test-clock-features))))
-  (testing "both sides pinned keep the golden clock"
-    (let [{:keys [envs]} (run-diff-main [{:bin "b" :features ["ccusage-core/test-clock"]} {:bin "h" :features ["ccusage/test-clock"]}])]
-      (is (seq envs))
-      (is (every? #(= "2026-01-02T12:00:00Z" (get-in % [:vars "CCUSAGE_TEST_NOW"])) envs))))
-  (testing "one side that cannot pin it moves both to the wall clock, with a notice naming it"
-    (let [{:keys [envs progress]} (run-diff-main [{:label "v18.0.0" :bin "b" :features []}
-                                                  {:label "HEAD" :bin "h" :features ["ccusage/test-clock"]}])]
+(deftest wall-clock-comparisons
+  (testing "blood and rust revisions run under the wall clock, with a notice naming both"
+    (let [{:keys [envs progress]} (run-diff-main [{:label "v20.1.4" :bin "b"}
+                                                  {:label "blood-main" :bin "h"}])]
       (is (seq envs))
       (is (not-any? #(contains? (:vars %) "CCUSAGE_TEST_NOW") envs))
-      (is (some #(and (.contains ^String % "v18.0.0") (.contains ^String % "wall clock")) progress)))))
+      (is (some #(and (.contains ^String % "v20.1.4")
+                      (.contains ^String % "blood-main")
+                      (.contains ^String % "wall clock"))
+                progress)))))
 
 (defn- golden-manifest
   [dir]
@@ -211,6 +188,29 @@
               problem)))
       (finally (babashka.fs/delete-tree dir)))))
 
+(deftest exported-golden-fixture
+  (let [dir (babashka.fs/create-temp-dir {:prefix "ccusage-diff-export."})
+        calls (atom [])]
+    (try
+      (with-redefs [system/run-checked
+                    (fn [argv _ _]
+                      (swap! calls conj argv)
+                      (doseq [flag ["--output-dir" "--codex-output-dir" "--grok-output-dir" "--opencode-output-dir"]]
+                        (babashka.fs/create-dirs (second (drop-while #(not= flag %) argv))))
+                      {:exit 0 :out "" :err ""})]
+        (diff/export-golden-fixture! "/repo" dir)
+        (let [manifest (diff/read-golden-fixture dir)
+              argv (first @calls)]
+          (is (= 1 (count @calls)))
+          (is (= (system/path "/repo" "apps" "ccusage" "scripts" "generate-large-fixture.ts") (first argv)))
+          (is (not-any? #{"cargo"} argv))
+          (is (= diff/golden-window (update-keys (get manifest "window") keyword)))
+          (is (= diff/golden-clock (get-in manifest ["env" diff/test-clock-var])))
+          (is (= ["CLAUDE_CONFIG_DIR" "CODEX_HOME" "GROK_HOME" "OPENCODE_DATA_DIR"] (get manifest "seeded")))
+          (is (every? #(babashka.fs/directory? (get-in manifest ["env" %]))
+                      ["HOME" "XDG_CONFIG_HOME" "CLAUDE_CONFIG_DIR" "CODEX_HOME" "GROK_HOME" "OPENCODE_DATA_DIR"]))))
+      (finally (babashka.fs/delete-tree dir)))))
+
 (defn- run [exit out err] {:exit exit :out (.getBytes out) :err (.getBytes err)})
 
 (deftest classification
@@ -260,7 +260,7 @@
         flaky (script "flaky" (str "n=0; if [ -f " (system/path dir "calls") " ]; then read -r n < " (system/path dir "calls")
                                    "; fi; n=$((n + 1)); echo \"$n\" > " (system/path dir "calls") "; echo \"$n\""))
         compare (fn [bins allow-stderr-diff]
-                  (diff/compare-command! bins (diff/golden-env {"env" {}} true) (str dir) (str dir) allow-stderr-diff
+                  (diff/compare-command! bins (diff/golden-env {"env" {}}) (str dir) (str dir) allow-stderr-diff
                                     {:id "daily--json" :json? true :args ["daily"]}))]
     (try
       (testing "identical output leaves nothing behind"

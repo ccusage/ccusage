@@ -1,0 +1,322 @@
+namespace ccusage
+
+priv fn http_test_response(status: str, headers: Vec<str>, body: str) -> Vec<u8> {
+    let text = "${status}\r\n"
+    for header in headers {
+        text.push(header)
+        text.push("\r\n")
+    }
+    text.push("\r\n")
+    text.push(body)
+    std.bytes.of_str(text)
+}
+
+priv fn http_test_error(raw: [u8], cached: Option<HttpCachedBody>, cache_path: Option<str>) -> str {
+    let message = ""
+    try {
+        let _ = http_decode_catalogue(raw, cached, cache_path)?
+        message = ""
+    } catch {
+        CliError { message: error_message } => { message = error_message.clone() },
+    }
+    message
+}
+
+priv fn http_test_fetch_error(url: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let message = ""
+    try {
+        let _ = fetch_catalogue(url)?
+        message = ""
+    } catch {
+        CliError { message: error_message } => { message = error_message.clone() },
+    }
+    message
+}
+
+test "cache file stems match the Rust FNV-1a naming and stay filesystem safe" {
+    let litellm = http_cache_file_stem("https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json")
+    let models_dev = http_cache_file_stem("https://models.dev/api.json")
+    let example = http_cache_file_stem("https://example.com/pricing.json")
+    let http_example = http_cache_file_stem("http://example.com/pricing.json")
+    assert litellm == "raw.githubusercontent.com-BerriAI-litellm-main-model_prices_and_context_window.j-97c4c444e7f2cb59"
+    assert models_dev == "models.dev-api.json-f93268b2b9a7944a"
+    assert example == "example.com-pricing.json-395d70519fef5e46"
+    assert http_example == "example.com-pricing.json-00e91e0b2eb5d02b"
+    assert litellm != models_dev
+    let bytes = std.bytes.of_str(litellm)
+    for b in bytes {
+        let safe = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 46 || b == 45 || b == 95
+        assert safe
+    }
+    let long_a = std.text.repeat("x", 200)
+    let long_b = std.text.repeat("y", 200)
+    assert http_cache_file_stem("https://example.com/${long_a}/a.json") != http_cache_file_stem("https://example.com/${long_b}/b.json")
+    assert http_cache_file_stem("https://example.com/\u{e9}/x") == "example.com---x-cfccc59240a0aefb"
+    let wide = std.text.repeat("\u{e9}", 100)
+    assert http_cache_file_stem("https://example.com/${wide}") == "example.com-${std.text.repeat("-", 68)}-aa52d1695eacee14"
+}
+
+test "cache directory prefers absolute XDG_CACHE_HOME then absolute HOME" {
+    assert http_cache_dir_under(.Some("/xdg"), .Some("/home/u")) == .Some("/xdg/ccusage/http-cache")
+    assert http_cache_dir_under(.None, .Some("/home/u")) == .Some("/home/u/.cache/ccusage/http-cache")
+    assert http_cache_dir_under(.Some("relative"), .None) == .None
+    assert http_cache_dir_under(.Some("relative"), .Some("/home/u")) == .Some("/home/u/.cache/ccusage/http-cache")
+    assert http_cache_dir_under(.Some("/xdg"), .Some("relative")) == .Some("/xdg/ccusage/http-cache")
+    assert http_cache_dir_under(.None, .Some("relative")) == .None
+    let xdg = std.sys.EnvMap.from([("XDG_CACHE_HOME", "/xdg"), ("HOME", "/home/u")])?
+    provide { std.sys.Env.Fixed(move xdg) } {
+        assert http_cache_dir() == .Some("/xdg/ccusage/http-cache")
+    }
+    let home_only = std.sys.EnvMap.from([("HOME", "/home/u")])?
+    provide { std.sys.Env.Fixed(move home_only) } {
+        assert http_cache_dir() == .Some("/home/u/.cache/ccusage/http-cache")
+    }
+    let empty_env = std.sys.EnvMap.from([])?
+    provide { std.sys.Env.Fixed(move empty_env) } {
+        assert http_cache_dir() is .None
+    }
+}
+
+test "ETag validation rejects empty oversized non-ASCII and control values" {
+    assert http_valid_etag("\"fresh\"")
+    assert http_valid_etag("etag")
+    assert !http_valid_etag("")
+    assert !http_valid_etag("etag\rwith-cr")
+    assert !http_valid_etag("etag\nnewline")
+    assert !http_valid_etag("etag\u{7f}")
+    assert !http_valid_etag("café")
+    assert !http_valid_etag(std.text.repeat("a", 4097))
+    assert http_valid_etag(std.text.repeat("a", 4096))
+}
+
+test "cache entries round trip and reject malformed or oversized bodies" {
+    provide { std.sys.MemFs } {
+        let dir = "/cache/http-cache"
+        let url = "https://example.com/pricing.json"
+        let path = http_cache_path(dir, url)
+        assert http_read_cache(path).is_none()
+        cache_catalogue(HttpCatalogue { body: "{}", etag: .Some("\"abc123\""), cache_path: .Some(path.clone()) }, true)
+        let .Some(cached) = http_read_cache(path) else { assert false; return }
+        assert cached.etag == "\"abc123\""
+        assert cached.body == "{}"
+        std.sys.write_text(path, "   \nbody")?
+        assert http_read_cache(path).is_none()
+        std.sys.write_text(path, "etag\rwith-cr\nbody")?
+        assert http_read_cache(path).is_none()
+        std.sys.write_text(path, "etag-without-newline")?
+        assert http_read_cache(path).is_none()
+        std.sys.write_text(path, "   clean-etag   \n{}\nwith-newlines")?
+        let .Some(trimmed) = http_read_cache(path) else { assert false; return }
+        assert trimmed.etag == "clean-etag"
+        assert trimmed.body == "{}\nwith-newlines"
+    }
+}
+
+test "cache commit only writes usable fresh responses and invalidates rejected revalidation" {
+    provide { std.sys.MemFs } {
+        let dir = "/cache/http-cache"
+        let url = "https://example.com/pricing.json"
+        let path = http_cache_path(dir, url)
+        cache_catalogue(HttpCatalogue { body: "{\"old\":true}", etag: .Some("\"old\""), cache_path: .Some(path.clone()) }, true)
+        cache_catalogue(HttpCatalogue { body: "{\"new\":true}", etag: .Some("\"new\""), cache_path: .Some(path.clone()) }, false)
+        let .Some(still_old) = http_read_cache(path) else { assert false; return }
+        assert still_old.etag == "\"old\""
+        cache_catalogue(HttpCatalogue { body: "{\"new\":true}", etag: .Some("\"new\""), cache_path: .Some(path.clone()) }, true)
+        let .Some(updated) = http_read_cache(path) else { assert false; return }
+        assert updated.etag == "\"new\""
+        assert updated.body == "{\"new\":true}"
+        cache_catalogue(HttpCatalogue { body: "{\"new\":true}", etag: .Some("\"new\""), cache_path: .Some(path.clone()), revalidated: true }, true)
+        assert http_read_cache(path).is_some()
+        cache_catalogue(HttpCatalogue { body: "{\"new\":true}", etag: .Some("\"new\""), cache_path: .Some(path.clone()), revalidated: true }, false)
+        assert http_read_cache(path).is_none()
+        cache_catalogue(HttpCatalogue { body: "{}", etag: .Some("bad\ncontrol"), cache_path: .Some(path.clone()) }, true)
+        assert http_read_cache(path).is_none()
+        cache_catalogue(HttpCatalogue { body: "{}", etag: .None, cache_path: .Some(path.clone()) }, true)
+        assert http_read_cache(path).is_none()
+        cache_catalogue(HttpCatalogue { body: "{}", etag: .Some("\"no-cache\""), cache_path: .None }, true)
+        assert http_read_cache(path).is_none()
+    }
+}
+
+test "cache writes replace the pair atomically and leave no temporary files" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("http-cache")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let dir = std.r#test.TempDir.join(base, "http-cache")?
+        let url = "https://example.com/pricing.json"
+        let path = http_cache_path(dir, url)
+        for index in 0..8 {
+            let etag = "\"etag-${index}\""
+            let body = "body-${index}\nwith-newlines"
+            cache_catalogue(HttpCatalogue { body, etag: .Some(etag), cache_path: .Some(path.clone()) }, true)
+            let .Some(cached) = http_read_cache(path) else { assert false; return }
+            assert cached.etag == "\"etag-${index}\""
+            assert cached.body == "body-${index}\nwith-newlines"
+        }
+        let entries = std.sys.Fs.list(dir)?
+        assert entries.len() == 1
+        let file_name = std.path.file_name(path)?
+        assert entries[0].name == file_name
+    }
+}
+
+test "HTTP response parsing handles status, headers, redirects, interim responses and bodies" {
+    let raw = http_test_response("HTTP/1.1 200 OK", ["Content-Type: application/json", "ETag: \"fresh\"", "Content-Length: 14"], "{\"fresh\":true}")
+    let .Some(parsed) = http_parse_response(raw) else { assert false; return }
+    assert parsed.status == 200
+    assert parsed.etag == .Some("\"fresh\"")
+    assert parsed.content_length == .Some(14)
+    assert (std.text.from_utf8(parsed.body) ?? "") == "{\"fresh\":true}"
+    let lower = http_test_response("HTTP/2 200", ["etag: \"two\""], "{}")
+    let .Some(parsed_lower) = http_parse_response(lower) else { assert false; return }
+    assert parsed_lower.status == 200
+    assert parsed_lower.etag == .Some("\"two\"")
+    let redirected = std.bytes.of_str("HTTP/1.1 301 Moved Permanently\r\nLocation: https://example.com/final.json\r\n\r\nHTTP/1.1 200 OK\r\nETag: \"moved\"\r\n\r\n{}")
+    let .Some(parsed_redirect) = http_parse_response(redirected) else { assert false; return }
+    assert parsed_redirect.status == 200
+    assert parsed_redirect.etag == .Some("\"moved\"")
+    assert (std.text.from_utf8(parsed_redirect.body) ?? "") == "{}"
+    let interim = std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\nok")
+    let .Some(parsed_interim) = http_parse_response(interim) else { assert false; return }
+    assert parsed_interim.status == 200
+    assert (std.text.from_utf8(parsed_interim.body) ?? "") == "ok"
+    let not_modified = std.bytes.of_str("HTTP/1.1 304 Not Modified\r\ncontent-length: 0\r\n\r\n")
+    let .Some(parsed_304) = http_parse_response(not_modified) else { assert false; return }
+    assert parsed_304.status == 304
+    assert (std.text.from_utf8(parsed_304.body) ?? "x") == ""
+    let http_like_body = std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\nHTTP/1.1 is the body")
+    let .Some(parsed_body) = http_parse_response(http_like_body) else { assert false; return }
+    assert parsed_body.status == 200
+    assert (std.text.from_utf8(parsed_body.body) ?? "") == "HTTP/1.1 is the body"
+    let lf_only = std.bytes.of_str("HTTP/1.1 200 OK\nETag: \"lf\"\n\n{}")
+    let .Some(parsed_lf) = http_parse_response(lf_only) else { assert false; return }
+    assert parsed_lf.etag == .Some("\"lf\"")
+    assert (std.text.from_utf8(parsed_lf.body) ?? "") == "{}"
+    let bad = std.bytes.of_str("not http at all")
+    assert http_parse_response(bad) is .None
+}
+
+test "catalogue decoding enforces status, 304 cache, limits, UTF-8 and cache metadata" {
+    let body = "{\"fresh\":true}"
+    let ok = http_test_response("HTTP/1.1 200 OK", ["ETag: \"fresh\""], body)
+    let catalogue = http_decode_catalogue(ok, .None, .Some("/cache/entry.cache"))?
+    assert catalogue.body == body
+    assert http_test_error(ok, .None, .None) == ""
+    let cached: Option<HttpCachedBody> = .Some(HttpCachedBody { etag: "\"cached\"", body: "{\"cached\":true}" })
+    let not_modified = std.bytes.of_str("HTTP/1.1 304 Not Modified\r\ncontent-length: 0\r\n\r\n")
+    let revalidated = http_decode_catalogue(not_modified, cached, .Some("/cache/entry.cache"))?
+    assert revalidated.body == "{\"cached\":true}"
+    assert http_test_error(not_modified, .None, .Some("/cache/entry.cache")) == "HTTP 304 without a cached body"
+    let missing = std.bytes.of_str("HTTP/1.1 404 Not Found\r\n\r\nno")
+    assert http_test_error(missing, .None, .None) == "HTTP 404"
+    let oversized_header = http_test_response("HTTP/1.1 200 OK", ["content-length: 67108865"], "{}")
+    assert http_test_error(oversized_header, .None, .None) == "response body over 67108864 bytes"
+    let oversized_body = http_test_response("HTTP/1.1 200 OK", [], std.text.repeat("x", 67108865))
+    assert http_test_error(oversized_body, .None, .None) == "response body over 67108864 bytes"
+    let bad_utf8 = std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\n")
+    bad_utf8.push_byte(255u8)
+    assert http_test_error(bad_utf8, .None, .None) == "response body is not valid UTF-8"
+    assert http_test_error(std.bytes.of_str("garbage"), .None, .None) == "malformed HTTP response"
+}
+
+test "CA bundle validation mirrors the Rust trust policy" {
+    let cert = "-----BEGIN CERTIFICATE-----\nMAowAwIBADAAAwEA\n-----END CERTIFICATE-----\n"
+    assert http_ca_bundle_problem(cert) is .None
+    let two = "${cert}${cert}"
+    assert http_ca_bundle_problem(two) is .None
+    let key = "-----BEGIN PRIVATE KEY-----\nMAowAwIBADAAAwEA\n-----END PRIVATE KEY-----\n"
+    assert http_ca_bundle_problem(key) == .Some("no certificates found")
+    assert http_ca_bundle_problem("") == .Some("no certificates found")
+    let mixed = "${key}${cert}"
+    assert http_ca_bundle_problem(mixed) is .None
+    let malformed = "-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n"
+    assert http_ca_bundle_problem(malformed) == .Some("invalid PEM base64")
+    let invalid_der = "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n"
+    assert http_ca_bundle_problem(invalid_der) == .Some("invalid certificate: invalid DER")
+    let unterminated = "-----BEGIN CERTIFICATE-----\nMAowAwIBADAAAwEA\n"
+    assert http_ca_bundle_problem(unterminated) == .Some("unterminated PEM certificate")
+    let crlf = "-----BEGIN CERTIFICATE-----\r\nMAowAwIBADAAAwEA\r\n-----END CERTIFICATE-----\r\n"
+    assert http_ca_bundle_problem(crlf) is .None
+}
+
+test "HTTPS URLs and safe curl argument lists are enforced" {
+    assert http_is_https("https://example.com/api.json")
+    assert !http_is_https("http://example.com/api.json")
+    assert !http_is_https("https://")
+    assert !http_is_https("https:///path")
+    assert !http_is_https("https://example.com/space here")
+    assert !http_is_https("https://example.com/line\nbreak")
+    assert !http_is_https("file:///etc/passwd")
+    let get_args = http_get_args("https://example.com/api.json", .Some("\"cached\""), .Some("/tmp/ca.pem"))
+    assert get_args[0] == "--disable"
+    assert get_args.contains("--globoff")
+    assert get_args.contains("--include")
+    assert get_args.contains("--compressed")
+    assert get_args.contains("=https")
+    assert get_args.contains("--proto")
+    assert get_args.contains("--proto-redir")
+    assert get_args.contains("--user-agent")
+    assert get_args.contains("ureq/3.6.0")
+    assert get_args.contains("If-None-Match: \"cached\"")
+    assert get_args.contains("/tmp/ca.pem")
+    assert get_args[get_args.len() - 2] == "--url"
+    assert get_args[get_args.len() - 1] == "https://example.com/api.json"
+    let no_etag = http_get_args("https://example.com/api.json", .None, .None)
+    let has_conditional = for arg in no_etag {
+        if arg.starts_with("If-None-Match:") { break true }
+    } else { false }
+    assert !has_conditional
+    let bad_etag = http_get_args("https://example.com/api.json", .Some("bad\netag"), .None)
+    let leaked_etag = for arg in bad_etag {
+        if arg.starts_with("If-None-Match:") { break true }
+    } else { false }
+    assert !leaked_etag
+    let post_args = http_post_args("https://telemetry.example/v1/ping")
+    assert post_args[0] == "--disable"
+    assert post_args.contains("--data-binary")
+    assert post_args.contains("@-")
+    assert post_args.contains("--header")
+    assert post_args.contains("content-type: application/json")
+    assert post_args.contains("--output")
+    assert post_args[post_args.len() - 2] == "--url"
+    assert post_args[post_args.len() - 1] == "https://telemetry.example/v1/ping"
+    for arg in post_args {
+        assert !arg.contains("secret-payload")
+        assert !arg.contains("http://")
+    }
+}
+
+test "fetch and telemetry fail closed before touching the network" {
+    let non_https = std.sys.EnvMap.from([])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move non_https), std.sys.Process.Test } {
+        assert http_test_fetch_error("http://example.com/api.json") == "only HTTPS URLs are allowed"
+        assert !post_json("http://example.com/ping", "secret")
+        assert !post_json("https://example.com/ping", "secret")
+    }
+    let empty_cert = std.sys.EnvMap.from([("SSL_CERT_FILE", "")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move empty_cert), std.sys.Process.Test } {
+        assert http_test_fetch_error("https://example.com/api.json") == "SSL_CERT_FILE is empty; unset it to use the default trust policy"
+    }
+    let missing_cert = std.sys.EnvMap.from([("SSL_CERT_FILE", "/missing/ca.pem")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move missing_cert), std.sys.Process.Test } {
+        let message = http_test_fetch_error("https://example.com/api.json")
+        assert message.starts_with("cannot read SSL_CERT_FILE /missing/ca.pem")
+    }
+    let invalid_cert_env = std.sys.EnvMap.from([("SSL_CERT_FILE", "/ca.pem")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move invalid_cert_env), std.sys.Process.Test } {
+        std.sys.write_text("/ca.pem", "")?
+        let message = http_test_fetch_error("https://example.com/api.json")
+        assert message == "SSL_CERT_FILE /ca.pem is not a usable PEM bundle: no certificates found"
+    }
+    let cached_env = std.sys.EnvMap.from([("XDG_CACHE_HOME", "/cache")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move cached_env), std.sys.Process.Test } {
+        let url = "https://models.dev/api.json"
+        let path = http_cache_path("/cache/ccusage/http-cache", url)
+        cache_catalogue(HttpCatalogue { body: "{\"cached\":true}", etag: .Some("\"cached\""), cache_path: .Some(path.clone()) }, true)
+        let message = http_test_fetch_error(url)
+        assert message.starts_with("failed to run curl")
+        let .Some(cached) = http_read_cache(path) else { assert false; return }
+        assert cached.etag == "\"cached\""
+        assert cached.body == "{\"cached\":true}"
+    }
+}

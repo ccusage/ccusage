@@ -1,0 +1,373 @@
+namespace ccusage
+
+test "root help matches the Rust reference" {
+    let expected = r#"USAGE:
+  ccusage [daily] <OPTIONS>
+  ccusage <COMMANDS>
+
+COMMANDS:
+  daily                      Show all detected coding (agent) CLI usage grouped by date
+  monthly                    Show all detected coding (agent) CLI usage grouped by month
+  weekly                     Show all detected coding (agent) CLI usage grouped by week
+  session                    Show all detected coding (agent) CLI usage grouped by session
+  blocks                     Show usage report grouped by session billing blocks
+  statusline                 Display compact status line for Claude Code hooks with hybrid time+file caching (Beta)
+  telemetry                  Manage usage telemetry preferences
+  claude                     Show Claude Code usage commands
+  codex                      Show Codex token usage commands
+  opencode                   Show OpenCode token usage commands
+  amp                        Show Amp token usage commands
+  droid                      Show Droid usage commands
+  codebuff                   Show Codebuff usage commands
+  hermes                     Show Hermes usage commands
+  pi                         Show pi-agent usage commands
+  goose                      Show Goose usage commands
+  kilo                       Show Kilo usage commands
+  copilot                    Show GitHub Copilot CLI usage commands
+  gemini                     Show Gemini CLI usage commands
+  antigravity                Show Antigravity usage commands
+  kimi                       Show Kimi usage commands
+  qwen                       Show Qwen usage commands
+  openclaw                   Show OpenClaw usage commands
+  grok                       Show Grok Build CLI usage commands
+  zcode                      Show ZCode usage commands
+  cline                      Show Cline usage commands
+  dsh                        Show DeepSeek Harness usage commands
+
+For more info, run any command with the `--help` flag:
+  ccusage daily --help
+  ccusage monthly --help
+  ccusage weekly --help
+  ccusage session --help
+  ccusage blocks --help
+  ccusage statusline --help
+  ccusage telemetry --help
+  ccusage claude --help
+  ccusage codex --help
+  ccusage opencode --help
+  ccusage amp --help
+  ccusage droid --help
+  ccusage codebuff --help
+  ccusage hermes --help
+  ccusage pi --help
+  ccusage goose --help
+  ccusage kilo --help
+  ccusage copilot --help
+  ccusage gemini --help
+  ccusage antigravity --help
+  ccusage kimi --help
+  ccusage qwen --help
+  ccusage openclaw --help
+  ccusage grok --help
+  ccusage zcode --help
+  ccusage cline --help
+  ccusage dsh --help
+
+OPTIONS:
+  -j, --json                           Output in JSON format (default: false)
+  -s, --since <since>                  Filter from date (YYYY-MM-DD or YYYYMMDD)
+  -u, --until <until>                  Filter until date (inclusive)
+  -z, --timezone <timezone>            Timezone for date grouping (IANA)
+  --all                                Accepted for compatibility; all detected supported agents are included by default (default: false)
+  --sections <sections>                Emit multiple unified report sections from one load (daily, weekly, monthly, session)
+  --by-agent                           Include per-agent JSON breakdowns in unified report rows (default: false)
+  -O, --offline                        Use cached pricing data where supported (default: false)
+  --no-offline                         Negatable of -O, --offline
+  --compact                            Force compact table layout for narrow terminals (default: false)
+  --no-cost                            Hide cost information in table and JSON output (default: false)
+  --color                              Enable colored output. FORCE_COLOR=1 has the same effect. (default: auto)
+  --no-color                           Disable colored output. NO_COLOR=1 has the same effect. (default: auto)
+  --config <config>                    Path to configuration file (default: auto-discovery)
+  -h, --help                           Display this help message
+  -v, --version                        Display this version
+  --last <last>                        Show only the most recent N periods of the report (1 is today, this week, or this month)
+  -o, --order [order]                  Sort order for every section; without it, sessions sort by cost highest first (desc) and daily, weekly and monthly sections run oldest first (asc) (choices: desc | asc)"#
+    assert help_text(["--help"]) == expected
+}
+
+test "claude agent help matches the Rust reference" {
+    let expected = r#"Usage reports for claude.
+
+USAGE:
+  ccusage claude <COMMANDS>
+
+COMMANDS:
+  daily       Show usage report grouped by date
+  monthly     Show usage report grouped by month
+  weekly      Show usage report grouped by week
+  session     Show usage report grouped by conversation session
+  blocks      Show usage report grouped by session billing blocks
+  statusline  Display compact status line for Claude Code hooks with hybrid time+file caching (Beta)
+
+For more info, run any command with the `--help` flag:
+  ccusage claude daily --help
+  ccusage claude monthly --help
+  ccusage claude weekly --help
+  ccusage claude session --help
+  ccusage claude blocks --help
+  ccusage claude statusline --help"#
+    assert help_text(["claude", "--help"]) == expected
+}
+
+test "codex daily help matches the Rust reference" {
+    let expected = r#"Show Codex token usage grouped by day
+
+USAGE:
+  ccusage codex daily <OPTIONS>
+
+OPTIONS:
+  -j, --json                           Output in JSON format (default: false)
+  -s, --since <since>                  Filter from date (YYYY-MM-DD or YYYYMMDD)
+  -u, --until <until>                  Filter until date (inclusive)
+  -z, --timezone <timezone>            Timezone for date grouping (IANA)
+  -O, --offline                        Use cached pricing data instead of fetching from LiteLLM (default: false)
+  --no-offline                         Negatable of -O, --offline
+  --speed [speed]                      Cost speed tier: auto uses recorded settings, then Codex config.toml; use standard, flex, or fast to override (default: auto, choices: auto | standard | flex | fast)
+  --compact                            Force compact table layout for narrow terminals (default: false)
+  --no-cost                            Hide cost information in table and JSON output (default: false)
+  --color                              Enable colored output. FORCE_COLOR=1 has the same effect. (default: auto)
+  --no-color                           Disable colored output. NO_COLOR=1 has the same effect. (default: auto)
+  --config <config>                    Path to configuration file (default: auto-discovery)
+  -h, --help                           Display this help message
+  -v, --version                        Display this version
+  --last <last>                        Show only the most recent N periods of the report (1 is today, this week, or this month)
+  -o, --order [order]                  Sort order (default: asc, choices: desc | asc)"#
+    assert help_text(["codex", "daily", "--help"]) == expected
+}
+
+test "statusline help matches the Rust reference" {
+    let expected = r#"Display compact status line for Claude Code hooks with hybrid time+file caching (Beta)
+
+USAGE:
+  ccusage statusline <OPTIONS>
+
+OPTIONS:
+  -O, --offline                                         Use cached pricing data for Claude models instead of fetching from API (default: true)
+  --no-offline                                          Negatable of -O, --offline
+  -B, --visual-burn-rate [visual-burn-rate]             Controls the visualization of the burn rate status (default: off, choices: off | emoji | text | emoji-text)
+  --cost-source [cost-source]                           Session cost source (default: auto, choices: auto | ccusage | cc | both)
+  --cache                                               Enable cache for status line output (default: true)
+  --no-cache                                            Negatable of --cache
+  --refresh-interval [refresh-interval]                 Refresh interval in seconds for cache expiry (default: 1)
+  --context-low-threshold [context-low-threshold]       Context usage percentage below which status is shown in green (0-100) (default: 50)
+  --context-medium-threshold [context-medium-threshold] Context usage percentage below which status is shown in yellow (0-100) (default: 80)
+  -z, --timezone <timezone>                             Timezone for date grouping (IANA)
+  --config <config>                                     Path to configuration file (default: auto-discovery)
+  -d, --debug                                           Show pricing mismatch information for debugging (default: false)
+  -h, --help                                            Display this help message
+  -v, --version                                         Display this version"#
+    assert help_text(["statusline", "--help"]) == expected
+}
+
+test "telemetry help matches the Rust reference" {
+    let expected = r#"Manage usage telemetry preferences.
+
+USAGE:
+  ccusage telemetry <ACTION>
+
+COMMANDS:
+  status      Show the current telemetry status
+  enable      Enable usage telemetry
+  disable     Disable usage telemetry
+
+For more info, run any command with the `--help` flag:
+  ccusage telemetry <ACTION> status --help
+  ccusage telemetry <ACTION> enable --help
+  ccusage telemetry <ACTION> disable --help"#
+    assert help_text(["telemetry", "--help"]) == expected
+}
+
+test "colon weekly help matches the Rust reference" {
+    let expected = r#"Show Codex token usage grouped by week
+
+USAGE:
+  ccusage codex weekly <OPTIONS>
+
+OPTIONS:
+  -j, --json                           Output in JSON format (default: false)
+  -s, --since <since>                  Filter from date (YYYY-MM-DD or YYYYMMDD)
+  -u, --until <until>                  Filter until date (inclusive)
+  -z, --timezone <timezone>            Timezone for date grouping (IANA)
+  -O, --offline                        Use cached pricing data instead of fetching from LiteLLM (default: false)
+  --no-offline                         Negatable of -O, --offline
+  --speed [speed]                      Cost speed tier: auto uses recorded settings, then Codex config.toml; use standard, flex, or fast to override (default: auto, choices: auto | standard | flex | fast)
+  --compact                            Force compact table layout for narrow terminals (default: false)
+  --no-cost                            Hide cost information in table and JSON output (default: false)
+  --color                              Enable colored output. FORCE_COLOR=1 has the same effect. (default: auto)
+  --no-color                           Disable colored output. NO_COLOR=1 has the same effect. (default: auto)
+  --config <config>                    Path to configuration file (default: auto-discovery)
+  -h, --help                           Display this help message
+  -v, --version                        Display this version
+  -w, --start-of-week [start-of-week]  Start day of the week (default: monday, choices: sunday | monday | tuesday | wednesday | thursday | friday | saturday)
+  --last <last>                        Show only the most recent N periods of the report (1 is today, this week, or this month)
+  -o, --order [order]                  Sort order (default: asc, choices: desc | asc)"#
+    assert help_text(["codex:weekly", "--help"]) == expected
+}
+
+test "colon claude blocks help matches the Rust reference" {
+    let expected = r#"Show usage report grouped by session billing blocks
+
+USAGE:
+  ccusage claude blocks <OPTIONS>
+
+OPTIONS:
+  -s, --since <since>                  Filter from date (YYYYMMDD format)
+  -u, --until <until>                  Filter until date (YYYYMMDD format)
+  -j, --json                           Output in JSON format (default: false)
+  -m, --mode [mode]                    Cost calculation mode (default: auto, choices: auto | calculate | display)
+  -d, --debug                          Show pricing mismatch information for debugging (default: false)
+  --debug-samples [debug-samples]      Number of sample discrepancies to show in debug output (default: 5)
+  -b, --breakdown                      Show per-model cost breakdown (default: false)
+  -O, --offline                        Use cached pricing data for Claude models instead of fetching from API (default: false)
+  --no-offline                         Negatable of -O, --offline
+  --single-thread                      Disable parallel JSONL file loading (default: false)
+  --color                              Enable colored output. FORCE_COLOR=1 has the same effect. (default: auto)
+  --no-color                           Disable colored output. NO_COLOR=1 has the same effect. (default: auto)
+  -z, --timezone <timezone>            Timezone for date grouping (e.g., UTC, America/New_York, Asia/Tokyo) (default: system timezone)
+  --config <config>                    Path to configuration file (default: auto-discovery)
+  --compact                            Force compact mode for narrow displays (better for screenshots) (default: false)
+  -h, --help                           Display this help message
+  -v, --version                        Display this version
+  -p, --project <project>              Filter Claude Code usage by project (ignored with session --id)
+  -a, --active                          Show only active block with projections (default: false)
+  -r, --recent                          Show blocks from last 3 days (including active) (default: false)
+  -t, --token-limit <token-limit>       Token limit for quota warnings (e.g., 500000 or "max")
+  -n, --session-length [session-length] Session block duration in hours (default: 5)
+  -o, --order [order]                  Sort order (default: asc, choices: desc | asc)"#
+    assert help_text(["claude:blocks", "--help"]) == expected
+}
+
+test "every help page is selected and rendered" {
+    let spec = help_spec()
+    assert spec.option_sets.len() == 19
+    assert spec.combined_options.len() == 23
+    let rendered = render_option_sets(spec.option_sets, spec.combined_options)
+    let pages = build_help_pages(move spec.pages)
+    assert pages.len() == 110
+    let root = help_text(["--help"])
+    for page in pages {
+        let args: Vec<str> = []
+        for segment in page.path { args.push(segment.clone()) }
+        args.push("--help")
+        let text = help_text(args)
+        assert text != root
+        assert text.starts_with(page.description)
+        let usage_line = "  "
+        usage_line.push(page.usage)
+        assert text.contains(usage_line)
+        if page.commands.is_empty() {
+            assert page.options.len() > 0
+            let expected_options = option_text(rendered, page.options)
+            assert expected_options.len() > 0
+            assert text.contains(expected_options)
+            assert !text.contains("COMMANDS:")
+        } else {
+            assert text.contains("COMMANDS:")
+            for command in page.commands {
+                assert text.contains(command.description)
+                let follow = " ";
+                follow.push(command.name)
+                follow.push(" --help")
+                assert text.contains(follow)
+            }
+        }
+    }
+}
+
+test "colon forms select the same pages as spaced commands" {
+    let agents: Vec<str> = [
+        "claude", "codex", "opencode", "amp", "droid", "codebuff", "hermes",
+        "pi", "goose", "openclaw", "kilo", "copilot", "gemini", "antigravity",
+        "kimi", "qwen", "grok", "zcode", "cline", "dsh"
+    ]
+    for agent in move agents {
+        for report in ["daily", "weekly", "monthly", "session"] {
+            let colon = "${agent}:$report"
+            let colon_args: Vec<str> = [colon, "--help"]
+            let spaced_args: Vec<str> = [agent.clone(), report.clone(), "--help"]
+            assert help_text(colon_args) == help_text(spaced_args)
+        }
+    }
+    assert help_text(["claude:blocks", "--help"]) == help_text(["claude", "blocks", "--help"])
+    assert help_text(["claude:statusline", "--help"]) == help_text(["claude", "statusline", "--help"])
+    assert help_text(["codex:statusline", "--help"]) == help_text(["codex", "statusline", "--help"])
+    let root = help_text(["--help"])
+    assert help_text(["codex:blocks", "--help"]) == root
+    assert help_text(["amp:blocks", "--help"]) == root
+    assert help_text(["unknown:daily", "--help"]) == root
+    assert help_text(["claude:daily:extra", "--help"]) == root
+    assert help_text([":daily", "--help"]) == root
+    assert help_text(["claude:", "--help"]) == root
+    assert help_text(["--offline", "claude:daily", "--help"]) == root
+}
+
+test "help selection skips option values like the Rust tokenizer" {
+    let root = help_text(["--help"])
+    let codex = help_text(["codex", "--help"])
+    let claude = help_text(["claude", "--help"])
+    let codex_daily = help_text(["codex", "daily", "--help"])
+    let claude_session = help_text(["claude", "session", "--help"])
+    assert help_text(["--since", "codex", "--help"]) == root
+    assert help_text(["--since", "codex", "claude", "--help"]) == claude
+    assert help_text(["--since", "codex", "codex", "--help"]) == codex
+    assert help_text(["--since=codex", "codex", "--help"]) == codex
+    assert help_text(["--last=codex", "codex", "--help"]) == codex
+    assert help_text(["--last", "codex", "--help"]) == root
+    assert help_text(["codex", "--since", "claude", "daily", "--help"]) == codex_daily
+    assert help_text(["codex", "daily", "--since", "--help"]) == codex_daily
+    assert help_text(["--sections", "daily", "daily", "--help"]) == help_text(["daily", "--help"])
+    assert help_text(["--sections=daily", "daily", "--help"]) == help_text(["daily", "--help"])
+    assert help_text(["-i", "claude", "claude", "session", "--help"]) == claude_session
+    assert help_text(["-i", "claude", "codex", "--help"]) == codex
+    assert help_text(["--id", "claude", "codex", "--help"]) == codex
+    assert help_text(["--offline=false", "codex", "--help"]) == codex
+    assert help_text(["--unknown", "codex", "--help"]) == codex
+    assert help_text(["--unknown=codex", "daily", "--help"]) == help_text(["daily", "--help"])
+    assert help_text(["-j", "claude", "--help"]) == help_text(["claude", "--help"])
+    assert help_text(["-V", "claude", "--help"]) == help_text(["claude", "--help"])
+    assert help_text(["--help", "claude"]) == help_text(["claude", "--help"])
+    assert help_text(["telemetry", "status", "--help"]) == root
+    assert help_text(["telemetry", "enable", "--help"]) == root
+    assert help_text(["telemetry", "disable", "--help"]) == root
+}
+
+test "option metadata and weekly pages follow the command spec" {
+    let root = help_text(["--help"])
+    assert root.contains("codex                      Show Codex token usage commands")
+    assert root.contains("For more info, run any command with the `--help` flag:")
+    assert root.contains("ccusage codex --help")
+    assert !root.contains("ccusage codex daily --help")
+    let agents: Vec<str> = [
+        "claude", "codex", "opencode", "amp", "droid", "codebuff", "hermes",
+        "pi", "goose", "openclaw", "kilo", "copilot", "gemini", "antigravity",
+        "kimi", "qwen", "grok", "zcode", "cline", "dsh"
+    ]
+    for agent in move agents {
+        let needle = "\n  $agent "
+        assert root.contains(needle)
+        let nested = "\n  $agent daily"
+        assert !root.contains(nested)
+        let weekly = help_text([agent.clone(), "weekly", "--help"])
+        assert weekly.contains("-w, --start-of-week [start-of-week]")
+        assert weekly.contains("--last")
+    }
+    let codex_daily = help_text(["codex", "daily", "--help"])
+    assert codex_daily.contains("choices: auto | standard | flex | fast")
+    let statusline = help_text(["statusline", "--help"])
+    assert statusline.contains("choices: off | emoji | text | emoji-text")
+    assert statusline.contains("choices: auto | ccusage | cc | both")
+    let grok_daily = help_text(["grok", "daily", "--help"])
+    assert !grok_daily.contains("--grok-path")
+    let daily = help_text(["daily", "--help"])
+    assert !daily.contains("--start-of-week")
+    let weekly = help_text(["weekly", "--help"])
+    assert weekly.contains("-w, --start-of-week [start-of-week]")
+    assert weekly.contains("default: monday")
+    let claude_index = help_text(["claude", "--help"])
+    assert claude_index.contains("USAGE:\n  ccusage claude <COMMANDS>")
+    assert claude_index.contains("ccusage claude statusline --help")
+    let telemetry = help_text(["telemetry", "--help"])
+    assert telemetry.contains("choices") == false
+    assert telemetry.contains("ccusage telemetry <ACTION>")
+    assert telemetry.contains("disable")
+}

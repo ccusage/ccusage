@@ -1,0 +1,1166 @@
+namespace ccusage
+
+@derive(Copy)
+priv struct ZoneCounts {
+    timecnt: u64
+    typecnt: u64
+    charcnt: u64
+    leapcnt: u64
+    isstdcnt: u64
+    isgmtcnt: u64
+    version: u8
+}
+
+@derive(Copy, Eq)
+priv enum ZonePosixDate {
+    MonthWeek { month: u8, week: u8, weekday: u8 }
+    JulianOne { day: i16 }
+    JulianZero { day: i16 }
+}
+
+@derive(Copy)
+priv struct ZonePosixRule {
+    date: ZonePosixDate
+    time: i64
+}
+
+@derive(Copy)
+priv struct ZonePosix {
+    std_offset: i64
+    dst_offset: i64 = 0
+    has_dst: bool = false
+    start: ZonePosixRule = ZonePosixRule { date: .JulianOne { day: 1 }, time: 7200 }
+    end: ZonePosixRule = ZonePosixRule { date: .JulianOne { day: 1 }, time: 7200 }
+}
+
+@derive(Copy)
+priv struct ZonePosixParser {
+    text: [u8]
+    pos: u64
+}
+
+pub struct Zone {
+    system_clock: bool = false
+    transitions: Vec<i64> = []
+    transition_offsets: Vec<i64> = []
+    offsets: Vec<i64> = []
+    footer: Option<ZonePosix> = .None
+}
+
+priv fn zone_utc() -> Zone {
+    Zone { offsets: [0], footer: .Some(ZonePosix { std_offset: 0 }) }
+}
+
+priv fn zone_invalid(name: str) -> CliError {
+    CliError { message: "Invalid value for --timezone '$name'. Expected an IANA timezone name such as UTC or America/New_York, or 'local' for the system timezone." }
+}
+
+priv fn zone_validate_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 255 { return false }
+    if name.starts_with("/") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == 0 || c == '\\' { return false }
+    }
+    for part in name.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn zone_unpack(row: str, key: str) -> Option<Vec<u8>> {
+    let cols = std.text.split_views(row, "\t")
+    if cols.len() != 2 { return .None }
+    let aliases = cols[0].to_owned()
+    for id in std.text.split_views(aliases, " ") {
+        if id != key { continue }
+        let .Ok(packed) = try std.enc.base64_decode_vec(cols[1], .Standard) else { return .None }
+        return try std.compress.gzip.decompress(packed, 65536)
+    }
+    .None
+}
+
+priv fn zone_embedded(name: str) -> Option<Vec<u8>> {
+    let rows = tzif_rows()
+    if rows.is_empty() { return .None }
+    let key = std.text.ascii_lower_str(name)
+    for row in std.text.lines_views(rows) {
+        if zone_unpack(row, key) is .Some(data) { return .Some(data) }
+    }
+    .None
+}
+
+priv fn zone_read_iana(name: str) -> Option<Vec<u8>> needs { std.sys.Env, std.sys.Fs } {
+    if !zone_validate_name(name) { return .None }
+    let dirs: Vec<str> = []
+    let only_tzdir = false
+    if std.sys.Env.var("TZDIR") is .Some(dir) {
+        if !dir.is_empty() {
+            let exists = std.sys.Fs.exists(dir) ?? false
+            if exists {
+                let entries = std.sys.Fs.list(dir) ?? []
+                if entries.len() > 0 {
+                    dirs.push(dir.clone())
+                    only_tzdir = true
+                }
+            }
+        }
+    }
+    if !only_tzdir {
+        dirs.push("/usr/share/zoneinfo")
+        dirs.push("/usr/share/lib/zoneinfo")
+        dirs.push("/etc/zoneinfo")
+    }
+    for dir in dirs {
+        let path = local_join(dir, name)
+        let data = std.sys.Fs.read(path) ?? []
+        if data.len() > 0 { return .Some(data) }
+    }
+    if only_tzdir { return .None }
+    zone_embedded(name)
+}
+
+pub fn read_zone(name: str) -> Zone needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+    if name == "UTC" { return zone_utc() }
+    if name.is_empty() || name == "local" {
+        let .Some(zone) = zone_system_zone() else { fail zone_invalid("local") }
+        return zone
+    }
+    let .Some(data) = zone_read_iana(name) else { fail zone_invalid(name) }
+    let .Some(zone) = zone_parse_tzif(data.view_of()) else { fail zone_invalid(name) }
+    zone
+}
+
+priv fn zone_system_zone() -> Option<Zone> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("TZ") is .Some(raw) {
+        if raw.is_empty() { return .Some(zone_utc()) }
+        let colon = raw.starts_with(":")
+        let value = if colon { raw[1..].clone() } else { raw.clone() }
+        if value == "UTC" || value == "Etc/UTC" { return .Some(zone_utc()) }
+        if !colon && zone_parse_posix(value) is .Some(rule) {
+            return .Some(Zone { offsets: [rule.std_offset], footer: .Some(rule) })
+        }
+        if zone_read_iana(value) is .Some(data) {
+            if zone_parse_tzif(data.view_of()) is .Some(zone) { return .Some(zone) }
+        }
+        let direct = std.sys.Fs.read(value) ?? []
+        if direct.len() > 0 {
+            if zone_parse_tzif(direct.view_of()) is .Some(zone) { return .Some(zone) }
+        }
+        if (try value.find("zoneinfo/")) is .Ok(at) {
+            let rest = value[at + 9..]
+            if zone_read_iana(rest) is .Some(data) {
+                if zone_parse_tzif(data.view_of()) is .Some(zone) { return .Some(zone) }
+            }
+        }
+        return .None
+    }
+    if std.os.target() is .Windows { return .Some(Zone { system_clock: true }) }
+    let data = std.sys.Fs.read("/etc/localtime") ?? []
+    if data.len() > 0 { return zone_parse_tzif(data.view_of()) }
+    .Some(zone_utc())
+}
+
+priv fn zone_be_u32(data: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    v = (v << 8) | data[at].to_u64()
+    v = (v << 8) | data[at + 1].to_u64()
+    v = (v << 8) | data[at + 2].to_u64()
+    v = (v << 8) | data[at + 3].to_u64()
+    v
+}
+
+priv fn zone_i32(raw: u64) -> i64 {
+    let half: u64 = 2147483648
+    if raw >= half { -2147483648 + (raw - half).to_i64() } else { raw.to_i64() }
+}
+
+priv fn zone_be_i64(data: [u8], at: u64) -> i64 {
+    let u: u64 = 0
+    for i in 0..8 { u = (u << 8) | data[at + i].to_u64() }
+    if (u >> 63) == 1 {
+        let mag = u & 9223372036854775807
+        std.i64.MIN + mag.to_i64()
+    } else {
+        u.to_i64()
+    }
+}
+
+priv fn zone_header(data: [u8], at: u64) -> Option<ZoneCounts> {
+    if at > data.len() || data.len() - at < 44 { return .None }
+    if data[at] != 'T' || data[at + 1] != 'Z' || data[at + 2] != 'i' || data[at + 3] != 'f' { return .None }
+    let version = data[at + 4]
+    if version != 0 && version != '2' && version != '3' && version != '4' { return .None }
+    .Some(ZoneCounts {
+        timecnt: zone_be_u32(data, at + 32),
+        typecnt: zone_be_u32(data, at + 36),
+        charcnt: zone_be_u32(data, at + 40),
+        leapcnt: zone_be_u32(data, at + 28),
+        isstdcnt: zone_be_u32(data, at + 24),
+        isgmtcnt: zone_be_u32(data, at + 20),
+        version,
+    })
+}
+
+priv fn zone_block_size(c: ZoneCounts, time_size: u64, leap_size: u64) -> u64 {
+    c.timecnt * time_size + c.timecnt + c.typecnt * 6 + c.charcnt + c.leapcnt * leap_size + c.isstdcnt + c.isgmtcnt
+}
+
+priv fn zone_parse_tzif(data: [u8]) -> Option<Zone> {
+    let first = zone_header(data, 0)?
+    let v2plus = first.version == '2' || first.version == '3' || first.version == '4'
+    let counts = first
+    let block_at: u64 = 44
+    let time_size: u64 = 4
+    let block_end: u64 = 0
+    let footer: Option<ZonePosix> = .None
+    if v2plus {
+        let size1 = zone_block_size(first, 4, 8)
+        let second_at = 44 + size1
+        let second = zone_header(data, second_at)?
+        counts = second
+        block_at = second_at + 44
+        time_size = 8
+        let size2 = zone_block_size(counts, 8, 12)
+        if block_at > data.len() || data.len() - block_at < size2 { return .None }
+        block_end = block_at + size2
+        if block_end < data.len() && data[block_end] == 10 {
+            let start = block_end + 1
+            if start > data.len() { return .None }
+            let end = std.bytes.find_byte(data, start, data.len(), 10)
+            if end > start {
+                footer = zone_parse_posix(data[start..end])
+                if footer.is_none() { return .None }
+            }
+        }
+    } else {
+        let size1 = zone_block_size(counts, 4, 8)
+        if data.len() - 44 < size1 { return .None }
+        block_end = 44 + size1
+    }
+    if counts.typecnt == 0 || counts.typecnt > 256 || counts.charcnt == 0 { return .None }
+    let timecnt = counts.timecnt
+    let typecnt = counts.typecnt
+    let charcnt = counts.charcnt
+    let ttinfo_at = block_at + timecnt * time_size + timecnt
+    let trans_types_at = block_at + timecnt * time_size
+    if ttinfo_at + typecnt * 6 > block_end { return .None }
+    let offsets: Vec<i64> = []
+    for i in 0..typecnt {
+        let p = ttinfo_at + i * 6
+        let off = zone_i32(zone_be_u32(data, p))
+        let isdst = data[p + 4]
+        let designation = data[p + 5].to_u64()
+        if isdst > 1 || designation >= charcnt { return .None }
+        offsets.push(off)
+    }
+    let transitions: Vec<i64> = []
+    let transition_offsets: Vec<i64> = []
+    let previous: i64 = 0
+    for i in 0..timecnt {
+        let t = if time_size == 8 { zone_be_i64(data, block_at + i * 8) } else { zone_i32(zone_be_u32(data, block_at + i * 4)) }
+        if i > 0 && t <= previous { return .None }
+        previous = t
+        let ti = data[trans_types_at + i].to_u64()
+        if ti >= typecnt { return .None }
+        transitions.push(t)
+        transition_offsets.push(offsets[ti])
+    }
+    .Some(Zone { transitions, transition_offsets, offsets, footer })
+}
+
+priv fn zone_parse_posix(data: [u8]) -> Option<ZonePosix> {
+    if data.len() == 0 { return .None }
+    let p = ZonePosixParser { text: data, pos: 0 }
+    if !zone_posix_name(mut p)? { return .None }
+    let std_offset = zone_posix_offset(mut p)?
+    let rule = ZonePosix { std_offset }
+    if p.pos < data.len() {
+        let c = data[p.pos]
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '<' {
+            if !zone_posix_name(mut p)? { return .None }
+            let dst_offset = std_offset + 3600
+            if p.pos < data.len() && data[p.pos] != ',' {
+                dst_offset = zone_posix_offset(mut p)?
+            }
+            if p.pos >= data.len() || data[p.pos] != ',' { return .None }
+            p.pos += 1
+            let start = zone_posix_rule(mut p)?
+            if p.pos >= data.len() || data[p.pos] != ',' { return .None }
+            p.pos += 1
+            let end = zone_posix_rule(mut p)?
+            rule.has_dst = true
+            rule.dst_offset = dst_offset
+            rule.start = start
+            rule.end = end
+        }
+    }
+    if p.pos != data.len() { return .None }
+    .Some(rule)
+}
+
+priv fn zone_posix_byte(p: ZonePosixParser) -> u8 {
+    if p.pos < p.text.len() { p.text[p.pos] } else { 0 }
+}
+
+priv fn zone_posix_name(mut p: ZonePosixParser) -> Option<bool> {
+    if p.pos >= p.text.len() { return .None }
+    if p.text[p.pos] == '<' {
+        p.pos += 1
+        let start = p.pos
+        while p.pos < p.text.len() && p.text[p.pos] != '>' {
+            let c = p.text[p.pos]
+            if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-') { return .None }
+            p.pos += 1
+        }
+        if p.pos >= p.text.len() || p.text[p.pos] != '>' { return .None }
+        let len = p.pos - start
+        if len < 3 || len > 30 { return .None }
+        p.pos += 1
+        return .Some(true)
+    }
+    let start = p.pos
+    while p.pos < p.text.len() {
+        let c = p.text[p.pos]
+        if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) { break }
+        p.pos += 1
+    }
+    let len = p.pos - start
+    if len < 3 || len > 30 { return .None }
+    .Some(true)
+}
+
+priv fn zone_posix_digits(mut p: ZonePosixParser, max_digits: u64) -> Option<i64> {
+    let count: u64 = 0
+    let value: i64 = 0
+    while p.pos < p.text.len() && count < max_digits {
+        let c = p.text[p.pos]
+        if c < '0' || c > '9' { break }
+        value = value * 10 + (c - '0').to_i64()
+        count += 1
+        p.pos += 1
+    }
+    if count == 0 { return .None }
+    .Some(value)
+}
+
+priv fn zone_posix_fixed2(mut p: ZonePosixParser) -> Option<i64> {
+    if p.pos + 2 > p.text.len() { return .None }
+    let a = p.text[p.pos]
+    let b = p.text[p.pos + 1]
+    if a < '0' || a > '9' || b < '0' || b > '9' { return .None }
+    p.pos += 2
+    .Some((a - '0').to_i64() * 10 + (b - '0').to_i64())
+}
+
+priv fn zone_posix_offset(mut p: ZonePosixParser) -> Option<i64> {
+    let sign: i64 = 1
+    if p.pos < p.text.len() {
+        let c = p.text[p.pos]
+        if c == '+' { p.pos += 1 } else if c == '-' { p.pos += 1; sign = -1 }
+    }
+    let hours = zone_posix_digits(mut p, 2)?
+    if hours > 24 { return .None }
+    let total = hours * 3600
+    if p.pos < p.text.len() && p.text[p.pos] == ':' {
+        p.pos += 1
+        let minutes = zone_posix_fixed2(mut p)?
+        if minutes > 59 { return .None }
+        total += minutes * 60
+        if p.pos < p.text.len() && p.text[p.pos] == ':' {
+            p.pos += 1
+            let seconds = zone_posix_fixed2(mut p)?
+            if seconds > 59 { return .None }
+            total += seconds
+        }
+    }
+    if total > 89999 { return .None }
+    .Some(0 - sign * total)
+}
+
+priv fn zone_posix_time(mut p: ZonePosixParser) -> Option<i64> {
+    let sign: i64 = 1
+    if p.pos < p.text.len() {
+        let c = p.text[p.pos]
+        if c == '+' { p.pos += 1 } else if c == '-' { p.pos += 1; sign = -1 }
+    }
+    let hours = zone_posix_digits(mut p, 3)?
+    if hours > 167 { return .None }
+    let total = hours * 3600
+    if p.pos < p.text.len() && p.text[p.pos] == ':' {
+        p.pos += 1
+        let minutes = zone_posix_fixed2(mut p)?
+        if minutes > 59 { return .None }
+        total += minutes * 60
+        if p.pos < p.text.len() && p.text[p.pos] == ':' {
+            p.pos += 1
+            let seconds = zone_posix_fixed2(mut p)?
+            if seconds > 59 { return .None }
+            total += seconds
+        }
+    }
+    .Some(sign * total)
+}
+
+priv fn zone_posix_datetime(mut p: ZonePosixParser) -> Option<ZonePosixRule> {
+    if p.pos >= p.text.len() { return .None }
+    let c = p.text[p.pos]
+    let date = if c == 'J' {
+        p.pos += 1
+        let day = zone_posix_digits(mut p, 3)?
+        if day < 1 || day > 365 { return .None }
+        ZonePosixDate.JulianOne { day: day.to_i16() }
+    } else if c == 'M' {
+        p.pos += 1
+        let month = zone_posix_digits(mut p, 2)?
+        if month < 1 || month > 12 { return .None }
+        if zone_posix_byte(p) != '.' { return .None }
+        p.pos += 1
+        let week = zone_posix_digits(mut p, 1)?
+        if week < 1 || week > 5 { return .None }
+        if zone_posix_byte(p) != '.' { return .None }
+        p.pos += 1
+        let weekday = zone_posix_digits(mut p, 1)?
+        if weekday < 0 || weekday > 6 { return .None }
+        ZonePosixDate.MonthWeek { month: month.to_u8(), week: week.to_u8(), weekday: weekday.to_u8() }
+    } else if c >= '0' && c <= '9' {
+        let day = zone_posix_digits(mut p, 3)?
+        if day < 0 || day > 365 { return .None }
+        ZonePosixDate.JulianZero { day: day.to_i16() }
+    } else {
+        return .None
+    }
+    let time = if p.pos < p.text.len() && p.text[p.pos] == '/' {
+        p.pos += 1
+        zone_posix_time(mut p)?
+    } else { 7200 }
+    .Some(ZonePosixRule { date, time })
+}
+
+priv fn zone_posix_rule(mut p: ZonePosixParser) -> Option<ZonePosixRule> {
+    zone_posix_datetime(mut p)
+}
+
+priv fn zone_is_leap(year: i64) -> bool {
+    (std.i64.rem_floor(year, 4) == 0 && std.i64.rem_floor(year, 100) != 0) || std.i64.rem_floor(year, 400) == 0
+}
+
+priv fn zone_days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        4 | 6 | 9 | 11 => 30
+        2 => if zone_is_leap(year) { 29 } else { 28 }
+        _ => 0
+    }
+}
+
+priv fn zone_days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - (if month <= 2 { 1 } else { 0 })
+    let era = std.i64.div_floor(y, 400)
+    let yoe = y - era * 400
+    let mp = month + (if month > 2 { -3 } else { 9 })
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+priv fn zone_civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468
+    let era = std.i64.div_floor(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = mp + (if mp < 10 { 3 } else { -9 })
+    y += if m <= 2 { 1 } else { 0 }
+    (y, m, d)
+}
+
+priv fn zone_weekday_from_sunday(day: i64) -> i64 {
+    std.i64.rem_floor(day + 4, 7)
+}
+
+priv fn zone_posix_rule_day(rule: ZonePosixRule, year: i64) -> Option<i64> {
+    match rule.date {
+        .JulianOne { day } => {
+            let idx = day.to_i64() - 1
+            if zone_is_leap(year) && idx >= 59 { idx += 1 }
+            .Some(zone_days_from_civil(year, 1, 1) + idx)
+        }
+        .JulianZero { day } => {
+            let idx = day.to_i64()
+            let year_days = if zone_is_leap(year) { 366 } else { 365 }
+            if idx < 0 || idx >= year_days { return .None }
+            .Some(zone_days_from_civil(year, 1, 1) + idx)
+        }
+        .MonthWeek { month, week, weekday } => {
+            let m = month.to_i64()
+            let wd = weekday.to_i64()
+            let first = zone_days_from_civil(year, m, 1)
+            if week.to_i64() == 5 {
+                let dim = zone_days_in_month(year, m)
+                let last = zone_days_from_civil(year, m, dim)
+                let back = std.i64.rem_floor(zone_weekday_from_sunday(last) - wd, 7)
+                .Some(last - back)
+            } else {
+                let delta = std.i64.rem_floor(wd - zone_weekday_from_sunday(first), 7)
+                let offset = delta + (week.to_i64() - 1) * 7
+                .Some(first + offset)
+            }
+        }
+    }
+}
+
+priv fn zone_posix_rule_utc(rule: ZonePosixRule, year: i64, offset_before: i64) -> Option<i64> {
+    let days = zone_posix_rule_day(rule, year)?
+    .Some(days * 86400 + rule.time - offset_before)
+}
+
+priv fn zone_posix_julian_seconds(rule: ZonePosixRule, leap: bool, offset_secs: i64) -> Option<i64> {
+    match rule.date {
+        .JulianOne { day } => {
+            let idx = day.to_i64() - 1
+            if leap && idx >= 59 { idx += 1 }
+            .Some(idx * 86400 + rule.time - offset_secs)
+        }
+        .JulianZero { day } => .Some(day.to_i64() * 86400 + rule.time - offset_secs)
+        .MonthWeek { .. } => .None
+    }
+}
+
+priv fn zone_posix_all_year(rule: ZonePosix) -> bool {
+    if !rule.has_dst { return false }
+    for leap in [false, true] {
+        let .Some(start) = zone_posix_julian_seconds(rule.start, leap, rule.std_offset) else { return false }
+        let .Some(end) = zone_posix_julian_seconds(rule.end, leap, rule.dst_offset) else { return false }
+        let year_secs = if leap { 366 * 86400 } else { 365 * 86400 }
+        if end - start < year_secs { return false }
+    }
+    true
+}
+
+priv fn zone_posix_offset_at(rule: ZonePosix, sec: i64) -> i64 {
+    if !rule.has_dst { return rule.std_offset }
+    if zone_posix_all_year(rule) { return rule.dst_offset }
+    let (year, _, _) = zone_civil_from_days(std.i64.div_floor(sec, 86400))
+    let found = false
+    let best_at: i64 = std.i64.MIN
+    let best_dst = false
+    for yy in (year - 2)..(year + 3) {
+        if zone_posix_rule_utc(rule.start, yy, rule.std_offset) is .Some(at) {
+            if at <= sec && (!found || at >= best_at) { found = true; best_at = at; best_dst = true }
+        }
+        if zone_posix_rule_utc(rule.end, yy, rule.dst_offset) is .Some(at) {
+            if at <= sec && (!found || at >= best_at) { found = true; best_at = at; best_dst = false }
+        }
+    }
+    if found && best_dst { rule.dst_offset } else { rule.std_offset }
+}
+
+priv fn zone_offset_at_sec(zone: Zone, sec: i64) -> i64 {
+    if zone.system_clock {
+        let ns = sec.saturating_mul(1000000000)
+        return std.sys.win_zone_offset(std.time.Timestamp { ns }) ?? 0
+    }
+    if zone.footer is .Some(rule) {
+        if zone.transitions.is_empty() || sec >= zone.transitions[zone.transitions.len() - 1] {
+            return zone_posix_offset_at(rule, sec)
+        }
+    }
+    if zone.transitions.is_empty() { return zone.offsets[0] }
+    let lo: u64 = 0
+    let hi: u64 = zone.transitions.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if zone.transitions[mid] <= sec { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return zone.offsets[0] }
+    zone.transition_offsets[lo - 1]
+}
+
+priv fn zone_offset_at_ms(zone: Zone, ms: i64) -> i64 {
+    zone_offset_at_sec(zone, std.i64.div_floor(ms, 1000))
+}
+
+pub fn Zone.day(zone: Zone, ms: i64) -> i64 {
+    let offset = zone_offset_at_ms(zone, ms)
+    let local_ms = ms + offset * 1000
+    std.i64.div_floor(local_ms, 86400000)
+}
+
+priv fn zone_gap_transition(zone: Zone, local_sec: i64) -> Option<i64> {
+    let day = std.i64.div_floor(local_sec, 86400)
+    let (year, _, _) = zone_civil_from_days(day)
+    let best: Option<i64> = .None
+    for i in 0..zone.transitions.len() {
+        let at = zone.transitions[i]
+        let before = if i == 0 { zone.offsets[0] } else { zone.transition_offsets[i - 1] }
+        let after = zone.transition_offsets[i]
+        if after > before && at + before <= local_sec && local_sec < at + after {
+            if best.is_none() || at < (best ?? at) { best = .Some(at) }
+        }
+    }
+    if zone.footer is .Some(rule) {
+        if rule.has_dst && !zone_posix_all_year(rule) {
+            let last_tzif = if zone.transitions.is_empty() { std.i64.MIN } else { zone.transitions[zone.transitions.len() - 1] }
+            for yy in (year - 2)..(year + 3) {
+                if zone_posix_rule_utc(rule.start, yy, rule.std_offset) is .Some(at) {
+                    if at >= last_tzif && rule.dst_offset > rule.std_offset && at + rule.std_offset <= local_sec && local_sec < at + rule.dst_offset {
+                        if best.is_none() || at < (best ?? at) { best = .Some(at) }
+                    }
+                }
+                if zone_posix_rule_utc(rule.end, yy, rule.dst_offset) is .Some(at) {
+                    if at >= last_tzif && rule.std_offset > rule.dst_offset && at + rule.dst_offset <= local_sec && local_sec < at + rule.std_offset {
+                        if best.is_none() || at < (best ?? at) { best = .Some(at) }
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+pub fn Zone.midnight(zone: Zone, day: i64) -> i64 {
+    let local_sec = day * 86400
+    let candidates: Vec<i64> = []
+    if zone.system_clock {
+        for at in [local_sec - 129600, local_sec + 129600] { candidates.push(zone_offset_at_sec(zone, at)) }
+    }
+    for off in zone.offsets {
+        if !candidates.contains(off) { candidates.push(off) }
+    }
+    if zone.footer is .Some(rule) {
+        if !candidates.contains(rule.std_offset) { candidates.push(rule.std_offset) }
+        if rule.has_dst && !candidates.contains(rule.dst_offset) { candidates.push(rule.dst_offset) }
+    }
+    let found = false
+    let earliest: i64 = 0
+    for off in candidates {
+        let at = local_sec - off
+        if zone_offset_at_sec(zone, at) == off {
+            if !found || at < earliest { found = true; earliest = at }
+        }
+    }
+    if found { return earliest * 1000 }
+    if zone.system_clock {
+        // NOTE(2026-12-23, #2786): A daylight saving transition can skip midnight. The day starts at its first representable instant.
+        let lo = local_sec - 129600
+        let hi = local_sec + 129600
+        while hi > lo + 1 {
+            let mid = lo + (hi - lo) / 2
+            if mid + zone_offset_at_sec(zone, mid) < local_sec { lo = mid } else { hi = mid }
+        }
+        return hi * 1000
+    }
+    if zone_gap_transition(zone, local_sec) is .Some(at) { return at * 1000 }
+    let fallback = zone_offset_at_sec(zone, local_sec)
+    (local_sec - fallback) * 1000
+}
+
+priv fn zone_pad2(n: i64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+priv fn zone_pad3(n: i64) -> str {
+    if n < 10 { "00${n}" } else if n < 100 { "0${n}" } else { "${n}" }
+}
+
+priv fn zone_pad4_year(year: i64) -> str {
+    if year < 0 {
+        let a = 0 - year
+        if a < 10 { "-000${a}" } else if a < 100 { "-00${a}" } else if a < 1000 { "-0${a}" } else { "-${a}" }
+    } else if year < 10 { "000${year}" } else if year < 100 { "00${year}" } else if year < 1000 { "0${year}" } else { "${year}" }
+}
+
+pub fn Zone.format(zone: Zone, ms: i64) -> str {
+    let offset = zone_offset_at_ms(zone, ms)
+    let local_ms = ms + offset * 1000
+    let day = std.i64.div_floor(local_ms, 86400000)
+    let rem = local_ms - day * 86400000
+    let (year, month, dom) = zone_civil_from_days(day)
+    let hour = rem / 3600000
+    let minute = (rem / 60000) % 60
+    let second = (rem / 1000) % 60
+    let milli = rem % 1000
+    let base = "${zone_pad4_year(year)}-${zone_pad2(month)}-${zone_pad2(dom)}T${zone_pad2(hour)}:${zone_pad2(minute)}:${zone_pad2(second)}.${zone_pad3(milli)}"
+    if offset == 0 { return "${base}Z" }
+    let sign = if offset < 0 { "-" } else { "+" }
+    let a = if offset < 0 { 0 - offset } else { offset }
+    let oh = a / 3600
+    let om = (a % 3600) / 60
+    let os = a % 60
+    if os == 0 {
+        "${base}${sign}${zone_pad2(oh)}:${zone_pad2(om)}"
+    } else {
+        "${base}${sign}${zone_pad2(oh)}:${zone_pad2(om)}:${zone_pad2(os)}"
+    }
+}
+
+priv fn zone_week_day_start(day: i64, week_start: i64) -> i64 {
+    let weekday = zone_weekday_from_sunday(day)
+    let shift = std.i64.rem_floor(weekday - week_start, 7)
+    day - shift
+}
+
+priv fn zone_valid_year(year: i64) -> bool {
+    year >= -9999 && year <= 9999
+}
+
+priv fn zone_last_since_day(report: Report, count: u64, today_day: i64, week_start: i64) -> Option<i64> {
+    if count == 0 { return .None }
+    let earlier = count - 1
+    if report == .Daily {
+        if earlier > 100000000 { return .None }
+        return .Some(today_day - earlier.to_i64())
+    }
+    if report == .Weekly {
+        let base = zone_week_day_start(today_day, week_start)
+        if earlier > 20000000 { return .None }
+        .Some(base - earlier.to_i64() * 7)
+    } else if report == .Monthly {
+        let (year, month, _) = zone_civil_from_days(today_day)
+        let current = year * 12 + (month - 1)
+        if earlier > 1000000 { return .None }
+        let target = current - earlier.to_i64()
+        let ty = std.i64.div_floor(target, 12)
+        let tm = std.i64.rem_floor(target, 12) + 1
+        if !zone_valid_year(ty) { return .None }
+        .Some(zone_days_from_civil(ty, tm, 1))
+    } else { .None }
+}
+
+priv fn zone_last_until_day(report: Report, today_day: i64, week_start: i64) -> Option<i64> {
+    if report == .Daily { return .Some(today_day) }
+    if report == .Weekly {
+        return .Some(zone_week_day_start(today_day, week_start) + 6)
+    } else if report == .Monthly {
+        let (year, month, _) = zone_civil_from_days(today_day)
+        if !zone_valid_year(year) { return .None }
+        .Some(zone_days_from_civil(year, month, zone_days_in_month(year, month)))
+    } else { .None }
+}
+
+pub fn resolve_window(mut cmd: Invocation, zone: Zone) fails { CliError } {
+    let opt = cmd.opt
+    if cmd.last > 0 {
+        if opt.report == .Session || opt.report == .Blocks {
+            fail CliError { message: "The --last option is only available for the daily, weekly, and monthly reports." }
+        }
+        let today = zone.day(opt.now)
+        let week_start = opt.week_start
+        if week_start < 0 {
+            week_start = if opt.report == .Weekly && opt.agent == .Claude { 0 } else { 1 }
+        }
+        let since_day = zone_last_since_day(opt.report, cmd.last, today, week_start)
+        let until_day = zone_last_until_day(opt.report, today, week_start)
+        let .Some(sd) = since_day else { fail CliError { message: "Could not resolve --last ${cmd.last} from today's date" } }
+        let .Some(ud) = until_day else { fail CliError { message: "Could not resolve --last ${cmd.last} from today's date" } }
+        let (sy, _, _) = zone_civil_from_days(sd)
+        let (uy, _, _) = zone_civil_from_days(ud)
+        if !zone_valid_year(sy) || !zone_valid_year(uy) {
+            fail CliError { message: "Could not resolve --last ${cmd.last} from today's date" }
+        }
+        cmd.opt.since_day = .Some(sd)
+        cmd.opt.since = zone.midnight(sd)
+        cmd.opt.until = zone.midnight(ud + 1)
+        return
+    }
+    if opt.since != std.i64.MIN {
+        let day = std.i64.div_floor(opt.since, 86400000)
+        cmd.opt.since_day = .Some(day)
+        cmd.opt.since = zone.midnight(day)
+    }
+    if opt.until != std.i64.MAX {
+        let day = std.i64.div_floor(opt.until, 86400000)
+        cmd.opt.until = zone.midnight(day)
+    }
+}
+
+test "posix footers parse and follow ongoing transitions" {
+    let ny = zone_parse_posix("EST5EDT,M3.2.0,M11.1.0") ?? ZonePosix { std_offset: 0 }
+    let before = zone_parse_posix("EST5") ?? ZonePosix { std_offset: 0 }
+    assert zone_posix_offset_at(before, 1772938799) == -5 * 3600
+    let at = zone_posix_rule_utc(ny.start, 2026, ny.std_offset) ?? 0
+    assert at == 1772953200
+    let end = zone_posix_rule_utc(ny.end, 2026, ny.dst_offset) ?? 0
+    assert end == 1793512800
+    assert zone_posix_offset_at(ny, at - 1) == -5 * 3600
+    assert zone_posix_offset_at(ny, at) == -4 * 3600
+    assert zone_posix_offset_at(ny, end - 1) == -4 * 3600
+    assert zone_posix_offset_at(ny, end) == -5 * 3600
+    let london = zone_parse_posix("GMT0BST,M3.5.0/1,M10.5.0") ?? ZonePosix { std_offset: 0 }
+    assert zone_posix_offset_at(london, 1774745999) == 0
+    assert zone_posix_offset_at(london, 1774746000) == 3600
+    let sydney = zone_parse_posix("AEST-10AEDT,M10.1.0,M4.1.0/3") ?? ZonePosix { std_offset: 0 }
+    assert zone_posix_offset_at(sydney, 1767225600) == 11 * 3600
+    assert zone_posix_offset_at(sydney, 1782864000) == 10 * 3600
+}
+
+test "tzif files parse with UTC and fixed offsets" {
+    provide { std.sys.Host } {
+        let utc = read_zone("UTC")?
+        assert utc.day(0) == 0
+        assert utc.midnight(0) == 0
+        assert utc.format(0) == "1970-01-01T00:00:00.000Z"
+        let kiritimati = read_zone("Pacific/Kiritimati")?
+        assert kiritimati.day(1767225600000) == 20454
+        assert kiritimati.midnight(20454) == 1767175200000
+        let tokyo = read_zone("Asia/Tokyo")?
+        assert tokyo.day(1767225600000) == 20454
+        assert tokyo.midnight(20454) == 1767193200000
+        assert tokyo.format(1767225600000) == "2026-01-01T09:00:00.000+09:00"
+        let minus12 = read_zone("Etc/GMT+12")?
+        assert minus12.day(1767225600000) == 20453
+        assert minus12.format(1767225600000) == "2025-12-31T12:00:00.000-12:00"
+    }
+}
+
+test "day and midnight follow DST gaps and folds for real zones" {
+    provide { std.sys.Host } {
+        let ny = read_zone("America/New_York")?
+        assert ny.midnight(ny.day(1772953200000)) == 1772946000000
+        let march8 = ny.day(1772953200000)
+        assert ny.midnight(march8) == 1772946000000
+        assert ny.midnight(march8 + 1) == 1772946000000 + 23 * 3600 * 1000
+        let nov1 = ny.day(1793505600000)
+        assert ny.midnight(nov1) == 1793505600000
+        assert ny.midnight(nov1 + 1) == 1793505600000 + 25 * 3600 * 1000
+        let london = read_zone("Europe/London")?
+        let spring = london.day(1774742400000)
+        assert london.midnight(spring + 1) - london.midnight(spring) == 23 * 3600 * 1000
+        let old = read_zone("Europe/Dublin")?
+        assert old.format(-2819545200000) == "1880-08-26T08:34:39.000-00:25:21"
+    }
+}
+
+test "future dates use the ongoing tzif footer rather than stopping in 2037" {
+    provide { std.sys.Host } {
+        let ny = read_zone("America/New_York")?
+        let summer = 2530814400000
+        assert ny.format(summer) == "2050-03-13T16:00:00.000-04:00"
+        let fall_late = 2551291200000
+        assert ny.format(fall_late) == "2050-11-05T16:00:00.000-04:00"
+        let sydney = read_zone("Australia/Sydney")?
+        let y = sydney.format(2524608000000)
+        assert y.ends_with("+11:00")
+    }
+}
+
+priv fn zone_test_tzif(offset: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("TZif2")
+    for i in 0..15 { b.push_byte(0) }
+    for n in [0u64, 0, 0, 0, 1, 4] { b.push_u32_be(n.to_u32()) }
+    b.push_u32_be(offset)
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_str("JST")
+    b.push_byte(0)
+    b.push_str("TZif2")
+    for i in 0..15 { b.push_byte(0) }
+    for n in [0u64, 0, 0, 0, 1, 4] { b.push_u32_be(n.to_u32()) }
+    b.push_u32_be(offset)
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_str("JST")
+    b.push_byte(0)
+    b.push_byte(10)
+    b.push_str("JST-9")
+    b.push_byte(10)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "local timezone honours TZ and TZDIR with generated fixtures" {
+    let env = std.sys.EnvMap.from([("TZ", "Fixture/PlusNine"), ("TZDIR", "/zoneinfo")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        std.sys.Fs.make_dir_all("/zoneinfo/Fixture")?
+        let bytes = zone_test_tzif(32400)
+        std.sys.Fs.write("/zoneinfo/Fixture/PlusNine", bytes)?
+        let zone = read_zone("local")?
+        assert zone.format(1767225600000) == "2026-01-01T09:00:00.000+09:00"
+        assert zone.midnight(20454) == 1767193200000
+        let empty = read_zone("")?
+        assert empty.format(1767225600000) == "2026-01-01T09:00:00.000+09:00"
+        let named = read_zone("Fixture/PlusNine")?
+        assert named.format(1767225600000) == "2026-01-01T09:00:00.000+09:00"
+        let missing = try { read_zone("Asia/Tokyo")?.format(0) } catch { CliError { message } => message }
+        assert missing.contains("Invalid value for --timezone 'Asia/Tokyo'")
+    }
+    let utc_env = std.sys.EnvMap.from([("TZ", "")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move utc_env) } {
+        let zone = read_zone("local")?
+        assert zone.format(0) == "1970-01-01T00:00:00.000Z"
+    }
+    let colon_env = std.sys.EnvMap.from([("TZ", ":UTC")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move colon_env) } {
+        let zone = read_zone("local")?
+        assert zone.format(0) == "1970-01-01T00:00:00.000Z"
+    }
+}
+
+test "midnight gaps, folds and skipped dates follow the first instant of the day" {
+    provide { std.sys.Host } {
+        let havana = read_zone("America/Havana")?
+        assert havana.midnight(29291) == 2530760400000
+        assert havana.midnight(29292) == 2530760400000 + 23 * 3600 * 1000
+        assert havana.midnight(29529) == 2551320000000
+        assert havana.midnight(29530) == 2551320000000 + 25 * 3600 * 1000
+        let beirut = read_zone("Asia/Beirut")?
+        let beirut_day = beirut.day(1774735200000)
+        assert beirut.midnight(beirut_day) == 1774735200000
+        let apia = read_zone("Pacific/Apia")?
+        let skipped = apia.day(1325239200000) - 1
+        assert apia.midnight(skipped) == 1325239200000
+        let santiago = read_zone("America/Santiago")?
+        assert santiago.midnight(santiago.day(1788667200000)) == 1788667200000
+        let lord = read_zone("Australia/Lord_Howe")?
+        let day = lord.day(1791034200000)
+        assert lord.midnight(day) == 1791034200000
+        assert lord.midnight(day + 1) - lord.midnight(day) == 23 * 3600 * 1000 + 1800 * 1000
+    }
+}
+
+test "embedded IANA data is usable without system zoneinfo" {
+    if tzif_rows().is_empty() { return }
+    let env = std.sys.EnvMap.from([("TZ", "America/New_York")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        let local = read_zone("local")?
+        let kathmandu = read_zone("Asia/Kathmandu")?
+        assert local.format(1767225600000) == "2025-12-31T19:00:00.000-05:00"
+        assert kathmandu.format(1767225600000) == "2026-01-01T05:45:00.000+05:45"
+    }
+}
+
+test "invalid timezone names report the original name" {
+    provide { std.sys.Host } {
+    let message = try { read_zone("Not/AZone")?.format(0) } catch { CliError { message } => message }
+    assert message == "Invalid value for --timezone 'Not/AZone'. Expected an IANA timezone name such as UTC or America/New_York, or 'local' for the system timezone."
+    let traversal = try { read_zone("../UTC")?.format(0) } catch { CliError { message } => message }
+    assert traversal.contains("Invalid value for --timezone")
+
+    }
+}
+
+test "resolve_window maps dates, inclusive until and last windows" {
+    provide { std.sys.Host } {
+    let zone = read_zone("UTC")?
+    let cmd = Invocation { opt: Options { since: 1767225600000, until: 1767312000000, now: 1767225600000, ..Options {} } }
+    resolve_window(mut cmd, zone)?
+    assert cmd.opt.since == 1767225600000
+    assert cmd.opt.until == 1767312000000
+    let cmd2 = Invocation { opt: Options { since: zone_last_since_day(.Daily, 3, 20454, 1) ?? 0, now: 1767225600000, report: .Daily, ..Options {} }, last: 3 }
+    resolve_window(mut cmd2, zone)?
+    assert cmd2.opt.since == 1767052800000
+    assert cmd2.opt.until == 1767312000000
+    let bad = Invocation { opt: Options { report: .Daily, now: 1767225600000, ..Options {} }, last: 4294967295 }
+    let last_error = try { resolve_window(mut bad, zone)?; "" } catch { CliError { message } => message }
+    assert last_error == "Could not resolve --last 4294967295 from today's date"
+    }
+}
+
+test "resolve_window uses local midnights in the requested zone" {
+    provide { std.sys.Host } {
+    let tokyo = read_zone("Asia/Tokyo")?
+    let cmd = Invocation { opt: Options { since: 1767312000000, until: 1767398400000, now: 1767312000000, ..Options {} } }
+    resolve_window(mut cmd, tokyo)?
+    assert cmd.opt.since == 1767279600000
+    assert cmd.opt.until == 1767366000000
+    }
+}
+
+test "resolve_window last windows honour week starts and calendar months" {
+    provide { std.sys.Host } {
+        let utc = read_zone("UTC")?
+        let now = 1785326400000
+        let weekly = Invocation { opt: Options { report: .Weekly, now, week_start: 1, ..Options {} }, last: 1 }
+        resolve_window(mut weekly, utc)?
+        assert weekly.opt.since == 1785110400000
+        assert weekly.opt.until == 1785715200000
+        let sunday = Invocation { opt: Options { report: .Weekly, now, week_start: 0, ..Options {} }, last: 1 }
+        resolve_window(mut sunday, utc)?
+        assert sunday.opt.since == 1785024000000
+        assert sunday.opt.until == 1785628800000
+        let two_weeks = Invocation { opt: Options { report: .Weekly, now, week_start: 1, ..Options {} }, last: 2 }
+        resolve_window(mut two_weeks, utc)?
+        assert two_weeks.opt.since == 1784505600000
+        assert two_weeks.opt.until == 1785715200000
+        let jan15 = 1768478400000
+        let monthly = Invocation { opt: Options { report: .Monthly, now: jan15, ..Options {} }, last: 3 }
+        resolve_window(mut monthly, utc)?
+        assert monthly.opt.since == 1761955200000
+        assert monthly.opt.until == 1769904000000
+        let monthly1 = Invocation { opt: Options { report: .Monthly, now: 1767225600000, ..Options {} }, last: 1 }
+        resolve_window(mut monthly1, utc)?
+        assert monthly1.opt.since == 1767225600000
+        assert monthly1.opt.until == 1769904000000
+        let daily = Invocation { opt: Options { report: .Daily, now, ..Options {} }, last: 1 }
+        resolve_window(mut daily, utc)?
+        assert daily.opt.since == 1785283200000
+        assert daily.opt.until == 1785369600000
+    }
+}
+
+test "resolve_window applies local midnight and DST to explicit windows and last" {
+    provide { std.sys.Host } {
+        let ny = read_zone("America/New_York")?
+        let march8 = Invocation { opt: Options { since: 1772928000000, until: 1773014400000, now: 1772953200000, ..Options {} } }
+        resolve_window(mut march8, ny)?
+        assert march8.opt.since == 1772946000000
+        assert march8.opt.until == 1773028800000
+        let since_only = Invocation { opt: Options { since: 1772928000000, now: 1772953200000, ..Options {} } }
+        resolve_window(mut since_only, ny)?
+        assert since_only.opt.since == 1772946000000
+        assert since_only.opt.until == std.i64.MAX
+        let until_only = Invocation { opt: Options { until: 1773014400000, now: 1772953200000, ..Options {} } }
+        resolve_window(mut until_only, ny)?
+        assert until_only.opt.since == std.i64.MIN
+        assert until_only.opt.until == 1773028800000
+        let tokyo = read_zone("Asia/Tokyo")?
+        let daily = Invocation { opt: Options { report: .Daily, now: 1767310200000, ..Options {} }, last: 1 }
+        resolve_window(mut daily, tokyo)?
+        assert daily.opt.since == 1767279600000
+        assert daily.opt.until == 1767366000000
+    }
+}
+
+test "resolve_window rejects oversized last counts for every period" {
+    let zone = zone_utc()
+    for report in [Report.Daily, Report.Weekly, Report.Monthly] {
+        let cmd = Invocation { opt: Options { report, now: 1785326400000, ..Options {} }, last: 4294967295 }
+        let error = try { resolve_window(mut cmd, zone)?; "" } catch { CliError { message } => message }
+        assert error == "Could not resolve --last 4294967295 from today's date"
+    }
+}
+
+test "every shipped posix footer variant parses" {
+    let footers = r#"<+00>0
+<+00>0<+02>-2,M3.5.0/1,M10.5.0/3
+<+01>-1
+<+02>-2
+<+0330>-3:30
+<+03>-3
+<+0430>-4:30
+<+04>-4
+<+0530>-5:30
+<+0545>-5:45
+<+05>-5
+<+0630>-6:30
+<+06>-6
+<+07>-7
+<+0845>-8:45
+<+08>-8
+<+09>-9
+<+1030>-10:30<+11>-11,M10.1.0,M4.1.0
+<+10>-10
+<+11>-11
+<+11>-11<+12>,M10.1.0,M4.1.0/3
+<+1245>-12:45<+1345>,M9.5.0/2:45,M4.1.0/3:45
+<+12>-12
+<+13>-13
+<+14>-14
+<-00>0
+<-01>1
+<-01>1<+00>,M3.5.0/0,M10.5.0/1
+<-02>2
+<-02>2<-01>,M3.5.0/-1,M10.5.0/0
+<-03>3
+<-03>3<-02>,M3.2.0,M11.1.0
+<-04>4
+<-04>4<-03>,M9.1.6/24,M4.1.6/24
+<-05>5
+<-06>6
+<-06>6<-05>,M9.1.6/22,M4.1.6/22
+<-07>7
+<-08>8
+<-0930>9:30
+<-09>9
+<-10>10
+<-12>12
+ACST-9:30
+ACST-9:30ACDT,M10.1.0,M4.1.0/3
+AEST-10
+AEST-10AEDT,M10.1.0,M4.1.0/3
+AKST9AKDT,M3.2.0,M11.1.0
+AST4
+AST4ADT,M3.2.0,M11.1.0
+AWST-8
+CAT-2
+CET-1
+CET-1CEST,M3.5.0,M10.5.0/3
+CST-8
+CST5CDT,M3.2.0/0,M11.1.0/1
+CST6
+CST6CDT,M3.2.0,M11.1.0
+ChST-10
+EAT-3
+EET-2
+EET-2EEST,M3.4.4/50,M10.4.4/50
+EET-2EEST,M3.5.0/0,M10.5.0/0
+EET-2EEST,M3.5.0/3,M10.5.0/4
+EET-2EEST,M4.5.5/0,M10.5.4/24
+EST5
+EST5EDT,M3.2.0,M11.1.0
+GMT0
+GMT0BST,M3.5.0/1,M10.5.0
+GMT0IST,M3.5.0/1,M10.5.0
+HKT-8
+HST10
+HST10HDT,M3.2.0,M11.1.0
+IST-2IDT,M3.4.4/26,M10.5.0
+IST-5:30
+JST-9
+KST-9
+MSK-3
+MST7
+MST7MDT,M3.2.0,M11.1.0
+NST3:30NDT,M3.2.0,M11.1.0
+NZST-12NZDT,M9.5.0,M4.1.0/3
+PKT-5
+PST-8
+PST8PDT,M3.2.0,M11.1.0
+SAST-2
+SST11
+UTC0
+WAT-1
+WET0WEST,M3.5.0/1,M10.5.0
+WIB-7
+WIT-9
+WITA-8"#
+    for line in footers.split("\n") {
+        assert zone_parse_posix(line).is_some()
+    }
+    assert zone_parse_posix("Not/AZone").is_none()
+    assert zone_parse_posix("EST5EDT").is_none()
+    assert zone_parse_posix("EST5EDT,M13.1.0,M11.1.0").is_none()
+}
+
+test "resolve_window defaults weekly week start to Sunday only for Claude" {
+    let zone = zone_utc()
+    let now = 1785326400000
+    let claude = Invocation { opt: Options { report: .Weekly, agent: .Claude, now, week_start: -1, ..Options {} }, last: 1 }
+    resolve_window(mut claude, zone)?
+    assert claude.opt.since == 1785024000000
+    assert claude.opt.until == 1785628800000
+    let unified = Invocation { opt: Options { report: .Weekly, agent: .All, now, week_start: -1, ..Options {} }, last: 1 }
+    resolve_window(mut unified, zone)?
+    assert unified.opt.since == 1785110400000
+    assert unified.opt.until == 1785715200000
+    let replaced = Invocation { opt: Options { report: .Daily, now: 1767225600000, since: 1761955200000, until: 1764547200000, ..Options {} }, last: 1 }
+    resolve_window(mut replaced, zone)?
+    assert replaced.opt.since == 1767225600000
+    assert replaced.opt.until == 1767312000000
+}
+
+test "resolve_window handles pre-epoch dates and leaves absent bounds open" {
+    let zone = zone_utc()
+    let pre = Invocation { opt: Options { since: -86400000, until: 0, now: 0, ..Options {} } }
+    resolve_window(mut pre, zone)?
+    assert pre.opt.since == -86400000
+    assert pre.opt.until == 0
+    let open = Invocation {}
+    resolve_window(mut open, zone)?
+    assert open.opt.since == std.i64.MIN
+    assert open.opt.until == std.i64.MAX
+}

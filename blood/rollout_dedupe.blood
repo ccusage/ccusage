@@ -1,0 +1,497 @@
+namespace ccusage
+
+priv struct CodexRollout {
+    file_index: u64 = 0
+    session_id: str = ""
+    configured_tier: Option<RolloutTier> = .None
+    meta: RolloutMeta = RolloutMeta {}
+    events: Vec<RolloutEvent> = []
+}
+
+@derive(Hash, Eq)
+priv struct CodexDedupeKey {
+    timestamp: i64 = 0
+    model: str = ""
+    usage: CodexRawCounts = CodexRawCounts {}
+    occurrence: u64 = 0
+}
+
+priv struct CodexAttribution {
+    timestamp_text: str = ""
+    file_index: u64 = 0
+    rollout_count: u64 = 0
+    session: str = ""
+    fallback: bool = false
+    tier: Option<RolloutTier> = .None
+    copy_tier: Option<RolloutTier> = .None
+    configured: u8 = 0
+}
+
+priv struct CodexRecordedRequest {
+    id: str = ""
+    attr: CodexAttribution = CodexAttribution {}
+}
+
+priv struct CodexResponseUsage {
+    key: CodexDedupeKey = CodexDedupeKey {}
+    attr: CodexAttribution = CodexAttribution {}
+}
+
+@derive(Copy)
+priv struct CodexFileOccurrences {
+    total: u64 = 0
+    recordless: u64 = 0
+}
+
+priv struct CodexProvenance {
+    file_index: u64 = 0
+    configured: u8 = 0
+    session: str = ""
+    occurrences: Map<CodexDedupeKey, CodexFileOccurrences> = Map.new()
+}
+
+priv struct CodexRecordless {
+    occurrence: u64 = 0
+    session: str = ""
+    rollout_count: u64 = 0
+}
+
+priv struct CodexLineage {
+    threads: Map<str, str> = Map.new()
+    parents: Map<str, str> = Map.new()
+}
+
+priv fn codex_tier_bit(tier: RolloutTier) -> u8 {
+    match tier {
+        .Standard => 1
+        .Fast => 2
+        .Flex => 4
+        .Ultrafast => 8
+    }
+}
+
+priv fn codex_configured_mask(tier: Option<RolloutTier>) -> u8 {
+    if tier is .Some(value) { return codex_tier_bit(value) }
+    0
+}
+
+priv fn codex_tier_rank(tier: RolloutTier) -> u8 {
+    match tier {
+        .Standard => 0
+        .Fast => 1
+        .Flex => 2
+        .Ultrafast => 3
+    }
+}
+
+priv fn codex_merge_tier(current: Option<RolloutTier>, incoming: Option<RolloutTier>) -> Option<RolloutTier> {
+    let left: i64 = -1
+    let right: i64 = -1
+    if current is .Some(value) { left = codex_tier_rank(value).to_i64() }
+    if incoming is .Some(value) { right = codex_tier_rank(value).to_i64() }
+    if left == 0 || right == 0 { return .Some(.Standard) }
+    if left == 3 || right == 3 { return .Some(.Ultrafast) }
+    if left == 1 || right == 1 { return .Some(.Fast) }
+    if left == 2 || right == 2 { return .Some(.Flex) }
+    .None
+}
+
+priv fn codex_attr_merge(mut current: CodexAttribution, incoming: CodexAttribution) -> bool {
+    let merged_tier = codex_merge_tier(current.tier, incoming.tier)
+    current.tier = merged_tier
+    current.configured = current.configured | incoming.configured
+    if incoming.rollout_count > current.rollout_count { current.rollout_count = incoming.rollout_count }
+    if incoming.file_index >= current.file_index { return false }
+    current.file_index = incoming.file_index
+    current.session = incoming.session.clone()
+    current.fallback = incoming.fallback
+    current.timestamp_text = incoming.timestamp_text.clone()
+    true
+}
+
+priv fn codex_add_parent(mut lineage: CodexLineage, thread: str, parent: str) {
+    if !lineage.parents.contains(thread) {
+        lineage.parents.insert(thread.clone(), parent.clone())
+    }
+}
+
+priv fn codex_ancestors(lineage: CodexLineage, session: str) -> Vec<str> {
+    let ancestors: Vec<str> = []
+    let thread: Option<str> = .None
+    if lineage.threads.lookup(session) is .Some(value) { thread = .Some(value.clone()) }
+    while thread is .Some(current) {
+        let parent: Option<str> = .None
+        if lineage.parents.lookup(current) is .Some(value) { parent = .Some(value.clone()) }
+        let .Some(parent_id) = parent else { break }
+        if ancestors.contains(parent_id.clone()) { break }
+        ancestors.push(parent_id.clone())
+        thread = .Some(parent_id)
+    }
+    ancestors
+}
+
+priv fn codex_fork_depth(lineage: CodexLineage, session: str, threads: [str]) -> u64 {
+    let count: u64 = 0
+    for ancestor in codex_ancestors(lineage, session) {
+        for thread in threads {
+            if thread == ancestor {
+                count += 1
+                break
+            }
+        }
+    }
+    count
+}
+
+priv fn codex_fork_depths(lineage: CodexLineage, sessions: Vec<str>, related: Vec<str>) -> Vec<u64> {
+    let threads: Vec<str> = []
+    for session in sessions {
+        if lineage.threads.lookup(session) is .Some(value) { threads.push(value.clone()) }
+    }
+    for session in related {
+        if lineage.threads.lookup(session) is .Some(value) { threads.push(value.clone()) }
+    }
+    let depths: Vec<u64> = []
+    for session in sessions { depths.push(codex_fork_depth(lineage, session, threads.view_of())) }
+    depths
+}
+
+priv fn codex_collapse_copies(lineage: CodexLineage, attributions: Vec<CodexAttribution>, related: Vec<str>) -> Vec<CodexAttribution> {
+    let sessions: Vec<str> = []
+    for attr in attributions { sessions.push(attr.session.clone()) }
+    let depths = codex_fork_depths(lineage, sessions, related)
+    let request_depths: Vec<u64> = []
+    let requests: Vec<CodexAttribution> = []
+    for i in 0..attributions.len() {
+        let depth = depths[i]
+        let found = false
+        for j in 0..request_depths.len() {
+            if request_depths[j] == depth {
+                let current = requests[j].clone()
+                let _ = codex_attr_merge(mut current, attributions[i].clone())
+                requests[j] = current
+                found = true
+                break
+            }
+        }
+        if !found {
+            request_depths.push(depth)
+            requests.push(attributions[i].clone())
+        }
+    }
+    requests
+}
+
+priv fn codex_record_legacy(mut usage: Map<CodexDedupeKey, CodexAttribution>, mut other: Map<CodexDedupeKey, Vec<CodexAttribution>>, key: CodexDedupeKey, attr: CodexAttribution) {
+    let differs = false
+    let idx = usage.ensure(key.clone(), attr.clone())
+    usage.with_value_mut(idx) { mut existing =>
+        if existing.session == attr.session {
+            let _ = codex_attr_merge(mut existing, attr)
+        } else {
+            differs = true
+        }
+    }
+    if differs {
+        let list_idx = other.ensure(key.clone(), [])
+        other.with_value_mut(list_idx) { mut list =>
+            let found = false
+            for i in 0..list.len() {
+                if list[i].session == attr.session {
+                    let item = list[i].clone()
+                    let _ = codex_attr_merge(mut item, attr)
+                    list[i] = item
+                    found = true
+                    break
+                }
+            }
+            if !found { list.push(attr.clone()) }
+        }
+    }
+}
+
+priv fn codex_session_directory(id: str) -> str {
+    let slash = id.rfind("/") ?? id.len()
+    if slash >= id.len() { return "" }
+    id[0..slash].clone()
+}
+
+priv fn codex_entry(when_ms: i64, move timestamp_text: str, move model: str, raw: CodexRawCounts,
+    fallback: bool, tier: Option<RolloutTier>, configured: u8, copy_tier: Option<RolloutTier>) -> Usage {
+    let tokens = Tokens {
+        input: raw.input
+        output: raw.output
+        read: raw.cached
+        write: raw.creation
+        reasoning: raw.reasoning
+        reported_total: .Some(raw.total)
+    }.billable()
+    Usage {
+        when_ms: when_ms
+        timestamp_text: timestamp_text
+        model: model
+        tokens
+        fallback: fallback
+        provider: "openai"
+        pricing_tiers: if tier is .Some(t) { codex_tier_bit(t) } else { configured }
+        service_tier: match codex_merge_tier(tier, copy_tier) {
+            .Some(.Standard) => "standard"
+            .Some(.Fast) => "fast"
+            .Some(.Flex) => "flex"
+            .Some(.Ultrafast) => "ultrafast"
+            .None => "unknown"
+        }
+    }
+}
+
+priv fn codex_unique_requests(rollouts: [CodexRollout]) -> bool {
+    let count: u64 = 0
+    for file in rollouts { count += file.events.len() }
+    let ids: Set<str> = Set.with_capacity(count)
+    for file in rollouts {
+        for event in file.events {
+            let id = if event.response_id.is_empty() { event.record_id } else { event.response_id }
+            if id.is_empty() || !ids.insert(id.clone()) { return false }
+        }
+    }
+    true
+}
+
+priv fn codex_distinct_sessions(move rollouts: Vec<CodexRollout>) -> Vec<Session> {
+    let sessions: Vec<Session> = []
+    let index: Map<str, u64> = Map.new()
+    for file in move rollouts {
+        if file.events.is_empty() { continue }
+        let idx = index.ensure(file.session_id.clone(), sessions.len())
+        if idx == sessions.len() {
+            sessions.push(Session {
+                agent: .Codex
+                id: file.session_id.clone()
+                directory: codex_session_directory(file.session_id)
+                entries: Vec.with_capacity(file.events.len())
+            })
+        }
+        let configured = codex_configured_mask(file.configured_tier)
+        for event in move file.events {
+            sessions[idx].entries.push(codex_entry(event.when_ms, event.timestamp_text, event.model,
+                event.usage, event.fallback, event.tier, configured, .None))
+        }
+    }
+    sessions
+}
+
+priv fn codex_settle_rollouts(move rollouts: Vec<CodexRollout>) -> Vec<Session> {
+    if codex_unique_requests(rollouts) { return codex_distinct_sessions(move rollouts) }
+    let lineage = CodexLineage {}
+    for rollout in rollouts {
+        if rollout.meta.has_id {
+            if rollout.meta.has_lineage_parent && !rollout.meta.lineage_parent.is_empty() {
+                codex_add_parent(mut lineage, rollout.meta.id, rollout.meta.lineage_parent)
+            }
+            if rollout.events.len() > 0 {
+                lineage.threads.insert(rollout.session_id.clone(), rollout.meta.id.clone())
+            }
+        }
+    }
+    let usage: Map<CodexDedupeKey, CodexAttribution> = Map.new()
+    let other: Map<CodexDedupeKey, Vec<CodexAttribution>> = Map.new()
+    let responses: Map<str, CodexResponseUsage> = Map.new()
+    let recorded: Map<CodexDedupeKey, Vec<CodexRecordedRequest>> = Map.new()
+    for rollout in rollouts {
+        let prov = CodexProvenance {
+            file_index: rollout.file_index
+            configured: codex_configured_mask(rollout.configured_tier)
+            session: rollout.session_id.clone()
+        }
+        for event in rollout.events {
+            let key = CodexDedupeKey {
+                timestamp: event.when_ms
+                model: event.model.clone()
+                usage: event.usage
+                occurrence: 0
+            }
+            if !event.response_id.is_empty() {
+                let attr = CodexAttribution {
+                    file_index: prov.file_index
+                    rollout_count: 0
+                    session: prov.session.clone()
+                    fallback: event.fallback
+                    timestamp_text: event.timestamp_text.clone()
+                    tier: event.tier
+                    configured: prov.configured
+                }
+                let idx = responses.ensure(event.response_id.clone(), CodexResponseUsage { key: key.clone(), attr: attr.clone() })
+                responses.with_value_mut(idx) { mut record =>
+                    let replaced = codex_attr_merge(mut record.attr, attr)
+                    if replaced { record.key = key.clone() }
+                }
+                continue
+            }
+            let recorded_flag = !event.record_id.is_empty()
+            let occ_idx = prov.occurrences.ensure(key.clone(), CodexFileOccurrences {})
+            let occurrence: u64 = 0
+            let rollout_count: u64 = 0
+            prov.occurrences.with_value_mut(occ_idx) { mut state =>
+                occurrence = state.recordless
+                state.total += 1
+                rollout_count = state.total
+                if !recorded_flag { state.recordless += 1 }
+            }
+            let attr = CodexAttribution {
+                file_index: prov.file_index
+                rollout_count
+                session: prov.session.clone()
+                fallback: event.fallback
+                timestamp_text: event.timestamp_text.clone()
+                tier: event.tier
+                configured: prov.configured
+            }
+            if recorded_flag {
+                let list_idx = recorded.ensure(key.clone(), [])
+                recorded.with_value_mut(list_idx) { mut requests =>
+                    let found = false
+                    for i in 0..requests.len() {
+                        if requests[i].id == event.record_id {
+                            let item = requests[i].attr.clone()
+                            let _ = codex_attr_merge(mut item, attr)
+                            requests[i].attr = item
+                            found = true
+                            break
+                        }
+                    }
+                    if !found {
+                        requests.push(CodexRecordedRequest { id: event.record_id.clone(), attr: attr.clone() })
+                    }
+                }
+            } else {
+                key.occurrence = occurrence
+                codex_record_legacy(mut usage, mut other, key, attr)
+            }
+        }
+    }
+    let pairing_sessions: Map<CodexDedupeKey, Vec<str>> = Map.new()
+    let named_outputs: Vec<(CodexDedupeKey, CodexAttribution)> = []
+    let recordless_matches: Vec<(CodexDedupeKey, CodexAttribution)> = []
+    for (signature, requests) in move recorded.into_entries() {
+        let recordless: Vec<CodexRecordless> = []
+        let occ: u64 = 0
+        while true {
+            let probe = signature.clone()
+            probe.occurrence = occ
+            if !usage.contains(probe) { break }
+            if usage.lookup(probe) is .Some(primary) {
+                recordless.push(CodexRecordless { occurrence: occ, session: primary.session.clone(), rollout_count: primary.rollout_count })
+            }
+            if other.lookup(probe) is .Some(list) {
+                for item in list { recordless.push(CodexRecordless { occurrence: occ, session: item.session.clone(), rollout_count: item.rollout_count }) }
+            }
+            occ += 1
+        }
+        if recordless.is_empty() {
+            for request in requests { named_outputs.push((signature.clone(), request.attr.clone())) }
+            continue
+        }
+        let sessions: Vec<str> = []
+        for request in requests { sessions.push(request.attr.session.clone()) }
+        for item in recordless { sessions.push(item.session.clone()) }
+        let depths = codex_fork_depths(lineage, sessions, [])
+        let named_count = requests.len()
+        let depth_of: Map<str, u64> = Map.new()
+        for i in 0..recordless.len() {
+            depth_of.insert(recordless[i].session.clone(), depths[named_count + i])
+        }
+        let levels: Vec<u64> = []
+        for i in 0..recordless.len() { levels.push(depths[named_count + i]) }
+        levels.sort()
+        let unique_levels: Vec<u64> = []
+        for level in levels {
+            if unique_levels.is_empty() || unique_levels[unique_levels.len() - 1] != level {
+                unique_levels.push(level)
+            }
+        }
+        for depth in unique_levels {
+            let named: u64 = 0
+            let sole: u64 = 0
+            let copy_tier: Option<RolloutTier> = .None
+            let max_rollout: u64 = 0
+            for i in 0..named_count {
+                if depths[i] == depth {
+                    named += 1
+                    sole = i
+                    if requests[i].attr.rollout_count > max_rollout { max_rollout = requests[i].attr.rollout_count }
+                }
+            }
+            if named == 0 { continue }
+            let recordless_count: u64 = 0
+            for i in 0..recordless.len() {
+                if depths[named_count + i] == depth {
+                    let candidate = recordless[i].occurrence + 1
+                    if candidate > recordless_count { recordless_count = candidate }
+                    if recordless[i].rollout_count > max_rollout { max_rollout = recordless[i].rollout_count }
+                }
+            }
+            let unmatched = max_rollout.saturating_sub(named)
+            let paired = recordless_count.saturating_sub(unmatched)
+            let occurrence: u64 = 0
+            while occurrence < paired {
+                let key = signature.clone()
+                key.occurrence = occurrence
+                let remove_primary = false
+                if usage.lookup(key) is .Some(primary) {
+                    if depth_of.lookup(primary.session) is .Some(level) && level == depth {
+                        remove_primary = true
+                        copy_tier = codex_merge_tier(copy_tier, primary.tier)
+                    }
+                }
+                if remove_primary { let _ = usage.remove(key.clone()) }
+                if other.lookup(key) is .Some(list) {
+                    let kept: Vec<CodexAttribution> = []
+                    for item in list {
+                        let is_copy = false
+                        if depth_of.lookup(item.session) is .Some(level) && level == depth { is_copy = true }
+                        if is_copy { copy_tier = codex_merge_tier(copy_tier, item.tier) }
+                        else { kept.push(item.clone()) }
+                    }
+                    if kept.is_empty() { let _ = other.remove(key.clone()) }
+                    else { other.insert(key.clone(), kept) }
+                }
+                occurrence += 1
+            }
+            if named == 1 { requests[sole].attr.copy_tier = copy_tier }
+        }
+        pairing_sessions.insert(signature.clone(), sessions.clone())
+        for request in requests { named_outputs.push((signature.clone(), request.attr.clone())) }
+    }
+    for (key, sessions_list) in move other.into_entries() {
+        let matches: Vec<CodexAttribution> = []
+        if usage.remove(key.clone()) is .Some(primary) { matches.push(primary.clone()) }
+        for item in sessions_list { matches.push(item.clone()) }
+        if matches.is_empty() { continue }
+        let signature = key.clone()
+        signature.occurrence = 0
+        let related: Vec<str> = if pairing_sessions.lookup(signature) is .Some(list) { list.clone() } else { [] }
+        let collapsed = codex_collapse_copies(lineage, matches, related)
+        for item in collapsed { recordless_matches.push((key.clone(), item.clone())) }
+    }
+    let outputs: Vec<(CodexDedupeKey, CodexAttribution)> = []
+    for (key, attr) in move usage.into_entries() { outputs.push((key, attr)) }
+    for item in move recordless_matches { outputs.push(item) }
+    for item in move named_outputs { outputs.push(item) }
+    for (_, record) in move responses.into_entries() { outputs.push((record.key, record.attr)) }
+
+    let sessions: Vec<Session> = []
+    let index: Map<str, u64> = Map.new()
+    for (key, attr) in outputs {
+        let session_idx = index.ensure(attr.session.clone(), sessions.len())
+        if session_idx == sessions.len() {
+            sessions.push(Session {
+                agent: .Codex
+                id: attr.session.clone()
+                directory: codex_session_directory(attr.session)
+            })
+        }
+        sessions[session_idx].entries.push(codex_entry(key.timestamp, attr.timestamp_text.clone(),
+            key.model.clone(), key.usage, attr.fallback, attr.tier, attr.configured, attr.copy_tier))
+    }
+    sessions
+}

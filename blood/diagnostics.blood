@@ -1,0 +1,216 @@
+namespace ccusage
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum SkipKind {
+    Unreadable, ReadInterrupted, UndecodedUsage, InvalidTimestamp, Invariant,
+    InvalidData, UnreadableForkParent, MissingForkParent
+}
+
+pub struct Skip {
+    agent: Agent
+    store: str = ""
+    path: str
+    kind: SkipKind
+    detail: str
+    line: u64 = 0
+    table: str = ""
+    row: str = ""
+}
+
+pub shareable service Diagnostics default Diagnostics.Silent {
+    fn record(skip: Skip)
+    fn note(agent: Agent, path: str, message: str)
+    fn lines(warnings: bool, debug: bool) -> Vec<str>
+}
+
+pub layer Diagnostics.Silent: Diagnostics {
+    fn record(_skip: Skip) {}
+    fn note(_agent: Agent, _path: str, _message: str) {}
+    fn lines(_warnings: bool, _debug: bool) -> Vec<str> { [] }
+}
+
+priv struct SkipGroup {
+    source: Agent
+    store: str
+    kind: SkipKind
+    paths: Map<str, u64> = Map.new()
+    records: Set<(u64, str, u64, str)> = Set.new()
+    inputs: Set<u64> = Set.new()
+    samples: Vec<Skip> = []
+}
+
+priv struct DebugNote { source: Agent, path: str, message: str }
+
+priv struct Messages {
+    groups: Vec<SkipGroup> = []
+    notes: Vec<DebugNote> = []
+}
+
+priv fn SkipKind.label(kind: SkipKind) -> str {
+    match kind {
+        .Unreadable => "unreadable"
+        .ReadInterrupted => "read interrupted"
+        .UndecodedUsage => "undecoded usage"
+        .InvalidTimestamp => "invalid timestamp"
+        .Invariant => "unexpected shape"
+        .InvalidData => "invalid data"
+        .UnreadableForkParent => "unreadable fork parent"
+        .MissingForkParent => "missing fork parent"
+    }
+}
+
+priv fn diagnostic_json_error(src: [u8], at: u64, expected: str) -> str {
+    let eof = json_failure_at_end(src, at, expected)
+    let end = if eof { src.len() } else { at }
+    let line: u64 = 1
+    let column: u64 = if eof { 0 } else { 1 }
+    for b in src[0..end] {
+        if b == 10 { line += 1; column = if eof { 0 } else { 1 } }
+        else { column += 1 }
+    }
+    let category = if eof { "EOF" } else { "syntax" }
+    "JSON $category error at line $line, column $column"
+}
+
+priv fn sample_order(a: Skip, b: Skip) -> Ordering {
+    if a.path != b.path { return std.text.cmp(a.path, b.path) }
+    if a.table != b.table { return std.text.cmp(a.table, b.table) }
+    if a.line != b.line { return std.Ord.cmp(a.line, b.line) }
+    if a.row != b.row { return std.text.cmp(a.row, b.row) }
+    std.text.cmp(a.detail, b.detail)
+}
+
+priv fn Messages.record(mut log: Messages, skip: Skip) {
+    let i: u64 = 0
+    while i < log.groups.len() && (log.groups[i].source != skip.agent || log.groups[i].store != skip.store || log.groups[i].kind != skip.kind) { i += 1 }
+    if i == log.groups.len() { log.groups.push(SkipGroup { source: skip.agent, store: skip.store.clone(), kind: skip.kind }) }
+    let total = log.groups[i].paths.len()
+    let input = log.groups[i].paths.ensure(skip.path.clone(), total)
+    let fresh = if skip.line == 0 && skip.row.is_empty() { log.groups[i].inputs.insert(input) }
+        else { log.groups[i].records.insert((input, skip.table.clone(), skip.line, skip.row.clone())) }
+    if !fresh { return }
+    log.groups[i].samples.push(skip.clone())
+    log.groups[i].samples.sort_by { a, b => sample_order(a, b) }
+    if log.groups[i].samples.len() > 5 { log.groups[i].samples.truncate(5) }
+}
+
+priv fn counted_skips(n: u64, noun: str) -> str {
+    if n == 1 { "1 $noun" } else { "$n ${noun}s" }
+}
+
+priv fn SkipGroup.name(group: SkipGroup) -> str {
+    if group.store.is_empty() { group.source.name() } else { group.store.clone() }
+}
+
+priv fn SkipGroup.summary(group: SkipGroup) -> str {
+    let source = group.name()
+    let label = group.kind.label()
+    let whole = group.inputs.len()
+    if group.kind == .UnreadableForkParent || group.kind == .MissingForkParent {
+        let op = if group.kind == .UnreadableForkParent { "read" } else { "find" }
+        let sessions = counted_skips(whole, "forked session")
+        return "WARN  $source: could not $op the parent rollout for $sessions. Replayed usage may be counted twice."
+    }
+    let count = counted_skips(group.paths.len(), "input")
+    let records = group.records.len()
+    let skipped = if records == 0 { count.clone() } else {
+        let items = counted_skips(records, "record")
+        if whole > 0 { "${counted_skips(whole, "input")} and $items in $count" } else { "$items in $count" }
+    }
+    "WARN  $source: skipped $skipped ($label)"
+}
+
+priv fn diagnostic_text(raw: str) -> str {
+    let safe = ""
+    let bytes: [u8] = raw
+    let digits = "0123456789abcdef"
+    let p: u64 = 0
+    while p < bytes.len() {
+        let code = std.text.scalar_at(raw, p)
+        p += std.text.scalar_len(bytes[p])
+        if code == 10 { safe.push("\\n") }
+        else if code == 13 { safe.push("\\r") }
+        else if code == 9 { safe.push("\\t") }
+        else if code < 32 || (code >= 127 && code <= 159) {
+            let n = code.to_u64()
+            safe.push("\\u{")
+            if n > 15 { safe.push(digits[n / 16..n / 16 + 1]) }
+            safe.push(digits[n % 16..n % 16 + 1])
+            safe.push("}")
+        } else { std.text.push_scalar(mut safe, code) }
+    }
+    safe
+}
+
+priv fn Messages.render(mut log: Messages, warn: bool, debug: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if !warn && !debug { return out }
+    log.notes.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    log.groups.sort_by { a, b =>
+        if a.source != b.source { std.Ord.cmp(a.source, b.source) }
+        else if a.store != b.store { std.text.cmp(a.store, b.store) }
+        else { std.Ord.cmp(a.kind, b.kind) }
+    }
+    for source in agents() {
+        if debug {
+            for note in log.notes {
+                if note.source == source { out.push(diagnostic_text(note.message)) }
+            }
+        }
+        for group in log.groups {
+            if group.source != source { continue }
+            if warn && (debug || group.kind != .UndecodedUsage) { out.push(group.summary()) }
+            if !debug { continue }
+            let prefix = "${group.name()}: ${group.kind.label()}:"
+            for sample in group.samples {
+                let loc = sample.path.clone()
+                if !sample.table.is_empty() { loc.push(":${sample.table}") }
+                if sample.line > 0 { loc.push(":${sample.line}") }
+                if !sample.row.is_empty() { loc.push(":${sample.row}") }
+                out.push(diagnostic_text("$prefix $loc: ${sample.detail}"))
+            }
+            let extra = group.inputs.len() + group.records.len() - group.samples.len()
+            if extra > 0 { out.push("$prefix $extra more not listed") }
+        }
+    }
+    out
+}
+
+pub layer Diagnostics.Collect: Diagnostics {
+    let state: std.sync.Mutex<Messages> = std.sync.Mutex.new(Messages {})
+    fn record(skip: Skip) {
+        state.with { mut log => log.record(skip) }
+    }
+    fn note(agent: Agent, path: str, message: str) {
+        state.with { mut log =>
+            for n in log.notes { if n.source == agent && n.path == path { return } }
+            log.notes.push(DebugNote { source: agent, path: path.clone(), message: message.clone() })
+        }
+    }
+    fn lines(warnings: bool, debug: bool) -> Vec<str> {
+        state.with { mut log => log.render(warnings, debug) }
+    }
+}
+
+priv fn emit_diagnostics(debug: bool) needs { std.sys.Stdio, std.sys.Env, Diagnostics } {
+    let level = std.sys.Env.var("LOG_LEVEL") ?? ""
+    for message in Diagnostics.lines(level != "0", debug) { std.sys.Stdio.eprintln(message) }
+}
+
+test "parallel readers report each rejected line only once, with bounded sorted samples" {
+    provide { Diagnostics.Collect, std.tasks.PoolTasks } {
+        let work: Vec<u64> = [7, 9, 3, 4, 2, 11, 2, 3]
+        let results = std.tasks.par_map_dynamic(work.view_of(), 1) { n =>
+            Diagnostics.record(Skip { agent: .Claude, kind: .InvalidData, path: "/p\x1b", line: n, detail: "invalid record" })
+            n
+        }
+        assert results.len() == work.len()
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  claude: skipped 6 records in 1 input (invalid data)"
+        let samples = Diagnostics.lines(false, true)
+        assert samples.len() == 6
+        assert samples[0] == "claude: invalid data: /p\\u{1b}:2: invalid record"
+        assert samples[5] == "claude: invalid data: 1 more not listed"
+    }
+}

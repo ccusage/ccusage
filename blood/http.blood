@@ -1,0 +1,521 @@
+namespace ccusage
+
+priv const HTTP_FETCH_TIMEOUT_SECONDS: u64 = 10
+priv const HTTP_TELEMETRY_TIMEOUT_SECONDS: u64 = 3
+priv const HTTP_FETCH_MAX_BYTES: u64 = 67108864
+priv const HTTP_CACHE_ETAG_MAX_BYTES: u64 = 4096
+priv const HTTP_CACHE_FILE_MAX_BYTES: u64 = 67112961
+priv const HTTP_CAPTURE_LIMIT: u64 = 69206016
+priv const HTTP_MAX_REDIRECTS: u64 = 10
+priv const HTTP_USER_AGENT: str = "ureq/3.6.0"
+
+pub struct HttpCatalogue {
+    pub body: str
+    etag: Option<str> = .None
+    cache_path: Option<str> = .None
+    revalidated: bool = false
+}
+
+priv struct HttpCachedBody {
+    etag: str
+    body: str
+}
+
+priv struct HttpHead {
+    status: u64
+    etag: Option<str>
+    content_length: Option<u64>
+    has_location: bool
+}
+
+priv struct HttpParsed {
+    status: u64
+    etag: Option<str>
+    content_length: Option<u64>
+    body: Vec<u8>
+}
+
+priv fn http_is_https(url: str) -> bool {
+    if !url.starts_with("https://") { return false }
+    if url.len() <= 8 { return false }
+    let rest = url[8..]
+    if rest.starts_with("/") || rest.starts_with("?") || rest.starts_with("#") { return false }
+    let bytes = std.bytes.of_str(url)
+    for b in bytes {
+        if b <= 32 || b == 127 { return false }
+    }
+    true
+}
+
+priv fn http_home_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() { return .Some(home) }
+    }
+    if std.sys.Env.var("USERPROFILE") is .Some(profile) {
+        if !profile.is_empty() { return .Some(profile) }
+    }
+    if std.sys.Env.var("HOMEDRIVE") is .Some(drive) {
+        if std.sys.Env.var("HOMEPATH") is .Some(path) {
+            if !drive.is_empty() && !path.is_empty() {
+                return .Some("${drive}${path}")
+            }
+        }
+    }
+    .None
+}
+
+priv fn http_cache_dir_under(xdg_cache_home: Option<str>, home: Option<str>) -> Option<str> {
+    if xdg_cache_home is .Some(xdg) {
+        if !xdg.is_empty() && local_absolute(xdg) {
+            return .Some(local_join(local_join(xdg, "ccusage"), "http-cache"))
+        }
+    }
+    if home is .Some(home_dir) {
+        if !home_dir.is_empty() && local_absolute(home_dir) {
+            let base = local_join(home_dir, ".cache")
+            return .Some(local_join(local_join(base, "ccusage"), "http-cache"))
+        }
+    }
+    .None
+}
+
+priv fn http_cache_dir() -> Option<str> needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_CACHE_HOME")
+    let home = http_home_dir()
+    http_cache_dir_under(xdg, home)
+}
+
+priv fn http_cache_file_stem(url: str) -> str {
+    let hash: u64 = 0xcbf29ce484222325
+    let bytes = std.bytes.of_str(url)
+    for b in bytes {
+        hash = std.u64.wrapping_mul(hash ^ b.to_u64(), 0x0100000001b3)
+    }
+    let trimmed = if url.starts_with("https://") { url[8..] } else { url }
+    let name_only = if trimmed.starts_with("http://") { trimmed[7..] } else { trimmed }
+    let name = ""
+    let count: u64 = 0
+    for scalar in name_only.chars() {
+        if count >= 80 { break }
+        let keep = scalar < 128 && ((scalar >= 48 && scalar <= 57) || (scalar >= 65 && scalar <= 90) || (scalar >= 97 && scalar <= 122) || scalar == 46 || scalar == 45 || scalar == 95)
+        if keep {
+            std.text.push_byte(mut name, (scalar & 127).to_u8())
+        } else {
+            std.text.push_byte(mut name, 45)
+        }
+        count += 1
+    }
+    let hash_bytes = std.bytes.Bytes.new()
+    hash_bytes.push_u64_be(hash)
+    let suffix = std.enc.hex_str(hash_bytes.view_of())
+    "${name}-${suffix}"
+}
+
+priv fn http_cache_path(dir: str, url: str) -> str {
+    local_join(dir, "${http_cache_file_stem(url)}.cache")
+}
+
+priv fn http_valid_etag(etag: str) -> bool {
+    if etag.is_empty() || etag.len() > HTTP_CACHE_ETAG_MAX_BYTES { return false }
+    let bytes = std.bytes.of_str(etag)
+    for b in bytes {
+        if b >= 128 || b < 32 || b == 127 { return false }
+    }
+    true
+}
+
+priv fn http_read_cache(path: str) -> Option<HttpCachedBody> needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, HTTP_CACHE_FILE_MAX_BYTES)? } catch { std.sys.IoError { .. } => return .None }
+    let raw = try { bytes.to_str()? } catch { std.Malformed { .. } => return .None }
+    let newline = raw.find("\n") ?? raw.len()
+    if newline >= raw.len() { return .None }
+    let etag_raw = raw[0..newline].clone()
+    let body = raw[newline + 1..].clone()
+    if body.len() > HTTP_FETCH_MAX_BYTES { return .None }
+    let etag = etag_raw.trim()
+    if !http_valid_etag(etag) { return .None }
+    .Some(HttpCachedBody { etag: etag.clone(), body })
+}
+
+priv fn http_find_header_end(raw: [u8], from: u64) -> Option<(u64, u64)> {
+    let i = from
+    while i + 1 < raw.len() {
+        let a = raw[i]
+        let b = raw[i + 1]
+        if a == 13 && b == 10 {
+            if i + 3 < raw.len() && raw[i + 2] == 13 && raw[i + 3] == 10 {
+                return .Some((i, i + 4))
+            }
+        } else if a == 10 && b == 10 {
+            return .Some((i, i + 2))
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn http_parse_head(block: str) -> Option<HttpHead> {
+    let lines = block.split("\n")
+    if lines.len() == 0 { return .None }
+    let status_line = lines[0].trim()
+    if !status_line.starts_with("HTTP/") { return .None }
+    let first_space = status_line.find(" ") ?? status_line.len()
+    if first_space >= status_line.len() { return .None }
+    let rest = status_line[first_space + 1..].trim()
+    if rest.is_empty() { return .None }
+    let second = rest.find(" ") ?? rest.len()
+    let code_text = rest[0..second]
+    let status = std.num.parse_u64(code_text) ?? 0
+    if status < 100 || status > 599 { return .None }
+    let etag: Option<str> = .None
+    let content_length: Option<u64> = .None
+    let has_location = false
+    for i in 1..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() { continue }
+        let colon = line.find(":") ?? line.len()
+        if colon >= line.len() { continue }
+        let name = std.text.ascii_lower_str(line[0..colon].trim())
+        let value = line[colon + 1..].trim()
+        if name == "etag" {
+            if etag is .None { etag = .Some(value.clone()) }
+        }
+        if name == "content-length" {
+            if content_length is .None && !value.is_empty() {
+                let parsed = std.num.parse_u64(value) ?? 0
+                if parsed > 0 || value == "0" { content_length = .Some(parsed) }
+            }
+        }
+        if name == "location" { has_location = true }
+    }
+    .Some(HttpHead { status, etag, content_length, has_location })
+}
+
+priv fn http_is_redirect(status: u64) -> bool {
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+priv fn http_parse_response(raw: [u8]) -> Option<HttpParsed> {
+    let pos: u64 = 0
+    while pos < raw.len() {
+        if pos + 5 > raw.len() { return .None }
+        if !std.bytes.starts_with(raw[pos..], "HTTP/") { return .None }
+        let .Some(bounds) = http_find_header_end(raw, pos) else { return .None }
+        let body_start = bounds.1
+        let header_bytes = raw[pos..bounds.0]
+        let block = try { std.text.from_utf8_slice(header_bytes)? } catch { std.Malformed { .. } => return .None }
+        let .Some(head) = http_parse_head(block) else { return .None }
+        let interim = head.status >= 100 && head.status < 200 && head.status != 101
+        let redirect = head.has_location && http_is_redirect(head.status) && body_start + 5 <= raw.len() && std.bytes.starts_with(raw[body_start..], "HTTP/")
+        if interim || redirect {
+            pos = body_start
+            continue
+        }
+        let body: Vec<u8> = Vec.with_capacity<u8>(raw.len() - body_start)
+        body.push_bytes(raw[body_start..])
+        return .Some(HttpParsed { status: head.status, etag: head.etag, content_length: head.content_length, body })
+    }
+    .None
+}
+
+priv fn http_decode_catalogue(raw: [u8], cached: Option<HttpCachedBody>, cache_path: Option<str>) -> HttpCatalogue fails { CliError } {
+    let parsed = match http_parse_response(raw) {
+        .Some(value) => value,
+        .None => fail CliError { message: "malformed HTTP response" },
+    }
+    if parsed.status == 304 {
+        if cached is .Some(value) {
+            return HttpCatalogue { body: value.body.clone(), etag: .Some(value.etag.clone()), cache_path: cache_path.clone(), revalidated: true }
+        }
+        fail CliError { message: "HTTP 304 without a cached body" }
+    }
+    if parsed.status != 200 { fail CliError { message: "HTTP ${parsed.status}" } }
+    if parsed.content_length is .Some(length) {
+        if length > HTTP_FETCH_MAX_BYTES {
+            fail CliError { message: "response body over ${HTTP_FETCH_MAX_BYTES} bytes" }
+        }
+    }
+    if parsed.body.len() > HTTP_FETCH_MAX_BYTES {
+        fail CliError { message: "response body over ${HTTP_FETCH_MAX_BYTES} bytes" }
+    }
+    let body = try { std.text.from_utf8(parsed.body)? } catch {
+        std.Malformed { .. } => fail CliError { message: "response body is not valid UTF-8" },
+    }
+    HttpCatalogue { body, etag: parsed.etag, cache_path: cache_path.clone(), revalidated: false }
+}
+
+priv fn http_asn1_tlv(data: [u8], at: u64) -> Option<(u64, u64)> {
+    if at + 2 > data.len() { return .None }
+    let first = data[at + 1]
+    if first < 128 {
+        let end = at + 2 + first.to_u64()
+        if end > data.len() { return .None }
+        return .Some((at + 2, end))
+    }
+    let count = (first & 127).to_u64()
+    if count == 0 || count > 4 || at + 2 + count > data.len() { return .None }
+    let length: u64 = 0
+    for i in 0..count {
+        length = (length << 8) | data[at + 2 + i].to_u64()
+    }
+    let content = at + 2 + count
+    if content + length > data.len() { return .None }
+    .Some((content, content + length))
+}
+
+priv fn http_valid_certificate_der(der: [u8]) -> bool {
+    if der.len() < 4 || der[0] != 48 { return false }
+    let .Some(outer) = http_asn1_tlv(der, 0) else { return false }
+    if outer.1 != der.len() { return false }
+    let pos = outer.0
+    if pos >= outer.1 || der[pos] != 48 { return false }
+    let .Some(tbs) = http_asn1_tlv(der, pos) else { return false }
+    if tbs.0 >= tbs.1 || tbs.1 > outer.1 { return false }
+    pos = tbs.1
+    if pos >= outer.1 || der[pos] != 48 { return false }
+    let .Some(alg) = http_asn1_tlv(der, pos) else { return false }
+    if alg.1 > outer.1 { return false }
+    pos = alg.1
+    if pos >= outer.1 || der[pos] != 3 { return false }
+    let .Some(sig) = http_asn1_tlv(der, pos) else { return false }
+    if sig.1 > outer.1 { return false }
+    pos = sig.1
+    pos == outer.1
+}
+
+priv fn http_ca_bundle_problem(text: str) -> Option<str> {
+    let in_cert = false
+    let skip = false
+    let certs: u64 = 0
+    let b64: Vec<u8> = Vec.new()
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line == "-----BEGIN CERTIFICATE-----" || line == "-----BEGIN X509 CERTIFICATE-----" {
+            if in_cert || skip { return .Some("unexpected PEM BEGIN") }
+            in_cert = true
+            b64.clear()
+            continue
+        }
+        if line.starts_with("-----BEGIN ") {
+            if in_cert || skip { return .Some("unexpected PEM BEGIN") }
+            skip = true
+            continue
+        }
+        if line.starts_with("-----END ") {
+            if in_cert {
+                if line != "-----END CERTIFICATE-----" && line != "-----END X509 CERTIFICATE-----" {
+                    return .Some("mismatched PEM END")
+                }
+                let der = try { std.enc.base64_decode_vec(b64, std.enc.Base64.Standard)? } catch {
+                    std.Malformed { .. } => return .Some("invalid PEM base64"),
+                }
+                if !http_valid_certificate_der(der) {
+                    return .Some("invalid certificate: invalid DER")
+                }
+                certs += 1
+                in_cert = false
+                b64.clear()
+                continue
+            }
+            if skip {
+                skip = false
+                continue
+            }
+            return .Some("unexpected PEM END")
+        }
+        if in_cert {
+            let line_bytes = std.bytes.of_str(line)
+            for b in line_bytes {
+                if b == 32 || b == 9 || b == 13 || b == 10 { continue }
+                b64.push_byte(b)
+            }
+        }
+    }
+    if in_cert { return .Some("unterminated PEM certificate") }
+    if skip { return .Some("unterminated PEM section") }
+    if certs == 0 { return .Some("no certificates found") }
+    .None
+}
+
+priv fn http_get_args(url: str, etag: Option<str>, cacert: Option<str>) -> Vec<str> {
+    let args: Vec<str> = Vec.with_capacity(28)
+    args.push("--disable")
+    args.push("--silent")
+    args.push("--show-error")
+    args.push("--globoff")
+    args.push("--proto")
+    args.push("=https")
+    args.push("--proto-redir")
+    args.push("=https")
+    args.push("--location")
+    args.push("--max-redirs")
+    args.push("10")
+    args.push("--max-time")
+    args.push("10")
+    args.push("--max-filesize")
+    args.push("67108864")
+    args.push("--compressed")
+    args.push("--include")
+    args.push("--user-agent")
+    args.push(HTTP_USER_AGENT.clone())
+    if etag is .Some(value) {
+        if http_valid_etag(value) {
+            args.push("--header")
+            args.push("If-None-Match: ${value}")
+        }
+    }
+    if cacert is .Some(path) {
+        args.push("--cacert")
+        args.push(path.clone())
+    }
+    args.push("--url")
+    args.push(url.clone())
+    args
+}
+
+priv fn http_post_args(url: str) -> Vec<str> {
+    let args: Vec<str> = Vec.with_capacity(28)
+    args.push("--disable")
+    args.push("--silent")
+    args.push("--show-error")
+    args.push("--globoff")
+    args.push("--proto")
+    args.push("=https")
+    args.push("--proto-redir")
+    args.push("=https")
+    args.push("--location")
+    args.push("--max-redirs")
+    args.push("10")
+    args.push("--max-time")
+    args.push("3")
+    args.push("--max-filesize")
+    args.push("67108864")
+    args.push("--compressed")
+    args.push("--user-agent")
+    args.push(HTTP_USER_AGENT.clone())
+    args.push("--header")
+    args.push("content-type: application/json")
+    args.push("--data-binary")
+    args.push("@-")
+    args.push("--output")
+    args.push(std.os.NULL_DEVICE.clone())
+    args.push("--write-out")
+    args.push("%{http_code}")
+    args.push("--url")
+    args.push(url.clone())
+    args
+}
+
+priv fn post_json(url: str, payload: str) -> bool needs { std.sys.Process } {
+    if !http_is_https(url) { return false }
+    let cmd = std.sys.command("curl")
+    cmd.args = http_post_args(url)
+    cmd.timeout_ns = HTTP_TELEMETRY_TIMEOUT_SECONDS * 1000000000
+    std.sys.Process.ignore_sigpipe()
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => return false }
+    let wrote = try { child.write_all(payload)?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        child.abort()
+        return false
+    }
+    child.close_stdin()
+    let output = try { child.close()? } catch { std.sys.IoError { .. } => return false }
+    let code: u64 = std.num.parse_u64(output.stdout.trim()) ?? 0
+    if code < 200 || code >= 300 { return false }
+    match output.status {
+        .Code { code: exit } => exit == 0,
+        _ => false,
+    }
+}
+
+priv fn fetch_catalogue(url: str) -> HttpCatalogue needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { CliError } {
+    if !http_is_https(url) { fail CliError { message: "only HTTPS URLs are allowed" } }
+    let cacert: Option<str> = .None
+    if std.sys.Env.var("SSL_CERT_FILE") is .Some(path) {
+        if path.is_empty() {
+            fail CliError { message: "SSL_CERT_FILE is empty; unset it to use the default trust policy" }
+        }
+        let bundle_bytes = try { std.sys.Fs.read(path)? } catch {
+            std.sys.IoError { kind, .. } => fail CliError { message: "cannot read SSL_CERT_FILE ${path}: ${kind}" },
+        }
+        let bundle_text = try { std.text.from_utf8(bundle_bytes)? } catch {
+            std.Malformed { .. } => fail CliError { message: "SSL_CERT_FILE ${path} is not a usable PEM bundle: invalid UTF-8" },
+        }
+        if http_ca_bundle_problem(bundle_text) is .Some(problem) {
+            fail CliError { message: "SSL_CERT_FILE ${path} is not a usable PEM bundle: ${problem}" }
+        }
+        cacert = .Some(path.clone())
+    }
+    let cache_dir = http_cache_dir()
+    let cache_path: Option<str> = .None
+    if cache_dir is .Some(dir) {
+        cache_path = .Some(http_cache_path(dir, url))
+    }
+    let cached: Option<HttpCachedBody> = .None
+    if cache_path is .Some(path) {
+        cached = http_read_cache(path)
+    }
+    let cached_etag: Option<str> = .None
+    if cached is .Some(entry) {
+        cached_etag = .Some(entry.etag.clone())
+    }
+    let cmd = std.sys.command("curl")
+    cmd.args = http_get_args(url, cached_etag, cacert)
+    cmd.timeout_ns = HTTP_FETCH_TIMEOUT_SECONDS * 1000000000
+    let result = try { std.sys.run_bytes(cmd, HTTP_CAPTURE_LIMIT)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { fail CliError { message: "HTTP request timed out" } }
+            fail CliError { message: "failed to run curl: ${kind}" }
+        },
+    }
+    if result.truncated {
+        fail CliError { message: "response body over ${HTTP_FETCH_MAX_BYTES} bytes" }
+    }
+    let exit_code: u8 = match result.status {
+        .Code { code } => code,
+        _ => fail CliError { message: "curl did not exit normally" },
+    }
+    if exit_code != 0 {
+        if exit_code == 63 {
+            fail CliError { message: "response body over ${HTTP_FETCH_MAX_BYTES} bytes" }
+        }
+        let stderr_text = std.sys.decode_utf8_lossy(result.stderr)
+        let reason = stderr_text.trim()
+        if reason.is_empty() {
+            fail CliError { message: "curl exited with code ${exit_code}" }
+        }
+        fail CliError { message: reason.clone() }
+    }
+    http_decode_catalogue(result.stdout, cached, cache_path)?
+}
+
+priv fn cache_catalogue(value: HttpCatalogue, usable: bool) needs { std.sys.Fs } {
+    let path = ""
+    if value.cache_path is .Some(found) {
+        path = found.clone()
+    } else {
+        return
+    }
+    if value.revalidated {
+        if usable { return }
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+        return
+    }
+    if !usable { return }
+    let etag = ""
+    if value.etag is .Some(found) {
+        etag = found.clone()
+    } else {
+        return
+    }
+    if !http_valid_etag(etag) { return }
+    let parent = local_parent(path) ?? ""
+    if !parent.is_empty() {
+        let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let stored: std.bytes.Bytes = std.bytes.Bytes.with_capacity(etag.len + value.body.len + 1)
+    stored.push_str(etag)
+    stored.push_byte(10)
+    stored.push_str(value.body)
+    let _ = try { std.sys.Fs.write_atomic(path, stored.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}

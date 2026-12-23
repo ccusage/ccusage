@@ -1,367 +1,366 @@
 namespace ccusage
 
-priv struct Request {
-    entry: Usage
-    id: str = ""
-    compact: bool = false
+priv struct CodexSource {
+    home: str
+    dir: str
+    configured_tier: Option<RolloutTier> = .None
 }
 
-priv struct Rollout {
-    file: str
-    id: str = ""
-    parent: str = ""
-    spawned: bool = false
-    fork_ms: i64 = 0
-    first_own: u64 = std.u64.MAX
-    foreign: u64 = std.u64.MAX
-    events: Vec<Request> = []
+priv struct CodexFile {
+    path: str
+    relative: str
+    session_id: str
+    source_dir: str
+    home: str
+    configured_tier: Option<RolloutTier> = .None
 }
 
-priv struct Pending {
-    request: Request
-    cumulative: Option<Tokens>
+priv fn codex_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let result = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    result.kind == .Dir
 }
 
-priv struct Turn {
-    model: str = ""
-    previous: Option<Tokens> = .None
-    latest: str = ""
-    pending: Map<str, Pending> = Map.new()
-    markers: Set<str> = Set.new()
-    covered: Set<str> = Set.new()
-}
-
-priv struct Payload {
-    event: str = ""
-    model: str = ""
-    info_model: str = ""
-    thread: str = ""
-    response: str = ""
-    id: str = ""
-    parent: str = ""
-    spawned: bool = false
-    last: Option<Tokens> = .None
-    cumulative: Option<Tokens> = .None
-}
-
-priv fn codex_tokens(mut p: Scan) -> Tokens fails { std.json.Bad } {
-    let t = Tokens {}
-    p.enter_object()?
-    while p.next_field_key()? is .Some(k) {
-        if key_is(k, "input_tokens") { t.input = p.read_u64()? }
-        else if key_is(k, "output_tokens") { t.output = p.read_u64()? }
-        else if key_is(k, "cached_input_tokens") { t.read = p.read_u64()? }
-        else if key_is(k, "cache_write_input_tokens") { t.write = p.read_u64()? }
-        else if key_is(k, "reasoning_output_tokens") { t.reasoning = p.read_u64()? }
-        else { p.skip_value()? }
+priv fn codex_expand_roots(roots: [str]) -> Vec<CodexSource> needs { std.sys.Fs } {
+    let sources: Vec<CodexSource> = []
+    let seen: Set<str> = Set.new()
+    for raw in roots {
+        let home = raw.trim().clone()
+        if home.is_empty() { continue }
+        if !codex_is_dir(home) { continue }
+        let tier = rollout_configured_tier(home)
+        let sessions = local_join(home, "sessions")
+        let archived = local_join(home, "archived_sessions")
+        let found = false
+        if codex_is_dir(sessions) {
+            found = true
+            let dir = local_normalize(sessions)
+            if seen.insert(dir.clone()) {
+                sources.push(CodexSource { home: home.clone(), dir, configured_tier: tier })
+            }
+        }
+        if codex_is_dir(archived) {
+            found = true
+            let dir = local_normalize(archived)
+            if seen.insert(dir.clone()) {
+                sources.push(CodexSource { home: home.clone(), dir, configured_tier: tier })
+            }
+        }
+        if !found {
+            let dir = local_normalize(home)
+            if seen.insert(dir.clone()) {
+                sources.push(CodexSource { home: home.clone(), dir, configured_tier: tier })
+            }
+        }
     }
-    t
+    sources
 }
 
-priv fn count_info(mut p: Scan, mut payload: Payload) fails { std.json.Bad } {
-    p.enter_object()?
-    while p.next_field_key()? is .Some(k) {
-        if key_is(k, "last_token_usage") {
-            if p.peek_kind()? == .Object { payload.last = .Some(codex_tokens(mut p)?) }
-            else { p.skip_value()? }
-        } else if key_is(k, "total_token_usage") {
-            if p.peek_kind()? == .Object { payload.cumulative = .Some(codex_tokens(mut p)?) }
-            else { p.skip_value()? }
-        } else if key_is(k, "model") || key_is(k, "model_name") { payload.info_model = p.read_str()? }
-        else if key_is(k, "metadata") && payload.info_model.is_empty() {
-            payload.info_model = Fields.new(p.read_raw()?).str_or("model", "") ?? ""
-        } else { p.skip_value()? }
-    }
-}
-
-priv fn payload_fields(mut p: Scan, kind: str, mut data: Payload) -> bool fails { std.json.Bad } {
-    p.enter_object()?
-    while p.next_field_key()? is .Some(k) {
-        if key_is(k, "type") {
-            data.event = p.read_str()?
-            if kind == "event_msg" && data.event != "token_count" && data.event != "thread_settings_applied" { return false }
-        } else if key_is(k, "model") || key_is(k, "model_name") && data.model.is_empty() {
-            if p.peek_kind()? == .Str { data.model = p.read_str()? } else { p.skip_value()? }
-        } else if key_is(k, "info") {
-            if p.peek_kind()? == .Object { count_info(mut p, mut data)? } else { p.skip_value()? }
-        } else if key_is(k, "thread_id") { data.thread = p.read_str()? }
-        else if key_is(k, "usage") { data.last = .Some(codex_tokens(mut p)?) }
-        else if key_is(k, "thread_token_usage") {
-            if p.peek_kind()? == .Object { data.cumulative = .Some(codex_tokens(mut p)?) } else { p.skip_value()? }
-        } else if key_is(k, "response_id") || key_is(k, "compaction_response_id") { data.response = p.read_str()? }
-        else if key_is(k, "id") || key_is(k, "session_id") && data.id.is_empty() { data.id = p.read_str()? }
-        else if key_is(k, "forked_from_id") {
-            if p.peek_kind()? == .Str { data.parent = p.read_str()? } else { p.skip_value()? }
-        } else if key_is(k, "source") {
-            if p.peek_kind()? == .Object {
-                let src = Fields.new(p.read_raw()?)
-                if src.opt_field("subagent")? is .Some(agent) {
-                    data.spawned = agent.opt_field("thread_spawn")?.is_some()
-                }
-            } else { p.skip_value()? }
-        } else if key_is(k, "metadata") && data.model.is_empty() {
-            data.model = Fields.new(p.read_raw()?).str_or("model", "") ?? ""
-        } else { p.skip_value()? }
+priv fn codex_date_part(value: str, length: u64) -> bool {
+    let bytes: [u8] = value
+    if bytes.len() != length { return false }
+    for b in bytes {
+        if !rollout_ascii_digit(b) { return false }
     }
     true
 }
 
-priv fn delta(now: Tokens, prev: Tokens) -> Tokens {
-    Tokens {
-        input: std.u64.saturating_sub(now.input, prev.input)
-        output: std.u64.saturating_sub(now.output, prev.output)
-        read: std.u64.saturating_sub(now.read, prev.read)
-        write: std.u64.saturating_sub(now.write, prev.write)
-        reasoning: std.u64.saturating_sub(now.reasoning, prev.reasoning)
+priv fn codex_path_day(relative: str) -> Option<i64> {
+    let parts = std.text.split_views(relative, "/")
+    let i: u64 = 0
+    while i + 3 <= parts.len() {
+        let year = parts[i]
+        let month = parts[i + 1]
+        let day = parts[i + 2]
+        if codex_date_part(year, 4) && codex_date_part(month, 2) && codex_date_part(day, 2) {
+            let text = year.to_owned()
+            text.push("-")
+            text.push(month)
+            text.push("-")
+            text.push(day)
+            let parsed = try std.time.parse_date(text)
+            if parsed is .Ok(date) {
+                return .Some(std.time.days_from_civil(date))
+            }
+        }
+        i += 1
     }
+    .None
 }
 
-priv fn mark_owner(mut log: Rollout, thread: str, record: bool) {
-    if log.parent.is_empty() || log.first_own != std.u64.MAX { return }
-    if record && log.spawned || !thread.is_empty() && thread == log.id {
-        log.first_own = log.events.len()
-    } else if !log.spawned && !thread.is_empty() {
-        log.foreign = std.num.min(log.foreign, log.events.len())
-    }
+priv fn codex_modified_ms(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    .Some(st.modified.ns / 1000000)
 }
 
-priv fn save_record(mut log: Rollout, mut turn: Turn, data: Payload, ms: i64) {
-    let id = data.response.clone()
-    mark_owner(mut log, data.thread, true)
-    if id.is_empty() || ms <= 0 || turn.covered.contains(id) { return }
-    let .Some(raw) = data.last else { return }
-    let cumulative = data.cumulative
-    let named = data.model.clone()
-    let fallback = named.is_empty()
-    let model = if !fallback { named } else if !turn.model.is_empty() { turn.model.clone() } else { "gpt-5" }
-    let entry = Usage { when_ms: ms, model, tokens: raw.billable(), fallback }
-    let req = Request { entry, id: id.clone(), compact: true }
-    if turn.markers.contains(id) {
-        let _ = turn.covered.insert(id)
-        log.events.push(req)
-    } else {
-        turn.latest = id.clone()
-        turn.pending.insert(id, Pending { request: req, cumulative })
+priv fn codex_file_eligible(path: str, relative: str, cmd: Invocation) -> bool needs { std.sys.Fs } {
+    let opt = cmd.opt
+    if opt.since == std.i64.MIN && opt.until == std.i64.MAX { return true }
+    let day = codex_path_day(relative)
+    if day is .Some(d) {
+        if opt.until != std.i64.MAX && d > std.i64.div_floor(opt.until + 86399999, 86400000) { return false }
+        if opt.since == std.i64.MIN || d >= (opt.since_day ?? std.i64.div_floor(opt.since, 86400000)) { return true }
     }
+    if opt.since != std.i64.MIN {
+        if codex_modified_ms(path) is .Some(modified) { return modified >= opt.since }
+    }
+    true
 }
 
-priv fn read_count(mut log: Rollout, mut turn: Turn, data: Payload, ms: i64) {
-    let total = data.cumulative
-    let prev = turn.previous
-    if total.is_some() { turn.previous = total }
-    if ms <= 0 || total.is_some() && prev == total { return }
-    let last = data.last
-    let raw = last ?? delta(total ?? Tokens {}, prev ?? Tokens {})
-    let t = raw.billable()
-    if t.total() == 0 { return }
-    let named = if data.model.is_empty() { data.info_model.clone() } else { data.model.clone() }
-    if !named.is_empty() { turn.model = named }
-    let model = if turn.model.is_empty() { "gpt-5" } else { turn.model.clone() }
-    let entry = Usage { when_ms: ms, model, tokens: t, fallback: turn.model.is_empty() }
-    let id = ""
-    if !turn.latest.is_empty() {
-        let key = std.mem.take(mut turn.latest)
-        if turn.pending.get_view(key) is .Some(p) {
-            let matched = p.request.entry.tokens == t || (total.is_some() && p.cumulative == total)
-            if matched {
-                let _ = turn.pending.remove(key)
-                let _ = turn.covered.insert(key.clone())
-                id = key
+priv fn codex_discover_files(roots: [str], cmd: Invocation, mut excluded: Vec<CodexFile>) -> Vec<CodexFile> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sources = codex_expand_roots(roots)
+    let files: Vec<CodexFile> = []
+    let selected: Set<(str, str)> = Set.new()
+    for source in sources {
+        let found = discover(source.dir, .Codex)?
+        let home_key = local_normalize(source.home)
+        for item in found {
+            let relative = item.relative.clone()
+            let key_relative = if relative.ends_with(".jsonl.zst") {
+                relative[0..relative.len() - 4].clone()
+            } else { relative.clone() }
+            if selected.insert((home_key.clone(), key_relative)) {
+                let sid = stem(relative).clone()
+                let chosen = codex_file_eligible(item.path, relative, cmd)
+                let file = CodexFile {
+                    path: item.path.clone()
+                    relative: relative.clone()
+                    session_id: sid
+                    source_dir: source.dir.clone()
+                    home: source.home.clone()
+                    configured_tier: source.configured_tier
+                }
+                if chosen { files.push(move file) } else { excluded.push(move file) }
             }
         }
     }
-    log.events.push(Request { entry, id })
+    files
 }
 
-priv fn codex_line(mut log: Rollout, mut turn: Turn, line: [u8]) fails { std.json.Bad } {
-    let p = Scan.new(line)
-    let time = ""
-    let kind = ""
-    let data = Payload {}
-    p.enter_object()?
-    while p.next_field_key()? is .Some(k) {
-        if key_is(k, "type") {
-            kind = p.read_str()?
-            match kind {
-                "session_meta" | "event_msg" | "turn_context" | "token_usage_record" | "compacted" => ()
-                _ => return
-            }
-        } else if key_is(k, "timestamp") { time = p.read_str()? }
-        else if key_is(k, "payload") {
-            if !payload_fields(mut p, kind, mut data)? { return }
-        } else { p.skip_value()? }
+priv fn codex_path_exists(path: str) -> bool needs { std.sys.Fs } {
+    let result = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    result.kind == .File
+}
+
+priv fn codex_resolve_read_path(path: str) -> (str, bool) needs { std.sys.Fs } {
+    if codex_path_exists(path) { return (path.clone(), true) }
+    let other = if path.ends_with(".zst") {
+        path[0..path.len() - 4].clone()
+    } else {
+        let alt = path.clone()
+        alt.push(".zst")
+        alt
     }
-    if !p.at_end() { return }
-    if kind == "session_meta" {
-        log.id = data.id
-        log.parent = data.parent
-        log.fork_ms = timestamp(time)
-        log.spawned = data.spawned
-    } else if kind == "turn_context" {
-        if !data.model.is_empty() { turn.model = data.model }
-    } else if kind == "event_msg" {
-        if data.event == "token_count" { read_count(mut log, mut turn, data, timestamp(time)) }
-        if data.event == "thread_settings_applied" { mark_owner(mut log, data.thread, false) }
-    } else if kind == "token_usage_record" {
-        save_record(mut log, mut turn, data, timestamp(time))
-    } else if kind == "compacted" {
-        let id = data.response
-        if id.is_empty() || turn.covered.contains(id) { return }
-        if turn.pending.remove(id) is .Some(pending) {
-            let _ = turn.covered.insert(id)
-            log.events.push(pending.request)
-        } else { let _ = turn.markers.insert(id) }
+    if codex_path_exists(other) { return (other, true) }
+    (path.clone(), false)
+}
+
+priv struct ParsedRollout {
+    meta: RolloutMeta = RolloutMeta {}
+    events: Vec<RolloutEvent> = []
+    replay: ReplayWindow = ReplayWindow {}
+    compactions: Map<str, i64> = Map.new()
+    read_error: Option<Skip> = .None
+}
+
+priv fn codex_read_raw(file: CodexFile) -> ParsedRollout needs { std.sys.Fs, Diagnostics } {
+    let (actual, exists) = codex_resolve_read_path(file.path)
+    if !exists {
+        let error = Skip { agent: .Codex, path: file.path.clone(), kind: .Unreadable, detail: "rollout open failed" }
+        return ParsedRollout { read_error: .Some(error) }
+    }
+    let state = rollout_parse_file(file.path, actual)
+    let compactions = codex_build_compactions(state)
+    ParsedRollout {
+        meta: state.meta, events: state.events, replay: state.replay, compactions, read_error: state.read_error
     }
 }
 
-priv fn read_rollout(file: File) -> Rollout needs { std.sys.Fs } fails { std.sys.IoError } {
-    let log = Rollout { file: stem(file.relative) }
-    let turn = Turn {}
-    read_lines(file.path) { line =>
-        if (try codex_line(mut log, mut turn, line)).is_err() { return }
-    }?
-    log
+priv fn codex_build_compactions(state: RolloutParseState) -> Map<str, i64> {
+    let compactions: Map<str, i64> = Map.new()
+    for id in state.compacted_ids.items_view() {
+        if state.recorded_timestamps.lookup(id) is .Some(timestamp) {
+            compactions.insert(id.clone(), timestamp)
+        }
+    }
+    compactions
 }
 
-test "cumulative snapshots skip repeats, advance past bad dates and subtract cached input once" {
-    let log = Rollout { file: "demo" }
-    let turn = Turn {}
-    let first = Payload { cumulative: .Some(Tokens { input: 240, read: 200 }) }
-    let second = Payload { cumulative: .Some(Tokens { input: 330, read: 220 }), last: .Some(Tokens { input: 90, read: 20 }) }
-    read_count(mut log, mut turn, first, 0)
-    read_count(mut log, mut turn, second, 1)
-    read_count(mut log, mut turn, second, 2)
-    assert log.events.len() == 1
-    assert log.events[0].entry.tokens.input == 70
-    assert log.events[0].entry.fallback
-}
-priv fn replay_len(log: Rollout, parent: Rollout) -> u64 {
-    let history: Vec<Tokens> = []
-    for e in parent.events {
-        if log.fork_ms > 0 && e.entry.when_ms > log.fork_ms { break }
-        if !e.compact { history.push(e.entry.tokens) }
-    }
-    let copied: Vec<Tokens> = []
-    for i in 0..std.num.min(log.first_own, log.events.len()) {
-        if !log.events[i].compact { copied.push(log.events[i].entry.tokens) }
-    }
-    let prefix: u64 = 0
-    while prefix < history.len() && prefix < copied.len() && history[prefix] == copied[prefix] { prefix += 1 }
-    if prefix == copied.len() { return prefix }
-    let size = std.num.min(history.len(), copied.len())
-    while size > prefix {
-        if history[history.len() - size..].eq(copied[0..size]) { return size }
-        size -= 1
+priv fn codex_parent_prefix(parent: ParsedRollout, fork_ms: Option<i64>) -> Vec<CodexRawCounts> {
+    let prefix: Vec<CodexRawCounts> = []
+    for event in parent.events {
+        if !event.response_id.is_empty() { continue }
+        if fork_ms is .Some(forked_at) {
+            if event.when_ms > forked_at { break }
+        }
+        prefix.push(event.usage)
     }
     prefix
 }
 
-
-
-@derive(Copy)
-priv struct Copies {
-    file: u64
-    occurrences: u64 = 0
-    max_seen: u64 = 0
-}
-
-// Count repeated, identical requests in a rollout, but only once across its copies.
-priv fn new_occurrence(mut seen: Map<Signature, Copies>, e: Usage, file: u64) -> bool {
-    let key = Signature { when_ms: e.when_ms, model: e.model.clone(), tokens: e.tokens }
-    let i = seen.ensure(key, Copies { file })
-    let fresh = false
-    seen.with_value_mut(i) { mut record =>
-        if record.file != file {
-            record.file = file
-            record.occurrences = 0
-        }
-        record.occurrences += 1
-        if record.occurrences > record.max_seen {
-            record.max_seen = record.occurrences
-            fresh = true
-        }
+priv fn codex_filter_fork(mut events: Vec<RolloutEvent>, window: ReplayWindow, parent: [CodexRawCounts],
+    compactions: Map<str, i64>, fork_ms: Option<i64>) {
+    let end = window.own ?? (window.end ?? events.len())
+    let copied = window.foreign.is_some() && window.own.is_some()
+    let from = window.foreign ?? 0
+    let leading: Vec<CodexRawCounts> = []
+    for i in 0..end {
+        if leading.len() >= parent.len() { break }
+        if events[i].response_id.is_empty() { leading.push(events[i].usage) }
     }
-    fresh
-}
-
-priv fn settle_codex(move logs: Vec<Rollout>) -> Vec<Session> {
-    let by_id: Map<str, u64> = Map.new()
-    for i in 0..logs.len() {
-        if !logs[i].id.is_empty() { let _ = by_id.ensure(logs[i].id.clone(), i) }
-    }
-    let skip: Vec<u64> = []
-    for log in logs {
-        if by_id.lookup(log.parent) is .Some(p) { skip.push(replay_len(log, logs[p])) }
-        else { skip.push(0) }
-    }
-    let seen: Set<str> = Set.new()
-    let anonymous: Map<Signature, Copies> = Map.new()
-    let sessions: Vec<Session> = []
-    let i: u64 = 0
-    for log in move logs {
-        let session = Session { agent: .Codex, id: log.file }
-        let ordinal: u64 = 0
-        let n: u64 = 0
-        for event in move log.events {
-            let index = n
-            n += 1
-            if !event.compact {
-                ordinal += 1
-                if ordinal <= skip[i] { continue }
+    let remaining = rollout_replayed_len(parent, leading.view_of())
+    let index: u64 = 0
+    events.retain { event =>
+        let pos = index
+        index += 1
+        if !event.response_id.is_empty() {
+            if compactions.lookup(event.response_id) is .Some(time) {
+                if fork_ms.is_none() || time <= (fork_ms ?? 0) { return false }
             }
-            if log.first_own != std.u64.MAX && index >= log.foreign && index < log.first_own { continue }
-            let e = event.entry
-            if event.id.is_empty() {
-                if !new_occurrence(mut anonymous, e, i) { continue }
-            } else if !seen.insert(event.id) { continue }
-            session.entries.push(e)
+            return true
         }
-        i += 1
-        if !session.entries.is_empty() { sessions.push(session) }
+        if pos < end && remaining > 0 { remaining -= 1; return false }
+        !(copied && pos >= from && pos < end)
     }
-    sessions
 }
 
-priv fn load_codex(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
-    let files: Vec<File> = []
-    let selected: Set<str> = Set.new()
-    for sub in ["sessions", "archived_sessions"] {
-        let paths = discover(std.path.join(root, sub), .Codex)?
-        for f in move paths {
-            if selected.insert(stem(f.relative)) { files.push(f) }
+priv fn codex_header_id(file: CodexFile) -> Option<str> needs { std.sys.Fs } {
+    let (path, exists) = codex_resolve_read_path(file.path)
+    if !exists { return .None }
+    let id: Option<str> = .None
+    let _ = try scan_lines(path, true) { line =>
+        if (try rollout_parse_envelope(line)) is .Ok(env) {
+            if env.kind == "session_meta" && env.payload.has_id { id = .Some(env.payload.id.clone()) }
         }
     }
-    let logs = std.tasks.par_map_dynamic(files.view_of(), 1) { f => try read_rollout(f) }
-    settle_codex(collect_results(move logs)?)
+    id
 }
 
-test "a child's own response counts even when it matches its parent's usage" {
-    let u = Usage { model: "gpt-5", when_ms: 1, tokens: Tokens { input: 2 } }
-    let e = Request { entry: u, id: "original" }
-    let parent = Rollout { file: "p", id: "p", events: [e.clone()] }
-    let child = Rollout { file: "c", parent: "p", first_own: 1, events: [e.clone(), Request { id: "new", ..e }] }
-    let rows = settle_codex([child, parent])
-    assert rows.len() == 2
-    assert rows[0].entries.len() == 1
+priv fn codex_read_rollouts(roots: [str], cmd: Invocation) -> Vec<CodexRollout>
+    needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    let excluded: Vec<CodexFile> = []
+    let files = codex_discover_files(roots, cmd, mut excluded)?
+    if files.is_empty() { return [] }
+    let states = std.tasks.par_map_dynamic(files.view_of(), 1) { file => codex_read_raw(file) }
+    let selected = states.len()
+    if !excluded.is_empty() {
+        let needed: Set<str> = Set.new()
+        for state in states {
+            if state.meta.has_parent { needed.insert(state.meta.parent_id.clone()) }
+        }
+        for state in states {
+            if state.meta.has_id && (!state.meta.has_parent || state.meta.parent_id != state.meta.id) {
+                let _ = needed.remove(state.meta.id)
+            }
+        }
+        if !needed.is_empty() {
+            let ids = std.tasks.par_map_dynamic(excluded.view_of(), 4) { file => codex_header_id(file) }
+            for i in 0..ids.len() {
+                if ids[i] is .Some(id) {
+                    if needed.remove(id) {
+                        states.push(codex_read_raw(excluded[i]))
+                        files.push(excluded[i].clone())
+                    }
+                }
+            }
+        }
+    }
+    let failed: Vec<str> = []
+    for i in 0..states.len() {
+        if states[i].read_error is .Some(error) {
+            failed.push(files[i].path.clone())
+            Diagnostics.record(error.clone())
+        }
+    }
+    let by_id: Map<str, Vec<u64>> = Map.new()
+    for i in 0..states.len() {
+        if states[i].meta.has_id {
+            let idx = by_id.ensure(states[i].meta.id.clone(), [])
+            by_id.with_value_mut(idx) { mut list => list.push(i) }
+        }
+    }
+    let parent_of: Vec<Option<u64>> = []
+    for i in 0..selected {
+        let parent: Option<u64> = .None
+        if states[i].meta.has_parent {
+            if by_id.lookup(states[i].meta.parent_id) is .Some(list) {
+                for j in 0..list.len() {
+                    let candidate = list[j]
+                    if candidate != i {
+                        parent = .Some(candidate)
+                        break
+                    }
+                }
+            }
+        }
+        if parent.is_none() && states[i].meta.has_parent {
+            let id = states[i].meta.parent_id
+            let kind = SkipKind.MissingForkParent
+            for path in failed {
+                if path.contains(id) { kind = .UnreadableForkParent; break }
+            }
+            Diagnostics.record(Skip { agent: .Codex, path: files[i].path.clone(), kind, detail: "parent rollout unavailable" })
+        }
+        parent_of.push(parent)
+    }
+    // NOTE(2026-12-23, #2786): A fork can also be a parent. Capture all raw prefixes before removing copied events.
+    let prefixes: Vec<Vec<CodexRawCounts>> = []
+    for i in 0..selected {
+        if parent_of[i] is .Some(p) {
+            let fork_ms: Option<i64> = if states[i].meta.has_timestamp { .Some(states[i].meta.timestamp) } else { .None }
+            prefixes.push(codex_parent_prefix(states[p], fork_ms))
+        } else { prefixes.push([]) }
+    }
+    let empty: Map<str, i64> = Map.new()
+    let rollouts: Vec<CodexRollout> = []
+    for i in 0..selected {
+        let events = std.mem.take(mut states[i].events)
+        if states[i].meta.has_parent {
+            let meta = states[i].meta
+            let fork_ms: Option<i64> = if meta.has_timestamp { .Some(meta.timestamp) } else { .None }
+            if parent_of[i] is .Some(p) {
+                codex_filter_fork(mut events, states[i].replay, prefixes[i], states[p].compactions, fork_ms)
+            } else {
+                codex_filter_fork(mut events, states[i].replay, [], empty, fork_ms)
+            }
+        }
+        rollouts.push(CodexRollout {
+            file_index: i
+            session_id: files[i].session_id.clone()
+            configured_tier: files[i].configured_tier
+            meta: states[i].meta.clone()
+            events
+        })
+    }
+    rollouts
 }
-test "CLI parent metadata survives string sources and out-of-order envelope keys" {
-    let log = Rollout { file: "parent" }
-    let turn = Turn {}
-    codex_line(mut log, mut turn, r#"{"payload":{"id":"parent","source":"cli"},"type":"session_meta"}"#)?
-    assert log.id == "parent"
-    assert !log.spawned
-    let child = Rollout { file: "child" }
-    codex_line(mut child, mut turn, r#"{"type":"session_meta","payload":{"forked_from_id":"parent","source":{"subagent":{"thread_spawn":{}}},"id":"child"}}"#)?
-    assert child.spawned
-    assert child.parent == log.id
+
+priv fn codex_select_rollouts(mut files: Vec<CodexRollout>, requested: str, logical_only: bool) {
+    let logical = logical_only
+    if !logical {
+        for file in files {
+            if codex_statusline_rollout_identity(file.session_id) is .Some(parts) &&
+                parts.0 == requested && parts.0 != parts.1 {
+                logical = true
+                break
+            }
+        }
+    }
+    files.retain { file =>
+        let owned = if codex_statusline_rollout_identity(file.session_id) is .Some(parts) { parts.0 == requested } else { false }
+        owned || (!logical && codex_statusline_session_id_matches(file.session_id, requested))
+    }
 }
-test "unnamed Codex records keep within-file repeats and cannot collide with IDs" {
-    let entry = Usage { model: "gpt-5", when_ms: 1, tokens: Tokens { input: 2 } }
-    let a = Request { entry: entry.clone(), id: "" }
-    let b = Request { entry, id: "1:gpt-5:2:0:0:0:0:0" }
-    let parent = Rollout { file: "a", events: [a.clone(), a.clone()] }
-    let copy = Rollout { file: "b", events: [a, b] }
-    let sessions = settle_codex([parent, copy])
-    assert sessions.len() == 2
-    assert sessions[0].entries.len() == 2 && sessions[1].entries.len() == 1
+
+priv fn load_rollouts(roots: [str], cmd: Invocation) -> Vec<Session>
+    needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    let rollouts = codex_read_rollouts(roots, cmd)?
+    if cmd.action == .CodexStatusline && cmd.has_id() {
+        codex_select_rollouts(mut rollouts, codex_statusline_normalize_session_id(cmd.id), false)
+    }
+    codex_settle_rollouts(move rollouts)
+}
+
+priv fn load_codex(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    let roots: Vec<str> = [root.clone()]
+    load_rollouts(roots, Invocation {})?
 }

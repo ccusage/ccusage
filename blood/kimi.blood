@@ -1,0 +1,1076 @@
+namespace ccusage
+
+priv const KIMI_DEFAULT_MODEL: str = "kimi-for-coding"
+priv const KIMI_K2_6_FROM_MS: i64 = 1776698890072
+priv const KIMI_MIN_INSTANT_MS: i64 = -377705023201000
+priv const KIMI_MAX_INSTANT_MS: i64 = 253402207200999
+
+priv struct KimiWire {
+    path: str
+    session_id: str
+    config_root: str
+    legacy_model: str = ""
+}
+
+priv struct KimiLine {
+    kind: str = ""
+    has_message: bool = false
+    message_type: str = ""
+    has_payload: bool = false
+    has_token_usage: bool = false
+    old_input: u64 = 0
+    old_output: u64 = 0
+    old_cache_creation: u64 = 0
+    old_cache_read: u64 = 0
+    old_total: u64 = 0
+    message_id: str = ""
+    has_timestamp: bool = false
+    timestamp: f64 = 0.0
+    model: str = ""
+    has_usage: bool = false
+    new_input: u64 = 0
+    new_output: u64 = 0
+    new_cache_creation: u64 = 0
+    new_cache_read: u64 = 0
+    usage_scope: str = ""
+    has_time: bool = false
+    time: i64 = 0
+}
+
+priv struct KimiUsageEntry {
+    timestamp: i64
+    session_id: str
+    model: str
+    logged_model: str = ""
+    message_id: str = ""
+    input_tokens: u64
+    output_tokens: u64
+    cache_creation_tokens: u64
+    cache_read_tokens: u64
+    report_remainder: u64
+}
+
+@derive(Eq, Hash)
+priv struct KimiKey {
+    session_id: str
+    message_id: str
+    timestamp: i64
+    model: str
+    input_tokens: u64
+    output_tokens: u64
+    cache_creation_tokens: u64
+    cache_read_tokens: u64
+    remainder: u64
+}
+
+priv struct KimiParseReject {
+    kind: SkipKind
+    detail: str
+    eof: bool
+    column: u64
+}
+
+priv fn kimi_bad(at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, expected: expected.clone(), found: .Other }
+}
+
+priv fn kimi_parent(path: str) -> str {
+    let result = try local_parent(path)
+    match result {
+        .Ok(value) => value,
+        .Err(_) => ""
+    }
+}
+
+priv fn kimi_basename(path: str) -> str {
+    if path.is_empty() { return "" }
+    let result = try local_file_name(path)
+    match result {
+        .Ok(value) => value,
+        .Err(_) => ""
+    }
+}
+
+priv fn kimi_text(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? == .Str {
+        let value = p.read_str()?
+        let trimmed = value.trim()
+        if trimmed.is_empty() { return .None }
+        return .Some(trimmed)
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn kimi_plain_u64(raw: [u8]) -> Option<u64> {
+    if raw.len() == 0 { return .None }
+    let value: u64 = 0
+    for byte in raw {
+        if byte < 48 || byte > 57 { return .None }
+        let digit = (byte - 48).to_u64()
+        if value > (std.u64.MAX - digit) / 10 { return .None }
+        value = value * 10 + digit
+    }
+    .Some(value)
+}
+
+priv fn kimi_plain_i64(raw: [u8]) -> Option<i64> {
+    if raw.len() == 0 { return .None }
+    let negative = raw[0] == 45
+    let start: u64 = if negative { 1 } else { 0 }
+    if start >= raw.len() { return .None }
+    let .Some(magnitude) = kimi_plain_u64(raw[start..]) else { return .None }
+    if negative {
+        if magnitude == std.i64.MAX.to_u64() + 1 { return .Some(std.i64.MIN) }
+        if magnitude > std.i64.MAX.to_u64() { return .None }
+        return .Some(-magnitude.to_i64())
+    }
+    if magnitude > std.i64.MAX.to_u64() { return .None }
+    .Some(magnitude.to_i64())
+}
+
+priv fn kimi_json_number_valid(raw: [u8]) -> bool {
+    if raw.len() == 0 { return false }
+    let signed = raw[0] == 45
+    let start: u64 = if signed { 1 } else { 0 }
+    if start >= raw.len() { return false }
+    let fractional = false
+    for byte in raw {
+        if byte == 46 || byte == 101 || byte == 69 { fractional = true }
+    }
+    if !fractional {
+        let .Some(magnitude) = kimi_plain_u64(raw[start..]) else { return false }
+        if signed {
+            return magnitude == std.i64.MAX.to_u64() + 1 || magnitude <= std.i64.MAX.to_u64()
+        }
+        return true
+    }
+    let result = try std.num.parse_f64_bytes(raw)
+    match result {
+        .Ok(value) => std.f64.is_finite(value),
+        .Err(_) => false
+    }
+}
+
+priv fn kimi_raw_string(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? == .Str { return .Some(p.read_str()?) }
+    p.skip_value()?
+    .None
+}
+
+priv fn kimi_raw_usage_envelope(line: [u8]) -> bool fails { std.json.Bad } {
+    let p = Scan.new(line)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        if !p.at_end() { fail kimi_bad(p.at, "end of line") }
+        return false
+    }
+    p.enter_object()?
+    let kind = ""
+    let scope = ""
+    let has_usage = false
+    let message_type = ""
+    let has_token_usage = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "type") { kind = kimi_raw_string(mut p)? ?? "" }
+        else if key_is(key, "usageScope") { scope = kimi_raw_string(mut p)? ?? "" }
+        else if key_is(key, "usage") {
+            p.skip_value()?
+            has_usage = true
+        } else if key_is(key, "message") {
+            message_type = ""
+            has_token_usage = false
+            if p.peek_kind()? == .Object {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(message_key) {
+                    if key_is(message_key, "type") { message_type = kimi_raw_string(mut p)? ?? "" }
+                    else if key_is(message_key, "payload") {
+                        has_token_usage = false
+                        if p.peek_kind()? == .Object {
+                            p.enter_object()?
+                            while p.next_field_key()? is .Some(payload_key) {
+                                if key_is(payload_key, "token_usage") {
+                                    p.skip_value()?
+                                    has_token_usage = true
+                                } else { p.skip_value()? }
+                            }
+                        } else { p.skip_value()? }
+                    } else { p.skip_value()? }
+                }
+            } else { p.skip_value()? }
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() { fail kimi_bad(p.at, "end of line") }
+    (kind == "usage.record" && scope == "turn" && has_usage) ||
+        (message_type == "StatusUpdate" && has_token_usage)
+}
+
+priv fn kimi_classify_failure(line: [u8], error: std.json.Bad) -> KimiParseReject {
+    let raw_result = try kimi_raw_usage_envelope(line)
+    let confirmed = match raw_result {
+        .Ok(value) => value,
+        .Err(raw_error) => {
+            let eof = raw_error.at >= line.len() || raw_error.expected == "closing quote" ||
+                (raw_error.expected == "four hexadecimal digits" && raw_error.at + 4 > line.len())
+            let column = if eof { line.len() + 1 } else { raw_error.at + 1 }
+            let detail = if eof { "JSON EOF error at column $column" } else { "JSON syntax error at column $column" }
+            return KimiParseReject { kind: .InvalidData, detail, eof, column }
+        }
+    }
+    let column = error.at + 1
+    if error.expected == "number" {
+        return KimiParseReject { kind: .InvalidData, detail: "JSON syntax error at column $column", eof: false, column }
+    }
+    let kind: SkipKind = if confirmed { .InvalidData } else { .UndecodedUsage }
+    KimiParseReject { kind, detail: "JSON data error at column $column", eof: false, column }
+}
+
+priv fn kimi_number_f64(mut p: Scan) -> f64 fails { std.json.Bad } {
+    let at = p.at
+    let raw = p.read_raw()?
+    if !kimi_json_number_valid(raw) { fail kimi_bad(at + raw.len() - 1, "number") }
+    let result = try std.num.parse_f64_bytes(raw)
+    match result {
+        .Ok(value) => value,
+        .Err(_) => fail kimi_bad(at + raw.len() - 1, "number")
+    }
+}
+
+priv fn kimi_u64(mut p: Scan) -> u64 fails { std.json.Bad } {
+    if p.peek_kind()? == .Number {
+        let at = p.at
+        let raw = p.read_raw()?
+        if !kimi_json_number_valid(raw) { fail kimi_bad(at + raw.len() - 1, "number") }
+        if kimi_plain_u64(raw) is .Some(value) { return value }
+        return 0
+    }
+    p.skip_value()?
+    0
+}
+
+priv fn kimi_read_old_usage(mut p: Scan, mut line: KimiLine) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "input_other") { line.old_input = kimi_u64(mut p)? }
+        else if key_is(key, "output") { line.old_output = kimi_u64(mut p)? }
+        else if key_is(key, "input_cache_creation") { line.old_cache_creation = kimi_u64(mut p)? }
+        else if key_is(key, "input_cache_read") { line.old_cache_read = kimi_u64(mut p)? }
+        else if key_is(key, "total") { line.old_total = kimi_u64(mut p)? }
+        else { p.skip_value()? }
+    }
+    line.has_token_usage = true
+}
+
+priv fn kimi_read_new_usage(mut p: Scan, mut line: KimiLine) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "inputOther") { line.new_input = kimi_u64(mut p)? }
+        else if key_is(key, "output") { line.new_output = kimi_u64(mut p)? }
+        else if key_is(key, "inputCacheCreation") { line.new_cache_creation = kimi_u64(mut p)? }
+        else if key_is(key, "inputCacheRead") { line.new_cache_read = kimi_u64(mut p)? }
+        else { p.skip_value()? }
+    }
+}
+
+priv fn kimi_read_payload(mut p: Scan, mut line: KimiLine) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "token_usage") {
+            let kind = p.peek_kind()?
+            if kind == .Null { p.skip_value()? }
+            else if kind == .Object { kimi_read_old_usage(mut p, mut line)? }
+            else { fail kimi_bad(p.at, "token_usage object") }
+        } else if key_is(key, "message_id") {
+            line.message_id = kimi_text(mut p)? ?? ""
+        } else { p.skip_value()? }
+    }
+}
+
+priv fn kimi_read_message(mut p: Scan, mut line: KimiLine) fails { std.json.Bad } {
+    line.has_message = true
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "type") { line.message_type = kimi_text(mut p)? ?? "" }
+        else if key_is(key, "payload") {
+            let kind = p.peek_kind()?
+            if kind == .Null { p.skip_value()? }
+            else if kind == .Object {
+                line.has_payload = true
+                kimi_read_payload(mut p, mut line)?
+            } else { fail kimi_bad(p.at, "payload object") }
+        } else { p.skip_value()? }
+    }
+}
+
+priv fn kimi_wire_line(line: [u8]) -> KimiLine fails { std.json.Bad } {
+    let out = KimiLine {}
+    let p = Scan.new(line)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "type") { out.kind = kimi_text(mut p)? ?? "" }
+        else if key_is(key, "message") {
+            let kind = p.peek_kind()?
+            if kind == .Null { p.skip_value()? }
+            else if kind == .Object { kimi_read_message(mut p, mut out)? }
+            else { fail kimi_bad(p.at, "message object") }
+        } else if key_is(key, "timestamp") {
+            if p.peek_kind()? == .Number {
+                out.has_timestamp = true
+                out.timestamp = kimi_number_f64(mut p)?
+            } else { p.skip_value()? }
+        } else if key_is(key, "model") { out.model = kimi_text(mut p)? ?? "" }
+        else if key_is(key, "usage") {
+            let kind = p.peek_kind()?
+            if kind == .Null { p.skip_value()? }
+            else if kind == .Object {
+                out.has_usage = true
+                kimi_read_new_usage(mut p, mut out)?
+            } else { fail kimi_bad(p.at, "usage object") }
+        } else if key_is(key, "usageScope") { out.usage_scope = kimi_text(mut p)? ?? "" }
+        else if key_is(key, "time") {
+            if p.peek_kind()? == .Number {
+                let at = p.at
+                let raw = p.read_raw()?
+                if !kimi_json_number_valid(raw) { fail kimi_bad(at + raw.len() - 1, "number") }
+                if kimi_plain_i64(raw) is .Some(value) {
+                    out.has_time = true
+                    out.time = value
+                }
+            } else { p.skip_value()? }
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() { fail kimi_bad(p.at, "end of line") }
+    out
+}
+
+priv fn kimi_parse_line(line: [u8]) -> (Option<KimiLine>, Option<KimiParseReject>) {
+    let result = try kimi_wire_line(line)
+    match result {
+        .Ok(value) => (.Some(value), .None),
+        .Err(error) => (.None, .Some(kimi_classify_failure(line, error)))
+    }
+}
+
+priv fn kimi_config_parse(text: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(text)
+    let p = Scan.new(bytes.view_of())
+    let model = KIMI_DEFAULT_MODEL.clone()
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "model") {
+            if p.peek_kind()? == .Str {
+                let value = p.read_str()?
+                let trimmed = value.trim()
+                model = if trimmed.is_empty() { KIMI_DEFAULT_MODEL.clone() } else { trimmed }
+            } else {
+                p.skip_value()?
+                model = KIMI_DEFAULT_MODEL.clone()
+            }
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() { fail kimi_bad(p.at, "end of config") }
+    model
+}
+
+priv fn kimi_config_model(root: str) -> str needs { std.sys.Fs } {
+    if root.is_empty() { return KIMI_DEFAULT_MODEL.clone() }
+    let path = local_join(root, "config.json")
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => KIMI_DEFAULT_MODEL.clone()
+        std.Malformed { .. } => KIMI_DEFAULT_MODEL.clone()
+    }
+    let result = try kimi_config_parse(text)
+    match result {
+        .Ok(value) => value,
+        .Err(_) => KIMI_DEFAULT_MODEL.clone()
+    }
+}
+
+priv fn kimi_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let result = try std.sys.Fs.stat(path)
+    match result {
+        .Ok(st) => st.kind == .Dir,
+        .Err(_) => false
+    }
+}
+
+priv fn kimi_roots(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let roots: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for part in root.split(",") {
+        let entry = part.trim()
+        if entry.is_empty() { continue }
+        let path = local_normalize(entry)
+        if !kimi_is_dir(path) { continue }
+        if seen.insert(path.clone()) { roots.push(path) }
+    }
+    roots
+}
+
+priv fn kimi_valid_relative(relative: str) -> bool {
+    let parts = relative.split("/")
+    if parts.len() != 3 && parts.len() != 5 { return false }
+    parts[parts.len() - 1] == "wire.jsonl"
+}
+
+priv fn kimi_session_dir(path: str) -> str {
+    let parent = kimi_parent(path)
+    let grand = kimi_parent(parent)
+    if kimi_basename(grand) == "agents" { return kimi_parent(grand) }
+    parent
+}
+
+priv fn kimi_config_root(session: str) -> str {
+    kimi_parent(kimi_parent(kimi_parent(session)))
+}
+
+priv struct KimiWalk {
+    root: str
+    seen: Set<str> = Set.new()
+    links: Vec<str> = []
+    files: Vec<File> = []
+}
+
+priv fn kimi_walk_visit(mut walk: KimiWalk, path: str, identity: str, kind: std.sys.FileKind) needs { std.sys.Fs, Diagnostics } {
+    if kind == .Symlink {
+        walk.links.push(path.clone())
+        return
+    }
+    if kind == .File {
+        if !path.ends_with(".jsonl") || !walk.seen.insert_str_view(identity) { return }
+        let relative = local_relative(walk.root, path)
+        if std.os.target() is .Windows { relative = relative.replace("\\", "/") }
+        walk.files.push(File { path: path.clone(), relative })
+        return
+    }
+    if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
+    let listed = try std.sys.Fs.list(path)
+    let entries = match listed {
+        .Ok(value) => value,
+        .Err(error) => {
+            if error.kind != .NotFound {
+                Diagnostics.record(Skip { agent: .Kimi, path: path.clone(), kind: .Unreadable, detail: "cannot read directory" })
+            }
+            return
+        }
+    }
+    for e in entries {
+        let child = local_join(path, e.name)
+        if e.kind == .Symlink {
+            walk.links.push(child.clone())
+        } else if e.kind == .Dir {
+            kimi_walk_visit(mut walk, child, local_join(identity, e.name), .Dir)
+        } else if e.kind == .File && child.ends_with(".jsonl") {
+            kimi_walk_visit(mut walk, child, local_join(identity, e.name), .File)
+        }
+    }
+}
+
+priv fn kimi_walk_links(mut walk: KimiWalk) needs { std.sys.Fs, Diagnostics } {
+    let i: u64 = 0
+    while i < walk.links.len() {
+        let link = walk.links[i].clone()
+        i += 1
+        let resolved = try std.sys.Fs.resolve(link)
+        let target = match resolved {
+            .Ok(value) => value,
+            .Err(_) => {
+                Diagnostics.record(Skip { agent: .Kimi, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
+                continue
+            }
+        }
+        if target == link {
+            Diagnostics.record(Skip { agent: .Kimi, path: link.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
+            continue
+        }
+        let stat_result = try std.sys.Fs.stat(target)
+        match stat_result {
+            .Ok(st) => kimi_walk_visit(mut walk, link, target, st.kind),
+            .Err(_) => Diagnostics.record(Skip { agent: .Kimi, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
+        }
+    }
+}
+
+priv fn kimi_walk_jsonl(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
+    if root.is_empty() { return [] }
+    let base = local_normalize(root)
+    let walk = KimiWalk { root: base.clone() }
+    let resolved = try std.sys.Fs.resolve(base)
+    let identity = match resolved {
+        .Ok(value) => value,
+        .Err(_) => base.clone()
+    }
+    kimi_walk_visit(mut walk, base, identity, .Dir)
+    kimi_walk_links(mut walk)
+    walk.files.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    walk.files
+}
+
+priv fn kimi_discover(root: str) -> Vec<KimiWire> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let roots = kimi_roots(root)
+    let files: Vec<KimiWire> = []
+    let seen: Set<str> = Set.new()
+    let models: Map<str, str> = Map.new()
+    for base in roots {
+        let sessions = local_join(base, "sessions")
+        let found = kimi_walk_jsonl(sessions)
+        for f in found {
+            if !kimi_valid_relative(f.relative) { continue }
+            if !seen.insert(f.path.clone()) { continue }
+            let session = kimi_session_dir(f.path)
+            let session_id = kimi_basename(session)
+            let id = if session_id.is_empty() { "unknown" } else { session_id }
+            let config_root = kimi_config_root(session)
+            let model = if models.lookup_str(config_root) is .Some(value) {
+                value
+            } else {
+                let loaded = kimi_config_model(config_root)
+                models.insert(config_root.clone(), loaded.clone())
+                loaded
+            }
+            files.push(KimiWire {
+                path: f.path.clone(),
+                session_id: id,
+                config_root,
+                legacy_model: model
+            })
+        }
+    }
+    files.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    files
+}
+
+priv fn kimi_overflow_skip(path: str, line_no: u64) -> Skip {
+    Skip { agent: .Kimi, path: path.clone(), line: line_no, kind: .InvalidData, detail: "Kimi token counts exceed the u64 range" }
+}
+
+priv fn kimi_timestamp_skip(path: str, line_no: u64) -> Skip {
+    Skip { agent: .Kimi, path: path.clone(), line: line_no, kind: .InvalidTimestamp, detail: "Kimi usage has no valid timestamp" }
+}
+
+priv fn kimi_entry_from_usage_record(line: KimiLine, session_id: str, path: str, line_no: u64) -> (Option<KimiUsageEntry>, Option<Skip>) {
+    if line.usage_scope != "turn" { return (.None, .None) }
+    if !line.has_usage { return (.None, .None) }
+    let .Some(counted) = kimi_checked_total(line.new_input, line.new_output, line.new_cache_creation, line.new_cache_read) else {
+        return (.None, .Some(kimi_overflow_skip(path, line_no)))
+    }
+    if counted == 0 { return (.None, .None) }
+    if !line.has_time || !kimi_valid_instant(line.time) {
+        return (.None, .Some(kimi_timestamp_skip(path, line_no)))
+    }
+    let logged = if line.model.is_empty() { KIMI_DEFAULT_MODEL.clone() } else { line.model.clone() }
+    let model = if logged.starts_with("kimi-code/") { logged[10..].clone() } else { logged.clone() }
+    let logged_model = if line.model.is_empty() { "" }
+        else if line.model != model || model == KIMI_DEFAULT_MODEL { line.model.clone() }
+        else { "" }
+    (.Some(KimiUsageEntry {
+        timestamp: line.time,
+        session_id: session_id.clone(),
+        model,
+        logged_model,
+        message_id: "",
+        input_tokens: line.new_input,
+        output_tokens: line.new_output,
+        cache_creation_tokens: line.new_cache_creation,
+        cache_read_tokens: line.new_cache_read,
+        report_remainder: 0
+    }), .None)
+}
+
+priv fn kimi_saturating_total(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    std.u64.saturating_add(
+        std.u64.saturating_add(a, b),
+        std.u64.saturating_add(c, d)
+    )
+}
+
+priv fn kimi_checked_total(a: u64, b: u64, c: u64, d: u64) -> Option<u64> {
+    let .Ok(ab) = try std.u64.checked_add(a, b) else { return .None }
+    let .Ok(cd) = try std.u64.checked_add(c, d) else { return .None }
+    let .Ok(total) = try std.u64.checked_add(ab, cd) else { return .None }
+    .Some(total)
+}
+
+priv fn kimi_valid_instant(ms: i64) -> bool {
+    ms >= KIMI_MIN_INSTANT_MS && ms <= KIMI_MAX_INSTANT_MS
+}
+
+priv fn kimi_timestamp_seconds(seconds: f64) -> Option<i64> {
+    if !std.f64.is_finite(seconds) { return .None }
+    let millis = std.f64.trunc(seconds * 1000.0)
+    if millis < -9223372036854775808.0 || millis >= 9223372036854775808.0 { return .None }
+    let value = millis.to_i64()
+    if !kimi_valid_instant(value) { return .None }
+    .Some(value)
+}
+
+priv fn kimi_entry_from_status_update(line: KimiLine, session_id: str, config_model: str, path: str, line_no: u64) -> (Option<KimiUsageEntry>, Option<Skip>) {
+    if !line.has_message || line.message_type != "StatusUpdate" { return (.None, .None) }
+    if !line.has_payload || !line.has_token_usage { return (.None, .None) }
+    let used = kimi_saturating_total(line.old_input, line.old_output, line.old_cache_creation, line.old_cache_read)
+    let remainder = std.u64.saturating_sub(line.old_total, used)
+    let .Some(counted) = kimi_checked_total(line.old_input, line.old_output, line.old_cache_creation, line.old_cache_read) else {
+        return (.None, .Some(kimi_overflow_skip(path, line_no)))
+    }
+    let .Ok(counted_total) = try std.u64.checked_add(counted, remainder) else {
+        return (.None, .Some(kimi_overflow_skip(path, line_no)))
+    }
+    if counted_total == 0 { return (.None, .None) }
+    if !line.has_timestamp { return (.None, .Some(kimi_timestamp_skip(path, line_no))) }
+    let .Some(timestamp) = kimi_timestamp_seconds(line.timestamp) else {
+        return (.None, .Some(kimi_timestamp_skip(path, line_no)))
+    }
+    (.Some(KimiUsageEntry {
+        timestamp,
+        session_id: session_id.clone(),
+        model: config_model.clone(),
+        logged_model: "",
+        message_id: line.message_id.clone(),
+        input_tokens: line.old_input,
+        output_tokens: line.old_output,
+        cache_creation_tokens: line.old_cache_creation,
+        cache_read_tokens: line.old_cache_read,
+        report_remainder: remainder
+    }), .None)
+}
+
+priv fn kimi_wire_entry(line: KimiLine, session_id: str, legacy_model: str, path: str, line_no: u64) -> (Option<KimiUsageEntry>, Option<Skip>) {
+    if line.kind == "usage.record" { return kimi_entry_from_usage_record(line, session_id, path, line_no) }
+    if line.kind == "metadata" { return (.None, .None) }
+    kimi_entry_from_status_update(line, session_id, legacy_model, path, line_no)
+}
+
+priv fn kimi_io_kind(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "NotFound"
+        .Denied => "PermissionDenied"
+        .Exists => "AlreadyExists"
+        .NotDir => "NotADirectory"
+        .IsDir => "IsADirectory"
+        .Invalid => "InvalidData"
+        .NotEmpty => "DirectoryNotEmpty"
+        .TimedOut => "TimedOut"
+        .BrokenPipe => "BrokenPipe"
+        .UnexpectedEof => "UnexpectedEof"
+        .WouldBlock => "WouldBlock"
+        _ => "Other"
+    }
+}
+
+priv fn kimi_record_read_error(path: str, error: std.sys.IoError) needs { std.sys.Fs, Diagnostics } {
+    let stat_result = try std.sys.Fs.stat(path)
+    match stat_result {
+        .Ok(st) => {
+            if st.kind == .File && st.len == 0 {
+                Diagnostics.note(.Kimi, path, "kimi: $path: empty, read as not yet written")
+            } else {
+                Diagnostics.record(Skip { agent: .Kimi, path: path.clone(), kind: .Unreadable, detail: "I/O error (${kimi_io_kind(error.kind)})" })
+            }
+        }
+        .Err(stat_error) => {
+            if stat_error.kind == .NotFound {
+                Diagnostics.note(.Kimi, path, "kimi: $path: removed after discovery, read as absent")
+            } else {
+                Diagnostics.record(Skip { agent: .Kimi, path: path.clone(), kind: .Unreadable, detail: "I/O error (${kimi_io_kind(error.kind)})" })
+            }
+        }
+    }
+}
+
+priv fn kimi_read_pass(file: KimiWire) -> (Vec<KimiUsageEntry>, Vec<Skip>) needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let entries: Vec<KimiUsageEntry> = []
+    let pending: Vec<Skip> = []
+    let session = file.session_id.clone()
+    let legacy_model = file.legacy_model.clone()
+    let path = file.path.clone()
+    let index: u64 = 0
+    let last_eof_index: Option<u64> = .None
+    let last_eof_column: u64 = 0
+    let ending = read_line_stream(path) { line =>
+        index += 1
+        last_eof_index = .None
+        if !has(line, "\"token_usage\"") && !has(line, "\"usage.record\"") && !has(line, "\\u") { return }
+        let (maybe_line, reject) = kimi_parse_line(line)
+        if reject is .Some(failure) {
+            pending.push(Skip { agent: .Kimi, path: path.clone(), line: index, kind: failure.kind, detail: failure.detail })
+            if failure.eof {
+                last_eof_index = .Some(pending.len() - 1)
+                last_eof_column = failure.column
+            }
+            return
+        }
+        let .Some(parsed) = maybe_line else { return }
+        let (entry, skip) = kimi_wire_entry(parsed, session, legacy_model, path, index)
+        if skip is .Some(value) { pending.push(value) }
+        if entry is .Some(value) { entries.push(value) }
+    }?
+    if last_eof_index is .Some(slot) { finish_pending(mut pending, slot, last_eof_column, ending) }
+    (entries, pending)
+}
+
+priv fn kimi_read_file(file: KimiWire) -> Vec<KimiUsageEntry> needs { std.sys.Fs, Diagnostics } {
+    let path = file.path.clone()
+    let result = try kimi_read_pass(file)
+    match result {
+        .Ok(value) => {
+            let (entries, pending) = value
+            for skip in pending { Diagnostics.record(skip) }
+            entries
+        }
+        .Err(error) => {
+            kimi_record_read_error(path, error)
+            []
+        }
+    }
+}
+
+priv fn kimi_entry_key(entry: KimiUsageEntry) -> KimiKey {
+    let output_tokens = if entry.output_tokens == 0 { entry.report_remainder } else { entry.output_tokens }
+    let remainder = if entry.output_tokens == 0 { 0 } else { entry.report_remainder }
+    KimiKey {
+        session_id: entry.session_id.clone(),
+        message_id: entry.message_id.clone(),
+        timestamp: entry.timestamp,
+        model: entry.model.clone(),
+        input_tokens: entry.input_tokens,
+        output_tokens,
+        cache_creation_tokens: entry.cache_creation_tokens,
+        cache_read_tokens: entry.cache_read_tokens,
+        remainder
+    }
+}
+
+priv fn kimi_dedupe(move entries: Vec<KimiUsageEntry>) -> Vec<KimiUsageEntry> {
+    let unique: Map<KimiKey, KimiUsageEntry> = Map.new()
+    for entry in move entries {
+        let key = kimi_entry_key(entry)
+        if unique.get_view(key) is .Some(previous) {
+            if entry.output_tokens > previous.output_tokens {
+                unique.insert(key, entry)
+            }
+        } else {
+            unique.insert(key, entry)
+        }
+    }
+    let kept: Vec<KimiUsageEntry> = []
+    for (_, entry) in move unique.into_entries() {
+        kept.push(entry)
+    }
+    kept
+}
+
+priv fn kimi_join_lines(rows: [str]) -> str {
+    let values: Vec<str> = []
+    for row in rows { values.push(row.clone()) }
+    std.text.join(values, "\n")
+}
+
+priv fn kimi_pricing_model(entry: KimiUsageEntry) -> str {
+    if entry.model == KIMI_DEFAULT_MODEL {
+        if entry.timestamp < KIMI_K2_6_FROM_MS { return "moonshot/kimi-k2.5" }
+        return "moonshot/kimi-k2.6"
+    }
+    entry.logged_model.clone()
+}
+
+priv fn kimi_to_usage(entry: KimiUsageEntry) -> Usage {
+    let pricing_model = kimi_pricing_model(entry)
+    let tokens = Tokens {
+        input: entry.input_tokens,
+        output: entry.output_tokens,
+        read: entry.cache_read_tokens,
+        write: entry.cache_creation_tokens,
+        additional: entry.report_remainder
+    }
+    Usage {
+        when_ms: entry.timestamp,
+        model: entry.model.clone(),
+        tokens,
+        pricing_model
+    }
+}
+
+priv fn kimi_group(move entries: Vec<KimiUsageEntry>) -> Vec<Session> {
+    entries.sort_by { a, b => std.Ord.cmp(a.timestamp, b.timestamp) }
+    let sessions: Vec<Session> = []
+    let index: Map<str, u64> = Map.new()
+    let ordinal: u64 = 0
+    for entry in move entries {
+        let id = entry.session_id.clone()
+        let usage = kimi_to_usage(entry)
+        ordinal += 1
+        usage.ordinal = ordinal
+        if index.lookup_str(id) is .Some(position) {
+            sessions[position].entries.push(usage)
+        } else {
+            let position = sessions.len()
+            index.insert(id.clone(), position)
+            let list: Vec<Usage> = []
+            list.push(usage)
+            sessions.push(Session { id, agent: .Kimi, entries: list })
+        }
+    }
+    sessions
+}
+
+priv fn load_kimi(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    let files = kimi_discover(root)?
+    if files.is_empty() { return [] }
+    let batches = std.tasks.par_map_dynamic(files.view_of(), 1) { file => kimi_read_file(file) }
+    let entries: Vec<KimiUsageEntry> = []
+    for batch in move batches { entries.append_move(batch) }
+    let deduped = kimi_dedupe(move entries)
+    kimi_group(move deduped)
+}
+
+test "Kimi discovers both wire layouts and derives session files and config roots" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/sessions/group/session-a")?
+        std.sys.Fs.make_dir_all("/store/sessions/ws/session-b/agents/agent-1")?
+        std.sys.Fs.make_dir_all("/store/sessions/odd/x/y/z")?
+        std.sys.Fs.make_dir_all("/store/sessions/a/b/c")?
+        std.sys.Fs.make_dir_all("/store/sessions/group/session-a/agents")?
+        std.sys.write_text("/store/config.json", r#"{"model":"cfg-model"}"#)?
+        std.sys.write_text("/store/sessions/odd/config.json", r#"{"model":"odd-model"}"#)?
+        std.sys.write_text("/store/sessions/group/session-a/wire.jsonl", r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":10,"output":2,"input_cache_read":5,"input_cache_creation":1,"total":20},"message_id":"m1"}}}"#)?
+        std.sys.write_text("/store/sessions/ws/session-b/agents/agent-1/wire.jsonl", r#"{"type":"usage.record","model":"kimi-code/kimi-for-coding","usage":{"inputOther":100,"output":50,"inputCacheRead":10,"inputCacheCreation":20},"usageScope":"turn","time":1770983427123}"#)?
+        std.sys.write_text("/store/sessions/group/session-a/other.jsonl", r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":999,"output":999}}}}"#)?
+        std.sys.write_text("/store/sessions/group/wire.jsonl", r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":999,"output":999}}}}"#)?
+        std.sys.write_text("/store/sessions/a/b/c/wire.jsonl", r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":999,"output":999}}}}"#)?
+        std.sys.write_text("/store/sessions/odd/x/y/z/wire.jsonl", r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":7,"output":3}}}}"#)?
+        let sessions = load_kimi("/store")?
+        assert sessions.len() == 3
+        let a = sessions[0]
+        assert a.id == "session-a"
+        assert a.agent == .Kimi
+        assert a.entries.len() == 1
+        assert a.entries[0].model == "cfg-model"
+        assert a.entries[0].tokens.input == 10
+        assert a.entries[0].tokens.output == 2
+        assert a.entries[0].tokens.read == 5
+        assert a.entries[0].tokens.write == 1
+        assert a.entries[0].tokens.additional == 2
+        assert a.entries[0].tokens.total() == 20
+        let z = sessions[1]
+        assert z.id == "z"
+        assert z.entries[0].model == "odd-model"
+        assert z.entries[0].tokens.input == 7
+        let b = sessions[2]
+        assert b.id == "session-b"
+        assert b.entries[0].when_ms == 1770983427123
+        assert b.entries[0].model == "kimi-for-coding"
+        assert b.entries[0].pricing_model == "moonshot/kimi-k2.5"
+        assert b.entries[0].tokens.input == 100
+        assert b.entries[0].tokens.output == 50
+    }
+}
+
+test "Kimi filters turn scopes, malformed lines, zero records and overflow without losing later usage" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/sessions/g/s")?
+        let path = "/store/sessions/g/s/wire.jsonl"
+        let data = [
+            r#"{"type":"metadata","message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":9999,"output":9999}}},"timestamp":1770983427}"#,
+            r#"{"timestamp":1770983427.5,"message":{"type":"TurnBegin","payload":{"token_usage":{"input_other":9999,"output":9999}}}}"#,
+            r#"{"type":"usage.record","model":"m","usage":{"inputOther":500,"output":50},"usageScope":"session","time":1770983427000}"#,
+            r#"{"type":"usage.record","model":"m","usage":{"inputOther":500,"output":50},"usageScope":"Turn","time":1770983427000}"#,
+            r#"{"type":"usage.record","model":"m","usage":{"inputOther":18446744073709551615,"output":1},"usageScope":"turn","time":1770983427000}"#,
+            r#"{"type":"usage.record","model":"m","usage":{"inputOther":0,"output":0},"usageScope":"turn","time":1770983427000}"#,
+            r#"{"type":"usage.record","model":"m","usage":{"inputOther":10,"output":2},"usageScope":"turn"}"#,
+            r#"{"type":"usage.record","model":"m","usage":"SECRET","usageScope":"turn","time":1770983427000}"#,
+            r#"{"type":"usage.record","model":"m","usage":{"inputOther":10,"output":2},"usageScope":"turn","time":1770983427000}"#,
+            r#"{"timestamp":"2025-12-31T10:00:00Z","message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":80,"output":20}}}}"#,
+            r#"{"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":60,"output":40}}}}"#,
+            r#"not json but mentions \"token_usage\""#,
+            r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":"9999","output":7.5,"input_cache_read":-5},"message_id":"m2"}}}"#,
+            r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":"9999","output":30},"message_id":"m3"}}}"#,
+            r#"{"timestamp":1770983428,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":0,"output":0,"input_cache_read":0,"input_cache_creation":0}}}} "#
+        ]
+        let text = kimi_join_lines(data)
+        std.sys.write_text(path, text)?
+        let sessions = load_kimi("/store")?
+        assert sessions.len() == 1
+        let entries = sessions[0].entries
+        assert entries.len() == 2
+        assert entries[0].when_ms == 1770983427000
+        assert entries[0].tokens.input == 10
+        assert entries[0].tokens.output == 2
+        assert entries[1].when_ms == 1770983427000
+        assert entries[1].tokens.input == 0
+        assert entries[1].tokens.output == 30
+    }
+}
+
+test "Kimi prefers the complete duplicate copy and matches partial total-only replays in either order" {
+    for reverse in [false, true] {
+        provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+            std.sys.Fs.make_dir_all("/store/sessions/g/s")?
+            let partial = r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"message_id":"duplicate","token_usage":{"input_other":100,"total":150}}}}"#
+            let recorded = r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"message_id":"duplicate","token_usage":{"input_other":100,"output":50,"total":150}}}}"#
+            let rows = if reverse { [partial, recorded] } else { [recorded, partial] }
+            std.sys.write_text("/store/sessions/g/s/wire.jsonl", kimi_join_lines(rows))?
+            let sessions = load_kimi("/store")?
+            assert sessions.len() == 1
+            assert sessions[0].entries.len() == 1
+            assert sessions[0].entries[0].tokens.input == 100
+            assert sessions[0].entries[0].tokens.output == 50
+            assert sessions[0].entries[0].tokens.additional == 0
+        }
+    }
+}
+
+test "Kimi keeps distinct message ids and merges entries from files sharing a session id" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/sessions/g1/s")?
+        std.sys.Fs.make_dir_all("/store/sessions/g2/s")?
+        let a = r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"message_id":"a","token_usage":{"input_other":100,"output":20}}}}"#
+        let b = r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"message_id":"b","token_usage":{"input_other":100,"output":20}}}}"#
+        let c = r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"message_id":"a","token_usage":{"input_other":100,"output":20}}}}"#
+        std.sys.write_text("/store/sessions/g1/s/wire.jsonl", "$a\n$b")?
+        std.sys.write_text("/store/sessions/g2/s/wire.jsonl", "$a\n$c")?
+        let sessions = load_kimi("/store")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "s"
+        assert sessions[0].entries.len() == 2
+    }
+}
+
+test "Kimi parses modern records, model prefixes and the K2.6 pricing cutoff" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/sessions/ws/s/agents/main")?
+        let path = "/store/sessions/ws/s/agents/main/wire.jsonl"
+        std.sys.write_text(path, kimi_join_lines([
+            r#"{"type":"usage.record","model":"kimi-code/kimi-for-coding","usage":{"inputOther":100,"output":10},"usageScope":"turn","time":1776698890071}"#,
+            r#"{"type":"usage.record","model":"kimi-code/kimi-for-coding","usage":{"inputOther":100,"output":10},"usageScope":"turn","time":1776698890072}"#,
+            r#"{"type":"usage.record","model":"kimi-code/test-model","usage":{"inputOther":100,"output":10},"usageScope":"turn","time":1770983427000}"#,
+            r#"{"type":"usage.record","usage":{"inputOther":200,"output":45,"inputCacheRead":20,"inputCacheCreation":5},"usageScope":"turn","time":1770983427000}"#,
+            r#"{"type":"usage.record","model":"kimi-k2","usage":{"inputOther":50,"output":5,"inputCacheRead":7,"inputCacheCreation":3},"usageScope":"turn","time":1770983428000}"#
+        ]))?
+        let sessions = load_kimi("/store")?
+        assert sessions.len() == 1
+        let entries = sessions[0].entries
+        assert entries.len() == 5
+        let found_before = false
+        let found_at = false
+        let found_test = false
+        let found_default = false
+        let found_k2 = false
+        for i in 0..entries.len() {
+            let e = entries[i]
+            if e.when_ms == 1776698890071 {
+                found_before = true
+                assert e.model == "kimi-for-coding"
+                assert e.pricing_model == "moonshot/kimi-k2.5"
+            } else if e.when_ms == 1776698890072 {
+                found_at = true
+                assert e.model == "kimi-for-coding"
+                assert e.pricing_model == "moonshot/kimi-k2.6"
+            } else if e.model == "test-model" {
+                found_test = true
+                assert e.pricing_model == "kimi-code/test-model"
+            } else if e.model == "kimi-for-coding" {
+                found_default = true
+                if e.tokens.input == 200 {
+                    assert e.pricing_model == "moonshot/kimi-k2.5"
+                    assert e.tokens.output == 45
+                    assert e.tokens.read == 20
+                    assert e.tokens.write == 5
+                }
+            } else if e.model == "kimi-k2" {
+                found_k2 = true
+                assert e.pricing_model == ""
+            }
+        }
+        assert found_before && found_at && found_test && found_default && found_k2
+    }
+}
+
+test "Kimi keeps invalid configs on the default model and diagnoses missing timestamps" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/sessions/g/s")?
+        let data = std.bytes.of_str("{\"model\":\"configured\",\"ignored\":\"")
+        data.push_byte(255)
+        data.push_byte(34)
+        data.push_byte(125)
+        std.sys.Fs.write("/store/config.json", data)?
+        std.sys.write_text("/store/sessions/g/s/wire.jsonl", kimi_join_lines([
+            r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":10,"output":2}}}}"#,
+            r#"{"type":"usage.record","usage":{"inputOther":10,"output":2},"usageScope":"turn"}"#,
+            r#"{"timestamp":1e400,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":9,"output":9}}}}"#
+        ]))?
+        let sessions = load_kimi("/store")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].model == "kimi-for-coding"
+        assert sessions[0].entries[0].tokens.input == 10
+    }
+}
+
+test "Kimi diagnoses malformed records, overflow and missing times while keeping later usage" {
+    provide { Diagnostics.Collect, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/store/sessions/g/s")?
+        let lines = [
+            r#"{"type":"usage.record","model":"kimi-for-coding","usage":"SECRET_CANARY","usageScope":"turn","time":1770983427000}"#,
+            r#"{"type":"usage.record","model":"kimi-for-coding","usage":{"inputOther":18446744073709551615,"output":1},"usageScope":"turn","time":1770983427000}"#,
+            r#"{"type":"usage.record","model":"kimi-for-coding","usage":{"inputOther":10,"output":2},"usageScope":"turn"}"#,
+            r#"{"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":10,"output":2}}}}"#,
+            r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":18446744073709551615,"output":1}}}}"#,
+            r#"{"timestamp":"yesterday","message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":10,"output":2}}}}"#,
+            r#"{"timestamp":1e400,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":9,"output":9}}}}"#,
+            r#"not json but mentions "token_usage""#,
+            r#"{"type":"usage.record","model":"kimi-for-coding","usage":"not-an-object","usageScope":"session","token_usage":"marker"}"#,
+            r#"{"type":"usage.record","model":"kimi-for-coding","usage":{"inputOther":100,"output":20},"usageScope":"turn","time":1770983427000}"#
+        ]
+        std.sys.write_text("/store/sessions/g/s/wire.jsonl", kimi_join_lines(lines))?
+        let sessions = load_kimi("/store")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 100
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 2
+        assert warnings[0] == "WARN  kimi: skipped 3 records in 1 input (invalid timestamp)"
+        assert warnings[1] == "WARN  kimi: skipped 5 records in 1 input (invalid data)"
+        let debug = Diagnostics.lines(false, true)
+        let text = std.text.join(debug, "\n")
+        assert !text.contains("SECRET_CANARY")
+        assert text.contains("kimi: invalid timestamp: /store/sessions/g/s/wire.jsonl:3:")
+        assert text.contains("kimi: invalid data: /store/sessions/g/s/wire.jsonl:1:")
+        assert text.contains("kimi: invalid data: /store/sessions/g/s/wire.jsonl:2:")
+        assert text.contains("kimi: invalid data: /store/sessions/g/s/wire.jsonl:5:")
+        assert text.contains("kimi: invalid data: /store/sessions/g/s/wire.jsonl:7:")
+        assert text.contains("kimi: invalid data: /store/sessions/g/s/wire.jsonl:8:")
+        assert text.contains("kimi: undecoded usage: /store/sessions/g/s/wire.jsonl:9:")
+    }
+}
+
+test "Kimi diagnoses a truncated final line and an unreadable sessions path" {
+    provide { Diagnostics.Collect, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/store/sessions/g/s")?
+        std.sys.write_text("/store/sessions/g/s/wire.jsonl", r#"{"type":"usage.record","model":"kimi-for-coding","usage":{"inputOther":9,"output":1},"usageScope":"turn","time":1770983427000"#)?
+        let sessions = load_kimi("/store")?
+        assert sessions.len() == 0
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings == ["WARN  kimi: skipped 1 record in 1 input (invalid data)"]
+        let debug = Diagnostics.lines(false, true)
+        assert debug.len() == 1
+        assert debug[0].contains("last line is truncated at column ")
+    }
+    provide { Diagnostics.Collect, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/store")?
+        std.sys.write_text("/store/sessions", "not a directory")?
+        let sessions = load_kimi("/store")?
+        assert sessions.len() == 0
+        assert Diagnostics.lines(true, false) == ["WARN  kimi: skipped 1 input (unreadable)"]
+    }
+}
+
+test "Kimi reports a vanished input as a debug note without warning" {
+    provide { Diagnostics.Collect, std.sys.MemFs } {
+        let entries = kimi_read_file(KimiWire { path: "/store/sessions/g/gone/wire.jsonl", session_id: "g", config_root: "/store", legacy_model: "kimi-for-coding" })
+        assert entries.is_empty()
+        assert Diagnostics.lines(true, false).is_empty()
+        let debug = Diagnostics.lines(false, true)
+        assert debug.len() == 1
+        assert debug[0] == "kimi: /store/sessions/g/gone/wire.jsonl: removed after discovery, read as absent"
+    }
+}

@@ -12,7 +12,9 @@ const github_action_sha_pin = r#'^(?:-\s+)?uses:\s+(["']?)[A-Za-z0-9][A-Za-z0-9-
 const renovate_version = '^# v?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][0-9A-Za-z.-]+)?$'
 const work_marker = '\b(?:TODO|FIXME|HACK|XXX)\b'
 const nu_def = '^\s*(?:export\s+)?def(?:\s+--[\w-]+)*\s+'
-const fixture_path = '(?:^|/)(?:fixtures|snapshots)/|\.(?:snap|snap\.new|golden)$'
+const fixture_path = '(?:^|/)(?:fixtures|snapshots)/|\.(?:snap|snap\.new|golden)$|^blood/(?:prices|controls)/'
+const generated_path = '^blood/[^/]*_data\.blood$'
+const test_path = '^(?:tests/|blood/[^/]*_tests?\.blood$)'
 const generated_header = '(?i)^\s*(?://|/\*+|\*|#|;+)\s*(?:@generated\b|(?:auto[- ]?)?generated (?:by|from|automatically)\b|do not edit\b)'
 const license_header = '(?i)^(?://+|/\*+|#+|;+)[\s*]*(?:SPDX-License-Identifier:|Copyright\b|Licensed under\b)'
 const format_words = '(?i)\b(?:log|rollout|session|record|event)(?: file)? (?:format|schema)\b'
@@ -35,7 +37,8 @@ const script_extensions = [
 def language [file: string]: nothing -> string {
     let parts = $file | path parse
     match $parts.extension {
-        'rs' => 'rust'
+        'blood' => 'blood'
+        'py' => 'python'
         'nix' => 'nix'
         'nu' => 'nu'
         'toml' => 'toml'
@@ -57,34 +60,6 @@ def language [file: string]: nothing -> string {
 
 def valid-date [value: string]: nothing -> bool {
     try { ($value | into datetime --format '%Y-%m-%d') != null } catch { false }
-}
-
-def rust-target [file: string]: nothing -> string {
-    let parts = $file | path split
-    let default_root = '^(?:src/main\.rs|src/bin/(?:[^/]+\.rs|[^/]+/main\.rs)|(?:tests|examples|benches)/(?:[^/]+\.rs|[^/]+/main\.rs)|build\.rs)$'
-    for count in ((($parts | length) - 1)..0) {
-        let root = if $count == 0 {
-            '.'
-        } else {
-            $parts | take $count | path join
-        }
-        let manifest = $root | path join Cargo.toml
-        if not ($manifest | path exists) { continue }
-        let cargo = open $manifest
-        let relative = $file | path relative-to $root
-        let targets = ['bin' 'test' 'example' 'bench'] | each {|kind|
-            $cargo | get -o $kind | default [] | get -o path | default []
-        } | flatten
-        if $relative == ($cargo | get -o lib.path | default 'src/lib.rs') {
-            return 'library-root'
-        }
-        if $relative in $targets or $relative =~ $default_root { return 'root' }
-        if (($root | path join ($cargo | get -o lib.path | default 'src/lib.rs')) | path exists) and ($relative =~ '^src/(?!bin/)') {
-            return 'library-module'
-        }
-        return ''
-    }
-    ''
 }
 
 def syntax [files: list<string>]: nothing -> list<record> {
@@ -190,6 +165,7 @@ def directive [text: string, language: string]: nothing -> bool {
                 or ($text =~ '(?s)^/\*\*\s*\*?\s*@(?:type|typedef|param|returns|template|import|satisfies)\s' and
                     ($text | lines | all {|line| $line =~ '^\s*(?:/\*\*\s*|\*\s*)?(?:@(?:type|typedef|param|returns|template|import|satisfies)\s|\*/\s*$|$)' })))
         }
+        'python' => ($text =~ '^#\s*(?:noqa\b|type:\s*ignore\b|fmt:\s*(?:off|on)\b)')
         _ => false
     }
 }
@@ -206,7 +182,15 @@ def violations [
     lines: list<string>
     raw: list<record>
 ]: nothing -> list<record> {
-    let comments = if $lang in ['nu' 'toml' 'just' 'clojure' 'config'] {
+    let comments = if $lang in [
+        'nu'
+        'toml'
+        'just'
+        'clojure'
+        'config'
+        'blood'
+        'python'
+    ] {
         lexical-comments $lines $lang | insert language $lang
     } else {
         let embedded = $raw | where {|item| $item.ruleId | str ends-with '-script' } | each {|item|
@@ -223,10 +207,6 @@ def violations [
         _ => []
     }
     let licenses = header-lines $lines $comments
-    let target = if $lang == 'rust' and ($raw | any {|item| $item.ruleId =~ '^rust-(?:inner|public)-doc$' }) {
-        rust-target $file
-    } else { '' }
-    let rust_locations = $raw | where {|item| not ($item.ruleId | str ends-with '-comment') }
     $comments | each {|comment|
         let text = $comment.text | str trim --right
         let line = $comment.line
@@ -240,28 +220,18 @@ def violations [
             and $lines.0 =~ $nix_interpreter and $text =~ $nix_shebang_block) {
             return []
         }
-        let doc = $rust_locations | where {|item| $item.range.start.line == $line }
         let rules = [
             (if $before != '' { 'trailing-comment' })
             (if $text =~ $work_marker { 'work-marker' })
             (if $lang == 'script' and $text =~ '^(?://|/\*)\s*@ts-expect-error\b' {
                 if not (dated-directive $text) { 'dated-directive' }
-            } else if $lang == 'rust' and $text =~ '^// SAFETY:' {
-                if $text !~ '^// SAFETY: \S' or not ($rust_locations | any {|item|
-                    $item.ruleId == 'rust-unsafe' and $item.range.start.line == ($line + 1)
-                }) { 'safety-placement' }
-            } else if $lang == 'rust' and $text =~ '^///(?:[^/]|$)|^//!|^#!?\[\s*doc\s*=' {
-                let kinds = $doc | get ruleId
-                if not ('rust-schema-doc' in $kinds
-                    or ('rust-public-doc' in $kinds and $target in ['library-module' 'library-root'])
-                    or ('rust-inner-doc' in $kinds and $target in ['root' 'library-root'])) { 'rust-doc-scope' }
             } else if $lang == 'just' and $line in $helpers {
                 null
             } else {
                 let parsed = $text | str replace --regex $marker '' | parse --regex $note | first
                 if $parsed == null or not (valid-date $parsed.date) or $parsed.body !~ '\S\. \S.*\.$' {
                     'note-format'
-                } else if ($parsed.cli | is-empty) and $parsed.body =~ $format_words and ($file =~ '(?:^|/)rust/adapters/' or $parsed.body =~ $agent_words) {
+                } else if ($parsed.cli | is-empty) and $parsed.body =~ $format_words and ($file =~ '^blood/' or $parsed.body =~ $agent_words) {
                     'agent-cli-version'
                 }
             })
@@ -273,10 +243,11 @@ def violations [
 export def scan-comments [files: list<string>, --include-fixtures]: nothing -> list<record> {
     let sources = $files | where {|file|
         (($file | path type) == 'file' and ($include_fixtures or $file !~ $fixture_path)
+            and $file !~ $generated_path and $file !~ $test_path
             and $file != 'pnpm-lock.yaml')
     } | each {|file| {file: $file, language: (language $file)} } | where language != ''
     let structural = $sources | where {|source|
-        $source.language not-in ['nu' 'toml' 'just' 'clojure' 'config']
+        $source.language not-in ['nu' 'toml' 'just' 'clojure' 'config' 'blood' 'python']
     } | get file | chunks 128 | each {|batch| syntax $batch } | flatten | group-by file
     $sources | each {|source|
         violations $source.file $source.language (open --raw $source.file | lines) ($structural | get -o $source.file | default [])

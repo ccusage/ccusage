@@ -1,0 +1,55 @@
+namespace ccusage
+
+priv fn is_charge(key: str) -> bool {
+    key == "totalCost" || key == "costUSD" || key == "cost" || key == "storedCost"
+}
+
+priv fn write_ordered(mut w: std.json.Writer, node: std.json.DocNode, no_cost: bool, keep_order: bool)
+    fails { std.json.Bad, std.Malformed } {
+    if node.is_object() {
+        let fields = node.fields()
+        let properties: Vec<str> = []
+        while fields.next(node) is .Some(item) {
+            let name = item.key_str()
+            if no_cost && is_charge(name) { continue }
+            properties.push(name)
+        }
+        if !keep_order {
+            properties.sort()
+        }
+        w.begin_object()
+        for property in properties {
+            if node.get(property) is .Some(item) {
+                w.key(property)
+                write_ordered(mut w, item, no_cost, false)?
+            }
+        }
+        w.end_object()
+    } else if node.is_array() {
+        let elements = node.elems()
+        w.begin_array()
+        while elements.next(node) is .Some(item) {
+            write_ordered(mut w, item, no_cost, false)?
+        }
+        w.end_array()
+    } else {
+        w.raw(std.text.from_utf8_slice(node.raw_bytes())?)?
+    }
+}
+
+priv fn formatted_json(raw: [u8], no_cost: bool, sections: bool, pretty: bool) -> str
+    fails { std.json.Bad, std.Malformed } {
+    let doc = std.json.Doc.parse_bytes(raw)?
+    let w = std.json.Writer.with_capacity(raw.len())
+    write_ordered(mut w, doc.root(), no_cost, sections)?
+    let result = if pretty { std.json.format_pretty(w.finish())? } else { w.finish() }
+    result.push("\n")
+    result
+}
+
+test "cost suppression is recursive and section order is preserved independently of field order" {
+    let raw = r#"{"weekly":[{"totalCost":3,"z":2,"costUSD":5,"a":"cost","data":{"storedCost":50,"cost":8,"ok":true}}],"monthly":[]}"#
+    let result = formatted_json(raw, true, true, false)?
+    assert result == "{\"weekly\":[{\"a\":\"cost\",\"data\":{\"ok\":true},\"z\":2}],\"monthly\":[]}\n"
+    assert formatted_json("{\"z\":5,\"a\":1.0}", false, false, true)? == "{\n  \"a\": 1.0,\n  \"z\": 5\n}\n"
+}

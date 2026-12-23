@@ -1,0 +1,1129 @@
+namespace ccusage
+
+priv struct ConfigInvalid {
+    message: str
+}
+
+priv struct ConfigParse {
+    layers: Vec<ConfigLayerEntry> = []
+    warnings: Vec<str> = []
+}
+
+priv struct ConfigLayerEntry {
+    path: str
+    layer: CfgLayer
+}
+
+priv struct CfgLayer {
+    date_error: Option<str> = .None
+    since_text: Option<str> = .None
+    since_day: Option<i64> = .None
+    until_text: Option<str> = .None
+    until_day: Option<i64> = .None
+    json: Option<bool> = .None
+    mode: Option<Mode> = .None
+    debug: Option<bool> = .None
+    debug_samples: Option<u64> = .None
+    order: Option<Order> = .None
+    breakdown: Option<bool> = .None
+    offline: Option<bool> = .None
+    no_offline: Option<bool> = .None
+    color: Option<bool> = .None
+    no_color: Option<bool> = .None
+    timezone: Option<str> = .None
+    jq: Option<str> = .None
+    compact: Option<bool> = .None
+    single_thread: Option<bool> = .None
+    no_cost: Option<bool> = .None
+    pricing_overrides: Vec<PriceOverride> = []
+    instances: Option<bool> = .None
+    project_aliases: Option<str> = .None
+    project: Option<str> = .None
+    start_of_week: Option<i64> = .None
+    active: Option<bool> = .None
+    recent: Option<bool> = .None
+    token_limit: Option<u64> = .None
+    session_length: Option<i64> = .None
+    visual_burn_rate: Option<str> = .None
+    cost_source: Option<str> = .None
+    cache: Option<bool> = .None
+    no_cache: Option<bool> = .None
+    refresh_interval: Option<u64> = .None
+    context_low: Option<u8> = .None
+    context_medium: Option<u8> = .None
+    model_labels: Option<Vec<LabelAlias>> = .None
+    speed: Option<Speed> = .None
+    pi_path: Option<str> = .None
+    pi_agent_dir: Option<str> = .None
+    open_claw_path: Option<str> = .None
+}
+
+priv struct ConfigData {
+    path: str = ""
+    layers: Vec<ConfigLayerEntry> = []
+    warnings: Vec<str> = []
+    pi_stores: Vec<NamedStore> = []
+    pi_stores_error: Option<str> = .None
+}
+
+priv struct ConfigLoadResult {
+    file: ConfigData = ConfigData {}
+    found: bool = false
+    error: Option<str> = .None
+    warnings: Vec<str> = []
+}
+
+priv struct ConfigStoreResult {
+    stores: Vec<NamedStore> = []
+    detail: Option<str> = .None
+}
+
+priv fn cfg_value_describe(v: std.json.Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool { value } => if value { "boolean `true`" } else { "boolean `false`" }
+        .Number { value } => {
+            let text = value.text
+            if text.contains(".") || text.contains("e") || text.contains("E") {
+                "floating point `$text`"
+            } else {
+                "integer `$text`"
+            }
+        }
+        .Str { value } => {
+            let out = "string \""
+            out.push(value)
+            out.push("\"")
+            out
+        }
+        .List { .. } => "sequence"
+        .Object { .. } => "map"
+    }
+}
+
+priv fn cfg_describe(v: std.json.Value) -> str {
+    cfg_value_describe(v)
+}
+
+priv fn cfg_find(text: str, needle: str) -> Option<u64> {
+    try { .Some(text.find(needle)?) } catch { std.NotFound {} => .None }
+}
+
+priv fn cfg_type_error(v: std.json.Value, path: str, expected: str) -> ConfigInvalid {
+    ConfigInvalid { message: "${path}: invalid type: ${cfg_value_describe(v)}, expected ${expected}" }
+}
+
+priv fn cfg_value_error(v: std.json.Value, path: str, expected: str) -> ConfigInvalid {
+    ConfigInvalid { message: "${path}: invalid value: ${cfg_value_describe(v)}, expected ${expected}" }
+}
+
+priv fn cfg_string(v: std.json.Value, path: str) -> str fails { ConfigInvalid } {
+    let .Some(s) = v.as_str() else { fail cfg_type_error(v, path, "a string") }
+    s.clone()
+}
+
+priv fn cfg_bool(v: std.json.Value, path: str) -> bool fails { ConfigInvalid } {
+    let .Some(b) = v.as_bool() else { fail cfg_type_error(v, path, "a boolean") }
+    b
+}
+
+priv fn cfg_parse_digits(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    let acc: u64 = 0
+    for ch in text.chars() {
+        if ch < '0' || ch > '9' { return .None }
+        let digit = (ch - '0').to_u64()
+        if acc > (std.u64.MAX - digit) / 10 { return .None }
+        acc = acc * 10 + digit
+    }
+    .Some(acc)
+}
+
+priv fn cfg_u64(v: std.json.Value, path: str, expected: str) -> u64 fails { ConfigInvalid } {
+    match v {
+        .Number { value } => {
+            let text = value.text
+            if text.contains(".") || text.contains("e") || text.contains("E") {
+                fail cfg_type_error(v, path, expected)
+            }
+            if text.starts_with("-") {
+                fail cfg_value_error(v, path, expected)
+            }
+            match cfg_parse_digits(text) {
+                .Some(n) => n
+                .None => fail cfg_value_error(v, path, expected)
+            }
+        }
+        _ => fail cfg_type_error(v, path, expected)
+    }
+}
+
+priv fn cfg_u8(v: std.json.Value, path: str) -> u8 fails { ConfigInvalid } {
+    let n = cfg_u64(v, path, "u8")?
+    if n > 255 { fail cfg_value_error(v, path, "u8") }
+    n.to_u8()
+}
+
+priv fn cfg_f64(v: std.json.Value, path: str) -> f64 fails { ConfigInvalid } {
+    match v {
+        .Number { value } => {
+            let parsed = try { std.num.parse_f64(value.text)? } catch {
+                std.Malformed { .. } => fail cfg_type_error(v, path, "f64")
+            }
+            if !std.f64.is_finite(parsed) { fail cfg_value_error(v, path, "f64") }
+            parsed
+        }
+        _ => fail cfg_type_error(v, path, "f64")
+    }
+}
+
+priv fn cfg_enum_error(v: std.json.Value, path: str, allowed: str) -> ConfigInvalid {
+    match v.as_str() {
+        .Some(s) => ConfigInvalid { message: "${path}: unknown variant `$s`, expected one of $allowed" }
+        .None => cfg_type_error(v, path, "a string")
+    }
+}
+
+priv fn cfg_mode(v: std.json.Value, path: str) -> Mode fails { ConfigInvalid } {
+    let .Some(s) = v.as_str() else { fail cfg_type_error(v, path, "a string") }
+    match s {
+        "auto" => .Auto
+        "calculate" => .Calculate
+        "display" => .Display
+        _ => fail cfg_enum_error(v, path, "`auto`, `calculate`, `display`")
+    }
+}
+
+priv fn cfg_order(v: std.json.Value, path: str) -> Order fails { ConfigInvalid } {
+    let .Some(s) = v.as_str() else { fail cfg_type_error(v, path, "a string") }
+    match s {
+        "desc" => .Desc
+        "asc" => .Asc
+        _ => fail ConfigInvalid { message: "${path}: unknown variant `$s`, expected `desc` or `asc`" }
+    }
+}
+
+priv fn cfg_week_day(v: std.json.Value, path: str) -> i64 fails { ConfigInvalid } {
+    let .Some(s) = v.as_str() else { fail cfg_type_error(v, path, "a string") }
+    match s {
+        "sunday" => 0
+        "monday" => 1
+        "tuesday" => 2
+        "wednesday" => 3
+        "thursday" => 4
+        "friday" => 5
+        "saturday" => 6
+        _ => fail cfg_enum_error(v, path, "`sunday`, `monday`, `tuesday`, `wednesday`, `thursday`, `friday`, `saturday`")
+    }
+}
+
+priv fn cfg_speed(v: std.json.Value, path: str) -> Speed fails { ConfigInvalid } {
+    let .Some(s) = v.as_str() else { fail cfg_type_error(v, path, "a string") }
+    match s {
+        "auto" => .Auto
+        "standard" => .Standard
+        "fast" => .Fast
+        "flex" => .Flex
+        _ => fail cfg_enum_error(v, path, "`auto`, `standard`, `fast`, `flex`")
+    }
+}
+
+priv fn cfg_burn_rate(v: std.json.Value, path: str) -> str fails { ConfigInvalid } {
+    let .Some(s) = v.as_str() else { fail cfg_type_error(v, path, "a string") }
+    match s {
+        "off" | "emoji" | "text" | "emoji-text" => s.clone()
+        _ => fail cfg_enum_error(v, path, "`off`, `emoji`, `text`, `emoji-text`")
+    }
+}
+
+priv fn cfg_cost_source(v: std.json.Value, path: str) -> str fails { ConfigInvalid } {
+    let .Some(s) = v.as_str() else { fail cfg_type_error(v, path, "a string") }
+    match s {
+        "auto" | "ccusage" | "cc" | "both" => s.clone()
+        _ => fail cfg_enum_error(v, path, "`auto`, `ccusage`, `cc`, `both`")
+    }
+}
+
+priv fn cfg_date_bound(s: str) -> Option<str> {
+    let bytes: [u8] = s
+    let dashed = s.len() == 10 && bytes[4] == '-' && bytes[7] == '-'
+    if s.len() != 8 && !dashed { return .None }
+    let raw = if dashed { s.replace("-", "") } else { s.clone() }
+    if raw.len() != 8 { return .None }
+    for ch in raw.chars() {
+        if ch < '0' || ch > '9' { return .None }
+    }
+    let text = "${raw[0..4]}-${raw[4..6]}-${raw[6..8]}"
+    let _date = try { std.time.parse_date(text)? } catch { std.Malformed { .. } => return .None }
+    .Some(raw)
+}
+
+priv fn cfg_date_ms(raw: str) -> i64 {
+    let text = "${raw[0..4]}-${raw[4..6]}-${raw[6..8]}"
+    let date = try { std.time.parse_date(text)? } catch { std.Malformed { .. } => return 0 }
+    std.time.days_from_civil(date) * 86400000
+}
+
+priv fn cfg_date(v: std.json.Value, path: str) -> str fails { ConfigInvalid } {
+    let .Some(s) = v.as_str() else { fail cfg_type_error(v, path, "a string") }
+    match cfg_date_bound(s) {
+        .Some(raw) => raw
+        .None => fail ConfigInvalid { message: "${path}: not a valid date. Expected YYYY-MM-DD or YYYYMMDD" }
+    }
+}
+
+priv fn cfg_object_keys(v: std.json.Value) -> Vec<str> {
+    let keys: Vec<str> = []
+    match v {
+        .Object { keys: raw_keys, .. } => {
+            for i in 0..raw_keys.len() {
+                let k = raw_keys.get(i)
+                let seen = false
+                for existing in keys {
+                    if existing == k { seen = true }
+                }
+                if !seen { keys.push(k.clone()) }
+            }
+        }
+        _ => ()
+    }
+    keys.sort()
+    keys
+}
+
+priv fn cfg_soft_bool(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<bool> fails { ConfigInvalid } {
+    let value = try { cfg_bool(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_string(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<str> fails { ConfigInvalid } {
+    let value = try { cfg_string(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_u64(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str, expected: str) -> Option<u64> fails { ConfigInvalid } {
+    let value = try { cfg_u64(v, path, expected)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_u8(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<u8> fails { ConfigInvalid } {
+    let value = try { cfg_u8(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_f64(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<f64> fails { ConfigInvalid } {
+    let value = try { cfg_f64(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_mode(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<Mode> fails { ConfigInvalid } {
+    let value = try { cfg_mode(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_order(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<Order> fails { ConfigInvalid } {
+    let value = try { cfg_order(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_week_day(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<i64> fails { ConfigInvalid } {
+    let value = try { cfg_week_day(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_speed(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<Speed> fails { ConfigInvalid } {
+    let value = try { cfg_speed(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_burn(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<str> fails { ConfigInvalid } {
+    let value = try { cfg_burn_rate(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_source(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<str> fails { ConfigInvalid } {
+    let value = try { cfg_cost_source(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_soft_date(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<str> fails { ConfigInvalid } {
+    let value = try { cfg_date(v, path)? } catch { ConfigInvalid { message } => {
+        if strict { fail ConfigInvalid { message } }
+        out.warnings.push("Invalid ccusage config field: ${message}")
+        return .None
+    }}
+    .Some(value)
+}
+
+priv fn cfg_is_true(v: Option<bool>) -> bool {
+    match v {
+        .Some(flag) => flag
+        .None => false
+    }
+}
+
+priv fn cfg_is_null(v: std.json.Value) -> bool {
+    v.is_null()
+}
+
+priv fn cfg_parse_override(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> PriceOverride fails { ConfigInvalid } {
+    if !v.is_object() {
+        fail ConfigInvalid { message: "${path}: invalid type: ${cfg_value_describe(v)}, expected struct PricingOverride" }
+    }
+    let result = PriceOverride { model: "" }
+    for key in cfg_object_keys(v) {
+        if !cfg_known_override_field(key) { continue }
+        let .Some(field) = v.get_view(key) else { continue }
+        let field_path = "${path}.${key}"
+        if cfg_is_null(field) { continue }
+        match key {
+            "inputCostPerToken" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.input_cost_per_token = .Some(x) }
+            }
+            "outputCostPerToken" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.output_cost_per_token = .Some(x) }
+            }
+            "cacheCreationInputTokenCost" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.cache_creation_input_token_cost = .Some(x) }
+            }
+            "cacheCreationInputTokenCostAbove1hr" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.cache_creation_input_token_cost_above_1hr = .Some(x) }
+            }
+            "cacheReadInputTokenCost" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.cache_read_input_token_cost = .Some(x) }
+            }
+            "inputCostPerTokenAbove200kTokens" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.input_cost_per_token_above_200k_tokens = .Some(x) }
+            }
+            "outputCostPerTokenAbove200kTokens" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.output_cost_per_token_above_200k_tokens = .Some(x) }
+            }
+            "cacheCreationInputTokenCostAbove200kTokens" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.cache_creation_input_token_cost_above_200k_tokens = .Some(x) }
+            }
+            "cacheReadInputTokenCostAbove200kTokens" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.cache_read_input_token_cost_above_200k_tokens = .Some(x) }
+            }
+            "maxInputTokens" => {
+                let parsed = cfg_soft_u64(mut out, strict, field, field_path, "u64")?
+                if parsed is .Some(x) { result.max_input_tokens = .Some(x) }
+            }
+            "fastMultiplier" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.fast_multiplier = .Some(x) }
+            }
+            "flexMultiplier" => {
+                let parsed = cfg_soft_f64(mut out, strict, field, field_path)?
+                if parsed is .Some(x) { result.flex_multiplier = .Some(x) }
+            }
+            _ => ()
+        }
+    }
+    result
+}
+
+priv fn cfg_known_override_field(key: str) -> bool {
+    match key {
+        "inputCostPerToken" | "outputCostPerToken" | "cacheCreationInputTokenCost"
+        | "cacheCreationInputTokenCostAbove1hr" | "cacheReadInputTokenCost"
+        | "inputCostPerTokenAbove200kTokens" | "outputCostPerTokenAbove200kTokens"
+        | "cacheCreationInputTokenCostAbove200kTokens" | "cacheReadInputTokenCostAbove200kTokens"
+        | "maxInputTokens" | "fastMultiplier" | "flexMultiplier" => true
+        _ => false
+    }
+}
+
+priv fn cfg_parse_pricing_overrides(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<Vec<PriceOverride>> fails { ConfigInvalid } {
+    if cfg_is_null(v) { return .None }
+    if !v.is_object() {
+        let err = cfg_type_error(v, path, "a map")
+        if strict { fail err }
+        out.warnings.push("Invalid ccusage config field: ${err.message}")
+        return .None
+    }
+    let result: Vec<PriceOverride> = []
+    for model in cfg_object_keys(v) {
+        let .Some(model_value) = v.get_view(model) else { continue }
+        let model_path = "${path}.${model}"
+        if !model_value.is_object() {
+            let err = ConfigInvalid { message: "${model_path}: invalid type: ${cfg_value_describe(model_value)}, expected struct PricingOverride" }
+            if strict { fail err }
+            out.warnings.push("Invalid ccusage config field: ${err.message}")
+            continue
+        }
+        if model_value.is_null() {
+            let err = ConfigInvalid { message: "${model_path}: invalid type: null, expected struct PricingOverride" }
+            if strict { fail err }
+            out.warnings.push("Invalid ccusage config field: ${err.message}")
+            continue
+        }
+        let override = cfg_parse_override(mut out, strict, model_value, model_path)?
+        override.model = model.clone()
+        result.push(override)
+    }
+    .Some(result)
+}
+
+priv fn cfg_parse_model_labels(mut out: ConfigParse, strict: bool, v: std.json.Value, path: str) -> Option<Vec<LabelAlias>> fails { ConfigInvalid } {
+    if cfg_is_null(v) { return .None }
+    if !v.is_object() {
+        let err = cfg_type_error(v, path, "a map")
+        if strict { fail err }
+        out.warnings.push("Invalid ccusage config field: ${err.message}")
+        return .None
+    }
+    let aliases: Vec<LabelAlias> = []
+    for model in cfg_object_keys(v) {
+        let .Some(value) = v.get_view(model) else { continue }
+        let alias_path = "${path}.${model}"
+        let .Some(label) = value.as_str() else {
+            let err = cfg_type_error(value, alias_path, "a string")
+            if strict { fail err }
+            out.warnings.push("Invalid ccusage config field: ${err.message}")
+            continue
+        }
+        aliases.push(LabelAlias { model: model.clone(), label: label.clone() })
+    }
+    .Some(aliases)
+}
+
+priv fn cfg_token_limit_value(v: std.json.Value, path: str) -> Option<u64> fails { ConfigInvalid } {
+    if cfg_is_null(v) { return .None }
+    match v {
+        .Str { value } => {
+            if value == "max" { return .Some(0) }
+            let text = value
+            let digits = if text.starts_with("+") { text[1..] } else { text }
+            let n = match cfg_parse_digits(digits) {
+                .Some(parsed) => parsed
+                .None => fail ConfigInvalid { message: "${path}: Expected max or a positive whole number" }
+            }
+            if n == 0 { fail ConfigInvalid { message: "${path}: Expected max or a positive whole number" } }
+            .Some(n)
+        }
+        .Number { value } => {
+            let text = value.text
+            if text.contains(".") || text.contains("e") || text.contains("E") || text.starts_with("-") {
+                fail ConfigInvalid { message: "${path}: data did not match any variant of untagged enum ConfigTokenLimit" }
+            }
+            let n = match cfg_parse_digits(text) {
+                .Some(parsed) => parsed
+                .None => fail ConfigInvalid { message: "${path}: data did not match any variant of untagged enum ConfigTokenLimit" }
+            }
+            if n == 0 { fail ConfigInvalid { message: "${path}: Expected max or a positive whole number" } }
+            .Some(n)
+        }
+        _ => fail ConfigInvalid { message: "${path}: data did not match any variant of untagged enum ConfigTokenLimit" }
+    }
+}
+
+priv fn cfg_session_length_value(v: std.json.Value, path: str) -> Option<i64> fails { ConfigInvalid } {
+    if cfg_is_null(v) { return .None }
+    let hours = cfg_f64(v, path)?
+    let bad = !std.f64.is_finite(hours) || hours <= 0.0
+    if bad { fail ConfigInvalid { message: "${path}: Session length must be a positive, representable number of hours" } }
+    let millis_f = hours * 3600.0 * 1000.0
+    if !std.f64.is_finite(millis_f) || millis_f >= 9.0e18 {
+        fail ConfigInvalid { message: "${path}: Session length must be a positive, representable number of hours" }
+    }
+    let millis = millis_f.to_i64()
+    if millis <= 0 { fail ConfigInvalid { message: "${path}: Session length must be a positive, representable number of hours" } }
+    .Some(millis)
+}
+
+priv fn cfg_warn_unknown_layer_fields(mut out: ConfigParse, value: std.json.Value, path: str) {
+    for key in cfg_object_keys(value) {
+        if key == "pricingOverrides" {
+            let .Some(overrides) = value.get_view("pricingOverrides") else { continue }
+            if overrides.is_object() {
+                for model in cfg_object_keys(overrides) {
+                    let .Some(model_value) = overrides.get_view(model) else { continue }
+                    if model_value.is_object() {
+                        for field in cfg_object_keys(model_value) {
+                            if !cfg_known_override_field(field) {
+                                out.warnings.push("Unknown ccusage config key: ${path}.pricingOverrides.${model}.${field}")
+                            }
+                        }
+                    }
+                }
+            }
+        } else if !cfg_known_layer_field(key) {
+            out.warnings.push("Unknown ccusage config key: ${path}.${key}")
+        }
+    }
+}
+
+priv fn cfg_known_layer_field(key: str) -> bool {
+    match key {
+        "since" | "until" | "json" | "mode" | "debug" | "debugSamples" | "order" | "breakdown"
+        | "offline" | "noOffline" | "color" | "noColor" | "timezone" | "jq" | "compact"
+        | "singleThread" | "noCost" | "pricingOverrides" | "instances" | "projectAliases"
+        | "project" | "startOfWeek" | "active" | "recent" | "tokenLimit" | "sessionLength"
+        | "visualBurnRate" | "costSource" | "cache" | "noCache" | "refreshInterval"
+        | "contextLowThreshold" | "contextMediumThreshold" | "modelLabelAliases" | "speed"
+        | "piPath" | "piAgentDir" | "openClawPath" | "all" => true
+        _ => false
+    }
+}
+
+priv fn cfg_parse_layer(value: std.json.Value, path: str, strict: bool, mut out: ConfigParse) -> CfgLayer fails { ConfigInvalid } {
+    if !value.is_object() {
+        if strict { fail ConfigInvalid { message: "${path}: expected an object" } }
+        out.warnings.push("Invalid ccusage config field: ${path}: expected an object")
+        return CfgLayer {}
+    }
+    let layer = CfgLayer {}
+
+    if !strict {
+        for field in ["since", "until"] {
+            if value.get_view(field) is .Some(field_value) {
+                if !field_value.is_null() {
+                    let field_path = "${path}.${field}"
+                    let parsed: Option<str> = try { .Some(cfg_date(field_value, field_path)?) } catch { ConfigInvalid { message } => {
+                        if layer.date_error is .None { layer.date_error = .Some(message.clone()) }
+                        out.warnings.push("Invalid ccusage config field: ${message}")
+                        .None
+                    }}
+                    if parsed is .Some(raw) {
+                        if field == "since" {
+                            layer.since_text = .Some(raw.clone())
+                            layer.since_day = .Some(cfg_date_ms(raw))
+                        } else {
+                            layer.until_text = .Some(raw.clone())
+                            layer.until_day = .Some(cfg_date_ms(raw))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if value.get_view("all") is .Some(all_value) {
+        if !all_value.is_null() {
+            let parsed: Option<bool> = try { .Some(cfg_bool(all_value, "${path}.all")?) } catch { ConfigInvalid { message } => {
+                if strict { fail ConfigInvalid { message } }
+                out.warnings.push("Invalid ccusage config field: ${message}")
+                .None
+            }}
+            let _ignored = parsed
+        }
+    }
+
+    if strict {
+        if value.get_view("since") is .Some(field_value) {
+            if !field_value.is_null() {
+                let raw = cfg_date(field_value, "${path}.since")?
+                layer.since_text = .Some(raw.clone())
+                layer.since_day = .Some(cfg_date_ms(raw))
+            }
+        }
+        if value.get_view("until") is .Some(field_value) {
+            if !field_value.is_null() {
+                let raw = cfg_date(field_value, "${path}.until")?
+                layer.until_text = .Some(raw.clone())
+                layer.until_day = .Some(cfg_date_ms(raw))
+            }
+        }
+    }
+
+    if value.get_view("json") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.json")?
+        if parsed is .Some(v) { layer.json = .Some(v) }
+    }
+    if value.get_view("mode") is .Some(field) {
+        let parsed = cfg_soft_mode(mut out, strict, field, "${path}.mode")?
+        if parsed is .Some(v) { layer.mode = .Some(v) }
+    }
+    if value.get_view("debug") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.debug")?
+        if parsed is .Some(v) { layer.debug = .Some(v) }
+    }
+    if value.get_view("debugSamples") is .Some(field) {
+        let parsed = cfg_soft_u64(mut out, strict, field, "${path}.debugSamples", "usize")?
+        if parsed is .Some(v) { layer.debug_samples = .Some(v) }
+    }
+    if value.get_view("order") is .Some(field) {
+        let parsed = cfg_soft_order(mut out, strict, field, "${path}.order")?
+        if parsed is .Some(v) { layer.order = .Some(v) }
+    }
+    if value.get_view("breakdown") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.breakdown")?
+        if parsed is .Some(v) { layer.breakdown = .Some(v) }
+    }
+    if value.get_view("offline") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.offline")?
+        if parsed is .Some(v) { layer.offline = .Some(v) }
+    }
+    if value.get_view("noOffline") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.noOffline")?
+        if parsed is .Some(v) { layer.no_offline = .Some(v) }
+    }
+    if value.get_view("color") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.color")?
+        if parsed is .Some(v) { layer.color = .Some(v) }
+    }
+    if value.get_view("noColor") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.noColor")?
+        if parsed is .Some(v) { layer.no_color = .Some(v) }
+    }
+    if value.get_view("timezone") is .Some(field) {
+        let parsed = cfg_soft_string(mut out, strict, field, "${path}.timezone")?
+        if parsed is .Some(v) { layer.timezone = .Some(v) }
+    }
+    if value.get_view("jq") is .Some(field) {
+        let parsed = cfg_soft_string(mut out, strict, field, "${path}.jq")?
+        if parsed is .Some(v) { layer.jq = .Some(v) }
+    }
+    if value.get_view("compact") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.compact")?
+        if parsed is .Some(v) { layer.compact = .Some(v) }
+    }
+    if value.get_view("singleThread") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.singleThread")?
+        if parsed is .Some(v) { layer.single_thread = .Some(v) }
+    }
+    if value.get_view("noCost") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.noCost")?
+        if parsed is .Some(v) { layer.no_cost = .Some(v) }
+    }
+    if value.get_view("pricingOverrides") is .Some(field) {
+        let parsed = cfg_parse_pricing_overrides(mut out, strict, field, "${path}.pricingOverrides")?
+        if parsed is .Some(v) { layer.pricing_overrides = v }
+    }
+
+    if value.get_view("instances") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.instances")?
+        if parsed is .Some(v) { layer.instances = .Some(v) }
+    }
+    if value.get_view("projectAliases") is .Some(field) {
+        let parsed = cfg_soft_string(mut out, strict, field, "${path}.projectAliases")?
+        if parsed is .Some(v) { layer.project_aliases = .Some(v) }
+    }
+
+    if value.get_view("startOfWeek") is .Some(field) {
+        let parsed = cfg_soft_week_day(mut out, strict, field, "${path}.startOfWeek")?
+        if parsed is .Some(v) { layer.start_of_week = .Some(v) }
+    }
+
+    if value.get_view("active") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.active")?
+        if parsed is .Some(v) { layer.active = .Some(v) }
+    }
+    if value.get_view("recent") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.recent")?
+        if parsed is .Some(v) { layer.recent = .Some(v) }
+    }
+    if value.get_view("tokenLimit") is .Some(field) {
+        let parsed = try { cfg_token_limit_value(field, "${path}.tokenLimit")? } catch { ConfigInvalid { message } => {
+            if strict { fail ConfigInvalid { message } }
+            out.warnings.push("Invalid ccusage config field: ${message}")
+            .None
+        }}
+        if parsed is .Some(v) { layer.token_limit = .Some(v) }
+    }
+    if value.get_view("sessionLength") is .Some(field) {
+        let parsed = try { cfg_session_length_value(field, "${path}.sessionLength")? } catch { ConfigInvalid { message } => {
+            if strict { fail ConfigInvalid { message } }
+            out.warnings.push("Invalid ccusage config field: ${message}")
+            .None
+        }}
+        if parsed is .Some(v) { layer.session_length = .Some(v) }
+    }
+
+    if value.get_view("visualBurnRate") is .Some(field) {
+        let parsed = cfg_soft_burn(mut out, strict, field, "${path}.visualBurnRate")?
+        if parsed is .Some(v) { layer.visual_burn_rate = .Some(v) }
+    }
+    if value.get_view("costSource") is .Some(field) {
+        let parsed = cfg_soft_source(mut out, strict, field, "${path}.costSource")?
+        if parsed is .Some(v) { layer.cost_source = .Some(v) }
+    }
+    if value.get_view("cache") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.cache")?
+        if parsed is .Some(v) { layer.cache = .Some(v) }
+    }
+    if value.get_view("noCache") is .Some(field) {
+        let parsed = cfg_soft_bool(mut out, strict, field, "${path}.noCache")?
+        if parsed is .Some(v) { layer.no_cache = .Some(v) }
+    }
+    if value.get_view("refreshInterval") is .Some(field) {
+        let parsed = cfg_soft_u64(mut out, strict, field, "${path}.refreshInterval", "u64")?
+        if parsed is .Some(v) { layer.refresh_interval = .Some(v) }
+    }
+    if value.get_view("contextLowThreshold") is .Some(field) {
+        let parsed = cfg_soft_u8(mut out, strict, field, "${path}.contextLowThreshold")?
+        if parsed is .Some(v) { layer.context_low = .Some(v) }
+    }
+    if value.get_view("contextMediumThreshold") is .Some(field) {
+        let parsed = cfg_soft_u8(mut out, strict, field, "${path}.contextMediumThreshold")?
+        if parsed is .Some(v) { layer.context_medium = .Some(v) }
+    }
+    if value.get_view("modelLabelAliases") is .Some(field) {
+        let parsed = cfg_parse_model_labels(mut out, strict, field, "${path}.modelLabelAliases")?
+        if parsed is .Some(v) { layer.model_labels = .Some(v) }
+    }
+
+    if value.get_view("project") is .Some(field) {
+        let parsed = cfg_soft_string(mut out, strict, field, "${path}.project")?
+        if parsed is .Some(v) { layer.project = .Some(v) }
+    }
+    if value.get_view("speed") is .Some(field) {
+        let parsed = cfg_soft_speed(mut out, strict, field, "${path}.speed")?
+        if parsed is .Some(v) { layer.speed = .Some(v) }
+    }
+    if value.get_view("piPath") is .Some(field) {
+        let parsed = cfg_soft_string(mut out, strict, field, "${path}.piPath")?
+        if parsed is .Some(v) { layer.pi_path = .Some(v) }
+    }
+    if value.get_view("piAgentDir") is .Some(field) {
+        let parsed = cfg_soft_string(mut out, strict, field, "${path}.piAgentDir")?
+        if parsed is .Some(v) { layer.pi_agent_dir = .Some(v) }
+    }
+    if value.get_view("openClawPath") is .Some(field) {
+        let parsed = cfg_soft_string(mut out, strict, field, "${path}.openClawPath")?
+        if parsed is .Some(v) { layer.open_claw_path = .Some(v) }
+    }
+
+    cfg_warn_unknown_layer_fields(mut out, value, path)
+    layer
+}
+
+priv fn cfg_builtin_agent(name: str) -> bool {
+    agent_named(name) is .Some(_)
+}
+
+priv fn cfg_report_command(name: str) -> bool {
+    match name {
+        "daily" | "monthly" | "weekly" | "session" | "blocks" | "statusline" => true
+        _ => false
+    }
+}
+
+priv fn cfg_global_report(name: str) -> bool {
+    match name {
+        "daily" | "weekly" | "monthly" | "session" | "blocks" | "statusline" => true
+        _ => false
+    }
+}
+
+priv fn cfg_agent_accepts(agent: str, report: str) -> bool {
+    if report == "daily" || report == "weekly" || report == "monthly" || report == "session" {
+        return true
+    }
+    if agent == "claude" && (report == "blocks" || report == "statusline") { return true }
+    if agent == "codex" && report == "statusline" { return true }
+    false
+}
+
+priv fn cfg_parse_commands(value: std.json.Value, path: str, strict: bool, mut out: ConfigParse) fails { ConfigInvalid } {
+    if !value.is_object() {
+        let err = ConfigInvalid { message: "${path}: expected an object" }
+        if strict { fail err }
+        out.warnings.push("Invalid ccusage config field: ${err.message}")
+        return
+    }
+    for name in cfg_object_keys(value) {
+        let .Some(field_value) = value.get_view(name) else { continue }
+        let child_path = "${path}.${name}"
+        let known = cfg_global_report(name) || cfg_split_command(name)
+        if !known {
+            out.warnings.push("Unknown ccusage config key: ${child_path}")
+        } else if !field_value.is_null() {
+            let layer = cfg_parse_layer(field_value, child_path, strict, mut out)?
+            cfg_add_layer(mut out, child_path, move layer)
+        }
+    }
+}
+
+priv fn cfg_split_command(name: str) -> bool {
+    let sep_space = cfg_find(name, " ")
+    let sep_colon = cfg_find(name, ":")
+    let sep: Option<u64> = match (sep_space, sep_colon) {
+        (.Some(a), .Some(b)) => if a < b { .Some(a) } else { .Some(b) }
+        (.Some(a), .None) => .Some(a)
+        (.None, .Some(b)) => .Some(b)
+        (.None, .None) => .None
+    }
+    let .Some(index) = sep else { return false }
+    let agent = name[0..index]
+    let report = name[index + 1..]
+    if !cfg_builtin_agent(agent) { return false }
+    let report_name = match report {
+        "daily" | "weekly" | "monthly" | "session" => report
+        _ => report
+    }
+    cfg_agent_accepts(agent, report_name)
+}
+
+priv fn cfg_add_layer(mut out: ConfigParse, path: str, move layer: CfgLayer) {
+    for i in 0..out.layers.len() {
+        if out.layers[i].path == path {
+            out.layers[i].layer = layer
+            return
+        }
+    }
+    out.layers.push(ConfigLayerEntry { path: path.clone(), layer })
+}
+
+priv fn cfg_validate_pi_store(v: std.json.Value, path: str) -> NamedStore fails { ConfigInvalid } {
+    if !v.is_object() {
+        fail ConfigInvalid { message: "${path}: invalid type: ${cfg_value_describe(v)}, expected struct PiStoreConfig" }
+    }
+    let name: Option<str> = .None
+    let path_value: Option<str> = .None
+    for key in cfg_object_keys(v) {
+        let .Some(field) = v.get_view(key) else { continue }
+        if key == "name" {
+            name = .Some(cfg_string(field, "${path}.name")?)
+        } else if key == "path" {
+            path_value = .Some(cfg_string(field, "${path}.path")?)
+        }
+    }
+    let .Some(store_name) = name else {
+        fail ConfigInvalid { message: "${path}: missing field `name`" }
+    }
+    let .Some(store_path) = path_value else {
+        fail ConfigInvalid { message: "${path}: missing field `path`" }
+    }
+    NamedStore { name: store_name, path: store_path }
+}
+
+priv fn cfg_store_name_pattern(name: str) -> bool {
+    if name.is_empty() { return false }
+    let first = true
+    let rest: u64 = 0
+    for ch in name.chars() {
+        if first {
+            if ch < 'a' || ch > 'z' { return false }
+            first = false
+        } else {
+            let ok_lower = ch >= 'a' && ch <= 'z'
+            let ok_digit = ch >= '0' && ch <= '9'
+            if !(ok_lower || ok_digit || ch == '_' || ch == '-') { return false }
+            rest += 1
+            if rest > 31 { return false }
+        }
+    }
+    true
+}
+
+priv fn cfg_store_name_reserved(name: str) -> bool {
+    if name == "all" { return true }
+    cfg_builtin_agent(name)
+}
+
+priv fn cfg_parse_named_pi_stores(root: std.json.Value) -> ConfigStoreResult {
+    let .Some(pi_value) = root.get_view("pi") else { return ConfigStoreResult {} }
+    if !pi_value.is_object() { return ConfigStoreResult {} }
+    let .Some(stores_value) = pi_value.get_view("stores") else { return ConfigStoreResult {} }
+
+    let parsed: Vec<NamedStore> = []
+    if !stores_value.is_array() {
+        return ConfigStoreResult { detail: .Some("pi.stores: invalid type: ${cfg_value_describe(stores_value)}, expected a sequence") }
+    }
+    match stores_value {
+        .List { items } => {
+            for i in 0..items.len() {
+                let item = items.get(i)
+                let item_path = "pi.stores[${std.text.show(i)}]"
+                let store = try { cfg_validate_pi_store(item, item_path)? } catch { ConfigInvalid { message } => {
+                    return ConfigStoreResult { detail: .Some(message) }
+                }}
+                parsed.push(store)
+            }
+        }
+        _ => ()
+    }
+
+    let valid: Vec<NamedStore> = []
+    let seen: Vec<str> = []
+    for i in 0..parsed.len() {
+        let store = parsed[i]
+        let name = store.name
+        let store_path = store.path
+        if store_path.trim().is_empty() {
+            return ConfigStoreResult { detail: .Some("pi.stores[${std.text.show(i)}] ('${name}'): path must be a non-empty string") }
+        }
+        if !cfg_store_name_pattern(name) {
+            return ConfigStoreResult { detail: .Some("pi.stores[${std.text.show(i)}].name must match ^[a-z][a-z0-9_-]{0,31}$") }
+        }
+        if cfg_store_name_reserved(name) {
+            return ConfigStoreResult { detail: .Some("pi.stores name '${name}' collides with a built-in agent") }
+        }
+        let duplicate = false
+        for previous in seen {
+            if previous == name { duplicate = true }
+        }
+        if duplicate {
+            return ConfigStoreResult { detail: .Some("duplicate pi.stores name '${name}'") }
+        }
+        seen.push(name.clone())
+        valid.push(NamedStore { name: name.clone(), path: store_path.clone() })
+    }
+    ConfigStoreResult { stores: valid }
+}
+
+priv fn cfg_parse_root(value: std.json.Value, strict: bool) -> ConfigParse fails { ConfigInvalid } {
+    let out = ConfigParse {}
+    if !value.is_object() {
+        fail ConfigInvalid { message: "$: expected an object" }
+    }
+    for key in cfg_object_keys(value) {
+        let .Some(field_value) = value.get_view(key) else { continue }
+        match key {
+            "$$schema" => {
+                let parsed: Option<str> = try { .Some(cfg_string(field_value, "$$schema")?) } catch { ConfigInvalid { message } => {
+                    if strict { fail ConfigInvalid { message } }
+                    out.warnings.push("Invalid ccusage config field: ${message}")
+                    .None
+                }}
+                let _schema = parsed
+            }
+            "defaults" => {
+                if !field_value.is_null() {
+                    let layer = cfg_parse_layer(field_value, "defaults", strict, mut out)?
+                    cfg_add_layer(mut out, "defaults", move layer)
+                }
+            }
+            "commands" => {
+                if !field_value.is_null() {
+                    cfg_parse_commands(field_value, "commands", strict, mut out)?
+                }
+            }
+            _ => {
+                if cfg_builtin_agent(key) {
+                    if !field_value.is_null() {
+                        if !field_value.is_object() {
+                            let err = ConfigInvalid { message: "${key}: expected an object" }
+                            if strict { fail err }
+                            out.warnings.push("Invalid ccusage config field: ${err.message}")
+                            continue
+                        }
+                        for name in cfg_object_keys(field_value) {
+                            let .Some(child_value) = field_value.get_view(name) else { continue }
+                            let child_path = "${key}.${name}"
+                            if name == "defaults" {
+                                if !child_value.is_null() {
+                                    let layer = cfg_parse_layer(child_value, child_path, strict, mut out)?
+                                    cfg_add_layer(mut out, child_path, move layer)
+                                }
+                            } else if name == "commands" {
+                                if !child_value.is_null() {
+                                    cfg_parse_commands(child_value, child_path, strict, mut out)?
+                                }
+                            } else if key == "pi" && name == "stores" {
+                                if !child_value.is_null() {
+                                    if strict {
+                                        let stores = cfg_decode_pi_stores_strict(child_value, child_path)?
+                                        let _stores = stores
+                                    }
+                                    if child_value.is_array() {
+                                        match child_value {
+                                            .List { items } => {
+                                                for i in 0..items.len() {
+                                                    let item = items.get(i)
+                                                    if item.is_object() {
+                                                        for f in cfg_object_keys(item) {
+                                                            if f != "name" && f != "path" {
+                                                                out.warnings.push("Unknown ccusage config key: ${child_path}[${std.text.show(i)}].${f}")
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            _ => ()
+                                        }
+                                    }
+                                }
+                            } else if (name == "defaults" || name == "commands" || name == "stores") && child_value.is_null() {
+                                ()
+                            } else {
+                                out.warnings.push("Unknown ccusage config key: ${child_path}")
+                            }
+                        }
+                    }
+                } else {
+                    out.warnings.push("Unknown ccusage config key: ${key}")
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn cfg_decode_pi_stores_strict(v: std.json.Value, path: str) -> Vec<NamedStore> fails { ConfigInvalid } {
+    if !v.is_array() {
+        fail ConfigInvalid { message: "${path}: invalid type: ${cfg_value_describe(v)}, expected a sequence" }
+    }
+    let stores: Vec<NamedStore> = []
+    match v {
+        .List { items } => {
+            for i in 0..items.len() {
+                let item = items.get(i)
+                let item_path = "${path}[${std.text.show(i)}]"
+                let store = cfg_validate_pi_store(item, item_path)?
+                stores.push(store)
+            }
+        }
+        _ => ()
+    }
+    stores
+}
+
+priv fn cfg_decode_f64_opt(v: std.json.Value, path: str) -> Option<f64> fails { ConfigInvalid } {
+    if cfg_is_null(v) { return .None }
+    .Some(cfg_f64(v, path)?)
+}

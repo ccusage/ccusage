@@ -13,32 +13,67 @@ def main []: nothing -> nothing {
     [
         {
             title: 'feat(codex): totals'
-            paths: ['rust/adapters/codex/src/lib.rs']
+            paths: ['blood/codex.blood']
             valid: true
         }
         {
             title: 'feat(coding): totals'
-            paths: ['rust/adapters/codex/src/lib.rs']
+            paths: ['blood/codex.blood']
             valid: false
         }
         {
             title: 'fix: totals'
-            paths: ['rust/adapters/codex/src/lib.rs']
+            paths: ['blood/codex.blood']
             valid: false
         }
         {
-            title: 'fix(adapter): totals'
-            paths: ['rust/adapters/common/src/lib.rs']
+            title: 'fix(pricing): totals'
+            paths: ['blood/pricing.blood']
+            valid: true
+        }
+        {
+            title: 'fix(shared): totals'
+            paths: ['blood/config_schema.py']
             valid: true
         }
         {
             title: 'fix(all): totals'
-            paths: ['rust/adapters/codex/src/lib.rs' 'rust/adapters/pi/src/lib.rs']
+            paths: ['blood/codex.blood' 'blood/pi.blood']
+            valid: true
+        }
+        {
+            title: 'fix(blood): totals'
+            paths: ['blood/codex.blood' 'blood/pi.blood']
+            valid: true
+        }
+        {
+            title: 'fix(rust): totals'
+            paths: ['blood/codex.blood' 'blood/pi.blood']
+            valid: false
+        }
+        {
+            title: 'fix(codex): totals'
+            paths: ['blood/rollout.blood']
+            valid: true
+        }
+        {
+            title: 'fix(claude): totals'
+            paths: ['blood/blocks.blood']
+            valid: true
+        }
+        {
+            title: 'fix(claude): totals'
+            paths: ['blood/claude_chain.blood']
+            valid: true
+        }
+        {
+            title: 'fix(cline): totals'
+            paths: ['blood/cline_tests.blood']
             valid: true
         }
         {
             title: 'fix(deps): totals'
-            paths: ['rust/adapters/pi/Cargo.toml']
+            paths: ['blood/pi.blood']
             valid: true
         }
         {
@@ -53,7 +88,7 @@ def main []: nothing -> nothing {
         }
         {
             title: 'Merge branch main'
-            paths: ['rust/adapters/pi/src/lib.rs']
+            paths: ['blood/pi.blood']
             valid: true
         }
     ]
@@ -77,7 +112,7 @@ def main []: nothing -> nothing {
             GITHUB_EVENT_PATH: $event
             GITHUB_REPOSITORY: 'test/repo'
             TITLE_EXEMPT_LABELS: "autorelease: pending\ndependencies\n"
-            TEST_PR_FILES: '[[{"filename":"rust/adapters/codex/src/lib.rs"}]]'
+            TEST_PR_FILES: '[[{"filename":"blood/codex.blood"}]]'
         } {
             [
                 {title: 'feat(codex): totals', labels: [], valid: true}

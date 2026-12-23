@@ -1,0 +1,89 @@
+namespace ccusage
+
+@derive(Copy, Eq)
+pub enum Action { UsageReport, ClaudeStatusline, CodexStatusline, Telemetry, Help, Version }
+
+@derive(Copy, Eq)
+pub enum Colour { Auto, Always, Never }
+
+@derive(Copy, Eq)
+pub enum Speed { Auto, Standard, Fast, Flex }
+
+pub struct CliError { message: str }
+
+pub struct NamedStore { name: str, path: str }
+
+pub struct LabelAlias { model: str, label: str }
+
+pub struct PriceOverride {
+    model: str
+    input_cost_per_token: Option<f64> = .None
+    output_cost_per_token: Option<f64> = .None
+    cache_creation_input_token_cost: Option<f64> = .None
+    cache_creation_input_token_cost_above_1hr: Option<f64> = .None
+    cache_read_input_token_cost: Option<f64> = .None
+    input_cost_per_token_above_200k_tokens: Option<f64> = .None
+    output_cost_per_token_above_200k_tokens: Option<f64> = .None
+    cache_creation_input_token_cost_above_200k_tokens: Option<f64> = .None
+    cache_read_input_token_cost_above_200k_tokens: Option<f64> = .None
+    max_input_tokens: Option<u64> = .None
+    fast_multiplier: Option<f64> = .None
+    flex_multiplier: Option<f64> = .None
+}
+
+pub struct Invocation {
+    action: Action = .UsageReport
+    opt: Options = Options {}
+    config: str = ""
+    timezone: str = ""
+    timezone_error: Option<str> = .None
+    project: str = ""
+    project_aliases: str = ""
+    id: str = ""
+    id_present: bool = false
+    jq: Option<str> = .None
+    pi_path: str = ""
+    pi_agent_dir: str = ""
+    open_claw_path: str = ""
+    sections: Vec<Report> = []
+    token_limit: Option<u64> = .None
+    last: u64 = 0
+    colour: Colour = .Auto
+    speed: Speed = .Auto
+    telemetry: str = ""
+    mcp: bool = false
+    visual_burn_rate: str = "off"
+    cost_source: str = "auto"
+    cache: bool = true
+    refresh_interval: u64 = 1
+    context_low: u64 = 50
+    context_medium: u64 = 80
+    model_labels: Vec<LabelAlias> = []
+    pi_stores: Vec<NamedStore> = []
+    overrides: Vec<PriceOverride> = []
+    warnings: Vec<str> = []
+}
+
+pub fn agents() -> Vec<Agent> {
+    [.Claude, .Codex, .Opencode, .Amp, .Droid, .Codebuff, .Hermes, .Pi, .Goose, .Openclaw,
+     .Kilo, .Copilot, .Gemini, .Antigravity, .Kimi, .Qwen, .Grok, .Zcode, .Cline, .Dsh]
+}
+
+pub fn agent_named(name: str) -> Option<Agent> {
+    for a in agents() {
+        if a.name() == name { return .Some(a) }
+    }
+    .None
+}
+
+pub fn Report.name(r: Report) -> str {
+    match r {
+        .Daily => "daily"
+        .Weekly => "weekly"
+        .Monthly => "monthly"
+        .Session => "session"
+        .Blocks => "blocks"
+    }
+}
+
+pub fn Invocation.has_id(cmd: Invocation) -> bool { cmd.id_present || !cmd.id.is_empty() }

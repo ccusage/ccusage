@@ -1,0 +1,59 @@
+namespace ccusage
+
+priv fn io_error_text(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "No such file or directory (os error 2)"
+        .Denied => "Permission denied (os error 13)"
+        .NotDir => "Not a directory (os error 20)"
+        .IsDir => "Is a directory (os error 21)"
+        .Exists => "File exists (os error 17)"
+        .Other { code } => "os error ${std.text.show(code)}"
+        _ => kind.message()
+    }
+}
+
+priv fn json_error_text(src: [u8]) -> str {
+    let reader = Scan.new(src)
+    let problem = try reader.skip_value()
+    let at = ws(src, reader.at)
+    let detail = "trailing characters"
+    if problem is .Err(bad) {
+        at = std.num.min(bad.at, src.len())
+        let expected = bad.expected
+        if expected == "null" || expected == "true" || expected == "false" {
+            let i: u64 = 0
+            while i < expected.len() && at < src.len() && src[at] == expected.byte(i) {
+                i += 1
+                at += 1
+            }
+            detail = "expected ident"
+        } else if expected == "closing quote" || (at == src.len() && expected == "string") {
+            detail = "EOF while parsing a string"
+            at = src.len()
+        } else if at == src.len() {
+            detail = match expected {
+                "container end" => "EOF while parsing an object"
+                "colon" => "expected `:`"
+                "digit" => "invalid number"
+                _ => "EOF while parsing a value"
+            }
+        } else {
+            detail = match expected {
+                "colon" => "expected `:`"
+                "comma" => "expected `,` or `}`"
+                "digit" => "invalid number"
+                "escape code" => "invalid escape"
+                "shallower container" => "recursion limit exceeded"
+                "string" => if src[at] == 125 { "trailing comma" } else { "key must be a string" }
+                _ => "expected value"
+            }
+        }
+    }
+    let line: u64 = 1
+    let column: u64 = 0
+    for b in src[0..at] {
+        if b == 10 { line += 1; column = 0 } else { column += 1 }
+    }
+    if at < src.len() { column += 1 }
+    "$detail at line $line column $column"
+}

@@ -1,7 +1,7 @@
 # Node Tests
 
 `*.test.ts` files sit beside the code or owning tooling area. Production CLI
-runtime behavior is tested in Rust, see `rust.md`.
+runtime behaviour is covered by the [native tests](native.md).
 
 - `just test-node` owns test discovery and runs with `TZ=UTC`; the pre-push hook
   calls that recipe.

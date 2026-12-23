@@ -1,0 +1,617 @@
+namespace ccusage
+
+priv const TELEMETRY_DOCS_URL: str = "https://ccusage.com/guide/telemetry"
+priv const TELEMETRY_SENDER_VAR: str = "CCUSAGE_TELEMETRY_SENDER"
+priv const TELEMETRY_SECONDS_PER_DAY: u64 = 86400
+
+@derive(Eq)
+priv enum TelemetryDisabled {
+    EnvVar(str),
+    Ci,
+    Preference,
+    NotConfigured,
+}
+
+@derive(Copy, Eq)
+priv enum TelemetryCommandAction {
+    Status,
+    Enable,
+    Disable,
+}
+
+@derive(Eq)
+priv enum TelemetryStartStep {
+    Idle,
+    Failed,
+    Notice,
+    Debug { payload: str },
+    Send { body: str },
+}
+
+priv struct TelemetryState {
+    enabled: Option<bool> = .None
+    anonymous_id: Option<str> = .None
+    notified_at: Option<u64> = .None
+    last_sent_day: Option<u64> = .None
+}
+
+@derive(Copy, Eq)
+priv struct TelemetryPlan {
+    notice: bool
+    send: bool
+}
+
+priv fn telemetry_truthy(value: Option<str>) -> bool {
+    match value {
+        .None => false
+        .Some(raw) => {
+            let trimmed = raw.trim()
+            !trimmed.is_empty() && trimmed != "0" && !std.text.eq_ignore_ascii_case(trimmed, "false")
+        }
+    }
+}
+
+priv fn telemetry_env_disabled() -> Option<TelemetryDisabled> needs { std.sys.Env } {
+    if telemetry_truthy(std.sys.Env.var("CCUSAGE_TELEMETRY_DISABLED")) {
+        return .Some(.EnvVar("CCUSAGE_TELEMETRY_DISABLED"))
+    }
+    if telemetry_truthy(std.sys.Env.var("DO_NOT_TRACK")) {
+        return .Some(.EnvVar("DO_NOT_TRACK"))
+    }
+    if telemetry_truthy(std.sys.Env.var("CI")) {
+        return .Some(.Ci)
+    }
+    .None
+}
+
+priv fn telemetry_effective_disabled(state: TelemetryState, endpoint: str) -> Option<TelemetryDisabled> needs { std.sys.Env } {
+    if telemetry_env_disabled() is .Some(disabled) {
+        return .Some(disabled)
+    }
+    if state.enabled == .Some(false) {
+        return .Some(.Preference)
+    }
+    if endpoint.is_empty() {
+        return .Some(.NotConfigured)
+    }
+    .None
+}
+
+priv fn telemetry_is_absolute(path: str) -> bool {
+    local_absolute(path)
+}
+
+priv fn telemetry_home_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            return .Some(home)
+        }
+    }
+    if std.sys.Env.var("USERPROFILE") is .Some(profile) {
+        if !profile.is_empty() {
+            return .Some(profile)
+        }
+    }
+    if std.sys.Env.var("HOMEDRIVE") is .Some(drive) {
+        if std.sys.Env.var("HOMEPATH") is .Some(path) {
+            if !drive.is_empty() && !path.is_empty() {
+                return .Some("${drive}${path}")
+            }
+        }
+    }
+    .None
+}
+
+priv fn telemetry_state_path_under(xdg_config_home: Option<str>, home: Option<str>) -> Option<str> {
+    if xdg_config_home is .Some(xdg) {
+        if telemetry_is_absolute(xdg) {
+            return .Some(local_join(local_join(xdg, "ccusage"), "telemetry.json"))
+        }
+    }
+    if home is .Some(home_dir) {
+        if telemetry_is_absolute(home_dir) {
+            let base = local_join(home_dir, ".config")
+            return .Some(local_join(local_join(base, "ccusage"), "telemetry.json"))
+        }
+    }
+    .None
+}
+
+priv fn telemetry_state_path() -> Option<str> needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME")
+    let home = telemetry_home_dir()
+    telemetry_state_path_under(xdg, home)
+}
+
+priv fn telemetry_last_separator(path: str) -> Option<u64> {
+    let slash_raw = path.rfind("/") ?? std.u64.MAX
+    let slash: Option<u64> = if slash_raw == std.u64.MAX { .None } else { .Some(slash_raw) }
+    match std.os.target() {
+        .Windows => {
+            let back_raw = path.rfind("\\") ?? std.u64.MAX
+            if back_raw == std.u64.MAX { return slash }
+            let back: Option<u64> = .Some(back_raw)
+            match slash {
+                .Some(index) => if back_raw > index { back } else { slash }
+                .None => back
+            }
+        }
+        _ => slash,
+    }
+}
+
+priv fn telemetry_parent(path: str) -> str {
+    let sep = telemetry_last_separator(path)
+    let .Some(index) = sep else { return "" }
+    if index == 0 {
+        return path[0..1].clone()
+    }
+    path[0..index].clone()
+}
+
+priv fn telemetry_lock_path(state_path: str) -> str {
+    let parent = telemetry_parent(state_path)
+    if parent.is_empty() {
+        return "telemetry.lock"
+    }
+    local_join(parent, "telemetry.lock")
+}
+
+priv fn telemetry_unix_seconds() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0 { 0 } else { ns.to_u64() / 1000000000 }
+}
+
+priv fn telemetry_plan(mut state: TelemetryState, now: u64, can_notify: bool) -> TelemetryPlan {
+    let notice = can_notify && state.notified_at.is_none()
+    if notice {
+        state.notified_at = .Some(now)
+    }
+    let today = now / TELEMETRY_SECONDS_PER_DAY
+    let send = !notice && state.last_sent_day != .Some(today)
+    if send {
+        state.last_sent_day = .Some(today)
+    }
+    TelemetryPlan { notice, send }
+}
+
+priv fn telemetry_parse_state(text: str) -> Option<TelemetryState> {
+    let .Ok(doc) = try std.json.Doc.parse(text) else { return .None }
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    let state = TelemetryState {}
+    let seen_enabled = false
+    let seen_anonymous_id = false
+    let seen_notified_at = false
+    let seen_last_sent_day = false
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        if field.key_eq("enabled") {
+            if seen_enabled { return .None }
+            seen_enabled = true
+            if !field.value.is_null() {
+                let .Some(value) = field.value.as_bool() else { return .None }
+                state.enabled = .Some(value)
+            }
+        } else if field.key_eq("anonymousId") {
+            if seen_anonymous_id { return .None }
+            seen_anonymous_id = true
+            if !field.value.is_null() {
+                let .Some(value) = field.value.as_str() else { return .None }
+                state.anonymous_id = .Some(value)
+            }
+        } else if field.key_eq("notifiedAt") {
+            if seen_notified_at { return .None }
+            seen_notified_at = true
+            if !field.value.is_null() {
+                let .Some(value) = field.value.as_u64() else { return .None }
+                state.notified_at = .Some(value)
+            }
+        } else if field.key_eq("lastSentDay") {
+            if seen_last_sent_day { return .None }
+            seen_last_sent_day = true
+            if !field.value.is_null() {
+                let .Some(value) = field.value.as_u64() else { return .None }
+                state.last_sent_day = .Some(value)
+            }
+        }
+    }
+    .Some(state)
+}
+
+priv fn telemetry_state_json(state: TelemetryState) -> str {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    if state.enabled is .Some(value) {
+        writer.field_bool("enabled", value)
+    }
+    if state.anonymous_id is .Some(value) {
+        writer.field_str("anonymousId", value)
+    }
+    if state.notified_at is .Some(value) {
+        writer.field_u64("notifiedAt", value)
+    }
+    if state.last_sent_day is .Some(value) {
+        writer.field_u64("lastSentDay", value)
+    }
+    writer.end_object()
+    let compact = writer.finish()
+    std.json.format_pretty(compact) ?? compact
+}
+
+priv fn telemetry_load_state(path: str) -> TelemetryState needs { std.sys.Fs } fails { CliError } {
+    let content = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return TelemetryState {}
+        std.sys.IoError { kind, .. } => fail CliError { message: io_error_text(kind) }
+        std.Malformed { .. } => fail CliError { message: "stream did not contain valid UTF-8" }
+    }
+    if telemetry_parse_state(content) is .Some(state) { return state }
+    if (try std.json.Value.parse(content)).is_err() { fail CliError { message: json_error_text(content) } }
+    fail CliError { message: "Invalid telemetry settings" }
+}
+
+priv fn telemetry_save_state(path: str, state: TelemetryState) -> bool needs { std.sys.Fs } {
+    let parent = telemetry_parent(path)
+    if !parent.is_empty() {
+        let made = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+        if !made { return false }
+    }
+    let text = telemetry_state_json(state)
+    try { std.sys.Fs.write_atomic(path, text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn telemetry_new_id() -> Option<str> needs { std.sys.Random } {
+    let bytes = try { std.sys.Random.bytes(16)? } catch { std.os.Errno { .. } => return .None }
+    let alphabet = "0123456789abcdef"
+    let id = ""
+    for byte in bytes {
+        let high = (byte >> 4).to_u64()
+        let low = (byte & 15).to_u64()
+        let hi_char = alphabet[high..high + 1]
+        let lo_char = alphabet[low..low + 1]
+        id.push(hi_char)
+        id.push(lo_char)
+    }
+    .Some(id)
+}
+
+priv fn telemetry_os() -> str {
+    match std.os.target() {
+        .Linux => "linux"
+        .MacOs => "macos"
+        .Windows => "windows"
+        .Wasm => "wasm"
+    }
+}
+
+priv fn telemetry_arch() -> str {
+    match std.os.host_cpu() {
+        .X86_64 => "x86_64"
+        .Aarch64 => "aarch64"
+    }
+}
+
+priv fn telemetry_payload(anonymous_id: str, command: str, version: str) -> str {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_str("event", "cli_daily_active")
+    writer.field_str("anonymousId", anonymous_id)
+    writer.field_str("version", version)
+    writer.field_str("os", telemetry_os())
+    writer.field_str("arch", telemetry_arch())
+    writer.field_str("command", command)
+    writer.end_object()
+    writer.finish()
+}
+
+priv fn telemetry_command_name(cmd: Invocation) -> str {
+    match cmd.action {
+        .Telemetry => "telemetry"
+        .ClaudeStatusline => "statusline"
+        .CodexStatusline => {
+            if cmd.opt.agent == .All { "codex statusline" }
+            else { "${cmd.opt.agent.name()} statusline" }
+        }
+        .Help | .Version => "daily"
+        .UsageReport => {
+            if cmd.opt.agent == .All {
+                cmd.opt.report.name()
+            } else {
+                "${cmd.opt.agent.name()} ${cmd.opt.report.name()}"
+            }
+        }
+    }
+}
+
+priv fn telemetry_is_statusline(action: Action) -> bool {
+    action == .ClaudeStatusline || action == .CodexStatusline
+}
+
+priv fn telemetry_is_short_char(byte: u8) -> bool {
+    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+        (byte >= '0' && byte <= '9') || byte == '_' || byte == ' ' ||
+        byte == '.' || byte == '+' || byte == '-'
+}
+
+priv fn telemetry_valid_short(value: str) -> bool {
+    let n = value.len()
+    if n < 1 || n > 64 { return false }
+    let bytes: [u8] = value
+    for byte in bytes {
+        if !telemetry_is_short_char(byte) { return false }
+    }
+    true
+}
+
+priv fn telemetry_valid_anonymous_id(value: str) -> bool {
+    if value.len() != 32 { return false }
+    let bytes: [u8] = value
+    for byte in bytes {
+        if !((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn telemetry_validate_payload(payload: str) -> bool {
+    let .Ok(doc) = try std.json.Doc.parse(payload) else { return false }
+    let root = doc.root()
+    if !root.is_object() { return false }
+    let seen_event = false
+    let seen_anonymous_id = false
+    let seen_version = false
+    let seen_os = false
+    let seen_arch = false
+    let seen_command = false
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        if field.key_eq("event") {
+            if seen_event { return false }
+            seen_event = true
+            let .Some(value) = field.value.as_str() else { return false }
+            if value != "cli_daily_active" { return false }
+        } else if field.key_eq("anonymousId") {
+            if seen_anonymous_id { return false }
+            seen_anonymous_id = true
+            let .Some(value) = field.value.as_str() else { return false }
+            if !telemetry_valid_anonymous_id(value) { return false }
+        } else if field.key_eq("version") {
+            if seen_version { return false }
+            seen_version = true
+            let .Some(value) = field.value.as_str() else { return false }
+            if !telemetry_valid_short(value) { return false }
+        } else if field.key_eq("os") {
+            if seen_os { return false }
+            seen_os = true
+            let .Some(value) = field.value.as_str() else { return false }
+            if !telemetry_valid_short(value) { return false }
+        } else if field.key_eq("arch") {
+            if seen_arch { return false }
+            seen_arch = true
+            let .Some(value) = field.value.as_str() else { return false }
+            if !telemetry_valid_short(value) { return false }
+        } else if field.key_eq("command") {
+            if seen_command { return false }
+            seen_command = true
+            let .Some(value) = field.value.as_str() else { return false }
+            if !telemetry_valid_short(value) { return false }
+        }
+    }
+    seen_event && seen_anonymous_id && seen_version && seen_os && seen_arch && seen_command
+}
+
+priv fn telemetry_sender_body(endpoint: str) -> Option<str> needs { std.sys.Stdio } {
+    if endpoint.is_empty() { return .None }
+    let bytes = try { std.sys.Stdio.read_all_bytes(1024)? } catch { std.sys.IoError { .. } => return .None }
+    let .Ok(body) = try bytes.to_str() else { return .None }
+    .Some(body)
+}
+
+priv fn telemetry_child_env() -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name == TELEMETRY_SENDER_VAR { continue }
+        entries.push("$name=$value")
+    }
+    entries.push("${TELEMETRY_SENDER_VAR}=1")
+    entries
+}
+
+priv fn telemetry_spawn_sender(body: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    let program = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return false }
+    let cmd = std.sys.Command {
+        program,
+        args: [],
+        cwd: "",
+        env: .Some(telemetry_child_env()),
+        stdout: .Null,
+        stderr: .Null,
+        timeout_ns: 0,
+        raw_win_args: .None,
+    }
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { std.sys.IoError { .. } => return false }
+    let wrote = try { child.write_all(body)?; true } catch { std.sys.IoError { .. } => false }
+    child.close_stdin()
+    match child.detach() {
+        .Ok(_) => wrote
+        .Err(detach_error) => {
+            let std.sys.IoDetachError { child: fresh_child, .. } = detach_error
+            fresh_child.abort()
+            false
+        }
+    }
+}
+
+priv fn telemetry_start_transaction(path: str, command: str, can_notify: bool, debug: bool, endpoint: str, version: str) -> TelemetryStartStep needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let .Ok(state) = try telemetry_load_state(path) else { return .Failed }
+    if state.enabled == .Some(false) { return .Idle }
+    if debug {
+        let id = if state.anonymous_id is .Some(value) { value.clone() } else { "<generated on first send>" }
+        let body = telemetry_payload(id, command, version)
+        let payload = std.json.format_pretty(body) ?? body
+        return .Debug { payload }
+    }
+    let now = telemetry_unix_seconds()
+    let plan = telemetry_plan(mut state, now, can_notify)
+    if !plan.send {
+        if plan.notice {
+            if !telemetry_save_state(path, state) { return .Failed }
+            return .Notice
+        }
+        return .Idle
+    }
+    if state.anonymous_id.is_none() {
+        let .Some(id) = telemetry_new_id() else { return .Failed }
+        state.anonymous_id = .Some(id)
+    }
+    if !telemetry_save_state(path, state) { return .Failed }
+    let id = if state.anonymous_id is .Some(value) { value.clone() } else { return .Failed }
+    let body = telemetry_payload(id, command, version)
+    .Send { body }
+}
+
+priv fn telemetry_print_notice() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ccusage will send minimal usage statistics on a later run: at most one ping per UTC day with version, OS, CPU architecture, first command name, and a random installation ID. Nothing from your agent logs is sent.\nOpt out with `ccusage telemetry disable` or CCUSAGE_TELEMETRY_DISABLED=1. Learn more: ${TELEMETRY_DOCS_URL}\n")
+}
+
+priv fn telemetry_print_debug(endpoint: str, payload: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[telemetry] would send to $endpoint:")
+    std.sys.Stdio.eprintln(payload)
+}
+
+priv fn telemetry_start_with(cmd: Invocation, endpoint: str, version: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+    if cmd.action is .Telemetry | .Help | .Version { return }
+    if cmd.opt.offline_selected { return }
+    if telemetry_env_disabled().is_some() { return }
+    if endpoint.is_empty() { return }
+    let .Some(path) = telemetry_state_path() else { return }
+    let parent = telemetry_parent(path)
+    if !parent.is_empty() {
+        let made = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+        if !made { return }
+    }
+    let lock_path = telemetry_lock_path(path)
+    let command = telemetry_command_name(cmd)
+    let can_notify = !telemetry_is_statusline(cmd.action)
+    let debug = telemetry_truthy(std.sys.Env.var("CCUSAGE_TELEMETRY_DEBUG"))
+    let outcome = std.sys.Fs.with_lock(lock_path, .ExclusiveNonBlocking, { => telemetry_start_transaction(path, command, can_notify, debug, endpoint, version) }) ?? .Idle
+    match outcome {
+        .Idle | .Failed => ()
+        .Notice => telemetry_print_notice()
+        .Debug { payload } => telemetry_print_debug(endpoint, payload)
+        .Send { body } => {
+            let _ = telemetry_spawn_sender(body)
+        }
+    }
+}
+
+priv fn telemetry_start(cmd: Invocation) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+    telemetry_start_with(cmd, TELEMETRY_ENDPOINT, VERSION)
+}
+
+priv fn telemetry_sender() -> bool needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    if std.sys.Env.var(TELEMETRY_SENDER_VAR).is_none() { return false }
+    if TELEMETRY_ENDPOINT.is_empty() { return true }
+    if telemetry_sender_body(TELEMETRY_ENDPOINT) is .Some(body) {
+        if telemetry_validate_payload(body) {
+            let _ = post_json(TELEMETRY_ENDPOINT, body)
+        }
+    }
+    true
+}
+
+priv fn telemetry_action(cmd: Invocation) -> TelemetryCommandAction {
+    match cmd.telemetry {
+        "enable" => .Enable
+        "disable" => .Disable
+        _ => .Status
+    }
+}
+
+priv fn telemetry_print_cli_error(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Error: CliError(\"$message\")")
+}
+
+priv fn telemetry_run_locked(path: str, action: TelemetryCommandAction, endpoint: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let state = try { telemetry_load_state(path)? } catch {
+        CliError { message } => {
+            telemetry_print_cli_error(message)
+            return 1
+        }
+    }
+    let output = ""
+    match action {
+        .Status => ()
+        .Enable => {
+            state.enabled = .Some(true)
+            if state.notified_at.is_none() { state.notified_at = .Some(telemetry_unix_seconds()) }
+            if !telemetry_save_state(path, state) {
+                telemetry_print_cli_error("Cannot save telemetry settings")
+                return 1
+            }
+            output.push("Telemetry enabled.\n")
+        }
+        .Disable => {
+            state.enabled = .Some(false)
+            state.anonymous_id = .None
+            state.last_sent_day = .None
+            if !telemetry_save_state(path, state) {
+                telemetry_print_cli_error("Cannot save telemetry settings")
+                return 1
+            }
+            output.push("Telemetry disabled.\n")
+        }
+    }
+    match telemetry_effective_disabled(state, endpoint) {
+        .None => output.push("Status: enabled\n")
+        .Some(.EnvVar(name)) => output.push("Status: disabled by $name\n")
+        .Some(.Ci) => output.push("Status: disabled in CI\n")
+        .Some(.Preference) => output.push("Status: disabled by `ccusage telemetry disable`\n")
+        .Some(.NotConfigured) => output.push("Status: off (this build has no telemetry endpoint and never sends data)\n")
+    }
+    if state.anonymous_id is .Some(id) {
+        output.push("Anonymous ID: $id\n")
+    }
+    output.push("Settings file: $path\n")
+    output.push("Learn more: ${TELEMETRY_DOCS_URL}\n")
+    let written = try { std.sys.Stdio.write_out(output)?; true } catch { std.sys.IoError { .. } => false }
+    if written { 0 } else {
+        telemetry_print_cli_error("Cannot write telemetry status")
+        1
+    }
+}
+
+priv fn telemetry_command_with(cmd: Invocation, endpoint: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let action = telemetry_action(cmd)
+    let .Some(path) = telemetry_state_path() else {
+        telemetry_print_cli_error("Cannot locate a config directory for the telemetry setting")
+        return 1
+    }
+    let parent = telemetry_parent(path)
+    if !parent.is_empty() {
+        if (try std.sys.Fs.make_dir_all(parent)) is .Err(error) {
+            telemetry_print_cli_error(io_error_text(error.kind))
+            return 1
+        }
+    }
+    let lock_path = telemetry_lock_path(path)
+    try {
+        std.sys.Fs.with_lock(lock_path, .Exclusive, { => telemetry_run_locked(path, action, endpoint) })?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            telemetry_print_cli_error(io_error_text(kind))
+            1
+        }
+    }
+}
+
+priv fn telemetry_command(cmd: Invocation) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    telemetry_command_with(cmd, TELEMETRY_ENDPOINT)
+}

@@ -1,0 +1,89 @@
+{
+  "env": {
+    "KILO_DATA_DIR": "[ROOT]/kilo/primary, [ROOT]/kilo/secondary, [ROOT]/kilo/primary, [ROOT]/kilo/no-table, [ROOT]/kilo/empty-db, [ROOT]/kilo/corrupt-db, [ROOT]/kilo/no-db, [ROOT]/kilo/missing,,"
+  },
+  "dirs": [],
+  "files": {
+    "cwd/kilo-zero/kilo.db": {
+      "sql": [
+        "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);",
+        "INSERT INTO \"message\" VALUES('row-zero','ses-zero',0,0,'{\"cost\":0,\"id\":\"msg-zero\",\"modelID\":\"kilo-mystery-9\",\"providerID\":\"kilo\",\"role\":\"assistant\",\"time\":{\"created\":1767268800000},\"tokens\":{\"input\":100,\"output\":50}}');"
+      ]
+    },
+    "kilo/corrupt-db/kilo.db": {
+      "lines": [
+        "SQLite format 3 but truncated",
+        ""
+      ]
+    },
+    "kilo/empty-db/kilo.db": {
+      "text": ""
+    },
+    "kilo/no-db/notes.txt": {
+      "lines": [
+        "not a database",
+        ""
+      ]
+    },
+    "kilo/no-table/kilo.db": {
+      "sql": [
+        "CREATE TABLE messages (id TEXT, session_id TEXT, data TEXT);",
+        "INSERT INTO \"messages\" VALUES('row-wrong-table','ses-alpha','{\"id\":\"msg-wrong-table\",\"role\":\"assistant\",\"modelID\":\"gpt-5\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":5555,\"output\":5555}}');"
+      ]
+    },
+    "kilo/primary/kilo.db": {
+      "sql": [
+        "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);",
+        "INSERT INTO \"message\" VALUES('row-stale','ses-gamma',0,0,'{\"cost\":0.01,\"id\":\"msg-stale\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"role\":\"assistant\",\"time\":{\"created\":1766872800000},\"tokens\":{\"cache\":{\"read\":0,\"write\":0},\"input\":100,\"output\":50}}');",
+        "INSERT INTO \"message\" VALUES('row-a1','ses-alpha',0,0,'{\"agent\":\"build\",\"cost\":0.5,\"id\":\"msg-a1\",\"mode\":\"code\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"role\":\"assistant\",\"time\":{\"completed\":1767088860000,\"created\":1767088800000},\"tokens\":{\"cache\":{\"read\":4000,\"write\":300},\"input\":1000,\"output\":200,\"reasoning\":50}}');",
+        "INSERT INTO \"message\" VALUES('row-a2','ses-alpha',0,0,'{\"id\":\"msg-a2\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767195000000},\"tokens\":{\"cache\":{\"read\":2500,\"write\":0},\"input\":700,\"output\":150}}');",
+        "INSERT INTO \"message\" VALUES('row-a2-replay','ses-alpha',0,0,'{\"cost\":99.0,\"id\":\"msg-a2\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767195060000},\"tokens\":{\"cache\":{\"read\":9999,\"write\":9999},\"input\":9999,\"output\":9999}}');",
+        "INSERT INTO \"message\" VALUES('row-b1','ses-beta',0,0,'{\"cost\":2.0,\"id\":\"msg-b1\",\"modelID\":\"claude-haiku-4-5-20251001\",\"providerID\":\"anthropic\",\"role\":\"assistant\",\"time\":{\"created\":1767225000000},\"tokens\":{\"cache\":{\"read\":7000,\"write\":200},\"input\":900,\"output\":400}}');",
+        "INSERT INTO \"message\" VALUES('row-b2','ses-beta',0,0,'{\"cost\":0,\"id\":\"msg-b2\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"role\":\"assistant\",\"time\":{\"created\":1767226200000},\"tokens\":{\"cache\":{\"read\":3000,\"write\":0},\"input\":600,\"output\":100}}');",
+        "INSERT INTO \"message\" VALUES('row-a3','ses-alpha',0,0,'{\"id\":\"msg-a3\",\"modelID\":\"kilo-mystery-1\",\"providerID\":\"kilo\",\"role\":\"assistant\",\"time\":{\"created\":1767268800000},\"tokens\":{\"input\":300,\"output\":70}}');",
+        "INSERT INTO \"message\" VALUES('row-a4','ses-alpha',0,0,'{\"cost\":0.2,\"id\":\"msg-a4\",\"modelID\":\"kilo-mystery-1\",\"providerID\":\"kilo\",\"role\":\"assistant\",\"time\":{\"created\":1767269400000},\"tokens\":{\"input\":30,\"output\":7}}');",
+        "INSERT INTO \"message\" VALUES('row-a5','ses-alpha',0,0,'{\"id\":\"msg-a5\",\"modelID\":\"gpt-5\",\"providerID\":\"azure\",\"role\":\"assistant\",\"time\":{\"created\":1767270600000},\"tokens\":{\"total\":345}}');",
+        "INSERT INTO \"message\" VALUES('row-a6','ses-alpha',0,0,'{\"id\":\"msg-a6\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767272400000},\"tokens\":{\"input\":100,\"output\":20,\"total\":200}}');",
+        "INSERT INTO \"message\" VALUES('row-b3','ses-beta',0,0,'{\"cost\":1.25,\"id\":\"msg-b3\",\"modelID\":\"claude-opus-4-20250514\",\"providerID\":\"vertex-ai\",\"role\":\"assistant\",\"session_id\":\"ses-delta\",\"time\":{\"created\":1767348000000},\"tokens\":{\"cache\":{\"read\":6000,\"write\":50},\"input\":800,\"output\":300}}');",
+        "INSERT INTO \"message\" VALUES('row-b4','ses-beta',0,0,'{\"id\":\"msg-b4\",\"modelID\":\"anthropic/claude-sonnet-4\",\"providerID\":\"kilo\",\"role\":\"assistant\",\"sessionID\":\"ses-camel-ignored\",\"time\":{\"created\":1767351600000},\"tokens\":{\"input\":500,\"output\":100}}');",
+        "INSERT INTO \"message\" VALUES('row-b5','ses-beta',0,0,'{\"cost\":\"9.99\",\"id\":\"msg-b5\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767355200000},\"tokens\":{\"cache\":0,\"input\":40,\"output\":10,\"reasoning\":\"7777\"}}');",
+        "INSERT INTO \"message\" VALUES('row-noid','ses-beta',0,0,'{\"modelID\":\"claude-haiku-4-5-20251001\",\"providerID\":\"anthropic\",\"role\":\"assistant\",\"time\":{\"created\":1767092400000},\"tokens\":{\"input\":11,\"output\":4}}');",
+        "INSERT INTO \"message\" VALUES('row-noid','ses-beta',0,0,'{\"modelID\":\"claude-haiku-4-5-20251001\",\"providerID\":\"anthropic\",\"role\":\"assistant\",\"time\":{\"created\":1767092460000},\"tokens\":{\"input\":9999,\"output\":9999}}');",
+        "INSERT INTO \"message\" VALUES(NULL,'ses-alpha',0,0,'{\"id\":\"msg-null-row-id\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767276000000},\"tokens\":{\"input\":444,\"output\":111}}');",
+        "INSERT INTO \"message\" VALUES('row-user','ses-alpha',0,0,'{\"id\":\"msg-user\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"user\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":7777,\"output\":7777}}');",
+        "INSERT INTO \"message\" VALUES('row-no-role','ses-alpha',0,0,'{\"id\":\"msg-no-role\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":7777,\"output\":7777}}');",
+        "INSERT INTO \"message\" VALUES('row-no-tokens','ses-alpha',0,0,'{\"cost\":77.0,\"id\":\"msg-no-tokens\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767182400000}}');",
+        "INSERT INTO \"message\" VALUES('row-scalar-tokens','ses-alpha',0,0,'{\"cost\":77.0,\"id\":\"msg-scalar-tokens\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767182400000},\"tokens\":7777}');",
+        "INSERT INTO \"message\" VALUES('row-zero-tokens','ses-alpha',0,0,'{\"cost\":77.0,\"id\":\"msg-zero-tokens\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767182400000},\"tokens\":{\"cache\":{\"read\":0,\"write\":0},\"input\":0,\"output\":0}}');",
+        "INSERT INTO \"message\" VALUES('row-string-tokens','ses-alpha',0,0,'{\"id\":\"msg-string-tokens\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":\"7777\",\"output\":\"7777\"}}');",
+        "INSERT INTO \"message\" VALUES('row-no-model','ses-alpha',0,0,'{\"id\":\"msg-no-model\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":6666,\"output\":6666}}');",
+        "INSERT INTO \"message\" VALUES('row-empty-model','ses-alpha',0,0,'{\"id\":\"msg-empty-model\",\"modelID\":\"\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":6666,\"output\":6666}}');",
+        "INSERT INTO \"message\" VALUES('row-no-time','ses-alpha',0,0,'{\"id\":\"msg-no-time\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"tokens\":{\"input\":8888,\"output\":8888}}');",
+        "INSERT INTO \"message\" VALUES('row-zero-time','ses-alpha',0,0,'{\"id\":\"msg-zero-time\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":0},\"tokens\":{\"input\":8888,\"output\":8888}}');",
+        "INSERT INTO \"message\" VALUES('row-negative-time','ses-alpha',0,0,'{\"id\":\"msg-negative-time\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":-1767182400000},\"tokens\":{\"input\":8888,\"output\":8888}}');",
+        "INSERT INTO \"message\" VALUES('row-string-time','ses-alpha',0,0,'{\"id\":\"msg-string-time\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":\"2025-12-31T12:00:00.000Z\"},\"tokens\":{\"input\":8888,\"output\":8888}}');",
+        "INSERT INTO \"message\" VALUES('row-micros-time','ses-alpha',0,0,'{\"id\":\"msg-micros-time\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767182400000000},\"tokens\":{\"input\":8888,\"output\":8888}}');",
+        "INSERT INTO \"message\" VALUES('row-float-time','ses-alpha',0,0,'{\"id\":\"msg-float-time\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767182400000.5},\"tokens\":{\"input\":8888,\"output\":8888}}');",
+        "INSERT INTO \"message\" VALUES('row-unknown-shape','ses-alpha',0,0,'{\"summary\":{\"modelID\":\"gpt-5\",\"role\":\"assistant\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":5555,\"output\":5555}},\"type\":\"compaction\"}');",
+        "INSERT INTO \"message\" VALUES('row-truncated','ses-alpha',0,0,'{\"id\":\"msg-truncated\",\"role\":\"assistant\",\"providerID\":\"openai\",\"modelID\":\"gpt-5\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":9999,\"outp');",
+        "INSERT INTO \"message\" VALUES('row-empty-data','ses-alpha',0,0,'');",
+        "INSERT INTO \"message\" VALUES('row-null-data','ses-alpha',0,0,NULL);",
+        "INSERT INTO \"message\" VALUES('row-array-data','ses-alpha',0,0,'[]');",
+        "INSERT INTO \"message\" VALUES('row-integer-data','ses-alpha',0,0,'7777');",
+        "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, data TEXT);",
+        "INSERT INTO \"part\" VALUES('part-1','row-a1','ses-alpha','{\"type\":\"step-finish\",\"tokens\":{\"input\":5555,\"output\":5555},\"cost\":55.0}');",
+        "CREATE TABLE session (id TEXT, title TEXT, data TEXT);",
+        "INSERT INTO \"session\" VALUES('ses-alpha','Alpha','{\"role\":\"assistant\",\"modelID\":\"gpt-5\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":5555,\"output\":5555}}');"
+      ]
+    },
+    "kilo/secondary/kilo.db": {
+      "sql": [
+        "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);",
+        "INSERT INTO \"message\" VALUES('row-a1-copy','ses-alpha',0,0,'{\"cost\":99.0,\"id\":\"msg-a1\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"role\":\"assistant\",\"time\":{\"created\":1767088800000},\"tokens\":{\"cache\":{\"read\":9999,\"write\":9999},\"input\":9999,\"output\":9999}}');",
+        "INSERT INTO \"message\" VALUES('row-a1','ses-alpha',0,0,'{\"id\":\"msg-a1-fork\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"role\":\"assistant\",\"time\":{\"created\":1767089100000},\"tokens\":{\"input\":60,\"output\":15}}');",
+        "INSERT INTO \"message\" VALUES('row-noid','ses-beta',0,0,'{\"modelID\":\"claude-haiku-4-5-20251001\",\"providerID\":\"anthropic\",\"role\":\"assistant\",\"time\":{\"created\":1767092400000},\"tokens\":{\"input\":22,\"output\":8}}');",
+        "INSERT INTO \"message\" VALUES('row-s1','ses-alpha',0,0,'{\"cost\":0.03,\"id\":\"msg-s1\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"role\":\"assistant\",\"time\":{\"created\":1767193199000},\"tokens\":{\"input\":200,\"output\":40}}');"
+      ]
+    }
+  }
+}

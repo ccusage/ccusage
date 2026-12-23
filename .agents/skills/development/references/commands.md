@@ -10,7 +10,7 @@ prefix one-offs with `direnv exec .` from outside it.
 Use `ccusage` with agent subcommands, such as `ccusage codex daily`, in code,
 tests, and examples.
 
-Choose Rust for production binaries and CPU- or memory-intensive tooling,
+Use Blood for the production CLI, Python for its generators and test harness,
 Nushell for small orchestration, Babashka for automation with a reusable data
 model, substantial transformations, reporting, or its own tests, and TypeScript
 for JavaScript APIs or work that benefits from the npm ecosystem.
@@ -24,9 +24,8 @@ asks otherwise.
 repeatedly belongs in the repo: system and dev-shell CLIs in `flake.nix`
 (`nix/dev-shell.nix` is the current list), JS/TS tooling and scripts in
 `package.json`. Land the matching lockfile update — `flake.lock`,
-`pnpm-lock.yaml` — in the same commit so the addition stays independently
-revertable. Keep Cargo's `global-min-publish-age` in `.cargo/config.toml` aligned
-with `minimumReleaseAge` in `pnpm-workspace.yaml`.
+`pnpm-lock.yaml` or `blood/package.lock` — in the same commit. Keep the fixed-output
+hash in `package.nix` aligned with the Blood package graph.
 
 ## Validation
 

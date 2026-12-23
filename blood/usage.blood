@@ -9,10 +9,23 @@ pub struct Tokens {
     hour: u64 = 0
     reasoning: u64 = 0
     additional: u64 = 0
+    reported_total: Option<u64> = .None
 }
 
 pub fn Tokens.total(t: Tokens) -> u64 {
-    t.input + t.output + t.read + t.write + t.additional
+    if t.reported_total is .Some(n) { return n }
+    t.input.saturating_add(t.output).saturating_add(t.read).saturating_add(t.write).saturating_add(t.additional)
+}
+
+pub fn Tokens.chargeable(t: Tokens) -> bool {
+    t.input != 0 || t.output != 0 || t.write != 0 || t.read != 0 || t.reasoning != 0
+}
+
+test "an unattributed total can be reported without implying a missing rate" {
+    let t = Tokens { additional: 345 }
+    assert t.total() == 345
+    assert !t.chargeable()
+    assert (Tokens { reasoning: 10, additional: 10 }).chargeable()
 }
 
 pub fn Tokens.billable(t: Tokens) -> Tokens {
@@ -27,26 +40,46 @@ test "cached prompt and reasoning are subsets, not additional tokens" {
     assert usage.total() == 150
 }
 pub fn Tokens.add(mut t: Tokens, more: Tokens) {
-    t.input += more.input
-    t.output += more.output
-    t.read += more.read
-    t.write += more.write
-    t.hour += more.hour
-    t.reasoning += more.reasoning
-    t.additional += more.additional
+    if t.reported_total.is_some() || more.reported_total.is_some() {
+        t.reported_total = .Some(t.total().saturating_add(more.total()))
+    }
+    t.input = t.input.saturating_add(more.input)
+    t.output = t.output.saturating_add(more.output)
+    t.read = t.read.saturating_add(more.read)
+    t.write = t.write.saturating_add(more.write)
+    t.hour = t.hour.saturating_add(more.hour)
+    t.reasoning = t.reasoning.saturating_add(more.reasoning)
+    t.additional = t.additional.saturating_add(more.additional)
 }
 
 @derive(Copy, Eq, Ord, Hash)
-pub enum Agent { Amp, Claude, Codex, Grok, Opencode, Pi, All }
+pub enum Agent {
+    Claude, Codex, Opencode, Amp, Droid, Codebuff, Hermes, Pi, Goose, Openclaw,
+    Kilo, Copilot, Gemini, Antigravity, Kimi, Qwen, Grok, Zcode, Cline, Dsh, All
+}
 
 pub fn Agent.name(a: Agent) -> str {
     match a {
-        .Amp => "amp"
         .Claude => "claude"
         .Codex => "codex"
-        .Grok => "grok"
         .Opencode => "opencode"
+        .Amp => "amp"
+        .Droid => "droid"
+        .Codebuff => "codebuff"
+        .Hermes => "hermes"
         .Pi => "pi"
+        .Goose => "goose"
+        .Openclaw => "openclaw"
+        .Kilo => "kilo"
+        .Copilot => "copilot"
+        .Gemini => "gemini"
+        .Antigravity => "antigravity"
+        .Kimi => "kimi"
+        .Qwen => "qwen"
+        .Grok => "grok"
+        .Zcode => "zcode"
+        .Cline => "cline"
+        .Dsh => "dsh"
         .All => "all"
     }
 }
@@ -65,16 +98,33 @@ pub struct Options {
     agent: Agent = .All
     report: Report = .Daily
     mode: Mode = .Auto
-    since: i64 = 0
+    speed: Speed = .Auto
+    since: i64 = std.i64.MIN
+    since_day: Option<i64> = .None
     until: i64 = std.i64.MAX
     order: Order = .Default
     active: bool = false
     recent: bool = false
     duration: i64 = 18000000
+    json: bool = false
+    debug: bool = false
+    debug_samples: u64 = 5
+    breakdown: bool = false
+    offline: bool = false
+    offline_selected: bool = false
+    compact: bool = false
+    single_thread: bool = false
+    no_cost: bool = false
+    by_agent: bool = false
+    instances: bool = false
+    include_claude_agent: bool = false
+    week_start: i64 = -1
+    now: i64 = 0
 }
 
 pub struct Usage {
     when_ms: i64
+    ordinal: u64 = 0
     model: str
     tokens: Tokens
     recorded: Option<f64> = .None
@@ -82,6 +132,20 @@ pub struct Usage {
     fallback: bool = false
     hour_detail: bool = false
     aggregate: bool = false
+    period_only: bool = false
+    charge_by_date: bool = true
+    provider: str = ""
+    provider_present: bool = false
+    pricing_model: str = ""
+    logged_model: str = ""
+    service_tier: str = ""
+    pricing_tiers: u8 = 0
+    timestamp_text: str = ""
+    native_session: str = ""
+    sidechain: bool = false
+    reset_time: Option<i64> = .None
+    message_count: u64 = 1
+    has_credits: bool = false
 }
 
 @derive(Hash, Eq)
@@ -96,6 +160,10 @@ pub struct Session {
     project: str = ""
     agent: Agent
     entries: Vec<Usage> = []
+    title: str = ""
+    directory: str = ""
+    thread_id: str = ""
+    native_copies: Vec<(str, i64)> = []
 }
 
 priv fn timestamp(s: str) -> i64 {
@@ -107,14 +175,17 @@ priv fn iso(ms: i64) -> str {
     let full = std.time.format_rfc3339(std.time.Timestamp { ns: ms * 1000000 })
     if full.len() == 24 { return full }
     let prefix = full[0..19]
-    let digits = std.text.show(1000 + ms % 1000)
+    let digits = std.text.show(1000 + std.i64.rem_floor(ms, 1000))
     "$prefix.${digits[1..]}Z"
 }
 
 priv fn period(ms: i64, opt: Options) -> str {
-    let day = ms / 86400000
-    let weekday = if opt.agent == .Claude { 4 } else { 3 }
-    let start = if opt.report == .Weekly { day - (day + weekday) % 7 } else { day }
+    day_label(std.i64.div_floor(ms, 86400000), opt)
+}
+
+priv fn day_label(day: i64, opt: Options) -> str {
+    let first = if opt.week_start >= 0 { opt.week_start } else if opt.agent == .Claude { 0 } else { 1 }
+    let start = if opt.report == .Weekly { day - ((day + 4 - first) % 7 + 7) % 7 } else { day }
     let date = std.time.format_date(std.time.civil_from_days(start))
     if opt.report == .Monthly { date[0..7].clone() } else { date }
 }

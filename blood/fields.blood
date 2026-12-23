@@ -26,19 +26,21 @@ pub fn Fields.next_field(mut fields: Fields) -> Option<Member> fails { std.json.
 
 priv fn Fields.lookup(fields: Fields, name: str) -> Option<Fields> fails { std.json.Bad } {
     let p = fields.p
+    let found: Option<Fields> = .None
     p.enter_object()?
     while p.next_field_key()? is .Some(key) {
-        if key_is(key, name) {
-            let start = p.at
-            p.skip_value()?
-            return .Some(Fields.new(fields.p.src[start..p.at]))
-        }
+        let matches = found.is_none() && key_is(key, name)
+        let start = p.at
         p.skip_value()?
+        if matches {
+            found = .Some(Fields.new(fields.p.src[start..p.at]))
+        }
     }
-    .None
+    if !p.at_end() { fail invalid(p.at, "end of object") }
+    found
 }
 
-pub fn Fields.field(fields: Fields, name: str) -> Fields fails { std.json.Bad } {
+priv fn Fields.field(fields: Fields, name: str) -> Fields fails { std.json.Bad } {
     if fields.lookup(name)? is .Some(f) { return f }
     fail invalid(fields.p.at, name)
 }
@@ -55,7 +57,7 @@ pub fn Fields.as_str(f: Fields) -> str fails { std.json.Bad } {
     p.read_str()?
 }
 
-pub fn Fields.as_i64(f: Fields) -> i64 fails { std.json.Bad } {
+priv fn Fields.as_i64(f: Fields) -> i64 fails { std.json.Bad } {
     let p = f.p
     let n = p.read_i64()?
     if !p.at_end() { fail invalid(p.at, "integer") }
@@ -72,7 +74,7 @@ pub fn Fields.str_or(f: Fields, name: str, fallback: str) -> str fails { std.jso
     fallback.clone()
 }
 
-pub fn Fields.u64_or(f: Fields, name: str, fallback: u64) -> u64 fails { std.json.Bad } {
+priv fn Fields.u64_or(f: Fields, name: str, fallback: u64) -> u64 fails { std.json.Bad } {
     let .Some(v) = f.opt_field(name)? else { return fallback }
     let p = v.p
     let n = p.read_u64()?
@@ -103,4 +105,12 @@ test "field lookups ignore nested names, preserve order and distinguish null" {
     let values: Vec<i64> = []
     while iter.next_field()? is .Some(v) { values.push(v.value.as_i64()?) }
     assert values == [-5, -6]
+}
+
+test "field lookup rejects malformed suffixes and trailing documents" {
+    for bad in [r#"{"k":1x}"#, r#"{"k":1,"v":falsee}"#, r#"{"k":1} {}"#, r#"{"k":1,"#] {
+        assert (try Fields.new(bad).opt_field("k")).is_err()
+    }
+    let good = Fields.new(r#"{"k":"first","k":"next","nested":{"k":[2,3]}}"#)
+    assert good.str_or("k", "")? == "first"
 }

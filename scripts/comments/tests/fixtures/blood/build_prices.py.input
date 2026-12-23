@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Docstring # TODO: not a comment."""
+# noqa: E402
+# type: ignore[attr-defined]
+# fmt: off
+url = "https://example.invalid/#anchor"
+raw = r'# not a comment\n'
+triple = '''
+# not a comment
+'''
+value = 1  # bad trailing
+# Bad standalone.
+# NOTE(2026-11-19, Claude Code 2.1.81): The schema keeps extras. They round-trip.
+# NOTE(2026-11-19): The log format uses UTC. Keep the offset.
+label = f"# not {url}"

@@ -1,0 +1,517 @@
+namespace ccusage
+
+priv fn cli_test_parse(args: [str]) -> Invocation needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    parse_args(args, .All)?
+}
+
+priv fn cli_test_statusline_root(flags: [str]) -> Invocation needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let argv: Vec<str> = []
+    argv.push("--debug")
+    for f in flags { argv.push(f.clone()) }
+    argv.push("statusline")
+    cli_test_parse(argv.view_of())?
+}
+
+priv fn cli_test_err(args: [str]) -> str needs { std.sys.Fs, std.sys.Env } {
+    let result: Result<Invocation, CliError> = try parse_args(args, .All)
+    match result {
+        .Ok(_) => "expected parse error"
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "default invocation and unified reports" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let cmd = cli_test_parse([])?
+        assert cmd.action == .UsageReport
+        assert cmd.opt.agent == .All
+        assert cmd.opt.report == .Daily
+        assert cmd.opt.week_start == -1
+        assert cmd.opt.offline == false
+        assert cmd.opt.offline_selected == false
+        assert cmd.opt.duration == 18000000
+        assert cmd.opt.debug_samples == 5
+        assert cmd.opt.order == .Default
+        assert cmd.colour == .Auto
+        assert cmd.speed == .Auto
+        assert cmd.cache
+        assert cmd.refresh_interval == 1
+        assert cmd.context_low == 50
+        assert cmd.context_medium == 80
+        let weekly = cli_test_parse(["weekly"])?
+        assert weekly.opt.agent == .All
+        assert weekly.opt.report == .Weekly
+        let monthly = cli_test_parse(["monthly", "--json"])?
+        assert monthly.opt.report == .Monthly
+        assert monthly.opt.json
+        let session = cli_test_parse(["session", "--json"])?
+        assert session.opt.agent == .All
+        assert session.opt.report == .Session
+        assert session.id.is_empty()
+    }
+}
+
+test "root shared flags and aliases" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let cmd = cli_test_parse([
+            "--json", "--since=20260102", "--until", "20260110", "--mode", "calculate",
+            "--debug", "--debug-samples", "9", "--order", "desc", "--breakdown",
+            "--offline", "--no-offline", "--color", "--no-color", "--timezone", "Asia/Tokyo",
+            "--jq", ".totals", "--compact", "--single-thread", "daily", "--no-cost"
+        ])?
+        assert cmd.opt.agent == .All
+        assert cmd.opt.report == .Daily
+        assert cmd.opt.json
+        assert cmd.opt.since == (date_bound("20260102") ?? -1)
+        assert cmd.opt.until == (date_bound("20260110") ?? -1) + 86400000
+        assert cmd.opt.mode == .Calculate
+        assert cmd.opt.debug
+        assert cmd.opt.debug_samples == 9
+        assert cmd.opt.order == .Desc
+        assert cmd.opt.breakdown
+        assert !cmd.opt.offline
+        assert !cmd.opt.offline_selected
+        assert cmd.colour == .Never
+        assert cmd.timezone == "Asia/Tokyo"
+        assert cmd.jq == .Some(".totals")
+        assert cmd.opt.compact
+        assert cmd.opt.single_thread
+        assert cmd.opt.no_cost
+        let last_offline = cli_test_parse(["daily", "--no-offline", "--offline"])?
+        assert last_offline.opt.offline
+        assert last_offline.opt.offline_selected
+        let short = cli_test_parse(["daily", "-j", "-s", "20260102", "-u", "20260103", "-m", "display", "-o", "asc", "-b", "-O", "-q", "x", "-d"])?
+        assert short.opt.json
+        assert short.opt.mode == .Display
+        assert short.opt.order == .Asc
+        assert short.opt.breakdown
+        assert short.opt.offline
+        assert short.jq == .Some("x")
+        assert short.opt.debug
+        assert cmd.project.is_empty()
+    }
+}
+
+test "claude command namespace forms" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let daily = cli_test_parse(["claude", "daily", "--json", "--mode", "display", "--instances", "--project", "repo", "--project-aliases", "repo=Repository"])?
+        assert daily.opt.agent == .Claude
+        assert daily.opt.report == .Daily
+        assert daily.opt.json
+        assert daily.opt.mode == .Display
+        assert daily.opt.instances
+        assert daily.project == "repo"
+        assert daily.project_aliases == "repo=Repository"
+        let default_daily = cli_test_parse(["claude", "--json"])?
+        assert default_daily.opt.report == .Daily
+        assert default_daily.opt.json
+        let monthly = cli_test_parse(["claude", "monthly", "--since", "20260101"])?
+        assert monthly.opt.report == .Monthly
+        assert monthly.opt.since == (date_bound("20260101") ?? -1)
+        let weekly = cli_test_parse(["claude", "weekly", "--start-of-week", "monday"])?
+        assert weekly.opt.report == .Weekly
+        assert weekly.opt.week_start == 1
+        let session = cli_test_parse(["claude", "session", "--id=abc", "-p", "repo"])?
+        assert session.opt.report == .Session
+        assert session.id == "abc"
+        assert session.project == "repo"
+    }
+}
+
+test "legacy colon commands" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let codex = cli_test_parse(["codex:monthly", "--json"])?
+        assert codex.opt.agent == .Codex
+        assert codex.opt.report == .Monthly
+        assert codex.opt.json
+        let status = cli_test_parse(["claude:statusline", "--no-cache"])?
+        assert status.action == .ClaudeStatusline
+        assert status.opt.agent == .Claude
+        assert !status.cache
+        let blocks = cli_test_parse(["claude:blocks", "-a"])?
+        assert blocks.opt.agent == .Claude
+        assert blocks.opt.report == .Blocks
+        assert blocks.opt.active
+        assert cli_test_err(["unknown:daily"]) == "Unknown command 'unknown:daily'"
+    }
+}
+
+test "codex opencode pi openclaw and standard agents" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let codex = cli_test_parse(["codex", "monthly", "--speed=fast"])?
+        assert codex.opt.agent == .Codex
+        assert codex.opt.report == .Monthly
+        assert codex.speed == .Fast
+        let flex = cli_test_parse(["codex", "daily", "--speed", "flex"])?
+        assert flex.speed == .Flex
+        let codex_session = cli_test_parse(["codex", "session", "--id", "thread"])?
+        assert codex_session.id == "thread"
+        let codex_weekly = cli_test_parse(["codex", "weekly", "-w", "friday"])?
+        assert codex_weekly.opt.week_start == 5
+        let opencode = cli_test_parse(["opencode", "weekly", "--include-claude-agent", "--json"])?
+        assert opencode.opt.agent == .Opencode
+        assert opencode.opt.report == .Weekly
+        assert opencode.opt.include_claude_agent
+        assert opencode.opt.json
+        for report in ["daily", "weekly", "monthly", "session"] {
+            let open_report = cli_test_parse(["opencode", report.clone(), "--include-claude-agent"])?
+            assert open_report.opt.include_claude_agent
+            assert open_report.opt.report.name() == report
+        }
+        let pi = cli_test_parse(["pi", "session", "--pi-path", "/tmp/pi", "--pi-agent-dir=/tmp/agent"])?
+        assert pi.opt.agent == .Pi
+        assert pi.pi_path == "/tmp/pi"
+        assert pi.pi_agent_dir == "/tmp/agent"
+        let openclaw = cli_test_parse(["openclaw", "session", "--open-claw-path=/tmp/openclaw"])?
+        assert openclaw.open_claw_path == "/tmp/openclaw"
+        for agent in ["amp", "droid", "codebuff", "hermes", "goose", "kilo", "copilot", "gemini", "antigravity", "kimi", "qwen", "grok", "zcode", "cline", "dsh"] {
+            let basic = cli_test_parse([agent.clone(), "session", "--json"])?
+            assert basic.opt.agent.name() == agent
+            assert basic.opt.report == .Session
+            assert basic.opt.json
+        }
+        let basic_weekly = cli_test_parse(["grok", "weekly", "-w", "saturday"])?
+        assert basic_weekly.opt.week_start == 6
+        for agent in ["claude", "codex", "opencode", "amp", "droid", "codebuff", "hermes", "pi", "goose", "openclaw", "kilo", "copilot", "gemini", "antigravity", "kimi", "qwen", "grok", "zcode", "cline", "dsh"] {
+            let weekly = cli_test_parse([agent.clone(), "weekly", "--start-of-week", "friday"])?
+            assert weekly.opt.agent.name() == agent
+            assert weekly.opt.report == .Weekly
+            assert weekly.opt.week_start == 5
+        }
+    }
+}
+
+test "blocks options and validation" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let cmd = cli_test_parse(["blocks", "-a", "--recent", "--token-limit=max", "--session-length", "6.5"])?
+        assert cmd.opt.agent == .Claude
+        assert cmd.opt.report == .Blocks
+        assert cmd.opt.active
+        assert cmd.opt.recent
+        assert cmd.token_limit is .Some(0)
+        assert cmd.opt.duration == 23400000
+        let numeric = cli_test_parse(["claude", "blocks", "-t", "17", "-n", "4.35"])?
+        assert numeric.token_limit is .Some(17)
+        assert numeric.opt.duration == 15660000
+        let def = cli_test_parse(["claude", "blocks"])?
+        assert def.opt.duration == 18000000
+        assert def.token_limit.is_none()
+        assert cli_test_err(["blocks", "--token-limit", "abc"]) == "Invalid value for --token-limit: Expected max or a positive whole number"
+        assert cli_test_err(["blocks", "--token-limit", "0"]) == "Invalid value for --token-limit: Expected max or a positive whole number"
+        assert cli_test_err(["blocks", "--token-limit=-1"]) == "Invalid value for --token-limit: Expected max or a positive whole number"
+        assert cli_test_err(["blocks", "--session-length", "abc"]) == "Invalid value for --session-length: Expected a number of hours"
+        for bad in ["NaN", "inf", "0", "1e300", "0.0000000001"] {
+            assert cli_test_err(["blocks", "--session-length", bad.clone()]) == "Invalid value for --session-length: Session length must be a positive, representable number of hours"
+        }
+        assert cli_test_err(["blocks", "--session-length=-1"]) == "Invalid value for --session-length: Session length must be a positive, representable number of hours"
+        assert cli_test_err(["blocks", "--bogus"]) == "Unknown blocks option '--bogus'"
+    }
+}
+
+test "claude statusline options and defaults" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let plain = cli_test_parse(["statusline"])?
+        assert plain.action == .ClaudeStatusline
+        assert plain.opt.agent == .Claude
+        assert plain.opt.offline
+        assert !plain.opt.offline_selected
+        assert plain.cache
+        assert plain.context_low == 50
+        assert plain.context_medium == 80
+        let selected = cli_test_parse(["statusline", "--offline"])?
+        assert selected.opt.offline
+        assert selected.opt.offline_selected
+        let root_selected = cli_test_parse(["--offline", "statusline"])?
+        assert root_selected.opt.offline_selected
+        let cmd = cli_test_parse(["claude", "statusline", "--no-offline", "-B", "emoji-text", "--cost-source", "both", "--no-cache", "--refresh-interval", "3", "--context-low-threshold", "45", "--context-medium-threshold", "75", "--timezone", "Asia/Tokyo", "-d"])?
+        assert !cmd.opt.offline
+        assert !cmd.cache
+        assert cmd.visual_burn_rate == "emoji-text"
+        assert cmd.cost_source == "both"
+        assert cmd.refresh_interval == 3
+        assert cmd.context_low == 45
+        assert cmd.context_medium == 75
+        assert cmd.timezone == "Asia/Tokyo"
+        assert cmd.opt.debug
+        let root_json = cli_test_statusline_root(["--json"])?
+        assert root_json.action == .ClaudeStatusline && root_json.opt.debug && root_json.sections.is_empty()
+        let root_mode = cli_test_statusline_root(["--mode", "calculate"])?
+        assert root_mode.opt.debug && root_mode.opt.mode == .Calculate
+        let root_order = cli_test_statusline_root(["--order", "asc"])?
+        assert root_order.opt.debug
+        let root_last = cli_test_statusline_root(["--last", "2"])?
+        assert root_last.opt.debug
+        let root_since = cli_test_statusline_root(["--since", "20260101"])?
+        assert root_since.opt.debug && root_since.opt.since == std.i64.MIN
+        let root_until = cli_test_statusline_root(["--until", "20260102"])?
+        assert root_until.opt.debug
+        let root_sections = cli_test_statusline_root(["--sections", "daily,monthly"])?
+        assert root_sections.opt.debug && root_sections.sections.is_empty()
+        let root_by_agent = cli_test_statusline_root(["--by-agent"])?
+        assert root_by_agent.opt.debug && !root_by_agent.opt.by_agent
+        let root_colors = cli_test_statusline_root(["--no-color"])?
+        assert root_colors.colour == .Never
+        let root_color = cli_test_statusline_root(["--color"])?
+        assert root_color.colour == .Always
+        let root_compact = cli_test_statusline_root(["--compact"])?
+        assert root_compact.opt.debug
+        let root_breakdown = cli_test_statusline_root(["--breakdown"])?
+        assert root_breakdown.opt.debug
+        let root_no_cost = cli_test_statusline_root(["--no-cost"])?
+        assert root_no_cost.opt.debug
+        let root_single = cli_test_statusline_root(["--single-thread"])?
+        assert root_single.opt.debug
+        assert cli_test_err(["statusline", "--bogus"]) == "Unknown statusline option '--bogus'"
+        assert cli_test_err(["statusline", "--context-low-threshold", "80"]) == "Context low threshold (80) must be less than medium threshold (80)"
+        assert cli_test_err(["statusline", "--cache=false"]) == "--cache does not take a value"
+        assert cli_test_err(["statusline", "--refresh-interval", "x"]) == "Invalid value for --refresh-interval"
+        assert cli_test_err(["statusline", "--context-low-threshold", "999"]) == "Invalid value for --context-low-threshold"
+        assert cli_test_err(["statusline", "--visual-burn-rate", "loud"]) == "Invalid visual burn rate 'loud'"
+        assert cli_test_err(["statusline", "--cost-source", "bad"]) == "Invalid cost source 'bad'"
+        let ok = cli_test_parse(["statusline", "--context-low-threshold", "90", "--context-medium-threshold", "95"])?
+        assert ok.context_low == 90 && ok.context_medium == 95
+        assert cli_test_parse(["statusline", "--refresh-interval", "0"])?.refresh_interval == 0
+        let claude_root = cli_test_parse(["--debug", "--json", "--sections", "daily,monthly", "claude", "statusline"])?
+        assert claude_root.action == .ClaudeStatusline && claude_root.opt.debug
+        assert claude_root.sections.is_empty() && !claude_root.opt.json
+        let top_short = cli_test_parse(["statusline", "-d"])?
+        assert top_short.opt.debug
+        let local = cli_test_parse(["daily", "--timezone", "local"])?
+        assert local.timezone == "local"
+    }
+}
+
+test "codex statusline options and validation" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let plain = cli_test_parse(["codex", "statusline"])?
+        assert plain.action == .CodexStatusline
+        assert plain.opt.agent == .Codex
+        assert plain.opt.offline
+        assert !plain.opt.offline_selected
+        assert plain.id.is_empty()
+        let selected = cli_test_parse(["codex", "statusline", "--offline"])?
+        assert selected.opt.offline_selected
+        let cmd = cli_test_parse(["codex", "statusline", "--id", "thread", "--speed", "fast", "--no-offline"])?
+        assert cmd.id == "thread"
+        assert cmd.speed == .Fast
+        assert !cmd.opt.offline
+        let mcp = cli_test_parse(["codex", "statusline", "--mcp"])?
+        assert mcp.mcp
+        assert mcp.opt.offline
+        assert !mcp.opt.offline_selected
+        assert cli_test_err(["codex", "statusline", "--last", "1"]) == "The --last option is only available for the daily, weekly, and monthly reports."
+        assert cli_test_err(["--last", "1", "codex", "statusline"]) == "The --last option is only available for the daily, weekly, and monthly reports."
+        assert cli_test_err(["codex", "statusline", "--sections", "daily"]) == "Unknown codex option '--sections'"
+        assert cli_test_err(["--sections", "daily", "codex", "statusline"]) == "Unknown option '--sections'"
+        assert cli_test_err(["--all", "codex", "statusline"]) == "Unknown option '--all'"
+        assert cli_test_err(["--by-agent", "codex", "statusline"]) == "Unknown option '--by-agent'"
+        assert cli_test_err(["-s=20260605", "codex", "statusline", "--until", "20260603"]) == "The --since date '20260605' is later than the --until date '20260603'."
+        assert cli_test_err(["codex", "statusline", "--id", "thread", "-s=20260605", "--until", "20260603"]) == "The --since date '20260605' is later than the --until date '20260603'."
+        assert cli_test_err(["codex", "statusline", "--mcp", "-s=20260605", "--until", "20260603"]) == "The --since date '20260605' is later than the --until date '20260603'."
+        assert cli_test_err(["codex", "statusline", "--speed", "warp"]) == "Invalid speed option 'warp'"
+    }
+}
+
+test "telemetry actions" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let default_cmd = cli_test_parse(["telemetry"])?
+        assert default_cmd.action == .Telemetry && default_cmd.telemetry == "status"
+        for action in ["status", "enable", "disable"] {
+            let cmd = cli_test_parse(["telemetry", action.clone()])?
+            assert cmd.action == .Telemetry
+            assert cmd.telemetry == action
+        }
+        let with_root = cli_test_parse(["--config", "/missing.json", "telemetry", "disable"])?
+        assert with_root.action == .Telemetry
+        assert with_root.telemetry == "disable"
+        assert cli_test_err(["telemetry", "off"]) == "Unknown telemetry action 'off'. Expected status, enable, or disable."
+        assert cli_test_err(["telemetry", "enable", "now"]) == "Unexpected argument 'now'"
+    }
+}
+
+test "sections and unified report flags" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let cmd = cli_test_parse(["daily", "--json", "--sections", "monthly,session", "--by-agent"])?
+        assert cmd.opt.report == .Daily
+        assert cmd.sections.len() == 2
+        assert cmd.sections[0] == .Monthly
+        assert cmd.sections[1] == .Session
+        assert cmd.opt.by_agent
+        let root = cli_test_parse(["--json", "--sections", "monthly,session", "--by-agent"])?
+        assert root.opt.report == .Daily
+        assert root.sections.len() == 2
+        assert root.opt.by_agent
+        let inline = cli_test_parse(["daily", "--sections=daily,monthly"])?
+        assert inline.sections.len() == 2
+        assert inline.sections[0] == .Daily
+        assert inline.sections[1] == .Monthly
+        let loose = cli_test_parse(["daily", "--sections", "daily,,monthly,"])?
+        assert loose.sections.len() == 2
+        let dedupe = cli_test_parse(["daily", "--sections", "daily,daily,monthly"])?
+        assert dedupe.sections.len() == 2
+        assert dedupe.sections[1] == .Monthly
+        let top_session = cli_test_parse(["session", "--sections", "daily,weekly", "--by-agent"])?
+        assert top_session.opt.agent == .All
+        assert top_session.opt.report == .Session
+        assert top_session.sections.len() == 2
+        assert top_session.opt.by_agent
+        let with_id = cli_test_parse(["session", "--id", "abc"])?
+        assert with_id.opt.agent == .Claude
+        assert with_id.opt.report == .Session
+        assert with_id.id == "abc"
+        assert cli_test_err(["session", "--id", "abc", "--sections", "daily"]) == "The --sections and --by-agent options cannot be used with session --id."
+        assert cli_test_err(["session", "--id", "abc", "--by-agent"]) == "The --sections and --by-agent options cannot be used with session --id."
+        assert cli_test_err(["daily", "--sections", "daily,yearly"]) == "Invalid --sections value 'yearly'. Expected one or more of: daily, weekly, monthly, session."
+        assert cli_test_err(["daily", "--sections", " , "]) == "Invalid --sections value ' , '. Expected one or more of: daily, weekly, monthly, session."
+        assert cli_test_err(["codex", "daily", "--sections", "daily"]) == "Unknown codex option '--sections'"
+        assert cli_test_err(["codex", "daily", "--by-agent"]) == "Unknown codex option '--by-agent'"
+    }
+}
+
+test "last option validation" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let daily = cli_test_parse(["daily", "--last", "1"])?
+        assert daily.last == 1
+        let weekly = cli_test_parse(["claude", "weekly", "--last", "2"])?
+        assert weekly.last == 2
+        let monthly = cli_test_parse(["codex", "monthly", "--last=3"])?
+        assert monthly.last == 3
+        let before = cli_test_parse(["--last", "1", "weekly"])?
+        assert before.opt.report == .Weekly
+        assert before.last == 1
+        let bare = cli_test_parse(["--last", "1"])?
+        assert bare.last == 1
+        assert cli_test_err(["session", "--last", "1"]) == "The --last option is only available for the daily, weekly, and monthly reports."
+        assert cli_test_err(["blocks", "--last", "1"]) == "The --last option is only available for the daily, weekly, and monthly reports."
+        assert cli_test_err(["codex", "session", "--last=1"]) == "The --last option is only available for the daily, weekly, and monthly reports."
+        assert cli_test_err(["daily", "--last", "1", "--since", "20260101"]) == "The --last option cannot be combined with --since or --until."
+        assert cli_test_err(["daily", "--last", "1", "--until", "20260101"]) == "The --last option cannot be combined with --since or --until."
+        assert cli_test_err(["daily", "--last", "1", "-s", "20260101"]) == "The --last option cannot be combined with --since or --until."
+        assert cli_test_err(["daily", "--last", "1", "-u", "20260101"]) == "The --last option cannot be combined with --since or --until."
+        assert cli_test_err(["daily", "--last", "1", "--until=20260101"]) == "The --last option cannot be combined with --since or --until."
+        assert cli_test_err(["--since", "20260101", "daily", "--last", "1"]) == "The --last option cannot be combined with --since or --until."
+        assert cli_test_err(["daily", "--last", "1", "--sections", "monthly"]) == "The --last option cannot be used with --sections."
+        assert cli_test_err(["daily", "--last", "0"]) == "Invalid value for --last '0'. Expected a whole number of periods, 1 or greater."
+        assert cli_test_err(["daily", "--last", "week"]) == "Invalid value for --last 'week'. Expected a whole number of periods, 1 or greater."
+        assert cli_test_err(["daily", "--last", "4294967296"]) == "Invalid value for --last '4294967296'. Expected a whole number of periods, 1 or greater."
+    }
+}
+
+test "date parsing and window validation" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        for bad in ["2026-02-30", "2026-13-01", "abc", "2026/07/10", "2026-07-10T00:00:00Z"] {
+            assert cli_test_err(["daily", "--since", bad.clone()]) == "Invalid value for --since '$bad'. Expected YYYY-MM-DD or YYYYMMDD."
+            assert cli_test_err(["daily", "--until", bad.clone()]) == "Invalid value for --until '$bad'. Expected YYYY-MM-DD or YYYYMMDD."
+        }
+        for value in ["2026-07-10", "20260710"] {
+            let cmd = cli_test_parse(["daily", "--since", value.clone(), "--until", value.clone()])?
+            assert cmd.opt.since == (date_bound("20260710") ?? -1)
+            assert cmd.opt.until == (date_bound("20260710") ?? -1) + 86400000
+        }
+        let reversed = "The --since date '20260914' is later than the --until date '20260901'."
+        assert cli_test_err(["--since", "2026-09-14", "--until", "2026-09-01"]) == reversed
+        assert cli_test_err(["daily", "--since", "20260914", "--until", "20260901"]) == reversed
+        assert cli_test_err(["session", "--since", "2026-09-14", "--until", "20260901"]) == reversed
+        assert cli_test_err(["claude", "session", "--since", "2026-09-14", "--until", "20260901"]) == reversed
+        assert cli_test_err(["blocks", "--since", "2026-09-14", "--until", "2026-09-01"]) == reversed
+        assert cli_test_err(["codex", "monthly", "--since", "2026-09-14", "--until", "2026-09-01"]) == reversed
+        let equal = cli_test_parse(["claude", "daily", "--since", "2026-09-14", "--until", "20260914"])?
+        assert equal.opt.since == (date_bound("20260914") ?? -1)
+        assert cli_test_err(["daily", "--since", "20260902", "--until", "20260901"]) == "The --since date '20260902' is later than the --until date '20260901'."
+        let adjacent = cli_test_parse(["daily", "--since", "20260901", "--until", "20260902"])?
+        assert adjacent.opt.since == (date_bound("20260901") ?? -1)
+    }
+}
+
+test "validation messages and choices" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        assert cli_test_err(["--daily"]) == "Report flags like --daily are not supported. Use \"ccusage daily\" instead."
+        assert cli_test_err(["--statusline"]) == "Report flags like --statusline are not supported. Use \"ccusage statusline\" instead."
+        assert cli_test_err(["daily", "--agent", "codex"]) == "Agent filters like --agent are not supported. Use \"ccusage <agent> <report>\", for example \"ccusage codex daily\"."
+        assert cli_test_err(["daily", "-a", "codex"]) == "Agent filters like -a are not supported. Use \"ccusage <agent> <report>\", for example \"ccusage codex daily\"."
+        assert cli_test_err(["-a", "daily"]) == "Agent filters like -a are not supported. Use \"ccusage <agent> <report>\", for example \"ccusage codex daily\"."
+        assert cli_test_err(["-a", "blocks"]) == "Unknown option '-a'"
+        assert cli_test_err(["codex", "blocks"]) == "The \"blocks\" report is only available for Claude Code usage.\nUse \"ccusage codex daily\" for Codex usage reports."
+        assert cli_test_err(["codex", "yearly"]) == "The \"yearly\" report is not available for Codex usage.\nUse \"ccusage codex daily\" for Codex usage reports."
+        assert cli_test_err(["opencode", "statusline"]) == "The \"statusline\" command is available for Claude Code and Codex usage.\nUse \"ccusage opencode daily\" for OpenCode usage reports."
+        assert cli_test_err(["--mode", "bad"]) == "Invalid cost mode 'bad'"
+        assert cli_test_err(["daily", "--order", "sideways"]) == "Invalid sort order 'sideways'"
+        assert cli_test_err(["weekly", "-w", "someday"]) == "Invalid week day 'someday'"
+        assert cli_test_err(["daily", "-w", "monday"]) == "Unknown option '-w'"
+        assert cli_test_err(["daily", "-l", "1"]) == "Unknown option '-l'"
+        assert cli_test_err(["codex", "daily", "--by-source"]) == "Unknown codex option '--by-source'"
+        assert cli_test_err(["daily", "--by-source"]) == "Unknown option '--by-source'"
+        assert cli_test_err(["codex", "daily", "--id", "abc"]) == "Unknown codex option '--id'"
+        assert cli_test_err(["grok", "daily", "--grok-path", "/tmp"]) == "Unknown option '--grok-path'"
+        assert cli_test_err(["amp", "--include-claude-agent"]) == "Unknown option '--include-claude-agent'"
+        assert cli_test_err(["--locale", "en-CA"]) == "Unknown option '--locale'"
+        assert cli_test_err(["--mode", "bad", "codex", "blocks"]) == "The \"blocks\" report is only available for Claude Code usage.\nUse \"ccusage codex daily\" for Codex usage reports."
+        assert cli_test_err(["claude", "daily", "--debug-samples", "x"]) == "Invalid value for --debug-samples"
+        let samples = cli_test_parse(["claude", "daily", "--debug-samples=1"])?
+        assert samples.opt.debug_samples == 1
+        assert cli_test_err(["claude", "daily", "--token-limit=1"]) == "Unknown daily option '--token-limit'"
+        assert cli_test_err(["daily", "--jq"]) == "Missing value for --jq"
+        assert cli_test_err(["daily", "--jq", "--json"]) == "Missing value for --jq"
+        assert cli_test_err(["daily", "--jq=", "--json"]) == "Missing value for --jq"
+        assert cli_test_err(["daily", "--json=x"]) == "--json does not take a value"
+        assert cli_test_err(["daily", "--json=false"]) == "--json does not take a value"
+        assert cli_test_err(["daily", "--json=false", "--since", "20260101"]) == "--json does not take a value"
+        assert cli_test_err(["--offline=false", "daily"]) == "--offline does not take a value"
+        assert cli_test_err(["--by-agent=no", "daily"]) == "--by-agent does not take a value"
+        assert cli_test_err(["daily", "--all=yes"]) == "--all does not take a value"
+        assert cli_test_err(["blocks", "--active=yes"]) == "--active does not take a value"
+        assert cli_test_err(["opencode", "--include-claude-agent=1"]) == "--include-claude-agent does not take a value"
+        assert cli_test_err(["daily", "--unknown"]) == "Unknown option '--unknown'"
+        assert cli_test_err(["daily", "--unknown=x"]) == "Unknown option '--unknown'"
+        assert cli_test_err(["daily=bad"]) == "Unknown command 'daily=bad'"
+        assert cli_test_err(["daily", "=bad"]) == "Expected option, got '=bad'"
+        assert cli_test_err(["daily", "extra"]) == "Expected option, got 'extra'"
+        assert cli_test_err(["telemetry", "enable", "extra"]) == "Unexpected argument 'extra'"
+        assert cli_test_err(["--unknown"]) == "Unknown option '--unknown'"
+        assert cli_test_err(["--jq"]) == "Missing value for --jq"
+    }
+}
+
+test "help and version control actions" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        assert cli_test_parse(["--help"])?.action == .Help
+        assert cli_test_parse(["daily", "-h"])?.action == .Help
+        assert cli_test_parse(["--version"])?.action == .Version
+        assert cli_test_parse(["-v"])?.action == .Version
+        assert cli_test_parse(["-V"])?.action == .Version
+        assert cli_test_parse(["--help", "--version"])?.action == .Version
+        assert cli_test_parse(["daily", "--daily", "--help"])?.action == .Help
+        assert cli_test_parse(["--jq", "--help"])?.action == .Help
+    }
+}
+
+test "agent report kind errors and command option errors" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        assert cli_test_err(["claude", "daily", "--bogus"]) == "Unknown daily option '--bogus'"
+        assert cli_test_err(["claude", "monthly", "--bogus"]) == "Unknown option '--bogus'"
+        assert cli_test_err(["claude", "weekly", "--bogus"]) == "Unknown weekly option '--bogus'"
+        assert cli_test_err(["claude", "session", "--bogus"]) == "Unknown session option '--bogus'"
+        assert cli_test_err(["codex", "bogus"]) == "The \"bogus\" report is not available for Codex usage.\nUse \"ccusage codex daily\" for Codex usage reports."
+        assert cli_test_err(["grok", "bogus"]) == "The \"bogus\" report is not available for Grok usage.\nUse \"ccusage grok daily\" for Grok usage reports."
+        assert cli_test_err(["opencode", "daily", "--bogus"]) == "Unknown opencode option '--bogus'"
+        assert cli_test_err(["pi", "daily", "--bogus"]) == "Unknown pi option '--bogus'"
+        assert cli_test_err(["openclaw", "daily", "--bogus"]) == "Unknown openclaw option '--bogus'"
+        assert cli_test_err(["claude", "daily", "--instances=yes"]) == "--instances does not take a value"
+        assert cli_test_err(["claude", "daily", "--project-aliases"]) == "Missing value for --project-aliases"
+        assert cli_test_err(["codex", "session", "--id"]) == "Missing value for --id"
+        assert cli_test_err(["blocks", "--token-limit"]) == "Missing value for --token-limit"
+        assert cli_test_err(["statusline", "--visual-burn-rate"]) == "Missing value for --visual-burn-rate"
+        assert cli_test_err(["statusline", "-B"]) == "Missing value for --visual-burn-rate"
+        assert cli_test_err(["statusline", "--config"]) == "Missing value for --config"
+        assert cli_test_err(["daily", "--timezone"]) == "Missing value for --timezone"
+    }
+}
+
+test "source parameter passes through to config resolution" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let cmd = parse_args(["daily", "--json"], .Claude)?
+        assert cmd.opt.agent == .All
+        assert cmd.opt.report == .Daily
+        assert cmd.opt.json
+    }
+}

@@ -4,7 +4,6 @@
     {
       config,
       pkgs,
-      rustToolchain,
       ...
     }:
     let
@@ -16,7 +15,6 @@
             inherit runtimeInputs text;
           }
         );
-      inherit (config.checks.ccusage-clippy.passthru.clippyArgs) cargoExtraArgs cargoClippyExtraArgs;
       treefmt = lib.getExe config.treefmt.build.wrapper;
       gitleaks = lib.getExe pkgs.gitleaks;
       scriptGlob = map (ext: "**/*.${ext}") [
@@ -35,6 +33,7 @@
         check = "${pkgs.renovate}/bin/renovate-config-validator --strict";
       };
       generators = [
+        "help-gen"
         "schema-gen"
         "telemetry-schema-gen"
       ];
@@ -63,6 +62,7 @@
                 check = "${generatorTreefmt} --fail-on-change {{files}}";
                 fix = "${generatorTreefmt} {{files}}";
                 stage = [
+                  "blood/help_data.blood"
                   "apps/ccusage/config-schema.json"
                   "telemetry/src/v1/ping-schema.gen.ts"
                 ];
@@ -89,12 +89,6 @@
             oxlint = {
               glob = scriptGlob;
               check = "${lib.getExe config.packages.oxlint} .";
-            };
-            clippy = {
-              glob = "rust/**/*.rs";
-              check = hookCommand "clippy" [
-                rustToolchain
-              ] "cargo clippy --manifest-path rust/Cargo.toml ${cargoExtraArgs} ${cargoClippyExtraArgs}";
             };
             # NOTE(2026-12-04): HK_TO_REF names only the first ref of a push. Each ref git is pushing is checked here, read from the hook's input lines.
             comments.check = "${
@@ -132,17 +126,20 @@
                 pkgs.nodejs
               ] "just test-node";
             };
-            cargo-test = {
+            blood-test = {
               glob = [
-                "rust/**/*.rs"
-                "rust/**/Cargo.toml"
-                "rust/Cargo.lock"
+                "blood/**/*"
+                "tests/cli/**/*"
+                "tests/prices/**/*"
+                "package.nix"
+                "default.nix"
+                "flake.{nix,lock}"
+                "nix/**/*.nix"
+                "apps/ccusage/{config-schema,package}.json"
+                "package.json"
+                "ccusage.example.json"
               ];
-              depends = [ "clippy" ];
-              check = hookCommand "cargo-test" [
-                pkgs.just
-                rustToolchain
-              ] "just rust::test";
+              check = "nix build --no-link .#ccusage-tests";
             };
           };
         };

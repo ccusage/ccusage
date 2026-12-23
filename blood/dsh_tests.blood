@@ -1,0 +1,439 @@
+namespace ccusage
+
+priv fn dsh_write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.write_text(path, text)?
+}
+
+priv fn dsh_write_bytes(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.write_atomic(path, data)?
+}
+
+priv fn dsh_load_single(text: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    dsh_write("/dsh/sessions/--p--/fallback/session.v4.jsonl", text)?
+    load_dsh("/dsh")?
+}
+
+priv fn dsh_join(values: [str]) -> str {
+    std.text.join(std.slice.to_vec(values), "\n")
+}
+
+priv fn dsh_zstd(bytes: [u8]) -> Vec<u8> {
+    std.compress.zstd.compress(bytes)
+}
+
+test "dsh parses session generations from file names" {
+    assert dsh_session_generation("a/session.jsonl") == .Some(0)
+    assert dsh_session_generation("a/session.v4.jsonl") == .Some(4)
+    assert dsh_session_generation("a/session.v12.jsonl.zstd") == .Some(12)
+    assert dsh_session_generation("a/session.lock").is_none()
+    assert dsh_session_generation("a/session.v.jsonl").is_none()
+    assert dsh_session_generation("a/session.vx.jsonl").is_none()
+    assert dsh_session_generation("a/other.jsonl").is_none()
+    assert dsh_session_generation("a/session.v4294967296.jsonl").is_none()
+}
+
+test "dsh discovers only the newest generation per session directory" {
+    provide { std.sys.MemFs } {
+        dsh_write("/dsh-home/sessions/--home-u-proj--/s1/session.v3.jsonl.zstd", "")?
+        dsh_write("/dsh-home/sessions/--home-u-proj--/s1/session.v4.jsonl.zstd", "")?
+        dsh_write("/dsh-home/sessions/--home-u-proj--/s1/session.lock", "")?
+        dsh_write("/dsh-home/sessions/--home-u-proj--/s2/session.jsonl", "")?
+        dsh_write("/dsh-home/sessions/_no-cwd/s3/session.v4.jsonl", "")?
+        dsh_write("/dsh-home/sessions/_no-cwd/s3/notes.jsonl", "")?
+        let files = dsh_discover("/dsh-home")?
+        assert files.len() == 3
+        assert files[0] == "/dsh-home/sessions/--home-u-proj--/s1/session.v4.jsonl.zstd"
+        assert files[1] == "/dsh-home/sessions/--home-u-proj--/s2/session.jsonl"
+        assert files[2] == "/dsh-home/sessions/_no-cwd/s3/session.v4.jsonl"
+    }
+}
+
+test "dsh reads every root listed in the home and deduplicates" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let header = r#"{"type":"session","version":4,"id":"sid-1","createdAt":1785015039278,"cwd":"/home/u/proj"}"#
+        let route = r#"{"type":"request/header","seq":3,"time":1785015040000,"data":{"header":{"config":{"provider":"deepseek-official","model":"deepseek-v4-pro"}},"reason":"initial"}}"#
+        let usage = r#"{"type":"assistant/message","seq":5,"time":1785015045000,"data":{"usage":{"inputTokens":1200,"outputTokens":300,"cacheReadTokens":8000,"totalTokens":9500}}}"#
+        let session = "$header\n$route\n$usage\n"
+        dsh_write("/first/sessions/p/a/session.v4.jsonl", session)?
+        dsh_write("/second/sessions/p/b/session.v4.jsonl", session)?
+        let sessions = load_dsh(" /first , , /second ,/missing,/first ")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].id == "sid-1"
+        assert sessions[0].project == "/home/u/proj"
+        assert sessions[0].entries[0].model == "deepseek-v4-pro"
+        assert sessions[0].entries[0].provider == "deepseek-official"
+        assert sessions[0].entries[0].tokens.input == 1200
+        assert sessions[0].entries[0].tokens.read == 8000
+        assert sessions[0].entries[0].tokens.output == 300
+    }
+}
+
+test "dsh maps disjoint usage and tracks the request route" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            r#"{"type":"session","version":4,"id":"sid","createdAt":1785015039278,"cwd":"/home/u/proj","isSeeded":false,"delegationDepth":0}"#
+            r#"{"type":"request/header","seq":3,"time":1785015040000,"data":{"header":{"config":{"provider":"deepseek-official","model":"deepseek-v4-pro"},"tools":[]},"reason":"initial"}}"#
+            r#"{"type":"assistant/message","seq":5,"time":1785015045000,"data":{"turn":1,"step":1,"message":{"role":"assistant","content":[]},"stream":[{"type":"chunk","chunk":{"type":"usage","usage":{"inputTokens":999}}}],"usage":{"inputTokens":1200,"outputTokens":300,"cacheReadTokens":8000,"totalTokens":9500}}}"#
+            r#"{"type":"request/context","seq":6,"time":1785015046000,"data":{"provider":"openrouter","model":"anthropic/claude-sonnet-4.5","contextWindow":200000}}"#
+            r#"{"type":"assistant/message","seq":7,"time":1785015047000,"data":{"turn":1,"step":2,"message":{},"stream":[],"usage":{"inputTokens":10,"outputTokens":5,"cacheWriteTokens":20}}}"#
+        ])
+        let sessions = dsh_load_single(text)?
+        assert sessions.len() == 1
+        let entries = sessions[0].entries
+        assert entries.len() == 2
+        assert entries[0].when_ms == 1785015045000
+        assert entries[0].model == "deepseek-v4-pro"
+        assert entries[0].provider == "deepseek-official"
+        assert entries[0].tokens.input == 1200
+        assert entries[0].tokens.output == 300
+        assert entries[0].tokens.read == 8000
+        assert entries[0].tokens.write == 0
+        assert entries[0].tokens.additional == 0
+        assert entries[1].provider == "openrouter"
+        assert entries[1].model == "anthropic/claude-sonnet-4.5"
+        assert entries[1].tokens.write == 20
+    }
+}
+
+test "dsh falls back to the last stream usage chunk for attempts and interrupted messages" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            r#"{"type":"session","version":4,"id":"sid","createdAt":1}"#
+            r#"{"type":"request/context","seq":1,"time":2,"data":{"provider":"deepseek-official","model":"deepseek-v4-pro"}}"#
+            r#"{"type":"assistant/attempt","seq":2,"time":3,"data":{"stream":[{"type":"chunk","chunk":{"type":"usage","usage":{"inputTokens":5,"outputTokens":0}}},{"type":"chunk","chunk":{"type":"text","text":"x"}},{"type":"chunk","chunk":{"type":"usage","usage":{"inputTokens":50,"outputTokens":3}}}]}}"#
+            r#"{"type":"assistant/message","seq":3,"time":4,"data":{"interrupted":true,"stream":[{"type":"chunk","chunk":{"type":"usage","usage":{"inputTokens":40,"outputTokens":2}}}]}}"#
+            r#"{"type":"assistant/attempt","seq":4,"time":5,"data":{"stream":[]}}"#
+        ])
+        let sessions = dsh_load_single(text)?
+        let entries = sessions[0].entries
+        assert entries.len() == 2
+        assert entries[0].tokens.input == 50
+        assert entries[0].tokens.output == 3
+        assert entries[1].tokens.input == 40
+        assert entries[1].tokens.output == 2
+    }
+}
+
+test "dsh drops a seeded log torn before its inherited marker" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            r#"{"type":"session","version":4,"id":"fork","isSeeded":true}"#
+            r#"{"type":"request/context","seq":1,"time":2,"data":{"provider":"deepseek-official","model":"deepseek-v4-pro"}}"#
+            r#"{"type":"assistant/message","seq":2,"time":3,"data":{"usage":{"inputTokens":10,"outputTokens":1}}}"#
+            r#"{"type":"assistant/message","seq":3,"data":{"usage":{"inputTokens":10,"outputTokens":1}}}"#
+        ])
+        let sessions = dsh_load_single(text)?
+        assert sessions.len() == 0
+    }
+}
+
+test "dsh counts compaction summaries under their own route" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            r#"{"type":"session","version":4,"id":"sid","createdAt":1}"#
+            r#"{"type":"request/context","seq":1,"time":2,"data":{"provider":"deepseek-official","model":"deepseek-v4-pro"}}"#
+            r#"{"type":"compaction/summary","seq":2,"time":3,"data":{"provider":"deepseek-account","model":"deepseek-flash","usage":{"inputTokens":40,"outputTokens":4}}}"#
+            r#"{"type":"compaction/summary","seq":3,"time":4,"data":{"provider":"deepseek-account","usage":{"inputTokens":9,"outputTokens":1}}}"#
+        ])
+        let sessions = dsh_load_single(text)?
+        let entries = sessions[0].entries
+        assert entries.len() == 2
+        assert entries[0].provider == "deepseek-account"
+        assert entries[0].model == "deepseek-flash"
+        assert entries[1].model == "unknown"
+    }
+}
+
+test "dsh skips usage inherited by a fork but keeps its route" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            r#"{"type":"session","version":4,"id":"child","createdAt":1,"isSeeded":true}"#
+            r#"{"type":"request/header","seq":1,"time":2,"data":{"header":{"config":{"provider":"deepseek-official","model":"deepseek-flash"}}}}"#
+            r#"{"type":"assistant/message","seq":2,"time":3,"data":{"usage":{"inputTokens":100,"outputTokens":1}}}"#
+            r#"{"type":"session/end-seed","seq":3,"time":4,"data":{}}"#
+            r#"{"type":"assistant/message","seq":4,"time":5,"data":{"usage":{"inputTokens":200,"outputTokens":2}}}"#
+            r#"{"type":"session/end-seed","seq":5,"time":6,"data":{"inherited":true}}"#
+            r#"{"type":"assistant/message","seq":6,"time":7,"data":{"usage":{"inputTokens":300,"outputTokens":3}}}"#
+        ])
+        let sessions = dsh_load_single(text)?
+        let entries = sessions[0].entries
+        assert entries.len() == 1
+        assert entries[0].when_ms == 7
+        assert entries[0].model == "deepseek-flash"
+        assert entries[0].tokens.input == 300
+    }
+}
+
+test "dsh reads event types written with escaped slashes" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            r#"{"type":"session","version":4,"id":"child","createdAt":1,"isSeeded":true}"#
+            r#"{"type":"request\/context","seq":1,"time":2,"data":{"provider":"deepseek-official","model":"deepseek-flash"}}"#
+            r#"{"type":"assistant/message","seq":2,"time":3,"data":{"usage":{"inputTokens":100,"outputTokens":1}}}"#
+            r#"{"type":"session\/end-seed","seq":3,"time":4,"data":{"inherited":true}}"#
+            r#"{"type":"assistant\/message","seq":4,"time":5,"data":{"usage":{"inputTokens":200,"outputTokens":2}}}"#
+        ])
+        let sessions = dsh_load_single(text)?
+        let entries = sessions[0].entries
+        assert entries.len() == 1
+        assert entries[0].when_ms == 5
+        assert entries[0].model == "deepseek-flash"
+    }
+}
+
+test "dsh rejects a log without a valid session header" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let no_header = r#"{"type":"assistant/message","seq":1,"data":{"usage":{"inputTokens":1}}}"#
+        assert dsh_load_single(no_header)?.len() == 0
+        let bad_header = dsh_join([
+            r#"{"type":"session","id":"sid","isSeeded":"yes"}"#
+            r#"{"type":"assistant/message","seq":1,"time":2,"data":{"usage":{"inputTokens":1}}}"#
+        ])
+        assert dsh_load_single(bad_header)?.len() == 0
+    }
+}
+
+test "dsh skips malformed events and keeps the rest" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            r#"{"type":"session","id":"sid","createdAt":1}"#
+            "not json",
+            r#"{"type":"assistant/message","seq":1,"seq":1,"time":2,"data":{"usage":{"inputTokens":5}}}"#
+            r#"{"type":"assistant/message","seq":2,"time":3,"data":{"usage":{"inputTok"#
+            r#"{"type":"request/context","seq":3,"seq":3,"data":{"model":"deepseek-v4-pro"}}"#
+            r#"{"type":"assistant/message","seq":4,"time":4,"data":{"usage":{"inputTokens":7}}}"#
+        ])
+        let sessions = dsh_load_single(text)?
+        let entries = sessions[0].entries
+        assert entries.len() == 1
+        assert entries[0].when_ms == 4
+        assert entries[0].tokens.input == 7
+        assert entries[0].model == "unknown"
+    }
+}
+
+test "dsh reports requests dated by neither their time nor the header" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            r#"{"type":"session","id":"sid","createdAt":0}"#
+            r#"{"type":"assistant/message","seq":1,"data":{"usage":{"inputTokens":5}}}"#
+            r#"{"type":"assistant/message","seq":2,"time":-1,"data":{"usage":{"inputTokens":5}}}"#
+            r#"{"type":"assistant/message","seq":3,"time":7,"data":{"usage":{"inputTokens":5}}}"#
+        ])
+        let sessions = dsh_load_single(text)?
+        let entries = sessions[0].entries
+        assert entries.len() == 1
+        assert entries[0].when_ms == 7
+    }
+}
+
+test "dsh ignores zero usage and dates requests by the header" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            r#"{"type":"session","createdAt":1700000000000}"#
+            "not json",
+            r#"{"type":"assistant/message","seq":1,"data":{"usage":{"inputTokens":0,"outputTokens":0}}}"#
+            r#"{"type":"assistant/message","seq":2,"data":{"usage":{"totalTokens":7}}}"#
+        ])
+        let sessions = dsh_load_single(text)?
+        assert sessions.len() == 1
+        assert sessions[0].id == "fallback"
+        assert sessions[0].project == "DeepSeek Harness"
+        let entry = sessions[0].entries[0]
+        assert entry.model == "unknown"
+        assert entry.when_ms == 1700000000000
+        assert entry.tokens.output == 0
+        assert entry.tokens.additional == 7
+    }
+}
+
+test "dsh derives missing output from the exact total and recorded input" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            r#"{"type":"session","createdAt":1700000000000}"#
+            r#"{"type":"assistant/message","seq":1,"data":{"usage":{"inputTokens":100,"cacheReadTokens":20,"cacheWriteTokens":10,"totalTokens":180}}}"#
+            r#"{"type":"assistant/message","seq":2,"data":{"usage":{"inputTokens":100,"outputTokens":0,"totalTokens":150}}}"#
+        ])
+        let entries = dsh_load_single(text)?[0].entries
+        assert entries[0].tokens.output == 50
+        assert entries[0].tokens.additional == 0
+        assert entries[1].tokens.output == 0
+        assert entries[1].tokens.additional == 50
+    }
+}
+
+test "dsh handles concatenated zstd frames and a torn tail" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let header = r#"{"type":"session","version":4,"id":"sid-1","createdAt":1785015039278,"cwd":"/home/u/proj"}"#
+        let events = dsh_join([
+            r#"{"type":"request/header","seq":3,"time":1785015040000,"data":{"header":{"config":{"provider":"deepseek-official","model":"deepseek-v4-pro"},"reason":"initial"}}}"#
+            r#"{"type":"assistant/message","seq":5,"time":1785015045000,"data":{"usage":{"inputTokens":1200,"outputTokens":300,"cacheReadTokens":8000,"totalTokens":9500}}}"#
+        ])
+        let first = dsh_zstd("$header\n")
+        let second = dsh_zstd("$events\n")
+        let torn_text = r#"{"type":"assistant/message","seq":9,"time":1785015046000,"data":{"usage":{"inputTokens":9999}}}"#
+        let torn = dsh_zstd(torn_text)
+        let data: Vec<u8> = []
+        data.push_bytes(first)
+        data.push_bytes(second)
+        data.push_bytes(torn[0..torn.len() / 2])
+        dsh_write_bytes("/dsh/sessions/--home-u-proj--/sid-1/session.v4.jsonl.zstd", data.view_of())?
+        let sessions = load_dsh("/dsh")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "sid-1"
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].when_ms == 1785015045000
+        assert sessions[0].entries[0].tokens.input == 1200
+        assert sessions[0].entries[0].tokens.read == 8000
+    }
+}
+
+test "dsh keeps records before corrupt zstd bytes and rejects pure garbage" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let header = r#"{"type":"session","version":4,"id":"sid-1","createdAt":1785015039278}"#
+        let events = dsh_join([
+            r#"{"type":"request/header","seq":3,"time":1785015040000,"data":{"header":{"config":{"model":"deepseek-v4-pro"}}}}"#
+            r#"{"type":"assistant/message","seq":5,"time":1785015045000,"data":{"usage":{"inputTokens":1200,"outputTokens":300}}}"#
+        ])
+        let data: Vec<u8> = []
+        data.push_bytes(dsh_zstd("$header\n"))
+        data.push_bytes(dsh_zstd("$events\n"))
+        data.push_bytes("not a zstd frame")
+        dsh_write_bytes("/dsh/sessions/p/corrupt-tail/session.v4.jsonl.zstd", data.view_of())?
+        dsh_write_bytes("/dsh/sessions/p/garbage/session.v4.jsonl.zstd", "not a zstd frame")?
+        let sessions = load_dsh("/dsh")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 1200
+    }
+}
+
+test "dsh duplicate reports prefer recorded output across roots in either order" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let total_only = dsh_join([
+            r#"{"type":"session","id":"duplicate","createdAt":1785015039278}"#
+            r#"{"type":"request/header","data":{"header":{"config":{"model":"sample"}}}}"#
+            r#"{"type":"assistant/message","data":{"usage":{"totalTokens":5}}}"#
+        ])
+        let recorded = dsh_join([
+            r#"{"type":"session","id":"duplicate","createdAt":1785015039278}"#
+            r#"{"type":"request/header","data":{"header":{"config":{"model":"sample"}}}}"#
+            r#"{"type":"assistant/message","data":{"usage":{"inputTokens":0,"outputTokens":5,"totalTokens":5}}}"#
+        ])
+        for order in 0..2 {
+            if order == 0 {
+                dsh_write("/root-a/sessions/p/duplicate/session.v4.jsonl", total_only)?
+                dsh_write("/root-b/sessions/p/duplicate/session.v4.jsonl", recorded)?
+            } else {
+                dsh_write("/root-a/sessions/p/duplicate/session.v4.jsonl", recorded)?
+                dsh_write("/root-b/sessions/p/duplicate/session.v4.jsonl", total_only)?
+            }
+            let sessions = load_dsh("/root-a,/root-b")?
+            assert sessions.len() == 1
+            assert sessions[0].entries.len() == 1
+            assert sessions[0].entries[0].tokens.output == 5
+            assert sessions[0].entries[0].tokens.additional == 0
+            std.sys.Fs.remove_tree("/root-a")?
+            std.sys.Fs.remove_tree("/root-b")?
+        }
+    }
+}
+
+test "dsh duplicate sequences prefer billable total then output in either order" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let header = dsh_join([
+            r#"{"type":"session","id":"duplicate","createdAt":1785015039278}"#
+            r#"{"type":"request/header","data":{"header":{"config":{"model":"sample"}}}}"#
+        ])
+        let first_events = dsh_join([
+            r#"{"type":"assistant/message","seq":1,"time":1785015045001,"data":{"usage":{"inputTokens":1000,"outputTokens":5}}}"#
+            r#"{"type":"assistant/message","seq":2,"time":1785015045002,"data":{"usage":{"inputTokens":100,"outputTokens":5}}}"#
+            r#"{"type":"assistant/message","seq":3,"time":1785015045003,"data":{"usage":{"inputTokens":10,"outputTokens":5}}}"#
+            r#"{"type":"assistant/message","seq":4,"time":1785015045004,"data":{"usage":{"inputTokens":100,"outputTokens":5}}}"#
+        ])
+        let second_events = dsh_join([
+            r#"{"type":"assistant/message","seq":1,"time":1785015045001,"data":{"usage":{"inputTokens":0,"outputTokens":6}}}"#
+            r#"{"type":"assistant/message","seq":2,"time":1785015045002,"data":{"usage":{"inputTokens":200,"outputTokens":5}}}"#
+            r#"{"type":"assistant/message","seq":3,"time":1785015045003,"data":{"usage":{"inputTokens":9,"outputTokens":6}}}"#
+            r#"{"type":"assistant/message","seq":4,"time":1785015045005,"data":{"usage":{"inputTokens":100,"outputTokens":5}}}"#
+        ])
+        let first = "$header\n$first_events"
+        let second = "$header\n$second_events"
+        for order in 0..2 {
+            if order == 0 {
+                dsh_write("/root-a/sessions/p/duplicate/session.v4.jsonl", first)?
+                dsh_write("/root-b/sessions/p/duplicate/session.v4.jsonl", second)?
+            } else {
+                dsh_write("/root-a/sessions/p/duplicate/session.v4.jsonl", second)?
+                dsh_write("/root-b/sessions/p/duplicate/session.v4.jsonl", first)?
+            }
+            let sessions = load_dsh("/root-a,/root-b")?
+            let entries = sessions[0].entries
+            assert entries.len() == 4
+            assert entries[0].when_ms == 1785015045001 && entries[0].tokens.input == 1000 && entries[0].tokens.output == 5
+            assert entries[1].when_ms == 1785015045002 && entries[1].tokens.input == 200
+            assert entries[2].when_ms == 1785015045003 && entries[2].tokens.input == 9 && entries[2].tokens.output == 6
+            assert entries[3].when_ms == 1785015045004 && entries[3].tokens.input == 100
+            std.sys.Fs.remove_tree("/root-a")?
+            std.sys.Fs.remove_tree("/root-b")?
+        }
+    }
+}
+
+test "dsh reads only the newest generation and dedupes across roots" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let session = dsh_join([
+            r#"{"type":"session","version":4,"id":"sid-1","createdAt":1785015039278,"cwd":"/home/u/proj"}"#
+            r#"{"type":"request/header","seq":3,"time":1785015040000,"data":{"header":{"config":{"provider":"deepseek-official","model":"deepseek-v4-pro"}},"reason":"initial"}}"#
+            r#"{"type":"assistant/message","seq":5,"time":1785015045000,"data":{"usage":{"inputTokens":1200,"outputTokens":300,"cacheReadTokens":8000,"totalTokens":9500}}}"#
+        ])
+        let old = dsh_join([
+            r#"{"type":"session","version":3,"id":"sid-1","createdAt":1785015039278,"cwd":"/home/u/proj"}"#
+            r#"{"type":"assistant/message","seq":90,"time":1785015049000,"data":{"usage":{"inputTokens":9999}}}"#
+        ])
+        dsh_write("/first/sessions/p/sid-1/session.v3.jsonl", old)?
+        dsh_write("/first/sessions/p/sid-1/session.v4.jsonl", session)?
+        dsh_write("/second/sessions/p/sid-1/session.v4.jsonl", session)?
+        let sessions = load_dsh("/first,/second")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 1200
+    }
+}
+
+test "dsh pricing candidates follow the recorded route" {
+    assert dsh_model_candidates("deepseek-official", "deepseek-v4-pro") == ["deepseek-v4-pro", "deepseek/deepseek-v4-pro"]
+    assert dsh_model_candidates("openrouter", "deepseek/deepseek-v4-flash") == ["openrouter/deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-flash"]
+    assert dsh_model_candidates("openrouter", "openrouter/auto") == ["openrouter/auto"]
+    assert dsh_model_candidates("", "deepseek-flash") == ["deepseek-flash"]
+    assert dsh_model_candidates("deepseek-official", "deepseek.v4.flash") == ["deepseek.v4.flash", "deepseek/deepseek.v4.flash"]
+    assert dsh_model_candidates("openai", "gpt-5.2") == ["openai/gpt-5.2", "gpt-5.2"]
+    assert dsh_model_candidates("vertex", "gemini-2.5-pro") == ["vertex_ai/gemini-2.5-pro", "gemini-2.5-pro"]
+    assert dsh_model_candidates("anthropic", "deepseek/deepseek-v4-flash") == ["anthropic/deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-flash"]
+}
+
+test "dsh skips blank header lines, keeps routes without models and ignores invalid event data" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let text = dsh_join([
+            "",
+            "   ",
+            r#"{"type":"session","id":"sid","createdAt":1}"#
+            r#"{"type":"request/header","seq":1,"time":2,"data":{"header":{"config":{"provider":"deepseek-official","model":"deepseek-flash"}}}}"#
+            r#"{"type":"request/context","seq":2,"time":3,"data":{"provider":"openrouter"}}"#
+            r#"{"type":"session/end-seed","seq":3,"time":4,"data":{"inherited":"yes"}}"#
+            r#"{"type":"assistant/message","seq":4,"time":5,"data":{"usage":{"inputTokens":0,"outputTokens":0},"stream":[{"type":"chunk","chunk":{"type":"usage","usage":{"inputTokens":999}}}]}}"#
+            r#"{"type":"assistant/message","seq":5,"time":6,"data":{"usage":{"inputTokens":10,"outputTokens":1}}}"#
+        ])
+        let entries = dsh_load_single(text)?[0].entries
+        assert entries.len() == 1
+        assert entries[0].when_ms == 6
+        assert entries[0].provider == "deepseek-official"
+        assert entries[0].model == "deepseek-flash"
+        assert entries[0].tokens.input == 10
+    }
+}

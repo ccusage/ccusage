@@ -12,74 +12,19 @@ in
       config,
       system,
       pkgs,
-      rustToolchain,
-      craneLib,
       ...
     }:
     let
-      inherit (config.packages.ccusage.passthru) commonArgs workspaceArtifacts;
-      cargoArtifacts = workspaceArtifacts.foundation;
-      mkSchemaGen =
-        {
-          name,
-          crate,
-          bin,
-          features ? [ ],
-          output,
-        }:
-        let
-          featureArgs = lib.optionalString (
-            features != [ ]
-          ) " --features ${lib.concatStringsSep "," features}";
-          generator = craneLib.buildPackage (
-            commonArgs
-            // {
-              pname = bin;
-              inherit cargoArtifacts;
-              cargoExtraArgs = "-p ${crate} --bin ${bin}${featureArgs}";
-              doCheck = false;
-              meta.mainProgram = bin;
-            }
-          );
-        in
+      generator =
+        name: script:
         pkgs.writeShellApplication {
           inherit name;
-          runtimeInputs = [
-            pkgs.coreutils
-            pkgs.diffutils
-            pkgs.oxfmt
-            generator
-          ];
-          text = ''
-            tmp="$(mktemp --suffix=.${lib.last (lib.splitString "." output)})"
-            trap 'rm -f "$tmp"' EXIT
-            # NOTE(2026-11-20, #2343): a dev shell reuses this wrapper from its last
-            # evaluation, so a baked-in generator misses newer fields. The dev
-            # shell sets this variable to build from the working tree; the pure flake
-            # check leaves it unset and keeps the store-built generator.
-            if [[ -n "''${CCUSAGE_SCHEMA_GEN_FROM_WORKSPACE:-}" ]]; then
-              cargo run --locked --quiet --manifest-path rust/Cargo.toml \
-                -p ${crate}${featureArgs} --bin ${bin} -- "$tmp"
-            else
-              ${bin} "$tmp"
-            fi
-            oxfmt --write "$tmp"
-            cmp -s "$tmp" ${output} || cp "$tmp" ${output}
-          '';
+          runtimeInputs = [ pkgs.python3 ];
+          text = "python3 blood/${script}.py";
         };
-      schemaGen = mkSchemaGen {
-        name = "ccusage-schema-gen";
-        crate = "ccusage-config";
-        bin = "generate-config-schema";
-        features = [ "schema" ];
-        output = "apps/ccusage/config-schema.json";
-      };
-      telemetrySchemaGen = mkSchemaGen {
-        name = "ccusage-telemetry-schema-gen";
-        crate = "ccusage-telemetry";
-        bin = "generate-telemetry-schema";
-        output = "telemetry/src/v1/ping-schema.gen.ts";
-      };
+      schemaGen = generator "ccusage-config-schema-gen" "config_schema";
+      telemetrySchemaGen = generator "ccusage-telemetry-schema-gen" "telemetry_schema";
+      helpGen = generator "ccusage-help-gen" "generate_help";
       generateBunNix = pkgs.writeShellApplication {
         name = "generate-bun-nix";
         runtimeInputs = [
@@ -105,11 +50,6 @@ in
         programs = {
           deadnix.enable = true;
           nixfmt.enable = true;
-          rustfmt = {
-            enable = true;
-            edition = "2024";
-            package = rustToolchain;
-          };
           statix.enable = true;
           typos = {
             enable = true;
@@ -118,13 +58,16 @@ in
         };
 
         settings.formatter.typos.excludes = [
-          "rust/crates/ccusage-pricing-snapshots/src/models-dev-*.json"
-          "rust/crates/ccusage/tests/snapshots/golden__*table*.snap"
+          "blood/prices/*.json"
+          "blood/help_data.blood"
         ];
 
         settings.global.excludes = [
           ".github/tagpr-template.md"
-          "rust/crates/ccusage-pricing-snapshots/test-data/*"
+          "tests/prices/*"
+          "tests/cli/fixtures/*"
+          "tests/cli/snapshots/*"
+          "tests/cli/*_cases/**"
           "nix/tools/*/bun.lock"
           "nix/tools/*/bun.nix"
         ];
@@ -187,16 +130,12 @@ in
             ];
             priority = 8;
           };
-          rustfmt.priority = 9;
           schema-gen = {
             command = lib.getExe schemaGen;
-            # NOTE(2026-11-20, #2361): the schema also depends on the option structs in `config_schema` and the `ccusage-cli` agent specs. The includes are listed by hand because treefmt cannot derive the Rust module graph.
             includes = [
               "apps/ccusage/config-schema.json"
-              "rust/crates/ccusage-cli/src/*.rs"
-              "rust/crates/ccusage-config/src/bin/generate_config_schema.rs"
-              "rust/crates/ccusage-config/src/config_schema.rs"
-              "rust/crates/ccusage-config/src/config_schema/*.rs"
+              "blood/config_schema.py"
+              "blood/config_schema/*"
             ];
             priority = 10;
           };
@@ -204,8 +143,18 @@ in
             command = lib.getExe telemetrySchemaGen;
             includes = [
               "telemetry/src/v1/ping-schema.gen.ts"
-              "rust/crates/ccusage-telemetry/src/*.rs"
-              "rust/crates/ccusage-telemetry/src/bin/*.rs"
+              "blood/telemetry_schema.py"
+              "blood/telemetry.blood"
+            ];
+            priority = 10;
+          };
+          help-gen = {
+            command = lib.getExe helpGen;
+            includes = [
+              "blood/cli-help.json"
+              "blood/cli-commands.json"
+              "blood/help_data.blood"
+              "blood/generate_help.py"
             ];
             priority = 10;
           };

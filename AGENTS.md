@@ -2,18 +2,18 @@
 
 ## Repository Shape
 
-The production CLI is Rust-first. Put source-specific runtime behavior in
-`rust/adapters/<agent>` and shared behavior in `ccusage-core` or `ccusage-adapter-common`.
-Keep adapter logic out of the npm package in `apps/ccusage`.
+The production CLI is written in Blood. Keep each agent's loader and parser in
+`blood/<agent>.blood` or its related modules. Shared discovery, diagnostics, pricing,
+aggregation and rendering belong in the shared modules in `blood/`. Keep adapter logic
+out of the npm package in `apps/ccusage`.
 
-`telemetry/` collects daily usage pings from `rust/crates/ccusage/src/telemetry.rs`.
-The payload is defined in `rust/crates/ccusage-telemetry`; regenerate the Worker schema
-with `just telemetry::generate-schema` instead of editing it by hand.
+`telemetry/` collects daily usage pings from `blood/telemetry.blood`. Regenerate
+the Worker schema with `just telemetry::generate-schema` when the payload changes.
 
 Read the nearest `AGENTS.md` before editing:
 
 - `apps/ccusage/AGENTS.md` - published npm package
-- `rust/adapters/AGENTS.md` - adapter crates
+- `blood/AGENTS.md` - CLI and adapters
 - `docs/AGENTS.md` - VitePress documentation site
 
 ## Credit

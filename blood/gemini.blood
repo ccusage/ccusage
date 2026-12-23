@@ -1,0 +1,883 @@
+namespace ccusage
+
+priv const GEMINI_DEFAULT_MODEL: str = "unknown"
+priv const GEMINI_FIELD_TYPE: u64 = 1
+priv const GEMINI_FIELD_SESSION_ID_CAMEL: u64 = 2
+priv const GEMINI_FIELD_SESSION_ID: u64 = 4
+priv const GEMINI_FIELD_MODEL: u64 = 8
+priv const GEMINI_FIELD_ID: u64 = 16
+priv const GEMINI_FIELD_TIMESTAMP: u64 = 32
+priv const GEMINI_FIELD_CREATED_AT: u64 = 64
+priv const GEMINI_FIELD_START_TIME: u64 = 128
+priv const GEMINI_FIELD_LAST_UPDATED: u64 = 256
+priv const GEMINI_FIELD_MESSAGES: u64 = 512
+priv const GEMINI_FIELD_TOKENS: u64 = 1024
+priv const GEMINI_FIELD_STATS: u64 = 2048
+priv const GEMINI_FIELD_RESULT: u64 = 4096
+
+@derive(Copy, Eq, Hash)
+priv enum GeminiTokenKey {
+    Input, Prompt, InputTokens, PromptTokens,
+    Output, Candidates, OutputTokens, CandidatesTokens,
+    Cached, CachedTokens,
+    Thoughts, Reasoning, ThoughtsTokens, ReasoningTokens,
+    Tool, ToolTokens,
+    Total, TotalTokens,
+    Other
+}
+
+@derive(Copy)
+priv struct GeminiTokenSlot {
+    numeric: bool = false
+    value: u64 = 0
+}
+
+@derive(Copy)
+priv struct GeminiTokens {
+    input: u64 = 0
+    output: u64 = 0
+    cached: u64 = 0
+    thoughts: u64 = 0
+    tool: u64 = 0
+    total: u64 = 0
+    has_total: bool = false
+}
+
+@derive(Copy)
+priv struct GeminiModelSlot {
+    valid: bool = false
+    tokens: GeminiTokens = GeminiTokens {}
+}
+
+priv struct GeminiStatsValue {
+    present: bool = false
+    has_models_object: bool = false
+    models: Map<str, GeminiModelSlot> = Map.new()
+    tokens: Option<GeminiTokens> = .None
+}
+
+priv struct GeminiRecord {
+    kind: str = ""
+    session_camel: str = ""
+    session_snake: str = ""
+    model: str = ""
+    id: str = ""
+    timestamp: str = ""
+    created_at: str = ""
+    start_time: str = ""
+    last_updated: str = ""
+    has_messages: bool = false
+    messages: Vec<GeminiRecord> = []
+    tokens: Option<GeminiTokens> = .None
+    stats_value: GeminiStatsValue = GeminiStatsValue {}
+    result_has_stats: bool = false
+    result_stats: GeminiStatsValue = GeminiStatsValue {}
+}
+
+priv struct GeminiUsage {
+    model: str
+    input: u64
+    output: u64
+    read: u64
+    reasoning: u64
+    total: u64
+}
+
+priv struct GeminiEvent {
+    timestamp: i64
+    session_id: str
+    model: str
+    input: u64
+    output: u64
+    read: u64
+    reasoning: u64
+    total: u64
+}
+
+priv struct GeminiJsonlState {
+    session_id: str
+    current_model: str = ""
+    events: Vec<GeminiEvent> = []
+    indexes: Map<str, u64> = Map.new()
+}
+
+priv fn gemini_bad(at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at: at, expected: expected.clone(), found: .Other }
+}
+
+priv fn gemini_token_key(key: [u8]) -> GeminiTokenKey {
+    if key_is(key, "input") { return .Input }
+    if key_is(key, "prompt") { return .Prompt }
+    if key_is(key, "input_tokens") { return .InputTokens }
+    if key_is(key, "prompt_tokens") { return .PromptTokens }
+    if key_is(key, "output") { return .Output }
+    if key_is(key, "candidates") { return .Candidates }
+    if key_is(key, "output_tokens") { return .OutputTokens }
+    if key_is(key, "candidates_tokens") { return .CandidatesTokens }
+    if key_is(key, "cached") { return .Cached }
+    if key_is(key, "cached_tokens") { return .CachedTokens }
+    if key_is(key, "thoughts") { return .Thoughts }
+    if key_is(key, "reasoning") { return .Reasoning }
+    if key_is(key, "thoughts_tokens") { return .ThoughtsTokens }
+    if key_is(key, "reasoning_tokens") { return .ReasoningTokens }
+    if key_is(key, "tool") { return .Tool }
+    if key_is(key, "tool_tokens") { return .ToolTokens }
+    if key_is(key, "total") { return .Total }
+    if key_is(key, "total_tokens") { return .TotalTokens }
+    .Other
+}
+
+priv fn gemini_number_value(raw: [u8]) -> u64 fails { std.json.Bad } {
+    let decimal = for i in 0..raw.len() {
+        let b = raw[i]
+        if b == 46 || b == 101 || b == 69 { break true }
+    } else { false }
+    if !decimal {
+        if raw.len() > 0 && raw[0] == 45 { return 0 }
+        let n: u64 = 0
+        let overflow = for i in 0..raw.len() {
+            let b = raw[i]
+            if b < 48 || b > 57 { fail gemini_bad(i, "number") }
+            let d = (b - 48).to_u64()
+            if n > (std.u64.MAX - d) / 10 { break true }
+            n = n * 10 + d
+        } else { false }
+        if !overflow { return n }
+    }
+    let .Ok(f) = try std.num.parse_f64_bytes(raw) else { fail gemini_bad(0, "number") }
+    if !std.f64.is_finite(f) { fail gemini_bad(0, "finite number") }
+    if f <= 0.0 { return 0 }
+    std.f64.trunc(f).to_u64()
+}
+
+priv fn gemini_token_slot(mut p: Scan) -> GeminiTokenSlot fails { std.json.Bad } {
+    if p.peek_kind()? == .Number {
+        let start = p.at
+        p.skip_value()?
+        let value = gemini_number_value(p.src[start..p.at])?
+        return GeminiTokenSlot { numeric: true, value: value }
+    }
+    p.skip_value()?
+    GeminiTokenSlot {}
+}
+
+priv fn gemini_token_number(slots: Map<GeminiTokenKey, GeminiTokenSlot>, keys: [GeminiTokenKey]) -> u64 {
+    for key in keys {
+        if slots.lookup(key) is .Some(slot) {
+            if slot.numeric { return slot.value }
+        }
+    }
+    0
+}
+
+priv fn gemini_total_token(slots: Map<GeminiTokenKey, GeminiTokenSlot>, keys: [GeminiTokenKey]) -> GeminiTokenSlot {
+    for key in keys {
+        if slots.lookup(key) is .Some(slot) { return slot }
+    }
+    GeminiTokenSlot {}
+}
+
+priv fn gemini_tokens_from_slots(slots: Map<GeminiTokenKey, GeminiTokenSlot>) -> Option<GeminiTokens> {
+    let total_slot = gemini_total_token(slots, [GeminiTokenKey.Total, GeminiTokenKey.TotalTokens])
+    let tokens = GeminiTokens {
+        input: gemini_token_number(slots, [GeminiTokenKey.Input, GeminiTokenKey.Prompt, GeminiTokenKey.InputTokens, GeminiTokenKey.PromptTokens])
+        output: gemini_token_number(slots, [GeminiTokenKey.Output, GeminiTokenKey.Candidates, GeminiTokenKey.OutputTokens, GeminiTokenKey.CandidatesTokens])
+        cached: gemini_token_number(slots, [GeminiTokenKey.Cached, GeminiTokenKey.CachedTokens])
+        thoughts: gemini_token_number(slots, [GeminiTokenKey.Thoughts, GeminiTokenKey.Reasoning, GeminiTokenKey.ThoughtsTokens, GeminiTokenKey.ReasoningTokens])
+        tool: gemini_token_number(slots, [GeminiTokenKey.Tool, GeminiTokenKey.ToolTokens])
+        total: total_slot.value
+        has_total: total_slot.numeric
+    }
+    let sum = try { std.u64.checked_add(tokens.input, tokens.output)? } catch { std.Overflow { .. } => return .None }
+    sum = try { std.u64.checked_add(sum, tokens.cached)? } catch { std.Overflow { .. } => return .None }
+    sum = try { std.u64.checked_add(sum, tokens.thoughts)? } catch { std.Overflow { .. } => return .None }
+    sum = try { std.u64.checked_add(sum, tokens.tool)? } catch { std.Overflow { .. } => return .None }
+    .Some(tokens)
+}
+
+priv fn gemini_tokens_from_scan(mut p: Scan) -> Option<GeminiTokens> fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    let slots: Map<GeminiTokenKey, GeminiTokenSlot> = Map.new()
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        let id = gemini_token_key(key)
+        if id == .Other {
+            p.skip_value()?
+        } else {
+            let slot = gemini_token_slot(mut p)?
+            slots.insert(id, slot)
+        }
+    }
+    gemini_tokens_from_slots(slots)
+}
+
+priv fn gemini_untrimmed_string(mut p: Scan) -> str fails { std.json.Bad } {
+    if p.peek_kind()? == .Str { return p.read_str()? }
+    p.skip_value()?
+    ""
+}
+
+priv fn gemini_non_empty_string(mut p: Scan) -> str fails { std.json.Bad } {
+    if p.peek_kind()? == .Str {
+        let raw = p.read_str()?
+        let trimmed = raw.trim()
+        if trimmed.is_empty() { return "" }
+        return trimmed.clone()
+    }
+    p.skip_value()?
+    ""
+}
+
+priv fn gemini_model_slot_from_scan(mut p: Scan) -> GeminiModelSlot fails { std.json.Bad } {
+    let slot = GeminiModelSlot {}
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return slot
+    }
+    let tokens: Option<GeminiTokens> = .None
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "tokens") {
+            tokens = gemini_tokens_from_scan(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    if tokens is .Some(value) {
+        slot.valid = true
+        slot.tokens = value
+    }
+    slot
+}
+
+priv fn gemini_stats_value_from_scan(mut p: Scan, null_present: bool) -> GeminiStatsValue fails { std.json.Bad } {
+    let value = GeminiStatsValue {}
+    if p.peek_kind()? == .Null {
+        p.skip_value()?
+        if null_present { value.present = true }
+        return value
+    }
+    value.present = true
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return value
+    }
+    let slots: Map<GeminiTokenKey, GeminiTokenSlot> = Map.new()
+    let models: Map<str, GeminiModelSlot> = Map.new()
+    let has_models_object = false
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "models") {
+            if p.peek_kind()? == .Object {
+                models = Map.new()
+                has_models_object = true
+                p.enter_object()?
+                while p.next_field_key()? is .Some(model_key) {
+                    let name = unquote(model_key)?
+                    let slot = gemini_model_slot_from_scan(mut p)?
+                    models.insert(name, slot)
+                }
+            } else {
+                p.skip_value()?
+                models = Map.new()
+                has_models_object = false
+            }
+        } else {
+            let id = gemini_token_key(key)
+            if id == .Other {
+                p.skip_value()?
+            } else {
+                let slot = gemini_token_slot(mut p)?
+                slots.insert(id, slot)
+            }
+        }
+    }
+    value.has_models_object = has_models_object
+    value.models = models
+    value.tokens = gemini_tokens_from_slots(slots)
+    value
+}
+
+priv fn gemini_messages(mut p: Scan) -> Option<Vec<GeminiRecord>> fails { std.json.Bad } {
+    if p.peek_kind()? != .Array {
+        p.skip_value()?
+        return .None
+    }
+    let list: Vec<GeminiRecord> = []
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        if p.peek_kind()? == .Object {
+            let message = gemini_record(mut p, false)?
+            list.push(message)
+        } else {
+            p.skip_value()?
+        }
+    }
+    .Some(list)
+}
+
+priv fn gemini_record(mut p: Scan, strict: bool) -> GeminiRecord fails { std.json.Bad } {
+    let rec = GeminiRecord {}
+    let seen: u64 = 0
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "type") {
+            if strict && (seen & GEMINI_FIELD_TYPE) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_TYPE
+            rec.kind = gemini_untrimmed_string(mut p)?
+        } else if key_is(key, "sessionId") {
+            if strict && (seen & GEMINI_FIELD_SESSION_ID_CAMEL) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_SESSION_ID_CAMEL
+            rec.session_camel = gemini_non_empty_string(mut p)?
+        } else if key_is(key, "session_id") {
+            if strict && (seen & GEMINI_FIELD_SESSION_ID) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_SESSION_ID
+            rec.session_snake = gemini_non_empty_string(mut p)?
+        } else if key_is(key, "model") {
+            if strict && (seen & GEMINI_FIELD_MODEL) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_MODEL
+            rec.model = gemini_non_empty_string(mut p)?
+        } else if key_is(key, "id") {
+            if strict && (seen & GEMINI_FIELD_ID) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_ID
+            rec.id = gemini_non_empty_string(mut p)?
+        } else if key_is(key, "timestamp") {
+            if strict && (seen & GEMINI_FIELD_TIMESTAMP) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_TIMESTAMP
+            rec.timestamp = gemini_untrimmed_string(mut p)?
+        } else if key_is(key, "created_at") {
+            if strict && (seen & GEMINI_FIELD_CREATED_AT) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_CREATED_AT
+            rec.created_at = gemini_untrimmed_string(mut p)?
+        } else if key_is(key, "startTime") {
+            if strict && (seen & GEMINI_FIELD_START_TIME) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_START_TIME
+            rec.start_time = gemini_untrimmed_string(mut p)?
+        } else if key_is(key, "lastUpdated") {
+            if strict && (seen & GEMINI_FIELD_LAST_UPDATED) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_LAST_UPDATED
+            rec.last_updated = gemini_untrimmed_string(mut p)?
+        } else if key_is(key, "messages") {
+            if strict && (seen & GEMINI_FIELD_MESSAGES) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_MESSAGES
+            let parsed = gemini_messages(mut p)?
+            if parsed is .Some(list) {
+                rec.has_messages = true
+                rec.messages = list
+            } else {
+                rec.has_messages = false
+                rec.messages.clear()
+            }
+        } else if key_is(key, "tokens") {
+            if strict && (seen & GEMINI_FIELD_TOKENS) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_TOKENS
+            rec.tokens = gemini_tokens_from_scan(mut p)?
+        } else if key_is(key, "stats") {
+            if strict && (seen & GEMINI_FIELD_STATS) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_STATS
+            rec.stats_value = gemini_stats_value_from_scan(mut p, false)?
+        } else if key_is(key, "result") {
+            if strict && (seen & GEMINI_FIELD_RESULT) != 0 { fail gemini_bad(p.at, "unique field") }
+            seen = seen | GEMINI_FIELD_RESULT
+            let has_stats = false
+            let stats_value = GeminiStatsValue {}
+            if p.peek_kind()? == .Object {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(result_key) {
+                    if key_is(result_key, "stats") {
+                        has_stats = true
+                        stats_value = gemini_stats_value_from_scan(mut p, true)?
+                    } else {
+                        p.skip_value()?
+                    }
+                }
+            } else {
+                p.skip_value()?
+            }
+            rec.result_has_stats = has_stats
+            rec.result_stats = stats_value
+        } else {
+            p.skip_value()?
+        }
+    }
+    rec
+}
+
+priv fn gemini_parse_document(data: [u8]) -> Option<GeminiRecord> fails { std.json.Bad } {
+    let p = Scan.new(data)
+    if p.peek_kind()? == .Object {
+        let rec = gemini_record(mut p, true)?
+        if !p.at_end() { fail gemini_bad(p.at, "end of document") }
+        return .Some(rec)
+    }
+    p.skip_value()?
+    if !p.at_end() { fail gemini_bad(p.at, "end of document") }
+    .None
+}
+
+priv fn gemini_line_record(line: [u8]) -> Option<GeminiRecord> fails { std.json.Bad } {
+    let p = Scan.new(line)
+    if p.peek_kind()? != .Object { return .None }
+    let rec = gemini_record(mut p, true)?
+    if !p.at_end() { fail gemini_bad(p.at, "end of line") }
+    .Some(rec)
+}
+
+priv fn gemini_blank(line: [u8]) -> bool {
+    for i in 0..line.len() {
+        let b = line[i]
+        if b != 32 && b != 9 && b != 13 { return false }
+    }
+    true
+}
+
+priv fn gemini_subtract_overlap(tokens: GeminiTokens) -> (u64, u64) {
+    let cached_portion = std.num.min(tokens.input, tokens.cached)
+    (std.u64.saturating_sub(tokens.input, cached_portion), tokens.cached)
+}
+
+priv fn gemini_normalize_session_input(tokens: GeminiTokens) -> (u64, u64) {
+    let inclusive = std.u64.saturating_add(
+        std.u64.saturating_add(
+            std.u64.saturating_add(tokens.input, tokens.output),
+            tokens.thoughts
+        ),
+        tokens.tool
+    )
+    let exclusive = std.u64.saturating_add(inclusive, tokens.cached)
+    if tokens.cached > 0 && tokens.has_total && tokens.total == inclusive && tokens.total != exclusive {
+        return gemini_subtract_overlap(tokens)
+    }
+    (tokens.input, tokens.cached)
+}
+
+priv fn gemini_build_usage(model: str, tokens: GeminiTokens, direct: bool) -> Option<GeminiUsage> {
+    if model.len() == 0 || model.trim().is_empty() { return .None }
+    let normalized = if direct { gemini_normalize_session_input(tokens) } else { gemini_subtract_overlap(tokens) }
+    let input_without_cache = normalized.0
+    let cache_read = normalized.1
+    let input_tokens = std.u64.saturating_add(input_without_cache, tokens.tool)
+    let total_tokens = if tokens.has_total { tokens.total } else {
+        std.u64.saturating_add(
+            std.u64.saturating_add(
+                std.u64.saturating_add(input_tokens, tokens.output),
+                cache_read
+            ),
+            tokens.thoughts
+        )
+    }
+    if input_tokens == 0 && tokens.output == 0 && cache_read == 0 && tokens.thoughts == 0 && total_tokens == 0 {
+        return .None
+    }
+    .Some(GeminiUsage {
+        model: model.clone()
+        input: input_tokens
+        output: tokens.output
+        read: cache_read
+        reasoning: tokens.thoughts
+        total: total_tokens
+    })
+}
+
+priv fn gemini_stats_usages(stats: GeminiStatsValue, model_hint: str) -> Vec<GeminiUsage> {
+    let events: Vec<GeminiUsage> = []
+    if !stats.present { return events }
+    if stats.has_models_object {
+        let names: Vec<str> = []
+        for key in stats.models.keys_view() {
+            names.push(key.clone())
+        }
+        names.sort_by { a, b => std.text.cmp(a, b) }
+        for name in move names {
+            let slot = stats.models.lookup(name.clone()) ?? GeminiModelSlot {}
+            if slot.valid {
+                let parsed = gemini_build_usage(name, slot.tokens, false)
+                if parsed is .Some(usage) { events.push(usage) }
+            }
+        }
+        if !events.is_empty() { return events }
+    }
+    if stats.tokens is .Some(tokens) {
+        let hint = if model_hint.len() == 0 { GEMINI_DEFAULT_MODEL } else { model_hint }
+        let parsed = gemini_build_usage(hint, tokens, false)
+        if parsed is .Some(usage) { events.push(usage) }
+    }
+    events
+}
+
+priv struct GeminiLocation { path: str, line: u64, fallback: Option<i64> }
+
+priv fn gemini_resolve_time(rec: GeminiRecord, loc: GeminiLocation) -> Option<i64> needs { Diagnostics } {
+    if rec.timestamp.len() > 0 {
+        let parsed = gemini_parse_timestamp(rec.timestamp)
+        if parsed is .Some(value) { return .Some(value) }
+    }
+    if rec.created_at.len() > 0 {
+        let parsed = gemini_parse_timestamp(rec.created_at)
+        if parsed is .Some(value) { return .Some(value) }
+    }
+    if loc.fallback.is_none() {
+        Diagnostics.record(Skip {
+            agent: .Gemini, path: loc.path.clone(), line: loc.line, kind: .InvalidTimestamp,
+            detail: "Gemini usage has no valid timestamp",
+        })
+    }
+    loc.fallback
+}
+
+priv fn gemini_direct_event(rec: GeminiRecord, model_hint: str, session_id: str, loc: GeminiLocation) -> Option<GeminiEvent> needs { Diagnostics } {
+    let .Some(tokens) = rec.tokens else { return .None }
+    let model = if rec.model.len() > 0 { rec.model } else { model_hint }
+    let parsed_usage = gemini_build_usage(model, tokens, true)
+    let .Some(usage) = parsed_usage else { return .None }
+    let parsed_time = gemini_resolve_time(rec, loc)
+    let .Some(timestamp) = parsed_time else { return .None }
+    .Some(GeminiEvent {
+        timestamp: timestamp
+        session_id: session_id.clone()
+        model: usage.model
+        input: usage.input
+        output: usage.output
+        read: usage.read
+        reasoning: usage.reasoning
+        total: usage.total
+    })
+}
+
+priv fn gemini_stats_events(rec: GeminiRecord, model_hint: str, session_id: str, loc: GeminiLocation) -> Vec<GeminiEvent> needs { Diagnostics } {
+    let usages: Vec<GeminiUsage> = []
+    if rec.stats_value.present {
+        usages = gemini_stats_usages(rec.stats_value, model_hint)
+    } else if rec.result_has_stats {
+        usages = gemini_stats_usages(rec.result_stats, model_hint)
+    }
+    if usages.is_empty() { return [] }
+    let parsed_time = gemini_resolve_time(rec, loc)
+    let .Some(timestamp) = parsed_time else { return [] }
+    let events: Vec<GeminiEvent> = []
+    for usage in move usages {
+        events.push(GeminiEvent {
+            timestamp: timestamp
+            session_id: session_id.clone()
+            model: usage.model
+            input: usage.input
+            output: usage.output
+            read: usage.read
+            reasoning: usage.reasoning
+            total: usage.total
+        })
+    }
+    events
+}
+
+priv fn gemini_record_session_id(rec: GeminiRecord) -> str {
+    if rec.session_camel.len() > 0 { return rec.session_camel.clone() }
+    rec.session_snake.clone()
+}
+
+priv fn gemini_session_id_for(rec: GeminiRecord, path: str) -> str {
+    let named = gemini_record_session_id(rec)
+    if named.len() > 0 { return named }
+    let stem = gemini_file_stem(path)
+    if stem.len() == 0 { return "unknown" }
+    stem
+}
+
+priv fn gemini_session_timestamp(rec: GeminiRecord, fallback: Option<i64>) -> Option<i64> {
+    if rec.start_time.len() > 0 {
+        let parsed = gemini_parse_timestamp(rec.start_time)
+        if parsed is .Some(value) { return .Some(value) }
+    }
+    if rec.last_updated.len() > 0 {
+        let parsed = gemini_parse_timestamp(rec.last_updated)
+        if parsed is .Some(value) { return .Some(value) }
+    }
+    fallback
+}
+
+priv fn gemini_document_events(rec: GeminiRecord, path: str, fallback: Option<i64>) -> Vec<GeminiEvent> needs { Diagnostics } {
+    let session_id = gemini_session_id_for(rec, path)
+    if rec.has_messages {
+        let session_timestamp = gemini_session_timestamp(rec, fallback)
+        let events: Vec<GeminiEvent> = []
+        let i: u64 = 0
+        while i < rec.messages.len() {
+            if rec.messages[i].kind == "gemini" {
+                let parsed = gemini_direct_event(rec.messages[i], "", session_id, GeminiLocation { path: path.clone(), line: i + 1, fallback: session_timestamp })
+                if parsed is .Some(event) { events.push(event) }
+            }
+            i += 1
+        }
+        return events
+    }
+    if rec.kind == "gemini" {
+        let events: Vec<GeminiEvent> = []
+        let parsed = gemini_direct_event(rec, "", session_id, GeminiLocation { path: path.clone(), line: 0, fallback })
+        if parsed is .Some(event) { events.push(event) }
+        return events
+    }
+    gemini_stats_events(rec, rec.model, session_id, GeminiLocation { path: path.clone(), line: 0, fallback })
+}
+
+priv fn gemini_jsonl_record(mut state: GeminiJsonlState, rec: GeminiRecord, loc: GeminiLocation) needs { Diagnostics } {
+    let named = gemini_record_session_id(rec)
+    if named.len() > 0 { state.session_id = named }
+    if rec.model.len() > 0 { state.current_model = rec.model.clone() }
+    if rec.kind == "gemini" {
+        let parsed = gemini_direct_event(rec, state.current_model, state.session_id, loc)
+        let .Some(event) = parsed else { return }
+        if rec.id.len() > 0 {
+            if state.indexes.lookup(rec.id.clone()) is .Some(index) {
+                state.events[index] = event
+            } else {
+                state.indexes.insert(rec.id.clone(), state.events.len())
+                state.events.push(event)
+            }
+        } else {
+            state.events.push(event)
+        }
+    } else {
+        let stats_events = gemini_stats_events(rec, state.current_model, state.session_id, loc)
+        for event in move stats_events {
+            state.events.push(event)
+        }
+    }
+}
+
+priv fn gemini_jsonl_line(mut state: GeminiJsonlState, line: [u8], loc: GeminiLocation) needs { Diagnostics } {
+    if gemini_blank(line) { return }
+    let parsed: Option<GeminiRecord> = try { gemini_line_record(line)? } catch { std.json.Bad { .. } => .None }
+    let .Some(rec) = parsed else { return }
+    gemini_jsonl_record(mut state, rec, loc)
+}
+
+priv fn gemini_digits(s: str, start: u64, length: u64) -> Option<u32> {
+    let value: u32 = 0
+    let i = start
+    while i < start + length {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return .None }
+        value = value * 10 + (b - 48).to_u32()
+        i += 1
+    }
+    .Some(value)
+}
+
+priv fn gemini_is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+priv fn gemini_days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        4 | 6 | 9 | 11 => 30
+        2 => if gemini_is_leap_year(year) { 29 } else { 28 }
+        _ => 0
+    }
+}
+
+priv fn gemini_days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = std.i64.div_floor(y, 400)
+    let year_of_era = y - era * 400
+    let month_i = month.to_i64()
+    let month_prime = if month > 2 { month_i - 3 } else { month_i + 9 }
+    let day_of_year = (153 * month_prime + 2) / 5 + day.to_i64() - 1
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year
+    era * 146097 + day_of_era - 719468
+}
+
+priv fn gemini_parse_timestamp(s: str) -> Option<i64> {
+    let len = s.len()
+    let millis: i64 = 0
+    let tz_start: u64 = 19
+    if len == 20 || len == 25 {
+        let marker = s.byte(19)
+        if marker != 90 && marker != 43 && marker != 45 { return .None }
+    } else if len == 24 || len == 29 {
+        if s.byte(19) != 46 { return .None }
+        let parsed_millis = gemini_digits(s, 20, 3)
+        let .Some(ms) = parsed_millis else { return .None }
+        millis = ms.to_i64()
+        tz_start = 23
+    } else {
+        return .None
+    }
+    if s.byte(4) != 45 || s.byte(7) != 45 || s.byte(10) != 84 || s.byte(13) != 58 || s.byte(16) != 58 {
+        return .None
+    }
+    let parsed_year = gemini_digits(s, 0, 4)
+    let .Some(year) = parsed_year else { return .None }
+    let parsed_month = gemini_digits(s, 5, 2)
+    let .Some(month) = parsed_month else { return .None }
+    let parsed_day = gemini_digits(s, 8, 2)
+    let .Some(day) = parsed_day else { return .None }
+    let parsed_hour = gemini_digits(s, 11, 2)
+    let .Some(hour) = parsed_hour else { return .None }
+    let parsed_minute = gemini_digits(s, 14, 2)
+    let .Some(minute) = parsed_minute else { return .None }
+    let parsed_second = gemini_digits(s, 17, 2)
+    let .Some(second) = parsed_second else { return .None }
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let tz_len = len - tz_start
+    let offset_minutes: i64 = 0
+    if tz_len == 1 && s.byte(tz_start) == 90 {
+        offset_minutes = 0
+    } else if tz_len == 6 && (s.byte(tz_start) == 43 || s.byte(tz_start) == 45) && s.byte(tz_start + 3) == 58 {
+        let parsed_tz_hour = gemini_digits(s, tz_start + 1, 2)
+        let .Some(tz_hour) = parsed_tz_hour else { return .None }
+        let parsed_tz_minute = gemini_digits(s, tz_start + 4, 2)
+        let .Some(tz_minute) = parsed_tz_minute else { return .None }
+        if tz_hour > 23 || tz_minute > 59 { return .None }
+        let total = (tz_hour * 60 + tz_minute).to_i64()
+        offset_minutes = if s.byte(tz_start) == 43 { total } else { -total }
+    } else {
+        return .None
+    }
+    if month < 1 || month > 12 || day < 1 || day > gemini_days_in_month(year.to_i64(), month) { return .None }
+    let days = gemini_days_from_civil(year.to_i64(), month, day)
+    let day_ms = try { std.i64.checked_mul(days, 86400000)? } catch { std.Overflow { .. } => return .None }
+    let total = try { std.i64.checked_add(day_ms, hour.to_i64() * 3600000)? } catch { std.Overflow { .. } => return .None }
+    total = try { std.i64.checked_add(total, minute.to_i64() * 60000)? } catch { std.Overflow { .. } => return .None }
+    total = try { std.i64.checked_add(total, second.to_i64() * 1000)? } catch { std.Overflow { .. } => return .None }
+    total = try { std.i64.checked_add(total, millis)? } catch { std.Overflow { .. } => return .None }
+    let utc = try { std.i64.checked_sub(total, offset_minutes * 60000)? } catch { std.Overflow { .. } => return .None }
+    .Some(utc)
+}
+
+priv fn gemini_basename(path: str) -> str {
+    if path.contains("/") {
+        let index = path.rfind("/") ?? 0
+        return path[index + 1..].clone()
+    }
+    path.clone()
+}
+
+priv fn gemini_file_stem(path: str) -> str {
+    let base = gemini_basename(path)
+    if base.contains(".") {
+        let index = base.rfind(".") ?? 0
+        if index > 0 { return base[0..index].clone() }
+    }
+    base
+}
+
+priv fn gemini_log_ext(name: str) -> str {
+    if name.contains(".") {
+        let index = name.rfind(".") ?? 0
+        if index > 0 { return name[index + 1..].clone() }
+    }
+    ""
+}
+
+priv fn gemini_file_mtime(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    let ns = stat.modified.ns
+    if ns < 0 { return .None }
+    .Some(ns / 1000000)
+}
+
+priv fn gemini_collect(base: str, dir: str, mut files: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        std.sys.IoError { kind: .NotDir, .. } => return
+        _ => ?
+    }
+    for entry in entries {
+        if entry.kind == .Dir {
+            gemini_collect(base, local_join(dir, entry.name), mut files)?
+        } else if entry.kind == .File {
+            let ext = gemini_log_ext(entry.name)
+            if ext == "json" || ext == "jsonl" {
+                let path = local_join(dir, entry.name)
+                files.push(File { path: path, relative: entry.name.clone() })
+            }
+        }
+    }
+}
+
+priv fn gemini_discover(root: str) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<File> = []
+    for part in root.split(",") {
+        let trimmed = part.trim()
+        if trimmed.is_empty() { continue }
+        let base = local_normalize(trimmed)
+        gemini_collect(base, base, mut all)?
+    }
+    all.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    let unique: Vec<File> = []
+    for file in move all {
+        if unique.len() > 0 && unique[unique.len() - 1].path == file.path { continue }
+        unique.push(file)
+    }
+    unique
+}
+
+priv fn gemini_load_jsonl(path: str) -> Vec<GeminiEvent> needs { Diagnostics, std.sys.Fs } fails { std.sys.IoError } {
+    let stem = gemini_file_stem(path)
+    let session_id = if stem.len() == 0 { "unknown" } else { stem }
+    let state = GeminiJsonlState { session_id: session_id }
+    let loc = GeminiLocation { path: path.clone(), line: 0, fallback: .None }
+    read_lines(path) { line =>
+        loc.line += 1
+        gemini_jsonl_line(mut state, line, loc)
+    }?
+    state.events
+}
+
+priv fn gemini_load_json(path: str) -> Vec<GeminiEvent> needs { Diagnostics, std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let fallback = gemini_file_mtime(path)
+    let parsed: Option<GeminiRecord> = try { gemini_parse_document(data)? } catch { std.json.Bad { .. } => .None }
+    let .Some(rec) = parsed else { return [] }
+    gemini_document_events(rec, path, fallback)
+}
+
+priv fn gemini_read_file(file: File) -> Vec<GeminiEvent> needs { Diagnostics, std.sys.Fs } fails { std.sys.IoError } {
+    let ext = gemini_log_ext(gemini_basename(file.path))
+    if ext == "jsonl" { return gemini_load_jsonl(file.path)? }
+    gemini_load_json(file.path)?
+}
+
+priv fn load_gemini(root: str) -> Vec<Session> needs { Diagnostics, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let files = gemini_discover(root)?
+    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { f => try gemini_read_file(f) }
+    let batches = collect_results(move reads)?
+    let events: Vec<GeminiEvent> = []
+    for batch in move batches {
+        for event in move batch { events.push(event) }
+    }
+    events.sort_by { a, b => std.Ord.cmp(a.timestamp, b.timestamp) }
+    let sessions: Vec<Session> = []
+    let index: u64 = 0
+    while index < events.len() {
+        let sid = events[index].session_id.clone()
+        let entries: Vec<Usage> = []
+        while index < events.len() && events[index].session_id == sid {
+            let extra = std.u64.saturating_sub(
+                events[index].total,
+                std.u64.saturating_add(
+                    events[index].input,
+                    std.u64.saturating_add(events[index].output, events[index].read)
+                )
+            )
+            entries.push(Usage {
+                when_ms: events[index].timestamp
+                model: events[index].model.clone()
+                tokens: Tokens {
+                    input: events[index].input
+                    output: events[index].output
+                    read: events[index].read
+                    reasoning: events[index].reasoning
+                    additional: extra
+                }
+            })
+            index += 1
+        }
+        sessions.push(Session { agent: .Gemini, id: sid, project: "gemini", entries: entries })
+    }
+    sessions
+}

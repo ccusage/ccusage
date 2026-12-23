@@ -1,29 +1,70 @@
 namespace ccusage
 
+priv fn local_join(base: str, child: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, child)
+}
+
+priv fn local_normalize(path: str) -> str {
+    std.path.normalize_in(std.path.host_flavor(), path)
+}
+
+priv fn local_parent(path: str) -> str fails { std.NotFound } {
+    std.path.parent_in(std.path.host_flavor(), path)?
+}
+
+priv fn local_file_name(path: str) -> str fails { std.NotFound } {
+    std.path.file_name_in(std.path.host_flavor(), path)?
+}
+
+priv fn local_absolute(path: str) -> bool {
+    if std.os.target() is .Windows { return std.path.is_fully_qualified_win(path) }
+    std.path.is_abs_in(std.path.host_flavor(), path)
+}
+
+priv fn local_relative(base: str, path: str) -> str {
+    let relative = std.path.relative_in(std.path.host_flavor(), base, path)
+    if std.os.target() is .Windows { relative.replace("\\", "/") } else { relative }
+}
+
 pub struct File {
     path: str
     relative: str
 }
 
-priv fn may_have_usage(data: [u8]) -> bool {
+@inline(always)
+priv fn is_usage_marker(s: [u8], rollout: bool) -> bool {
+    if s[0] == 92 { return s[1] == 117 }
+    if s[1] == 117 { return std.bytes.starts_with(s, "\"usage\"") }
+    if !rollout { return false }
+    if s[1] == 99 { return std.bytes.starts_with(s, "\"compacted\"") }
+    std.bytes.starts_with(s, "\"token_count\"") || std.bytes.starts_with(s, "\"token_usage_record\"") ||
+        std.bytes.starts_with(s, "\"turn_context\"") || std.bytes.starts_with(s, "\"thread_settings_applied\"")
+}
+
+@inline(always)
+priv fn contains_usage_marker(data: [u8], rollout: bool) -> bool {
     let i: u64 = 0
     while i + 33 <= data.len() {
         let a = std.simd.u8x32.load(data, i)
         let b = std.simd.u8x32.load(data, i + 1)
-        let hits = (((a == 34u8) | (a == 92u8)) & (b == 117u8)).bitmask()
+        let candidates = (b == 117u8)
+        if rollout { candidates = candidates | (b == 116u8) | (b == 99u8) }
+        let hits = (((a == 34u8) | (a == 92u8)) & candidates).bitmask()
         while hits != 0 {
             let pos = i + hits.trailing_zeros().to_u64()
-            if data[pos] == 92 || std.bytes.starts_with(data[pos..], "\"usage\"") { return true }
+            if is_usage_marker(data[pos..], rollout) { return true }
             hits = hits & (hits - 1)
         }
         i += 32
     }
     while i + 1 < data.len() {
-        if data[i + 1] == 117 && (data[i] == 92 || std.bytes.starts_with(data[i..], "\"usage\"")) { return true }
+        if (data[i] == 34 || data[i] == 92) && is_usage_marker(data[i..], rollout) { return true }
         i += 1
     }
     false
 }
+
+priv fn may_have_usage(data: [u8]) -> bool { contains_usage_marker(data, false) }
 
 test "usage detection accepts escaped keys across vector boundaries" {
     let padding = ""
@@ -48,50 +89,88 @@ priv fn stem(s: str) -> str from {} {
 }
 
 priv fn project_id(relative: str) -> str {
-    let end = relative.find("/") ?? 0
-    if end == 0 { return "unknown" }
-    relative[0..end].clone()
+    let end = relative.find("/") ?? relative.len()
+    let name = relative[0..end]
+    if name.trim().is_empty() { "unknown" } else { name.clone() }
+}
+
+priv fn session_parts(relative: str) -> (str, str) {
+    let parts = std.text.split_views(relative, "/")
+    if parts.len() < 2 { return (relative.clone(), "Unknown Project") }
+    if parts.len() == 2 {
+        let name = parts[1].strip_suffix(".jsonl") ?? ""
+        if !name.is_empty() { return (name.clone(), parts[0].to_owned()) }
+        return (parts[0].to_owned(), "Unknown Project")
+    }
+    let at = parts.len() - 2
+    for i in 2..(parts.len() - 1) {
+        if parts[i] == "subagents" { at = i - 1; break }
+    }
+    let project = parts[0].to_owned()
+    for i in 1..at { project = local_join(project, parts[i].to_owned()) }
+    (parts[at].to_owned(), project)
 }
 
 priv fn session_id(relative: str) -> str {
-    let first = relative.find("/") ?? relative.len()
-    if first == relative.len() { return stem(relative) }
-    let rest = relative[first + 1..]
-    let end = rest.find("/") ?? rest.len()
-    stem(rest[0..end].clone())
+    session_parts(relative).0
 }
 
-priv fn collect_files(base: str, dir: str, agent: Agent, mut files: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let entries = try { std.sys.Fs.list(dir)? } catch {
+priv struct FileWalk {
+    root: str
+    agent: Agent
+    seen: Set<str> = Set.new()
+    links: Vec<str> = []
+    files: Vec<File> = []
+}
+
+priv fn candidate(agent: Agent, path: str) -> bool {
+    match agent {
+        .Amp => path.ends_with(".json")
+        .Grok => (local_file_name(path) ?? "") == "updates.jsonl"
+        .Codex => path.ends_with(".jsonl") || path.ends_with(".jsonl.zst")
+        .Antigravity => path.ends_with(".db")
+        _ => path.ends_with(".jsonl")
+    }
+}
+
+priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.sys.FileKind)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if kind == .Symlink { walk.links.push(path.clone()); return }
+    if kind == .File {
+        if !candidate(walk.agent, path) || !walk.seen.insert_str_view(identity) { return }
+        let relative = local_relative(walk.root, path)
+        walk.files.push(File { path: identity.clone(), relative })
+        return
+    }
+    if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
+    let entries = try { std.sys.Fs.list(path)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => return
         _ => ?
     }
     for e in entries {
-        if e.kind == .Dir {
-            if agent == .Pi && e.name == "subagent-artifacts" { continue }
-            collect_files(base, std.path.join(dir, e.name), agent, mut files)?
-        } else if e.kind == .File {
-            let matches = match agent {
-                .Amp => e.name.ends_with(".json")
-                .Grok => e.name == "updates.jsonl"
-                .Codex => e.name.ends_with(".jsonl") || e.name.ends_with(".jsonl.zst")
-                _ => e.name.ends_with(".jsonl")
-            }
-            if !matches { continue }
-            let path = std.path.join(dir, e.name)
-            let relative = path[base.len() + 1..].clone()
-            files.push(File { path, relative })
-        }
+        if walk.agent == .Pi && e.name == "subagent-artifacts" { continue }
+        if e.kind == .File && !candidate(walk.agent, e.name) { continue }
+        walk.visit(local_join(path, e.name), local_join(identity, e.name), e.kind)?
     }
 }
 
 priv fn discover(root: str, agent: Agent) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let files: Vec<File> = []
-    if root.is_empty() { return files }
-    let base = std.path.normalize(root)
-    collect_files(base, base, agent, mut files)?
-    files.sort_by { a, b => std.text.cmp(a.path, b.path) }
-    files
+    if root.is_empty() { return [] }
+    let base = local_normalize(root)
+    let walk = FileWalk { root: base.clone(), agent }
+    let identity = std.sys.Fs.resolve(base) ?? base.clone()
+    walk.visit(base, identity, .Dir)?
+    let i: u64 = 0
+    while i < walk.links.len() {
+        let link = walk.links[i].clone()
+        i += 1
+        let .Ok(target) = try std.sys.Fs.resolve(link) else { continue }
+        if target == link { continue }
+        let .Ok(stat) = try std.sys.Fs.stat(target) else { continue }
+        walk.visit(link, target, stat.kind)?
+    }
+    walk.files.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    walk.files
 }
 
 test "the project and session survive nested subagent storage" {

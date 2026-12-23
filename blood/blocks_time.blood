@@ -1,0 +1,120 @@
+namespace ccusage
+
+@derive(Copy)
+priv struct BlocksLocalTime {
+    year: i64
+    month: u64
+    day: u64
+    hour: u64
+    minute: u64
+    second: u64
+}
+
+priv fn blocks_time_invalid() -> CliError {
+    CliError { message: "Invalid block timestamp" }
+}
+
+priv fn blocks_parse_time_part(text: str, start: u64, len: u64) -> u64 fails { CliError } {
+    if start + len > text.len() { fail blocks_time_invalid() }
+    let parsed: Option<u64> = try std.num.parse_u64(text[start..start + len].clone())
+    let .Some(value) = parsed else { fail blocks_time_invalid() }
+    value
+}
+
+priv fn blocks_local_parts(zone: Zone, ms: i64) -> BlocksLocalTime fails { CliError } {
+    let text = Zone.format(zone, ms)
+    if text.len() < 19 || text.byte(4) != 45 || text.byte(7) != 45 || text.byte(10) != 84 ||
+        text.byte(13) != 58 || text.byte(16) != 58 {
+        fail blocks_time_invalid()
+    }
+    let year = blocks_parse_time_part(text, 0, 4)?
+    let month = blocks_parse_time_part(text, 5, 2)?
+    let day = blocks_parse_time_part(text, 8, 2)?
+    let hour = blocks_parse_time_part(text, 11, 2)?
+    let minute = blocks_parse_time_part(text, 14, 2)?
+    let second = blocks_parse_time_part(text, 17, 2)?
+    BlocksLocalTime { year: year.to_i64(), month, day, hour, minute, second }
+}
+
+priv fn blocks_pad2(value: u64) -> str {
+    if value < 10 { "0${value}" } else { "${value}" }
+}
+
+priv fn blocks_pad4_year(year: i64) -> str {
+    if year < 0 {
+        let a = 0 - year
+        if a < 10 { "-000${a}" } else if a < 100 { "-00${a}" } else if a < 1000 { "-0${a}" } else { "-${a}" }
+    } else if year < 10 { "000${year}" }
+    else if year < 100 { "00${year}" }
+    else if year < 1000 { "0${year}" }
+    else { "${year}" }
+}
+
+priv fn blocks_hour_12(hour: u64) -> u64 {
+    let reduced = hour % 12
+    if reduced == 0 { 12 } else { reduced }
+}
+
+priv fn blocks_am_pm(hour: u64) -> str {
+    if hour < 12 { "AM" } else { "PM" }
+}
+
+priv fn blocks_format_start(timestamp: i64, compact: bool, zone: Zone) -> str fails { CliError } {
+    let parts = blocks_local_parts(zone, timestamp)?
+    let hour = blocks_hour_12(parts.hour)
+    let suffix = blocks_am_pm(parts.hour)
+    if compact {
+        "${blocks_pad2(parts.month)}/${blocks_pad2(parts.day)}, ${blocks_pad2(hour)}:${blocks_pad2(parts.minute)} $suffix"
+    } else {
+        "${parts.month}/${parts.day}/${parts.year}, $hour:${blocks_pad2(parts.minute)}:${blocks_pad2(parts.second)} $suffix"
+    }
+}
+
+priv fn blocks_format_end(timestamp: i64, compact: bool, zone: Zone) -> str fails { CliError } {
+    if compact {
+        let parts = blocks_local_parts(zone, timestamp)?
+        let hour = blocks_hour_12(parts.hour)
+        "${blocks_pad2(hour)}:${blocks_pad2(parts.minute)} ${blocks_am_pm(parts.hour)}"
+    } else {
+        blocks_format_start(timestamp, false, zone)?
+    }
+}
+
+priv fn blocks_format_time(block: Block, compact: bool, now: i64, zone: Zone) -> str fails { CliError } {
+    let start = blocks_format_start(block.start, compact, zone)?
+    if block.is_gap {
+        let end = blocks_format_end(block.end, compact, zone)?
+        let duration = std.i64.saturating_sub(block.end, block.start) / BLOCKS_HOUR
+        if compact { return "${start}-${end}\n(${duration}h gap)" }
+        return "${start} - ${end} (${duration}h gap)"
+    }
+    if block.is_active {
+        let elapsed = std.i64.saturating_sub(now, block.start) / BLOCKS_MINUTE
+        let remaining = std.i64.saturating_sub(block.end, now) / BLOCKS_MINUTE
+        let elapsed_hours = elapsed / 60
+        let elapsed_minutes = elapsed % 60
+        let remaining_hours = remaining / 60
+        let remaining_minutes = remaining % 60
+        if compact {
+            return "${start}\n(${elapsed_hours}h${elapsed_minutes}m/${remaining_hours}h${remaining_minutes}m)"
+        }
+        return "${start} (${elapsed_hours}h ${elapsed_minutes}m elapsed, ${remaining_hours}h ${remaining_minutes}m remaining)"
+    }
+    let duration: i64 = 0
+    if block.actual_end_time is .Some(end) {
+        duration = std.i64.saturating_sub(end, block.start) / BLOCKS_MINUTE
+    }
+    let hours = duration / 60
+    let minutes = duration % 60
+    if compact {
+        if hours > 0 { return "${start}\n(${hours}h${minutes}m)" }
+        return "${start}\n(${minutes}m)"
+    }
+    if hours > 0 { return "${start} (${hours}h ${minutes}m)" }
+    "${start} (${minutes}m)"
+}
+
+priv fn blocks_format_started(timestamp: i64, zone: Zone) -> str fails { CliError } {
+    let parts = blocks_local_parts(zone, timestamp)?
+    "${blocks_pad4_year(parts.year)}-${blocks_pad2(parts.month)}-${blocks_pad2(parts.day)} ${blocks_pad2(parts.hour)}:${blocks_pad2(parts.minute)}:${blocks_pad2(parts.second)}"
+}

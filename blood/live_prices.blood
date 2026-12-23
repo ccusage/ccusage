@@ -1,0 +1,937 @@
+namespace ccusage
+
+priv struct LiveLiteRow {
+    input: Option<f64> = .None
+    output: Option<f64> = .None
+    cache_create: Option<f64> = .None
+    cache_read: Option<f64> = .None
+    cache_hour: Option<f64> = .None
+    long_input: Option<f64> = .None
+    long_output: Option<f64> = .None
+    long_write: Option<f64> = .None
+    long_read: Option<f64> = .None
+    long_hour: Option<f64> = .None
+    max_input: Option<u64> = .None
+    fast: Option<f64> = .None
+    flex: Option<f64> = .None
+    provider: str = ""
+}
+
+@derive(Copy)
+priv struct LiveModalities {
+    has_input: bool = false
+    input_text: bool = false
+    has_output: bool = false
+    output_text_only: bool = false
+}
+
+priv struct LiveLongTier {
+    threshold: u64 = 0
+    input: Option<f64> = .None
+    output: Option<f64> = .None
+    write: Option<f64> = .None
+    read: Option<f64> = .None
+}
+
+priv struct LiveCost {
+    input: Option<f64> = .None
+    output: Option<f64> = .None
+    cache_read: Option<f64> = .None
+    cache_write: Option<f64> = .None
+    tier: Option<LiveLongTier> = .None
+}
+
+priv struct LiveTierParsed {
+    kind_context: bool = false
+    size: Option<u64> = .None
+    input: Option<f64> = .None
+    output: Option<f64> = .None
+    write: Option<f64> = .None
+    read: Option<f64> = .None
+}
+
+priv struct LiveModel {
+    id: Option<str> = .None
+    has_cost: bool = false
+    cost: LiveCost = LiveCost {}
+    context: Option<u64> = .None
+    modalities: LiveModalities = LiveModalities {}
+    has_exact: bool = false
+    exact: bool = false
+}
+
+priv struct LiveNamedModel {
+    key: str
+    model: LiveModel
+}
+
+priv struct LiveProvider {
+    key: str
+    provider_id: str = ""
+    rank: u8 = 0
+    models: Vec<LiveNamedModel> = []
+}
+
+@derive(Copy)
+priv struct LiveClaim {
+    trust: u8 = 0
+    long_tier: bool = false
+    cache_read: bool = false
+    cache_write: bool = false
+    context: bool = false
+}
+
+priv struct LiveClaimSlot {
+    claim: LiveClaim
+    stored_id: str
+    provider_id: str
+    source_key: str
+}
+
+priv struct LiveRowSlot {
+    model: str
+    provider: str
+    rate: Rate
+    exact_only: bool
+}
+
+priv struct LiveSink {
+    claims: Map<str, u64> = Map.new()
+    claim_slots: Vec<LiveClaimSlot> = []
+    row_index: Map<str, u64> = Map.new()
+    row_slots: Vec<LiveRowSlot> = []
+}
+
+priv struct LiveRules {
+    owners: Set<str>
+    platforms: Set<str>
+    authored: Set<str>
+    assets: Set<str>
+    authored_norm: Vec<str>
+}
+
+@derive(Copy)
+priv struct LiveShape {
+    models: bool = false
+    cost: bool = false
+}
+
+priv fn live_f64_value(f: Fields) -> f64 fails { std.json.Bad } {
+    let p = f.p
+    if p.peek_kind()? != .Number { fail invalid(p.at, "number") }
+    let n = p.read_f64()?
+    if !p.at_end() { fail invalid(p.at, "number") }
+    n
+}
+
+priv fn live_opt_f64_value(f: Fields) -> Option<f64> fails { std.json.Bad } {
+    let p = f.p
+    if p.peek_kind()? == .Null { return .None }
+    .Some(live_f64_value(f)?)
+}
+
+priv fn live_opt_u64_value(f: Fields) -> Option<u64> fails { std.json.Bad } {
+    let p = f.p
+    if p.peek_kind()? == .Null { return .None }
+    if p.peek_kind()? != .Number { fail invalid(p.at, "unsigned integer") }
+    let n = p.read_u64()?
+    if !p.at_end() { fail invalid(p.at, "unsigned integer") }
+    .Some(n)
+}
+
+priv fn live_str_value(f: Fields) -> str fails { std.json.Bad } {
+    let p = f.p
+    if p.peek_kind()? != .Str { fail invalid(p.at, "string") }
+    p.read_str()?
+}
+
+priv fn live_opt_str_value(f: Fields) -> Option<str> fails { std.json.Bad } {
+    let p = f.p
+    if p.peek_kind()? == .Null { return .None }
+    .Some(live_str_value(f)?)
+}
+
+priv fn live_opt_bool_value(f: Fields) -> Option<bool> fails { std.json.Bad } {
+    let p = f.p
+    if p.peek_kind()? == .Null { return .None }
+    if p.peek_kind()? != .Bool { fail invalid(p.at, "boolean") }
+    let n = p.read_bool()?
+    if !p.at_end() { fail invalid(p.at, "boolean") }
+    .Some(n)
+}
+
+priv fn live_lite_row(raw: [u8]) -> LiveLiteRow fails { std.json.Bad } {
+    let row = LiveLiteRow {}
+    let fields = Fields.new(raw)
+    while fields.next_field()? is .Some(member) {
+        let key = member.key
+        let value = member.value
+        if key_is(key, "input_cost_per_token") { row.input = live_opt_f64_value(value)? }
+        else if key_is(key, "output_cost_per_token") { row.output = live_opt_f64_value(value)? }
+        else if key_is(key, "cache_creation_input_token_cost") { row.cache_create = live_opt_f64_value(value)? }
+        else if key_is(key, "cache_creation_input_token_cost_above_1hr") { row.cache_hour = live_opt_f64_value(value)? }
+        else if key_is(key, "cache_read_input_token_cost") { row.cache_read = live_opt_f64_value(value)? }
+        else if key_is(key, "input_cost_per_token_above_200k_tokens") { row.long_input = live_opt_f64_value(value)? }
+        else if key_is(key, "output_cost_per_token_above_200k_tokens") { row.long_output = live_opt_f64_value(value)? }
+        else if key_is(key, "cache_creation_input_token_cost_above_200k_tokens") { row.long_write = live_opt_f64_value(value)? }
+        else if key_is(key, "cache_read_input_token_cost_above_200k_tokens") { row.long_read = live_opt_f64_value(value)? }
+        else if key_is(key, "cache_creation_input_token_cost_above_1hr_above_200k_tokens") { row.long_hour = live_opt_f64_value(value)? }
+        else if key_is(key, "max_input_tokens") { row.max_input = live_opt_u64_value(value)? }
+        else if key_is(key, "litellm_provider") {
+            if live_opt_str_value(value)? is .Some(name) { row.provider = name }
+        } else if key_is(key, "provider_specific_entry") {
+            let p = value.p
+            if p.peek_kind()? != .Null {
+                if p.peek_kind()? != .Object { fail invalid(p.at, "object") }
+                while value.next_field()? is .Some(entry) {
+                    if key_is(entry.key, "fast") { row.fast = live_opt_f64_value(entry.value)? }
+                    else if key_is(entry.key, "flex") { row.flex = live_opt_f64_value(entry.value)? }
+                }
+            }
+        }
+    }
+    row
+}
+
+priv fn live_list_has(list: str, value: str) -> bool {
+    if value.is_empty() { return false }
+    for item in std.text.lines_views(list) {
+        if item == value { return true }
+    }
+    false
+}
+
+priv fn live_zero_token_provider(provider: str) -> bool {
+    live_list_has(zero_token_providers(), provider)
+}
+
+priv fn live_digits(value: str, start: u64, count: u64) -> bool {
+    if start + count > value.len() { return false }
+    let i = start
+    while i < start + count {
+        let b = value.byte(i)
+        if b < 48 || b > 57 { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn live_without_date_suffix(model: str) -> str {
+    let len = model.len()
+    if len > 11 {
+        let start = len - 11
+        if model.byte(start) == 45 &&
+            live_digits(model, start + 1, 4) && model.byte(start + 5) == 45 &&
+            live_digits(model, start + 6, 2) && model.byte(start + 8) == 45 &&
+            live_digits(model, start + 9, 2) {
+            return model[0..start].clone()
+        }
+    }
+    if len > 9 {
+        let start = len - 9
+        if model.byte(start) == 45 && live_digits(model, start + 1, 8) {
+            return model[0..start].clone()
+        }
+    }
+    model.clone()
+}
+
+priv fn live_push_speed_part(model: str, start: u64, end: u64, mut out: Vec<str>) {
+    let pos = start
+    while pos < end {
+        let part = model[pos..end].clone()
+        out.push(part.clone())
+        let base = live_without_date_suffix(part)
+        if base != part { out.push(base) }
+        let next: Option<u64> = .None
+        let i = pos
+        while i < end {
+            if model.byte(i) == 46 { next = .Some(i + 1); break }
+            i += 1
+        }
+        if next is .Some(at) { pos = at } else { break }
+    }
+}
+
+priv fn live_push_speed_candidates(model: str, mut out: Vec<str>) {
+    let base = live_without_date_suffix(model)
+    if base != model { out.push(base) }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= model.len() {
+        let at_end = i == model.len()
+        if at_end || model.byte(i) == 47 || model.byte(i) == 58 {
+            if i > start { live_push_speed_part(model, start, i, mut out) }
+            start = i + 1
+        }
+        i += 1
+    }
+}
+
+priv fn live_speed_rate(model: str) -> Option<Rate> {
+    if select_published_price(model, "", false, .LiteLLM) is .Some(rate) { return .Some(rate) }
+    let candidates: Vec<str> = []
+    live_push_speed_candidates(model, mut candidates)
+    for candidate in candidates {
+        if candidate == model { continue }
+        if select_published_price(candidate, "", false, .LiteLLM) is .Some(rate) { return .Some(rate) }
+    }
+    published_price(model, "")
+}
+
+priv fn live_needs_old_tier(rate: Rate) -> bool {
+    if rate.tier is .Some(tier) {
+        return tier.input.is_none() && tier.output.is_none() && tier.write.is_none() && tier.read.is_none()
+    }
+    true
+}
+
+priv fn live_merge_old_tier(current: Option<LongRate>, old: LongRate) -> LongRate {
+    let hour = old.hour
+    if current is .Some(tier) { if tier.hour is .Some(value) { hour = .Some(value) } }
+    LongRate {
+        input: old.input, output: old.output, write: old.write, read: old.read
+        hour, threshold: old.threshold, whole: old.whole
+    }
+}
+
+priv fn live_lite_apply(key: str, row: LiveLiteRow) -> Option<Rate> {
+    let input: f64 = if row.input is .Some(value) { value } else { return .None }
+    let output: f64 = if row.output is .Some(value) { value } else { return .None }
+    let provider = row.provider
+    let direct = live_list_has(direct_hosts(), provider)
+    let free = input == 0.0 && output == 0.0
+    if free && !direct && !key.contains("/") { return .None }
+    if free && live_zero_token_provider(provider) { return .None }
+    let ratios = cache_ratios(key, provider)
+    let write_x = ratios.write
+    let read_x = ratios.read
+    let hour_x = ratios.hour
+    let offline = live_speed_rate(key)
+    let table_fast = if offline is .Some(rate) { rate.fast } else { 1.0 }
+    let table_flex = if offline is .Some(rate) { rate.flex } else { 1.0 }
+    let table_ultra = if offline is .Some(rate) { rate.ultra } else { 1.0 }
+    let fast = row.fast ?? table_fast
+    let flex = row.flex ?? table_flex
+    let max_input = row.max_input ?? 0
+    let has_tier = row.long_input.is_some() || row.long_output.is_some() ||
+        row.long_write.is_some() || row.long_read.is_some() || row.long_hour.is_some()
+    let tier: Option<LongRate> = .None
+    if has_tier {
+        let whole = whole_threshold(key, provider, max_input)
+        tier = .Some(LongRate {
+            input: row.long_input, output: row.long_output, write: row.long_write
+            read: row.long_read, hour: row.long_hour
+            threshold: whole ?? 200000, whole: whole.is_some()
+        })
+    }
+    let rate = Rate {
+        input, output
+        write: row.cache_create ?? input * write_x
+        read: row.cache_read ?? input * read_x
+        hour: row.cache_hour ?? input * hour_x
+        fast, flex, ultra: table_ultra
+        max_input, tier
+        read_x, write_x, hour_x
+        schedule: schedule_for(key, provider)
+    }
+    let curated = curated_tier(key, provider, cr_whole_tier_rates(rate))
+    if live_needs_old_tier(curated) {
+        let tier: Option<LongRate> = if offline is .Some(rate) { rate.tier } else { .None }
+        if tier is .Some(old_tier) { curated.tier = .Some(live_merge_old_tier(curated.tier, old_tier)) }
+    }
+    .Some(curated)
+}
+
+@derive(Copy)
+priv struct Supplement {
+    curated: bool
+    input: Option<f64>
+    output: Option<f64>
+    write: Option<f64>
+    read: Option<f64>
+    context: u64
+}
+
+priv fn live_supplements() -> Map<str, Supplement> {
+    let rows: Map<str, Supplement> = Map.new()
+    for line in std.text.lines(supplement_rows()) {
+        let f = std.text.split_views(line, "\t")
+        rows.insert(f[0].to_owned(), Supplement {
+            curated: price_count(f[2]) & 16 != 0
+            input: price_number(f[3]), output: price_number(f[4])
+            write: price_number(f[5]), read: price_number(f[6])
+            context: price_count(f[14])
+        })
+    }
+    rows
+}
+
+priv fn fill_lite_price(s: Supplement, mut filled: LiveLiteRow) {
+    if s.curated {
+        filled.input = s.input
+        filled.output = s.output
+        filled.cache_read = s.read
+    } else if filled.cache_read.is_none() { filled.cache_read = s.read }
+    if filled.cache_create.is_none() { filled.cache_create = s.write }
+    if filled.max_input.is_none() && s.context > 0 { filled.max_input = .Some(s.context) }
+}
+
+priv fn complete_lite_prices(mut index: PriceIndex) {
+    for line in std.text.lines(supplement_rows()) {
+        let f = std.text.split_views(line, "\t")
+        let key = f[0].to_owned()
+        if index.rows.lookup_str(key).is_some() { continue }
+        index_listing(mut index, key, f[1].to_owned(), 1)
+        index.rows.insert(key, decode_rate(f))
+    }
+}
+
+priv fn live_parse_lite(bytes: [u8], mut index: PriceIndex) -> Map<str, Rate> fails { std.json.Bad } {
+    let out: Map<str, Rate> = Map.new()
+    let supplements = live_supplements()
+    let p = Scan.new(bytes)
+    if p.peek_kind()? != .Object { fail invalid(p.at, "object") }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw_key) {
+        let key = unquote(raw_key)?
+        let raw = p.read_raw()?
+        let parsed: Option<LiveLiteRow> = try {
+            .Some(live_lite_row(raw)?)
+        } catch { std.json.Bad { .. } => .None }
+        if parsed is .Some(row) {
+            let supplement = supplements.lookup_str(key)
+            if supplement is .Some(s) { fill_lite_price(s, mut row) }
+            if live_lite_apply(key, row) is .Some(rate) {
+                let curated = if supplement is .Some(s) { s.curated } else { false }
+                let flags: u64 = if curated || live_list_has(direct_hosts(), row.provider) { 1 } else { 0 }
+                index_listing(mut index, key, row.provider, flags)
+                out.insert(key, rate)
+            }
+        }
+    }
+    if !p.at_end() { fail invalid(p.at, "end") }
+    out
+}
+
+priv fn parse_lite_prices(payload: str) -> Map<str, Rate> {
+    read_prices(payload, false).rows
+}
+
+priv fn live_opt_str(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? == .Null { p.skip_value()?; return .None }
+    if p.peek_kind()? != .Str { fail invalid(p.at, "string") }
+    .Some(p.read_str()?)
+}
+
+priv fn live_opt_f64(mut p: Scan) -> Option<f64> fails { std.json.Bad } {
+    if p.peek_kind()? == .Null { p.skip_value()?; return .None }
+    if p.peek_kind()? != .Number { fail invalid(p.at, "number") }
+    let n = p.read_f64()?
+    .Some(n)
+}
+
+priv fn live_opt_u64(mut p: Scan) -> Option<u64> fails { std.json.Bad } {
+    if p.peek_kind()? == .Null { p.skip_value()?; return .None }
+    if p.peek_kind()? != .Number { fail invalid(p.at, "unsigned integer") }
+    .Some(p.read_u64()?)
+}
+
+priv fn live_opt_bool(mut p: Scan) -> Option<bool> fails { std.json.Bad } {
+    if p.peek_kind()? == .Null { p.skip_value()?; return .None }
+    if p.peek_kind()? != .Bool { fail invalid(p.at, "boolean") }
+    .Some(p.read_bool()?)
+}
+
+priv fn live_parse_modalities(mut p: Scan) -> LiveModalities fails { std.json.Bad } {
+    let m = LiveModalities {}
+    if p.peek_kind()? == .Null { p.skip_value()?; return m }
+    if p.peek_kind()? != .Object { fail invalid(p.at, "modalities") }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(kraw) {
+        if key_is(kraw, "input") {
+            if p.peek_kind()? == .Null { p.skip_value()? }
+            else if p.peek_kind()? == .Array {
+                p.enter_array()?
+                m.has_input = true
+                while p.next_elem_kind()? is .Some(kind) {
+                    if kind != .Str { fail invalid(p.at, "modality") }
+                    let value = p.read_str()?
+                    if value == "text" { m.input_text = true }
+                }
+            } else { fail invalid(p.at, "array") }
+        } else if key_is(kraw, "output") {
+            if p.peek_kind()? == .Null { p.skip_value()? }
+            else if p.peek_kind()? == .Array {
+                p.enter_array()?
+                m.has_output = true
+                let count: u64 = 0
+                let single = false
+                while p.next_elem_kind()? is .Some(kind) {
+                    if kind != .Str { fail invalid(p.at, "modality") }
+                    let value = p.read_str()?
+                    count += 1
+                    if count == 1 && value == "text" { single = true }
+                    else { single = false }
+                }
+                m.output_text_only = count == 1 && single
+            } else { fail invalid(p.at, "array") }
+        } else { p.skip_value()? }
+    }
+    m
+}
+
+priv fn live_parse_tier_bound(mut p: Scan, mut tier: LiveTierParsed) fails { std.json.Bad } {
+    if p.peek_kind()? == .Null { p.skip_value()?; return }
+    if p.peek_kind()? != .Object { fail invalid(p.at, "tier bound") }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(kraw) {
+        if key_is(kraw, "type") {
+            if live_opt_str(mut p)? is .Some(kind) { tier.kind_context = kind == "context" }
+        } else if key_is(kraw, "size") { tier.size = live_opt_u64(mut p)? }
+        else { p.skip_value()? }
+    }
+}
+
+priv fn live_parse_tier(mut p: Scan) -> LiveTierParsed fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { fail invalid(p.at, "tier") }
+    p.enter_object()?
+    let tier = LiveTierParsed {}
+    while p.next_field_key()? is .Some(kraw) {
+        if key_is(kraw, "input") { tier.input = live_opt_f64(mut p)? }
+        else if key_is(kraw, "output") { tier.output = live_opt_f64(mut p)? }
+        else if key_is(kraw, "cache_read") { tier.read = live_opt_f64(mut p)? }
+        else if key_is(kraw, "cache_write") { tier.write = live_opt_f64(mut p)? }
+        else if key_is(kraw, "tier") { live_parse_tier_bound(mut p, mut tier)? }
+        else { p.skip_value()? }
+    }
+    tier
+}
+
+priv fn live_parse_cost(mut p: Scan) -> LiveCost fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { fail invalid(p.at, "cost") }
+    p.enter_object()?
+    let cost = LiveCost {}
+    while p.next_field_key()? is .Some(kraw) {
+        if key_is(kraw, "input") { cost.input = live_opt_f64(mut p)? }
+        else if key_is(kraw, "output") { cost.output = live_opt_f64(mut p)? }
+        else if key_is(kraw, "cache_read") { cost.cache_read = live_opt_f64(mut p)? }
+        else if key_is(kraw, "cache_write") { cost.cache_write = live_opt_f64(mut p)? }
+        else if key_is(kraw, "tiers") {
+            if p.peek_kind()? == .Null { p.skip_value()? }
+            else if p.peek_kind()? == .Array {
+                p.enter_array()?
+                while p.next_elem_kind()? is .Some(_) {
+                    let tier = live_parse_tier(mut p)?
+                    if tier.kind_context {
+                        if tier.size is .Some(size) {
+                            if size > 0 {
+                                let take = true
+                                if cost.tier is .Some(current) {
+                                    if size >= current.threshold { take = false }
+                                }
+                                if take {
+                                    cost.tier = .Some(LiveLongTier {
+                                        threshold: size, input: tier.input, output: tier.output
+                                        write: tier.write, read: tier.read
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            } else { fail invalid(p.at, "array") }
+        } else { p.skip_value()? }
+    }
+    cost
+}
+
+priv fn live_parse_limit(mut p: Scan) -> Option<u64> fails { std.json.Bad } {
+    if p.peek_kind()? == .Null { p.skip_value()?; return .None }
+    if p.peek_kind()? != .Object { fail invalid(p.at, "limit") }
+    p.enter_object()?
+    let context: Option<u64> = .None
+    while p.next_field_key()? is .Some(kraw) {
+        if key_is(kraw, "context") { context = live_opt_u64(mut p)? }
+        else { p.skip_value()? }
+    }
+    context
+}
+
+priv fn live_parse_model(mut p: Scan) -> LiveModel fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { fail invalid(p.at, "model") }
+    p.enter_object()?
+    let model = LiveModel {}
+    while p.next_field_key()? is .Some(kraw) {
+        if key_is(kraw, "id") { model.id = live_opt_str(mut p)? }
+        else if key_is(kraw, "cost") {
+            if p.peek_kind()? == .Null { p.skip_value()?; model.has_cost = false }
+            else { model.cost = live_parse_cost(mut p)?; model.has_cost = true }
+        } else if key_is(kraw, "limit") { model.context = live_parse_limit(mut p)? }
+        else if key_is(kraw, "modalities") { model.modalities = live_parse_modalities(mut p)? }
+        else if key_is(kraw, "exactOnly") {
+            if live_opt_bool(mut p)? is .Some(value) { model.has_exact = true; model.exact = value }
+        } else { p.skip_value()? }
+    }
+    model
+}
+
+priv fn live_parse_flat(bytes: [u8]) -> Vec<LiveNamedModel> fails { std.json.Bad } {
+    let out: Vec<LiveNamedModel> = []
+    let p = Scan.new(bytes)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(kraw) {
+        let key = unquote(kraw)?
+        let model = live_parse_model(mut p)?
+        out.push(LiveNamedModel { key, model })
+    }
+    if !p.at_end() { fail invalid(p.at, "end") }
+    out
+}
+
+priv fn live_parse_providers(bytes: [u8]) -> Vec<LiveProvider> fails { std.json.Bad } {
+    let out: Vec<LiveProvider> = []
+    let p = Scan.new(bytes)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(kraw) {
+        let key = unquote(kraw)?
+        if p.peek_kind()? != .Object { fail invalid(p.at, "provider") }
+        p.enter_object()?
+        let provider = LiveProvider { key: key.clone() }
+        let has_id: bool = false
+        let has_models: bool = false
+        while p.next_field_key()? is .Some(praw) {
+            if key_is(praw, "id") {
+                if p.peek_kind()? == .Null { p.skip_value()? }
+                else {
+                    if p.peek_kind()? != .Str { fail invalid(p.at, "string") }
+                    provider.provider_id = p.read_str()?
+                    has_id = true
+                }
+            } else if key_is(praw, "models") {
+                if p.peek_kind()? != .Object { fail invalid(p.at, "models") }
+                p.enter_object()?
+                while p.next_field_key()? is .Some(mraw) {
+                    let mkey = unquote(mraw)?
+                    let model = live_parse_model(mut p)?
+                    provider.models.push(LiveNamedModel { key: mkey, model })
+                }
+                provider.models.sort_by { a, b => std.text.cmp(a.key, b.key) }
+                has_models = true
+            } else { p.skip_value()? }
+        }
+        if !has_models { fail invalid(p.at, "models") }
+        if !has_id { provider.provider_id = key }
+        out.push(provider)
+    }
+    if !p.at_end() { fail invalid(p.at, "end") }
+    out
+}
+
+priv fn live_cost_numbers(raw: [u8]) -> bool fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    let has_input = false
+    let has_output = false
+    p.enter_object()?
+    while p.next_field_key()? is .Some(kraw) {
+        let named: u8 = if key_is(kraw, "input") { 1 } else if key_is(kraw, "output") { 2 } else { 0 }
+        if named != 0 && p.peek_kind()? == .Number {
+            if named == 1 { has_input = true } else { has_output = true }
+            p.skip_value()?
+        } else { p.skip_value()? }
+    }
+    has_input && has_output
+}
+
+priv fn live_entry_shape(raw: [u8]) -> LiveShape fails { std.json.Bad } {
+    let shape = LiveShape {}
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object { return shape }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(kraw) {
+        let named: u8 = if key_is(kraw, "models") { 1 } else if key_is(kraw, "cost") { 2 } else { 0 }
+        if named == 1 && p.peek_kind()? == .Object {
+            shape.models = true
+            p.skip_value()?
+        } else if named == 2 && p.peek_kind()? == .Object {
+            let craw = p.read_raw()?
+            shape.cost = live_cost_numbers(craw)?
+        } else { p.skip_value()? }
+    }
+    shape
+}
+
+priv fn live_models_shape(bytes: [u8]) -> u8 fails { std.json.Bad } {
+    let p = Scan.new(bytes)
+    if p.peek_kind()? != .Object { return 0 }
+    p.enter_object()?
+    let count: u64 = 0
+    let any_models = false
+    let all_models = true
+    let all_cost = true
+    while p.next_field_key()? is .Some(_) {
+        let raw = p.read_raw()?
+        let shape = live_entry_shape(raw)?
+        count += 1
+        if shape.models { any_models = true } else { all_models = false }
+        if !shape.cost { all_cost = false }
+    }
+    if !p.at_end() { fail invalid(p.at, "end") }
+    if count == 0 { return 2 }
+    if any_models {
+        if all_models { return 1 }
+        return 0
+    }
+    if all_cost { return 2 }
+    0
+}
+
+priv fn live_newline_set(lines: str) -> Set<str> {
+    let set: Set<str> = Set.new()
+    for line in std.text.lines_views(lines) {
+        if !line.is_empty() { set.insert(line.to_owned()) }
+    }
+    set
+}
+
+priv fn live_normalized_id(model_id: str) -> str {
+    let needs: bool = false
+    let i: u64 = 0
+    while i < model_id.len() {
+        let b = model_id.byte(i)
+        if b == 46 || b == 64 || (b >= 65 && b <= 90) { needs = true; break }
+        i += 1
+    }
+    if !needs { return model_id.clone() }
+    let out = ""
+    i = 0
+    while i < model_id.len() {
+        let b = model_id.byte(i)
+        let lowered = if b >= 65 && b <= 90 { b + 32 } else { b }
+        let folded = if lowered == 46 || lowered == 64 { 45 } else { lowered }
+        std.text.push_scalar(mut out, folded.to_u32())
+        i += 1
+    }
+    out
+}
+
+priv fn live_catalog_rules() -> LiveRules {
+    let normalized: Vec<str> = []
+    for line in std.text.lines_views(authored_models()) {
+        if !line.is_empty() { normalized.push(live_normalized_id(line.to_owned())) }
+    }
+    normalized.sort_by { a, b => std.text.cmp(a, b) }
+    LiveRules {
+        owners: live_newline_set(model_owners())
+        platforms: live_newline_set(model_platforms())
+        authored: live_newline_set(authored_models())
+        assets: live_newline_set(asset_models())
+        authored_norm: normalized
+    }
+}
+
+priv fn live_rank(rules: LiveRules, provider_id: str) -> u8 {
+    if rules.owners.contains_str(provider_id) { return 3 }
+    if rules.platforms.contains_str(provider_id) { return 2 }
+    1
+}
+
+priv fn live_token_priced(rules: LiveRules, source_id: str, modalities: LiveModalities) -> bool {
+    let normalized = live_normalized_id(source_id)
+    if rules.assets.contains_str(normalized) { return false }
+    if rules.authored.contains_str(normalized) { return true }
+    let text_only_output = if modalities.has_output { modalities.output_text_only } else { true }
+    let accepts_text = if modalities.has_input { modalities.input_text } else { true }
+    text_only_output && accepts_text
+}
+
+priv fn live_is_exact_only(rules: LiveRules, source_id: str, pricing_key: str) -> bool {
+    if !source_id.contains("/") {
+        let normalized = live_normalized_id(source_id)
+        for authored in rules.authored_norm {
+            if normalized.len() > authored.len() && normalized.starts_with(authored) &&
+                normalized.byte(authored.len()) == 45 {
+                return true
+            }
+        }
+    }
+    let i: u64 = 0
+    while i < pricing_key.len() {
+        let b = pricing_key.byte(i)
+        if b >= 48 && b <= 57 { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn live_claim_order(left: LiveClaim, right: LiveClaim) -> Ordering {
+    if left.trust != right.trust { return std.Ord.cmp(left.trust, right.trust) }
+    if left.long_tier != right.long_tier {
+        if left.long_tier { return .Greater }
+        return .Less
+    }
+    if left.cache_read != right.cache_read {
+        if left.cache_read { return .Greater }
+        return .Less
+    }
+    if left.cache_write != right.cache_write {
+        if left.cache_write { return .Greater }
+        return .Less
+    }
+    if left.context != right.context {
+        if left.context { return .Greater }
+        return .Less
+    }
+    .Equal
+}
+
+priv fn live_per_token(value: Option<f64>) -> Option<f64> {
+    if value is .Some(rate) { return .Some(rate / 1000000.0) }
+    .None
+}
+
+priv fn live_model_rate(model_id: str, provider_id: str, cost: LiveCost, context: Option<u64>) -> Rate {
+    let defaults = cache_ratios(model_id, "")
+    let input = live_per_token(cost.input) ?? 0.0
+    let output = live_per_token(cost.output) ?? 0.0
+    let write_x = defaults.write
+    let read_x = defaults.read
+    let hour_x = defaults.hour
+    let write = if cost.cache_write is .Some(value) { value / 1000000.0 } else { input * write_x }
+    let read = if cost.cache_read is .Some(value) { value / 1000000.0 } else { input * read_x }
+    let tier: Option<LongRate> = .None
+    if cost.tier is .Some(value) {
+        tier = .Some(LongRate {
+            input: live_per_token(value.input), output: live_per_token(value.output)
+            write: live_per_token(value.write), read: live_per_token(value.read)
+            hour: .None, threshold: value.threshold, whole: true
+        })
+    }
+    let speed = live_speed_rate(model_id)
+    let fast = if speed is .Some(rate) { rate.fast } else { 1.0 }
+    let flex = if speed is .Some(rate) { rate.flex } else { 1.0 }
+    let ultra = if speed is .Some(rate) { rate.ultra } else { 1.0 }
+    Rate {
+        input, output, write, read
+        hour: input * hour_x
+        fast, flex, ultra
+        max_input: context ?? 0
+        tier
+        read_x, write_x, hour_x
+        schedule: schedule_for(model_id, provider_id)
+    }
+}
+
+priv fn live_load_models(rules: LiveRules, mut sink: LiveSink, models: Vec<LiveNamedModel>, provider_id: str, trust: u8, derive_exact_only: bool) {
+    for entry in models {
+        let source_key = entry.key.clone()
+        let model = entry.model
+        if !live_token_priced(rules, source_key, model.modalities) { continue }
+        if !model.has_cost { continue }
+        let cost = model.cost
+        let input = if cost.input is .Some(value) { value } else { continue }
+        let output = if cost.output is .Some(value) { value } else { continue }
+        if input == 0.0 && output == 0.0 { continue }
+        let declared_id: Option<str> = .None
+        if model.id is .Some(value) {
+            if !value.is_empty() { declared_id = .Some(value.clone()) }
+        }
+        let model_id = if declared_id is .Some(value) { value.clone() } else { source_key.clone() }
+        let pricing_key = if declared_id is .Some(value) { value.clone() } else { source_key.clone() }
+        let exact_only = if model.has_exact { model.exact } else {
+            derive_exact_only && live_is_exact_only(rules, source_key, pricing_key)
+        }
+        let normalized_id = live_normalized_id(model_id)
+        let claimed = sink.claims.lookup_str(normalized_id)
+        if claimed is .None {
+            if sink.row_index.lookup_str(model_id).is_some() { continue }
+        }
+        let claim = LiveClaim {
+            trust
+            long_tier: cost.tier.is_some()
+            cache_read: cost.cache_read.is_some()
+            cache_write: cost.cache_write.is_some()
+            context: model.context.is_some()
+        }
+        if claimed is .Some(index) {
+            let order = live_claim_order(sink.claim_slots[index].claim, claim)
+            if order == .Greater { continue }
+            if order == .Equal {
+                let same_provider = sink.claim_slots[index].provider_id == provider_id
+                let better_source = std.text.cmp(source_key, sink.claim_slots[index].source_key) == .Less
+                if !same_provider || !better_source { continue }
+            }
+        }
+        if claimed is .Some(index) {
+            if sink.claim_slots[index].stored_id != model_id {
+                let previous_id = sink.claim_slots[index].stored_id.clone()
+                let _ = sink.row_index.remove(previous_id)
+            }
+        }
+        let rate = live_model_rate(model_id, provider_id, cost, model.context)
+        sink.row_slots.push(LiveRowSlot { model: model_id.clone(), provider: provider_id.clone(), rate, exact_only })
+        sink.row_index.insert(model_id.clone(), sink.row_slots.len() - 1)
+        let slot = LiveClaimSlot {
+            claim, stored_id: model_id, provider_id: provider_id.clone(), source_key
+        }
+        if claimed is .Some(index) {
+            sink.claim_slots[index] = slot
+        } else {
+            let index = sink.claim_slots.len()
+            sink.claim_slots.push(slot)
+            sink.claims.insert(normalized_id, index)
+        }
+    }
+}
+
+priv fn live_model_prices_inner(bytes: [u8], mut catalogue: PriceIndex) -> Map<str, Rate> fails { std.json.Bad } {
+    let mode = live_models_shape(bytes)?
+    if mode == 0 { return Map.new() }
+    let rules = live_catalog_rules()
+    let sink = LiveSink {}
+    if mode == 1 {
+        let providers = live_parse_providers(bytes)?
+        for provider in mut providers {
+            provider.rank = live_rank(rules, provider.provider_id)
+        }
+        providers.sort_by { left, right =>
+            if left.rank != right.rank { std.Ord.cmp(right.rank, left.rank) }
+            else if left.provider_id != right.provider_id { std.text.cmp(left.provider_id, right.provider_id) }
+            else { std.text.cmp(left.key, right.key) }
+        }
+        for provider in providers {
+            live_load_models(rules, mut sink, provider.models, provider.provider_id, provider.rank, true)
+        }
+    } else {
+        let models = live_parse_flat(bytes)?
+        models.sort_by { a, b => std.text.cmp(a.key, b.key) }
+        live_load_models(rules, mut sink, models, "", 3, false)
+    }
+    let out: Map<str, Rate> = Map.new()
+    for key in sink.row_index.keys_view() {
+        if sink.row_index.lookup_str(key) is .Some(index) {
+            let slot = sink.row_slots[index]
+            let rate = curated_tier(key, slot.provider, slot.rate)
+            let flags: u64 = if slot.exact_only { 6 } else { 2 }
+            index_listing(mut catalogue, key, slot.provider, flags)
+            out.insert(key.clone(), rate)
+        }
+    }
+    out
+}
+
+priv fn parse_model_prices(payload: str) -> Map<str, Rate> {
+    read_prices(payload, true).rows
+}
+
+priv fn read_prices(payload: str, secondary: bool) -> PriceIndex {
+    let bytes = std.bytes.of_str(payload)
+    let index = PriceIndex {}
+    let parsed: Option<Map<str, Rate>> = try {
+        if secondary { .Some(live_model_prices_inner(bytes.view_of(), mut index)?) }
+        else { .Some(live_parse_lite(bytes.view_of(), mut index)?) }
+    } catch { std.json.Bad { .. } => .None }
+    let .Some(rows) = parsed else { return PriceIndex {} }
+    index.rows = move rows
+    index
+}

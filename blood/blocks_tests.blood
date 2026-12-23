@@ -1,0 +1,389 @@
+namespace ccusage
+
+priv fn blocks_test_usage(when: str, model: str, tokens: Tokens, recorded: Option<f64>) -> Usage {
+    Usage { when_ms: timestamp(when), model: model.clone(), tokens, recorded }
+}
+
+priv fn blocks_test_zone(hours: i64) -> Zone {
+    Zone { offsets: [hours * 3600] }
+}
+
+test "fractional session hours and gap boundary follow Rust blocks" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let a = blocks_test_usage("2026-01-02T10:00:00Z", "m", Tokens { input: 10, output: 1 }, .None)
+        let b = blocks_test_usage("2026-01-02T15:00:00Z", "m", Tokens { input: 20, output: 1 }, .None)
+        let s = Session { id: "s", agent: .Claude, entries: [a, b] }
+        let opt = Options { agent: .Claude, report: .Blocks, now: timestamp("2026-01-03T00:00:00Z"), duration: 15660000 }
+        let rows = blocks([s], opt)
+        assert rows.len() == 3
+        assert iso(rows[0].end) == "2026-01-02T14:21:00.000Z"
+        assert rows[1].is_gap
+        assert iso(rows[1].start) == "2026-01-02T14:21:00.000Z"
+        assert rows[0].usage.tokens.input == 10 && rows[2].usage.tokens.input == 20
+        let exact_a = blocks_test_usage("2026-01-02T10:00:00Z", "m", Tokens { input: 10 }, .None)
+        let exact_b = blocks_test_usage("2026-01-02T15:00:00Z", "m", Tokens { input: 20 }, .None)
+        let after_b = blocks_test_usage("2026-01-02T15:00:00.001Z", "m", Tokens { input: 20 }, .None)
+        let exact = blocks([Session { id: "s", agent: .Claude, entries: [exact_a.clone(), exact_b] }], Options { agent: .Claude, report: .Blocks, now: timestamp("2026-01-02T16:00:00Z") })
+        assert exact.len() == 1
+        let split = blocks([Session { id: "s", agent: .Claude, entries: [exact_a, after_b] }], Options { agent: .Claude, report: .Blocks, now: timestamp("2026-01-02T16:00:00Z") })
+        assert split.len() == 3
+        assert split[1].is_gap
+        let zone_text = blocks_format_time(rows[1], false, opt.now, zone)?
+        assert zone_text == "1/2/2026, 2:21:00 PM - 1/2/2026, 3:00:00 PM (0h gap)"
+    }
+}
+
+test "rounding a new block down to the hour can place it before its gap" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let entry = blocks_test_usage("1970-01-01T01:01:00Z", "m", Tokens { input: 2 }, .Some(0.0))
+        let next = blocks_test_usage("1970-01-01T06:02:00Z", "m", Tokens { input: 2 }, .Some(0.0))
+        let s = Session { id: "s", agent: .Claude, entries: [entry, next] }
+        let rows = blocks([s], Options { agent: .Claude, report: .Blocks, now: timestamp("1970-01-01T12:00:00Z") })
+        assert rows.len() == 3
+        assert rows[1].start == 6 * 3600000
+        assert rows[2].is_gap
+        assert rows[2].usage.tokens.total() == 0
+    }
+}
+
+test "recent, window, order, active and empty filters match Rust blocks" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let now = timestamp("2026-02-02T12:00:00Z")
+        let entries: Vec<Usage> = [
+            blocks_test_usage("2026-01-29T10:00:00Z", "m", Tokens { input: 1 }, .Some(0.0))
+            blocks_test_usage("2026-02-01T10:00:00Z", "m", Tokens { input: 20000 }, .Some(1.0))
+            blocks_test_usage("2026-02-01T10:10:00Z", "m", Tokens { input: 0 }, .Some(0.0))
+            blocks_test_usage("2026-02-02T10:00:00Z", "m", Tokens { input: 100 }, .Some(0.1))
+            blocks_test_usage("2026-02-02T11:30:00Z", "m", Tokens { input: 0 }, .Some(0.0))
+        ]
+        let s = Session { id: "s", agent: .Claude, entries }
+        let recent = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true, recent: true } }, zone, 200, false)?
+        assert !recent.contains("2026-01-29T10:00:00.000Z")
+        assert recent.contains("2026-02-01T10:00:00.000Z")
+        assert recent.contains("2026-02-02T10:00:00.000Z")
+        let window = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true, since: timestamp("2026-02-01T00:00:00Z"), until: timestamp("2026-02-02T00:00:00Z") } }, zone, 200, false)?
+        assert window.contains("\"id\":\"2026-02-01T10:00:00.000Z\"")
+        assert !window.contains("\"id\":\"2026-02-02T10:00:00.000Z\"")
+        let desc = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true, order: .Desc } }, zone, 200, false)?
+        assert (desc.find("\"id\":\"2026-02-02T10:00:00.000Z\"") ?? 999999) < (desc.find("\"id\":\"2026-02-01T10:00:00.000Z\"") ?? 0)
+        let only_active = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true, active: true } }, zone, 200, false)?
+        assert only_active.contains("\"id\":\"2026-02-02T10:00:00.000Z\"")
+        assert !only_active.contains("\"id\":\"2026-02-01T10:00:00.000Z\"")
+        let active_text = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, active: true } }, zone, 200, false)?
+        assert active_text.starts_with("Block Started:")
+        let old = Session { id: "old", agent: .Claude, entries: [blocks_test_usage("2026-01-29T10:00:00Z", "m", Tokens { input: 1 }, .Some(0.0))] }
+        let none = render_blocks([old], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, active: true } }, zone, 200, false)?
+        assert none == "No active session block found.\n"
+        let empty = render_blocks([], Invocation { opt: Options { agent: .Claude, report: .Blocks, now } }, zone, 200, false)?
+        assert empty == ""
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == "No Claude usage data found.\n"
+    }
+}
+
+test "projection, burn rate and token limit rows match Rust blocks" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let now = timestamp("2026-01-02T12:00:00Z")
+        let entries: Vec<Usage> = [
+            blocks_test_usage("2026-01-02T00:00:00Z", "m", Tokens { input: 20000 }, .Some(1.0))
+            blocks_test_usage("2026-01-02T08:00:00Z", "m", Tokens { input: 1150, output: 950, read: 8800, write: 50 }, .Some(0.06468750000000001))
+            blocks_test_usage("2026-01-02T11:00:00Z", "m", Tokens {}, .Some(0.0))
+        ]
+        let s = Session { id: "s", agent: .Claude, entries }
+        let json = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true } }, zone, 200, false)?
+        let root = std.json.Cursor.new(std.bytes.of_str(json))
+        let active = root.field("blocks")?.index(2)?
+        assert active.field("id")?.as_str()? == "2026-01-02T08:00:00.000Z"
+        assert active.field("isActive")?.as_bool()?
+        assert active.field("tokenCounts")?.field("inputTokens")?.as_u64()? == 1150
+        let burn = active.field("burnRate")?
+        assert burn.field("tokensPerMinute")?.as_f64()? == 60.833333333333336
+        assert burn.field("tokensPerMinuteForIndicator")?.as_f64()? == 11.666666666666666
+        assert burn.field("costPerHour")?.as_f64()? == 0.021562500000000002
+        let projected = active.field("projection")?
+        assert projected.field("totalTokens")?.as_u64()? == 14600
+        assert projected.field("totalCost")?.as_f64()? == 0.09
+        assert projected.field("remainingMinutes")?.as_u64()? == 60
+        assert !json.contains("tokenLimitStatus")
+        let max_text = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true }, token_limit: .Some(0) }, zone, 200, false)?
+        let max_root = std.json.Cursor.new(std.bytes.of_str(max_text))
+        let status = max_root.field("blocks")?.index(2)?.field("tokenLimitStatus")?
+        assert status.field("limit")?.as_u64()? == 20000
+        assert status.field("projectedUsage")?.as_u64()? == 14600
+        assert status.field("percentUsed")?.as_f64()? == 73.0
+        assert status.field("status")?.as_str()? == "ok"
+        let warn_text = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true }, token_limit: .Some(15000) }, zone, 200, false)?
+        assert warn_text.contains("\"status\":\"warning\"")
+        let exceeds_text = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true }, token_limit: .Some(100) }, zone, 200, false)?
+        assert exceeds_text.contains("\"status\":\"exceeds\"")
+        let table = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now } }, zone, 200, false)?
+        assert table.contains("│         % │")
+        assert table.contains("(assuming 20,000 token limit)")
+        assert table.contains("PROJECTED")
+        assert table.contains("14,600")
+        assert table.contains("73.0%")
+        let detail = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, active: true }, token_limit: .Some(100) }, zone, 200, false)?
+        assert detail.contains("Token Limit Status:")
+        assert detail.contains("EXCEEDS LIMIT")
+        assert detail.contains("Projected Usage:  14600.0%")
+        let warning_detail = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, active: true }, token_limit: .Some(15000) }, zone, 200, false)?
+        assert warning_detail.contains("WARNING")
+        let ok_detail = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, active: true }, token_limit: .Some(20000) }, zone, 200, false)?
+        assert ok_detail.contains("OK")
+        let plain = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, no_cost: true } }, zone, 200, false)?
+        assert !plain.contains("Cost") && !plain.contains("$")
+        let plain_detail = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, active: true, no_cost: true } }, zone, 200, false)?
+        assert !plain_detail.contains("Total Cost") && !plain_detail.contains("Cost/hour")
+    }
+}
+
+test "saturated counters and single-entry blocks keep burn rate safe" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let entries: Vec<Usage> = [
+            blocks_test_usage("2026-01-02T10:00:00Z", "m", Tokens { input: std.u64.MAX }, .Some(0.0))
+            blocks_test_usage("2026-01-02T10:05:00Z", "m", Tokens { output: std.u64.MAX }, .Some(0.0))
+        ]
+        let s = Session { id: "s", agent: .Claude, entries }
+        let now = timestamp("2026-01-02T10:06:00Z")
+        let rows = blocks([s.clone()], Options { agent: .Claude, report: .Blocks, now })
+        let .Some(rate) = blocks_burn_rate(rows[0]) else { assert false; return }
+        assert rate.tokens_per_minute_for_indicator == std.u64.MAX.to_f64() / 5.0
+        let json = render_blocks([s], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true } }, zone, 200, false)?
+        assert json.contains("tokensPerMinuteForIndicator")
+        let single = Session { id: "one", agent: .Claude, entries: [blocks_test_usage("2026-01-02T11:00:00Z", "m", Tokens { input: 5 }, .Some(0.0))] }
+        let single_json = render_blocks([single], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true } }, zone, 200, false)?
+        assert single_json.contains("\"burnRate\":null") && single_json.contains("\"projection\":null")
+    }
+}
+
+test "auto, display and calculate cost modes follow recorded costs" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let now = timestamp("2026-01-03T00:00:00Z")
+        let none = Session { id: "a", agent: .Claude, entries: [blocks_test_usage("2026-01-02T10:00:00Z", "claude-sonnet-4-20250514", Tokens { input: 100, output: 50 }, .None)] }
+        let some = Session { id: "b", agent: .Claude, entries: [blocks_test_usage("2026-01-02T10:00:00Z", "claude-sonnet-4-20250514", Tokens { input: 100, output: 50 }, .Some(0.05))] }
+        let auto_none = render_blocks([none.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true, mode: .Auto } }, zone, 200, false)?
+        let auto_cost = std.json.Cursor.new(std.bytes.of_str(auto_none)).field("blocks")?.index(0)?.f64_or("costUSD", -1.0)?
+        assert auto_cost > 0.0010499999 && auto_cost < 0.0010500001
+        let auto_some = render_blocks([some.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true, mode: .Auto } }, zone, 200, false)?
+        assert auto_some.contains("\"costUSD\":0.05")
+        let display_some = render_blocks([some.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true, mode: .Display } }, zone, 200, false)?
+        assert display_some.contains("\"costUSD\":0.05")
+        let display_none = render_blocks([none.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true, mode: .Display } }, zone, 200, false)?
+        assert display_none.contains("\"costUSD\":0")
+        let calculate = render_blocks([some], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true, mode: .Calculate } }, zone, 200, false)?
+        let calc_cost = std.json.Cursor.new(std.bytes.of_str(calculate)).field("blocks")?.index(0)?.f64_or("costUSD", -1.0)?
+        assert calc_cost > 0.0010499999 && calc_cost < 0.0010500001
+    }
+}
+
+test "model aliases resolve once for JSON and short table names" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0"), ("CCUSAGE_MODEL_ALIASES", r#"{"private-alpha":"gpt-5.5"}"#)])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let now = timestamp("2026-01-03T00:00:00Z")
+        let entries: Vec<Usage> = [
+            blocks_test_usage("2026-01-02T10:00:00Z", "private-alpha", Tokens { input: 1 }, .Some(0.0))
+            blocks_test_usage("2026-01-02T10:01:00Z", "private-alpha-fast", Tokens { input: 1 }, .Some(0.0))
+            blocks_test_usage("2026-01-02T10:02:00Z", "gpt-5.5", Tokens { input: 1 }, .Some(0.0))
+        ]
+        let s = Session { id: "s", agent: .Claude, entries }
+        let json = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, json: true } }, zone, 200, false)?
+        assert json.contains("\"models\":[\"gpt-5.5\",\"gpt-5.5-fast\"]")
+        let table = render_blocks([s], Invocation { opt: Options { agent: .Claude, report: .Blocks, now } }, zone, 200, false)?
+        assert table.contains("- gpt-5.5") && table.contains("- gpt-5.5-fast")
+    }
+}
+
+test "titles follow LOG_LEVEL, compact time formats and timezone offsets" {
+    let env = std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let now = timestamp("2026-01-03T00:00:00Z")
+        let s = Session { id: "s", agent: .Claude, entries: [blocks_test_usage("2026-01-02T10:00:00Z", "m", Tokens { input: 5 }, .Some(0.0))] }
+        let titled = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now } }, zone, 200, false)?
+        assert titled.starts_with("\n╭")
+        assert titled.contains("Claude Code Token Usage Report - Session Blocks")
+        let compact = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now, compact: true } }, zone, 200, false)?
+        assert compact.contains("01/02, 10:00 AM") && compact.contains("(0m)")
+        let active_session = Session { id: "a", agent: .Claude, entries: [blocks_test_usage("2026-01-02T23:00:00Z", "m", Tokens { input: 5 }, .Some(0.0))] }
+        let active_now = timestamp("2026-01-03T00:00:00Z")
+        let tokyo = blocks_test_zone(9)
+        let detail = render_blocks([active_session.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now: active_now, active: true } }, tokyo, 200, false)?
+        assert detail.starts_with("\n╭")
+        assert detail.contains("Current Session Block Status")
+        assert detail.contains("Block Started:   2026-01-03 08:00:00")
+        let table = render_blocks([active_session], Invocation { opt: Options { agent: .Claude, report: .Blocks, now: timestamp("2026-01-03T05:00:00Z") } }, tokyo, 200, false)?
+        assert table.contains("1/3/2026, 8:00:00 AM (0m)")
+    }
+    let quiet = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move quiet), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let now = timestamp("2026-01-03T00:00:00Z")
+        let active_session = Session { id: "a", agent: .Claude, entries: [blocks_test_usage("2026-01-02T23:00:00Z", "m", Tokens { input: 5 }, .Some(0.0))] }
+        let active_now = timestamp("2026-01-03T00:00:00Z")
+        let detail = render_blocks([active_session], Invocation { opt: Options { agent: .Claude, report: .Blocks, now: active_now, active: true } }, zone, 200, false)?
+        assert detail.starts_with("Block Started:")
+        assert !detail.contains("Current Session Block Status")
+        let table_session = Session { id: "s", agent: .Claude, entries: [blocks_test_usage("2026-01-02T10:00:00Z", "m", Tokens { input: 5 }, .Some(0.0))] }
+        let table = render_blocks([table_session], Invocation { opt: Options { agent: .Claude, report: .Blocks, now } }, zone, 200, false)?
+        assert table.starts_with("┌")
+        assert !table.contains("Session Blocks")
+    }
+}
+
+test "coloured tables align assumption rows and expose the live frame" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let now = timestamp("2026-01-02T12:00:00Z")
+        let s = Session { id: "s", agent: .Claude, entries: [
+            blocks_test_usage("2026-01-02T08:00:00Z", "m", Tokens { input: 100 }, .Some(0.1))
+            blocks_test_usage("2026-01-02T11:00:00Z", "m", Tokens { input: 0 }, .Some(0.0))
+        ] }
+        let plain = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now }, token_limit: .Some(100) }, zone, 200, false)?
+        let coloured = render_blocks([s.clone()], Invocation { opt: Options { agent: .Claude, report: .Blocks, now }, token_limit: .Some(100) }, zone, 200, true)?
+        assert coloured.contains("\x1b[90m")
+        assert !plain.contains("\x1b[")
+        let frame = blocks_live_frame([s], Invocation { opt: Options { agent: .Claude, report: .Blocks, now }, token_limit: .Some(100) }, zone, 200, false)?
+        assert frame == plain
+    }
+}
+
+test "block JSON writer includes an explicit usage limit reset time" {
+    let env = std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let entry = Usage {
+            when_ms: timestamp("2026-01-02T08:00:00Z")
+            model: "m"
+            tokens: Tokens { input: 5 }
+            recorded: .Some(0.0)
+            reset_time: .Some(timestamp("2026-01-02T09:00:00Z"))
+        }
+        let session = Session { id: "s", agent: .Claude, entries: [entry] }
+        let text = render_blocks([session], Invocation { opt: Options { agent: .Claude, report: .Blocks, now: timestamp("2026-01-02T10:00:00Z"), json: true } }, zone, 200, false)?
+        assert text.contains("\"usageLimitResetTime\":\"2026-01-02T09:00:00.000Z\"")
+    }
+}
+
+test "golden claude blocks table snapshot" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let entries: Vec<Usage> = []
+        entries.push(Usage { when_ms: timestamp("2025-12-27T22:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 100, output: 50, read: 0, write: 0 }, recorded: .Some(0.01) })
+        entries.push(Usage { when_ms: timestamp("2025-12-30T10:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 1550, output: 1020, read: 13100, write: 900 }, recorded: .Some(0.14690999999999999) })
+        entries.push(Usage { when_ms: timestamp("2025-12-30T10:00:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-30T10:07:00.000Z"), model: "claude-haiku-4-5-20251001", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T09:00:02.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 200, output: 365, read: 2150, write: 0 }, recorded: .Some(0.01306) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T09:30:00.000Z"), model: "claude-haiku-4-5-20251001", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T15:30:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 700, output: 150, read: 5000, write: 100 }, recorded: .Some(0.02) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens { input: 3557, output: 904, read: 13000, write: 1450 }, recorded: .Some(0.5848184999999999) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "claude-opus-5", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T03:00:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T12:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 950, output: 220, read: 2300, write: 0 }, recorded: .Some(0.011850000000000001) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T12:00:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T12:30:00.000Z"), model: "mystery-model-9000", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T08:00:00.000Z"), model: "claude-opus-5-fast", tokens: Tokens { input: 1150, output: 950, read: 8800, write: 50 }, recorded: .Some(0.06468750000000001) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T08:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T08:00:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T11:00:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        let s = Session { id: "s", agent: .Claude, entries }
+        let cmd = Invocation { opt: Options { now: timestamp("2026-01-02T12:00:00Z"), agent: .Claude, report: .Blocks }, token_limit: .None }
+        let text = render_blocks([s], cmd, zone, 200, false)?
+        let expected = ""
+        expected.push("┌────────────────────────────────────────────────────────────┬─────────────────┬──────────────────────┬───────────┬───────────┬───────────┐\n│ Block Start                                                │ Duration/Status │ Models               │    Tokens │         % │      Cost │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 12/27/2025, 10:00:00 PM (0m)                               │                 │ - sonnet-4           │       150 │      0.8% │     $0.01 │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 12/28/2025, 3:00:00 AM - 12/30/2025, 10:00:00 AM (55h gap) │ (inactive)      │ -                    │         - │         - │         - │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 12/30/2025,")
+        expected.push(" 10:00:00 AM (7m)                               │                 │ - haiku-4-5          │    16,570 │     87.6% │     $0.15 │\n│                                                            │                 │ - opus-4             │           │           │           │\n│                                                            │                 │ - sonnet-4           │           │           │           │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 12/30/2025, 3:07:00 PM - 12/31/2025, 9:00:02 AM (17h gap)  │ (inactive)      │ -                    │         - │         - │         - │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 12/31/2025, 9:00:00 AM (30m)                               │                 │ - haiku-4-5          │     2,715 │     14.4% │     $0.01 │\n│                         ")
+        expected.push("                                   │                 │ - sonnet-4           │           │           │           │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 12/31/2025, 2:30:00 PM - 12/31/2025, 3:30:00 PM (1h gap)   │ (inactive)      │ -                    │         - │         - │         - │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 12/31/2025, 3:00:00 PM (30m)                               │                 │ - sonnet-4           │     5,950 │     31.5% │     $0.02 │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 12/31/2025, 8:30:00 PM - 12/31/2025, 11:50:00 PM (3h gap)  │ (inactive)      │ -                    │         - │         - │         - │\n├──────────────────────────────────────")
+        expected.push("──────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 12/31/2025, 11:00:00 PM (4h 0m)                            │                 │ - opus-4             │    18,911 │    100.0% │     $0.58 │\n│                                                            │                 │ - opus-5             │           │           │           │\n│                                                            │                 │ - sonnet-4           │           │           │           │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 1/1/2026, 8:00:00 AM - 1/1/2026, 12:00:00 PM (4h gap)      │ (inactive)      │ -                    │         - │         - │         - │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 1/1/2026, 12:00:00 PM (30m)                       ")
+        expected.push("         │                 │ - mystery-model-9000 │     3,470 │     18.3% │     $0.01 │\n│                                                            │                 │ - opus-4             │           │           │           │\n│                                                            │                 │ - sonnet-4           │           │           │           │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 1/1/2026, 5:30:00 PM - 1/2/2026, 8:00:00 AM (14h gap)      │ (inactive)      │ -                    │         - │         - │         - │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│ 1/2/2026, 8:00:00 AM (4h 0m elapsed, 1h 0m remaining)      │ ACTIVE          │ - opus-4             │    10,950 │     57.9% │     $0.06 │\n│                                                            │   ")
+        expected.push("              │ - opus-5-fast        │           │           │           │\n│                                                            │                 │ - sonnet-4           │           │           │           │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│                              (assuming 18,911 token limit) │ REMAINING       │                      │     7,961 │     42.1% │           │\n├────────────────────────────────────────────────────────────┼─────────────────┼──────────────────────┼───────────┼───────────┼───────────┤\n│                               (assuming current burn rate) │ PROJECTED       │                      │    14,600 │     77.2% │     $0.09 │\n└────────────────────────────────────────────────────────────┴─────────────────┴──────────────────────┴───────────┴───────────┴───────────┘\n")
+        assert text == expected
+    }
+}
+
+
+test "golden claude blocks active detail snapshot" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let entries: Vec<Usage> = []
+        entries.push(Usage { when_ms: timestamp("2025-12-27T22:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 100, output: 50, read: 0, write: 0 }, recorded: .Some(0.01) })
+        entries.push(Usage { when_ms: timestamp("2025-12-30T10:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 1550, output: 1020, read: 13100, write: 900 }, recorded: .Some(0.14690999999999999) })
+        entries.push(Usage { when_ms: timestamp("2025-12-30T10:00:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-30T10:07:00.000Z"), model: "claude-haiku-4-5-20251001", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T09:00:02.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 200, output: 365, read: 2150, write: 0 }, recorded: .Some(0.01306) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T09:30:00.000Z"), model: "claude-haiku-4-5-20251001", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T15:30:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 700, output: 150, read: 5000, write: 100 }, recorded: .Some(0.02) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens { input: 3557, output: 904, read: 13000, write: 1450 }, recorded: .Some(0.5848184999999999) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "claude-opus-5", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T03:00:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T12:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 950, output: 220, read: 2300, write: 0 }, recorded: .Some(0.011850000000000001) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T12:00:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T12:30:00.000Z"), model: "mystery-model-9000", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T08:00:00.000Z"), model: "claude-opus-5-fast", tokens: Tokens { input: 1150, output: 950, read: 8800, write: 50 }, recorded: .Some(0.06468750000000001) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T08:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T08:00:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T11:00:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        let s = Session { id: "s", agent: .Claude, entries }
+        let cmd = Invocation { opt: Options { now: timestamp("2026-01-02T12:00:00Z"), active: true, agent: .Claude, report: .Blocks }, token_limit: .None }
+        let text = render_blocks([s], cmd, zone, 200, false)?
+        let expected = "Block Started:   2026-01-02 08:00:00\nTime Elapsed:    4h 0m\nTime Remaining:  1h 0m\n\nCurrent Usage:\n  Input Tokens:     1,150\n  Output Tokens:    950\n  Total Cost:       $0.06\n\nBurn Rate:\n  Tokens/minute:    61\n  Cost/hour:        $0.02\n\nProjected Usage (if current rate continues):\n  Total Tokens:     14,600\n  Total Cost:       $0.09\n"
+        assert text == expected
+    }
+}
+
+
+test "golden claude blocks narrow token limit snapshot" {
+    let env = std.sys.EnvMap.from([("LOG_LEVEL", "0")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, Prices.Offline } {
+        let zone = blocks_test_zone(0)
+        let entries: Vec<Usage> = []
+        entries.push(Usage { when_ms: timestamp("2025-12-27T22:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 100, output: 50, read: 0, write: 0 }, recorded: .Some(0.01) })
+        entries.push(Usage { when_ms: timestamp("2025-12-30T10:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 1550, output: 1020, read: 13100, write: 900 }, recorded: .Some(0.14690999999999999) })
+        entries.push(Usage { when_ms: timestamp("2025-12-30T10:00:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-30T10:07:00.000Z"), model: "claude-haiku-4-5-20251001", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T09:00:02.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 200, output: 365, read: 2150, write: 0 }, recorded: .Some(0.01306) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T09:30:00.000Z"), model: "claude-haiku-4-5-20251001", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T15:30:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 700, output: 150, read: 5000, write: 100 }, recorded: .Some(0.02) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens { input: 3557, output: 904, read: 13000, write: 1450 }, recorded: .Some(0.5848184999999999) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "claude-opus-5", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2025-12-31T23:50:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T03:00:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T12:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens { input: 950, output: 220, read: 2300, write: 0 }, recorded: .Some(0.011850000000000001) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T12:00:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-01T12:30:00.000Z"), model: "mystery-model-9000", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T08:00:00.000Z"), model: "claude-opus-5-fast", tokens: Tokens { input: 1150, output: 950, read: 8800, write: 50 }, recorded: .Some(0.06468750000000001) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T08:00:00.000Z"), model: "claude-sonnet-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T08:00:00.000Z"), model: "claude-opus-4-20250514", tokens: Tokens {}, recorded: .Some(0.0) })
+        entries.push(Usage { when_ms: timestamp("2026-01-02T11:00:00.000Z"), model: "", tokens: Tokens {}, recorded: .Some(0.0) })
+        let s = Session { id: "s", agent: .Claude, entries }
+        let cmd = Invocation { opt: Options { now: timestamp("2026-01-02T12:00:00Z"), since: timestamp("2026-01-02T00:00:00Z"), agent: .Claude, report: .Blocks }, token_limit: .Some(100) }
+        let text = render_blocks([s], cmd, zone, 80, false)?
+        let expected = ""
+        expected.push("┌─────────────┬─────────────┬──────────────┬───────────┬───────────┬───────────┐\n│ Block Start │ Duration/S… │ Models       │    Tokens │         % │      Cost │\n├─────────────┼─────────────┼──────────────┼───────────┼───────────┼───────────┤\n│ 1/2/2026,   │ ACTIVE      │ - opus-4     │    10,950 │  10950.0% │     $0.06 │\n│ 8:00:00 AM  │             │ - opus-5-fa… │           │           │           │\n│ (4h 0m      │             │ - sonnet-4   │           │           │           │\n│ elapsed, 1h │             │              │           │           │           │\n│ 0m          │             │              │           │           │           │\n│ remaining)  │             │              │           │           │           │\n├─────────────┼─────────────┼──────────────┼───────────┼───────────┼───────────┤\n│   (assuming │ REMAINING   │              │         0 │      0.0% │           │\n│   100 token │             │              │           │           │           │\n│      limit) │ ")
+        expected.push("            │              │           │           │           │\n├─────────────┼─────────────┼──────────────┼───────────┼───────────┼───────────┤\n│   (assuming │ PROJECTED   │              │    14,600 │  14600.0% │     $0.09 │\n│     current │             │              │           │           │           │\n│  burn rate) │             │              │           │           │           │\n└─────────────┴─────────────┴──────────────┴───────────┴───────────┴───────────┘\n")
+        assert text == expected
+    }
+}

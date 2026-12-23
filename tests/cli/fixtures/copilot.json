@@ -1,0 +1,136 @@
+{
+  "env": {
+    "COPILOT_HOME": "[ROOT]/copilot",
+    "COPILOT_OTEL_FILE_EXPORTER_PATH": "[ROOT]/copilot/exporter/explicit.jsonl"
+  },
+  "dirs": [],
+  "files": {
+    "copilot/exporter/explicit.jsonl": {
+      "text": "{\"type\":\"span\",\"traceId\":\"trace-export\",\"spanId\":\"span-x1\",\"name\":\"chat\",\"endTime\":[1767366000,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"conv-export\",\"gen_ai.response.model\":\"claude-opus-4-20250514\",\"gen_ai.usage.input_tokens\":900,\"gen_ai.usage.output_tokens\":90,\"gen_ai.response.id\":\"resp-x1\"}}"
+    },
+    "copilot/otel/cli/trace.jsonl": {
+      "lines": [
+        "{\"type\":\"metric\",\"name\":\"gen_ai.client.token.usage\",\"attributes\":{\"gen_ai.usage.input_tokens\":9999,\"gen_ai.usage.output_tokens\":9999}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-bare\",\"spanId\":\"span-bare\",\"name\":\"chat\"}",
+        "{\"type\":\"span\",\"traceId\":\"trace-cut\",\"spanId\":\"span-cut\",\"name\":\"chat\",\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.usage.input_tokens\":9999,",
+        "{\"type\":\"span\",\"traceId\":\"trace-b1\",\"spanId\":\"span-b1\",\"name\":\"chat\",\"endTime\":[1767171600,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-beta\",\"gen_ai.response.model\":\"gpt-5\",\"gen_ai.usage.input_tokens\":9999,\"gen_ai.usage.output_tokens\":9999}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-b1\",\"spanId\":\"span-b2\",\"name\":\"chat\",\"endTime\":[1767173400,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-beta\",\"gen_ai.response.model\":\"gpt-5\",\"gen_ai.usage.input_tokens\":7777,\"gen_ai.usage.output_tokens\":7777}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-b3\",\"spanId\":\"span-b3\",\"name\":\"chat\",\"endTime\":[1767223800,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-beta\",\"gen_ai.response.model\":\"gpt-5\",\"gen_ai.usage.input_tokens\":800,\"gen_ai.usage.output_tokens\":120,\"gen_ai.usage.cache_read.input_tokens\":300}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-b4\",\"spanId\":\"span-b4\",\"name\":\"chat\",\"time\":[1767348000,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-beta\",\"gen_ai.response.model\":\"gpt-5\",\"gen_ai.usage.input_tokens\":90,\"gen_ai.usage.output_tokens\":9}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-b1\",\"spanId\":\"span-b5\",\"name\":\"chat\",\"endTime\":[1767172500,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-beta\",\"gen_ai.response.model\":\"claude-haiku-4-5-20251001\",\"gen_ai.usage.input_tokens\":400,\"gen_ai.usage.output_tokens\":60}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-g1\",\"spanId\":\"span-g1\",\"name\":\"chat\",\"endTime\":[1767195000,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-gamma\",\"gen_ai.response.model\":\"claude-haiku-4-5-20251001-1m\",\"gen_ai.usage.input_tokens\":210,\"gen_ai.usage.output_tokens\":30,\"gen_ai.usage.cache_read.input_tokens\":100}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-g2\",\"spanId\":\"span-g2\",\"name\":\"chat\",\"timestamp\":1767211200000000000,\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-gamma\",\"gen_ai.response.model\":\"claude-haiku-4-5-20251001\",\"gen_ai.usage.input_tokens\":220,\"gen_ai.usage.output_tokens\":31}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-g3\",\"spanId\":\"span-g3\",\"name\":\"chat\",\"endTime\":[1767265200,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-gamma\",\"gen_ai.response.model\":\"claude-haiku-4-5-20251001\",\"gen_ai.usage.input_tokens\":230,\"gen_ai.usage.output_tokens\":32}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-h1\",\"spanId\":\"span-h1\",\"name\":\"chat\",\"endTime\":[1767178800,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-eta\",\"gen_ai.response.model\":\"claude-sonnet-4-20250514\",\"gen_ai.usage.input_tokens\":1500,\"gen_ai.usage.output_tokens\":90,\"github.copilot.service_request_id\":\"svc-h1\"}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-h2\",\"spanId\":\"span-h2\",\"name\":\"chat\",\"endTime\":[1767281400,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-eta\",\"gen_ai.response.model\":\"gpt-5\",\"gen_ai.usage.input_tokens\":600,\"gen_ai.usage.output_tokens\":60,\"gen_ai.response.id\":\"chatcmpl-h2\"}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-h2\",\"spanId\":\"span-h2b\",\"name\":\"chat\",\"endTime\":[1767281460,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"session-eta\",\"gen_ai.response.model\":\"claude-haiku-4-5-20251001\",\"gen_ai.usage.input_tokens\":50,\"gen_ai.usage.output_tokens\":5,\"gen_ai.response.id\":\"chatcmpl-h2\"}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-export\",\"spanId\":\"span-x1\",\"name\":\"chat\",\"endTime\":[1767366000,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"conv-export\",\"gen_ai.response.model\":\"claude-opus-4-20250514\",\"gen_ai.usage.input_tokens\":900,\"gen_ai.usage.output_tokens\":90,\"gen_ai.response.id\":\"resp-x1\"}}"
+      ]
+    },
+    "copilot/otel/empty.jsonl": {
+      "text": ""
+    },
+    "copilot/otel/notes.txt": {
+      "text": "{\"type\":\"span\",\"traceId\":\"trace-txt\",\"spanId\":\"span-txt\",\"name\":\"chat\",\"endTime\":[1767182400,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"conv-vscode\",\"gen_ai.response.model\":\"claude-sonnet-4-20250514\",\"gen_ai.usage.input_tokens\":9999,\"gen_ai.usage.output_tokens\":9999}}"
+    },
+    "copilot/otel/undated.jsonl": {
+      "mtime": 1767247200,
+      "text": "{\"type\":\"span\",\"traceId\":\"trace-undated\",\"spanId\":\"span-undated\",\"name\":\"chat\",\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"conv-vscode\",\"gen_ai.response.model\":\"claude-sonnet-4-20250514\",\"gen_ai.usage.input_tokens\":70,\"gen_ai.usage.output_tokens\":7}}"
+    },
+    "copilot/otel/vscode.jsonl": {
+      "lines": [
+        "{\"type\":\"span\",\"traceId\":\"trace-1\",\"spanId\":\"span-v1\",\"name\":\"chat\",\"endTime\":[1767103200,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"conv-vscode\",\"gen_ai.response.model\":\"claude-sonnet-4-20250514\",\"gen_ai.usage.input_tokens\":1000,\"gen_ai.usage.output_tokens\":150,\"gen_ai.response.id\":\"resp-1\",\"gen_ai.usage.cache_read.input_tokens\":200,\"gen_ai.usage.cache_creation.input_tokens\":100,\"gen_ai.usage.reasoning.output_tokens\":20,\"gen_ai.usage.total_tokens\":1170}}",
+        "{\"hrTime\":[1767103200,0],\"traceId\":\"trace-1\",\"spanId\":\"span-v1\",\"_body\":\"GenAI inference: claude-sonnet-4-20250514\",\"attributes\":{\"event.name\":\"gen_ai.client.inference.operation.details\",\"gen_ai.response.model\":\"claude-sonnet-4-20250514\",\"gen_ai.usage.input_tokens\":9999,\"gen_ai.usage.output_tokens\":9999}}",
+        "{\"hrTime\":[1767103200,0],\"attributes\":{\"event.name\":\"copilot_chat.agent.turn\",\"gen_ai.response.id\":\"resp-1\",\"session.id\":\"conv-vscode\",\"gen_ai.request.model\":\"claude-sonnet-4-20250514\",\"turn.index\":1,\"gen_ai.usage.input_tokens\":9999,\"gen_ai.usage.output_tokens\":9999}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-1\",\"spanId\":\"span-agent-1\",\"name\":\"invoke_agent GitHub Copilot Chat\",\"endTime\":[1767103200,0],\"attributes\":{\"gen_ai.operation.name\":\"invoke_agent\",\"gen_ai.conversation.id\":\"conv-vscode\",\"gen_ai.response.model\":\"claude-sonnet-4-20250514\",\"gen_ai.usage.input_tokens\":9999,\"gen_ai.usage.output_tokens\":9999}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-5\",\"spanId\":\"span-v5\",\"name\":\"chat\",\"endTime\":[1767103500,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"conv-vscode\",\"gen_ai.response.model\":\"claude-sonnet-4-20250514\",\"gen_ai.usage.input_tokens\":1000,\"gen_ai.usage.output_tokens\":150,\"gen_ai.response.id\":\"resp-1\",\"gen_ai.usage.cache_read.input_tokens\":200,\"gen_ai.usage.cache_creation.input_tokens\":100,\"gen_ai.usage.reasoning.output_tokens\":20,\"gen_ai.usage.total_tokens\":1170}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-1\",\"spanId\":\"span-v1b\",\"name\":\"chat\",\"endTime\":[1767103800,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"conv-vscode\",\"gen_ai.response.model\":\"claude-sonnet-4-20250514\",\"gen_ai.usage.input_tokens\":1200,\"gen_ai.usage.output_tokens\":150,\"gen_ai.response.id\":\"resp-1\"}}",
+        "{\"hrTime\":[1767204000,500000000],\"spanContext\":{\"traceId\":\"trace-2\",\"spanId\":\"span-v2\"},\"body\":\"GenAI inference: completed\",\"attributes\":{\"gen_ai.response.id\":\"resp-2\",\"gen_ai.usage.input_tokens\":\"500\",\"gen_ai.usage.output_tokens\":\"80\"}}",
+        "{\"hrTime\":[1767204000,0],\"traceId\":\"trace-2\",\"attributes\":{\"event.name\":\"copilot_chat.agent.turn\",\"copilot_chat.session_id\":\"conv-vscode\",\"gen_ai.request.model\":\"gpt-5\",\"copilot_chat.turn.index\":2,\"gen_ai.usage.input_tokens\":7777,\"gen_ai.usage.output_tokens\":7777}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-6\",\"spanId\":\"span-agent-6\",\"name\":\"invoke_agent GitHub Copilot Chat\",\"endTime\":[1767204000,0],\"attributes\":{\"gen_ai.conversation.id\":\"conv-vscode\",\"gen_ai.response.model\":\"gpt-5\",\"gen_ai.response.id\":\"resp-2\",\"gen_ai.usage.input_tokens\":9999,\"gen_ai.usage.output_tokens\":9999}}",
+        "{\"timestamp\":1767258000000,\"traceId\":\"trace-3\",\"_body\":\"copilot_chat.agent.turn completed\",\"attributes\":{\"gen_ai.response.id\":\"resp-3\",\"session.id\":\"conv-vscode\",\"gen_ai.request.model\":\"claude-haiku-4-5-20251001\",\"turn.index\":3,\"gen_ai.usage.input_tokens\":300,\"gen_ai.usage.output_tokens\":40}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-3\",\"spanId\":\"span-agent-3\",\"name\":\"invoke_agent GitHub Copilot Chat\",\"endTime\":[1767258000,0],\"attributes\":{\"gen_ai.conversation.id\":\"conv-vscode\",\"gen_ai.response.model\":\"claude-haiku-4-5-20251001\",\"gen_ai.usage.input_tokens\":9999,\"gen_ai.usage.output_tokens\":9999}}",
+        "{\"traceId\":\"trace-4\",\"spanId\":\"span-agent-4\",\"name\":\"invoke_agent GitHub Copilot Chat\",\"startTime\":[1767261600,0],\"attributes\":{\"copilot_chat.chat_session_id\":\"conv-vscode\",\"gen_ai.request.model\":\"copilot-mystery-1\",\"gen_ai.usage.input_tokens\":600,\"gen_ai.usage.output_tokens\":60}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-7\",\"spanId\":\"span-v7\",\"name\":\"chat claude-sonnet-4-20250514\",\"timeUnixNano\":\"1767358800000000000\",\"attributes\":{\"gen_ai.conversation.id\":\"conv-vscode\",\"gen_ai.response.model\":\"claude-sonnet-4-20250514\",\"gen_ai.usage.total.token_count\":567,\"gen_ai.usage.reasoning_tokens\":5}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-8\",\"spanId\":\"span-v8\",\"name\":\"chat\",\"endTime\":[1767272400,0],\"attributes\":{\"gen_ai.operation.name\":\"chat\",\"gen_ai.conversation.id\":\"conv-vscode\",\"gen_ai.response.model\":\"claude-sonnet-4-20250514\",\"gen_ai.usage.input_tokens\":0,\"gen_ai.usage.output_tokens\":0}}",
+        "{\"type\":\"span\",\"traceId\":\"trace-orphan\",\"spanId\":\"span-orphan\",\"name\":\"chat completion\",\"observedTimestamp\":1767182400,\"attributes\":{\"gen_ai.usage.input_tokens\":40,\"gen_ai.usage.output_tokens\":4}}"
+      ]
+    },
+    "copilot/session-state/events.jsonl": {
+      "text": "{\"type\":\"session.shutdown\",\"id\":\"sd-x1\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"data\":{\"modelMetrics\":{\"claude-sonnet-4-20250514\":{\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}}}"
+    },
+    "copilot/session-state/nested/session-x/events.jsonl": {
+      "text": "{\"type\":\"session.shutdown\",\"id\":\"sd-x1\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"data\":{\"modelMetrics\":{\"claude-sonnet-4-20250514\":{\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}}}"
+    },
+    "copilot/session-state/session-alpha/events.jsonl": {
+      "lines": [
+        "not json",
+        "{\"type\":\"session.start\",\"id\":\"start-a\",\"timestamp\":\"2025-12-30T08:59:00.000Z\",\"data\":{\"copilotVersion\":\"1.0.0\"}}",
+        "{\"type\":\"tool.execution_complete\",\"timestamp\":\"2025-12-30T09:30:00.000Z\",\"data\":{\"message\":\"session.shutdown\",\"modelMetrics\":{\"claude-sonnet-4-20250514\":{\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}}}",
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-a1\",\"timestamp\":\"2025-12-30T09:00:00.000Z\",\"data\":{\"totalNanoAiu\":20000000000,\"promptCacheBreakState\":[]}}",
+        "{\"type\":\"session.shutdown\",\"id\":\"sd-a1\",\"timestamp\":\"2025-12-30T10:00:00.000Z\",\"data\":{\"totalNanoAiu\":30000000000,\"modelMetrics\":{\"claude-sonnet-4-20250514-1m\":{\"usage\":{\"inputTokens\":1000,\"outputTokens\":200,\"cacheReadTokens\":400,\"cacheWriteTokens\":100,\"reasoningTokens\":50},\"requests\":{\"count\":2,\"cost\":999},\"totalNanoAiu\":20000000000},\"empty-model\":{\"usage\":{\"inputTokens\":0,\"outputTokens\":0}},\"no-usage-model\":{\"requests\":{\"count\":9}}}}}",
+        "{\"type\":\"session.shutdown\",\"id\":\"sd-a1\",\"timestamp\":\"2025-12-30T10:00:00.000Z\",\"data\":{\"totalNanoAiu\":30000000000,\"modelMetrics\":{\"claude-sonnet-4-20250514-1m\":{\"usage\":{\"inputTokens\":1000,\"outputTokens\":200,\"cacheReadTokens\":400,\"cacheWriteTokens\":100,\"reasoningTokens\":50},\"requests\":{\"count\":2,\"cost\":999},\"totalNanoAiu\":20000000000},\"empty-model\":{\"usage\":{\"inputTokens\":0,\"outputTokens\":0}},\"no-usage-model\":{\"requests\":{\"count\":9}}}}}",
+        "{\"type\":\"session.shutdown\",\"id\":\"sd-no-timestamp\",\"data\":{\"modelMetrics\":{\"claude-sonnet-4-20250514\":{\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}}}",
+        "{\"type\":\"session.shutdown\",\"id\":\"sd-bad-timestamp\",\"timestamp\":\"not-a-time\",\"data\":{\"modelMetrics\":{\"claude-sonnet-4-20250514\":{\"usage\":{\"inputTokens\":8888,\"outputTokens\":8888}}}}}",
+        "{\"type\":\"session.shutdown\",\"id\":\"sd-a2\",\"timestamp\":\"2025-12-31T16:00:00.000Z\",\"data\":{\"totalNanoAiu\":55000000000,\"modelMetrics\":{\"claude-sonnet-4-20250514-1m-internal\":{\"usage\":{\"inputTokens\":3000,\"outputTokens\":700,\"cacheReadTokens\":1200,\"cacheWriteTokens\":300,\"reasoningTokens\":90},\"requests\":{\"count\":5},\"totalNanoAiu\":35000000000},\"copilot-mystery-1\":{\"usage\":{\"inputTokens\":300,\"outputTokens\":70},\"requests\":{\"count\":1},\"totalNanoAiu\":5000000000}}}}",
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-a2\",\"timestamp\":\"2026-01-01T12:00:00.000Z\",\"data\":{\"totalNanoAiu\":70000000000,\"promptCacheBreakState\":[]}}",
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-a3\",\"timestamp\":\"2026-01-02T08:00:00.000Z\",\"data\":{\"totalNanoAiu\":80000000000,\"promptCacheBreakState\":[]}}"
+      ]
+    },
+    "copilot/session-state/session-alpha/other.jsonl": {
+      "text": "{\"type\":\"session.shutdown\",\"id\":\"sd-other\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"data\":{\"modelMetrics\":{\"claude-sonnet-4-20250514\":{\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}}}"
+    },
+    "copilot/session-state/session-beta/events.jsonl": {
+      "lines": [
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-b1\",\"timestamp\":\"2025-12-31T08:00:00.000Z\",\"data\":{\"totalNanoAiu\":7777000000000,\"promptCacheBreakState\":[]}}",
+        "{\"type\":\"session.shutdown\",\"timestamp\":\"2025-12-31T10:00:00.000Z\",\"data\":{\"modelMetrics\":{\"gpt-5\":{\"usage\":{\"inputTokens\":2000,\"outputTokens\":300,\"cacheReadTokens\":500},\"requests\":{\"count\":2}}}}}",
+        "{\"type\":\"session.shutdown\",\"timestamp\":\"2025-12-31T10:00:00.000Z\",\"data\":{\"modelMetrics\":{\"gpt-5\":{\"usage\":{\"inputTokens\":2000,\"outputTokens\":300,\"cacheReadTokens\":500},\"requests\":{\"count\":2}}}}}",
+        "{\"type\":\"session.shutdown\",\"id\":\"sd-b2\",\"timestamp\":\"2026-01-02T09:00:00.000Z\",\"data\":{\"modelMetrics\":{\"gpt-5\":{\"usage\":{\"inputTokens\":3000,\"outputTokens\":420,\"cacheReadTokens\":900},\"requests\":{\"count\":3}}}}}"
+      ]
+    },
+    "copilot/session-state/session-delta/events.jsonl": {
+      "text": "{\"type\":\"session.shutdown\",\"id\":\"sd-d1\",\"timestamp\":\"2025-12-27T22:00:00.000Z\",\"data\":{\"totalNanoAiu\":60000000000,\"modelMetrics\":{\"claude-opus-4-20250514\":{\"usage\":{\"inputTokens\":600,\"outputTokens\":150,\"cacheReadTokens\":200,\"cacheWriteTokens\":100,\"reasoningTokens\":40},\"requests\":{\"count\":4},\"totalNanoAiu\":40000000000}}}}"
+    },
+    "copilot/session-state/session-empty/events.jsonl": {
+      "text": ""
+    },
+    "copilot/session-state/session-epsilon/events.jsonl": {
+      "lines": [
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-e1\",\"timestamp\":\"2026-01-02T10:00:00.000Z\",\"data\":{\"totalNanoAiu\":8888000000000,\"promptCacheBreakState\":[]}}",
+        "{\"type\":\"session.shutdown\",\"id\":\"sd-e1\",\"timestamp\":\"2026-01-02T11:00:00.000Z\",\"data\":{\"totalNanoAiu\":8888000000000,\"modelMetrics\":{\"gpt-5\":{\"usage\":{\"inputTokens\":450,\"outputTokens\":50},\"requests\":{\"count\":1}}}}}",
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-e2\",\"timestamp\":\"2026-01-02T12:00:00.000Z\",\"data\":{\"totalNanoAiu\":9999000000000,\"promptCacheBreakState\":[]}}"
+      ]
+    },
+    "copilot/session-state/session-eta/events.jsonl": {
+      "lines": [
+        "{\"type\":\"session.start\",\"id\":\"start-h\",\"timestamp\":\"2025-12-31T10:59:00.000Z\",\"data\":{\"sessionId\":\"session-eta\"}}",
+        "{\"type\":\"session.usage_record\",\"id\":\"ur-h1\",\"timestamp\":\"2025-12-31T11:00:00.000Z\",\"data\":{\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"interactionType\":\"conversation-agent\",\"inputTokens\":1500,\"outputTokens\":90,\"cacheReadTokens\":1000,\"cacheWriteTokens\":100,\"accounting\":{\"sourceSessionId\":\"session-eta\",\"sequence\":1,\"usageId\":\"call-h1\"},\"apiCallId\":\"chatcmpl-h1\",\"serviceRequestId\":\"svc-h1\",\"copilotUsage\":{\"totalNanoAiu\":3000000000}}}}",
+        "{\"type\":\"session.usage_record\",\"id\":\"ur-h2\",\"timestamp\":\"2026-01-01T15:30:00.000Z\",\"data\":{\"usage\":{\"model\":\"gpt-5\",\"interactionType\":\"conversation-agent\",\"inputTokens\":600,\"outputTokens\":60,\"cacheReadTokens\":200,\"accounting\":{\"sourceSessionId\":\"session-eta\",\"sequence\":2,\"usageId\":\"call-h2\"},\"apiCallId\":\"chatcmpl-h2\",\"serviceRequestId\":\"svc-h2\"}}}",
+        "{\"type\":\"session.usage_record\",\"id\":\"ur-h3\",\"timestamp\":\"2026-01-02T09:30:00.000Z\",\"data\":{\"usage\":{\"model\":\"claude-opus-4-20250514\",\"interactionType\":\"conversation-agent\",\"inputTokens\":200,\"outputTokens\":20}}}",
+        "{\"type\":\"session.usage_record\",\"id\":\"ur-h3\",\"timestamp\":\"2026-01-02T09:30:00.000Z\",\"data\":{\"usage\":{\"model\":\"claude-opus-4-20250514\",\"interactionType\":\"conversation-agent\",\"inputTokens\":200,\"outputTokens\":20}}}",
+        "{\"type\":\"session.usage_record\",\"id\":\"ur-h4\",\"timestamp\":\"2026-01-02T09:40:00.000Z\",\"data\":{\"usage\":{\"model\":\"\",\"interactionType\":\"conversation-agent\",\"inputTokens\":9999,\"outputTokens\":9999}}}",
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-h1\",\"timestamp\":\"2026-01-02T09:40:01.000Z\",\"data\":{\"totalNanoAiu\":3000000000,\"usageAccountingWatermarks\":{\"session-eta\":2}}}"
+      ]
+    },
+    "copilot/session-state/session-gamma/events.jsonl": {
+      "lines": [
+        "{\"type\":\"session.shutdown\",\"id\":\"sd-g1\",\"timestamp\":\"2025-12-30T12:00:00.000Z\",\"data\":{\"modelMetrics\":{\"claude-haiku-4-5-20251001\":{\"usage\":{\"inputTokens\":100,\"outputTokens\":10},\"requests\":{\"count\":1}}}}}",
+        "{\"type\":\"session.shutdown\",\"id\":\"sd-g2\",\"timestamp\":\"2026-01-01T12:00:00.000Z\",\"data\":{\"modelMetrics\":{\"claude-haiku-4-5-20251001\":{\"usage\":{\"inputTokens\":7877,\"outputTokens\":787},\"requests\":{\"count\":2}}}}}"
+      ]
+    },
+    "copilot/session-state/session-theta/events.jsonl": {
+      "text": "{\"type\":\"session.usage_record\",\"id\":\"ur-h1\",\"timestamp\":\"2025-12-31T11:00:00.000Z\",\"data\":{\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"interactionType\":\"conversation-agent\",\"inputTokens\":1500,\"outputTokens\":90,\"cacheReadTokens\":1000,\"cacheWriteTokens\":100,\"accounting\":{\"sourceSessionId\":\"session-eta\",\"sequence\":1,\"usageId\":\"call-h1\"},\"apiCallId\":\"chatcmpl-h1\",\"serviceRequestId\":\"svc-h1\",\"copilotUsage\":{\"totalNanoAiu\":3000000000}}}}"
+    },
+    "copilot/session-state/session-truncated/events.jsonl": {
+      "text": "{\"type\":\"session.shutdown\",\"id\":\"sd-t1\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"data\":{\"modelMetrics\":{\"claude-sonnet-4-20250514\":{\"usage\":{\"inputTokens\":9999,\"outp"
+    },
+    "copilot/session-state/session-zeta/events.jsonl": {
+      "lines": [
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-z1\",\"timestamp\":\"2026-01-01T03:00:00.000Z\",\"data\":{\"totalNanoAiu\":12000000000,\"promptCacheBreakState\":[]}}",
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-z1\",\"timestamp\":\"2026-01-01T03:00:00.000Z\",\"data\":{\"totalNanoAiu\":12000000000,\"promptCacheBreakState\":[]}}",
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-z2\",\"timestamp\":\"2026-01-01T04:00:00.000Z\",\"data\":{}}",
+        "{\"type\":\"session.usage_checkpoint\",\"id\":\"cp-z3\",\"timestamp\":\"2026-01-01T05:00:00.000Z\",\"data\":{\"totalNanoAiu\":-5000000000}}"
+      ]
+    }
+  }
+}

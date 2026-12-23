@@ -166,7 +166,7 @@ jobs:
         run: |
           user_gcroot="/nix/var/nix/gcroots/per-user/$(id -un)/ci"
           mkdir -p "$user_gcroot"
-          nix build .#ccusage-tests.passthru.cargoArtifacts \
+          nix build .#ccusage-tests.passthru.deps \
             --out-link "$user_gcroot/ccusage-test-deps"
 
   build-native-packages:
@@ -188,51 +188,37 @@ jobs:
             os: blacksmith-32vcpu-ubuntu-2404-arm
             platform: linux
             arch: arm64
-            binary: result/bin/ccusage
           - name: build-linux-x64
             os: blacksmith-32vcpu-ubuntu-2404
             platform: linux
             arch: x64
-            binary: result/bin/ccusage
           - name: build-mac-arm64
             os: blacksmith-12vcpu-macos-26
             platform: darwin
             arch: arm64
-            binary: result/bin/ccusage
           - name: build-mac-x64
             os: blacksmith-12vcpu-macos-26
             platform: darwin
             arch: x64
-            binary: result/bin/ccusage
+          - name: build-windows-arm64
+            os: blacksmith-32vcpu-ubuntu-2404
+            platform: win32
+            arch: arm64
           - name: build-windows-x64
-            os: blacksmith-32vcpu-windows-2025
+            os: blacksmith-32vcpu-ubuntu-2404
             platform: win32
             arch: x64
-            binary: rust/target/release/ccusage.exe
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/build-linux-native-package
-        if: matrix.platform == 'linux'
+      - uses: ./.github/actions/build-native-package
         with:
+          platform: ${{ matrix.platform }}
           arch: ${{ matrix.arch }}
-          binary: ${{ matrix.binary }}
           cache-scope: ${{ matrix.name }}
           save-nix-cache: ${{ env.PERSIST_CACHES }}
-      - uses: ./.github/actions/build-macos-nix-native-package
-        if: matrix.platform == 'darwin'
-        with:
-          arch: ${{ matrix.arch }}
-          binary: ${{ matrix.binary }}
-          cache-scope: ${{ matrix.name }}
-      - uses: ./.github/actions/build-windows-native-package
-        if: matrix.platform == 'win32'
-        with:
-          arch: ${{ matrix.arch }}
-          binary: ${{ matrix.binary }}
-          save-cargo-cache: ${{ env.PERSIST_CACHES }}
 
   npm-publish-dry-run-and-upload-pkg-pr-now:
     needs:
@@ -268,7 +254,7 @@ jobs:
             tar -xf "$archive"
           done
       - id: publish
-        run: pnpm dlx pkg-pr-new@0.0.96 publish --pnpm --bin './apps/ccusage' './packages/ccusage-linux-arm64' './packages/ccusage-linux-x64' './packages/ccusage-darwin-arm64' './packages/ccusage-darwin-x64' './packages/ccusage-win32-x64'
+        run: pnpm dlx pkg-pr-new@0.0.96 publish --pnpm --bin './apps/ccusage' './packages/ccusage-linux-arm64' './packages/ccusage-linux-x64' './packages/ccusage-darwin-arm64' './packages/ccusage-darwin-x64' './packages/ccusage-win32-x64' './packages/ccusage-win32-arm64'
       - id: preview-url
         env:
           URLS: ${{ steps.publish.outputs.urls }}

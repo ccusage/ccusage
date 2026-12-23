@@ -1,0 +1,291 @@
+namespace ccusage
+
+priv fn price_leaf(model: str) -> str {
+    if (try std.text.rsplit_once(model, "/")) is .Ok(parts) { return parts.after }
+    model.clone()
+}
+
+priv fn price_shard(bytes: [u8]) -> u64 {
+    let bucket: u64 = 0
+    for b in bytes { bucket = (bucket * 31 + b.to_u64()) % 128 }
+    bucket
+}
+
+priv fn price_number(value: str) -> Option<f64> {
+    if value.is_empty() { return .None }
+    let .Ok(n) = try std.num.parse_f64(value) else { return .None }
+    .Some(n)
+}
+
+priv fn price_count(value: str) -> u64 {
+    let n: Option<u64> = try std.num.parse_u64(value)
+    n ?? 0
+}
+
+priv fn decode_rate(fields: [view str]) -> Rate {
+    let key: str = fields[0].to_owned()
+    let provider = fields[1]
+    let flags = price_count(fields[2])
+    let direct = flags & 1 == 1
+    let fallback = flags & 2 != 0
+    let input = price_number(fields[3]) ?? 0.0
+    let defaults = if flags & 8 != 0 { CR_WRITES_SURCHARGED }
+        else if fallback { cache_ratios(key, "") } else { cache_ratios(key, provider) }
+    let write_x = price_number(fields[18]) ?? defaults.write
+    let hour_x = if !fields[18].is_empty() && write_x == 1.0 { 1.0 } else { defaults.hour }
+    let limit = price_count(fields[14])
+    let tier: Option<LongRate> = .None
+    if !fields[9].is_empty() || !fields[10].is_empty() || !fields[11].is_empty() || !fields[12].is_empty() || !fields[13].is_empty() {
+        let size = price_count(fields[8])
+        let whole = whole_threshold(key, provider, limit)
+        tier = .Some(LongRate {
+            whole: size > 0 || whole.is_some()
+            threshold: if size > 0 { size } else { whole ?? 200000 }
+            input: price_number(fields[9]), output: price_number(fields[10])
+            write: price_number(fields[11]), read: price_number(fields[12]), hour: price_number(fields[13])
+        })
+    }
+    let rate = Rate {
+        input, output: price_number(fields[4]) ?? 0.0
+        write: price_number(fields[5]) ?? input * write_x
+        read: price_number(fields[6]) ?? input * defaults.read
+        hour: price_number(fields[7]) ?? input * hour_x
+        fast: price_number(fields[15]) ?? 1.0
+        flex: price_number(fields[16]) ?? 1.0
+        ultra: price_number(fields[17]) ?? 1.0
+        max_input: limit, tier, write_x, hour_x, read_x: defaults.read
+        schedule: if direct { schedule_for(price_leaf(key), provider) } else { 0 }
+    }
+    let decoded = curated_tier(key, provider, cr_whole_tier_rates(rate))
+    if rate.tier is .Some(original) && decoded.tier is .Some(tier) && original.hour.is_none() {
+        decoded.tier = .Some(LongRate { hour: .None, ..tier })
+    }
+    decoded
+}
+
+priv fn price_spelling(model: str) -> str {
+    std.text.replace_ascii_byte(std.text.replace_ascii_byte(model, 46, 45), 64, 45)
+}
+
+priv fn offer_score(model: str, normal: str, provider: str, key: str, vendor: str, flags: u64, free: bool) -> i64 {
+    let direct = flags & 1 != 0
+    let secondary = flags & 2 != 0
+    let exact_only = flags & 4 != 0
+    let same = key == model
+    let vendor_match = !provider.is_empty() && provider == vendor
+    let normal_key = price_spelling(key)
+    let exact = same || (!exact_only && normal == normal_key)
+    if vendor_match && exact { return if secondary { 12 } else { 13 } }
+    if same && !secondary { return 11 }
+    let short = if direct && !secondary { key.strip_prefix("$vendor/") ?? key.clone() } else { key.clone() }
+    let id = price_spelling(short)
+    if !secondary && direct && vendor_match && id == normal { return 13 }
+    if !secondary && (exact || id == normal) {
+        if short == model { return 10 }
+        return if direct { 9 } else { 8 }
+    }
+    if model.contains("/") && normal.ends_with("/$id") && !secondary && direct {
+        if free { return 4 }
+        return if model.ends_with("/$short") { 7 } else { 6 }
+    }
+    if secondary {
+        if same { return 5 }
+        if exact { return 4 }
+        if model.ends_with("/$key") { return 3 }
+        if !exact_only && normal.ends_with("/$normal_key") { return 2 }
+    }
+    if !exact_only && std.text.ascii_lower_str(normal) == std.text.ascii_lower_str(normal_key) { return 0 }
+    -1
+}
+
+priv fn paid_host(segment: str) -> bool {
+    if segment.is_empty() || segment == "unknown" { return false }
+    let dashed = std.text.ascii_lower_str(segment).replace("_", "-")
+    if pk_direct_billing_vendor(dashed).is_some() { return false }
+    for host in std.text.lines_views(direct_hosts()) {
+        if pk_same_host_spelling(host, segment) { return false }
+    }
+    for owner in std.text.lines_views(model_owners()) {
+        if owner == dashed || owner == segment { return false }
+    }
+    if pk_host_index(segment).is_some() { return true }
+    for host in std.text.lines_views(paid_hosts()) {
+        if pk_same_host_spelling(host, segment) { return true }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+priv enum PriceSource { Both, LiteLLM, ModelsDev }
+
+priv fn PriceSource.accepts(source: PriceSource, flags: u64) -> bool {
+    match source {
+        .Both => true
+        .LiteLLM => flags & 2 == 0
+        .ModelsDev => flags & 2 != 0
+    }
+}
+
+priv fn price_offer(row: str, model: str, normal: str, provider: str, minimum: i64, only_paid: bool, source: PriceSource) -> Option<(i64, Rate, bool)> {
+    let cells = std.text.split_views(row, "\t")
+    if cells.len() != 19 { return .None }
+    let flags = price_count(cells[2])
+    if !source.accepts(flags) { return .None }
+    let free = (price_number(cells[3]) ?? 0.0) == 0.0 && (price_number(cells[4]) ?? 0.0) == 0.0
+    let score = offer_score(model, normal, provider, cells[0], cells[1], flags, free)
+    if score <= minimum { return .None }
+    if only_paid && free { return .None }
+    let rate = routed_price(decode_rate(cells), model, provider, cells[1], score)
+    .Some((score, rate, free && flags & 3 == 1))
+}
+
+priv fn routed_price(quote: Rate, model: str, provider: str, owner_id: str, score: i64) -> Rate {
+    let rate = quote
+    let alias = pk_vendor_spelling(model) ?? ""
+    let vendor_name = "$owner_id/"
+    let owner = if (try std.text.split_once(model, "/")) is .Ok(path) { path.before } else { "" }
+    let hosted = pk_host_billing_vendor(provider_prefix(owner).replace("_", "-"))
+    let same_vendor = model.starts_with(vendor_name) || alias.starts_with(vendor_name) ||
+        (!provider.is_empty() && hosted == .Some(sch_schedule_vendor(rate.schedule)))
+    if (score == 6 || score == 7) && !same_vendor && rate.schedule != 4 && rate.schedule != 5 {
+        rate.schedule = 0
+    }
+    if !provider.is_empty() && provider != "unknown" {
+        let route = provider_prefix(provider).replace("_", "-")
+        let vendor = pk_direct_billing_vendor(route) ?? (pk_host_billing_vendor(route) ?? "")
+        if sch_schedule_vendor(rate.schedule) != vendor { rate.schedule = 0 }
+    }
+    rate
+}
+
+priv fn select_published_price(model: str, provider: str, only_paid: bool, source: PriceSource) -> Option<Rate> {
+    let normal = price_spelling(model)
+    let page = price_page(price_shard(std.text.ascii_lower_str(price_leaf(normal))))
+    let best: i64 = -1
+    let hit: Option<Rate> = .None
+    let free_direct = false
+    for row in std.text.lines_views(page) {
+        if price_offer(row, model, normal, provider, best, only_paid, source) is .Some(better) {
+            let score = better.0
+            best = score
+            hit = .Some(better.1)
+            free_direct = better.2
+            if (score == 11 && provider.is_empty()) || score == 13 { break }
+        }
+    }
+    if free_direct && !only_paid {
+        let owner = if (try std.text.split_once(model, "/")) is .Ok(path) { path.before } else { "" }
+        if paid_host(provider) || paid_host(owner) {
+            let .Some(fallback) = select_published_price(model, provider, true, source) else { return .None }
+            return .Some(Rate { estimated: true, ..fallback })
+        }
+    }
+    hit
+}
+
+priv fn published_price(model: str, provider: str) -> Option<Rate> {
+    select_published_price(model, provider, false, .Both)
+}
+
+priv fn leaf_offer(row: str, normal: str) -> Option<Rate> {
+    let cells = std.text.split_views(row, "\t")
+    if cells.len() != 19 || price_count(cells[2]) & 6 != 2 { return .None }
+    if normal_model(cells[0].to_owned()).ends_with("/$normal") { return .Some(decode_rate(cells)) }
+    .None
+}
+
+priv fn unqualified_price(model: str) -> Option<Rate> {
+    if model.contains("/") { return .None }
+    let normal = normal_model(model)
+    let page = price_page(price_shard(normal))
+    for row in std.text.lines_views(page) {
+        if leaf_offer(row, normal) is .Some(rate) { return .Some(rate) }
+    }
+    .None
+}
+
+priv fn hosted_listing(model: str, provider: str, source: PriceSource) -> Option<Rate> {
+    let inferred = if (try std.text.split_once(model, "/")) is .Ok(parts) {
+        pk_host_index(parts.before)
+    } else { pk_host_of_model_id(model) }
+    let host = if provider.is_empty() || provider == "unknown" { inferred } else { pk_host_index(provider) }
+    let .Some(id) = host else { return .None }
+    if id != 0 { return .None }
+    let leaf = price_leaf(model)
+    let normal = price_spelling(leaf)
+    let page = price_page(price_shard(std.text.ascii_lower_str(normal)))
+    let fallback: Option<Rate> = .None
+    for row in std.text.lines_views(page) {
+        if hosted_offer(row, id, provider, model, leaf, source) is .Some(hit) {
+            if hit.0 { return .Some(hit.1) }
+            fallback = .Some(hit.1)
+        }
+    }
+    fallback
+}
+
+priv fn hosted_offer(row: str, id: u64, provider: str, model: str, leaf: str, source: PriceSource) -> Option<(bool, Rate)> {
+    let fields = std.text.split_views(row, "\t")
+    if fields.len() != 19 || !source.accepts(price_count(fields[2])) || pk_bare_host_provider(fields[1]) != .Some(id) { return .None }
+    let key = fields[0].to_owned()
+    if key == model || key == "$provider/$model" { return .Some((true, decode_rate(fields))) }
+    if key == leaf || key == "bedrock/$leaf" { return .Some((false, decode_rate(fields))) }
+    .None
+}
+
+priv fn price_identity(model: str, provider: str, source: PriceSource) -> Option<Rate> {
+    if model.is_empty() { return .None }
+    if model.contains("/") || pk_host_of_model_id(model).is_some() {
+        if hosted_listing(model, provider, source) is .Some(listed) { return .Some(listed) }
+    }
+    if select_published_price(model, provider, false, source) is .Some(rate) { return .Some(rate) }
+    for other in alternative_prices(model) {
+        if select_published_price(other, provider, false, source) is .Some(rate) { return .Some(rate) }
+    }
+    if model.contains("/") {
+        let leaf = price_leaf(model)
+        if select_published_price(leaf, provider, false, source) is .Some(rate) {
+            return .Some(rate)
+        }
+    }
+    let normal = normal_model(model)
+    let suffix: Option<u64> = try normal.rfind("-")
+    if suffix is .Some(at) {
+        let short = normal[0..at].clone()
+        if key_matches(short, model, normal) {
+            if select_published_price(short, provider, false, source) is .Some(rate) { return .Some(Rate { schedule: 0, ..rate }) }
+        }
+    }
+    for key in std.text.lines_views(price_names()) {
+        if key_matches(key, model, normal) {
+            if select_published_price(key, provider, false, source) is .Some(rate) {
+                return .Some(rate)
+            }
+        }
+    }
+    if source == .LiteLLM { .None } else { unqualified_price(model) }
+}
+
+priv fn unlabelled_model(model: str) -> str {
+    if model.starts_with("[") {
+        if (try std.text.split_once(model, "] ")) is .Ok(p) { return p.after }
+    }
+    model.clone()
+}
+
+priv fn catalogue_price(model: str, provider: str) -> Option<Rate> {
+    let key = unlabelled_model(model)
+    price_identity(key, provider, .Both)
+}
+
+priv fn offline_rate(model: str) -> Option<Rate> { catalogue_price(model, "") }
+
+test "the embedded catalogue resolves direct prices, owner paths and non-ASCII keys safely" {
+    let .Some(a) = offline_rate("claude-sonnet-4-5") else { assert false; return }
+    assert a.input == 3e-6 && a.output == 15e-6 && a.read == 3e-7
+    let .Some(gpt) = offline_rate("openai/gpt-5.3-codex") else { assert false; return }
+    assert gpt.input == 1.75e-6 && gpt.fast == 2.0
+    let .Some(fast) = offline_rate("gpt-5.3-codex-fast") else { assert false; return }
+    assert fast.input == 2.0 * gpt.input && fast.output == 2.0 * gpt.output
+    assert offline_rate("架空のモデル").is_none()
+}

@@ -1,0 +1,69 @@
+{
+  "env": {
+    "AMP_DATA_DIR": "[ROOT]/amp"
+  },
+  "dirs": [],
+  "files": {
+    "amp/threads/T-aaaaaaaa-0000-4000-8000-000000000001.json": {
+      "lines": [
+        "{",
+        "  \"id\": \"T-aaaaaaaa-0000-4000-8000-000000000001\",",
+        "  \"title\": \"Ledger thread\",",
+        "  \"messages\": [",
+        "    {\"role\":\"user\",\"messageId\":0,\"content\":\"hi\"},",
+        "    {\"role\":\"assistant\",\"messageId\":1,\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"inputTokens\":9999,\"outputTokens\":9999,\"cacheCreationInputTokens\":300,\"cacheReadInputTokens\":4000,\"timestamp\":\"2025-12-30T10:00:00.000Z\"}},",
+        "    {\"role\":\"assistant\",\"messageId\":3,\"usage\":{\"model\":\"gpt-5\",\"cacheReadInputTokens\":2500}}",
+        "  ],",
+        "  \"usageLedger\": {\"events\": [",
+        "    {\"id\":\"event-a1\",\"timestamp\":\"2025-12-30T10:00:00.000Z\",\"model\":\"claude-sonnet-4-20250514\",\"tokens\":{\"input\":1000,\"output\":200},\"toMessageId\":1,\"credits\":1.5},",
+        "    {\"id\":\"event-a2\",\"timestamp\":\"2025-12-31T15:30:00.000Z\",\"model\":\"gpt-5\",\"tokens\":{\"input\":700,\"output\":150},\"toMessageId\":3,\"credits\":0.75},",
+        "    {\"id\":\"event-a2\",\"timestamp\":\"2025-12-31T15:30:00.000Z\",\"model\":\"gpt-5\",\"tokens\":{\"input\":700,\"output\":150},\"toMessageId\":3,\"credits\":0.75},",
+        "    {\"id\":\"event-a3\",\"timestamp\":\"2026-01-01T12:00:00.000Z\",\"model\":\"amp-mystery-1\",\"tokens\":{\"input\":300,\"output\":70},\"credits\":0.2},",
+        "    {\"id\":\"event-a4\",\"timestamp\":\"2026-01-01T12:30:00.000Z\",\"model\":\"gpt-5\",\"tokens\":{\"total\":345}},",
+        "    {\"id\":\"event-no-timestamp\",\"model\":\"gpt-5\",\"tokens\":{\"input\":8888,\"output\":8888}},",
+        "    {\"id\":\"event-no-tokens\",\"timestamp\":\"2026-01-01T13:00:00.000Z\",\"model\":\"gpt-5\",\"tokens\":{\"input\":0,\"output\":0}}",
+        "  ]}",
+        "}"
+      ]
+    },
+    "amp/threads/T-bbbbbbbb-0000-4000-8000-000000000002.json": {
+      "lines": [
+        "{",
+        "  \"id\": \"T-bbbbbbbb-0000-4000-8000-000000000002\",",
+        "  \"usageLedger\": {},",
+        "  \"messages\": [",
+        "    {\"role\":\"user\",\"content\":\"hi\",\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"inputTokens\":7777,\"outputTokens\":7777,\"timestamp\":\"2025-12-31T23:49:00.000Z\"}},",
+        "    \"garbage\",",
+        "    {\"role\":\"assistant\",\"messageId\":2,\"usage\":{\"model\":\"claude-haiku-4-5-20251001\",\"inputTokens\":900,\"outputTokens\":400,\"cacheCreationInputTokens\":200,\"cacheReadInputTokens\":7000,\"credits\":2.0,\"timestamp\":\"2025-12-31T23:50:00.000Z\"}},",
+        "    {\"role\":\"assistant\",\"messageId\":4,\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"inputTokens\":600,\"outputTokens\":100,\"cacheReadInputTokens\":3000,\"timestamp\":\"2026-01-01T00:10:00.000Z\"}},",
+        "    {\"role\":\"assistant\",\"messageId\":6,\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"inputTokens\":0,\"outputTokens\":0,\"timestamp\":\"2026-01-01T00:20:00.000Z\"}},",
+        "    {\"role\":\"assistant\",\"messageId\":8,\"timestamp\":\"2026-01-02T10:00:00.000Z\",\"model\":\"amp-mystery-1\",\"usage\":{\"inputTokens\":800,\"outputTokens\":300,\"cacheCreationInputTokens\":50,\"cacheReadInputTokens\":6000}},",
+        "    {\"role\":\"assistant\",\"messageId\":10,\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"totalTokens\":500,\"timestamp\":\"2026-01-02T11:00:00.000Z\"}},",
+        "    {\"role\":\"assistant\",\"messageId\":12,\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"inputTokens\":6666,\"outputTokens\":6666}}",
+        "  ]",
+        "}"
+      ]
+    },
+    "amp/threads/T-cccccccc-0000-4000-8000-000000000003.json": {
+      "text": "{\"id\":\"T-cccccccc-0000-4000-8000-000000000003\",\"messages\":[{\"role\":\"assistant\",\"messageId\":1,\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"inputTokens\":100,\"outputTokens\":50,\"timestamp\":\"2025-12-27T22:00:00.000Z\"}}]}"
+    },
+    "amp/threads/T-empty.json": {
+      "text": ""
+    },
+    "amp/threads/T-truncated.json": {
+      "text": "{\"id\":\"T-truncated\",\"messages\":[{\"role\":\"assistant\",\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"inputTokens\":9999,\"outp"
+    },
+    "amp/threads/index.json": {
+      "text": "[\"T-aaaaaaaa-0000-4000-8000-000000000001\"]"
+    },
+    "amp/threads/notes.txt": {
+      "lines": [
+        "not a thread",
+        ""
+      ]
+    },
+    "amp/threads/settings.json": {
+      "text": "{\"version\":3,\"kind\":\"settings\",\"messages\":[{\"role\":\"assistant\",\"usage\":{\"model\":\"claude-sonnet-4-20250514\",\"inputTokens\":5555,\"outputTokens\":5555,\"timestamp\":\"2025-12-31T12:00:00.000Z\"}}]}"
+    }
+  }
+}

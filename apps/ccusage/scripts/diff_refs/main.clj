@@ -12,13 +12,13 @@
 
 (def diff-spec
   {:real {:coerce :boolean :desc "Read the caller's real local agent logs instead of a hermetic environment"}
-   :fixture {:ref "DIR" :desc "Golden fixture to reuse; exported there first when DIR is missing or empty (default: a fresh export)"}
+   :fixture {:ref "DIR" :desc "Fixture to reuse; generated there first when DIR is missing or empty (default: a fresh generation)"}
    :allow-stderr-diff {:coerce :boolean :desc "Compare stdout and exit code only"}
-   :since {:coerce :string :ref "YYYYMMDD" :desc "Start of the date-window variant (fixture mode; default: the golden window)"}
-   :until {:coerce :string :ref "YYYYMMDD" :desc "End of the date-window variant (fixture mode; default: the golden window)"}
+   :since {:coerce :string :ref "YYYYMMDD" :desc "Start of the date-window variant (fixture mode; default: the fixture window)"}
+   :until {:coerce :string :ref "YYYYMMDD" :desc "End of the date-window variant (fixture mode; default: the fixture window)"}
    :jobs {:coerce :long :default 1 :ref "N" :desc "Commands compared in parallel; above 1 some adapters stop being reproducible on real logs"}
    :output-dir {:ref "DIR" :desc "Where outputs of differing commands are kept (default: a private temp dir)"}
-   :cache-dir {:ref "DIR" :desc "Built binaries and shared cargo target (default: rust/target/bench-history)"}
+   :cache-dir {:ref "DIR" :desc "Built binaries and generated fixtures (default: target/bench-history)"}
    :help {:alias :h :coerce :boolean}})
 
 (defn help-commands
@@ -73,12 +73,43 @@
 (def fixture-manifest
   "golden-env.json")
 
+(def test-clock-var "CCUSAGE_TEST_NOW")
+
+(def golden-clock "2026-12-31T12:00:00Z")
+
+(def golden-window
+  {:since "20260101" :until "20261231"})
+
 (defn export-golden-fixture!
   [repo dir]
-  (system/write-progress (str "exporting the golden fixture to " dir))
-  (system/run-checked ["cargo" "test" "--manifest-path" (system/path repo "rust" "Cargo.toml") "--package" "ccusage"
-                "--test" "golden_matrix" "--" "--ignored" "--exact" "export_golden_fixture"]
-               {:env {"CCUSAGE_GOLDEN_FIXTURE_DIR" dir}} "golden fixture export"))
+  (system/write-progress (str "exporting the synthetic fixture to " dir))
+  (let [claude (system/path dir "claude")
+        codex (system/path dir "codex")
+        grok (system/path dir "grok")
+        opencode (system/path dir "opencode")
+        home (system/path dir "home")
+        xdg-config (system/path dir "xdg-config")
+        xdg-data (system/path dir "xdg-data")
+        xdg-cache (system/path dir "xdg-cache")
+        tmp (system/path dir "tmp")]
+    (system/run-checked
+     [(system/path repo "apps" "ccusage" "scripts" "generate-large-fixture.ts")
+      "--output-dir" claude "--codex-output-dir" codex "--grok-output-dir" grok
+      "--opencode-output-dir" opencode
+      "--size-mib" "1" "--codex-size-mib" "1" "--grok-size-mib" "1" "--opencode-size-mib" "1"]
+     {} "fixture generation")
+    (doseq [directory [home xdg-config xdg-data xdg-cache tmp]]
+      (fs/create-dirs directory))
+    (let [manifest {"cwd" home
+                    "env" {"HOME" home "USERPROFILE" home
+                           "XDG_CONFIG_HOME" xdg-config "XDG_DATA_HOME" xdg-data "XDG_CACHE_HOME" xdg-cache
+                           "TMPDIR" tmp "TZ" "UTC" "NO_COLOR" "1"
+                           "CLAUDE_CONFIG_DIR" claude "CODEX_HOME" codex
+                           "GROK_HOME" grok "OPENCODE_DATA_DIR" opencode
+                           test-clock-var golden-clock}
+                    "seeded" ["CLAUDE_CONFIG_DIR" "CODEX_HOME" "GROK_HOME" "OPENCODE_DATA_DIR"]
+                    "window" golden-window}]
+      (spit (system/path dir fixture-manifest) (json/generate-string manifest {:pretty true})))))
 
 (defn- manifest-problems
   [manifest]
@@ -125,30 +156,10 @@
     (export-golden-fixture! repo dir))
   (read-golden-fixture dir))
 
-(def test-clock-var "CCUSAGE_TEST_NOW")
-
-(def test-clock-features ["ccusage/test-clock" "ccusage-core/test-clock"])
-
-(defn declares-test-clock? [cargo-toml]
-  (boolean (and cargo-toml (re-find #"(?m)^test-clock\s*=" cargo-toml))))
-
-(defn clock-features
-  [repo commit]
-  (or (some (fn [feature]
-              (let [package (first (str/split feature #"/"))
-                    manifest (system/run-process ["git" "show" (str commit ":rust/crates/" package "/Cargo.toml")] {:dir repo})]
-                (when (and (zero? (:exit manifest)) (declares-test-clock? (:out manifest)))
-                  [feature])))
-            test-clock-features)
-      []))
-
-(defn pins-clock? [variant] (boolean (some (set test-clock-features) (:features variant))))
-
 (defn golden-env
-  [manifest pinned-clock?]
+  [manifest]
   {:clean? true
-   :vars (merge (into (sorted-map) (cond-> (dissoc (get manifest "env") "LOG_LEVEL")
-                                     (not pinned-clock?) (dissoc test-clock-var)))
+   :vars (merge (into (sorted-map) (dissoc (get manifest "env") "LOG_LEVEL" test-clock-var))
                 system/report-vars)})
 
 (defn real-env [] {:clean? false :vars system/report-vars})
@@ -266,13 +277,14 @@
 
 (defn diff-help-text []
   (str "Usage: diff-refs.bb [options] <base> <head>\n\n"
-       "Builds each git ref in release mode (or takes an existing binary path), runs the shared report\n"
+       "Builds each git ref through its own flake package with nix build (or takes an existing binary\n"
+       "path), runs the shared report\n"
        "commands listed in the head binary's help with both binaries under the same arguments and\n"
        "environment, and compares stdout, stderr, and exit code byte for byte. Without --real, both\n"
-       "binaries read the golden matrix seeds of this checkout, exported by `cargo test`, at the\n"
-       "golden clock: refs are built with the dev-only test-clock feature when they\n"
-       "declare it, and when either side cannot honor the clock (an older ref or a binary path)\n"
-       "both run under the wall clock instead, with a notice. Variants\n"
+       "binaries read the synthetic fixture of this checkout, generated by its fixture script on first\n"
+       "use when --fixture is missing or empty. Neither Nix-built refs nor existing binary paths are\n"
+       "assumed to honor CCUSAGE_TEST_NOW, so both run under the wall clock, with a notice when the\n"
+       "fixture names the golden clock; clock-relative reports are compared at the current time. Variants\n"
        "cover JSON, tables, breakdowns, date windows, cost modes, and timezones. Agent-specific\n"
        "options, including statusline, are covered by the golden tests. Each command runs\n"
        "twice per binary, then three more times per binary when the results disagree: a command\n"
@@ -301,8 +313,8 @@
     (if (:help options)
       (do (println (diff-help-text)) 0)
       (let [repo (history/repo-root)
-            cache (system/expand (or (:cache-dir options) (system/path repo "rust" "target" "bench-history")))
-            [base head :as variants] (history/resolve-variants repo cache (:refs options) (partial clock-features repo))
+            cache (system/expand (or (:cache-dir options) (history/default-cache-dir repo)))
+            [base head :as variants] (history/resolve-variants repo cache (:refs options))
             bins {:base (:bin base) :head (:bin head)}
             real (:real options)
             fixture-dir (when-not real
@@ -312,13 +324,12 @@
                          (str (system/temp-dir "ccusage-diff-refs.")))]
         (try
           (let [manifest (when fixture-dir (prepare-golden-fixture! repo fixture-dir))
-                unpinned (remove pins-clock? variants)
-                _ (when (and manifest (contains? (get manifest "env") test-clock-var) (seq unpinned))
-                    (system/write-progress (str (str/join ", " (map :label unpinned))
-                                         " cannot honor " test-clock-var " (an existing binary, or a ref built without "
-                                         "a test-clock feature), so both binaries run under the wall clock;"
+                _ (when (and manifest (contains? (get manifest "env") test-clock-var))
+                    (system/write-progress (str (str/join ", " (map #(or (:label %) (:bin %)) variants))
+                                         " cannot honor " test-clock-var " (an existing binary, or a ref built by Nix),"
+                                         " so both binaries run under the wall clock;"
                                          " clock-relative reports are compared at the current time")))
-                env (if real (real-env) (golden-env manifest (empty? unpinned)))
+                env (if real (real-env) (golden-env manifest))
                 dates (if real
                         (real-dates (java.time.LocalDate/now java.time.ZoneOffset/UTC))
                         (merge (update-keys (get manifest "window") keyword)

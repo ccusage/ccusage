@@ -1,0 +1,435 @@
+namespace ccusage
+
+priv fn pi_t_cmd(mode: Mode) -> Invocation {
+    Invocation { opt: Options { mode: mode } }
+}
+
+priv fn pi_t_lines(lines: [str]) -> str {
+    let copy: Vec<str> = []
+    for line in lines { copy.push(line.clone()) }
+    std.text.join(copy, "\n")
+}
+
+test "pi parses side carriers and records explicit costs by mode" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/project-a")?
+        let text = pi_t_lines([
+            r#"{"type":"session","id":"s","timestamp":"2026-01-02T00:00:00.000Z"}"#,
+            r#"{"type":"message","id":"a1","parentId":null,"timestamp":"2026-01-02T00:00:01.000Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":1,"cost":{"total":0.5}}}}"#,
+            r#"{"type":"model_usage","id":"m1","parentId":"a1","timestamp":"2026-01-02T00:00:02.000Z","purpose":"title","model":"gpt-5-mini","usage":{"input":20,"output":2,"cost":{"total":0.25}}}"#,
+            r#"{"type":"usage","id":"w1","parentId":"m1","timestamp":"2026-01-02T00:00:03.000Z","model":"gpt-5-nano","usage":{"input":30,"output":3,"cost":{"total":0.125}}}"#,
+            r#"{"type":"message","id":"t1","parentId":"w1","timestamp":"2026-01-02T00:00:04.000Z","message":{"role":"toolResult","usage":{"input":40,"output":4,"cost":{"total":0.0625}}}}"#,
+            r#"{"type":"compaction","id":"c1","parentId":"t1","timestamp":"2026-01-02T00:00:05.000Z","usage":{"input":50,"output":5,"cost":{"total":0.0625}}}"#,
+            r#"{"type":"branch_summary","id":"b1","parentId":"c1","timestamp":"2026-01-02T00:00:06.000Z","usage":{"input":60,"output":6,"cost":{"total":0.0625}}}"#,
+            r#"{"type":"custom","timestamp":"2026-01-02T00:00:07.000Z","model":"gpt-5","usage":{"input":999}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:08.000Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":1,"input":2}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:09.000Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":1e400}}}"#
+        ])
+        std.sys.write_text("/store/project-a/2026-01-02_s.jsonl", text)?
+        let sessions = load_pi_stores(["/store"], pi_t_cmd(.Display))?
+        assert sessions.len() == 1
+        let s = sessions[0]
+        assert s.id == "s" && s.project == "project-a"
+        assert s.entries.len() == 6
+        assert s.entries[0].model == "[pi] gpt-5" && s.entries[0].recorded == .Some(0.5)
+        assert s.entries[1].model == "[pi] gpt-5-mini" && s.entries[1].recorded == .Some(0.25)
+        assert s.entries[2].model == "[pi] gpt-5-nano"
+        assert s.entries[3].model == ""
+        assert s.entries[4].model == ""
+        assert s.entries[5].model == ""
+        assert s.entries[3].when_ms == 1767312004000
+        assert s.entries[0].tokens.total() == 11
+        let auto = load_pi_stores(["/store"], pi_t_cmd(.Auto))?
+        assert auto[0].entries[0].recorded == .Some(0.5)
+        let calc = load_pi_stores(["/store"], pi_t_cmd(.Calculate))?
+        assert calc[0].entries[0].recorded == .None
+        assert calc[0].entries[0].pricing_model == "gpt-5"
+    }
+}
+
+test "pi drops invalid and zero-token entries per mode" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let text = pi_t_lines([
+            r#"{"type":"session","id":"s","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:00Z","model":"m","usage":{"input":0,"output":0,"cost":{"total":0.25}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:01Z","model":"m","usage":{"input":0,"output":0,"cost":{"total":0}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:02Z","model":"m","usage":{"input":0,"output":0,"cost":{"total":-1.0}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:03Z","model":"m","usage":{"totalTokens":7}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:04Z","model":"m","usage":{"input":"5","output":3.5,"cacheRead":-2,"cacheWrite":1,"totalTokens":9}}"#
+        ])
+        std.sys.write_text("/store/p/2026-01-02_s.jsonl", text)?
+        let display = load_pi_stores(["/store"], pi_t_cmd(.Display))?
+        assert display[0].entries.len() == 3
+        assert display[0].entries[0].recorded == .Some(0.25)
+        assert display[0].entries[1].tokens.additional == 7
+        assert display[0].entries[2].tokens.total() == 9
+        assert display[0].entries[2].tokens.additional == 8
+        assert display[0].entries[2].recorded == .None
+        let auto = load_pi_stores(["/store"], pi_t_cmd(.Auto))?
+        assert auto[0].entries.len() == 3
+        let calc = load_pi_stores(["/store"], pi_t_cmd(.Calculate))?
+        assert calc[0].entries.len() == 2
+        assert calc[0].entries[0].recorded == .None
+    }
+}
+
+test "pi suppresses a forked parent prefix but keeps child usage" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let usage1 = r#"{"type":"message","id":"a","parentId":null,"timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":10}}}"#
+        let usage2 = r#"{"type":"message","id":"b","parentId":"a","timestamp":"2026-01-03T10:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":200,"output":20}}}"#
+        let parent = pi_t_lines([
+            r#"{"type":"session","id":"root","timestamp":"2026-01-01T00:00:00Z"}"#,
+            usage1.clone(), usage2.clone()
+        ])
+        let child = pi_t_lines([
+            r#"{"type":"session","id":"child","timestamp":"2026-01-04T00:00:00Z","parentSession":"root.jsonl"}"#,
+            usage1.clone(), usage2.clone(),
+            r#"{"type":"message","id":"c","parentId":"b","timestamp":"2026-01-04T01:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":300,"output":30}}}"#
+        ])
+        std.sys.write_text("/store/p/root.jsonl", parent)?
+        std.sys.write_text("/store/p/child.jsonl", child)?
+        let sessions = load_pi_stores(["/store"], pi_t_cmd(.Display))?
+        assert sessions.len() == 2
+        let child_s = sessions[1]
+        assert child_s.id == "child"
+        assert child_s.entries.len() == 1
+        assert child_s.entries[0].tokens.input == 300
+    }
+}
+
+test "pi resolves multi roots and named stores" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/a/p")?
+        std.sys.Fs.make_dir_all("/b/q")?
+        std.sys.Fs.make_dir_all("/named/n")?
+        let row = r#"{"type":"message","timestamp":"2026-01-02T00:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":1}}}"#
+        std.sys.write_text("/a/p/s.jsonl", row)?
+        std.sys.write_text("/b/q/t.jsonl", row)?
+        std.sys.write_text("/named/n/o.jsonl", row)?
+        let cmd = Invocation {
+            pi_stores: [NamedStore { name: "omp", path: "/named,/missing,/named" }]
+            opt: Options { mode: .Display }
+        }
+        let sessions = load_pi_stores(["/a", "/b", "/missing"], cmd)?
+        assert sessions.len() == 3
+        assert sessions[0].project == "p"
+        assert sessions[1].project == "q"
+        assert sessions[2].project == "n"
+        assert sessions[2].title == "omp"
+        assert sessions[2].entries[0].model == "[omp] gpt-5"
+    }
+}
+
+test "pi timestamp parser matches strict RFC3339 forms" {
+    assert pi_parse_timestamp("2026-01-01T00:30:00Z") == .Some(1767227400000)
+    assert pi_parse_timestamp("2026-01-01T09:10:00.000+09:00") == .Some(1767226200000)
+    assert pi_parse_timestamp("2026-01-01T00:00:00.000-01:00") == .Some(1767229200000)
+    assert pi_parse_timestamp("2025-12-31 12:00:00") == .None
+    assert pi_parse_timestamp("2026-01-01T00:00:00.00Z") == .None
+    assert pi_parse_timestamp("2026-02-29T00:00:00Z") == .None
+    assert pi_parse_timestamp("2024-02-29T00:00:00Z") == .Some(1709164800000)
+    assert pi_parse_timestamp("2026-01-01T24:00:00Z") == .None
+    assert pi_parse_timestamp("1767225600000") == .None
+}
+
+test "pi usage parsing handles malformed carriers and lenient fields" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let text = pi_t_lines([
+            r#"{"type":"session","id":"s","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00Z","usage":"unrelated","message":{"role":"assistant","model":"m","usage":{"input":7,"output":3}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:01Z","message":{"role":"assistant","model":"m","usage":{"input":1,"input":2}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:02Z","message":{"role":"assistant","model":"m","usage":{"input":1e400}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:03Z","model":"side","usage":{"input":8,"output":2},"message":{"usage":{"input":1,"input":2}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:04Z","message":{"role":"assistant","model":"m","usage":{"input":1},"usage":{"input":2}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:05Z","model":"side","usage":{"input":9,"output":1},"usage":{"input":2}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:06Z","message":{"role":"assistant","model":"m","usage":{"input":10,"output":1,"cost":0}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:07Z","message":{"role":"assistant","model":"m","usage":{"input":11,"output":1,"cost":{"total":"0.99"}}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:08Z","message":{"role":"assistant","model":"m","usage":{"input":12,"output":1,"cost":{"total":1e400}}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:09Z","message":{"role":"user","model":"m","usage":{"input":999}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:10Z","message":{"role":"toolResult","usage":{"input":13,"output":1}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:11Z","message":{"role":"assistant","model":"m","content":"no usage"}}"#
+        ])
+        std.sys.write_text("/store/p/s.jsonl", text)?
+        let sessions = load_pi_stores(["/store"], pi_t_cmd(.Display))?
+        let entries = sessions[0].entries
+        let inputs: Vec<u64> = []
+        for e in entries { inputs.push(e.tokens.input) }
+        assert inputs == [7, 8, 10, 11, 13]
+        assert entries[3].recorded == .None
+        assert entries[4].recorded == .None
+    }
+}
+
+test "pi distinct textual timestamps and carriers dedupe rules" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let text = pi_t_lines([
+            r#"{"type":"session","id":"s","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","model":"m","usage":{"input":10,"output":1}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T01:00:00.000+01:00","message":{"role":"assistant","model":"m","usage":{"input":10,"output":1}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","model":"m","usage":{"input":10,"output":1}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:00.000Z","model":"m","usage":{"input":50,"output":5,"totalTokens":55,"cost":{"total":0.01}}}"#,
+            r#"{"type":"model_usage","timestamp":"2026-01-02T00:00:00.000Z","model":"m","usage":{"input":50,"output":5,"totalTokens":55,"cost":{"total":0.01}}}"#,
+            r#"{"type":"compaction","timestamp":"2026-01-02T00:00:00.000Z","usage":{"input":50,"output":5,"totalTokens":55,"cost":{"total":0.01}}}"#,
+            r#"{"type":"branch_summary","timestamp":"2026-01-02T00:00:00.000Z","usage":{"input":50,"output":5,"totalTokens":55,"cost":{"total":0.01}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"toolResult","usage":{"input":50,"output":5,"totalTokens":55,"cost":{"total":0.01}}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"toolResult","usage":{"input":50,"output":5,"totalTokens":55,"cost":{"total":0.01}}}}"#
+        ])
+        std.sys.write_text("/store/p/s.jsonl", text)?
+        let entries = load_pi_stores(["/store"], pi_t_cmd(.Display))?[0].entries
+        // Two textual timestamps for assistant are distinct; duplicate textual collapses.
+        assert entries.len() == 7
+        let assistant: u64 = 0
+        let side: u64 = 0
+        for e in entries {
+            if e.tokens.input == 10 { assistant += 1 } else if e.tokens.input == 50 { side += 1 }
+        }
+        assert assistant == 2
+        assert side == 5
+    }
+}
+
+test "pi title line before header and parent session by id" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let parent = pi_t_lines([
+            r#"{"type":"title","v":1,"title":"t"}"#,
+            r#"{"type":"session","id":"parent","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"hello"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"m","usage":{"input":100,"output":10}}}"#
+        ])
+        let fork = pi_t_lines([
+            r#"{"type":"title","v":1,"title":"t"}"#,
+            r#"{"type":"session","id":"fork","timestamp":"2026-01-01T01:00:00Z","parentSession":"parent"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"hello"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"m","usage":{"input":100,"output":10}}}"#,
+            r#"{"type":"message","id":"a2","parentId":"a1","timestamp":"2026-01-01T01:00:05Z","message":{"role":"assistant","model":"m","usage":{"input":200,"output":20}}}"#
+        ])
+        std.sys.write_text("/store/p/parent.jsonl", parent)?
+        std.sys.write_text("/store/p/fork.jsonl", fork)?
+        let sessions = load_pi_stores(["/store"], pi_t_cmd(.Display))?
+        assert sessions.len() == 2
+        assert sessions[0].entries.len() == 1 && sessions[0].entries[0].tokens.input == 100
+        assert sessions[1].entries.len() == 1 && sessions[1].entries[0].tokens.input == 200
+    }
+}
+
+test "pi tan clones and discarded turns skip replayed copies" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let tan_parent = pi_t_lines([
+            r#"{"type":"session","id":"parent","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"x"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"m","usage":{"input":1000,"output":10,"cost":{"total":0.5}}}}"#
+        ])
+        let tan = pi_t_lines([
+            r#"{"type":"session","id":"tan","timestamp":"2026-01-01T01:00:00Z","parentSession":"parent","inheritedThroughEntryId":"a1"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"x"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"m","usage":{"input":1000,"output":10,"cost":{"total":0}}}}"#,
+            r#"{"type":"custom","customType":"tan-fork-boundary","id":"t1","parentId":"a1","timestamp":"2026-01-01T01:00:00Z"}"#,
+            r#"{"type":"message","id":"b1","parentId":"t1","timestamp":"2026-01-01T01:00:05Z","message":{"role":"assistant","model":"m","usage":{"input":200,"output":20,"cost":{"total":0.2}}}}"#
+        ])
+        let discard_parent = pi_t_lines([
+            r#"{"type":"session","id":"dp","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"x"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"m","usage":{"input":50,"output":5,"cost":{"total":0.2}}}}"#,
+            r#"{"type":"model_usage","id":"r1","parentId":"a1","timestamp":"2026-01-01T00:00:06Z","purpose":"discarded-turn","model":"m","usage":{"input":100,"output":10,"cost":{"total":0.1}}}"#,
+            r#"{"type":"branch_summary","id":"r1-marker","parentId":"a1","timestamp":"2026-01-01T00:00:07Z","fromId":"a1","summary":"","details":{"kind":"discarded-entry-branch","discardedEntryId":"t1"}}"#
+        ])
+        let discard_child = pi_t_lines([
+            r#"{"type":"session","id":"fork","timestamp":"2026-01-01T01:00:00Z","parentSession":"dp"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"x"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"m","usage":{"input":50,"output":5,"cost":{"total":0.2}}}}"#,
+            r#"{"type":"message","id":"t1","parentId":"a1","timestamp":"2026-01-01T00:00:06Z","message":{"role":"assistant","model":"m","usage":{"input":100,"output":10,"cost":{"total":0.1}}}}"#,
+            r#"{"type":"message","id":"b1","parentId":"t1","timestamp":"2026-01-01T01:00:05Z","message":{"role":"assistant","model":"m","usage":{"input":300,"output":30,"cost":{"total":0.3}}}}"#
+        ])
+        std.sys.write_text("/store/p/tan-parent.jsonl", tan_parent)?
+        std.sys.write_text("/store/p/tan.jsonl", tan)?
+        std.sys.write_text("/store/p/dp.jsonl", discard_parent)?
+        std.sys.write_text("/store/p/fork.jsonl", discard_child)?
+        let sessions = load_pi_stores(["/store"], pi_t_cmd(.Display))?
+        let tan_found = false
+        let fork_found = false
+        for s in sessions {
+            if s.id == "tan" { tan_found = true; assert s.entries.len() == 1; assert s.entries[0].tokens.input == 200 }
+            if s.id == "fork" { fork_found = true; assert s.entries.len() == 1; assert s.entries[0].tokens.input == 300 }
+        }
+        assert tan_found && fork_found
+    }
+}
+
+test "pi header-only read keeps lineage and stale files omit usage" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let text = pi_t_lines([
+            r#"{"type":"title","v":1,"title":"t"}"#,
+            r#"{"type":"session","id":"s","timestamp":"2026-01-01T00:00:00Z","inheritedThroughEntryId":"a1"}"#,
+            r#"{"type":"message","id":"a1","parentId":null,"timestamp":"2026-01-02T00:00:00Z","message":{"role":"assistant","model":"m","usage":{"input":10,"output":1}}}"#
+        ])
+        std.sys.write_text("/store/p/s.jsonl", text)?
+        let header = pi_read_header_only("/store/p/s.jsonl")?
+        let .Some(h) = header else { assert false; return }
+        assert h.session_id == "s" && h.inherited_through == "a1"
+        let cutoff: i64 = 9000000000000
+        let stale = pi_read_one(File { path: "/store/p/s.jsonl", relative: "p/s.jsonl" }, "pi", pi_t_cmd(.Display), cutoff)?
+        assert stale.has_header && stale.entries.is_empty() && stale.usage.is_empty()
+        let fresh = pi_read_one(File { path: "/store/p/s.jsonl", relative: "p/s.jsonl" }, "pi", pi_t_cmd(.Display), 0)?
+        assert fresh.has_header && fresh.entries.len() == 1
+    }
+}
+
+priv fn pi_t_omp_history(zero_cost: str) -> str {
+    let zero = "{\"type\":\"message\",\"id\":\"z1\",\"parentId\":\"a1\",\"timestamp\":\"2026-01-01T10:00:06Z\",\"message\":{\"role\":\"assistant\",\"model\":\"gpt-5\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":$zero_cost}}}"
+    pi_t_lines([
+        r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T10:00:01Z","message":{"role":"user","content":"x"}}"#,
+        r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T10:00:05Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":50,"output":10,"cost":{"total":0.12}}}}"#,
+        zero,
+        r#"{"type":"message","id":"a2","parentId":"z1","timestamp":"2026-01-01T10:00:07Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":10,"cost":{"total":0.1}}}}"#
+    ])
+}
+
+test "pi omp filled totals match copied fork usage" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let parent = pi_t_lines([
+            r#"{"type":"session","id":"parent","timestamp":"2026-01-01T10:00:00Z"}"#,
+            pi_t_omp_history(r#"{"input":0.015234000000000001,"output":0.00876,"cacheRead":0.020243399999999998,"cacheWrite":0.0052987500000000005}"#)
+        ])
+        let child_lines = pi_t_lines([
+            r#"{"type":"session","id":"fork","timestamp":"2026-01-01T11:00:00Z","parentSession":"parent"}"#,
+            pi_t_omp_history(r#"{"input":0.015234000000000001,"output":0.00876,"cacheRead":0.020243399999999998,"cacheWrite":0.0052987500000000005,"total":0.049536149999999994}"#),
+            r#"{"type":"message","id":"b1","parentId":"a2","timestamp":"2026-01-01T11:00:05Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":200,"output":20,"cost":{"total":0.25}}}}"#
+        ])
+        std.sys.write_text("/store/p/parent.jsonl", parent)?
+        std.sys.write_text("/store/p/fork.jsonl", child_lines)?
+        for mode in [Mode.Display, Mode.Auto, Mode.Calculate] {
+            let sessions = load_pi_stores(["/store"], pi_t_cmd(mode))?
+            let fork_found = false
+            for s in sessions {
+                if s.id == "fork" {
+                    fork_found = true
+                    assert s.entries.len() == 1 && s.entries[0].tokens.input == 200
+                }
+            }
+            assert fork_found
+        }
+    }
+}
+
+test "pi auto override recalculates recorded cost and prefixed override wins" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let text = pi_t_lines([
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00Z","message":{"role":"assistant","model":"custom","usage":{"input":1000,"output":2000,"cost":{"total":0}}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:01:00Z","message":{"role":"assistant","model":"custom","usage":{"input":1000,"output":2000,"cost":{"total":-1}}}}"#
+        ])
+        std.sys.write_text("/store/p/s.jsonl", text)?
+        let raw_cmd = Invocation { opt: Options { mode: .Auto }, overrides: [PriceOverride { model: "custom", input_cost_per_token: .Some(0.001), output_cost_per_token: .Some(0.002) }] }
+        let sessions = load_pi_stores(["/store"], raw_cmd)?
+        assert sessions[0].entries.len() == 2
+        assert sessions[0].entries[0].recorded == .None
+        assert sessions[0].entries[0].pricing_model == "custom"
+        let pref_cmd = Invocation { opt: Options { mode: .Auto }, overrides: [PriceOverride { model: "[pi] custom", input_cost_per_token: .Some(0.001), output_cost_per_token: .Some(0.002) }, PriceOverride { model: "custom", input_cost_per_token: .Some(9.0) }] }
+        let sessions2 = load_pi_stores(["/store"], pref_cmd)?
+        assert sessions2[0].entries[0].recorded == .None
+        assert sessions2[0].entries[0].pricing_model == "[pi] custom"
+        let display = load_pi_stores(["/store"], pi_t_cmd(.Display))?
+        assert display[0].entries[0].recorded == .Some(0.0)
+        assert display[0].entries[1].recorded == .Some(-1.0)
+    }
+}
+
+test "pi named store path collision reports config error" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        std.sys.write_text("/store/p/s.jsonl", r#"{"type":"message","timestamp":"2026-01-02T00:00:00Z","message":{"role":"assistant","model":"m","usage":{"input":1,"output":1}}}"#)?
+        let cmd = Invocation { pi_stores: [NamedStore { name: "omp", path: "/store/p" }] }
+        let message = ""
+        try { let _ = load_pi_stores(["/store"], cmd)? } catch {
+            CliError { message: msg } => { message = msg.clone() }
+            std.sys.IoError { .. } => { message = "io" }
+        }
+        assert message.starts_with("Invalid ccusage config: pi.stores name 'omp' paths overlap default pi store")
+        ()
+    }
+}
+
+test "pi side carriers survive fork replay" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let parent = pi_t_lines([
+            r#"{"type":"session","id":"parent","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"x"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":1000,"output":100,"cost":{"total":0.5}}}}"#,
+            r#"{"type":"model_usage","id":"m1","parentId":"a1","timestamp":"2026-01-01T00:00:06Z","purpose":"title","model":"gpt-5","usage":{"input":50,"output":5,"cost":{"total":0.25}}}"#,
+            r#"{"type":"usage","id":"w1","parentId":"m1","timestamp":"2026-01-01T00:00:07Z","model":"gpt-5","usage":{"input":60,"output":6,"cost":{"total":0.125}}}"#,
+            r#"{"type":"message","id":"t1","parentId":"w1","timestamp":"2026-01-01T00:00:08Z","message":{"role":"toolResult","usage":{"input":70,"output":7,"cost":{"total":0.0625}}}}"#,
+            r#"{"type":"compaction","id":"c1","parentId":"t1","timestamp":"2026-01-01T00:00:09Z","usage":{"input":80,"output":8,"cost":{"total":0.03125}}}"#,
+            r#"{"type":"branch_summary","id":"b1","parentId":"c1","timestamp":"2026-01-01T00:00:10Z","usage":{"input":90,"output":9,"cost":{"total":0.015625}}}"#
+        ])
+        let child = pi_t_lines([
+            r#"{"type":"session","id":"fork","timestamp":"2026-01-01T01:00:00Z","parentSession":"parent"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"x"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":1000,"output":100,"cost":{"total":0.5}}}}"#,
+            r#"{"type":"model_usage","id":"m1","parentId":"a1","timestamp":"2026-01-01T00:00:06Z","purpose":"title","model":"gpt-5","usage":{"input":50,"output":5,"cost":{"total":0.25}}}"#,
+            r#"{"type":"usage","id":"w1","parentId":"m1","timestamp":"2026-01-01T00:00:07Z","model":"gpt-5","usage":{"input":60,"output":6,"cost":{"total":0.125}}}"#,
+            r#"{"type":"message","id":"t1","parentId":"w1","timestamp":"2026-01-01T00:00:08Z","message":{"role":"toolResult","usage":{"input":70,"output":7,"cost":{"total":0.0625}}}}"#,
+            r#"{"type":"compaction","id":"c1","parentId":"t1","timestamp":"2026-01-01T00:00:09Z","usage":{"input":80,"output":8,"cost":{"total":0.03125}}}"#,
+            r#"{"type":"branch_summary","id":"b1","parentId":"c1","timestamp":"2026-01-01T00:00:10Z","usage":{"input":90,"output":9,"cost":{"total":0.015625}}}"#,
+            r#"{"type":"message","id":"own","parentId":"b1","timestamp":"2026-01-01T01:00:05Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":5,"output":1,"cost":{"total":0.5}}}}"#
+        ])
+        std.sys.write_text("/store/p/parent.jsonl", parent)?
+        std.sys.write_text("/store/p/fork.jsonl", child)?
+        for mode in [Mode.Display, Mode.Auto, Mode.Calculate] {
+            let sessions = load_pi_stores(["/store"], pi_t_cmd(mode))?
+            let fork_found = false
+            for s in sessions {
+                if s.id == "fork" {
+                    fork_found = true
+                    assert s.entries.len() == 1 && s.entries[0].tokens.input == 5
+                }
+            }
+            assert fork_found
+        }
+    }
+}
+
+test "pi migrated copies dedupe with and without entry IDs" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let older = pi_t_lines([
+            r#"{"type":"session","id":"shared","timestamp":"2026-01-02T09:00:00Z"}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","model":"m","usage":{"input":50,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":55}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T11:00:00Z","message":{"role":"assistant","model":"m","usage":{"input":70,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":75}}}"#
+        ])
+        let newer = pi_t_lines([
+            r#"{"type":"session","id":"shared","timestamp":"2026-01-02T09:00:00Z"}"#,
+            r#"{"type":"message","id":"e1","parentId":null,"timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","model":"m","usage":{"input":50,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":55}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T11:00:00Z","message":{"role":"assistant","model":"m","usage":{"input":70,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":75}}}"#
+        ])
+        std.sys.write_text("/store/p/2026-01-02T09-00-00-000Z_shared.jsonl", older)?
+        std.sys.write_text("/store/p/2026-01-02T12-00-00-000Z_shared.jsonl", newer)?
+        let sessions = load_pi_stores(["/store"], pi_t_cmd(.Calculate))?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+        assert sessions[0].entries[0].tokens.input == 50
+        assert sessions[0].entries[1].tokens.input == 70
+    }
+}

@@ -1,0 +1,501 @@
+namespace ccusage
+
+priv fn detail_want_json(cmd: Invocation) -> bool {
+    cmd.opt.json || cmd.jq.is_some()
+}
+
+priv fn detail_log_enabled() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("LOG_LEVEL") is .Some(raw) {
+        let level = try { std.num.parse_u64(raw)? } catch {
+            std.Malformed { .. } => 1u64
+            std.Overflow { .. } => 1u64
+        }
+        return level != 0
+    }
+    true
+}
+
+priv fn detail_local_date(zone: Zone, ms: i64) -> str {
+    let text = zone.format(ms)
+    if text.len() >= 10 { return text[0..10].clone() }
+    text
+}
+
+priv fn detail_index_order(entries: [Usage], descending: bool) -> Vec<u64> {
+    let keyed: Vec<(i64, u64)> = []
+    for i in 0..entries.len() { keyed.push((entries[i].when_ms, i)) }
+    keyed.sort_by { a, b =>
+        if descending {
+            if a.0 > b.0 { .Less }
+            else if a.0 < b.0 { .Greater }
+            else { std.Ord.cmp(a.1, b.1) }
+        } else {
+            if a.0 < b.0 { .Less }
+            else if a.0 > b.0 { .Greater }
+            else { std.Ord.cmp(a.1, b.1) }
+        }
+    }
+    let out: Vec<u64> = []
+    for item in keyed { out.push(item.1) }
+    out
+}
+
+priv fn detail_model_names(models: [Breakdown]) -> Vec<str> {
+    let names: Vec<str> = []
+    for model in models { names.push(model.name.clone()) }
+    names
+}
+
+priv fn detail_breakdowns_by_cost(group: Group, codex: bool) -> Vec<Breakdown> {
+    let order: Vec<u64> = []
+    for i in 0..group.models.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let ca = group.models[a].cost
+        let cb = group.models[b].cost
+        if ca > cb { .Less }
+        else if ca < cb { .Greater }
+        else if codex { std.text.cmp(group.models[a].name, group.models[b].name) }
+        else { std.Ord.cmp(a, b) }
+    }
+    let out: Vec<Breakdown> = []
+    for i in order { out.push(group.models[i].clone()) }
+    out
+}
+
+priv struct DetailPriceNotices {
+    missing: Vec<str> = []
+    estimated: Vec<str> = []
+}
+
+priv fn detail_price_notices(group: Group) -> DetailPriceNotices {
+    let result = DetailPriceNotices {}
+    for model in group.models {
+        if model.missing && !result.missing.contains(model.name) {
+            result.missing.push(model.name.clone())
+        }
+        if model.estimated && !result.estimated.contains(model.name) {
+            result.estimated.push(model.name.clone())
+        }
+    }
+    result.missing.sort_by { a, b => std.text.cmp(a, b) }
+    result.estimated.sort_by { a, b => std.text.cmp(a, b) }
+    result
+}
+
+priv fn detail_print_warnings(group: Group, offline: bool, estimated_first: bool)
+    needs { std.sys.Stdio } {
+    let notes = detail_price_notices(group)
+    if estimated_first {
+        detail_print_estimated(notes.estimated.view_of())
+        detail_print_missing(notes.missing.view_of(), offline)
+    } else {
+        detail_print_missing(notes.missing.view_of(), offline)
+        detail_print_estimated(notes.estimated.view_of())
+    }
+}
+
+priv fn detail_print_estimated(models: [str]) needs { std.sys.Stdio } {
+    for model in models {
+        std.sys.Stdio.eprintln("INFO  Estimated pricing for $model: no listed rate covers this usage as logged; cost uses the closest listing.")
+    }
+}
+
+priv fn detail_print_missing(models: [str], offline: bool) needs { std.sys.Stdio } {
+    for model in models {
+        if offline {
+            std.sys.Stdio.eprintln("WARN  Missing embedded pricing for $model; cost excludes this model. Run without --offline or update ccusage after pricing is added.")
+        } else {
+            std.sys.Stdio.eprintln("WARN  Missing pricing for $model; cost excludes this model. Update pricing or run again after LiteLLM or models.dev lists the model.")
+        }
+    }
+}
+
+priv fn detail_claude_entry_model(e: Usage) -> str {
+    if !e.logged_model.is_empty() { return e.logged_model.clone() }
+    if e.model.is_empty() {
+        if e.tokens.total() == 0 { return "<synthetic>" }
+        return "unknown"
+    }
+    if e.model.ends_with("-fast") && e.model.len() > 5 {
+        return e.model[0..e.model.len() - 5].clone()
+    }
+    e.model.clone()
+}
+
+priv fn detail_claude_entries(sessions: [Session], cmd: Invocation) -> Vec<Usage> {
+    let entries: Vec<Usage> = []
+    for session in sessions {
+        if session.agent != .Claude { continue }
+        for entry in session.entries {
+            if session.id != cmd.id && (entry.native_session.is_empty() || entry.native_session != cmd.id) { continue }
+            if entry.when_ms < cmd.opt.since || entry.when_ms >= cmd.opt.until { continue }
+            entries.push(entry.clone())
+        }
+    }
+    entries
+}
+
+priv fn detail_claude_group(entries: [Usage], cmd: Invocation) -> Group needs { Prices } {
+    let opt = Options { report: .Session, agent: .Claude, ..cmd.opt }
+    let group = Group { label: cmd.id.clone(), agent: .Claude }
+    let ordered = detail_index_order(entries, false)
+    for i in ordered { group.add(.Claude, entries[i], opt) }
+    group
+}
+
+priv fn detail_claude_json(entries: [Usage], mut group: Group, cmd: Invocation) -> str {
+    let opt = Options { report: .Session, agent: .Claude, ..cmd.opt }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("sessionId", cmd.id)
+    w.field_f64("totalCost", group.cost)
+    w.field_u64("totalTokens", group.tokens.total())
+    write_models(mut w, mut group, opt)
+    w.key("entries")
+    w.begin_array()
+    let order = if cmd.opt.order == .Desc {
+        detail_index_order(entries, true)
+    } else {
+        detail_index_order(entries, false)
+    }
+    for i in order {
+        let entry = entries[i]
+        w.begin_object()
+        w.field_str("timestamp", if entry.timestamp_text.is_empty() { iso(entry.when_ms) } else { entry.timestamp_text.clone() })
+        w.field_u64("inputTokens", entry.tokens.input)
+        w.field_u64("outputTokens", entry.tokens.output)
+        w.field_u64("cacheCreationTokens", entry.tokens.write)
+        w.field_u64("cacheReadTokens", entry.tokens.read)
+        w.field_str("model", detail_claude_entry_model(entry))
+        w.field_f64("costUSD", entry.recorded ?? 0.0)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn detail_claude_breakdown_row(model: Breakdown, compact: bool, no_cost: bool, colour: bool) -> Vec<str> {
+    let values: Vec<str> = []
+    values.push(terminal_colour(colour, format_breakdown_model_label(model.name), .Grey))
+    values.push("")
+    values.push(terminal_colour(colour, format_number(model.tokens.input), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.output), .Grey))
+    if !compact {
+        values.push(terminal_colour(colour, format_number(model.tokens.write), .Grey))
+    }
+    if compact {
+        values.push(terminal_colour(colour, format_currency(model.cost), .Grey))
+    } else {
+        values.push(terminal_colour(colour, format_number(model.tokens.read), .Grey))
+        values.push(terminal_colour(colour, format_number(model.tokens.total()), .Grey))
+        values.push(terminal_colour(colour, format_currency(model.cost), .Grey))
+    }
+    if no_cost { let _ = values.pop() ?? "" }
+    values.push("")
+    values
+}
+
+priv fn detail_claude_table(group: Group, cmd: Invocation, zone: Zone, columns: u64, colour: bool, compact: bool) -> SimpleTable {
+    let no_cost = cmd.opt.no_cost
+    let headers: Vec<str> = []
+    let kinds: Vec<ColumnKind> = []
+    headers.push("Session")
+    headers.push("Models")
+    headers.push("Input")
+    headers.push("Output")
+    kinds.push(.Primary)
+    kinds.push(.Models)
+    kinds.push(.Numeric)
+    kinds.push(.Numeric)
+    if compact {
+        headers.push("Cost (USD)")
+        kinds.push(.Numeric)
+    } else {
+        headers.push("Cache Create")
+        headers.push("Cache Read")
+        headers.push("Total Tokens")
+        headers.push("Cost (USD)")
+        kinds.push(.Numeric)
+        kinds.push(.Numeric)
+        kinds.push(.Numeric)
+        kinds.push(.Numeric)
+    }
+    if no_cost {
+        let _ = headers.pop() ?? ""
+        let _ = kinds.pop() ?? .Text
+    }
+    headers.push("Last Activity")
+    kinds.push(.Text)
+    let table = report_table_new(headers, kinds, colour, columns, true)
+    let names = detail_model_names(group.models)
+    let models = format_models_multiline(names.view_of())
+    let last = detail_local_date(zone, group.last)
+    let values: Vec<str> = []
+    values.push(cmd.id.clone())
+    values.push(models)
+    values.push(format_number(group.tokens.input))
+    values.push(format_number(group.tokens.output))
+    if compact {
+        values.push(format_currency(group.cost))
+    } else {
+        values.push(format_number(group.tokens.write))
+        values.push(format_number(group.tokens.read))
+        values.push(format_number(group.tokens.total()))
+        values.push(format_currency(group.cost))
+    }
+    if no_cost { let _ = values.pop() ?? "" }
+    values.push(last.clone())
+    table_push(mut table, values)
+    if cmd.opt.breakdown {
+        for model in detail_breakdowns_by_cost(group, false) {
+            table_push(mut table, detail_claude_breakdown_row(model, compact, no_cost, colour))
+        }
+    }
+    let total_values: Vec<str> = []
+    total_values.push(terminal_colour(colour, "Total", .Yellow))
+    total_values.push("")
+    total_values.push(terminal_colour(colour, format_number(group.tokens.input), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(group.tokens.output), .Yellow))
+    if compact {
+        total_values.push(terminal_colour(colour, format_currency(group.cost), .Yellow))
+    } else {
+        total_values.push(terminal_colour(colour, format_number(group.tokens.write), .Yellow))
+        total_values.push(terminal_colour(colour, format_number(group.tokens.read), .Yellow))
+        total_values.push(terminal_colour(colour, format_number(group.tokens.total()), .Yellow))
+        total_values.push(terminal_colour(colour, format_currency(group.cost), .Yellow))
+    }
+    if no_cost { let _ = total_values.pop() ?? "" }
+    total_values.push("")
+    table_separator(mut table)
+    table_push(mut table, total_values)
+    table
+}
+
+priv fn detail_claude_session(sessions: [Session], cmd: Invocation, zone: Zone, columns: u64, colour: bool) -> str
+    needs { Prices, std.sys.Env, std.sys.Stdio } {
+    let entries = detail_claude_entries(sessions, cmd)
+    if entries.is_empty() {
+        if detail_want_json(cmd) { return "null" }
+        std.sys.Stdio.eprintln("No session found with ID: ${cmd.id}")
+        return ""
+    }
+    let group = detail_claude_group(entries.view_of(), cmd)
+    if detail_want_json(cmd) {
+        return detail_claude_json(entries.view_of(), mut group, cmd)
+    }
+    let compact = cmd.opt.compact || (std.sys.Stdio.is_tty(1) && columns < 100)
+    let table = detail_claude_table(group, cmd, zone, columns, colour, compact)
+    let out = ""
+    if detail_log_enabled() {
+        out.push(box_title_text("Claude Code Session Usage - ${cmd.id}", colour))
+    }
+    out.push(table_render_text(table))
+    detail_print_warnings(group, cmd.opt.offline, true)
+    if compact {
+        std.sys.Stdio.eprintln("\nRunning in Compact Mode")
+        std.sys.Stdio.eprintln("Expand terminal width to see cache metrics and total tokens")
+    }
+    out
+}
+
+priv fn detail_codex_normalize(value: str) -> str {
+    let first = value.strip_prefix("codex://threads/") ?? value.clone()
+    let second = first.strip_suffix(".zst") ?? first.clone()
+    second.strip_suffix(".jsonl") ?? second.clone()
+}
+
+priv fn detail_codex_uuid(value: str) -> bool {
+    if value.len() != 36 { return false }
+    let i: u64 = 0
+    while i < 36 {
+        let b = value.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+        } else if !((b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn detail_codex_matches(candidate_raw: str, requested: str) -> bool {
+    let candidate = candidate_raw.strip_suffix(".jsonl") ?? candidate_raw.clone()
+    if candidate == requested { return true }
+    let slash = candidate.rfind("/") ?? candidate.len()
+    let base = if slash == candidate.len() { candidate.clone() } else { candidate[slash + 1..].clone() }
+    if base == requested { return true }
+    if detail_codex_uuid(requested) && candidate.ends_with(requested) {
+        let prefix = candidate.len() - requested.len()
+        if prefix > 0 && candidate.byte(prefix - 1) == 45 { return true }
+    }
+    false
+}
+
+priv struct DetailCodexMatch {
+    label: str = ""
+    entries: Vec<Usage> = []
+}
+
+priv fn detail_codex_resolve(sessions: [Session], cmd: Invocation) -> Vec<DetailCodexMatch> fails { CliError } {
+    let requested = detail_codex_normalize(cmd.id)
+    let matches: Vec<DetailCodexMatch> = []
+    for session in sessions {
+        if session.agent != .Codex { continue }
+        if !detail_codex_matches(session.id, requested) { continue }
+        let index: Option<u64> = .None
+        for i in 0..matches.len() {
+            if matches[i].label == session.id { index = .Some(i); break }
+        }
+        let filtered: Vec<Usage> = []
+        for entry in session.entries {
+            if entry.when_ms < cmd.opt.since || entry.when_ms >= cmd.opt.until { continue }
+            filtered.push(entry.clone())
+        }
+        if filtered.is_empty() { continue }
+        if index is .Some(at) {
+            for entry in filtered { matches[at].entries.push(entry.clone()) }
+        } else {
+            matches.push(DetailCodexMatch { label: session.id.clone(), entries: filtered })
+        }
+    }
+    if matches.is_empty() {
+        fail CliError { message: "No Codex session found with ID: ${cmd.id}" }
+    }
+    if matches.len() > 1 {
+        fail CliError { message: "Codex session ID '${cmd.id}' is ambiguous and matches ${matches.len()} sessions." }
+    }
+    matches
+}
+
+priv fn detail_codex_split(label: str) -> (str, str) {
+    let slash = label.rfind("/") ?? label.len()
+    if slash == label.len() { return ("", label.clone()) }
+    (label[0..slash].clone(), label[slash + 1..].clone())
+}
+
+priv fn detail_write_json_number(mut w: std.json.Writer, key: str, value: f64) {
+    if std.f64.is_finite(value) && std.f64.fract(value) == 0.0
+        && value >= 0.0 && value < std.i64.MAX.to_f64() {
+        w.field_i64(key, value.to_i64())
+    } else { w.field_f64(key, value) }
+}
+
+priv fn detail_codex_json(mut group: Group, cmd: Invocation) -> str {
+    let opt = Options { report: .Session, agent: .Codex, ..cmd.opt }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    write_label(mut w, mut group, opt)
+    write_counts(mut w, group.tokens, true, true)
+    detail_write_json_number(mut w, "totalCost", group.cost)
+    write_models(mut w, mut group, opt)
+    w.end_object()
+    w.finish()
+}
+
+priv fn detail_codex_breakdown_row(model: Breakdown, no_cost: bool, colour: bool) -> Vec<str> {
+    let values: Vec<str> = []
+    values.push(terminal_colour(colour, format_breakdown_model_label(model.name), .Grey))
+    values.push("")
+    values.push(terminal_colour(colour, format_number(model.tokens.input), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.output), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.reasoning), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.write), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.read), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.total()), .Grey))
+    values.push(terminal_colour(colour, format_currency(model.cost), .Grey))
+    if no_cost { let _ = values.pop() ?? "" }
+    values
+}
+
+priv fn detail_codex_table(group: Group, cmd: Invocation, columns: u64, colour: bool) -> SimpleTable {
+    let no_cost = cmd.opt.no_cost
+    let headers: Vec<str> = []
+    let kinds: Vec<ColumnKind> = []
+    headers.push("Session")
+    headers.push("Models")
+    headers.push("Input")
+    headers.push("Output")
+    headers.push("Reasoning")
+    headers.push("Cache Create")
+    headers.push("Cache Read")
+    headers.push("Total Tokens")
+    headers.push("Cost (USD)")
+    kinds.push(.Primary)
+    kinds.push(.Models)
+    kinds.push(.Numeric)
+    kinds.push(.Numeric)
+    kinds.push(.Numeric)
+    kinds.push(.Numeric)
+    kinds.push(.Numeric)
+    kinds.push(.Numeric)
+    kinds.push(.Numeric)
+    if no_cost {
+        let _ = headers.pop() ?? ""
+        let _ = kinds.pop() ?? .Text
+    }
+    let table = report_table_new(headers, kinds, colour, columns, true)
+    let names = detail_model_names(group.models)
+    let models = format_models_multiline(names.view_of())
+    let values: Vec<str> = []
+    values.push(sanitize_terminal_text(group.label))
+    values.push(models)
+    values.push(format_number(group.tokens.input))
+    values.push(format_number(group.tokens.output))
+    values.push(format_number(group.tokens.reasoning))
+    values.push(format_number(group.tokens.write))
+    values.push(format_number(group.tokens.read))
+    values.push(format_number(group.tokens.total()))
+    values.push(format_currency(group.cost))
+    if no_cost { let _ = values.pop() ?? "" }
+    table_push(mut table, values)
+    if cmd.opt.breakdown {
+        for model in detail_breakdowns_by_cost(group, true) {
+            table_push(mut table, detail_codex_breakdown_row(model, no_cost, colour))
+        }
+    }
+    let total_values: Vec<str> = []
+    total_values.push(terminal_colour(colour, "Total", .Yellow))
+    total_values.push("")
+    total_values.push(terminal_colour(colour, format_number(group.tokens.input), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(group.tokens.output), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(group.tokens.reasoning), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(group.tokens.write), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(group.tokens.read), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(group.tokens.total()), .Yellow))
+    total_values.push(terminal_colour(colour, format_currency(group.cost), .Yellow))
+    if no_cost { let _ = total_values.pop() ?? "" }
+    table_separator(mut table)
+    table_push(mut table, total_values)
+    table
+}
+
+priv fn detail_codex_session(sessions: [Session], cmd: Invocation, columns: u64, colour: bool) -> str
+    needs { Prices, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    let matches = detail_codex_resolve(sessions, cmd)?
+    let matched = matches[0]
+    let opt = Options { report: .Session, agent: .Codex, ..cmd.opt }
+    let group = Group { label: matched.label.clone(), agent: .Codex }
+    for entry in matched.entries { group.add(.Codex, entry, opt) }
+    finish_codex(mut group)
+    if detail_want_json(cmd) {
+        return detail_codex_json(mut group, cmd)
+    }
+    let table = detail_codex_table(group, cmd, columns, colour)
+    let out = ""
+    if detail_log_enabled() {
+        out.push(box_title_text("Codex Token Usage Report - Session", colour))
+    }
+    out.push(table_render_text(table))
+    detail_print_warnings(group, cmd.opt.offline, false)
+    out
+}
+
+priv fn session_detail(sessions: [Session], cmd: Invocation, zone: Zone, columns: u64, colour: bool) -> str
+    needs { Prices, std.sys.Env, std.sys.Stdio } fails { CliError } {
+    if cmd.opt.agent == .Codex {
+        return detail_codex_session(sessions, cmd, columns, colour)?
+    }
+    detail_claude_session(sessions, cmd, zone, columns, colour)
+}

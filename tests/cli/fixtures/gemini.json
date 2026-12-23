@@ -1,0 +1,122 @@
+{
+  "env": {
+    "GEMINI_DATA_DIR": "[ROOT]/gemini"
+  },
+  "dirs": [],
+  "files": {
+    "gemini/settings-backup/shadow.json": {
+      "text": "{\"sessionId\":\"shadow-outside-chats\",\"messages\":[{\"id\":\"s-1\",\"type\":\"gemini\",\"timestamp\":\"2025-12-30T12:00:00.000Z\",\"model\":\"gemini-2.5-flash\",\"tokens\":{\"input\":21,\"output\":4}}]}"
+    },
+    "gemini/tmp/proj-alpha/chats/session-2025-12-30T09-00-aaaa1111.json": {
+      "lines": [
+        "{",
+        "  \"sessionId\": \"aaaa1111-session-json\",",
+        "  \"projectHash\": \"proj-alpha\",",
+        "  \"startTime\": \"2025-12-30T09:00:00.000Z\",",
+        "  \"lastUpdated\": \"2025-12-31T16:00:00.000Z\",",
+        "  \"messages\": [",
+        "    {\"id\":\"a-u1\",\"type\":\"user\",\"timestamp\":\"2025-12-30T09:00:00.000Z\",\"content\":\"hi\",\"tokens\":{\"input\":9999,\"output\":9999,\"total\":19998}},",
+        "    {\"id\":\"a-m1\",\"type\":\"gemini\",\"timestamp\":\"2025-12-30T09:00:05.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":1000,\"output\":200,\"cached\":400,\"thoughts\":50,\"tool\":10,\"total\":1260}},",
+        "    {\"id\":\"a-m2\",\"type\":\"gemini\",\"timestamp\":\"2025-12-30T09:10:00Z\",\"model\":\"gemini-2.5-flash\",\"tokens\":{\"input\":800,\"output\":100,\"cached\":300,\"thoughts\":0,\"tool\":0,\"total\":1200}},",
+        "    {\"id\":\"a-m2\",\"type\":\"gemini\",\"timestamp\":\"2025-12-30T09:10:00Z\",\"model\":\"gemini-2.5-flash\",\"tokens\":{\"input\":800,\"output\":100,\"cached\":300,\"thoughts\":0,\"tool\":0,\"total\":1200}},",
+        "    {\"id\":\"a-m3\",\"type\":\"gemini\",\"timestamp\":\"2025-12-31T15:30:00.000Z\",\"model\":\"gemini-3-flash-preview\",\"tokens\":{\"prompt\":500,\"candidates\":120,\"cached_tokens\":80,\"reasoning\":30,\"tool_tokens\":5}},",
+        "    {\"id\":\"a-m4\",\"type\":\"gemini\",\"created_at\":\"2025-12-31T16:00:00+00:00\",\"model\":\"gemini-mystery-1\",\"tokens\":{\"total\":654}},",
+        "    {\"id\":\"a-m5\",\"type\":\"gemini\",\"timestamp\":\"yesterday\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":70,\"output\":30}},",
+        "    {\"id\":\"a-m6\",\"type\":\"gemini\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"tokens\":{\"input\":8888,\"output\":8888}},",
+        "    {\"id\":\"a-m7\",\"type\":\"gemini\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":0,\"output\":0,\"cached\":0,\"total\":0}},",
+        "    {\"id\":\"a-m8\",\"type\":\"gemini\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":\"9999\"},",
+        "    {\"id\":\"a-m9\",\"type\":\"gemini\",\"timestamp\":\"2026-01-01T00:30:00.000Z\",\"model\":\"gemini-2.5-flash\",\"tokens\":{\"input\":12.9,\"output\":-5,\"cached\":3.2,\"total\":15.7}},",
+        "    {\"id\":\"a-m10\",\"type\":\"gemini\",\"timestamp\":\"2026-01-01T10:00:00.000Z\",\"model\":\"claude-sonnet-4-20250514\",\"tokens\":{\"input\":100,\"output\":40,\"total\":200}},",
+        "    {\"id\":\"a-m11\",\"type\":\" gemini \",\"timestamp\":\"2026-01-01T10:00:00.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":7777,\"output\":7777}},",
+        "    \"garbage\",",
+        "    42",
+        "  ]",
+        "}"
+      ]
+    },
+    "gemini/tmp/proj-alpha/chats/session-bbbb2222.jsonl": {
+      "mtime": 1767355200,
+      "lines": [
+        "{\"sessionId\":\"bbbb2222-session-jsonl\",\"projectHash\":\"proj-alpha\",\"startTime\":\"2025-12-31T14:00:00.000Z\",\"kind\":\"main\"}",
+        "{\"id\":\"b-u1\",\"type\":\"user\",\"timestamp\":\"2025-12-31T14:00:00.000Z\",\"content\":\"hi\",\"tokens\":{\"input\":9999,\"output\":9999,\"total\":19998}}",
+        "{\"id\":\"b-m1\",\"type\":\"gemini\",\"timestamp\":\"2025-12-31T14:00:10.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":7777,\"output\":7777,\"total\":15554}}",
+        "{\"id\":\"b-m1\",\"type\":\"gemini\",\"timestamp\":\"2025-12-31T14:59:59.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":2000,\"output\":300,\"cached\":1500,\"thoughts\":100,\"tool\":0,\"total\":2400}}",
+        "{\"id\":\"b-m1\",\"type\":\"gemini\",\"timestamp\":\"2025-12-31T15:00:30.000Z\",\"model\":\"gemini-2.5-pro\"}",
+        "{\"id\":\"b-m1\",\"type\":\"gemini\",\"timestamp\":\"2025-12-31T15:00:40.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":0,\"output\":0,\"total\":0}}",
+        "{\"id\":\"b-m2\",\"type\":\"gemini\",\"timestamp\":\"2025-12-31T15:00:00.000Z\",\"tokens\":{\"input\":300,\"output\":60,\"total\":360}}",
+        "{\"type\":\"gemini\",\"timestamp\":\"2025-12-31T23:59:59.999Z\",\"model\":\"gemini-3-flash-preview\",\"tokens\":{\"input\":40,\"output\":10}}",
+        "{\"type\":\"gemini\",\"timestamp\":\"2025-12-31T23:59:59.999Z\",\"model\":\"gemini-3-flash-preview\",\"tokens\":{\"input\":40,\"output\":10}}",
+        "{\"$set\":{\"lastUpdated\":\"2025-12-31T23:59:59.999Z\"}}",
+        "{\"type\":\"info\",\"model\":\"gemini-mystery-1\"}",
+        "{\"id\":\"b-m3\",\"type\":\"gemini\",\"timestamp\":\"2026-01-01T09:00:00.000Z\",\"tokens\":{\"input\":250,\"output\":50,\"cached\":0,\"total\":300}}",
+        "{\"id\":\"b-bad\",\"type\":\"gemini\",\"timestamp\":\"2026-01-01T09:30:00.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":9999,\"outp",
+        "",
+        "{\"type\":\" gemini \",\"model\":\"gemini-2.5-flash\",\"tokens\":{\"input\":7777,\"output\":7777}}",
+        "{\"sessionId\":\"bbbb2222-renamed\",\"id\":\"b-m4\",\"type\":\"gemini\",\"timestamp\":\"2026-01-02T08:00:00.000Z\",\"tokens\":{\"input\":150,\"output\":25}}",
+        "{\"timestamp\":\"2026-01-02T09:00:00.000Z\",\"stats\":{\"input_tokens\":90,\"output_tokens\":20,\"cached\":30}}",
+        "{\"id\":\"b-m5\",\"type\":\"gemini\",\"tokens\":{\"input\":60,\"output\":15}}",
+        "{\"id\":\"b-m6\",\"type\":\"gemini\",\"timestamp\":\"2026-01-02T13:00:00.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":9999,\"output\":99"
+      ]
+    },
+    "gemini/tmp/proj-beta/chats/cccc3333.jsonl": {
+      "lines": [
+        "{\"id\":\"b-m1\",\"type\":\"gemini\",\"timestamp\":\"2026-01-01T12:00:00.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":450000,\"output\":1000,\"cached\":150000,\"total\":451000}}",
+        "{\"session_id\":\"cccc3333-snake\"}",
+        "{\"id\":\"c-2\",\"type\":\"gemini\",\"timestamp\":\"2026-01-02T23:30:00.000Z\",\"model\":\"claude-sonnet-4-20250514\",\"tokens\":{\"input\":500,\"output\":80,\"cached\":2000,\"total\":2580}}",
+        ""
+      ]
+    },
+    "gemini/tmp/proj-beta/chats/empty.json": {
+      "text": ""
+    },
+    "gemini/tmp/proj-beta/chats/empty.jsonl": {
+      "text": ""
+    },
+    "gemini/tmp/proj-beta/chats/fallback-gggg7777.json": {
+      "text": "{\"timestamp\":\"2025-12-30T20:00:00.000Z\",\"stats\":{\"models\":{\"gemini-2.5-pro\":{\"tokens\":{}}},\"input\":33,\"output\":11}}"
+    },
+    "gemini/tmp/proj-beta/chats/headless-eeee5555.json": {
+      "lines": [
+        "{",
+        "  \"session_id\": \"eeee5555-headless\",",
+        "  \"timestamp\": \"2025-12-31T18:00:00.000Z\",",
+        "  \"response\": \"ok\",",
+        "  \"result\": {\"stats\": {\"input\": 9999, \"output\": 9999}},",
+        "  \"stats\": {",
+        "    \"models\": {",
+        "      \"gemini-2.5-pro\": {\"api\": {\"totalRequests\": 2}, \"tokens\": {\"prompt\":1200,\"candidates\":150,\"cached\":200,\"thoughts\":40,\"tool\":8,\"total\":1398}},",
+        "      \"gemini-mystery-1\": {\"tokens\": {\"input\":100,\"output\":20,\"cached\":500}},",
+        "      \"gemini-empty\": {\"tokens\": {\"input\":0}},",
+        "      \"gemini-no-tokens\": {\"api\": {\"totalRequests\": 1}}",
+        "    },",
+        "    \"tools\": {\"totalCalls\": 3},",
+        "    \"input\": 9999",
+        "  }",
+        "}"
+      ]
+    },
+    "gemini/tmp/proj-beta/chats/metadata.json": {
+      "text": "{\"version\":1,\"kind\":\"metadata\",\"tokens\":{\"input\":6666,\"output\":6666}}"
+    },
+    "gemini/tmp/proj-beta/chats/notes.txt": {
+      "text": "{\"type\":\"gemini\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":4444,\"output\":4444}}"
+    },
+    "gemini/tmp/proj-beta/chats/result-ffff6666.json": {
+      "mtime": 1767279600,
+      "text": "{\"model\":\"gemini-3-flash-preview\",\"result\":{\"stats\":{\"input_tokens\":300,\"output_tokens\":45,\"cached_tokens\":100,\"reasoning_tokens\":5,\"total_tokens\":350}}}"
+    },
+    "gemini/tmp/proj-beta/chats/session-dddd4444.json": {
+      "text": "{\"type\":\"gemini\",\"id\":\"d-1\",\"session_id\":\"dddd4444-snake\",\"sessionId\":\"dddd4444-camel\",\"startTime\":\"2025-12-30T00:00:00.000Z\",\"created_at\":\"2026-01-02T10:00:00Z\",\"model\":\"gemini-2.5-flash\",\"tokens\":{\"input\":400,\"output\":90,\"thoughts\":10}}"
+    },
+    "gemini/tmp/proj-beta/chats/session-hhhh8888.json": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"gemini\",\"id\":\"h-1\",\"startTime\":\"2025-12-30T00:00:00.000Z\",\"model\":\"claude-sonnet-4-20250514\",\"tokens\":{\"input\":100,\"output\":50}}"
+    },
+    "gemini/tmp/proj-beta/chats/truncated.json": {
+      "text": "{\"sessionId\":\"truncated\",\"messages\":[{\"id\":\"t-1\",\"type\":\"gemini\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":9999,\"outp"
+    },
+    "gemini/tmp/proj-beta/logs.json": {
+      "text": "[{\"sessionId\":\"cccc3333\",\"messageId\":0,\"type\":\"user\",\"message\":\"hi\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"tokens\":{\"input\":5555,\"output\":5555}}]"
+    }
+  }
+}

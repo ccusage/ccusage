@@ -1,15 +1,25 @@
 namespace ccusage
 
+pub struct TierUsage { tier: str, tokens: Tokens = Tokens {} }
+
 pub struct Breakdown {
     name: str
     source: Agent
+    price_key: str = ""
+    logged_model: str = ""
+    provider: str = ""
+    provider_present: bool = false
+    price_source: Agent = .All
     rate: Option<Rate> = .None
     tokens: Tokens = Tokens {}
+    tiers: Vec<TierUsage> = []
+    bill: CodexBill = CodexBill {}
     cost: f64 = 0.0
     stored: Option<f64> = .None
     has_hour: bool = false
     fallback: bool = false
     missing: bool = false
+    estimated: bool = false
     first_seen: i64 = std.i64.MAX
     seen_order: u64 = 0
 }
@@ -17,15 +27,49 @@ pub struct Breakdown {
 pub struct Group {
     label: str
     project: str = ""
+    title: str = ""
+    directory: str = ""
+    day: i64 = 0
     agent: Agent = .All
     agents: Vec<str> = []
     first: i64 = std.i64.MAX
-    last: i64 = 0
+    last: i64 = std.i64.MIN
+    last_text: str = ""
     tokens: Tokens = Tokens {}
     cost: f64 = 0.0
     credits: f64 = 0.0
+    has_credits: bool = false
     models: Vec<Breakdown> = []
+    sources: Vec<Group> = []
+    combined: bool = false
     count: u64 = 0
+}
+
+priv fn Breakdown.add_tier(mut b: Breakdown, tier: str, tokens: Tokens) {
+    for bucket in mut b.tiers {
+        if bucket.tier == tier { bucket.tokens.add(tokens); return }
+    }
+    b.tiers.push(TierUsage { tier: tier.clone(), tokens })
+}
+
+priv fn lookup_usage(agent: Agent, e: Usage, key: str) -> Option<Rate> needs { Prices } {
+    if agent == .Zcode { return zcode_quote(e) }
+    if agent == .Antigravity { return antigravity_quote(e) }
+    let rate = Prices.for_provider(key, e.provider)
+    if rate.is_none() && key != e.model { rate = Prices.for_provider(e.model, e.provider) }
+    rate
+}
+
+priv fn usage_price(e: Usage, mode: Mode, rate: Option<Rate>) -> f64 {
+    let .Some(r) = rate else { return cost_of(e, mode, .None) }
+    if e.service_tier.is_empty() { return cost_of(e, mode, rate) }
+    let scale = match e.service_tier {
+        "fast" => r.fast
+        "ultrafast" => r.ultra
+        "flex" => r.flex
+        _ => 1.0
+    }
+    cost_of(e, mode, .Some(Rate { scale, accelerated: e.service_tier == "fast", ..r }))
 }
 
 pub fn Group.add(mut g: Group, agent: Agent, e: Usage, opt: Options) needs { Prices } {
@@ -33,35 +77,61 @@ pub fn Group.add(mut g: Group, agent: Agent, e: Usage, opt: Options) needs { Pri
     let source = agent.name()
     if !g.agents.contains(source) { g.agents.push(source) }
     g.tokens.add(e.tokens)
-    g.count += 1
+    g.count = g.count.saturating_add(e.message_count)
     g.credits += e.credits
+    if e.has_credits || e.credits != 0.0 { g.has_credits = true }
     g.first = std.num.min(g.first, e.when_ms)
     g.last = std.num.max(g.last, e.when_ms)
+    if agent == .Codex && opt.report == .Session && std.text.cmp(e.timestamp_text, g.last_text) == .Greater {
+        g.last_text = e.timestamp_text.clone()
+    }
     if e.model.is_empty() { g.cost += cost_of(e, mode, .None); return }
     let i: u64 = 0
     while i < g.models.len() && g.models[i].name != e.model { i += 1 }
     if i == g.models.len() {
-        g.models.push(Breakdown { name: e.model.clone(), source: agent, rate: Prices.lookup(e.model) })
+        g.models.push(Breakdown { name: e.model.clone(), source: agent })
     }
-    let cost = cost_of(e, mode, g.models[i].rate)
+    let calculate = mode == .Calculate || (mode == .Auto && e.recorded.is_none())
+    if calculate {
+        let key = if e.pricing_model.is_empty() { e.model } else { e.pricing_model }
+        if g.models[i].price_key != key || g.models[i].price_source != agent || g.models[i].logged_model != e.logged_model ||
+            g.models[i].provider != e.provider || g.models[i].provider_present != e.provider_present {
+            g.models[i].rate = lookup_usage(agent, e, key)
+            g.models[i].price_source = agent
+            g.models[i].provider_present = e.provider_present
+            g.models[i].price_key = key.clone()
+            g.models[i].logged_model = e.logged_model.clone()
+            g.models[i].provider = e.provider.clone()
+        }
+    }
+    let cost = if agent == .Codex {
+        if g.models[i].rate is .Some(rate) { bill_codex(mut g.models[i].bill, e, rate, opt.speed) }
+        0.0
+    } else if agent == .Zcode { zcode_cost(e, mode, g.models[i].rate) }
+        else { usage_price(e, mode, g.models[i].rate) }
     g.cost += cost
     let seen = match agent {
-        .Grok | .Amp | .Opencode => e.when_ms
-        _ => e.when_ms / 86400000 * 86400000
+        .Claude => e.when_ms / 86400000 * 86400000
+        .Droid => g.day * 86400000
+        _ => e.when_ms
     }
     if opt.agent == .Claude && opt.order == .Desc { seen = -seen }
-    if seen < g.models[i].first_seen {
+    let rank = if e.ordinal > 0 { e.ordinal } else { g.count }
+    if seen < g.models[i].first_seen || (seen == g.models[i].first_seen && rank < g.models[i].seen_order) {
         g.models[i].first_seen = seen
-        g.models[i].seen_order = g.count
+        g.models[i].seen_order = rank
     }
     g.models[i].tokens.add(e.tokens)
     g.models[i].cost += cost
+    if agent == .Codex && !e.service_tier.is_empty() { g.models[i].add_tier(e.service_tier, e.tokens) }
     if e.hour_detail { g.models[i].has_hour = true }
     if e.fallback { g.models[i].fallback = true }
     if mode == .Auto && e.recorded.is_some() {
         g.models[i].stored = .Some((g.models[i].stored ?? 0.0) + (e.recorded ?? 0.0))
-    } else if mode != .Display && g.models[i].rate.is_none() {
-        g.models[i].missing = true
+    } else if calculate && e.tokens.chargeable() {
+        if g.models[i].rate is .Some(rate) {
+            if rate.estimated { g.models[i].estimated = true }
+        } else { g.models[i].missing = true }
     }
 }
 
@@ -71,38 +141,222 @@ priv fn by_cost(a: f64, b: f64) -> Ordering {
     .Equal
 }
 
-priv fn aggregate(sessions: [Session], opt: Options) -> Vec<Group> needs { Prices } {
-    let groups: Vec<Group> = []
-    let keys: Map<(Agent, str, str), u64> = Map.new()
-    for s in sessions {
-        let previous_day: i64 = -1
-        let index: u64 = 0
-        for e in s.entries {
-            if e.when_ms < opt.since || e.when_ms >= opt.until { continue }
-            let day = if opt.report == .Session { 0 } else { e.when_ms / 86400000 }
-            if day != previous_day {
-                let label = if opt.report == .Session { s.id.clone() } else { period(e.when_ms, opt) }
-                let agent = if opt.report == .Session { s.agent } else { opt.agent }
-                let project = if opt.report == .Session { s.project.clone() } else { "" }
-                let key = (agent, project.clone(), label.clone())
-                index = keys.ensure(key, groups.len())
-                if index == groups.len() { groups.push(Group { label, project, agent }) }
-                previous_day = day
-            }
-            groups[index].add(s.agent, e, opt)
-        }
-    }
+pub fn Group.source_name(g: Group) -> str {
+    if g.agent == .Pi && !g.title.is_empty() { g.title.clone() } else { g.agent.name() }
+}
+
+priv fn order_groups(mut groups: Vec<Group>, opt: Options) {
     if opt.report == .Session {
         groups.sort_by { a, b =>
-            if a.cost == b.cost { std.text.cmp(a.label, b.label) }
-            else if opt.order == .Asc { by_cost(b.cost, a.cost) } else { by_cost(a.cost, b.cost) }
+            if a.cost == b.cost {
+                if a.label == b.label { std.text.cmp(a.source_name(), b.source_name()) }
+                else { std.text.cmp(a.label, b.label) }
+            } else if opt.order == .Asc { by_cost(b.cost, a.cost) }
+            else { by_cost(a.cost, b.cost) }
         }
     } else if opt.order == .Desc {
         groups.sort_by { a, b => std.text.cmp(b.label, a.label) }
     } else {
         groups.sort_by { a, b => std.text.cmp(a.label, b.label) }
     }
+}
+
+priv fn f64_ascending(a: f64, b: f64) -> Ordering {
+    if a < b { .Less }
+    else if a > b { .Greater }
+    else { .Equal }
+}
+
+priv fn sum_costs(costs: [f64]) -> f64 {
+    let ordered: Vec<f64> = []
+    for cost in costs { ordered.push(cost) }
+    ordered.sort_by { a, b => f64_ascending(a, b) }
+    let total = 0.0
+    for cost in ordered { total += cost }
+    total
+}
+
+priv fn merge_group(mut g: Group, row: Group) {
+    g.combined = true
+    g.tokens.add(row.tokens)
+    g.cost += row.cost
+    g.credits += row.credits
+    g.has_credits = g.has_credits || row.has_credits
+    g.count = g.count.saturating_add(row.count)
+    g.first = std.num.min(g.first, row.first)
+    g.last = std.num.max(g.last, row.last)
+    for agent in row.agents {
+        if !g.agents.contains(agent) { g.agents.push(agent.clone()) }
+    }
+    merge_models(mut g, row)
+}
+
+priv fn merge_models(mut g: Group, row: Group) {
+    for m in row.models {
+        let i: u64 = 0
+        while i < g.models.len() && g.models[i].name != m.name { i += 1 }
+        if i == g.models.len() { g.models.push(m.clone()); continue }
+        if g.models[i].tiers.is_empty() && !m.tiers.is_empty() {
+            let prior = g.models[i].tokens
+            g.models[i].add_tier("unknown", prior)
+        } else if !g.models[i].tiers.is_empty() && m.tiers.is_empty() {
+            g.models[i].add_tier("unknown", m.tokens)
+        }
+        g.models[i].tokens.add(m.tokens)
+        g.models[i].cost += m.cost
+        if m.stored is .Some(cost) { g.models[i].stored = .Some((g.models[i].stored ?? 0.0) + cost) }
+        g.models[i].missing = g.models[i].missing || m.missing
+        g.models[i].estimated = g.models[i].estimated || m.estimated
+        g.models[i].has_hour = g.models[i].has_hour || m.has_hour
+        g.models[i].fallback = g.models[i].fallback || m.fallback
+        for tier in m.tiers { g.models[i].add_tier(tier.tier, tier.tokens) }
+    }
+}
+
+priv fn fold_days(days: [Group], opt: Options) -> Vec<Group> {
+    let rows: Vec<Group> = []
+    let positions: Map<(str, str), u64> = Map.new()
+    for daily in days {
+        let label = if opt.report == .Daily { daily.label.clone() } else { day_label(daily.day, opt) }
+        let key = (label.clone(), daily.project.clone())
+        let i = positions.ensure(key, rows.len())
+        if i == rows.len() {
+            rows.push(Group { label, project: daily.project.clone(), day: daily.day, agent: opt.agent })
+        }
+        merge_group(mut rows[i], daily)
+        if opt.by_agent && opt.agent == .All {
+            let j: u64 = 0
+            while j < rows[i].sources.len() && rows[i].sources[j].agent != daily.agent { j += 1 }
+            if j == rows[i].sources.len() {
+                rows[i].sources.push(Group { label: "", agent: daily.agent })
+            }
+            merge_group(mut rows[i].sources[j], daily)
+        }
+    }
+    order_groups(mut rows, opt)
+    rows
+}
+
+priv struct Observation {
+    at: i64
+    rank: u64
+    session: u64
+    entry: u64
+}
+
+priv fn by_time(agent: Agent) -> bool {
+    match agent {
+        .Claude | .Codex | .Droid => false
+        _ => true
+    }
+}
+
+priv fn aggregate_timeline(mut groups: Vec<Group>, mut keys: Map<(Agent, str, str), u64>, sessions: [Session], move events: Vec<Observation>, opt: Options, zone: Option<Zone>) needs { Prices } {
+    if events.is_empty() { return }
+    events.sort_by { a, b =>
+        if a.at == b.at { std.Ord.cmp(a.rank, b.rank) }
+        else { std.Ord.cmp(a.at, b.at) }
+    }
+    let previous_day = std.i64.MIN
+    let previous_agent = Agent.All
+    let index: u64 = 0
+    let day: i64 = 0
+    let start = std.i64.MAX
+    let end: i64 = 0
+    for event in events {
+        let s = sessions[event.session]
+        if event.at < start || event.at >= end {
+            if zone is .Some(z) {
+                day = z.day(event.at)
+                start = z.midnight(day)
+                end = z.midnight(day + 1)
+            } else {
+                day = event.at / 86400000
+                start = day * 86400000
+                end = start + 86400000
+            }
+        }
+        if previous_day != day || previous_agent != s.agent || opt.instances {
+            let label = day_label(day, Options { report: .Daily, ..opt })
+            let agent = s.agent
+            let project = if opt.instances { s.project.clone() } else { "" }
+            let key = (agent, project.clone(), label.clone())
+            index = keys.ensure(key, groups.len())
+            if index == groups.len() { groups.push(Group { label, project, agent, day }) }
+            previous_day = day
+            previous_agent = agent
+        }
+        groups[index].add(s.agent, s.entries[event.entry], opt)
+    }
+}
+
+priv fn aggregate_in(sessions: [Session], opt: Options, zone: Option<Zone>) -> Vec<Group> needs { Prices } {
+    let groups: Vec<Group> = []
+    let span = opt.agent != .Codex && opt.report != .Session && (opt.agent == .All || opt.report != .Daily)
+    let daily = if span { Options { report: .Daily, ..opt } } else { opt }
+    let keys: Map<(Agent, str, str), u64> = Map.new()
+    let timeline: Vec<Observation> = []
+    let session: u64 = 0
+    for s in sessions {
+        let chron = opt.report != .Session && by_time(s.agent)
+        let entry: u64 = 0
+        let previous_day: i64 = std.i64.MIN
+        let index: u64 = 0
+        let start = std.i64.MAX
+        let end: i64 = 0
+        let day: i64 = 0
+        for e in s.entries {
+            entry += 1
+            if s.agent == .Opencode && (if opt.report == .Session { e.period_only } else { e.aggregate }) { continue }
+            let whole_session = opt.report == .Session && s.agent == .Qwen
+            if !whole_session && (e.when_ms < opt.since || e.when_ms >= opt.until) { continue }
+            if chron {
+                let rank = if e.ordinal > 0 { e.ordinal } else { timeline.len() }
+                timeline.push(Observation { at: e.when_ms, rank, session, entry: entry - 1 })
+                continue
+            }
+            if opt.report != .Session && (e.when_ms < start || e.when_ms >= end) {
+                if zone is .Some(z) {
+                    day = z.day(e.when_ms)
+                    start = z.midnight(day)
+                    end = z.midnight(day + 1)
+                } else {
+                    day = e.when_ms / 86400000
+                    start = day * 86400000
+                    end = start + 86400000
+                }
+            }
+            if day != previous_day {
+                let label = if opt.report == .Session { s.id.clone() } else { day_label(day, daily) }
+                let agent = s.agent
+                let project = if opt.report == .Session || opt.instances { s.project.clone() } else { "" }
+                let key = (agent, project.clone(), label.clone())
+                index = keys.ensure(key, groups.len())
+                if index == groups.len() {
+                    groups.push(Group { label, project, agent, day, title: s.title.clone(), directory: s.directory.clone() })
+                }
+                previous_day = day
+            }
+            groups[index].add(s.agent, e, opt)
+        }
+        session += 1
+    }
+    aggregate_timeline(mut groups, mut keys, sessions, move timeline, opt, zone)
+    if opt.report == .Session {
+        groups.retain { g => g.agent != .Qwen || (g.last >= opt.since && g.last < opt.until) }
+    }
+    for g in mut groups { if g.agent == .Codex { finish_codex(mut g) } }
+    groups.retain { g =>
+        if g.agent == .Claude && opt.report == .Session { g.tokens.total() > 0 }
+        else { g.agent == .Claude || g.agent == .Codex || g.tokens.total() != 0 || g.cost != 0.0 }
+    }
+    order_groups(mut groups, daily)
+    if span { return fold_days(groups, opt) }
     groups
+}
+
+priv fn aggregate(sessions: [Session], opt: Options) -> Vec<Group> needs { Prices } {
+    aggregate_in(sessions, opt, .None)
 }
 
 test "combined usage is filtered before grouping and preserves recorded cost" {

@@ -1,6 +1,7 @@
 #!/usr/bin/env nix
-#! nix shell --inputs-from ../.. nixpkgs#nushell nixpkgs#valgrind nixpkgs#patchelf --command nu
+#! nix shell --inputs-from ../.. nixpkgs#nushell nixpkgs#valgrind nixpkgs#patchelf nixpkgs#python3 --command nu
 
+use ./binary-size/core.nu [normalise-symbol resolve-attribute]
 use ./profile-instructions/core.nu
 
 const report_vars = {
@@ -8,6 +9,7 @@ const report_vars = {
     NO_COLOR: '1'
     TZ: 'UTC'
     LOG_LEVEL: '0'
+    CCUSAGE_TELEMETRY_DISABLED: '1'
 }
 
 def main []: nothing -> nothing {
@@ -43,38 +45,86 @@ def "main build" [ref: string, --out: path]: nothing -> nothing {
     let repo = $env.PWD
     let source = mktemp -d | path join src
     run-checked 'worktree' git worktree add --detach $source $sha
-    with-env {CARGO_PROFILE_RELEASE_DEBUG: 'line-tables-only' CARGO_PROFILE_RELEASE_STRIP: 'none'} {
-        cd $source
-        (
-            run-checked 'build' nix develop $"git+file://($repo)?rev=($sha)" --command
-            cargo build --manifest-path rust/Cargo.toml --release --locked -p ccusage --bin ccusage
-        )
+    let flake = $source | path join flake.nix
+    let flake_source = if ($flake | path exists) {
+        open --raw $flake | str contains 'blood-nix'
+    } else {
+        false
     }
-    mkdir $out
-    let bin = $out | path join ccusage
-    cp ($source | path join rust/target/release/ccusage) $bin
-    let interpreter = ^patchelf --print-interpreter /bin/sh | str trim
-    (run-checked
-        'relink'
-        patchelf
-        --set-interpreter
-        $interpreter
-        --remove-rpath
-        $bin
-    )
-    run-checked 'smoke' $bin --version
-    {ref: $ref, sha: $sha} | to json | save --force ($out | path join build.json)
+    if $flake_source {
+        let system = ^nix eval --impure --raw --expr builtins.currentSystem
+        let flake_url = $"git+file://($repo)?rev=($sha)"
+        let available = (
+            ^nix eval --json $"($flake_url)#packages.($system)" --apply builtins.attrNames
+            | from json
+        )
+        let attribute = resolve-attribute ccusage-static-no-pgo [ccusage-static ccusage] $available
+        print --stderr $"build: ($flake_url)#($attribute) \(symbols\)"
+        let built = (
+            ^nix build --no-link --json
+            --file ($env.FILE_PWD | path join binary-size/release.nix)
+            --argstr flake $flake_url
+            --argstr system $system
+            --argstr package $attribute
+            symbols
+            | from json
+            | first
+            | get outputs.out
+        )
+        mkdir $out
+        let bin = $out | path join ccusage
+        cp ($built | path join bin/ccusage) $bin
+        run-checked 'smoke' $bin --version
+        {ref: $ref, sha: $sha, attribute: $attribute} | to json | save --force ($out | path join build.json)
+    } else {
+        with-env {CARGO_PROFILE_RELEASE_DEBUG: 'line-tables-only' CARGO_PROFILE_RELEASE_STRIP: 'none'} {
+            cd $source
+            (
+                run-checked 'build' nix develop $"git+file://($repo)?rev=($sha)" --command
+                cargo build --manifest-path rust/Cargo.toml --release --locked -p ccusage --bin ccusage
+            )
+        }
+        mkdir $out
+        let bin = $out | path join ccusage
+        cp ($source | path join rust/target/release/ccusage) $bin
+        let interpreter = ^patchelf --print-interpreter /bin/sh | str trim
+        (run-checked
+            'relink'
+            patchelf
+            --set-interpreter
+            $interpreter
+            --remove-rpath
+            $bin
+        )
+        run-checked 'smoke' $bin --version
+        {ref: $ref, sha: $sha} | to json | save --force ($out | path join build.json)
+    }
 }
 
 # Export the golden seeds of every agent the matrix tests cover.
 def "main golden" [--out: path]: nothing -> nothing {
     mkdir $out
-    with-env {CCUSAGE_GOLDEN_FIXTURE_DIR: $out} {
+    let matrix = $env.FILE_PWD | path join ../../tests/cli/matrix.py
+    if ($matrix | path exists) {
         (
-            run-checked 'golden' nix develop --command
-            cargo test --manifest-path rust/Cargo.toml --locked --package ccusage --test golden_matrix
-            -- --ignored --exact export_golden_fixture
+            run-checked 'golden'
+            python3
+            ($env.FILE_PWD | path join binary-size/export_golden_fixture.py)
+            $matrix
+            $out
         )
+    } else if (($env.FILE_PWD | path join ../../rust/Cargo.toml) | path exists) {
+        with-env {CCUSAGE_GOLDEN_FIXTURE_DIR: $out} {
+            (
+                run-checked 'golden' nix develop --command
+                cargo test --manifest-path rust/Cargo.toml --locked --package ccusage --test golden_matrix
+                -- --ignored --exact export_golden_fixture
+            )
+        }
+    } else {
+        error make {
+            msg: 'No tests/cli/matrix.py or rust/Cargo.toml to export the golden fixture from'
+        }
     }
 }
 
@@ -156,6 +206,22 @@ def annotate [file: path, inclusive: bool]: nothing -> string {
     $result.stdout
 }
 
+def normalise-functions [rows: list<any>]: nothing -> list<any> {
+    if ($rows | is-empty) { return [] }
+    $rows
+    | each {|row| $row | update function { normalise-symbol $in } }
+    | group-by function --to-table
+    | each {|group|
+        let best = $group.items | sort-by ir --reverse | first
+        {
+            function: $group.function
+            file: $best.file
+            ir: ($group.items.ir | math sum)
+        }
+    }
+    | sort-by ir --reverse
+}
+
 # Run one report under callgrind and write the raw profile, annotations, and ranked summaries.
 def "main run" [
     --bin: path
@@ -209,6 +275,7 @@ def "main run" [
     $exclusive | save --force ($out | path join annotate-self.txt)
     $inclusive | save --force ($out | path join annotate-inclusive.txt)
     let self_rows = core parse-annotate $exclusive
+    let inclusive_rows = core parse-annotate $inclusive
     let summary = {
         ref: $build.ref
         sha: $build.sha
@@ -217,8 +284,8 @@ def "main run" [
         fixture: $entry.fixture
         report_bytes: ($result.stdout | str length --utf-8-bytes)
         total: $self_rows.total
-        self: $self_rows.functions
-        inclusive: ((core parse-annotate $inclusive).functions | first 200)
+        self: (normalise-functions $self_rows.functions)
+        inclusive: ((normalise-functions $inclusive_rows.functions) | first 200)
     }
     $summary | to json | save --force ($out | path join summary.json)
     core run-md $summary | save --force ($out | path join summary.md)

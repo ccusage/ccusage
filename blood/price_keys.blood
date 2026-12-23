@@ -1,0 +1,523 @@
+namespace ccusage
+
+priv const PK_MODEL_ALIASES_ENV: str = "CCUSAGE_MODEL_ALIASES"
+priv const PK_ALIAS_TABLE: str = "gpt-reserve\tgpt-5.6-luna\ngpt-5.6\tgpt-5.6-sol\ngpt-5.3-spark\tgpt-5.3-codex-spark"
+priv const PK_VENDOR_SPELLING_TABLE: str = "google\tgemini"
+priv const PK_NEUTRAL_WORDS: str = "minimal\nlow\nmedium\nhigh\nxhigh\nextra-low\nextra-high\nlatest\ndefault\nbeta"
+priv const PK_FAMILY_TABLE: str = "claude-\tthinking\ngemini-\tthinking\ndeepseek-\tthinking\nglm-\tthinking\ngrok-\tnon-reasoning\treasoning\nkimi-\tthinking\nmistral-\tthinking\nqwen4-max\tthinking\nqwen3.8-max\tthinking\nqwen3.7-max\tthinking\nqwen3.6-max\tthinking\nqwen3-max\tthinking\nqwen3.7-plus\tthinking\nqwen3.6-plus\tthinking\nqwen3.5-plus\tthinking\nqwen3.8-flash\tthinking\nqwen3.7-flash\tthinking\nqwen3.6-flash\tthinking\nqwen3.5-flash\tthinking\nqwen-flash\tthinking\nqwen3-vl-plus\tthinking\nqwen3-vl-flash\tthinking\nqwen3.8-27b\tthinking\nqwen3.6-35b-a3b\tthinking\nqwen3.6-27b\tthinking\nqwen3.5-397b-a17b\tthinking\nqwen3.5-122b-a10b\tthinking\nqwen3.5-35b-a3b\tthinking\nqwen3.5-27b\tthinking\nqwen3-32b\tthinking"
+
+priv fn pk_is_separator(byte: u8) -> bool {
+    byte == 46 || byte == 64
+}
+
+priv fn pk_normalize_byte(byte: u8) -> u8 {
+    if pk_is_separator(byte) { 45 } else { byte }
+}
+
+priv fn pk_is_qualifier_end(byte: u8) -> bool {
+    !std.text.is_ascii_alnum(byte) && byte != 45 && byte != 95
+}
+
+priv fn pk_starts_with_at(value: str, start: u64, needle: str) -> bool {
+    if start + needle.len() > value.len() { return false }
+    let i: u64 = 0
+    while i < needle.len() {
+        if value.byte(start + i) != needle.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn pk_all_digits(value: str, start: u64, count: u64) -> bool {
+    if start + count > value.len() { return false }
+    let i: u64 = 0
+    while i < count {
+        if !std.text.is_ascii_digit(value.byte(start + i)) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn pk_parse_aliases(raw: str) -> Map<str, str> {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("{") {
+        let decoded = try std.json.decode<Map<str, str>>(trimmed)
+        if decoded is .Ok(parsed) { return parsed }
+    }
+    let stripped = trimmed.clone()
+    if trimmed.starts_with("{") && trimmed.ends_with("}") && trimmed.len() >= 2 {
+        stripped = trimmed[1..trimmed.len() - 1].clone()
+    }
+    let aliases: Map<str, str> = Map.new()
+    let len = stripped.len()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= len {
+        let boundary = i == len || stripped.byte(i) == 44 || stripped.byte(i) == 59 || stripped.byte(i) == 10
+        if boundary {
+            let pair = stripped[start..i].clone()
+            if (try std.text.split_once(pair, "=")) is .Ok(parts) {
+                let name = parts.before.trim()
+                let alias = parts.after.trim()
+                if !name.is_empty() && !alias.is_empty() { aliases.insert(name, alias) }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    aliases
+}
+
+priv fn price_alias(aliases: Map<str, str>, model: str) -> str {
+    if (try aliases.get(model)) is .Ok(name) {
+        if !name.is_empty() { return name.clone() }
+    }
+    if (try model.strip_suffix("-fast")) is .Ok(base) {
+        if (try aliases.get(base)) is .Ok(name) {
+            if !name.is_empty() { return "$name-fast" }
+        }
+    }
+    model.clone()
+}
+
+priv fn pk_canonical_with(model: str, raw: str) -> str {
+    if raw.is_empty() { return model.clone() }
+    price_alias(pk_parse_aliases(raw), model)
+}
+
+priv fn canonical_model(model: str) -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.var(PK_MODEL_ALIASES_ENV) ?? ""
+    pk_canonical_with(model, raw)
+}
+
+priv fn pk_normalized_pricing_key(value: str) -> str {
+    let dotted = std.text.replace_ascii_byte(value, 46, 45)
+    std.text.replace_ascii_byte(dotted, 64, 45)
+}
+
+priv fn normal_model(model: str) -> str {
+    pk_normalized_pricing_key(std.text.ascii_lower_str(model))
+}
+
+priv fn pk_vendor_spelling(model: str) -> Option<str> {
+    for line in std.text.lines_views(PK_VENDOR_SPELLING_TABLE) {
+        let cells = std.text.split_views(line, "\t")
+        if cells.len() != 2 { continue }
+        let spelling = cells[0]
+        let vendor = cells[1]
+        if pk_starts_with_at(model, 0, spelling) {
+            let after = spelling.len()
+            if after < model.len() && model.byte(after) == 47 {
+                let rest = model[after + 1..model.len()].clone()
+                return .Some("${vendor}/${rest}")
+            }
+        }
+    }
+    .None
+}
+
+priv fn pk_pricing_alias(model: str) -> Option<str> {
+    for line in std.text.lines_views(PK_ALIAS_TABLE) {
+        let cells = std.text.split_views(line, "\t")
+        if cells.len() != 2 { continue }
+        let key = cells[0]
+        let alias = cells[1]
+        if key.len() != model.len() { continue }
+        let same = true
+        let i: u64 = 0
+        while i < key.len() {
+            if pk_normalize_byte(key.byte(i)) != pk_normalize_byte(model.byte(i)) {
+                same = false
+                break
+            }
+            i += 1
+        }
+        if same { return .Some(alias.to_owned()) }
+    }
+    .None
+}
+
+priv fn alternative_prices(model: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if pk_vendor_spelling(model) is .Some(spelling) { out.push(spelling) }
+    if pk_pricing_alias(model) is .Some(alias) { out.push(alias) }
+    out
+}
+
+priv fn pk_last_segment(key: str) -> str {
+    if (try std.text.rsplit_once(key, "/")) is .Ok(parts) { return parts.after }
+    key.clone()
+}
+
+priv fn pk_names_family_from(name: str, start: u64, family: str) -> bool {
+    if start > name.len() { return false }
+    if name.len() - start < family.len() { return false }
+    let i: u64 = 0
+    while i < family.len() {
+        let actual = name.byte(start + i)
+        let expected = family.byte(i)
+        if actual != expected {
+            if expected != 46 { return false }
+            if !(actual == 45 || actual == 46 || actual == 64) { return false }
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn pk_names_has_family(segment: str, family: str) -> bool {
+    if pk_names_family_from(segment, 0, family) { return true }
+    let i: u64 = 0
+    while i < segment.len() {
+        if segment.byte(i) == 46 {
+            if pk_names_family_from(segment, i + 1, family) { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn pk_family_index(key: str) -> u64 {
+    let segment = pk_last_segment(key)
+    let index: u64 = 0
+    for line in std.text.lines_views(PK_FAMILY_TABLE) {
+        let cells = std.text.split_views(line, "\t")
+        if cells.len() >= 2 {
+            if pk_names_has_family(segment, cells[0]) { return index + 1 }
+        }
+        index += 1
+    }
+    0
+}
+
+priv fn pk_word_prefix_end(value: str, start: u64, word: str) -> Option<u64> {
+    let len = word.len()
+    if start + len > value.len() { return .None }
+    let i: u64 = 0
+    while i < len {
+        if value.byte(start + i) != word.byte(i) { return .None }
+        i += 1
+    }
+    let after = start + len
+    if after < value.len() && std.text.is_ascii_alnum(value.byte(after)) { return .None }
+    .Some(after)
+}
+
+priv fn pk_neutral_word_end(value: str, start: u64, family: u64) -> Option<u64> {
+    for word in std.text.lines_views(PK_NEUTRAL_WORDS) {
+        if pk_word_prefix_end(value, start, word) is .Some(after) { return .Some(after) }
+    }
+    if family != 0 {
+        let index: u64 = 0
+        for line in std.text.lines_views(PK_FAMILY_TABLE) {
+            index += 1
+            if index != family { continue }
+            let cells = std.text.split_views(line, "\t")
+            let i: u64 = 1
+            while i < cells.len() {
+                if pk_word_prefix_end(value, start, cells[i]) is .Some(after) { return .Some(after) }
+                i += 1
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn pk_date_suffix_end(value: str, word_start: u64, after: u64) -> Option<u64> {
+    let word_len = after - word_start
+    if word_len == 8 && pk_all_digits(value, word_start, 8) { return .Some(after) }
+    if word_len != 4 || !pk_all_digits(value, word_start, 4) { return .None }
+    if after + 6 > value.len() { return .None }
+    if value.byte(after) != 45 || value.byte(after + 3) != 45 { return .None }
+    if !pk_all_digits(value, after + 1, 2) || !pk_all_digits(value, after + 4, 2) { return .None }
+    let rest = after + 6
+    if rest < value.len() && std.text.is_ascii_alnum(value.byte(rest)) { return .None }
+    .Some(rest)
+}
+
+priv fn pk_deployment_revision_end(value: str, word_start: u64, after: u64) -> Option<u64> {
+    if after <= word_start { return .None }
+    if value.byte(word_start) != 118 { return .None }
+    let revision_len = after - word_start - 1
+    if revision_len == 0 { return .None }
+    if !pk_all_digits(value, word_start + 1, revision_len) { return .None }
+    if after >= value.len() || value.byte(after) != 58 { return .None }
+    let minor_start = after + 1
+    let minor_end = minor_start
+    while minor_end < value.len() && std.text.is_ascii_digit(value.byte(minor_end)) { minor_end += 1 }
+    if minor_end == minor_start { return .None }
+    .Some(minor_end)
+}
+
+priv fn pk_is_price_neutral_suffix(value: str, start: u64, family: u64) -> bool {
+    let len = value.len()
+    let pos = start
+    while pos < len {
+        let separator = value.byte(pos)
+        if separator == 91 {
+            let close: u64 = 0
+            let found = false
+            let j = pos + 1
+            while j < len {
+                if value.byte(j) == 93 {
+                    close = j
+                    found = true
+                    break
+                }
+                j += 1
+            }
+            if !found { return false }
+            pos = close + 1
+            continue
+        }
+        if !(separator == 46 || separator == 45 || separator == 95 || separator == 58 || separator == 64) {
+            return false
+        }
+        let word_start = pos + 1
+        let word_end = word_start
+        while word_end < len && std.text.is_ascii_alnum(value.byte(word_end)) { word_end += 1 }
+        if pk_date_suffix_end(value, word_start, word_end) is .Some(after) {
+            pos = after
+            continue
+        }
+        if pk_deployment_revision_end(value, word_start, word_end) is .Some(after) {
+            pos = after
+            continue
+        }
+        if pk_neutral_word_end(value, word_start, family) is .Some(after) {
+            pos = after
+            continue
+        }
+        return false
+    }
+    true
+}
+
+priv fn pk_next_match(value: str, key: str, normalize: bool, from: u64) -> Option<u64> {
+    let klen = key.len()
+    let vlen = value.len()
+    if klen == 0 {
+        if from > vlen { return .None }
+        let i = from
+        while i <= vlen {
+            if std.text.is_char_boundary(value, i) { return .Some(i) }
+            i += 1
+        }
+        return .None
+    }
+    if klen > vlen { return .None }
+    if from > vlen - klen { return .None }
+    let first0 = key.byte(0)
+    let first = if normalize { pk_normalize_byte(first0) } else { first0 }
+    let limit = vlen - klen
+    let j = from
+    while j <= limit {
+        if value.byte(j) == first {
+            let matched = true
+            let t: u64 = 0
+            while t < klen {
+                let kb = key.byte(t)
+                let want = if normalize { pk_normalize_byte(kb) } else { kb }
+                if want != value.byte(j + t) {
+                    matched = false
+                    break
+                }
+                t += 1
+            }
+            if matched { return .Some(j) }
+        }
+        j += 1
+    }
+    .None
+}
+
+priv fn pk_key_positions(value: str, key: str, normalize: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let vlen = value.len()
+    let klen = key.len()
+    if klen == 0 {
+        let i: u64 = 0
+        while i <= vlen {
+            out.push(i)
+            if i == vlen { break }
+            i += 1
+            while i < vlen && !std.text.is_char_boundary(value, i) { i += 1 }
+        }
+        return out
+    }
+    let start: u64 = 0
+    while start + klen <= vlen {
+        if pk_next_match(value, key, normalize, start) is .Some(index) {
+            out.push(index)
+            start = index + klen
+        } else { break }
+    }
+    out
+}
+
+priv fn pk_contains_pricing_key(value: str, raw_value: str, key: str, normalize: bool) -> bool {
+    let klen = key.len()
+    let vlen = value.len()
+    let family = pk_family_index(key)
+    if klen == 0 {
+        let i: u64 = 0
+        while i <= vlen {
+            let before_ok = i == 0 || i - 1 >= raw_value.len() || pk_is_qualifier_end(raw_value.byte(i - 1))
+            if before_ok && pk_is_price_neutral_suffix(value, i, family) { return true }
+            if i == vlen { break }
+            i += 1
+            while i < vlen && !std.text.is_char_boundary(value, i) { i += 1 }
+        }
+        return false
+    }
+    if klen > vlen { return false }
+    let start: u64 = 0
+    while start + klen <= vlen {
+        let .Some(index) = pk_next_match(value, key, normalize, start) else { return false }
+        let before_ok = index == 0 || index - 1 >= raw_value.len() || pk_is_qualifier_end(raw_value.byte(index - 1))
+        if before_ok && pk_is_price_neutral_suffix(value, index + klen, family) { return true }
+        start = index + klen
+    }
+    false
+}
+
+priv fn pk_names_same_model(value: str, raw_model: str, key: str, normalize: bool) -> bool {
+    if value.len() >= key.len() {
+        return pk_contains_pricing_key(value, raw_model, key, normalize)
+    }
+    let start = key.len() - value.len()
+    if !pk_is_qualifier_end(key.byte(start - 1)) { return false }
+    if !std.text.is_char_boundary(key, start) { return false }
+    let klen = key.len() - start
+    let i: u64 = 0
+    while i < klen {
+        let kb = key.byte(start + i)
+        let want = if normalize { pk_normalize_byte(kb) } else { kb }
+        if want != value.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn key_matches(candidate: str, model: str, normal: str) -> bool {
+    pk_names_same_model(model, model, candidate, false)
+        || pk_names_same_model(normal, model, candidate, true)
+}
+
+priv fn names_key(candidate: str, model: str, normal: str) -> bool {
+    pk_contains_pricing_key(model, model, candidate, false)
+        || pk_contains_pricing_key(normal, model, candidate, true)
+}
+
+priv fn pk_unlabeled_model(label: str) -> str {
+    if label.starts_with("[") {
+        if (try std.text.split_once(label, "] ")) is .Ok(parts) { return parts.after }
+    }
+    label.clone()
+}
+
+priv fn pk_model_without_date_suffix(model: str) -> str {
+    let len = model.len()
+    if len > 11 {
+        let start = len - 11
+        if model.byte(start) == 45
+            && pk_all_digits(model, start + 1, 4)
+            && model.byte(start + 5) == 45
+            && pk_all_digits(model, start + 6, 2)
+            && model.byte(start + 8) == 45
+            && pk_all_digits(model, start + 9, 2) {
+            return model[0..start].clone()
+        }
+    }
+    if len > 9 {
+        let start = len - 9
+        if model.byte(start) == 45 && pk_all_digits(model, start + 1, 8) {
+            return model[0..start].clone()
+        }
+    }
+    model.clone()
+}
+
+priv fn pk_matches_model_suffix(part: str, base: str) -> bool {
+    if base.is_empty() { return true }
+    let .Ok(index) = try std.text.rfind(part, base) else { return false }
+    if index > 0 {
+        let prev_start = std.text.char_start_before(part, index)
+        let decoded = std.text.decode_char(part, prev_start)
+        if std.text.is_alphanumeric(decoded.c) { return false }
+    }
+    let next = index + base.len()
+    if next < part.len() && part.byte(next) != 45 { return false }
+    true
+}
+
+priv fn pk_same_host_spelling(left: str, right: str) -> bool {
+    if left.len() != right.len() { return false }
+    let i: u64 = 0
+    while i < left.len() {
+        let a = left.byte(i)
+        let b = right.byte(i)
+        if a == b || std.text.ascii_lower(a) == std.text.ascii_lower(b) {
+            i += 1
+            continue
+        }
+        if (a == 45 && b == 95) || (a == 95 && b == 45) {
+            i += 1
+            continue
+        }
+        return false
+    }
+    true
+}
+
+priv fn pk_host_index(segment: str) -> Option<u64> {
+    if pk_same_host_spelling(segment, "bedrock")
+        || pk_same_host_spelling(segment, "amazon_bedrock")
+        || pk_same_host_spelling(segment, "aws_bedrock")
+        || pk_same_host_spelling(segment, "bedrock_converse") {
+        return .Some(0)
+    }
+    if pk_same_host_spelling(segment, "azure") || pk_same_host_spelling(segment, "azure_openai") {
+        return .Some(1)
+    }
+    if pk_same_host_spelling(segment, "vertex_ai") || pk_same_host_spelling(segment, "google_vertex") {
+        return .Some(2)
+    }
+    .None
+}
+
+priv fn pk_host_of_model_id(model: str) -> Option<u64> {
+    let .Ok(parts) = try std.text.split_once(model, ".") else { return .None }
+    let word = parts.before
+    for spelling in [
+        "ai21", "amazon", "anthropic", "apac", "au", "ca", "cohere", "deepseek", "eu",
+        "global", "google", "in", "jp", "meta", "minimax", "mistral", "moonshot",
+        "moonshotai", "nvidia", "openai", "qwen", "stability", "twelvelabs", "us",
+        "us-gov", "writer", "xai", "zai"
+    ] {
+        if pk_same_host_spelling(word, spelling) { return .Some(0) }
+    }
+    .None
+}
+
+priv fn pk_bare_host_provider(provider: str) -> Option<u64> {
+    if provider == "bedrock_converse" || provider == "bedrock" { return .Some(0) }
+    .None
+}
+
+priv fn pk_direct_billing_vendor(provider: str) -> Option<str> {
+    match provider {
+        "deepseek" | "deepseek-official" | "deepseek-account" => .Some("deepseek")
+        "xai" => .Some("xai")
+        "anthropic" => .Some("anthropic")
+        "google" | "gemini" => .Some("google")
+        "zai-coding-plan" => .Some("zai")
+        _ => .None
+    }
+}
+
+priv fn pk_host_billing_vendor(provider: str) -> Option<str> {
+    if provider == "vertex-ai" { return .Some("google") }
+    .None
+}

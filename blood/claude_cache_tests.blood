@@ -1,0 +1,26 @@
+namespace ccusage
+
+test "complete message splits supersede a truncated top-level cache breakdown" {
+    let line = r#"{"timestamp":"2026-01-02T00:00:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":30,"cache_creation":{"ephemeral_5m_input_tokens":10},"iterations":[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":10}},{"type":"advisor_message","model":"claude-opus-4-5","input_tokens":8,"output_tokens":1,"cache_creation_input_tokens":9,"cache_creation":{"ephemeral_1h_input_tokens":7}},{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":20}}]}}}"#
+    let .Some(r) = claude_row(line)? else { assert false; return }
+    assert r.entry.tokens.hour == 20
+    assert r.entry.tokens.write == 30
+    assert r.advisors[0].tokens.hour == 7
+    assert r.advisors[0].tokens.write == 9
+}
+
+test "one missing split prevents a partial sum from determining cache duration" {
+    let line = r#"{"timestamp":"2026-01-02T00:00:00Z","message":{"usage":{"input_tokens":1,"output_tokens":2,"iterations":[{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":55}},{"type":"message"}]}}}"#
+    let .Some(r) = claude_row(line)? else { assert false; return }
+    assert !r.entry.hour_detail
+    assert r.entry.tokens.write == 0
+}
+
+test "a zero parent can still report real advisor usage outside a compacted copy" {
+    let solo = r#"{"timestamp":"2026-01-02T00:00:00Z","message":{"usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"advisor_message","model":"advisor","input_tokens":6,"output_tokens":1}]}}}"#
+    let .Some(a) = claude_row(solo)? else { assert false; return }
+    assert a.advisors.len() == 1
+    let copy = r#"{"timestamp":"2026-01-02T00:00:00Z","message":{"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{"type":"message","input_tokens":2},{"type":"advisor_message","model":"advisor","input_tokens":6,"output_tokens":1}]}}}"#
+    let .Some(b) = claude_row(copy)? else { assert false; return }
+    assert b.advisors.is_empty()
+}

@@ -5,7 +5,7 @@ description: Profiles ccusage performance. Use when a CLI command is slow, when 
 
 # ccusage Profile
 
-Read [Rust profiling](references/rust.md) for release builds, ref comparisons,
+Read [Native profiling](references/native.md) for release builds, ref comparisons,
 output parity, and the CI measurements.
 
 ## Where to measure

@@ -5,7 +5,6 @@
       config,
       system,
       pkgs,
-      rustToolchain,
       ...
     }:
     let
@@ -14,9 +13,8 @@
     {
       devShells.default = pkgs.mkShell {
         CCUSAGE_PRICING_JSON_PATH = "${inputs.litellm}";
-        CCUSAGE_SCHEMA_GEN_FROM_WORKSPACE = "1";
-
-        RUSTFLAGS = with config.packages.ccusage.passthru; "${linkerRustflags} ${frontendRustflags}";
+        BLOOD_PKG_CACHE = "${config.packages.ccusage.passthru.deps}";
+        TZDIR = "${pkgs.tzdata}/share/zoneinfo";
 
         buildInputs =
           (with pkgs; [
@@ -28,13 +26,11 @@
             nushell
             config.packages.publint
 
-            rustToolchain
-            config.packages.cargo-hawk
-            cargo-edit
-            cargo-insta
-            (cargo-llvm-cov.overrideAttrs { doCheck = false; })
+            blood
+            sqlite
+            python3
+            curl
             pkg-config
-            openssl
             config.treefmt.build.wrapper
             nixfmt
             deadnix
@@ -64,17 +60,12 @@
             delta
             dust
           ])
-          ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-            pkgs.mold
-          ]
           ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
             pkgs.apple-sdk_15
             pkgs.llvmPackages.lld
           ];
 
         shellHook = ''
-          export RUSTC_WRAPPER="''${RUSTC_WRAPPER-${lib.getExe pkgs.sccache}}"
-
           just install if-stale
 
           ${lib.getExe config.packages.syncAgentSkills}

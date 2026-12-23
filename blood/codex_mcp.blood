@@ -1,0 +1,586 @@
+namespace ccusage
+
+priv const CODEX_MCP_RESOURCE_URI: str = "ui://ccusage/codex-statusline"
+priv const CODEX_MCP_TOOL_NAME: str = "ccusage_codex_statusline"
+
+priv struct CodexMcpParams {
+    uri: Option<str> = .None
+    name: Option<str> = .None
+    thread_kind: u8 = 0
+    thread_id: str = ""
+    model_display: Option<str> = .None
+    model_reasoning: Option<str> = .None
+}
+
+priv struct CodexMcpRequest {
+    is_object: bool = false
+    has_id: bool = false
+    id_kind: u8 = 0
+    id_str: str = ""
+    id_raw: str = ""
+    method: Option<str> = .None
+    jsonrpc: str = ""
+    params: CodexMcpParams = CodexMcpParams {}
+}
+
+priv struct CodexMcpReplyId {
+    kind: u8 = 1
+    text: str = ""
+    raw: str = ""
+}
+
+priv struct CodexMcpState {
+    last_warnings: Vec<str> = []
+}
+
+priv struct CodexMcpNativeResult {
+    line: str = ""
+    warnings: Vec<str> = []
+}
+
+priv fn codex_mcp_parse_state(mut p: Scan, mut params: CodexMcpParams) -> () fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "thread") && p.peek_kind()? == .Object {
+            codex_mcp_parse_thread(mut p, mut params)?
+        } else {
+            p.skip_value()?
+        }
+    }
+}
+
+priv fn codex_mcp_parse_model(mut p: Scan, mut params: CodexMcpParams) -> () fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "display_name") {
+            if p.peek_kind()? == .Str {
+                params.model_display = .Some(p.read_str()?)
+            } else {
+                p.skip_value()?
+                params.model_display = .None
+            }
+        } else if key_is(k, "reasoning_level") {
+            if p.peek_kind()? == .Str {
+                params.model_reasoning = .Some(p.read_str()?)
+            } else {
+                p.skip_value()?
+                params.model_reasoning = .None
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+}
+
+priv fn codex_mcp_parse_thread(mut p: Scan, mut params: CodexMcpParams) -> () fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "id") {
+            match p.peek_kind()? {
+                .Null => {
+                    p.skip_value()?
+                    params.thread_kind = 0
+                    params.thread_id = ""
+                }
+                .Str => {
+                    params.thread_kind = 1
+                    params.thread_id = p.read_str()?
+                }
+                _ => {
+                    p.skip_value()?
+                    params.thread_kind = 2
+                    params.thread_id = ""
+                }
+            }
+        } else if key_is(k, "model") && p.peek_kind()? == .Object {
+            codex_mcp_parse_model(mut p, mut params)?
+        } else {
+            p.skip_value()?
+        }
+    }
+}
+
+priv fn codex_mcp_parse_meta(mut p: Scan, mut params: CodexMcpParams) -> () fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "com.openai/codex-statusline-state") && p.peek_kind()? == .Object {
+            codex_mcp_parse_state(mut p, mut params)?
+        } else {
+            p.skip_value()?
+        }
+    }
+}
+
+priv fn codex_mcp_parse_params(mut p: Scan) -> CodexMcpParams fails { std.json.Bad } {
+    let params = CodexMcpParams {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "uri") {
+            if p.peek_kind()? == .Str {
+                params.uri = .Some(p.read_str()?)
+            } else {
+                p.skip_value()?
+                params.uri = .None
+            }
+        } else if key_is(k, "name") {
+            if p.peek_kind()? == .Str {
+                params.name = .Some(p.read_str()?)
+            } else {
+                p.skip_value()?
+                params.name = .None
+            }
+        } else if key_is(k, "_meta") {
+            if p.peek_kind()? == .Object {
+                codex_mcp_parse_meta(mut p, mut params)?
+            } else {
+                p.skip_value()?
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    params
+}
+
+priv fn codex_mcp_parse(raw: [u8]) -> CodexMcpRequest fails { std.json.Bad } {
+    let request = CodexMcpRequest {}
+    let p = Scan.new(raw)
+    let kind = p.peek_kind()?
+    if kind != .Object {
+        p.skip_value()?
+        if !p.at_end() { fail invalid(0, "JSON document") }
+        return request
+    }
+    request.is_object = true
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "id") {
+            request.has_id = true
+            request.id_str = ""
+            request.id_raw = ""
+            match p.peek_kind()? {
+                .Null => {
+                    p.skip_value()?
+                    request.id_kind = 1
+                    request.id_raw = "null"
+                }
+                .Str => {
+                    request.id_kind = 2
+                    request.id_str = p.read_str()?
+                }
+                .Number => {
+                    request.id_kind = 3
+                    let bytes = p.read_raw()?
+                    request.id_raw = std.bytes.to_str(bytes) ?? ""
+                }
+                _ => {
+                    request.id_kind = 4
+                    let bytes = p.read_raw()?
+                    request.id_raw = std.bytes.to_str(bytes) ?? ""
+                }
+            }
+        } else if key_is(k, "method") {
+            if p.peek_kind()? == .Str {
+                request.method = .Some(p.read_str()?)
+            } else {
+                p.skip_value()?
+                request.method = .None
+            }
+        } else if key_is(k, "jsonrpc") {
+            if p.peek_kind()? == .Str {
+                request.jsonrpc = p.read_str()?
+            } else {
+                p.skip_value()?
+                request.jsonrpc = ""
+            }
+        } else if key_is(k, "params") {
+            if p.peek_kind()? == .Object {
+                request.params = codex_mcp_parse_params(mut p)?
+            } else {
+                p.skip_value()?
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { fail invalid(0, "JSON document") }
+    request
+}
+
+priv fn codex_statusline_sanitize_terminal_text(value: str) -> str {
+    let out = ""
+    for c in value.chars() {
+        if c < 32 || (c >= 127 && c <= 159) {
+            if c == 9 {
+                out.push("\\t")
+            } else if c == 10 {
+                out.push("\\n")
+            } else if c == 13 {
+                out.push("\\r")
+            } else {
+                out.push("\\u{")
+                codex_statusline_append_hex(mut out, c.to_u64())
+                out.push("}")
+            }
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn codex_statusline_append_hex(mut out: str, value: u64) {
+    if value == 0 {
+        out.push("0")
+        return
+    }
+    let digits: Vec<u64> = []
+    let v = value
+    while v > 0 {
+        digits.push(v % 16)
+        v = v / 16
+    }
+    let i = digits.len()
+    while i > 0 {
+        i -= 1
+        let digit = digits[i]
+        if digit < 10 {
+            std.text.push_scalar(mut out, (48 + digit).to_u32())
+        } else {
+            std.text.push_scalar(mut out, (87 + digit).to_u32())
+        }
+    }
+}
+
+priv fn codex_mcp_with_model_label(line: str, display: Option<str>, reasoning: Option<str>) -> str {
+    if line == "Codex | Loading usage..." || line == "Codex | Usage unavailable" {
+        return line.clone()
+    }
+    let .Some(raw_display) = display else { return line.clone() }
+    let name = codex_statusline_sanitize_terminal_text(raw_display)
+    if name.trim().is_empty() { return line.clone() }
+    let label = "🤖 ${name}"
+    if reasoning is .Some(raw_reasoning) {
+        let effort = codex_statusline_sanitize_terminal_text(raw_reasoning)
+        if !effort.trim().is_empty() {
+            label = "🤖 ${name} (${effort})"
+        }
+    }
+    if line.starts_with("Codex") {
+        return "${label}${line[5..]}"
+    }
+    line.clone()
+}
+
+priv fn codex_mcp_json_string(value: str) -> str {
+    let writer = std.json.Writer.new()
+    writer.str(value)
+    writer.finish()
+}
+
+priv fn codex_mcp_write_id(mut writer: std.json.Writer, id: CodexMcpReplyId) {
+    writer.key("id")
+    if id.kind == 2 {
+        writer.str(id.text)
+        return
+    }
+    if id.kind == 3 || id.kind == 4 {
+        let ok = try { writer.raw(id.raw)?; true } catch { std.json.Bad { .. } => false }
+        if !ok { writer.null() }
+        return
+    }
+    writer.null()
+}
+
+priv fn codex_mcp_error(id: CodexMcpReplyId, code: i64, message: str) -> str {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.key("error")
+    writer.begin_object()
+    writer.field_i64("code", code)
+    writer.field_str("message", message)
+    writer.end_object()
+    codex_mcp_write_id(mut writer, id)
+    writer.field_str("jsonrpc", "2.0")
+    writer.end_object()
+    writer.finish()
+}
+
+priv fn codex_mcp_reply_id(req: CodexMcpRequest) -> CodexMcpReplyId {
+    if !req.has_id { return CodexMcpReplyId {} }
+    if req.id_kind == 2 { return CodexMcpReplyId { kind: 2, text: req.id_str.clone() } }
+    if req.id_kind == 3 { return CodexMcpReplyId { kind: 3, raw: req.id_raw.clone() } }
+    if req.id_kind == 4 { return CodexMcpReplyId { kind: 4, raw: req.id_raw.clone() } }
+    CodexMcpReplyId { kind: 1 }
+}
+
+priv fn codex_mcp_write_tool(mut writer: std.json.Writer) {
+    writer.begin_object()
+    writer.key("_meta")
+    writer.begin_object()
+    writer.key("openai/ui")
+    writer.begin_object()
+    writer.key("entrypoints")
+    writer.begin_array()
+    writer.begin_object()
+    writer.field_str("resourceUri", CODEX_MCP_RESOURCE_URI)
+    writer.field_str("type", "statusline")
+    writer.end_object()
+    writer.end_array()
+    writer.end_object()
+    writer.key("ui")
+    writer.begin_object()
+    writer.key("visibility")
+    writer.begin_array()
+    writer.str("app")
+    writer.end_array()
+    writer.end_object()
+    writer.end_object()
+    writer.key("annotations")
+    writer.begin_object()
+    writer.field_bool("destructiveHint", false)
+    writer.field_bool("openWorldHint", false)
+    writer.field_bool("readOnlyHint", true)
+    writer.end_object()
+    writer.field_str("description", "Summarize local Codex token usage and estimated cost.")
+    writer.key("inputSchema")
+    writer.begin_object()
+    writer.field_bool("additionalProperties", false)
+    writer.key("properties")
+    writer.begin_object()
+    writer.end_object()
+    writer.field_str("type", "object")
+    writer.end_object()
+    writer.field_str("name", CODEX_MCP_TOOL_NAME)
+    writer.field_str("title", "ccusage Codex usage")
+    writer.end_object()
+}
+
+priv fn codex_mcp_write_resource(mut writer: std.json.Writer) {
+    writer.begin_object()
+    writer.field_str("mimeType", "application/json")
+    writer.field_str("name", "Codex usage statusline")
+    writer.field_str("uri", CODEX_MCP_RESOURCE_URI)
+    writer.end_object()
+}
+
+priv fn codex_mcp_native_status(cmd: Invocation, thread_id: str) -> CodexMcpNativeResult needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Prices } fails { std.sys.IoError, CliError } {
+    let query = cmd.clone()
+    query.opt.since = std.i64.MIN
+    query.opt.until = std.i64.MAX
+    let roots = source_roots(.Codex, query)?
+    let files: Vec<CodexRollout> = []
+    let warnings: Vec<str> = []
+    provide { Diagnostics.Collect } {
+        files = codex_read_rollouts(roots, query)?
+        warnings = Diagnostics.lines(!codex_statusline_log_level_zero(), cmd.opt.debug)
+    }
+    let requested = codex_statusline_normalize_session_id(thread_id)
+    let thread: Vec<CodexRollout> = []
+    for file in files {
+        if codex_statusline_rollout_identity(file.session_id) is .Some(parts) && parts.0 == requested {
+            thread.push(file.clone())
+        }
+    }
+    let loaded = codex_settle_rollouts(move files)
+    let zone = read_zone(cmd.timezone.clone())?
+    let window = codex_statusline_window(zone, codex_statusline_now(cmd))
+    let today = codex_statusline_summarize(loaded.view_of(), cmd.opt.mode, cmd.speed, .Daily, window.since, window.until, .Some(zone))
+    let selected = codex_settle_rollouts(move thread)
+    let session = codex_statusline_summarize(selected.view_of(), cmd.opt.mode, cmd.speed, .Session, std.i64.MIN, std.i64.MAX, .None)
+    let line = codex_statusline_format_native(session, today, cmd.opt.no_cost)
+    CodexMcpNativeResult { line, warnings }
+}
+
+priv fn codex_mcp_dispatch(raw: [u8], cmd: Invocation, mut state: CodexMcpState) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Prices } {
+    let parsed = try { codex_mcp_parse(raw)? } catch {
+        std.json.Bad { .. } => {
+            return .Some(codex_mcp_error(CodexMcpReplyId {}, -32700, "Parse error"))
+        }
+    }
+    let req = parsed
+    if !req.is_object {
+        return .Some(codex_mcp_error(CodexMcpReplyId {}, -32600, "Invalid request"))
+    }
+    let id = codex_mcp_reply_id(req)
+    let .Some(method) = req.method else {
+        return .Some(codex_mcp_error(id, -32600, "Invalid request"))
+    }
+    let id_valid = req.id_kind == 0 || req.id_kind == 1 || req.id_kind == 2 || req.id_kind == 3
+    if req.jsonrpc != "2.0" || !id_valid {
+        return .Some(codex_mcp_error(CodexMcpReplyId {}, -32600, "Invalid request"))
+    }
+    if !req.has_id { return .None }
+    if method == "initialize" {
+        let writer = std.json.Writer.new()
+        writer.begin_object()
+        codex_mcp_write_id(mut writer, id)
+        writer.field_str("jsonrpc", "2.0")
+        writer.key("result")
+        writer.begin_object()
+        writer.key("capabilities")
+        writer.begin_object()
+        writer.key("resources")
+        writer.begin_object()
+        writer.end_object()
+        writer.key("tools")
+        writer.begin_object()
+        writer.end_object()
+        writer.end_object()
+        writer.field_str("protocolVersion", "2025-06-18")
+        writer.key("serverInfo")
+        writer.begin_object()
+        writer.field_str("name", "ccusage-codex-statusline")
+        writer.field_str("version", "0.0.0")
+        writer.end_object()
+        writer.end_object()
+        writer.end_object()
+        return .Some(writer.finish())
+    }
+    if method == "ping" {
+        let writer = std.json.Writer.new()
+        writer.begin_object()
+        codex_mcp_write_id(mut writer, id)
+        writer.field_str("jsonrpc", "2.0")
+        writer.key("result")
+        writer.begin_object()
+        writer.end_object()
+        writer.end_object()
+        return .Some(writer.finish())
+    }
+    if method == "tools/list" {
+        let writer = std.json.Writer.new()
+        writer.begin_object()
+        codex_mcp_write_id(mut writer, id)
+        writer.field_str("jsonrpc", "2.0")
+        writer.key("result")
+        writer.begin_object()
+        writer.key("tools")
+        writer.begin_array()
+        codex_mcp_write_tool(mut writer)
+        writer.end_array()
+        writer.end_object()
+        writer.end_object()
+        return .Some(writer.finish())
+    }
+    if method == "resources/list" {
+        let writer = std.json.Writer.new()
+        writer.begin_object()
+        codex_mcp_write_id(mut writer, id)
+        writer.field_str("jsonrpc", "2.0")
+        writer.key("result")
+        writer.begin_object()
+        writer.key("resources")
+        writer.begin_array()
+        codex_mcp_write_resource(mut writer)
+        writer.end_array()
+        writer.end_object()
+        writer.end_object()
+        return .Some(writer.finish())
+    }
+    if method == "resources/templates/list" {
+        let writer = std.json.Writer.new()
+        writer.begin_object()
+        codex_mcp_write_id(mut writer, id)
+        writer.field_str("jsonrpc", "2.0")
+        writer.key("result")
+        writer.begin_object()
+        writer.key("resourceTemplates")
+        writer.begin_array()
+        writer.end_array()
+        writer.end_object()
+        writer.end_object()
+        return .Some(writer.finish())
+    }
+    if method == "tools/call" {
+        let is_tool = req.params.name is .Some(name) && name == CODEX_MCP_TOOL_NAME
+        if !is_tool {
+            return .Some(codex_mcp_error(id, -32602, "Unknown tool name"))
+        }
+        let writer = std.json.Writer.new()
+        writer.begin_object()
+        codex_mcp_write_id(mut writer, id)
+        writer.field_str("jsonrpc", "2.0")
+        writer.key("result")
+        writer.begin_object()
+        writer.key("content")
+        writer.begin_array()
+        writer.begin_object()
+        writer.field_str("text", "Select ccusage Codex usage in Codex's /statusline picker.")
+        writer.field_str("type", "text")
+        writer.end_object()
+        writer.end_array()
+        writer.end_object()
+        writer.end_object()
+        return .Some(writer.finish())
+    }
+    if method == "resources/read" {
+        let uri_ok = req.params.uri is .Some(uri) && uri == CODEX_MCP_RESOURCE_URI
+        if !uri_ok {
+            return .Some(codex_mcp_error(id, -32602, "Unknown resource URI"))
+        }
+        let text = ""
+        if req.params.thread_kind == 0 {
+            text = "null"
+        } else if req.params.thread_kind == 1 && codex_statusline_is_uuid(req.params.thread_id) {
+            let thread_id = req.params.thread_id.clone()
+            let refresh_failed = false
+            let outcome = try { codex_mcp_native_status(cmd, thread_id)? } catch {
+                std.sys.IoError { .. } => {
+                    refresh_failed = true
+                    CodexMcpNativeResult { line: "Codex | Usage unavailable", warnings: [] }
+                }
+                CliError { .. } => {
+                    refresh_failed = true
+                    CodexMcpNativeResult { line: "Codex | Usage unavailable", warnings: [] }
+                }
+            }
+            let new_warnings = outcome.warnings
+            if refresh_failed && (!codex_statusline_log_level_zero() || cmd.opt.debug) {
+                new_warnings.push("WARN  codex: statusline refresh failed: Codex usage unavailable")
+            }
+            if new_warnings != state.last_warnings {
+                for warning in new_warnings { std.sys.Stdio.eprintln(warning) }
+                state.last_warnings = new_warnings
+            }
+            let labeled = codex_mcp_with_model_label(outcome.line, req.params.model_display, req.params.model_reasoning)
+            text = codex_mcp_json_string(labeled)
+        } else {
+            return .Some(codex_mcp_error(id, -32602, "Invalid Codex thread ID"))
+        }
+        let writer = std.json.Writer.new()
+        writer.begin_object()
+        codex_mcp_write_id(mut writer, id)
+        writer.field_str("jsonrpc", "2.0")
+        writer.key("result")
+        writer.begin_object()
+        writer.key("contents")
+        writer.begin_array()
+        writer.begin_object()
+        writer.field_str("mimeType", "application/json")
+        writer.field_str("text", text)
+        writer.field_str("uri", CODEX_MCP_RESOURCE_URI)
+        writer.end_object()
+        writer.end_array()
+        writer.end_object()
+        writer.end_object()
+        return .Some(writer.finish())
+    }
+    .Some(codex_mcp_error(id, -32601, "Method not found"))
+}
+
+priv fn codex_mcp_serve(cmd: Invocation) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Prices } {
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 1048576, buffer_bytes: 0 })
+    let state = CodexMcpState {}
+    loop {
+        let next = try { std.io.StdinLineReader.next_line_bytes(mut reader)? } catch {
+            std.sys.IoError { .. } => { return codex_statusline_fail("failed to read MCP input") }
+            std.io.TooLong { .. } => { return codex_statusline_fail("MCP message exceeds 1 MiB") }
+        }
+        let .Some(raw) = next else { return 0 }
+        let reply = codex_mcp_dispatch(raw.view_of(), cmd, mut state)
+        if reply is .Some(text) {
+            if (try std.sys.Stdio.write_out("${text}\n")).is_err() { return 1 }
+        }
+    }
+}

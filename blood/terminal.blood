@@ -1,0 +1,228 @@
+namespace ccusage
+
+@derive(Copy, Eq)
+priv enum AnsiColour { Blue, Green, Grey, Red, Yellow }
+
+priv const ANSI_ESCAPE: u8 = 27
+priv const ANSI_RESET: str = "\x1b[0m"
+
+priv fn ansi_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn skip_ansi_escape(value: str, index: u64) -> u64 {
+    let at = index + 1
+    if at < value.len() && value.byte(at) == 91 {
+        at += 1
+        while at < value.len() && !ansi_alpha(value.byte(at)) { at += 1 }
+        if at < value.len() { at += 1 }
+    }
+    at
+}
+
+priv fn contains_ansi(value: str) -> bool {
+    let i: u64 = 0
+    while i < value.len() {
+        if value.byte(i) == ANSI_ESCAPE { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn visible_width(value: str) -> u64 {
+    let width: u64 = 0
+    let i: u64 = 0
+    while i < value.len() {
+        if value.byte(i) == ANSI_ESCAPE {
+            i = skip_ansi_escape(value, i)
+            continue
+        }
+        let decoded = std.text.decode_char(value, i)
+        width += std.text.char_width(decoded.c)
+        i += decoded.len
+    }
+    width
+}
+
+priv fn visible_width_max_line(value: str) -> u64 {
+    let widest: u64 = 0
+    for line in std.text.lines(value) {
+        widest = std.num.max(widest, visible_width(line))
+    }
+    widest
+}
+
+priv fn ansi_continuation(value: str) -> str {
+    let continuation = ""
+    let i: u64 = 0
+    while i < value.len() {
+        if value.byte(i) != ANSI_ESCAPE {
+            let decoded = std.text.decode_char(value, i)
+            i += decoded.len
+            continue
+        }
+        let end = skip_ansi_escape(value, i)
+        let escape = value[i..end]
+        if escape.ends_with("m") {
+            if escape == ANSI_RESET { continuation.clear() }
+            else { continuation.push(escape) }
+        }
+        i = end
+    }
+    continuation
+}
+
+priv fn ensure_ansi_reset(value: str) -> str {
+    if !contains_ansi(value) || value.ends_with(ANSI_RESET) { return value.clone() }
+    "${value}\x1b[0m"
+}
+
+priv fn truncate_to_width(value: str, width: u64) -> str {
+    if visible_width(value) <= width { return value.clone() }
+    if width == 0 { return "" }
+    if width == 1 { return "…" }
+    let output = ""
+    let current: u64 = 0
+    let i: u64 = 0
+    while i < value.len() {
+        if value.byte(i) == ANSI_ESCAPE {
+            let start = i
+            i = skip_ansi_escape(value, i)
+            output.push(value[start..i].clone())
+            continue
+        }
+        let decoded = std.text.decode_char(value, i)
+        let char_width = std.text.char_width(decoded.c)
+        if current + char_width >= width { break }
+        output.push_scalar(decoded.c)
+        current += char_width
+        i += decoded.len
+    }
+    if contains_ansi(value) && !output.ends_with(ANSI_RESET) { output.push(ANSI_RESET) }
+    output.push("…")
+    output
+}
+
+priv fn terminal_colour(enabled: bool, value: str, which: AnsiColour) -> str {
+    if !enabled { return value.clone() }
+    let code: u64 = match which {
+        .Blue => 34
+        .Green => 32
+        .Grey => 90
+        .Red => 31
+        .Yellow => 33
+    }
+    "\x1b[${code}m${value}\x1b[0m"
+}
+
+priv fn box_title_lines(title: str, colour: bool) -> Vec<str> {
+    let title_lines = std.text.lines(title)
+    let widest: u64 = 0
+    for line in title_lines {
+        widest = std.num.max(widest, visible_width(line))
+    }
+    let content_width = std.num.max(widest, 40) + 2
+    let lines: Vec<str> = []
+    lines.push("")
+    lines.push("╭${"─".repeat(content_width + 2)}╮")
+    lines.push("│${" ".repeat(content_width + 2)}│")
+    for line in title_lines {
+        let padding = std.u64.saturating_sub(content_width, visible_width(line))
+        let left_padding = padding / 2
+        let right_padding = padding - left_padding
+        let padded = "│ ${" ".repeat(left_padding)}${terminal_colour(colour, line, .Blue)}${" ".repeat(right_padding)} │"
+        lines.push(padded)
+    }
+    lines.push("│${" ".repeat(content_width + 2)}│")
+    lines.push("╰${"─".repeat(content_width + 2)}╯")
+    lines.push("")
+    lines
+}
+
+priv fn box_title_text(title: str, colour: bool) -> str {
+    let text = ""
+    for line in box_title_lines(title, colour) {
+        text.push(line)
+        text.push("\n")
+    }
+    text
+}
+
+priv fn select_terminal_width(columns: Option<str>, detected: Option<u64>) -> u64 {
+    if columns is .Some(raw) {
+        let parsed: Option<u64> = try std.num.parse_u64(raw)
+        if parsed is .Some(width) {
+            if width > 0 { return width }
+        }
+    }
+    if detected is .Some(width) {
+        if width > 0 { return width }
+    }
+    120
+}
+
+test "visible width handles combining marks, CJK and ANSI escapes" {
+    assert visible_width("e\u{0301}") == 1
+    assert visible_width("表") == 2
+    assert visible_width("\x1b[33mabc\x1b[0m") == 3
+    assert visible_width("±\x07") == 1
+}
+
+test "truncate to width matches the terminal boundaries" {
+    assert truncate_to_width("Loading usage logs", 40) == "Loading usage logs"
+    assert truncate_to_width("Loading usage logs", 10) == "Loading u…"
+    assert truncate_to_width("Loading usage logs", 0) == ""
+    assert truncate_to_width("Loading usage logs", 1) == "…"
+    assert truncate_to_width("表表表表", 5) == "表表…"
+    let coloured = truncate_to_width("\x1b[33mvery-long-value\x1b[0m", 8)
+    assert coloured == "\x1b[33mvery-lo\x1b[0m…"
+}
+
+test "box titles keep the multiline layout" {
+    let lines = box_title_lines("Coding (Agent) CLI Usage Report - Daily\nDetected: Claude, Codex", false)
+    let expected = [
+        "",
+        "╭────────────────────────────────────────────╮",
+        "│                                            │",
+        "│  Coding (Agent) CLI Usage Report - Daily   │",
+        "│          Detected: Claude, Codex           │",
+        "│                                            │",
+        "╰────────────────────────────────────────────╯",
+        ""
+    ]
+    assert lines.len() == expected.len()
+    for i in 0..expected.len() { assert lines[i] == expected[i] }
+}
+
+test "colour wraps values only when enabled" {
+    assert terminal_colour(false, "Total", .Yellow) == "Total"
+    assert terminal_colour(true, "Total", .Yellow) == "\x1b[33mTotal\x1b[0m"
+    assert terminal_colour(true, "h", .Blue) == "\x1b[34mh\x1b[0m"
+    assert terminal_colour(true, "h", .Grey) == "\x1b[90mh\x1b[0m"
+}
+
+test "terminal width prefers valid columns and falls back to 120" {
+    assert select_terminal_width(.Some("80"), .Some(100)) == 80
+    assert select_terminal_width(.Some("wide"), .Some(100)) == 100
+    assert select_terminal_width(.None, .None) == 120
+    assert select_terminal_width(.None, .Some(0)) == 120
+    assert select_terminal_width(.Some("0"), .Some(100)) == 100
+}
+
+test "ansi resets and continuations follow the terminal rules" {
+    assert ensure_ansi_reset("plain") == "plain"
+    assert ensure_ansi_reset("\x1b[32mhi") == "\x1b[32mhi\x1b[0m"
+    assert ensure_ansi_reset("\x1b[32mhi\x1b[0m") == "\x1b[32mhi\x1b[0m"
+    assert ansi_continuation("\x1b[32mhi") == "\x1b[32m"
+    assert ansi_continuation("\x1b[32mhi\x1b[0m") == ""
+}
+
+test "coloured box title keeps its layout width" {
+    let plain = box_title_lines("Title", false)
+    let coloured = box_title_lines("Title", true)
+    assert visible_width(plain[3]) == visible_width(coloured[3])
+    assert coloured[3].contains("\x1b[34mTitle\x1b[0m")
+    let text = box_title_text("Title", false)
+    assert text.starts_with("\n╭")
+    assert text.ends_with("╯\n\n")
+}

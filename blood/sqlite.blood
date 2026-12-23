@@ -1,13 +1,18 @@
 namespace ccusage
 
-priv extern service SQLite {
-    fn open(path: std.ffi.CStr, mut db: std.ffi.MutPtr<u8>, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
+priv shareable extern service SQLite {
+    fn initialise() -> i32 = "sqlite3_initialize"
+    fn open(path: std.ffi.CStr, mut db: Option<std.ffi.MutPtr<u8>>, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
+    fn busy(db: std.ffi.MutPtr<u8>, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    fn column_type(stmt: std.ffi.MutPtr<u8>, col: i32) -> i32 = "sqlite3_column_type"
     fn close(db: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_close"
-    fn prepare(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, size: i32, mut stmt: std.ffi.MutPtr<u8>, tail: Option<std.ffi.MutPtr<u8>>) -> i32 = "sqlite3_prepare_v2"
-    fn bind(stmt: std.ffi.MutPtr<u8>, index: i32, value: std.ffi.CStr, size: i32, dispose: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_bind_text"
+    fn prepare(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, size: i32, mut stmt: Option<std.ffi.MutPtr<u8>>, tail: Option<std.ffi.MutPtr<u8>>) -> i32 = "sqlite3_prepare_v2"
+    fn bind(stmt: std.ffi.MutPtr<u8>, index: i32, value: std.ffi.CStr, size: i32, dispose: std.ffi.CSsize) -> i32 = "sqlite3_bind_text"
     fn step(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_step"
+    fn text(stmt: std.ffi.MutPtr<u8>, col: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_text"
     fn blob(stmt: std.ffi.MutPtr<u8>, col: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_blob"
     fn len(stmt: std.ffi.MutPtr<u8>, col: i32) -> i32 = "sqlite3_column_bytes"
+    fn real(stmt: std.ffi.MutPtr<u8>, col: i32) -> f64 = "sqlite3_column_double"
     fn value(stmt: std.ffi.MutPtr<u8>, col: i32) -> i64 = "sqlite3_column_int64"
     fn finish(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_finalize"
     fn copy(@ptr mut dest: [u8], src: std.ffi.Ptr<u8>, n: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "memcpy"
@@ -22,21 +27,48 @@ pub struct Database { ptr: std.ffi.MutPtr<u8> }
 @derive(Copy)
 pub struct Query { ptr: std.ffi.MutPtr<u8> }
 
+priv fn database_failure(agent: Agent, path: str, code: i32, kept: bool) needs { Diagnostics } {
+    let (kind, detail) = match code & 255 {
+        1 | 17 => (SkipKind.Invariant, if kept { "database schema changed while reading; earlier rows were kept" } else { "database schema is not supported" })
+        11 | 26 => (SkipKind.InvalidData, if kept { "database is corrupt or invalid; earlier rows were kept" } else { "database is corrupt or invalid" })
+        _ => if kept { (SkipKind.ReadInterrupted, "database read stopped early; earlier rows were kept") }
+            else { (SkipKind.Unreadable, "database could not be read") }
+    }
+    Diagnostics.record(Skip { agent, path: path.clone(), kind, detail })
+}
+
 priv fn sql_check(code: i32) fails { DbError } {
     if code != 0 { fail DbError { code } }
 }
 
 pub fn Database.read_only(path: str) -> Database needs { SQLite } fails { DbError } {
     provide { std.mem.Arena } {
-        let ptr = std.ffi.MutPtr.null<u8>()
+        let slot: Option<std.ffi.MutPtr<u8>> = .None
         let .Ok(name) = try std.ffi.CStr.from_str(path) else { fail DbError { code: 14 } }
-        let rc = SQLite.open(name, mut ptr, 1, .None)
+        let rc = SQLite.open(name, mut slot, 1, .None)
         if rc != 0 {
-            if !ptr.is_null() { let _ = SQLite.close(ptr) }
+            if slot is .Some(ptr) { let _ = SQLite.close(ptr) }
             fail DbError { code: rc }
         }
-        Database { ptr }
+        let .Some(ptr) = slot else { fail DbError { code: 7 } }
+        let status = SQLite.busy(ptr, 5000)
+        if status != 0 {
+            let _ = SQLite.close(ptr)
+            fail DbError { code: status }
+        }
+        let db = Database { ptr }
+        try { check_database_encoding(db)? } catch {
+            DbError { code } => { db.close(); fail DbError { code } }
+        }
+        db
     }
+}
+
+// NOTE(2026-12-23, #2786): Release builds omit UTF-16. Reject those databases consistently when linking against system SQLite.
+priv fn check_database_encoding(db: Database) needs { SQLite } fails { DbError } {
+    let pragma = db.query(c"PRAGMA encoding")?
+    defer pragma.close()
+    if pragma.next()? && pragma.text(0)? != "UTF-8" { fail DbError { code: 26 } }
 }
 
 pub fn Database.close(db: Database) needs { SQLite } {
@@ -44,8 +76,9 @@ pub fn Database.close(db: Database) needs { SQLite } {
 }
 
 pub fn Database.query(db: Database, sql: std.ffi.CStr) -> Query needs { SQLite } fails { DbError } {
-    let ptr = std.ffi.MutPtr.null<u8>()
-    sql_check(SQLite.prepare(db.ptr, sql, -1, mut ptr, .None))?
+    let slot: Option<std.ffi.MutPtr<u8>> = .None
+    sql_check(SQLite.prepare(db.ptr, sql, -1, mut slot, .None))?
+    let .Some(ptr) = slot else { fail DbError { code: 21 } }
     Query { ptr }
 }
 
@@ -55,7 +88,8 @@ pub fn Query.close(q: Query) needs { SQLite } {
 
 pub fn Query.bind(q: Query, index: i32, s: str) needs { SQLite, std.mem.Arena } fails { DbError } {
     let .Ok(value) = try std.ffi.CStr.from_str(s) else { fail DbError { code: 20 } }
-    sql_check(SQLite.bind(q.ptr, index, value, -1, .None))?
+    // NOTE(2026-12-23, #2786): SQLITE_TRANSIENT is the pointer-sized sentinel -1. SQLite must copy the text before this arena closes.
+    sql_check(SQLite.bind(q.ptr, index, value, -1, std.ffi.CSsize.from_i64(-1)))?
 }
 
 pub fn Query.next(q: Query) -> bool needs { SQLite } fails { DbError } {
@@ -69,8 +103,35 @@ pub fn Query.integer(q: Query, col: i32) -> i64 needs { SQLite } {
     SQLite.value(q.ptr, col)
 }
 
-pub fn Query.read(q: Query, col: i32, mut buffer: std.bytes.Bytes, at: u64) -> u64 needs { SQLite } fails { DbError } {
-    let ptr = SQLite.blob(q.ptr, col)
+pub fn Query.is_null(q: Query, col: i32) -> bool needs { SQLite } {
+    SQLite.column_type(q.ptr, col) == 5
+}
+
+pub fn Query.nullable_integer(q: Query, col: i32) -> Option<i64> needs { SQLite } {
+    if q.is_null(col) { return .None }
+    .Some(q.integer(col))
+}
+
+pub fn Query.numeric_f64(q: Query, col: i32) -> Option<f64> needs { SQLite } {
+    let kind = SQLite.column_type(q.ptr, col)
+    if kind < 1 || kind > 3 { return .None }
+    let n = SQLite.real(q.ptr, col)
+    if !std.f64.is_finite(n) { return .None }
+    .Some(n)
+}
+
+pub fn Query.numeric_i64(q: Query, col: i32) -> Option<i64> needs { SQLite } {
+    let kind = SQLite.column_type(q.ptr, col)
+    if kind == 1 { return .Some(q.integer(col)) }
+    if kind != 2 && kind != 3 { return .None }
+    let n = std.f64.trunc(SQLite.real(q.ptr, col))
+    if !(n >= -9223372036854775808.0 && n < 9223372036854775808.0) { return .None }
+    .Some(n.to_i64())
+}
+
+pub fn Query.read_raw(q: Query, col: i32, mut buffer: std.bytes.Bytes, at: u64) -> u64 needs { SQLite } fails { DbError } {
+    let text = SQLite.column_type(q.ptr, col) == 3
+    let ptr = if text { SQLite.text(q.ptr, col) } else { SQLite.blob(q.ptr, col) }
     let len = SQLite.len(q.ptr, col)
     if len <= 0 { return 0 }
     let .Some(source) = ptr else { fail DbError { code: 7 } }
@@ -80,23 +141,44 @@ pub fn Query.read(q: Query, col: i32, mut buffer: std.bytes.Bytes, at: u64) -> u
     n
 }
 
-pub fn Query.text(q: Query, col: i32) -> str needs { SQLite } fails { DbError } {
-    let bytes = std.bytes.Bytes.zeroed(0)
-    let _ = q.read(col, mut bytes, 0)?
-    let .Ok(s) = try bytes.into_str() else { fail DbError { code: 20 } }
-    s
+pub fn Query.read(q: Query, col: i32, mut buffer: std.bytes.Bytes, at: u64) -> u64 needs { SQLite } fails { DbError } {
+    let text = SQLite.column_type(q.ptr, col) == 3
+    let n = q.read_raw(col, mut buffer, at)?
+    if !text { return n }
+    let end = std.bytes.find_byte(buffer.view_of(), at, at + n, 0)
+    if std.bytes.is_valid_utf8(buffer.view_of()[at..end]) { return end - at }
+    let clean = std.text.from_utf8_lossy(buffer.view_of()[at..end])
+    buffer.truncate(at)
+    buffer.push_bytes(clean)
+    clean.len()
 }
 
-test "SQLite effects only read the bound text until the statement closes" {
-    provide { SQLite, std.mem.Arena } {
+pub fn Query.text(q: Query, col: i32) -> str needs { SQLite } fails { DbError } {
+    let bytes = std.bytes.Bytes.zeroed(0)
+    let n = q.read(col, mut bytes, 0)?
+    bytes.truncate(std.bytes.find_byte(bytes.view_of(), 0, n, 0))
+    bytes.into_str_lossy()
+}
+
+test "SQLite preserves bound text after the string arena closes" {
+    provide { SQLite } {
         let db = Database.read_only(":memory:")?
         defer db.close()
         let q = db.query(c"SELECT ?1, 42")?
         defer q.close()
-        q.bind(1, "データ")?
+        provide { std.mem.Arena } { q.bind(1, "データ")? }
         assert q.next()?
         assert q.text(0)? == "データ"
         assert q.integer(1) == 42
         assert !q.next()?
+    }
+}
+
+test "invalid queries and empty statements fail without a native trap" {
+    provide { SQLite } {
+        let db = Database.read_only(":memory:")?
+        defer db.close()
+        assert (try db.query(c"select * from missing_table")).is_err()
+        assert (try db.query(c"")).is_err()
     }
 }

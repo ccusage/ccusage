@@ -1,0 +1,17 @@
+[private]
+default:
+    @just --list
+
+# Build a local binary with the pinned price data.
+build:
+    python3 build_prices.py
+    blood build --release --opt 3 --lto full -o ccusage
+
+# Run the unit tests, model checks, effect checks and CLI comparisons.
+test:
+    nix build ..#ccusage-tests --no-link
+
+# Use frozen price data for focused local testing.
+test-unit *args:
+    python3 build_prices.py --frozen
+    blood test {{args}}

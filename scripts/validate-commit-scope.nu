@@ -2,8 +2,31 @@
 #! nix shell --inputs-from .. nixpkgs#nushell --command nu
 
 const CROSS_CUTTING_SCOPES = [deps, release, pricing, revert]
-const WORKSPACE_SCOPES = [adapter, all, rust]
+const WORKSPACE_SCOPES = [all, blood]
 const GENERATED_SUBJECTS = ["Merge ", "Revert ", "fixup!", "squash!", "amend!"]
+
+const AGENT_SCOPES = [
+    claude
+    codex
+    opencode
+    amp
+    droid
+    codebuff
+    hermes
+    pi
+    goose
+    openclaw
+    kilo
+    copilot
+    gemini
+    antigravity
+    kimi
+    qwen
+    grok
+    zcode
+    cline
+    dsh
+]
 
 # Validates the subject in `message_file` against the staged paths.
 def main [message_file: path]: nothing -> nothing {
@@ -130,14 +153,30 @@ def path-owners [paths: list<string>]: nothing -> list<string> {
     | sort
 }
 
-# Returns the agent owning a repository-relative path. Only `rust/adapters/*` is
-# mapped: each crate is a catch-all whose commits are scoped by feature (`cost`,
-# `statusline`, `json`) rather than by crate name, and replaying these rules over
-# the log showed that deriving a scope from them rejects good messages.
+# Returns the agent owning a repository-relative path under `blood/`. Shared
+# modules, data and unrelated paths are unscoped.
 def owner-for-path [path: string]: nothing -> any {
-    match ($path | split row "/") {
-        ["rust", "adapters", "common", ..] => "adapter"
-        ["rust", "adapters", $agent, ..] if not ($agent | str contains ".") => $agent
+    let parts = $path | split row "/"
+    if ($parts | length) != 2 or $parts.0 != "blood" {
+        return null
+    }
+    let file = $parts.1 | path parse
+    if $file.extension != "blood" {
+        return null
+    }
+    let stem = $file.stem
+    let agent = $AGENT_SCOPES | where {|name|
+        $stem == $name or ($stem | str starts-with $"($name)_")
+    } | get 0?
+    if $agent != null {
+        return $agent
+    }
+    let report = [rollout blocks] | where {|name|
+        $stem == $name or ($stem | str starts-with $"($name)_")
+    } | get 0?
+    match $report {
+        rollout => "codex"
+        blocks => "claude"
         _ => null
     }
 }

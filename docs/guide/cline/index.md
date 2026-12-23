@@ -80,8 +80,7 @@ can make the reported totals lower than actual historical usage.
 
 CLI input includes cache tokens. ccusage subtracts their sum from input and
 reports them separately. It skips the record if that sum exceeds the input
-count or overflows. The extension already reports cache tokens separately. See the [Cline adapter README](https://github.com/ccusage/ccusage/blob/main/rust/adapters/cline/README.md)
-for record formats and timestamp requirements.
+count or overflows. The extension already reports cache tokens separately. The [Cline parser](https://github.com/ccusage/ccusage/blob/main/blood/cline.blood) defines which records and timestamps qualify.
 
 All cost modes follow the same eligibility rules; a recorded cost cannot rescue a record missing required counters, model, or timestamp. `auto` uses Cline's recorded cost when present and calculates only when that cost is missing and the model has known pricing. `display` uses recorded costs, while `calculate` estimates cost from token counts using known pricing for the request's timestamp. A recorded `$0.00` is distinct from a missing cost. A valid model ID without known pricing remains visible; when calculation is needed, cost is unavailable and ccusage shows a missing-pricing warning.
 

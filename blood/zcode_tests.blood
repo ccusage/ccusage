@@ -1,0 +1,473 @@
+namespace ccusage
+
+priv fn zcode_row_to_entry(move row: ZcodeUsageRow) -> Option<ZcodeEntry> {
+    try { zcode_decode_row(move row)? } catch { ZcodeRejection { .. } => .None }
+}
+
+priv extern service ZcodeTestSqlite {
+    fn open(path: std.ffi.CStr, mut db: std.ffi.MutPtr<u8>, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
+    fn close(db: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_close"
+    fn prepare(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, size: i32, mut stmt: std.ffi.MutPtr<u8>, tail: Option<std.ffi.MutPtr<u8>>) -> i32 = "sqlite3_prepare_v2"
+    fn step(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_step"
+    fn finish(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_finalize"
+}
+
+@derive(Copy)
+priv struct ZcodeTestDb { ptr: std.ffi.MutPtr<u8> }
+
+priv fn zcode_test_open(path: str) -> ZcodeTestDb needs { ZcodeTestSqlite, std.mem.Arena } fails { std.sys.IoError } {
+    provide { std.mem.Arena } {
+        let ptr = std.ffi.MutPtr.null<u8>()
+        let .Ok(name) = try std.ffi.CStr.from_str(path) else { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+        let rc = ZcodeTestSqlite.open(name, mut ptr, 6, .None)
+        if rc != 0 { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+        ZcodeTestDb { ptr }
+    }
+}
+
+priv fn zcode_test_close(db: ZcodeTestDb) needs { ZcodeTestSqlite } {
+    let _ = ZcodeTestSqlite.close(db.ptr)
+}
+
+priv fn zcode_test_exec(db: ZcodeTestDb, sql: str) needs { ZcodeTestSqlite, std.mem.Arena } fails { std.sys.IoError } {
+    for part in sql.split(";") {
+        let statement = part.trim()
+        if statement.is_empty() { continue }
+        provide { std.mem.Arena } {
+            let .Ok(text) = try std.ffi.CStr.from_str(statement) else { fail std.sys.IoError { kind: .Invalid, path: "" } }
+            let stmt = std.ffi.MutPtr.null<u8>()
+            let rc = ZcodeTestSqlite.prepare(db.ptr, text, -1, mut stmt, .None)
+            if rc != 0 { fail std.sys.IoError { kind: .Invalid, path: statement.clone() } }
+            let done = false
+            while !done {
+                let step_rc = ZcodeTestSqlite.step(stmt)
+                if step_rc == 101 { done = true }
+                else if step_rc == 100 { }
+                else {
+                    let _ = ZcodeTestSqlite.finish(stmt)
+                    fail std.sys.IoError { kind: .Invalid, path: statement.clone() }
+                }
+            }
+            let finish_rc = ZcodeTestSqlite.finish(stmt)
+            if finish_rc != 0 { fail std.sys.IoError { kind: .Invalid, path: statement.clone() } }
+        }
+    }
+}
+
+priv fn zcode_test_root_db(root: str) -> ZcodeTestDb needs { std.sys.Fs, ZcodeTestSqlite, std.mem.Arena } fails { std.sys.IoError } {
+    let path = std.path.join(root, "cli/db/db.sqlite")
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+    zcode_test_open(path)?
+}
+
+priv fn zcode_test_current_schema(db: ZcodeTestDb) needs { ZcodeTestSqlite, std.mem.Arena } fails { std.sys.IoError } {
+    zcode_test_exec(db, "CREATE TABLE model_usage (id TEXT, session_id TEXT, started_at INTEGER, model_id TEXT, provider_id TEXT, status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_creation_input_tokens INTEGER, cache_read_input_tokens INTEGER, computed_total_tokens INTEGER, raw_usage TEXT, prompt TEXT)")?
+    zcode_test_exec(db, "CREATE TABLE session (id TEXT, directory TEXT, version TEXT, title TEXT)")?
+}
+
+priv fn zcode_test_legacy_schema(db: ZcodeTestDb) needs { ZcodeTestSqlite, std.mem.Arena } fails { std.sys.IoError } {
+    zcode_test_exec(db, "CREATE TABLE model_usage (id TEXT, session_id TEXT, started_at INTEGER, model_id TEXT, status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER, computed_total_tokens INTEGER)")?
+    zcode_test_exec(db, "CREATE TABLE session (id TEXT, directory TEXT)")?
+}
+
+priv fn zcode_test_minimal_schema(db: ZcodeTestDb) needs { ZcodeTestSqlite, std.mem.Arena } fails { std.sys.IoError } {
+    zcode_test_exec(db, "CREATE TABLE model_usage (id TEXT, session_id TEXT, started_at INTEGER, model_id TEXT, status TEXT, input_tokens INTEGER, output_tokens INTEGER)")?
+    zcode_test_exec(db, "CREATE TABLE session (id TEXT, directory TEXT)")?
+}
+
+priv fn zcode_test_row() -> ZcodeUsageRow {
+    ZcodeUsageRow {
+        id: "usage-1", session_id: "session-1", started_at: 1786909042666,
+        model_id: "GLM-5.3", provider_id: "builtin:zai-coding-plan", provider_present: true,
+        input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 15,
+        cache_read_input_tokens: 25, computed_total_tokens: 110,
+        directory: "/workspace/project",
+    }
+}
+
+priv fn zcode_test_equal(values: Vec<str>, expected: [str]) -> bool {
+    if values.len() != expected.len() { return false }
+    for i in 0..values.len() {
+        if values[i] != expected[i] { return false }
+    }
+    true
+}
+
+test "zcode normalizes inclusive cache buckets and extra total tokens" {
+    let row = zcode_test_row()
+    let .Some(entry) = zcode_row_to_entry(move row) else { assert false; return }
+    assert entry.id == "usage-1"
+    assert entry.session_id == "session-1"
+    assert entry.timestamp == 1786909042666
+    assert entry.tokens.input == 60
+    assert entry.tokens.output == 10
+    assert entry.tokens.read == 25
+    assert entry.tokens.write == 15
+    assert entry.tokens.additional == 0
+    assert entry.tokens.total() == 110
+    assert entry.model == "GLM-5.3"
+    assert entry.provider == "builtin:zai-coding-plan"
+    assert entry.directory == "/workspace/project"
+
+    let extra = zcode_test_row()
+    extra.computed_total_tokens = 123
+    let .Some(extra_entry) = zcode_row_to_entry(move extra) else { assert false; return }
+    assert extra_entry.tokens.additional == 13
+    assert extra_entry.tokens.output == 10
+    assert extra_entry.tokens.total() == 123
+}
+
+test "zcode clamps cache buckets and keeps unclassified totals" {
+    let row = zcode_test_row()
+    row.input_tokens = 100
+    row.output_tokens = 20
+    row.cache_creation_input_tokens = 500
+    row.cache_read_input_tokens = 60
+    row.computed_total_tokens = 90
+    let .Some(entry) = zcode_row_to_entry(move row) else { assert false; return }
+    assert entry.tokens.read == 60
+    assert entry.tokens.write == 40
+    assert entry.tokens.input == 0
+    assert entry.tokens.output == 20
+    assert entry.tokens.additional == 0
+
+    let second = zcode_test_row()
+    second.input_tokens = 100
+    second.output_tokens = 10
+    second.cache_creation_input_tokens = 30
+    second.cache_read_input_tokens = 250
+    second.computed_total_tokens = 0
+    let .Some(second_entry) = zcode_row_to_entry(move second) else { assert false; return }
+    assert second_entry.tokens.read == 100
+    assert second_entry.tokens.write == 0
+    assert second_entry.tokens.input == 0
+    assert second_entry.tokens.output == 10
+    assert second_entry.tokens.additional == 0
+
+    let total_only = zcode_test_row()
+    total_only.input_tokens = 0
+    total_only.output_tokens = 0
+    total_only.cache_creation_input_tokens = 0
+    total_only.cache_read_input_tokens = 0
+    total_only.computed_total_tokens = 345
+    let .Some(total_entry) = zcode_row_to_entry(move total_only) else { assert false; return }
+    assert total_entry.tokens.output == 0
+    assert total_entry.tokens.additional == 345
+}
+
+test "zcode rejects identity, timestamp and empty usage rows" {
+    let blank_id = zcode_test_row()
+    blank_id.id = " "
+    assert zcode_row_to_entry(move blank_id).is_none()
+    let blank_session = zcode_test_row()
+    blank_session.session_id = ""
+    assert zcode_row_to_entry(move blank_session).is_none()
+    let blank_model = zcode_test_row()
+    blank_model.model_id = "  "
+    assert zcode_row_to_entry(move blank_model).is_none()
+    let zero_time = zcode_test_row()
+    zero_time.started_at = 0
+    assert zcode_row_to_entry(move zero_time).is_none()
+    let empty = zcode_test_row()
+    empty.id = ""
+    empty.session_id = ""
+    empty.model_id = ""
+    empty.started_at = 0
+    empty.input_tokens = 0
+    empty.output_tokens = 0
+    empty.cache_creation_input_tokens = 0
+    empty.cache_read_input_tokens = 0
+    empty.computed_total_tokens = 0
+    assert zcode_row_to_entry(move empty).is_none()
+}
+
+test "zcode pricing candidates follow zai account, plan and custom providers" {
+    assert zcode_test_equal(zcode_ordered_pricing_candidates(" GLM-4.7 ", false, ""), ["zai/GLM-4.7", "zai/glm-4.7", "GLM-4.7", "glm-4.7"])
+    for provider in ["zai", "z.ai", "zai-coding-plan", "builtin:zai-coding-plan", "builtin:bigmodel-coding-plan", "account:zai-individual-coding-plan", "account:zai-start-plan", "builtin:zai-start-plan", " ZAI "] {
+        assert zcode_is_zai_provider(true, provider)
+        assert zcode_test_equal(zcode_ordered_pricing_candidates("GLM-5.3", true, provider), ["zai/GLM-5.3", "zai/glm-5.3", "GLM-5.3", "glm-5.3"])
+    }
+    assert zcode_test_equal(zcode_ordered_pricing_candidates("glm-5.3", false, ""), ["zai/glm-5.3", "glm-5.3"])
+    assert zcode_test_equal(zcode_ordered_pricing_candidates("GLM-5.2", true, "zai"), ["zai/GLM-5.2", "zai/glm-5.2", "GLM-5.2", "glm-5.2"])
+    assert zcode_ordered_pricing_candidates("GLM-5.3", true, "847d13c9-0568-4f2f-818e-8bd498e5d920").is_empty()
+    assert zcode_ordered_pricing_candidates("GLM-5.3", true, "").is_empty()
+    assert !zcode_is_zai_provider(false, "zai")
+    assert !zcode_is_zai_provider(true, "custom")
+}
+
+test "zcode loads completed rows with millisecond precision" {
+    provide { std.sys.Host, SQLite, Diagnostics.Silent, ZcodeTestSqlite, std.mem.Arena } {
+        let dir = std.test.TempDir.with_prefix("ccusage-zcode-")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let db = zcode_test_root_db(dir.path())?
+        zcode_test_current_schema(db)?
+        zcode_test_exec(db, "INSERT INTO session VALUES ('session-1', '/project', '0.16.3', 'title')")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('usage-1', 'session-1', 1786909042666, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('usage-2', 'session-1', 1786909042666, 'GLM-5.3', 'builtin:zai-coding-plan', 'running', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_close(db)
+        let sessions = load_zcode(dir.path())
+        assert sessions.len() == 1
+        assert sessions[0].id == "session-1"
+        assert sessions[0].project == "/project"
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].when_ms == 1786909042666
+        assert sessions[0].entries[0].tokens.input == 60
+        assert sessions[0].entries[0].tokens.read == 25
+        assert sessions[0].entries[0].tokens.write == 15
+        assert sessions[0].entries[0].tokens.output == 10
+        assert sessions[0].entries[0].model == "GLM-5.3"
+    }
+}
+
+test "zcode filters completed rows and diagnoses malformed rows by skipping them" {
+    provide { std.sys.Host, SQLite, Diagnostics.Silent, ZcodeTestSqlite, std.mem.Arena } {
+        let dir = std.test.TempDir.with_prefix("ccusage-zcode-")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let db = zcode_test_root_db(dir.path())?
+        zcode_test_current_schema(db)?
+        zcode_test_exec(db, "INSERT INTO session VALUES ('s-alpha', '/project', '0.16.3', NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('healthy', 's-alpha', 1786909042670, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('running', 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'running', 9999, 7777, 0, 0, 17776, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('failed', 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'failed', 9999, 7777, 0, 0, 17776, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('status-null', 's-alpha', 1786909042666, 'GLM-5.3', NULL, NULL, 9999, 7777, 0, 0, 17776, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('status-case', 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'Completed', 9999, 7777, 0, 0, 17776, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('status-padded', 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'completed ', 9999, 7777, 0, 0, 17776, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('', 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('  ', 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES (NULL, 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('session-blank', ' ', 1786909042666, 'GLM-5.3', NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('session-null', NULL, 1786909042666, 'GLM-5.3', NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('model-blank', 's-alpha', 1786909042666, '  ', NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('model-null', 's-alpha', 1786909042666, NULL, NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('time-zero', 's-alpha', 0, 'GLM-5.3', NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('time-negative', 's-alpha', -1786909042666, 'GLM-5.3', NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('time-null', 's-alpha', NULL, 'GLM-5.3', NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('time-words', 's-alpha', 'yesterday', 'GLM-5.3', NULL, 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('zero-token', 's-alpha', 0, '', NULL, 'completed', 0, 0, 0, 0, 0, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('no-tokens', 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'completed', -9999, -7777, NULL, 0, 0, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('zero-token-null', NULL, NULL, NULL, NULL, 'completed', 0, 0, 0, 0, 0, NULL, NULL)")?
+        zcode_test_close(db)
+        let sessions = load_zcode(dir.path())
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].when_ms == 1786909042670
+        assert sessions[0].entries[0].tokens.input == 60
+    }
+}
+
+test "zcode preserves odd sqlite types, blank directories and orphan sessions" {
+    provide { std.sys.Host, SQLite, Diagnostics.Silent, ZcodeTestSqlite, std.mem.Arena } {
+        let dir = std.test.TempDir.with_prefix("ccusage-zcode-")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let db = zcode_test_root_db(dir.path())?
+        zcode_test_current_schema(db)?
+        zcode_test_exec(db, "INSERT INTO session VALUES ('s-alpha', '/work/project-alpha', '0.16.3', NULL)")?
+        zcode_test_exec(db, "INSERT INTO session VALUES ('s-blank', '  ', NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('u-odd', 's-alpha', 1786909042666.9, ' GLM-5.3 ', 'z.ai', 'completed', '120abc', 30.7, -9999, NULL, NULL, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('u-empty-provider', 's-alpha', 1786909042667, 'GLM-5.3', '', 'completed', 200, 20, 0, 0, 220, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('u-implicit-zai', 's-orphan', 1786909042668, 'glm-5.3', NULL, 'completed', 500, 100, 50, 0, 600, NULL, NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('u-zai-haiku', 's-blank', 1786909042669, 'claude-haiku-4-5-20251001', ' ZAI ', 'completed', 800, 120, 200, 100, 920, NULL, NULL)")?
+        zcode_test_close(db)
+        let sessions = load_zcode(dir.path())
+        assert sessions.len() == 3
+        assert sessions[0].id == "s-alpha"
+        assert sessions[0].project == "/work/project-alpha"
+        assert sessions[0].entries.len() == 2
+        assert sessions[0].entries[0].when_ms == 1786909042666
+        assert sessions[0].entries[0].model == "GLM-5.3"
+        assert sessions[0].entries[0].provider == "z.ai"
+        assert sessions[0].entries[0].tokens.input == 120
+        assert sessions[0].entries[0].tokens.output == 30
+        assert sessions[0].entries[0].tokens.write == 0
+        assert sessions[0].entries[0].tokens.read == 0
+        assert sessions[0].entries[0].tokens.additional == 0
+        assert sessions[0].entries[1].provider == ""
+        assert sessions[1].id == "s-orphan"
+        assert sessions[1].project == "ZCode"
+        assert sessions[1].entries[0].model == "glm-5.3"
+        assert sessions[1].entries[0].tokens.input == 450
+        assert sessions[1].entries[0].tokens.read == 0
+        assert sessions[1].entries[0].tokens.write == 50
+        assert sessions[1].entries[0].tokens.additional == 0
+        assert sessions[2].id == "s-blank"
+        assert sessions[2].project == "ZCode"
+        assert sessions[2].entries[0].provider == "ZAI"
+        assert sessions[2].entries[0].tokens.input == 500
+        assert sessions[2].entries[0].tokens.read == 100
+        assert sessions[2].entries[0].tokens.write == 200
+    }
+}
+
+test "zcode accepts legacy and minimal schemas without optional columns" {
+    provide { std.sys.Host, SQLite, Diagnostics.Silent, ZcodeTestSqlite, std.mem.Arena } {
+        let dir = std.test.TempDir.with_prefix("ccusage-zcode-")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let legacy_root = std.path.join(dir.path(), "legacy")
+        let db = zcode_test_root_db(legacy_root)?
+        zcode_test_legacy_schema(db)?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('usage-legacy', 'session-legacy', 1786909042666, 'custom-model', 'completed', 100, 10, 25, 110)")?
+        zcode_test_exec(db, "INSERT INTO session VALUES ('session-legacy', '')")?
+        zcode_test_close(db)
+        let minimal_root = std.path.join(dir.path(), "minimal")
+        let minimal = zcode_test_root_db(minimal_root)?
+        zcode_test_minimal_schema(minimal)?
+        zcode_test_exec(minimal, "INSERT INTO session VALUES ('s-minimal', '/project-alpha')")?
+        zcode_test_exec(minimal, "INSERT INTO model_usage VALUES ('m1', 's-minimal', 1786909042666, 'GLM-5.3', 'completed', 150, 25)")?
+        zcode_test_exec(minimal, "INSERT INTO model_usage VALUES ('m2', 's-minimal', 1786909042667, 'GLM-5.3', 'running', 9999, 7777)")?
+        zcode_test_close(minimal)
+        let root_list = "${legacy_root},${minimal_root}"
+        let sessions = load_zcode(root_list)
+        assert sessions.len() == 2
+        assert sessions[0].id == "session-legacy"
+        assert sessions[0].project == "ZCode"
+        assert sessions[0].entries[0].tokens.input == 75
+        assert sessions[0].entries[0].tokens.read == 25
+        assert sessions[0].entries[0].tokens.write == 0
+        assert sessions[1].id == "s-minimal"
+        assert sessions[1].project == "/project-alpha"
+        assert sessions[1].entries.len() == 1
+        assert sessions[1].entries[0].tokens.input == 150
+        assert sessions[1].entries[0].tokens.output == 25
+        assert sessions[1].entries[0].tokens.read == 0
+        assert sessions[1].entries[0].tokens.write == 0
+    }
+}
+
+test "zcode deduplicates rows and roots preserving the first configured root" {
+    provide { std.sys.Host, SQLite, Diagnostics.Silent, ZcodeTestSqlite, std.mem.Arena } {
+        let dir = std.test.TempDir.with_prefix("ccusage-zcode-")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let first_root = std.path.join(dir.path(), "first")
+        let second_root = std.path.join(dir.path(), "second")
+        let first = zcode_test_root_db(first_root)?
+        zcode_test_current_schema(first)?
+        zcode_test_exec(first, "INSERT INTO session VALUES ('s-alpha', '/project-alpha', '0.16.3', NULL)")?
+        zcode_test_exec(first, "INSERT INTO model_usage VALUES ('dup', 's-alpha', 1786909042666, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(first, "INSERT INTO model_usage VALUES ('dup', 's-alpha', 1786909042669, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 9999, 7777, 0, 0, 17776, NULL, NULL)")?
+        zcode_test_exec(first, "INSERT INTO model_usage VALUES ('second', 's-alpha', 1786909042670, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 50, 5, 0, 0, 55, NULL, NULL)")?
+        zcode_test_close(first)
+        let second = zcode_test_root_db(second_root)?
+        zcode_test_current_schema(second)?
+        zcode_test_exec(second, "INSERT INTO session VALUES ('s-alpha', '/project-beta', '0.16.3', NULL)")?
+        zcode_test_exec(second, "INSERT INTO model_usage VALUES ('dup', 's-alpha', 1786909042667, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 7777, 999, 0, 0, 8776, NULL, NULL)")?
+        zcode_test_exec(second, "INSERT INTO model_usage VALUES ('only-second', 's-alpha', 1786909042671, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 60, 6, 0, 0, 66, NULL, NULL)")?
+        zcode_test_close(second)
+        let root_list = " ${first_root} , ${second_root} , ${first_root} "
+        let sessions = load_zcode(root_list)
+        assert sessions.len() == 1
+        assert sessions[0].project == "/project-alpha"
+        assert sessions[0].entries.len() == 3
+        assert sessions[0].entries[0].when_ms == 1786909042666 && sessions[0].entries[0].tokens.input == 60
+        assert sessions[0].entries[1].when_ms == 1786909042670 && sessions[0].entries[1].tokens.input == 50
+        assert sessions[0].entries[2].when_ms == 1786909042671 && sessions[0].entries[2].tokens.input == 60
+    }
+}
+
+test "zcode skips corrupt databases, invalid roots and unsupported schemas" {
+    provide { std.sys.Host, SQLite, Diagnostics.Silent, ZcodeTestSqlite, std.mem.Arena } {
+        let dir = std.test.TempDir.with_prefix("ccusage-zcode-")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let base = dir.path()
+        let healthy_root = std.path.join(base, "healthy")
+        let db = zcode_test_root_db(healthy_root)?
+        zcode_test_current_schema(db)?
+        zcode_test_exec(db, "INSERT INTO session VALUES ('session-1', '/project', '0.16.3', NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('usage-1', 'session-1', 1786909042666, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_close(db)
+        let unrelated_root = std.path.join(base, "unrelated")
+        let unrelated = zcode_test_root_db(unrelated_root)?
+        zcode_test_exec(unrelated, "CREATE TABLE other (id TEXT)")?
+        zcode_test_close(unrelated)
+        let incomplete_root = std.path.join(base, "incomplete")
+        let incomplete = zcode_test_root_db(incomplete_root)?
+        zcode_test_exec(incomplete, "CREATE TABLE model_usage (id TEXT, session_id TEXT)")?
+        zcode_test_exec(incomplete, "CREATE TABLE session (id TEXT)")?
+        zcode_test_close(incomplete)
+        let no_session_root = std.path.join(base, "no-session")
+        let no_session = zcode_test_root_db(no_session_root)?
+        zcode_test_current_schema(no_session)?
+        zcode_test_exec(no_session, "DROP TABLE session")?
+        zcode_test_close(no_session)
+        let empty_root = std.path.join(base, "empty")
+        let empty_db = std.path.join(empty_root, "cli/db/db.sqlite")
+        std.sys.Fs.make_dir_all(std.path.parent(empty_db) ?? "")?
+        std.sys.write_text(empty_db, "")?
+        let truncated_root = std.path.join(base, "truncated")
+        let truncated_db = std.path.join(truncated_root, "cli/db/db.sqlite")
+        std.sys.Fs.make_dir_all(std.path.parent(truncated_db) ?? "")?
+        std.sys.write_text(truncated_db, "SQLite format 3\u{0}truncated")?
+        let dir_db_root = std.path.join(base, "dir-db")
+        std.sys.Fs.make_dir_all(std.path.join(dir_db_root, "cli/db/db.sqlite"))?
+        let file_root = std.path.join(base, "not-a-dir")
+        std.sys.write_text(file_root, "")?
+        let missing_root = std.path.join(base, "missing")
+        let root_list = "${healthy_root},${unrelated_root},${incomplete_root},${no_session_root},${empty_root},${truncated_root},${dir_db_root},${file_root},${missing_root}"
+        let sessions = load_zcode(root_list)
+        assert sessions.len() == 1
+        assert sessions[0].id == "session-1"
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 60
+    }
+}
+
+test "zcode groups sessions by identity and uses the earliest project directory" {
+    provide { std.sys.Host, SQLite, Diagnostics.Silent, ZcodeTestSqlite, std.mem.Arena } {
+        let dir = std.test.TempDir.with_prefix("ccusage-zcode-")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let first_root = std.path.join(dir.path(), "first")
+        let second_root = std.path.join(dir.path(), "second")
+        let first = zcode_test_root_db(first_root)?
+        zcode_test_current_schema(first)?
+        zcode_test_exec(first, "INSERT INTO session VALUES ('s-alpha', '/late', '0.16.3', NULL)")?
+        zcode_test_exec(first, "INSERT INTO model_usage VALUES ('late', 's-alpha', 1786909042672, 'GLM-5.3', NULL, 'completed', 100, 10, 0, 0, 110, NULL, NULL)")?
+        zcode_test_close(first)
+        let second = zcode_test_root_db(second_root)?
+        zcode_test_current_schema(second)?
+        zcode_test_exec(second, "INSERT INTO session VALUES ('s-alpha', '/early', '0.16.3', NULL)")?
+        zcode_test_exec(second, "INSERT INTO model_usage VALUES ('early', 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'completed', 200, 20, 0, 0, 220, NULL, NULL)")?
+        zcode_test_close(second)
+        let sessions = load_zcode("${first_root},${second_root}")
+        assert sessions.len() == 1
+        assert sessions[0].project == "/early"
+        assert sessions[0].entries.len() == 2
+        assert sessions[0].entries[0].when_ms == 1786909042666
+        assert sessions[0].entries[0].tokens.input == 200
+        assert sessions[0].entries[1].when_ms == 1786909042672
+        assert sessions[0].entries[1].tokens.input == 100
+    }
+}
+
+test "zcode reads a wal database without closing the writer first" {
+    provide { std.sys.Host, SQLite, Diagnostics.Silent, ZcodeTestSqlite, std.mem.Arena } {
+        let dir = std.test.TempDir.with_prefix("ccusage-zcode-")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let db = zcode_test_root_db(dir.path())?
+        zcode_test_current_schema(db)?
+        zcode_test_exec(db, "PRAGMA journal_mode = WAL")?
+        zcode_test_exec(db, "PRAGMA wal_autocheckpoint = 0")?
+        zcode_test_exec(db, "BEGIN")?
+        zcode_test_exec(db, "INSERT INTO session VALUES ('session-1', '/project', '0.16.3', NULL)")?
+        zcode_test_exec(db, "INSERT INTO model_usage VALUES ('usage-1', 'session-1', 1786909042666, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
+        zcode_test_exec(db, "COMMIT")?
+        let sessions = load_zcode(dir.path())
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 60
+        zcode_test_close(db)
+    }
+}
+
+test "zcode keeps provider presence separate from an empty provider text" {
+    let missing = zcode_test_row()
+    missing.provider_id = ""
+    missing.provider_present = false
+    let .Some(missing_entry) = zcode_row_to_entry(move missing) else { assert false; return }
+    assert !missing_entry.provider_present
+    assert missing_entry.provider == ""
+    let empty = zcode_test_row()
+    empty.provider_id = ""
+    empty.provider_present = true
+    let .Some(empty_entry) = zcode_row_to_entry(move empty) else { assert false; return }
+    assert empty_entry.provider_present
+    assert empty_entry.provider == ""
+}

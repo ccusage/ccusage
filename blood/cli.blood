@@ -1,0 +1,1184 @@
+namespace ccusage
+
+priv struct CliParser {
+    args: Vec<str>
+    index: u64 = 0
+    flags: Vec<str> = []
+    timezone: Option<str> = .None
+    inline_flag: Option<str> = .None
+    inline_value: Option<str> = .None
+}
+
+priv struct CliRoot {
+    sections: Option<Vec<Report>> = .None
+    by_agent: bool = false
+    used: bool = false
+    first_flag: str = ""
+}
+
+priv fn cli_find_eq(s: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 61 { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn cli_name_before_eq(s: str) -> str {
+    if cli_find_eq(s) is .Some(at) { return s[0..at].clone() }
+    s.clone()
+}
+
+priv fn cli_clone_args(args: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for arg in args { out.push(arg.clone()) }
+    out
+}
+
+priv fn cli_agent_has_extra(agent: Agent, name: str) -> bool {
+    if agent == .Claude { return name == "blocks" || name == "statusline" }
+    if agent == .Codex { return name == "statusline" }
+    false
+}
+
+priv fn cli_report_named(name: str) -> Option<Report> {
+    if name == "daily" { return .Some(.Daily) }
+    if name == "weekly" { return .Some(.Weekly) }
+    if name == "monthly" { return .Some(.Monthly) }
+    if name == "session" { return .Some(.Session) }
+    .None
+}
+
+priv fn cli_agent_accepts(agent: Agent, name: str) -> bool {
+    if cli_report_named(name) is .Some(_) { return true }
+    cli_agent_has_extra(agent, name)
+}
+
+priv fn cli_normalize_legacy(args: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    if args.len() > 0 {
+        let first = args[0].clone()
+        if cli_find_char(first, ':') is .Some(at) {
+            let name = first[0..at].clone()
+            let report = first[at + 1..].clone()
+            if agent_named(name) is .Some(agent) {
+                if cli_agent_accepts(agent, report) {
+                    out.push(agent.name().clone())
+                    out.push(report)
+                    let i: u64 = 1
+                    while i < args.len() {
+                        out.push(args[i].clone())
+                        i += 1
+                    }
+                    return out
+                }
+            }
+        }
+    }
+    for arg in args { out.push(arg.clone()) }
+    out
+}
+
+priv fn cli_find_char(s: str, ch: u8) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == ch { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn cli_control_arg(args: [str]) -> Option<Action> {
+    for arg in args {
+        if arg == "-v" || arg == "-V" || arg == "--version" { return .Some(.Version) }
+    }
+    for arg in args {
+        if arg == "-h" || arg == "--help" { return .Some(.Help) }
+    }
+    .None
+}
+
+priv fn cli_report_flag_alias_error(args: [str]) -> Option<str> {
+    for arg in args {
+        if arg == "--daily" || arg == "--weekly" || arg == "--monthly" || arg == "--session" || arg == "--blocks" || arg == "--statusline" {
+            let name = arg[2..].clone()
+            return .Some("Report flags like $arg are not supported. Use \"ccusage $name\" instead.")
+        }
+    }
+    .None
+}
+
+priv fn cli_agent_label(agent: Agent) -> str {
+    match agent {
+        .Claude => "Claude Code"
+        .Codex => "Codex"
+        .Opencode => "OpenCode"
+        .Amp => "Amp"
+        .Droid => "Droid"
+        .Codebuff => "Codebuff"
+        .Hermes => "Hermes"
+        .Pi => "pi-agent"
+        .Goose => "Goose"
+        .Openclaw => "OpenClaw"
+        .Kilo => "Kilo"
+        .Copilot => "GitHub Copilot CLI"
+        .Gemini => "Gemini CLI"
+        .Antigravity => "Antigravity"
+        .Kimi => "Kimi"
+        .Qwen => "Qwen"
+        .Grok => "Grok"
+        .Zcode => "ZCode"
+        .Cline => "Cline"
+        .Dsh => "DeepSeek Harness"
+        .All => "all"
+    }
+}
+
+priv fn cli_unsupported_agent_report(agent: Agent, report: str) -> str {
+    let providers: Vec<str> = []
+    for a in agents() {
+        if cli_agent_has_extra(a, report) { providers.push(cli_agent_label(a).clone()) }
+    }
+    let agent_name = agent.name()
+    let display = cli_agent_label(agent)
+    if providers.len() >= 2 {
+        let last = providers[providers.len() - 1].clone()
+        let head: Vec<str> = []
+        let i: u64 = 0
+        while i + 1 < providers.len() {
+            head.push(providers[i].clone())
+            i += 1
+        }
+        let joined = std.text.join(head, ", ")
+        return "The \"$report\" command is available for $joined and $last usage.\nUse \"ccusage $agent_name daily\" for $display usage reports."
+    }
+    if providers.len() == 1 {
+        let only = providers[0].clone()
+        return "The \"$report\" report is only available for $only usage.\nUse \"ccusage $agent_name daily\" for $display usage reports."
+    }
+    "The \"$report\" report is not available for $display usage.\nUse \"ccusage $agent_name daily\" for $display usage reports."
+}
+
+priv fn cli_invocation_error(args: [str]) -> Option<str> {
+    let tokens = cli_command_tokens(args)
+    let extra: str = ""
+    if tokens.len() >= 2 {
+        let first = tokens[0].clone()
+        let second = tokens[1].clone()
+        if agent_named(first) is .Some(agent) {
+            if cli_agent_has_extra(agent, second) { extra = second.clone() }
+        }
+        if extra.is_empty() && cli_agent_has_extra(.Claude, first) { extra = first.clone() }
+    } else if tokens.len() == 1 {
+        if cli_agent_has_extra(.Claude, tokens[0]) { extra = tokens[0].clone() }
+    }
+    let blocks = extra == "blocks"
+    for arg in args {
+        if arg == "--agent" || arg.starts_with("--agent=") {
+            return .Some("Agent filters like --agent are not supported. Use \"ccusage <agent> <report>\", for example \"ccusage codex daily\".")
+        }
+        if (arg == "-a" && !blocks) || arg.starts_with("-a=") {
+            return .Some("Agent filters like -a are not supported. Use \"ccusage <agent> <report>\", for example \"ccusage codex daily\".")
+        }
+    }
+    if tokens.len() >= 2 {
+        if agent_named(tokens[0]) is .Some(agent) {
+            if !cli_agent_accepts(agent, tokens[1]) {
+                return .Some(cli_unsupported_agent_report(agent, tokens[1]))
+            }
+        }
+    }
+    .None
+}
+
+priv fn cli_option_takes_value(arg: str) -> bool {
+    let name = cli_name_before_eq(arg)
+    match name {
+        "-s" | "--since" | "-u" | "--until" | "--last" | "-m" | "--mode" | "--debug-samples" | "-o" | "--order" | "-z" | "--timezone" | "-q" | "--jq" | "--config" | "-p" | "--project" | "--project-aliases" | "-w" | "--start-of-week" | "-i" | "--id" | "-t" | "--token-limit" | "-n" | "--session-length" | "-B" | "--visual-burn-rate" | "--cost-source" | "--refresh-interval" | "--context-low-threshold" | "--context-medium-threshold" | "--speed" | "--pi-path" | "--pi-agent-dir" | "--open-claw-path" | "--sections" => true
+        _ => false
+    }
+}
+
+priv fn cli_option_is_shared(arg: str) -> bool {
+    let name = cli_name_before_eq(arg)
+    match name {
+        "-s" | "--since" | "-u" | "--until" | "--last" | "-m" | "--mode" | "--debug-samples" | "-o" | "--order" | "-z" | "--timezone" | "-q" | "--jq" | "--config" | "-j" | "--json" | "-d" | "--debug" | "-b" | "--breakdown" | "-O" | "--offline" | "--no-offline" | "--color" | "--no-color" | "--compact" | "--single-thread" | "--no-cost" => true
+        _ => false
+    }
+}
+
+priv fn cli_command_tokens(args: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if cli_option_takes_value(arg) && !arg.contains("=") {
+            if i < args.len() { i += 1 }
+        }
+        if !arg.starts_with("-") { out.push(arg) }
+    }
+    out
+}
+
+priv fn cli_command_has_flag(args: [str], names: [str]) -> bool {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if cli_option_takes_value(arg) && !arg.contains("=") {
+            if i < args.len() { i += 1 }
+        }
+        let name = cli_name_before_eq(arg)
+        for wanted in names {
+            if name == wanted { return true }
+        }
+    }
+    false
+}
+
+priv fn cli_parser_new(args: [str]) -> CliParser {
+    CliParser {
+        args: cli_clone_args(args)
+        index: 0
+        flags: []
+        timezone: .None
+        inline_flag: .None
+        inline_value: .None
+    }
+}
+
+priv fn cli_peek(p: CliParser) -> Option<str> {
+    if p.index < p.args.len() { return .Some(p.args[p.index].clone()) }
+    .None
+}
+
+priv fn cli_peek_name(p: CliParser) -> Option<str> {
+    if cli_peek(p) is .Some(arg) { return .Some(cli_name_before_eq(arg)) }
+    .None
+}
+
+priv fn cli_next(mut p: CliParser) -> Option<str> {
+    if p.index < p.args.len() {
+        let value = p.args[p.index].clone()
+        p.index += 1
+        return .Some(value)
+    }
+    .None
+}
+
+priv fn cli_saw_flag(p: CliParser, names: [str]) -> bool {
+    for flag in p.flags {
+        for wanted in names {
+            if flag == wanted { return true }
+        }
+    }
+    false
+}
+
+priv fn cli_reject_unread_inline(mut p: CliParser) fails { CliError } {
+    if p.inline_flag is .Some(flag) {
+        let name = flag.clone()
+        p.inline_flag = .None
+        p.inline_value = .None
+        fail CliError { message: "$name does not take a value" }
+    }
+}
+
+priv fn cli_next_flag(mut p: CliParser) -> str fails { CliError } {
+    cli_reject_unread_inline(mut p)?
+    let .Some(arg) = cli_next(mut p) else { fail CliError { message: "Expected option but reached end of arguments" } }
+    if cli_find_eq(arg) is .Some(eq) {
+        let flag = arg[0..eq].clone()
+        let value = arg[eq + 1..].clone()
+        if !flag.starts_with("-") { fail CliError { message: "Expected option, got '$arg'" } }
+        p.inline_flag = .Some(flag.clone())
+        p.inline_value = .Some(value)
+        p.flags.push(flag.clone())
+        return flag
+    }
+    if arg.starts_with("-") {
+        p.flags.push(arg.clone())
+        return arg
+    }
+    fail CliError { message: "Expected option, got '$arg'" }
+}
+
+priv fn cli_value_for(mut p: CliParser, flag: str) -> str fails { CliError } {
+    if p.inline_value is .Some(value) {
+        let taken = value.clone()
+        p.inline_value = .None
+        p.inline_flag = .None
+        if taken.is_empty() { fail CliError { message: "Missing value for $flag" } }
+        return taken
+    }
+    let .Some(value) = cli_next(mut p) else { fail CliError { message: "Missing value for $flag" } }
+    if value.starts_with("-") { fail CliError { message: "Missing value for $flag" } }
+    value
+}
+
+priv fn cli_read_timezone(mut p: CliParser) fails { CliError } {
+    let value = cli_value_for(mut p, "--timezone")?
+    p.timezone = .Some(value)
+}
+
+priv fn cli_finish(mut p: CliParser) fails { CliError } {
+    cli_reject_unread_inline(mut p)?
+    let .Some(extra) = cli_next(mut p) else { return }
+    fail CliError { message: "Unexpected argument '$extra'" }
+}
+
+priv fn cli_parse_date_bound(flag: str, value: str) -> i64 fails { CliError } {
+    let .Some(ms) = date_bound(value) else {
+        fail CliError { message: "Invalid value for $flag '$value'. Expected YYYY-MM-DD or YYYYMMDD." }
+    }
+    ms
+}
+
+priv fn cli_parse_last(value: str) -> u64 fails { CliError } {
+    let parsed = try { std.num.parse_u64(value)? } catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+    if parsed == 0 || parsed > 4294967295 {
+        fail CliError { message: "Invalid value for --last '$value'. Expected a whole number of periods, 1 or greater." }
+    }
+    parsed
+}
+
+priv fn cli_parse_uint(value: str, flag: str) -> u64 fails { CliError } {
+    try { std.num.parse_u64(value)? } catch {
+        std.Malformed { .. } => fail CliError { message: "Invalid value for $flag" }
+        std.Overflow { .. } => fail CliError { message: "Invalid value for $flag" }
+    }
+}
+
+priv fn cli_parse_u8(value: str, flag: str) -> u64 fails { CliError } {
+    let parsed = cli_parse_uint(value, flag)?
+    if parsed > 255 { fail CliError { message: "Invalid value for $flag" } }
+    parsed
+}
+
+priv fn cli_parse_token_limit(value: str) -> Option<u64> fails { CliError } {
+    if value == "max" { return .Some(0) }
+    let parsed = try { cli_parse_token_limit_number(value)? } catch {
+        CliError { .. } => fail CliError { message: "Invalid value for --token-limit: Expected max or a positive whole number" }
+    }
+    .Some(parsed)
+}
+
+priv fn cli_parse_token_limit_number(value: str) -> u64 fails { CliError } {
+    let parsed = try { std.num.parse_u64(value)? } catch {
+        std.Malformed { .. } => fail CliError { message: "Expected max or a positive whole number" }
+        std.Overflow { .. } => fail CliError { message: "Expected max or a positive whole number" }
+    }
+    if parsed == 0 { fail CliError { message: "Expected max or a positive whole number" } }
+    parsed
+}
+
+priv fn cli_parse_session_length(value: str) -> i64 fails { CliError } {
+    let hours = try { std.num.parse_f64(value)? } catch {
+        std.Malformed { .. } => fail CliError { message: "Invalid value for --session-length: Expected a number of hours" }
+    }
+    let bad = "Invalid value for --session-length: Session length must be a positive, representable number of hours"
+    if !std.f64.is_finite(hours) || hours <= 0.0 { fail CliError { message: bad } }
+    let secs = hours * 3600.0
+    if !std.f64.is_finite(secs) { fail CliError { message: bad } }
+    let nanos = std.f64.round(secs * 1000000000.0)
+    if !std.f64.is_finite(nanos) { fail CliError { message: bad } }
+    let millis_f = nanos / 1000000.0
+    if !std.f64.is_finite(millis_f) || millis_f <= 0.0 || millis_f >= 9223372036854775808.0 { fail CliError { message: bad } }
+    let millis = millis_f.to_i64()
+    if millis <= 0 { fail CliError { message: bad } }
+    millis
+}
+
+priv fn cli_parse_cost_mode(value: str) -> Mode fails { CliError } {
+    if value == "auto" { return .Auto }
+    if value == "calculate" { return .Calculate }
+    if value == "display" { return .Display }
+    fail CliError { message: "Invalid cost mode '$value'" }
+}
+
+priv fn cli_parse_sort_order(value: str) -> Order fails { CliError } {
+    if value == "asc" { return .Asc }
+    if value == "desc" { return .Desc }
+    fail CliError { message: "Invalid sort order '$value'" }
+}
+
+priv fn cli_parse_week_day(value: str) -> i64 fails { CliError } {
+    if value == "sunday" { return 0 }
+    if value == "monday" { return 1 }
+    if value == "tuesday" { return 2 }
+    if value == "wednesday" { return 3 }
+    if value == "thursday" { return 4 }
+    if value == "friday" { return 5 }
+    if value == "saturday" { return 6 }
+    fail CliError { message: "Invalid week day '$value'" }
+}
+
+priv fn cli_parse_codex_speed(value: str) -> Speed fails { CliError } {
+    if value == "auto" { return .Auto }
+    if value == "standard" { return .Standard }
+    if value == "fast" { return .Fast }
+    if value == "flex" { return .Flex }
+    fail CliError { message: "Invalid speed option '$value'" }
+}
+
+priv fn cli_parse_visual_burn_rate(value: str) -> str fails { CliError } {
+    if value == "off" || value == "emoji" || value == "text" || value == "emoji-text" { return value.clone() }
+    fail CliError { message: "Invalid visual burn rate '$value'" }
+}
+
+priv fn cli_parse_cost_source(value: str) -> str fails { CliError } {
+    if value == "auto" || value == "ccusage" || value == "cc" || value == "both" { return value.clone() }
+    fail CliError { message: "Invalid cost source '$value'" }
+}
+
+priv fn cli_parse_report_sections(value: str) -> Vec<Report> fails { CliError } {
+    let out: Vec<Report> = []
+    for token in value.split(",") {
+        let trimmed = token.trim()
+        if trimmed.is_empty() { continue }
+        let .Some(kind) = cli_report_named(trimmed) else {
+            fail CliError { message: "Invalid --sections value '$trimmed'. Expected one or more of: daily, weekly, monthly, session." }
+        }
+        let seen = false
+        for existing in out { if existing == kind { seen = true } }
+        if !seen { out.push(kind) }
+    }
+    if out.len() == 0 {
+        fail CliError { message: "Invalid --sections value '$value'. Expected one or more of: daily, weekly, monthly, session." }
+    }
+    out
+}
+
+priv fn cli_copy_reports(rs: [Report]) -> Vec<Report> {
+    let out: Vec<Report> = []
+    for r in rs { out.push(r) }
+    out
+}
+
+priv fn cli_epoch_day(ms: i64) -> i64 {
+    if ms >= 0 { return ms / 86400000 }
+    -((-ms + 86399999) / 86400000)
+}
+
+priv fn cli_date_label(ms: i64) -> str {
+    let day = cli_epoch_day(ms)
+    let date = std.time.format_date(std.time.civil_from_days(day))
+    date.replace("-", "")
+}
+
+priv fn cli_read_and_apply_shared(mut p: CliParser, mut cmd: Invocation) fails { CliError } {
+    let flag = cli_next_flag(mut p)?
+    match flag {
+        "-s" | "--since" => {
+            let value = cli_value_for(mut p, "--since")?
+            let ms = cli_parse_date_bound("--since", value)?
+            if cmd.action != .ClaudeStatusline { cmd.opt.since = ms }
+        }
+        "-u" | "--until" => {
+            let value = cli_value_for(mut p, "--until")?
+            let ms = cli_parse_date_bound("--until", value)?
+            if cmd.action != .ClaudeStatusline { cmd.opt.until = ms + 86400000 }
+        }
+        "--last" => {
+            let value = cli_value_for(mut p, "--last")?
+            let count = cli_parse_last(value)?
+            if cmd.action != .ClaudeStatusline { cmd.last = count }
+        }
+        "-j" | "--json" => { if cmd.action != .ClaudeStatusline { cmd.opt.json = true } }
+        "-m" | "--mode" => {
+            let value = cli_value_for(mut p, "--mode")?
+            cmd.opt.mode = cli_parse_cost_mode(value)?
+        }
+        "-d" | "--debug" => { cmd.opt.debug = true }
+        "--debug-samples" => {
+            let value = cli_value_for(mut p, "--debug-samples")?
+            let parsed = cli_parse_uint(value, "--debug-samples")?
+            if cmd.action != .ClaudeStatusline { cmd.opt.debug_samples = parsed }
+        }
+        "-o" | "--order" => {
+            let value = cli_value_for(mut p, "--order")?
+            let order = cli_parse_sort_order(value)?
+            if cmd.action != .ClaudeStatusline { cmd.opt.order = order }
+        }
+        "-b" | "--breakdown" => { if cmd.action != .ClaudeStatusline { cmd.opt.breakdown = true } }
+        "-O" | "--offline" => { cmd.opt.offline = true; cmd.opt.offline_selected = true }
+        "--no-offline" => { cmd.opt.offline = false; cmd.opt.offline_selected = false }
+        "--color" => { cmd.colour = .Always }
+        "--no-color" => { cmd.colour = .Never }
+        "-z" | "--timezone" => { cli_read_timezone(mut p)? }
+        "-q" | "--jq" => {
+            let value = cli_value_for(mut p, "--jq")?
+            if cmd.action != .ClaudeStatusline { cmd.jq = .Some(value) }
+        }
+        "--config" => {
+            let value = cli_value_for(mut p, "--config")?
+            if cmd.config.is_empty() { cmd.config = value }
+        }
+        "--compact" => { if cmd.action != .ClaudeStatusline { cmd.opt.compact = true } }
+        "--single-thread" => { if cmd.action != .ClaudeStatusline { cmd.opt.single_thread = true } }
+        "--no-cost" => { if cmd.action != .ClaudeStatusline { cmd.opt.no_cost = true } }
+        _ => fail CliError { message: "Unknown option '$flag'" }
+    }
+}
+
+priv fn cli_parse_shared_arg(mut p: CliParser, mut cmd: Invocation) fails { CliError } {
+    cli_read_and_apply_shared(mut p, mut cmd)?
+}
+
+priv fn cli_parse_shared_arg_for_command(mut p: CliParser, mut cmd: Invocation) -> bool fails { CliError } {
+    if cli_peek(p) is .Some(arg) {
+        if cli_option_is_shared(arg) {
+            cli_parse_shared_arg(mut p, mut cmd)?
+            return true
+        }
+    }
+    false
+}
+
+priv fn cli_parse_claude_report_arg(mut p: CliParser, mut cmd: Invocation) -> bool fails { CliError } {
+    if cli_peek_name(p) is .Some(name) {
+        if name == "-p" || name == "--project" {
+            cli_next_flag(mut p)?
+            let value = cli_value_for(mut p, "--project")?
+            cmd.project = value
+            return true
+        }
+    }
+    cli_parse_shared_arg_for_command(mut p, mut cmd)?
+}
+
+priv fn cli_parse_unified_report_arg(mut p: CliParser, mut sections: Option<Vec<Report>>, mut by_agent: bool) -> bool fails { CliError } {
+    if cli_peek_name(p) is .Some(name) {
+        if name == "--all" {
+            cli_next_flag(mut p)?
+            return true
+        }
+        if name == "--sections" {
+            cli_next_flag(mut p)?
+            let value = cli_value_for(mut p, "--sections")?
+            sections = .Some(cli_parse_report_sections(value)?)
+            return true
+        }
+        if name == "--by-agent" {
+            cli_next_flag(mut p)?
+            by_agent = true
+            return true
+        }
+    }
+    false
+}
+
+priv fn cli_parse_week_start(mut p: CliParser, kind: Report) -> Option<i64> fails { CliError } {
+    if kind != .Weekly { return .None }
+    if cli_peek_name(p) is .Some(name) {
+        if name == "-w" || name == "--start-of-week" {
+            cli_next_flag(mut p)?
+            let value = cli_value_for(mut p, "--start-of-week")?
+            return .Some(cli_parse_week_day(value)?)
+        }
+    }
+    .None
+}
+
+priv fn cli_mark_root(mut root: CliRoot, flag: str) {
+    if !root.used {
+        root.used = true
+        root.first_flag = flag.clone()
+    }
+}
+
+priv fn cli_parse_root_all_arg(mut p: CliParser, mut root: CliRoot) -> bool fails { CliError } {
+    if cli_peek_name(p) is .Some(name) {
+        if name == "--all" {
+            cli_next_flag(mut p)?
+            cli_mark_root(mut root, "--all")
+            return true
+        }
+        if name == "--sections" {
+            cli_next_flag(mut p)?
+            let value = cli_value_for(mut p, "--sections")?
+            root.sections = .Some(cli_parse_report_sections(value)?)
+            cli_mark_root(mut root, "--sections")
+            return true
+        }
+        if name == "--by-agent" {
+            cli_next_flag(mut p)?
+            root.by_agent = true
+            cli_mark_root(mut root, "--by-agent")
+            return true
+        }
+    }
+    false
+}
+
+priv fn cli_parse_agent_report_kind(mut p: CliParser, agent: Agent) -> Report fails { CliError } {
+    if cli_peek(p) is .Some(command) {
+        if cli_report_named(command) is .Some(kind) {
+            cli_next(mut p)
+            return kind
+        }
+        if !command.starts_with("-") {
+            fail CliError { message: "Unknown ${agent.name()} command '$command'" }
+        }
+    }
+    .Daily
+}
+
+priv fn cli_parse_blocks(mut p: CliParser, mut cmd: Invocation, root: CliRoot) fails { CliError } {
+    if root.used { fail CliError { message: "Unknown option '${root.first_flag}'" } }
+    cmd.action = .UsageReport
+    cmd.opt.agent = .Claude
+    cmd.opt.report = .Blocks
+    while cli_peek(p) is .Some(_) {
+        if cli_parse_claude_report_arg(mut p, mut cmd)? { continue }
+        let flag = cli_next_flag(mut p)?
+        if flag == "-a" || flag == "--active" {
+            cmd.opt.active = true
+        } else if flag == "-r" || flag == "--recent" {
+            cmd.opt.recent = true
+        } else if flag == "-t" || flag == "--token-limit" {
+            let value = cli_value_for(mut p, "--token-limit")?
+            cmd.token_limit = cli_parse_token_limit(value)?
+        } else if flag == "-n" || flag == "--session-length" {
+            let value = cli_value_for(mut p, "--session-length")?
+            cmd.opt.duration = cli_parse_session_length(value)?
+        } else {
+            fail CliError { message: "Unknown blocks option '$flag'" }
+        }
+    }
+}
+
+priv fn cli_parse_claude_statusline(mut p: CliParser, mut cmd: Invocation) fails { CliError } {
+    cmd.action = .ClaudeStatusline
+    cmd.opt.agent = .Claude
+    while cli_peek(p) is .Some(_) {
+        let flag = cli_next_flag(mut p)?
+        if flag == "-O" || flag == "--offline" {
+            cmd.opt.offline = true
+            cmd.opt.offline_selected = true
+        } else if flag == "--no-offline" {
+            cmd.opt.offline = false
+            cmd.opt.offline_selected = false
+        } else if flag == "-B" || flag == "--visual-burn-rate" {
+            let value = cli_value_for(mut p, "--visual-burn-rate")?
+            cmd.visual_burn_rate = cli_parse_visual_burn_rate(value)?
+        } else if flag == "--cost-source" {
+            let value = cli_value_for(mut p, "--cost-source")?
+            cmd.cost_source = cli_parse_cost_source(value)?
+        } else if flag == "--cache" {
+            cmd.cache = true
+        } else if flag == "--no-cache" {
+            cmd.cache = false
+        } else if flag == "--refresh-interval" {
+            let value = cli_value_for(mut p, "--refresh-interval")?
+            cmd.refresh_interval = cli_parse_uint(value, "--refresh-interval")?
+        } else if flag == "--context-low-threshold" {
+            let value = cli_value_for(mut p, "--context-low-threshold")?
+            cmd.context_low = cli_parse_u8(value, "--context-low-threshold")?
+        } else if flag == "--context-medium-threshold" {
+            let value = cli_value_for(mut p, "--context-medium-threshold")?
+            cmd.context_medium = cli_parse_u8(value, "--context-medium-threshold")?
+        } else if flag == "-z" || flag == "--timezone" {
+            cli_read_timezone(mut p)?
+        } else if flag == "--config" {
+            let value = cli_value_for(mut p, "--config")?
+            if cmd.config.is_empty() { cmd.config = value }
+        } else if flag == "-d" || flag == "--debug" {
+            cmd.opt.debug = true
+        } else {
+            fail CliError { message: "Unknown statusline option '$flag'" }
+        }
+    }
+    if cmd.context_low >= cmd.context_medium {
+        fail CliError { message: "Context low threshold (${cmd.context_low}) must be less than medium threshold (${cmd.context_medium})" }
+    }
+    cmd.opt.since = std.i64.MIN
+    cmd.opt.until = std.i64.MAX
+    cmd.last = 0
+    cmd.opt.json = false
+    cmd.opt.debug_samples = 5
+    cmd.opt.order = .Default
+    cmd.opt.breakdown = false
+    cmd.jq = .None
+    cmd.opt.compact = false
+    cmd.opt.single_thread = false
+    cmd.opt.no_cost = false
+    cmd.sections = []
+    cmd.opt.by_agent = false
+}
+
+priv fn cli_parse_codex_statusline(mut p: CliParser, mut cmd: Invocation, root: CliRoot) fails { CliError } {
+    if root.used { fail CliError { message: "Unknown option '${root.first_flag}'" } }
+    cmd.action = .CodexStatusline
+    cmd.opt.agent = .Codex
+    while cli_peek(p) is .Some(_) {
+        if cli_parse_shared_arg_for_command(mut p, mut cmd)? { continue }
+        let flag = cli_next_flag(mut p)?
+        if flag == "--speed" {
+            let value = cli_value_for(mut p, "--speed")?
+            cmd.speed = cli_parse_codex_speed(value)?
+        } else if flag == "-i" || flag == "--id" {
+            let value = cli_value_for(mut p, "--id")?
+            cmd.id_present = true
+            cmd.id = value
+        } else if flag == "--mcp" {
+            cmd.mcp = true
+        } else {
+            fail CliError { message: "Unknown codex option '$flag'" }
+        }
+    }
+    if cmd.mcp { cmd.opt.offline = true }
+}
+
+priv fn cli_parse_claude_command(mut p: CliParser, mut cmd: Invocation) fails { CliError } {
+    cmd.action = .UsageReport
+    cmd.opt.agent = .Claude
+    let report = "daily"
+    if cli_peek(p) is .Some(next) {
+        if !next.starts_with("-") {
+            if cli_next(mut p) is .Some(taken) { report = taken }
+        }
+    }
+    if report == "daily" {
+        cmd.opt.report = .Daily
+        while cli_peek(p) is .Some(_) {
+            if cli_parse_claude_report_arg(mut p, mut cmd)? { continue }
+            let flag = cli_next_flag(mut p)?
+            if flag == "-i" || flag == "--instances" {
+                cmd.opt.instances = true
+            } else if flag == "--project-aliases" {
+                let value = cli_value_for(mut p, "--project-aliases")?
+                cmd.project_aliases = value
+            } else {
+                fail CliError { message: "Unknown daily option '$flag'" }
+            }
+        }
+    } else if report == "monthly" {
+        cmd.opt.report = .Monthly
+        while cli_peek(p) is .Some(_) {
+            if !cli_parse_claude_report_arg(mut p, mut cmd)? {
+                cli_parse_shared_arg(mut p, mut cmd)?
+            }
+        }
+    } else if report == "weekly" {
+        cmd.opt.report = .Weekly
+        while cli_peek(p) is .Some(_) {
+            if cli_parse_claude_report_arg(mut p, mut cmd)? { continue }
+            let flag = cli_next_flag(mut p)?
+            if flag == "-w" || flag == "--start-of-week" {
+                let value = cli_value_for(mut p, "--start-of-week")?
+                cmd.opt.week_start = cli_parse_week_day(value)?
+            } else {
+                fail CliError { message: "Unknown weekly option '$flag'" }
+            }
+        }
+    } else if report == "session" {
+        cmd.opt.report = .Session
+        while cli_peek(p) is .Some(_) {
+            if cli_parse_claude_report_arg(mut p, mut cmd)? { continue }
+            let flag = cli_next_flag(mut p)?
+            if flag == "-i" || flag == "--id" {
+                let value = cli_value_for(mut p, "--id")?
+                cmd.id_present = true
+                cmd.id = value
+            } else {
+                fail CliError { message: "Unknown session option '$flag'" }
+            }
+        }
+    } else {
+        fail CliError { message: "Unknown claude command '$report'" }
+    }
+}
+
+priv fn cli_parse_codex_command(mut p: CliParser, mut cmd: Invocation) fails { CliError } {
+    cmd.action = .UsageReport
+    cmd.opt.agent = .Codex
+    let kind = cli_parse_agent_report_kind(mut p, .Codex)?
+    cmd.opt.report = kind
+    while cli_peek(p) is .Some(_) {
+        if cli_parse_shared_arg_for_command(mut p, mut cmd)? { continue }
+        if cli_parse_week_start(mut p, kind)? is .Some(day) {
+            cmd.opt.week_start = day
+            continue
+        }
+        let flag = cli_next_flag(mut p)?
+        if flag == "--speed" {
+            let value = cli_value_for(mut p, "--speed")?
+            cmd.speed = cli_parse_codex_speed(value)?
+        } else if (flag == "-i" || flag == "--id") && kind == .Session {
+            let value = cli_value_for(mut p, "--id")?
+            cmd.id_present = true
+            cmd.id = value
+        } else {
+            fail CliError { message: "Unknown codex option '$flag'" }
+        }
+    }
+}
+
+priv fn cli_parse_opencode_command(mut p: CliParser, mut cmd: Invocation) fails { CliError } {
+    cmd.action = .UsageReport
+    cmd.opt.agent = .Opencode
+    let kind = cli_parse_agent_report_kind(mut p, .Opencode)?
+    cmd.opt.report = kind
+    while cli_peek(p) is .Some(_) {
+        if cli_parse_shared_arg_for_command(mut p, mut cmd)? { continue }
+        if cli_parse_week_start(mut p, kind)? is .Some(day) {
+            cmd.opt.week_start = day
+            continue
+        }
+        let flag = cli_next_flag(mut p)?
+        if flag == "--include-claude-agent" {
+            cmd.opt.include_claude_agent = true
+        } else {
+            fail CliError { message: "Unknown opencode option '$flag'" }
+        }
+    }
+}
+
+priv fn cli_parse_pi_command(mut p: CliParser, mut cmd: Invocation) fails { CliError } {
+    cmd.action = .UsageReport
+    cmd.opt.agent = .Pi
+    let kind = cli_parse_agent_report_kind(mut p, .Pi)?
+    cmd.opt.report = kind
+    while cli_peek(p) is .Some(_) {
+        if cli_parse_shared_arg_for_command(mut p, mut cmd)? { continue }
+        if cli_parse_week_start(mut p, kind)? is .Some(day) {
+            cmd.opt.week_start = day
+            continue
+        }
+        let flag = cli_next_flag(mut p)?
+        if flag == "--pi-path" {
+            let value = cli_value_for(mut p, "--pi-path")?
+            cmd.pi_path = value
+        } else if flag == "--pi-agent-dir" {
+            let value = cli_value_for(mut p, "--pi-agent-dir")?
+            cmd.pi_agent_dir = value
+        } else {
+            fail CliError { message: "Unknown pi option '$flag'" }
+        }
+    }
+}
+
+priv fn cli_parse_openclaw_command(mut p: CliParser, mut cmd: Invocation) fails { CliError } {
+    cmd.action = .UsageReport
+    cmd.opt.agent = .Openclaw
+    let kind = cli_parse_agent_report_kind(mut p, .Openclaw)?
+    cmd.opt.report = kind
+    while cli_peek(p) is .Some(_) {
+        if cli_parse_shared_arg_for_command(mut p, mut cmd)? { continue }
+        if cli_parse_week_start(mut p, kind)? is .Some(day) {
+            cmd.opt.week_start = day
+            continue
+        }
+        let flag = cli_next_flag(mut p)?
+        if flag == "--open-claw-path" {
+            let value = cli_value_for(mut p, "--open-claw-path")?
+            cmd.open_claw_path = value
+        } else {
+            fail CliError { message: "Unknown openclaw option '$flag'" }
+        }
+    }
+}
+
+priv fn cli_parse_basic_agent_command(mut p: CliParser, mut cmd: Invocation, agent: Agent) fails { CliError } {
+    cmd.action = .UsageReport
+    cmd.opt.agent = agent
+    let kind = cli_parse_agent_report_kind(mut p, agent)?
+    cmd.opt.report = kind
+    while cli_peek(p) is .Some(_) {
+        if cli_parse_week_start(mut p, kind)? is .Some(day) {
+            cmd.opt.week_start = day
+            continue
+        }
+        cli_parse_shared_arg(mut p, mut cmd)?
+    }
+}
+
+priv fn cli_parse_all_command(mut p: CliParser, mut cmd: Invocation, kind: Report, root: CliRoot) fails { CliError } {
+    cmd.action = .UsageReport
+    cmd.opt.agent = .All
+    cmd.opt.report = kind
+    let sections: Option<Vec<Report>> = .None
+    if root.sections is .Some(v) { sections = .Some(cli_copy_reports(v)) }
+    let by_agent = root.by_agent
+    while cli_peek(p) is .Some(_) {
+        if cli_parse_unified_report_arg(mut p, mut sections, mut by_agent)? { continue }
+        if kind == .Weekly {
+            if cli_parse_week_start(mut p, kind)? is .Some(day) {
+                cmd.opt.week_start = day
+                continue
+            }
+        }
+        cli_parse_shared_arg(mut p, mut cmd)?
+    }
+    cmd.sections = []
+    if sections is .Some(v) { for r in v { cmd.sections.push(r) } }
+    cmd.opt.by_agent = by_agent
+}
+
+priv fn cli_parse_top_session(mut p: CliParser, mut cmd: Invocation, root: CliRoot) fails { CliError } {
+    cmd.action = .UsageReport
+    let sections: Option<Vec<Report>> = .None
+    if root.sections is .Some(v) { sections = .Some(cli_copy_reports(v)) }
+    let by_agent = root.by_agent
+    let has_id = false
+    let id_value = ""
+    while cli_peek(p) is .Some(_) {
+        if cli_parse_unified_report_arg(mut p, mut sections, mut by_agent)? { continue }
+        if cli_parse_claude_report_arg(mut p, mut cmd)? { continue }
+        let flag = cli_next_flag(mut p)?
+        if flag == "-i" || flag == "--id" {
+            let value = cli_value_for(mut p, "--id")?
+            has_id = true
+            id_value = value
+        } else {
+            fail CliError { message: "Unknown session option '$flag'" }
+        }
+    }
+    if has_id {
+        if sections is .Some(_) || by_agent {
+            fail CliError { message: "The --sections and --by-agent options cannot be used with session --id." }
+        }
+        cmd.opt.agent = .Claude
+        cmd.opt.report = .Session
+        cmd.id_present = true
+        cmd.id = id_value
+        cmd.sections = []
+        cmd.opt.by_agent = false
+    } else {
+        cmd.opt.agent = .All
+        cmd.opt.report = .Session
+        cmd.sections = []
+        if sections is .Some(v) { for r in v { cmd.sections.push(r) } }
+        cmd.opt.by_agent = by_agent
+    }
+}
+
+priv fn cli_parse_commandless(mut p: CliParser, mut cmd: Invocation, root: CliRoot) {
+    cmd.action = .UsageReport
+    cmd.opt.agent = .All
+    cmd.opt.report = .Daily
+    cmd.sections = []
+    if root.sections is .Some(v) { for r in v { cmd.sections.push(r) } }
+    cmd.opt.by_agent = root.by_agent
+}
+
+priv fn cli_parse_extra_named(name: str, mut p: CliParser, mut cmd: Invocation, root: CliRoot) fails { CliError } {
+    if name == "blocks" { cli_parse_blocks(mut p, mut cmd, root)? }
+    else { cli_parse_claude_statusline(mut p, mut cmd)? }
+}
+
+priv fn cli_dispatch_agent(agent: Agent, mut p: CliParser, mut cmd: Invocation, root: CliRoot) fails { CliError } {
+    let extra = ""
+    if cli_peek(p) is .Some(next) {
+        if cli_agent_has_extra(agent, next) { extra = next }
+    }
+    if !extra.is_empty() {
+        cli_next(mut p)
+        if extra == "blocks" {
+            cli_parse_blocks(mut p, mut cmd, root)?
+        } else if agent == .Claude {
+            cli_parse_claude_statusline(mut p, mut cmd)?
+        } else {
+            cli_parse_codex_statusline(mut p, mut cmd, root)?
+        }
+        return
+    }
+    if root.used { fail CliError { message: "Unknown option '${root.first_flag}'" } }
+    if agent == .Claude {
+        cli_parse_claude_command(mut p, mut cmd)?
+    } else if agent == .Codex {
+        cli_parse_codex_command(mut p, mut cmd)?
+    } else if agent == .Opencode {
+        cli_parse_opencode_command(mut p, mut cmd)?
+    } else if agent == .Pi {
+        cli_parse_pi_command(mut p, mut cmd)?
+    } else if agent == .Openclaw {
+        cli_parse_openclaw_command(mut p, mut cmd)?
+    } else {
+        cli_parse_basic_agent_command(mut p, mut cmd, agent)?
+    }
+}
+
+priv fn cli_dispatch_command(name: str, mut p: CliParser, mut cmd: Invocation, root: CliRoot) fails { CliError } {
+    if agent_named(name) is .Some(agent) {
+        cli_dispatch_agent(agent, mut p, mut cmd, root)?
+        return
+    }
+    if name == "blocks" || name == "statusline" {
+        cli_parse_extra_named(name, mut p, mut cmd, root)?
+        return
+    }
+    if name == "daily" {
+        cli_parse_all_command(mut p, mut cmd, .Daily, root)?
+    } else if name == "monthly" {
+        cli_parse_all_command(mut p, mut cmd, .Monthly, root)?
+    } else if name == "weekly" {
+        cli_parse_all_command(mut p, mut cmd, .Weekly, root)?
+    } else if name == "session" {
+        cli_parse_top_session(mut p, mut cmd, root)?
+    } else {
+        fail CliError { message: "Unknown command '$name'" }
+    }
+}
+
+priv fn cli_command_has_period(cmd: Invocation) -> bool {
+    if cmd.action != .UsageReport { return false }
+    cmd.opt.report == .Daily || cmd.opt.report == .Weekly || cmd.opt.report == .Monthly
+}
+
+priv fn cli_post_validate(mut cmd: Invocation, parser: CliParser) fails { CliError } {
+    if cmd.last != 0 && cmd.action != .ClaudeStatusline {
+        if !cli_command_has_period(cmd) {
+            fail CliError { message: "The --last option is only available for the daily, weekly, and monthly reports." }
+        }
+        if cli_saw_flag(parser, ["-s", "--since", "-u", "--until"]) {
+            fail CliError { message: "The --last option cannot be combined with --since or --until." }
+        }
+        if cmd.opt.agent == .All && cmd.action == .UsageReport && cmd.sections.len() > 0 {
+            fail CliError { message: "The --last option cannot be used with --sections." }
+        }
+        cmd.opt.since = std.i64.MIN
+        cmd.opt.until = std.i64.MAX
+    }
+    if cmd.action != .ClaudeStatusline {
+        if cmd.opt.since != std.i64.MIN && cmd.opt.until != std.i64.MAX && cmd.opt.since >= cmd.opt.until {
+            let since_text = cli_date_label(cmd.opt.since)
+            let until_text = cli_date_label(cmd.opt.until - 86400000)
+            let message = "The --since date '$since_text' is later than the --until date '$until_text'."
+            if cmd.action == .CodexStatusline {
+                let since_flag = cli_saw_flag(parser, ["-s", "--since"])
+                let until_flag = cli_saw_flag(parser, ["-u", "--until"])
+                if (since_flag && until_flag) || (!cmd.mcp && !cmd.has_id()) {
+                    fail CliError { message }
+                }
+            } else {
+                fail CliError { message }
+            }
+        }
+    }
+    if parser.timezone is .Some(tz) {
+        if tz.is_empty() { fail zone_invalid(tz) }
+        cmd.timezone = tz.clone()
+    }
+}
+
+priv fn cli_resolve_defaults(args: [str]) -> Invocation {
+    let cmd = Invocation {}
+    cmd.action = .UsageReport
+    cmd.opt.agent = .All
+    cmd.opt.report = .Daily
+    let tokens = cli_command_tokens(args)
+    if tokens.len() == 0 { return cmd }
+    let first = tokens[0].clone()
+    if first == "telemetry" { cmd.action = .Telemetry; return cmd }
+    if first == "blocks" { cmd.opt.agent = .Claude; cmd.opt.report = .Blocks; return cmd }
+    if first == "statusline" {
+        cmd.action = .ClaudeStatusline
+        cmd.opt.agent = .Claude
+        cmd.opt.offline = true
+        cmd.opt.offline_selected = false
+        return cmd
+    }
+    if first == "daily" || first == "weekly" || first == "monthly" {
+        cmd.opt.agent = .All
+        if cli_report_named(first) is .Some(kind) { cmd.opt.report = kind }
+        return cmd
+    }
+    if first == "session" {
+        cmd.opt.report = .Session
+        if cli_command_has_flag(args, ["--id", "-i"]) { cmd.opt.agent = .Claude } else { cmd.opt.agent = .All }
+        return cmd
+    }
+    if agent_named(first) is .Some(agent) {
+        cmd.opt.agent = agent
+        if tokens.len() > 1 {
+            let second = tokens[1].clone()
+            if agent == .Claude && second == "blocks" {
+                cmd.opt.report = .Blocks
+                return cmd
+            }
+            if second == "statusline" {
+                if agent == .Claude {
+                    cmd.action = .ClaudeStatusline
+                    cmd.opt.offline = true
+                    cmd.opt.offline_selected = false
+                } else if agent == .Codex {
+                    cmd.action = .CodexStatusline
+                    cmd.opt.offline = true
+                    cmd.opt.offline_selected = false
+                }
+                return cmd
+            }
+            if cli_report_named(second) is .Some(kind) { cmd.opt.report = kind }
+        }
+        return cmd
+    }
+    cmd
+}
+
+priv fn cli_telemetry_action(next: Option<str>) -> str fails { CliError } {
+    if next is .None { return "status" }
+    let .Some(action) = next else { return "status" }
+    if action == "status" || action == "enable" || action == "disable" { return action.clone() }
+    fail CliError { message: "Unknown telemetry action '$action'. Expected status, enable, or disable." }
+}
+
+priv fn cli_parse_invocation(args: [str], source: Agent) -> Invocation needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let cmd = cli_resolve_defaults(args)
+    apply_config(mut cmd, args, source)?
+    let parser = cli_parser_new(args)
+    let root = CliRoot { sections: .None, by_agent: false, used: false, first_flag: "" }
+    while cli_peek(parser) is .Some(arg) {
+        if !arg.starts_with("-") { break }
+        if cli_parse_root_all_arg(mut parser, mut root)? { continue }
+        cli_read_and_apply_shared(mut parser, mut cmd)?
+    }
+    let command = cli_next(mut parser)
+    if command is .Some(name) {
+        if name == "telemetry" {
+            let action = cli_telemetry_action(cli_next(mut parser))?
+            cli_finish(mut parser)?
+            let out = Invocation {}
+            out.action = .Telemetry
+            out.telemetry = action
+            return out
+        }
+    }
+    if command is .Some(name) {
+        cli_dispatch_command(name, mut parser, mut cmd, root)?
+    } else {
+        cli_parse_commandless(mut parser, mut cmd, root)
+    }
+    cli_finish(mut parser)?
+    cli_post_validate(mut cmd, parser)?
+    if cmd.timezone_error is .Some(message) { fail CliError { message: message.clone() } }
+    cmd
+}
+
+priv fn parse_args(args: [str], source: Agent) -> Invocation needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let normalized = cli_normalize_legacy(args)
+    if cli_control_arg(normalized) is .Some(action) {
+        let cmd = Invocation {}
+        cmd.action = action
+        return cmd
+    }
+    if cli_report_flag_alias_error(normalized) is .Some(message) {
+        fail CliError { message }
+    }
+    let result: Result<Invocation, CliError> = try cli_parse_invocation(normalized.view_of(), source)
+    match result {
+        .Ok(cmd) => cmd
+        .Err(err) => {
+            if cli_invocation_error(normalized.view_of()) is .Some(message) {
+                fail CliError { message }
+            }
+            fail err
+        }
+    }
+}

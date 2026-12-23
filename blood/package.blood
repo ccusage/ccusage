@@ -2,11 +2,13 @@ Package {
     name: "ccusage"
     version: "0.1.0"
     entry: "ccusage.main"
+    test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
         symbols: [
-            "sqlite3_open_v2", "sqlite3_close", "sqlite3_prepare_v2", "sqlite3_step",
-            "sqlite3_column_blob", "sqlite3_column_bytes", "sqlite3_column_int64",
-            "sqlite3_finalize", "sqlite3_bind_text", "memcpy"
+            "GetStdHandle", "GetConsoleScreenBufferInfo",
+            "sqlite3_initialize", "sqlite3_open_v2", "sqlite3_close", "sqlite3_prepare_v2", "sqlite3_step",
+            "sqlite3_column_blob", "sqlite3_column_text", "sqlite3_column_bytes", "sqlite3_column_int64", "sqlite3_column_double",
+            "sqlite3_busy_timeout", "sqlite3_column_type", "sqlite3_finalize", "sqlite3_bind_text", "memcpy"
         ]
         common: Link { libs: ["sqlite3"] }
     }

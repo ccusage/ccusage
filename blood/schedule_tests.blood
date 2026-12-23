@@ -1,0 +1,840 @@
+namespace ccusage
+
+priv fn sch_test_ms(instant: str) -> i64 {
+    let value = std.time.parse_rfc3339(instant) ?? std.time.Timestamp { ns: 0 }
+    value.ns / 1000000
+}
+
+priv fn sch_test_close(got: f64, want: f64) -> bool {
+    std.f64.abs(got - want) < 1e-16
+}
+
+priv fn sch_test_near(got: f64, want: f64) -> bool {
+    std.f64.abs(got - want) < 1e-9
+}
+
+priv fn sch_test_some(value: Option<f64>) -> f64 {
+    let .Some(inner) = value else { assert false; return 0.0 }
+    inner
+}
+
+priv fn sch_test_tier(rate: Rate) -> LongRate {
+    let .Some(tier) = rate.tier else { assert false; return LongRate {} }
+    tier
+}
+
+priv fn sch_test_at(model: str, provider: str, input: f64, output: f64, write: f64, read: f64, hour_x: f64, instant: str) -> Rate {
+    let base = Rate {
+        input, output, write, read
+        hour: input * hour_x
+        hour_x
+        schedule: schedule_for(model, provider)
+    }
+    scheduled_rates(base, sch_test_ms(instant))
+}
+
+priv fn sch_test_deepseek_rate(model: str, input: f64, output: f64, write: f64, read: f64) -> Rate {
+    Rate {
+        input, output, write, read
+        hour: input
+        hour_x: 1.0
+        write_x: 1.0
+        read_x: 0.02
+        schedule: schedule_for(model, "deepseek")
+    }
+}
+
+@derive(Copy)
+priv struct SchTestTokens {
+    input: u64 = 0
+    output: u64 = 0
+    read: u64 = 0
+    write: u64 = 0
+    hour: u64 = 0
+}
+
+priv fn sch_test_tiered_cost(n: u64, rate: f64, high: Option<f64>, threshold: u64) -> f64 {
+    if n > threshold {
+        if high is .Some(r) { return threshold.to_f64() * rate + (n - threshold).to_f64() * r }
+    }
+    n.to_f64() * rate
+}
+
+priv fn sch_test_tier_cache(explicit: Option<f64>, input: Option<f64>, multiplier: f64, base: f64) -> Option<f64> {
+    if explicit.is_some() { return explicit }
+    let .Some(r) = input else { return .None }
+    let fallback = r * multiplier
+    .Some(if fallback > base { fallback } else { base })
+}
+
+priv fn sch_test_prompt_rate(r: Rate, tier: LongRate) -> Rate {
+    Rate {
+        input: tier.input ?? r.input
+        output: tier.output ?? r.output
+        write: sch_test_tier_cache(tier.write, tier.input, r.write_x, r.write) ?? r.write
+        read: sch_test_tier_cache(tier.read, tier.input, r.read_x, r.read) ?? r.read
+        hour: sch_test_tier_cache(tier.hour, tier.input, r.hour_x, r.hour) ?? r.hour
+        ..r
+    }
+}
+
+priv fn sch_test_request_cost(t: SchTestTokens, rate: Rate, aggregate: bool) -> f64 {
+    let r = rate
+    let hour = std.num.min(t.hour, t.write)
+    let five = t.write - hour
+    let output = t.output
+    if !aggregate {
+        if r.tier is .Some(tier) {
+            let limit = tier.threshold
+            if !tier.whole {
+                let long_hour = sch_test_tier_cache(tier.hour, tier.input, r.hour_x, r.hour)
+                return sch_test_tiered_cost(t.input, r.input, tier.input, limit)
+                    + sch_test_tiered_cost(output, r.output, tier.output, limit)
+                    + sch_test_tiered_cost(five, r.write, tier.write, limit)
+                    + sch_test_tiered_cost(hour, r.hour, long_hour, limit)
+                    + sch_test_tiered_cost(t.read, r.read, tier.read, limit)
+            }
+            if t.input.saturating_add(t.read).saturating_add(t.write) > limit {
+                r = sch_test_prompt_rate(r, tier)
+            }
+        }
+    }
+    t.input.to_f64() * r.input + output.to_f64() * r.output
+        + five.to_f64() * r.write + hour.to_f64() * r.hour + t.read.to_f64() * r.read
+}
+
+priv fn sch_test_cost(tokens: SchTestTokens, rate: Rate, aggregate: bool, accelerated: bool) -> f64 {
+    let flat = aggregate || (rate.flat_fast && accelerated && rate.explicit & 240 == 0)
+    sch_test_request_cost(tokens, rate, flat) * rate.scale
+}
+
+test "schedule_for maps every data schedule and skips hosted and foreign providers" {
+    let cases: [(str, str, u8)] = [
+        ("deepseek-flash", "deepseek", 1),
+        ("deepseek/deepseek-flash", "deepseek", 1),
+        ("deepseek-v4-flash", "deepseek", 2),
+        ("deepseek-v4-flash-vision-exp", "deepseek", 2),
+        ("deepseek.v4.flash", "deepseek", 2),
+        ("deepseek@v4@flash", "deepseek", 2),
+        ("deepseek.v4.flash-vision-exp", "deepseek", 2),
+        ("deepseek-v4-pro", "deepseek", 3),
+        ("deepseek.v4.pro", "deepseek", 3),
+        ("deepseek/deepseek-v4-pro", "deepseek", 3),
+        ("claude-sonnet-4-6", "anthropic", 4),
+        ("claude-sonnet-4.6", "anthropic", 4),
+        ("anthropic/claude-sonnet-4.6", "anthropic", 4),
+        ("claude-opus-4-6", "anthropic", 5),
+        ("grok-code-fast-1", "xai", 6),
+        ("grok-code-fast", "xai", 6),
+        ("grok-code-fast-1-0825", "xai", 6),
+        ("gemini-4-argon", "google", 7),
+        ("gemini-4-carbon", "gemini", 7),
+        ("google/gemini-4-argon", "google", 7),
+        ("gemini-3.8-flash", "google", 8),
+        ("gemini-3-7-flash", "gemini", 8),
+        ("gemini-3-6-flash", "google", 8),
+        ("gemini-2.5-pro", "google", 9),
+        ("google/gemini-2.5-pro", "google", 9),
+        ("gemini-2-5-flash", "gemini", 10),
+        ("gemini-3.8-flash-tts", "google", 11),
+        ("gemini-3-8-flash-lite-tts", "gemini", 12),
+        ("gemini-robotics-er-2-preview", "google", 13),
+        ("gemini-robotics-er-2-streaming-preview", "google", 13),
+        ("deepseek-v4-flash", "DeepSeek", 2),
+        ("deepseek-v4-flash", "deepseek_account", 2),
+        ("deepseek-v4-pro", "deepseek-official", 3),
+        ("gemini-4-argon", "Gemini", 7),
+        ("grok-code-fast-1", "XAI", 6),
+    ]
+    for (model, provider, expected) in cases {
+        assert schedule_for(model, provider) == expected
+    }
+    let blocked: [(str, str)] = [
+        ("deepseek-v4-flash", "openrouter"),
+        ("deepseek-v4-flash", "bedrock"),
+        ("deepseek-v4-flash", "bedrock_converse"),
+        ("deepseek-v4-flash", "vertex_ai"),
+        ("deepseek-v4-flash", "vertex-ai"),
+        ("deepseek-v4-flash", ""),
+        ("deepseek-v4-flash", "unknown"),
+        ("deepseek-v4-flash", "xai"),
+        ("deepseek-v4-flash", "anthropic"),
+        ("deepseek-v4-flash", "deepseek-official-ish"),
+        ("host/deepseek/deepseek-v4-pro", "deepseek"),
+        ("grok-code-fast-1", "deepseek"),
+        ("grok-code-fast-1", "openrouter"),
+        ("grok-code-fast-1-0825", "google"),
+        ("claude-sonnet-4-6", "deepseek"),
+        ("claude-sonnet-4-6", "bedrock"),
+        ("claude-opus-4-6", "openrouter"),
+        ("gemini-4-argon", "openrouter"),
+        ("gemini-4-argon", "anthropic"),
+        ("gemini-4-argon", "amazon-bedrock"),
+        ("claude-sonnet-4-5", "anthropic"),
+        ("claude-sonnet-4", "anthropic"),
+        ("claude-opus-4-7", "anthropic"),
+    ]
+    for (model, provider) in blocked {
+        assert schedule_for(model, provider) == 0
+    }
+}
+
+test "deepseek flash follows current peak and off peak windows" {
+    let cases: [(str, f64)] = [
+        ("2026-11-18T00:59:59Z", 1.0),
+        ("2026-11-18T01:00:00Z", 2.0),
+        ("2026-11-18T03:59:59Z", 2.0),
+        ("2026-11-18T04:00:00Z", 1.0),
+        ("2026-11-18T05:59:59Z", 1.0),
+        ("2026-11-18T06:00:00Z", 2.0),
+        ("2026-11-18T09:59:59Z", 2.0),
+        ("2026-11-18T10:00:00Z", 1.0),
+        ("2026-11-21T02:00:00Z", 1.0),
+        ("2026-11-22T07:00:00Z", 1.0),
+        ("2026-11-18T09:00:00+08:00", 2.0),
+    ]
+    for (instant, multiplier) in cases {
+        for model in ["deepseek-flash", "deepseek/deepseek-flash"] {
+            let rate = sch_test_at(model, "deepseek", 3e-7, 1.2e-6, 3e-7, 6e-9, 1.0, instant)
+            assert sch_test_close(rate.input, 1.5e-7 * multiplier)
+            assert sch_test_close(rate.output, 6e-7 * multiplier)
+            assert sch_test_close(rate.write, 1.5e-7 * multiplier)
+            assert sch_test_close(rate.read, 3e-9 * multiplier)
+        }
+    }
+}
+
+test "legacy deepseek v4 flash ids keep the legacy schedule then hand off to flash" {
+    for model in [
+        "deepseek-v4-flash", "deepseek/deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp", "deepseek/deepseek-v4-flash-vision-exp",
+    ] {
+        let cases: [(str, f64, f64, f64)] = [
+            ("2026-08-16T15:59:59Z", 1.4e-7, 2.8e-7, 2.8e-9),
+            ("2026-08-17T01:00:00Z", 4.4e-7, 1.32e-6, 1.4e-8),
+            ("2026-09-09T05:00:00Z", 2.2e-7, 6.6e-7, 7e-9),
+            ("2026-09-10T03:59:59Z", 4.4e-7, 1.32e-6, 1.4e-8),
+            ("2026-09-10T04:00:00Z", 1.5e-7, 6e-7, 3e-9),
+            ("2026-09-10T07:00:00Z", 3e-7, 1.2e-6, 6e-9),
+            ("2026-09-12T02:00:00Z", 1.5e-7, 6e-7, 3e-9),
+            ("2026-09-14T02:00:00Z", 3e-7, 1.2e-6, 6e-9),
+            ("2026-11-18T09:00:00+08:00", 3e-7, 1.2e-6, 6e-9),
+            ("2026-11-18T10:00:00Z", 1.5e-7, 6e-7, 3e-9),
+        ]
+        for (instant, input, output, read) in cases {
+            let rate = sch_test_at(model, "deepseek", 1.4e-7, 2.8e-7, 1.4e-7, 2.8e-9, 1.0, instant)
+            assert sch_test_close(rate.input, input)
+            assert sch_test_close(rate.output, output)
+            assert sch_test_close(rate.write, input)
+            assert sch_test_close(rate.read, read)
+        }
+    }
+}
+
+test "deepseek v4 pro keeps its own schedule after the flash launch" {
+    let cases: [(str, f64, f64, f64)] = [
+        ("2026-09-14T02:00:00Z", 1.32e-6, 3.96e-6, 4.4e-8),
+        ("2026-11-17T10:00:00Z", 6.6e-7, 1.98e-6, 2.2e-8),
+    ]
+    for (instant, input, output, read) in cases {
+        let rate = sch_test_at("deepseek-v4-pro", "deepseek", 4.35e-7, 8.7e-7, 4.35e-7, 3.625e-9, 1.0, instant)
+        assert sch_test_close(rate.input, input)
+        assert sch_test_close(rate.output, output)
+        assert sch_test_close(rate.write, input)
+        assert sch_test_close(rate.read, read)
+    }
+}
+
+test "deepseek v4 peak windows are UTC weekday half open and offset aware" {
+    let cases: [(str, f64)] = [
+        ("2026-08-17T00:59:59Z", 2.2e-7),
+        ("2026-08-17T01:00:00Z", 4.4e-7),
+        ("2026-08-17T03:59:59Z", 4.4e-7),
+        ("2026-08-17T04:00:00Z", 2.2e-7),
+        ("2026-08-17T05:59:59Z", 2.2e-7),
+        ("2026-08-17T06:00:00Z", 4.4e-7),
+        ("2026-08-17T09:59:59Z", 4.4e-7),
+        ("2026-08-17T10:00:00Z", 2.2e-7),
+        ("2026-08-22T02:00:00Z", 2.2e-7),
+        ("2026-08-17T09:00:00+08:00", 4.4e-7),
+    ]
+    for (instant, input) in cases {
+        let rate = sch_test_at("deepseek-v4-flash", "deepseek", 1.4e-7, 2.8e-7, 1.4e-7, 2.8e-9, 1.0, instant)
+        assert sch_test_close(rate.input, input)
+    }
+}
+
+test "deepseek v4 rates follow the effective period for flash and pro" {
+    let cases: [(str, [f64; 3], [f64; 3])] = [
+        ("2026-08-16T15:59:59Z", [1.4e-7, 2.8e-7, 2.8e-9], [4.35e-7, 8.7e-7, 3.625e-9]),
+        ("2026-08-16T16:00:00Z", [2.2e-7, 6.6e-7, 7e-9], [6.6e-7, 1.98e-6, 2.2e-8]),
+        ("2026-08-17T01:00:00Z", [4.4e-7, 1.32e-6, 1.4e-8], [1.32e-6, 3.96e-6, 4.4e-8]),
+        ("2026-09-10T00:59:59Z", [2.2e-7, 6.6e-7, 7e-9], [6.6e-7, 1.98e-6, 2.2e-8]),
+        ("2026-09-10T03:59:59.999Z", [4.4e-7, 1.32e-6, 1.4e-8], [1.32e-6, 3.96e-6, 4.4e-8]),
+        ("2026-09-10T04:00:00Z", [1.5e-7, 6e-7, 3e-9], [6.6e-7, 1.98e-6, 2.2e-8]),
+        ("2026-09-10T06:00:00Z", [3e-7, 1.2e-6, 6e-9], [1.32e-6, 3.96e-6, 4.4e-8]),
+    ]
+    for (instant, flash_expected, pro_expected) in cases {
+        let flash = sch_test_at("deepseek-v4-flash", "deepseek", 1.4e-7, 2.8e-7, 1.4e-7, 2.8e-9, 1.0, instant)
+        assert sch_test_close(flash.input, flash_expected[0])
+        assert sch_test_close(flash.output, flash_expected[1])
+        assert sch_test_close(flash.write, flash_expected[0])
+        assert sch_test_close(flash.read, flash_expected[2])
+        let pro = sch_test_at("deepseek-v4-pro", "deepseek", 4.35e-7, 8.7e-7, 4.35e-7, 3.625e-9, 1.0, instant)
+        assert sch_test_close(pro.input, pro_expected[0])
+        assert sch_test_close(pro.output, pro_expected[1])
+        assert sch_test_close(pro.write, pro_expected[0])
+        assert sch_test_close(pro.read, pro_expected[2])
+    }
+}
+
+test "scheduled deepseek replaces stale long rates and base overrides remove the split" {
+    let stale = Rate {
+        input: 3e-7, output: 1.2e-6, write: 3e-7, read: 6e-9, hour: 3e-7, hour_x: 1.0
+        schedule: 2
+        tier: .Some(LongRate {
+            input: .Some(9e-6), output: .Some(1e-5), write: .Some(1.1e-5), read: .Some(1.2e-5)
+            threshold: 200000, whole: false
+        })
+    }
+    let peak = scheduled_rates(stale, sch_test_ms("2026-08-17T01:00:00Z"))
+    let tier = sch_test_tier(peak)
+    assert sch_test_close(sch_test_some(tier.input), 4.4e-7)
+    assert sch_test_close(sch_test_some(tier.output), 1.32e-6)
+    assert sch_test_close(sch_test_some(tier.write), 4.4e-7)
+    assert sch_test_close(sch_test_some(tier.read), 1.4e-8)
+    assert tier.threshold == 200000 && !tier.whole
+
+    let overridden = Rate {
+        input: 9e-6, output: 1e-5, write: 7e-6, read: 8e-6, hour: 9e-6, hour_x: 1.0
+        schedule: 2
+        explicit: 1 | 2 | 4 | 8
+    }
+    let peak = scheduled_rates(overridden, sch_test_ms("2026-08-17T01:00:00Z"))
+    assert peak.input == 9e-6 && peak.output == 1e-5 && peak.write == 7e-6 && peak.read == 8e-6
+    let tier = sch_test_tier(peak)
+    assert sch_test_close(sch_test_some(tier.input), 9e-6)
+    assert sch_test_close(sch_test_some(tier.output), 1e-5)
+    assert sch_test_close(sch_test_some(tier.write), 7e-6)
+    assert sch_test_close(sch_test_some(tier.read), 8e-6)
+}
+
+test "partial base overrides keep scheduled fields while keeping the base hour in step" {
+    let rate = Rate {
+        input: 9e-6, output: 1.2e-6, write: 3e-7, read: 6e-9, hour: 3e-7, hour_x: 1.0
+        schedule: 2
+        explicit: 1
+    }
+    let peak = scheduled_rates(rate, sch_test_ms("2026-08-17T01:00:00Z"))
+    assert peak.input == 9e-6
+    assert sch_test_close(peak.output, 1.32e-6)
+    assert sch_test_close(peak.write, 4.4e-7)
+    assert sch_test_close(peak.read, 1.4e-8)
+    let tier = sch_test_tier(peak)
+    assert sch_test_close(sch_test_some(tier.input), 9e-6)
+    assert sch_test_close(sch_test_some(tier.output), 1.32e-6)
+    assert sch_test_close(sch_test_some(tier.write), 4.4e-7)
+    assert sch_test_close(sch_test_some(tier.read), 1.4e-8)
+    assert sch_test_close(sch_test_some(tier.hour), 9e-6)
+    let off_peak = scheduled_rates(rate, sch_test_ms("2026-08-17T04:00:00Z"))
+    assert off_peak.input == 9e-6
+    assert sch_test_close(off_peak.output, 6.6e-7)
+    assert sch_test_close(off_peak.write, 2.2e-7)
+    assert sch_test_close(off_peak.read, 7e-9)
+    let retired = scheduled_rates(rate, sch_test_ms("2026-09-14T02:00:00Z"))
+    assert retired.input == 9e-6
+    assert sch_test_close(retired.output, 1.2e-6)
+    assert sch_test_close(retired.write, 3e-7)
+    assert sch_test_close(retired.read, 6e-9)
+}
+
+test "scheduled override precedence selects one patch without inheriting its base patch" {
+    let rate = Rate {
+        input: 1.0, output: 2.0, write: 3.0, read: 4.0, hour: 13.0, hour_x: 1.0
+        fast: 3.0, flex: 0.4
+        schedule: 2
+        explicit: 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024
+        tier: .Some(LongRate {
+            input: .Some(5.0), output: .Some(6.0), write: .Some(7.0), read: .Some(8.0)
+            hour: .None, threshold: 200000, whole: false
+        })
+    }
+    let peak = scheduled_rates(rate, sch_test_ms("2026-08-17T01:00:00Z"))
+    assert peak.input == 1.0 && peak.output == 2.0 && peak.write == 3.0 && peak.read == 4.0
+    assert peak.hour == 13.0 && peak.fast == 3.0 && peak.flex == 0.4
+    let tier = sch_test_tier(peak)
+    assert sch_test_close(sch_test_some(tier.input), 5.0)
+    assert sch_test_close(sch_test_some(tier.output), 6.0)
+    assert sch_test_close(sch_test_some(tier.write), 7.0)
+    assert sch_test_close(sch_test_some(tier.read), 8.0)
+    assert sch_test_close(sch_test_some(tier.hour), 13.0)
+}
+
+test "scheduled override tiers and one hour writes use the scheduled base rate" {
+    let rate = Rate {
+        input: 1.4e-7, output: 1e-6, write: 1.23e-7, read: 2.8e-9
+        hour: 1.4e-7, hour_x: 1.0
+        schedule: 2
+        explicit: 2 | 16
+        tier: .Some(LongRate {
+            input: .Some(1e-6), output: .None, write: .None, read: .None
+            hour: .None, threshold: 200000, whole: false
+        })
+    }
+    let peak = scheduled_rates(rate, sch_test_ms("2026-08-20T12:00:00Z"))
+    assert sch_test_close(peak.input, 2.2e-7)
+    assert sch_test_close(peak.output, 1e-6)
+    let tier = sch_test_tier(peak)
+    assert sch_test_close(sch_test_some(tier.input), 1e-6)
+    assert sch_test_close(sch_test_some(tier.hour), 2.2e-7)
+
+    let hour_override = Rate {
+        input: 50e-6, output: 2.8e-7, write: 1.23e-7, read: 2.8e-9
+        hour: 10e-6, hour_x: 1.0
+        schedule: 2
+        explicit: 1 | 256
+    }
+    let off_peak = scheduled_rates(hour_override, sch_test_ms("2026-11-17T10:00:00Z"))
+    assert off_peak.input == 50e-6 && off_peak.hour == 10e-6
+    assert sch_test_close(off_peak.output, 6e-7)
+    assert sch_test_close(off_peak.write, 1.5e-7)
+    assert sch_test_close(off_peak.read, 3e-9)
+    let tier = sch_test_tier(off_peak)
+    assert sch_test_close(sch_test_some(tier.hour), 10e-6)
+}
+
+test "scheduled base overrides replace the tier and explicitly billed tokens" {
+    let rate = Rate {
+        input: 9e-6, output: 2.8e-7, write: 1.23e-7, read: 2.8e-9
+        hour: 9e-6, hour_x: 1.0
+        schedule: 2
+        explicit: 1
+    }
+    let peak = scheduled_rates(rate, sch_test_ms("2026-08-17T01:00:00Z"))
+    let tokens = SchTestTokens { input: 300000 }
+    assert sch_test_near(sch_test_cost(tokens, peak, false, false), 2.7)
+    let tier = sch_test_tier(peak)
+    assert sch_test_close(sch_test_some(tier.input), 9e-6)
+    assert sch_test_close(sch_test_some(tier.output), 1.32e-6)
+}
+
+test "grok code fast switches on the captured date and keeps its whole request tier" {
+    for model in ["grok-code-fast-1", "grok-code-fast", "grok-code-fast-1-0825"] {
+        let before = sch_test_at(model, "xai", 2e-7, 1.5e-6, 2e-7, 2e-8, 1.0, "2026-05-15T14:59:11Z")
+        assert sch_test_close(before.input, 2e-7)
+        assert sch_test_close(before.output, 1.5e-6)
+        assert sch_test_close(before.write, 2e-7)
+        assert sch_test_close(before.read, 2e-8)
+        let before_tier = sch_test_tier(before)
+        assert !before_tier.whole
+
+        let after = sch_test_at(model, "xai", 2e-7, 1.5e-6, 2e-7, 2e-8, 1.0, "2026-05-15T14:59:12Z")
+        assert sch_test_close(after.input, 1e-6)
+        assert sch_test_close(after.output, 2e-6)
+        assert sch_test_close(after.write, 1e-6)
+        assert sch_test_close(after.read, 2e-7)
+        let tier = sch_test_tier(after)
+        assert tier.threshold == 199999 && tier.whole
+        assert sch_test_close(sch_test_some(tier.input), 2e-6)
+        assert sch_test_close(sch_test_some(tier.output), 4e-6)
+        assert sch_test_close(sch_test_some(tier.write), 2e-6)
+        assert sch_test_close(sch_test_some(tier.read), 4e-7)
+        assert tier.hour.is_none()
+    }
+}
+
+test "an explicit base rate override wins over a scheduled tier at every size" {
+    let base = Rate {
+        input: 2e-7, output: 1.5e-6, write: 2e-7, read: 2e-8, hour: 2e-7, hour_x: 1.0
+        schedule: 6
+        explicit: 1
+    }
+    let input_rate = 5e-7
+    let base = Rate { input: input_rate, hour: input_rate, ..base }
+    let before = scheduled_rates(base, sch_test_ms("2026-05-15T14:59:11Z"))
+    let after = scheduled_rates(base, sch_test_ms("2026-05-15T14:59:12Z"))
+    assert before.input == input_rate && after.input == input_rate
+    let tokens = SchTestTokens { input: 250000, output: 1000 }
+    assert sch_test_near(sch_test_cost(tokens, before, false, false), 250000.0 * 5e-7 + 1000.0 * 1.5e-6)
+    assert sch_test_near(sch_test_cost(tokens, after, false, false), 250000.0 * 5e-7 + 1000.0 * 2e-6)
+}
+
+test "a multiplier only override keeps the scheduled tier and raw fast multiplier" {
+    let grok = Rate {
+        input: 2e-7, output: 1.5e-6, write: 2e-7, read: 2e-8, hour: 2e-7, hour_x: 1.0
+        fast: 2.0
+        schedule: 6
+        explicit: 512
+    }
+    let after = scheduled_rates(grok, sch_test_ms("2026-05-16T00:00:00Z"))
+    let tier = sch_test_tier(after)
+    assert tier.whole && tier.threshold == 199999
+    assert sch_test_close(sch_test_some(tier.input), 2e-6)
+    assert after.fast == 2.0
+
+    let sonnet = Rate {
+        input: 3e-6, output: 1.5e-5, write: 3.75e-6, read: 3e-7, hour: 6e-6, hour_x: 2.0
+        fast: 2.0
+        schedule: 4
+        explicit: 512
+    }
+    let before = scheduled_rates(sonnet, sch_test_ms("2026-03-12T00:00:00Z"))
+    let tier = sch_test_tier(before)
+    assert tier.whole && tier.threshold == 200000
+    assert sch_test_close(sch_test_some(tier.input), 6e-6)
+    assert sch_test_close(sch_test_some(tier.hour), 12e-6)
+    assert before.fast == 2.0 && before.flat_fast
+}
+
+test "a long rate only override keeps the scheduled one hour write rate" {
+    let cases: [(str, str, Option<f64>)] = [
+        ("claude-sonnet-4-6", "2026-03-12T00:00:00Z", .Some(12e-6)),
+        ("grok-code-fast-1", "2026-05-16T00:00:00Z", .None),
+    ]
+    for (model, instant, expected_hour) in cases {
+        let rate = Rate {
+            input: 3e-6, output: 1.5e-5, write: 3.75e-6, read: 3e-7, hour: 6e-6, hour_x: 2.0
+            schedule: schedule_for(model, if model.starts_with("claude") { "anthropic" } else { "xai" })
+            explicit: 16
+            tier: .Some(LongRate {
+                input: .Some(7e-6), output: .None, write: .None, read: .None
+                hour: .None, threshold: 200000, whole: true
+            })
+        }
+        let scheduled = scheduled_rates(rate, sch_test_ms(instant))
+        let tier = sch_test_tier(scheduled)
+        assert sch_test_close(sch_test_some(tier.input), 7e-6)
+        assert tier.hour == expected_hour
+    }
+}
+
+test "anthropic 4.6 historical schedule bills the premium before 1m ga and standard rates after" {
+    let cases: [(str, str, f64, f64, f64, f64, f64, f64, f64, f64, f64)] = [
+        ("claude-sonnet-4-6", "anthropic", 3e-6, 1.5e-5, 3.75e-6, 3e-7, 6e-6, 22.5e-6, 7.5e-6, 6e-7, 12e-6),
+        ("claude-opus-4-6", "anthropic", 5e-6, 2.5e-5, 6.25e-6, 5e-7, 1e-5, 3.75e-5, 1.25e-5, 1e-6, 2e-5),
+    ]
+    for (model, provider, base_input, base_output, base_write, base_read, tier_input, tier_output, tier_write, tier_read, tier_hour) in cases {
+        let before = sch_test_at(model, provider, base_input, base_output, base_write, base_read, 2.0, "2026-03-12T23:59:59Z")
+        assert before.flat_fast
+        assert sch_test_close(before.input, base_input)
+        let tier = sch_test_tier(before)
+        assert tier.whole && tier.threshold == 200000
+        assert sch_test_close(sch_test_some(tier.input), tier_input)
+        assert sch_test_close(sch_test_some(tier.output), tier_output)
+        assert sch_test_close(sch_test_some(tier.write), tier_write)
+        assert sch_test_close(sch_test_some(tier.read), tier_read)
+        assert sch_test_close(sch_test_some(tier.hour), tier_hour)
+
+        let after = sch_test_at(model, provider, base_input, base_output, base_write, base_read, 2.0, "2026-03-13T00:00:00Z")
+        assert !after.flat_fast
+        let tier = sch_test_tier(after)
+        assert !tier.whole
+        assert sch_test_close(sch_test_some(tier.input), base_input)
+        assert sch_test_close(sch_test_some(tier.output), base_output)
+    }
+
+    let before = sch_test_at("claude-sonnet-4-6", "anthropic", 3e-6, 1.5e-5, 3.75e-6, 3e-7, 2.0, "2026-03-12T23:59:59Z")
+    let after = sch_test_at("claude-sonnet-4-6", "anthropic", 3e-6, 1.5e-5, 3.75e-6, 3e-7, 2.0, "2026-03-13T00:00:00Z")
+    let tokens = SchTestTokens { input: 300000, output: 1000 }
+    assert sch_test_near(sch_test_cost(tokens, before, false, false), 1.8225)
+    assert sch_test_near(sch_test_cost(tokens, after, false, false), 0.915)
+    let opus_before = sch_test_at("claude-opus-4-6", "anthropic", 5e-6, 2.5e-5, 6.25e-6, 5e-7, 2.0, "2026-03-12T23:59:59Z")
+    let opus_after = sch_test_at("claude-opus-4-6", "anthropic", 5e-6, 2.5e-5, 6.25e-6, 5e-7, 2.0, "2026-03-13T00:00:00Z")
+    assert sch_test_near(sch_test_cost(tokens, opus_before, false, false), 3.0375)
+    assert sch_test_near(sch_test_cost(tokens, opus_after, false, false), 1.525)
+}
+
+test "base only override drops the anthropic 4.6 premium on both sides of its date" {
+    let tokens = SchTestTokens { input: 300000, output: 1000 }
+    for instant in ["2026-03-12T00:00:00Z", "2026-03-13T00:00:00Z"] {
+        let rate = Rate {
+            input: 4e-6, output: 20e-6, write: 3.75e-6, read: 3e-7, hour: 6e-6, hour_x: 2.0
+            schedule: 4
+            explicit: 1 | 2
+        }
+        let scheduled = scheduled_rates(rate, sch_test_ms(instant))
+        assert sch_test_near(sch_test_cost(tokens, scheduled, false, false), 1.22)
+    }
+    for instant in ["2026-08-01T00:00:00Z", "2026-11-17T03:00:00Z"] {
+        let rate = Rate {
+            input: 1e-6, output: 2e-6, write: 4.35e-7, read: 3.625e-9, hour: 1e-6, hour_x: 1.0
+            schedule: 3
+            explicit: 1 | 2
+        }
+        let scheduled = scheduled_rates(rate, sch_test_ms(instant))
+        assert sch_test_near(sch_test_cost(tokens, scheduled, false, false), 300000.0 * 1e-6 + 1000.0 * 2e-6)
+    }
+}
+
+test "fast mode claude opus 4.6 bills no 1m beta premium before ga" {
+    let model = "claude-opus-4-6"
+    let tokens = SchTestTokens { input: 300000, output: 1000 }
+    let before = sch_test_at(model, "anthropic", 5e-6, 2.5e-5, 6.25e-6, 5e-7, 2.0, "2026-03-12T12:00:00Z")
+    assert sch_test_near(sch_test_cost(tokens, before, false, false), 3.0375)
+    let fast = Rate { scale: 6.0, accelerated: true, ..before }
+    assert sch_test_near(sch_test_cost(tokens, fast, false, true), (300000.0 * 5e-6 + 1000.0 * 25e-6) * 6.0)
+}
+
+test "fast opus uses whole request override rates after the 1m window left beta" {
+    let base = Rate {
+        input: 5e-6, output: 2.5e-5, write: 6.25e-6, read: 5e-7, hour: 1e-5, hour_x: 2.0
+        schedule: 5
+        explicit: 16
+        tier: .Some(LongRate {
+            input: .Some(8e-6), output: .None, write: .None, read: .None
+            hour: .None, threshold: 200000, whole: true
+        })
+    }
+    let scheduled = scheduled_rates(base, sch_test_ms("2026-03-13T00:00:00Z"))
+    let tier = sch_test_tier(scheduled)
+    assert tier.whole && tier.threshold == 200000
+    assert sch_test_close(sch_test_some(tier.input), 8e-6)
+    assert sch_test_close(sch_test_some(tier.output), 2.5e-5)
+    assert sch_test_close(sch_test_some(tier.hour), 1e-5)
+    let cases: [(u64, f64)] = [
+        (199999, 6.14997),
+        (200000, 6.15),
+        (300000, 14.55),
+    ]
+    for (input_tokens, expected) in cases {
+        let tokens = SchTestTokens { input: input_tokens, output: 1000 }
+        let fast = Rate { scale: 6.0, accelerated: true, ..scheduled }
+        assert sch_test_near(sch_test_cost(tokens, fast, false, true), expected)
+    }
+}
+
+test "fast multiplier scales a scheduled rate without touching its raw multiplier" {
+    let base = Rate {
+        input: 1.4e-7, output: 2.8e-7, write: 1.4e-7, read: 2.8e-9, hour: 1.4e-7, hour_x: 1.0
+        fast: 3.0, scale: 3.0, accelerated: true
+        schedule: 2
+        explicit: 512
+    }
+    let scheduled = scheduled_rates(base, sch_test_ms("2026-08-17T01:00:00Z"))
+    assert sch_test_close(scheduled.input, 4.4e-7)
+    assert scheduled.fast == 3.0 && scheduled.scale == 3.0 && scheduled.accelerated
+    let tokens = SchTestTokens { input: 1000000 }
+    assert sch_test_near(sch_test_cost(tokens, scheduled, false, true), 1.32)
+}
+
+test "gemini schedules follow the announced price changes" {
+    let cases: [(str, str, f64, f64)] = [
+        ("gemini-4-argon", "2026-11-30T23:59:59Z", 2e-6, 1e-5),
+        ("gemini-4-argon", "2026-12-01T00:00:00Z", 4e-6, 2e-5),
+        ("google/gemini-4-argon", "2026-11-30T23:59:59Z", 2e-6, 1e-5),
+        ("google/gemini-4-argon", "2026-12-01T00:00:00Z", 4e-6, 2e-5),
+        ("gemini-4-carbon", "2026-12-01T00:00:00Z", 4e-6, 2e-5),
+        ("gemini-3.8-flash", "2026-12-31T23:59:59Z", 7.5e-7, 3.75e-6),
+        ("google/gemini-3.8-flash", "2027-01-01T00:00:00Z", 1.5e-6, 7.5e-6),
+        ("gemini-3.6-flash", "2027-01-01T00:00:00Z", 1.5e-6, 7.5e-6),
+        ("gemini-3.7-flash", "2026-12-31T23:59:59Z", 7.5e-7, 3.75e-6),
+        ("google/gemini-3.7-flash", "2027-01-01T00:00:00Z", 1.5e-6, 7.5e-6),
+        ("gemini-2.5-pro", "2026-11-30T23:59:59Z", 1.25e-6, 1e-5),
+        ("gemini-2.5-pro", "2026-12-02T00:00:00Z", 7.5e-7, 3.75e-6),
+        ("google/gemini-2.5-pro", "2027-01-02T00:00:00Z", 1.5e-6, 7.5e-6),
+        ("gemini-2.5-flash", "2026-12-02T00:00:00Z", 3e-7, 2.5e-6),
+        ("gemini-3.8-flash-tts", "2026-12-31T23:59:59Z", 5e-7, 9e-6),
+        ("gemini-3.8-flash-tts", "2027-01-01T00:00:00Z", 1e-6, 1.8e-5),
+        ("gemini-3.8-flash-lite-tts", "2027-01-01T00:00:00Z", 1e-6, 1.2e-5),
+        ("gemini-robotics-er-2-preview", "2027-01-01T00:00:00Z", 2e-6, 1e-5),
+        ("gemini-robotics-er-2-streaming-preview", "2026-12-31T23:59:59Z", 1e-6, 5e-6),
+        ("gemini-robotics-er-2-streaming-preview", "2027-01-01T00:00:00Z", 2e-6, 1e-5),
+    ]
+    for (model, instant, input, output) in cases {
+        let rate = sch_test_at(model, "google", 1e-6, 2e-6, 1e-6, 1e-7, 1.0, instant)
+        assert sch_test_close(rate.input, input)
+        assert sch_test_close(rate.output, output)
+        assert sch_test_close(rate.write, input)
+    }
+    let flash_before = sch_test_at("gemini-3.8-flash", "google", 1e-6, 2e-6, 1e-6, 1e-7, 1.0, "2026-12-31T23:59:59Z")
+    assert sch_test_close(flash_before.read, 7.5e-8)
+    let flash_after = sch_test_at("gemini-3.8-flash", "google", 1e-6, 2e-6, 1e-6, 1e-7, 1.0, "2027-01-01T00:00:00Z")
+    assert sch_test_close(flash_after.read, 1.5e-7)
+    let gemini_4 = sch_test_at("gemini-4-argon", "google", 1e-6, 2e-6, 1e-6, 1e-7, 1.0, "2026-11-30T23:59:59Z")
+    assert sch_test_close(gemini_4.read, 1e-7)
+    let gemini_4_after = sch_test_at("gemini-4-argon", "google", 1e-6, 2e-6, 1e-6, 1e-7, 1.0, "2026-12-01T00:00:00Z")
+    assert sch_test_close(gemini_4_after.read, 2e-7)
+    let tts_before = sch_test_at("gemini-3.8-flash-lite-tts", "google", 1e-6, 2e-6, 1e-6, 1e-7, 1.0, "2026-12-31T23:59:59Z")
+    assert sch_test_close(tts_before.input, 5e-7) && sch_test_close(tts_before.output, 6e-6)
+    let robotics_before = sch_test_at("gemini-robotics-er-2-preview", "google", 1e-6, 2e-6, 1e-6, 1e-7, 1.0, "2026-12-31T23:59:59Z")
+    assert sch_test_close(robotics_before.input, 1e-6) && sch_test_close(robotics_before.read, 1e-7)
+}
+
+test "gemini 2.5 pro keeps its long context tier until it is rebilled" {
+    let before = sch_test_at("gemini-2.5-pro", "google", 1.25e-6, 1e-5, 1.25e-6, 1.25e-7, 1.0, "2026-11-30T23:59:59Z")
+    let tier = sch_test_tier(before)
+    assert tier.whole && tier.threshold == 200000
+    assert sch_test_close(sch_test_some(tier.input), 2.5e-6)
+    assert sch_test_close(sch_test_some(tier.output), 1.5e-5)
+    assert sch_test_close(sch_test_some(tier.write), 2.5e-6)
+    assert sch_test_close(sch_test_some(tier.read), 2.5e-7)
+    assert tier.hour.is_none()
+    let tokens = SchTestTokens { input: 300000, output: 1000 }
+    assert sch_test_near(sch_test_cost(tokens, before, false, false), 0.765)
+
+    let after = sch_test_at("gemini-2.5-pro", "google", 1.25e-6, 1e-5, 1.25e-6, 1.25e-7, 1.0, "2026-12-02T00:00:00Z")
+    let tier = sch_test_tier(after)
+    assert !tier.whole
+    assert sch_test_close(sch_test_some(tier.input), 7.5e-7)
+    let jan = sch_test_at("gemini-2.5-pro", "google", 1.25e-6, 1e-5, 1.25e-6, 1.25e-7, 1.0, "2027-01-02T00:00:00Z")
+    let tier = sch_test_tier(jan)
+    assert sch_test_close(sch_test_some(tier.input), 1.5e-6)
+    assert sch_test_close(jan.input, 1.5e-6)
+}
+
+test "scheduled deepseek token buckets bill each period" {
+    let tokens = SchTestTokens { input: 1000000, output: 1000000, write: 1000000, read: 1000000 }
+    let cases: [(str, f64, f64)] = [
+        ("2026-08-16T15:59:59Z", 0.5628, 1.743625),
+        ("2026-08-17T12:00:00Z", 1.107, 3.322),
+        ("2026-08-17T01:00:00Z", 2.214, 6.644),
+    ]
+    for (instant, flash_expected, pro_expected) in cases {
+        let flash = sch_test_deepseek_rate("deepseek-v4-flash", 1.4e-7, 2.8e-7, 1.23e-7, 2.8e-9)
+        let flash = scheduled_rates(flash, sch_test_ms(instant))
+        assert sch_test_near(sch_test_cost(tokens, flash, false, false), flash_expected)
+        let pro = sch_test_deepseek_rate("deepseek-v4-pro", 4.35e-7, 8.7e-7, 4.56e-7, 3.625e-9)
+        let pro = scheduled_rates(pro, sch_test_ms(instant))
+        assert sch_test_near(sch_test_cost(tokens, pro, false, false), pro_expected)
+    }
+}
+
+test "curated anthropic tiers install whole request rates on list priced rows" {
+    let models = [
+        "claude-sonnet-4", "claude-sonnet-4-20250514",
+        "anthropic.claude-sonnet-4-20250514-v1:0",
+        "claude-sonnet-4.5", "claude-sonnet-4-5", "claude-sonnet-4-5-20250929",
+        "claude-sonnet-4-5@20250929", "claude-sonnet-4-5-20250929-thinking",
+    ]
+    for model in models {
+        for provider in ["anthropic", "bedrock_converse", "amazon-bedrock"] {
+            let rate = Rate { input: 3e-6, output: 1.5e-5, write: 3.75e-6, read: 3e-7, hour: 6e-6, hour_x: 2.0 }
+            let curated = curated_tier(model, provider, rate)
+            assert curated.input == 3e-6 && curated.output == 1.5e-5 && curated.schedule == 0
+            let tier = sch_test_tier(curated)
+            assert tier.whole && tier.threshold == 200000
+            assert sch_test_close(sch_test_some(tier.input), 6e-6)
+            assert sch_test_close(sch_test_some(tier.output), 22.5e-6)
+            assert sch_test_close(sch_test_some(tier.write), 7.5e-6)
+            assert sch_test_close(sch_test_some(tier.read), 6e-7)
+            assert sch_test_close(sch_test_some(tier.hour), 12e-6)
+        }
+    }
+    for provider in ["anthropic", "amazon-bedrock"] {
+        let rate = Rate { input: 1e-7, output: 5e-7, write: 1.25e-7, read: 1e-8, hour: 2e-7, hour_x: 2.0 }
+        let curated = curated_tier("claude-haiku-5-5", provider, rate)
+        let tier = sch_test_tier(curated)
+        assert tier.whole && tier.threshold == 100000
+        assert sch_test_close(sch_test_some(tier.input), 5e-7)
+        assert sch_test_close(sch_test_some(tier.output), 2.5e-6)
+        assert sch_test_close(sch_test_some(tier.write), 6.25e-7)
+        assert sch_test_close(sch_test_some(tier.read), 5e-8)
+        assert sch_test_close(sch_test_some(tier.hour), 1e-6)
+    }
+}
+
+test "curated anthropic base rates are corrected only for the direct provider" {
+    let wrong = Rate { input: 4e-6, output: 2e-5, write: 5e-6, read: 4e-7, hour: 8e-6, hour_x: 2.0 }
+    let corrected = curated_tier("claude-sonnet-4-5", "Anthropic", wrong)
+    assert corrected.input == 3e-6 && corrected.output == 1.5e-5
+    assert sch_test_close(corrected.write, 3.75e-6) && sch_test_close(corrected.read, 3e-7) && sch_test_close(corrected.hour, 6e-6)
+    assert sch_test_tier(corrected).whole
+
+    let custom = Rate { input: 4e-6, output: 2e-5, write: 7e-6, read: 5e-7, hour: 9e-6, hour_x: 2.0 }
+    let kept_custom = curated_tier("claude-sonnet-4-5", "anthropic", custom)
+    assert kept_custom.write == 7e-6 && kept_custom.read == 5e-7 && kept_custom.hour == 9e-6
+
+    let haiku = curated_tier("claude-haiku-5-5", "anthropic", Rate {
+        input: 2e-7, output: 1e-6, write: 1.25e-7, read: 1e-8, hour: 2e-7, hour_x: 2.0
+    })
+    assert haiku.input == 1e-7 && haiku.output == 5e-7
+    assert sch_test_tier(haiku).threshold == 100000
+
+    let opus = curated_tier("claude-opus-4-7", "anthropic", Rate {
+        input: 6e-6, output: 3e-5, write: 7.5e-6, read: 6e-7, hour: 1.2e-5, hour_x: 2.0
+    })
+    assert opus.input == 5e-6 && opus.output == 2.5e-5
+    assert opus.tier.is_none() && opus.schedule == 0
+
+    let regional = Rate {
+        input: 3.3e-6, output: 1.65e-5, write: 4.125e-6, read: 3.3e-7, hour: 6.6e-6, hour_x: 2.0
+        tier: .Some(LongRate {
+            input: .Some(6.6e-6), output: .Some(2.475e-5), write: .None, read: .None
+            hour: .None, threshold: 200000, whole: true
+        })
+    }
+    let kept = curated_tier("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "bedrock_converse", regional)
+    assert kept.input == 3.3e-6 && kept.output == 1.65e-5
+    let kept_tier = sch_test_tier(kept)
+    assert sch_test_close(sch_test_some(kept_tier.input), 6.6e-6)
+}
+
+test "curated later anthropic models clear stale tiers and attach the historical schedule" {
+    for model in [
+        "claude-sonnet-4-6", "claude-sonnet-4.6", "claude-sonnet-4-6-thinking",
+        "claude-sonnet-4-6-20260205", "claude-4-6-sonnet",
+        "anthropic-claude-4.6-sonnet", "anthropic/claude-sonnet-4.6",
+        "global.anthropic.claude-sonnet-4-6",
+    ] {
+        let provider = if model.starts_with("global") { "amazon-bedrock" } else { "anthropic" }
+        let rate = Rate {
+            input: 3e-6, output: 1.5e-5, write: 3.75e-6, read: 3e-7, hour: 6e-6, hour_x: 2.0
+            tier: .Some(LongRate {
+                input: .Some(6e-6), output: .Some(2.25e-5), write: .None, read: .None
+                hour: .None, threshold: 200000, whole: true
+            })
+        }
+        let curated = curated_tier(model, provider, rate)
+        assert curated.tier.is_none()
+        assert curated.schedule == 4
+    }
+    for model in [
+        "claude-opus-4-6", "claude-opus-4-6-20260205",
+        "anthropic-claude-opus-4.6", "anthropic/claude-opus-4.6",
+    ] {
+        let rate = Rate {
+            input: 5e-6, output: 2.5e-5, write: 6.25e-6, read: 5e-7, hour: 1e-5, hour_x: 2.0
+            tier: .Some(LongRate {
+                input: .Some(1e-5), output: .Some(3.75e-5), write: .None, read: .None
+                hour: .None, threshold: 200000, whole: true
+            })
+        }
+        let curated = curated_tier(model, "anthropic", rate)
+        assert curated.tier.is_none()
+        assert curated.schedule == 5
+    }
+    for model in [
+        "claude-opus-4-7", "claude-opus-4-7-20260416",
+        "claude-opus-4-8", "anthropic/claude-opus-4.7",
+    ] {
+        let rate = Rate {
+            input: 5e-6, output: 2.5e-5, write: 6.25e-6, read: 5e-7, hour: 1e-5, hour_x: 2.0
+            tier: .Some(LongRate {
+                input: .Some(1e-5), output: .Some(3.75e-5), write: .None, read: .None
+                hour: .None, threshold: 200000, whole: true
+            })
+        }
+        let curated = curated_tier(model, "anthropic", rate)
+        assert curated.tier.is_none()
+        assert curated.schedule == 0
+    }
+}
+
+test "curated tier leaves unrelated and off list reseller rows untouched" {
+    let rate = Rate {
+        input: 3.411e-6, output: 1.7058e-5, write: 4.264e-6, read: 3.41e-7, hour: 6.8e-6, hour_x: 2.0
+        schedule: 0
+        tier: .Some(LongRate {
+            input: .Some(6.8e-6), output: .Some(2.5e-5), write: .None, read: .None
+            hour: .None, threshold: 200000, whole: true
+        })
+    }
+    let cloud = curated_tier("claude-4-6-sonnet", "cortecs", rate)
+    assert cloud.input == 3.411e-6 && cloud.output == 1.7058e-5 && cloud.schedule == 0
+    let tier = sch_test_tier(cloud)
+    assert sch_test_close(sch_test_some(tier.input), 6.8e-6)
+
+    let deepseek = Rate { input: 3e-7, output: 1.2e-6, write: 3e-7, read: 6e-9, hour: 3e-7, hour_x: 1.0, schedule: 1 }
+    let unchanged = curated_tier("deepseek-v4-flash", "deepseek", deepseek)
+    assert unchanged.input == 3e-7 && unchanged.schedule == 1 && unchanged.tier.is_none()
+}

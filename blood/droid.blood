@@ -1,0 +1,969 @@
+namespace ccusage
+
+@derive(Copy)
+priv struct DroidTokenFields {
+    input: u64 = 0
+    output: u64 = 0
+    write: u64 = 0
+    read: u64 = 0
+    thinking: u64 = 0
+    total: u64 = 0
+}
+
+priv struct DroidEntry {
+    timestamp: i64
+    pricing_timestamp: Option<i64>
+    session_id: str
+    model: str
+    logged_model: Option<str>
+    provider: str
+    provider_locked: bool
+    tokens: Tokens
+}
+
+priv struct DroidParsed {
+    entry: DroidEntry
+    order: u64
+}
+
+priv struct DroidSettingsOutcome {
+    entry: Option<DroidEntry> = .None
+    overflow: bool = false
+    invalid_timestamp: bool = false
+}
+
+priv struct DroidWalk {
+    seen: Set<str> = Set.new()
+    links: Vec<str> = []
+    files: Vec<str> = []
+}
+
+priv fn droid_digits(value: str, from: u64, count: u64) -> Option<u64> {
+    let result: u64 = 0
+    for i in from..from + count {
+        let byte = value.byte(i)
+        if byte < '0' || byte > '9' { return .None }
+        result = result * 10 + (byte - '0').to_u64()
+    }
+    .Some(result)
+}
+
+priv fn droid_parse_timestamp(value: str) -> Option<i64> {
+    let length = value.len()
+    let millis: i64 = 0
+    let zone_at: u64 = 0
+    if length == 20 || length == 25 {
+        let marker = value.byte(19)
+        if marker != 'Z' && marker != '+' && marker != '-' { return .None }
+        zone_at = 19
+    } else if length == 24 || length == 29 {
+        if value.byte(19) != '.' { return .None }
+        let .Some(ms) = droid_digits(value, 20, 3) else { return .None }
+        millis = ms.to_i64()
+        zone_at = 23
+    } else {
+        return .None
+    }
+    if value.byte(4) != '-' || value.byte(7) != '-' || value.byte(10) != 'T'
+        || value.byte(13) != ':' || value.byte(16) != ':' {
+        return .None
+    }
+    let .Some(month) = droid_digits(value, 5, 2) else { return .None }
+    let .Some(day) = droid_digits(value, 8, 2) else { return .None }
+    let .Some(hour) = droid_digits(value, 11, 2) else { return .None }
+    let .Some(minute) = droid_digits(value, 14, 2) else { return .None }
+    let .Some(second) = droid_digits(value, 17, 2) else { return .None }
+    let .Some(year) = droid_digits(value, 0, 4) else { return .None }
+    let _ = month
+    let _ = day
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let zone_length = length - zone_at
+    let offset_minutes: i64 = 0
+    if zone_length == 1 {
+        if value.byte(zone_at) != 'Z' { return .None }
+    } else if zone_length == 6 {
+        let sign = value.byte(zone_at)
+        if sign != '+' && sign != '-' { return .None }
+        if value.byte(zone_at + 3) != ':' { return .None }
+        let .Some(zone_hour) = droid_digits(value, zone_at + 1, 2) else { return .None }
+        let .Some(zone_minute) = droid_digits(value, zone_at + 4, 2) else { return .None }
+        if zone_hour > 23 || zone_minute > 59 { return .None }
+        let total = (zone_hour * 60 + zone_minute).to_i64()
+        offset_minutes = if sign == '+' { total } else { -total }
+    } else {
+        return .None
+    }
+    let _ = year
+    let date_text = value[0..10].clone()
+    let .Ok(date) = try std.time.parse_date(date_text) else { return .None }
+    let days = std.time.days_from_civil(date)
+    let total = days * 86400000 + hour.to_i64() * 3600000 + minute.to_i64() * 60000
+        + second.to_i64() * 1000 + millis - offset_minutes * 60000
+    .Some(total)
+}
+
+priv fn droid_is_whitespace(ch: u32) -> bool {
+    (ch >= 0x9 && ch <= 0xd) || ch == 0x20 || ch == 0x85 || ch == 0xa0 || ch == 0x1680
+        || (ch >= 0x2000 && ch <= 0x200a) || ch == 0x2028 || ch == 0x2029
+        || ch == 0x202f || ch == 0x205f || ch == 0x3000
+}
+
+priv fn droid_normalise_model_name(model: str) -> str {
+    let raw = if model.starts_with("custom:") { model[7..].clone() } else { model.clone() }
+    let without = ""
+    let depth: u32 = 0
+    for ch in raw.chars() {
+        if ch == '[' {
+            depth += 1
+        } else if ch == ']' {
+            if depth > 0 { depth -= 1 }
+        } else if depth == 0 {
+            std.text.push_scalar(mut without, ch)
+        }
+    }
+    let trimmed = without.trim()
+    let end = trimmed.len()
+    while end > 0 && trimmed.byte(end - 1) == '-' { end -= 1 }
+    let lower = std.text.ascii_lower_str(trimmed[0..end].clone())
+    let normalised = ""
+    let previous_dash = false
+    for ch in lower.chars() {
+        let dash = ch == '.' || ch == '-' || droid_is_whitespace(ch)
+        if dash {
+            if !previous_dash {
+                normalised.push("-")
+                previous_dash = true
+            }
+        } else {
+            std.text.push_scalar(mut normalised, ch)
+            previous_dash = false
+        }
+    }
+    let start: u64 = 0
+    let finish = normalised.len()
+    while start < finish && normalised.byte(start) == '-' { start += 1 }
+    while finish > start && normalised.byte(finish - 1) == '-' { finish -= 1 }
+    normalised[start..finish].clone()
+}
+
+priv fn droid_normalise_provider(value: str) -> str {
+    let normalised = std.text.ascii_lower_str(value.trim().replace("-", "_"))
+    if normalised == "vertex" || normalised == "vertex_ai" || normalised == "vertexai"
+        || normalised == "google_vertex" || normalised == "google_vertex_ai" {
+        return "vertex_ai"
+    }
+    if normalised == "" { return "unknown" }
+    if normalised == "claude" || normalised == "anthropic" { return "anthropic" }
+    if normalised == "openai" { return "openai" }
+    if normalised == "google" || normalised == "google_ai" || normalised == "gemini" { return "google" }
+    if normalised == "xai" || normalised == "x_ai" || normalised == "grok" { return "xai" }
+    normalised
+}
+
+priv fn droid_infer_provider(model: str) -> str {
+    if model.contains("claude") || model.contains("opus") || model.contains("sonnet")
+        || model.contains("haiku") {
+        return "anthropic"
+    }
+    if model.starts_with("gpt-") || model.contains("-gpt-") || model.contains("chatgpt")
+        || (model.len() >= 2 && model.byte(0) == 'o' && {
+            let second = model.byte(1)
+            second >= '0' && second <= '9'
+        }) {
+        return "openai"
+    }
+    if model.contains("gemini") { return "google" }
+    if model.contains("grok") { return "xai" }
+    "unknown"
+}
+
+priv fn droid_default_model(provider: str) -> str {
+    if provider == "anthropic" { return "claude-unknown" }
+    if provider == "openai" { return "gpt-unknown" }
+    if provider == "google" || provider == "vertex_ai" { return "gemini-unknown" }
+    if provider == "xai" { return "grok-unknown" }
+    "unknown"
+}
+
+priv fn droid_scan_string_field(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? == .Str {
+        let value = p.read_str()?
+        let trimmed = value.trim()
+        if trimmed.is_empty() { return .None }
+        return .Some(trimmed.clone())
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn droid_scan_model_field(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? == .Str {
+        let value = p.read_str()?
+        if value.trim().is_empty() { return .None }
+        return .Some(value)
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn droid_scan_u64(mut p: Scan) -> u64 fails { std.json.Bad } {
+    let raw = p.read_raw()?
+    if raw.is_empty() { return 0 }
+    let first = raw[0]
+    if first < '0' || first > '9' { return 0 }
+    for byte in raw {
+        if byte < '0' || byte > '9' { return 0 }
+    }
+    let q = Scan.new(raw)
+    if (try q.read_u64()) is .Ok(n) { return n }
+    0
+}
+
+priv fn droid_parse_token_fields(mut p: Scan) -> DroidTokenFields fails { std.json.Bad } {
+    let fields = DroidTokenFields {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "inputTokens") { fields.input = droid_scan_u64(mut p)? }
+        else if key_is(key, "outputTokens") { fields.output = droid_scan_u64(mut p)? }
+        else if key_is(key, "cacheCreationTokens") { fields.write = droid_scan_u64(mut p)? }
+        else if key_is(key, "cacheReadTokens") { fields.read = droid_scan_u64(mut p)? }
+        else if key_is(key, "thinkingTokens") { fields.thinking = droid_scan_u64(mut p)? }
+        else if key_is(key, "totalTokens") { fields.total = droid_scan_u64(mut p)? }
+        else { p.skip_value()? }
+    }
+    fields
+}
+
+priv fn droid_checked_tokens(fields: DroidTokenFields) -> (Option<Tokens>, bool) {
+    let raw = try {
+        fields.input.checked_add(fields.output)?
+            .checked_add(fields.write)?
+            .checked_add(fields.read)?
+    } catch { std.Overflow {} => return (.None, true) }
+    let reasoning = fields.thinking
+    let remainder = std.u64.saturating_sub(fields.total, std.u64.saturating_add(raw, reasoning))
+    let additional = std.u64.saturating_add(reasoning, remainder)
+    let counted = try { raw.checked_add(additional)? } catch { std.Overflow {} => return (.None, true) }
+    if counted == 0 { return (.None, false) }
+    (.Some(Tokens {
+        input: fields.input
+        output: fields.output
+        read: fields.read
+        write: fields.write
+        reasoning
+        additional
+    }), false)
+}
+
+priv fn droid_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let first = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    if first.kind != .Symlink { return .Some(first) }
+    let target = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => return .None }
+    if target == path { return .None }
+    let followed = try { std.sys.Fs.stat(target)? } catch { std.sys.IoError { .. } => return .None }
+    if followed.kind == .Symlink { return .None }
+    .Some(followed)
+}
+
+priv fn droid_file_mtime(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let .Some(info) = droid_stat(path) else { return .None }
+    let ns = info.modified.ns
+    if ns < 0 { return .None }
+    .Some(ns / 1000000)
+}
+
+priv fn droid_blank(data: [u8]) -> bool {
+    for byte in data {
+        if byte != 32 && (byte < 9 || byte > 13) { return false }
+    }
+    true
+}
+
+priv fn droid_line_column(data: [u8], at: u64) -> (u64, u64) {
+    let limit = std.num.min(at, data.len())
+    let line: u64 = 1
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < limit {
+        if data[i] == 10 { line += 1; start = i + 1 }
+        i += 1
+    }
+    (line, limit - start + 1)
+}
+
+priv fn droid_json_failure_detail(data: [u8], at: u64, expected: str) -> str {
+    let (line, column) = droid_line_column(data, at)
+    if expected != "end of document" && at >= data.len() {
+        "JSON document is truncated at line $line, column $column"
+    } else {
+        "JSON syntax error at line $line, column $column"
+    }
+}
+
+priv fn droid_io_detail(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "I/O error (NotFound)"
+        .Denied => "I/O error (PermissionDenied)"
+        .Exists => "I/O error (AlreadyExists)"
+        .NotDir => "I/O error (NotADirectory)"
+        .IsDir => "I/O error (IsADirectory)"
+        .Invalid => "I/O error (InvalidInput)"
+        .Other { .. } => "I/O error (Other)"
+        .NotEmpty => "I/O error (DirectoryNotEmpty)"
+        .TimedOut => "I/O error (TimedOut)"
+        .BrokenPipe => "I/O error (BrokenPipe)"
+        .UnexpectedEof => "I/O error (UnexpectedEof)"
+        .WouldBlock => "I/O error (WouldBlock)"
+    }
+}
+
+priv fn droid_read_failure(path: str, kind: std.sys.IoKind) needs { std.sys.Fs, Diagnostics } {
+    let info = droid_stat(path)
+    if info is .Some(meta) {
+        if meta.kind == .File && meta.len == 0 {
+            Diagnostics.note(.Droid, path, "droid: $path: empty, read as not yet written")
+            return
+        }
+        Diagnostics.record(Skip {
+            agent: .Droid, path: path.clone(), kind: .Unreadable, detail: droid_io_detail(kind),
+        })
+    } else {
+        Diagnostics.note(.Droid, path, "droid: $path: removed after discovery, read as absent")
+    }
+}
+
+priv fn droid_record_json_failure(path: str, data: [u8], at: u64, expected: str, before: Option<std.sys.Stat>) needs { std.sys.Fs, Diagnostics } {
+    if expected != "end of document" && at >= data.len() && before is .Some(old) {
+        if droid_stat(path) is .Some(current) {
+            if current.len != old.len || current.modified.ns != old.modified.ns {
+                Diagnostics.note(.Droid, path, "droid: $path: incomplete, read as still being written")
+                return
+            }
+        }
+    }
+    let detail = droid_json_failure_detail(data, at, expected)
+    Diagnostics.record(Skip { agent: .Droid, path: path.clone(), kind: .InvalidData, detail })
+}
+
+priv fn droid_model_from_line(line: str) -> Option<str> {
+    let marker = "Model:"
+    let at = try { line.find(marker)? } catch { std.NotFound {} => return .None }
+    let start = at + marker.len()
+    let end = start
+    while end < line.len() {
+        let byte = line.byte(end)
+        if byte == '"' || byte == '\\' || byte == '[' { break }
+        end += 1
+    }
+    let raw = line[start..end].trim()
+    if raw.is_empty() { return .None }
+    .Some(raw.clone())
+}
+
+priv fn droid_sidecar_model(settings_path: str) -> Option<str> needs { std.sys.Fs } {
+    let name = std.path.file_name_in(std.path.host_flavor(), settings_path) ?? ""
+    if !name.ends_with(".settings.json") { return .None }
+    let prefix = name[0..name.len() - 14].clone()
+    let parent = local_parent(settings_path) ?? ""
+    let sidecar = if parent.is_empty() {
+        "${prefix}.jsonl"
+    } else {
+        local_join(parent, "${prefix}.jsonl")
+    }
+    let model: Option<str> = .None
+    let invalid = false
+    let index: u64 = 0
+    let read = try {
+        read_lines(sidecar) { line =>
+            if invalid { return }
+            if !std.bytes.is_valid_utf8(line) {
+                invalid = true
+                return
+            }
+            if index < 500 && model.is_none() {
+                let text = std.bytes.to_str(line) ?? ""
+                model = droid_model_from_line(text)
+            }
+            index += 1
+        }?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !read || invalid { return .None }
+    model
+}
+
+priv fn droid_parse_settings(mut p: Scan, path: str) -> DroidSettingsOutcome needs { std.sys.Fs } fails { std.json.Bad } {
+    let provider_lock: Option<str> = .None
+    let model_field: Option<str> = .None
+    let lock_timestamp: Option<str> = .None
+    let usage = DroidTokenFields {}
+    let has_usage = false
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "providerLock") {
+            provider_lock = droid_scan_string_field(mut p)?
+        } else if key_is(key, "model") {
+            model_field = droid_scan_model_field(mut p)?
+        } else if key_is(key, "providerLockTimestamp") {
+            lock_timestamp = droid_scan_string_field(mut p)?
+        } else if key_is(key, "tokenUsage") {
+            if p.peek_kind()? == .Object {
+                usage = droid_parse_token_fields(mut p)?
+                has_usage = true
+            } else {
+                p.skip_value()?
+                usage = DroidTokenFields {}
+                has_usage = false
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() {
+        fail std.json.Bad { at: 0, expected: "end of document", found: .Other }
+    }
+    if !has_usage { return DroidSettingsOutcome {} }
+    let (parsed_tokens, overflow) = droid_checked_tokens(usage)
+    if overflow { return DroidSettingsOutcome { overflow: true } }
+    let .Some(tokens) = parsed_tokens else { return DroidSettingsOutcome {} }
+    let provider_value = if provider_lock is .Some(lock) { lock } else { "" }
+    let provider = droid_normalise_provider(provider_value)
+    let provider_locked = provider != "unknown"
+    let raw_logged: Option<str> = if model_field is .Some(raw) {
+        .Some(raw)
+    } else {
+        droid_sidecar_model(path)
+    }
+    let model = droid_default_model(provider)
+    let logged_model: Option<str> = .None
+    if raw_logged is .Some(raw) {
+        let normalised = droid_normalise_model_name(raw)
+        if !normalised.is_empty() { model = normalised }
+        if raw != model { logged_model = .Some(raw.clone()) }
+    }
+    let final_provider = if provider == "unknown" { droid_infer_provider(model) } else { provider }
+    let timestamp: i64 = 0
+    let pricing_timestamp: Option<i64> = .None
+    let found_timestamp = false
+    if lock_timestamp is .Some(text) {
+        if droid_parse_timestamp(text) is .Some(ms) {
+            timestamp = ms
+            pricing_timestamp = .Some(ms)
+            found_timestamp = true
+        }
+    }
+    if !found_timestamp {
+        if droid_file_mtime(path) is .Some(ms) {
+            timestamp = ms
+            found_timestamp = true
+        }
+    }
+    if !found_timestamp { return DroidSettingsOutcome { invalid_timestamp: true } }
+    let name = std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+    let session_id = if name.ends_with(".settings.json") {
+        name[0..name.len() - 14].clone()
+    } else {
+        "unknown"
+    }
+    DroidSettingsOutcome {
+        entry: .Some(DroidEntry {
+            timestamp
+            pricing_timestamp
+            session_id
+            model
+            logged_model
+            provider: final_provider
+            provider_locked
+            tokens
+        })
+    }
+}
+
+priv fn DroidWalk.visit(mut walk: DroidWalk, path: str, identity: str, kind: std.sys.FileKind) needs { std.sys.Fs, Diagnostics } {
+    if kind == .Symlink { walk.links.push(path.clone()); return }
+    if kind == .File {
+        if !path.ends_with(".json") || !walk.seen.insert_str_view(identity) { return }
+        walk.files.push(path.clone())
+        return
+    }
+    if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
+    let entries = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        std.sys.IoError { .. } => {
+            Diagnostics.record(Skip { agent: .Droid, path: path.clone(), kind: .Unreadable, detail: "cannot read directory" })
+            return
+        }
+    }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for entry in entries {
+        walk.visit(local_join(path, entry.name), local_join(identity, entry.name), entry.kind)
+    }
+}
+
+priv fn DroidWalk.finish(mut walk: DroidWalk) needs { std.sys.Fs, Diagnostics } {
+    let i: u64 = 0
+    while i < walk.links.len() {
+        let link = walk.links[i].clone()
+        i += 1
+        let resolved = try {
+            std.sys.Fs.resolve(link)?
+        } catch {
+            std.sys.IoError { .. } => {
+                Diagnostics.record(Skip { agent: .Droid, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
+                continue
+            }
+        }
+        let info = try {
+            std.sys.Fs.stat(resolved)?
+        } catch {
+            std.sys.IoError { .. } => {
+                Diagnostics.record(Skip { agent: .Droid, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
+                continue
+            }
+        }
+        if resolved == link {
+            Diagnostics.record(Skip { agent: .Droid, path: link.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
+            continue
+        }
+        if info.kind == .Dir {
+            walk.visit(link, resolved, .Dir)
+        } else if info.kind == .File && link.ends_with(".json") {
+            walk.visit(link, resolved, .File)
+        }
+    }
+}
+
+priv fn droid_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let all: Vec<str> = []
+    let roots: Set<str> = Set.new()
+    for part in root.split(",") {
+        let raw = part.trim()
+        if raw.is_empty() { continue }
+        let base = local_normalize(raw)
+        let info = try { std.sys.Fs.stat(base)? } catch { std.sys.IoError { .. } => continue }
+        let identity = try { std.sys.Fs.resolve(base)? } catch { std.sys.IoError { .. } => base.clone() }
+        if info.kind == .Symlink {
+            let followed = try { std.sys.Fs.stat(identity)? } catch { std.sys.IoError { .. } => continue }
+            if followed.kind != .Dir { continue }
+        } else if info.kind != .Dir { continue }
+        if !roots.insert(identity.clone()) { continue }
+        let walk = DroidWalk {}
+        walk.visit(base, identity, .Dir)
+        walk.finish()
+        for path in move walk.files { all.push(path) }
+    }
+    all.sort_by { a, b => std.text.cmp(a, b) }
+    let files: Vec<str> = []
+    for path in move all {
+        if !path.ends_with(".settings.json") { continue }
+        if files.is_empty() || files[files.len() - 1] != path { files.push(path) }
+    }
+    files
+}
+
+priv fn droid_read_settings(path: str) -> Option<DroidEntry> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let before = droid_stat(path)
+    let data = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            droid_read_failure(path, kind)
+            return .None
+        }
+    }
+    if droid_blank(data.view_of()) {
+        Diagnostics.note(.Droid, path, "droid: $path: empty, read as not yet written")
+        return .None
+    }
+    let p = Scan.new(data.view_of())
+    let root = try {
+        p.peek_kind()?
+    } catch { std.json.Bad { at, expected, .. } => {
+        droid_record_json_failure(path, data.view_of(), at, expected, before)
+        return .None
+    } }
+    if root != .Object {
+        let valid = try {
+            p.skip_value()?
+            p.at_end()
+        } catch { std.json.Bad { at, expected, .. } => {
+            droid_record_json_failure(path, data.view_of(), at, expected, before)
+            return .None
+        } }
+        if !valid {
+            droid_record_json_failure(path, data.view_of(), data.len(), "end of document", before)
+        }
+        return .None
+    }
+    let settings = try {
+        droid_parse_settings(mut p, path)?
+    } catch { std.json.Bad { at, expected, .. } => {
+        droid_record_json_failure(path, data.view_of(), at, expected, before)
+        return .None
+    } }
+    if settings.overflow {
+        Diagnostics.record(Skip { agent: .Droid, path: path.clone(), kind: .InvalidData, detail: "Droid token counts exceed the u64 range" })
+        return .None
+    }
+    if settings.invalid_timestamp {
+        Diagnostics.record(Skip { agent: .Droid, path: path.clone(), kind: .InvalidTimestamp, detail: "Droid settings have no valid timestamp or file modification time" })
+        return .None
+    }
+    settings.entry
+}
+
+priv fn droid_pricing_model(logged: Option<str>) -> str {
+    if logged is .Some(value) { value.clone() } else { "" }
+}
+
+priv fn droid_to_session(move entry: DroidEntry) -> Session {
+    let pricing_model = droid_pricing_model(entry.logged_model)
+    Session {
+        agent: .Droid
+        id: entry.session_id
+        project: "Droid"
+        entries: [Usage {
+            when_ms: entry.timestamp
+            charge_by_date: entry.pricing_timestamp.is_some()
+            model: entry.model
+            tokens: entry.tokens
+            aggregate: true
+            provider: entry.provider
+            pricing_model
+        }]
+    }
+}
+
+priv fn load_droid(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    load_droid_stores([root.clone()])?
+}
+
+priv fn load_droid_stores(roots: [str]) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    let files: Vec<str> = []
+    for root in roots { files.append_move(droid_discover(root)?) }
+    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { path => try droid_read_settings(path) }
+    let loaded = collect_results(move reads)?
+    let parsed: Vec<DroidParsed> = []
+    for item in move loaded {
+        if item is .Some(entry) {
+            parsed.push(DroidParsed { entry, order: parsed.len() })
+        }
+    }
+    parsed.sort_by { a, b =>
+        if a.entry.timestamp != b.entry.timestamp {
+            std.Ord.cmp(a.entry.timestamp, b.entry.timestamp)
+        } else {
+            std.Ord.cmp(a.order, b.order)
+        }
+    }
+    let sessions: Vec<Session> = []
+    let seen: Set<str> = Set.new()
+    while (try parsed.pop()).ok() is .Some(item) {
+        let entry = item.entry
+        if seen.insert(entry.session_id.clone()) {
+            sessions.push(droid_to_session(move entry))
+        }
+    }
+    sessions
+}
+
+test "Droid normalises model names and providers" {
+    assert droid_normalise_model_name("custom:Claude-Opus-4.5-Thinking-[Anthropic]-0") == "claude-opus-4-5-thinking-0"
+    assert droid_normalise_model_name("Claude-Sonnet-4-[Anthropic]") == "claude-sonnet-4"
+    assert droid_normalise_model_name("gemini-2.5-pro") == "gemini-2-5-pro"
+    for logged in ["vertex", "vertex_ai", "Vertex-AI", "google-vertex", "google_vertex"] {
+        let provider = droid_normalise_provider(logged)
+        assert provider == "vertex_ai"
+        assert droid_default_model(provider) == "gemini-unknown"
+    }
+    assert droid_normalise_provider("gemini") == "google"
+    assert droid_normalise_provider("") == "unknown"
+    assert droid_normalise_provider("zai") == "zai"
+}
+
+test "Droid loads usage from settings and keeps thinking in total" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/droid")?
+        let settings = r#"{
+            "model": "Claude-Sonnet-4-[Anthropic]",
+            "providerLock": "anthropic",
+            "providerLockTimestamp": "2026-05-01T01:02:03.000Z",
+            "tokenUsage": {
+                "inputTokens": 100,
+                "outputTokens": 50,
+                "cacheCreationTokens": 20,
+                "cacheReadTokens": 10,
+                "thinkingTokens": 5
+            }
+        }"#
+        std.sys.write_text("/droid/session-a.settings.json", settings)?
+        std.sys.write_text("/droid/zero.settings.json", r#"{"model":"gpt-5","tokenUsage":{"inputTokens":0}}"#)?
+        let sessions = load_droid("/droid")?
+        assert sessions.len() == 1
+        let session = sessions[0]
+        assert session.id == "session-a"
+        assert session.project == "Droid"
+        assert session.entries.len() == 1
+        let entry = session.entries[0]
+        assert entry.model == "claude-sonnet-4"
+        assert entry.tokens.input == 100
+        assert entry.tokens.output == 50
+        assert entry.tokens.write == 20
+        assert entry.tokens.read == 10
+        assert entry.tokens.reasoning == 5
+        assert entry.tokens.additional == 5
+        assert entry.tokens.total() == 185
+        assert entry.when_ms == timestamp("2026-05-01T01:02:03Z")
+        assert entry.aggregate
+    }
+}
+
+test "Droid falls back to total tokens without pricing unsupported parts" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/droid")?
+        std.sys.write_text("/droid/session.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"totalTokens":456}}"#)?
+        let sessions = load_droid("/droid")?
+        assert sessions.len() == 1
+        let tokens = sessions[0].entries[0].tokens
+        assert tokens.output == 0
+        assert tokens.additional == 456
+        assert tokens.total() == 456
+    }
+}
+
+test "Droid skips malformed, empty and overflowing settings" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/droid")?
+        std.sys.write_text("/droid/session-a.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":100}}"#)?
+        std.sys.write_text("/droid/broken.settings.json", "{broken")?
+        std.sys.write_text("/droid/empty.settings.json", "")?
+        std.sys.write_text("/droid/overflow.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":18446744073709551615,"outputTokens":1}}"#)?
+        std.sys.write_text("/droid/thinking-overflow.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":18446744073709551615,"thinkingTokens":1}}"#)?
+        let sessions = load_droid("/droid")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "session-a"
+    }
+}
+
+test "Droid keeps the latest snapshot for duplicate session ids" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/droid/archive")?
+        std.sys.write_text("/droid/archive/session-c.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":10,"outputTokens":20}}"#)?
+        std.sys.write_text("/droid/session-c.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-02T01:02:03Z","tokenUsage":{"inputTokens":100,"outputTokens":200}}"#)?
+        let sessions = load_droid("/droid")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "session-c"
+        assert sessions[0].entries[0].tokens.input == 100
+        assert sessions[0].entries[0].tokens.output == 200
+    }
+}
+
+test "Droid falls back to the sidecar model and infers the provider" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/droid")?
+        std.sys.write_text("/droid/session-b.settings.json", r#"{"providerLockTimestamp":"2026-05-02T01:02:03Z","tokenUsage":{"inputTokens":10,"outputTokens":20}}"#)?
+        std.sys.write_text("/droid/session-b.jsonl", "{\"content\":\"Model: Claude Opus 4.5 Thinking [Anthropic]\"}\n")?
+        let sessions = load_droid("/droid")?
+        assert sessions.len() == 1
+        assert sessions[0].entries[0].model == "claude-opus-4-5-thinking"
+    }
+}
+
+test "Droid parses settings metadata without consuming display timestamp for pricing" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/droid")?
+        std.sys.write_text("/droid/session.settings.json", r#"{"providerLock":"zai","model":"glm-4.7","providerLockTimestamp":"2026-08-17T01:00:00Z","tokenUsage":{"inputTokens":1}}"#)?
+        let .Some(entry) = droid_read_settings("/droid/session.settings.json")? else { assert false; return }
+        assert entry.provider == "zai"
+        assert entry.provider_locked
+        assert entry.pricing_timestamp == .Some(timestamp("2026-08-17T01:00:00Z"))
+        assert entry.logged_model == .Some("glm-4.7")
+        assert entry.model == "glm-4-7"
+        let sessions = load_droid("/droid")?
+        assert sessions[0].entries[0].provider == "zai"
+        assert sessions[0].entries[0].pricing_model == "glm-4.7"
+    }
+}
+
+test "Droid parses strict RFC3339 timestamps and ignores non-settings json" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/droid/nested")?
+        std.sys.write_text("/droid/nested/other.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":9}}"#)?
+        std.sys.write_text("/droid/nested/times.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03.123+02:30","tokenUsage":{"inputTokens":9}}"#)?
+        let sessions = load_droid("/droid")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "times"
+        assert sessions[0].entries[0].when_ms == timestamp("2026-04-30T22:32:03.123Z")
+        assert droid_parse_timestamp("2026-05-01T01:02:03Z") == .Some(timestamp("2026-05-01T01:02:03Z"))
+        assert droid_parse_timestamp("2026-05-01T01:02:03.000Z") == .Some(timestamp("2026-05-01T01:02:03Z"))
+        assert droid_parse_timestamp("2026-05-01T01:02:03.1Z").is_none()
+        assert droid_parse_timestamp("2026-02-30T01:02:03Z").is_none()
+        assert droid_parse_timestamp("invalid").is_none()
+    }
+}
+
+test "Droid ignores malformed token values and falls back to the modification time" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("droid-mtime")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("session.settings.json")?
+        let text = r#"{"model":"gpt-5","providerLockTimestamp":"bad","tokenUsage":{"inputTokens":"10","outputTokens":-2,"cacheReadTokens":3.5,"cacheCreationTokens":4}}"#
+        std.sys.write_text(path, text)?
+        let stat = std.sys.Fs.stat(path)?
+        let sessions = load_droid(dir.path())?
+        assert sessions.len() == 1
+        let entry = sessions[0].entries[0]
+        assert entry.when_ms == stat.modified.ns / 1000000
+        assert entry.tokens.input == 0
+        assert entry.tokens.output == 0
+        assert entry.tokens.read == 0
+        assert entry.tokens.write == 4
+        assert entry.provider == "openai"
+        assert entry.pricing_model == ""
+    }
+}
+
+test "Droid sidecar skips lines beyond the first 500 and rejects invalid utf8" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/droid")?
+        std.sys.write_text("/droid/late.settings.json", r#"{"providerLock":"anthropic","providerLockTimestamp":"2026-05-02T01:02:03Z","tokenUsage":{"inputTokens":10}}"#)?
+        let lines: Vec<str> = []
+        let i: u64 = 0
+        while i < 500 {
+            lines.push("{}")
+            i += 1
+        }
+        lines.push(r#"{"content":"Model: Claude Opus 4.5 Thinking [Anthropic]"}"#)
+        let content = std.text.join(lines, "\n")
+        content.push("\n")
+        std.sys.write_text("/droid/late.jsonl", content)?
+        std.sys.write_text("/droid/bad.settings.json", r#"{"providerLock":"anthropic","providerLockTimestamp":"2026-05-02T01:02:03Z","tokenUsage":{"inputTokens":10}}"#)?
+        let data = std.bytes.of_str("{\"content\":\"Model: Claude Opus 4.5\"}\n")
+        data.push_byte(255)
+        data.push_byte(10)
+        std.sys.Fs.write("/droid/bad.jsonl", data)?
+        let sessions = load_droid("/droid")?
+        assert sessions.len() == 2
+        let late = sessions[0]
+        let bad = sessions[1]
+        assert late.id == "late"
+        assert late.entries[0].model == "claude-unknown"
+        assert bad.id == "bad"
+        assert bad.entries[0].model == "claude-unknown"
+    }
+}
+
+test "Droid merges comma separated roots and ignores missing roots" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/a")?
+        std.sys.Fs.make_dir_all("/b")?
+        std.sys.write_text("/a/one.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
+        std.sys.write_text("/b/two.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-02T01:02:03Z","tokenUsage":{"inputTokens":2}}"#)?
+        let sessions = load_droid(" /a, , /missing, /a, /b ")?
+        assert sessions.len() == 2
+        assert sessions[0].id == "two"
+        assert sessions[1].id == "one"
+    }
+}
+
+test "Droid prices thinking and cache tokens in the report" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/droid")?
+        let settings = r#"{"model":"Claude-Sonnet-4-[Anthropic]","providerLock":"anthropic","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":100,"outputTokens":50,"cacheCreationTokens":20,"cacheReadTokens":10,"thinkingTokens":5}}"#
+        std.sys.write_text("/droid/session-a.settings.json", settings)?
+        let sessions = load_droid("/droid")?
+        let groups = provide { Prices.Offline } { aggregate(sessions, Options { agent: .Droid, mode: .Calculate }) }
+        assert groups.len() == 1
+        let cost = groups[0].cost
+        assert cost > 0.001202999 && cost < 0.001203001
+    }
+}
+
+test "Droid provider inference covers gpt and o-series names" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/droid")?
+        std.sys.write_text("/droid/a.settings.json", r#"{"model":"o3-mini","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
+        std.sys.write_text("/droid/b.settings.json", r#"{"model":"gpt-4.1","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
+        std.sys.write_text("/droid/c.settings.json", r#"{"model":"gemini-2.5-pro","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
+        std.sys.write_text("/droid/d.settings.json", r#"{"model":"grok-4","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
+        std.sys.write_text("/droid/e.settings.json", r#"{"model":"mystery","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
+        let sessions = load_droid("/droid")?
+        assert sessions.len() == 5
+        for session in sessions {
+            let provider = session.entries[0].provider
+            if session.id == "a" { assert provider == "openai" }
+            else if session.id == "b" { assert provider == "openai" }
+            else if session.id == "c" { assert provider == "google" }
+            else if session.id == "d" { assert provider == "xai" }
+            else { assert provider == "unknown" }
+        }
+    }
+}
+
+test "Droid diagnoses malformed, overflowing and empty settings with debug notes" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        std.sys.Fs.make_dir_all("/droid")?
+        std.sys.write_text("/droid/good.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":100}}"#)?
+        std.sys.write_text("/droid/broken.settings.json", "{broken")?
+        std.sys.write_text("/droid/empty.settings.json", "")?
+        std.sys.write_text("/droid/blank.settings.json", " \n\t")?
+        std.sys.write_text("/droid/overflow.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":18446744073709551615,"outputTokens":1}}"#)?
+        std.sys.write_text("/droid/thinking-overflow.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":18446744073709551615,"thinkingTokens":1}}"#)?
+        std.sys.write_text("/droid/array.settings.json", r#"[{"model":"gpt-5","tokenUsage":{"inputTokens":1}}]"#)?
+        std.sys.write_text("/droid/nousage.settings.json", r#"{"model":"gpt-5"}"#)?
+        let sessions = load_droid("/droid")?
+        assert sessions.len() == 1
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  droid: skipped 3 inputs (invalid data)"
+        let samples = Diagnostics.lines(false, true)
+        assert samples.len() == 5
+        assert samples[0] == "droid: /droid/blank.settings.json: empty, read as not yet written"
+        assert samples[1] == "droid: /droid/empty.settings.json: empty, read as not yet written"
+        assert samples[2] == "droid: invalid data: /droid/broken.settings.json: JSON syntax error at line 1, column 2"
+        assert samples[3] == "droid: invalid data: /droid/overflow.settings.json: Droid token counts exceed the u64 range"
+        assert samples[4] == "droid: invalid data: /droid/thinking-overflow.settings.json: Droid token counts exceed the u64 range"
+    }
+}
+
+test "Droid diagnoses settings without a usable timestamp or modification time" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, Diagnostics.Collect, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("droid-stamp")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("session.settings.json")?
+        std.sys.write_text(path, r#"{"tokenUsage":{"inputTokens":1}}"#)?
+        let negative = std.os.Timespec { sec: -1, nsec: 0 }
+        let set = try {
+            std.os.utimens(path, std.os.FileTimes { access: negative, modified: negative }, 0)?
+            true
+        } catch { std.os.Errno { .. } => false }
+        assert set
+        let sessions = load_droid(dir.path())?
+        assert sessions.is_empty()
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  droid: skipped 1 input (invalid timestamp)"
+        let samples = Diagnostics.lines(false, true)
+        assert samples.len() == 1
+        assert samples[0].starts_with("droid: invalid timestamp: ${path}: Droid settings have no valid timestamp or file modification time")
+    }
+}
+
+test "Droid reports dangling symlinks as unreadable" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        let dir = std.r#test.TempDir.with_prefix("droid-link")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        std.sys.Fs.make_dir_all("${root}/sessions")?
+        std.sys.write_text("${root}/sessions/good.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
+        std.sys.Fs.symlink("${root}/missing.settings.json", "${root}/sessions/dangling.settings.json")?
+        let sessions = load_droid("${root}/sessions")?
+        assert sessions.len() == 1
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  droid: skipped 1 input (unreadable)"
+        let samples = Diagnostics.lines(false, true)
+        assert samples.len() == 1
+        assert samples[0].starts_with("droid: unreadable: ${root}/sessions/dangling.settings.json: cannot ")
+    }
+}

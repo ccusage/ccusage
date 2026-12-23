@@ -1,0 +1,450 @@
+namespace ccusage
+
+priv struct KiloMessage {
+    role: str = ""
+    tokens: Tokens = Tokens {}
+    total: u64 = 0
+    model: str = ""
+    session_id: str = ""
+    message_id: str = ""
+    provider: str = ""
+    cost: Option<f64> = .None
+    created: Option<i64> = .None
+}
+
+priv struct KiloLoaded {
+    seq: u64
+    message_id: str
+    session: str
+    entry: Usage
+}
+
+priv fn kilo_trimmed(s: str) -> str {
+    let t = s.trim()
+    if t.is_empty() { return "" }
+    t.clone()
+}
+
+priv fn kilo_io_detail(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "No such file or directory (os error 2)"
+        .Denied => "Permission denied (os error 13)"
+        .Exists => "File exists (os error 17)"
+        .NotDir => "Not a directory (os error 20)"
+        .IsDir => "Is a directory (os error 21)"
+        .Invalid => "Invalid argument (os error 22)"
+        .Other { code } => "I/O error (os error $code)"
+        .NotEmpty => "Directory not empty (os error 66)"
+        .TimedOut => "Operation timed out"
+        .BrokenPipe => "Broken pipe (os error 32)"
+        .UnexpectedEof => "Unexpected end of file"
+        .WouldBlock => "Resource temporarily unavailable (os error 35)"
+    }
+}
+
+priv fn kilo_json_error_detail(raw: [u8], at: u64) -> str {
+    let index = std.num.min(at, raw.len())
+    if at >= raw.len() { return "JSON EOF error at column ${raw.len()}" }
+    "JSON syntax error at column ${index + 1}"
+}
+
+priv fn kilo_take_non_empty(mut p: Scan) -> str fails { std.json.Bad } {
+    if p.peek_kind()? != .Str { p.skip_value()?; return "" }
+    kilo_trimmed(p.read_str()?)
+}
+
+priv fn kilo_take_u64_opt(mut p: Scan) -> Option<u64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Number { p.skip_value()?; return .None }
+    let raw = p.read_raw()?
+    let q = Scan.new(raw)
+    let value: Option<u64> = try {
+        let number = q.read_u64()?
+        if q.at_end() { .Some(number) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    value
+}
+
+priv fn kilo_take_i64_opt(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Number { p.skip_value()?; return .None }
+    let raw = p.read_raw()?
+    let q = Scan.new(raw)
+    let value: Option<i64> = try {
+        let number = q.read_i64()?
+        if q.at_end() { .Some(number) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    value
+}
+
+priv fn kilo_take_f64_opt(mut p: Scan) -> Option<f64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Number { p.skip_value()?; return .None }
+    let raw = p.read_raw()?
+    let q = Scan.new(raw)
+    let value: Option<f64> = try {
+        let number = q.read_f64()?
+        if q.at_end() { .Some(number) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    value
+}
+
+priv fn kilo_valid_ms(ms: i64) -> bool {
+    ms > 0 && ms <= 253402300799999
+}
+
+priv fn kilo_host_provider(provider: str) -> Option<str> {
+    let lowered = std.text.ascii_lower_str(provider)
+    let normalized = lowered.replace("-", "_")
+    if normalized == "vertex" || normalized == "vertex_ai" || normalized == "vertexai" || normalized == "google_vertex" || normalized == "google_vertex_ai" {
+        return .Some("vertex_ai")
+    }
+    .None
+}
+
+priv fn kilo_normalize_provider(provider: str) -> str {
+    if kilo_host_provider(provider) is .Some(host) { return host }
+    provider.replace("-", "_")
+}
+
+priv fn kilo_pricing_model(model: str, provider: str) -> str {
+    if provider.is_empty() { return "" }
+    let normalized = kilo_normalize_provider(provider)
+    if normalized == "unknown" || normalized == "kilo" { return "" }
+    "${normalized}/${model}"
+}
+
+priv fn kilo_checked_total(t: Tokens) -> Option<u64> {
+    if t.input > std.u64.MAX - t.output { return .None }
+    let a = t.input + t.output
+    if a > std.u64.MAX - t.read { return .None }
+    let b = a + t.read
+    if b > std.u64.MAX - t.write { return .None }
+    .Some(b + t.write)
+}
+
+priv fn kilo_parse_tokens(mut p: Scan, mut msg: KiloMessage) fails { std.json.Bad } {
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        msg.tokens = Tokens {}
+        msg.total = 0
+        return
+    }
+    msg.tokens = Tokens {}
+    msg.total = 0
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "input") { msg.tokens.input = kilo_take_u64_opt(mut p)? ?? 0 }
+        else if key_is(k, "output") { msg.tokens.output = kilo_take_u64_opt(mut p)? ?? 0 }
+        else if key_is(k, "reasoning") { msg.tokens.reasoning = kilo_take_u64_opt(mut p)? ?? 0 }
+        else if key_is(k, "total") { msg.total = kilo_take_u64_opt(mut p)? ?? 0 }
+        else if key_is(k, "cache") {
+            if p.peek_kind()? == .Object {
+                msg.tokens.read = 0
+                msg.tokens.write = 0
+                p.enter_object()?
+                while p.next_field_key()? is .Some(name) {
+                    if key_is(name, "read") { msg.tokens.read = kilo_take_u64_opt(mut p)? ?? 0 }
+                    else if key_is(name, "write") { msg.tokens.write = kilo_take_u64_opt(mut p)? ?? 0 }
+                    else { p.skip_value()? }
+                }
+            } else {
+                p.skip_value()?
+                msg.tokens.read = 0
+                msg.tokens.write = 0
+            }
+        } else { p.skip_value()? }
+    }
+}
+
+priv fn kilo_parse_time(mut p: Scan, mut msg: KiloMessage) fails { std.json.Bad } {
+    msg.created = .None
+    if p.peek_kind()? != .Object { p.skip_value()?; return }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "created") { msg.created = kilo_take_i64_opt(mut p)? }
+        else { p.skip_value()? }
+    }
+}
+
+priv enum KiloRowOutcome {
+    Message(KiloMessage)
+    Skipped(SkipKind, str)
+}
+
+priv fn kilo_parse_object(raw: [u8]) -> KiloRowOutcome fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    let msg = KiloMessage {}
+    let invalid_role = false
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "role") {
+            let kind = p.peek_kind()?
+            if kind == .Str { msg.role = p.read_str()? }
+            else if kind == .Null { p.skip_value()?; msg.role = "" }
+            else { invalid_role = true; p.skip_value()? }
+        }
+        else if key_is(k, "tokens") { kilo_parse_tokens(mut p, mut msg)? }
+        else if key_is(k, "modelID") { msg.model = kilo_take_non_empty(mut p)? }
+        else if key_is(k, "time") { kilo_parse_time(mut p, mut msg)? }
+        else if key_is(k, "session_id") { msg.session_id = kilo_take_non_empty(mut p)? }
+        else if key_is(k, "id") { msg.message_id = kilo_take_non_empty(mut p)? }
+        else if key_is(k, "cost") { msg.cost = kilo_take_f64_opt(mut p)? }
+        else if key_is(k, "providerID") { msg.provider = kilo_take_non_empty(mut p)? }
+        else { p.skip_value()? }
+    }
+    if !p.at_end() { return .Skipped(.InvalidData, "JSON syntax error at column 1") }
+    if invalid_role { return .Skipped(.UndecodedUsage, "JSON data error at column 1") }
+    .Message(msg)
+}
+
+priv fn kilo_parse_row(raw: [u8]) -> KiloRowOutcome {
+    let p = Scan.new(raw)
+    let kind: std.json.Kind = try { p.peek_kind()? } catch {
+        std.json.Bad { at, .. } => { return .Skipped(.InvalidData, kilo_json_error_detail(raw, at)) }
+    }
+    let _ = try { p.read_raw()? } catch {
+        std.json.Bad { at, .. } => { return .Skipped(.InvalidData, kilo_json_error_detail(raw, at)) }
+    }
+    if !p.at_end() { return .Skipped(.InvalidData, "JSON syntax error at column 1") }
+    if kind != .Object { return .Skipped(.UndecodedUsage, "JSON data error at column 1") }
+    let result: KiloRowOutcome = try { kilo_parse_object(raw)? } catch {
+        std.json.Bad { at, .. } => .Skipped(.InvalidData, kilo_json_error_detail(raw, at))
+    }
+    result
+}
+
+priv fn kilo_parse_record(raw: [u8]) -> Option<KiloMessage> {
+    match kilo_parse_row(raw) {
+        .Message(msg) => .Some(msg)
+        _ => .None
+    }
+}
+
+priv fn kilo_c_text(move s: str) -> str {
+    let bytes: [u8] = s
+    let end = std.bytes.find_byte(bytes, 0, bytes.len(), 0)
+    if end == bytes.len() { return s }
+    std.bytes.to_str(bytes[0..end]) ?? ""
+}
+
+priv enum KiloRecordOutcome {
+    Loaded(KiloLoaded)
+    InvalidTimestamp
+    Ignored
+}
+
+priv fn kilo_record_outcome(move msg: KiloMessage, row_id: str, move row_session: str, db_path: str, seq: u64) -> KiloRecordOutcome {
+    if msg.role != "assistant" { return .Ignored }
+    let .Some(buckets) = kilo_checked_total(msg.tokens) else { return .Ignored }
+    let reasoning = msg.tokens.reasoning
+    let extra = std.num.max(reasoning, std.u64.saturating_sub(msg.total, buckets))
+    if extra > std.u64.MAX - buckets { return .Ignored }
+    if buckets + extra == 0 { return .Ignored }
+    if msg.model.is_empty() { return .Ignored }
+    let .Some(created) = msg.created else { return .InvalidTimestamp }
+    if !kilo_valid_ms(created) { return .InvalidTimestamp }
+    let session = if msg.session_id.is_empty() { row_session } else { msg.session_id }
+    let message_id = if msg.message_id.is_empty() { "${db_path}:${row_id}" } else { msg.message_id }
+    let recorded: Option<f64> = match msg.cost {
+        .Some(value) => if value > 0.0 { .Some(value) } else { .None }
+        .None => .None
+    }
+    let provider = msg.provider
+    let pricing_model = kilo_pricing_model(msg.model, provider)
+    let tokens = Tokens {
+        input: msg.tokens.input
+        output: msg.tokens.output
+        read: msg.tokens.read
+        write: msg.tokens.write
+        reasoning
+        additional: extra
+    }
+    .Loaded(KiloLoaded {
+        seq
+        message_id
+        session
+        entry: Usage {
+            when_ms: created
+            model: msg.model
+            tokens
+            recorded
+            provider
+            pricing_model
+        }
+    })
+}
+
+priv fn kilo_record(move msg: KiloMessage, row_id: str, move row_session: str, db_path: str, seq: u64) -> Option<KiloLoaded> {
+    match kilo_record_outcome(move msg, row_id, move row_session, db_path, seq) {
+        .Loaded(item) => .Some(item)
+        _ => .None
+    }
+}
+
+priv fn kilo_read_db(path: str) -> Vec<KiloLoaded> needs { std.sys.Fs, SQLite, Diagnostics } {
+    let stat_result = try std.sys.Fs.stat(path)
+    match stat_result {
+        .Err(error) => {
+            if error.kind == .NotFound {
+                Diagnostics.note(.Kilo, path, "kilo: $path: removed after discovery, read as absent")
+            } else {
+                Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: .Unreadable, detail: "database could not be read" })
+            }
+            return []
+        }
+        .Ok(meta) => {
+            if meta.kind == .File && meta.len == 0 {
+                Diagnostics.note(.Kilo, path, "kilo: $path: empty, read as not yet written")
+                return []
+            }
+        }
+    }
+    let db = try { Database.read_only(path)? } catch {
+        DbError { code } => {
+            database_failure(.Kilo, path, code, false)
+            return []
+        }
+    }
+    defer db.close()
+    let q = try {
+        db.query(c"SELECT id, session_id, data, typeof(id), typeof(session_id), typeof(data) FROM message")?
+    } catch {
+        DbError { code } => {
+            database_failure(.Kilo, path, code, false)
+            return []
+        }
+    }
+    defer q.close()
+    let loaded: Vec<KiloLoaded> = []
+    let seq: u64 = 0
+    let row_number: u64 = 0
+    while true {
+        let next_result = try q.next()
+        let has_row = match next_result {
+            .Ok(value) => value
+            .Err(error) => {
+                database_failure(.Kilo, path, error.code, true)
+                false
+            }
+        }
+        if !has_row { break }
+        row_number += 1
+        let row = try {
+            let id_type = q.text(3)?
+            let session_type = q.text(4)?
+            let data_type = q.text(5)?
+            if id_type == "null" || session_type == "null" || data_type == "null" {
+                fail DbError { code: 20 }
+            }
+            (q.text(0)?, q.text(1)?, q.text(2)?)
+        } catch {
+            DbError { .. } => {
+                Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: .InvalidData,
+                    line: row_number, detail: "Kilo message row has invalid fields" })
+                continue
+            }
+        }
+        let (raw_id, raw_session, raw_data) = row
+        let row_id = kilo_c_text(raw_id)
+        let row_session = kilo_c_text(raw_session)
+        let data = kilo_c_text(raw_data)
+        let bytes: [u8] = data
+        let msg = match kilo_parse_row(bytes) {
+            .Message(value) => value
+            .Skipped(kind, detail) => {
+                Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: kind,
+                    line: row_number, detail: detail })
+                continue
+            }
+        }
+        match kilo_record_outcome(move msg, row_id, move row_session, path, seq) {
+            .Loaded(item) => {
+                loaded.push(item)
+                seq += 1
+            }
+            .InvalidTimestamp => {
+                Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: .InvalidTimestamp,
+                    line: row_number, detail: "Kilo usage record has no valid creation time" })
+            }
+            .Ignored => {}
+        }
+    }
+    loaded
+}
+
+priv fn kilo_identity(path: str) -> str needs { std.sys.Fs } {
+    let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => local_normalize(path) }
+    resolved
+}
+
+priv fn kilo_is_file(path: str) -> bool needs { std.sys.Fs } {
+    let value = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    if value.kind == .File { return true }
+    if value.kind == .Symlink {
+        let target = kilo_identity(path)
+        let target_stat = try { std.sys.Fs.stat(target)? } catch { std.sys.IoError { .. } => return false }
+        return target_stat.kind == .File
+    }
+    false
+}
+
+priv fn kilo_db_paths(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for piece in root.split(",") {
+        let raw = piece.trim()
+        if raw.is_empty() { continue }
+        let path = raw.clone()
+        let resolved = try { std.sys.Fs.resolve(path)? } catch {
+            std.sys.IoError { kind, .. } => {
+                Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: .Unreadable,
+                    detail: "Ignoring configured KILO_DATA_DIR root: ${kilo_io_detail(kind)}" })
+                continue
+            }
+        }
+        let stat = try { std.sys.Fs.stat(resolved)? } catch {
+            std.sys.IoError { kind, .. } => {
+                Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: .Unreadable,
+                    detail: "Ignoring configured KILO_DATA_DIR root: ${kilo_io_detail(kind)}" })
+                continue
+            }
+        }
+        if stat.kind != .Dir {
+            Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: .Unreadable,
+                detail: "Ignoring configured KILO_DATA_DIR root: not a directory" })
+            continue
+        }
+        if !seen.insert(resolved) { continue }
+        let db_path = local_join(path, "kilo.db")
+        if kilo_is_file(db_path) { paths.push(db_path) }
+    }
+    paths
+}
+
+priv fn load_kilo(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } fails { std.sys.IoError } {
+    let db_paths = kilo_db_paths(root)
+    let loaded: Vec<KiloLoaded> = []
+    let seen: Set<str> = Set.new()
+    let seq: u64 = 0
+    for db_path in move db_paths {
+        let rows = kilo_read_db(db_path)
+        for row in move rows {
+            if !seen.insert(row.message_id.clone()) { continue }
+            loaded.push(KiloLoaded { seq, message_id: row.message_id, session: row.session, entry: row.entry })
+            seq += 1
+        }
+    }
+    loaded.sort_by { a, b =>
+        if a.entry.when_ms != b.entry.when_ms { std.Ord.cmp(a.entry.when_ms, b.entry.when_ms) }
+        else { std.Ord.cmp(a.seq, b.seq) }
+    }
+    let sessions: Vec<Session> = []
+    let index: Map<str, u64> = Map.new()
+    for item in move loaded {
+        let entry = item.entry
+        let slot = index.ensure(item.session.clone(), sessions.len())
+        if slot == sessions.len() {
+            sessions.push(Session { id: item.session, project: "Kilo", agent: .Kilo })
+        }
+        sessions[slot].entries.push(entry)
+    }
+    sessions
+}

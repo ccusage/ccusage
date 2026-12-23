@@ -1,0 +1,56 @@
+name: Build native package
+description: Build and stage the platform package with Nix
+inputs:
+  platform:
+    description: npm operating system
+    required: true
+  arch:
+    description: npm CPU architecture
+    required: true
+  cache-scope:
+    description: Separate the Nix cache for each release target
+    required: true
+  save-nix-cache:
+    description: Whether to persist this job's Nix cache
+    default: 'false'
+  telemetry-enabled:
+    description: Whether to build an official release with telemetry enabled
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-nix-cache
+      with:
+        cache-scope: ${{ inputs.cache-scope }}
+        save: ${{ inputs.save-nix-cache }}
+
+    - name: Build and stage the platform binary
+      shell: bash
+      env:
+        SAVE_NIX_CACHE: ${{ inputs.save-nix-cache }}
+        PLATFORM: ${{ inputs.platform }}
+        ARCH: ${{ inputs.arch }}
+        CCUSAGE_TELEMETRY_ENABLED: ${{ inputs.telemetry-enabled }}
+      run: |
+        package="ccusage-release-$PLATFORM-$ARCH"
+        if [ "$CCUSAGE_TELEMETRY_ENABLED" = "true" ]; then
+          package="$package-telemetry"
+        fi
+        nix build ".#$package"
+        if [ "$SAVE_NIX_CACHE" = true ]; then
+          root="/nix/var/nix/gcroots/per-user/$(id -un)/ci"
+          mkdir -p "$root"
+          nix build --out-link "$root/ccusage" ".#$package" ".#blood" ".#$package.passthru.deps"
+        fi
+        binary=result/bin/ccusage
+        if [ "$PLATFORM" = win32 ]; then
+          binary="$binary.exe"
+        fi
+        apps/ccusage/scripts/stage-native-package.nu --platform "$PLATFORM" --arch "$ARCH" --binary "$binary"
+        tar -cf "ccusage-native-$PLATFORM-$ARCH.tar" "packages/ccusage-$PLATFORM-$ARCH/bin"
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ccusage-native-${{ inputs.platform }}-${{ inputs.arch }}
+        path: ccusage-native-${{ inputs.platform }}-${{ inputs.arch }}.tar
+        if-no-files-found: error

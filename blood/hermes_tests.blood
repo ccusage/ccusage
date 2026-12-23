@@ -1,0 +1,349 @@
+namespace ccusage
+
+priv extern service HermesTestSqlite {
+    fn open(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn close(db: u64) -> i32 = "sqlite3_close"
+    fn prepare(db: u64, sql: std.ffi.CStr, size: i32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn finish(stmt: u64) -> i32 = "sqlite3_finalize"
+}
+
+priv fn hermes_test_exec(path: str, sql: str) needs { HermesTestSqlite } fails { DbError } {
+    provide { std.mem.Arena } {
+        let .Ok(name) = try std.ffi.CStr.from_str(path) else { fail DbError { code: 14 } }
+        let .Ok(query) = try std.ffi.CStr.from_str(sql) else { fail DbError { code: 20 } }
+        let db: u64 = 0
+        let rc = HermesTestSqlite.open(name, mut db, 6, 0)
+        if rc != 0 { fail DbError { code: rc } }
+        let stmt: u64 = 0
+        let prc = HermesTestSqlite.prepare(db, query, -1, mut stmt, 0)
+        if prc != 0 { let _ = HermesTestSqlite.close(db); fail DbError { code: prc } }
+        let src = HermesTestSqlite.step(stmt)
+        let _ = HermesTestSqlite.finish(stmt)
+        let _ = HermesTestSqlite.close(db)
+        if src != 101 && src != 100 { fail DbError { code: src } }
+    }
+}
+
+priv fn hermes_test_row_index(rows: [HermesRow], id: str) -> u64 {
+    for i in 0..rows.len() {
+        if rows[i].session_id == id { return i }
+    }
+    rows.len()
+}
+
+priv const HERMES_TEST_PROFILE_SCHEMA: str = "CREATE TABLE sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd)"
+
+priv const HERMES_TEST_SCHEMA: str = "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, model TEXT, started_at REAL NOT NULL, message_count INTEGER DEFAULT 0, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0, reasoning_tokens INTEGER DEFAULT 0, billing_provider TEXT, estimated_cost_usd REAL, actual_cost_usd REAL, title TEXT)"
+
+test "Hermes converts seconds to milliseconds and rejects out-of-range instants" {
+    assert hermes_timestamp_from_number(10_000_000_000.125) == .Some(10000000000125)
+    assert hermes_timestamp_from_number(1766872800.1) == .Some(1766872800100)
+    assert hermes_timestamp_from_number(1_000_000_000_001.0) == .None
+    assert hermes_timestamp_from_number(std.f64.MAX) == .None
+    assert hermes_timestamp_from_number(0.0) == .None
+    assert hermes_timestamp_from_number(-1.0) == .None
+    assert hermes_timestamp_from_number(std.f64.from_bits(0x7ff8000000000000)) == .None
+}
+
+test "Hermes normalises logged providers and infers a provider from the model" {
+    assert hermes_normalise_provider("", "claude-sonnet-4-20250514") == "anthropic"
+    assert hermes_normalise_provider("   ", "gpt-5") == "openai"
+    assert hermes_normalise_provider("", "o4-mini") == "openai"
+    assert hermes_normalise_provider("", "gemini-2.5-pro") == "google"
+    assert hermes_normalise_provider("", "hermes-mystery-1") == "hermes"
+    assert hermes_normalise_provider(" Anthropic ", "gpt-5") == "anthropic"
+    assert hermes_normalise_provider("claude", "gpt-5") == "anthropic"
+    assert hermes_normalise_provider("openai-codex", "gpt-5") == "openai"
+    assert hermes_normalise_provider("google-ai", "gemini-2.5-pro") == "google"
+    assert hermes_normalise_provider("Vertex-AI", "gemini-4-argon") == "vertex_ai"
+    assert hermes_normalise_provider("google_vertex", "gemini-4-argon") == "vertex_ai"
+    assert hermes_normalise_provider("Weird-Provider", "gpt-5") == "weird_provider"
+    assert hermes_normalise_provider("openrouter", "openai/gpt-5") == "openrouter"
+}
+
+test "Hermes numeric columns keep truncation, invalid values and zero costs distinct" {
+    assert hermes_count("3") == 3
+    assert hermes_count("120.9") == 120
+    assert hermes_count("-5") == 0
+    assert hermes_count("many") == 0
+    assert hermes_count("") == 0
+    assert hermes_count("1e20") == 0
+    assert hermes_count("9223372036854775807") == 9223372036854775807
+    assert hermes_cost("0.34") == .Some(0.34)
+    assert hermes_cost("-1.0") == .Some(0.0)
+    assert hermes_cost("free") == .None
+    assert hermes_cost("") == .None
+    assert hermes_cost("9e999") == .None
+}
+
+test "Hermes configured homes preserve order and deduplicate directories" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("hermes-paths")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let first = std.path.join(root, "first")
+        let second = std.path.join(root, "second")
+        let empty = std.path.join(root, "empty")
+        let directory = std.path.join(root, "directory")
+        let absent = std.path.join(root, "absent")
+        std.sys.Fs.make_dir_all(first)?
+        std.sys.Fs.make_dir_all(second)?
+        std.sys.Fs.make_dir_all(empty)?
+        std.sys.Fs.make_dir_all(std.path.join(directory, "state.db"))?
+        std.sys.write_text(std.path.join(first, "state.db"), "")?
+        std.sys.write_text(std.path.join(second, "state.db"), "")?
+        std.sys.write_text(std.path.join(empty, "state.db"), "")?
+        assert (std.sys.Fs.stat(std.path.join(first, "state.db"))?).kind == .File
+        assert (std.sys.Fs.stat(std.path.join(second, "state.db"))?).kind == .File
+        assert (std.sys.Fs.stat(std.path.join(empty, "state.db"))?).kind == .File
+        let configured = " ${first}, ${second}, ${empty}, ${first}/., , ${directory}, ${absent} "
+        let paths = hermes_state_db_paths(configured)?
+        assert paths.len() == 3
+        assert paths[0] == std.path.join(first, "state.db")
+        assert paths[1] == std.path.join(second, "state.db")
+        assert paths[2] == std.path.join(empty, "state.db")
+        assert hermes_state_db_paths("")?.is_empty()
+    }
+}
+
+test "Hermes loads sessions, keeps first duplicate and skips damaged databases" {
+    provide { std.sys.Host, SQLite, HermesTestSqlite, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("hermes-load")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let primary_home = std.path.join(root, "primary")
+        let profile_home = std.path.join(root, "profile")
+        let corrupt_home = std.path.join(root, "corrupt")
+        let legacy_home = std.path.join(root, "legacy")
+        std.sys.Fs.make_dir_all(primary_home)?
+        std.sys.Fs.make_dir_all(profile_home)?
+        std.sys.Fs.make_dir_all(corrupt_home)?
+        std.sys.Fs.make_dir_all(legacy_home)?
+        let primary_db = std.path.join(primary_home, "state.db")
+        let profile_db = std.path.join(profile_home, "state.db")
+        let legacy_db = std.path.join(legacy_home, "state.db")
+        let corrupt_db = std.path.join(corrupt_home, "state.db")
+
+        hermes_test_exec(primary_db, HERMES_TEST_SCHEMA)?
+        hermes_test_exec(primary_db, "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, input_tokens INTEGER)")?
+        let statements: Vec<str> = [
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-sonnet-stored', 'cli', 'claude-sonnet-4-20250514', 'claude', 1767088800.25, 12, 1000, 200, 4000, 300, 0, 0.11, 0.5)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-gpt5-estimated', 'telegram', 'gpt-5', 'openai-codex', 1767195000, 8, 700, 150, 2500, 0, 60, 0.25, NULL)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-haiku-zero-cost', 'cli', 'claude-haiku-4-5-20251001', NULL, 1767225000, 5, 900, 400, 7000, 200, 0, NULL, 0.0)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-opus-padded', 'cli', '  claude-opus-4-20250514  ', ' Anthropic ', 1767226200, 4, 600, 100, 3000, 50, 0, -1.0, NULL)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-mystery', 'cli', 'hermes-mystery-1', NULL, 1767268800, 2, 300, 70, 0, 0, 10, NULL, NULL)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-cost-only', 'cli', 'gpt-5', 'openai', 1767348000, 1, 0, 0, 0, 0, 0, 0.2, 0.3)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-openrouter', 'cli', 'openai/gpt-5', 'openrouter', 1767351600, 6, 800, 300, 6000, 0, 40, NULL, NULL)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('b-odd-types', 'cli', 'gpt-5', 'Weird-Provider', 1767258000, '3', 120.9, 30.2, '45', -5, 'many', 'free', NULL)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('b-millis-time', 'cli', 'claude-sonnet-4-20250514', 'anthropic', 1767204000000, 1, 8888, 8888, 0, 0, 0, NULL, 8.88)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-no-model', 'cli', NULL, 'anthropic', 1767195000, 1, 9999, 9999, 0, 0, 0, NULL, 9.99)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-blank-model', 'cli', '   ', 'anthropic', 1767195000, 1, 9999, 9999, 0, 0, 0, NULL, 9.99)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('', 'cli', 'claude-sonnet-4-20250514', 'anthropic', 1767195000, 1, 9999, 9999, 0, 0, 0, NULL, 9.99)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-zero-time', 'cli', 'claude-sonnet-4-20250514', 'anthropic', 0.0, 1, 8888, 8888, 0, 0, 0, NULL, 8.88)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-negative-time', 'cli', 'claude-sonnet-4-20250514', 'anthropic', -1767180000.0, 1, 8888, 8888, 0, 0, 0, NULL, 8.88)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-no-usage', 'cli', 'claude-sonnet-4-20250514', 'anthropic', 1767195000, 7, 0, 0, 0, 0, 0, 0.0, 0.0)",
+            "INSERT INTO messages (session_id, input_tokens) VALUES ('p-stale', 5555)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-stale', 'cli', 'claude-sonnet-4-20250514', 'anthropic', 1766872800.0, 3, 100, 50, 0, 0, 0, NULL, NULL)"
+        ]
+        for sql in statements { hermes_test_exec(primary_db, sql)? }
+
+        hermes_test_exec(profile_db, HERMES_TEST_PROFILE_SCHEMA)?
+        let profile_statements: Vec<str> = [
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-sonnet-stored', 'cli', 'claude-sonnet-4-20250514', 'claude', 1767180000, 99, 9999, 9999, 9999, 9999, 9999, 9.99, 9.99)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('p-sonnet-stored-2', 'cli', 'claude-sonnet-4-20250514', 'claude', 1767088800.25, 12, 1000, 200, 4000, 300, 0, 0.11, 0.5)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('b-twin', 'cli', 'claude-sonnet-4-20250514', 'anthropic', 1767196800, 2, 400, 80, 0, 0, 0, NULL, NULL)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('b-twin', 'cli', 'claude-sonnet-4-20250514', 'anthropic', 1767200400, 77, 7777, 7777, 7777, 7777, 7777, 7.77, 7.77)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('b-morning', 'cli', 'claude-haiku-4-5-20251001', 'anthropic', 1767150000.0, 3, 250, 40, 500, 20, 0, NULL, NULL)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('b-deepseek', 'cli', 'deepseek-v4-flash', 'deepseek', 1767340800.0, 2, 500, 100, 1000, 0, 0, NULL, NULL)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('b-null-time', 'cli', 'claude-sonnet-4-20250514', 'anthropic', NULL, 1, 8888, 8888, 0, 0, 0, NULL, 8.88)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, actual_cost_usd) VALUES ('b-text-time', 'cli', 'claude-sonnet-4-20250514', 'anthropic', 'yesterday', 1, 6666, 6666, 0, 0, 0, NULL, 6.66)"
+        ]
+        for sql in profile_statements { hermes_test_exec(profile_db, sql)? }
+
+        std.sys.write_text(corrupt_db, "SQLite format 3\u{0} truncated before the first page ends")?
+        hermes_test_exec(legacy_db, "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, model TEXT, started_at REAL NOT NULL, message_count INTEGER DEFAULT 0, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0)")?
+        hermes_test_exec(legacy_db, "INSERT INTO sessions (id, source, model, started_at, message_count, input_tokens, output_tokens) VALUES ('legacy-session', 'cli', 'claude-sonnet-4-20250514', 1767180000.0, 4, 7777, 7777)")?
+        std.sys.write_text(std.path.join(primary_home, "sessions.json"), r#"[{"id":"json-session","model":"claude-sonnet-4-20250514","started_at":1767180000,"input_tokens":5555}]"#)?
+
+        let configured = "${primary_home}, ${corrupt_home}, ${legacy_home}, ${profile_home}, ${primary_home}/., , ${root}/missing"
+        let rows = hermes_read_roots(configured)?
+        assert rows.len() == 13
+        let sessions = load_hermes(configured)?
+        assert sessions.len() == 13
+
+        let expected_ids = [
+            "p-stale", "p-sonnet-stored", "p-sonnet-stored-2", "b-morning",
+            "p-gpt5-estimated", "b-twin", "p-haiku-zero-cost", "p-opus-padded",
+            "b-odd-types", "p-mystery", "b-deepseek", "p-cost-only", "p-openrouter"
+        ]
+        for i in 0..expected_ids.len() {
+            assert sessions[i].id == expected_ids[i]
+            assert sessions[i].agent == .Hermes
+            assert sessions[i].project == "hermes"
+            assert sessions[i].entries.len() == 1
+        }
+
+        let stale_row = rows[hermes_test_row_index(rows, "p-stale")]
+        assert stale_row.session_id == "p-stale"
+        assert stale_row.timestamp == 1766872800000
+        assert stale_row.tokens.input == 100 && stale_row.tokens.output == 50
+
+        let first = rows[hermes_test_row_index(rows, "p-sonnet-stored")]
+        assert first.session_id == "p-sonnet-stored"
+        assert first.model == "claude-sonnet-4-20250514"
+        assert first.provider == "anthropic"
+        assert first.timestamp == 1767088800250
+        assert first.message_count == 12
+        assert first.recorded == .Some(0.5)
+        assert first.tokens.input == 1000 && first.tokens.output == 200
+        assert first.tokens.read == 4000 && first.tokens.write == 300
+        assert first.tokens.reasoning == 0 && first.tokens.additional == 0
+
+        let estimated = rows[hermes_test_row_index(rows, "p-gpt5-estimated")]
+        assert estimated.session_id == "p-gpt5-estimated"
+        assert estimated.provider == "openai"
+        assert estimated.recorded == .Some(0.25)
+        assert estimated.tokens.reasoning == 60
+        assert estimated.tokens.total() == 3350
+
+        let haiku = rows[hermes_test_row_index(rows, "p-haiku-zero-cost")]
+        assert haiku.session_id == "p-haiku-zero-cost"
+        assert haiku.provider == "anthropic"
+        assert haiku.recorded == .Some(0.0)
+        assert haiku.timestamp == 1767225000000
+
+        let opus = rows[hermes_test_row_index(rows, "p-opus-padded")]
+        assert opus.model == "claude-opus-4-20250514"
+        assert opus.provider == "anthropic"
+        assert opus.recorded == .Some(0.0)
+        assert opus.tokens.input == 600 && opus.tokens.read == 3000 && opus.tokens.write == 50
+
+        let odd = rows[hermes_test_row_index(rows, "b-odd-types")]
+        assert odd.session_id == "b-odd-types"
+        assert odd.provider == "weird_provider"
+        assert odd.message_count == 3
+        assert odd.tokens.input == 120 && odd.tokens.output == 30 && odd.tokens.read == 45
+        assert odd.tokens.write == 0 && odd.tokens.reasoning == 0
+        assert odd.recorded == .None
+        assert odd.timestamp == 1767258000000
+
+        let mystery = rows[hermes_test_row_index(rows, "p-mystery")]
+        assert mystery.provider == "hermes"
+        assert mystery.recorded == .None
+        assert mystery.tokens.reasoning == 10
+        assert mystery.tokens.total() == 370
+
+        let cost_only = rows[hermes_test_row_index(rows, "p-cost-only")]
+        assert cost_only.session_id == "p-cost-only"
+        assert cost_only.recorded == .Some(0.3)
+        assert cost_only.tokens.total() == 0
+        assert cost_only.message_count == 1
+
+        let openrouter = rows[hermes_test_row_index(rows, "p-openrouter")]
+        assert openrouter.provider == "openrouter"
+        assert openrouter.model == "openai/gpt-5"
+        assert openrouter.recorded == .None
+
+        let twin = sessions[5].entries[0]
+        assert twin.tokens.input == 400 && twin.tokens.output == 80
+        let stale = sessions[0].entries[0]
+        assert stale.tokens.input == 100 && stale.tokens.output == 50
+        assert stale.provider == "anthropic"
+        assert stale.message_count == 3
+        assert sessions[1].entries[0].message_count == 12
+        assert sessions[1].entries[0].provider == "anthropic"
+        assert sessions[1].entries[0].pricing_model == "anthropic/claude-sonnet-4-20250514"
+        assert sessions[8].entries[0].message_count == 3
+        assert sessions[8].entries[0].provider == "weird_provider"
+        assert sessions[8].entries[0].pricing_model == "weird_provider/gpt-5"
+        assert sessions[9].entries[0].provider == ""
+        assert sessions[9].entries[0].pricing_model == ""
+        assert sessions[11].entries[0].message_count == 1
+        let morning = sessions[3].entries[0]
+        assert morning.tokens.input == 250 && morning.tokens.output == 40
+        assert morning.tokens.read == 500 && morning.tokens.write == 20
+        let costing = sessions[11].entries[0]
+        assert costing.recorded == .Some(0.3)
+        assert costing.aggregate
+    }
+}
+
+test "Hermes counts a session whose id is only whitespace" {
+    provide { std.sys.Host, SQLite, HermesTestSqlite, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("hermes-space")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let home = std.path.join(root, "home")
+        std.sys.Fs.make_dir_all(home)?
+        let db = std.path.join(home, "state.db")
+        hermes_test_exec(db, HERMES_TEST_SCHEMA)?
+        hermes_test_exec(db, "INSERT INTO sessions (id, source, model, billing_provider, started_at, input_tokens, output_tokens) VALUES (' ', 'cli', 'gpt-5', 'openai', 1767195000, 100, 50)")?
+        let sessions = load_hermes(home)?
+        assert sessions.len() == 1
+        assert sessions[0].id == " "
+        assert sessions[0].entries[0].tokens.total() == 150
+    }
+}
+
+test "Hermes diagnoses corrupt schemas and malformed usage rows" {
+    provide { std.sys.Host, SQLite, HermesTestSqlite, Diagnostics.Collect } {
+        let dir = std.r#test.TempDir.with_prefix("hermes-diagnostics")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let healthy_home = std.path.join(root, "healthy")
+        let corrupt_home = std.path.join(root, "corrupt")
+        let schema_home = std.path.join(root, "schema")
+        let empty_home = std.path.join(root, "empty")
+        let rows_home = std.path.join(root, "rows")
+        std.sys.Fs.make_dir_all(healthy_home)?
+        std.sys.Fs.make_dir_all(corrupt_home)?
+        std.sys.Fs.make_dir_all(schema_home)?
+        std.sys.Fs.make_dir_all(empty_home)?
+        std.sys.Fs.make_dir_all(rows_home)?
+
+        let healthy_db = std.path.join(healthy_home, "state.db")
+        hermes_test_exec(healthy_db, HERMES_TEST_SCHEMA)?
+        hermes_test_exec(healthy_db, "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens) VALUES ('healthy', 'cli', 'gpt-5', 'openai', 1767195000, 1, 100, 50)")?
+
+        let corrupt_db = std.path.join(corrupt_home, "state.db")
+        std.sys.write_text(corrupt_db, "not a SQLite database")?
+
+        let schema_db = std.path.join(schema_home, "state.db")
+        hermes_test_exec(schema_db, "CREATE TABLE unrelated (id TEXT)")?
+
+        let empty_db = std.path.join(empty_home, "state.db")
+        std.sys.write_text(empty_db, "")?
+
+        let rows_db = std.path.join(rows_home, "state.db")
+        hermes_test_exec(rows_db, HERMES_TEST_PROFILE_SCHEMA)?
+        let row_statements: Vec<str> = [
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens) VALUES ('', 'cli', 'gpt-5', 'openai', 1767195000, 1, 100, 50)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens) VALUES ('bad-time', 'cli', 'gpt-5', 'openai', 'SECRET_CANARY', 1, 100, 50)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens) VALUES (NULL, 'cli', 'gpt-5', 'openai', 'SECRET_CANARY', 1, 0, 0)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens) VALUES ('row-ok', 'cli', 'gpt-5', 'openai', 1767195001, 1, 100, 50)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens) VALUES ('bad-null-time', 'cli', 'gpt-5', 'openai', NULL, 1, 100, 50)",
+            "INSERT INTO sessions (id, source, model, billing_provider, started_at, message_count, input_tokens, output_tokens) VALUES ('blank-model', 'cli', '   ', 'openai', 'SECRET_CANARY', 1, 100, 50)"
+        ]
+        for sql in row_statements { hermes_test_exec(rows_db, sql)? }
+
+        let configured = "${healthy_home}, ${corrupt_home}, ${schema_home}, ${empty_home}, ${rows_home}"
+        let sessions = load_hermes(configured)?
+        assert sessions.len() == 2
+        assert sessions[0].id == "healthy"
+        assert sessions[1].id == "row-ok"
+
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 3
+        assert warnings[0] == "WARN  hermes: skipped 2 records in 1 input (invalid timestamp)"
+        assert warnings[1] == "WARN  hermes: skipped 1 input (unexpected shape)"
+        assert warnings[2] == "WARN  hermes: skipped 1 input and 1 record in 2 inputs (invalid data)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("hermes: ${empty_db}: empty, read as not yet written")
+        assert debug.contains("Hermes usage row has no valid session identity")
+        assert debug.contains("Hermes usage row has an invalid timestamp")
+        assert debug.contains("database schema is not supported")
+        assert debug.contains("database is corrupt or invalid")
+        assert !debug.contains("SECRET_CANARY")
+    }
+}

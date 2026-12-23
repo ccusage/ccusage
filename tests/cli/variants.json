@@ -1,0 +1,488 @@
+{
+	"all__daily__json_all_flag": {
+		"args": ["daily", "--all", "--offline", "--json"]
+	},
+	"all__daily__json_by_agent": {
+		"args": ["daily", "--offline", "--json", "--by-agent"]
+	},
+	"all__daily__json_implicit_command": {
+		"args": ["--offline", "--json"]
+	},
+	"all__daily__json_no_cost": {
+		"args": ["daily", "--offline", "--json", "--no-cost"]
+	},
+	"all__daily__json_sections": {
+		"args": ["daily", "--offline", "--json", "--sections", "daily,weekly,monthly,session"]
+	},
+	"all__daily__table_compact": {
+		"args": ["daily", "--offline", "--compact"],
+		"columns": 120
+	},
+	"all__daily__table_sections": {
+		"args": ["--offline", "--sections", "monthly,session"]
+	},
+	"all__monthly__json_by_agent": {
+		"args": ["monthly", "--offline", "--json", "--by-agent"]
+	},
+	"all__monthly__json_no_cost": {
+		"args": ["monthly", "--offline", "--json", "--no-cost"]
+	},
+	"all__monthly__table_compact": {
+		"args": ["monthly", "--offline", "--compact"],
+		"columns": 120
+	},
+	"all__session__id_json": {
+		"args": ["session", "--offline", "--json", "--id", "sess-alpha-1"]
+	},
+	"all__session__id_with_by_agent": {
+		"args": ["session", "--offline", "--json", "--by-agent", "--id", "sess-alpha-1"]
+	},
+	"all__session__json_by_agent": {
+		"args": ["session", "--offline", "--json", "--by-agent"]
+	},
+	"all__session__json_no_cost": {
+		"args": ["session", "--offline", "--json", "--no-cost"]
+	},
+	"all__session__table_compact": {
+		"args": ["session", "--offline", "--compact"],
+		"columns": 120
+	},
+	"all__statusline__no_input": {
+		"args": ["statusline", "--offline", "--no-cache"]
+	},
+	"all__weekly__json_by_agent": {
+		"args": ["weekly", "--offline", "--json", "--by-agent"]
+	},
+	"all__weekly__json_no_cost": {
+		"args": ["weekly", "--offline", "--json", "--no-cost"]
+	},
+	"all__weekly__json_start_sunday": {
+		"args": ["weekly", "--offline", "--json", "--start-of-week", "sunday"]
+	},
+	"all__weekly__table_compact": {
+		"args": ["weekly", "--offline", "--compact"],
+		"columns": 120
+	},
+	"antigravity__daily__hydrogen_tiered_table": {
+		"args": ["antigravity", "daily", "--offline"],
+		"fixture": "antigravity-hydrogen-tiered-table"
+	},
+	"antigravity__daily__table_default_roots": {
+		"args": ["antigravity", "daily", "--offline"],
+		"fixture": "antigravity-table-default-roots"
+	},
+	"antigravity__monthly__hydrogen_tiered_table": {
+		"args": ["antigravity", "monthly", "--offline"],
+		"fixture": "antigravity-hydrogen-tiered-table"
+	},
+	"antigravity__session__hydrogen_tiered_table": {
+		"args": ["antigravity", "session", "--offline"],
+		"fixture": "antigravity-hydrogen-tiered-table"
+	},
+	"antigravity__session__json_debug": {
+		"args": ["antigravity", "session", "--offline", "--json", "--debug"]
+	},
+	"antigravity__session__json_warn": {
+		"args": ["antigravity", "session", "--offline", "--json"],
+		"log_level": 3
+	},
+	"antigravity__session__unified_json_debug_warn": {
+		"args": ["session", "--offline", "--json", "--debug"],
+		"log_level": 3
+	},
+	"antigravity__weekly__hydrogen_tiered_table": {
+		"args": ["antigravity", "weekly", "--offline"],
+		"fixture": "antigravity-hydrogen-tiered-table"
+	},
+	"claude__blocks__json_recent": {
+		"args": ["claude", "blocks", "--offline", "--json", "--recent"]
+	},
+	"claude__blocks__json_session_length_1": {
+		"args": ["claude", "blocks", "--offline", "--json", "--session-length", "1"]
+	},
+	"claude__blocks__json_token_limit_max": {
+		"args": ["claude", "blocks", "--offline", "--json", "--token-limit", "max"]
+	},
+	"claude__blocks__table_active": {
+		"args": ["claude", "blocks", "--offline", "--active"]
+	},
+	"claude__blocks__table_token_limit_narrow": {
+		"args": [
+			"claude",
+			"blocks",
+			"--offline",
+			"--no-color",
+			"--since",
+			"20260102",
+			"--token-limit",
+			"100"
+		],
+		"columns": 80
+	},
+	"claude__daily__json_instances": {
+		"args": ["claude", "daily", "--offline", "--json", "--instances"]
+	},
+	"claude__daily__json_nested_advisor": {
+		"args": ["claude", "daily", "--offline", "--json", "--mode", "calculate"],
+		"fixture": "claude-json-nested-advisor"
+	},
+	"claude__daily__json_project": {
+		"args": ["claude", "daily", "--offline", "--json", "--project=-Users-dev-beta"]
+	},
+	"claude__daily__table_instances": {
+		"args": ["claude", "daily", "--offline", "--instances"]
+	},
+	"claude__session__id_json": {
+		"args": ["claude", "session", "--offline", "--json", "--id", "sess-alpha-1"]
+	},
+	"claude__session__id_json_missing": {
+		"args": ["claude", "session", "--offline", "--json", "--id", "sess-missing"]
+	},
+	"claude__session__id_json_order_desc": {
+		"args": ["claude", "session", "--offline", "--json", "--id", "sess-alpha-1", "--order", "desc"]
+	},
+	"claude__session__id_table_breakdown": {
+		"args": ["claude", "session", "--offline", "--breakdown", "--id", "sess-alpha-1"]
+	},
+	"claude__session__json_order_asc": {
+		"args": ["claude", "session", "--offline", "--json", "--order", "asc"]
+	},
+	"claude__session__table_order_asc": {
+		"args": ["claude", "session", "--offline", "--order", "asc"]
+	},
+	"claude__session__workflow_parent": {
+		"args": [
+			"claude",
+			"session",
+			"--offline",
+			"--json",
+			"--id",
+			"sess-alpha-1",
+			"--mode",
+			"display"
+		]
+	},
+	"claude__statusline__cost_source_both": {
+		"args": ["claude", "statusline", "--offline", "--no-cache", "--cost-source", "both"],
+		"stdin": "{\"session_id\":\"sess-alpha-1\",\"transcript_path\":\"[ROOT]/claude/projects/-Users-dev-alpha/sess-alpha-1.jsonl\",\"model\":{\"id\":\"claude-sonnet-4-20250514\",\"display_name\":\"Sonnet 4\"},\"cost\":{\"total_cost_usd\":1.23},\"effort\":{\"level\":\"high\"},\"context_window\":{\"total_input_tokens\":50000,\"context_window_size\":200000}}"
+	},
+	"claude__statusline__cost_source_ccusage_transcript_context": {
+		"args": ["claude", "statusline", "--offline", "--no-cache", "--cost-source", "ccusage"],
+		"stdin": "{\"session_id\":\"sess-alpha-1\",\"transcript_path\":\"[ROOT]/claude/projects/-Users-dev-alpha/sess-alpha-1.jsonl\",\"model\":{\"id\":\"claude-sonnet-4-20250514\",\"display_name\":\"Sonnet 4\"},\"cost\":{\"total_cost_usd\":1.23},\"effort\":{\"level\":\"high\"}}"
+	},
+	"claude__statusline__no_input": {
+		"args": ["claude", "statusline", "--offline", "--no-cache"]
+	},
+	"claude__statusline__tz_tokyo": {
+		"args": ["claude", "statusline", "--offline", "--no-cache", "--timezone", "Asia/Tokyo"],
+		"stdin": "{\"session_id\":\"sess-alpha-1\",\"transcript_path\":\"[ROOT]/claude/projects/-Users-dev-alpha/sess-alpha-1.jsonl\",\"model\":{\"id\":\"claude-sonnet-4-20250514\",\"display_name\":\"Sonnet 4\"},\"cost\":{\"total_cost_usd\":1.23},\"effort\":{\"level\":\"high\"},\"context_window\":{\"total_input_tokens\":50000,\"context_window_size\":200000}}"
+	},
+	"claude__weekly__json_start_monday": {
+		"args": ["claude", "weekly", "--offline", "--json", "--start-of-week", "monday"]
+	},
+	"codebuff__daily__json_tie_order": {
+		"args": ["codebuff", "daily", "--offline", "--json"],
+		"fixture": "codebuff-json-tie-order"
+	},
+	"codex__daily__id_rejected": {
+		"args": [
+			"codex",
+			"daily",
+			"--offline",
+			"--json",
+			"--id",
+			"11111111-1111-4111-8111-111111111111"
+		]
+	},
+	"codex__daily__json_single_thread": {
+		"args": ["codex", "daily", "--offline", "--json", "--single-thread"]
+	},
+	"codex__daily__json_speed_fast": {
+		"args": ["codex", "daily", "--offline", "--json", "--speed", "fast"]
+	},
+	"codex__daily__json_speed_flex": {
+		"args": ["codex", "daily", "--offline", "--json", "--speed", "flex"]
+	},
+	"codex__daily__json_speed_standard": {
+		"args": ["codex", "daily", "--offline", "--json", "--speed", "standard"]
+	},
+	"codex__daily__speed_invalid": {
+		"args": ["codex", "daily", "--offline", "--json", "--speed", "warp"]
+	},
+	"codex__session__id_json": {
+		"args": [
+			"codex",
+			"session",
+			"--offline",
+			"--json",
+			"--id",
+			"11111111-1111-4111-8111-111111111111"
+		]
+	},
+	"codex__session__id_json_file_name": {
+		"args": ["codex", "session", "--offline", "--json", "--id", "headless-run.jsonl"]
+	},
+	"codex__session__id_json_missing": {
+		"args": ["codex", "session", "--offline", "--json", "--id", "sess-missing"]
+	},
+	"codex__session__id_json_thread_url": {
+		"args": [
+			"codex",
+			"session",
+			"--offline",
+			"--json",
+			"--id",
+			"codex://threads/44444444-4444-4444-8444-444444444444"
+		]
+	},
+	"codex__session__id_table_breakdown": {
+		"args": [
+			"codex",
+			"session",
+			"--offline",
+			"--breakdown",
+			"--id",
+			"22222222-2222-4222-8222-222222222222"
+		]
+	},
+	"codex__session__json_single_thread": {
+		"args": ["codex", "session", "--offline", "--json", "--single-thread"]
+	},
+	"codex__statusline__native_provider": {
+		"args": ["codex", "statusline", "--offline", "--mcp"],
+		"stdin": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"ui://ccusage/codex-statusline\"}}\n{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"ccusage_codex_statusline\"}}\n"
+	},
+	"codex__statusline__range_json": {
+		"args": [
+			"codex",
+			"statusline",
+			"--offline",
+			"--json",
+			"--since",
+			"20251231",
+			"--until",
+			"20260101"
+		]
+	},
+	"codex__statusline__session_json": {
+		"args": [
+			"codex",
+			"statusline",
+			"--offline",
+			"--json",
+			"--id",
+			"11111111-1111-4111-8111-111111111111"
+		]
+	},
+	"codex__statusline__session_missing": {
+		"args": ["codex", "statusline", "--offline", "--json", "--id", "missing"]
+	},
+	"codex__statusline__session_outside_window": {
+		"args": [
+			"codex",
+			"statusline",
+			"--offline",
+			"--json",
+			"--id",
+			"11111111-1111-4111-8111-111111111111",
+			"--since",
+			"20990101",
+			"--until",
+			"20990101"
+		]
+	},
+	"codex__statusline__session_physical_json": {
+		"args": [
+			"codex",
+			"statusline",
+			"--offline",
+			"--json",
+			"--id",
+			"2025/12/30/rollout-2025-12-30T10-00-00-11111111-1111-4111-8111-111111111111"
+		]
+	},
+	"codex__statusline__today_json": {
+		"args": ["codex", "statusline", "--offline", "--json"]
+	},
+	"codex__statusline__today_kiritimati": {
+		"args": ["codex", "statusline", "--offline", "--json", "--timezone", "Pacific/Kiritimati"]
+	},
+	"codex__statusline__today_no_cost": {
+		"args": ["codex", "statusline", "--offline", "--no-cost"]
+	},
+	"codex__statusline__today_table": {
+		"args": ["codex", "statusline", "--offline"]
+	},
+	"codex__weekly__json_start_sunday": {
+		"args": ["codex", "weekly", "--offline", "--json", "-w", "sunday"]
+	},
+	"dsh__daily__table_warn": {
+		"args": ["dsh", "daily", "--offline"],
+		"log_level": 3
+	},
+	"dsh__daily__table_window": {
+		"args": ["dsh", "daily", "--offline", "--since", "20251231", "--until", "20260101"],
+		"log_level": 3
+	},
+	"dsh__monthly__table_window": {
+		"args": ["dsh", "monthly", "--offline", "--since", "20251231", "--until", "20260101"],
+		"log_level": 3
+	},
+	"dsh__session__json_debug": {
+		"args": ["dsh", "session", "--offline", "--json", "--debug"]
+	},
+	"dsh__session__table_window": {
+		"args": ["dsh", "session", "--offline", "--since", "20251231", "--until", "20260101"],
+		"log_level": 3
+	},
+	"dsh__weekly__table_window": {
+		"args": ["dsh", "weekly", "--offline", "--since", "20251231", "--until", "20260101"],
+		"log_level": 3
+	},
+	"kilo__daily__json_recorded_zero": {
+		"args": ["kilo", "daily", "--json", "--offline"],
+		"env": {
+			"KILO_DATA_DIR": "kilo-zero"
+		}
+	},
+	"openclaw__daily__json_open_claw_path": {
+		"args": ["openclaw", "daily", "--offline", "--json", "--open-claw-path", "[ROOT]/openclaw/alt"]
+	},
+	"openclaw__daily__json_open_claw_path_missing": {
+		"args": [
+			"openclaw",
+			"daily",
+			"--offline",
+			"--json",
+			"--open-claw-path",
+			"[ROOT]/openclaw/missing"
+		]
+	},
+	"openclaw__session__json_open_claw_path_list": {
+		"args": [
+			"openclaw",
+			"session",
+			"--offline",
+			"--json",
+			"--open-claw-path",
+			"[ROOT]/openclaw/state,[ROOT]/openclaw/alt"
+		]
+	},
+	"opencode__daily__json_include_claude_agent": {
+		"args": ["opencode", "daily", "--offline", "--json", "--include-claude-agent"]
+	},
+	"opencode__daily__table_warn": {
+		"args": ["opencode", "daily", "--offline"],
+		"log_level": 3
+	},
+	"opencode__session__json_include_claude_agent": {
+		"args": ["opencode", "session", "--offline", "--json", "--include-claude-agent"]
+	},
+	"pi__daily__json_named_store": {
+		"args": ["daily", "--offline", "--json", "--config", "[ROOT]/pi/config/ccusage.json"]
+	},
+	"pi__daily__json_pi_path_multi": {
+		"args": [
+			"pi",
+			"daily",
+			"--offline",
+			"--json",
+			"--pi-path",
+			"[ROOT]/pi/sessions,[ROOT]/pi/outside,[ROOT]/pi/missing,[ROOT]/pi/sessions"
+		]
+	},
+	"pi__daily__table_named_store": {
+		"args": ["daily", "--offline", "--config", "[ROOT]/pi/config/ccusage.json"]
+	},
+	"pi__daily__table_pi_path_missing": {
+		"args": ["pi", "daily", "--offline", "--pi-path", "[ROOT]/pi/missing"]
+	},
+	"pi__monthly__json_named_store": {
+		"args": ["monthly", "--offline", "--json", "--config", "[ROOT]/pi/config/ccusage.json"]
+	},
+	"pi__monthly__table_named_store": {
+		"args": ["monthly", "--offline", "--config", "[ROOT]/pi/config/ccusage.json"]
+	},
+	"pi__session__json_named_store": {
+		"args": ["session", "--offline", "--json", "--config", "[ROOT]/pi/config/ccusage.json"]
+	},
+	"pi__session__json_named_store_mode_calculate": {
+		"args": [
+			"session",
+			"--offline",
+			"--json",
+			"--mode",
+			"calculate",
+			"--config",
+			"[ROOT]/pi/config/ccusage.json"
+		]
+	},
+	"pi__session__json_pi_path_multi": {
+		"args": [
+			"pi",
+			"session",
+			"--offline",
+			"--json",
+			"--pi-path",
+			"[ROOT]/pi/sessions,[ROOT]/pi/outside,[ROOT]/pi/missing,[ROOT]/pi/sessions"
+		]
+	},
+	"pi__session__json_pi_path_outside": {
+		"args": ["pi", "session", "--offline", "--json", "--pi-path", "[ROOT]/pi/outside"]
+	},
+	"pi__session__table_named_store": {
+		"args": ["session", "--offline", "--config", "[ROOT]/pi/config/ccusage.json"]
+	},
+	"pi__weekly__json_named_store": {
+		"args": ["weekly", "--offline", "--json", "--config", "[ROOT]/pi/config/ccusage.json"]
+	},
+	"pi__weekly__table_named_store": {
+		"args": ["weekly", "--offline", "--config", "[ROOT]/pi/config/ccusage.json"]
+	},
+	"zcode__daily__table_warn": {
+		"args": ["zcode", "daily", "--offline"],
+		"log_level": 3
+	},
+	"zcode__daily__table_window": {
+		"args": [
+			"zcode",
+			"daily",
+			"--offline",
+			"--since",
+			"20251231",
+			"--until",
+			"20260101",
+			"--mode",
+			"calculate"
+		],
+		"log_level": 3
+	},
+	"zcode__monthly__table_window": {
+		"args": [
+			"zcode",
+			"monthly",
+			"--offline",
+			"--since",
+			"20251231",
+			"--until",
+			"20260101",
+			"--mode",
+			"calculate"
+		],
+		"log_level": 3
+	},
+	"zcode__session__table_window": {
+		"args": [
+			"zcode",
+			"session",
+			"--offline",
+			"--since",
+			"20251231",
+			"--until",
+			"20260101",
+			"--mode",
+			"calculate"
+		],
+		"log_level": 3
+	}
+}

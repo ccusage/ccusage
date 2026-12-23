@@ -1,0 +1,695 @@
+namespace ccusage
+
+priv const DSH_UNKNOWN_MODEL: str = "unknown"
+
+priv struct DshHeader {
+    id: str = ""
+    created_at: Option<i64> = .None
+    cwd: str = ""
+    is_seeded: bool = false
+}
+
+@derive(Copy)
+priv struct DshTokenUsage {
+    input: Option<u64> = .None
+    output: Option<u64> = .None
+    total: u64 = 0
+    read: u64 = 0
+    write: u64 = 0
+}
+
+priv struct DshStreamRecord {
+    kind: str = ""
+    chunk_kind: str = ""
+    usage: Option<DshTokenUsage> = .None
+}
+
+priv struct DshEventData {
+    provider: str = ""
+    model: str = ""
+    has_header_config: bool = false
+    header_provider: str = ""
+    header_model: str = ""
+    usage: Option<DshTokenUsage> = .None
+    stream: Vec<DshStreamRecord> = []
+    inherited: bool = false
+}
+
+priv struct DshEvent {
+    kind: str = ""
+    seq: Option<i64> = .None
+    time: Option<i64> = .None
+    has_data: bool = false
+    data: DshEventData = DshEventData {}
+}
+
+priv struct DshLog {
+    session_id: str = ""
+    cwd: str = ""
+    created_at: Option<i64> = .None
+    awaiting_seed_end: bool = false
+    route_provider: str = ""
+    route_model: str = ""
+    entries: Vec<DshUsageEntry> = []
+}
+
+priv struct DshParser {
+    path: str
+    pending: bool = true
+    accepted: bool = false
+    log: DshLog = DshLog {}
+}
+
+priv struct DshUsageEntry {
+    timestamp: i64
+    session_id: str
+    cwd: str
+    seq: Option<i64>
+    provider: str
+    model: str
+    tokens: Tokens
+    order: u64 = 0
+}
+
+@derive(Hash, Eq)
+priv struct DshKey {
+    session_id: str
+    has_seq: bool
+    seq: i64
+    timestamp: i64
+    model: str
+    input: u64
+    output_key: u64
+    write: u64
+    read: u64
+}
+
+priv fn dsh_invalid(at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, expected: expected.clone(), found: .Other }
+}
+
+priv fn dsh_blank(line: [u8]) -> bool {
+    for byte in line {
+        if byte != 32 && (byte < 9 || byte > 13) { return false }
+    }
+    true
+}
+
+priv fn dsh_take_string(mut p: Scan) -> str fails { std.json.Bad } {
+    if p.peek_kind()? == .Str {
+        let value = p.read_str()?
+        return value.trim().clone()
+    }
+    p.skip_value()?
+    ""
+}
+
+priv fn dsh_take_u64(mut p: Scan) -> Option<u64> fails { std.json.Bad } {
+    if p.peek_kind()? == .Number {
+        let raw = p.read_raw()?
+        let .Ok(text) = try std.bytes.to_str(raw) else { return .None }
+        let parsed: Option<u64> = try std.num.parse_u64(text)
+        match parsed {
+            .Some(value) => {
+                return .Some(value)
+            }
+            .None => {
+                return .None
+            }
+        }
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn dsh_take_i64(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    if p.peek_kind()? == .Number {
+        let raw = p.read_raw()?
+        let .Ok(text) = try std.bytes.to_str(raw) else { return .None }
+        let parsed: Option<i64> = try std.num.parse_i64(text)
+        match parsed {
+            .Some(value) => {
+                return .Some(value)
+            }
+            .None => {
+                return .None
+            }
+        }
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn dsh_take_usage(mut p: Scan) -> DshTokenUsage fails { std.json.Bad } {
+    let usage = DshTokenUsage {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "inputTokens") { usage.input = dsh_take_u64(mut p)? }
+        else if key_is(key, "outputTokens") { usage.output = dsh_take_u64(mut p)? }
+        else if key_is(key, "totalTokens") { usage.total = dsh_take_u64(mut p)? ?? 0 }
+        else if key_is(key, "cacheReadTokens") { usage.read = dsh_take_u64(mut p)? ?? 0 }
+        else if key_is(key, "cacheWriteTokens") { usage.write = dsh_take_u64(mut p)? ?? 0 }
+        else { p.skip_value()? }
+    }
+    usage
+}
+
+priv fn dsh_take_stream_record(mut p: Scan) -> DshStreamRecord fails { std.json.Bad } {
+    let record = DshStreamRecord {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "type") { record.kind = dsh_take_string(mut p)? }
+        else if key_is(key, "chunk") {
+            record.chunk_kind = ""
+            record.usage = .None
+            if p.peek_kind()? == .Object {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(chunk_key) {
+                    if key_is(chunk_key, "type") { record.chunk_kind = dsh_take_string(mut p)? }
+                    else if key_is(chunk_key, "usage") {
+                        if p.peek_kind()? == .Object { record.usage = .Some(dsh_take_usage(mut p)?) }
+                        else { p.skip_value()? }
+                    } else { p.skip_value()? }
+                }
+            } else { p.skip_value()? }
+        } else { p.skip_value()? }
+    }
+    record
+}
+
+priv fn dsh_parse_header(line: [u8]) -> Option<DshHeader> fails { std.json.Bad } {
+    let header = DshHeader {}
+    let kind = ""
+    let seen_type = false
+    let seen_id = false
+    let seen_created = false
+    let seen_cwd = false
+    let seen_seeded = false
+    let p = Scan.new(line)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "type") {
+            if seen_type { fail dsh_invalid(0, "single type") }
+            seen_type = true
+            kind = dsh_take_string(mut p)?
+        } else if key_is(key, "id") {
+            if seen_id { fail dsh_invalid(0, "single id") }
+            seen_id = true
+            header.id = dsh_take_string(mut p)?
+        } else if key_is(key, "createdAt") {
+            if seen_created { fail dsh_invalid(0, "single createdAt") }
+            seen_created = true
+            header.created_at = dsh_take_i64(mut p)?
+        } else if key_is(key, "cwd") {
+            if seen_cwd { fail dsh_invalid(0, "single cwd") }
+            seen_cwd = true
+            header.cwd = dsh_take_string(mut p)?
+        } else if key_is(key, "isSeeded") {
+            if seen_seeded { fail dsh_invalid(0, "single isSeeded") }
+            seen_seeded = true
+            if p.peek_kind()? != .Bool { fail dsh_invalid(0, "boolean") }
+            header.is_seeded = p.read_bool()?
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() { fail dsh_invalid(0, "end of line") }
+    if kind != "session" { return .None }
+    .Some(header)
+}
+
+priv fn dsh_parse_event(line: [u8]) -> DshEvent fails { std.json.Bad } {
+    let event = DshEvent {}
+    let seen_type = false
+    let seen_seq = false
+    let seen_time = false
+    let seen_data = false
+    let p = Scan.new(line)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "type") {
+            if seen_type { fail dsh_invalid(0, "single type") }
+            seen_type = true
+            event.kind = dsh_take_string(mut p)?
+        } else if key_is(key, "seq") {
+            if seen_seq { fail dsh_invalid(0, "single seq") }
+            seen_seq = true
+            event.seq = dsh_take_i64(mut p)?
+        } else if key_is(key, "time") {
+            if seen_time { fail dsh_invalid(0, "single time") }
+            seen_time = true
+            event.time = dsh_take_i64(mut p)?
+        } else if key_is(key, "data") {
+            if seen_data { fail dsh_invalid(0, "single data") }
+            seen_data = true
+            if p.peek_kind()? == .Object {
+                let data = DshEventData {}
+                let inherited_ok = true
+                p.enter_object()?
+                while p.next_field_key()? is .Some(data_key) {
+                    if key_is(data_key, "provider") {
+                        data.provider = dsh_take_string(mut p)?
+                    } else if key_is(data_key, "model") {
+                        data.model = dsh_take_string(mut p)?
+                    } else if key_is(data_key, "header") {
+                        data.has_header_config = false
+                        data.header_provider = ""
+                        data.header_model = ""
+                        if p.peek_kind()? == .Object {
+                            p.enter_object()?
+                            while p.next_field_key()? is .Some(header_key) {
+                                if key_is(header_key, "config") {
+                                    if p.peek_kind()? == .Object {
+                                        p.enter_object()?
+                                        let config_provider = ""
+                                        let config_model = ""
+                                        while p.next_field_key()? is .Some(config_key) {
+                                            if key_is(config_key, "provider") { config_provider = dsh_take_string(mut p)? }
+                                            else if key_is(config_key, "model") { config_model = dsh_take_string(mut p)? }
+                                            else { p.skip_value()? }
+                                        }
+                                        data.header_provider = config_provider
+                                        data.header_model = config_model
+                                        data.has_header_config = true
+                                    } else { p.skip_value()? }
+                                } else { p.skip_value()? }
+                            }
+                        } else { p.skip_value()? }
+                    } else if key_is(data_key, "usage") {
+                        if p.peek_kind()? == .Object { data.usage = .Some(dsh_take_usage(mut p)?) }
+                        else { data.usage = .None; p.skip_value()? }
+                    } else if key_is(data_key, "stream") {
+                        data.stream.clear()
+                        if p.peek_kind()? == .Array {
+                            p.enter_array()?
+                            while p.next_elem_kind()? is .Some(_) {
+                                if p.peek_kind()? == .Object { data.stream.push(dsh_take_stream_record(mut p)?) }
+                                else { p.skip_value()? }
+                            }
+                        } else { p.skip_value()? }
+                    } else if key_is(data_key, "inherited") {
+                        if p.peek_kind()? == .Bool {
+                            inherited_ok = true
+                            data.inherited = p.read_bool()?
+                        } else {
+                            inherited_ok = false
+                            data.inherited = false
+                            p.skip_value()?
+                        }
+                    } else { p.skip_value()? }
+                }
+                event.has_data = inherited_ok
+                event.data = data
+            } else { p.skip_value()? }
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() { fail dsh_invalid(0, "end of line") }
+    event
+}
+
+priv fn dsh_leaf(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    let start = if slash == path.len() { 0 } else { slash + 1 }
+    path[start..].clone()
+}
+
+priv fn dsh_session_id_from_path(path: str) -> str {
+    let parent = local_parent(path) ?? ""
+    let leaf = dsh_leaf(parent)
+    if leaf.is_empty() { return DSH_UNKNOWN_MODEL.clone() }
+    leaf
+}
+
+priv fn dsh_update_route(mut log: DshLog, provider: str, model: str) {
+    if !model.is_empty() {
+        log.route_provider = provider.clone()
+        log.route_model = model.clone()
+    }
+}
+
+priv fn dsh_settled_usage(data: DshEventData) -> Option<DshTokenUsage> {
+    if data.usage.is_some() { return data.usage }
+    let found: Option<DshTokenUsage> = .None
+    for record in data.stream {
+        if record.kind == "chunk" && record.chunk_kind == "usage" && record.usage.is_some() {
+            found = record.usage
+        }
+    }
+    found
+}
+
+priv fn dsh_apply_event(mut log: DshLog, event: DshEvent) {
+    if !event.has_data { return }
+    let data = event.data
+    let usage: Option<DshTokenUsage> = .None
+    let provider = ""
+    let raw_model = ""
+    match event.kind {
+        "request/header" => {
+            if data.has_header_config { dsh_update_route(mut log, data.header_provider, data.header_model) }
+            return
+        }
+        "request/context" => {
+            dsh_update_route(mut log, data.provider, data.model)
+            return
+        }
+        "session/end-seed" => {
+            if data.inherited {
+                log.entries.clear()
+                log.awaiting_seed_end = false
+            }
+            return
+        }
+        "assistant/message" | "assistant/attempt" => {
+            usage = dsh_settled_usage(data)
+            provider = log.route_provider.clone()
+            raw_model = log.route_model.clone()
+        }
+        "compaction/summary" => {
+            usage = data.usage
+            provider = data.provider.clone()
+            raw_model = data.model.clone()
+        }
+        _ => return
+    }
+    let .Some(counts) = usage else { return }
+    let input = counts.input ?? 0
+    let output = match counts.output {
+        .Some(value) => value
+        .None => {
+            if counts.input.is_some() {
+                let cached = std.u64.saturating_add(input, counts.read)
+                std.u64.saturating_sub(counts.total, std.u64.saturating_add(cached, counts.write))
+            } else { 0 }
+        }
+    }
+    let accounted = std.u64.saturating_add(std.u64.saturating_add(input, output), std.u64.saturating_add(counts.read, counts.write))
+    let remainder = std.u64.saturating_sub(counts.total, accounted)
+    let tokens = Tokens { input, output, read: counts.read, write: counts.write, additional: remainder }
+    if tokens.total() == 0 { return }
+    let timestamp = if event.time is .Some(value) && value > 0 {
+        value
+    } else {
+        log.created_at ?? 0
+    }
+    if !valid_ms(timestamp) { return }
+    let model = if raw_model.is_empty() { DSH_UNKNOWN_MODEL.clone() } else { raw_model }
+    log.entries.push(DshUsageEntry {
+        timestamp, session_id: log.session_id.clone(), cwd: log.cwd.clone(), seq: event.seq,
+        provider, model, tokens,
+    })
+}
+
+priv fn dsh_selected(line: [u8]) -> bool {
+    let n = line.len()
+    if std.bytes.find_byte(line, 0, n, 92) < n { return true }
+    for marker in ["request/header", "request/context", "session/end-seed", "assistant/message", "assistant/attempt", "compaction/summary"] {
+        if std.bytes.find(line, 0, n, marker) < n { return true }
+    }
+    false
+}
+
+priv fn dsh_record(mut parser: DshParser, line: [u8]) fails { std.json.Bad } {
+    if parser.pending {
+        if dsh_blank(line) { return }
+        parser.pending = false
+        let header = dsh_parse_header(line)?
+        if header is .Some(value) {
+            parser.accepted = true
+            parser.log.session_id = if value.id.is_empty() { dsh_session_id_from_path(parser.path) } else { value.id }
+            parser.log.cwd = value.cwd
+            parser.log.created_at = if value.created_at is .Some(ms) && ms > 0 { .Some(ms) } else { .None }
+            parser.log.awaiting_seed_end = value.is_seeded
+        }
+        return
+    }
+    if !parser.accepted || !dsh_selected(line) { return }
+    let event = dsh_parse_event(line)?
+    dsh_apply_event(mut parser.log, event)
+}
+
+priv fn dsh_bad(path: str, index: u64, detail: str) needs { Diagnostics } {
+    Diagnostics.record(Skip { agent: .Dsh, path: path.clone(), kind: .InvalidData, line: index, detail: detail.clone() })
+}
+
+priv fn dsh_read_file(path: str) -> DshLog needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let parser = DshParser { path: path.clone() }
+    let index: u64 = 0
+    let truncated: Option<u64> = .None
+    let ending = read_line_stream(path) { line =>
+        if truncated is .Some(column) { dsh_bad(path, index, "invalid JSON at column $column") }
+        truncated = .None
+        index += 1
+        let first = parser.pending
+        let parsed = try dsh_record(mut parser, line)
+        if parsed is .Err(error) {
+            if error.at >= line.len() { truncated = .Some(line.len()) }
+            else { dsh_bad(path, index, "invalid JSON at column ${error.at + 1}") }
+        } else if first && !parser.pending && !parser.accepted {
+            dsh_bad(path, index, "first record is not a session header")
+        }
+    }?
+    if truncated is .Some(column) {
+        if ending == .ChangingTail { changing_tail_note(.Dsh, path, index) }
+        else if ending == .Unterminated { dsh_bad(path, index, "last line is truncated at column $column") }
+        else { dsh_bad(path, index, "invalid JSON at column $column") }
+    }
+    if ending == .InvalidZstd { dsh_bad(path, 0, "not a valid zstd stream") }
+    if ending == .ChangingFrame { Diagnostics.note(.Dsh, path, "dsh: $path: incomplete, read as still being written") }
+    if ending == .IncompleteZstd { dsh_bad(path, 0, "zstd stream ends inside a frame; earlier records were kept") }
+    let log = parser.log
+    if log.awaiting_seed_end {
+        Diagnostics.note(.Dsh, path, "dsh: $path: seeded log has no inherited end-seed marker; read as its parent's usage")
+        log.entries.clear()
+    }
+    log
+}
+
+priv fn dsh_session_generation(path: str) -> Option<u64> {
+    let name = dsh_leaf(path)
+    let plain = name.strip_suffix(".zstd") ?? name.clone()
+    let prefix_result = try plain.strip_prefix("session")
+    let stem_raw = match prefix_result {
+        .Ok(value) => value
+        .Err(_) => return .None
+    }
+    let suffix_result = try stem_raw.strip_suffix(".jsonl")
+    let stem = match suffix_result {
+        .Ok(value) => value
+        .Err(_) => return .None
+    }
+    if stem.is_empty() { return .Some(0) }
+    let version_result = try stem.strip_prefix(".v")
+    let digits = match version_result {
+        .Ok(value) => value
+        .Err(_) => return .None
+    }
+    if digits.is_empty() { return .None }
+    for i in 0..digits.len() {
+        let byte = digits.byte(i)
+        if byte < 48 || byte > 57 { return .None }
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(digits)
+    match parsed {
+        .Some(value) => {
+            if value <= 4294967295 { return .Some(value) }
+            return .None
+        }
+        .None => return .None
+    }
+}
+
+priv fn dsh_collect_files(dir: str, mut files: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        _ => ?
+    }
+    for entry in entries {
+        let path = local_join(dir, entry.name)
+        if entry.kind == .Dir {
+            dsh_collect_files(path, mut files)?
+        } else if entry.kind == .File {
+            if dsh_session_generation(path).is_some() { files.push(path) }
+        }
+    }
+}
+
+priv fn dsh_roots(raw: str) -> Vec<str> needs { std.sys.Fs } {
+    let roots: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for part in raw.split(",") {
+        let trimmed = part.trim()
+        if trimmed.is_empty() { continue }
+        let resolved_result = try std.sys.Fs.resolve(trimmed)
+        let resolved = match resolved_result {
+            .Ok(value) => value
+            .Err(_) => continue
+        }
+        let stat_result = try std.sys.Fs.stat(resolved)
+        let st = match stat_result {
+            .Ok(value) => value
+            .Err(_) => continue
+        }
+        if st.kind != .Dir { continue }
+        if seen.insert(resolved.clone()) { roots.push(resolved) }
+    }
+    roots
+}
+
+priv fn dsh_discover(raw: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<str> = []
+    for root in dsh_roots(raw) {
+        let candidates: Vec<str> = []
+        dsh_collect_files(local_join(root, "sessions"), mut candidates)?
+        candidates.sort_by { a, b => std.text.cmp(a, b) }
+        let dirs: Vec<str> = []
+        let generations: Vec<u64> = []
+        let paths: Vec<str> = []
+        let index: Map<str, u64> = Map.new()
+        for path in candidates {
+            let generation = dsh_session_generation(path) ?? 0
+            let dir = local_parent(path) ?? ""
+            let slot = index.ensure(dir.clone(), dirs.len())
+            if slot == dirs.len() {
+                dirs.push(dir)
+                generations.push(generation)
+                paths.push(path.clone())
+            } else if generation > generations[slot] {
+                generations[slot] = generation
+                paths[slot] = path.clone()
+            }
+        }
+        let order: Vec<u64> = []
+        for i in 0..dirs.len() { order.push(i) }
+        order.sort_by { a, b => std.text.cmp(dirs[a], dirs[b]) }
+        for i in order { files.push(paths[i].clone()) }
+    }
+    files
+}
+
+priv fn dsh_collect_logs(move results: Vec<Result<DshLog, std.sys.IoError>>) -> Vec<DshLog> fails { std.sys.IoError } {
+    let logs: Vec<DshLog> = Vec.with_capacity(results.len())
+    for result in move results {
+        match result {
+            .Ok(value) => logs.push(value)
+            .Err(error) => fail error
+        }
+    }
+    logs
+}
+
+priv fn dsh_entry_key(entry: DshUsageEntry) -> DshKey {
+    if entry.seq is .Some(seq) {
+        return DshKey {
+            session_id: entry.session_id.clone(), has_seq: true, seq,
+            timestamp: 0, model: "", input: 0, output_key: 0, write: 0, read: 0,
+        }
+    }
+    let output_key = if entry.tokens.output == 0 { entry.tokens.additional } else { entry.tokens.output }
+    DshKey {
+        session_id: entry.session_id.clone(), has_seq: false, seq: 0,
+        timestamp: entry.timestamp, model: entry.model.clone(),
+        input: entry.tokens.input, output_key,
+        write: entry.tokens.write, read: entry.tokens.read,
+    }
+}
+
+priv fn dsh_total_rank(tokens: Tokens) -> (u64, u64) {
+    let (l1, c1) = std.u64.add_carry(tokens.input, tokens.output, 0)
+    let (l2, c2) = std.u64.add_carry(l1, tokens.write, 0)
+    let (l3, c3) = std.u64.add_carry(l2, tokens.read, 0)
+    (c1 + c2 + c3, l3)
+}
+
+priv fn dsh_preferred(entry: DshUsageEntry, other: DshUsageEntry) -> bool {
+    let (high, low) = dsh_total_rank(entry.tokens)
+    let (other_high, other_low) = dsh_total_rank(other.tokens)
+    if high != other_high { return high > other_high }
+    if low != other_low { return low > other_low }
+    if entry.tokens.output != other.tokens.output { return entry.tokens.output > other.tokens.output }
+    if entry.tokens.input != other.tokens.input { return entry.tokens.input > other.tokens.input }
+    if entry.tokens.write != other.tokens.write { return entry.tokens.write > other.tokens.write }
+    if entry.tokens.additional != other.tokens.additional { return entry.tokens.additional > other.tokens.additional }
+    if entry.timestamp != other.timestamp { return entry.timestamp < other.timestamp }
+    let model_cmp = std.text.cmp(entry.model, other.model)
+    if model_cmp != .Equal { return model_cmp == .Greater }
+    let provider_cmp = std.text.cmp(entry.provider, other.provider)
+    if provider_cmp != .Equal { return provider_cmp == .Greater }
+    let cwd_cmp = std.text.cmp(entry.cwd, other.cwd)
+    cwd_cmp == .Greater
+}
+
+priv fn dsh_settle(move logs: Vec<DshLog>) -> Vec<Session> {
+    let kept: Vec<DshUsageEntry> = []
+    let positions: Map<DshKey, u64> = Map.new()
+    for log in move logs {
+        for entry in move log.entries {
+            let key = dsh_entry_key(entry)
+            if positions.lookup(key) is .Some(slot) {
+                if dsh_preferred(entry, kept[slot]) {
+                    let order = kept[slot].order
+                    entry.order = order
+                    kept[slot] = entry
+                }
+            } else {
+                let slot = kept.len()
+                entry.order = slot
+                positions.insert(key, slot)
+                kept.push(entry)
+            }
+        }
+    }
+    kept.sort_by { a, b =>
+        if a.timestamp == b.timestamp { std.Ord.cmp(a.order, b.order) }
+        else { std.Ord.cmp(a.timestamp, b.timestamp) }
+    }
+    let sessions: Vec<Session> = []
+    let index: Map<str, u64> = Map.new()
+    for entry in move kept {
+        let directory = if entry.cwd.is_empty() { "DeepSeek Harness" } else { entry.cwd.clone() }
+        let slot = index.ensure(entry.session_id.clone(), sessions.len())
+        if slot == sessions.len() {
+            sessions.push(Session {
+                id: entry.session_id.clone(), project: directory.clone(),
+                directory: directory.clone(), agent: .Dsh,
+            })
+        }
+        sessions[slot].entries.push(Usage {
+            when_ms: entry.timestamp, model: entry.model, tokens: entry.tokens,
+            provider: entry.provider, ordinal: entry.order + 1,
+        })
+    }
+    sessions
+}
+
+priv fn load_dsh(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    let files = dsh_discover(root)?
+    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { path => try dsh_read_file(path) }
+    let logs = dsh_collect_logs(move reads)?
+    dsh_settle(move logs)
+}
+
+priv fn dsh_direct_deepseek(provider: str) -> bool {
+    let normalized = std.text.ascii_lower_str(provider.trim()).replace("_", "-")
+    normalized == "deepseek" || normalized == "deepseek-official" || normalized == "deepseek-account"
+}
+
+priv fn dsh_host_provider(provider: str) -> str {
+    let normalized = std.text.ascii_lower_str(provider.trim()).replace("-", "_")
+    if normalized == "vertex" || normalized == "vertex_ai" || normalized == "vertexai" || normalized == "google_vertex" || normalized == "google_vertex_ai" {
+        return "vertex_ai"
+    }
+    provider.clone()
+}
+
+priv fn dsh_model_candidates(provider: str, model: str) -> Vec<str> {
+    if dsh_direct_deepseek(provider) {
+        return [model.clone(), "deepseek/$model"]
+    }
+    let candidates: Vec<str> = []
+    if !provider.is_empty() {
+        let mapped = dsh_host_provider(provider)
+        let prefix = "$mapped/"
+        if !model.starts_with(prefix) { candidates.push("$mapped/$model") }
+    }
+    candidates.push(model.clone())
+    candidates
+}

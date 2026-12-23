@@ -1,0 +1,129 @@
+namespace ccusage
+
+priv fn report_test_breakdown(name: str, source: Agent, input: u64, output: u64, write: u64, read: u64, cost: f64) -> Breakdown {
+    let b = Breakdown { name: name.clone(), source, cost }
+    b.tokens = Tokens { input, output, write, read }
+    b
+}
+
+test "report focused claude session includes title, breakdown, last activity and abbreviations" {
+    let g = Group { label: "session-a", project: "/Users/alice/app", agent: .Claude, agents: ["claude"], tokens: Tokens { input: 1234, output: 56, write: 10, read: 7890 }, cost: 0.25, credits: 0.0, last: timestamp("2026-01-02T10:00:00Z"), models: [] }
+    g.models.push(report_test_breakdown("claude-sonnet-4-20250514", .Claude, 100, 20, 5, 3000, 0.10))
+    g.models.push(report_test_breakdown("gpt-5", .Claude, 1134, 36, 5, 4890, 0.15))
+    let groups: Vec<Group> = []
+    groups.push(g)
+    let cmd = Invocation { opt: Options { agent: .Claude, report: .Session, breakdown: true } }
+    let out = table_report(groups, cmd, 200, false)
+    let expected = "\n╭───────────────────────────────────────────────╮\n│                                               │\n│  Claude Code Token Usage Report - By Session  │\n│                                               │\n╰───────────────────────────────────────────────╯\n\n┌───────────────┬───────────────┬───────────┬───────────┬───────────────┬─────────────┬───────────────┬─────────────┬───────────────┐\n│ Session       │ Models        │     Input │    Output │  Cache Create │  Cache Read │  Total Tokens │  Cost (USD) │ Last Activity │\n├───────────────┼───────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤\n│ session-a     │ - gpt-5       │     1,234 │        56 │            10 │       7,890 │         9,190 │       $0.25 │ 2026-01-02    │\n│               │ - sonnet-4    │           │           │               │             │               │             │               │\n├───────────────┼───────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤\n│   └─ gpt-5    │               │     1,134 │        36 │             5 │       4,890 │         6,065 │       $0.15 │               │\n├───────────────┼───────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤\n│   └─ sonnet-4 │               │       100 │        20 │             5 │       3,000 │         3,125 │       $0.10 │               │\n├───────────────┼───────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤\n│ Total         │               │     1,234 │        56 │            10 │       7,890 │         9,190 │       $0.25 │               │\n└───────────────┴───────────────┴───────────┴───────────┴───────────────┴─────────────┴───────────────┴─────────────┴───────────────┘\n"
+    assert out == expected
+    assert report_title(groups, cmd) == "Claude Code Token Usage Report - By Session"
+}
+
+test "report focused credits compact table omits cache columns and credits on breakdown rows" {
+    let a = Group { label: "2026-01-02", project: "", agent: .Amp, agents: ["amp"], tokens: Tokens { input: 1000, output: 200, write: 300, read: 4000, additional: 50 }, cost: 0.0123, credits: 1.5, models: [] }
+    a.models.push(report_test_breakdown("claude-sonnet-4-20250514", .Amp, 1000, 200, 300, 4000, 0.0123))
+    let ag: Vec<Group> = []
+    ag.push(a)
+    let acmd = Invocation { opt: Options { agent: .Amp, report: .Daily, compact: true, breakdown: true } }
+    let out = table_report_body(ag, acmd, 120, false)
+    let expected = "┌───────────────┬───────────────┬───────────┬───────────┬───────────┬─────────────┐\n│ Date          │ Models        │     Input │    Output │   Credits │  Cost (USD) │\n├───────────────┼───────────────┼───────────┼───────────┼───────────┼─────────────┤\n│ 2026-01-02    │ - sonnet-4    │     1,000 │       200 │      1.50 │       $0.01 │\n├───────────────┼───────────────┼───────────┼───────────┼───────────┼─────────────┤\n│   └─ sonnet-4 │               │     1,000 │       200 │           │       $0.01 │\n├───────────────┼───────────────┼───────────┼───────────┼───────────┼─────────────┤\n│ Total         │               │     1,000 │       200 │      1.50 │       $0.01 │\n└───────────────┴───────────────┴───────────┴───────────┴───────────┴─────────────┘\n"
+    assert out == expected
+    assert report_title(ag, acmd) == "Amp Token Usage Report"
+}
+
+test "report focused codex table has reasoning column and ignores compact" {
+    let cx = Group { label: "2026-01-02", project: "", agent: .Codex, agents: ["codex"], tokens: Tokens { input: 1200, output: 300, write: 20, read: 4000, reasoning: 40, additional: 5 }, cost: 0.75, credits: 0.0, last: 0, models: [] }
+    cx.models.push(report_test_breakdown("gpt-5-codex", .Codex, 1000, 200, 20, 3000, 0.5))
+    cx.models.push(report_test_breakdown("gpt-5", .Codex, 200, 100, 0, 1000, 0.25))
+    let cxg: Vec<Group> = []
+    cxg.push(cx)
+    let ccmd = Invocation { opt: Options { agent: .Codex, report: .Daily, breakdown: true, no_cost: true } }
+    let out = table_report_body(cxg, ccmd, 200, false)
+    let expected = "┌──────────────────┬───────────────┬───────────┬───────────┬────────────┬───────────────┬─────────────┬───────────────┐\n│ Date             │ Models        │     Input │    Output │  Reasoning │  Cache Create │  Cache Read │  Total Tokens │\n├──────────────────┼───────────────┼───────────┼───────────┼────────────┼───────────────┼─────────────┼───────────────┤\n│ 2026-01-02       │ - gpt-5       │     1,200 │       300 │         40 │            20 │       4,000 │         5,525 │\n│                  │ - gpt-5-codex │           │           │            │               │             │               │\n├──────────────────┼───────────────┼───────────┼───────────┼────────────┼───────────────┼─────────────┼───────────────┤\n│   └─ gpt-5-codex │               │     1,000 │       200 │          0 │            20 │       3,000 │         4,220 │\n├──────────────────┼───────────────┼───────────┼───────────┼────────────┼───────────────┼─────────────┼───────────────┤\n│   └─ gpt-5       │               │       200 │       100 │          0 │             0 │       1,000 │         1,300 │\n├──────────────────┼───────────────┼───────────┼───────────┼────────────┼───────────────┼─────────────┼───────────────┤\n│ Total            │               │     1,200 │       300 │         40 │            20 │       4,000 │         5,525 │\n└──────────────────┴───────────────┴───────────┴───────────┴────────────┴───────────────┴─────────────┴───────────────┘\n"
+    assert out == expected
+    let compact_cmd = Invocation { opt: Options { agent: .Codex, report: .Daily, breakdown: true, no_cost: true, compact: true } }
+    assert table_report_body(cxg, compact_cmd, 200, false) == expected
+    assert report_title(cxg, ccmd) == "Codex Token Usage Report - Daily"
+}
+
+test "report focused auto cache creation table hides an all-zero cache create column" {
+    let gr = Group { label: "2026-01-02", project: "", agent: .Grok, agents: ["grok"], tokens: Tokens { input: 500, output: 100, write: 0, read: 200 }, cost: 0.01, credits: 0.0, last: 0, models: [] }
+    gr.models.push(report_test_breakdown("grok-4.5-build", .Grok, 500, 100, 0, 200, 0.01))
+    let grg: Vec<Group> = []
+    grg.push(gr)
+    let gcmd = Invocation { opt: Options { agent: .Grok, report: .Daily } }
+    let out = table_report(grg, gcmd, 200, false)
+    let expected = "\n╭────────────────────────────────────────────╮\n│                                            │\n│          Grok Token Usage Report           │\n│                                            │\n╰────────────────────────────────────────────╯\n\n┌────────────┬──────────────────┬───────────┬───────────┬─────────────┬───────────────┬─────────────┐\n│ Date       │ Models           │     Input │    Output │  Cache Read │  Total Tokens │  Cost (USD) │\n├────────────┼──────────────────┼───────────┼───────────┼─────────────┼───────────────┼─────────────┤\n│ 2026-01-02 │ - grok-4.5-build │       500 │       100 │         200 │           800 │       $0.01 │\n├────────────┼──────────────────┼───────────┼───────────┼─────────────┼───────────────┼─────────────┤\n│ Total      │                  │       500 │       100 │         200 │           800 │       $0.01 │\n└────────────┴──────────────────┴───────────┴───────────┴─────────────┴───────────────┴─────────────┘\n"
+    assert out == expected
+    assert !out.contains("Cache Create")
+    assert report_title(grg, gcmd) == "Grok Token Usage Report"
+}
+
+test "report unified compact breakdown lists sorted sources and detected labels" {
+    let p = Group { label: "2026-01-02", project: "", agent: .All, agents: ["amp", "claude"], tokens: Tokens { input: 1100, output: 250, write: 300, read: 4000 }, cost: 0.02, credits: 0.0, last: 0, models: [] }
+    let s1 = Group { label: "", agent: .Claude, tokens: Tokens { input: 100, output: 50, write: 0, read: 0 }, cost: 0.01, credits: 0.0 }
+    s1.models.push(report_test_breakdown("claude-sonnet-4-20250514", .Claude, 100, 50, 0, 0, 0.01))
+    let s2 = Group { label: "", agent: .Amp, tokens: Tokens { input: 1000, output: 200, write: 300, read: 4000 }, cost: 0.01, credits: 0.0 }
+    s2.models.push(report_test_breakdown("claude-sonnet-4-20250514", .Amp, 1000, 200, 300, 4000, 0.01))
+    p.sources.push(s1)
+    p.sources.push(s2)
+    let pg: Vec<Group> = []
+    pg.push(p)
+    let pcmd = Invocation { opt: Options { agent: .All, report: .Daily, compact: true, breakdown: true } }
+    let out = table_report(pg, pcmd, 120, false)
+    let expected = "\n╭────────────────────────────────────────────╮\n│                                            │\n│  Coding (Agent) CLI Usage Report - Daily   │\n│           Detected: Amp, Claude            │\n│                                            │\n╰────────────────────────────────────────────╯\n\n┌────────────┬───────────────┬───────────────┬───────────┬───────────┬─────────────┐\n│ Date       │ Agent         │ Models        │     Input │    Output │  Cost (USD) │\n├────────────┼───────────────┼───────────────┼───────────┼───────────┼─────────────┤\n│ 2026-01-02 │ All           │               │     1,100 │       250 │       $0.02 │\n├────────────┼───────────────┼───────────────┼───────────┼───────────┼─────────────┤\n│            │ - Amp         │ - sonnet-4    │     1,000 │       200 │       $0.01 │\n├────────────┼───────────────┼───────────────┼───────────┼───────────┼─────────────┤\n│            │               │   └─ sonnet-4 │     1,000 │       200 │       $0.01 │\n├────────────┼───────────────┼───────────────┼───────────┼───────────┼─────────────┤\n│            │ - Claude      │ - sonnet-4    │       100 │        50 │       $0.01 │\n├────────────┼───────────────┼───────────────┼───────────┼───────────┼─────────────┤\n│            │               │   └─ sonnet-4 │       100 │        50 │       $0.01 │\n├────────────┼───────────────┼───────────────┼───────────┼───────────┼─────────────┤\n│ Total      │               │               │     1,100 │       250 │       $0.02 │\n└────────────┴───────────────┴───────────────┴───────────┴───────────┴─────────────┘\n"
+    assert out == expected
+    assert report_title(pg, pcmd) == "Coding (Agent) CLI Usage Report - Daily\nDetected: Amp, Claude"
+}
+
+test "report colour styles title headers and total cells" {
+    let col = Group { label: "2026-01-02", project: "", agent: .Claude, agents: ["claude"], tokens: Tokens { input: 100, output: 50 }, cost: 0.01, credits: 0.0, last: 0, models: [] }
+    col.models.push(report_test_breakdown("claude-sonnet-4-20250514", .Claude, 100, 50, 0, 0, 0.01))
+    let cg: Vec<Group> = []
+    cg.push(col)
+    let colcmd = Invocation { opt: Options { agent: .Claude, report: .Daily } }
+    let out = table_report(cg, colcmd, 200, true)
+    let expected = "\n╭────────────────────────────────────────────╮\n│                                            │\n│   \x1b[34mClaude Code Token Usage Report - Daily\x1b[0m   │\n│                                            │\n╰────────────────────────────────────────────╯\n\n┌────────────┬───────────────┬───────────┬───────────┬───────────────┬─────────────┬───────────────┬─────────────┐\n│ \x1b[34mDate\x1b[0m       │ \x1b[34mModels\x1b[0m        │     \x1b[34mInput\x1b[0m │    \x1b[34mOutput\x1b[0m │  \x1b[34mCache Create\x1b[0m │  \x1b[34mCache Read\x1b[0m │  \x1b[34mTotal Tokens\x1b[0m │  \x1b[34mCost (USD)\x1b[0m │\n├────────────┼───────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤\n│ 2026-01-02 │ - sonnet-4    │       100 │        50 │             0 │           0 │           150 │       $0.01 │\n├────────────┼───────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤\n│ \x1b[33mTotal\x1b[0m      │               │       \x1b[33m100\x1b[0m │        \x1b[33m50\x1b[0m │             \x1b[33m0\x1b[0m │           \x1b[33m0\x1b[0m │           \x1b[33m150\x1b[0m │       \x1b[33m$0.01\x1b[0m │\n└────────────┴───────────────┴───────────┴───────────┴───────────────┴─────────────┴───────────────┴─────────────┘\n"
+    assert out == expected
+    let body = table_report_body(cg, colcmd, 200, true)
+    assert !body.starts_with("\n╭")
+    assert body.contains("\x1b[34mDate\x1b[0m")
+    assert body.contains("\x1b[33mTotal\x1b[0m")
+    assert !table_report_body(cg, colcmd, 200, false).contains("\x1b[")
+}
+
+test "report tables handle empty input and focused session ids" {
+    let empty: Vec<Group> = []
+    let cmd = Invocation { opt: Options { agent: .Claude, report: .Daily } }
+    assert table_report(empty, cmd, 120, false) == ""
+    assert table_report_body(empty, cmd, 120, false) == ""
+    let unified = Invocation { opt: Options { agent: .All, report: .Daily } }
+    let titled = table_report(empty, unified, 120, false)
+    assert titled.contains("Detected: None")
+    assert table_report_body(empty, unified, 120, false) == ""
+    let id_cmd = Invocation { id: "session-xyz", opt: Options { agent: .Claude, report: .Session } }
+    assert report_title(empty, id_cmd) == "Claude Code Session Usage - session-xyz"
+}
+
+test "report instances group projects with aliases and headers" {
+    let g1 = Group { label: "2026-01-02", project: "-Users-dev-alpha", agent: .Claude, agents: ["claude"], tokens: Tokens { input: 100, output: 50 }, cost: 0.01, credits: 0.0, last: 0, models: [] }
+    g1.models.push(report_test_breakdown("claude-sonnet-4-20250514", .Claude, 100, 50, 0, 0, 0.01))
+    let g2 = Group { label: "2026-01-02", project: "-Users-dev-beta", agent: .Claude, agents: ["claude"], tokens: Tokens { input: 10, output: 5 }, cost: 0.001, credits: 0.0, last: 0, models: [] }
+    g2.models.push(report_test_breakdown("claude-sonnet-4-20250514", .Claude, 10, 5, 0, 0, 0.001))
+    let groups: Vec<Group> = []
+    groups.push(g1)
+    groups.push(g2)
+    let cmd = Invocation { project_aliases: "alpha=Custom Alpha", opt: Options { agent: .Claude, report: .Daily, instances: true } }
+    let out = table_report_body(groups, cmd, 200, false)
+    assert out.contains("Project: Custom Alpha")
+    assert out.contains("Project: beta")
+    let alias = parse_project_aliases("alpha=Custom Alpha")
+    assert format_project_name("-Users-dev-alpha", alias) == "Custom Alpha"
+}
+
+test "compact layout uses explicit flag or tty width below threshold" {
+    assert !should_use_compact_layout(false, false, 80, USAGE_COMPACT_WIDTH_THRESHOLD)
+    assert should_use_compact_layout(false, true, 80, USAGE_COMPACT_WIDTH_THRESHOLD)
+    assert should_use_compact_layout(true, false, 120, USAGE_COMPACT_WIDTH_THRESHOLD)
+    assert !should_use_compact_layout(false, true, 120, USAGE_COMPACT_WIDTH_THRESHOLD)
+}

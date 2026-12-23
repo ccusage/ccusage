@@ -1,0 +1,1620 @@
+namespace ccusage
+
+// Test fixture helpers. These write generated SQLite databases in isolated temporary
+// directories and encode protobuf blobs matching the Antigravity production schema.
+
+priv extern service AntigravityTestSqlite {
+    fn open(path: std.ffi.CStr, mut db: std.ffi.MutPtr<u8>, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
+    fn close(db: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_close"
+    fn prepare(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, size: i32, mut stmt: std.ffi.MutPtr<u8>, tail: Option<std.ffi.MutPtr<u8>>) -> i32 = "sqlite3_prepare_v2"
+    fn step(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_step"
+    fn finish(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_finalize"
+}
+
+priv layer AntigravityTestLoggedPrices: Prices {
+    fn refresh_advice() -> str { "" }
+    fn overridden(_model: str) -> bool { false }
+    fn exact(model: str, _provider: str) -> Option<Rate> {
+        if model == "GPT-Logged-Model" {
+            .Some(Rate { input: 1.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 })
+        } else {
+            .None
+        }
+    }
+    fn lookup(_model: str) -> Option<Rate> { .None }
+    fn for_provider(model: str, _provider: str) -> Option<Rate> {
+        if model == "gpt-logged-model" {
+            .Some(Rate { input: 2.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 })
+        } else {
+            .None
+        }
+    }
+}
+
+priv struct AntigravityTestUsage {
+    model_id: u64 = 0
+    input_tokens: u64 = 0
+    total_output_tokens: u64 = 0
+    cache_creation_tokens: u64 = 0
+    cache_read_tokens: u64 = 0
+    reasoning_tokens: u64 = 0
+    visible_output_tokens: u64 = 0
+    provider: u64 = 0
+    message_id: str = ""
+    response_id: str = ""
+    provider_assigned_message_id: str = ""
+}
+
+priv struct AntigravityTestGeneration {
+    model: str = ""
+    model_field: u64 = 19
+    model_id: u64 = 0
+    has_usage: bool = false
+    usage: AntigravityTestUsage = AntigravityTestUsage {}
+    timestamp_seconds: i64 = 0
+    timestamp_nanos: u64 = 0
+    retries: Vec<AntigravityTestUsage> = []
+    step_indices: Vec<i64> = []
+    packed_steps: bool = false
+}
+
+priv struct AntigravityTestStep {
+    model: str = ""
+    model_field: u64 = 12
+    model_id: u64 = 0
+    provider: u64 = 0
+    has_usage: bool = false
+    usage: AntigravityTestUsage = AntigravityTestUsage {}
+    timestamp_seconds: i64 = 0
+    timestamp_nanos: u64 = 0
+    timestamp_field: u64 = 8
+    retries: Vec<AntigravityTestUsage> = []
+}
+
+priv fn antigravity_test_put_raw_varint(mut out: Vec<u8>, value: u64) {
+    let remaining = value
+    while remaining >= 0x80 {
+        out.push((remaining & 0x7f).to_u8() | 0x80)
+        remaining >>= 7
+    }
+    out.push(remaining.to_u8())
+}
+
+priv fn antigravity_test_put_varint(mut out: Vec<u8>, field: u64, value: u64) {
+    antigravity_test_put_raw_varint(mut out, field << 3)
+    antigravity_test_put_raw_varint(mut out, value)
+}
+
+priv fn antigravity_test_put_bytes(mut out: Vec<u8>, field: u64, value: [u8]) {
+    antigravity_test_put_raw_varint(mut out, (field << 3) | 2)
+    antigravity_test_put_raw_varint(mut out, value.len())
+    out.push_bytes(value)
+}
+
+priv fn antigravity_test_put_unknown(mut out: Vec<u8>) {
+    antigravity_test_put_raw_varint(mut out, (98 << 3) | 5)
+    out.push_bytes([0x0f, 0x27, 0x00, 0x00])
+    antigravity_test_put_raw_varint(mut out, (99 << 3) | 1)
+    out.push_bytes([0x0f, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+}
+
+priv fn antigravity_test_timestamp_blob(seconds: i64, nanos: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if seconds != 0 { antigravity_test_put_varint(mut out, 1, seconds.to_u64()) }
+    if nanos != 0 { antigravity_test_put_varint(mut out, 2, nanos) }
+    out
+}
+
+priv fn antigravity_test_usage_blob(usage: AntigravityTestUsage) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if usage.model_id != 0 { antigravity_test_put_varint(mut out, 1, usage.model_id) }
+    if usage.input_tokens != 0 { antigravity_test_put_varint(mut out, 2, usage.input_tokens) }
+    if usage.total_output_tokens != 0 { antigravity_test_put_varint(mut out, 3, usage.total_output_tokens) }
+    if usage.cache_creation_tokens != 0 { antigravity_test_put_varint(mut out, 4, usage.cache_creation_tokens) }
+    if usage.cache_read_tokens != 0 { antigravity_test_put_varint(mut out, 5, usage.cache_read_tokens) }
+    if usage.provider != 0 { antigravity_test_put_varint(mut out, 6, usage.provider) }
+    if usage.message_id.len() > 0 { antigravity_test_put_bytes(mut out, 7, std.bytes.of_str(usage.message_id)) }
+    if usage.reasoning_tokens != 0 { antigravity_test_put_varint(mut out, 9, usage.reasoning_tokens) }
+    if usage.visible_output_tokens != 0 { antigravity_test_put_varint(mut out, 10, usage.visible_output_tokens) }
+    if usage.response_id.len() > 0 { antigravity_test_put_bytes(mut out, 11, std.bytes.of_str(usage.response_id)) }
+    if usage.provider_assigned_message_id.len() > 0 {
+        antigravity_test_put_bytes(mut out, 12, std.bytes.of_str(usage.provider_assigned_message_id))
+    }
+    out
+}
+
+priv fn antigravity_test_retry_blob(usage: AntigravityTestUsage) -> Vec<u8> {
+    let out: Vec<u8> = []
+    antigravity_test_put_bytes(mut out, 2, antigravity_test_usage_blob(usage))
+    out
+}
+
+priv fn antigravity_test_generation_blob(generation: AntigravityTestGeneration) -> Vec<u8> {
+    let chat: Vec<u8> = []
+    if generation.model_id != 0 { antigravity_test_put_varint(mut chat, 3, generation.model_id) }
+    if generation.has_usage {
+        antigravity_test_put_bytes(mut chat, 4, antigravity_test_usage_blob(generation.usage))
+    }
+    if generation.timestamp_seconds != 0 {
+        let generation_info: Vec<u8> = []
+        antigravity_test_put_bytes(
+            mut generation_info,
+            4,
+            antigravity_test_timestamp_blob(generation.timestamp_seconds, generation.timestamp_nanos),
+        )
+        antigravity_test_put_bytes(mut chat, 9, generation_info)
+    }
+    for retry in generation.retries {
+        antigravity_test_put_bytes(mut chat, 17, antigravity_test_retry_blob(retry))
+    }
+    if generation.model.len() > 0 {
+        antigravity_test_put_bytes(mut chat, generation.model_field, std.bytes.of_str(generation.model))
+    }
+    let out: Vec<u8> = []
+    antigravity_test_put_bytes(mut out, 1, chat)
+    if generation.packed_steps && generation.step_indices.len() > 0 {
+        let packed: Vec<u8> = []
+        for index in generation.step_indices {
+            antigravity_test_put_raw_varint(mut packed, index.to_u64())
+        }
+        antigravity_test_put_bytes(mut out, 2, packed)
+    } else {
+        for index in generation.step_indices {
+            antigravity_test_put_varint(mut out, 2, index.to_u64())
+        }
+    }
+    antigravity_test_put_unknown(mut out)
+    out
+}
+
+priv fn antigravity_test_step_blob(step: AntigravityTestStep) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if step.timestamp_seconds != 0 {
+        antigravity_test_put_bytes(
+            mut out,
+            step.timestamp_field,
+            antigravity_test_timestamp_blob(step.timestamp_seconds, step.timestamp_nanos),
+        )
+    }
+    if step.has_usage {
+        antigravity_test_put_bytes(mut out, 9, antigravity_test_usage_blob(step.usage))
+    }
+    if step.model.len() > 0 || step.model_id != 0 || step.provider != 0 {
+        let info: Vec<u8> = []
+        if step.model_id != 0 { antigravity_test_put_varint(mut info, 1, step.model_id) }
+        if step.provider != 0 { antigravity_test_put_varint(mut info, 7, step.provider) }
+        if step.model.len() > 0 {
+            antigravity_test_put_bytes(mut info, step.model_field, std.bytes.of_str(step.model))
+        }
+        antigravity_test_put_bytes(mut out, 24, info)
+    }
+    for retry in step.retries {
+        antigravity_test_put_bytes(mut out, 28, antigravity_test_retry_blob(retry))
+    }
+    antigravity_test_put_unknown(mut out)
+    out
+}
+
+priv fn antigravity_test_trajectory_blob(seconds: i64, nanos: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if seconds != 0 {
+        antigravity_test_put_bytes(mut out, 2, antigravity_test_timestamp_blob(seconds, nanos))
+    }
+    antigravity_test_put_unknown(mut out)
+    out
+}
+
+priv fn antigravity_test_hex(bytes: Vec<u8>) -> str {
+    let out = ""
+    for value in bytes {
+        let high = value >> 4
+        let low = value & 15
+        if high < 10 { std.text.push_scalar(mut out, 48 + high.to_u32()) } else {
+            std.text.push_scalar(mut out, 87 + high.to_u32())
+        }
+        if low < 10 { std.text.push_scalar(mut out, 48 + low.to_u32()) } else {
+            std.text.push_scalar(mut out, 87 + low.to_u32())
+        }
+    }
+    out
+}
+
+priv fn antigravity_test_run_sql(path: str, sql: str) -> bool needs { AntigravityTestSqlite } {
+    provide { std.mem.Arena } {
+        let .Ok(path_c) = try std.ffi.CStr.from_str(path) else { return false }
+        let .Ok(sql_c) = try std.ffi.CStr.from_str(sql) else { return false }
+        let ptr = std.ffi.MutPtr.null<u8>()
+        let open_code = AntigravityTestSqlite.open(path_c, mut ptr, 6, .None)
+        if open_code != 0 {
+            if !ptr.is_null() { let _ = AntigravityTestSqlite.close(ptr) }
+            return false
+        }
+        let stmt = std.ffi.MutPtr.null<u8>()
+        let prepare_code = AntigravityTestSqlite.prepare(ptr, sql_c, -1, mut stmt, .None)
+        if prepare_code != 0 {
+            let _ = AntigravityTestSqlite.close(ptr)
+            return false
+        }
+        let step_code = AntigravityTestSqlite.step(stmt)
+        let _ = AntigravityTestSqlite.finish(stmt)
+        let _ = AntigravityTestSqlite.close(ptr)
+        step_code == 101
+    }
+}
+
+priv fn antigravity_test_create_tables(path: str, with_steps: bool, with_trajectory: bool) -> bool needs { AntigravityTestSqlite } {
+    if !antigravity_test_run_sql(path, "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL)") { return false }
+    if with_steps {
+        if !antigravity_test_run_sql(path, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)") { return false }
+    }
+    if with_trajectory {
+        if !antigravity_test_run_sql(path, "CREATE TABLE trajectory_metadata_blob (data BLOB)") { return false }
+    }
+    true
+}
+
+priv fn antigravity_test_insert_gen(path: str, idx: i64, blob: Vec<u8>) -> bool needs { AntigravityTestSqlite } {
+    let sql = "INSERT INTO gen_metadata (idx, data) VALUES (${idx}, X'${antigravity_test_hex(blob)}')"
+    antigravity_test_run_sql(path, sql)
+}
+
+priv fn antigravity_test_insert_step(path: str, idx: i64, blob: Vec<u8>) -> bool needs { AntigravityTestSqlite } {
+    let sql = "INSERT INTO steps (idx, metadata) VALUES (${idx}, X'${antigravity_test_hex(blob)}')"
+    antigravity_test_run_sql(path, sql)
+}
+
+priv fn antigravity_test_insert_null_step(path: str, idx: i64) -> bool needs { AntigravityTestSqlite } {
+    let sql = "INSERT INTO steps (idx, metadata) VALUES (${idx}, NULL)"
+    antigravity_test_run_sql(path, sql)
+}
+
+priv fn antigravity_test_insert_trajectory(path: str, blob: Vec<u8>) -> bool needs { AntigravityTestSqlite } {
+    let sql = "INSERT INTO trajectory_metadata_blob (data) VALUES (X'${antigravity_test_hex(blob)}')"
+    antigravity_test_run_sql(path, sql)
+}
+
+test "protobuf keeps scalar duplicates and ordered repeated messages" {
+    let blob: Vec<u8> = []
+    antigravity_test_put_raw_varint(mut blob, (1 << 3) | 0)
+    antigravity_test_put_raw_varint(mut blob, 1)
+    antigravity_test_put_raw_varint(mut blob, (1 << 3) | 0)
+    antigravity_test_put_raw_varint(mut blob, 2)
+    antigravity_test_put_bytes(mut blob, 2, std.bytes.of_str("first"))
+    antigravity_test_put_bytes(mut blob, 2, std.bytes.of_str("last"))
+    antigravity_test_put_bytes(mut blob, 3, std.bytes.of_str("message-first"))
+    antigravity_test_put_bytes(mut blob, 3, std.bytes.of_str("message-second"))
+    let fields = antigravity_proto_decode_fields(blob)?
+    assert (antigravity_proto_varint(fields, 1) ?? 0) == 2
+    assert (antigravity_proto_text(fields, 2) ?? "") == "last"
+    let first_bytes = antigravity_proto_bytes(fields, 3) ?? []
+    assert std.bytes.eq(first_bytes, std.bytes.of_str("message-first"))
+    let all = antigravity_proto_bytes_all(fields, 3)
+    assert all.len() == 2
+    assert std.bytes.eq(all[0], std.bytes.of_str("message-first"))
+    assert std.bytes.eq(all[1], std.bytes.of_str("message-second"))
+}
+
+test "protobuf rejects malformed wire data" {
+    assert (try antigravity_proto_decode_fields([0x00u8])).is_err()
+    assert (try antigravity_proto_decode_fields([0x08u8])).is_err()
+    assert (try antigravity_proto_decode_fields([0x0a, 0x01])).is_err()
+    assert (try antigravity_proto_decode_fields([0x0d, 0x00, 0x00])).is_err()
+    assert (try antigravity_proto_decode_fields([0x0bu8])).is_err()
+    let oversized: Vec<u8> = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00]
+    assert (try antigravity_proto_decode_fields(oversized)).is_err()
+}
+
+test "model normalisation maps ids placeholders and display names" {
+    assert antigravity_model_from_id(246) == "gemini-2.5-pro"
+    assert antigravity_model_from_id(313) == "gemini-2.5-flash-thinking"
+    assert antigravity_model_from_id(1402) == "claude-opus-5-5"
+    assert antigravity_model_from_id(77) == "antigravity-model-77"
+    assert antigravity_model_from_id(1499) == "model_placeholder_m499"
+    assert (antigravity_normalize_model("Gemini 3 Pro") ?? "") == "gemini-3-pro"
+    assert (antigravity_normalize_model("Gemini 3.8 Flash (High)") ?? "") == "gemini-3.8-flash-high"
+    assert (antigravity_normalize_model("gemini 3.8 flash(high)") ?? "") == "gemini-3.8-flash"
+    assert (antigravity_normalize_model("gemini-3.8-flash (high)") ?? "") == "gemini-3.8-flash"
+    assert (antigravity_normalize_model("Gemini 3 Pro (thinking)") ?? "") == "gemini-3-pro"
+    assert (antigravity_normalize_model("model_placeholder_m402") ?? "") == "claude-opus-5-5"
+    assert (antigravity_normalize_model("gemini-3-flash-agent") ?? "") == "gemini-3.5-flash-high"
+    assert (antigravity_normalize_model("GPT-Logged-Model") ?? "") == "gpt-logged-model"
+    assert (antigravity_normalize_model("GPT 5") ?? "") == "gpt-5"
+    assert (antigravity_normalize_model("antigravity-mystery-1") ?? "") == "antigravity-mystery-1"
+    assert antigravity_normalize_model("   ").is_none()
+}
+
+test "provider candidates and fallback bases mirror the Rust resolver" {
+    let bare = antigravity_model_candidates("gemini-unpriced", 26)
+    assert bare == ["gemini-unpriced"]
+    let google = antigravity_model_candidates("gemini-unpriced", ANTIGRAVITY_API_GOOGLE_GEMINI)
+    assert google.len() == 5
+    assert google[0] == "gemini-unpriced"
+    assert google[1] == "google/gemini-unpriced"
+    assert google[2] == "gemini/gemini-unpriced"
+    assert google[3] == "vertex_ai/gemini-unpriced"
+    assert google[4] == "openrouter/google/gemini-unpriced"
+    let vertex = antigravity_model_candidates("gemini-unpriced", ANTIGRAVITY_API_GOOGLE_VERTEX)
+    assert vertex == ["vertex_ai/gemini-unpriced", "gemini-unpriced"]
+    let effort = antigravity_model_candidates("gemini-3.8-flash-high", 0)
+    assert effort == ["gemini-3.8-flash-high", "gemini-3.8-flash"]
+    assert antigravity_fallback_base_ids("gemini-2.5-flash-thinking") == ["gemini-2.5-flash"]
+    assert antigravity_fallback_base_ids("gemini-4-hydrogen-tiered-high") == ["gemini-4-hydrogen"]
+    assert antigravity_fallback_base_ids("gemini-4-hydrogen-tiered-xhigh") == ["gemini-4-hydrogen"]
+    assert antigravity_fallback_base_ids("gemini-4-hydrogen-tiered-turbo").is_empty()
+}
+
+test "generator metadata parses mirrors steps and trajectory timestamps" {
+    let usage = AntigravityTestUsage {
+        input_tokens: 15027,
+        total_output_tokens: 49,
+        visible_output_tokens: 49,
+        ..AntigravityTestUsage {}
+    }
+    let blob = antigravity_test_generation_blob(AntigravityTestGeneration {
+        model: "gemini-4-argon",
+        has_usage: true,
+        usage,
+        timestamp_seconds: 1778100000,
+        retries: [AntigravityTestUsage {
+            input_tokens: 15027,
+            total_output_tokens: 49,
+            visible_output_tokens: 49,
+            ..AntigravityTestUsage {}
+        }],
+        step_indices: [1],
+        packed_steps: false,
+        ..AntigravityTestGeneration {}
+    })
+    let parsed = antigravity_proto_generator_metadata(blob)?
+    assert parsed.model == "gemini-4-argon"
+    assert parsed.step_indices == [1]
+    assert parsed.retry_usages.is_empty()
+    assert parsed.timestamp_ms == 1778100000000
+    let retry = AntigravityTestUsage {
+        input_tokens: 11,
+        total_output_tokens: 22,
+        visible_output_tokens: 20,
+        response_id: "production-step-retry",
+        ..AntigravityTestUsage {}
+    }
+    let step = antigravity_proto_step_metadata(antigravity_test_step_blob(AntigravityTestStep {
+        retries: [retry],
+        provider: ANTIGRAVITY_API_GOOGLE_GEMINI,
+        ..AntigravityTestStep {}
+    }))?
+    assert step.retry_usages.len() == 1
+    assert step.retry_usages[0].input_tokens == 11
+    assert step.retry_usages[0].response_id == "production-step-retry"
+    assert step.provider == ANTIGRAVITY_API_GOOGLE_GEMINI
+    assert antigravity_proto_trajectory_timestamp(antigravity_test_trajectory_blob(1778300000, 456000000))? == 1778300000456
+}
+
+test "distinct retry attempts sharing a provider id are kept" {
+    let primary = AntigravityTestUsage {
+        input_tokens: 100,
+        total_output_tokens: 50,
+        visible_output_tokens: 40,
+        reasoning_tokens: 10,
+        response_id: "response-1",
+        provider_assigned_message_id: "provider-1",
+        ..AntigravityTestUsage {}
+    }
+    let retry = AntigravityTestUsage {
+        input_tokens: 80,
+        total_output_tokens: 30,
+        visible_output_tokens: 25,
+        reasoning_tokens: 5,
+        response_id: "retry-response",
+        provider_assigned_message_id: "provider-1",
+        ..AntigravityTestUsage {}
+    }
+    let parsed = antigravity_proto_generator_metadata(antigravity_test_generation_blob(AntigravityTestGeneration {
+        model: "gemini-3-pro",
+        has_usage: true,
+        usage: primary,
+        retries: [retry],
+        step_indices: [1],
+        ..AntigravityTestGeneration {}
+    }))?
+    assert parsed.retry_usages.len() == 1
+}
+
+test "resolved conversation roots merge sort and deduplicate aliases" {
+    provide { std.sys.MemFs, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/fixture/one")?
+        std.sys.Fs.make_dir_all("/fixture/two")?
+        std.sys.write_text("/fixture/one/one.db", "")?
+        std.sys.write_text("/fixture/two/two.db", "")?
+        std.sys.write_text("/fixture/one/notes.txt", "")?
+        let paths = antigravity_conversation_db_paths(" /fixture/two , /fixture/one ")
+        assert paths == ["/fixture/one/one.db", "/fixture/two/two.db"]
+        let aliases = antigravity_conversation_db_paths("/fixture/one,/fixture/one/.")
+        assert aliases == ["/fixture/one/one.db"]
+        let empty = antigravity_conversation_db_paths(" , ")
+        assert empty.is_empty()
+        let missing = antigravity_conversation_db_paths("/fixture/missing,/fixture/one")
+        assert missing == ["/fixture/one/one.db"]
+    }
+}
+
+test "database walker follows symlinked directories and database files" {
+    provide { std.sys.MemFs, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/real/conversations")?
+        std.sys.Fs.make_dir_all("/elsewhere")?
+        std.sys.write_text("/real/conversations/linked.db", "")?
+        std.sys.write_text("/elsewhere/extra.db", "")?
+        std.sys.write_text("/elsewhere/notdb.txt", "")?
+        std.sys.Fs.make_dir_all("/links")?
+        std.sys.Fs.symlink("/real/conversations", "/links/conversations")?
+        std.sys.Fs.symlink("/elsewhere/extra.db", "/real/conversations/alias.db")?
+        std.sys.Fs.symlink("/elsewhere/notdb.txt", "/real/conversations/badlink")?
+        let alias_paths = antigravity_conversation_db_paths("/links/conversations,/real/conversations")
+        assert alias_paths == [
+            "/links/conversations/alias.db",
+            "/links/conversations/linked.db",
+        ]
+        let real_paths = antigravity_conversation_db_paths("/real/conversations,/links/conversations")
+        assert real_paths == [
+            "/real/conversations/alias.db",
+            "/real/conversations/linked.db",
+        ]
+    }
+}
+
+test "database walker diagnoses broken symlinks as unreadable" {
+    provide { std.sys.Host, Diagnostics.Collect } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-walk-notes")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let root = std.path.join(base.path(), "conversations")
+        std.sys.Fs.make_dir_all(root)?
+        let healthy = std.path.join(root, "healthy.db")
+        std.sys.write_text(healthy, "")?
+        let broken = std.path.join(root, "broken.db")
+        let missing = std.path.join(base.path(), "missing-target.db")
+        std.sys.Fs.symlink(missing, broken)?
+        let paths = antigravity_conversation_db_paths(root)
+        assert paths == [healthy]
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  antigravity: skipped 1 input (unreadable)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("antigravity: unreadable: ${broken}: cannot read file type")
+    }
+}
+
+test "loads generation rows with continuations and token buckets" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-load")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let path = std.path.join(base.path(), "conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        assert antigravity_test_create_tables(path, false, false)
+        let first = AntigravityTestUsage {
+            input_tokens: 400,
+            total_output_tokens: 200,
+            cache_creation_tokens: 30,
+            cache_read_tokens: 500,
+            reasoning_tokens: 50,
+            visible_output_tokens: 150,
+            message_id: "message-1",
+            response_id: "response-1",
+            provider_assigned_message_id: "provider-1",
+            ..AntigravityTestUsage {}
+        }
+        let second = AntigravityTestUsage {
+            input_tokens: 300,
+            total_output_tokens: 100,
+            reasoning_tokens: 25,
+            visible_output_tokens: 75,
+            message_id: "message-2",
+            response_id: "response-2",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 2, antigravity_test_generation_blob(AntigravityTestGeneration {
+            has_usage: true,
+            usage: second,
+            timestamp_seconds: 1778000001,
+            ..AntigravityTestGeneration {}
+        }))
+        assert antigravity_test_insert_gen(path, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "Gemini 3 Pro",
+            has_usage: true,
+            usage: first,
+            timestamp_seconds: 1778000000,
+            timestamp_nanos: 123000000,
+            ..AntigravityTestGeneration {}
+        }))
+        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))?
+        assert sessions.len() == 1
+        assert sessions[0].id == "session"
+        assert sessions[0].project == "Antigravity"
+        assert sessions[0].agent == .Antigravity
+        assert sessions[0].entries.len() == 2
+        let e0 = sessions[0].entries[0]
+        assert e0.model == "gemini-3-pro"
+        assert e0.when_ms == 1778000000123
+        assert e0.pricing_model == ""
+        assert e0.tokens.input == 400
+        assert e0.tokens.write == 30
+        assert e0.tokens.read == 500
+        assert e0.tokens.output == 150
+        assert e0.tokens.reasoning == 50
+        assert e0.tokens.additional == 50
+        let e1 = sessions[0].entries[1]
+        assert e1.model == "gemini-3-pro"
+        assert e1.tokens.input == 300
+        assert e1.tokens.output == 75
+        assert e1.tokens.reasoning == 25
+        assert e1.tokens.additional == 25
+    }
+}
+
+test "steps retries and source copies reconcile tokens and models" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-steps")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let path = std.path.join(base.path(), "conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        assert antigravity_test_create_tables(path, true, false)
+        let shared_usage = AntigravityTestUsage {
+            input_tokens: 100,
+            total_output_tokens: 50,
+            cache_creation_tokens: 5,
+            cache_read_tokens: 7,
+            reasoning_tokens: 10,
+            visible_output_tokens: 40,
+            message_id: "message-1",
+            response_id: "response-1",
+            provider_assigned_message_id: "provider-1",
+            ..AntigravityTestUsage {}
+        }
+        let retry_usage = AntigravityTestUsage {
+            input_tokens: 80,
+            total_output_tokens: 30,
+            reasoning_tokens: 5,
+            visible_output_tokens: 25,
+            message_id: "message-1",
+            response_id: "retry-response",
+            provider_assigned_message_id: "provider-1",
+            ..AntigravityTestUsage {}
+        }
+        let step_retry_usage = AntigravityTestUsage {
+            input_tokens: 11,
+            total_output_tokens: 22,
+            reasoning_tokens: 2,
+            visible_output_tokens: 20,
+            message_id: "step-retry-message",
+            response_id: "step-retry-response",
+            provider_assigned_message_id: "step-retry-provider",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: shared_usage,
+            timestamp_seconds: 1778100001,
+            retries: [retry_usage],
+            ..AntigravityTestGeneration {}
+        }))
+        let shared_for_step = AntigravityTestUsage {
+            input_tokens: 100,
+            total_output_tokens: 50,
+            cache_creation_tokens: 5,
+            cache_read_tokens: 7,
+            reasoning_tokens: 10,
+            visible_output_tokens: 40,
+            message_id: "message-1",
+            response_id: "response-1",
+            provider_assigned_message_id: "provider-1",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_step(path, 1, antigravity_test_step_blob(AntigravityTestStep {
+            has_usage: true,
+            usage: shared_for_step,
+            timestamp_seconds: 1778100000,
+            provider: 7,
+            ..AntigravityTestStep {}
+        }))
+        assert antigravity_test_insert_step(path, 2, antigravity_test_step_blob(AntigravityTestStep {
+            model: "gemini-3-flash-agent",
+            timestamp_seconds: 1778100002,
+            provider: 7,
+            retries: [step_retry_usage],
+            ..AntigravityTestStep {}
+        }))
+        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+        let first = sessions[0].entries[0]
+        assert first.model == "gemini-3-pro"
+        assert first.tokens.input == 100
+        assert first.tokens.write == 5
+        assert first.tokens.read == 7
+        assert first.tokens.output == 40
+        assert first.tokens.reasoning == 10
+        assert first.tokens.additional == 10
+        let second = sessions[0].entries[1]
+        assert second.model == "gemini-3.5-flash-high"
+        assert second.pricing_model == "gemini-3.5-flash"
+        assert second.tokens.input == 11
+        assert second.tokens.output == 20
+        assert second.tokens.reasoning == 2
+        assert second.tokens.additional == 2
+        assert second.when_ms == 1778100002000
+    }
+}
+
+test "unkeyed mirror copies merge through step links and retry mirrors drop" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-mirror")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let linked = std.path.join(base.path(), "one/conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(linked) ?? ".")?
+        assert antigravity_test_create_tables(linked, true, false)
+        let unkeyed = AntigravityTestUsage {
+            input_tokens: 15027,
+            total_output_tokens: 49,
+            visible_output_tokens: 49,
+            cache_read_tokens: 500131,
+            ..AntigravityTestUsage {}
+        }
+        let unkeyed_retry = AntigravityTestUsage {
+            input_tokens: 15027,
+            total_output_tokens: 49,
+            visible_output_tokens: 49,
+            cache_read_tokens: 500131,
+            ..AntigravityTestUsage {}
+        }
+        let unkeyed_step = AntigravityTestUsage {
+            input_tokens: 15027,
+            total_output_tokens: 49,
+            visible_output_tokens: 49,
+            cache_read_tokens: 500131,
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(linked, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-4-argon",
+            has_usage: true,
+            usage: unkeyed,
+            timestamp_seconds: 1778100001,
+            retries: [unkeyed_retry],
+            step_indices: [1],
+            ..AntigravityTestGeneration {}
+        }))
+        assert antigravity_test_insert_step(linked, 1, antigravity_test_step_blob(AntigravityTestStep {
+            model: "gemini-4-argon-medium",
+            has_usage: true,
+            usage: unkeyed_step,
+            timestamp_seconds: 1778100000,
+            ..AntigravityTestStep {}
+        }))
+        let sessions = load_antigravity(std.path.join(base.path(), "one/conversations"))?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        let entry = sessions[0].entries[0]
+        assert entry.model == "gemini-4-argon-medium"
+        assert entry.tokens.input == 15027
+        assert entry.tokens.read == 500131
+        assert entry.tokens.output == 49
+        assert entry.tokens.additional == 0
+        let dropped = std.path.join(base.path(), "two/conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(dropped) ?? ".")?
+        assert antigravity_test_create_tables(dropped, false, false)
+        let plain = AntigravityTestUsage {
+            input_tokens: 100,
+            total_output_tokens: 50,
+            visible_output_tokens: 50,
+            ..AntigravityTestUsage {}
+        }
+        let plain_retry = AntigravityTestUsage {
+            input_tokens: 100,
+            total_output_tokens: 50,
+            visible_output_tokens: 50,
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(dropped, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: plain,
+            timestamp_seconds: 1778100001,
+            retries: [plain_retry],
+            ..AntigravityTestGeneration {}
+        }))
+        let dropped_sessions = load_antigravity(std.path.join(base.path(), "two/conversations"))?
+        assert dropped_sessions[0].entries.len() == 1
+        assert dropped_sessions[0].entries[0].tokens.input == 100
+    }
+}
+
+test "unkeyed failed attempt survives while timed mirror copies merge" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-failed")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let path = std.path.join(base.path(), "conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        assert antigravity_test_create_tables(path, true, false)
+        let success = AntigravityTestUsage {
+            input_tokens: 100,
+            total_output_tokens: 50,
+            visible_output_tokens: 50,
+            ..AntigravityTestUsage {}
+        }
+        let failed = AntigravityTestUsage {
+            input_tokens: 100,
+            total_output_tokens: 10,
+            visible_output_tokens: 10,
+            ..AntigravityTestUsage {}
+        }
+        let success_retry = AntigravityTestUsage {
+            input_tokens: 100,
+            total_output_tokens: 50,
+            visible_output_tokens: 50,
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: success,
+            timestamp_seconds: 1778100001,
+            retries: [failed, success_retry],
+            step_indices: [1],
+            ..AntigravityTestGeneration {}
+        }))
+        let success_step = AntigravityTestUsage {
+            input_tokens: 100,
+            total_output_tokens: 50,
+            visible_output_tokens: 50,
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_step(path, 1, antigravity_test_step_blob(AntigravityTestStep {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: success_step,
+            timestamp_seconds: 1778100000,
+            ..AntigravityTestStep {}
+        }))
+        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+        let first = sessions[0].entries[0]
+        let second = sessions[0].entries[1]
+        assert first.tokens.output == 50
+        assert second.tokens.output == 10
+        assert first.tokens.input == 100
+        assert second.tokens.input == 100
+    }
+}
+
+test "step and retry usage attribute their token models and explicit names win" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-model-attr")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let path = std.path.join(base.path(), "conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        assert antigravity_test_create_tables(path, true, false)
+        assert antigravity_test_insert_gen(path, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-2.5-flash",
+            ..AntigravityTestGeneration {}
+        }))
+        let step_usage = AntigravityTestUsage {
+            model_id: 246,
+            input_tokens: 10,
+            total_output_tokens: 5,
+            visible_output_tokens: 5,
+            response_id: "step-pro",
+            ..AntigravityTestUsage {}
+        }
+        let retry_usage = AntigravityTestUsage {
+            model_id: 290,
+            input_tokens: 20,
+            total_output_tokens: 4,
+            visible_output_tokens: 4,
+            response_id: "retry-opus",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_step(path, 1, antigravity_test_step_blob(AntigravityTestStep {
+            has_usage: true,
+            usage: step_usage,
+            timestamp_seconds: 1778400000,
+            retries: [retry_usage],
+            ..AntigravityTestStep {}
+        }))
+        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))?
+        assert sessions[0].entries.len() == 2
+        let step = sessions[0].entries[0]
+        assert step.model == "gemini-2.5-pro"
+        assert step.tokens.input == 10
+        assert step.tokens.output == 5
+        let retry = sessions[0].entries[1]
+        assert retry.model == "claude-opus-4"
+        assert retry.tokens.input == 20
+        assert retry.tokens.output == 4
+    }
+}
+
+test "explicit row names survive unknown ids and alias mapped ids win" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-explicit")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let path = std.path.join(base.path(), "conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        assert antigravity_test_create_tables(path, false, false)
+        let opus_usage = AntigravityTestUsage {
+            model_id: 1401,
+            input_tokens: 60,
+            total_output_tokens: 10,
+            cache_read_tokens: 40,
+            visible_output_tokens: 10,
+            response_id: "unknown-opus",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "claude-opus-5-5-medium",
+            model_id: 1401,
+            has_usage: true,
+            usage: opus_usage,
+            timestamp_seconds: 1781481600,
+            ..AntigravityTestGeneration {}
+        }))
+        let retry_usage = AntigravityTestUsage {
+            model_id: 1499,
+            input_tokens: 5,
+            total_output_tokens: 1,
+            visible_output_tokens: 1,
+            response_id: "unknown-retry",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "claude-opus-5-5-medium",
+            model_id: 1401,
+            timestamp_seconds: 1781481601,
+            retries: [retry_usage],
+            ..AntigravityTestGeneration {}
+        }))
+        let alias_usage = AntigravityTestUsage {
+            model_id: 1187,
+            input_tokens: 60,
+            total_output_tokens: 10,
+            visible_output_tokens: 10,
+            response_id: "alias-response",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 2, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-flash-agent",
+            model_id: 1187,
+            has_usage: true,
+            usage: alias_usage,
+            timestamp_seconds: 1781481602,
+            ..AntigravityTestGeneration {}
+        }))
+        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))?
+        let entries = sessions[0].entries
+        assert entries.len() == 3
+        let opus = entries[0]
+        assert opus.model == "claude-opus-5-5-medium"
+        assert opus.tokens.input == 60
+        let retry = entries[1]
+        assert retry.model == "model_placeholder_m499"
+        assert retry.tokens.input == 5
+        let alias = entries[2]
+        assert alias.model == "gemini-3.5-flash-extra-low"
+        assert alias.pricing_model == "gemini-3.5-flash"
+    }
+}
+
+test "alternative protobuf fields timestamps and packed step links parse" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-alt-fields")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let path = std.path.join(base.path(), "conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        assert antigravity_test_create_tables(path, true, true)
+        let usage = AntigravityTestUsage {
+            input_tokens: 15,
+            total_output_tokens: 4,
+            visible_output_tokens: 4,
+            response_id: "resp",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "Gemini 3.7 Flash (Low)",
+            model_field: 21,
+            has_usage: true,
+            usage,
+            timestamp_seconds: 1778500000,
+            step_indices: [1, 2],
+            packed_steps: true,
+            ..AntigravityTestGeneration {}
+        }))
+        let step_usage = AntigravityTestUsage {
+            input_tokens: 15,
+            total_output_tokens: 4,
+            visible_output_tokens: 4,
+            response_id: "resp",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_step(path, 1, antigravity_test_step_blob(AntigravityTestStep {
+            model: "Gemini 3.7 Flash (Low)",
+            model_field: 8,
+            has_usage: true,
+            usage: step_usage,
+            timestamp_seconds: 1778499999,
+            timestamp_field: 1,
+            ..AntigravityTestStep {}
+        }))
+        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        let entry = sessions[0].entries[0]
+        assert entry.model == "gemini-3.7-flash-low"
+        assert entry.tokens.input == 15
+        assert entry.when_ms == 1778499999000
+        let parsed = antigravity_proto_generator_metadata(antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "Gemini 3 Pro",
+            step_indices: [7, 8],
+            packed_steps: true,
+            ..AntigravityTestGeneration {}
+        }))?
+        assert parsed.step_indices == [7, 8]
+    }
+}
+
+test "trajectory timestamps date untimed usage and malformed rows skip a database" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-trajectory")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let path = std.path.join(base.path(), "conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        assert antigravity_test_create_tables(path, false, true)
+        let usage = AntigravityTestUsage {
+            input_tokens: 2,
+            total_output_tokens: 3,
+            visible_output_tokens: 3,
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage,
+            ..AntigravityTestGeneration {}
+        }))
+        assert antigravity_test_insert_trajectory(path, antigravity_test_trajectory_blob(0, 0))
+        assert antigravity_test_insert_trajectory(path, antigravity_test_trajectory_blob(1778300000, 456000000))
+        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))?
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].when_ms == 1778300000456
+        let untimed = std.path.join(base.path(), "untimed/conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(untimed) ?? ".")?
+        assert antigravity_test_create_tables(untimed, false, false)
+        let untimed_usage = AntigravityTestUsage { input_tokens: 1, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(untimed, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "test-model",
+            has_usage: true,
+            usage: untimed_usage,
+            ..AntigravityTestGeneration {}
+        }))
+        let timed_usage = AntigravityTestUsage { input_tokens: 1, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(untimed, 2, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "test-model",
+            has_usage: true,
+            usage: timed_usage,
+            timestamp_seconds: 1778300000,
+            ..AntigravityTestGeneration {}
+        }))
+        let untimed_sessions = load_antigravity(std.path.join(base.path(), "untimed/conversations"))?
+        assert untimed_sessions[0].entries.len() == 1
+        assert untimed_sessions[0].entries[0].when_ms == 1778300000000
+        let malformed = std.path.join(base.path(), "bad-trajectory/conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(malformed) ?? ".")?
+        assert antigravity_test_create_tables(malformed, false, true)
+        let malformed_usage = AntigravityTestUsage { input_tokens: 1, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(malformed, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "test-model",
+            has_usage: true,
+            usage: malformed_usage,
+            timestamp_seconds: 1778300000,
+            ..AntigravityTestGeneration {}
+        }))
+        assert antigravity_test_insert_trajectory(malformed, antigravity_test_trajectory_blob(1778300000, 0))
+        assert antigravity_test_insert_trajectory(malformed, [0x12, 0x01, 0x80])
+        let malformed_sessions = load_antigravity(std.path.join(base.path(), "bad-trajectory/conversations"))?
+        assert malformed_sessions.is_empty()
+    }
+}
+
+test "untimed step usage keeps the linked generation timestamp" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-step-time")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let path = std.path.join(base.path(), "conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        assert antigravity_test_create_tables(path, true, false)
+        let generation_usage = AntigravityTestUsage {
+            input_tokens: 1,
+            response_id: "response",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "test-model",
+            has_usage: true,
+            usage: generation_usage,
+            timestamp_seconds: 1778300000,
+            step_indices: [1],
+            ..AntigravityTestGeneration {}
+        }))
+        let step_usage = AntigravityTestUsage {
+            input_tokens: 10,
+            cache_read_tokens: 20,
+            response_id: "response",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_step(path, 1, antigravity_test_step_blob(AntigravityTestStep {
+            model: "test-model",
+            has_usage: true,
+            usage: step_usage,
+            ..AntigravityTestStep {}
+        }))
+        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))?
+        assert sessions[0].entries.len() == 1
+        let entry = sessions[0].entries[0]
+        assert entry.tokens.input == 10
+        assert entry.tokens.read == 20
+        assert entry.when_ms == 1778300000000
+    }
+}
+
+test "unreadable empty unsupported and malformed databases leave healthy usage intact" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-skips")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let conversations = std.path.join(base.path(), "conversations")
+        std.sys.Fs.make_dir_all(std.path.join(conversations, "archive"))?
+        std.sys.write_text(std.path.join(conversations, "empty.db"), "")?
+        std.sys.write_text(std.path.join(conversations, "not-a-database.db"), "not sqlite")?
+        std.sys.write_text(std.path.join(conversations, "notes.txt"), "not a conversation\n")?
+        let healthy = std.path.join(conversations, "healthy.db")
+        assert antigravity_test_create_tables(healthy, false, false)
+        let healthy_usage = AntigravityTestUsage {
+            input_tokens: 10,
+            total_output_tokens: 5,
+            visible_output_tokens: 5,
+            response_id: "valid-response",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(healthy, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: healthy_usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+        assert antigravity_test_run_sql(healthy, "CREATE TABLE unknown_events (idx INTEGER PRIMARY KEY, input_tokens INTEGER)")
+        assert antigravity_test_run_sql(healthy, "INSERT INTO unknown_events (idx, input_tokens) VALUES (1, 9999)")
+        let malformed = std.path.join(conversations, "malformed.db")
+        assert antigravity_test_create_tables(malformed, false, false)
+        let malformed_usage = AntigravityTestUsage { input_tokens: 99, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(malformed, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: malformed_usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+        let leak_usage = AntigravityTestUsage { input_tokens: 1, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(malformed, 1, [0x0a, 0x01, 0x80])
+        let bad_steps = std.path.join(conversations, "bad-steps.db")
+        assert antigravity_test_run_sql(bad_steps, "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL)")
+        assert antigravity_test_run_sql(bad_steps, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, wrong BLOB)")
+        assert antigravity_test_insert_gen(bad_steps, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "claude-haiku-4-5",
+            has_usage: true,
+            usage: leak_usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+        let missing_gen = std.path.join(conversations, "missing-table.db")
+        assert antigravity_test_run_sql(missing_gen, "CREATE TABLE usage_events (idx INTEGER PRIMARY KEY, input_tokens INTEGER)")
+        let steps_only = std.path.join(conversations, "steps-only.db")
+        assert antigravity_test_run_sql(steps_only, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)")
+        let outside = std.path.join(base.path(), "conversation_summaries.db")
+        assert antigravity_test_create_tables(outside, false, false)
+        let outside_usage = AntigravityTestUsage { input_tokens: 8888, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(outside, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: outside_usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+        let backup = std.path.join(conversations, "session-backup.db.bak")
+        assert antigravity_test_create_tables(backup, false, false)
+        let nested = std.path.join(conversations, "archive/nested.db")
+        assert antigravity_test_create_tables(nested, false, false)
+        let nested_usage = AntigravityTestUsage { input_tokens: 7, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(nested, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: nested_usage,
+            timestamp_seconds: 1778000001,
+            ..AntigravityTestGeneration {}
+        }))
+        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))?
+        assert sessions.len() == 2
+        let total_input: u64 = 0
+        for session in sessions {
+            for entry in session.entries { total_input += entry.tokens.input }
+        }
+        assert total_input == 17
+    }
+}
+
+test "custom roots replace defaults and canonical aliases read once" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-roots")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let custom = std.path.join(base.path(), "custom")
+        let custom_conv = std.path.join(custom, "conversations")
+        std.sys.Fs.make_dir_all(custom_conv)?
+        let custom_db = std.path.join(custom_conv, "custom.db")
+        assert antigravity_test_create_tables(custom_db, false, false)
+        let usage = AntigravityTestUsage { input_tokens: 5, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(custom_db, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+        let override_root = "${custom_conv}, ${custom_conv}/."
+        let sessions = load_antigravity(override_root)?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 5
+        let missing = load_antigravity(std.path.join(base.path(), "missing/conversations"))?
+        assert missing.is_empty()
+    }
+}
+
+test "multiple databases merge identities and session ids" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-multi")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let first = std.path.join(base.path(), "first/conversations/first.db")
+        let second = std.path.join(base.path(), "second/conversations/second.db")
+        std.sys.Fs.make_dir_all(std.path.parent(first) ?? ".")?
+        std.sys.Fs.make_dir_all(std.path.parent(second) ?? ".")?
+        assert antigravity_test_create_tables(first, false, false)
+        assert antigravity_test_create_tables(second, false, false)
+        let first_usage = AntigravityTestUsage {
+            input_tokens: 20,
+            total_output_tokens: 40,
+            visible_output_tokens: 35,
+            reasoning_tokens: 5,
+            message_id: "shared-message",
+            response_id: "shared-response",
+            provider_assigned_message_id: "shared-provider",
+            ..AntigravityTestUsage {}
+        }
+        let second_usage = AntigravityTestUsage {
+            input_tokens: 200,
+            total_output_tokens: 400,
+            visible_output_tokens: 350,
+            reasoning_tokens: 50,
+            message_id: "shared-message",
+            response_id: "retry-response",
+            provider_assigned_message_id: "shared-provider",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(first, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: first_usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+        assert antigravity_test_insert_gen(second, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: second_usage,
+            timestamp_seconds: 1778000001,
+            ..AntigravityTestGeneration {}
+        }))
+        let root = "${std.path.join(base.path(), "first/conversations")},${std.path.join(base.path(), "second/conversations")}"
+        let sessions = load_antigravity(root)?
+        assert sessions.len() == 1
+        let merged = sessions[0]
+        assert merged.id == "first"
+        assert merged.entries.len() == 1
+        assert merged.entries[0].tokens.input == 200
+        assert merged.entries[0].tokens.output == 350
+        assert merged.entries[0].tokens.additional == 50
+    }
+}
+
+test "model resolution merging and provider metadata are preserved" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-resolve")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let path = std.path.join(base.path(), "conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        assert antigravity_test_create_tables(path, false, false)
+        let default_usage = AntigravityTestUsage {
+            input_tokens: 1,
+            response_id: "shared",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            has_usage: true,
+            usage: default_usage,
+            timestamp_seconds: 1778000002,
+            ..AntigravityTestGeneration {}
+        }))
+        let placeholder_usage = AntigravityTestUsage {
+            input_tokens: 2,
+            response_id: "shared",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "model_placeholder_m401",
+            has_usage: true,
+            usage: placeholder_usage,
+            timestamp_seconds: 1778000001,
+            ..AntigravityTestGeneration {}
+        }))
+        let resolved_usage = AntigravityTestUsage {
+            input_tokens: 3,
+            response_id: "shared",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 2, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "claude-opus-5-5-medium",
+            has_usage: true,
+            usage: resolved_usage,
+            timestamp_seconds: 1778000003,
+            ..AntigravityTestGeneration {}
+        }))
+        let logged_usage = AntigravityTestUsage {
+            input_tokens: 4,
+            response_id: "logged",
+            provider: ANTIGRAVITY_API_GOOGLE_VERTEX,
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 3, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro-low",
+            has_usage: true,
+            usage: logged_usage,
+            timestamp_seconds: 1778000004,
+            ..AntigravityTestGeneration {}
+        }))
+        let google_usage = AntigravityTestUsage {
+            input_tokens: 5,
+            response_id: "google",
+            provider: ANTIGRAVITY_API_GOOGLE_GEMINI,
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 4, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: google_usage,
+            timestamp_seconds: 1778000005,
+            ..AntigravityTestGeneration {}
+        }))
+        let other_usage = AntigravityTestUsage {
+            input_tokens: 6,
+            response_id: "other",
+            provider: 26,
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(path, 5, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: other_usage,
+            timestamp_seconds: 1778000006,
+            ..AntigravityTestGeneration {}
+        }))
+        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))?
+        let entries = sessions[0].entries
+        assert entries.len() == 4
+        let merged = entries[0]
+        assert merged.model == "claude-opus-5-5-medium"
+        assert merged.tokens.input == 3
+        assert merged.when_ms == 1778000001000
+        let logged = entries[1]
+        assert logged.model == "gemini-3-pro"
+        assert logged.pricing_model == ""
+        assert logged.provider == "vertex_ai"
+        let google = entries[2]
+        assert google.provider == "google"
+        let other = entries[3]
+        assert other.provider == ""
+    }
+}
+
+test "pricing keys select exact family bases for aliases and fallbacks" {
+    assert antigravity_pricing_model("gemini-3.6-flash-high") == "gemini-3.6-flash"
+    assert antigravity_pricing_model("gemini-3.7-flash-medium") == "gemini-3.7-flash"
+    assert antigravity_pricing_model("gemini-3.8-flash-low") == "gemini-3.8-flash"
+    assert antigravity_pricing_model("gemini-3.5-flash-high") == "gemini-3.5-flash"
+    assert antigravity_pricing_model("gemini-3.5-flash-medium") == "gemini-3.5-flash"
+    assert antigravity_pricing_model("gemini-3.5-flash-extra-low") == "gemini-3.5-flash"
+    assert antigravity_pricing_model("gemini-4-hydrogen-tiered-high") == "gemini-4-hydrogen"
+    assert antigravity_pricing_model("gemini-4-hydrogen-tiered-xhigh") == "gemini-4-hydrogen"
+    assert antigravity_pricing_model("gemini-4-hydrogen-tiered-turbo") == ""
+    assert antigravity_pricing_model("gemini-4-neon-tiered-high") == ""
+    assert antigravity_pricing_model("gpt-oss-120b-thinking") == "gpt-oss-120b"
+    assert antigravity_pricing_model("gemini-2.5-flash-thinking") == "gemini-2.5-flash"
+    assert antigravity_pricing_model("gemini-3-pro") == ""
+    assert antigravity_pricing_model("claude-opus-5-5") == ""
+}
+
+test "diagnostics classify malformed rows unsupported schemas and untimed records" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Collect } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-diagnostics")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let conversations = std.path.join(base.path(), "conversations")
+        std.sys.Fs.make_dir_all(conversations)?
+
+        let healthy = std.path.join(conversations, "healthy.db")
+        assert antigravity_test_create_tables(healthy, false, false)
+        let healthy_usage = AntigravityTestUsage { input_tokens: 7, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(healthy, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: healthy_usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+
+        let bad_gen = std.path.join(conversations, "bad-gen.db")
+        assert antigravity_test_create_tables(bad_gen, false, false)
+        let discarded_usage = AntigravityTestUsage { input_tokens: 99, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(bad_gen, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: discarded_usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+        assert antigravity_test_insert_gen(bad_gen, 1, [0x0a, 0x01, 0x80])
+
+        let bad_step = std.path.join(conversations, "bad-step.db")
+        assert antigravity_test_create_tables(bad_step, true, false)
+        let step_parent_usage = AntigravityTestUsage { input_tokens: 98, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(bad_step, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: step_parent_usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+        assert antigravity_test_insert_step(bad_step, 1, [0x0a, 0x01, 0x80])
+
+        let bad_trajectory = std.path.join(conversations, "bad-trajectory.db")
+        assert antigravity_test_create_tables(bad_trajectory, false, true)
+        let trajectory_parent_usage = AntigravityTestUsage { input_tokens: 97, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(bad_trajectory, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: trajectory_parent_usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+        assert antigravity_test_insert_trajectory(bad_trajectory, [0x12, 0x01, 0x80])
+
+        let bad_schema = std.path.join(conversations, "bad-schema.db")
+        assert antigravity_test_run_sql(bad_schema, "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL)")
+        assert antigravity_test_run_sql(bad_schema, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, wrong BLOB)")
+        let schema_usage = AntigravityTestUsage { input_tokens: 96, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(bad_schema, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "gemini-3-pro",
+            has_usage: true,
+            usage: schema_usage,
+            timestamp_seconds: 1778000000,
+            ..AntigravityTestGeneration {}
+        }))
+
+        let steps_only = std.path.join(conversations, "steps-only.db")
+        assert antigravity_test_run_sql(steps_only, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)")
+        let trajectory_only = std.path.join(conversations, "trajectory-only.db")
+        assert antigravity_test_run_sql(trajectory_only, "CREATE TABLE trajectory_metadata_blob (data BLOB)")
+        let missing_table = std.path.join(conversations, "missing-table.db")
+        assert antigravity_test_run_sql(missing_table, "CREATE TABLE usage_events (idx INTEGER PRIMARY KEY, input_tokens INTEGER)")
+        let empty = std.path.join(conversations, "empty.db")
+        std.sys.write_text(empty, "")?
+        let corrupt = std.path.join(conversations, "corrupt.db")
+        std.sys.write_text(corrupt, "not sqlite")?
+
+        let untimed = std.path.join(conversations, "untimed.db")
+        assert antigravity_test_create_tables(untimed, true, false)
+        assert antigravity_test_insert_null_step(untimed, 0)
+        let step_usage = AntigravityTestUsage { input_tokens: 11, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_step(untimed, 5, antigravity_test_step_blob(AntigravityTestStep {
+            has_usage: true,
+            usage: step_usage,
+            ..AntigravityTestStep {}
+        }))
+        let generation_usage = AntigravityTestUsage { input_tokens: 12, ..AntigravityTestUsage {} }
+        assert antigravity_test_insert_gen(untimed, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            has_usage: true,
+            usage: generation_usage,
+            ..AntigravityTestGeneration {}
+        }))
+
+        let sessions = load_antigravity(conversations)?
+        assert sessions.len() == 1
+        assert sessions[0].id == "healthy"
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 7
+
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 3
+        assert warnings[0] == "WARN  antigravity: skipped 2 records in 1 input (invalid timestamp)"
+        assert warnings[1] == "WARN  antigravity: skipped 3 inputs (unexpected shape)"
+        assert warnings[2] == "WARN  antigravity: skipped 4 inputs (invalid data)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("antigravity: invalid timestamp: ${untimed}:gen_metadata:1: Antigravity usage record has no valid generation, step or trajectory timestamp")
+        assert debug.contains("antigravity: invalid timestamp: ${untimed}:steps:1: Antigravity usage record has no valid generation, step or trajectory timestamp")
+        assert debug.contains("antigravity: unexpected shape: ${bad_schema}: database schema is not supported")
+        assert debug.contains("antigravity: unexpected shape: ${steps_only}: database schema is not supported")
+        assert debug.contains("antigravity: unexpected shape: ${trajectory_only}: database schema is not supported")
+        assert debug.contains("antigravity: invalid data: ${bad_gen}: generation metadata did not decode")
+        assert debug.contains("antigravity: invalid data: ${bad_step}: step metadata did not decode")
+        assert debug.contains("antigravity: invalid data: ${bad_trajectory}: trajectory metadata did not decode")
+        assert debug.contains("antigravity: invalid data: ${corrupt}: database is corrupt or invalid")
+        assert debug.contains("Skipping uninitialized Antigravity database '${empty}': empty SQLite snapshot")
+        assert debug.contains("Skipping Antigravity database '${missing_table}': no gen_metadata table")
+    }
+}
+
+test "missing and unwritten database paths produce debug notes rather than skips" {
+    provide { std.sys.Host, SQLite, Diagnostics.Collect } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-notes")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let missing = std.path.join(base.path(), "missing.db")
+        assert antigravity_parse_database(missing).is_none()
+        let empty = std.path.join(base.path(), "empty.db")
+        std.sys.write_text(empty, "")?
+        match antigravity_parse_database(empty) {
+            .Some(events) => assert events.is_empty()
+            .None => assert false
+        }
+        assert Diagnostics.lines(true, false).is_empty()
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("antigravity: ${missing}: removed after discovery, read as absent")
+        assert debug.contains("Skipping uninitialized Antigravity database '${empty}': empty SQLite snapshot")
+    }
+}
+
+test "model precedence keeps explicit names id fallbacks and logged names" {
+    provide { std.sys.Host, SQLite, AntigravityTestSqlite, Diagnostics.Silent } {
+        let base = std.r#test.TempDir.with_prefix("antigravity-precedence")?
+        defer std.r#test.TempDir.close_quiet(move base)
+
+        let merge_path = std.path.join(base.path(), "merge/conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(merge_path) ?? ".")?
+        assert antigravity_test_create_tables(merge_path, true, false)
+        let merge_usage = AntigravityTestUsage {
+            model_id: 1401,
+            input_tokens: 60,
+            total_output_tokens: 10,
+            visible_output_tokens: 10,
+            response_id: "shared-response",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(merge_path, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "claude-opus-5-5-medium",
+            model_id: 1401,
+            has_usage: true,
+            usage: merge_usage.clone(),
+            timestamp_seconds: 1778200000,
+            ..AntigravityTestGeneration {}
+        }))
+        assert antigravity_test_insert_step(merge_path, 0, antigravity_test_step_blob(AntigravityTestStep {
+            has_usage: true,
+            usage: merge_usage.clone(),
+            timestamp_seconds: 1778200000,
+            ..AntigravityTestStep {}
+        }))
+        let merged = load_antigravity(std.path.join(base.path(), "merge/conversations"))?
+        assert merged.len() == 1
+        assert merged[0].entries.len() == 1
+        assert merged[0].entries[0].model == "claude-opus-5-5-medium"
+        assert merged[0].entries[0].logged_model == ""
+
+        let unlinked_path = std.path.join(base.path(), "unlinked/conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(unlinked_path) ?? ".")?
+        assert antigravity_test_create_tables(unlinked_path, true, false)
+        assert antigravity_test_insert_gen(unlinked_path, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "claude-opus-5-5-medium",
+            model_id: 1401,
+            timestamp_seconds: 1778200001,
+            ..AntigravityTestGeneration {}
+        }))
+        let unlinked_usage = AntigravityTestUsage {
+            model_id: 1401,
+            input_tokens: 50,
+            total_output_tokens: 5,
+            visible_output_tokens: 5,
+            response_id: "step-without-id",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_step(unlinked_path, 1, antigravity_test_step_blob(AntigravityTestStep {
+            model: "claude-opus-5-5-medium",
+            has_usage: true,
+            usage: unlinked_usage,
+            timestamp_seconds: 1778200002,
+            ..AntigravityTestStep {}
+        }))
+        let unlinked = load_antigravity(std.path.join(base.path(), "unlinked/conversations"))?
+        assert unlinked.len() == 1
+        assert unlinked[0].entries.len() == 1
+        assert unlinked[0].entries[0].model == "model_placeholder_m401"
+
+        let continue_path = std.path.join(base.path(), "continue/conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(continue_path) ?? ".")?
+        assert antigravity_test_create_tables(continue_path, false, false)
+        let id_usage = AntigravityTestUsage {
+            model_id: 246,
+            input_tokens: 30,
+            total_output_tokens: 4,
+            visible_output_tokens: 4,
+            response_id: "id-fallback",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(continue_path, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            has_usage: true,
+            usage: id_usage,
+            timestamp_seconds: 1778200003,
+            ..AntigravityTestGeneration {}
+        }))
+        let continue_usage = AntigravityTestUsage {
+            input_tokens: 40,
+            total_output_tokens: 5,
+            visible_output_tokens: 5,
+            response_id: "id-continue",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(continue_path, 1, antigravity_test_generation_blob(AntigravityTestGeneration {
+            has_usage: true,
+            usage: continue_usage,
+            timestamp_seconds: 1778200004,
+            ..AntigravityTestGeneration {}
+        }))
+        let continued = load_antigravity(std.path.join(base.path(), "continue/conversations"))?
+        assert continued[0].entries.len() == 2
+        assert continued[0].entries[0].model == "gemini-2.5-pro"
+        assert continued[0].entries[1].model == "gemini-2.5-pro"
+
+        let logged_path = std.path.join(base.path(), "logged/conversations/session.db")
+        std.sys.Fs.make_dir_all(std.path.parent(logged_path) ?? ".")?
+        assert antigravity_test_create_tables(logged_path, false, false)
+        let logged_usage = AntigravityTestUsage {
+            input_tokens: 5,
+            total_output_tokens: 1,
+            visible_output_tokens: 1,
+            response_id: "logged",
+            ..AntigravityTestUsage {}
+        }
+        assert antigravity_test_insert_gen(logged_path, 0, antigravity_test_generation_blob(AntigravityTestGeneration {
+            model: "GPT-Logged-Model",
+            has_usage: true,
+            usage: logged_usage,
+            timestamp_seconds: 1778200005,
+            ..AntigravityTestGeneration {}
+        }))
+        let logged = load_antigravity(std.path.join(base.path(), "logged/conversations"))?
+        assert logged[0].entries[0].model == "gpt-logged-model"
+        assert logged[0].entries[0].logged_model == "GPT-Logged-Model"
+
+        let quote = Usage {
+            when_ms: 1000,
+            model: "gpt-logged-model",
+            logged_model: "GPT-Logged-Model",
+            tokens: Tokens { input: 100 },
+        }
+        provide { AntigravityTestLoggedPrices } {
+            let .Some(rate) = antigravity_quote(quote) else { assert false; return }
+            assert rate.input == 1.0
+        }
+    }
+}

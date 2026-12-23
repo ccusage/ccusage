@@ -1,0 +1,10 @@
+// NOTE(2026-11-19, Codex CLI 0.130.0): Rollouts carry UTC. The report needs the offset.
+// NOTE(2026-11-19): The Codex log format uses UTC. The report needs the offset.
+// Unreviewed prose.
+let url = "https://example.invalid/a//b"
+let raw = r#"// not a comment \"#
+let ch = '#' // Unattached trailing prose.
+let quoted = "not // a comment" // trailing
+/* Block prose. */
+let inline = 0 /* trailing block. */
+// NOTE(2026-11-19): The rollout format uses UTC. Keep the offset.

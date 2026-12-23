@@ -33,6 +33,6 @@ jobs:
           disk-job: test
           save: 'false'
       - name: Warm the dev shell
-        run: nix develop --command cargo fetch --manifest-path rust/Cargo.toml --locked
+        run: nix develop --command blood --version
       - uses: useblacksmith/run-testbox@9b976c32aa3bcbffb348889673585a5deee1b2f3 # v2
         if: always()

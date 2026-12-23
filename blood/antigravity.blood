@@ -1,0 +1,1290 @@
+namespace ccusage
+
+priv const ANTIGRAVITY_DEFAULT_MODEL: str = "gemini-internal-model"
+priv const ANTIGRAVITY_API_GOOGLE_VERTEX: u64 = 3
+priv const ANTIGRAVITY_API_GOOGLE_GEMINI: u64 = 24
+priv const ANTIGRAVITY_API_GOOGLE_EVERGREEN: u64 = 30
+
+priv struct AntigravityBad {
+    kind: SkipKind = .InvalidData
+    detail: str = "generation metadata did not decode"
+}
+
+@derive(Copy)
+priv struct AntigravityProtoField {
+    number: u32
+    wire: u8
+    value: u64
+    bytes: [u8]
+}
+
+priv fn antigravity_proto_read_varint(data: [u8], at: u64) -> (u64, u64) fails { AntigravityBad } {
+    let value: u64 = 0
+    let next = at
+    let i: u64 = 0
+    while i < 10 {
+        if next >= data.len() { fail AntigravityBad {} }
+        let byte = data[next]
+        next += 1
+        let shift = i * 7
+        let payload = (byte & 0x7f).to_u64()
+        if shift == 63 && payload > 1 { fail AntigravityBad {} }
+        value |= payload << shift
+        if (byte & 0x80) == 0 { return (value, next) }
+        if shift == 63 { fail AntigravityBad {} }
+        i += 1
+    }
+    fail AntigravityBad {}
+}
+
+priv fn antigravity_proto_decode_fields(blob: [u8]) -> Vec<AntigravityProtoField> fails { AntigravityBad } {
+    let fields: Vec<AntigravityProtoField> = []
+    let at: u64 = 0
+    while at < blob.len() {
+        let tag_pair = antigravity_proto_read_varint(blob, at)?
+        let tag = tag_pair.0
+        at = tag_pair.1
+        let number_raw = tag >> 3
+        if number_raw > std.u32.MAX.to_u64() { fail AntigravityBad {} }
+        let number = number_raw.to_u32()
+        if number == 0 { fail AntigravityBad {} }
+        let wire = (tag & 7).to_u8()
+        if wire == 0 {
+            let pair = antigravity_proto_read_varint(blob, at)?
+            at = pair.1
+            fields.push(AntigravityProtoField { number, wire, value: pair.0, bytes: [] })
+        } else if wire == 1 {
+            if blob.len() - at < 8 { fail AntigravityBad {} }
+            at += 8
+            fields.push(AntigravityProtoField { number, wire, value: 0, bytes: [] })
+        } else if wire == 2 {
+            let pair = antigravity_proto_read_varint(blob, at)?
+            at = pair.1
+            let length = pair.0
+            if length > blob.len() - at { fail AntigravityBad {} }
+            let end = at + length
+            let slice = blob[at..end]
+            fields.push(AntigravityProtoField { number, wire, value: 0, bytes: slice })
+            at = end
+        } else if wire == 5 {
+            if blob.len() - at < 4 { fail AntigravityBad {} }
+            at += 4
+            fields.push(AntigravityProtoField { number, wire, value: 0, bytes: [] })
+        } else {
+            fail AntigravityBad {}
+        }
+    }
+    fields
+}
+
+priv fn antigravity_proto_varint(fields: [AntigravityProtoField], number: u32) -> Option<u64> {
+    let i = fields.len()
+    while i > 0 {
+        i -= 1
+        let field = fields[i]
+        if field.number == number && field.wire == 0 { return .Some(field.value) }
+    }
+    .None
+}
+
+priv fn antigravity_proto_bytes(fields: [AntigravityProtoField], number: u32) -> Option<[u8]> {
+    for i in 0..fields.len() {
+        let field = fields[i]
+        if field.number == number && field.wire == 2 { return .Some(field.bytes) }
+    }
+    .None
+}
+
+priv fn antigravity_proto_bytes_all(fields: [AntigravityProtoField], number: u32) -> Vec<[u8]> {
+    let values: Vec<[u8]> = []
+    for i in 0..fields.len() {
+        let field = fields[i]
+        if field.number == number && field.wire == 2 { values.push(field.bytes) }
+    }
+    values
+}
+
+priv fn antigravity_proto_text(fields: [AntigravityProtoField], number: u32) -> Option<str> {
+    let i = fields.len()
+    let chosen: Option<[u8]> = .None
+    while i > 0 {
+        i -= 1
+        let field = fields[i]
+        if field.number == number && field.wire == 2 {
+            chosen = .Some(field.bytes)
+            break
+        }
+    }
+    let .Some(raw) = chosen else { return .None }
+    let .Ok(text) = try std.bytes.to_str(raw) else { return .None }
+    if text.trim().len() == 0 { return .None }
+    .Some(text)
+}
+
+priv struct AntigravityModelUsage {
+    model_id: u64 = 0
+    input_tokens: u64 = 0
+    total_output_tokens: u64 = 0
+    cache_creation_tokens: u64 = 0
+    cache_read_tokens: u64 = 0
+    reasoning_tokens: u64 = 0
+    visible_output_tokens: u64 = 0
+    provider: u64 = 0
+    message_id: str = ""
+    response_id: str = ""
+    provider_assigned_message_id: str = ""
+}
+
+priv fn antigravity_proto_model_usage(blob: [u8]) -> AntigravityModelUsage fails { AntigravityBad } {
+    let fields = antigravity_proto_decode_fields(blob)?
+    let model_id = antigravity_proto_varint(fields, 1) ?? 0
+    let provider = antigravity_proto_varint(fields, 6) ?? 0
+    AntigravityModelUsage {
+        model_id
+        input_tokens: antigravity_proto_varint(fields, 2) ?? 0
+        total_output_tokens: antigravity_proto_varint(fields, 3) ?? 0
+        cache_creation_tokens: antigravity_proto_varint(fields, 4) ?? 0
+        cache_read_tokens: antigravity_proto_varint(fields, 5) ?? 0
+        reasoning_tokens: antigravity_proto_varint(fields, 9) ?? 0
+        visible_output_tokens: antigravity_proto_varint(fields, 10) ?? 0
+        provider
+        message_id: antigravity_proto_text(fields, 7) ?? ""
+        response_id: antigravity_proto_text(fields, 11) ?? ""
+        provider_assigned_message_id: antigravity_proto_text(fields, 12) ?? ""
+    }
+}
+
+priv fn antigravity_proto_retry_info(blob: [u8]) -> Option<AntigravityModelUsage> fails { AntigravityBad } {
+    let fields = antigravity_proto_decode_fields(blob)?
+    let .Some(raw) = antigravity_proto_bytes(fields, 2) else { return .None }
+    .Some(antigravity_proto_model_usage(raw)?)
+}
+
+priv struct AntigravityModelInfo {
+    model: str = ""
+    model_id: u64 = 0
+    provider: u64 = 0
+}
+
+priv fn antigravity_proto_model_info(blob: [u8]) -> AntigravityModelInfo fails { AntigravityBad } {
+    let fields = antigravity_proto_decode_fields(blob)?
+    let model = ""
+    if antigravity_proto_text(fields, 12) is .Some(value) {
+        model = value
+    } else if antigravity_proto_text(fields, 8) is .Some(value) {
+        model = value
+    }
+    AntigravityModelInfo {
+        model
+        model_id: antigravity_proto_varint(fields, 1) ?? 0
+        provider: antigravity_proto_varint(fields, 7) ?? 0
+    }
+}
+
+priv fn antigravity_proto_timestamp_message(blob: [u8]) -> i64 fails { AntigravityBad } {
+    let fields = antigravity_proto_decode_fields(blob)?
+    let seconds: i64 = 0
+    let raw_seconds = antigravity_proto_varint(fields, 1) ?? 0
+    if raw_seconds <= std.i64.MAX.to_u64() {
+        let candidate = raw_seconds.to_i64()
+        if candidate > 0 { seconds = candidate }
+    }
+    if seconds <= 0 { return 0 }
+    let nanos = std.num.min(antigravity_proto_varint(fields, 2) ?? 0, 999999999)
+    let nanos_ms = (nanos / 1000000).to_i64()
+    std.i64.saturating_add(std.i64.saturating_mul(seconds, 1000), nanos_ms)
+}
+
+priv fn antigravity_proto_generation_timestamp(blob: [u8]) -> i64 fails { AntigravityBad } {
+    let fields = antigravity_proto_decode_fields(blob)?
+    let .Some(raw) = antigravity_proto_bytes(fields, 4) else { return 0 }
+    antigravity_proto_timestamp_message(raw)?
+}
+
+priv fn antigravity_proto_trajectory_timestamp(blob: [u8]) -> i64 fails { AntigravityBad } {
+    let fields = antigravity_proto_decode_fields(blob)?
+    let .Some(raw) = antigravity_proto_bytes(fields, 2) else { return 0 }
+    antigravity_proto_timestamp_message(raw)?
+}
+
+priv fn antigravity_proto_step_indices(root: [AntigravityProtoField]) -> Vec<i64> {
+    let indices: Vec<i64> = []
+    for i in 0..root.len() {
+        let field = root[i]
+        if field.number != 2 { continue }
+        if field.wire == 0 {
+            if field.value <= std.i64.MAX.to_u64() { indices.push(field.value.to_i64()) }
+        } else if field.wire == 2 {
+            let packed = field.bytes
+            let at: u64 = 0
+            while at < packed.len() {
+                let result = try antigravity_proto_read_varint(packed, at)
+                let .Ok(pair) = result else { break }
+                at = pair.1
+                if pair.0 > std.i64.MAX.to_u64() { break }
+                indices.push(pair.0.to_i64())
+            }
+        }
+    }
+    indices
+}
+
+priv fn antigravity_usage_identity_keys(usage: AntigravityModelUsage) -> Vec<str> {
+    let keys: Vec<str> = []
+    if usage.response_id.len() > 0 { keys.push("response:${usage.response_id}") }
+    if usage.provider_assigned_message_id.len() > 0 {
+        keys.push("provider:${usage.provider_assigned_message_id}")
+    }
+    if usage.message_id.len() > 0 { keys.push("message:${usage.message_id}") }
+    keys
+}
+
+priv fn antigravity_usage_same_token_counts(a: AntigravityModelUsage, b: AntigravityModelUsage) -> bool {
+    a.model_id == b.model_id
+        && a.input_tokens == b.input_tokens
+        && a.total_output_tokens == b.total_output_tokens
+        && a.cache_creation_tokens == b.cache_creation_tokens
+        && a.cache_read_tokens == b.cache_read_tokens
+        && a.reasoning_tokens == b.reasoning_tokens
+        && a.visible_output_tokens == b.visible_output_tokens
+}
+
+priv fn antigravity_usage_is_mirror(candidate: AntigravityModelUsage, primary: AntigravityModelUsage) -> bool {
+    if !antigravity_usage_same_token_counts(candidate, primary) { return false }
+    let primary_keys = antigravity_usage_identity_keys(primary)
+    for key in antigravity_usage_identity_keys(candidate) {
+        let found = for existing in primary_keys {
+            if existing == key { break true }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn antigravity_proto_drop_primary_mirror(has_primary: bool, primary: AntigravityModelUsage, move retries: Vec<AntigravityModelUsage>) -> Vec<AntigravityModelUsage> {
+    if !has_primary { return retries }
+    let kept: Vec<AntigravityModelUsage> = []
+    let removed = false
+    for retry in move retries {
+        if !removed && antigravity_usage_is_mirror(retry, primary) {
+            removed = true
+        } else {
+            kept.push(retry)
+        }
+    }
+    kept
+}
+
+priv struct AntigravityGeneratorMetadata {
+    model: str = ""
+    model_id: u64 = 0
+    has_usage: bool = false
+    usage: AntigravityModelUsage = AntigravityModelUsage {}
+    retry_usages: Vec<AntigravityModelUsage> = []
+    timestamp_ms: i64 = 0
+    step_indices: Vec<i64> = []
+}
+
+priv fn antigravity_proto_generator_metadata(blob: [u8]) -> AntigravityGeneratorMetadata fails { AntigravityBad } {
+    let root = antigravity_proto_decode_fields(blob)?
+    let .Some(chat_raw) = antigravity_proto_bytes(root, 1) else { fail AntigravityBad {} }
+    let chat = antigravity_proto_decode_fields(chat_raw)?
+    let has_usage = false
+    let usage = AntigravityModelUsage {}
+    if antigravity_proto_bytes(chat, 4) is .Some(raw) {
+        usage = antigravity_proto_model_usage(raw)?
+        has_usage = true
+    }
+    let retries: Vec<AntigravityModelUsage> = []
+    for raw in antigravity_proto_bytes_all(chat, 17) {
+        let parsed = antigravity_proto_retry_info(raw)?
+        if parsed is .Some(value) { retries.push(value) }
+    }
+    let retries = antigravity_proto_drop_primary_mirror(has_usage, usage, move retries)
+    let timestamp_ms: i64 = 0
+    if antigravity_proto_bytes(chat, 9) is .Some(raw) {
+        timestamp_ms = antigravity_proto_generation_timestamp(raw)?
+    }
+    let model = ""
+    if antigravity_proto_text(chat, 19) is .Some(value) {
+        model = value
+    } else if antigravity_proto_text(chat, 21) is .Some(value) {
+        model = value
+    }
+    AntigravityGeneratorMetadata {
+        model
+        model_id: antigravity_proto_varint(chat, 3) ?? 0
+        has_usage
+        usage
+        retry_usages: retries
+        timestamp_ms
+        step_indices: antigravity_proto_step_indices(root)
+    }
+}
+
+priv struct AntigravityStepMetadata {
+    model: str = ""
+    model_id: u64 = 0
+    provider: u64 = 0
+    has_usage: bool = false
+    usage: AntigravityModelUsage = AntigravityModelUsage {}
+    retry_usages: Vec<AntigravityModelUsage> = []
+    timestamp_ms: i64 = 0
+}
+
+priv fn antigravity_proto_step_metadata(blob: [u8]) -> AntigravityStepMetadata fails { AntigravityBad } {
+    let fields = antigravity_proto_decode_fields(blob)?
+    let has_usage = false
+    let usage = AntigravityModelUsage {}
+    if antigravity_proto_bytes(fields, 9) is .Some(raw) {
+        usage = antigravity_proto_model_usage(raw)?
+        has_usage = true
+    }
+    let retries: Vec<AntigravityModelUsage> = []
+    for raw in antigravity_proto_bytes_all(fields, 28) {
+        let parsed = antigravity_proto_retry_info(raw)?
+        if parsed is .Some(value) { retries.push(value) }
+    }
+    let retries = antigravity_proto_drop_primary_mirror(has_usage, usage, move retries)
+    let info = AntigravityModelInfo {}
+    if antigravity_proto_bytes(fields, 24) is .Some(raw) {
+        info = antigravity_proto_model_info(raw)?
+    }
+    let timestamp_ms: i64 = 0
+    if antigravity_proto_bytes(fields, 8) is .Some(raw) {
+        timestamp_ms = antigravity_proto_timestamp_message(raw)?
+    } else if antigravity_proto_bytes(fields, 1) is .Some(raw) {
+        timestamp_ms = antigravity_proto_timestamp_message(raw)?
+    }
+    AntigravityStepMetadata {
+        model: info.model
+        model_id: info.model_id
+        provider: info.provider
+        has_usage
+        usage
+        retry_usages: retries
+        timestamp_ms
+    }
+}
+
+priv fn antigravity_decode_generator_metadata(blob: [u8]) -> AntigravityGeneratorMetadata fails { AntigravityBad } {
+    let result = try antigravity_proto_generator_metadata(blob)
+    let .Ok(metadata) = result else {
+        fail AntigravityBad { kind: .InvalidData, detail: "generation metadata did not decode" }
+    }
+    metadata
+}
+
+priv fn antigravity_decode_step_metadata(blob: [u8]) -> AntigravityStepMetadata fails { AntigravityBad } {
+    let result = try antigravity_proto_step_metadata(blob)
+    let .Ok(metadata) = result else {
+        fail AntigravityBad { kind: .InvalidData, detail: "step metadata did not decode" }
+    }
+    metadata
+}
+
+priv fn antigravity_decode_trajectory_timestamp(blob: [u8]) -> i64 fails { AntigravityBad } {
+    let result = try antigravity_proto_trajectory_timestamp(blob)
+    let .Ok(timestamp) = result else {
+        fail AntigravityBad { kind: .InvalidData, detail: "trajectory metadata did not decode" }
+    }
+    timestamp
+}
+
+priv fn antigravity_model_name_from_id(model_id: u64) -> str {
+    if model_id == 246 { return "gemini-2.5-pro" }
+    if model_id == 312 { return "gemini-2.5-flash" }
+    if model_id == 313 || model_id == 329 { return "gemini-2.5-flash-thinking" }
+    if model_id == 330 { return "gemini-2.5-flash-lite" }
+    if model_id == 281 || model_id == 282 { return "claude-sonnet-4" }
+    if model_id == 290 || model_id == 291 { return "claude-opus-4" }
+    if model_id == 333 || model_id == 334 { return "claude-4.5-sonnet" }
+    if model_id == 340 || model_id == 341 { return "claude-4.5-haiku" }
+    if model_id == 342 { return "model_openai_gpt_oss_120b_medium" }
+    if model_id >= 1000 { return "model_placeholder_m${model_id - 1000}" }
+    "antigravity-model-${model_id}"
+}
+
+priv fn antigravity_is_flash_family(family: str) -> bool {
+    family == "gemini-3.8-flash" || family == "gemini-3.7-flash" || family == "gemini-3.6-flash"
+}
+
+priv fn antigravity_flash_pricing_alias(model: str) -> Option<str> {
+    let family = ""
+    if model.ends_with("-high") {
+        family = model[0..model.len() - 5].clone()
+    } else if model.ends_with("-medium") {
+        family = model[0..model.len() - 7].clone()
+    } else if model.ends_with("-low") {
+        family = model[0..model.len() - 4].clone()
+    }
+    if antigravity_is_flash_family(family) { .Some(family) } else { .None }
+}
+
+priv fn antigravity_flash_effort_variant(display: str) -> Option<str> {
+    let open_at = display.find(" (") ?? display.len()
+    if open_at == display.len() { return .None }
+    let base = display[0..open_at].clone()
+    let rest = display[open_at + 2..].clone()
+    if !rest.ends_with(")") { return .None }
+    if base.contains("-") { return .None }
+    let effort = rest[0..rest.len() - 1].clone()
+    let variant = "${base.replace(" ", "-")}-${effort}"
+    if antigravity_flash_pricing_alias(variant) is .Some(_) { return .Some(variant) }
+    .None
+}
+
+priv fn antigravity_normalize_model(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    if trimmed.len() == 0 { return .None }
+    let lower = std.text.ascii_lower_str(trimmed)
+    if antigravity_flash_effort_variant(lower) is .Some(variant) { return .Some(variant) }
+    let open_at = lower.find("(") ?? lower.len()
+    let base = if open_at < lower.len() { lower[0..open_at].trim() } else { lower.clone() }
+    let normalized = match base {
+        "gemini 3.8 flash" | "gemini 3.8 flash thinking" => "gemini-3.8-flash"
+        "gemini 3.7 flash" | "gemini 3.7 flash thinking" => "gemini-3.7-flash"
+        "gemini 3.7 pro" | "gemini 3.7 pro thinking" => "gemini-3.7-pro"
+        "gemini 3.6 flash" | "gemini 3 flash" => "gemini-3.6-flash"
+        "gemini 3.6 pro" => "gemini-3.6-pro"
+        "gemini 3 pro" | "gemini 3 pro thinking" => "gemini-3-pro"
+        "gemini 2.5 flash" => "gemini-2.5-flash"
+        "gemini 2.5 pro" => "gemini-2.5-pro"
+        "gemini 2.0 flash" | "gemini 2 flash" => "gemini-2.0-flash"
+        "gemini 2.0 pro" => "gemini-2.0-pro"
+        "gemini 1.5 flash" => "gemini-1.5-flash"
+        "gemini 1.5 pro" => "gemini-1.5-pro"
+        "model_placeholder_m318" => "gemini-3.8-flash-high"
+        "model_placeholder_m319" => "gemini-3.8-flash-medium"
+        "model_placeholder_m320" => "gemini-3.8-flash-low"
+        "model_placeholder_m298" => "gemini-3.7-flash-high"
+        "model_placeholder_m299" => "gemini-3.7-flash-medium"
+        "model_placeholder_m300" => "gemini-3.7-flash-low"
+        "model_placeholder_m71" => "gemini-3.6-flash-high"
+        "model_placeholder_m72" => "gemini-3.6-flash-medium"
+        "model_placeholder_m73" => "gemini-3.6-flash-low"
+        "model_placeholder_m417" | "model_placeholder_m418" | "model_placeholder_m419" => "gemini-4-argon"
+        "model_placeholder_m402" => "claude-opus-5-5"
+        "model_placeholder_m50" => "gemini-3.1-flash-lite"
+        "model_placeholder_m26" => "claude-opus-4-6"
+        "model_placeholder_m35" => "claude-sonnet-4-6"
+        "model_placeholder_m36" | "model_placeholder_m37" | "model_placeholder_m16" => "gemini-3.1-pro"
+        "model_placeholder_m18" | "model_placeholder_m84" | "model_placeholder_m47" => "gemini-3-flash-preview"
+        "model_placeholder_m132" | "model_placeholder_m133" => "gemini-3.5-flash-high"
+        "model_placeholder_m187" => "gemini-3.5-flash-extra-low"
+        "model_placeholder_m20" => "gemini-3.5-flash-medium"
+        "model_openai_gpt_oss_120b_medium" => "gpt-oss-120b-medium"
+        "gemini-pro-default" | "gemini-pro-agent" => "gemini-3.1-pro"
+        "gemini-3-flash-agent" | "gemini-3-flash-agent-a" | "gemini-3-flash-agent-b" | "gemini-3-flash-a" | "gemini-3-flash-b" => "gemini-3.5-flash-high"
+        "gemini-3-flash-c" | "gemini-3-flash" => "gemini-3-flash-preview"
+        "gemini-3.5-flash-low" => "gemini-3.5-flash-medium"
+        "gemini-3.1-pro-high" | "gemini-3.1-pro-low" => "gemini-3.1-pro"
+        "gemini-3-pro-high" | "gemini-3-pro-low" => "gemini-3-pro"
+        "claude 3.7 sonnet" | "claude 3.7 sonnet thinking" => "claude-3-7-sonnet"
+        "claude 3.5 sonnet" => "claude-3-5-sonnet"
+        "claude 3.5 haiku" => "claude-3-5-haiku"
+        "claude 3 opus" => "claude-3-opus"
+        _ => {
+            let converted = base.replace(" ", "-")
+            if converted.starts_with("gemini-") || converted.starts_with("claude-") || converted.starts_with("gpt-") {
+                converted
+            } else {
+                trimmed.clone()
+            }
+        }
+    }
+    .Some(normalized)
+}
+
+priv fn antigravity_model_from_id(model_id: u64) -> str {
+    antigravity_normalize_model(antigravity_model_name_from_id(model_id)) ?? ""
+}
+
+priv fn antigravity_row_model(model: str, model_id: u64) -> str {
+    if model.trim().len() > 0 { return model.clone() }
+    if model_id != 0 { return antigravity_model_from_id(model_id) }
+    ""
+}
+
+priv fn antigravity_model_resolution(model: str) -> u8 {
+    if model == ANTIGRAVITY_DEFAULT_MODEL { return 0 }
+    if model.starts_with("model_placeholder_m") || model.starts_with("antigravity-model-") { return 1 }
+    2
+}
+
+priv fn antigravity_model_is_resolved(model: str) -> bool {
+    antigravity_model_resolution(model) == 2
+}
+
+priv fn antigravity_pricing_model(model: str) -> str {
+    if model.ends_with("-thinking") {
+        return model[0..model.len() - 9].clone()
+    }
+    if model == "gemini-3.5-flash-extra-low" { return "gemini-3.5-flash" }
+    if model == "gemini-4-hydrogen-tiered-high" || model == "gemini-4-hydrogen-tiered-xhigh" {
+        return "gemini-4-hydrogen"
+    }
+    let base = ""
+    if model.ends_with("-high") {
+        base = model[0..model.len() - 5].clone()
+    } else if model.ends_with("-medium") {
+        base = model[0..model.len() - 7].clone()
+    } else if model.ends_with("-low") {
+        base = model[0..model.len() - 4].clone()
+    }
+    if base == "gemini-3.8-flash" || base == "gemini-3.7-flash"
+        || base == "gemini-3.6-flash" || base == "gemini-3.5-flash" {
+        return base
+    }
+    ""
+}
+priv fn antigravity_provider_name(provider: u64) -> str {
+    if provider == ANTIGRAVITY_API_GOOGLE_VERTEX { return "vertex_ai" }
+    if provider == ANTIGRAVITY_API_GOOGLE_GEMINI || provider == ANTIGRAVITY_API_GOOGLE_EVERGREEN { return "google" }
+    ""
+}
+
+priv fn antigravity_model_candidates(model: str, provider: u64) -> Vec<str> {
+    let models: Vec<str> = []
+    models.push(model.clone())
+    if antigravity_flash_pricing_alias(model) is .Some(alias) { models.push(alias) }
+    let host: Vec<str> = []
+    let google: Vec<str> = []
+    if provider == ANTIGRAVITY_API_GOOGLE_VERTEX {
+        host.push("vertex_ai")
+    } else if provider == ANTIGRAVITY_API_GOOGLE_GEMINI || provider == ANTIGRAVITY_API_GOOGLE_EVERGREEN {
+        google.push("google")
+        google.push("gemini")
+        google.push("vertex_ai")
+        google.push("openrouter/google")
+    }
+    let candidates: Vec<str> = []
+    for base in models {
+        for prefix in host { candidates.push("${prefix}/${base}") }
+        candidates.push(base.clone())
+        for prefix in google { candidates.push("${prefix}/${base}") }
+    }
+    let unique: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for candidate in move candidates {
+        if seen.insert(candidate.clone()) { unique.push(candidate) }
+    }
+    unique
+}
+
+priv fn antigravity_fallback_base_ids(model: str) -> Vec<str> {
+    let bases: Vec<str> = []
+    if model.ends_with("-thinking") { bases.push(model[0..model.len() - 9].clone()) }
+    if model == "gemini-4-hydrogen-tiered-high" || model == "gemini-4-hydrogen-tiered-xhigh" {
+        bases.push("gemini-4-hydrogen")
+    }
+    bases
+}
+
+@derive(Copy)
+priv struct AntigravityStamp {
+    ms: i64
+    rank: u8
+}
+
+priv struct AntigravityUsageEvent {
+    timestamp_ms: i64
+    session_id: str
+    model: str
+    logged_model: str = ""
+    provider: u64 = 0
+    input_tokens: u64 = 0
+    output_tokens: u64 = 0
+    cache_creation_tokens: u64 = 0
+    cache_read_tokens: u64 = 0
+    reasoning_tokens: u64 = 0
+    total_output_tokens: u64 = 0
+    total_tokens: u64 = 0
+    message_id: str = ""
+    identities: Vec<str> = []
+    timestamp_rank: u8 = 0
+    message_id_rank: u8 = 0
+}
+
+priv struct AntigravityEventContext {
+    path: str = ""
+    table: str = ""
+    number: u64 = 0
+    model: str = ""
+    model_id: u64 = 0
+    provider: u64 = 0
+    timestamp_ms: i64 = 0
+    timestamp_rank: u8 = 3
+    trajectory_timestamp_ms: i64 = 0
+    session_id: str
+    fallback_identities: Vec<str> = []
+}
+
+priv fn antigravity_usage_is_token_bearing(usage: AntigravityModelUsage) -> bool {
+    usage.input_tokens > 0 || usage.total_output_tokens > 0 || usage.cache_creation_tokens > 0
+        || usage.cache_read_tokens > 0 || usage.reasoning_tokens > 0 || usage.visible_output_tokens > 0
+}
+
+priv fn antigravity_append_usage(mut events: Vec<AntigravityUsageEvent>, mut stamps: Map<str, AntigravityStamp>, usage: AntigravityModelUsage, context: AntigravityEventContext) needs { Diagnostics } {
+    if !antigravity_usage_is_token_bearing(usage) { return }
+    let identities = antigravity_usage_identity_keys(usage)
+    if identities.is_empty() {
+        for identity in context.fallback_identities { identities.push(identity.clone()) }
+    }
+    let timestamp_ms: i64 = 0
+    let timestamp_rank: u8 = 0
+    if context.timestamp_ms != 0 {
+        timestamp_ms = context.timestamp_ms
+        timestamp_rank = context.timestamp_rank
+    } else {
+        let found = false
+        for identity in identities {
+            if !found {
+                if stamps.lookup_str(identity) is .Some(stamp) {
+                    timestamp_ms = stamp.ms
+                    timestamp_rank = stamp.rank
+                    found = true
+                }
+            }
+        }
+        if !found {
+            for identity in context.fallback_identities {
+                if !found {
+                    if stamps.lookup_str(identity) is .Some(stamp) {
+                        timestamp_ms = stamp.ms
+                        timestamp_rank = stamp.rank
+                        found = true
+                    }
+                }
+            }
+        }
+        if !found && context.trajectory_timestamp_ms != 0 {
+            timestamp_ms = context.trajectory_timestamp_ms
+            timestamp_rank = 1
+            found = true
+        }
+        if !found {
+            Diagnostics.record(Skip { agent: .Antigravity, kind: .InvalidTimestamp, path: context.path.clone(),
+                table: context.table.clone(), line: context.number,
+                detail: "Antigravity usage record has no valid generation, step or trajectory timestamp" })
+            return
+        }
+    }
+    let combined_output = std.u64.saturating_add(usage.visible_output_tokens, usage.reasoning_tokens)
+    let total_output_tokens = std.num.max(usage.total_output_tokens, combined_output)
+    let output_tokens = std.num.max(usage.visible_output_tokens, std.u64.saturating_sub(total_output_tokens, usage.reasoning_tokens))
+    let reasoning_tokens = std.num.max(usage.reasoning_tokens, std.u64.saturating_sub(total_output_tokens, output_tokens))
+    let total_tokens = std.u64.saturating_add(
+        std.u64.saturating_add(
+            std.u64.saturating_add(usage.input_tokens, usage.cache_creation_tokens),
+            usage.cache_read_tokens,
+        ),
+        total_output_tokens,
+    )
+    let id_model = if usage.model_id != 0 { antigravity_model_from_id(usage.model_id) } else { "" }
+    let row_model = if context.model.len() > 0 { antigravity_normalize_model(context.model) ?? "" } else { "" }
+    let same_model_id = context.model_id == usage.model_id
+    let model = ""
+    if id_model.len() > 0 && antigravity_model_is_resolved(id_model) { model = id_model.clone() }
+    if model.len() == 0 && same_model_id && row_model.len() > 0 && antigravity_model_is_resolved(row_model) { model = row_model.clone() }
+    if model.len() == 0 && id_model.len() > 0 { model = id_model.clone() }
+    if model.len() == 0 && row_model.len() > 0 { model = row_model.clone() }
+    if model.len() == 0 { model = ANTIGRAVITY_DEFAULT_MODEL.clone() }
+    let logged_model = ""
+    if context.model.len() > 0 {
+        if context.model != model && (same_model_id || row_model == model) {
+            logged_model = context.model.clone()
+        }
+    }
+    let provider = if usage.provider != 0 { usage.provider } else { context.provider }
+    let message_id = ""
+    let message_id_rank: u8 = 0
+    if usage.response_id.len() > 0 {
+        message_id = usage.response_id.clone()
+        message_id_rank = 3
+    } else if usage.provider_assigned_message_id.len() > 0 {
+        message_id = usage.provider_assigned_message_id.clone()
+        message_id_rank = 2
+    } else if usage.message_id.len() > 0 {
+        message_id = usage.message_id.clone()
+        message_id_rank = 1
+    }
+    for i in 0..identities.len() {
+        let identity = identities[i].clone()
+        let update = true
+        if stamps.lookup_str(identity) is .Some(old) {
+            update = timestamp_rank > old.rank || (timestamp_rank == old.rank && timestamp_ms < old.ms)
+        }
+        if update { stamps.insert(identity.clone(), AntigravityStamp { ms: timestamp_ms, rank: timestamp_rank }) }
+    }
+    events.push(AntigravityUsageEvent {
+        timestamp_ms
+        session_id: context.session_id.clone()
+        model
+        logged_model
+        provider
+        input_tokens: usage.input_tokens
+        output_tokens
+        cache_creation_tokens: usage.cache_creation_tokens
+        cache_read_tokens: usage.cache_read_tokens
+        reasoning_tokens
+        total_output_tokens
+        total_tokens
+        message_id
+        identities
+        timestamp_rank
+        message_id_rank
+    })
+}
+
+priv fn antigravity_merge_event(mut target: AntigravityUsageEvent, duplicate: AntigravityUsageEvent) {
+    target.input_tokens = std.num.max(target.input_tokens, duplicate.input_tokens)
+    target.output_tokens = std.num.max(target.output_tokens, duplicate.output_tokens)
+    target.cache_creation_tokens = std.num.max(target.cache_creation_tokens, duplicate.cache_creation_tokens)
+    target.cache_read_tokens = std.num.max(target.cache_read_tokens, duplicate.cache_read_tokens)
+    target.reasoning_tokens = std.num.max(target.reasoning_tokens, duplicate.reasoning_tokens)
+    let output_plus_reasoning = std.u64.saturating_add(target.output_tokens, target.reasoning_tokens)
+    target.total_output_tokens = std.num.max(std.num.max(target.total_output_tokens, duplicate.total_output_tokens), output_plus_reasoning)
+    target.total_tokens = std.u64.saturating_add(
+        std.u64.saturating_add(
+            std.u64.saturating_add(target.input_tokens, target.cache_creation_tokens),
+            target.cache_read_tokens,
+        ),
+        target.total_output_tokens,
+    )
+    if antigravity_model_resolution(duplicate.model) > antigravity_model_resolution(target.model) {
+        target.model = duplicate.model.clone()
+        target.logged_model = duplicate.logged_model.clone()
+    } else if target.model == duplicate.model && target.logged_model.len() == 0 {
+        target.logged_model = duplicate.logged_model.clone()
+    }
+    if target.provider == 0 { target.provider = duplicate.provider }
+    let use_duplicate_timestamp = duplicate.timestamp_rank > target.timestamp_rank
+        || (duplicate.timestamp_rank == target.timestamp_rank && duplicate.timestamp_ms < target.timestamp_ms)
+    if use_duplicate_timestamp {
+        target.timestamp_ms = duplicate.timestamp_ms
+        target.timestamp_rank = duplicate.timestamp_rank
+    }
+    if duplicate.message_id_rank > target.message_id_rank {
+        target.message_id = duplicate.message_id.clone()
+        target.message_id_rank = duplicate.message_id_rank
+    }
+    for i in 0..duplicate.identities.len() {
+        let identity = duplicate.identities[i].clone()
+        let present = for existing in target.identities {
+            if existing == identity { break true }
+        } else { false }
+        if !present { target.identities.push(identity) }
+    }
+}
+
+priv fn antigravity_deduplicate_events(move events: Vec<AntigravityUsageEvent>) -> Vec<AntigravityUsageEvent> {
+    let slots: Map<u64, AntigravityUsageEvent> = Map.new()
+    let identity_indexes: Map<str, u64> = Map.new()
+    let next_slot: u64 = 0
+    for event in move events {
+        let matches: Vec<u64> = []
+        for identity in event.identities {
+            if identity_indexes.lookup_str(identity) is .Some(index) {
+                if !matches.contains(index) { matches.push(index) }
+            }
+        }
+        matches.sort()
+        if matches.is_empty() {
+            let target_index = next_slot
+            next_slot += 1
+            for identity in event.identities { identity_indexes.insert(identity.clone(), target_index) }
+            slots.insert(target_index, event)
+        } else {
+            let target_index = matches[0]
+            for k in 1..matches.len() {
+                let duplicate_index = matches[k]
+                if slots.remove(duplicate_index) is .Some(duplicate) {
+                    if slots.remove(target_index) is .Some(target) {
+                        antigravity_merge_event(mut target, duplicate)
+                        slots.insert(target_index, target)
+                    }
+                }
+            }
+            if slots.remove(target_index) is .Some(target) {
+                antigravity_merge_event(mut target, event)
+                for identity in target.identities {
+                    identity_indexes.insert(identity.clone(), target_index)
+                }
+                slots.insert(target_index, target)
+            }
+        }
+    }
+    let ordered: Vec<AntigravityUsageEvent> = []
+    for i in 0..next_slot {
+        if slots.remove(i) is .Some(event) { ordered.push(event) }
+    }
+    ordered.sort_by { a, b => std.Ord.cmp(a.timestamp_ms, b.timestamp_ms) }
+    ordered
+}
+
+priv fn antigravity_stamp_seed(mut stamps: Map<str, AntigravityStamp>, identity: str, timestamp_ms: i64) {
+    if stamps.lookup_str(identity) is .Some(old) {
+        let ms = std.num.min(old.ms, timestamp_ms)
+        stamps.insert(identity.clone(), AntigravityStamp { ms, rank: old.rank })
+    } else {
+        stamps.insert(identity.clone(), AntigravityStamp { ms: timestamp_ms, rank: 3 })
+    }
+}
+
+priv fn antigravity_generation_identities(session_id: str, idx: i64, step_indices: Vec<i64>) -> Vec<str> {
+    let identities: Vec<str> = []
+    if step_indices.is_empty() {
+        identities.push("gen:${session_id}:${idx}")
+    } else {
+        for step_index in step_indices { identities.push("step:${session_id}:${step_index}") }
+    }
+    identities
+}
+
+priv fn antigravity_table_exists(db: Database, name: str) -> bool needs { SQLite } fails { DbError } {
+    let q = if name == "gen_metadata" {
+        db.query(c"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata' LIMIT 1")?
+    } else if name == "steps" {
+        db.query(c"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1")?
+    } else {
+        db.query(c"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trajectory_metadata_blob' LIMIT 1")?
+    }
+    defer q.close()
+    q.next()?
+}
+
+priv fn antigravity_file_stem(path: str) -> str {
+    let op = std.path.OsPath.from_str(path)
+    let .Some(stem) = op.file_stem() else { return "unknown" }
+    let .Ok(text) = try std.bytes.to_str(stem) else { return "unknown" }
+    text
+}
+
+priv fn antigravity_parse_database_inner(path: str) -> Vec<AntigravityUsageEvent> needs { SQLite, Diagnostics } fails { DbError, AntigravityBad } {
+    let db = Database.read_only(path)?
+    defer db.close()
+    let begin = db.query(c"BEGIN DEFERRED TRANSACTION")?
+    defer begin.close()
+    let _ = begin.next()?
+    let page_q = db.query(c"PRAGMA page_count")?
+    defer page_q.close()
+    if !page_q.next()? { fail AntigravityBad { kind: .Invariant, detail: "database page count is unavailable" } }
+    if page_q.integer(0) == 0 {
+        Diagnostics.note(.Antigravity, path, "Skipping uninitialized Antigravity database '$path': empty SQLite snapshot")
+        return []
+    }
+    if !antigravity_table_exists(db, "gen_metadata")? {
+        if antigravity_table_exists(db, "steps")? || antigravity_table_exists(db, "trajectory_metadata_blob")? {
+            fail AntigravityBad { kind: .Invariant, detail: "database schema is not supported" }
+        }
+        Diagnostics.note(.Antigravity, path, "Skipping Antigravity database '$path': no gen_metadata table")
+        return []
+    }
+    let session_id = antigravity_file_stem(path)
+    let trajectory_timestamp: i64 = 0
+    if antigravity_table_exists(db, "trajectory_metadata_blob")? {
+        let q = db.query(c"SELECT data FROM trajectory_metadata_blob ORDER BY rowid ASC")?
+        defer q.close()
+        let blob_buf = std.bytes.Bytes.new()
+        while q.next()? {
+            let n = q.read(0, mut blob_buf, 0)?
+            let blob = blob_buf.view_of()[0..n]
+            let candidate = antigravity_decode_trajectory_timestamp(blob)?
+            if trajectory_timestamp == 0 { trajectory_timestamp = candidate }
+        }
+    }
+    let generation_rows: Vec<(i64, AntigravityGeneratorMetadata)> = []
+    let generation_q = db.query(c"SELECT idx, data FROM gen_metadata ORDER BY idx ASC")?
+    defer generation_q.close()
+    let generation_buf = std.bytes.Bytes.new()
+    while generation_q.next()? {
+        let idx = generation_q.integer(0)
+        let n = generation_q.read(1, mut generation_buf, 0)?
+        let blob = generation_buf.view_of()[0..n]
+        let metadata = antigravity_decode_generator_metadata(blob)?
+        generation_rows.push((idx, metadata))
+    }
+    let step_rows: Vec<(i64, AntigravityStepMetadata)> = []
+    if antigravity_table_exists(db, "steps")? {
+        let step_q = db.query(c"SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC")?
+        defer step_q.close()
+        let step_buf = std.bytes.Bytes.new()
+        while step_q.next()? {
+            let idx = step_q.integer(0)
+            let n = step_q.read(1, mut step_buf, 0)?
+            let blob = step_buf.view_of()[0..n]
+            let metadata = antigravity_decode_step_metadata(blob)?
+            step_rows.push((idx, metadata))
+        }
+    }
+    let generation_model = ""
+    let gi = generation_rows.len()
+    while gi > 0 {
+        gi -= 1
+        let candidate = antigravity_row_model(generation_rows[gi].1.model, generation_rows[gi].1.model_id)
+        if candidate.len() > 0 {
+            generation_model = candidate
+            break
+        }
+    }
+    let events: Vec<AntigravityUsageEvent> = []
+    let stamps: Map<str, AntigravityStamp> = Map.new()
+    for row in step_rows {
+        if row.1.timestamp_ms != 0 {
+            antigravity_stamp_seed(mut stamps, "step:${session_id}:${row.0}", row.1.timestamp_ms)
+            if row.1.has_usage {
+                for identity in antigravity_usage_identity_keys(row.1.usage) {
+                    antigravity_stamp_seed(mut stamps, identity, row.1.timestamp_ms)
+                }
+            }
+            for usage in row.1.retry_usages {
+                for identity in antigravity_usage_identity_keys(usage) {
+                    antigravity_stamp_seed(mut stamps, identity, row.1.timestamp_ms)
+                }
+            }
+        }
+    }
+    for row in generation_rows {
+        if row.1.timestamp_ms != 0 {
+            for identity in antigravity_generation_identities(session_id, row.0, row.1.step_indices) {
+                antigravity_stamp_seed(mut stamps, identity, row.1.timestamp_ms)
+            }
+            if row.1.has_usage {
+                for identity in antigravity_usage_identity_keys(row.1.usage) {
+                    antigravity_stamp_seed(mut stamps, identity, row.1.timestamp_ms)
+                }
+            }
+            for usage in row.1.retry_usages {
+                for identity in antigravity_usage_identity_keys(usage) {
+                    antigravity_stamp_seed(mut stamps, identity, row.1.timestamp_ms)
+                }
+            }
+        }
+    }
+    let number: u64 = 0
+    for row in step_rows {
+        number += 1
+        let model = antigravity_row_model(row.1.model, row.1.model_id)
+        if model.len() == 0 { model = generation_model.clone() }
+        let fallback: Vec<str> = []
+        fallback.push("step:${session_id}:${row.0}")
+        if row.1.has_usage {
+            antigravity_append_usage(mut events, mut stamps, row.1.usage, AntigravityEventContext {
+                path: path.clone(), table: "steps", number,
+                model: model.clone(),
+                model_id: row.1.model_id,
+                provider: row.1.provider,
+                timestamp_ms: row.1.timestamp_ms,
+                timestamp_rank: 3,
+                trajectory_timestamp_ms: trajectory_timestamp,
+                session_id: session_id.clone(),
+                fallback_identities: fallback.clone(),
+            })
+        }
+        let empty: Vec<str> = []
+        for usage in row.1.retry_usages {
+            antigravity_append_usage(mut events, mut stamps, usage, AntigravityEventContext {
+                path: path.clone(), table: "steps", number,
+                model: model.clone(),
+                model_id: row.1.model_id,
+                provider: row.1.provider,
+                timestamp_ms: row.1.timestamp_ms,
+                timestamp_rank: 3,
+                trajectory_timestamp_ms: trajectory_timestamp,
+                session_id: session_id.clone(),
+                fallback_identities: empty.clone(),
+            })
+        }
+    }
+    let current_model = ""
+    number = 0
+    for row in generation_rows {
+        number += 1
+        let resolved = antigravity_row_model(row.1.model, row.1.model_id)
+        if resolved.len() == 0 && row.1.has_usage && row.1.usage.model_id != 0 {
+            resolved = antigravity_model_from_id(row.1.usage.model_id)
+        }
+        if resolved.len() > 0 { current_model = resolved }
+        let fallback = antigravity_generation_identities(session_id, row.0, row.1.step_indices)
+        if row.1.has_usage {
+            antigravity_append_usage(mut events, mut stamps, row.1.usage, AntigravityEventContext {
+                path: path.clone(), table: "gen_metadata", number,
+                model: current_model.clone(),
+                model_id: row.1.model_id,
+                provider: 0,
+                timestamp_ms: row.1.timestamp_ms,
+                timestamp_rank: 3,
+                trajectory_timestamp_ms: trajectory_timestamp,
+                session_id: session_id.clone(),
+                fallback_identities: fallback.clone(),
+            })
+        }
+        let empty: Vec<str> = []
+        for usage in row.1.retry_usages {
+            antigravity_append_usage(mut events, mut stamps, usage, AntigravityEventContext {
+                path: path.clone(), table: "gen_metadata", number,
+                model: current_model.clone(),
+                model_id: row.1.model_id,
+                provider: 0,
+                timestamp_ms: row.1.timestamp_ms,
+                timestamp_rank: 3,
+                trajectory_timestamp_ms: trajectory_timestamp,
+                session_id: session_id.clone(),
+                fallback_identities: empty.clone(),
+            })
+        }
+    }
+    events
+}
+
+priv fn antigravity_note_vanished_or_empty(path: str) -> bool needs { std.sys.Fs, Diagnostics } {
+    let stat_result = try std.sys.Fs.stat(path)
+    match stat_result {
+        .Err(error) => {
+            if error.kind == .NotFound {
+                Diagnostics.note(.Antigravity, path, "antigravity: $path: removed after discovery, read as absent")
+                return true
+            }
+        }
+        .Ok(meta) => {
+            if meta.kind == .File && meta.len == 0 {
+                Diagnostics.note(.Antigravity, path, "antigravity: $path: empty, read as not yet written")
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn antigravity_parse_database(path: str) -> Option<Vec<AntigravityUsageEvent>> needs { std.sys.Fs, SQLite, Diagnostics } {
+    try {
+        let events = antigravity_parse_database_inner(path)?
+        .Some(events)
+    } catch {
+        DbError { code } => {
+            if !antigravity_note_vanished_or_empty(path) { database_failure(.Antigravity, path, code, false) }
+            .None
+        }
+        AntigravityBad { kind, detail } => {
+            if !antigravity_note_vanished_or_empty(path) {
+                Diagnostics.record(Skip { agent: .Antigravity, path: path.clone(), kind, detail })
+            }
+            .None
+        }
+    }
+}
+
+priv fn antigravity_path_identity(path: str) -> str needs { std.sys.Fs } {
+    let result = try std.sys.Fs.resolve(path)
+    let .Ok(resolved) = result else { return path.clone() }
+    resolved
+}
+
+priv fn antigravity_io_detail(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "No such file or directory (os error 2)"
+        .Denied => "Permission denied (os error 13)"
+        .Exists => "File exists (os error 17)"
+        .NotDir => "Not a directory (os error 20)"
+        .IsDir => "Is a directory (os error 21)"
+        .Invalid => "Invalid argument (os error 22)"
+        .Other { code } => "I/O error (os error $code)"
+        .NotEmpty => "Directory not empty (os error 66)"
+        .TimedOut => "Operation timed out"
+        .BrokenPipe => "Broken pipe (os error 32)"
+        .UnexpectedEof => "Unexpected end of file"
+        .WouldBlock => "Resource temporarily unavailable (os error 35)"
+    }
+}
+
+priv fn antigravity_is_dir(path: str) -> bool needs { std.sys.Fs, Diagnostics } {
+    let resolved = antigravity_path_identity(path)
+    let op = std.path.OsPath.from_str(resolved)
+    let result = try std.sys.Fs.stat_follow_os(op)
+    match result {
+        .Ok(value) => value.kind is .Dir,
+        .Err(error) => {
+            if !(error.kind == .NotFound || error.kind == .NotDir) {
+                Diagnostics.record(Skip { agent: .Antigravity, path: path.clone(), kind: .Unreadable,
+                    detail: "cannot read directory: ${antigravity_io_detail(error.kind)}" })
+            }
+            false
+        }
+    }
+}
+
+priv fn antigravity_list(dir: str, report: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, Diagnostics } {
+    let result = try std.sys.Fs.list(dir)
+    let entries = match result {
+        .Ok(value) => value,
+        .Err(error) => {
+            if error.kind != .NotFound {
+                Diagnostics.record(Skip { agent: .Antigravity, path: report.clone(), kind: .Unreadable, detail: "cannot read directory" })
+            }
+            return []
+        }
+    }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    entries
+}
+
+priv fn antigravity_conversation_dirs(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
+    let dirs: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for part in root.split(",") {
+        let trimmed = part.trim()
+        if trimmed.len() == 0 { continue }
+        if !antigravity_is_dir(trimmed) { continue }
+        let identity = antigravity_path_identity(trimmed)
+        if seen.insert(identity) { dirs.push(trimmed.clone()) }
+    }
+    dirs
+}
+
+priv fn antigravity_has_db_extension(path: str) -> bool {
+    let op = std.path.OsPath.from_str(path)
+    let extension = op.extension()
+    let .Some(ext) = extension else { return false }
+    std.bytes.eq(ext, "db")
+}
+
+priv fn antigravity_walk_ordinary(dir: str, identity: str, mut seen: Set<str>, mut files: Vec<str>, mut links: Vec<str>) needs { std.sys.Fs, Diagnostics } {
+    if !seen.insert(identity.clone()) { return }
+    for entry in antigravity_list(identity, dir) {
+        let path = local_join(dir, entry.name)
+        let child_identity = local_join(identity, entry.name)
+        if entry.kind is .Symlink {
+            links.push(path)
+        } else if entry.kind is .Dir {
+            antigravity_walk_ordinary(path, child_identity, mut seen, mut files, mut links)
+        } else if entry.kind is .File && antigravity_has_db_extension(path) {
+            if seen.insert(child_identity) { files.push(path) }
+        }
+    }
+}
+
+priv fn antigravity_visit_symlink(path: str, mut seen: Set<str>, mut files: Vec<str>, mut links: Vec<str>) needs { std.sys.Fs, Diagnostics } {
+    let stat_result = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    let value = match stat_result {
+        .Ok(stat) => stat,
+        .Err(_) => {
+            Diagnostics.record(Skip { agent: .Antigravity, path: path.clone(), kind: .Unreadable, detail: "cannot read file type" })
+            return
+        }
+    }
+    let kind = value.kind
+    if !(kind is .Dir || (kind is .File && antigravity_has_db_extension(path))) { return }
+    let identity = antigravity_path_identity(path)
+    if identity == path {
+        Diagnostics.record(Skip { agent: .Antigravity, path: path.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
+        return
+    }
+    if kind is .Dir {
+        antigravity_walk_ordinary(path, identity, mut seen, mut files, mut links)
+    } else if seen.insert(identity) {
+        files.push(path.clone())
+    }
+}
+
+priv fn antigravity_collect_db_files(dir: str, mut files: Vec<str>) needs { std.sys.Fs, Diagnostics } {
+    let seen: Set<str> = Set.new()
+    let links: Vec<str> = []
+    let root_identity = antigravity_path_identity(dir)
+    antigravity_walk_ordinary(dir, root_identity, mut seen, mut files, mut links)
+    let queue_index: u64 = 0
+    while queue_index < links.len() {
+        let path = links[queue_index].clone()
+        queue_index += 1
+        antigravity_visit_symlink(path, mut seen, mut files, mut links)
+    }
+}
+
+priv fn antigravity_conversation_db_paths(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for dir in antigravity_conversation_dirs(root) {
+        let files: Vec<str> = []
+        antigravity_collect_db_files(dir, mut files)
+        for path in files {
+            let identity = antigravity_path_identity(path)
+            if seen.insert(identity) { paths.push(path.clone()) }
+        }
+    }
+    paths.sort_by { a, b => std.text.cmp(a, b) }
+    paths
+}
+
+priv fn antigravity_quote(e: Usage) -> Option<Rate> needs { Prices } {
+    if !e.logged_model.is_empty() {
+        if Prices.exact(e.logged_model, e.provider) is .Some(rate) { return .Some(rate) }
+    }
+    let provider: u64 = match e.provider {
+        "google" => ANTIGRAVITY_API_GOOGLE_GEMINI
+        "vertex_ai" => ANTIGRAVITY_API_GOOGLE_VERTEX
+        _ => 0
+    }
+    let name = e.model
+    let effort = antigravity_flash_pricing_alias(name).is_some()
+    let base = e.pricing_model
+    let tiered = name.contains("-tiered-")
+    for candidate in antigravity_model_candidates(name, provider) {
+        let quote = if effort || tiered { Prices.exact(candidate, e.provider) }
+            else { Prices.for_provider(candidate, e.provider) }
+        if quote is .Some(rate) { return .Some(rate) }
+    }
+    if base.is_empty() { return .None }
+    for candidate in antigravity_model_candidates(base, provider) {
+        if Prices.for_provider(candidate, e.provider) is .Some(rate) {
+            return .Some(Rate { estimated: tiered || name.ends_with("-thinking"), ..rate })
+        }
+    }
+    .None
+}
+
+priv fn load_antigravity(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } fails { std.sys.IoError } {
+    let all_events: Vec<AntigravityUsageEvent> = []
+    for path in antigravity_conversation_db_paths(root) {
+        if antigravity_parse_database(path) is .Some(events) {
+            for event in move events { all_events.push(event) }
+        }
+    }
+    let events = antigravity_deduplicate_events(move all_events)
+    let sessions: Vec<Session> = []
+    let session_indexes: Map<str, u64> = Map.new()
+    let ordinal: u64 = 0
+    for event in events {
+        ordinal += 1
+        let index: u64 = 0
+        if session_indexes.lookup_str(event.session_id) is .Some(existing) {
+            index = existing
+        } else {
+            index = sessions.len()
+            session_indexes.insert(event.session_id.clone(), index)
+            sessions.push(Session {
+                id: event.session_id.clone(),
+                project: "Antigravity",
+                agent: .Antigravity,
+            })
+        }
+        let additional = std.u64.saturating_sub(event.total_output_tokens, event.output_tokens)
+        let tokens = Tokens {
+            input: event.input_tokens,
+            output: event.output_tokens,
+            read: event.cache_read_tokens,
+            write: event.cache_creation_tokens,
+            reasoning: event.reasoning_tokens,
+            additional,
+        }
+        sessions[index].entries.push(Usage {
+            ordinal,
+            when_ms: event.timestamp_ms,
+            model: event.model.clone(),
+            tokens,
+            provider: antigravity_provider_name(event.provider),
+            pricing_model: antigravity_pricing_model(event.model),
+            logged_model: event.logged_model.clone(),
+        })
+    }
+    sessions
+}

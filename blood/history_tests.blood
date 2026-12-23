@@ -2,14 +2,16 @@ namespace ccusage
 
 test "isolated filesystem and environment exercise the CLI load and report path" {
     let env = std.sys.EnvMap.from([("CLAUDE_CONFIG_DIR", "/fixture"), ("CODEX_HOME", "/codex")])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline } {
         std.sys.Fs.make_dir_all("/fixture/projects/sample")?
         std.sys.Fs.make_dir_all("/codex/sessions")?
         let row = r#"{"timestamp":"2026-06-02T00:00:01Z","requestId":"r","message":{"id":"m","model":"claude-haiku-4-5","usage":{"input_tokens":7,"output_tokens":3}}}"#
         std.sys.write_text("/fixture/projects/sample/s.jsonl", "$row\n{bad json\n$row")?
         std.sys.write_text("/codex/sessions/rollout-test.jsonl", r#"{"timestamp":"2026-06-02T12:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":60,"cached_input_tokens":15,"output_tokens":12}}}}"#)?
         let opt = Options {}
-        let sessions = load_sessions(file_roots(opt.agent))?
+        let cmd = Invocation { opt }
+        let sessions = load_projects(Input { agent: .Claude, paths: source_roots(.Claude, cmd)?, cmd: cmd.clone() })?
+        sessions.append_move(load_rollouts(source_roots(.Codex, cmd)?, cmd)?)
         let groups = aggregate(sessions, opt)
         let json = json_report(mut groups, opt)
         let totals = std.json.Cursor.new(json.view_of()).field("totals")?

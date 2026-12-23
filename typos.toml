@@ -1,5 +1,5 @@
 [default]
-locale = 'en-us'
+locale = 'en'
 extend-ignore-re = [
 	"(?s)(#|//)\\s*spellchecker:off.*?\\n\\s*(#|//)\\s*spellchecker:on",
 	"(?s)<!--\\s*spellchecker:off.*?\\n\\s*spellchecker:on\\s*-->",
@@ -19,3 +19,9 @@ extend-exclude = [".git", "node_modules", "pnpm-lock.yaml", "pnpm-workspace.yaml
 [type.gitleaks]
 extend-glob = [".gitleaks.toml"]
 extend-ignore-re = ["(?m)^[ \t]*'''[A-Za-z_]+=[A-Za-z0-9_-]+''',[ \t]*$"]
+
+[type.zone]
+extend-glob = ["zone.blood"]
+
+[type.zone.extend-words]
+IST = "IST"

@@ -79,22 +79,22 @@
           {:vars {"CLAUDE_CONFIG_DIR" "/tmp/a" "CODEX_HOME" "/tmp/codex data"}}
           (benchmark/command-argv "/tmp/ccusage" "claude daily"))))
   (testing "fixture runs start from an empty environment"
-    (is (= "env -i CLAUDE_CONFIG_DIR=/f/c CODEX_HOME=/f/x HOME=/e COLUMNS=200 LOG_LEVEL=0 NO_COLOR=1 TZ=UTC /b daily --offline --json"
+    (is (= "env -i CCUSAGE_TELEMETRY_DISABLED=1 CLAUDE_CONFIG_DIR=/f/c CODEX_HOME=/f/x COLUMNS=200 HOME=/e LOG_LEVEL=0 NO_COLOR=1 TZ=UTC /b daily --offline --json"
            (data/benchmark-command-text (system/fixture-env "/f/c" "/f/x" nil "/e") (benchmark/command-argv "/b" "daily")))))
   (testing "a Grok fixture is pointed at through GROK_HOME"
-    (is (= "env -i CLAUDE_CONFIG_DIR=/f/c CODEX_HOME=/f/x GROK_HOME=/f/g HOME=/e COLUMNS=200 LOG_LEVEL=0 NO_COLOR=1 TZ=UTC /b daily --offline --json"
+    (is (= "env -i CCUSAGE_TELEMETRY_DISABLED=1 CLAUDE_CONFIG_DIR=/f/c CODEX_HOME=/f/x COLUMNS=200 GROK_HOME=/f/g HOME=/e LOG_LEVEL=0 NO_COLOR=1 TZ=UTC /b daily --offline --json"
            (data/benchmark-command-text (system/fixture-env "/f/c" "/f/x" "/f/g" "/e") (benchmark/command-argv "/b" "daily")))))
   (testing "a Claude-only shape fixture leaves CODEX_HOME unset"
     (is (not (.contains (data/benchmark-command-text (system/fixture-env "/f/c" nil nil "/e") (benchmark/command-argv "/b" "daily"))
                         "CODEX_HOME"))))
   (testing "a shape fixture is pointed at through its own agent's variable"
     (let [shape (first (filter #(= :opencode (:fixture %)) data/shape-fixtures))]
-      (is (= "env -i OPENCODE_DATA_DIR=/f/o HOME=/e COLUMNS=200 LOG_LEVEL=0 NO_COLOR=1 TZ=UTC /b opencode daily --offline --json"
+      (is (= "env -i CCUSAGE_TELEMETRY_DISABLED=1 COLUMNS=200 HOME=/e LOG_LEVEL=0 NO_COLOR=1 OPENCODE_DATA_DIR=/f/o TZ=UTC /b opencode daily --offline --json"
              (data/benchmark-command-text (system/shape-env shape "/f/o" "/e") (benchmark/command-argv "/b" "opencode daily"))))
       (is (some #{{:fixture :opencode :command "opencode daily"}} data/shape-commands))
       (is (some #{{:fixture :opencode :command "opencode daily --single-thread"}} data/shape-commands))))
   (testing "a shape fixture without its own variable is a Claude fixture"
-    (is (= "env -i CLAUDE_CONFIG_DIR=/f/c HOME=/e COLUMNS=200 LOG_LEVEL=0 NO_COLOR=1 TZ=UTC /b daily --offline --json"
+    (is (= "env -i CCUSAGE_TELEMETRY_DISABLED=1 CLAUDE_CONFIG_DIR=/f/c COLUMNS=200 HOME=/e LOG_LEVEL=0 NO_COLOR=1 TZ=UTC /b daily --offline --json"
            (data/benchmark-command-text (system/shape-env {:fixture :small} "/f/c" "/e") (benchmark/command-argv "/b" "daily"))))))
 
 (deftest statistics
@@ -489,6 +489,136 @@
         (is (.contains output
                        "⚠️ **Warning:** in local logs, `old` skip archived sessions (`archived_sessions/`); `old` skip zstd-compressed rollouts (`.jsonl.zst`), so Codex and unified rows across those changes compare different input."))
         (is (not (.contains output "the custom Codex fixture contains input some refs skip"))))
+      (finally (fs/delete-tree dir)))))
+
+(defn- quietly [f]
+  (let [out (java.io.StringWriter.)]
+    (binding [*out* out *err* (java.io.StringWriter.)]
+      (f))))
+
+(deftest rust-and-blood-revision-selection
+  (let [dir (fs/create-temp-dir {:prefix "ccusage-revisions."})
+        repo (system/path dir "repo")
+        cache (system/path dir "cache")
+        store (system/path dir "store")
+        existing (system/path dir "existing" "ccusage")
+        rust-sha (apply str (repeat 40 "1"))
+        blood-sha (apply str (repeat 40 "2"))
+        calls (atom [])
+        worktree (atom nil)
+        run-process
+        (fn [argv _]
+          (swap! calls conj argv)
+          (cond
+            (= "git" (first argv))
+            (let [sub (second argv)]
+              (cond
+                (= "rev-parse" sub)
+                (case (last argv)
+                  "v20.1.4^{commit}" {:exit 0 :out (str rust-sha "\n") :err ""}
+                  "blood-main^{commit}" {:exit 0 :out (str blood-sha "\n") :err ""}
+                  {:exit 1 :out "" :err ""})
+                (= "worktree" sub)
+                (case (nth argv 2)
+                  "add" (let [path (nth argv 5) commit (last argv)]
+                          (fs/create-dirs path)
+                          (reset! worktree path)
+                          (spit (system/path path "flavor") (if (= rust-sha commit) "rust" "blood"))
+                          {:exit 0 :out "" :err ""})
+                  "remove" (do (fs/delete-tree (last argv))
+                                {:exit 0 :out "" :err ""}))
+                (= "-C" sub)
+                (let [path (nth argv 2) commit (last argv)]
+                  (spit (system/path path "flavor") (if (= rust-sha commit) "rust" "blood"))
+                  {:exit 0 :out "" :err ""})
+                :else (data/fail! (str "unexpected git command " (pr-str argv)) {:kind :test})))
+            (= "nix" (first argv))
+            (let [checkout (clojure.string/replace (last argv) #"#ccusage$" "")
+                  flavor (clojure.string/trim (slurp (system/path checkout "flavor")))
+                  out (system/path store flavor)
+                  bin (system/path out "bin" "ccusage")]
+              (fs/create-dirs (fs/parent bin))
+              (spit bin (str "built " flavor "\n"))
+              {:exit 0 :out (str out "\n") :err ""})
+            :else (data/fail! (str "unexpected command " (pr-str argv)) {:kind :test})))]
+    (with-redefs [system/run-process run-process]
+      (try
+        (fs/create-dirs (fs/parent existing))
+        (spit existing "existing binary")
+        (testing "old Rust and current Blood refs build through their own flake package"
+          (let [variants (quietly #(history/resolve-variants repo cache ["v20.1.4" "blood-main"]))
+                bins (mapv :bin variants)
+                nix-calls (filter #(= "nix" (first %)) @calls)]
+            (is (= ["v20.1.4" "blood-main"] (mapv :label variants)))
+            (is (= [rust-sha blood-sha] (mapv :commit variants)))
+            (is (= [(system/path cache "bin" rust-sha "ccusage")
+                    (system/path cache "bin" blood-sha "ccusage")]
+                   bins))
+            (is (= ["built rust\n" "built blood\n"] (mapv slurp bins)))
+            (is (= 2 (count nix-calls)))
+            (is (every? #(= ["nix" "build" "--no-link" "--print-out-paths" (str @worktree "#ccusage")] %) nix-calls))
+            (is (some #(= ["git" "worktree" "add" "--detach" "--quiet" @worktree rust-sha] %) @calls))
+            (is (some #(= ["git" "-C" @worktree "checkout" "--detach" "--quiet" blood-sha] %) @calls))
+            (is (= [rust-sha blood-sha] (mapv history/build-key [rust-sha blood-sha])))
+            (is (some #(= ["git" "worktree" "remove" "--force" @worktree] %) @calls))))
+        (testing "cached Rust and Blood binaries are reused without building again"
+          (reset! calls [])
+          (let [variants (quietly #(history/resolve-variants repo cache ["v20.1.4" "blood-main"]))]
+            (is (= ["built rust\n" "built blood\n"] (mapv (comp slurp :bin) variants)))
+            (is (not-any? #(= "nix" (first %)) @calls))
+            (is (not-any? #(and (= "git" (first %)) (= "worktree" (second %))) @calls))))
+        (testing "an existing binary path is used as supplied beside a cached Blood revision"
+          (reset! calls [])
+          (let [variants (quietly #(history/resolve-variants repo cache [existing "blood-main"]))]
+            (is (= [(system/expand existing) (system/path cache "bin" blood-sha "ccusage")]
+                   (mapv :bin variants)))
+            (is (= [nil blood-sha] (mapv :commit variants)))
+            (is (not-any? #(= "nix" (first %)) @calls))
+            (is (not-any? #(and (= "git" (first %)) (= "worktree" (second %))) @calls))))
+        (finally (fs/delete-tree dir))))))
+
+(deftest missing-nix-binary-is-a-build-failure
+  (let [dir (fs/create-temp-dir {:prefix "ccusage-revisions-missing."})
+        repo (system/path dir "repo")
+        cache (system/path dir "cache")
+        sha (apply str (repeat 40 "3"))]
+    (try
+      (with-redefs [system/run-process
+                    (fn [argv _]
+                      (cond
+                        (= "git" (first argv))
+                        (if (= "rev-parse" (second argv))
+                          {:exit 0 :out (str sha "\n") :err ""}
+                          (do (when (= "add" (nth argv 2)) (fs/create-dirs (nth argv 5)))
+                              {:exit 0 :out "" :err ""}))
+                        (= "nix" (first argv))
+                        {:exit 0 :out (str (system/path dir "empty-out") "\n") :err ""}
+                        :else (data/fail! (str "unexpected command " (pr-str argv)) {:kind :test})))]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"produced no bin/ccusage"
+                              (quietly #(history/resolve-variants repo cache ["v20.1.4"]))))
+        (is (not (fs/exists? (system/path cache "bin" sha "ccusage")))))
+      (finally (fs/delete-tree dir)))))
+
+(deftest nix-build-failure-propagates
+  (let [dir (fs/create-temp-dir {:prefix "ccusage-revisions-failed."})
+        repo (system/path dir "repo")
+        cache (system/path dir "cache")
+        sha (apply str (repeat 40 "4"))]
+    (try
+      (with-redefs [system/run-process
+                    (fn [argv _]
+                      (cond
+                        (= "git" (first argv))
+                        (if (= "rev-parse" (second argv))
+                          {:exit 0 :out (str sha "\n") :err ""}
+                          (do (when (= "add" (nth argv 2)) (fs/create-dirs (nth argv 5)))
+                              {:exit 0 :out "" :err ""}))
+                        (= "nix" (first argv))
+                        {:exit 1 :out "" :err "error: unavailable"}
+                        :else (data/fail! (str "unexpected command " (pr-str argv)) {:kind :test})))]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"nix build .*#ccusage failed"
+                              (quietly #(history/resolve-variants repo cache ["v20.1.4"]))))
+        (is (not (fs/exists? (system/path cache "bin" sha "ccusage")))))
       (finally (fs/delete-tree dir)))))
 
 (let [{:keys [fail error]} (apply run-tests ['compare-pr-performance-test])]

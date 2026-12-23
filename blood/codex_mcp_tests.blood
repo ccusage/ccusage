@@ -1,0 +1,261 @@
+namespace ccusage
+
+priv const CODEX_MCP_TEST_NOW: i64 = 1767355200000
+
+priv fn codex_mcp_test_write_lines(path: str, lines: [str]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts: Vec<str> = []
+    for line in lines { parts.push(line.clone()) }
+    let joined = std.text.join(parts, "\n")
+    std.sys.write_text(path, "${joined}\n")?
+}
+
+priv fn codex_mcp_test_lines(lines: [str]) -> str {
+    let parts: Vec<str> = []
+    for line in lines { parts.push(line.clone()) }
+    let joined = std.text.join(parts, "\n")
+    "${joined}\n"
+}
+
+priv fn codex_mcp_test_seed() -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/codex/sessions")?
+    let main_meta = r#"{"timestamp":"2026-01-02T10:00:00.000Z","type":"session_meta","payload":{"id":"11111111-1111-4111-8111-111111111111"}}"#
+    let other_meta = r#"{"timestamp":"2026-01-02T10:00:00.000Z","type":"session_meta","payload":{"id":"22222222-2222-4222-8222-222222222222"}}"#
+    let usage_one = r#"{"timestamp":"2026-01-02T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":100,"output_tokens":50}}}}"#
+    let usage_two = r#"{"timestamp":"2026-01-02T11:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":100,"output_tokens":50}}}}"#
+    let other_usage = r#"{"timestamp":"2026-01-02T10:30:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":40,"output_tokens":20}}}}"#
+    codex_mcp_test_write_lines(
+        "/codex/sessions/rollout-2026-01-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl",
+        [main_meta, usage_one, usage_two],
+    )?
+    codex_mcp_test_write_lines(
+        "/codex/sessions/rollout-2026-01-02T10-00-00-22222222-2222-4222-8222-222222222222.jsonl",
+        [other_meta, other_usage],
+    )?
+    std.sys.write_text("/codex/sessions/bad.jsonl.zst", "corrupt rollout")?
+}
+
+priv fn codex_mcp_test_env_quiet() -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([
+        ("CODEX_HOME", "/codex"),
+        ("HOME", "/home"),
+        ("LOG_LEVEL", "0"),
+    ])?
+}
+
+priv fn codex_mcp_test_env_warn() -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([
+        ("CODEX_HOME", "/codex"),
+        ("HOME", "/home"),
+    ])?
+}
+
+priv fn codex_mcp_test_cmd(no_cost: bool) -> Invocation {
+    Invocation {
+        action: .CodexStatusline,
+        mcp: true,
+        opt: Options { agent: .Codex, now: CODEX_MCP_TEST_NOW, no_cost },
+        timezone: "UTC",
+    }
+}
+
+priv fn codex_mcp_test_resource_text(line: str) -> str fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(line)
+    let text = cursor.field("result")?.field("contents")?.index(0)?.field("text")?.as_str()?
+    std.json.Cursor.new(text).as_str()?
+}
+
+priv fn codex_mcp_test_read_request(id: u64, thread: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"resources/read\",\"params\":{\"uri\":\"ui://ccusage/codex-statusline\",\"_meta\":{\"com.openai/codex-statusline-state\":{\"thread\":{\"id\":\"${thread}\"}}}}}"
+}
+
+test "MCP advertises native statusline tools and resources over stdio" {
+    let env = codex_mcp_test_env_quiet()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_mcp_test_seed()?
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"ui://ccusage/codex-statusline"}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ccusage_codex_statusline"}}"#,
+        ]))
+        let cmd = codex_mcp_test_cmd(false)
+        assert codex_statusline(cmd) == 0
+        let expected = codex_mcp_test_lines([
+            r#"{"id":1,"jsonrpc":"2.0","result":{"tools":[{"_meta":{"openai/ui":{"entrypoints":[{"resourceUri":"ui://ccusage/codex-statusline","type":"statusline"}]},"ui":{"visibility":["app"]}},"annotations":{"destructiveHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Summarize local Codex token usage and estimated cost.","inputSchema":{"additionalProperties":false,"properties":{},"type":"object"},"name":"ccusage_codex_statusline","title":"ccusage Codex usage"}]}}"#,
+            r#"{"id":2,"jsonrpc":"2.0","result":{"resources":[{"mimeType":"application/json","name":"Codex usage statusline","uri":"ui://ccusage/codex-statusline"}]}}"#,
+            r#"{"id":3,"jsonrpc":"2.0","result":{"contents":[{"mimeType":"application/json","text":"null","uri":"ui://ccusage/codex-statusline"}]}}"#,
+            r#"{"id":4,"jsonrpc":"2.0","result":{"content":[{"text":"Select ccusage Codex usage in Codex's /statusline picker.","type":"text"}]}}"#,
+        ])
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "") == expected
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == ""
+    }
+}
+
+test "MCP protocol errors preserve serving valid requests" {
+    let env = codex_mcp_test_env_quiet()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_mcp_test_seed()?
+        let bad_thread = r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"ui://ccusage/codex-statusline","_meta":{"com.openai/codex-statusline-state":{"thread":{"id":"not-a-thread-uuid"}}}}}"#
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([
+            r#"{broken-json}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"unknown"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"file:///private"}}"#,
+            bad_thread,
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#,
+            r#"{"jsonrpc":"2.0","id":"still-running","method":"ping"}"#,
+        ]))
+        let cmd = codex_mcp_test_cmd(false)
+        assert codex_statusline(cmd) == 0
+        let expected = codex_mcp_test_lines([
+            r#"{"error":{"code":-32700,"message":"Parse error"},"id":null,"jsonrpc":"2.0"}"#,
+            r#"{"error":{"code":-32601,"message":"Method not found"},"id":1,"jsonrpc":"2.0"}"#,
+            r#"{"error":{"code":-32602,"message":"Unknown resource URI"},"id":2,"jsonrpc":"2.0"}"#,
+            r#"{"error":{"code":-32602,"message":"Invalid Codex thread ID"},"id":3,"jsonrpc":"2.0"}"#,
+            r#"{"id":"still-running","jsonrpc":"2.0","result":{}}"#,
+        ])
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "") == expected
+    }
+}
+
+test "MCP initialize and unknown tool responses" {
+    let env = codex_mcp_test_env_quiet()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_mcp_test_seed()?
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":"bad-tool","method":"tools/call","params":{"name":"unknown"}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"resources/templates/list"}"#,
+        ]))
+        let cmd = codex_mcp_test_cmd(false)
+        assert codex_statusline(cmd) == 0
+        let expected = codex_mcp_test_lines([
+            r#"{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"resources":{},"tools":{}},"protocolVersion":"2025-06-18","serverInfo":{"name":"ccusage-codex-statusline","version":"0.0.0"}}}"#,
+            r#"{"error":{"code":-32602,"message":"Unknown tool name"},"id":"bad-tool","jsonrpc":"2.0"}"#,
+            r#"{"id":2,"jsonrpc":"2.0","result":{"resourceTemplates":[]}}"#,
+        ])
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "") == expected
+    }
+}
+
+test "MCP native resource returns session and global today usage" {
+    let env = codex_mcp_test_env_quiet()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_mcp_test_seed()?
+        let request = codex_mcp_test_read_request(1, "11111111-1111-4111-8111-111111111111")
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([request]))
+        let cmd = codex_mcp_test_cmd(true)
+        assert codex_statusline(cmd) == 0
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert codex_mcp_test_resource_text(out.split("\n")[0])? == "Codex | Session: 300 tokens | Today: 360 tokens"
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == ""
+    }
+}
+
+test "MCP native resource sanitizes model labels" {
+    let env = codex_mcp_test_env_quiet()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_mcp_test_seed()?
+        let request = r#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://ccusage/codex-statusline","_meta":{"com.openai/codex-statusline-state":{"thread":{"id":"11111111-1111-4111-8111-111111111111","model":{"display_name":"GPT-5\ninjected","reasoning_level":"high"}}}}}}"#
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([request]))
+        let cmd = codex_mcp_test_cmd(true)
+        assert codex_statusline(cmd) == 0
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        let text = codex_mcp_test_resource_text(out.split("\n")[0])?
+        assert text == r#"🤖 GPT-5\ninjected (high) | Session: 300 tokens | Today: 360 tokens"#
+    }
+}
+
+test "MCP native resource formats costs" {
+    let env = codex_mcp_test_env_quiet()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        std.sys.Fs.make_dir_all("/codex/sessions")?
+        let meta = r#"{"timestamp":"2026-01-02T10:00:00.000Z","type":"session_meta","payload":{"id":"11111111-1111-4111-8111-111111111111"}}"#
+        let big_one = r#"{"timestamp":"2026-01-02T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":400000,"output_tokens":20000}}}}"#
+        let big_two = r#"{"timestamp":"2026-01-02T11:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":200000,"output_tokens":10000}}}}"#
+        let other_meta = r#"{"timestamp":"2026-01-02T10:00:00.000Z","type":"session_meta","payload":{"id":"22222222-2222-4222-8222-222222222222"}}"#
+        let other_usage = r#"{"timestamp":"2026-01-02T10:30:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":400000,"output_tokens":20000}}}}"#
+        codex_mcp_test_write_lines(
+            "/codex/sessions/rollout-2026-01-02T10-00-00-11111111-1111-4111-8111-111111111111.jsonl",
+            [meta, big_one, big_two],
+        )?
+        codex_mcp_test_write_lines(
+            "/codex/sessions/rollout-2026-01-02T10-00-00-22222222-2222-4222-8222-222222222222.jsonl",
+            [other_meta, other_usage],
+        )?
+        let request = codex_mcp_test_read_request(1, "11111111-1111-4111-8111-111111111111")
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([request]))
+        let cmd = codex_mcp_test_cmd(false)
+        assert codex_statusline(cmd) == 0
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        let text = codex_mcp_test_resource_text(out.split("\n")[0])?
+        assert text == r#"Codex | Est. $1.05 session / $1.75 today | 630,000 tokens"#
+    }
+}
+
+test "MCP native resource handles empty usage" {
+    let env = codex_mcp_test_env_quiet()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        std.sys.Fs.make_dir_all("/codex/sessions")?
+        let request = codex_mcp_test_read_request(1, "11111111-1111-4111-8111-111111111111")
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([request]))
+        let cmd = codex_mcp_test_cmd(false)
+        assert codex_statusline(cmd) == 0
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert codex_mcp_test_resource_text(out.split("\n")[0])? == "Codex | Est. $0.00 session / $0.00 today | 0 tokens"
+        std.sys.Stdio.Capture.clear_stdout()
+        let request2 = codex_mcp_test_read_request(2, "11111111-1111-4111-8111-111111111111")
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([request2]))
+        let cmd2 = codex_mcp_test_cmd(true)
+        assert codex_statusline(cmd2) == 0
+        let out2 = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert codex_mcp_test_resource_text(out2.split("\n")[0])? == "Codex | Session: 0 tokens | Today: 0 tokens"
+    }
+}
+
+test "MCP native warnings emit once until they change" {
+    let env = codex_mcp_test_env_warn()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_mcp_test_seed()?
+        let cmd = codex_mcp_test_cmd(true)
+        let read_request = codex_mcp_test_read_request(1, "11111111-1111-4111-8111-111111111111")
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([read_request.clone(), read_request.clone()]))
+        assert codex_statusline(cmd) == 0
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == "WARN  codex: skipped 1 input (read interrupted)\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let state = CodexMcpState {}
+        let first = codex_mcp_dispatch(read_request, cmd, mut state)
+        assert first is .Some(first_reply) && first_reply.contains("Codex | Session: 300 tokens | Today: 360 tokens")
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == "WARN  codex: skipped 1 input (read interrupted)\n"
+        std.sys.Stdio.Capture.clear_stderr()
+        let _ = codex_mcp_dispatch(read_request, cmd, mut state)
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == ""
+        std.sys.Fs.remove("/codex/sessions/bad.jsonl.zst")?
+        let _ = codex_mcp_dispatch(read_request, cmd, mut state)
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == ""
+        std.sys.write_text("/codex/sessions/bad.jsonl.zst", "corrupt rollout")?
+        let _ = codex_mcp_dispatch(read_request, cmd, mut state)
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == "WARN  codex: skipped 1 input (read interrupted)\n"
+    }
+}
+
+test "MCP native resource refreshes after a new rollout appears" {
+    let env = codex_mcp_test_env_quiet()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_mcp_test_seed()?
+        let cmd = codex_mcp_test_cmd(true)
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([codex_mcp_test_read_request(1, "11111111-1111-4111-8111-111111111111")]))
+        assert codex_statusline(cmd) == 0
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "").contains("Codex | Session: 300 tokens | Today: 360 tokens")
+        std.sys.Stdio.Capture.clear_stdout()
+        let meta = r#"{"timestamp":"2026-01-02T12:00:00.000Z","type":"session_meta","payload":{"id":"11111111-1111-4111-8111-111111111111"}}"#
+        let usage = r#"{"timestamp":"2026-01-02T12:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":50,"output_tokens":25}}}}"#
+        codex_mcp_test_write_lines(
+            "/codex/sessions/rollout-2026-01-02T12-00-00-11111111-1111-4111-8111-111111111111_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl",
+            [meta, usage],
+        )?
+        std.sys.Stdio.Capture.feed_text(codex_mcp_test_lines([codex_mcp_test_read_request(2, "11111111-1111-4111-8111-111111111111")]))
+        assert codex_statusline(cmd) == 0
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "").contains("Codex | Session: 375 tokens | Today: 435 tokens")
+    }
+}

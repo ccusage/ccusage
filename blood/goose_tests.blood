@@ -1,0 +1,336 @@
+namespace ccusage
+
+priv extern service GooseTestSqlite {
+    fn open(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn close(db: u64) -> i32 = "sqlite3_close"
+    fn prepare(db: u64, sql: std.ffi.CStr, size: i32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn finish(stmt: u64) -> i32 = "sqlite3_finalize"
+}
+
+priv fn goose_test_exec(path: str, sql: str) needs { GooseTestSqlite } fails { DbError } {
+    provide { std.mem.Arena } {
+        let .Ok(name) = try std.ffi.CStr.from_str(path) else { fail DbError { code: 14 } }
+        let .Ok(query) = try std.ffi.CStr.from_str(sql) else { fail DbError { code: 20 } }
+        let db: u64 = 0
+        let rc = GooseTestSqlite.open(name, mut db, 6, 0)
+        if rc != 0 { fail DbError { code: rc } }
+        let stmt: u64 = 0
+        let prc = GooseTestSqlite.prepare(db, query, -1, mut stmt, 0)
+        if prc != 0 { let _ = GooseTestSqlite.close(db); fail DbError { code: prc } }
+        let src = GooseTestSqlite.step(stmt)
+        let _ = GooseTestSqlite.finish(stmt)
+        let _ = GooseTestSqlite.close(db)
+        if src != 101 && src != 100 { fail DbError { code: src } }
+    }
+}
+
+priv const GOOSE_TEST_SCHEMA: str = "CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, working_dir TEXT, model_config_json TEXT, provider_name TEXT, created_at TIMESTAMP, total_tokens INTEGER, input_tokens INTEGER, output_tokens INTEGER, accumulated_total_tokens INTEGER, accumulated_input_tokens INTEGER, accumulated_output_tokens INTEGER)"
+
+test "Goose parses model config strictly and trims the model name" {
+    assert goose_model_config(r#"{"model_name":"claude-sonnet-4-20250514","context_limit":200000}"#) == .Some("claude-sonnet-4-20250514")
+    assert goose_model_config(r#"{"model_name":"  gpt-5.2  "}"#) == .Some("gpt-5.2")
+    assert goose_model_config(r#"{"model_name":"   "}"#) == .None
+    assert goose_model_config(r#"{"context_limit":200000}"#) == .None
+    assert goose_model_config(r#"{"model_name":""}"#) == .None
+    assert goose_model_config(r#"{"model_name":42}"#) == .None
+    assert goose_model_config(r#"{"model_name":"a""#) == .None
+    assert goose_model_config(r#"{"model_name":"a","model_name":"b"}"#) == .None
+    assert goose_model_config(r#"{"model_name":"a"} trailing"#) == .None
+    assert goose_model_config("[]") == .None
+    assert goose_model_config("") == .None
+}
+
+test "Goose normalises providers like its Rust adapter" {
+    assert goose_normalise_provider("", "claude-sonnet-4-20250514") == "anthropic"
+    assert goose_normalise_provider("  ", "gpt-5.2") == "openai"
+    assert goose_normalise_provider("", "o3") == "openai"
+    assert goose_normalise_provider("", "gemini-2.5-pro") == "google"
+    assert goose_normalise_provider("", "qwen/qwen3-coder") == "openrouter"
+    assert goose_normalise_provider("", "goose-mystery-1") == "goose"
+    assert goose_normalise_provider("open-ai", "gpt-5.2") == "open_ai"
+    assert goose_normalise_provider("Weird-Provider", "gpt-5") == "Weird_Provider"
+    assert goose_normalise_provider("azure-openai", "claude-sonnet-4-20250514") == "azure_openai"
+    assert goose_normalise_provider("Vertex-AI", "gemini-4-argon") == "vertex_ai"
+}
+
+test "Goose timestamps cover epoch units, dates, space forms and offsets" {
+    let cases: Vec<(str, i64)> = [
+        ("1767312000", 1767312000000),
+        ("10000000000", 10000000000),
+        ("1000000000000", 1000000000000)
+    ]
+    for (raw, millis) in cases {
+        assert goose_parse_timestamp(raw) == .Some(millis)
+    }
+    assert goose_parse_timestamp("2026-05-01 01:02:03") == .Some(1777597323000)
+    assert goose_parse_timestamp("2025-12-30T10:00:00.000Z") == .Some(1767088800000)
+    assert goose_parse_timestamp("2026-01-01T13:00:00+09:00") == .Some(1767240000000)
+    assert goose_parse_timestamp("2026-01-02") == .Some(1767312000000)
+    assert goose_parse_timestamp("") == .None
+    assert goose_parse_timestamp("0") == .None
+    assert goose_parse_timestamp("yesterday") == .None
+    assert goose_parse_timestamp("2025/12/31 12:00:00") == .None
+    assert goose_parse_timestamp("1767312000.5") == .None
+}
+
+test "Goose token counters truncate, reject negatives and keep invalid values absent" {
+    assert goose_count("180") == 180
+    assert goose_count("120.9") == 120
+    assert goose_count("-9999") == 0
+    assert goose_count("free") == 0
+    assert goose_count("") == 0
+    assert goose_count("1e20") == 0
+}
+
+test "Goose resolves session directories, preserves commas and deduplicates aliases" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("goose-paths")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let comma_dir = std.path.join(root, "first,second")
+        let first = std.path.join(root, "first")
+        let second = std.path.join(root, "second")
+        std.sys.Fs.make_dir_all(comma_dir)?
+        std.sys.Fs.make_dir_all(first)?
+        std.sys.Fs.make_dir_all(second)?
+        let comma_db = std.path.join(comma_dir, "sessions.db")
+        let first_db = std.path.join(first, "sessions.db")
+        let second_db = std.path.join(second, "sessions.db")
+        std.sys.write_text(comma_db, "")?
+        std.sys.write_text(first_db, "")?
+        std.sys.write_text(second_db, "")?
+        let comma_paths = goose_db_paths("  ${comma_dir}  ")?
+        assert comma_paths.len() == 1 && comma_paths[0] == comma_db
+        let joined = "${first}, ${second}, ${first}/., "
+        let paths = goose_db_paths(joined)?
+        assert paths.len() == 2
+        assert paths[0] == first_db && paths[1] == second_db
+        assert goose_db_paths(root)?.is_empty()
+        assert goose_db_paths("")?.is_empty()
+    }
+}
+test "Goose loads sessions, prefers accumulated counters and ignores invalid rows" {
+    provide { std.sys.Host, SQLite, GooseTestSqlite, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("goose-load")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let store = std.path.join(root, "data")
+        let sessions_dir = std.path.join(store, "sessions")
+        std.sys.Fs.make_dir_all(sessions_dir)?
+        let db = std.path.join(sessions_dir, "sessions.db")
+        goose_test_exec(db, GOOSE_TEST_SCHEMA)?
+        goose_test_exec(db, "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, tokens INTEGER)")?
+        goose_test_exec(db, "INSERT INTO messages (session_id, tokens) VALUES ('s-before', 9999)")?
+        let statements: Vec<str> = [
+            r#"INSERT INTO sessions VALUES ('s-stale', 'fixture', '/work/project', '{"model_name":"claude-sonnet-4-20250514","context_limit":200000}', 'anthropic', '2025-12-27 22:00:00', NULL, NULL, NULL, 180, 100, 50)"#,
+            r#"INSERT INTO sessions VALUES ('s-before', 'fixture', '/work/project', '{"model_name":"gpt-5","context_limit":200000}', 'openai', '2025-12-30T10:00:00.000Z', NULL, NULL, NULL, NULL, 1000, 200)"#,
+            r#"INSERT INTO sessions VALUES ('s-tokyo', 'fixture', '/work/project', '{"model_name":"claude-opus-4-20250514","context_limit":200000}', NULL, 1767195000, 2500, 2000, 300, NULL, NULL, NULL)"#,
+            r#"INSERT INTO sessions VALUES ('s-replayed', 'fixture', '/work/project', '{"model_name":"claude-haiku-4-5-20251001","context_limit":200000}', 'anthropic', '2025-12-31T23:50:00', NULL, NULL, NULL, 1300, 900, 400)"#,
+            r#"INSERT INTO sessions VALUES ('s-replayed-fork', 'fixture', '/work/project', '{"model_name":"claude-haiku-4-5-20251001","context_limit":200000}', 'anthropic', 1767226200000, 1350, 900, 8888, 0, -1, 400)"#,
+            r#"INSERT INTO sessions VALUES ('s-mystery', 'fixture', '/work/project', '{"model_name":"goose-mystery-1","context_limit":200000}', NULL, '2026-01-01 12:00:00', NULL, NULL, NULL, 370, 300, 70)"#,
+            r#"INSERT INTO sessions VALUES ('s-prefixed', 'fixture', '/work/project', '{"model_name":"qwen/qwen3-coder","context_limit":200000}', NULL, '2026-01-01T13:00:00+09:00', NULL, NULL, NULL, 600, 500, 100)"#,
+            r#"INSERT INTO sessions VALUES ('s-total-only', 'fixture', '/work/project', '{"model_name":"gpt-5","context_limit":200000}', '  ', '2026-01-02', NULL, NULL, NULL, 345, NULL, NULL)"#,
+            r#"INSERT INTO sessions VALUES ('s-total-short', 'fixture', '/work/project', '{"model_name":"claude-sonnet-4-20250514","context_limit":200000}', 'azure-openai', '2026-01-02 10:00:00', NULL, NULL, NULL, 500, 800, 300)"#,
+            r#"INSERT INTO sessions VALUES ('x-config-null', 'fixture', '/work/project', NULL, 'anthropic', '2025-12-31 12:00:00', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-config-blank', 'fixture', '/work/project', '   ', 'anthropic', '2025-12-31 12:00:00', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-config-truncated', 'fixture', '/work/project', '{"model_name":"claude-sonnet-4-20250514', 'anthropic', '2025-12-31 12:00:00', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-config-no-model', 'fixture', '/work/project', '{"context_limit":200000}', 'anthropic', '2025-12-31 12:00:00', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-config-empty-model', 'fixture', '/work/project', '{"model_name":""}', 'anthropic', '2025-12-31 12:00:00', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-config-numeric-model', 'fixture', '/work/project', '{"model_name":42}', 'anthropic', '2025-12-31 12:00:00', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-config-duplicate', 'fixture', '/work/project', '{"model_name":"a","model_name":"b"}', 'anthropic', '2025-12-31 12:00:00', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-time-null', 'fixture', '/work/project', '{"model_name":"claude-sonnet-4-20250514"}', 'anthropic', NULL, NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-time-blank', 'fixture', '/work/project', '{"model_name":"claude-sonnet-4-20250514"}', 'anthropic', '', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-time-zero', 'fixture', '/work/project', '{"model_name":"claude-sonnet-4-20250514"}', 'anthropic', '0', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-time-words', 'fixture', '/work/project', '{"model_name":"claude-sonnet-4-20250514"}', 'anthropic', 'yesterday', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-time-slashes', 'fixture', '/work/project', '{"model_name":"claude-sonnet-4-20250514"}', 'anthropic', '2025/12/31 12:00:00', NULL, NULL, NULL, 17776, 9999, 7777)"#,
+            r#"INSERT INTO sessions VALUES ('x-no-tokens', 'fixture', '/work/project', '{"model_name":"claude-sonnet-4-20250514"}', 'anthropic', '2025-12-31 12:00:00', 0, -9999, NULL, 0, 0, -7777)"#
+        ]
+        for sql in statements { goose_test_exec(db, sql)? }
+
+        // Wrong locations must not be opened.
+        let leak = r#"INSERT INTO sessions VALUES ('x-wrong-location', 'fixture', '/work/project', '{"model_name":"claude-sonnet-4-20250514"}', 'anthropic', '2025-12-31 12:00:00', NULL, NULL, NULL, 17776, 9999, 7777)"#
+        let wrong_db = std.path.join(root, "sessions.db")
+        goose_test_exec(wrong_db, GOOSE_TEST_SCHEMA)?
+        goose_test_exec(wrong_db, leak)?
+        let archive_db = std.path.join(sessions_dir, "archive.db")
+        goose_test_exec(archive_db, GOOSE_TEST_SCHEMA)?
+        goose_test_exec(archive_db, leak)?
+        std.sys.write_text(std.path.join(sessions_dir, "sessions.db.bak"), "SQLite format 3 truncated")?
+        std.sys.write_text(std.path.join(sessions_dir, "20251231_120000.jsonl"), r#"{"working_dir":"/work/project","total_tokens":17776,"input_tokens":9999,"output_tokens":7777,"model_config":{"model_name":"claude-sonnet-4-20250514"}}"#)?
+
+        let sessions = load_goose(sessions_dir)?
+        assert sessions.len() == 9
+        let expected_ids = [
+            "s-stale", "s-before", "s-tokyo", "s-replayed", "s-replayed-fork",
+            "s-prefixed", "s-mystery", "s-total-only", "s-total-short"
+        ]
+        for i in 0..expected_ids.len() {
+            assert sessions[i].id == expected_ids[i]
+            assert sessions[i].agent == .Goose
+            assert sessions[i].project == "goose"
+            assert sessions[i].entries.len() == 1
+            assert sessions[i].entries[0].recorded.is_none()
+            assert sessions[i].entries[0].aggregate
+        }
+
+        let stale = sessions[0].entries[0]
+        assert stale.model == "claude-sonnet-4-20250514"
+        assert stale.provider == "anthropic"
+        assert stale.pricing_model == "anthropic/claude-sonnet-4-20250514"
+        assert stale.when_ms == 1766872800000
+        assert stale.tokens.input == 100 && stale.tokens.output == 50
+        assert stale.tokens.additional == 30 && stale.tokens.total() == 180
+
+        let before = sessions[1].entries[0]
+        assert before.model == "gpt-5"
+        assert before.provider == "openai"
+        assert before.pricing_model == "openai/gpt-5"
+        assert before.tokens.input == 1000 && before.tokens.output == 200
+        assert before.tokens.additional == 0 && before.tokens.total() == 1200
+
+        let tokyo = sessions[2].entries[0]
+        assert tokyo.provider == ""
+        assert tokyo.pricing_model == ""
+        assert tokyo.when_ms == 1767195000000
+        assert tokyo.tokens.input == 2000 && tokyo.tokens.output == 300
+        assert tokyo.tokens.total() == 2500
+
+        let replayed = sessions[3].entries[0]
+        assert replayed.when_ms == 1767225000000
+        assert replayed.tokens.input == 900 && replayed.tokens.output == 400
+        assert replayed.tokens.total() == 1300
+
+        let fork = sessions[4].entries[0]
+        assert fork.when_ms == 1767226200000
+        assert fork.tokens.input == 900 && fork.tokens.output == 400
+        assert fork.tokens.additional == 50 && fork.tokens.total() == 1350
+
+        let prefixed = sessions[5].entries[0]
+        assert prefixed.model == "qwen/qwen3-coder"
+        assert prefixed.provider == ""
+        assert prefixed.pricing_model == ""
+        assert prefixed.when_ms == 1767240000000
+        assert prefixed.tokens.total() == 600
+
+        let mystery = sessions[6].entries[0]
+        assert mystery.model == "goose-mystery-1"
+        assert mystery.provider == ""
+        assert mystery.pricing_model == ""
+        assert mystery.when_ms == 1767268800000
+        assert mystery.tokens.input == 300 && mystery.tokens.output == 70
+        assert mystery.tokens.total() == 370
+
+        let total_only = sessions[7].entries[0]
+        assert total_only.model == "gpt-5"
+        assert total_only.provider == ""
+        assert total_only.pricing_model == ""
+        assert total_only.when_ms == 1767312000000
+        assert total_only.tokens.input == 0 && total_only.tokens.output == 0
+        assert total_only.tokens.additional == 345 && total_only.tokens.total() == 345
+
+        let short = sessions[8].entries[0]
+        assert short.provider == "azure_openai"
+        assert short.pricing_model == "azure_openai/claude-sonnet-4-20250514"
+        assert short.when_ms == 1767348000000
+        assert short.tokens.input == 800 && short.tokens.output == 300
+        assert short.tokens.additional == 0 && short.tokens.total() == 1100
+    }
+}
+
+test "Goose skips corrupt roots and still loads a healthy sibling" {
+    provide { std.sys.Host, SQLite, GooseTestSqlite, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("goose-damaged")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let corrupt_dir = std.path.join(root, "corrupt")
+        let healthy_dir = std.path.join(root, "healthy")
+        std.sys.Fs.make_dir_all(corrupt_dir)?
+        std.sys.Fs.make_dir_all(healthy_dir)?
+        let corrupt_db = std.path.join(corrupt_dir, "sessions.db")
+        std.sys.write_text(corrupt_db, "SQLite format 3 truncated before the first page ends")?
+        assert load_goose(corrupt_dir)?.is_empty()
+        std.sys.write_text(corrupt_db, "")?
+        assert load_goose(corrupt_dir)?.is_empty()
+        goose_test_exec(corrupt_db, "CREATE TABLE sessions (id TEXT)")?
+        assert load_goose(corrupt_dir)?.is_empty()
+        let missing = std.path.join(root, "absent")
+        assert load_goose(missing)?.is_empty()
+        let healthy_db = std.path.join(healthy_dir, "sessions.db")
+        goose_test_exec(healthy_db, GOOSE_TEST_SCHEMA)?
+        goose_test_exec(healthy_db, r#"INSERT INTO sessions VALUES ('healthy', 'fixture', '/work/project', '{"model_name":"gpt-5"}', 'openai', 1767312000, NULL, NULL, NULL, 100, 60, 40)"#)?
+        let joined = "${corrupt_dir}, ${healthy_dir}"
+        let sessions = load_goose(joined)?
+        assert sessions.len() == 1
+        assert sessions[0].id == "healthy"
+        assert sessions[0].entries[0].tokens.total() == 100
+    }
+}
+
+test "Goose diagnoses corrupt schemas and malformed usage rows" {
+    provide { std.sys.Host, SQLite, GooseTestSqlite, Diagnostics.Collect } {
+        let dir = std.r#test.TempDir.with_prefix("goose-diagnostics")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let healthy_dir = std.path.join(root, "healthy")
+        let corrupt_dir = std.path.join(root, "corrupt")
+        let schema_dir = std.path.join(root, "schema")
+        let empty_dir = std.path.join(root, "empty")
+        let rows_dir = std.path.join(root, "rows")
+        std.sys.Fs.make_dir_all(healthy_dir)?
+        std.sys.Fs.make_dir_all(corrupt_dir)?
+        std.sys.Fs.make_dir_all(schema_dir)?
+        std.sys.Fs.make_dir_all(empty_dir)?
+        std.sys.Fs.make_dir_all(rows_dir)?
+
+        let healthy_db = std.path.join(healthy_dir, "sessions.db")
+        goose_test_exec(healthy_db, GOOSE_TEST_SCHEMA)?
+        goose_test_exec(healthy_db, r#"INSERT INTO sessions VALUES ('healthy', 'fixture', '/work/project', '{"model_name":"gpt-5"}', 'openai', '2026-01-02 00:00:00', NULL, NULL, NULL, 100, 60, 40)"#)?
+
+        let corrupt_db = std.path.join(corrupt_dir, "sessions.db")
+        std.sys.write_text(corrupt_db, "not a SQLite database")?
+
+        let schema_db = std.path.join(schema_dir, "sessions.db")
+        goose_test_exec(schema_db, "CREATE TABLE sessions (id TEXT)")?
+
+        let empty_db = std.path.join(empty_dir, "sessions.db")
+        std.sys.write_text(empty_db, "")?
+
+        let rows_db = std.path.join(rows_dir, "sessions.db")
+        goose_test_exec(rows_db, GOOSE_TEST_SCHEMA)?
+        let row_statements: Vec<str> = [
+            r#"INSERT INTO sessions VALUES ('healthy-row', 'fixture', '/work/project', '{"model_name":"gpt-5"}', 'openai', 1767312001, NULL, NULL, NULL, 100, 60, 40)"#,
+            r#"INSERT INTO sessions VALUES (NULL, 'fixture', '/work/project', '{"model_name":"gpt-5"}', 'openai', 1767312001, NULL, NULL, NULL, 100, 60, 40)"#,
+            r#"INSERT INTO sessions VALUES ('no-model', 'fixture', '/work/project', '{}', 'openai', 1767312001, NULL, NULL, NULL, 100, 60, 40)"#,
+            r#"INSERT INTO sessions VALUES ('bad-time', 'fixture', '/work/project', '{"model_name":"gpt-5"}', 'openai', 'SECRET_CANARY', NULL, NULL, NULL, 100, 60, 40)"#,
+            r#"INSERT INTO sessions VALUES ('idle', 'fixture', '/work/project', '{}', 'openai', 'SECRET_CANARY', NULL, NULL, NULL, 0, 0, 0)"#,
+            r#"INSERT INTO sessions VALUES ('', 'fixture', '/work/project', '{"model_name":"gpt-5"}', 'openai', 1767312002, NULL, NULL, NULL, 50, 30, 20)"#,
+            r#"INSERT INTO sessions VALUES (X'626c6f622d6964', 'fixture', '/work/project', '{"model_name":"gpt-5"}', 'openai', 1767312003, NULL, NULL, NULL, 10, 6, 4)"#,
+            r#"INSERT INTO sessions VALUES ('null-config', 'fixture', '/work/project', NULL, 'openai', 'SECRET_CANARY', NULL, NULL, NULL, 100, 60, 40)"#,
+            r#"INSERT INTO sessions VALUES ('blank-config', 'fixture', '/work/project', '   ', 'openai', 'SECRET_CANARY', NULL, NULL, NULL, 100, 60, 40)"#
+        ]
+        for sql in row_statements { goose_test_exec(rows_db, sql)? }
+
+        let configured = "${healthy_dir}, ${corrupt_dir}, ${schema_dir}, ${empty_dir}, ${rows_dir}"
+        let sessions = load_goose(configured)?
+        assert sessions.len() == 4
+        assert sessions[0].id == "healthy"
+        assert sessions[1].id == "healthy-row"
+        assert sessions[2].id == ""
+        assert sessions[3].id == "blob-id"
+
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 3
+        assert warnings[0] == "WARN  goose: skipped 1 record in 1 input (invalid timestamp)"
+        assert warnings[1] == "WARN  goose: skipped 1 input (unexpected shape)"
+        assert warnings[2] == "WARN  goose: skipped 1 input and 2 records in 2 inputs (invalid data)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("goose: ${empty_db}: empty, read as not yet written")
+        assert debug.contains("Goose session row with usage has no session id")
+        assert debug.contains("Goose session row with usage names no model")
+        assert debug.contains("Goose session row with usage has an invalid created_at")
+        assert debug.contains("database schema is not supported")
+        assert debug.contains("database is corrupt or invalid")
+        assert !debug.contains("SECRET_CANARY")
+    }
+}

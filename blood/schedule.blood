@@ -1,0 +1,439 @@
+namespace ccusage
+
+priv const SCH_FIELD_INPUT: u16 = 1
+priv const SCH_FIELD_OUTPUT: u16 = 2
+priv const SCH_FIELD_CACHE_CREATE: u16 = 4
+priv const SCH_FIELD_CACHE_READ: u16 = 8
+priv const SCH_FIELD_LONG_INPUT: u16 = 16
+priv const SCH_FIELD_LONG_OUTPUT: u16 = 32
+priv const SCH_FIELD_LONG_CACHE_CREATE: u16 = 64
+priv const SCH_FIELD_LONG_CACHE_READ: u16 = 128
+priv const SCH_FIELD_CACHE_CREATE_1H: u16 = 256
+priv const SCH_FIELD_RATES: u16 = 271
+priv const SCH_FIELD_LONG_RATES: u16 = 240
+priv const SCH_FIELD_OVERRIDDEN_TIER_HOUR: u16 = 511
+priv const SCH_F64_EPSILON: f64 = 2.220446049250313e-16
+
+priv const SCH_DEFAULT_THRESHOLD: u64 = 200000
+priv const SCH_XAI_THRESHOLD: u64 = 199999
+
+priv const SCH_DEEPSEEK_V4_FLASH_MS: i64 = 1786896000000
+priv const SCH_DEEPSEEK_FLASH_MS: i64 = 1789012800000
+priv const SCH_ANTHROPIC_1M_GA_MS: i64 = 1773360000000
+priv const SCH_GROK_CODE_FAST_MS: i64 = 1778857152000
+priv const SCH_GEMINI_DECEMBER_2026_MS: i64 = 1796083200000
+priv const SCH_GEMINI_JANUARY_2027_MS: i64 = 1798761600000
+priv const SCH_MILLIS_PER_DAY: i64 = 86400000
+priv const SCH_MILLIS_PER_HOUR: i64 = 3600000
+
+priv struct SchRates {
+    input: f64
+    output: f64
+    write: f64
+    read: f64
+    tier: Option<LongRate> = .None
+}
+
+priv fn sch_plain(input: f64, output: f64, write: f64, read: f64) -> SchRates {
+    SchRates { input, output, write, read, tier: .None }
+}
+
+priv fn sch_whole_tier(input: f64, output: f64, write: f64, read: f64, hour: Option<f64>, threshold: u64) -> LongRate {
+    LongRate {
+        input: .Some(input)
+        output: .Some(output)
+        write: .Some(write)
+        read: .Some(read)
+        hour
+        threshold
+        whole: true
+    }
+}
+
+priv fn sch_empty_long() -> LongRate {
+    LongRate {
+        input: .None
+        output: .None
+        write: .None
+        read: .None
+        hour: .None
+        threshold: SCH_DEFAULT_THRESHOLD
+        whole: false
+    }
+}
+
+priv fn sch_normalize_key(model: str) -> str {
+    let dashed = std.text.replace_ascii_byte(model, 46, 45)
+    std.text.replace_ascii_byte(dashed, 64, 45)
+}
+
+priv fn sch_provider_vendor(provider: str) -> str {
+    let lowered = std.text.ascii_lower_str(provider.trim())
+    let normalized = lowered.replace("_", "-")
+    match normalized {
+        "deepseek" | "deepseek-official" | "deepseek-account" => "deepseek"
+        "xai" => "xai"
+        "anthropic" => "anthropic"
+        "google" | "gemini" => "google"
+        "zai-coding-plan" => "zai"
+        _ => ""
+    }
+}
+
+priv fn sch_schedule_vendor(id: u8) -> str {
+    if id >= 1 && id <= 3 { return "deepseek" }
+    if id == 4 || id == 5 { return "anthropic" }
+    if id == 6 { return "xai" }
+    if id >= 7 && id <= 13 { return "google" }
+    ""
+}
+
+priv fn sch_model_schedule(model: str) -> u8 {
+    let normalized = sch_normalize_key(model)
+    match normalized {
+        "deepseek-flash" => 1
+        "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp" => 2
+        "deepseek-v4-pro" => 3
+        "claude-sonnet-4-6" => 4
+        "claude-opus-4-6" => 5
+        "grok-code-fast-1" | "grok-code-fast" | "grok-code-fast-1-0825" => 6
+        "gemini-4-argon" | "gemini-4-carbon" => 7
+        "gemini-3-8-flash" | "gemini-3-7-flash" | "gemini-3-6-flash" => 8
+        "gemini-2-5-pro" => 9
+        "gemini-2-5-flash" => 10
+        "gemini-3-8-flash-tts" => 11
+        "gemini-3-8-flash-lite-tts" => 12
+        "gemini-robotics-er-2-preview" | "gemini-robotics-er-2-streaming-preview" => 13
+        _ => 0
+    }
+}
+
+priv fn schedule_for(model: str, provider: str) -> u8 {
+    let vendor = sch_provider_vendor(provider)
+    if vendor.is_empty() { return 0 }
+    let id = sch_model_schedule(model)
+    if id == 0 {
+        if (try model.strip_prefix("$provider/")) is .Ok(rest) {
+            id = sch_model_schedule(rest)
+        }
+    }
+    if id == 0 { return 0 }
+    if sch_schedule_vendor(id) != vendor { return 0 }
+    id
+}
+
+priv fn sch_cutoff(id: u8) -> i64 {
+    match id {
+        1 => SCH_DEEPSEEK_FLASH_MS
+        2 | 3 => SCH_DEEPSEEK_V4_FLASH_MS
+        4 | 5 => SCH_ANTHROPIC_1M_GA_MS
+        6 => SCH_GROK_CODE_FAST_MS
+        7 | 9 | 10 => SCH_GEMINI_DECEMBER_2026_MS
+        8 | 11 | 12 | 13 => SCH_GEMINI_JANUARY_2027_MS
+        _ => 0
+    }
+}
+
+priv fn sch_flat_in_fast(id: u8) -> bool {
+    id == 4 || id == 5
+}
+
+priv fn sch_grok_code_fast_build() -> SchRates {
+    SchRates {
+        input: 1e-6
+        output: 2e-6
+        write: 1e-6
+        read: 2e-7
+        tier: .Some(sch_whole_tier(2e-6, 4e-6, 2e-6, 4e-7, .None, SCH_XAI_THRESHOLD))
+    }
+}
+
+priv fn sch_before(id: u8) -> SchRates {
+    match id {
+        1 => sch_plain(3e-7, 1.2e-6, 3e-7, 6e-9)
+        2 => sch_plain(1.4e-7, 2.8e-7, 1.4e-7, 2.8e-9)
+        3 => sch_plain(4.35e-7, 8.7e-7, 4.35e-7, 3.625e-9)
+        4 => SchRates {
+            input: 3e-6
+            output: 1.5e-5
+            write: 3.75e-6
+            read: 3e-7
+            tier: .Some(sch_whole_tier(6e-6, 22.5e-6, 7.5e-6, 6e-7, .Some(12e-6), SCH_DEFAULT_THRESHOLD))
+        }
+        5 => SchRates {
+            input: 5e-6
+            output: 2.5e-5
+            write: 6.25e-6
+            read: 5e-7
+            tier: .Some(sch_whole_tier(1e-5, 3.75e-5, 1.25e-5, 1e-6, .Some(2e-5), SCH_DEFAULT_THRESHOLD))
+        }
+        6 => sch_plain(2e-7, 1.5e-6, 2e-7, 2e-8)
+        7 => sch_plain(2e-6, 1e-5, 2e-6, 1e-7)
+        8 => sch_plain(7.5e-7, 3.75e-6, 7.5e-7, 7.5e-8)
+        9 => SchRates {
+            input: 1.25e-6
+            output: 1e-5
+            write: 1.25e-6
+            read: 1.25e-7
+            tier: .Some(sch_whole_tier(2.5e-6, 1.5e-5, 2.5e-6, 2.5e-7, .None, SCH_DEFAULT_THRESHOLD))
+        }
+        10 => sch_plain(3e-7, 2.5e-6, 3e-7, 3e-8)
+        11 => sch_plain(5e-7, 9e-6, 5e-7, 5e-8)
+        12 => sch_plain(5e-7, 6e-6, 5e-7, 5e-8)
+        13 => sch_plain(1e-6, 5e-6, 1e-6, 1e-7)
+        _ => sch_plain(0.0, 0.0, 0.0, 0.0)
+    }
+}
+
+priv fn sch_off_peak(id: u8) -> SchRates {
+    match id {
+        1 => sch_plain(1.5e-7, 6e-7, 1.5e-7, 3e-9)
+        2 => sch_plain(2.2e-7, 6.6e-7, 2.2e-7, 7e-9)
+        3 => sch_plain(6.6e-7, 1.98e-6, 6.6e-7, 2.2e-8)
+        4 => sch_plain(3e-6, 1.5e-5, 3.75e-6, 3e-7)
+        5 => sch_plain(5e-6, 2.5e-5, 6.25e-6, 5e-7)
+        6 => sch_grok_code_fast_build()
+        7 => sch_plain(4e-6, 2e-5, 4e-6, 2e-7)
+        8 => sch_plain(1.5e-6, 7.5e-6, 1.5e-6, 1.5e-7)
+        9 => sch_plain(7.5e-7, 3.75e-6, 7.5e-7, 7.5e-8)
+        10 => sch_plain(3e-7, 2.5e-6, 3e-7, 3e-8)
+        11 => sch_plain(1e-6, 1.8e-5, 1e-6, 1e-7)
+        12 => sch_plain(1e-6, 1.2e-5, 1e-6, 1e-7)
+        13 => sch_plain(2e-6, 1e-5, 2e-6, 2e-7)
+        _ => sch_plain(0.0, 0.0, 0.0, 0.0)
+    }
+}
+
+priv fn sch_peak(id: u8) -> SchRates {
+    match id {
+        1 => sch_plain(3e-7, 1.2e-6, 3e-7, 6e-9)
+        2 => sch_plain(4.4e-7, 1.32e-6, 4.4e-7, 1.4e-8)
+        3 => sch_plain(1.32e-6, 3.96e-6, 1.32e-6, 4.4e-8)
+        _ => sch_off_peak(id)
+    }
+}
+
+priv fn sch_peak_time(id: u8, when_ms: i64) -> bool {
+    if id < 1 || id > 3 { return false }
+    let day = std.i64.div_floor(when_ms, SCH_MILLIS_PER_DAY)
+    let weekday = std.i64.rem_floor(day + 4, 7)
+    if weekday < 1 || weekday > 5 { return false }
+    let hour = std.i64.rem_floor(when_ms, SCH_MILLIS_PER_DAY) / SCH_MILLIS_PER_HOUR
+    (hour >= 1 && hour < 4) || (hour >= 6 && hour < 10)
+}
+
+priv fn sch_schedule_at(id: u8, when_ms: i64) -> SchRates {
+    if id == 2 && when_ms >= SCH_DEEPSEEK_FLASH_MS { return sch_schedule_at(1, when_ms) }
+    if id == 9 && when_ms >= SCH_GEMINI_JANUARY_2027_MS { return sch_schedule_at(8, when_ms) }
+    if when_ms < sch_cutoff(id) { return sch_before(id) }
+    if sch_peak_time(id, when_ms) { return sch_peak(id) }
+    sch_off_peak(id)
+}
+
+priv fn scheduled_rates(rate: Rate, when_ms: i64) -> Rate {
+    if rate.schedule == 0 { return rate }
+    let original = rate
+    let scheduled = sch_schedule_at(rate.schedule, when_ms)
+    let bits = original.explicit
+    let has_explicit = bits != 0
+    let scheduled_tier: Option<LongRate> = if has_explicit && bits & SCH_FIELD_RATES != 0 {
+        .None
+    } else {
+        scheduled.tier
+    }
+    let has_scheduled_tier = scheduled_tier.is_some()
+    let base_long: LongRate = if scheduled_tier is .Some(tier) {
+        tier
+    } else if original.tier is .Some(tier) {
+        tier
+    } else {
+        sch_empty_long()
+    }
+    let new_input = if has_explicit && bits & SCH_FIELD_INPUT != 0 { original.input } else { scheduled.input }
+    let new_output = if has_explicit && bits & SCH_FIELD_OUTPUT != 0 { original.output } else { scheduled.output }
+    let new_write = if has_explicit && bits & SCH_FIELD_CACHE_CREATE != 0 { original.write } else { scheduled.write }
+    let new_read = if has_explicit && bits & SCH_FIELD_CACHE_READ != 0 { original.read } else { scheduled.read }
+    let new_hour = if has_explicit && bits & SCH_FIELD_CACHE_CREATE_1H != 0 {
+        original.hour
+    } else if rate.schedule == 4 || rate.schedule == 5 {
+        original.hour
+    } else {
+        new_input * original.hour_x
+    }
+    let long = base_long
+    if has_explicit && bits & SCH_FIELD_LONG_INPUT != 0 {
+        long.input = .None
+        if original.tier is .Some(tier) { long.input = tier.input }
+    } else if scheduled_tier is .Some(tier) {
+        long.input = tier.input
+    } else {
+        long.input = .Some(new_input)
+    }
+    if has_explicit && bits & SCH_FIELD_LONG_OUTPUT != 0 {
+        long.output = .None
+        if original.tier is .Some(tier) { long.output = tier.output }
+    } else if scheduled_tier is .Some(tier) {
+        long.output = tier.output
+    } else {
+        long.output = .Some(new_output)
+    }
+    if has_explicit && bits & SCH_FIELD_LONG_CACHE_CREATE != 0 {
+        long.write = .None
+        if original.tier is .Some(tier) { long.write = tier.write }
+    } else if scheduled_tier is .Some(tier) {
+        long.write = tier.write
+    } else {
+        long.write = .Some(new_write)
+    }
+    if has_explicit && bits & SCH_FIELD_LONG_CACHE_READ != 0 {
+        long.read = .None
+        if original.tier is .Some(tier) { long.read = tier.read }
+    } else if scheduled_tier is .Some(tier) {
+        long.read = tier.read
+    } else {
+        long.read = .Some(new_read)
+    }
+    if !has_scheduled_tier && bits & SCH_FIELD_OVERRIDDEN_TIER_HOUR != 0 {
+        long.hour = .Some(new_hour)
+    }
+    let out = original
+    out.input = new_input
+    out.output = new_output
+    out.write = new_write
+    out.read = new_read
+    out.hour = new_hour
+    out.tier = .Some(long)
+    out.flat_fast = has_scheduled_tier && sch_flat_in_fast(rate.schedule)
+    out
+}
+
+priv fn sch_find_last_segment(key: str) -> str {
+    if (try std.text.rsplit_once(key, "/")) is .Ok(parts) { return parts.after }
+    key.clone()
+}
+
+priv fn sch_all_digits(value: str) -> bool {
+    if value.is_empty() { return false }
+    let i: u64 = 0
+    while i < value.len() {
+        if !std.text.is_ascii_digit(value.byte(i)) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn sch_without_date_suffix(model: str) -> str {
+    let len = model.len()
+    if len > 11 {
+        let start = len - 11
+        if model.byte(start) == 45 &&
+            std.text.is_ascii_digit(model.byte(start + 1)) &&
+            std.text.is_ascii_digit(model.byte(start + 2)) &&
+            std.text.is_ascii_digit(model.byte(start + 3)) &&
+            std.text.is_ascii_digit(model.byte(start + 4)) &&
+            model.byte(start + 5) == 45 &&
+            std.text.is_ascii_digit(model.byte(start + 6)) &&
+            std.text.is_ascii_digit(model.byte(start + 7)) &&
+            model.byte(start + 8) == 45 &&
+            std.text.is_ascii_digit(model.byte(start + 9)) &&
+            std.text.is_ascii_digit(model.byte(start + 10)) {
+            return model[0..start].clone()
+        }
+    }
+    if len > 9 {
+        let start = len - 9
+        if model.byte(start) == 45 {
+            let i: u64 = start + 1
+            let digits = true
+            while i < len {
+                if !std.text.is_ascii_digit(model.byte(i)) {
+                    digits = false
+                    break
+                }
+                i += 1
+            }
+            if digits { return model[0..start].clone() }
+        }
+    }
+    model.clone()
+}
+
+priv fn sch_curated_name(key: str) -> str {
+    let segment = sch_find_last_segment(key)
+    let .Ok(index) = try std.text.find(segment, "claude-") else { return "" }
+    let model = segment[index..segment.len()].clone()
+    if (try std.text.split_once(model, ":")) is .Ok(parts) { model = parts.before.clone() }
+    if (try std.text.rsplit_once(model, "-v")) is .Ok(parts) {
+        if sch_all_digits(parts.after) && !parts.after.is_empty() { model = parts.before.clone() }
+    }
+    model = sch_normalize_key(model)
+    if model.starts_with("claude-") {
+        if (try model.strip_suffix("thinking")) is .Ok(rest) {
+            if (try rest.strip_suffix("-")) is .Ok(trimmed) { model = trimmed.clone() }
+        }
+    }
+    model = sch_without_date_suffix(model)
+    match model {
+        "claude-sonnet-4" | "claude-sonnet-4-5" => "claude-sonnet-4",
+        "claude-haiku-5-5" => "claude-haiku-5-5",
+        "claude-sonnet-4-6" | "claude-4-6-sonnet" => "claude-sonnet-4-6",
+        "claude-opus-4-6" => "claude-opus-4-6",
+        "claude-opus-4-7" | "claude-opus-4-8" => "claude-opus-4-7",
+        _ => ""
+    }
+}
+
+priv fn sch_close(left: f64, right: f64) -> bool {
+    std.f64.abs(left - right) < SCH_F64_EPSILON
+}
+
+priv fn sch_curated_tier(name: str) -> Option<LongRate> {
+    if name == "claude-sonnet-4" {
+        return .Some(sch_whole_tier(6e-6, 22.5e-6, 7.5e-6, 6e-7, .Some(12e-6), SCH_DEFAULT_THRESHOLD))
+    }
+    if name == "claude-haiku-5-5" {
+        return .Some(sch_whole_tier(0.5e-6, 2.5e-6, 0.625e-6, 0.05e-6, .Some(1e-6), 100000))
+    }
+    .None
+}
+
+priv fn curated_tier(model: str, provider: str, rate: Rate) -> Rate {
+    let name = sch_curated_name(model)
+    if name.is_empty() { return rate }
+    let base_input: f64 = 3e-6
+    let base_output: f64 = 1.5e-5
+    if name == "claude-haiku-5-5" {
+        base_input = 0.1e-6
+        base_output = 0.5e-6
+    } else if name == "claude-opus-4-6" || name == "claude-opus-4-7" {
+        base_input = 5e-6
+        base_output = 2.5e-5
+    }
+    let direct = sch_provider_vendor(provider) == "anthropic"
+    let listed = sch_close(rate.input, base_input) && sch_close(rate.output, base_output)
+    if !listed && !direct { return rate }
+    let out = rate
+    if direct {
+        let old_input = rate.input
+        if rate.explicit & SCH_FIELD_INPUT == 0 && old_input != base_input {
+            out.input = base_input
+            if rate.explicit & SCH_FIELD_CACHE_CREATE == 0 && sch_close(rate.write, old_input * rate.write_x) {
+                out.write = base_input * rate.write_x
+            }
+            if rate.explicit & SCH_FIELD_CACHE_READ == 0 && sch_close(rate.read, old_input * rate.read_x) {
+                out.read = base_input * rate.read_x
+            }
+            if rate.explicit & SCH_FIELD_CACHE_CREATE_1H == 0 && sch_close(rate.hour, old_input * rate.hour_x) {
+                out.hour = base_input * rate.hour_x
+            }
+        }
+        if rate.explicit & SCH_FIELD_OUTPUT == 0 { out.output = base_output }
+    }
+    out.tier = sch_curated_tier(name)
+    if name == "claude-sonnet-4-6" {
+        out.schedule = 4
+    } else if name == "claude-opus-4-6" {
+        out.schedule = 5
+    }
+    out
+}

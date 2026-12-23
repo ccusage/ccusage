@@ -1,7 +1,0 @@
-[private]
-default:
-    @just --list
-
-# Run the Rust workspace tests
-test:
-    cargo test --workspace

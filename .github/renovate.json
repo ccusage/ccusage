@@ -40,17 +40,6 @@
 			"enabled": false
 		},
 		{
-			"description": "Keep schemars on the 0.x API until its schema generator is migrated deliberately.",
-			"matchPackageNames": ["schemars"],
-			"allowedVersions": "<0.9.0"
-		},
-		{
-			"description": "A nightly toolchain bump needs a rust-overlay revision that already carries it.",
-			"matchManagers": ["rust-toolchain"],
-			"matchDepTypes": ["toolchain"],
-			"enabled": false
-		},
-		{
 			"description": "The flake's nixpkgs owns the pnpm version; `nix fmt` rewrites packageManager to follow it.",
 			"matchManagers": ["npm"],
 			"matchDepTypes": ["packageManager"],

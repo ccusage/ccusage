@@ -1,0 +1,11 @@
+{
+  "env": {
+    "CLAUDE_CONFIG_DIR": "[ROOT]/claude"
+  },
+  "dirs": [],
+  "files": {
+    "claude/projects/p/session-advisor.jsonl": {
+      "text": "{\"data\":{\"message\":{\"message\":{\"id\":\"msg-advisor\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":100,\"iterations\":[{\"input_tokens\":10,\"model\":\"claude-opus-4-20250514\",\"output_tokens\":2,\"type\":\"advisor_message\"}],\"output_tokens\":1}},\"requestId\":\"req-advisor\",\"timestamp\":\"2026-01-02T10:00:00Z\",\"type\":\"assistant\"},\"type\":\"agent_progress\"},\"sessionId\":\"session-advisor\",\"type\":\"progress\"}"
+    }
+  }
+}

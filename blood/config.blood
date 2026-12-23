@@ -1,0 +1,933 @@
+namespace ccusage
+
+priv struct ConfigCommand {
+    raw: str
+    agent: Option<str>
+    report: str
+}
+
+priv struct CfgWindowState {
+    since_text: Option<str> = .None
+    since_day: Option<i64> = .None
+    until_text: Option<str> = .None
+    until_day: Option<i64> = .None
+}
+
+priv struct CfgWindowLayer {
+    path: str
+    since_text: Option<str> = .None
+    since_day: Option<i64> = .None
+    until_text: Option<str> = .None
+    until_day: Option<i64> = .None
+}
+
+priv struct CfgWindowRecovery {
+    recovered: bool = false
+    state: CfgWindowState = CfgWindowState {}
+}
+
+priv struct CfgThresholdEntry {
+    order: u64
+    path: str
+    value: u8
+}
+
+priv fn cfg_args_have_control_flag(args: [str]) -> bool {
+    for arg in args {
+        match arg {
+            "-h" | "--help" | "-v" | "-V" | "--version" => return true
+            _ => ()
+        }
+    }
+    false
+}
+
+priv fn cfg_option_takes_value(arg: str) -> bool {
+    let name = arg
+    if cfg_find(arg, "=") is .Some(index) { name = arg[0..index] }
+    match name {
+        "-s" | "--since" | "-u" | "--until" | "--last" | "-m" | "--mode"
+        | "--debug-samples" | "-o" | "--order" | "-z" | "--timezone" | "-q" | "--jq"
+        | "--config" | "-p" | "--project" | "--project-aliases" | "-w" | "--start-of-week"
+        | "-i" | "--id" | "-t" | "--token-limit" | "-n" | "--session-length"
+        | "-B" | "--visual-burn-rate" | "--cost-source" | "--refresh-interval"
+        | "--context-low-threshold" | "--context-medium-threshold" | "--speed"
+        | "--pi-path" | "--pi-agent-dir" | "--open-claw-path" | "--sections" => true
+        _ => false
+    }
+}
+
+priv fn cfg_command_tokens(args: [str]) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if cfg_option_takes_value(arg) && !arg.contains("=") && i < args.len() { i += 1 }
+        if !arg.starts_with("-") { tokens.push(arg.clone()) }
+    }
+    tokens
+}
+
+priv fn cfg_command_has_flag(args: [str], names: [str]) -> bool {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if cfg_option_takes_value(arg) && !arg.contains("=") && i < args.len() { i += 1 }
+        let name = arg
+        if cfg_find(arg, "=") is .Some(index) { name = arg[0..index] }
+        for wanted in names {
+            if name == wanted { return true }
+        }
+    }
+    false
+}
+
+priv fn cfg_is_report_command(name: str) -> bool {
+    match name {
+        "daily" | "monthly" | "weekly" | "session" | "blocks" | "statusline" => true
+        _ => false
+    }
+}
+
+priv fn cfg_colon_command(first: str) -> Option<(str, str)> {
+    let .Some(index) = cfg_find(first, ":") else { return .None }
+    let agent = first[0..index]
+    let report = first[index + 1..]
+    if !cfg_builtin_agent(agent) { return .None }
+    if !cfg_agent_accepts(agent, report) { return .None }
+    .Some((agent.clone(), report.clone()))
+}
+
+priv fn cfg_detect_config_command(args: [str]) -> ConfigCommand {
+    let tokens = cfg_command_tokens(args)
+    if tokens.is_empty() {
+        return ConfigCommand { raw: "daily", agent: .None, report: "daily" }
+    }
+    let first = tokens[0]
+    if cfg_colon_command(first) is .Some(pair) {
+        let agent = pair.0
+        let report = pair.1
+        return ConfigCommand { raw: "${agent} ${report}", agent: .Some(agent), report }
+    }
+    if cfg_builtin_agent(first) {
+        let report = "daily"
+        if tokens.len() > 1 && cfg_is_report_command(tokens[1]) { report = tokens[1].clone() }
+        return ConfigCommand { raw: "${first} ${report}", agent: .Some(first.clone()), report }
+    }
+    if first == "blocks" || (first == "session" && cfg_command_has_flag(args, ["--id", "-i"])) {
+        return ConfigCommand { raw: "claude ${first}", agent: .Some("claude"), report: first.clone() }
+    }
+    ConfigCommand { raw: first.clone(), agent: .None, report: first.clone() }
+}
+
+priv fn cfg_scan_config_path(args: [str]) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if cfg_find(arg, "=") is .Some(index) {
+            let flag = arg[0..index]
+            let value = arg[index + 1..]
+            if flag == "--config" && !value.is_empty() { return .Some(value.clone()) }
+        } else if arg == "--config" {
+            if i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+            return .None
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn cfg_env_nonempty(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(value) => if value.is_empty() { .None } else { .Some(value) }
+        .None => .None
+    }
+}
+
+priv fn cfg_home_dir() -> Option<str> needs { std.sys.Env } {
+    if cfg_env_nonempty("HOME") is .Some(value) { return .Some(value) }
+    if cfg_env_nonempty("USERPROFILE") is .Some(value) { return .Some(value) }
+    match (std.sys.Env.var("HOMEDRIVE"), std.sys.Env.var("HOMEPATH")) {
+        (.Some(drive), .Some(path)) => {
+            if drive.is_empty() || path.is_empty() { return .None }
+            return .Some("${drive}${path}")
+        }
+        _ => .None
+    }
+}
+
+priv fn cfg_parse_path_entries(raw: str, home: Option<str>) -> Option<Vec<str>> {
+    let entries: Vec<str> = []
+    for token in raw.split(",") {
+        let entry = token.trim()
+        if !entry.is_empty() { entries.push(entry.clone()) }
+    }
+    if entries.is_empty() { return .None }
+    let expanded: Vec<str> = []
+    for entry in entries {
+        if entry == "~" {
+            if home is .Some(home_path) { expanded.push(home_path.clone()) }
+        } else if entry.starts_with("~/") {
+            if home is .Some(home_path) { let suffix = entry[2..].clone(); expanded.push(local_join(home_path, suffix)) }
+        } else {
+            expanded.push(entry.clone())
+        }
+    }
+    .Some(expanded)
+}
+
+priv fn cfg_normalize_claude_dir(path: str) -> str needs { std.sys.Fs } {
+    if std.path.file_name_view_in(std.path.host_flavor(), path) is .Some(name) {
+        if name == "projects" {
+            let is_dir = try { std.sys.Fs.stat(path)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+            if is_dir { return local_parent(path) ?? path.clone() }
+        }
+    }
+    path.clone()
+}
+
+priv fn cfg_claude_config_dirs() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = cfg_home_dir()
+    if std.sys.Env.var("CLAUDE_CONFIG_DIR") is .Some(raw) {
+        if cfg_parse_path_entries(raw, home) is .Some(parsed) {
+            let dirs: Vec<str> = []
+            let seen: Vec<str> = []
+            for candidate in parsed {
+                let dir = cfg_normalize_claude_dir(candidate)
+                let identity = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => dir.clone() }
+                let duplicate = false
+                for previous in seen {
+                    if previous == identity { duplicate = true }
+                }
+                if !duplicate {
+                    seen.push(identity.clone())
+                    dirs.push(dir.clone())
+                }
+            }
+            return dirs
+        }
+    }
+    let .Some(home_path) = home else { return [] }
+    let config_home = ""
+    if cfg_env_nonempty("XDG_CONFIG_HOME") is .Some(xdg) {
+        config_home = xdg
+    } else {
+        config_home = local_join(home_path, ".config")
+    }
+    let dirs: Vec<str> = []
+    dirs.push(local_join(config_home, "claude"))
+    dirs.push(local_join(home_path, ".claude"))
+    dirs
+}
+
+priv fn cfg_discover_config_paths() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let paths: Vec<str> = []
+    let cwd: Option<str> = try { .Some(std.sys.Fs.resolve(".")?) } catch { std.sys.IoError { .. } => .None }
+    if cwd is .Some(dir) {
+        if !dir.is_empty() {
+            paths.push(local_join(local_join(dir, ".ccusage"), "ccusage.json"))
+        }
+    }
+    for dir in cfg_claude_config_dirs() {
+        paths.push(local_join(dir, "ccusage.json"))
+    }
+    paths
+}
+
+priv fn cfg_config_error(message: str) -> str {
+    "Invalid ccusage config: ${message}"
+}
+
+priv fn cfg_load_config_value(explicit_path: Option<str>) -> ConfigLoadResult needs { std.sys.Fs, std.sys.Env } {
+    let explicit = false
+    let paths: Vec<str> = []
+    match explicit_path {
+        .Some(path) => {
+            explicit = true
+            paths.push(path.clone())
+        }
+        .None => {
+            for path in cfg_discover_config_paths() { paths.push(path.clone()) }
+        }
+    }
+    let warnings: Vec<str> = []
+    for path in paths {
+        let fetched: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch {
+            std.sys.IoError { kind, .. } => {
+                if !explicit && kind == .NotFound { .None } else {
+                    let message = cfg_config_error("${path}: ${io_error_text(kind)}")
+                    return ConfigLoadResult { error: .Some(message), warnings }
+                }
+            }
+            std.Malformed { .. } => {
+                let message = cfg_config_error("${path}: stream did not contain valid UTF-8")
+                return ConfigLoadResult { error: .Some(message), warnings }
+            }
+        }
+        let .Some(content) = fetched else { continue }
+        let parsed_json: Option<std.json.Value> = try { .Some(std.json.Value.parse(content)?) } catch {
+            std.json.Bad { .. } => .None
+        }
+        let detail = ""
+        let value = match parsed_json {
+            .Some(v) => {
+                if v.is_object() { v } else {
+                    detail = "$: expected an object"
+                    std.json.Value.Null
+                }
+            }
+            .None => {
+                detail = json_error_text(content)
+                std.json.Value.Null
+            }
+        }
+        if !detail.is_empty() {
+            let message = cfg_config_error("${path}: ${detail}")
+            if explicit { return ConfigLoadResult { error: .Some(message), warnings } }
+            warnings.push(message)
+            continue
+        }
+        let parsed = try { cfg_parse_root(value, explicit)? } catch { ConfigInvalid { message } => {
+            let wrapped = cfg_config_error("${path}: ${message}")
+            return ConfigLoadResult { error: .Some(wrapped), warnings }
+        }}
+        let data = ConfigData { path: path.clone(), layers: parsed.layers }
+        for i in 0..data.layers.len() {
+            if data.layers[i].layer.date_error is .Some(date_detail) {
+                data.layers[i].layer.date_error = .Some(cfg_config_error("${path}: ${date_detail}"))
+            }
+        }
+        let store_result = cfg_parse_named_pi_stores(value)
+        if store_result.detail is .Some(store_detail) {
+            let message = cfg_config_error("${path}: ${store_detail}")
+            if explicit { return ConfigLoadResult { error: .Some(message), warnings } }
+            data.pi_stores_error = .Some(message)
+        } else {
+            data.pi_stores = store_result.stores
+        }
+        for warning in parsed.warnings {
+            warnings.push("${path}: ${warning}")
+        }
+        return ConfigLoadResult { file: data, found: true, warnings: warnings }
+    }
+    ConfigLoadResult { warnings: warnings }
+}
+
+priv fn cfg_layer_index(layers: Vec<ConfigLayerEntry>, path: str) -> Option<u64> {
+    for i in 0..layers.len() {
+        if layers[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn cfg_option_paths(raw: str, agent: Option<str>, report: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    paths.push("defaults")
+    match agent {
+        .Some(agent_name) => {
+            paths.push("commands.${report}")
+            paths.push("commands.${raw}")
+            paths.push("commands.${agent_name}:${report}")
+            paths.push("${agent_name}.defaults")
+            paths.push("${agent_name}.commands.${report}")
+        }
+        .None => paths.push("commands.${raw}")
+    }
+    paths
+}
+
+priv fn cfg_set_offline(mut cmd: Invocation, value: bool) {
+    cmd.opt.offline = value
+    cmd.opt.offline_selected = value
+}
+
+priv fn cfg_clone_price(source: PriceOverride) -> PriceOverride {
+    PriceOverride {
+        model: source.model.clone()
+        input_cost_per_token: source.input_cost_per_token
+        output_cost_per_token: source.output_cost_per_token
+        cache_creation_input_token_cost: source.cache_creation_input_token_cost
+        cache_creation_input_token_cost_above_1hr: source.cache_creation_input_token_cost_above_1hr
+        cache_read_input_token_cost: source.cache_read_input_token_cost
+        input_cost_per_token_above_200k_tokens: source.input_cost_per_token_above_200k_tokens
+        output_cost_per_token_above_200k_tokens: source.output_cost_per_token_above_200k_tokens
+        cache_creation_input_token_cost_above_200k_tokens: source.cache_creation_input_token_cost_above_200k_tokens
+        cache_read_input_token_cost_above_200k_tokens: source.cache_read_input_token_cost_above_200k_tokens
+        max_input_tokens: source.max_input_tokens
+        fast_multiplier: source.fast_multiplier
+        flex_multiplier: source.flex_multiplier
+    }
+}
+
+priv fn cfg_merge_price(mut current: Vec<PriceOverride>, incoming: PriceOverride) {
+    for i in 0..current.len() {
+        if current[i].model == incoming.model {
+            if incoming.input_cost_per_token is .Some(v) { current[i].input_cost_per_token = .Some(v) }
+            if incoming.output_cost_per_token is .Some(v) { current[i].output_cost_per_token = .Some(v) }
+            if incoming.cache_creation_input_token_cost is .Some(v) { current[i].cache_creation_input_token_cost = .Some(v) }
+            if incoming.cache_creation_input_token_cost_above_1hr is .Some(v) { current[i].cache_creation_input_token_cost_above_1hr = .Some(v) }
+            if incoming.cache_read_input_token_cost is .Some(v) { current[i].cache_read_input_token_cost = .Some(v) }
+            if incoming.input_cost_per_token_above_200k_tokens is .Some(v) { current[i].input_cost_per_token_above_200k_tokens = .Some(v) }
+            if incoming.output_cost_per_token_above_200k_tokens is .Some(v) { current[i].output_cost_per_token_above_200k_tokens = .Some(v) }
+            if incoming.cache_creation_input_token_cost_above_200k_tokens is .Some(v) { current[i].cache_creation_input_token_cost_above_200k_tokens = .Some(v) }
+            if incoming.cache_read_input_token_cost_above_200k_tokens is .Some(v) { current[i].cache_read_input_token_cost_above_200k_tokens = .Some(v) }
+            if incoming.max_input_tokens is .Some(v) { current[i].max_input_tokens = .Some(v) }
+            if incoming.fast_multiplier is .Some(v) { current[i].fast_multiplier = .Some(v) }
+            if incoming.flex_multiplier is .Some(v) { current[i].flex_multiplier = .Some(v) }
+            return
+        }
+    }
+    current.push(cfg_clone_price(incoming))
+}
+
+priv fn cfg_clone_labels(source: Vec<LabelAlias>) -> Vec<LabelAlias> {
+    let labels: Vec<LabelAlias> = []
+    for alias in source {
+        labels.push(LabelAlias { model: alias.model.clone(), label: alias.label.clone() })
+    }
+    labels
+}
+
+priv fn cfg_apply_layer(mut cmd: Invocation, layer: CfgLayer, agent_name: str) {
+    if layer.json is .Some(v) { cmd.opt.json = v }
+    if layer.mode is .Some(v) { cmd.opt.mode = v }
+    if layer.debug is .Some(v) { cmd.opt.debug = v }
+    if layer.debug_samples is .Some(v) { cmd.opt.debug_samples = v }
+    if layer.order is .Some(v) { cmd.opt.order = v }
+    if layer.breakdown is .Some(v) { cmd.opt.breakdown = v }
+    if layer.offline is .Some(v) { cfg_set_offline(mut cmd, v) }
+    if cfg_is_true(layer.no_offline) { cfg_set_offline(mut cmd, false) }
+    if layer.color is .Some(v) {
+        if v { cmd.colour = .Always }
+    }
+    if cfg_is_true(layer.no_color) { cmd.colour = .Never }
+    if layer.jq is .Some(v) { cmd.jq = .Some(v.clone()) }
+    if layer.compact is .Some(v) { cmd.opt.compact = v }
+    if layer.single_thread is .Some(v) { cmd.opt.single_thread = v }
+    if layer.no_cost is .Some(v) { cmd.opt.no_cost = v }
+    if cmd.action == .UsageReport && cmd.opt.report == .Daily && cmd.opt.agent == .Claude {
+        if layer.instances is .Some(v) { cmd.opt.instances = v }
+        if layer.project_aliases is .Some(v) { cmd.project_aliases = v.clone() }
+    }
+    if cmd.action == .UsageReport && cmd.opt.report == .Weekly {
+        if layer.start_of_week is .Some(v) { cmd.opt.week_start = v }
+    }
+    if cmd.action == .UsageReport && cmd.opt.report == .Blocks {
+        if layer.active is .Some(v) { cmd.opt.active = v }
+        if layer.recent is .Some(v) { cmd.opt.recent = v }
+        if layer.token_limit is .Some(v) { cmd.token_limit = .Some(v) }
+        if layer.session_length is .Some(v) { cmd.opt.duration = v }
+    }
+    if cmd.action == .ClaudeStatusline {
+        if layer.visual_burn_rate is .Some(v) { cmd.visual_burn_rate = v.clone() }
+        if layer.cost_source is .Some(v) { cmd.cost_source = v.clone() }
+        if layer.cache is .Some(v) { cmd.cache = v }
+        if cfg_is_true(layer.no_cache) { cmd.cache = false }
+        if layer.refresh_interval is .Some(v) { cmd.refresh_interval = v }
+        if layer.model_labels is .Some(v) { cmd.model_labels = cfg_clone_labels(v) }
+    }
+    if agent_name == "claude" && cmd.action == .UsageReport {
+        if layer.project is .Some(v) { cmd.project = v.clone() }
+    }
+    if agent_name == "codex" && (cmd.action == .UsageReport || cmd.action == .CodexStatusline) {
+        if layer.speed is .Some(v) { cmd.speed = v }
+    }
+    if agent_name == "pi" && cmd.action == .UsageReport {
+        if layer.pi_path is .Some(v) { cmd.pi_path = v.clone() }
+        if layer.pi_agent_dir is .Some(v) { cmd.pi_agent_dir = v.clone() }
+    }
+    if agent_name == "openclaw" && cmd.action == .UsageReport {
+        if layer.open_claw_path is .Some(v) { cmd.open_claw_path = v.clone() }
+    }
+}
+
+priv fn cfg_parse_u8_text(text: str) -> Option<u8> {
+    let digits = text
+    if text.starts_with("+") { digits = text[1..] }
+    let .Some(value) = cfg_parse_digits(digits) else { return .None }
+    if value > 255 { return .None }
+    .Some(value.to_u8())
+}
+
+priv fn cfg_scan_thresholds(args: [str]) -> (Option<u8>, Option<u8>, bool) {
+    let low: Option<u8> = .None
+    let medium: Option<u8> = .None
+    let valid = true
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        let name = arg
+        let inline_value: Option<str> = .None
+        if cfg_find(arg, "=") is .Some(index) {
+            name = arg[0..index]
+            inline_value = .Some(arg[index + 1..].clone())
+        }
+        if name == "--context-low-threshold" || name == "--context-medium-threshold" {
+            let raw: Option<str> = .None
+            if inline_value is .Some(v) {
+                raw = .Some(v)
+            } else if i < args.len() {
+                raw = .Some(args[i].clone())
+                i += 1
+            }
+            if raw is .Some(text) {
+                match cfg_parse_u8_text(text) {
+                    .Some(value) => if name == "--context-low-threshold" { low = .Some(value) } else { medium = .Some(value) }
+                    .None => valid = false
+                }
+            } else {
+                valid = false
+            }
+        } else if cfg_option_takes_value(arg) && !arg.contains("=") && i < args.len() {
+            i += 1
+        }
+    }
+    (low, medium, valid)
+}
+
+priv fn cfg_apply_thresholds(mut cmd: Invocation, layers: Vec<ConfigLayerEntry>, paths: Vec<str>, file_path: str, origin: bool, explicit: bool, args: [str], mut warnings: Vec<str>) fails { CliError } {
+    let scanned = cfg_scan_thresholds(args)
+    let low_override = scanned.0
+    let medium_override = scanned.1
+    let valid_flags = scanned.2
+    if !valid_flags { return }
+    let lows: Vec<CfgThresholdEntry> = []
+    let mediums: Vec<CfgThresholdEntry> = []
+    for i in 0..paths.len() {
+        let path = paths[i]
+        if cfg_layer_index(layers, path) is .Some(idx) {
+            let layer = layers[idx].layer
+            if layer.context_low is .Some(value) {
+                lows.push(CfgThresholdEntry { order: i, path: path.clone(), value })
+            }
+            if layer.context_medium is .Some(value) {
+                mediums.push(CfgThresholdEntry { order: i, path: path.clone(), value })
+            }
+        }
+    }
+    loop {
+        let low: u8 = 50
+        if low_override is .Some(v) {
+            low = v
+        } else if !lows.is_empty() {
+            low = lows[lows.len() - 1].value
+        }
+        let medium: u8 = 80
+        if medium_override is .Some(v) {
+            medium = v
+        } else if !mediums.is_empty() {
+            medium = mediums[mediums.len() - 1].value
+        }
+        if low < medium {
+            cmd.context_low = low.to_u64()
+            cmd.context_medium = medium.to_u64()
+            return
+        }
+        let problem = "Context low threshold (${std.text.show(low.to_u64())}) must be less than medium threshold (${std.text.show(medium.to_u64())})"
+        let has_low_flag = low_override is .Some(_)
+        let has_medium_flag = medium_override is .Some(_)
+        let drop_low = false
+        if has_low_flag && !has_medium_flag {
+            if mediums.is_empty() { fail CliError { message: problem } }
+            drop_low = false
+        } else if !has_low_flag && has_medium_flag {
+            if lows.is_empty() { fail CliError { message: problem } }
+            drop_low = true
+        } else if !has_low_flag && !has_medium_flag {
+            if !lows.is_empty() && (mediums.is_empty() || lows[lows.len() - 1].order >= mediums[mediums.len() - 1].order) {
+                drop_low = true
+            }
+        } else {
+            fail CliError { message: problem }
+        }
+        let field = if drop_low { "contextLowThreshold" } else { "contextMediumThreshold" }
+        let entry = try {
+            if drop_low { lows.pop()? } else { mediums.pop()? }
+        } catch { std.NotFound {} => fail CliError { message: cfg_config_error(problem) } }
+        if !origin { fail CliError { message: problem } }
+        let message = "${file_path}: ${entry.path}.${field}: ${problem}"
+        if explicit { fail CliError { message: cfg_config_error(message) } }
+        warnings.push("Invalid ccusage config field: ${message}")
+    }
+}
+
+priv fn cfg_scan_window_flags(args: [str], since_flag: bool, until_flag: bool) -> (bool, bool, Option<str>, Option<i64>, Option<str>, Option<i64>) {
+    let found_since = false
+    let found_until = false
+    let since_text: Option<str> = .None
+    let since_day: Option<i64> = .None
+    let until_text: Option<str> = .None
+    let until_day: Option<i64> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        let name = arg
+        let inline_value: Option<str> = .None
+        if cfg_find(arg, "=") is .Some(index) {
+            name = arg[0..index]
+            inline_value = .Some(arg[index + 1..].clone())
+        }
+        let is_since = name == "-s" || name == "--since"
+        let is_until = name == "-u" || name == "--until"
+        if is_since || is_until {
+            let raw: Option<str> = .None
+            if inline_value is .Some(v) {
+                raw = .Some(v)
+            } else if i < args.len() {
+                raw = .Some(args[i].clone())
+                i += 1
+            }
+            let parsed: Option<str> = .None
+            if raw is .Some(text) { parsed = cfg_date_bound(text) }
+            if is_since {
+                found_since = true
+                if parsed is .Some(value) {
+                    since_text = .Some(value.clone())
+                    since_day = .Some(cfg_date_ms(value))
+                }
+            }
+            if is_until {
+                found_until = true
+                if parsed is .Some(value) {
+                    until_text = .Some(value.clone())
+                    until_day = .Some(cfg_date_ms(value))
+                }
+            }
+        } else if cfg_option_takes_value(arg) && !arg.contains("=") && i < args.len() {
+            i += 1
+        }
+    }
+    (found_since, found_until, since_text, since_day, until_text, until_day)
+}
+
+priv struct CfgWindowSite {
+    file_path: str
+    field: str
+    paired: str
+}
+
+priv fn cfg_window_warn(mut warnings: Vec<str>, site: CfgWindowSite, message: str) {
+    warnings.push("Invalid ccusage config field: ${site.file_path}: ${site.field}: ${message} (paired with ${site.paired})")
+}
+
+priv fn cfg_recover_window(layers: Vec<ConfigLayerEntry>, paths: Vec<str>, file_path: str, origin: bool, explicit: bool, since_flag: bool, until_flag: bool, message: str, merged: CfgWindowState, mut warnings: Vec<str>) -> CfgWindowRecovery {
+    let state = CfgWindowState {
+        since_text: merged.since_text.clone()
+        since_day: merged.since_day
+        until_text: merged.until_text.clone()
+        until_day: merged.until_day
+    }
+    if !origin || explicit { return CfgWindowRecovery { recovered: false, state: state } }
+    let wlayers: Vec<CfgWindowLayer> = []
+    for path in paths {
+        if cfg_layer_index(layers, path) is .Some(idx) {
+            let layer = layers[idx].layer
+            wlayers.push(CfgWindowLayer {
+                path: path.clone()
+                since_text: layer.since_text.clone()
+                since_day: layer.since_day
+                until_text: layer.until_text.clone()
+                until_day: layer.until_day
+            })
+        }
+    }
+    let since_source: Option<u64> = .None
+    let until_source: Option<u64> = .None
+    if !since_flag {
+        for i in 0..wlayers.len() {
+            if wlayers[i].since_text.is_some() { since_source = .Some(i) }
+        }
+    }
+    if !until_flag {
+        for i in 0..wlayers.len() {
+            if wlayers[i].until_text.is_some() { until_source = .Some(i) }
+        }
+    }
+    let first_source: Option<u64> = match (since_source, until_source) {
+        (.Some(a), .Some(b)) => if a < b { .Some(a) } else { .Some(b) }
+        (.Some(a), .None) => .Some(a)
+        (.None, .Some(b)) => .Some(b)
+        (.None, .None) => .None
+    }
+    let .Some(first) = first_source else { return CfgWindowRecovery { recovered: false, state: state } }
+    let since_path = match since_source {
+        .Some(index) => "${wlayers[index].path}.since"
+        .None => "--since"
+    }
+    let until_path = match until_source {
+        .Some(index) => "${wlayers[index].path}.until"
+        .None => "--until"
+    }
+    let field = if since_flag { until_path.clone() } else { since_path.clone() }
+    let paired = if since_flag { since_path.clone() } else { until_path.clone() }
+    cfg_window_warn(mut warnings, CfgWindowSite { file_path: file_path.clone(), field: field.clone(), paired: paired.clone() }, message)
+    let found = false
+    let fallback_since_text: Option<str> = .None
+    let fallback_since_day: Option<i64> = .None
+    let fallback_until_text: Option<str> = .None
+    let fallback_until_day: Option<i64> = .None
+    if first > 0 {
+        for k in 0..first {
+            let index = first - 1 - k
+            let layer = wlayers[index]
+            let .Some(candidate_since_text) = layer.since_text.clone() else { continue }
+            let .Some(candidate_since_day) = layer.since_day else { continue }
+            let .Some(candidate_until_text) = layer.until_text.clone() else { continue }
+            let .Some(candidate_until_day) = layer.until_day else { continue }
+            if candidate_since_day > candidate_until_day {
+                let problem = "The --since date '${candidate_since_text}' is later than the --until date '${candidate_until_text}'."
+                cfg_window_warn(mut warnings, CfgWindowSite { file_path: file_path.clone(), field: "${layer.path}.since", paired: "${layer.path}.until" }, problem)
+                continue
+            }
+            let compatible = true
+            if since_flag {
+                if merged.since_day is .Some(flag_day) {
+                    if flag_day > candidate_until_day { compatible = false }
+                }
+            }
+            if until_flag {
+                if merged.until_day is .Some(flag_day) {
+                    if candidate_since_day > flag_day { compatible = false }
+                }
+            }
+            if compatible && !found {
+                found = true
+                fallback_since_text = .Some(candidate_since_text.clone())
+                fallback_since_day = .Some(candidate_since_day)
+                fallback_until_text = .Some(candidate_until_text.clone())
+                fallback_until_day = .Some(candidate_until_day)
+            }
+        }
+    }
+    let out = CfgWindowState {}
+    if since_flag {
+        out.since_text = merged.since_text.clone()
+        out.since_day = merged.since_day
+    } else if found {
+        out.since_text = fallback_since_text
+        out.since_day = fallback_since_day
+    }
+    if until_flag {
+        out.until_text = merged.until_text.clone()
+        out.until_day = merged.until_day
+    } else if found {
+        out.until_text = fallback_until_text
+        out.until_day = fallback_until_day
+    }
+    CfgWindowRecovery { recovered: true, state: out }
+}
+
+priv fn cfg_apply_window(mut cmd: Invocation, layers: Vec<ConfigLayerEntry>, paths: Vec<str>, file_path: str, origin: bool, explicit: bool, args: [str], mut warnings: Vec<str>) fails { CliError } {
+    if cmd.action == .ClaudeStatusline { return }
+    let config_window = CfgWindowState {}
+    for path in paths {
+        if cfg_layer_index(layers, path) is .Some(idx) {
+            let layer = layers[idx].layer
+            if layer.since_text is .Some(text) {
+                config_window.since_text = .Some(text.clone())
+                config_window.since_day = layer.since_day
+            }
+            if layer.until_text is .Some(text) {
+                config_window.until_text = .Some(text.clone())
+                config_window.until_day = layer.until_day
+            }
+        }
+    }
+    if cmd.action == .UsageReport {
+        if config_window.since_day is .Some(day) { cmd.opt.since = day } else { cmd.opt.since = std.i64.MIN }
+        if config_window.until_day is .Some(day) { cmd.opt.until = day + 86400000 } else { cmd.opt.until = std.i64.MAX }
+        return
+    }
+    if cmd.action != .CodexStatusline {
+        if config_window.since_day is .Some(day) { cmd.opt.since = day } else { cmd.opt.since = std.i64.MIN }
+        if config_window.until_day is .Some(day) { cmd.opt.until = day + 86400000 } else { cmd.opt.until = std.i64.MAX }
+        return
+    }
+    let since_flag = cfg_command_has_flag(args, ["-s", "--since"])
+    let until_flag = cfg_command_has_flag(args, ["-u", "--until"])
+    let scanned = cfg_scan_window_flags(args, since_flag, until_flag)
+    let found_since = scanned.0
+    let found_until = scanned.1
+    let cli_since_text = scanned.2
+    let cli_since_day = scanned.3
+    let cli_until_text = scanned.4
+    let cli_until_day = scanned.5
+    let merged = CfgWindowState {
+        since_text: config_window.since_text.clone()
+        since_day: config_window.since_day
+        until_text: config_window.until_text.clone()
+        until_day: config_window.until_day
+    }
+    if found_since {
+        let .Some(day) = cli_since_day else { return }
+        merged.since_text = cli_since_text
+        merged.since_day = .Some(day)
+    }
+    if found_until {
+        let .Some(day) = cli_until_day else { return }
+        merged.until_text = cli_until_text
+        merged.until_day = .Some(day)
+    }
+    if merged.since_day is .Some(since_day) && merged.until_day is .Some(until_day) {
+        if since_day > until_day {
+            let since_text = merged.since_text.clone() ?? ""
+            let until_text = merged.until_text.clone() ?? ""
+            let message = "The --since date '${since_text}' is later than the --until date '${until_text}'."
+            if !(since_flag && until_flag) {
+                let recovery = cfg_recover_window(layers, paths, file_path, origin, explicit, since_flag, until_flag, message, merged, mut warnings)
+                if recovery.recovered {
+                    if recovery.state.since_day is .Some(day) { cmd.opt.since = day } else { cmd.opt.since = std.i64.MIN }
+                    if recovery.state.until_day is .Some(day) { cmd.opt.until = day + 86400000 } else { cmd.opt.until = std.i64.MAX }
+                    return
+                }
+                let has_id = cfg_command_has_flag(args, ["-i", "--id"])
+                let has_mcp = cfg_command_has_flag(args, ["--mcp"])
+                if has_id || has_mcp {
+                    if merged.since_day is .Some(day) { cmd.opt.since = day } else { cmd.opt.since = std.i64.MIN }
+                    if merged.until_day is .Some(day) { cmd.opt.until = day + 86400000 } else { cmd.opt.until = std.i64.MAX }
+                    return
+                }
+            }
+            fail CliError { message: message }
+        }
+    }
+    if merged.since_day is .Some(day) { cmd.opt.since = day } else { cmd.opt.since = std.i64.MIN }
+    if merged.until_day is .Some(day) { cmd.opt.until = day + 86400000 } else { cmd.opt.until = std.i64.MAX }
+}
+
+priv fn cfg_zone_valid(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if name.is_empty() { return false }
+    let valid = true
+    let result = try { read_zone(name)?; valid } catch { CliError { .. } => { valid = false; false } }
+    result
+}
+
+priv fn cfg_apply_timezone(mut cmd: Invocation, layers: Vec<ConfigLayerEntry>, paths: Vec<str>, file_path: str, origin: bool, explicit: bool, args: [str], mut warnings: Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+    let effective_path = ""
+    let effective_value: Option<str> = .None
+    for path in paths {
+        if cfg_layer_index(layers, path) is .Some(idx) {
+            let layer = layers[idx].layer
+            if layer.timezone is .Some(value) {
+                effective_path = path.clone()
+                effective_value = .Some(value.clone())
+            }
+        }
+    }
+    let .Some(value) = effective_value else { return }
+    if cfg_command_has_flag(args, ["-z", "--timezone"]) { return }
+    if cfg_zone_valid(value) {
+        cmd.timezone = value.clone()
+        return
+    }
+    let field = if origin { "${file_path}: ${effective_path}.timezone" } else { "timezone" }
+    let error_message = "Invalid value for ccusage config field ${field} '${value}'. Expected an IANA timezone name such as UTC or America/New_York, or 'local' for the system timezone."
+    let statusline = cmd.action == .ClaudeStatusline || cmd.action == .CodexStatusline
+    if !statusline || !origin || explicit {
+        cmd.timezone_error = .Some(error_message)
+        return
+    }
+    let chosen: Option<str> = .None
+    let chosen_found = false
+    for k in 0..paths.len() {
+        let index = paths.len() - 1 - k
+        let path = paths[index]
+        if cfg_layer_index(layers, path) is .Some(idx) {
+            let layer = layers[idx].layer
+            if layer.timezone is .Some(candidate) {
+                if !chosen_found {
+                    if candidate != value && cfg_zone_valid(candidate) {
+                        chosen = .Some(candidate.clone())
+                        chosen_found = true
+                    } else {
+                        let note = "unknown IANA timezone '${candidate}'"
+                        warnings.push("Invalid ccusage config field: ${file_path}: ${path}.timezone: ${note}")
+                    }
+                }
+            }
+        }
+    }
+    if chosen is .Some(zone) {
+        cmd.timezone = zone.clone()
+    } else {
+        cmd.timezone = ""
+    }
+}
+
+priv fn apply_config(mut cmd: Invocation, args: [str], source: Agent) needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    if cmd.action == .Telemetry || cmd.action == .Help || cmd.action == .Version { return }
+    if cfg_args_have_control_flag(args) { return }
+    let command = cfg_detect_config_command(args)
+    let raw = command.raw
+    let report = command.report
+    let agent = command.agent
+    if (cmd.opt.agent == .All && source != .All) || (cmd.opt.agent == .Opencode && source == .Claude) {
+        let source_name = source.name()
+        agent = .Some(source_name.clone())
+        raw = "${source_name} ${report}"
+    }
+    let agent_name = match agent {
+        .Some(name) => name.clone()
+        .None => ""
+    }
+    let paths = cfg_option_paths(raw, agent, report)
+    let explicit_path = cfg_scan_config_path(args)
+    let explicit = explicit_path.is_some()
+    let load = cfg_load_config_value(explicit_path)
+    let warnings: Vec<str> = []
+    for i in 0..load.warnings.len() { warnings.push(load.warnings[i].clone()) }
+    if !explicit && report == "statusline" {
+        if load.error is .Some(error) {
+            warnings.push(error.clone())
+            load.error = .None
+        }
+    }
+    if load.error is .Some(error) { fail CliError { message: error.clone() } }
+    if load.found {
+        if load.file.pi_stores_error is .Some(error) {
+            let gated = agent.is_none() && (report == "daily" || report == "weekly" || report == "monthly" || report == "session")
+            if gated { fail CliError { message: error.clone() } }
+        }
+        if report != "statusline" {
+            for path in paths {
+                if cfg_layer_index(load.file.layers, path) is .Some(idx) {
+                    if load.file.layers[idx].layer.date_error is .Some(error) {
+                        fail CliError { message: error.clone() }
+                    }
+                }
+            }
+        }
+    }
+    if cmd.action == .ClaudeStatusline || cmd.action == .CodexStatusline {
+        cmd.opt.offline = true
+        cmd.opt.offline_selected = false
+    }
+    let merged_overrides: Vec<PriceOverride> = []
+    for path in paths {
+        if cfg_layer_index(load.file.layers, path) is .Some(idx) {
+            let layer = load.file.layers[idx].layer
+            cfg_apply_layer(mut cmd, layer, agent_name)
+            for source_override in layer.pricing_overrides {
+                cfg_merge_price(mut merged_overrides, source_override)
+            }
+        }
+    }
+    merged_overrides.sort_by { a, b => std.text.cmp(a.model, b.model) }
+    cmd.overrides = merged_overrides
+    let stores: Vec<NamedStore> = []
+    for i in 0..load.file.pi_stores.len() {
+        let store = load.file.pi_stores[i]
+        stores.push(NamedStore { name: store.name.clone(), path: store.path.clone() })
+    }
+    cmd.pi_stores = stores
+    if cmd.action == .ClaudeStatusline {
+        cfg_apply_thresholds(mut cmd, load.file.layers, paths, load.file.path, load.found, explicit, args, mut warnings)?
+    }
+    cfg_apply_window(mut cmd, load.file.layers, paths, load.file.path, load.found, explicit, args, mut warnings)?
+    cfg_apply_timezone(mut cmd, load.file.layers, paths, load.file.path, load.found, explicit, args, mut warnings)?
+    for warning in warnings { cmd.warnings.push(warning.clone()) }
+}

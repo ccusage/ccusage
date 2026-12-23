@@ -1,0 +1,20 @@
+{
+  "env": {},
+  "dirs": [],
+  "files": {
+    "home/.t3/userdata/providers/antigravity/profile/antigravity-acp/conversations/t3code.db": {
+      "mtime": 1767355200,
+      "sql": [
+        "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL);",
+        "INSERT INTO \"gen_metadata\" VALUES(0,X'0A3E221410AC02183250325A0B726573702D7433636F64654A0A2208089092DECA0610009A0119636C617564652D6861696B752D342D352D323032353130303195060F27000099060F27000000000000');"
+      ]
+    },
+    "xdg-config/orca/agy-sessions/slot/conversations/orca.db": {
+      "mtime": 1767355200,
+      "sql": [
+        "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL);",
+        "INSERT INTO \"gen_metadata\" VALUES(0,X'0A3D221410E80718C80150C8015A09726573702D6F7263614A0A220808A08BD9CA0610009A0118636C617564652D736F6E6E65742D342D323032353035313495060F27000099060F27000000000000');"
+      ]
+    }
+  }
+}

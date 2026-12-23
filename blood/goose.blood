@@ -1,0 +1,300 @@
+namespace ccusage
+
+priv const GOOSE_MAX_INSTANT_MS: i64 = 253402300799999
+priv const GOOSE_SECONDS_BELOW: i64 = 10000000000
+
+priv struct GooseRow {
+    id: str
+    model: str
+    provider: str
+    explicit_provider: bool
+    timestamp: i64
+    tokens: Tokens
+}
+
+priv struct GooseRowRejection {
+    kind: SkipKind
+    detail: str
+}
+
+priv const GOOSE_MISSING_ID: str = "Goose session row with usage has no session id"
+priv const GOOSE_MISSING_MODEL: str = "Goose session row with usage names no model"
+priv const GOOSE_INVALID_TIMESTAMP: str = "Goose session row with usage has an invalid created_at"
+
+priv fn goose_dir_identity(path: str) -> Option<str> needs { std.sys.Fs } {
+    let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => return .None }
+    let stat = try { std.sys.Fs.stat(resolved)? } catch { std.sys.IoError { .. } => return .None }
+    if stat.kind == .Dir { .Some(resolved) } else { .None }
+}
+
+priv fn goose_db_paths(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let candidates: Vec<str> = []
+    let whole = root.trim()
+    if !whole.is_empty() {
+        if goose_dir_identity(whole) is .Some(_) {
+            candidates.push(whole)
+        } else if whole.contains(",") {
+            for part in whole.split(",") {
+                let trimmed = part.trim()
+                if !trimmed.is_empty() { candidates.push(trimmed.clone()) }
+            }
+        }
+    }
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for candidate in candidates {
+        let db = local_join(candidate, "sessions.db")
+        let resolved = std.sys.Fs.resolve(db)?
+        let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(resolved)
+        let .Some(info) = stat else { continue }
+        if info.kind != .File { continue }
+        if !seen.insert(resolved) { continue }
+        paths.push(db)
+    }
+    paths
+}
+
+priv fn goose_parse_i64(s: str) -> Option<i64> {
+    let text = s.trim()
+    if text.is_empty() { return .None }
+    let value: Option<i64> = try std.num.parse_i64(text)
+    value
+}
+
+priv fn goose_parse_f64(s: str) -> Option<f64> {
+    let text = s.trim()
+    if text.is_empty() { return .None }
+    let value: Option<f64> = try std.num.parse_f64(text)
+    let .Some(v) = value else { return .None }
+    if !std.f64.is_finite(v) { return .None }
+    .Some(v)
+}
+
+priv fn goose_count(s: str) -> u64 {
+    if goose_parse_i64(s) is .Some(n) {
+        if n > 0 { return n.to_u64() }
+        return 0
+    }
+    let .Some(value) = goose_parse_f64(s) else { return 0 }
+    let truncated = std.f64.trunc(value)
+    if truncated <= 0.0 || truncated >= 9223372036854775808.0 { return 0 }
+    truncated.to_u64()
+}
+
+priv fn goose_parse_model_config_raw(raw: str) -> str fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    p.enter_object()?
+    let model = ""
+    let seen = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "model_name") {
+            if seen { fail std.json.Bad { at: p.at, expected: "one model_name", found: .Other } }
+            seen = true
+            if p.peek_kind()? == .Str { model = p.read_str()? } else { p.skip_value()? }
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() { fail std.json.Bad { at: p.at, expected: "end of object", found: .Other } }
+    model
+}
+
+priv fn goose_model_config(raw: str) -> Option<str> {
+    let parsed: Option<str> = try goose_parse_model_config_raw(raw)
+    let .Some(value) = parsed else { return .None }
+    let trimmed = value.trim()
+    if trimmed.is_empty() { return .None }
+    .Some(trimmed)
+}
+
+priv fn goose_host_provider(logged: str) -> Option<str> {
+    let normalized = std.text.ascii_lower_str(logged.trim()).replace("-", "_")
+    if normalized == "vertex" || normalized == "vertex_ai" || normalized == "vertexai"
+        || normalized == "google_vertex" || normalized == "google_vertex_ai" {
+        return .Some("vertex_ai")
+    }
+    .None
+}
+
+priv fn goose_normalise_provider(raw: str, model: str) -> str {
+    let provider = raw.trim()
+    if !provider.is_empty() {
+        if goose_host_provider(provider) is .Some(host) { return host }
+        return provider.replace("-", "_")
+    }
+    if model.starts_with("claude-") { return "anthropic" }
+    if model.starts_with("gpt-") || model.starts_with("chatgpt-") || model.starts_with("o") { return "openai" }
+    if model.starts_with("gemini-") { return "google" }
+    if std.text.ascii_lower_str(model).starts_with("qwen") { return "openrouter" }
+    "goose"
+}
+
+priv fn goose_epoch_secs_or_millis(raw: i64) -> Option<i64> {
+    if raw <= 0 { return .None }
+    let millis = if raw < GOOSE_SECONDS_BELOW { raw * 1000 } else { raw }
+    if millis > GOOSE_MAX_INSTANT_MS { return .None }
+    .Some(millis)
+}
+
+priv fn goose_parse_rfc3339_ms(value: str) -> Option<i64> {
+    let bytes: [u8] = value
+    let len = bytes.len()
+    if len != 20 && len != 24 && len != 25 && len != 29 { return .None }
+    if bytes[4] != 45 || bytes[7] != 45 || bytes[10] != 84 || bytes[13] != 58 || bytes[16] != 58 { return .None }
+    if len == 20 || len == 25 {
+        if bytes[19] != 90 && bytes[19] != 43 && bytes[19] != 45 { return .None }
+    } else {
+        if bytes[19] != 46 { return .None }
+        for i in 20..23 {
+            if !std.text.is_ascii_digit(bytes[i]) { return .None }
+        }
+    }
+    let parsed: Option<std.time.Timestamp> = try std.time.parse_rfc3339(value)
+    let .Some(ts) = parsed else { return .None }
+    let ms = ts.ns / 1000000
+    if ms < -GOOSE_MAX_INSTANT_MS || ms > GOOSE_MAX_INSTANT_MS { return .None }
+    .Some(ms)
+}
+
+priv fn goose_parse_timestamp(value: str) -> Option<i64> {
+    let trimmed = value.trim()
+    if trimmed.is_empty() { return .None }
+    if goose_parse_i64(trimmed) is .Some(number) { return goose_epoch_secs_or_millis(number) }
+    let bytes: [u8] = trimmed
+    let len = bytes.len()
+    if len == 10 && bytes[4] == 45 && bytes[7] == 45 {
+        return goose_parse_rfc3339_ms("${trimmed}T00:00:00Z")
+    }
+    if len == 19 && bytes[4] == 45 && bytes[7] == 45 && (bytes[10] == 32 || bytes[10] == 84) {
+        let prefix = trimmed[0..10]
+        let suffix = trimmed[11..19]
+        let normalized = "${prefix}T${suffix}Z"
+        return goose_parse_rfc3339_ms(normalized)
+    }
+    goose_parse_rfc3339_ms(trimmed)
+}
+
+priv fn goose_cell(q: Query, col: i32) -> str needs { SQLite } {
+    let value: Option<str> = try q.text(col)
+    value ?? ""
+}
+
+priv fn goose_token_value(q: Query, col: i32) -> Option<u64> needs { SQLite } {
+    let value = goose_count(goose_cell(q, col))
+    if value > 0 { .Some(value) } else { .None }
+}
+
+priv fn goose_read_row_checked(q: Query) -> Option<GooseRow> needs { SQLite } fails { GooseRowRejection } {
+    let input: u64 = 0
+    if goose_token_value(q, 8) is .Some(value) { input = value }
+    else if goose_token_value(q, 5) is .Some(value) { input = value }
+    let output: u64 = 0
+    if goose_token_value(q, 9) is .Some(value) { output = value }
+    else if goose_token_value(q, 6) is .Some(value) { output = value }
+    let total: u64 = 0
+    if goose_token_value(q, 7) is .Some(value) { total = value }
+    else if goose_token_value(q, 4) is .Some(value) { total = value }
+    else { total = std.u64.saturating_add(input, output) }
+    if input == 0 && output == 0 && total == 0 { return .None }
+    if SQLite.column_type(q.ptr, 0) == 5 {
+        fail GooseRowRejection { kind: .InvalidData, detail: GOOSE_MISSING_ID }
+    }
+    let id = goose_cell(q, 0)
+    let config = goose_cell(q, 1)
+    let .Some(model) = goose_model_config(config) else {
+        fail GooseRowRejection { kind: .InvalidData, detail: GOOSE_MISSING_MODEL }
+    }
+    let provider_raw = goose_cell(q, 2)
+    let provider_logged = provider_raw.trim()
+    let created_raw = goose_cell(q, 3)
+    let .Some(timestamp) = goose_parse_timestamp(created_raw) else {
+        fail GooseRowRejection { kind: .InvalidTimestamp, detail: GOOSE_INVALID_TIMESTAMP }
+    }
+    if !valid_ms(timestamp) {
+        fail GooseRowRejection { kind: .InvalidTimestamp, detail: GOOSE_INVALID_TIMESTAMP }
+    }
+    let additional = std.u64.saturating_sub(total, std.u64.saturating_add(input, output))
+    let tokens = Tokens {
+        input: input
+        output: output
+        additional: additional
+    }
+    .Some(GooseRow {
+        id: id
+        model: model
+        provider: goose_normalise_provider(provider_raw, model)
+        explicit_provider: !provider_logged.is_empty()
+        timestamp: timestamp
+        tokens: tokens
+    })
+}
+
+priv fn goose_read_row(q: Query) -> Option<GooseRow> needs { SQLite } {
+    let row = try { goose_read_row_checked(q)? } catch { GooseRowRejection { .. } => .None }
+    row
+}
+
+priv fn goose_record_database_failure(path: str, code: i32, kept: bool) needs { std.sys.Fs, Diagnostics } {
+    let stat: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(path)?) } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound {
+                Diagnostics.note(.Goose, path, "goose: $path: removed after discovery, read as absent")
+            } else {
+                database_failure(.Goose, path, code, kept)
+            }
+            .None
+        }
+    }
+    let .Some(info) = stat else { return }
+    if info.kind == .File && info.len == 0 {
+        Diagnostics.note(.Goose, path, "goose: $path: empty, read as not yet written")
+        return
+    }
+    database_failure(.Goose, path, code, kept)
+}
+
+priv fn goose_read_db(path: str, mut rows: Vec<GooseRow>) needs { SQLite, Diagnostics, std.sys.Fs } {
+    let db = try { Database.read_only(path)? } catch { DbError { code } => { goose_record_database_failure(path, code, false); return } }
+    defer db.close()
+    let sql = c"SELECT id, model_config_json, provider_name, created_at, CASE typeof(total_tokens) WHEN 'integer' THEN CAST(total_tokens AS TEXT) WHEN 'real' THEN printf('%.17g', total_tokens) WHEN 'text' THEN total_tokens ELSE NULL END, CASE typeof(input_tokens) WHEN 'integer' THEN CAST(input_tokens AS TEXT) WHEN 'real' THEN printf('%.17g', input_tokens) WHEN 'text' THEN input_tokens ELSE NULL END, CASE typeof(output_tokens) WHEN 'integer' THEN CAST(output_tokens AS TEXT) WHEN 'real' THEN printf('%.17g', output_tokens) WHEN 'text' THEN output_tokens ELSE NULL END, CASE typeof(accumulated_total_tokens) WHEN 'integer' THEN CAST(accumulated_total_tokens AS TEXT) WHEN 'real' THEN printf('%.17g', accumulated_total_tokens) WHEN 'text' THEN accumulated_total_tokens ELSE NULL END, CASE typeof(accumulated_input_tokens) WHEN 'integer' THEN CAST(accumulated_input_tokens AS TEXT) WHEN 'real' THEN printf('%.17g', accumulated_input_tokens) WHEN 'text' THEN accumulated_input_tokens ELSE NULL END, CASE typeof(accumulated_output_tokens) WHEN 'integer' THEN CAST(accumulated_output_tokens AS TEXT) WHEN 'real' THEN printf('%.17g', accumulated_output_tokens) WHEN 'text' THEN accumulated_output_tokens ELSE NULL END FROM sessions WHERE model_config_json IS NOT NULL AND TRIM(model_config_json) != ''"
+    let q = try { db.query(sql)? } catch { DbError { code } => { goose_record_database_failure(path, code, false); return } }
+    defer q.close()
+    let line: u64 = 0
+    loop {
+        let has_row: bool = try { q.next()? } catch { DbError { code } => { goose_record_database_failure(path, code, true); false } }
+        if !has_row { break }
+        line += 1
+        let row = try { goose_read_row_checked(q)? } catch { GooseRowRejection { kind, detail } => {
+            Diagnostics.record(Skip { agent: .Goose, path: path.clone(), kind, detail, line })
+            .None
+        } }
+        if row is .Some(entry) { rows.push(entry) }
+    }
+}
+
+priv fn load_goose(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } fails { std.sys.IoError } {
+    let rows: Vec<GooseRow> = []
+    for path in goose_db_paths(root)? {
+        goose_read_db(path, mut rows)
+    }
+    let sessions: Vec<Session> = []
+    sessions.reserve(rows.len())
+    for row in move rows {
+        let provider = if row.explicit_provider { row.provider.clone() } else { "" }
+        let pricing_model = if row.explicit_provider && row.provider != "goose" { "${provider}/${row.model}" } else { "" }
+        let entries: Vec<Usage> = [Usage {
+            when_ms: row.timestamp
+            model: row.model
+            tokens: row.tokens
+            aggregate: true
+            provider: provider
+            pricing_model: pricing_model
+        }]
+        sessions.push(Session {
+            id: row.id
+            project: "goose"
+            agent: .Goose
+            entries: entries
+        })
+    }
+    sessions.sort_by { a, b => std.Ord.cmp(a.entries[0].when_ms, b.entries[0].when_ms) }
+    sessions
+}

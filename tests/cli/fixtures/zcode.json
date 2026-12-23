@@ -1,0 +1,128 @@
+{
+  "env": {
+    "ZCODE_HOME": "[ROOT]/zcode/current , [ROOT]/zcode/current , [ROOT]/zcode/legacy , [ROOT]/zcode/minimal , [ROOT]/zcode/unrelated , [ROOT]/zcode/incomplete , [ROOT]/zcode/no-session , [ROOT]/zcode/empty , [ROOT]/zcode/truncated , [ROOT]/zcode/dir-db , [ROOT]/zcode/not-a-dir , [ROOT]/zcode/missing"
+  },
+  "dirs": [
+    "zcode/dir-db/cli/db/db.sqlite"
+  ],
+  "files": {
+    "zcode/current/cli/db/archive.sqlite": {
+      "sql": [
+        "CREATE TABLE model_usage (\n                 id TEXT, session_id TEXT, started_at INTEGER, model_id TEXT, provider_id TEXT,\n                 status TEXT, input_tokens INTEGER, output_tokens INTEGER,\n                 cache_creation_input_tokens INTEGER, cache_read_input_tokens INTEGER,\n                 computed_total_tokens INTEGER, raw_usage TEXT, prompt TEXT\n             );",
+        "INSERT INTO \"model_usage\" VALUES('x-wrong-location','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "CREATE TABLE rollout (id TEXT, session_id TEXT, input_tokens INTEGER, output_tokens INTEGER);",
+        "INSERT INTO \"rollout\" VALUES('r-1','s-alpha',9999,7777);",
+        "CREATE TABLE session (id TEXT, directory TEXT, version TEXT, title TEXT);"
+      ]
+    },
+    "zcode/current/cli/db/db.sqlite": {
+      "sql": [
+        "CREATE TABLE model_usage (\n                 id TEXT, session_id TEXT, started_at INTEGER, model_id TEXT, provider_id TEXT,\n                 status TEXT, input_tokens INTEGER, output_tokens INTEGER,\n                 cache_creation_input_tokens INTEGER, cache_read_input_tokens INTEGER,\n                 computed_total_tokens INTEGER, raw_usage TEXT, prompt TEXT\n             );",
+        "INSERT INTO \"model_usage\" VALUES('u-stale','s-alpha',1766872800000,'GLM-5.2','builtin:bigmodel-coding-plan','completed',180,50,30,50,230,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-before','s-alpha',1767088800000,'claude-sonnet-4-20250514',NULL,'completed',1000,200,100,300,1200,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-odd-types','s-alpha',1767092400000.9,' GLM-5.3 ','z.ai','completed','120abc',30.7,-9999,NULL,NULL,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-custom','s-alpha',1767182400000,'claude-sonnet-4-20250514','847d13c9-0568-4f2f-818e-8bd498e5d920','completed',500,50,0,0,550,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-tokyo','s-beta',1767195000666,'GLM-5.3','builtin:zai-coding-plan','completed',2000,300,400,600,2300,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-empty-provider','s-beta',1767196800000,'GLM-5.3','','completed',200,20,0,0,220,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-replayed','s-beta',1767225000000,'GLM-5.3-Flash','account:zai-start-plan','completed',900,400,0,100,1300,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-replayed','s-beta',1767225300000,'GLM-5.3-Flash','account:zai-start-plan','completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-replayed-fork','s-beta',1767226200000,'GLM-5.3-Flash','account:zai-start-plan','completed',900,400,0,100,1300,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-mystery','s-alpha',1767268800000,'zcode-mystery-1',NULL,'completed',300,70,0,0,370,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-implicit-zai','s-orphan',1767272400000,'glm-5.3',NULL,'completed',500,100,50,0,600,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-zai-haiku','s-blank-dir',1767276000000,'claude-haiku-4-5-20251001',' ZAI ','completed',800,120,200,100,920,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-extra-total','s-alpha',1767344400000,'gpt-5',NULL,'completed',400,100,0,0,650,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-total-as-output','s-alpha',1767348000000,'claude-opus-4-20250514',NULL,'completed',300,0,0,50,420,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-total-only','s-beta',1767351600000,'gpt-5',NULL,'completed',0,0,0,0,345,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-clamped-creation','s-beta',1767355200000,'claude-sonnet-4-20250514',NULL,'completed',100,20,500,60,90,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-clamped-read','s-beta',1767358800000,'claude-sonnet-4-20250514',NULL,'completed',100,10,30,250,NULL,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('u-seconds','s-beta',1767193200,'gpt-5',NULL,'completed',11,7,0,0,18,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-running','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'running',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-failed','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'failed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-status-null','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,NULL,9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-status-case','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'Completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-status-padded','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'completed ',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('  ','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES(NULL,'s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-session-blank',' ',1767182400000,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-session-null',NULL,1767182400000,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-model-blank','s-alpha',1767182400000,'  ',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-model-null','s-alpha',1767182400000,NULL,NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-time-zero','s-alpha',0,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-time-negative','s-alpha',-1767182400000,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-time-null','s-alpha',NULL,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-time-words','s-alpha','yesterday','claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "INSERT INTO \"model_usage\" VALUES('x-no-tokens','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'completed',-9999,-7777,NULL,0,0,'{\"input_tokens\":9999}','never read');",
+        "CREATE TABLE rollout (id TEXT, session_id TEXT, input_tokens INTEGER, output_tokens INTEGER);",
+        "INSERT INTO \"rollout\" VALUES('r-1','s-alpha',9999,7777);",
+        "CREATE TABLE session (id TEXT, directory TEXT, version TEXT, title TEXT);",
+        "INSERT INTO \"session\" VALUES('s-alpha','/work/project-alpha','0.16.3','never read');",
+        "INSERT INTO \"session\" VALUES('s-beta','/work/project-beta','0.17.0',NULL);",
+        "INSERT INTO \"session\" VALUES('s-blank-dir','  ',NULL,NULL);"
+      ]
+    },
+    "zcode/current/db.sqlite": {
+      "sql": [
+        "CREATE TABLE model_usage (\n                 id TEXT, session_id TEXT, started_at INTEGER, model_id TEXT, provider_id TEXT,\n                 status TEXT, input_tokens INTEGER, output_tokens INTEGER,\n                 cache_creation_input_tokens INTEGER, cache_read_input_tokens INTEGER,\n                 computed_total_tokens INTEGER, raw_usage TEXT, prompt TEXT\n             );",
+        "INSERT INTO \"model_usage\" VALUES('x-wrong-location','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "CREATE TABLE rollout (id TEXT, session_id TEXT, input_tokens INTEGER, output_tokens INTEGER);",
+        "INSERT INTO \"rollout\" VALUES('r-1','s-alpha',9999,7777);",
+        "CREATE TABLE session (id TEXT, directory TEXT, version TEXT, title TEXT);"
+      ]
+    },
+    "zcode/empty/cli/db/db.sqlite": {
+      "text": ""
+    },
+    "zcode/incomplete/cli/db/db.sqlite": {
+      "sql": [
+        "CREATE TABLE model_usage (\n                 id TEXT, session_id TEXT, started_at INTEGER, model_id TEXT, input_tokens INTEGER, output_tokens INTEGER\n             );",
+        "INSERT INTO \"model_usage\" VALUES('x-incomplete','s-alpha',1767182400000,'claude-sonnet-4-20250514',9999,7777);",
+        "CREATE TABLE session (id TEXT, directory TEXT);",
+        "INSERT INTO \"session\" VALUES('s-alpha','/work/project-alpha');"
+      ]
+    },
+    "zcode/legacy/cli/db/db.sqlite": {
+      "sql": [
+        "CREATE TABLE model_usage (\n                 id TEXT, session_id TEXT, started_at INTEGER, model_id TEXT, status TEXT,\n                 input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER,\n                 computed_total_tokens INTEGER\n             );",
+        "INSERT INTO \"model_usage\" VALUES('l-glm','s-legacy',1767124800000,'GLM-5.2','completed',700,90,200,790);",
+        "INSERT INTO \"model_usage\" VALUES('l-sonnet','s-legacy',1767204000000,'claude-sonnet-4-20250514','completed',600,80,100,680);",
+        "INSERT INTO \"model_usage\" VALUES('u-tokyo','s-alpha',1767195000666,'GLM-5.3','completed',9999,7777,0,17776);",
+        "INSERT INTO \"model_usage\" VALUES('l-tokyo-fork','s-alpha',1767232800000,'GLM-5.3','completed',2000,300,600,2300);",
+        "INSERT INTO \"model_usage\" VALUES('l-running','s-legacy',1767182400000,'claude-sonnet-4-20250514','running',9999,7777,0,17776);",
+        "CREATE TABLE session (id TEXT, directory TEXT);",
+        "INSERT INTO \"session\" VALUES('s-legacy','/work/project-legacy');",
+        "INSERT INTO \"session\" VALUES('s-alpha','/work/project-alpha-legacy');"
+      ],
+      "wal": true
+    },
+    "zcode/minimal/cli/db/db.sqlite": {
+      "sql": [
+        "CREATE TABLE model_usage (\n                 id TEXT, session_id TEXT, started_at INTEGER, model_id TEXT, status TEXT,\n                 input_tokens INTEGER, output_tokens INTEGER\n             );",
+        "INSERT INTO \"model_usage\" VALUES('m-stale','s-minimal',1766876400000,'claude-opus-4-20250514','completed',150,25);",
+        "INSERT INTO \"model_usage\" VALUES('m-last-ms','s-minimal',1767311999999,'gpt-5','completed',250,40);",
+        "CREATE TABLE session (id TEXT, directory TEXT);",
+        "INSERT INTO \"session\" VALUES('s-minimal','/work/project-alpha');"
+      ]
+    },
+    "zcode/no-session/cli/db/db.sqlite": {
+      "sql": [
+        "CREATE TABLE model_usage (\n                 id TEXT, session_id TEXT, started_at INTEGER, model_id TEXT, provider_id TEXT,\n                 status TEXT, input_tokens INTEGER, output_tokens INTEGER,\n                 cache_creation_input_tokens INTEGER, cache_read_input_tokens INTEGER,\n                 computed_total_tokens INTEGER, raw_usage TEXT, prompt TEXT\n             );",
+        "INSERT INTO \"model_usage\" VALUES('x-no-session-table','s-alpha',1767182400000,'claude-sonnet-4-20250514',NULL,'completed',9999,7777,0,0,17776,'{\"input_tokens\":9999}','never read');",
+        "CREATE TABLE rollout (id TEXT, session_id TEXT, input_tokens INTEGER, output_tokens INTEGER);",
+        "INSERT INTO \"rollout\" VALUES('r-1','s-alpha',9999,7777);"
+      ]
+    },
+    "zcode/not-a-dir": {
+      "text": ""
+    },
+    "zcode/truncated/cli/db/db.sqlite": {
+      "base64": "U1FMaXRlIGZvcm1hdCAzAHRydW5jYXRlZA=="
+    },
+    "zcode/unrelated/cli/db/db.sqlite": {
+      "sql": [
+        "CREATE TABLE unrelated (id TEXT, input_tokens INTEGER);",
+        "INSERT INTO \"unrelated\" VALUES('x-unrelated',9999);"
+      ]
+    }
+  }
+}

@@ -1,0 +1,356 @@
+namespace ccusage
+
+pub struct HelpOption {
+    flags: str
+    description: str
+    default: Option<str> = .None
+    choices: Vec<str> = []
+}
+
+pub struct HelpOptionSet {
+    name: str
+    options: Vec<HelpOption>
+}
+
+pub struct HelpCombinedSpec {
+    name: str
+    parts: Vec<str>
+}
+
+pub struct HelpCommandSpec {
+    name: str
+    description: str
+}
+
+pub struct HelpPageSpec {
+    path: Vec<str>
+    description: str
+    usage: str
+    options: str
+    commands: Vec<HelpCommandSpec>
+}
+
+pub struct HelpRootSpec {
+    usage: Vec<str>
+    options: str
+    commands: Vec<HelpCommandSpec>
+}
+
+pub struct HelpSpec {
+    option_sets: Vec<HelpOptionSet>
+    combined_options: Vec<HelpCombinedSpec>
+    root: HelpRootSpec
+    pages: Vec<HelpPageSpec>
+}
+
+priv struct RenderedOptionSet {
+    name: str
+    text: str
+}
+
+priv fn render_options(options: [HelpOption]) -> str {
+    let width: u64 = 36
+    for option in options {
+        if option.flags.len() > width { width = option.flags.len() }
+    }
+    let lines: Vec<str> = ["OPTIONS:"]
+    for option in options {
+        let line = "  "
+        line.push(option.flags)
+        let pad = width - option.flags.len()
+        let i: u64 = 0
+        while i < pad {
+            line.push(" ")
+            i += 1
+        }
+        line.push(" ")
+        line.push(option.description)
+        let details: Vec<str> = []
+        if option.default is .Some(default) {
+            details.push("default: $default")
+        }
+        if !option.choices.is_empty() {
+            let choices = std.text.join(option.choices, " | ")
+            details.push("choices: $choices")
+        }
+        if !details.is_empty() {
+            let joined = std.text.join(details, ", ")
+            line.push(" (")
+            line.push(joined)
+            line.push(")")
+        }
+        lines.push(line)
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn option_text(rendered: [RenderedOptionSet], name: str) -> str {
+    for entry in rendered {
+        if entry.name == name { return entry.text.clone() }
+    }
+    ""
+}
+
+priv fn render_option_sets(sets: [HelpOptionSet], combined: [HelpCombinedSpec]) -> Vec<RenderedOptionSet> {
+    let rendered: Vec<RenderedOptionSet> = []
+    for set in sets {
+        rendered.push(RenderedOptionSet { name: set.name.clone(), text: render_options(set.options) })
+    }
+    for combo in combined {
+        let lines: Vec<str> = []
+        for part in combo.parts {
+            let text = option_text(rendered, part)
+            let part_lines = text.lines()
+            let i: u64 = 1
+            while i < part_lines.len() {
+                lines.push(part_lines[i].clone())
+                i += 1
+            }
+        }
+        let joined = std.text.join(lines, "\n")
+        rendered.push(RenderedOptionSet { name: combo.name.clone(), text: "OPTIONS:\n$joined" })
+    }
+    rendered
+}
+
+priv fn render_command_lines(commands: [HelpCommandSpec], min_width: u64) -> Vec<str> {
+    let width = min_width
+    for command in commands {
+        if command.name.len() > width { width = command.name.len() }
+    }
+    let lines: Vec<str> = []
+    for command in commands {
+        let line = "  "
+        line.push(command.name)
+        let pad = width - command.name.len()
+        let i: u64 = 0
+        while i < pad {
+            line.push(" ")
+            i += 1
+        }
+        line.push(" ")
+        line.push(command.description)
+        lines.push(line)
+    }
+    lines
+}
+
+priv fn command_help(description: str, usage: str, options: str) -> str {
+    let lines: Vec<str> = [description.clone(), "", "USAGE:", "  $usage", "", options.clone()]
+    std.text.join(lines, "\n")
+}
+
+priv fn root_help_text(root: HelpRootSpec, rendered: [RenderedOptionSet]) -> str {
+    let lines: Vec<str> = ["USAGE:"]
+    for usage in root.usage {
+        let line = "  "
+        line.push(usage)
+        lines.push(line)
+    }
+    lines.push("")
+    lines.push("COMMANDS:")
+    lines.append_move(render_command_lines(root.commands, 26))
+    lines.push("")
+    lines.push("For more info, run any command with the `--help` flag:")
+    for command in root.commands {
+        let line = "  ccusage "
+        line.push(command.name)
+        line.push(" --help")
+        lines.push(line)
+    }
+    lines.push("")
+    lines.push(option_text(rendered, root.options))
+    std.text.join(lines, "\n")
+}
+
+priv fn render_help_page(page: HelpPageSpec, rendered: [RenderedOptionSet]) -> str {
+    if page.commands.is_empty() {
+        return command_help(page.description, page.usage, option_text(rendered, page.options))
+    }
+    let usage_line = "  "
+    usage_line.push(page.usage)
+    let lines: Vec<str> = [page.description.clone(), "", "USAGE:", usage_line]
+    lines.push("")
+    lines.push("COMMANDS:")
+    lines.append_move(render_command_lines(page.commands, 11))
+    lines.push("")
+    lines.push("For more info, run any command with the `--help` flag:")
+    let prefix = page.usage.strip_suffix(" <COMMANDS>") ?? page.usage.clone()
+    for command in page.commands {
+        let line = "  "
+        line.push(prefix)
+        line.push(" ")
+        line.push(command.name)
+        line.push(" --help")
+        lines.push(line)
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn path_eq1(path: [str], name: str) -> bool {
+    if path.len() != 1 { return false }
+    path[0] == name
+}
+
+priv fn path_eq2(path: [str], first: str, second: str) -> bool {
+    if path.len() != 2 { return false }
+    path[0] == first && path[1] == second
+}
+
+priv fn same_path(path: [str], tokens: [str]) -> bool {
+    if path.len() != tokens.len() { return false }
+    let i: u64 = 0
+    while i < path.len() {
+        if path[i] != tokens[i] { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn build_help_pages(move pages: Vec<HelpPageSpec>) -> Vec<HelpPageSpec> {
+    let agents: Vec<str> = [
+        "claude", "codex", "opencode", "amp", "droid", "codebuff", "hermes",
+        "pi", "goose", "openclaw", "kilo", "copilot", "gemini", "antigravity",
+        "kimi", "qwen", "grok", "zcode", "cline", "dsh"
+    ]
+    for agent in move agents {
+        let has_weekly = false
+        let has_monthly = false
+        let monthly_desc = ""
+        let monthly_options = ""
+        for page in pages {
+            if path_eq2(page.path, agent, "weekly") { has_weekly = true }
+            if path_eq2(page.path, agent, "monthly") {
+                monthly_desc = page.description.clone()
+                monthly_options = page.options.clone()
+                has_monthly = true
+            }
+        }
+        if has_weekly || !has_monthly { continue }
+        let base = monthly_desc.strip_suffix(" by month") ?? monthly_desc.clone()
+        let weekly_desc = "$base by week"
+        let option_base = monthly_options.strip_suffix("_period_options") ?? monthly_options.clone()
+        let weekly_options = "${option_base}_weekly_options"
+        let updated: Vec<HelpPageSpec> = []
+        for page in move pages {
+            if path_eq1(page.path, agent) {
+                let rebuilt: Vec<HelpCommandSpec> = []
+                let inserted = false
+                for command in move page.commands {
+                    if !inserted && command.name == "monthly" {
+                        rebuilt.push(HelpCommandSpec { name: "weekly", description: weekly_desc.clone() })
+                        inserted = true
+                    }
+                    rebuilt.push(HelpCommandSpec { name: command.name.clone(), description: command.description.clone() })
+                }
+                page.commands = rebuilt
+            }
+            updated.push(page)
+        }
+        pages = updated
+        let path: Vec<str> = [agent.clone(), "weekly"]
+        let usage = "ccusage $agent weekly <OPTIONS>"
+        pages.push(HelpPageSpec {
+            path,
+            description: weekly_desc,
+            usage,
+            options: weekly_options,
+            commands: []
+        })
+    }
+    pages
+}
+
+priv fn help_agent_known(name: str) -> bool {
+    match name {
+        "claude" | "codex" | "opencode" | "amp" | "droid" | "codebuff" | "hermes" |
+        "pi" | "goose" | "openclaw" | "kilo" | "copilot" | "gemini" | "antigravity" |
+        "kimi" | "qwen" | "grok" | "zcode" | "cline" | "dsh" => true
+        _ => false
+    }
+}
+
+priv fn help_accepts_colon_report(agent: str, report: str) -> bool {
+    match report {
+        "daily" | "weekly" | "monthly" | "session" => true
+        "blocks" => agent == "claude"
+        "statusline" => agent == "claude" || agent == "codex"
+        _ => false
+    }
+}
+
+priv fn normalize_help_args(args: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    if args.len() == 0 { return out }
+    let first = args[0]
+    let parts = first.split(":")
+    let replaced = false
+    if parts.len() == 2 {
+        let agent = parts[0]
+        let report = parts[1]
+        if help_agent_known(agent) && help_accepts_colon_report(agent, report) {
+            out.push(agent.clone())
+            out.push(report.clone())
+            replaced = true
+        }
+    }
+    if !replaced { out.push(first.clone()) }
+    let i: u64 = 1
+    while i < args.len() {
+        out.push(args[i].clone())
+        i += 1
+    }
+    out
+}
+
+priv fn help_option_name(arg: str) -> str {
+    let parts = arg.split("=")
+    if parts.len() > 1 { return parts[0].clone() }
+    arg.clone()
+}
+
+priv fn help_option_takes_value(arg: str) -> bool {
+    let name = help_option_name(arg)
+    match name {
+        "-s" | "--since" | "-u" | "--until" | "--last" | "-m" | "--mode" |
+        "--debug-samples" | "-o" | "--order" | "-z" | "--timezone" | "-q" | "--jq" |
+        "--config" | "-p" | "--project" | "--project-aliases" | "-w" | "--start-of-week" |
+        "-i" | "--id" | "-t" | "--token-limit" | "-n" | "--session-length" |
+        "-B" | "--visual-burn-rate" | "--cost-source" | "--refresh-interval" |
+        "--context-low-threshold" | "--context-medium-threshold" | "--speed" |
+        "--pi-path" | "--pi-agent-dir" | "--open-claw-path" | "--sections" => true
+        _ => false
+    }
+}
+
+priv fn help_command_tokens(args: [str]) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        let takes = help_option_takes_value(arg)
+        let inline_value = arg.contains("=")
+        if !arg.starts_with("-") {
+            tokens.push(arg.clone())
+        }
+        if takes && !inline_value {
+            if i < args.len() { i += 1 }
+        }
+    }
+    tokens
+}
+
+pub fn help_text(args: [str]) -> str {
+    let spec = help_spec()
+    let rendered = render_option_sets(spec.option_sets, spec.combined_options)
+    let pages = build_help_pages(move spec.pages)
+    let normalized = normalize_help_args(args)
+    let tokens = help_command_tokens(normalized)
+    for page in pages {
+        if same_path(page.path, tokens) {
+            return render_help_page(page, rendered)
+        }
+    }
+    root_help_text(spec.root, rendered)
+}

@@ -139,7 +139,7 @@
     (if (re-matches safe-arg-pattern text) text (json/generate-string text))))
 (defn benchmark-argv
   [{:keys [vars clean?]} argv]
-  (vec (concat ["env"] (when clean? ["-i"]) (map (fn [[k v]] (str k "=" v)) vars) argv)))
+  (vec (concat ["env"] (when clean? ["-i"]) (map (fn [[k v]] (str k "=" v)) (sort-by key vars)) argv)))
 (defn benchmark-command-text
   [env argv]
   (str/join " " (map command-text-arg (benchmark-argv env argv))))

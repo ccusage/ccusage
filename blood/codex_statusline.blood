@@ -1,0 +1,406 @@
+namespace ccusage
+
+priv struct CodexStatusTotals {
+    input: u64 = 0
+    output: u64 = 0
+    read: u64 = 0
+    write: u64 = 0
+    reasoning: u64 = 0
+    total: u64 = 0
+    cost: f64 = 0.0
+    unpriced: Vec<str> = []
+    estimated: Vec<str> = []
+}
+
+priv struct CodexStatusResolved {
+    ok: bool = false
+    id: str = ""
+    message: str = ""
+}
+
+@derive(Copy)
+priv struct CodexStatusWindow {
+    since: i64 = 0
+    until: i64 = 0
+}
+
+priv fn codex_statusline_normalize_session_id(value: str) -> str {
+    let first = value.strip_prefix("codex://threads/") ?? value.clone()
+    let second = first.strip_suffix(".zst") ?? first.clone()
+    second.strip_suffix(".jsonl") ?? second.clone()
+}
+
+priv fn codex_statusline_is_uuid(value: str) -> bool {
+    if value.len() != 36 { return false }
+    let i: u64 = 0
+    while i < 36 {
+        let b = value.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+        } else if !((b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn codex_statusline_rollout_identity(value: str) -> Option<(str, str)> {
+    let normalized = codex_statusline_normalize_session_id(value)
+    let slash = normalized.rfind("/") ?? normalized.len()
+    let base = if slash == normalized.len() { normalized.clone() } else { normalized[slash + 1..].clone() }
+    if !base.starts_with("rollout-") { return .None }
+    let rest = base[8..]
+    if rest.len() < 20 { return .None }
+    let i: u64 = 0
+    while i < 20 {
+        let b = rest.byte(i)
+        if i == 4 || i == 7 || i == 13 || i == 16 || i == 19 {
+            if b != 45 { return .None }
+        } else if i == 10 {
+            if b != 84 { return .None }
+        } else if !(b >= 48 && b <= 57) {
+            return .None
+        }
+        i += 1
+    }
+    let tail = rest[20..]
+    let pos = tail.find("_") ?? tail.len()
+    let thread = tail[0..pos]
+    let rollout = if pos == tail.len() { tail } else { tail[pos + 1..] }
+    if codex_statusline_is_uuid(thread) && codex_statusline_is_uuid(rollout) {
+        .Some((thread.clone(), rollout.clone()))
+    } else {
+        .None
+    }
+}
+
+priv fn codex_statusline_session_id_matches(candidate_raw: str, requested: str) -> bool {
+    let candidate = candidate_raw.strip_suffix(".jsonl") ?? candidate_raw.clone()
+    if candidate == requested { return true }
+    let slash = candidate.rfind("/") ?? candidate.len()
+    let base = if slash == candidate.len() { candidate.clone() } else { candidate[slash + 1..].clone() }
+    if base == requested { return true }
+    if codex_statusline_is_uuid(requested) && candidate.ends_with(requested) {
+        let prefix = candidate.len() - requested.len()
+        if prefix > 0 && candidate.byte(prefix - 1) == 45 { return true }
+    }
+    false
+}
+
+priv fn codex_statusline_format_number(value: u64) -> str {
+    let digits = std.text.show(value)
+    if digits.len() <= 3 { return digits }
+    let out = ""
+    let first = digits.len() % 3
+    let i: u64 = 0
+    if first > 0 {
+        out.push(digits[0..first])
+        i = first
+        if i < digits.len() { out.push(",") }
+    }
+    while i < digits.len() {
+        out.push(digits[i..i + 3])
+        i += 3
+        if i < digits.len() { out.push(",") }
+    }
+    out
+}
+
+priv fn codex_statusline_format_currency(value: f64) -> str {
+    let cents_float = std.f64.round(value * 100.0)
+    let cents = if cents_float <= 0.0 { 0 } else { cents_float.to_u64() }
+    let whole = cents / 100
+    let fraction = cents % 100
+    let out = "$$"
+    std.text.push_u64(mut out, whole)
+    out.push(".")
+    if fraction < 10 { out.push("0") }
+    std.text.push_u64(mut out, fraction)
+    out
+}
+
+priv fn codex_statusline_log_level_zero() -> bool needs { std.sys.Env } {
+    let .Some(raw) = std.sys.Env.var("LOG_LEVEL") else { return false }
+    let level: u64 = try { std.num.parse_u64(raw)? } catch {
+        std.Malformed { .. } => return false,
+        std.Overflow { .. } => return false,
+    }
+    level == 0
+}
+
+priv fn codex_statusline_now(cmd: Invocation) -> i64 needs { std.sys.Clock } {
+    if cmd.opt.now > 0 { return cmd.opt.now }
+    std.sys.Clock.wall().ns / 1000000
+}
+
+priv fn codex_statusline_window(zone: Zone, now: i64) -> CodexStatusWindow {
+    let day = zone.day(now)
+    CodexStatusWindow { since: zone.midnight(day), until: zone.midnight(day + 1) }
+}
+
+priv fn codex_statusline_has_logical_session(sessions: [Session], requested: str) -> bool {
+    for session in sessions {
+        if codex_statusline_rollout_identity(session.id) is .Some(pair) {
+            if pair.0 == requested && pair.0 != pair.1 { return true }
+        }
+    }
+    false
+}
+
+priv fn codex_statusline_select_sessions(move sessions: Vec<Session>, requested: str, logical_only: bool) -> Vec<Session> {
+    let logical_session = logical_only || codex_statusline_has_logical_session(sessions.view_of(), requested)
+    let selected: Vec<Session> = []
+    for session in move sessions {
+        let id = session.id.clone()
+        let owned = false
+        if codex_statusline_rollout_identity(id.clone()) is .Some(pair) {
+            if pair.0 == requested { owned = true }
+        }
+        let matched = !logical_session && codex_statusline_session_id_matches(id, requested)
+        if owned || matched { selected.push(move session) }
+    }
+    selected
+}
+
+priv fn codex_statusline_has_replacement(sessions: [Session], requested: str) -> bool {
+    for session in sessions {
+        if codex_statusline_rollout_identity(session.id) is .Some(pair) {
+            if pair.0 == requested && pair.0 != pair.1 { return true }
+        }
+    }
+    false
+}
+
+priv fn codex_statusline_resolve_session_id(sessions: [Session], original: str) -> CodexStatusResolved {
+    let requested = codex_statusline_normalize_session_id(original)
+    let count: u64 = 0
+    let found = ""
+    for session in sessions {
+        if codex_statusline_session_id_matches(session.id, requested) {
+            count += 1
+            found = session.id.clone()
+        }
+    }
+    if count == 1 { return CodexStatusResolved { ok: true, id: found } }
+    if count == 0 {
+        return CodexStatusResolved { ok: false, message: "No Codex session found with ID: $original" }
+    }
+    CodexStatusResolved {
+        ok: false,
+        message: "Codex session ID '$original' is ambiguous and matches $count sessions.",
+    }
+}
+
+priv fn codex_statusline_summarize(sessions: [Session], mode: Mode, speed: Speed, report: Report, since: i64, until: i64, zone: Option<Zone>) -> CodexStatusTotals needs { Prices } {
+    let opt = Options { agent: .Codex, report, mode, speed, since, until }
+    let groups = aggregate_in(sessions, opt, zone)
+    let totals = CodexStatusTotals {}
+    let missing: Set<str> = Set.new()
+    let estimated: Set<str> = Set.new()
+    let costs: Vec<f64> = []
+    for group in groups {
+        totals.input += group.tokens.input
+        totals.output += group.tokens.output
+        totals.read += group.tokens.read
+        totals.write += group.tokens.write
+        totals.reasoning += group.tokens.reasoning
+        totals.total += group.tokens.total()
+        costs.push(group.cost)
+        for model in group.models {
+            if model.missing { let _ = missing.insert(model.name.clone()) }
+            if model.estimated { let _ = estimated.insert(model.name.clone()) }
+        }
+    }
+    costs.sort_by { a, b =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    for cost in costs { totals.cost += cost }
+    let unpriced: Vec<str> = []
+    for name in missing.items_view() { unpriced.push(name.clone()) }
+    unpriced.sort()
+    totals.unpriced = unpriced
+    let estimate_names: Vec<str> = []
+    for name in estimated.items_view() { estimate_names.push(name.clone()) }
+    estimate_names.sort()
+    totals.estimated = estimate_names
+    totals
+}
+
+priv fn codex_statusline_write_cost(mut writer: std.json.Writer, name: str, value: f64) {
+    if std.f64.is_finite(value)
+        && std.f64.fract(value) == 0.0
+        && value >= std.i64.MIN.to_f64()
+        && value <= std.i64.MAX.to_f64() {
+        writer.field_i64(name, value.to_i64())
+    } else {
+        writer.field_f64(name, value)
+    }
+}
+
+priv fn codex_statusline_json(totals: CodexStatusTotals, scope: str, session_id: Option<str>, no_cost: bool) -> str {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_u64("cacheCreationTokens", totals.write)
+    writer.field_u64("cacheReadTokens", totals.read)
+    if !no_cost { codex_statusline_write_cost(mut writer, "costUSD", totals.cost) }
+    if totals.estimated.len() > 0 {
+        writer.key("estimatedModels")
+        writer.begin_array()
+        for model in totals.estimated { writer.str(model) }
+        writer.end_array()
+    }
+    writer.field_u64("inputTokens", totals.input)
+    writer.field_u64("outputTokens", totals.output)
+    writer.field_u64("reasoningOutputTokens", totals.reasoning)
+    writer.field_str("scope", scope)
+    if session_id is .Some(id) { writer.field_str("sessionId", id) }
+    writer.field_u64("totalTokens", totals.total)
+    if totals.unpriced.len() > 0 {
+        writer.key("unpricedModels")
+        writer.begin_array()
+        for model in totals.unpriced { writer.str(model) }
+        writer.end_array()
+    }
+    writer.end_object()
+    writer.finish()
+}
+
+priv fn codex_statusline_text(totals: CodexStatusTotals, scope: str, no_cost: bool) -> str {
+    let label = if scope == "session" { "Session" } else if scope == "range" { "Usage" } else { "Today" }
+    let tokens = codex_statusline_format_number(totals.total)
+    let out = "Codex | $label: $tokens tokens"
+    if !no_cost {
+        out.push(" | Est. ${codex_statusline_format_currency(totals.cost)}")
+        if totals.unpriced.len() > 0 { out.push(" (incomplete pricing)") }
+    }
+    out
+}
+
+priv fn codex_statusline_format_native(session: CodexStatusTotals, today: CodexStatusTotals, no_cost: bool) -> str {
+    let session_tokens = codex_statusline_format_number(session.total)
+    if no_cost {
+        let today_tokens = codex_statusline_format_number(today.total)
+        return "Codex | Session: $session_tokens tokens | Today: $today_tokens tokens"
+    }
+    let session_cost = codex_statusline_format_currency(session.cost)
+    let today_cost = codex_statusline_format_currency(today.cost)
+    let out = "Codex | Est. $session_cost session / $today_cost today | $session_tokens tokens"
+    if session.unpriced.len() > 0 || today.unpriced.len() > 0 {
+        out.push(" (incomplete pricing)")
+    }
+    out
+}
+
+priv fn codex_statusline_fail(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Error: CliError(\"$message\")")
+    1
+}
+
+priv fn codex_statusline_write_jq(raw: str, filter: str) -> u8 needs { std.sys.Stdio, std.sys.Process } {
+    std.sys.Process.ignore_sigpipe()
+    let command = std.sys.command("jq")
+    std.sys.arg(mut command, filter)
+    let spawned = try { std.sys.spawn_stdin(command)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return codex_statusline_fail("failed to run jq: No such file or directory (os error 2)")
+        std.sys.IoError { .. } => return codex_statusline_fail("failed to run jq")
+    }
+    let child = spawned
+    let wrote = try { std.sys.PipeChild.write_all(mut child, "$raw\n")?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+    let output = try { std.sys.PipeChild.close(move child)? } catch {
+        std.sys.IoError { .. } => { return codex_statusline_fail("jq failed") }
+    }
+    if !wrote { return codex_statusline_fail("jq failed") }
+    if !output.stdout.is_empty() {
+        if (try std.sys.Stdio.write_out(output.stdout)).is_err() { return 1 }
+    }
+    if !output.stderr.is_empty() {
+        std.sys.Stdio.eprintln(output.stderr.trim())
+    }
+    match output.status {
+        .Code { code } => {
+            if code != 0 { return codex_statusline_fail("jq failed") }
+        }
+        _ => { return codex_statusline_fail("jq failed") }
+    }
+    0
+}
+
+priv fn codex_statusline(cmd: Invocation) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, Prices } {
+    if cmd.mcp { return codex_mcp_serve(cmd) }
+    provide { Diagnostics.Collect } {
+        let status = codex_statusline_report(cmd)
+        emit_diagnostics(cmd.opt.debug)
+        status
+    }
+}
+
+priv fn codex_statusline_report(cmd: Invocation) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, Prices, Diagnostics } {
+    let query = cmd.clone()
+    let scope = if cmd.has_id() {
+        "session"
+    } else if cmd.opt.since != std.i64.MIN || cmd.opt.until != std.i64.MAX {
+        "range"
+    } else {
+        "today"
+    }
+    let totals = CodexStatusTotals {}
+    let session_id: Option<str> = .None
+    if scope == "session" {
+        query.opt.since = std.i64.MIN
+        query.opt.until = std.i64.MAX
+        let roots = try { source_roots(.Codex, query)? } catch {
+            CliError { message } => return codex_statusline_fail(message)
+        }
+        let loaded = try { load_rollouts(roots, query)? } catch {
+            std.sys.IoError { .. } => return codex_statusline_fail("failed to read Codex usage")
+        }
+        let requested = codex_statusline_normalize_session_id(cmd.id)
+        let selected = codex_statusline_select_sessions(move loaded, requested.clone(), false)
+        if codex_statusline_has_replacement(selected.view_of(), requested.clone()) {
+            session_id = .Some(requested.clone())
+            totals = codex_statusline_summarize(selected.view_of(), cmd.opt.mode, cmd.speed, .Session, std.i64.MIN, std.i64.MAX, .None)
+        } else {
+            let resolved = codex_statusline_resolve_session_id(selected.view_of(), cmd.id)
+            if !resolved.ok { return codex_statusline_fail(resolved.message) }
+            session_id = .Some(resolved.id.clone())
+            let kept: Vec<Session> = []
+            for session in move selected {
+                if session.id == resolved.id { kept.push(move session) }
+            }
+            totals = codex_statusline_summarize(kept.view_of(), cmd.opt.mode, cmd.speed, .Session, std.i64.MIN, std.i64.MAX, .None)
+        }
+    } else {
+        let zone = try { read_zone(cmd.timezone.clone())? } catch {
+            CliError { .. } => return codex_statusline_fail("Invalid timezone")
+        }
+        let window = codex_statusline_window(zone, codex_statusline_now(cmd))
+        let window_since = if scope == "today" { window.since } else { cmd.opt.since }
+        let window_until = if scope == "today" { window.until } else { cmd.opt.until }
+        query.opt.since = window_since
+        query.opt.until = window_until
+        let roots = try { source_roots(.Codex, query)? } catch {
+            CliError { message } => return codex_statusline_fail(message)
+        }
+        let loaded = try { load_rollouts(roots, query)? } catch {
+            std.sys.IoError { .. } => return codex_statusline_fail("failed to read Codex usage")
+        }
+        totals = codex_statusline_summarize(loaded.view_of(), cmd.opt.mode, cmd.speed, .Daily, window_since, window_until, .Some(zone))
+    }
+    if cmd.opt.json || cmd.jq.is_some() {
+        let raw = codex_statusline_json(totals, scope, session_id, cmd.opt.no_cost)
+        if cmd.jq is .Some(filter) {
+            return codex_statusline_write_jq(raw, filter)
+        }
+        let pretty = try { std.json.format_pretty(raw.clone())? } catch {
+            std.json.Bad { .. } => raw
+        }
+        if (try std.sys.Stdio.write_out("$pretty\n")).is_err() { return 1 }
+        return 0
+    }
+    let text = codex_statusline_text(totals, scope, cmd.opt.no_cost)
+    if (try std.sys.Stdio.write_out("$text\n")).is_err() { return 1 }
+    0
+}

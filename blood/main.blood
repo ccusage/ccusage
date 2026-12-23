@@ -1,7 +1,5 @@
 namespace ccusage
 
-priv const HELP: str = "ccusage (Blood experiment, offline JSON in UTC)\nUsage: ccusage [claude|codex|opencode|grok|amp|pi] [daily|weekly|monthly|session|blocks] [--offline] [--json]\n  --since YYYYMMDD  --until YYYYMMDD  --mode auto|calculate|display  --order asc|desc\n  Claude blocks also supports --active, --recent and --session-length HOURS.\nSet source directories explicitly via CLAUDE_CONFIG_DIR, CODEX_HOME, OPENCODE_DATA_DIR, GROK_HOME, AMP_DATA_DIR or PI_AGENT_DIR.\n"
-
 priv fn date_bound(s: str) -> Option<i64> {
     let bytes: [u8] = s
     if s.len() != 8 && (s.len() != 10 || bytes[4] != 45 || bytes[7] != 45) { return .None }
@@ -15,208 +13,116 @@ priv fn date_bound(s: str) -> Option<i64> {
     .Some(std.time.days_from_civil(date) * 86400000)
 }
 
-priv fn options(args: [str]) -> Option<Options> {
-    let opt = Options {}
-    let report = false
-    let length = false
-    let i: u64 = 0
-    while i < args.len() {
-        let arg = args[i]
-        i += 1
-        if !arg.starts_with("-") {
-            match arg {
-                "daily" | "weekly" | "monthly" | "session" | "blocks" => {
-                    if report { return .None }
-                    report = true
-                }
-                _ => if opt.agent != .All || report { return .None }
-            }
-        }
-        match arg {
-            "claude" => opt.agent = .Claude
-            "codex" => opt.agent = .Codex
-            "grok" => opt.agent = .Grok
-            "opencode" => opt.agent = .Opencode
-            "amp" => opt.agent = .Amp
-            "pi" => opt.agent = .Pi
-            "daily" => opt.report = .Daily
-            "weekly" => opt.report = .Weekly
-            "monthly" => opt.report = .Monthly
-            "session" => opt.report = .Session
-            "blocks" => opt.report = .Blocks
-            "--active" => opt.active = true
-            "--recent" => opt.recent = true
-            "--offline" | "--json" | "-j" => ()
-            "--mode" | "--session-length" | "--timezone" | "--since" | "--until" | "--order" => {
-                if i == args.len() { return .None }
-                let value = args[i]
-                i += 1
-                if arg == "--session-length" {
-                    let .Ok(hours) = try std.num.parse_f64(value) else { return .None }
-                    let ms = hours * HOUR.to_f64()
-                    if !std.f64.is_finite(ms) || ms < 1.0 || ms >= std.i64.MAX.to_f64() { return .None }
-                    opt.duration = ms.to_i64()
-                    length = true
-                } else if arg == "--timezone" {
-                    if value != "UTC" && value != "Etc/UTC" { return .None }
-                } else if arg == "--mode" {
-                    opt.mode = match value {
-                        "auto" => .Auto
-                        "calculate" => .Calculate
-                        "display" => .Display
-                        _ => return .None
-                    }
-                } else if arg == "--order" {
-                    if value != "asc" && value != "desc" { return .None }
-                    opt.order = if value == "desc" { .Desc } else { .Asc }
-                } else {
-                    let .Some(date) = date_bound(value) else { return .None }
-                    if arg == "--since" { opt.since = date } else { opt.until = date + 86400000 }
-                }
-            }
-            _ => return .None
-        }
-    }
-    if opt.report == .Blocks {
-        if opt.agent != .All && opt.agent != .Claude { return .None }
-        opt.agent = .Claude
-    } else if opt.active || opt.recent || length { return .None }
-    .Some(opt)
+priv fn usage_error(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    std.sys.Stdio.eprintln("Run 'ccusage --help' for usage.")
+    2
 }
 
-priv struct Root { agent: Agent, path: str, threshold: i64 = 0 }
-
-priv fn file_roots(agent: Agent) -> Vec<Root> needs { std.sys.Env } {
-    let roots: Vec<Root> = []
-    for (source, key) in [
-        (Agent.Claude, "CLAUDE_CONFIG_DIR"), (Agent.Codex, "CODEX_HOME"),
-        (Agent.Grok, "GROK_HOME"), (Agent.Amp, "AMP_DATA_DIR"), (Agent.Pi, "PI_AGENT_DIR")
-    ] {
-        if agent != .All && agent != source { continue }
-        if std.sys.Env.var(key) is .Some(path) {
-            if !path.is_empty() { roots.push(Root { agent: source, path }) }
-        }
-    }
-    roots
+priv fn report_error(message: str) -> u8 needs { std.sys.Stdio } {
+    let escaped = std.json.encode(message)
+    std.sys.Stdio.eprintln("Error: CliError($escaped)")
+    1
 }
 
-priv fn read_root(source: Root) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
-    match source.agent {
-        .Claude => {
-            let files: Vec<File> = []
-            for root in source.path.split(",") {
-                if !root.is_empty() { files.append_move(discover(std.path.join(root, "projects"), .Claude)?) }
-            }
-            let selected = recent_files(move files, source.threshold)?
-            settle_claude(load_claude(selected)?)
-        }
-        .Codex => load_codex(source.path)?
-        .Grok => {
-            let files = discover(std.path.join(source.path, "sessions"), .Grok)?
-            let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { f => try read_grok(f) }
-            settle_grok(collect_results(move reads)?)
-        }
-        .Amp => {
-            let files = discover(std.path.join(source.path, "threads"), .Amp)?
-            let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { f => try read_amp(f) }
-            collect_results(move reads)?
-        }
-        .Pi => load_pi(source.path)?
-        _ => []
-    }
+priv fn print_line(line: str) -> u8 needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_out("$line\n")).is_err() { 1 } else { 0 }
 }
 
-priv fn load_sessions(roots: [Root]) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
-    if roots.len() == 1 { return read_root(roots[0])? }
-    let files = std.tasks.par_map_dynamic(roots, 1) { r => try read_root(r) }
-    let batches = collect_results(move files)?
-    let sessions: Vec<Session> = []
-    for batch in move batches { sessions.append_move(batch) }
-    sessions
-}
-
-@derive(Copy)
-priv struct NoSources {}
-
-priv fn load_history(opt: Options) -> Vec<Session> needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks, std.sys.Clock, SQLite } fails { NoSources, DbError, std.sys.IoError } {
-    let roots = file_roots(opt.agent)
-    if opt.since > 0 && opt.report != .Blocks && opt.since <= std.sys.Clock.wall().ns / 1000000 {
-        for root in mut roots {
-            if root.agent == .Claude { root.threshold = opt.since - 86400000 }
-        }
+priv fn deliver(move sessions: Vec<Session>, inputs: [Input], cmd: Invocation, zone: Zone, note: bool) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Random, std.tasks.Tasks, SQLite, Prices, Diagnostics, std.os.Libc, WinConsole } {
+    if cmd.action == .ClaudeStatusline { return claude_statusline(cmd) }
+    if cmd.action == .CodexStatusline { return codex_statusline(cmd) }
+    try {
+        render_usage(move sessions, inputs, cmd, zone, note)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+        CliError { message } => report_error(message)
     }
-    if opt.agent == .Opencode || opt.agent == .All {
-        if std.sys.Env.var("OPENCODE_DATA_DIR") is .Some(root) {
-            let path = std.path.join(root, "opencode.db")
-            if !root.is_empty() {
-                if roots.is_empty() { return read_opencode(path)? }
-                scope {
-                    let job = fork { try load_sessions(roots) }
-                    let db = try read_opencode(path)
-                    let files = match std.tasks.Task.join_ok(move job) {
-                        .Ok(batch) => batch
-                        .Err(io) => fail io
-                    }
-                    match db {
-                        .Ok(rows) => files.append_move(rows)
-                        .Err(err) => fail err
-                    }
-                    return files
-                }
-            }
-        }
-    }
-    if roots.is_empty() { fail NoSources {} }
-    load_sessions(roots)?
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, SQLite, Prices.Offline } {
+    provide { std.sys.Host, SQLite, Diagnostics.Collect, std.os.Libc, WinConsole } {
+        if telemetry_sender() { return 0 }
         let args = std.os.args()
-        if args.contains("--help") || args.contains("-h") {
-            if (try std.sys.Stdio.write_out(HELP)).is_err() { return 1 }
-            return 0
+        let cmd = try { parse_args(args, .All)? } catch {
+            CliError { message } => return usage_error(message)
         }
-        let .Some(opt) = options(args) else {
-            std.sys.Stdio.eprintln(HELP)
-            return 2
-        }
-        let sessions = try { load_history(opt)? } catch {
-            std.sys.IoError { path, .. } => {
-                std.sys.Stdio.eprintln("Cannot read history file $path")
-                return 1
-            }
-            NoSources {} => {
-                std.sys.Stdio.eprintln("No configured source for this request.\n$HELP")
-                return 2
-            }
-            DbError { code } => {
-                std.sys.Stdio.eprintln("Cannot read OpenCode history (SQLite $code)")
-                return 1
+        if cmd.action == .Help { return print_line(help_text(args)) }
+        if cmd.action == .Version { return print_line("ccusage $VERSION") }
+        cmd.opt.speed = cmd.speed
+        cmd.opt.now = std.sys.Clock.wall().ns / 1000000
+        if TEST_CLOCK {
+            if std.sys.Env.var("CCUSAGE_TEST_NOW") is .Some(raw) {
+                let .Ok(time) = try std.time.parse_rfc3339(raw) else {
+                    std.sys.Stdio.eprintln("CCUSAGE_TEST_NOW=$raw is not an RFC 3339 instant")
+                    return 2
+                }
+                cmd.opt.now = time.ns / 1000000
             }
         }
-        let bytes = if opt.report == .Blocks {
-            block_report(move sessions, opt)
+        let zone = try {
+            let zone = read_zone(cmd.timezone)?
+            resolve_window(mut cmd, zone)?
+            zone
+        } catch {
+            CliError { message } => return usage_error(message)
+        }
+        if (std.sys.Env.var("LOG_LEVEL") ?? "") != "0" {
+            for warning in cmd.warnings { std.sys.Stdio.eprintln("WARN $warning") }
+        }
+        telemetry_start(cmd)
+        if cmd.action == .Telemetry { return telemetry_command(cmd) }
+        // NOTE(2026-12-23, #2786): SQLite initialisation can race across adapters. Complete it before starting the worker pool.
+        if SQLite.initialise() != 0 { return report_error("failed to initialise SQLite") }
+        let inputs: Vec<Input> = []
+        if cmd.action == .UsageReport {
+            inputs = try { enabled_sources(cmd, args)? } catch {
+                CliError { message } => return report_error(message)
+            }
+        }
+        let level = std.num.parse_u64(std.sys.Env.var("LOG_LEVEL") ?? "") ?? 0
+        if (cmd.opt.debug || level >= 4) && roots_home().is_empty() && inputs.is_empty() {
+            std.sys.Stdio.eprintln("Unable to resolve default data roots: home directory is not set")
+        }
+        let note = false
+        if cmd.opt.agent == .All {
+            for input in inputs {
+                if input.agent == .Claude && !input.cmd.project.is_empty() { note = true }
+            }
+        }
+        let files = if cmd.opt.single_thread {
+            provide { std.tasks.Tasks.Deterministic } { try read_inputs(inputs) }
         } else {
-            let groups = aggregate(sessions, opt)
-            json_report(mut groups, opt)
+            provide { std.tasks.PoolTasks } { try read_inputs(inputs) }
         }
-        if (try std.sys.Stdio.write_out(bytes)).is_err() { return 1 }
-        0
+        let sessions = match files {
+            .Ok(data) => data
+            .Err(error) => return report_error(error.message)
+        }
+        if cmd.action == .UsageReport { emit_diagnostics(cmd.opt.debug) }
+        let book = prepare_prices(cmd, sessions)
+        apply_aliases(mut sessions, book)
+        if cmd.opt.agent == .All {
+            for input in mut inputs {
+                if !input.cmd.overrides.is_empty() {
+                    input.prices = .Some(PriceBook { aliases: book.aliases.clone(), live: book.live.clone(), models: book.models.clone(), issue: book.issue.clone(), overrides: input.cmd.overrides.clone() })
+                }
+            }
+        }
+        let status: u8 = 1
+        provide { Prices.Configured(move book), std.tasks.PoolTasks } {
+            status = deliver(move sessions, inputs, cmd, zone, note)
+        }
+        if cmd.action != .UsageReport { emit_diagnostics(cmd.opt.debug) }
+        status
     }
 }
 
-test "date filters are inclusive calendar boundaries" {
-    let .Some(o) = options(["claude", "daily", "--since", "20260601", "--until", "2026-06-02"]) else { assert false; return }
-    assert iso(o.since) == "2026-06-01T00:00:00.000Z"
-    assert iso(o.until) == "2026-06-03T00:00:00.000Z"
-    assert options(["--since", "20260231"]).is_none()
-}
-test "the CLI rejects ambiguous requests and accepts fractional block hours" {
-    assert options(["claude", "codex", "daily"]).is_none()
-    assert options(["claude", "daily", "session"]).is_none()
-    assert options(["daily", "--session-length", "5"]).is_none()
-    assert options(["blocks", "--session-length", "0"]).is_none()
-    assert options(["blocks", "--session-length", "1.5"]).is_some()
-    assert options(["--since", "-2026-0601"]).is_none()
+test "calendar bounds reject malformed dates" {
+    assert date_bound("20260601") == date_bound("2026-06-01")
+    assert date_bound("20260601") == .Some(timestamp("2026-06-01T00:00:00Z"))
+    assert date_bound("20260231").is_none()
+    assert date_bound("-2026-0601").is_none()
 }

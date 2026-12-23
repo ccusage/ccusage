@@ -1,0 +1,398 @@
+namespace ccusage
+
+priv fn pk_test_key(candidate: str, model: str) -> bool {
+    key_matches(candidate, model, normal_model(model))
+}
+
+priv fn pk_test_names(candidate: str, model: str) -> bool {
+    names_key(candidate, model, normal_model(model))
+}
+
+priv fn pk_test_positions_eq(value: str, key: str, normalize: bool, want: [u64]) -> bool {
+    let got = pk_key_positions(value, key, normalize)
+    if got.len() != want.len() { return false }
+    let i: u64 = 0
+    while i < got.len() {
+        if got[i] != want[i] { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn pk_test_priced_identity(candidate: str, model: str) -> bool {
+    pk_test_key(candidate, model) && pk_test_names(candidate, model)
+}
+
+test "parses delimited model aliases" {
+    let aliases = pk_parse_aliases(" private-alpha = gpt-5.5, other-alpha=claude-sonnet-4 ")
+    assert aliases.lookup("private-alpha") == .Some("gpt-5.5")
+    assert aliases.lookup("other-alpha") == .Some("claude-sonnet-4")
+    assert pk_canonical_with("private-alpha", " private-alpha = gpt-5.5, other-alpha=claude-sonnet-4 ") == "gpt-5.5"
+    assert pk_canonical_with("other-alpha", "private-alpha = gpt-5.5, other-alpha=claude-sonnet-4") == "claude-sonnet-4"
+}
+
+test "parses json model aliases" {
+    let aliases = pk_parse_aliases(r#"{"private-alpha":"gpt-5.5"}"#)
+    assert aliases.lookup("private-alpha") == .Some("gpt-5.5")
+    assert pk_canonical_with("private-alpha", r#"{"private-alpha":"gpt-5.5"}"#) == "gpt-5.5"
+}
+
+test "falls back to delimited parsing when json is malformed" {
+    let raw = r#"{private-alpha=gpt-5.5, other-alpha=claude-sonnet-4}"#
+    let aliases = pk_parse_aliases(raw)
+    assert aliases.lookup("private-alpha") == .Some("gpt-5.5")
+    assert aliases.lookup("other-alpha") == .Some("claude-sonnet-4")
+    assert pk_canonical_with("private-alpha", raw) == "gpt-5.5"
+}
+
+test "resolves configured model aliases and fast suffixes" {
+    let raw = r#"{"private-alpha":"gpt-5.5"}"#
+    assert pk_canonical_with("private-alpha", raw) == "gpt-5.5"
+    assert pk_canonical_with("private-alpha-fast", raw) == "gpt-5.5-fast"
+    assert pk_canonical_with("gpt-5", raw) == "gpt-5"
+    assert pk_canonical_with("private-alpha", "") == "private-alpha"
+    assert pk_canonical_with("private-alpha-fast", "") == "private-alpha-fast"
+}
+
+test "model aliases accept semicolons newlines empties and raw impossible characters" {
+    let aliases = pk_parse_aliases(" a = b; c = d\ne=f; =ignored; ignored2=; g=h")
+    assert aliases.lookup("a") == .Some("b")
+    assert aliases.lookup("c") == .Some("d")
+    assert aliases.lookup("e") == .Some("f")
+    assert aliases.lookup("g") == .Some("h")
+    assert aliases.lookup("") == .None
+    assert aliases.lookup("ignored2") == .None
+    assert pk_canonical_with("a-fast", "a=b") == "b-fast"
+    assert pk_canonical_with("", "=b") == ""
+    assert pk_canonical_with("-fast", "=b") == "-fast"
+    assert pk_canonical_with("x", r#"{"a":1,b=c}"#) == "x"
+    assert pk_canonical_with("b", r#"{"a":1,b=c}"#) == "c"
+    assert pk_canonical_with("x", r#"{"a":""}"#) == "x"
+    assert pk_canonical_with("a", r#"{"a":""}"#) == "a"
+    assert pk_canonical_with("a-fast", r#"{"a":""}"#) == "a-fast"
+    assert pk_canonical_with("x", r#"{"":"y"}"#) == "x"
+    assert pk_canonical_with("", r#"{"":"y"}"#) == "y"
+    assert pk_canonical_with("-fast", r#"{"":"y"}"#) == "y-fast"
+    assert pk_canonical_with("x", "{") == "x"
+}
+
+test "canonical_model reads CCUSAGE_MODEL_ALIASES from the environment" {
+    let env = std.sys.EnvMap.from([("CCUSAGE_MODEL_ALIASES", r#"{"private-alpha":"gpt-5.5"}"#)])?
+    provide { std.sys.Env.Fixed(move env) } {
+        assert canonical_model("private-alpha") == "gpt-5.5"
+        assert canonical_model("private-alpha-fast") == "gpt-5.5-fast"
+        assert canonical_model("gpt-5") == "gpt-5"
+    }
+}
+
+test "ordered json aliases match serde behaviour" {
+    assert pk_canonical_with("a", r#"{"a":"b"} trailing"#) == "a"
+    assert pk_canonical_with("a", r#"{"a":"b"}{"c":"d"}"#) == "a"
+    assert pk_canonical_with("a", r#"{"a":"b","a":"c"}"#) == "c"
+    assert pk_canonical_with("a", r#"  {"a":"b"}  "#) == "b"
+    assert pk_canonical_with("a", r#"{"a":"b\u00e9"}"#) == "bé"
+    assert pk_canonical_with("ab", r#"{"a\u0062":"c"}"#) == "c"
+}
+
+test "normal_model lowercases ASCII and converts pricing separators" {
+    assert normal_model("GPT-5.5-Codex") == "gpt-5-5-codex"
+    assert normal_model("claude-opus-4.5@EU") == "claude-opus-4-5-eu"
+    assert normal_model("Zai/GLM_5.3") == "zai/glm_5-3"
+    assert normal_model("ÉDITION.@") == "Édition--"
+    assert normal_model("架空のモデル") == "架空のモデル"
+    assert normal_model("a.b@c/d:e") == "a-b-c/d:e"
+}
+
+test "builtin price aliases and vendor spellings" {
+    assert std.text.lines_views(PK_ALIAS_TABLE).len() == 3
+    let a = alternative_prices("gpt-5.3-spark")
+    assert a.len() == 1 && a[0] == "gpt-5.3-codex-spark"
+    let b = alternative_prices("gpt-5-3-spark")
+    assert b.len() == 1 && b[0] == "gpt-5.3-codex-spark"
+    let c = alternative_prices("gpt-5.6")
+    assert c.len() == 1 && c[0] == "gpt-5.6-sol"
+    let d = alternative_prices("gpt-5-6")
+    assert d.len() == 1 && d[0] == "gpt-5.6-sol"
+    let e = alternative_prices("gpt.5@6")
+    assert e.len() == 1 && e[0] == "gpt-5.6-sol"
+    let f = alternative_prices("gpt-reserve")
+    assert f.len() == 1 && f[0] == "gpt-5.6-luna"
+    let g = alternative_prices("gpt@reserve")
+    assert g.len() == 1 && g[0] == "gpt-5.6-luna"
+    assert alternative_prices("gpt-5.7").len() == 0
+    assert alternative_prices("GPT-RESERVE").len() == 0
+    assert alternative_prices("gpt-5.6-sol").len() == 0
+    let h = alternative_prices("google/gemini-4-argon")
+    assert h.len() == 1 && h[0] == "gemini/gemini-4-argon"
+    let i = alternative_prices("google/gpt-5.6")
+    assert i.len() == 1 && i[0] == "gemini/gpt-5.6"
+    let j = alternative_prices("google/gpt-reserve")
+    assert j.len() == 1 && j[0] == "gemini/gpt-reserve"
+    let k = alternative_prices("google/")
+    assert k.len() == 1 && k[0] == "gemini/"
+    let l = alternative_prices("google//x")
+    assert l.len() == 1 && l[0] == "gemini//x"
+    assert alternative_prices("googlefoo/bar").len() == 0
+    assert alternative_prices("other/google/x").len() == 0
+}
+
+test "key positions match Rust match_indices semantics" {
+    assert pk_test_positions_eq("gemini-mystery-1", "gemini-", false, [0])
+    assert pk_test_positions_eq("openrouter/google/gemini-2-5-flash", "gemini-2-5-flash", false, [18])
+    assert pk_test_positions_eq("aaaa", "aa", false, [0, 2])
+    assert pk_test_positions_eq("abc", "abcd", false, [])
+    assert pk_test_positions_eq("gpt-5-4-codex", "gpt-5-4", false, [0])
+    assert pk_test_positions_eq("x", "x", false, [0])
+    assert pk_test_positions_eq("é1", "", false, [0, 2, 3])
+    assert pk_test_positions_eq("", "", false, [0])
+    let empty = pk_key_positions("unlisted[1m]", "", false)
+    assert empty.len() == 13 && empty[0] == 0 && empty[12] == 12
+}
+
+test "normalized key positions match materialized identity" {
+    for (value, key) in [
+        ("x-é-5-é-5", "é@5"),
+        ("model-1-2[1m]", "model.1@2"),
+        ("------", ".@"),
+        ("foo-bar", "@baz"),
+        ("é1", "")
+    ] {
+        let identity = pk_normalized_pricing_key(key)
+        let expected = pk_key_positions(value, identity, false)
+        let actual = pk_key_positions(value, key, true)
+        assert actual.len() == expected.len()
+        let i: u64 = 0
+        while i < actual.len() {
+            assert actual[i] == expected[i]
+            i += 1
+        }
+    }
+    assert pk_test_positions_eq("x-é-5-é-5", "é@5", true, [2, 7])
+    assert pk_test_positions_eq("model-1-2[1m]", "model.1@2", true, [0])
+    assert pk_test_positions_eq("------", ".@", true, [0, 2, 4])
+    assert pk_test_positions_eq("foo-bar", "@baz", true, [])
+    assert pk_test_positions_eq("é1", "", true, [0, 2, 3])
+}
+
+test "only the logged id may add a price-neutral suffix" {
+    let candidates = ["sample-1-20260101", "sample-2[1m]", "sample-3-high", "host/sample-4", "sample-5"]
+    for model in ["sample-1", "sample-2", "sample-3", "other/sample-3"] {
+        for candidate in candidates {
+            assert !pk_test_key(candidate, model)
+        }
+    }
+    assert pk_test_priced_identity("sample-5", "sample-5-20260101")
+    assert pk_test_priced_identity("sample-5", "sample-5[1m]")
+    assert pk_test_priced_identity("sample-5", "host/sample-5-high")
+    assert pk_test_key("host/sample-4", "sample-4")
+    assert !pk_test_names("host/sample-4", "sample-4")
+}
+
+test "price-neutral suffixes keep the listed rate" {
+    for (model, listed) in [
+        ("o4-mini-high", "o4-mini"),
+        ("gpt-5.4-xhigh", "gpt-5.4"),
+        ("gpt-5.5-2026-11-01", "gpt-5.5"),
+        ("claude-opus-4-8[1m]", "claude-opus-4-8"),
+        ("claude-opus-4-8-20261101-v1:0", "claude-opus-4-8"),
+        ("vertex_ai/claude-opus-4-7@default", "claude-opus-4-7"),
+        ("grok-4.5-latest", "grok-4.5"),
+        ("gemini-3.5-flash-extra-low", "gemini-3.5-flash"),
+        ("gemini-3.5-flash-extra-high", "gemini-3.5-flash"),
+        ("host/gpt-5.4-high", "gpt-5.4"),
+        ("host.gpt-5-4-high", "gpt-5.4")
+    ] {
+        assert pk_test_priced_identity(listed, model)
+    }
+}
+
+test "thinking and reasoning suffixes follow vendor families" {
+    for (model, listed) in [
+        ("claude-sonnet-5-5-thinking", "claude-sonnet-5-5"),
+        ("claude-sonnet-5-5:thinking-high", "claude-sonnet-5-5"),
+        ("gemini-4-argon-thinking", "gemini-4-argon"),
+        ("gemini-4-argon-thinking-low", "gemini-4-argon"),
+        ("deepseek-v4.1-flash-thinking", "deepseek-v4.1-flash"),
+        ("zai/glm-5.3:thinking", "zai/glm-5.3"),
+        ("grok-4.7-reasoning", "grok-4.7"),
+        ("grok-4-7-non-reasoning", "grok-4.7"),
+        ("qwen4-max-thinking", "qwen4-max"),
+        ("alibaba/qwen3.8-max:thinking", "qwen3.8-max"),
+        ("qwen3-8-max-thinking", "qwen3.8-max"),
+        ("qwen3.5-plus-thinking", "qwen3.5-plus"),
+        ("kimi-k3-thinking", "kimi-k3"),
+        ("moonshot/kimi-k2.6-thinking", "moonshot/kimi-k2.6"),
+        ("mistral/mistral-large-4-thinking", "mistral/mistral-large-4"),
+        ("mistral-medium-3.5-thinking", "mistral-medium-3.5")
+    ] {
+        assert pk_test_priced_identity(listed, model)
+    }
+    for (model, listed) in [
+        ("qwen-plus-2025-01-25-thinking", "qwen-plus"),
+        ("qwen-plus-thinking", "qwen-plus"),
+        ("qwen-turbo-thinking", "qwen-turbo"),
+        ("qwen3-14b-thinking", "qwen3-14b"),
+        ("qwen3-8b-thinking", "qwen3-8b"),
+        ("gemma-4-31b-it-thinking", "gemma-4-31b-it"),
+        ("mistral-large-4-reasoning", "mistral-large-4"),
+        ("mistral.devstral-2-123b-thinking", "mistral.devstral-2-123b"),
+        ("claude-sonnet-5-5-reasoning", "claude-sonnet-5-5"),
+        ("grok-4.7-thinking", "grok-4.7")
+    ] {
+        assert !pk_test_key(listed, model)
+        assert !pk_test_names(listed, model)
+    }
+}
+
+test "model words in front and numeric version boundaries do not match" {
+    for (model, listed) in [
+        ("chat-gpt-5.4", "gpt-5.4"),
+        ("my-gpt-5.4-high", "gpt-5.4"),
+        ("gemini-3.5-flash-extra", "gemini-3.5-flash"),
+        ("claude-opus-4.70", "claude-opus-4"),
+        ("claude-opus-4.8-20260528", "claude-opus-4"),
+        ("claude-opus-4-9", "claude-opus-4"),
+        ("claude-opus-5", "claude-opus-4"),
+        ("claude-opus-4-8-20270898", "claude-opus-4"),
+        ("gpt-5.5-pro", "gpt-5.5")
+    ] {
+        assert !pk_test_key(listed, model)
+        assert !pk_test_names(listed, model)
+    }
+    assert pk_test_priced_identity("claude-opus-4", "claude-opus-4-20250514")
+    assert pk_test_priced_identity("claude-opus-4-8", "claude-opus-4-8-20270898")
+    assert pk_test_priced_identity("gpt-5.5", "gpt-5-5")
+    assert pk_test_priced_identity("gpt-5.5", "GPT-5-5")
+}
+
+test "exact contains and suffix key passes match Rust" {
+    assert key_matches("gpt-5.4", "GPT-5.4", "gpt-5-4")
+    assert !key_matches("gpt-5.4", "GPT-5.4", "GPT-5-4")
+    assert key_matches("openai/gpt-5.4", "gpt-5.4", normal_model("gpt-5.4"))
+    assert !names_key("openai/gpt-5.4", "gpt-5.4", normal_model("gpt-5.4"))
+    assert names_key("gpt-5.4", "host/gpt-5.4-high", normal_model("host/gpt-5.4-high"))
+    assert key_matches("", "", normal_model(""))
+    assert key_matches("", "", "")
+    assert !key_matches("", "abc", normal_model("abc"))
+    assert !key_matches("abc", "", normal_model(""))
+    assert !key_matches("a", "prefix_a", normal_model("prefix_a"))
+    assert key_matches("a", "prefix.a", normal_model("prefix.a"))
+    assert !key_matches("a", "prefix-a", normal_model("prefix-a"))
+}
+
+test "bedrock spellings resolve through qualifiers dates and deployment revisions" {
+    for (model, listed) in [
+        ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5-20250929"),
+        ("anthropic.claude-sonnet-4-5", "claude-sonnet-4-5"),
+        ("claude-3-5-haiku-20241022-v1:0", "claude-3-5-haiku"),
+        ("deepseek-v3.2", "deepseek.v3.2"),
+        ("deepseek-v3-2", "deepseek.v3.2"),
+        ("deepseek.v3.2", "deepseek-v3-2"),
+        ("moonshotai.kimi-k2-thinking", "moonshotai.kimi-k2"),
+        ("moonshotai.kimi-k2-thinking", "kimi-k2"),
+        ("amazon.nova-pro-v1:0", "amazon.nova-pro")
+    ] {
+        assert pk_test_priced_identity(listed, model)
+    }
+    assert !pk_test_key("mistral.devstral-2-123b","mistral.devstral-2-123b-thinking")
+    assert pk_test_key("chaty/gpt-5.4", "gpt-5.4")
+    assert !pk_test_names("chaty/gpt-5.4", "gpt-5.4")
+    assert !pk_test_key("chatgpt-5.4", "gpt-5.4")
+}
+
+test "date suffixes deploy revisions and model suffix helpers match Rust" {
+    assert pk_model_without_date_suffix("gpt-5.5-2026-04-23") == "gpt-5.5"
+    assert pk_model_without_date_suffix("gpt-5.5-pro-2026-04-23") == "gpt-5.5-pro"
+    assert pk_model_without_date_suffix("claude-3-5-haiku-20241022") == "claude-3-5-haiku"
+    assert pk_model_without_date_suffix("gpt-5.6-sol") == "gpt-5.6-sol"
+    assert pk_model_without_date_suffix("gpt-4-0613") == "gpt-4-0613"
+    assert pk_model_without_date_suffix("x-20241022") == "x"
+    assert pk_model_without_date_suffix("x-2026-04-23") == "x"
+    assert pk_model_without_date_suffix("-20241022") == "-20241022"
+    assert pk_model_without_date_suffix("20241022") == "20241022"
+    assert pk_matches_model_suffix("claude-opus-4-6", "opus-4-6")
+    assert pk_matches_model_suffix("us-claude-opus-4-6-v1", "opus-4-6")
+    assert !pk_matches_model_suffix("opus-4-6-x-opus-4-60", "opus-4-6")
+    assert !pk_matches_model_suffix("opus-4", "opus-4-6")
+    assert !pk_matches_model_suffix("xopus-4-6", "opus-4-6")
+    assert !pk_matches_model_suffix("4opus-4-6", "opus-4-6")
+    assert pk_matches_model_suffix("modèle-opus", "opus")
+    assert pk_matches_model_suffix("anything", "")
+}
+
+test "labels strip the leading bracketed tag like Rust" {
+    assert pk_unlabeled_model("[pi] gpt-5.4") == "gpt-5.4"
+    assert pk_unlabeled_model("gpt-5.4") == "gpt-5.4"
+    assert pk_unlabeled_model("[pi] ") == ""
+    assert pk_unlabeled_model("[] a") == "a"
+    assert pk_unlabeled_model("[pi] a] b") == "a] b"
+    assert pk_unlabeled_model("[pi]x") == "[pi]x"
+    assert pk_unlabeled_model("pi] foo") == "pi] foo"
+    assert pk_unlabeled_model("[openclaw] zai/glm-4.7-flash") == "zai/glm-4.7-flash"
+}
+
+test "provider aliases and host spellings match Rust data" {
+    assert pk_same_host_spelling("amazon-bedrock", "amazon_bedrock")
+    assert pk_same_host_spelling("AMAZON-BEDROCK", "amazon_bedrock")
+    assert pk_same_host_spelling("bedrock", "bedrock")
+    assert pk_same_host_spelling("vertex_ai", "vertex-ai")
+    assert !pk_same_host_spelling("azure", "azure_openai")
+    assert pk_same_host_spelling("us_gov", "us-gov")
+    assert pk_host_index("bedrock") == .Some(0)
+    assert pk_host_index("amazon_bedrock") == .Some(0)
+    assert pk_host_index("AWS-BEDROCK") == .Some(0)
+    assert pk_host_index("bedrock_converse") == .Some(0)
+    assert pk_host_index("azure_openai") == .Some(1)
+    assert pk_host_index("google_vertex") == .Some(2)
+    assert pk_host_index("vertex-ai") == .Some(2)
+    assert pk_host_index("openrouter") == .None
+    assert pk_host_of_model_id("us.anthropic.claude-opus-4-8-v1:0") == .Some(0)
+    assert pk_host_of_model_id("US.anthropic.claude-opus-4-8-v1:0") == .Some(0)
+    assert pk_host_of_model_id("moonshotai.kimi-k2-thinking") == .Some(0)
+    assert pk_host_of_model_id("openai.gpt-5") == .Some(0)
+    assert pk_host_of_model_id("azure.gpt-5") == .None
+    assert pk_host_of_model_id("vertex_ai.gemini-4") == .None
+    assert pk_host_of_model_id("no-dot") == .None
+    assert pk_bare_host_provider("bedrock_converse") == .Some(0)
+    assert pk_bare_host_provider("bedrock") == .Some(0)
+    assert pk_bare_host_provider("azure") == .None
+    assert pk_direct_billing_vendor("deepseek-official") == .Some("deepseek")
+    assert pk_direct_billing_vendor("deepseek-account") == .Some("deepseek")
+    assert pk_direct_billing_vendor("deepseek") == .Some("deepseek")
+    assert pk_direct_billing_vendor("xai") == .Some("xai")
+    assert pk_direct_billing_vendor("anthropic") == .Some("anthropic")
+    assert pk_direct_billing_vendor("google") == .Some("google")
+    assert pk_direct_billing_vendor("gemini") == .Some("google")
+    assert pk_direct_billing_vendor("zai-coding-plan") == .Some("zai")
+    assert pk_direct_billing_vendor("openrouter") == .None
+    assert pk_direct_billing_vendor("DEEPSEEK") == .None
+    assert pk_host_billing_vendor("vertex-ai") == .Some("google")
+    assert pk_host_billing_vendor("vertex_ai") == .None
+    assert pk_host_billing_vendor("google") == .None
+}
+
+test "canonical aliases and alternative spellings integrate through with_names order" {
+    let raw = r#"{"private-model":"google/gemini-4-argon"}"#
+    let alias = pk_canonical_with("private-model", raw)
+    assert alias == "google/gemini-4-argon"
+    let spellings = alternative_prices(alias)
+    assert spellings.len() == 1 && spellings[0] == "gemini/gemini-4-argon"
+    assert pk_canonical_with("private-model-fast", raw) == "google/gemini-4-argon-fast"
+}
+
+test "exact-only separator spellings and qualifiers match Rust" {
+    assert pk_test_priced_identity("claude-opus-5@eu", "claude-opus-5-eu")
+    assert !pk_test_priced_identity("claude-opus-5@eu", "claude-opus-5-eu-preview")
+    assert pk_test_priced_identity("claude-opus-5-fast", "claude-opus-5.fast")
+    assert pk_test_key("openai/gpt-5.4", "gpt-5.4")
+    assert !pk_test_names("openai/gpt-5.4", "gpt-5.4")
+    for model in [
+        "github_copilot/gemini-3.5-flash-lite",
+        "models/gemini-3.5-flash-lite",
+        "gemini-3.5-flash-lite[1m]",
+        "gemini-3.5-flash-lite-high",
+        "gemini-3.5-flash-lite-20261101"
+    ] {
+        assert pk_test_priced_identity("gemini-3.5-flash-lite", model)
+    }
+}

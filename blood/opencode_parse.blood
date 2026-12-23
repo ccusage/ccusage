@@ -1,0 +1,437 @@
+namespace ccusage
+
+priv struct OpencodeTokenRead {
+    present: bool = false
+    tokens: Tokens = Tokens {}
+    total: u64 = 0
+}
+
+priv struct OpencodeModelRef {
+    id: str = ""
+    model_id: str = ""
+    provider_id: str = ""
+}
+
+priv struct OpencodeFields {
+    tokens: Tokens = Tokens {}
+    has_tokens: bool = false
+    total: u64 = 0
+    model: str = ""
+    provider: str = ""
+    created: Option<i64> = .None
+    cost: Option<f64> = .None
+    id: str = ""
+    has_id: bool = false
+    session: str = ""
+    has_session: bool = false
+    status: str = ""
+    ref_id: str = ""
+    ref_model_id: str = ""
+    ref_provider: str = ""
+}
+
+priv struct OpencodeAggModel {
+    valid_json: bool = false
+    is_string: bool = false
+    is_object: bool = false
+    string_value: str = ""
+    id_present: bool = false
+    id_value: str = ""
+    model_id_present: bool = false
+    model_id_value: str = ""
+    provider_id_present: bool = false
+    provider_id_value: str = ""
+    provider_present: bool = false
+    provider_raw: str = ""
+    has_model: bool = false
+    model_value: str = ""
+    provider_value: str = ""
+}
+
+priv fn opencode_str_raw(raw: [u8]) -> str {
+    std.bytes.to_str(raw) ?? ""
+}
+
+priv fn opencode_parse_i64_raw(raw: [u8]) -> Option<i64> {
+    if raw.is_empty() { return .None }
+    let text = opencode_str_raw(raw)
+    let value: Option<i64> = try { .Some(std.num.parse_i64(text)?) } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+    value
+}
+
+priv fn opencode_parse_f64_raw(raw: [u8]) -> Option<f64> {
+    if raw.is_empty() { return .None }
+    let text = opencode_str_raw(raw)
+    let value: Option<f64> = try { .Some(std.num.parse_f64(text)?) } catch {
+        std.Malformed { .. } => .None
+    }
+    let .Some(n) = value else { return .None }
+    if !std.f64.is_finite(n) { return .None }
+    .Some(n)
+}
+
+priv fn opencode_lenient_u64(mut p: Scan) -> u64 fails { std.json.Bad } {
+    if p.peek_kind()? != .Number { p.skip_value()?; return 0 }
+    let raw = p.read_raw()?
+    if raw.is_empty() { return 0 }
+    let text = opencode_str_raw(raw)
+    let value: u64 = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+    value
+}
+
+priv fn opencode_lenient_i64(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Number { p.skip_value()?; return .None }
+    let raw = p.read_raw()?
+    opencode_parse_i64_raw(raw)
+}
+
+priv fn opencode_lenient_f64(mut p: Scan) -> Option<f64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Number { p.skip_value()?; return .None }
+    let raw = p.read_raw()?
+    opencode_parse_f64_raw(raw)
+}
+
+priv fn opencode_nonempty(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? != .Str { p.skip_value()?; return .None }
+    let value = p.read_str()?
+    let trimmed = value.trim()
+    if trimmed.is_empty() { return .None }
+    .Some(trimmed.clone())
+}
+
+priv fn opencode_read_time(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { p.skip_value()?; return .None }
+    p.enter_object()?
+    let created: Option<i64> = .None
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "created") { created = opencode_lenient_i64(mut p)? }
+        else { p.skip_value()? }
+    }
+    created
+}
+
+priv fn opencode_read_tokens(mut p: Scan) -> OpencodeTokenRead fails { std.json.Bad } {
+    let out = OpencodeTokenRead {}
+    if p.peek_kind()? != .Object { p.skip_value()?; return out }
+    p.enter_object()?
+    out.present = true
+    let total: u64 = 0
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "input") { out.tokens.input = opencode_lenient_u64(mut p)? }
+        else if key_is(k, "output") { out.tokens.output = opencode_lenient_u64(mut p)? }
+        else if key_is(k, "reasoning") { out.tokens.reasoning = opencode_lenient_u64(mut p)? }
+        else if key_is(k, "total") { total = opencode_lenient_u64(mut p)? }
+        else if key_is(k, "cache") {
+            if p.peek_kind()? == .Object {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(name) {
+                    if key_is(name, "read") { out.tokens.read = opencode_lenient_u64(mut p)? }
+                    else if key_is(name, "write") { out.tokens.write = opencode_lenient_u64(mut p)? }
+                    else { p.skip_value()? }
+                }
+            } else { p.skip_value()? }
+        } else { p.skip_value()? }
+    }
+    out.total = total
+    let t = out.tokens
+    let used = std.u64.saturating_add(std.u64.saturating_add(std.u64.saturating_add(std.u64.saturating_add(t.input, t.output), t.read), t.write), t.reasoning)
+    let remainder = std.u64.saturating_sub(total, used)
+    out.tokens.additional = std.u64.saturating_add(t.reasoning, remainder)
+    out
+}
+
+priv fn opencode_read_model_ref(mut p: Scan) -> OpencodeModelRef fails { std.json.Bad } {
+    let out = OpencodeModelRef {}
+    if p.peek_kind()? != .Object { p.skip_value()?; return out }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "id") { out.id = opencode_nonempty(mut p)? ?? "" }
+        else if key_is(k, "modelID") { out.model_id = opencode_nonempty(mut p)? ?? "" }
+        else if key_is(k, "providerID") { out.provider_id = opencode_nonempty(mut p)? ?? "" }
+        else { p.skip_value()? }
+    }
+    out
+}
+
+priv fn opencode_fields(data: [u8], v2: bool) -> Option<OpencodeFields> fails { std.json.Bad } {
+    let p = Scan.new(data)
+    let out = OpencodeFields {}
+    if p.peek_kind()? != .Object { return .None }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "tokens") {
+            let read = opencode_read_tokens(mut p)?
+            out.has_tokens = read.present
+            out.tokens = read.tokens
+            out.total = read.total
+        } else if key_is(key, "time") {
+            out.created = opencode_read_time(mut p)?
+        } else if key_is(key, "cost") {
+            out.cost = opencode_lenient_f64(mut p)?
+        } else if key_is(key, "modelID") {
+            out.model = opencode_nonempty(mut p)? ?? ""
+        } else if key_is(key, "providerID") {
+            out.provider = opencode_nonempty(mut p)? ?? ""
+        } else if key_is(key, "id") && !v2 {
+            let value = opencode_nonempty(mut p)?
+            if value is .Some(text) { out.id = text; out.has_id = true }
+            else { out.id = ""; out.has_id = false }
+        } else if key_is(key, "sessionID") && !v2 {
+            let value = opencode_nonempty(mut p)?
+            if value is .Some(text) { out.session = text; out.has_session = true }
+            else { out.session = ""; out.has_session = false }
+        } else if key_is(key, "status") && v2 {
+            out.status = opencode_nonempty(mut p)? ?? ""
+        } else if key_is(key, "model") && v2 {
+            let reference = opencode_read_model_ref(mut p)?
+            out.ref_id = reference.id
+            out.ref_model_id = reference.model_id
+            out.ref_provider = reference.provider_id
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() { return .None }
+    .Some(out)
+}
+
+priv fn opencode_payload_created_inner(data: [u8]) -> Option<i64> fails { std.json.Bad } {
+    let p = Scan.new(data)
+    if p.peek_kind()? != .Object { return .None }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "time") {
+            let created = opencode_read_time(mut p)?
+            if created is .Some(ms) {
+                if ms > 0 { return .Some(ms) }
+            }
+            return .None
+        }
+        p.skip_value()?
+    }
+    .None
+}
+
+priv fn opencode_payload_created(data: [u8]) -> Option<i64> {
+    let value: Option<i64> = try { opencode_payload_created_inner(data)? } catch {
+        std.json.Bad { .. } => .None
+    }
+    value
+}
+
+priv fn opencode_read_native_field(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { p.skip_value()?; return .None }
+    p.enter_object()?
+    let found = false
+    let value = ""
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "sessionID") && !found {
+            if p.peek_kind()? == .Str {
+                value = p.read_str()?
+                found = true
+            } else { p.skip_value()? }
+        } else { p.skip_value()? }
+    }
+    if found { .Some(value) } else { .None }
+}
+
+priv fn opencode_read_element_link(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { p.skip_value()?; return .None }
+    p.enter_object()?
+    let found = false
+    let value = ""
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "native") && !found {
+            let link = opencode_read_native_field(mut p)?
+            if link is .Some(text) { value = text; found = true }
+        } else { p.skip_value()? }
+    }
+    if found { .Some(value) } else { .None }
+}
+
+priv fn opencode_trim_link(value: str) -> Option<str> {
+    let trimmed = value.trim()
+    if trimmed.is_empty() { return .None }
+    .Some(trimmed.clone())
+}
+
+priv fn opencode_native_session_inner(data: [u8]) -> Option<str> fails { std.json.Bad } {
+    let p = Scan.new(data)
+    if p.peek_kind()? != .Object { return .None }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "content") {
+            if p.peek_kind()? == .Array {
+                p.enter_array()?
+                let count: u64 = 0
+                let found: Option<str> = .None
+                while p.next_elem_kind()? is .Some(_) {
+                    count += 1
+                    if found is .Some(_) { p.skip_value()? }
+                    else {
+                        let link = opencode_read_element_link(mut p)?
+                        if link is .Some(text) {
+                            if opencode_trim_link(text) is .Some(trimmed) { found = .Some(trimmed) }
+                        }
+                    }
+                }
+                if count > 0 { return found }
+            } else { p.skip_value()? }
+        } else { p.skip_value()? }
+    }
+    .None
+}
+
+priv fn opencode_native_session(data: [u8]) -> Option<str> {
+    let value: Option<str> = try { opencode_native_session_inner(data)? } catch {
+        std.json.Bad { .. } => .None
+    }
+    value
+}
+
+priv fn opencode_part_native_session_inner(data: str) -> Option<str> fails { std.json.Bad } {
+    let p = Scan.new(data)
+    let link = opencode_read_element_link(mut p)?
+    if !p.at_end() { return .None }
+    if link is .Some(text) { return opencode_trim_link(text) }
+    .None
+}
+
+priv fn opencode_part_native_session(data: str) -> Option<str> {
+    let value: Option<str> = try { opencode_part_native_session_inner(data)? } catch {
+        std.json.Bad { .. } => .None
+    }
+    value
+}
+
+priv fn opencode_aggregate_json(value: str) -> OpencodeAggModel fails { std.json.Bad } {
+    let p = Scan.new(value)
+    let out = OpencodeAggModel {}
+    let kind = p.peek_kind()?
+    if kind == .Str {
+        out.string_value = p.read_str()?
+        if p.at_end() { out.valid_json = true; out.is_string = true }
+        return out
+    }
+    if kind == .Object {
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if key_is(k, "id") {
+                if p.peek_kind()? == .Str { out.id_value = p.read_str()?; out.id_present = true }
+                else { p.skip_value()?; out.id_present = false }
+            } else if key_is(k, "modelID") {
+                if p.peek_kind()? == .Str { out.model_id_value = p.read_str()?; out.model_id_present = true }
+                else { p.skip_value()?; out.model_id_present = false }
+            } else if key_is(k, "providerID") {
+                if p.peek_kind()? == .Str { out.provider_id_value = p.read_str()?; out.provider_id_present = true }
+                else { p.skip_value()?; out.provider_id_present = false }
+            } else if key_is(k, "provider") {
+                if p.peek_kind()? == .Str { out.provider_raw = p.read_str()?; out.provider_present = true }
+                else { p.skip_value()?; out.provider_present = false }
+            } else { p.skip_value()? }
+        }
+        if !p.at_end() { return out }
+        out.valid_json = true
+        out.is_object = true
+        let chosen_present = out.id_present
+        let chosen_value = out.id_value.clone()
+        if !chosen_present {
+            chosen_present = out.model_id_present
+            chosen_value = out.model_id_value.clone()
+        }
+        if chosen_present {
+            let trimmed = chosen_value.trim()
+            if !trimmed.is_empty() { out.has_model = true; out.model_value = trimmed.clone() }
+        }
+        let prov_present = out.provider_id_present
+        let prov_value = out.provider_id_value.clone()
+        if !prov_present {
+            prov_present = out.provider_present
+            prov_value = out.provider_raw.clone()
+        }
+        if prov_present {
+            let trimmed = prov_value.trim()
+            if !trimmed.is_empty() { out.provider_value = trimmed.clone() }
+        }
+        return out
+    }
+    p.skip_value()?
+    if p.at_end() { out.valid_json = true }
+    out
+}
+
+priv fn opencode_parse_aggregate_model(value: str) -> (str, str) {
+    let trimmed = value.trim()
+    if trimmed.is_empty() { return ("unknown", "unknown") }
+    let parsed: OpencodeAggModel = try { opencode_aggregate_json(trimmed)? } catch {
+        std.json.Bad { .. } => OpencodeAggModel {}
+    }
+    if parsed.valid_json && parsed.is_string {
+        let model = parsed.string_value.trim()
+        if !model.is_empty() { return (model.clone(), "unknown") }
+    }
+    if parsed.valid_json && parsed.is_object {
+        if parsed.has_model {
+            let provider = if parsed.provider_value.is_empty() { "unknown" } else { parsed.provider_value.clone() }
+            return (parsed.model_value.clone(), provider)
+        }
+        return ("unknown", "unknown")
+    }
+    (trimmed.clone(), "unknown")
+}
+
+priv fn opencode_resolve_model(model: str) -> str {
+    if model == "gemini-3-pro-high" { return "gemini-3-pro-preview" }
+    if model == "k2p6" { return "kimi-k2.6" }
+    model.clone()
+}
+
+priv fn opencode_all_digits(value: str) -> bool {
+    for ch in value.chars() {
+        if ch < '0' || ch > '9' { return false }
+    }
+    true
+}
+
+priv fn opencode_normalize_model(model: str) -> str {
+    for family in ["claude-haiku-", "claude-opus-", "claude-sonnet-"] {
+        if model.starts_with(family) {
+            let rest = model[family.len()..].clone()
+            let dot = if (try rest.find(".")) is .Ok(at) { at } else { rest.len() }
+            if dot < rest.len() {
+                let major = rest[0..dot].clone()
+                let minor = rest[dot + 1..].clone()
+                if opencode_all_digits(major) && minor.len() > 0 {
+                    let first = minor.byte(0)
+                    if first >= 48 && first <= 57 {
+                        return "${family}${major}-${minor}".clone()
+                    }
+                }
+            }
+            if rest.len() >= 2 {
+                let major = rest.byte(0)
+                let minor = rest.byte(1)
+                if major >= 48 && major <= 57 && minor >= 48 && minor <= 57 {
+                    return "${family}${rest[0..1]}-${rest[1..]}".clone()
+                }
+            }
+        }
+    }
+    model.clone()
+}
+
+priv fn opencode_pricing_model(model: str) -> str {
+    let resolved = opencode_resolve_model(model)
+    let normalized = opencode_normalize_model(resolved)
+    if normalized != resolved && normalized != model {
+        let dotted = std.text.replace_ascii_byte(resolved, 46, 45)
+        let generic = std.text.replace_ascii_byte(dotted, 64, 45)
+        if generic != normalized { return normalized }
+    }
+    if resolved != model { return resolved }
+    ""
+}

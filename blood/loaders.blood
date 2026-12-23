@@ -1,0 +1,255 @@
+namespace ccusage
+
+priv struct Input {
+    agent: Agent
+    paths: Vec<str>
+    cmd: Invocation
+    claims_only: bool = false
+    detect: bool = false
+    zone: Option<Zone> = .None
+    prices: Option<PriceBook> = .None
+}
+
+priv fn selected_reports(cmd: Invocation) -> Vec<Report> {
+    let reports = [cmd.opt.report]
+    for kind in [Report.Daily, Report.Weekly, Report.Monthly, Report.Session] {
+        if kind != cmd.opt.report && cmd.sections.contains(kind) { reports.push(kind) }
+    }
+    reports
+}
+
+priv fn enabled_sources(cmd: Invocation, args: [str]) -> Vec<Input>
+    needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let inputs: Vec<Input> = []
+    let all = cmd.opt.agent == .All
+    let names: Vec<Agent> = [cmd.opt.agent]
+    if all { names = agents() }
+    if cmd.opt.agent == .Opencode && !cmd.opt.include_claude_agent { names.push(.Claude) }
+    for agent in names {
+        let claims_only = !all && agent == .Claude && cmd.opt.agent == .Opencode
+        let local: Option<Zone> = .None
+        let view = if all || claims_only {
+            let source = try { parse_args(args, agent)? } catch {
+                CliError { message } => fail CliError { message: "$message (in ${agent.name()} config)" }
+            }
+            source.opt.now = cmd.opt.now
+            source.opt.agent = agent
+            if claims_only { source.project = "" }
+            source.opt.week_start = if cmd.opt.week_start >= 0 { cmd.opt.week_start } else { 1 }
+            source.opt.speed = source.speed
+            let zone = read_zone(source.timezone)?
+            resolve_window(mut source, zone)?
+            local = .Some(zone)
+            source
+        } else { cmd.clone() }
+        if !all && agent == .Pi { view.pi_stores = [] }
+        let paths = try { source_roots(agent, view)? } catch {
+            CliError { message } => {
+                if !claims_only { fail CliError { message } }
+                []
+            }
+        }
+        let exporter = agent == .Copilot && !copilot_exporter_from_env().trim().is_empty()
+        if !paths.is_empty() || exporter || (agent == .Pi && !view.pi_stores.is_empty()) || (agent == .Claude && cmd.opt.debug) {
+            inputs.push(Input { agent, paths, cmd: view, zone: local, claims_only, detect: all && !cmd.opt.json && cmd.jq.is_none() })
+        }
+    }
+    inputs
+}
+
+priv fn load_projects(input: Input) -> Vec<Session>
+    needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    let files: Vec<File> = []
+    for path in input.paths {
+        files.append_move(discover(local_join(path, "projects"), .Claude)?)
+    }
+    let opt = input.cmd.opt
+    let verbose = opt.debug && !input.claims_only && (input.cmd.action == .ClaudeStatusline || opt.report != .Daily)
+    let threshold = if opt.since > 0 && opt.report != .Blocks && opt.since <= opt.now {
+        opt.since - 86400000
+    } else { 0 }
+    if !input.cmd.has_id() && !input.cmd.project.is_empty() {
+        files.retain { f => (project_id(f.relative) == input.cmd.project) != input.claims_only }
+    }
+    let found = files.len()
+    let selected = if input.detect { move files } else { recent_files(move files, threshold)? }
+    if verbose {
+        let joined = std.text.join(input.paths, ", ")
+        Diagnostics.note(.Claude, "1", "Scanning Claude data directories: $joined")
+        Diagnostics.note(.Claude, "2", "Found $found JSONL usage files")
+        if opt.since != std.i64.MIN && opt.report != .Blocks {
+            Diagnostics.note(.Claude, "3", "Kept ${selected.len()} JSONL usage files inside the --since window")
+        }
+    }
+    let logs = load_claude(selected)?
+    if opt.report == .Session {
+        for log in mut logs { log.project = std.mem.take(mut log.session_project) }
+    }
+    if verbose && !selected.is_empty() {
+        let loaded: u64 = 0
+        for log in logs {
+            for row in log.rows { loaded += 1 + row.advisors.len() }
+        }
+        Diagnostics.note(.Claude, "4", "Loaded $loaded usage entries from ${selected.len()} JSONL files")
+    }
+    let sessions = settle_claude(move logs)
+    if verbose && !selected.is_empty() {
+        let kept: u64 = 0
+        for session in sessions { kept += session.entries.len() }
+        Diagnostics.note(.Claude, "5", "Kept $kept usage entries after deduplication")
+    }
+    sessions
+}
+
+priv fn load_adapter(input: Input) -> Vec<Session>
+    needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, SQLite, Diagnostics }
+    fails { std.sys.IoError, DbError, CliError } {
+    match input.agent {
+        .All => []
+        .Claude => load_projects(input)?
+        .Codex => load_rollouts(input.paths, input.cmd)?
+        .Opencode => load_opencode(input.paths, input.cmd)?
+        .Amp => load_amp_roots(input.paths, input.cmd)?
+        .Grok => load_grok_roots(input.paths, input.cmd)?
+        .Pi => {
+            let book = PriceBook {
+                aliases: model_aliases(std.sys.Env.var("CCUSAGE_MODEL_ALIASES") ?? "")
+                overrides: input.cmd.overrides.clone()
+            }
+            provide { Prices.Configured(move book) } { load_pi_stores(input.paths, input.cmd)? }
+        }
+        .Droid => load_droid_stores(input.paths)?
+        .Codebuff => load_codebuff_stores(input.paths)?
+        .Hermes => load_hermes(std.text.join(input.paths, ","))?
+        .Goose => load_goose(std.text.join(input.paths, ","))?
+        .Openclaw => load_openclaw(std.text.join(input.paths, ","))?
+        .Kilo => load_kilo(std.text.join(input.paths, ","))?
+        .Copilot => load_copilot_for(std.text.join(input.paths, ","), input.cmd.opt.since, input.cmd.opt.until)?
+        .Gemini => load_gemini(std.text.join(input.paths, ","))?
+        .Antigravity => load_antigravity(std.text.join(input.paths, ","))?
+        .Kimi => load_kimi(std.text.join(input.paths, ","))?
+        .Qwen => load_qwen(std.text.join(input.paths, ","))?
+        .Zcode => load_zcode(std.text.join(input.paths, ","))
+        .Cline => load_cline(std.text.join(input.paths, ","))?
+        .Dsh => load_dsh(std.text.join(input.paths, ","))?
+    }
+}
+
+priv fn load_input(input: Input) -> Vec<Session>
+    needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, SQLite, Diagnostics } fails { CliError } {
+    try { load_adapter(input)? } catch {
+        std.sys.IoError { path, .. } => fail CliError { message: "Cannot read history file $path" }
+        DbError { code } => fail CliError { message: "Cannot read ${input.agent.name()} history (SQLite $code)" }
+        _ => ?
+    }
+}
+
+priv fn has_native_links(sessions: [Session]) -> bool {
+    for s in sessions {
+        if s.agent == .Opencode {
+            for e in s.entries { if !e.native_session.is_empty() { return true } }
+        }
+    }
+    false
+}
+
+priv fn record_claims(sessions: [Session], window: Options, mut claimed: Set<str>) {
+    for s in sessions {
+        if s.agent != .Claude { continue }
+        for (id, at) in s.native_copies {
+            if at >= window.since && at < window.until { let _ = claimed.insert(id.clone()) }
+        }
+        for e in s.entries {
+            if e.sidechain || e.when_ms < window.since || e.when_ms >= window.until { continue }
+            let id = if e.native_session.is_empty() { s.id } else { e.native_session }
+            let _ = claimed.insert(id.clone())
+        }
+    }
+}
+
+priv fn remove_mirrors(mut sessions: Vec<Session>, window: Options, claims_only: bool, extra: [Session]) {
+    let claimed: Set<str> = Set.new()
+    record_claims(sessions, window, mut claimed)
+    record_claims(extra, window, mut claimed)
+    if claims_only { sessions.retain { s => s.agent != .Claude } }
+    if claimed.is_empty() { return }
+    for i in 0..sessions.len() {
+        if sessions[i].agent == .Opencode {
+            let entries = std.mem.take(mut sessions[i].entries)
+            entries.retain { e =>
+                e.native_session.is_empty() || e.when_ms < window.since || e.when_ms >= window.until ||
+                    !claimed.contains(e.native_session)
+            }
+            sessions[i].entries = move entries
+        }
+    }
+    sessions.retain { s => !s.entries.is_empty() }
+}
+
+priv fn load_from_snapshot(input: Input, env: std.sys.EnvMap) -> Vec<Session>
+    needs { std.sys.Fs, std.tasks.Tasks, SQLite, Diagnostics } fails { CliError } {
+    provide { std.sys.Env.Fixed(env.clone()) } { load_input(input)? }
+}
+
+priv fn load_sources(inputs: [Input]) -> Vec<Session>
+    needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, SQLite, Diagnostics }
+    fails { CliError } {
+    if inputs.is_empty() { return [] }
+    if inputs.len() == 1 {
+        if inputs[0].claims_only { return [] }
+        return load_input(inputs[0])?
+    }
+    if inputs[1].claims_only {
+        let result = load_input(inputs[0])?
+        if has_native_links(result) { result.append_move(load_input(inputs[1])?) }
+        return result
+    }
+    let pairs: Vec<(str, str)> = []
+    for key in ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "CCUSAGE_MODEL_ALIASES", "COPILOT_OTEL_FILE_EXPORTER_PATH"] {
+        if std.sys.Env.var(key) is .Some(value) { pairs.push((key.clone(), value)) }
+    }
+    let .Ok(env) = try std.sys.EnvMap.from(pairs) else { fail CliError { message: "Invalid source environment" } }
+    let batches = std.tasks.par_map_dynamic(inputs, 1) { input =>
+        try load_from_snapshot(input, env)
+    }
+    let result: Vec<Session> = []
+    for batch in move batches {
+        match batch {
+            .Ok(data) => result.append_move(data)
+            .Err(error) => fail error
+        }
+    }
+    result
+}
+
+priv fn read_inputs(inputs: [Input]) -> Vec<Session>
+    needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, SQLite, Diagnostics }
+    fails { CliError } {
+    let result = load_sources(inputs)?
+    let window: Option<Options> = .None
+    let claims_only = false
+    let check = false
+    for input in inputs {
+        if input.agent == .Claude { window = .Some(input.cmd.opt); claims_only = input.claims_only }
+        if input.agent == .Opencode { check = !input.cmd.opt.include_claude_agent }
+    }
+    if check && window is .Some(opt) && has_native_links(result) {
+        let extra: Vec<Session> = []
+        for input in inputs {
+            if input.agent == .Claude && !input.cmd.project.is_empty() {
+                let rest = Input { claims_only: true, ..input.clone() }
+                extra = load_input(rest)?
+                break
+            }
+        }
+        remove_mirrors(mut result, opt, claims_only, extra)
+    }
+    result
+}
+
+test "section order follows the requested report, with other periods in calendar order" {
+    let cmd = Invocation { opt: Options { report: .Weekly }, sections: [.Session, .Monthly, .Weekly, .Daily, .Session] }
+    let reports = selected_reports(cmd)
+    assert reports.len() == 4
+    assert reports[0] == .Weekly && reports[1] == .Daily && reports[2] == .Monthly && reports[3] == .Session
+}

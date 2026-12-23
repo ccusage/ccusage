@@ -1,0 +1,292 @@
+namespace ccusage
+
+priv fn cr_test_close(a: f64, b: f64) -> bool {
+    let diff = if a > b { a - b } else { b - a }
+    let scale = if b > 1.0 { b } else { 1.0 }
+    diff <= 1e-12 * scale
+}
+
+priv fn cr_test_some(value: Option<f64>) -> f64 { value ?? -999.0 }
+
+priv fn cr_test_decode_like(model: str, provider: str, input: f64, output: f64, write: Option<f64>, read: Option<f64>, hour: Option<f64>, limit: u64, tier: Option<LongRate>) -> Rate {
+    let defaults = cache_ratios(model, provider)
+    Rate {
+        input, output
+        write: write ?? input * defaults.write
+        read: read ?? input * defaults.read
+        hour: hour ?? input * defaults.hour
+        max_input: limit, tier
+        read_x: defaults.read, write_x: defaults.write, hour_x: defaults.hour
+    }
+}
+
+test "cache defaults follow the Rust model and provider tables" {
+    let cases: [(str, str, f64, f64, f64)] = [
+        ("claude-sonnet-4-5", "", 0.1, 1.25, 2.0),
+        ("claude-opus-5-5", "", 0.05, 1.25, 2.0),
+        ("claude-sonnet-5.5", "", 0.05, 1.25, 2.0),
+        ("claude-fable-5-2", "", 0.025, 1.25, 2.0),
+        ("claude-mythos-5.1", "", 0.025, 1.25, 2.0),
+        ("claude-fable-5", "", 0.1, 1.25, 2.0),
+        ("claude-mythos-5", "", 0.1, 1.25, 2.0),
+        ("gpt-5.5", "", 0.1, 1.0, 1.0),
+        ("gpt-5.6-sol", "", 0.1, 1.25, 2.5),
+        ("openai/gpt-6-astra", "", 0.1, 1.25, 2.5),
+        ("gpt-6.1-sol", "", 0.05, 1.25, 2.5),
+        ("global.openai.gpt-6.2-astra", "", 0.05, 1.25, 2.5),
+        ("gemini-3-flash", "", 0.1, 1.0, 1.0),
+        ("gemini/gemini-4-carbon", "", 0.05, 1.0, 1.0),
+        ("deepseek-v4-flash", "", 0.02, 1.0, 1.0),
+        ("xai/grok-4.7", "", 0.25, 1.0, 1.0),
+        ("grok-4.5-build", "", 0.15, 1.0, 1.0),
+        ("moonshotai/kimi-k3", "", 0.1, 1.0, 2.0),
+        ("zai/glm-5.3", "", 0.2, 1.0, 1.0),
+        ("qwen3-coder-plus", "", 0.2, 1.0, 1.0),
+        ("minimax/MiniMax-M3", "", 0.2, 1.0, 1.0),
+        ("mistral/devstral-medium-2", "", 0.1, 1.0, 1.0),
+        ("bedrock/amazon.nova-pro-v1:0", "", 0.25, 1.0, 1.0),
+        ("unidentified-model", "", 0.1, 1.25, 2.0),
+        ("unidentified-model", "openai", 0.1, 1.0, 1.0),
+        ("unidentified-model", "text-completion-openai", 0.1, 1.0, 1.0),
+        ("unidentified-model", "azure", 0.1, 1.0, 1.0),
+        ("unidentified-model", "azure_text", 0.1, 1.0, 1.0),
+        ("unidentified-model", "anthropic", 0.1, 1.25, 2.0),
+        ("unidentified-model", "bedrock", 0.1, 1.25, 2.0),
+        ("unidentified-model", "bedrock_converse", 0.1, 1.25, 2.0),
+        ("unidentified-model", "vertex_ai-anthropic_models", 0.1, 1.25, 2.0),
+        ("unidentified-model", "unknown-provider", 0.1, 1.25, 2.0),
+        ("unidentified-model", "OpenAI", 0.1, 1.25, 2.0),
+    ]
+    for (model, provider, read, write, hour) in cases {
+        let ratios = cache_ratios(model, provider)
+        assert ratios.read == read && ratios.write == write && ratios.hour == hour
+    }
+}
+
+test "model vendor defaults outrank provider defaults regardless of segment order" {
+    for model in ["claude-proxy/openai.gpt-5", "openai.gpt-5/claude-proxy", "claude-proxy.openai.gpt-5"] {
+        let ratios = cache_ratios(model, "anthropic")
+        assert ratios.read == 0.1 && ratios.write == 1.0 && ratios.hour == 1.0
+    }
+    let claude = cache_ratios("proxy/anthropic.claude-sonnet-4", "openai")
+    assert claude.read == 0.1 && claude.write == 1.25 && claude.hour == 2.0
+    let provider = cache_ratios("proxy/openai-claude-sonnet", "")
+    assert provider.read == 0.1 && provider.write == 1.25 && provider.hour == 2.0
+    for model in ["claude-proxy/openai.gpt-6.2-astra", "openai.gpt-6.2-astra/claude-proxy"] {
+        let ratios = cache_ratios(model, "")
+        assert ratios.read == 0.05 && ratios.write == 1.25 && ratios.hour == 2.5
+    }
+}
+
+test "hosted OpenAI and Codex names keep OpenAI cache write defaults" {
+    for model in [
+        "bedrock_mantle/openai.gpt-5.4", "global.openai.gpt-5.4", "us.openai.gpt-5.5",
+        "oci/openai.gpt-5", "snowflake/openai-gpt-5", "azure_ai/codex-mini",
+        "azure_ai/gpt-5.4", "github_copilot/gpt-5.4", "bedrock_mantle/gpt-5.4", "databricks/gpt-5.4",
+    ] {
+        let ratios = cache_ratios(model, "host")
+        assert ratios.read == 0.1 && ratios.write == 1.0 && ratios.hour == 1.0
+    }
+    for model in ["gpt-5.3-codex-xhigh", "auto/openai/gpt-oss-120b"] {
+        let ratios = cache_ratios(model, "")
+        assert ratios.read == 0.1 && ratios.write == 1.0 && ratios.hour == 1.0
+    }
+}
+
+test "whole-request thresholds follow Rust vendor families and delimiters" {
+    for model in [
+        "claude-sonnet-4-5", "anthropic/claude-sonnet-4-5",
+        "anthropic-claude-sonnet-private", "anthropic--claude-4.6-sonnet",
+        "databricks-claude-sonnet-4-6", "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "gemini-3-pro-preview", "google/gemini-2.5-flash", "databricks-gemini-3-1-pro",
+    ] {
+        assert whole_threshold(model, "openai", 0) == .Some(200000)
+    }
+    for model in [
+        "grok-4-fast", "gmi/xai/grok4.7", "spacexai/grok-4-5", "databricks-grok-4-6",
+        "xai-grok-4", "x-ai-grok-5", "router/grok-4-fast",
+    ] {
+        assert whole_threshold(model, "openai", 0) == .Some(199999)
+    }
+    for model in [
+        "gpt-5", "router/gpt-5", "deepseek-v4-flash", "glm-5", "claude", "grok",
+        "gemini", "claude_sonnet", "gemini4", "xai/custom-untiered", "",
+    ] {
+        assert whole_threshold(model, "xai", 200000) == .None
+    }
+    assert whole_threshold("gpt-5", "gemini", 200000) == .None
+    assert whole_threshold("gemini-test", "openai", 1000000) == .Some(200000)
+    assert whole_threshold("grok-test", "xai", 0) == .Some(199999)
+}
+
+test "whole-request tiers fill missing cache rates from defaults and base floors" {
+    let rate = cr_test_decode_like("unknown-model", "", 1e-6, 2e-6, .None, .None, .None, 0, .Some(LongRate {
+        input: .Some(4e-6), output: .Some(12e-6), write: .None, read: .None, hour: .None,
+        threshold: 200000, whole: true
+    }))
+    let adjusted = cr_whole_tier_rates(rate)
+    let .Some(tier) = adjusted.tier else { assert false; return }
+    assert cr_test_close(cr_test_some(tier.write), 5e-6)
+    assert cr_test_close(cr_test_some(tier.read), 4e-7)
+    assert cr_test_close(cr_test_some(tier.hour), 8e-6)
+    let low = cr_test_decode_like("unknown-model", "", 1e-6, 2e-6, .None, .None, .None, 0, .Some(LongRate {
+        input: .Some(0.5e-6), output: .Some(1e-6), write: .None, read: .None, hour: .None,
+        threshold: 200000, whole: true
+    }))
+    let floored = cr_whole_tier_rates(low)
+    let .Some(tier) = floored.tier else { assert false; return }
+    assert cr_test_close(cr_test_some(tier.write), 1.25e-6)
+    assert cr_test_close(cr_test_some(tier.read), 1e-7)
+    assert cr_test_close(cr_test_some(tier.hour), 2e-6)
+    let explicit = cr_test_decode_like("unknown-model", "", 1e-6, 2e-6, .None, .None, .None, 0, .Some(LongRate {
+        input: .Some(4e-6), output: .Some(12e-6), write: .Some(7e-6), read: .Some(0.0), hour: .Some(3e-6),
+        threshold: 200000, whole: true
+    }))
+    let kept = cr_whole_tier_rates(explicit)
+    let .Some(tier) = kept.tier else { assert false; return }
+    assert tier.write == .Some(7e-6) && tier.read == .Some(0.0) && tier.hour == .Some(3e-6)
+    let marginal = cr_test_decode_like("unknown-model", "", 1e-6, 2e-6, .None, .None, .None, 0, .Some(LongRate {
+        input: .Some(4e-6), output: .Some(12e-6), write: .None, read: .None, hour: .None,
+        threshold: 200000, whole: false
+    }))
+    let unchanged = cr_whole_tier_rates(marginal)
+    let .Some(tier) = unchanged.tier else { assert false; return }
+    assert tier.write == .None && tier.read == .None && tier.hour == .None
+    let no_input = cr_test_decode_like("unknown-model", "", 1e-6, 2e-6, .None, .None, .None, 0, .Some(LongRate {
+        input: .None, output: .Some(12e-6), write: .None, read: .None, hour: .None,
+        threshold: 200000, whole: true
+    }))
+    let untouched = cr_whole_tier_rates(no_input)
+    let .Some(tier) = untouched.tier else { assert false; return }
+    assert tier.write == .None && tier.read == .None && tier.hour == .None
+}
+
+test "supplement-created rows keep their vendor cache defaults" {
+    let index = PriceIndex {}
+    complete_lite_prices(mut index)
+    let .Some(grok) = index.rows.lookup_str("grok-4.3") else { assert false; return }
+    assert grok.read_x == 0.1 && grok.write_x == 1.25 && grok.hour_x == 2.0
+    assert grok.input == 1.25e-6 && grok.output == 2.5e-6
+    assert cr_test_close(grok.write, 1.25e-6) && cr_test_close(grok.read, 1.25e-7) && cr_test_close(grok.hour, 2.5e-6)
+    assert grok.max_input == 1000000
+    let .Some(fast) = index.rows.lookup_str("grok-4.7-fast") else { assert false; return }
+    assert fast.hour_x == 2.0 && cr_test_close(fast.hour, 8e-6) && fast.max_input == 500000
+    assert cr_test_close(fast.write, 4e-6) && cr_test_close(fast.read, 1e-6)
+    let .Some(tier) = fast.tier else { assert false; return }
+    assert tier.whole && tier.threshold == 199999
+    assert tier.input == .Some(6e-6) && tier.output == .Some(18e-6)
+    assert cr_test_close(cr_test_some(tier.write), 6e-6) && cr_test_close(cr_test_some(tier.read), 1.5e-6) && cr_test_close(prompt_rate(fast, tier).hour, 12e-6)
+    let .Some(glm) = index.rows.lookup_str("glm-5") else { assert false; return }
+    assert glm.read_x == 0.1 && glm.write_x == 1.25 && glm.hour_x == 2.0
+    assert glm.write == 0.0 && cr_test_close(glm.read, 0.2e-6) && cr_test_close(glm.hour, 2e-6)
+    let .Some(claude) = index.rows.lookup_str("claude-opus-4") else { assert false; return }
+    assert cr_test_close(claude.hour, 30e-6) && claude.max_input == 200000
+    let .Some(kimi) = index.rows.lookup_str("moonshot/kimi-k2.5") else { assert false; return }
+    assert cr_test_close(kimi.write, 0.75e-6) && cr_test_close(kimi.read, 0.1e-6) && cr_test_close(kimi.hour, 1.2e-6) && kimi.max_input == 262144
+    let .Some(gemini) = index.rows.lookup_str("gemini-2.0-flash") else { assert false; return }
+    assert cr_test_close(gemini.write, 0.1e-6) && cr_test_close(gemini.read, 0.025e-6) && cr_test_close(gemini.hour, 0.1e-6)
+    assert gemini.read_x == 0.1 && gemini.write_x == 1.0 && gemini.hour_x == 1.0
+}
+
+test "qwen plus thinking fills whole-request tier rates from its vendor defaults" {
+    let index = PriceIndex {}
+    complete_lite_prices(mut index)
+    let .Some(published) = index.rows.lookup_str("qwen-plus-thinking") else { assert false; return }
+    assert published.hour_x == 2.0 && cr_test_close(published.hour, 0.8e-6)
+    assert published.read_x == 0.1 && published.write_x == 1.25
+    let .Some(tier) = published.tier else { assert false; return }
+    assert tier.whole && tier.threshold == 256000
+    assert tier.input == .Some(1.2e-6) && tier.output == .Some(12e-6)
+    assert cr_test_close(cr_test_some(tier.write), 1.5e-6) && cr_test_close(cr_test_some(tier.read), 0.24e-6) && cr_test_close(prompt_rate(published, tier).hour, 2.4e-6)
+    let .Some(coder) = index.rows.lookup_str("qwen3-coder-plus") else { assert false; return }
+    assert cr_test_close(coder.hour, 2e-6) && cr_test_close(coder.write, 1e-6) && cr_test_close(coder.read, 0.2e-6)
+    assert coder.read_x == 0.1 && coder.write_x == 1.25 && coder.hour_x == 2.0
+}
+
+priv fn cr_live_rate(key: str, provider: str, input: f64, output: f64, write: Option<f64>, read: Option<f64>, hour: Option<f64>, limit: u64) -> Rate {
+    let supplements = live_supplements()
+    let row = LiveLiteRow {
+        provider: provider.clone(), input: .Some(input), output: .Some(output)
+        cache_create: write, cache_read: read, cache_hour: hour
+        max_input: if limit == 0 { .None } else { .Some(limit) }
+    }
+    if supplements.lookup_str(key) is .Some(s) { fill_lite_price(s, mut row) }
+    let .Some(rate) = live_lite_apply(key, row) else {
+        assert false
+        return Rate { input: 0.0, output: 0.0, read: 0.0, write: 0.0, hour: 0.0 }
+    }
+    rate
+}
+
+test "curated list prices override list rates but keep published writes and explicit fields" {
+    let zero_write = cr_live_rate("deepseek/deepseek-v3.2", "deepseek", 2.8e-7, 4e-7, .Some(0.0), .Some(2.8e-8), .None, 163840)
+    assert zero_write.input == 2.8e-7 && zero_write.output == 4.2e-7 && zero_write.read == 2.8e-8
+    assert zero_write.write == 0.0 && zero_write.hour == 2.8e-7 && zero_write.max_input == 163840
+    let published_write = cr_live_rate("deepseek/deepseek-v3.2", "deepseek", 2.8e-7, 4e-7, .Some(5e-7), .Some(2.8e-8), .None, 163840)
+    assert published_write.output == 4.2e-7 && published_write.write == 5e-7
+    let model = "deepseek/deepseek-v3.2"
+    let protected = amended_rate(model, "deepseek", .Some(published_write), PriceOverride {
+        model: model.clone(), input_cost_per_token: .Some(42e-6), output_cost_per_token: .Some(20e-6)
+        cache_creation_input_token_cost: .Some(9e-6), cache_read_input_token_cost: .Some(8e-6)
+        cache_creation_input_token_cost_above_1hr: .Some(7e-6)
+    })
+    assert protected.input == 42e-6 && protected.output == 20e-6 && protected.write == 9e-6
+    assert protected.read == 8e-6 && protected.hour == 7e-6
+    let partial = amended_rate(model, "deepseek", .Some(published_write), PriceOverride {
+        model: model.clone(), input_cost_per_token: .Some(42e-6), cache_creation_input_token_cost: .Some(9e-6)
+    })
+    assert partial.input == 42e-6 && partial.output == 4.2e-7 && partial.write == 9e-6 && partial.read == 2.8e-8
+}
+
+test "existing supplement rows preserve published values and fill missing context" {
+    let sol = cr_live_rate("gpt-5.6-sol", "openai", 4e-6, 2e-5, .Some(5e-6), .Some(4e-7), .None, 0)
+    assert sol.input == 4e-6 && sol.output == 2e-5 && sol.write == 5e-6 && sol.read == 4e-7
+    assert sol.max_input == 1050000 && sol.hour_x == 2.5 && cr_test_close(sol.hour, 10e-6)
+    let loaded = cr_live_rate("gpt-5.6-sol", "openai", 4e-6, 2e-5, .Some(5e-6), .Some(4e-7), .None, 922000)
+    assert loaded.max_input == 922000
+    let glm = cr_live_rate("zai/glm-4.5", "zai", 0.6e-6, 2.2e-6, .Some(0.0), .Some(0.11e-6), .None, 128000)
+    assert glm.write == 0.0 && cr_test_close(glm.read, 0.11e-6) && cr_test_close(glm.hour, 0.6e-6)
+    assert glm.read_x == 0.2 && glm.write_x == 1.0 && glm.hour_x == 1.0 && glm.max_input == 128000
+}
+test "loaded rows with supplement keys keep their published cache fields" {
+    let kimi = cr_live_rate("moonshot/kimi-k2-thinking", "moonshot", 0.6e-6, 4e-6, .Some(7e-7), .None, .Some(9e-7), 0)
+    assert cr_test_close(kimi.input, 0.6e-6) && cr_test_close(kimi.output, 2.5e-6)
+    assert cr_test_close(kimi.write, 7e-7) && cr_test_close(kimi.read, 0.15e-6) && cr_test_close(kimi.hour, 9e-7)
+    assert kimi.max_input == 262144
+    let zero = cr_live_rate("moonshot/kimi-k2-thinking", "moonshot", 0.6e-6, 4e-6, .Some(0.0), .None, .None, 0)
+    assert zero.write == 0.0 && cr_test_close(zero.hour, 1.2e-6)
+    let grok = cr_live_rate("grok-4.3", "xai", 1.25e-6, 2.5e-6, .Some(1.25e-6), .Some(1e-6), .Some(3e-6), 4096)
+    assert cr_test_close(grok.write, 1.25e-6) && cr_test_close(grok.read, 1e-6) && cr_test_close(grok.hour, 3e-6)
+    assert grok.max_input == 4096
+    let override = amended_rate("grok-4.3", "xai", .Some(grok), PriceOverride {
+        model: "grok-4.3", cache_creation_input_token_cost: .Some(1.25e-6)
+        cache_read_input_token_cost: .Some(3.125e-7), cache_creation_input_token_cost_above_1hr: .Some(1.25e-6)
+    })
+    assert override.write == 1.25e-6 && override.read == 3.125e-7 && override.hour == 1.25e-6
+}
+test "whole-request tier multipliers match the Rust vendor expectations" {
+    let cases: [(str, f64, f64, f64)] = [
+        ("gemini-4-carbon", 1.0, 1.0, 0.05),
+        ("gemini-3-flash", 1.0, 1.0, 0.1),
+        ("grok-4.5", 1.0, 1.0, 0.15),
+        ("grok-4.7", 1.0, 1.0, 0.25),
+        ("gpt-6.1-sol", 1.25, 2.5, 0.05),
+        ("gpt-5.6-sol", 1.25, 2.5, 0.1),
+        ("gpt-5-codex", 1.0, 1.0, 0.1),
+        ("claude-sonnet-4-5", 1.25, 2.0, 0.1),
+        ("claude-sonnet-5.5", 1.25, 2.0, 0.05),
+        ("claude-fable-5-2", 1.25, 2.0, 0.025),
+        ("moonshotai/kimi-k3", 1.0, 2.0, 0.1),
+    ]
+    for (model, write_x, hour_x, read_x) in cases {
+        let base = cr_test_decode_like(model, "", 0.01e-6, 0.02e-6, .None, .None, .None, 0, .Some(LongRate {
+            input: .Some(4e-6), output: .Some(12e-6), write: .None, read: .None, hour: .None,
+            threshold: 200000, whole: true
+        }))
+        let rate = cr_whole_tier_rates(base)
+        let .Some(tier) = rate.tier else { assert false; return }
+        assert cr_test_close(cr_test_some(tier.write), 4e-6 * write_x)
+        assert cr_test_close(cr_test_some(tier.hour), 4e-6 * hour_x)
+        assert cr_test_close(cr_test_some(tier.read), 4e-6 * read_x)
+    }
+}

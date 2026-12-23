@@ -1,6 +1,6 @@
 # @ccusage/telemetry
 
-The Cloudflare Worker behind `https://telemetry.ccusage.com/v1/ping`, which receives the anonymous daily ping described in the [Telemetry guide](https://ccusage.com/guide/telemetry). The client side lives in `rust/crates/ccusage/src/telemetry.rs`.
+The Cloudflare Worker behind `https://telemetry.ccusage.com/v1/ping`, which receives the anonymous daily ping described in the [Telemetry guide](https://ccusage.com/guide/telemetry). The client side lives in `blood/telemetry.blood`, which also defines the wire contract for the generated `src/v1/ping-schema.gen.ts` schema.
 
 The Worker validates the ping and writes its six fields to the `ccusage_telemetry` [Workers Analytics Engine](https://developers.cloudflare.com/analytics/analytics-engine/) dataset. It stores nothing else: no IP address, headers, or Cloudflare request metadata, and Workers Logs are disabled in `void.config.ts`.
 
@@ -60,6 +60,7 @@ The Worker is a [Void](https://void.cloud/guide/) app deployed straight to the c
 just telemetry::dev     # run locally with vite dev
 just telemetry::test    # Vitest tests
 just telemetry::deploy  # deploy to Cloudflare with void deploy
+just telemetry::generate-schema  # regenerate src/v1/ping-schema.gen.ts from blood/telemetry.blood
 ```
 
 ## Automated deployment

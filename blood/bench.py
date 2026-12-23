@@ -14,18 +14,20 @@ import tempfile
 import time
 from pathlib import Path
 
-VARIABLES = {
-    "claude": "CLAUDE_CONFIG_DIR",
-    "codex": "CODEX_HOME",
-    "grok": "GROK_HOME",
-    "opencode": "OPENCODE_DATA_DIR",
-    "amp": "AMP_DATA_DIR",
-    "pi": "PI_AGENT_DIR",
-}
+from all_agents import AGENTS, SOURCE_ENVIRONMENTS
 
 
 def cases(data, suite):
     base = data / suite
+    if suite == "all":
+        sources = {agent: base / agent for agent in AGENTS}
+        for agent in AGENTS:
+            for report in ("daily", "session"):
+                yield f"{agent}-{report}", f"{agent} {report}", {agent: sources[agent]}
+        yield "all-daily", "daily", sources
+        yield "all-by-agent", "daily --by-agent", sources
+        yield "all-session", "session", sources
+        return
     if suite == "forks":
         for boundary in ("before", "indexed", "through"):
             for count in (0, 10, 50, 100, 200):
@@ -62,7 +64,7 @@ def environment(home, sources):
     for agent, folder in sources.items():
         if not folder.is_dir() or not any(folder.iterdir()):
             raise ValueError(f"missing fixture {folder}")
-        env[VARIABLES[agent]] = str(folder)
+        env[SOURCE_ENVIRONMENTS[agent]] = str(folder)
     return env
 
 
@@ -143,7 +145,7 @@ def benchmark(args, bins, home):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, type=Path)
-    parser.add_argument("--suite", choices=("compact", "full", "forks"), default="compact")
+    parser.add_argument("--suite", choices=("compact", "full", "forks", "all"), default="compact")
     parser.add_argument("--rust", type=Path, required=True)
     parser.add_argument("--blood", type=Path, required=True)
     parser.add_argument("--standard", type=Path)
@@ -164,6 +166,7 @@ def main():
         payload = dict(
             system=platform.system(), arch=platform.machine(), cores=os.cpu_count(),
             python=platform.python_version(), os_release=platform.release(),
+            bytes={k: path.stat().st_size for k, path in bins.items()},
             sha256=hashes, warmups=args.warmups, rounds=args.rounds, suite=args.suite,
             units=["wall_ms", "cpu_ms", "peak_rss_mib"], results=results,
         )

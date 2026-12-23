@@ -1,0 +1,654 @@
+namespace ccusage
+
+@derive(Copy, Eq)
+priv enum FocusedTableStyle { Core, AutoCache, Credits, Codex }
+
+priv const USAGE_COMPACT_WIDTH_THRESHOLD: u64 = 100
+
+priv fn should_use_compact_layout(explicit_compact: bool, is_tty: bool, columns: u64, threshold: u64) -> bool {
+    explicit_compact || (is_tty && columns < threshold)
+}
+
+priv fn report_kind_label(kind: Report) -> str {
+    match kind {
+        .Daily => "Daily"
+        .Weekly => "Weekly"
+        .Monthly => "Monthly"
+        .Session => "Session"
+        .Blocks => "Blocks"
+    }
+}
+
+priv fn first_column_name(kind: Report) -> str {
+    match kind {
+        .Daily => "Date"
+        .Weekly => "Week"
+        .Monthly => "Month"
+        .Session => "Session"
+        .Blocks => "Block Start"
+    }
+}
+
+priv fn agent_report_label(agent: Agent) -> str {
+    match agent {
+        .Claude => "Claude"
+        .Codex => "Codex"
+        .Opencode => "OpenCode"
+        .Amp => "Amp"
+        .Droid => "Droid"
+        .Codebuff => "Codebuff"
+        .Hermes => "Hermes"
+        .Pi => "pi-agent"
+        .Goose => "Goose"
+        .Openclaw => "OpenClaw"
+        .Kilo => "Kilo"
+        .Copilot => "GitHub Copilot CLI"
+        .Gemini => "Gemini CLI"
+        .Antigravity => "Antigravity"
+        .Kimi => "Kimi"
+        .Qwen => "Qwen"
+        .Grok => "Grok"
+        .Zcode => "ZCode"
+        .Cline => "Cline"
+        .Dsh => "DeepSeek Harness"
+        .All => "All"
+    }
+}
+
+priv fn report_source_label(g: Group) -> str {
+    if g.agent == .Pi && !g.title.is_empty() { g.title.clone() } else { agent_report_label(g.agent) }
+}
+
+priv fn agent_descriptor_label(agent: Agent) -> str {
+    if agent == .Claude { "Claude Code" } else { agent_report_label(agent) }
+}
+
+priv fn focused_table_style(agent: Agent) -> FocusedTableStyle {
+    match agent {
+        .Codex => .Codex
+        .Amp | .Cline | .Codebuff | .Goose => .Credits
+        .Grok | .Zcode => .AutoCache
+        _ => .Core
+    }
+}
+
+priv fn focused_has_last_activity(agent: Agent, report: Report) -> bool {
+    if report != .Session { return false }
+    match agent {
+        .Claude | .Opencode | .Copilot | .Antigravity | .Openclaw | .Pi | .Qwen | .Grok | .Zcode => true
+        _ => false
+    }
+}
+
+priv fn focused_title(agent: Agent, report: Report, session_id: str) -> str {
+    if agent == .Claude {
+        if report == .Session {
+            if !session_id.is_empty() { return "Claude Code Session Usage - ${session_id}" }
+            return "Claude Code Token Usage Report - By Session"
+        }
+        return "Claude Code Token Usage Report - ${report_kind_label(report)}"
+    }
+    if agent == .Codex {
+        return "Codex Token Usage Report - ${report_kind_label(report)}"
+    }
+    "${agent_descriptor_label(agent)} Token Usage Report"
+}
+
+priv fn detected_agent_labels(groups: [Group]) -> str {
+    let names: Set<str> = Set.new()
+    for group in groups {
+        for name in group.agents { names.insert(name.clone()) }
+    }
+    if names.len() == 0 { return "None" }
+    let raw: Vec<str> = []
+    for name in names.items_view() { raw.push(name.clone()) }
+    raw.sort_by { a, b => std.text.cmp(a, b) }
+    let out = ""
+    for name in raw {
+        if !out.is_empty() { out.push(", ") }
+        if agent_named(name) is .Some(agent) { out.push(agent_report_label(agent)) }
+        else { out.push(name) }
+    }
+    out
+}
+
+priv fn report_title(groups: [Group], cmd: Invocation) -> str {
+    if cmd.opt.agent == .All {
+        let labels = detected_agent_labels(groups)
+        return "Coding (Agent) CLI Usage Report - ${report_kind_label(cmd.opt.report)}\nDetected: ${labels}"
+    }
+    focused_title(cmd.opt.agent, cmd.opt.report, cmd.id)
+}
+
+priv fn model_names(models: [Breakdown]) -> Vec<str> {
+    let names: Vec<str> = []
+    for model in models { names.push(model.name.clone()) }
+    names
+}
+
+priv fn has_cache_creation(groups: [Group]) -> bool {
+    for group in groups {
+        if group.tokens.write > 0 { return true }
+    }
+    false
+}
+
+priv fn ordered_breakdowns(agent: Agent, models: [Breakdown], opt: Options) -> Vec<Breakdown> {
+    let list: Vec<Breakdown> = []
+    for model in models { list.push(model.clone()) }
+    if opt.report == .Weekly || opt.report == .Monthly || agent == .Grok || agent == .Amp || agent == .Opencode {
+        list.sort_by { a, b =>
+            if a.first_seen == b.first_seen { std.Ord.cmp(a.seen_order, b.seen_order) }
+            else { std.Ord.cmp(a.first_seen, b.first_seen) }
+        }
+    }
+    list.sort_by { a, b =>
+        if a.cost == b.cost && a.source == .Codex && b.source == .Codex { std.text.cmp(a.name, b.name) }
+        else if a.cost > b.cost { .Less }
+        else if a.cost < b.cost { .Greater }
+        else { .Equal }
+    }
+    list
+}
+
+priv fn group_total_tokens(g: Group) -> u64 {
+    g.tokens.total()
+}
+
+priv fn add_group_totals(totals: Tokens, g: Group) -> Tokens {
+    let t = totals
+    t.input = std.u64.saturating_add(t.input, g.tokens.input)
+    t.output = std.u64.saturating_add(t.output, g.tokens.output)
+    t.write = std.u64.saturating_add(t.write, g.tokens.write)
+    t.read = std.u64.saturating_add(t.read, g.tokens.read)
+    t.additional = std.u64.saturating_add(t.additional, g.tokens.additional)
+    t.reasoning = std.u64.saturating_add(t.reasoning, g.tokens.reasoning)
+    t
+}
+
+priv fn breakdown_row_core(model: Breakdown, compact: bool, show_cache: bool, no_cost: bool, include_last: bool, colour: bool) -> Vec<str> {
+    let values: Vec<str> = []
+    values.push(terminal_colour(colour, format_breakdown_model_label(model.name), .Grey))
+    values.push("")
+    values.push(terminal_colour(colour, format_number(model.tokens.input), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.output), .Grey))
+    if !compact && show_cache {
+        values.push(terminal_colour(colour, format_number(model.tokens.write), .Grey))
+    }
+    if compact {
+        values.push(terminal_colour(colour, format_currency(model.cost), .Grey))
+    } else {
+        values.push(terminal_colour(colour, format_number(model.tokens.read), .Grey))
+        values.push(terminal_colour(colour, format_number(model.tokens.total()), .Grey))
+        values.push(terminal_colour(colour, format_currency(model.cost), .Grey))
+    }
+    if no_cost { let _ignored = values.pop() ?? "" }
+    if include_last { values.push("") }
+    values
+}
+
+priv fn breakdown_row_credits(model: Breakdown, compact: bool, no_cost: bool, colour: bool) -> Vec<str> {
+    let values: Vec<str> = []
+    values.push(terminal_colour(colour, format_breakdown_model_label(model.name), .Grey))
+    values.push("")
+    values.push(terminal_colour(colour, format_number(model.tokens.input), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.output), .Grey))
+    if compact {
+        values.push("")
+        values.push(terminal_colour(colour, format_currency(model.cost), .Grey))
+    } else {
+        values.push(terminal_colour(colour, format_number(model.tokens.write), .Grey))
+        values.push(terminal_colour(colour, format_number(model.tokens.read), .Grey))
+        values.push(terminal_colour(colour, format_number(model.tokens.total()), .Grey))
+        values.push("")
+        values.push(terminal_colour(colour, format_currency(model.cost), .Grey))
+    }
+    if no_cost { let _ignored = values.pop() ?? "" }
+    values
+}
+
+priv fn breakdown_row_codex(model: Breakdown, no_cost: bool, colour: bool) -> Vec<str> {
+    let values: Vec<str> = []
+    values.push(terminal_colour(colour, format_breakdown_model_label(model.name), .Grey))
+    values.push("")
+    values.push(terminal_colour(colour, format_number(model.tokens.input), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.output), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.reasoning), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.write), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.read), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.total()), .Grey))
+    values.push(terminal_colour(colour, format_currency(model.cost), .Grey))
+    if no_cost { let _ignored = values.pop() ?? "" }
+    values
+}
+
+priv fn breakdown_row_unified(model: Breakdown, compact: bool, no_cost: bool, colour: bool) -> Vec<str> {
+    let values: Vec<str> = []
+    values.push("")
+    values.push("")
+    values.push(terminal_colour(colour, format_breakdown_model_label(model.name), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.input), .Grey))
+    values.push(terminal_colour(colour, format_number(model.tokens.output), .Grey))
+    if !compact {
+        values.push(terminal_colour(colour, format_number(model.tokens.write), .Grey))
+        values.push(terminal_colour(colour, format_number(model.tokens.read), .Grey))
+        values.push(terminal_colour(colour, format_number(model.tokens.total()), .Grey))
+    }
+    values.push(terminal_colour(colour, format_currency(model.cost), .Grey))
+    if no_cost { let _ignored = values.pop() ?? "" }
+    values
+}
+
+priv fn build_focused_table(groups: [Group], cmd: Invocation, columns: u64, colour: bool, zone: Option<Zone>) -> SimpleTable {
+    let style = focused_table_style(cmd.opt.agent)
+    let compact = cmd.opt.compact
+    let no_cost = cmd.opt.no_cost
+    let first = first_column_name(cmd.opt.report)
+    let headers: Vec<str> = []
+    let column_kinds: Vec<ColumnKind> = []
+    let table = SimpleTable { colour }
+    table_set_width(mut table, columns)
+    table_set_compact_dates(mut table, true)
+    if style == .Codex {
+        headers.push(first)
+        headers.push("Models")
+        headers.push("Input")
+        headers.push("Output")
+        headers.push("Reasoning")
+        headers.push("Cache Create")
+        headers.push("Cache Read")
+        headers.push("Total Tokens")
+        headers.push("Cost (USD)")
+        column_kinds.push(.Primary)
+        column_kinds.push(.Models)
+        for _ in 0..7 { column_kinds.push(.Numeric) }
+        if no_cost {
+        let _ignored = headers.pop() ?? ""
+        let _ignored_kind = column_kinds.pop() ?? .Text
+    }
+        let built = report_table_new(headers, column_kinds, colour, columns, true)
+        if cmd.opt.report == .Daily { table_set_compact_width(mut built, 120) }
+        build_codex_rows(mut built, groups, cmd, colour)
+        return built
+    }
+    let show_cache_init = true
+    let show_cache = show_cache_init
+    if style == .AutoCache { show_cache = has_cache_creation(groups) }
+    let include_last = focused_has_last_activity(cmd.opt.agent, cmd.opt.report)
+    if style == .Credits {
+        headers.push(first)
+        headers.push("Models")
+        headers.push("Input")
+        headers.push("Output")
+        if !compact {
+            headers.push("Cache Create")
+            headers.push("Cache Read")
+            headers.push("Total Tokens")
+        }
+        headers.push("Credits")
+        headers.push("Cost (USD)")
+        column_kinds.push(.Primary)
+        column_kinds.push(.Models)
+        column_kinds.push(.Numeric)
+        column_kinds.push(.Numeric)
+        if !compact {
+            column_kinds.push(.Numeric)
+            column_kinds.push(.Numeric)
+            column_kinds.push(.Numeric)
+        }
+        column_kinds.push(.Numeric)
+        column_kinds.push(.Numeric)
+        if no_cost {
+        let _ignored = headers.pop() ?? ""
+        let _ignored_kind = column_kinds.pop() ?? .Text
+    }
+        table_set_headers(mut table, headers)
+        table_set_columns(mut table, column_kinds)
+        for group in groups {
+            let models = format_models_multiline(model_names(group.models))
+            let values: Vec<str> = []
+            values.push(group.label.clone())
+            values.push(models)
+            values.push(format_number(group.tokens.input))
+            values.push(format_number(group.tokens.output))
+            if compact {
+                values.push(format_credit(group.credits))
+                values.push(format_currency(group.cost))
+            } else {
+                values.push(format_number(group.tokens.write))
+                values.push(format_number(group.tokens.read))
+                values.push(format_number(group_total_tokens(group)))
+                values.push(format_credit(group.credits))
+                values.push(format_currency(group.cost))
+            }
+            if no_cost { let _ignored = values.pop() ?? "" }
+            table_push(mut table, values)
+            if cmd.opt.breakdown {
+                for model in ordered_breakdowns(group.agent, group.models, cmd.opt) {
+                    table_push(mut table, breakdown_row_credits(model, compact, no_cost, colour))
+                }
+            }
+        }
+        let totals = sum_group_tokens(groups)
+        let costs: Vec<f64> = []
+        let credit_values: Vec<f64> = []
+        for group in groups {
+            costs.push(group.cost)
+            credit_values.push(group.credits)
+        }
+        let credit_sum = sum_costs(credit_values)
+        let credit_text = if credit_sum > 0.0 { format_credit(credit_sum) } else { format_credit(0.0) }
+        let total_values: Vec<str> = []
+        total_values.push(terminal_colour(colour, "Total", .Yellow))
+        total_values.push("")
+        total_values.push(terminal_colour(colour, format_number(totals.input), .Yellow))
+        total_values.push(terminal_colour(colour, format_number(totals.output), .Yellow))
+        if compact {
+            total_values.push(terminal_colour(colour, credit_text, .Yellow))
+            total_values.push(terminal_colour(colour, format_currency(sum_costs(costs)), .Yellow))
+        } else {
+            total_values.push(terminal_colour(colour, format_number(totals.write), .Yellow))
+            total_values.push(terminal_colour(colour, format_number(totals.read), .Yellow))
+            total_values.push(terminal_colour(colour, format_number(totals.total()), .Yellow))
+            total_values.push(terminal_colour(colour, credit_text, .Yellow))
+            total_values.push(terminal_colour(colour, format_currency(sum_costs(costs)), .Yellow))
+        }
+        if no_cost { let _ignored = total_values.pop() ?? "" }
+        table_separator(mut table)
+        table_push(mut table, total_values)
+        return table
+    }
+    headers.push(first)
+    headers.push("Models")
+    headers.push("Input")
+    headers.push("Output")
+    column_kinds.push(.Primary)
+    column_kinds.push(.Models)
+    column_kinds.push(.Numeric)
+    column_kinds.push(.Numeric)
+    if !compact && show_cache {
+        headers.push("Cache Create")
+        column_kinds.push(.Numeric)
+    }
+    if compact {
+        headers.push("Cost (USD)")
+        column_kinds.push(.Numeric)
+    } else {
+        headers.push("Cache Read")
+        headers.push("Total Tokens")
+        headers.push("Cost (USD)")
+        column_kinds.push(.Numeric)
+        column_kinds.push(.Numeric)
+        column_kinds.push(.Numeric)
+    }
+    if no_cost {
+        let _ignored = headers.pop() ?? ""
+        let _ignored_kind = column_kinds.pop() ?? .Text
+    }
+    if include_last {
+        headers.push("Last Activity")
+        column_kinds.push(.Text)
+    }
+    table_set_headers(mut table, headers)
+    table_set_columns(mut table, column_kinds)
+    let group_projects = cmd.opt.agent == .Claude && cmd.opt.instances
+    let alias_map = parse_project_aliases(cmd.project_aliases)
+    let current_project: Option<str> = .None
+    for group in groups {
+        if group_projects && !group.project.is_empty() {
+            let changed = if current_project is .Some(project) { project != group.project } else { true }
+            if changed {
+                if current_project is .Some(_) { table_separator(mut table) }
+                let header_row: Vec<str> = []
+                header_row.push(terminal_colour(colour, "Project: ${format_project_name(group.project, alias_map)}", .Blue))
+                for i in 1..headers.len() { header_row.push("") }
+                table_push(mut table, header_row)
+                current_project = .Some(group.project.clone())
+            }
+        }
+        let label = if cmd.opt.report == .Session && cmd.has_id() { cmd.id.clone() } else { group.label.clone() }
+        let models = format_models_multiline(model_names(group.models))
+        let values: Vec<str> = []
+        values.push(label)
+        values.push(models)
+        values.push(format_number(group.tokens.input))
+        values.push(format_number(group.tokens.output))
+        if !compact && show_cache { values.push(format_number(group.tokens.write)) }
+        if compact { values.push(format_currency(group.cost)) }
+        else {
+            values.push(format_number(group.tokens.read))
+            values.push(format_number(group_total_tokens(group)))
+            values.push(format_currency(group.cost))
+        }
+        if no_cost { let _ignored = values.pop() ?? "" }
+        if include_last {
+            let day = if zone is .Some(z) { z.day(group.last) } else { group.last / 86400000 }
+            values.push(std.time.format_date(std.time.civil_from_days(day)))
+        }
+        table_push(mut table, values)
+        if cmd.opt.breakdown {
+            for model in ordered_breakdowns(group.agent, group.models, cmd.opt) {
+                table_push(mut table, breakdown_row_core(model, compact, show_cache, no_cost, include_last, colour))
+            }
+        }
+    }
+    let totals = sum_group_tokens(groups)
+    let costs: Vec<f64> = []
+    for group in groups { costs.push(group.cost) }
+    let total_values: Vec<str> = []
+    total_values.push(terminal_colour(colour, "Total", .Yellow))
+    total_values.push("")
+    total_values.push(terminal_colour(colour, format_number(totals.input), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(totals.output), .Yellow))
+    if !compact && show_cache { total_values.push(terminal_colour(colour, format_number(totals.write), .Yellow)) }
+    if compact { total_values.push(terminal_colour(colour, format_currency(sum_costs(costs)), .Yellow)) }
+    else {
+        total_values.push(terminal_colour(colour, format_number(totals.read), .Yellow))
+        total_values.push(terminal_colour(colour, format_number(totals.total()), .Yellow))
+        total_values.push(terminal_colour(colour, format_currency(sum_costs(costs)), .Yellow))
+    }
+    if no_cost { let _ignored = total_values.pop() ?? "" }
+    if include_last { total_values.push("") }
+    table_separator(mut table)
+    table_push(mut table, total_values)
+    table
+}
+
+priv fn sum_group_tokens(groups: [Group]) -> Tokens {
+    let totals = Tokens {}
+    for group in groups { totals = add_group_totals(totals, group) }
+    totals
+}
+
+priv fn build_codex_rows(mut table: SimpleTable, groups: [Group], cmd: Invocation, colour: bool) {
+    let no_cost = cmd.opt.no_cost
+    for group in groups {
+        let label = sanitize_terminal_text(group.label)
+        let models = format_models_multiline(model_names(group.models))
+        let values: Vec<str> = []
+        values.push(label)
+        values.push(models)
+        values.push(format_number(group.tokens.input))
+        values.push(format_number(group.tokens.output))
+        values.push(format_number(group.tokens.reasoning))
+        values.push(format_number(group.tokens.write))
+        values.push(format_number(group.tokens.read))
+        values.push(format_number(group_total_tokens(group)))
+        values.push(format_currency(group.cost))
+        if no_cost { let _ignored = values.pop() ?? "" }
+        table_push(mut table, values)
+        if cmd.opt.breakdown {
+            for model in ordered_breakdowns(group.agent, group.models, cmd.opt) {
+                table_push(mut table, breakdown_row_codex(model, no_cost, colour))
+            }
+        }
+    }
+    let totals = sum_group_tokens(groups)
+    let costs: Vec<f64> = []
+    for group in groups { costs.push(group.cost) }
+    let total_values: Vec<str> = []
+    total_values.push(terminal_colour(colour, "Total", .Yellow))
+    total_values.push("")
+    total_values.push(terminal_colour(colour, format_number(totals.input), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(totals.output), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(totals.reasoning), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(totals.write), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(totals.read), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(totals.total()), .Yellow))
+    total_values.push(terminal_colour(colour, format_currency(sum_costs(costs)), .Yellow))
+    if no_cost { let _ignored = total_values.pop() ?? "" }
+    table_separator(mut table)
+    table_push(mut table, total_values)
+}
+
+priv fn build_unified_table(groups: [Group], cmd: Invocation, columns: u64, colour: bool) -> SimpleTable {
+    let compact = cmd.opt.compact
+    let no_cost = cmd.opt.no_cost
+    let first = first_column_name(cmd.opt.report)
+    let headers: Vec<str> = []
+    let column_kinds: Vec<ColumnKind> = []
+    if compact {
+        headers.push(first)
+        headers.push("Agent")
+        headers.push("Models")
+        headers.push("Input")
+        headers.push("Output")
+        headers.push("Cost (USD)")
+        column_kinds.push(.Primary)
+        column_kinds.push(.Detail)
+        column_kinds.push(.Models)
+        column_kinds.push(.Numeric)
+        column_kinds.push(.Numeric)
+        column_kinds.push(.Numeric)
+    } else {
+        headers.push(first)
+        headers.push("Agent")
+        headers.push("Models")
+        headers.push("Input")
+        headers.push("Output")
+        headers.push("Cache Create")
+        headers.push("Cache Read")
+        headers.push("Total Tokens")
+        headers.push("Cost (USD)")
+        column_kinds.push(.Primary)
+        column_kinds.push(.Detail)
+        column_kinds.push(.Models)
+        for _ in 0..6 { column_kinds.push(.Numeric) }
+    }
+    if no_cost {
+        let _ignored = headers.pop() ?? ""
+        let _ignored_kind = column_kinds.pop() ?? .Text
+    }
+    let table = report_table_new(headers, column_kinds, colour, columns, true)
+    let session = cmd.opt.report == .Session
+    for group in groups {
+        if session {
+            let models = format_models_multiline(model_names(group.models))
+            let values: Vec<str> = []
+            values.push(group.label.clone())
+            values.push(report_source_label(group).clone())
+            values.push(models)
+            values.push(format_number(group.tokens.input))
+            values.push(format_number(group.tokens.output))
+            if !compact {
+                values.push(format_number(group.tokens.write))
+                values.push(format_number(group.tokens.read))
+                values.push(format_number(group_total_tokens(group)))
+            }
+            values.push(format_currency(group.cost))
+            if no_cost { let _ignored = values.pop() ?? "" }
+            table_push(mut table, values)
+            if cmd.opt.breakdown {
+                for model in ordered_breakdowns(group.agent, group.models, cmd.opt) {
+                    table_push(mut table, breakdown_row_unified(model, compact, no_cost, colour))
+                }
+            }
+        } else {
+            let values: Vec<str> = []
+            values.push(group.label.clone())
+            values.push("All")
+            values.push("")
+            values.push(format_number(group.tokens.input))
+            values.push(format_number(group.tokens.output))
+            if !compact {
+                values.push(format_number(group.tokens.write))
+                values.push(format_number(group.tokens.read))
+                values.push(format_number(group_total_tokens(group)))
+            }
+            values.push(format_currency(group.cost))
+            if no_cost { let _ignored = values.pop() ?? "" }
+            table_push(mut table, values)
+            let sources: Vec<Group> = []
+            for source in group.sources { sources.push(source.clone()) }
+            sources.sort_by { a, b => std.text.cmp(a.source_name(), b.source_name()) }
+            for source in sources {
+                let source_models = format_models_multiline(model_names(source.models))
+                let source_values: Vec<str> = []
+                source_values.push("")
+                let source_label = "- ${report_source_label(source)}"
+                source_values.push(source_label)
+                source_values.push(source_models)
+                source_values.push(format_number(source.tokens.input))
+                source_values.push(format_number(source.tokens.output))
+                if !compact {
+                    source_values.push(format_number(source.tokens.write))
+                    source_values.push(format_number(source.tokens.read))
+                    source_values.push(format_number(source.tokens.total()))
+                }
+                source_values.push(format_currency(source.cost))
+                if no_cost { let _ignored = source_values.pop() ?? "" }
+                table_push(mut table, source_values)
+                if cmd.opt.breakdown {
+                    for model in ordered_breakdowns(source.agent, source.models, cmd.opt) {
+                        table_push(mut table, breakdown_row_unified(model, compact, no_cost, colour))
+                    }
+                }
+            }
+        }
+    }
+    let totals = sum_group_tokens(groups)
+    let costs: Vec<f64> = []
+    for group in groups { costs.push(group.cost) }
+    let total_values: Vec<str> = []
+    total_values.push(terminal_colour(colour, "Total", .Yellow))
+    total_values.push("")
+    total_values.push("")
+    total_values.push(terminal_colour(colour, format_number(totals.input), .Yellow))
+    total_values.push(terminal_colour(colour, format_number(totals.output), .Yellow))
+    if !compact {
+        total_values.push(terminal_colour(colour, format_number(totals.write), .Yellow))
+        total_values.push(terminal_colour(colour, format_number(totals.read), .Yellow))
+        total_values.push(terminal_colour(colour, format_number(totals.total()), .Yellow))
+    }
+    total_values.push(terminal_colour(colour, format_currency(sum_costs(costs)), .Yellow))
+    if no_cost { let _ignored = total_values.pop() ?? "" }
+    table_separator(mut table)
+    table_push(mut table, total_values)
+    table
+}
+
+priv fn table_report_with_title(groups: [Group], cmd: Invocation, columns: u64, colour: bool, show_title: bool, zone: Option<Zone>) -> str {
+    if groups.is_empty() {
+        if show_title && cmd.opt.agent == .All {
+            return box_title_text(report_title(groups, cmd), colour)
+        }
+        return ""
+    }
+    let table = if cmd.opt.agent == .All {
+        build_unified_table(groups, cmd, columns, colour)
+    } else {
+        build_focused_table(groups, cmd, columns, colour, zone)
+    }
+    let out = ""
+    if show_title { out.push(box_title_text(report_title(groups, cmd), colour)) }
+    out.push(table_render_text(table))
+    out
+}
+
+priv fn table_report(groups: [Group], cmd: Invocation, columns: u64, colour: bool) -> str {
+    table_report_with_title(groups, cmd, columns, colour, true, .None)
+}
+
+priv fn table_report_body(groups: [Group], cmd: Invocation, columns: u64, colour: bool) -> str {
+    table_report_with_title(groups, cmd, columns, colour, false, .None)
+}

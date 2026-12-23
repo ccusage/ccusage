@@ -1,0 +1,102 @@
+namespace ccusage
+
+priv struct ClaudeTurn {
+    start: str
+    message: str
+    input: u64
+    write: u64
+    read: u64
+}
+
+priv struct ClaudeChains {
+    turns: Vec<ClaudeTurn> = []
+    nodes: Map<(str, str), u64> = Map.new()
+    tools: Map<(str, str), u64> = Map.new()
+}
+
+priv struct ClaudeLinks {
+    id: str = ""
+    parent: str = ""
+    session: str = ""
+    kind: str = ""
+    calls: Vec<str> = []
+    answers: Vec<str> = []
+    results_only: bool = true
+    has_usage: bool = false
+}
+
+priv fn claude_links(line: [u8]) -> ClaudeLinks fails { std.json.Bad } {
+    let links = ClaudeLinks {}
+    let p = Scan.new(line)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "uuid") { if p.peek_kind()? == .Str { links.id = p.read_str()? } else { p.skip_value()? } }
+        else if key_is(k, "parentUuid") { if p.peek_kind()? == .Str { links.parent = p.read_str()? } else { p.skip_value()? } }
+        else if key_is(k, "sessionId") { if p.peek_kind()? == .Str { links.session = p.read_str()? } else { p.skip_value()? } }
+        else if key_is(k, "type") { if p.peek_kind()? == .Str { links.kind = p.read_str()? } else { p.skip_value()? } }
+        else if key_is(k, "message") && p.peek_kind()? == .Object {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(name) {
+                let carries_usage = key_is(name, "usage")
+                if key_is(name, "content") && p.peek_kind()? == .Array {
+                    p.enter_array()?
+                    while p.next_elem_kind()? is .Some(kind) {
+                        if kind != .Object { links.results_only = false; p.skip_value()?; continue }
+                        let block = Fields.new(p.read_raw()?)
+                        let typ = block.str_or("type", "")?
+                        if typ == "tool_use" {
+                            if block.opt_str("id")? is .Some(id) { links.calls.push(id) }
+                        }
+                        if typ != "tool_result" { links.results_only = false }
+                        else if block.opt_str("tool_use_id")? is .Some(id) { links.answers.push(id) }
+                        else { links.results_only = false }
+                    }
+                } else {
+                    if carries_usage { links.has_usage = true }
+                    p.skip_value()?
+                }
+            }
+        } else { p.skip_value()? }
+    }
+    links
+}
+
+priv fn claude_chain_block(mut c: ClaudeChains, line: [u8], row: Response) -> str {
+    if !row.request.is_empty() || row.message.is_empty() { return "" }
+    let .Ok(links) = try claude_links(line) else { return "" }
+    let index = c.turns.len()
+    let tokens = row.entry.tokens
+    if !links.parent.is_empty() {
+        if (try c.nodes.get((row.session.clone(), links.parent))) is .Ok(i) {
+            let prior = c.turns[i]
+            if prior.message == row.message && prior.input == tokens.input &&
+                prior.write == tokens.write && prior.read == tokens.read { index = i }
+        }
+    }
+    if index == c.turns.len() {
+        if links.id.is_empty() { return "" }
+        c.turns.push(ClaudeTurn {
+            start: links.id.clone(), message: row.message.clone()
+            input: tokens.input, write: tokens.write, read: tokens.read
+        })
+    }
+    for call in move links.calls { c.tools.insert((row.session.clone(), call), index) }
+    if !links.id.is_empty() { c.nodes.insert((row.session.clone(), links.id), index) }
+    c.turns[index].start.clone()
+}
+
+priv fn claude_chain_link(mut c: ClaudeChains, line: [u8], path_session: str) {
+    if c.turns.is_empty() || (!has(line, "parentUuid") && !has(line, "\\u00")) { return }
+    let .Ok(links) = try claude_links(line) else { return }
+    if links.id.is_empty() || links.parent.is_empty() || links.has_usage { return }
+    let session = if links.session.is_empty() { path_session.clone() } else { links.session }
+    let .Ok(index) = try c.nodes.get((session.clone(), links.parent)) else { return }
+    if links.kind == "user" {
+        if !links.results_only || links.answers.is_empty() { return }
+        for answer in move links.answers {
+            let .Ok(owner) = try c.tools.get((session.clone(), answer)) else { return }
+            if owner != index { return }
+        }
+    }
+    c.nodes.insert((session, links.id), index)
+}

@@ -1,39 +1,84 @@
 use ../profile-instructions/core.nu [slug split-list]
 
-# NOTE(2026-11-21): These mirror the Nix-built targets of `release.yaml`, with its runners and sticky-disk scopes. Windows builds with cargo outside Nix and the Intel macOS binary is a cross-build on the same scarce runners, so both are left out to keep a run to minutes.
+# NOTE(2026-12-23): These mirror the Nix-built release targets of `release.yaml`, with its runners and sticky-disk scopes. Releases enable telemetry, so each target measures its `-telemetry` attribute first and falls back to the untagged release package, then to the legacy attributes older Rust refs shipped.
 export const targets = [
     {
         target: linux-x64
         os: blacksmith-32vcpu-ubuntu-2404
-        package: ccusage-release-linux-x64
+        package: ccusage-release-linux-x64-telemetry
         # NOTE(2026-11-21, #2429): Refs older than the `ccusage-release-*` packages ship the same binary under the attribute release.yaml used before. Measuring that attribute keeps those refs in the comparison instead of dropping their rows.
-        fallback: ccusage-static
+        fallbacks: [
+            ccusage-release-linux-x64
+            ccusage-static-telemetry
+            ccusage-static
+            ccusage-static-no-pgo
+            ccusage
+        ]
         cache_scope: build-linux-x64
         symbols: true
     }
     {
         target: linux-arm64
         os: blacksmith-32vcpu-ubuntu-2404-arm
-        package: ccusage-release-linux-arm64
-        fallback: ccusage-static
+        package: ccusage-release-linux-arm64-telemetry
+        fallbacks: [
+            ccusage-release-linux-arm64
+            ccusage-static-telemetry
+            ccusage-static
+            ccusage-static-no-pgo
+            ccusage
+        ]
         cache_scope: build-linux-arm64
         symbols: true
     }
     {
+        target: darwin-x64
+        os: blacksmith-12vcpu-macos-26
+        package: ccusage-release-darwin-x64-telemetry
+        fallbacks: [
+            ccusage-release-darwin-x64
+            ccusage-darwin-x64
+        ]
+        cache_scope: build-mac-x64
+        # NOTE(2026-11-21): `llvm-nm --print-size` reports zero for every Mach-O symbol. A symbol twin there would rank nothing.
+        symbols: false
+    }
+    {
         target: darwin-arm64
         os: blacksmith-12vcpu-macos-26
-        package: ccusage-release-darwin-arm64
-        fallback: ccusage
+        package: ccusage-release-darwin-arm64-telemetry
+        fallbacks: [
+            ccusage-release-darwin-arm64
+            ccusage
+        ]
         cache_scope: build-mac-arm64
         # NOTE(2026-11-21): `llvm-nm --print-size` reports zero for every Mach-O symbol. A symbol twin there would rank nothing.
+        symbols: false
+    }
+    {
+        target: win32-x64
+        os: blacksmith-32vcpu-ubuntu-2404
+        package: ccusage-release-win32-x64-telemetry
+        fallbacks: [ccusage-release-win32-x64]
+        cache_scope: build-windows-x64
+        # NOTE(2026-12-23): Zig's Windows link drops COFF symbols even when the Blood build keeps debug info. A symbol twin there would rank nothing.
+        symbols: false
+    }
+    {
+        target: win32-arm64
+        os: blacksmith-32vcpu-ubuntu-2404
+        package: ccusage-release-win32-arm64-telemetry
+        fallbacks: [ccusage-release-win32-arm64]
+        cache_scope: build-windows-arm64
+        # NOTE(2026-12-23): Zig's Windows link drops COFF symbols even when the Blood build keeps debug info. A symbol twin there would rank nothing.
         symbols: false
     }
 ]
 
 const key_sections = {
     text: [.text __text]
-    rodata: [.rodata __const]
-    eh_frame: [.eh_frame __eh_frame]
+    rodata: [.rodata __const .rdata]
+    eh_frame: [.eh_frame __eh_frame .pdata]
 }
 
 export def select-targets [names: string]: nothing -> list<record> {
@@ -59,6 +104,10 @@ export def parse-limit [value: string]: nothing -> any {
     }
 }
 
+export def binary-path [target: string]: nothing -> string {
+    if ($target | str starts-with 'win32-') { 'bin/ccusage.exe' } else { 'bin/ccusage' }
+}
+
 # Refs become artifact names through their slug, so two refs that slug alike would upload twice.
 export def ref-rows [refs: string]: nothing -> list<record<ref: string, slug: string>> {
     let rows = split-list $refs | each {|ref| {ref: $ref slug: (slug $ref)} }
@@ -82,16 +131,17 @@ export def matrix [refs: list<record>, targets: list<record>]: nothing -> list<r
 }
 
 # Refs that predate the `ccusage-release-<target>` packages still ship their binary under an older
-# attribute, so a commit without the release package is measured through that one instead.
-export def resolve-attribute [package: string, fallback: string, available: list<string>]: nothing -> string {
-    if $package in $available {
-        $package
-    } else if $fallback in $available {
-        $fallback
-    } else {
-        error make {
-            msg: $"Neither ($package) nor ($fallback) is a package in this commit; has ($available | str join ', ')"
+# attribute, so a commit without the release package is measured through the first fallback it has.
+export def resolve-attribute [package: string, fallbacks: list<string>, available: list<string>]: nothing -> string {
+    let candidates = [$package ...$fallbacks] | uniq
+    let found = $candidates | where {|candidate| $candidate in $available } | get --optional 0
+    match $found {
+        null => {
+            error make {
+                msg: $"None of ($candidates | str join ', ') is a package in this commit; has ($available | str join ', ')"
+            }
         }
+        $attribute => $attribute
     }
 }
 
@@ -112,8 +162,15 @@ export def key-sections [sections: list<record<name: string, size: int>>]: nothi
     } | transpose --header-row --as-record
 }
 
+export def normalise-symbol [name: string]: nothing -> string {
+    $name
+    | str replace --regex '\.llvm\.\d+$' ''
+    | str replace --regex '::h[0-9a-f]{16}$' ''
+    | str replace --regex '\$[0-9a-f]{32}(?:\.\d+)?$' ''
+}
+
 def symbol-name [name: string]: nothing -> string {
-    $name | str replace --regex '\.llvm\.\d+$' '' | str replace --regex '::h[0-9a-f]{16}$' ''
+    normalise-symbol $name
 }
 
 # Symbols of `llvm-nm --size-sort -S --demangle --defined-only`, summed per name once the
@@ -170,13 +227,14 @@ def target-report [
         {ref: $ref build: ($builds | where ref == $ref.ref and target == $target.target | get --optional 0)}
     }
     # NOTE(2026-11-21, #2429): A ref that predates the packages this workflow builds fails, so the first build that exists, not the requested base, anchors deltas and symbol diffs. The summary names that ref whenever it differs from the requested base.
-    let base = $found | where {|pair| $pair.build != null } | get --optional 0.build
+    let base = $found | where {|pair| $pair.build.bytes? != null } | get --optional 0.build
     let base_sections = $base.sections?
     let rows = $found | each {|pair|
         let ref = $pair.ref
         let build = $pair.build
         match $build {
             null => {ref: $ref.ref sha: $ref.sha built: false}
+            _ if $build.unavailable? == true => {ref: $ref.ref sha: $ref.sha built: false unavailable: true}
             _ => {
                 ref: $ref.ref
                 sha: $ref.sha
@@ -319,7 +377,8 @@ def target-md [target: record, limit, requested_base: string]: nothing -> list<s
     let rows = $target.rows | each {|row|
         if not $row.built {
             let filler = if $limit == null { 5 } else { 6 }
-            $"| `($row.ref)` | `(short $row.sha)` | build failed |(1..$filler | each { ' |' } | str join)"
+            let status = if $row.unavailable? == true { 'no package' } else { 'build failed' }
+            $"| `($row.ref)` | `(short $row.sha)` | ($status) |(1..$filler | each { ' |' } | str join)"
         } else {
             let check = match $row.within_limit {
                 null => ''
@@ -370,7 +429,7 @@ export def report-md [report: record]: nothing -> string {
     [
         '# Release binary sizes'
         ''
-        'Deltas are against the first ref that built in each target. Section sizes come from `llvm-size -A`; on macOS, text, rodata, and eh_frame are `__text`, `__TEXT,__const`, and `__eh_frame`.'
+        'Deltas are against the first ref that built in each target. Section sizes come from `llvm-size -A`; on macOS, text, rodata, and eh_frame are `__text`, `__TEXT,__const`, and `__eh_frame`; on Windows they are `.text`, `.rdata`, and `.pdata`.'
         ''
         ...$limit
         ...(

@@ -1,183 +1,1027 @@
 namespace ccusage
 
-priv struct Boundary {
-    child: str
-    target: i64
+@derive(Copy)
+priv struct OpencodeWindow {
+    active: bool = false
+    start: i64 = 0
+    end: i64 = std.i64.MAX
 }
 
-priv fn target_sequence(db: Database, parent: str, id: str) -> Option<i64> needs { SQLite } fails { DbError } {
-    provide { std.mem.Arena } {
-        let q = db.query(c"SELECT seq FROM session_message WHERE id=?1 AND session_id=?2")?
-        defer q.close()
-        q.bind(1, id)?
-        q.bind(2, parent)?
-        if q.next()? { return .Some(q.integer(0)) }
-        .None
+@derive(Copy)
+priv struct OpencodeConfig {
+    window: OpencodeWindow = OpencodeWindow {}
+    allow_aggregates: bool = false
+    single_thread: bool = false
+}
+
+priv struct OpencodeEntry {
+    when_ms: i64
+    model: str
+    provider: str = ""
+    pricing_model: str = ""
+    tokens: Tokens
+    recorded: Option<f64> = .None
+    aggregate: bool = false
+    period_only: bool = false
+    compaction: bool = false
+    message_id: str = ""
+    session_id: str = ""
+    native_session: str = ""
+    native_parts: bool = false
+    order: u64 = 0
+}
+
+priv struct OpencodeNoTime {}
+
+priv struct OpencodeJob {
+    start: u64
+    end: u64
+    kind: u8 = 0
+    column_created: Option<i64> = .None
+    id: str = ""
+    session_id: str = ""
+    use_row_ids: bool = false
+}
+
+priv struct OpencodeCollector {
+    claimed: Set<str> = Set.new()
+    message_sessions: Set<str> = Set.new()
+    messages: Vec<OpencodeEntry> = []
+    compactions: Vec<OpencodeEntry> = []
+    aggregates: Vec<OpencodeEntry> = []
+}
+
+priv fn opencode_window_admits(w: OpencodeWindow, ms: i64) -> bool {
+    if !w.active { return true }
+    ms >= w.start && ms < w.end
+}
+
+priv fn opencode_config(cmd: Invocation) -> OpencodeConfig {
+    let opt = cmd.opt
+    let active = opt.since != std.i64.MIN || opt.until < std.i64.MAX || cmd.last > 0
+    let start = opt.since
+    let end = if opt.until < std.i64.MAX { opt.until } else { std.i64.MAX }
+    let allow = (opt.report == .Session || cmd.sections.contains(.Session)) && !active
+    OpencodeConfig {
+        window: OpencodeWindow { active, start, end }
+        allow_aggregates: allow
+        single_thread: opt.single_thread
     }
 }
 
-priv fn predecessors(db: Database, parent: str, mut pending: Vec<Boundary>, mut cutoffs: Map<str, i64>)
-    needs { SQLite } fails { DbError } {
-    pending.sort_by { a, b => std.Ord.cmp(a.target, b.target) }
+priv fn opencode_claim(mut c: OpencodeCollector, id: str) -> bool {
+    if id.is_empty() { return true }
+    if c.claimed.contains(id) { return false }
+    let _ = c.claimed.insert(id.clone())
+    true
+}
+
+priv fn opencode_push_message(mut c: OpencodeCollector, move entry: OpencodeEntry) {
+    let _ = c.message_sessions.insert(entry.session_id.clone())
+    if opencode_claim(mut c, entry.message_id) {
+        c.messages.push(move entry)
+    }
+}
+
+priv fn opencode_push_compaction(mut c: OpencodeCollector, move entry: OpencodeEntry) {
+    c.compactions.push(move entry)
+}
+
+priv fn opencode_push_aggregate(mut c: OpencodeCollector, move entry: OpencodeEntry) {
+    c.aggregates.push(move entry)
+}
+
+priv fn opencode_finish(mut c: OpencodeCollector, mixed: bool) -> Vec<OpencodeEntry> {
+    let entries = std.mem.take(mut c.messages)
+    let aggregate_sessions: Set<str> = Set.new()
+    let aggregates = std.mem.take(mut c.aggregates)
+    for entry in move aggregates {
+        if c.message_sessions.contains(entry.session_id) { continue }
+        if !opencode_claim(mut c, entry.message_id) { continue }
+        let _ = aggregate_sessions.insert(entry.session_id.clone())
+        entries.push(entry)
+    }
+    let compactions = std.mem.take(mut c.compactions)
+    for entry in move compactions {
+        if aggregate_sessions.contains(entry.session_id) {
+            if !mixed { continue }
+            entry.period_only = true
+        }
+        if !opencode_claim(mut c, entry.message_id) { continue }
+        entries.push(entry)
+    }
+    let order: u64 = 0
+    for entry in mut entries {
+        entry.order = order
+        order += 1
+    }
+    entries.sort_by { a, b =>
+        if a.when_ms == b.when_ms { std.Ord.cmp(a.order, b.order) }
+        else { std.Ord.cmp(a.when_ms, b.when_ms) }
+    }
+    entries
+}
+
+priv fn opencode_channel_name(name: str) -> bool {
+    if name.len() < 12 { return false }
+    if !name.starts_with("opencode-") || !name.ends_with(".db") { return false }
+    let body = name[9..name.len() - 3]
+    let i: u64 = 0
+    while i < body.len() {
+        let b = body.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn opencode_is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    if st.kind == .File { return true }
+    if st.kind != .Symlink { return false }
+    let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => return false }
+    let target = try { std.sys.Fs.stat(resolved)? } catch { std.sys.IoError { .. } => return false }
+    target.kind == .File
+}
+
+priv fn opencode_find_db_path(root: str) -> Option<str> needs { std.sys.Fs } {
+    let default_path = local_join(root, "opencode.db")
+    if opencode_is_file(default_path) { return .Some(default_path) }
+    let entries = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return .None }
+    for e in entries {
+        if e.name.len() == 0 { continue }
+        if !opencode_channel_name(e.name) { continue }
+        let path = local_join(root, e.name)
+        if opencode_is_file(path) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn opencode_collect_json_files(dir: str, mut files: Vec<str>) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.kind == .Dir {
+            opencode_collect_json_files(local_join(dir, e.name), mut files)
+        } else if e.kind == .File {
+            if e.name.len() > 5 && e.name.ends_with(".json") {
+                files.push(local_join(dir, e.name))
+            }
+        }
+    }
+}
+
+priv fn opencode_file_name(path: str) -> str {
+    std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+}
+
+priv fn opencode_file_stem_name(path: str) -> str {
+    let name = opencode_file_name(path)
+    if name.len() > 5 && name.ends_with(".json") { return name[0..name.len() - 5].clone() }
+    ""
+}
+
+priv fn opencode_prepare(db: Database, sql: str) -> Option<Query> needs { SQLite } {
     provide { std.mem.Arena } {
-        let q = db.query(c"SELECT seq FROM session_message WHERE session_id=?1 ORDER BY seq")?
-        defer q.close()
-        q.bind(1, parent)?
-        let previous: Option<i64> = .None
-        let i: u64 = 0
-        while i < pending.len() && q.next()? {
-            let seq = q.integer(0)
-            while i < pending.len() && pending[i].target <= seq {
-                if previous is .Some(value) { cutoffs.insert(pending[i].child.clone(), value) }
+        let .Ok(csql) = try std.ffi.CStr.from_str(sql) else { return .None }
+        let query = try { db.query(csql)? } catch { DbError { .. } => return .None }
+        .Some(query)
+    }
+}
+
+priv fn opencode_table_exists(db: Database, table: str) -> bool needs { SQLite } {
+    let sql = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='${table}' LIMIT 1"
+    let .Some(q) = opencode_prepare(db, sql) else { return false }
+    defer q.close()
+    q.next() ?? false
+}
+
+priv fn opencode_column_exists(db: Database, table: str, column: str) -> bool needs { SQLite } {
+    let sql = "SELECT name FROM pragma_table_info('${table}')"
+    let .Some(q) = opencode_prepare(db, sql) else { return false }
+    defer q.close()
+    while (q.next() ?? false) {
+        if (q.text(0) ?? "") == column { return true }
+    }
+    false
+}
+
+priv fn opencode_index_exists(db: Database, table: str, index: str) -> bool needs { SQLite } {
+    let sql = "SELECT 1 FROM sqlite_master WHERE type='index' AND tbl_name='${table}' AND name='${index}' LIMIT 1"
+    let .Some(q) = opencode_prepare(db, sql) else { return false }
+    defer q.close()
+    q.next() ?? false
+}
+
+priv fn opencode_read_count(q: Query, col: i32) -> u64 needs { SQLite } {
+    if q.numeric_i64(col) is .Some(n) { if n >= 0 { return n.to_u64() } }
+    0
+}
+
+priv fn opencode_time_looks_millis(db: Database, table: str) -> bool needs { SQLite } {
+    let sql = "SELECT m FROM (SELECT max(time_created) AS m FROM (SELECT time_created FROM ${table} LIMIT 8))"
+    let .Some(q) = opencode_prepare(db, sql) else { return false }
+    defer q.close()
+    if !(q.next() ?? false) { return false }
+    let value = q.numeric_i64(0)
+    if value is .Some(max) { return max >= 100000000000 }
+    false
+}
+
+priv struct OpencodeForkTarget {
+    child: str
+    parent: str
+    message: str
+    exclusive: bool = false
+}
+
+priv struct OpencodeResolvedFork {
+    child: str
+    cutoff: Option<i64> = .None
+}
+
+priv struct OpencodeBefore {
+    parent: str
+    target: i64
+    index: u64
+}
+
+priv fn opencode_parse_boundary_inner(json: str) -> Option<(str, bool)> fails { std.json.Bad } {
+    let p = Scan.new(json)
+    if p.peek_kind()? != .Object { return .None }
+    p.enter_object()?
+    let kind = ""
+    let message = ""
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "type") {
+            if p.peek_kind()? == .Str { kind = p.read_str()? }
+            else { p.skip_value()?; kind = "" }
+        } else if key_is(k, "messageID") {
+            if p.peek_kind()? == .Str { message = p.read_str()? }
+            else { p.skip_value()?; message = "" }
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() { return .None }
+    if kind == "through" { return .Some((message, false)) }
+    if kind == "before" { return .Some((message, true)) }
+    .None
+}
+
+priv fn opencode_parse_boundary(json: str) -> Option<(str, bool)> {
+    let value: Option<(str, bool)> = try { opencode_parse_boundary_inner(json)? } catch {
+        std.json.Bad { .. } => .None
+    }
+    value
+}
+
+priv fn opencode_fork_target(db: Database, parent: str, id: str) -> Option<(i64, bool)> needs { SQLite } {
+    provide { std.mem.Arena } {
+        let query = try { db.query(c"SELECT typeof(seq), seq FROM session_message WHERE id=?1 AND session_id=?2 LIMIT 1")? } catch { DbError { .. } => return .None }
+        defer query.close()
+        let bound = try { query.bind(1, id)?; query.bind(2, parent)?; true } catch { DbError { .. } => false }
+        if !bound { return .None }
+        if !(query.next() ?? false) { return .None }
+        let kind = query.text(0) ?? ""
+        let .Some(seq) = query.numeric_i64(1) else { return .None }
+        .Some((seq, kind == "integer"))
+    }
+}
+
+priv fn opencode_before_integer(db: Database, parent: str, target: i64) -> Option<i64> needs { SQLite } {
+    provide { std.mem.Arena } {
+        let sql = "SELECT seq FROM session_message WHERE session_id=?1 AND seq < ${target} AND typeof(seq)='integer' ORDER BY seq DESC LIMIT 1"
+        let .Ok(csql) = try std.ffi.CStr.from_str(sql) else { return .None }
+        let query = try { db.query(csql)? } catch { DbError { .. } => return .None }
+        defer query.close()
+        let bound = try { query.bind(1, parent)?; true } catch { DbError { .. } => false }
+        if !bound { return .None }
+        if !(query.next() ?? false) { return .None }
+        .Some(query.integer(0))
+    }
+}
+
+priv fn opencode_before_max(db: Database, parent: str, target: i64) -> Option<i64> needs { SQLite } {
+    provide { std.mem.Arena } {
+        let sql = "SELECT m FROM (SELECT MAX(seq) AS m FROM session_message WHERE session_id=?1 AND seq < ${target})"
+        let .Ok(csql) = try std.ffi.CStr.from_str(sql) else { return .None }
+        let query = try { db.query(csql)? } catch { DbError { .. } => return .None }
+        defer query.close()
+        let bound = try { query.bind(1, parent)?; true } catch { DbError { .. } => false }
+        if !bound { return .None }
+        if !(query.next() ?? false) { return .None }
+        query.numeric_i64(0)
+    }
+}
+
+priv fn opencode_parent_integer_seqs(db: Database, parent: str) -> Vec<i64> needs { SQLite } {
+    let seqs: Vec<i64> = []
+    provide { std.mem.Arena } {
+        let query = try { db.query(c"SELECT seq FROM session_message WHERE session_id=?1 AND typeof(seq)='integer' ORDER BY seq")? } catch { DbError { .. } => return seqs }
+        defer query.close()
+        let bound = try { query.bind(1, parent)?; true } catch { DbError { .. } => false }
+        if !bound { return seqs }
+        while (query.next() ?? false) { seqs.push(query.integer(0)) }
+    }
+    seqs
+}
+
+priv fn opencode_fork_cutoffs(db: Database) -> Map<str, i64> needs { SQLite } {
+    let cutoffs: Map<str, i64> = Map.new()
+    if !opencode_table_exists(db, "session_v2") { return cutoffs }
+    if !opencode_column_exists(db, "session_v2", "id") { return cutoffs }
+    if !opencode_column_exists(db, "session_v2", "fork_session_id") { return cutoffs }
+    if !opencode_column_exists(db, "session_v2", "fork_boundary") { return cutoffs }
+    if !opencode_column_exists(db, "session_message", "id") { return cutoffs }
+    if !opencode_column_exists(db, "session_message", "session_id") { return cutoffs }
+    if !opencode_column_exists(db, "session_message", "seq") { return cutoffs }
+    let .Some(probe) = opencode_prepare(db, "SELECT 1 FROM session_v2 LIMIT 1") else { return cutoffs }
+    let has_rows = probe.next() ?? false
+    probe.close()
+    if !has_rows { return cutoffs }
+    let .Some(forks_query) = opencode_prepare(db, "SELECT id, fork_session_id, fork_boundary FROM session_v2 WHERE fork_session_id IS NOT NULL AND fork_boundary IS NOT NULL") else { return cutoffs }
+    let targets: Vec<OpencodeForkTarget> = []
+    while forks_query.next() ?? false {
+        let child = forks_query.text(0) ?? ""
+        let parent = forks_query.text(1) ?? ""
+        let boundary = forks_query.text(2) ?? ""
+        if child.is_empty() || parent.is_empty() { continue }
+        let .Some(parsed) = opencode_parse_boundary(boundary) else { continue }
+        targets.push(OpencodeForkTarget { child, parent, message: parsed.0, exclusive: parsed.1 })
+    }
+    forks_query.close()
+    let resolved: Vec<OpencodeResolvedFork> = []
+    let int_pending: Vec<OpencodeBefore> = []
+    let max_pending: Vec<OpencodeBefore> = []
+    for target in move targets {
+        let .Some(found) = opencode_fork_target(db, target.parent, target.message) else { continue }
+        let seq = found.0
+        let is_integer = found.1
+        let index = resolved.len()
+        if !target.exclusive {
+            resolved.push(OpencodeResolvedFork { child: target.child, cutoff: .Some(seq) })
+        } else if is_integer {
+            resolved.push(OpencodeResolvedFork { child: target.child, cutoff: .None })
+            int_pending.push(OpencodeBefore { parent: target.parent.clone(), target: seq, index })
+        } else {
+            resolved.push(OpencodeResolvedFork { child: target.child, cutoff: .None })
+            max_pending.push(OpencodeBefore { parent: target.parent.clone(), target: seq, index })
+        }
+    }
+    int_pending.sort_by { a, b =>
+        if a.parent != b.parent { std.text.cmp(a.parent, b.parent) }
+        else { std.Ord.cmp(a.target, b.target) }
+    }
+    let start: u64 = 0
+    while start < int_pending.len() {
+        let parent = int_pending[start].parent.clone()
+        let end = start + 1
+        while end < int_pending.len() && int_pending[end].parent == parent { end += 1 }
+        let count = end - start
+        if count > 2 {
+            let seqs = opencode_parent_integer_seqs(db, parent)
+            let si: u64 = 0
+            let pi = start
+            let previous: Option<i64> = .None
+            while si < seqs.len() && pi < end {
+                let seq = seqs[si]
+                while pi < end && int_pending[pi].target <= seq {
+                    if previous is .Some(value) { resolved[int_pending[pi].index].cutoff = .Some(value) }
+                    pi += 1
+                }
+                previous = .Some(seq)
+                si += 1
+            }
+        } else {
+            let i = start
+            while i < end {
+                if opencode_before_integer(db, parent, int_pending[i].target) is .Some(value) {
+                    resolved[int_pending[i].index].cutoff = .Some(value)
+                }
                 i += 1
             }
-            previous = .Some(seq)
+        }
+        start = end
+    }
+    for pending in move max_pending {
+        if opencode_before_max(db, pending.parent, pending.target) is .Some(value) {
+            resolved[pending.index].cutoff = .Some(value)
         }
     }
-}
-
-priv fn fork_cutoffs(db: Database) -> Map<str, i64> needs { SQLite } fails { DbError } {
-    let cutoffs: Map<str, i64> = Map.new()
-    let schema = db.query(c"SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_v2'")?
-    defer schema.close()
-    if !schema.next()? { return cutoffs }
-    let forks = db.query(c"SELECT id, fork_session_id, fork_boundary FROM session_v2 WHERE fork_session_id IS NOT NULL AND fork_boundary IS NOT NULL")?
-    defer forks.close()
-    let parents: Map<str, Vec<Boundary>> = Map.new()
-    while forks.next()? {
-        let child = forks.text(0)?
-        let parent = forks.text(1)?
-        let value = forks.text(2)?
-        let data = Fields.new(value)
-        let kind = data.str_or("type", "") ?? ""
-        let id = data.str_or("messageID", "") ?? ""
-        if parent.is_empty() || child.is_empty() || id.is_empty() { continue }
-        let .Some(target) = target_sequence(db, parent, id)? else { continue }
-        if kind == "through" { cutoffs.insert(child, target) } else if kind == "before" {
-            let pending = parents.remove(parent) ?? []
-            pending.push(Boundary { child, target })
-            parents.insert(parent, pending)
-        }
-    }
-    for (parent, pending) in move parents.into_entries() {
-        predecessors(db, parent, mut pending, mut cutoffs)?
+    for item in move resolved {
+        if item.cutoff is .Some(value) { cutoffs.insert(item.child, value) }
     }
     cutoffs
 }
 
-priv fn opencode_entry(line: [u8], created: i64) -> Option<Usage> fails { std.json.Bad } {
-    let p = Scan.new(line)
-    let counts = Tokens {}
-    let total: u64 = 0
-    let ms = created
-    let cost: Option<f64> = .None
-    let model = ""
-    let provider = ""
-    p.enter_object()?
-    while p.next_field_key()? is .Some(key) {
-        if key_is(key, "model") {
-            p.enter_object()?
-            while p.next_field_key()? is .Some(k) {
-                if key_is(k, "id") { model = p.read_str()? }
-                else if key_is(k, "modelID") && model.is_empty() { model = p.read_str()? }
-                else if key_is(k, "providerID") { provider = p.read_str()? }
-                else { p.skip_value()? }
-            }
-        } else if key_is(key, "tokens") {
-            p.enter_object()?
-            while p.next_field_key()? is .Some(k) {
-                if key_is(k, "input") { counts.input = p.read_u64()? }
-                else if key_is(k, "output") { counts.output = p.read_u64()? }
-                else if key_is(k, "reasoning") { counts.reasoning = p.read_u64()? }
-                else if key_is(k, "total") { total = p.read_u64()? }
-                else if key_is(k, "cache") && p.peek_kind()? == .Object {
-                    p.enter_object()?
-                    while p.next_field_key()? is .Some(name) {
-                        if key_is(name, "read") { counts.read = p.read_u64()? }
-                        else if key_is(name, "write") { counts.write = p.read_u64()? }
-                        else { p.skip_value()? }
-                    }
-                } else { p.skip_value()? }
-            }
-        } else if key_is(key, "modelID") && model.is_empty() { model = p.read_str()? }
-        else if key_is(key, "providerID") && provider.is_empty() { provider = p.read_str()? }
-        else if key_is(key, "time") {
-            if p.peek_kind()? != .Object { p.skip_value()?; continue }
-            p.enter_object()?
-            while p.next_field_key()? is .Some(k) {
-                if key_is(k, "created") { ms = p.read_i64()? }
-                else { p.skip_value()? }
-            }
-        } else if key_is(key, "cost") && p.peek_kind()? == .Number {
-            let amount = p.read_f64()?
-            if amount > 0.0 { cost = .Some(amount) }
-        } else { p.skip_value()? }
-    }
-    if !p.at_end() || model.is_empty() || provider.is_empty() || !valid_ms(ms) { return .None }
-    counts.additional = std.num.max(counts.reasoning, std.u64.saturating_sub(total, counts.total()))
-    if counts.total() == 0 { return .None }
-    .Some(Usage { when_ms: ms, model, tokens: counts, recorded: cost })
-}
-
-@derive(Copy)
-priv struct Message {
-    session: u64
-    time: i64
-    start: u64
-    end: u64
-}
-
-priv fn decode_messages(messages: [Message], data: [u8], mut sessions: Vec<Session>) needs { std.tasks.Tasks } {
-    let decoded = std.tasks.par_map_dynamic(messages, 8) { m =>
-        opencode_entry(data[m.start..m.end], m.time) ?? .None
-    }
-    let i: u64 = 0
-    for result in move decoded {
-        if result is .Some(entry) { sessions[messages[i].session].entries.push(entry) }
-        i += 1
-    }
-}
-
-priv fn read_opencode(path: str) -> Vec<Session> needs { SQLite, std.tasks.Tasks } fails { DbError } {
-    let db = Database.read_only(path)?
-    defer db.close()
-    let begin = db.query(c"BEGIN")?
-    defer begin.close()
-    let _ = begin.next()?
-    let cutoffs = fork_cutoffs(db)?
-    let q = db.query(c"SELECT session_id,seq,time_created,data FROM session_message WHERE type='assistant' ORDER BY rowid")?
-    defer q.close()
-    let limit: u64 = 4194304
-    let data = std.bytes.Bytes.zeroed(0)
-    let batch: Vec<Message> = []
-    let at: u64 = 0
-    let sessions: Vec<Session> = []
-    let keys: Map<str, u64> = Map.new()
-    while q.next()? {
-        let id = q.text(0)?
-        if (try cutoffs.get(id)) is .Ok(last) {
-            if q.integer(1) <= last { continue }
+priv fn opencode_resolve_part_link(db: Database, message_id: str) -> str needs { SQLite } {
+    if message_id.is_empty() { return "" }
+    if !opencode_table_exists(db, "session_part") { return "" }
+    if !opencode_column_exists(db, "session_part", "message_id") { return "" }
+    if !opencode_column_exists(db, "session_part", "data") { return "" }
+    if !opencode_column_exists(db, "session_part", "ordinal") { return "" }
+    provide { std.mem.Arena } {
+        let query = try { db.query(c"SELECT data FROM session_part WHERE message_id=?1 ORDER BY ordinal")? } catch { DbError { .. } => return "" }
+        defer query.close()
+        let bound = try { query.bind(1, message_id)?; true } catch { DbError { .. } => false }
+        if !bound { return "" }
+        while (query.next() ?? false) {
+            let text = query.text(0) ?? ""
+            if opencode_part_native_session(text) is .Some(session) { return session }
         }
-        let length = q.read(3, mut data, at)?
-        let i = keys.ensure(id.clone(), sessions.len())
-        if i == sessions.len() { sessions.push(Session { id, agent: .Opencode }) }
-        batch.push(Message { session: i, start: at, end: at + length, time: q.integer(2) })
+        ""
+    }
+}
+
+priv fn opencode_decode_job(data: [u8], job: OpencodeJob, window: OpencodeWindow, path: str)
+    -> Option<OpencodeEntry> needs { Diagnostics } {
+    let raw = data[job.start..job.end]
+    let nul = std.bytes.find_byte(raw, 0, raw.len(), 0)
+    let bytes = raw[0..nul]
+    if !std.bytes.is_valid_utf8(bytes) {
+        let text = std.text.from_utf8_lossy(bytes)
+        return opencode_decode_values(text, job, window, path)
+    }
+    opencode_decode_values(bytes, job, window, path)
+}
+
+priv fn opencode_decode_values(bytes: [u8], job: OpencodeJob, window: OpencodeWindow, path: str)
+    -> Option<OpencodeEntry> needs { Diagnostics } {
+    let table = if job.kind == 0 { "message" } else { "session_message" }
+    try {
+        if job.kind == 0 {
+            opencode_parse_flat(bytes, job.id, job.session_id, job.use_row_ids, window)?
+        } else {
+            opencode_parse_v2(bytes, job.id, job.session_id, job.column_created, job.kind == 2, window)?
+        }
+    } catch {
+        OpencodeNoTime {} => {
+            Diagnostics.record(Skip { agent: .Opencode, path: path.clone(), table, row: job.id.clone(),
+                kind: .InvalidTimestamp, detail: "OpenCode usage record has no creation time" })
+            .None
+        }
+        std.json.Bad { at, .. } => {
+            let detail = if at >= bytes.len() { "JSON EOF error at column ${bytes.len()}" }
+                else { "JSON syntax error at column ${at + 1}" }
+            Diagnostics.record(Skip { agent: .Opencode, path: path.clone(), table, row: job.id.clone(), kind: .InvalidData, detail })
+            .None
+        }
+    }
+}
+
+priv fn opencode_decode_batch(data: [u8], jobs: [OpencodeJob], window: OpencodeWindow, single: bool, path: str) -> Vec<Option<OpencodeEntry>> needs { std.tasks.Tasks, Diagnostics } {
+    if single || jobs.len() <= 1 {
+        let results: Vec<Option<OpencodeEntry>> = []
+        for job in jobs { results.push(opencode_decode_job(data, job, window, path)) }
+        return results
+    }
+    let results = std.tasks.par_map_dynamic(jobs, 8) { job => opencode_decode_job(data, job, window, path) }
+    results
+}
+
+priv fn opencode_parse_flat(data: [u8], row_id: str, row_session: str, use_row_ids: bool, window: OpencodeWindow) -> Option<OpencodeEntry> fails { std.json.Bad, OpencodeNoTime } {
+    if window.active {
+        if opencode_payload_created(data) is .Some(ms) {
+            if !opencode_window_admits(window, ms) { return .None }
+        }
+    }
+    let .Some(fields) = opencode_fields(data, false)? else { return .None }
+    if !fields.has_tokens { return .None }
+    if fields.model.is_empty() || fields.provider.is_empty() { return .None }
+    let .Some(created) = fields.created else { fail OpencodeNoTime {} }
+    if created <= 0 { fail OpencodeNoTime {} }
+    let counts = fields.tokens
+    if counts.input == 0 && counts.output == 0 && counts.read == 0 && counts.write == 0 && counts.additional == 0 { return .None }
+    let recorded: Option<f64> = .None
+    if fields.cost is .Some(cost) { if cost > 0.0 { recorded = .Some(cost) } }
+    let message_id = if use_row_ids { row_id.clone() } else if fields.has_id { fields.id.clone() } else { "" }
+    let session_id = if use_row_ids { row_session.clone() } else if fields.has_session { fields.session.clone() } else { "unknown" }
+    .Some(OpencodeEntry {
+        when_ms: created
+        model: fields.model.clone()
+        provider: fields.provider.clone()
+        pricing_model: opencode_pricing_model(fields.model)
+        tokens: counts
+        recorded
+        message_id
+        session_id
+    })
+}
+
+priv fn opencode_parse_v2(data: [u8], row_id: str, row_session: str, column_created: Option<i64>, compaction: bool, window: OpencodeWindow) -> Option<OpencodeEntry> fails { std.json.Bad, OpencodeNoTime } {
+    if window.active {
+        if opencode_payload_created(data) is .Some(ms) {
+            if !opencode_window_admits(window, ms) { return .None }
+        }
+    }
+    let .Some(fields) = opencode_fields(data, true)? else { return .None }
+    if compaction && fields.status != "completed" { return .None }
+    let model = if !fields.ref_id.is_empty() { fields.ref_id.clone() }
+        else if !fields.ref_model_id.is_empty() { fields.ref_model_id.clone() }
+        else { fields.model.clone() }
+    let provider = if !fields.ref_provider.is_empty() { fields.ref_provider.clone() } else { fields.provider.clone() }
+    if model.is_empty() || provider.is_empty() { return .None }
+    if !fields.has_tokens { return .None }
+    let counts = fields.tokens
+    if counts.input == 0 && counts.output == 0 && counts.read == 0 && counts.write == 0 && counts.additional == 0 { return .None }
+    let created: Option<i64> = if fields.created is .Some(ms) { .Some(ms) } else { column_created }
+    let .Some(created_ms) = created else { fail OpencodeNoTime {} }
+    if created_ms <= 0 { fail OpencodeNoTime {} }
+    let recorded: Option<f64> = .None
+    if fields.cost is .Some(cost) { if cost > 0.0 { recorded = .Some(cost) } }
+    let native_session = ""
+    let native_parts = false
+    if provider == "claude-agent" {
+        if opencode_native_session(data) is .Some(session) { native_session = session }
+        else { native_parts = true }
+    }
+    .Some(OpencodeEntry {
+        when_ms: created_ms
+        model: model.clone()
+        provider: provider.clone()
+        pricing_model: opencode_pricing_model(model)
+        tokens: counts
+        recorded
+        compaction
+        message_id: row_id.clone()
+        session_id: row_session.clone()
+        native_session
+        native_parts
+    })
+}
+
+priv fn opencode_apply_db_entry(db: Database, mut c: OpencodeCollector, move entry: OpencodeEntry) needs { SQLite } {
+    if entry.native_parts && entry.provider == "claude-agent" {
+        entry.native_session = opencode_resolve_part_link(db, entry.message_id)
+        entry.native_parts = false
+    }
+    if entry.compaction {
+        opencode_push_compaction(mut c, entry)
+    } else {
+        opencode_push_message(mut c, entry)
+    }
+}
+
+priv fn opencode_flush_jobs(db: Database, path: str, data: [u8], mut jobs: Vec<OpencodeJob>, window: OpencodeWindow, single: bool, mut c: OpencodeCollector) needs { SQLite, std.tasks.Tasks, Diagnostics } {
+    if jobs.is_empty() { return }
+    let decoded = opencode_decode_batch(data, jobs.view_of(), window, single, path)
+    for result in move decoded {
+        if result is .Some(entry) { opencode_apply_db_entry(db, mut c, move entry) }
+    }
+    jobs.clear()
+}
+
+priv fn opencode_schema(db: Database, path: str, table: str, fields: [str]) -> bool needs { SQLite, Diagnostics } {
+    for field in fields {
+        if !opencode_column_exists(db, table, field) {
+            database_failure(.Opencode, path, 1, false)
+            return false
+        }
+    }
+    true
+}
+
+priv fn opencode_unreadable(path: str, table: str, row: u64, id: str) needs { Diagnostics } {
+    let key = if id.is_empty() { "${row}" } else { id.clone() }
+    Diagnostics.record(Skip { agent: .Opencode, path: path.clone(), table: table.clone(),
+        row: key, kind: .InvalidData, detail: "database column read failed" })
+}
+
+priv fn opencode_load_message_rows(db: Database, path: str, cfg: OpencodeConfig, mut c: OpencodeCollector) needs { SQLite, std.tasks.Tasks, Diagnostics } {
+    if !opencode_schema(db, path, "message", ["id", "session_id", "data"]) { return }
+    let has_time = opencode_column_exists(db, "message", "time_created")
+    let indexed = has_time && opencode_index_exists(db, "message", "message_session_time_created_id_idx") && opencode_time_looks_millis(db, "message")
+    if cfg.window.active && !indexed {
+        Diagnostics.note(.Opencode, path, "OpenCode message.time_created is not OpenCode's indexed millisecond time; scanning unfiltered: $path")
+    }
+    let start = cfg.window.start
+    let end = cfg.window.end
+    let sql = if cfg.window.active && indexed {
+        "SELECT id, session_id, data FROM message WHERE id IN (SELECT id FROM message WHERE (time_created IS NULL OR time_created <= 0 OR (time_created >= ${start} AND time_created < ${end})))"
+    } else {
+        "SELECT id, session_id, data FROM message"
+    }
+    let .Some(query) = opencode_prepare(db, sql) else { return }
+    defer query.close()
+    let buffer = std.bytes.Bytes.zeroed(0)
+    let jobs: Vec<OpencodeJob> = []
+    let at: u64 = 0
+    let limit: u64 = 4194304
+    let row: u64 = 0
+    while (try { query.next()? } catch {
+        DbError { code } => { database_failure(.Opencode, path, code, row > 0); false }
+    }) {
+        row += 1
+        let id = query.text(0) ?? ""
+        if query.is_null(0) || query.is_null(1) || query.is_null(2) {
+            opencode_unreadable(path, "message", row, id)
+            continue
+        }
+        let session_id = query.text(1) ?? ""
+        let .Ok(length) = try query.read_raw(2, mut buffer, at) else {
+            opencode_unreadable(path, "message", row, id)
+            continue
+        }
+        jobs.push(OpencodeJob {
+            start: at
+            end: at + length
+            kind: 0
+            id
+            session_id
+            use_row_ids: true
+        })
         at += length
-        if at >= limit || batch.len() >= 4096 {
-            decode_messages(batch, data.view_of(), mut sessions)
-            batch.clear()
+        if at >= limit || jobs.len() >= 4096 {
+            opencode_flush_jobs(db, path, buffer.view_of(), mut jobs, cfg.window, cfg.single_thread, mut c)
             at = 0
         }
     }
-    if !batch.is_empty() { decode_messages(batch, data.view_of(), mut sessions) }
+    if !jobs.is_empty() {
+        opencode_flush_jobs(db, path, buffer.view_of(), mut jobs, cfg.window, cfg.single_thread, mut c)
+    }
+}
+
+@derive(Copy)
+priv struct OpencodeReader {
+    index: u64
+    db: Database
+}
+
+priv fn opencode_sequence_ranges(first: i64, last: i64, count: i64) -> Vec<(i64, i64)> {
+    let ranges: Vec<(i64, i64)> = []
+    if count < 2 || count > 256 || last <= first { return ranges }
+    if last.saturating_sub(first) < count * 32 { return ranges }
+    let step = if first < 0 && last >= 0 { last / count - first / count } else { (last - first) / count }
+    let lower = first
+    let i: i64 = 1
+    while i < count {
+        let upper = lower + step - 1
+        ranges.push((lower, upper))
+        lower = upper + 1
+        i += 1
+    }
+    ranges.push((lower, last))
+    ranges
+}
+
+priv fn opencode_ranges(db: Database, readers: [Database]) -> Vec<(i64, i64)> needs { SQLite } {
+    let spans: Vec<(i64, i64)> = []
+    if readers.len() < 2 { return spans }
+    let .Some(check) = opencode_prepare(db, "SELECT 1 FROM pragma_table_xinfo('session_message') WHERE name = 'rowid' COLLATE NOCASE LIMIT 1") else { return spans }
+    defer check.close()
+    if check.next() ?? true { return spans }
+    let .Some(q) = opencode_prepare(db, "SELECT (SELECT rowid FROM session_message NOT INDEXED ORDER BY rowid LIMIT 1), (SELECT rowid FROM session_message NOT INDEXED ORDER BY rowid DESC LIMIT 1)") else { return spans }
+    defer q.close()
+    if !(q.next() ?? false) { return spans }
+    let .Some(first) = q.nullable_integer(0) else { return spans }
+    let .Some(last) = q.nullable_integer(1) else { return spans }
+    opencode_sequence_ranges(first, last, readers.len().to_i64() * 16)
+}
+
+priv fn opencode_version(db: Database) -> i64 needs { SQLite } fails { DbError } {
+    let q = db.query(c"PRAGMA data_version")?
+    defer q.close()
+    if !q.next()? { fail DbError { code: 1 } }
+    q.integer(0)
+}
+
+priv fn opencode_same_file(path: str, identity: std.sys.FileId) -> bool needs { std.sys.Fs } {
+    let .Ok(stat) = try std.sys.Fs.stat(path) else { return false }
+    let .Some(current) = stat.file_id() else { return false }
+    current.dev == identity.dev && current.low == identity.low && current.high == identity.high
+}
+
+priv fn opencode_pin_readers(probe: Database, path: str, info: std.sys.Stat, mut readers: Vec<Database>) -> bool
+    needs { SQLite, std.sys.Fs } fails { DbError } {
+    let .Some(identity) = info.file_id() else { return false }
+    let workers = std.num.min(info.len / 16777216, 6)
+    if workers < 2 || !opencode_table_exists(probe, "session_message") { return false }
+    let version = opencode_version(probe)?
+    // NOTE(2026-12-23, #2786): A WAL writer can commit while the readers open. Check one unpinned connection across the entire snapshot setup.
+    while readers.len() < workers {
+        if !opencode_same_file(path, identity) { return false }
+        let reader = Database.read_only(path)?
+        readers.push(reader)
+        if !opencode_same_file(path, identity) { return false }
+        let cache = reader.query(c"PRAGMA cache_size = -64")?
+        defer cache.close()
+        let _ = cache.next()?
+        let begin = reader.query(c"BEGIN")?
+        defer begin.close()
+        let _ = begin.next()?
+        let _ = opencode_version(reader)?
+    }
+    opencode_version(probe)? == version
+}
+
+priv struct OpencodePage {
+    entries: Vec<OpencodeEntry> = []
+    rows: u64 = 0
+}
+
+priv fn opencode_log_empty(path: str, rows: u64, count: u64) needs { Diagnostics } {
+    if rows != 0 && count == 0 {
+        Diagnostics.note(.Opencode, path, "OpenCode v2 rows produced no usage entries: $rows rows in $path")
+    }
+}
+
+priv fn opencode_session_rows(db: Database, sql: str, path: str, window: OpencodeWindow, cutoffs: Map<str, i64>)
+    -> OpencodePage needs { SQLite, Diagnostics } {
+    let page = OpencodePage {}
+    let .Some(query) = opencode_prepare(db, sql) else {
+        database_failure(.Opencode, path, 1, false)
+        return page
+    }
+    defer query.close()
+    let buffer = std.bytes.Bytes.zeroed(0)
+    try {
+        while query.next()? {
+            page.rows += 1
+            if query.is_null(0) || query.is_null(1) || query.is_null(2) {
+                opencode_unreadable(path, "session_message", page.rows, query.text(0) ?? "")
+                continue
+            }
+            let row_type = query.text(2)?
+            let kind = if row_type == "assistant" { 1 } else if row_type == "compaction" { 2 } else { continue }
+            let session_id = query.text(1)?
+            if (try cutoffs.get(session_id)) is .Ok(last) {
+                if query.nullable_integer(5) is .Some(seq) { if seq <= last { continue } }
+            }
+            if query.is_null(3) {
+                opencode_unreadable(path, "session_message", page.rows, query.text(0) ?? "")
+                continue
+            }
+            let length = query.read_raw(3, mut buffer, 0)?
+            let job = OpencodeJob {
+                start: 0
+                end: length
+                kind
+                column_created: query.numeric_i64(4)
+                id: query.text(0)?
+                session_id
+            }
+            if opencode_decode_job(buffer.view_of(), job, window, path) is .Some(entry) { page.entries.push(move entry) }
+        }
+    } catch { DbError { code } => database_failure(.Opencode, path, code, !page.entries.is_empty()) }
+    page
+}
+
+priv fn opencode_load_session_message_rows(db: Database, readers: [Database], path: str, cfg: OpencodeConfig, mut c: OpencodeCollector) needs { SQLite, std.tasks.Tasks, Diagnostics } {
+    if !opencode_schema(db, path, "session_message", ["id", "session_id", "type", "data"]) { return }
+    let has_time = opencode_column_exists(db, "session_message", "time_created")
+    let has_seq = opencode_column_exists(db, "session_message", "seq")
+    let indexed = has_time && opencode_index_exists(db, "session_message", "session_message_time_created_idx") && opencode_time_looks_millis(db, "session_message")
+    if cfg.window.active && !indexed {
+        Diagnostics.note(.Opencode, path, "OpenCode session_message.time_created is not OpenCode's indexed millisecond time; scanning unfiltered: $path")
+    }
+    let cutoffs = opencode_fork_cutoffs(db)
+    let start = cfg.window.start
+    let end = cfg.window.end
+    let time_expr = if has_time { "time_created" } else { "NULL" }
+    let seq_expr = if has_seq { "seq" } else { "NULL" }
+    let base_sql = "SELECT id, session_id, type, CASE WHEN id IS NOT NULL AND session_id IS NOT NULL AND (CAST(type AS TEXT) GLOB 'assistant' OR CAST(type AS TEXT) GLOB 'compaction') THEN data END, ${time_expr}, ${seq_expr} FROM session_message NOT INDEXED"
+    let sql = if cfg.window.active && indexed {
+        "${base_sql} WHERE (time_created IS NULL OR time_created <= 0 OR (time_created >= ${start} AND time_created < ${end}))"
+    } else {
+        base_sql.clone()
+    }
+    let ranges = opencode_ranges(db, readers)
+    if ranges.is_empty() {
+        let page = opencode_session_rows(db, sql, path, cfg.window, cutoffs)
+        opencode_log_empty(path, page.rows, page.entries.len())
+        for entry in move page.entries { opencode_apply_db_entry(db, mut c, move entry) }
+        return
+    }
+    let conjunction = if cfg.window.active && indexed { " AND " } else { " WHERE " }
+    // NOTE(2026-12-23, #2786): Payload size often grows towards the end of a log. Interleave ranges across readers and restore row order before claiming duplicate IDs.
+    let jobs: Vec<OpencodeReader> = []
+    for reader in readers { jobs.push(OpencodeReader { index: jobs.len(), db: reader }) }
+    let count = jobs.len()
+    let chunks = std.tasks.par_map_dynamic(jobs.view_of(), 1) { job =>
+        let results: Vec<OpencodePage> = []
+        let i = job.index
+        while i < ranges.len() {
+            let (first, last) = ranges[i]
+            let query = "${sql}${conjunction}rowid >= ${first} AND rowid <= ${last} ORDER BY rowid"
+            results.push(opencode_session_rows(job.db, query, path, cfg.window, cutoffs))
+            i += count
+        }
+        results
+    }
+    let i: u64 = 0
+    let rows: u64 = 0
+    let seen: u64 = 0
+    while i < ranges.len() {
+        rows += chunks[i % count][i / count].rows
+        let entries = std.mem.take(mut chunks[i % count][i / count].entries)
+        seen += entries.len()
+        for entry in move entries { opencode_apply_db_entry(db, mut c, move entry) }
+        i += 1
+    }
+    opencode_log_empty(path, rows, seen)
+}
+
+priv fn opencode_load_aggregate_table(db: Database, table: str, mut c: OpencodeCollector) needs { SQLite } {
+    for column in ["id", "time_created", "cost", "tokens_input", "tokens_output", "tokens_cache_read", "tokens_cache_write"] {
+        if !opencode_column_exists(db, table, column) { return }
+    }
+    let model_expr = if opencode_column_exists(db, table, "model") { "model" } else { "NULL" }
+    let has_reasoning = opencode_column_exists(db, table, "tokens_reasoning")
+    let reasoning_expr = if has_reasoning { "tokens_reasoning" } else { "0" }
+    let sql = "SELECT id, ${model_expr}, time_created, cost, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, ${reasoning_expr} FROM ${table}"
+    let .Some(query) = opencode_prepare(db, sql) else { return }
+    defer query.close()
+    while (query.next() ?? false) {
+        let session_id = query.text(0) ?? ""
+        let model_text = query.text(1) ?? ""
+        let (model, provider) = opencode_parse_aggregate_model(model_text)
+        let .Some(created) = query.numeric_i64(2) else { continue }
+        if created <= 0 { continue }
+        let cost = query.numeric_f64(3)
+        let input = opencode_read_count(query, 4)
+        let output = opencode_read_count(query, 5)
+        let read = opencode_read_count(query, 6)
+        let write = opencode_read_count(query, 7)
+        let reasoning = opencode_read_count(query, 8)
+        let recorded: Option<f64> = .None
+        if cost is .Some(value) { if value > 0.0 { recorded = .Some(value) } }
+        let cost_only = recorded.is_some()
+        if input == 0 && output == 0 && read == 0 && write == 0 && reasoning == 0 && !cost_only { continue }
+        let tokens = Tokens { input, output, read, write, reasoning, additional: reasoning }
+        let message_id = "session:${session_id}"
+        opencode_push_aggregate(mut c, OpencodeEntry {
+            when_ms: created
+            model: model.clone()
+            provider: provider.clone()
+            pricing_model: opencode_pricing_model(model)
+            tokens
+            recorded
+            aggregate: true
+            message_id
+            session_id
+        })
+    }
+}
+
+priv fn opencode_load_connection(db: Database, readers: [Database], path: str, cfg: OpencodeConfig, mut c: OpencodeCollector) needs { SQLite, std.tasks.Tasks, Diagnostics } {
+    if readers.is_empty() {
+        let begin = opencode_prepare(db, "BEGIN")
+        if begin is .Some(bq) { let _ = bq.next() ?? false; bq.close() }
+    }
+    let has_message = opencode_table_exists(db, "message")
+    let has_session_message = opencode_table_exists(db, "session_message")
+    let has_session_v2 = opencode_table_exists(db, "session_v2")
+    if has_message { opencode_load_message_rows(db, path, cfg, mut c) }
+    if has_session_message { opencode_load_session_message_rows(db, readers, path, cfg, mut c) }
+    if cfg.allow_aggregates {
+        if has_session_v2 { opencode_load_aggregate_table(db, "session_v2", mut c) }
+        if has_session_message && opencode_table_exists(db, "session") { opencode_load_aggregate_table(db, "session", mut c) }
+    }
+}
+
+priv fn opencode_load_database(path: str, cfg: OpencodeConfig, mut c: OpencodeCollector)
+    needs { std.sys.Fs, SQLite, std.tasks.Tasks, Diagnostics } {
+    try {
+        let info = try std.sys.Fs.stat(path)
+        let db = Database.read_only(path)?
+        defer db.close()
+        let readers: Vec<Database> = []
+        let pinned = false
+        if !cfg.single_thread {
+            if info is .Ok(stat) {
+                pinned = opencode_pin_readers(db, path, stat, mut readers) ?? false
+            }
+        }
+        if pinned { opencode_load_connection(readers[0], readers.view_of(), path, cfg, mut c) }
+        for reader in readers { reader.close() }
+        if pinned { return }
+        let schema = db.query(c"SELECT count(*) FROM sqlite_master")?
+        defer schema.close()
+        let _ = schema.next()?
+        opencode_load_connection(db, [], path, cfg, mut c)
+    } catch { DbError { code } => database_failure(.Opencode, path, code, false) }
+}
+
+priv fn opencode_read_json_entry(path: str, window: OpencodeWindow) -> Option<OpencodeEntry> needs { std.sys.Fs, Diagnostics } {
+    let data = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => {
+            Diagnostics.record(Skip { agent: .Opencode, path: path.clone(), kind: .Unreadable, detail: "read failed" })
+            return .None
+        }
+    }
+    if data.is_empty() {
+        Diagnostics.note(.Opencode, path, "opencode: $path: empty, read as not yet written")
+        return .None
+    }
+    try { opencode_parse_flat(data.view_of(), "", "", false, window)? } catch {
+        OpencodeNoTime {} => {
+            Diagnostics.record(Skip { agent: .Opencode, path: path.clone(), kind: .InvalidTimestamp, detail: "OpenCode usage record has no creation time" })
+            .None
+        }
+        std.json.Bad { at, expected, .. } => {
+            let detail = diagnostic_json_error(data.view_of(), at, expected)
+            Diagnostics.record(Skip { agent: .Opencode, path: path.clone(), kind: .InvalidData, detail })
+            .None
+        }
+    }
+}
+
+priv fn opencode_load_json_files(move files: Vec<str>, cfg: OpencodeConfig, mut c: OpencodeCollector) needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
+    if files.is_empty() { return }
+    if cfg.single_thread || files.len() <= 1 {
+        for path in move files {
+            if opencode_read_json_entry(path, cfg.window) is .Some(entry) { opencode_push_message(mut c, move entry) }
+        }
+        return
+    }
+    let parsed = std.tasks.par_map_dynamic(files.view_of(), 1) { path => opencode_read_json_entry(path, cfg.window) }
+    for result in move parsed {
+        if result is .Some(entry) { opencode_push_message(mut c, move entry) }
+    }
+}
+
+priv fn opencode_collect(roots: [str], cmd: Invocation) -> Vec<OpencodeEntry> needs { std.sys.Fs, std.tasks.Tasks, SQLite, Diagnostics } fails { std.sys.IoError } {
+    let cfg = opencode_config(cmd)
+    let c = OpencodeCollector {}
+    for root in roots {
+        if root.is_empty() { continue }
+        if opencode_find_db_path(root) is .Some(db_path) {
+            opencode_load_database(db_path, cfg, mut c)
+        }
+        let files: Vec<str> = []
+        opencode_collect_json_files(local_join(root, "storage/message"), mut files)
+        let kept: Vec<str> = []
+        for path in move files {
+            let stem = opencode_file_stem_name(path)
+            if !stem.is_empty() && c.claimed.contains(stem) { continue }
+            kept.push(path)
+        }
+        opencode_load_json_files(move kept, cfg, mut c)
+    }
+    let entries = opencode_finish(mut c, cfg.allow_aggregates && selected_reports(cmd).len() > 1)
+    let visible: Vec<OpencodeEntry> = []
+    for entry in move entries {
+        if opencode_window_admits(cfg.window, entry.when_ms) { visible.push(entry) }
+    }
+    visible
+}
+
+priv fn opencode_usage(move entry: OpencodeEntry) -> Usage {
+    Usage {
+        when_ms: entry.when_ms
+        model: entry.model
+        tokens: entry.tokens
+        recorded: entry.recorded
+        aggregate: entry.aggregate
+        period_only: entry.period_only
+        provider: entry.provider
+        pricing_model: entry.pricing_model
+        native_session: entry.native_session
+    }
+}
+
+priv fn opencode_sessions(move entries: Vec<OpencodeEntry>) -> Vec<Session> {
+    let sessions: Vec<Session> = []
+    let index: Map<str, u64> = Map.new()
+    for entry in move entries {
+        let session_id = entry.session_id.clone()
+        let slot = index.ensure(session_id.clone(), sessions.len())
+        if slot == sessions.len() {
+            sessions.push(Session { id: session_id, project: "OpenCode", agent: .Opencode })
+        }
+        sessions[slot].entries.push(opencode_usage(move entry))
+    }
     sessions
 }
 
-test "OpenCode adds separate reasoning to totals only once" {
-    let line = r#"{"model":{"id":"gpt-5","providerID":"openai"},"time":{"created":200},"tokens":{"input":20,"output":10,"reasoning":8,"cache":{"read":120}},"cost":0}"#
-    let .Some(e) = opencode_entry(line, 100)? else { assert false; return }
-    assert e.tokens.total() == 158
-    assert e.tokens.output == 10
-    assert e.when_ms == 200
-    assert e.recorded.is_none()
+priv fn load_opencode(roots: [str], cmd: Invocation) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, SQLite, Diagnostics } fails { std.sys.IoError } {
+    let entries = opencode_collect(roots, cmd)?
+    opencode_sessions(move entries)
+}
+
+priv fn read_opencode(path: str) -> Vec<Session> needs { SQLite, std.tasks.Tasks, Diagnostics } fails { DbError } {
+    let db = Database.read_only(path)?
+    defer db.close()
+    let cfg = OpencodeConfig {}
+    let c = OpencodeCollector {}
+    opencode_load_connection(db, [], path, cfg, mut c)
+    opencode_sessions(move opencode_finish(mut c, false))
+}
+
+test "row ranges cover signed rowids once and preserve the final row" {
+    for bounds in [(std.i64.MIN, std.i64.MAX), (std.i64.MIN, 0), (-5000, 0), (1, 4097), (std.i64.MAX - 4096, std.i64.MAX)] {
+        let (first, last) = bounds
+        let ranges = opencode_sequence_ranges(first, last, 96)
+        assert ranges.len() == 96
+        let next = first
+        for span in ranges {
+            let (lower, upper) = span
+            assert lower == next
+            assert upper >= lower && upper <= last
+            next = upper.saturating_add(1)
+        }
+        let (_, end) = ranges[95]
+        assert end == last
+    }
+    assert opencode_sequence_ranges(95, 96, 96).is_empty()
+    assert opencode_sequence_ranges(20, 19, 2).is_empty()
 }

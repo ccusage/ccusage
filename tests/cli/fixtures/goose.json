@@ -1,0 +1,70 @@
+{
+  "env": {
+    "GOOSE_PATH_ROOT": "[ROOT]/goose"
+  },
+  "dirs": [],
+  "files": {
+    "goose/data/sessions/20251231_120000.jsonl": {
+      "lines": [
+        "{\"working_dir\":\"/work/project\",\"total_tokens\":17776,\"input_tokens\":9999,\"output_tokens\":7777,\"model_config\":{\"model_name\":\"claude-sonnet-4-20250514\"}}",
+        "{\"role\":\"assistant\",\"created\":1767182400,\"content\":[{\"type\":\"text\",\"te"
+      ]
+    },
+    "goose/data/sessions/archive.db": {
+      "sql": [
+        "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, tokens INTEGER);",
+        "INSERT INTO \"messages\" VALUES(1,'s-before',9999);",
+        "CREATE TABLE schema_version (version INTEGER);",
+        "INSERT INTO \"schema_version\" VALUES(7);",
+        "CREATE TABLE sessions (\n    id TEXT PRIMARY KEY,\n    name TEXT,\n    working_dir TEXT,\n    model_config_json TEXT,\n    provider_name TEXT,\n    created_at TIMESTAMP,\n    total_tokens INTEGER,\n    input_tokens INTEGER,\n    output_tokens INTEGER,\n    accumulated_total_tokens INTEGER,\n    accumulated_input_tokens INTEGER,\n    accumulated_output_tokens INTEGER\n);",
+        "INSERT INTO \"sessions\" VALUES('x-wrong-location','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514\",\"context_limit\":200000}','anthropic','2025-12-31 12:00:00',NULL,NULL,NULL,17776,9999,7777);"
+      ]
+    },
+    "goose/data/sessions/empty.db": {
+      "text": ""
+    },
+    "goose/data/sessions/sessions.db": {
+      "sql": [
+        "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, tokens INTEGER);",
+        "INSERT INTO \"messages\" VALUES(1,'s-before',9999);",
+        "CREATE TABLE schema_version (version INTEGER);",
+        "INSERT INTO \"schema_version\" VALUES(7);",
+        "CREATE TABLE sessions (\n    id TEXT PRIMARY KEY,\n    name TEXT,\n    working_dir TEXT,\n    model_config_json TEXT,\n    provider_name TEXT,\n    created_at TIMESTAMP,\n    total_tokens INTEGER,\n    input_tokens INTEGER,\n    output_tokens INTEGER,\n    accumulated_total_tokens INTEGER,\n    accumulated_input_tokens INTEGER,\n    accumulated_output_tokens INTEGER\n);",
+        "INSERT INTO \"sessions\" VALUES('s-stale','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514\",\"context_limit\":200000}','anthropic','2025-12-27 22:00:00',NULL,NULL,NULL,180,100,50);",
+        "INSERT INTO \"sessions\" VALUES('s-before','fixture','/work/project','{\"model_name\":\"gpt-5\",\"context_limit\":200000}','openai','2025-12-30T10:00:00.000Z',NULL,NULL,NULL,NULL,1000,200);",
+        "INSERT INTO \"sessions\" VALUES('s-tokyo','fixture','/work/project','{\"model_name\":\"claude-opus-4-20250514\",\"context_limit\":200000}',NULL,1767195000,2500,2000,300,NULL,NULL,NULL);",
+        "INSERT INTO \"sessions\" VALUES('s-replayed','fixture','/work/project','{\"model_name\":\"claude-haiku-4-5-20251001\",\"context_limit\":200000}','anthropic','2025-12-31T23:50:00',NULL,NULL,NULL,1300,900,400);",
+        "INSERT INTO \"sessions\" VALUES('s-replayed-fork','fixture','/work/project','{\"model_name\":\"claude-haiku-4-5-20251001\",\"context_limit\":200000}','anthropic',1767226200000,1350,900,8888,0,-1,400);",
+        "INSERT INTO \"sessions\" VALUES('s-mystery','fixture','/work/project','{\"model_name\":\"goose-mystery-1\",\"context_limit\":200000}',NULL,'2026-01-01 12:00:00',NULL,NULL,NULL,370,300,70);",
+        "INSERT INTO \"sessions\" VALUES('s-prefixed','fixture','/work/project','{\"model_name\":\"qwen/qwen3-coder\",\"context_limit\":200000}',NULL,'2026-01-01T13:00:00+09:00',NULL,NULL,NULL,600,500,100);",
+        "INSERT INTO \"sessions\" VALUES('s-total-only','fixture','/work/project','{\"model_name\":\"gpt-5\",\"context_limit\":200000}','  ','2026-01-02',NULL,NULL,NULL,345,NULL,NULL);",
+        "INSERT INTO \"sessions\" VALUES('s-total-short','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514\",\"context_limit\":200000}','azure-openai','2026-01-02 10:00:00',NULL,NULL,NULL,500,800,300);",
+        "INSERT INTO \"sessions\" VALUES('x-config-null','fixture','/work/project',NULL,'anthropic','2025-12-31 12:00:00',NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-config-blank','fixture','/work/project','   ','anthropic','2025-12-31 12:00:00',NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-config-truncated','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514','anthropic','2025-12-31 12:00:00',NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-config-no-model','fixture','/work/project','{\"context_limit\":200000}','anthropic','2025-12-31 12:00:00',NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-config-empty-model','fixture','/work/project','{\"model_name\":\"\"}','anthropic','2025-12-31 12:00:00',NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-config-numeric-model','fixture','/work/project','{\"model_name\":42}','anthropic','2025-12-31 12:00:00',NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-time-null','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514\",\"context_limit\":200000}','anthropic',NULL,NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-time-blank','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514\",\"context_limit\":200000}','anthropic','',NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-time-zero','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514\",\"context_limit\":200000}','anthropic',0,NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-time-words','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514\",\"context_limit\":200000}','anthropic','yesterday',NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-time-slashes','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514\",\"context_limit\":200000}','anthropic','2025/12/31 12:00:00',NULL,NULL,NULL,17776,9999,7777);",
+        "INSERT INTO \"sessions\" VALUES('x-no-tokens','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514\",\"context_limit\":200000}','anthropic','2025-12-31 12:00:00',0,-9999,NULL,0,0,-7777);"
+      ]
+    },
+    "goose/data/sessions/sessions.db.bak": {
+      "base64": "U1FMaXRlIGZvcm1hdCAzAHRydW5jYXRlZA=="
+    },
+    "goose/sessions.db": {
+      "sql": [
+        "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, tokens INTEGER);",
+        "INSERT INTO \"messages\" VALUES(1,'s-before',9999);",
+        "CREATE TABLE schema_version (version INTEGER);",
+        "INSERT INTO \"schema_version\" VALUES(7);",
+        "CREATE TABLE sessions (\n    id TEXT PRIMARY KEY,\n    name TEXT,\n    working_dir TEXT,\n    model_config_json TEXT,\n    provider_name TEXT,\n    created_at TIMESTAMP,\n    total_tokens INTEGER,\n    input_tokens INTEGER,\n    output_tokens INTEGER,\n    accumulated_total_tokens INTEGER,\n    accumulated_input_tokens INTEGER,\n    accumulated_output_tokens INTEGER\n);",
+        "INSERT INTO \"sessions\" VALUES('x-wrong-location','fixture','/work/project','{\"model_name\":\"claude-sonnet-4-20250514\",\"context_limit\":200000}','anthropic','2025-12-31 12:00:00',NULL,NULL,NULL,17776,9999,7777);"
+      ]
+    }
+  }
+}

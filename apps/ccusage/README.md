@@ -214,7 +214,7 @@ cd ccusage
 direnv allow
 ```
 
-The dev shell provides the pinned `pnpm`, Rust toolchain, GitHub CLI, git hooks, generated local agent skills, package tooling, and project utilities from `flake.nix`. Run `pnpm install --frozen-lockfile` only when a task needs workspace `node_modules`.
+The dev shell provides the pinned `pnpm`, Blood compiler, GitHub CLI, git hooks, generated local agent skills, package tooling, and project utilities from `flake.nix`. Run `pnpm install --frozen-lockfile` only when a task needs workspace `node_modules`.
 
 Run project tasks with `just` from inside the Nix environment (`just --list` shows every recipe):
 
@@ -234,9 +234,10 @@ nix run github:ccusage/ccusage -- codex daily --offline
 nix build github:ccusage/ccusage
 ```
 
-Nix builds embed the LiteLLM pricing file from the locked `litellm` flake input (a single-file URL pinned to a LiteLLM commit), so sandboxed builds do not fetch pricing at build time. To update the locked pricing snapshot:
+Nix embeds the LiteLLM snapshot pinned by `flake.lock` and the models.dev snapshot in `blood/prices/`.
+See the [native CLI guide](https://github.com/ccusage/ccusage/blob/main/blood/README.md) for local builds, tests and benchmarks.
 
-Non-Nix Cargo builds read the same locked LiteLLM revision URL from `flake.lock` and fetch the pricing file from that revision at build time.
+To refresh the pinned LiteLLM data, run the following command.
 
 ```bash
 just update-litellm-pricing

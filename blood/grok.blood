@@ -1,113 +1,1205 @@
 namespace ccusage
 
-priv fn grok_usage(c: Fields, model: str, ms: i64) -> Usage fails { std.json.Bad } {
-    let t = Tokens {
-        input: c.u64_or("inputTokens", 0)?
-        output: c.u64_or("outputTokens", 0)?
-        read: c.u64_or("cachedReadTokens", 0)?
-        write: c.u64_or("cacheCreationTokens", 0)?
-        reasoning: c.u64_or("reasoningTokens", 0)?
-    }
-    let ticks = c.u64_or("costUsdTicks", 0)?
-    let cost: Option<f64> = if ticks == 0 { .None } else { .Some(ticks.to_f64() / 10000000000.0) }
-    Usage { when_ms: ms, model: model.clone(), tokens: t.billable(), recorded: cost, aggregate: true }
+priv struct GrokRawModel {
+    model: str = ""
+    input: u64 = 0
+    output: u64 = 0
+    read: u64 = 0
+    write: u64 = 0
+    reasoning: u64 = 0
+    ticks: u64 = 0
 }
 
-priv struct GrokRow { event: str, session: str, entry: Usage }
-priv struct GrokLog { id: str, project: str, rows: Vec<GrokRow> = [] }
+priv struct GrokRawUsage {
+    input: u64 = 0
+    output: u64 = 0
+    read: u64 = 0
+    write: u64 = 0
+    reasoning: u64 = 0
+    ticks: u64 = 0
+    rows: Vec<GrokRawModel> = []
+}
 
-priv fn grok_update(mut s: GrokLog, line: [u8], fallback: str) fails { std.json.Bad } {
-    let c = Fields.new(line)
-    let params = c.field("params")?
-    let update = params.field("update")?
-    if update.str_or("sessionUpdate", "")? != "turn_completed" { return }
-    let named = params.str_or("sessionId", "")?
-    let session = if named.is_empty() { s.id.clone() } else { named }
-    let counts = update.field("usage")?
-    let ms: i64 = 0
-    let id = ""
-    if params.opt_field("_meta")? is .Some(meta) {
-        ms = meta.i64_or("agentTimestampMs", 0)?
-        id = meta.str_or("eventId", "")?
+priv struct GrokRawUpdate {
+    session_update: str = ""
+    has_usage: bool = false
+    usage: GrokRawUsage = GrokRawUsage {}
+}
+
+priv struct GrokRawParams {
+    session_id: str = ""
+    has_update: bool = false
+    update: GrokRawUpdate = GrokRawUpdate {}
+    event_id: str = ""
+    agent_ms: Option<i64> = .None
+}
+
+priv struct GrokRawLine {
+    timestamp: Option<i64> = .None
+    has_params: bool = false
+    params: GrokRawParams = GrokRawParams {}
+}
+
+priv struct GrokMeta {
+    session_id: str
+    project_path: str
+    default_model: str = ""
+}
+
+priv struct GrokSummaryData {
+    id: str = ""
+    cwd: str = ""
+    git: str = ""
+    model: str = ""
+}
+
+priv struct GrokPending {
+    model: str
+    tokens: Tokens
+    recorded: Option<f64> = .None
+}
+
+priv struct GrokTurn {
+    event_id: str
+    session_id: str
+    entries: Vec<Usage> = []
+}
+
+priv struct GrokTurnOutcome {
+    turn: Option<GrokTurn> = .None
+    bad_timestamp: bool = false
+}
+
+@derive(Hash, Eq)
+priv struct GrokContentKey {
+    session_id: str
+    model: str
+    when_ms: i64
+    tokens: Tokens
+}
+
+priv struct GrokRow {
+    event_id: str
+    session_id: str
+    project_path: str
+    entry: Usage
+    order: u64 = 0
+}
+
+priv struct GrokFileRows {
+    rows: Vec<GrokRow> = []
+}
+
+priv const GROK_MIN_INSTANT_MS: i64 = -377705023201000
+priv const GROK_MAX_INSTANT_MS: i64 = 253402207200999
+priv const GROK_TICKS_PER_USD: f64 = 10000000000.0
+
+priv fn grok_bad(at: u64) -> std.json.Bad {
+    std.json.Bad { at, expected: "invalid Grok JSON", found: .Other }
+}
+
+priv struct GrokDataBad { at: u64 }
+
+priv fn grok_blank(line: [u8]) -> bool {
+    for i in 0..line.len() {
+        let b = line[i]
+        if b != 32 && b != 9 && b != 13 { return false }
     }
-    if ms <= 0 { ms = std.i64.saturating_mul(c.i64_or("timestamp", 0)?, 1000) }
-    if !valid_ms(ms) { return }
-    let entries: Vec<Usage> = []
-    if counts.opt_field("modelUsage")? is .Some(models) {
-        let it = models
-        while it.next_field()? is .Some(field) {
-            entries.push(grok_usage(field.value, field.key_str()?, ms)?)
+    true
+}
+
+priv fn grok_escape_at(line: [u8], pos: u64) -> (Option<u8>, u64) {
+    if pos + 1 >= line.len() { return (.None, line.len()) }
+    let code = line[pos + 1]
+    if code == 117 {
+        if pos + 6 > line.len() { return (.None, line.len()) }
+        let value: u32 = 0
+        let i = pos + 2
+        while i < pos + 6 {
+            let b = line[i]
+            let digit: u32 = if b >= 48 && b <= 57 { (b - 48).to_u32() }
+                else if b >= 65 && b <= 70 { (b - 55).to_u32() }
+                else if b >= 97 && b <= 102 { (b - 87).to_u32() }
+                else { return (.None, pos + 2) }
+            value = value * 16 + digit
+            i += 1
         }
-    }
-    if entries.is_empty() { entries.push(grok_usage(counts, fallback, ms)?) }
-    if entries.len() > 1 { entries.sort_by { a, b => std.text.cmp(a.model, b.model) } }
-    for e in move entries {
-        if e.tokens.total() == 0 && e.tokens.reasoning == 0 { continue }
-        s.rows.push(GrokRow { event: id.clone(), session: session.clone(), entry: e })
-    }
-}
-
-
-priv fn settle_grok(move logs: Vec<GrokLog>) -> Vec<Session> {
-    let named: Set<(str, str)> = Set.new()
-    let sessions: Vec<Session> = []
-    for log in move logs {
-        let anonymous: Set<(str, Signature)> = Set.new()
-        let start = sessions.len()
-        for row in move log.rows {
-            let e = row.entry
-            if row.event.is_empty() {
-                let sig = Signature { when_ms: e.when_ms, tokens: e.tokens, model: e.model.clone() }
-                if !anonymous.insert((row.session.clone(), sig)) { continue }
-            } else if !named.insert((row.event, e.model.clone())) { continue }
-            if sessions.len() == start || sessions[sessions.len() - 1].id != row.session {
-                sessions.push(Session { agent: .Grok, id: row.session, project: log.project.clone() })
+        if value >= 0xd800 && value <= 0xdbff {
+            if pos + 12 <= line.len() && line[pos + 6] == 92 && line[pos + 7] == 117 {
+                return (.None, pos + 12)
             }
-            sessions[sessions.len() - 1].entries.push(e)
+            return (.None, pos + 6)
         }
+        if value <= 0x7f { return (.Some(value.to_u8()), pos + 6) }
+        return (.None, pos + 6)
+    }
+    let decoded: Option<u8> = match code {
+        34 => .Some(34)
+        47 => .Some(47)
+        92 => .Some(92)
+        98 => .Some(8)
+        102 => .Some(12)
+        110 => .Some(10)
+        114 => .Some(13)
+        116 => .Some(9)
+        _ => .None
+    }
+    (decoded, pos + 2)
+}
+
+priv fn grok_escaped_marker_at(line: [u8], start: u64) -> bool {
+    let marker = "\"turn_completed\""
+    if start >= line.len() || line[start] != 34 { return false }
+    let pos: u64 = start + 1
+    let expected_index: u64 = 1
+    let escaped = false
+    while expected_index + 1 < marker.len() {
+        if pos >= line.len() { return false }
+        let expected = marker.byte(expected_index)
+        if line[pos] == expected {
+            pos += 1
+            expected_index += 1
+            continue
+        }
+        if line[pos] != 92 { return false }
+        let decoded = grok_escape_at(line, pos)
+        let .Some(byte) = decoded.0 else { return false }
+        if byte != expected { return false }
+        escaped = true
+        pos = decoded.1
+        expected_index += 1
+    }
+    escaped && pos < line.len() && line[pos] == 34
+}
+
+priv fn grok_has_marker(line: [u8]) -> bool {
+    let marker = "\"turn_completed\""
+    if std.bytes.find(line, 0, line.len(), marker) != line.len() { return true }
+    if std.bytes.find_byte(line, 0, line.len(), 92) == line.len() { return false }
+    let i: u64 = 0
+    while i < line.len() {
+        if line[i] == 34 && grok_escaped_marker_at(line, i) { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn grok_column(line: [u8], at: u64) -> u64 {
+    if at >= line.len() { line.len() } else { at + 1 }
+}
+
+priv fn grok_bad_at_eof(data: [u8], at: u64, expected: str) -> bool {
+    if at >= data.len() { return true }
+    if expected == "closing quote" { return true }
+    if expected == "four hexadecimal digits" && at + 4 > data.len() { return true }
+    if expected == "true" && at + 4 > data.len() { return true }
+    if expected == "false" && at + 5 > data.len() { return true }
+    if expected == "null" && at + 4 > data.len() { return true }
+    false
+}
+
+priv fn grok_document_location(data: [u8], at: u64, truncated: bool) -> (u64, u64) {
+    let limit = if truncated { data.len() } else { std.num.min(at, data.len()) }
+    let line: u64 = 1
+    let col: u64 = 0
+    let i: u64 = 0
+    while i < limit {
+        if data[i] == 10 {
+            line += 1
+            col = 0
+        } else {
+            col += 1
+        }
+        i += 1
+    }
+    if !truncated && at < data.len() { col += 1 }
+    (line, col)
+}
+
+priv fn grok_io_kind_name(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "NotFound"
+        .Denied => "PermissionDenied"
+        .NotDir => "NotADirectory"
+        .IsDir => "IsADirectory"
+        .Exists => "AlreadyExists"
+        .Invalid => "InvalidInput"
+        .UnexpectedEof => "UnexpectedEof"
+        _ => "Other"
+    }
+}
+
+priv fn grok_valid_instant(ms: i64) -> bool {
+    ms >= GROK_MIN_INSTANT_MS && ms <= GROK_MAX_INSTANT_MS
+}
+
+priv fn grok_raw_f64(raw: [u8]) -> Option<f64> {
+    let parsed = try std.num.parse_f64_bytes(raw)
+    let .Ok(value) = parsed else { return .None }
+    if !std.f64.is_finite(value) { return .None }
+    .Some(value)
+}
+
+priv fn grok_plain_digits(raw: [u8]) -> bool {
+    if raw.is_empty() { return false }
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+priv fn grok_plain_u64(raw: [u8]) -> Option<u64> {
+    if !grok_plain_digits(raw) { return .None }
+    let value: u64 = 0
+    for i in 0..raw.len() {
+        let digit = (raw[i] - 48).to_u64()
+        if value > (std.u64.MAX - digit) / 10 { return .None }
+        value = value * 10 + digit
+    }
+    .Some(value)
+}
+
+priv fn grok_plain_i64_negative(raw: [u8]) -> Option<i64> {
+    if raw.len() < 2 || raw[0] != 45 { return .None }
+    let magnitude = grok_plain_u64(raw[1..])?
+    let limit = std.i64.MAX.to_u64() + 1
+    if magnitude > limit { return .None }
+    if magnitude == limit { return .Some(std.i64.MIN) }
+    .Some(0 - magnitude.to_i64())
+}
+
+priv fn grok_number_as_i64(raw: [u8]) -> Option<i64> fails { std.json.Bad } {
+    let fractional = false
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b == 46 || b == 101 || b == 69 {
+            fractional = true
+            break
+        }
+    }
+    if !fractional {
+        if raw.len() > 0 && raw[0] == 45 {
+            if grok_plain_i64_negative(raw) is .Some(value) { return .Some(value) }
+            let .Some(number) = grok_raw_f64(raw) else { fail grok_bad(0) }
+            if number <= std.i64.MIN.to_f64() { return .Some(std.i64.MIN) }
+            return .Some(0)
+        }
+        if grok_plain_u64(raw) is .Some(value) {
+            let limit = std.i64.MAX.to_u64() + 1
+            if value >= limit { return .Some(std.i64.MAX) }
+            return .Some(value.to_i64())
+        }
+    }
+    let .Some(number) = grok_raw_f64(raw) else { fail grok_bad(0) }
+    if number >= std.i64.MAX.to_f64() { return .Some(std.i64.MAX) }
+    if number <= std.i64.MIN.to_f64() { return .Some(std.i64.MIN) }
+    .Some(number.to_i64())
+}
+
+priv fn grok_take_nonempty(mut p: Scan) -> str fails { std.json.Bad } {
+    if p.peek_kind()? == .Str {
+        let value = p.read_str()?
+        let trimmed = value.trim()
+        if trimmed.len() == 0 { return "" }
+        return trimmed.clone()
+    }
+    p.skip_value()?
+    ""
+}
+
+priv fn grok_take_value_i64(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Number {
+        p.skip_value()?
+        return .None
+    }
+    let raw = p.read_raw()?
+    grok_number_as_i64(raw)?
+}
+
+priv fn grok_take_lenient_u64(mut p: Scan) -> u64 fails { std.json.Bad } {
+    if p.peek_kind()? != .Number {
+        p.skip_value()?
+        return 0
+    }
+    let raw = p.read_raw()?
+    if raw.len() > 0 && raw[0] != 45 && grok_plain_digits(raw) {
+        if grok_plain_u64(raw) is .Some(value) { return value }
+    }
+    if grok_raw_f64(raw) is .None { fail grok_bad(p.at) }
+    0
+}
+
+priv fn grok_parse_model_usage(mut p: Scan) -> GrokRawModel fails { std.json.Bad, GrokDataBad } {
+    let out = GrokRawModel {}
+    p.enter_object()?
+    let seen_input = false
+    let seen_output = false
+    let seen_read = false
+    let seen_write = false
+    let seen_reasoning = false
+    let seen_ticks = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "inputTokens") {
+            if seen_input { fail GrokDataBad { at: p.at } }
+            seen_input = true
+            out.input = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "outputTokens") {
+            if seen_output { fail GrokDataBad { at: p.at } }
+            seen_output = true
+            out.output = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "cachedReadTokens") {
+            if seen_read { fail GrokDataBad { at: p.at } }
+            seen_read = true
+            out.read = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "cacheCreationTokens") {
+            if seen_write { fail GrokDataBad { at: p.at } }
+            seen_write = true
+            out.write = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "reasoningTokens") {
+            if seen_reasoning { fail GrokDataBad { at: p.at } }
+            seen_reasoning = true
+            out.reasoning = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "costUsdTicks") {
+            if seen_ticks { fail GrokDataBad { at: p.at } }
+            seen_ticks = true
+            out.ticks = grok_take_lenient_u64(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    out
+}
+
+priv fn grok_parse_usage(mut p: Scan) -> GrokRawUsage fails { std.json.Bad, GrokDataBad } {
+    let out = GrokRawUsage {}
+    p.enter_object()?
+    let seen_input = false
+    let seen_output = false
+    let seen_read = false
+    let seen_write = false
+    let seen_reasoning = false
+    let seen_ticks = false
+    let seen_models = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "inputTokens") {
+            if seen_input { fail GrokDataBad { at: p.at } }
+            seen_input = true
+            out.input = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "outputTokens") {
+            if seen_output { fail GrokDataBad { at: p.at } }
+            seen_output = true
+            out.output = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "cachedReadTokens") {
+            if seen_read { fail GrokDataBad { at: p.at } }
+            seen_read = true
+            out.read = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "cacheCreationTokens") {
+            if seen_write { fail GrokDataBad { at: p.at } }
+            seen_write = true
+            out.write = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "reasoningTokens") {
+            if seen_reasoning { fail GrokDataBad { at: p.at } }
+            seen_reasoning = true
+            out.reasoning = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "costUsdTicks") {
+            if seen_ticks { fail GrokDataBad { at: p.at } }
+            seen_ticks = true
+            out.ticks = grok_take_lenient_u64(mut p)?
+        } else if key_is(key, "modelUsage") {
+            if seen_models { fail GrokDataBad { at: p.at } }
+            seen_models = true
+            if p.peek_kind()? == .Null {
+                p.skip_value()?
+            } else if p.peek_kind()? == .Object {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(raw_name) {
+                    let name = unquote(raw_name)?
+                    if p.peek_kind()? != .Object { fail GrokDataBad { at: p.at } }
+                    let row = grok_parse_model_usage(mut p)?
+                    let found = false
+                    let i: u64 = 0
+                    while i < out.rows.len() {
+                        if out.rows[i].model == name {
+                            out.rows[i] = GrokRawModel {
+                                model: name.clone()
+                                input: row.input
+                                output: row.output
+                                read: row.read
+                                write: row.write
+                                reasoning: row.reasoning
+                                ticks: row.ticks
+                            }
+                            found = true
+                            break
+                        }
+                        i += 1
+                    }
+                    if !found {
+                        out.rows.push(GrokRawModel {
+                            model: name
+                            input: row.input
+                            output: row.output
+                            read: row.read
+                            write: row.write
+                            reasoning: row.reasoning
+                            ticks: row.ticks
+                        })
+                    }
+                }
+            } else {
+                fail GrokDataBad { at: p.at }
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    out
+}
+
+priv fn grok_parse_update(mut p: Scan) -> GrokRawUpdate fails { std.json.Bad, GrokDataBad } {
+    let out = GrokRawUpdate {}
+    p.enter_object()?
+    let seen_update = false
+    let seen_usage = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "sessionUpdate") {
+            if seen_update { fail GrokDataBad { at: p.at } }
+            seen_update = true
+            out.session_update = grok_take_nonempty(mut p)?
+        } else if key_is(key, "usage") {
+            if seen_usage { fail GrokDataBad { at: p.at } }
+            seen_usage = true
+            if p.peek_kind()? == .Null {
+                p.skip_value()?
+                out.has_usage = false
+                out.usage = GrokRawUsage {}
+            } else if p.peek_kind()? == .Object {
+                out.usage = grok_parse_usage(mut p)?
+                out.has_usage = true
+            } else {
+                fail GrokDataBad { at: p.at }
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    out
+}
+
+priv fn grok_parse_meta(mut p: Scan, mut params: GrokRawParams) fails { std.json.Bad, GrokDataBad } {
+    p.enter_object()?
+    let seen_event = false
+    let seen_ms = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "eventId") {
+            if seen_event { fail GrokDataBad { at: p.at } }
+            seen_event = true
+            params.event_id = grok_take_nonempty(mut p)?
+        } else if key_is(key, "agentTimestampMs") {
+            if seen_ms { fail GrokDataBad { at: p.at } }
+            seen_ms = true
+            params.agent_ms = grok_take_value_i64(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+}
+
+priv fn grok_parse_params(mut p: Scan) -> GrokRawParams fails { std.json.Bad, GrokDataBad } {
+    let out = GrokRawParams {}
+    p.enter_object()?
+    let seen_session = false
+    let seen_update = false
+    let seen_meta = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "sessionId") {
+            if seen_session { fail GrokDataBad { at: p.at } }
+            seen_session = true
+            out.session_id = grok_take_nonempty(mut p)?
+        } else if key_is(key, "update") {
+            if seen_update { fail GrokDataBad { at: p.at } }
+            seen_update = true
+            if p.peek_kind()? == .Null {
+                p.skip_value()?
+                out.has_update = false
+                out.update = GrokRawUpdate {}
+            } else if p.peek_kind()? == .Object {
+                out.update = grok_parse_update(mut p)?
+                out.has_update = true
+            } else {
+                fail GrokDataBad { at: p.at }
+            }
+        } else if key_is(key, "_meta") {
+            if seen_meta { fail GrokDataBad { at: p.at } }
+            seen_meta = true
+            if p.peek_kind()? == .Null {
+                p.skip_value()?
+            } else if p.peek_kind()? == .Object {
+                grok_parse_meta(mut p, mut out)?
+            } else {
+                fail GrokDataBad { at: p.at }
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    out
+}
+
+priv fn grok_parse_document(line: [u8]) -> GrokRawLine fails { std.json.Bad, GrokDataBad } {
+    let out = GrokRawLine {}
+    let p = Scan.new(line)
+    if p.peek_kind()? != .Object { fail GrokDataBad { at: p.at } }
+    p.enter_object()?
+    let seen_timestamp = false
+    let seen_params = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "timestamp") {
+            if seen_timestamp { fail GrokDataBad { at: p.at } }
+            seen_timestamp = true
+            out.timestamp = grok_take_value_i64(mut p)?
+        } else if key_is(key, "params") {
+            if seen_params { fail GrokDataBad { at: p.at } }
+            seen_params = true
+            if p.peek_kind()? == .Null {
+                p.skip_value()?
+                out.has_params = false
+                out.params = GrokRawParams {}
+            } else if p.peek_kind()? == .Object {
+                out.params = grok_parse_params(mut p)?
+                out.has_params = true
+            } else {
+                fail GrokDataBad { at: p.at }
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { fail grok_bad(p.at) }
+    out
+}
+
+priv fn grok_parse_turn_doc(line: [u8], meta: GrokMeta) -> GrokTurnOutcome fails { std.json.Bad, GrokDataBad } {
+    let skipped = GrokTurnOutcome {}
+    if !grok_has_marker(line) { return skipped }
+    let raw = grok_parse_document(line)?
+    if !raw.has_params { return skipped }
+    let raw_timestamp = raw.timestamp
+    let params = raw.params
+    if !params.has_update { return skipped }
+    let param_session = params.session_id.clone()
+    let param_event = params.event_id.clone()
+    let param_agent_ms = params.agent_ms
+    let update = params.update
+    if update.session_update != "turn_completed" { return skipped }
+    if !update.has_usage { return skipped }
+    let usage = update.usage
+    let top_input = usage.input
+    let top_output = usage.output
+    let top_read = usage.read
+    let top_write = usage.write
+    let top_reasoning = usage.reasoning
+    let top_ticks = usage.ticks
+    let rows: Vec<GrokRawModel> = []
+    if usage.rows.is_empty() {
+        let fallback = if meta.default_model.is_empty() { "unknown" } else { meta.default_model.clone() }
+        rows.push(GrokRawModel {
+            model: fallback
+            input: top_input
+            output: top_output
+            read: top_read
+            write: top_write
+            reasoning: top_reasoning
+            ticks: top_ticks
+        })
+    } else {
+        rows = usage.rows
+    }
+    rows.sort_by { a, b => std.text.cmp(a.model, b.model) }
+    let pending: Vec<GrokPending> = []
+    for row in rows {
+        let cache_read = std.num.min(row.input, row.read)
+        let uncached = row.input - cache_read
+        let cache_write = std.num.min(row.write, uncached)
+        let input_tokens = uncached - cache_write
+        let tokens = Tokens {
+            input: input_tokens
+            output: row.output
+            read: cache_read
+            write: cache_write
+            reasoning: row.reasoning
+        }
+        let countable = tokens.input.saturating_add(tokens.output)
+        let countable2 = countable.saturating_add(tokens.read)
+        let countable3 = countable2.saturating_add(tokens.write)
+        let countable4 = countable3.saturating_add(tokens.reasoning)
+        if countable4 == 0 { continue }
+        let recorded: Option<f64> = if row.ticks == 0 { .None } else { .Some(row.ticks.to_f64() / GROK_TICKS_PER_USD) }
+        pending.push(GrokPending { model: row.model.clone(), tokens, recorded })
+    }
+    if pending.is_empty() { return skipped }
+    let when_ms: i64 = 0
+    let has_when = false
+    if param_agent_ms is .Some(ms) {
+        if ms > 0 && grok_valid_instant(ms) {
+            when_ms = ms
+            has_when = true
+        }
+    }
+    if !has_when {
+        if raw_timestamp is .Some(seconds) {
+            if seconds > 0 && seconds <= std.i64.MAX / 1000 {
+                let ms = seconds * 1000
+                if grok_valid_instant(ms) {
+                    when_ms = ms
+                    has_when = true
+                }
+            }
+        }
+    }
+    if !has_when { return GrokTurnOutcome { bad_timestamp: true } }
+    let session_id = if param_session.is_empty() { meta.session_id.clone() } else { param_session }
+    let entries: Vec<Usage> = []
+    for item in move pending {
+        entries.push(Usage {
+            when_ms
+            model: item.model
+            tokens: item.tokens
+            recorded: item.recorded
+            aggregate: true
+        })
+    }
+    GrokTurnOutcome { turn: .Some(GrokTurn { event_id: param_event, session_id, entries }) }
+}
+
+priv fn grok_parse_turn(line: [u8], meta: GrokMeta) -> Option<GrokTurn> {
+    let parsed: Option<GrokTurnOutcome> = try {
+        .Some(grok_parse_turn_doc(line, meta)?)
+    } catch {
+        std.json.Bad { .. } => .None
+        GrokDataBad { .. } => .None
+    }
+    match parsed {
+        .Some(outcome) => outcome.turn
+        .None => .None
+    }
+}
+
+priv fn grok_hex(byte: u8) -> Option<u8> {
+    if byte >= 48 && byte <= 57 { return .Some(byte - 48) }
+    if byte >= 65 && byte <= 70 { return .Some(byte - 55) }
+    if byte >= 97 && byte <= 102 { return .Some(byte - 87) }
+    .None
+}
+
+priv fn grok_percent_decode(value: str) -> str {
+    if (try value.find("%")) is .Err(_) { return value.clone() }
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 37 && i + 2 < value.len() {
+            let first = grok_hex(value.byte(i + 1))
+            let second = grok_hex(value.byte(i + 2))
+            if first is .Some(hi) && second is .Some(lo) {
+                out.push_byte(hi * 16 + lo)
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    let .Ok(text) = try std.bytes.to_str(out.view_of()) else { return value.clone() }
+    text
+}
+
+priv fn grok_parse_summary_document(data: [u8]) -> GrokSummaryData fails { std.json.Bad, GrokDataBad } {
+    let out = GrokSummaryData {}
+    let p = Scan.new(data)
+    if p.peek_kind()? != .Object { fail GrokDataBad { at: p.at } }
+    p.enter_object()?
+    let seen_info = false
+    let seen_git = false
+    let seen_model = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "info") {
+            if seen_info { fail GrokDataBad { at: p.at } }
+            seen_info = true
+            if p.peek_kind()? == .Null {
+                p.skip_value()?
+            } else if p.peek_kind()? == .Object {
+                p.enter_object()?
+                let seen_id = false
+                let seen_cwd = false
+                while p.next_field_key()? is .Some(info_key) {
+                    if key_is(info_key, "id") {
+                        if seen_id { fail GrokDataBad { at: p.at } }
+                        seen_id = true
+                        out.id = grok_take_nonempty(mut p)?
+                    } else if key_is(info_key, "cwd") {
+                        if seen_cwd { fail GrokDataBad { at: p.at } }
+                        seen_cwd = true
+                        out.cwd = grok_take_nonempty(mut p)?
+                    } else {
+                        p.skip_value()?
+                    }
+                }
+            } else {
+                fail GrokDataBad { at: p.at }
+            }
+        } else if key_is(key, "git_root_dir") {
+            if seen_git { fail GrokDataBad { at: p.at } }
+            seen_git = true
+            out.git = grok_take_nonempty(mut p)?
+        } else if key_is(key, "current_model_id") {
+            if seen_model { fail GrokDataBad { at: p.at } }
+            seen_model = true
+            out.model = grok_take_nonempty(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { fail grok_bad(p.at) }
+    out
+}
+
+priv fn grok_parse_summary(data: [u8]) -> Option<GrokSummaryData> {
+    let parsed: Option<GrokSummaryData> = try {
+        .Some(grok_parse_summary_document(data)?)
+    } catch {
+        std.json.Bad { .. } => .None
+        GrokDataBad { .. } => .None
+    }
+    parsed
+}
+
+priv fn grok_summary_note(summary_path: str, detail: str) needs { Diagnostics } {
+    Diagnostics.note(.Grok, summary_path,
+        "grok: $summary_path: $detail; session id, project and default model come from the session path")
+}
+
+priv fn grok_read_meta(path: str) -> GrokMeta needs { std.sys.Fs, Diagnostics } {
+    let dir = local_parent(path) ?? ""
+    let session_name = local_file_name(dir) ?? "unknown"
+    let project_dir = local_parent(dir) ?? ""
+    let project_name = local_file_name(project_dir) ?? "unknown"
+    let session_id = if session_name.is_empty() { "unknown" } else { session_name }
+    let project_path = grok_percent_decode(project_name)
+    let meta = GrokMeta { session_id, project_path }
+    let summary_path = local_join(dir, "summary.json")
+    let summary_stat = try std.sys.Fs.stat(summary_path)
+    let is_summary_file = match summary_stat {
+        .Ok(stat) => stat.kind == .File
+        .Err(_) => false
+    }
+    if is_summary_file {
+        let summary_result = try std.sys.Fs.read(summary_path)
+        match summary_result {
+            .Err(error) => {
+                grok_summary_note(summary_path, "I/O error (${grok_io_kind_name(error.kind)})")
+            }
+            .Ok(summary_data) => {
+                let parsed: Option<GrokSummaryData> = try {
+                    .Some(grok_parse_summary_document(summary_data)?)
+                } catch {
+                    GrokDataBad { at } => {
+                        let loc = grok_document_location(summary_data, at, false)
+                        let line = loc.0
+                        let column = loc.1
+                        grok_summary_note(summary_path, "JSON data error at line $line, column $column")
+                        .None
+                    }
+                    std.json.Bad { at, expected, .. } => {
+                        if grok_blank(summary_data) {
+                            grok_summary_note(summary_path, "JSON EOF error at line 1, column 0")
+                        } else {
+                            let truncated = grok_bad_at_eof(summary_data, at, expected)
+                            let loc = grok_document_location(summary_data, at, truncated)
+                            let line = loc.0
+                            let column = loc.1
+                            if truncated {
+                                grok_summary_note(summary_path, "JSON document is truncated at line $line, column $column")
+                            } else {
+                                grok_summary_note(summary_path, "JSON syntax error at line $line, column $column")
+                            }
+                        }
+                        .None
+                    }
+                }
+                if parsed is .Some(summary) {
+                    if !summary.id.is_empty() { meta.session_id = summary.id.clone() }
+                    if !summary.cwd.is_empty() {
+                        meta.project_path = summary.cwd.clone()
+                    } else if !summary.git.is_empty() {
+                        meta.project_path = summary.git.clone()
+                    }
+                    if !summary.model.is_empty() { meta.default_model = summary.model.clone() }
+                }
+            }
+        }
+    }
+    meta
+}
+
+priv fn grok_raw_usage_is_usage(line: [u8]) -> bool {
+    let is_turn = false
+    let usage_object = false
+    let has_key = false
+    let ok = try {
+        let p = Scan.new(line)
+        if p.peek_kind()? != .Object { fail grok_bad(p.at) }
+        p.enter_object()?
+        while p.next_field_key()? is .Some(key) {
+            if key_is(key, "params") && p.peek_kind()? == .Object {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(param_key) {
+                    if key_is(param_key, "update") && p.peek_kind()? == .Object {
+                        p.enter_object()?
+                        while p.next_field_key()? is .Some(update_key) {
+                            if key_is(update_key, "sessionUpdate") {
+                                if p.peek_kind()? == .Str {
+                                    is_turn = p.read_str()? == "turn_completed"
+                                } else {
+                                    p.skip_value()?
+                                    is_turn = false
+                                }
+                            } else if key_is(update_key, "usage") {
+                                if p.peek_kind()? == .Object {
+                                    usage_object = true
+                                    has_key = false
+                                    p.enter_object()?
+                                    while p.next_field_key()? is .Some(usage_key) {
+                                        if key_is(usage_key, "modelUsage") || key_is(usage_key, "inputTokens")
+                                            || key_is(usage_key, "outputTokens") || key_is(usage_key, "cachedReadTokens")
+                                            || key_is(usage_key, "cacheCreationTokens") {
+                                            has_key = true
+                                        }
+                                        p.skip_value()?
+                                    }
+                                } else {
+                                    usage_object = false
+                                    has_key = false
+                                    p.skip_value()?
+                                }
+                            } else {
+                                p.skip_value()?
+                            }
+                        }
+                    } else {
+                        p.skip_value()?
+                    }
+                }
+            } else {
+                p.skip_value()?
+            }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    ok && is_turn && usage_object && has_key
+}
+
+priv fn grok_record_unreadable(path: str, kind: std.sys.IoKind) needs { Diagnostics } {
+    let detail = "I/O error (${grok_io_kind_name(kind)})"
+    Diagnostics.record(Skip {
+        agent: .Grok, path: path.clone(), kind: .Unreadable, detail,
+    })
+}
+
+priv fn grok_record_read_failure(path: str, kind: std.sys.IoKind) needs { std.sys.Fs, Diagnostics } {
+    let stat = try std.sys.Fs.stat(path)
+    match stat {
+        .Err(error) => {
+            if error.kind == .NotFound {
+                Diagnostics.note(.Grok, path, "grok: $path: removed after discovery, read as absent")
+            } else {
+                grok_record_unreadable(path, kind)
+            }
+        }
+        .Ok(meta) => {
+            if meta.kind == .File && meta.len == 0 {
+                Diagnostics.note(.Grok, path, "grok: $path: empty, read as not yet written")
+            } else {
+                grok_record_unreadable(path, kind)
+            }
+        }
+    }
+}
+
+priv fn grok_read_file(path: str) -> GrokFileRows needs { std.sys.Fs, Diagnostics } {
+    let meta = grok_read_meta(path)
+    let result = GrokFileRows {}
+    let event_seen: Set<(str, str)> = Set.new()
+    let content_seen: Set<GrokContentKey> = Set.new()
+    let index: u64 = 0
+    let has_pending = false
+    let pending_number: u64 = 0
+    let pending_column: u64 = 0
+    let ending = try {
+        read_line_stream(path) { line =>
+            index += 1
+            if has_pending {
+                Diagnostics.record(Skip {
+                    agent: .Grok, path: path.clone(), line: pending_number, kind: .InvalidData,
+                    detail: "JSON EOF error at column $pending_column",
+                })
+                has_pending = false
+            }
+            if grok_blank(line) || !grok_has_marker(line) { return }
+            let parsed: Option<GrokTurnOutcome> = try {
+                .Some(grok_parse_turn_doc(line, meta)?)
+            } catch {
+                GrokDataBad { at } => {
+                    let column = grok_column(line, at)
+                    let kind = if grok_raw_usage_is_usage(line) { SkipKind.InvalidData } else { SkipKind.UndecodedUsage }
+                    Diagnostics.record(Skip {
+                        agent: .Grok, path: path.clone(), line: index, kind,
+                        detail: "JSON data error at column $column",
+                    })
+                    .None
+                }
+                std.json.Bad { at, expected, .. } => {
+                    if grok_bad_at_eof(line, at, expected) {
+                        has_pending = true
+                        pending_number = index
+                        pending_column = line.len()
+                    } else {
+                        let column = grok_column(line, at)
+                        Diagnostics.record(Skip {
+                            agent: .Grok, path: path.clone(), line: index, kind: .InvalidData,
+                            detail: "JSON syntax error at column $column",
+                        })
+                    }
+                    .None
+                }
+            }
+            let .Some(outcome) = parsed else { return }
+            if outcome.bad_timestamp {
+                Diagnostics.record(Skip {
+                    agent: .Grok, path: path.clone(), line: index, kind: .InvalidTimestamp,
+                    detail: "Grok usage has no valid timestamp",
+                })
+                return
+            }
+            if outcome.turn is .Some(turn) {
+                let event_id = turn.event_id
+                let session_id = turn.session_id
+                let entries = turn.entries
+                for entry in move entries {
+                    if !event_id.is_empty() {
+                        if !event_seen.insert((event_id.clone(), entry.model.clone())) { continue }
+                    } else {
+                        let key = GrokContentKey {
+                            session_id: session_id.clone()
+                            model: entry.model.clone()
+                            when_ms: entry.when_ms
+                            tokens: entry.tokens
+                        }
+                        if !content_seen.insert(key) { continue }
+                    }
+                    result.rows.push(GrokRow {
+                        event_id: event_id.clone()
+                        session_id: session_id.clone()
+                        project_path: meta.project_path.clone()
+                        entry
+                    })
+                }
+            }
+        }?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            grok_record_read_failure(path, kind)
+            return result
+        }
+    }
+    if has_pending && ending == .ChangingTail {
+        changing_tail_note(.Grok, path, pending_number)
+    } else if has_pending {
+        let detail = if ending == .Unterminated {
+            "last line is truncated at column $pending_column"
+        } else {
+            "JSON EOF error at column $pending_column"
+        }
+        Diagnostics.record(Skip {
+            agent: .Grok, path: path.clone(), line: pending_number, kind: .InvalidData, detail,
+        })
+    }
+    result
+}
+
+priv fn grok_override_matches(overrides: [PriceOverride], name: str) -> bool {
+    for change in overrides {
+        if change.model == name { return true }
+    }
+    false
+}
+
+priv fn grok_pricing_model(model: str, overrides: [PriceOverride]) -> str {
+    let stripped = model.trim()
+    if stripped.is_empty() { return "" }
+    let normalized = stripped.clone()
+    if (try stripped.strip_suffix("-build-fast")) is .Ok(prefix) {
+        normalized = "$prefix-fast"
+    } else if (try stripped.strip_suffix("-build")) is .Ok(prefix) {
+        normalized = prefix
+    }
+    let raw = stripped.clone()
+    let has_slash = raw.contains("/")
+    let xai_raw = if has_slash { raw.clone() } else { "xai/$raw" }
+    let alt_raw = if has_slash { raw.clone() } else { "x-ai/$raw" }
+    let xai_normal = if normalized.contains("/") { normalized.clone() } else { "xai/$normalized" }
+    let alt_normal = if normalized.contains("/") { normalized.clone() } else { "x-ai/$normalized" }
+    if grok_override_matches(overrides, raw) { return stripped.clone() }
+    if grok_override_matches(overrides, xai_raw) { return xai_raw }
+    if grok_override_matches(overrides, alt_raw) { return alt_raw }
+    if grok_override_matches(overrides, normalized) { return normalized }
+    if grok_override_matches(overrides, xai_normal) { return xai_normal }
+    if grok_override_matches(overrides, alt_normal) { return alt_normal }
+    if normalized == stripped { return stripped }
+    if normalized.ends_with("-fast") && !has_slash { return "xai/$normalized" }
+    normalized
+}
+
+priv struct GrokWalk {
+    root: str
+    agent: Agent
+    seen: Set<str> = Set.new()
+    links: Vec<str> = []
+    files: Vec<File> = []
+}
+
+priv fn grok_walk_visit(mut walk: GrokWalk, path: str, identity: str, kind: std.sys.FileKind)
+    needs { std.sys.Fs, Diagnostics } {
+    if kind == .Symlink { walk.links.push(path.clone()); return }
+    if kind == .File {
+        if !candidate(walk.agent, path) || !walk.seen.insert_str_view(identity) { return }
+        let relative = local_relative(walk.root, path)
+        if std.os.target() is .Windows { relative = relative.replace("\\", "/") }
+        walk.files.push(File { path: path.clone(), relative })
+        return
+    }
+    if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
+    let entries = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        std.sys.IoError { .. } => {
+            Diagnostics.record(Skip {
+                agent: walk.agent, path: path.clone(), kind: .Unreadable,
+                detail: "cannot read directory",
+            })
+            return
+        }
+    }
+    for e in entries {
+        if walk.agent == .Pi && e.name == "subagent-artifacts" { continue }
+        if e.kind == .File && !candidate(walk.agent, e.name) { continue }
+        grok_walk_visit(mut walk, local_join(path, e.name), local_join(identity, e.name), e.kind)
+    }
+}
+
+priv fn grok_discover(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
+    if root.is_empty() { return [] }
+    let base = local_normalize(root)
+    let walk = GrokWalk { root: base.clone(), agent: .Grok }
+    let identity = std.sys.Fs.resolve(base) ?? base.clone()
+    grok_walk_visit(mut walk, base, identity, .Dir)
+    let i: u64 = 0
+    while i < walk.links.len() {
+        let link = walk.links[i].clone()
+        i += 1
+        let resolved = try std.sys.Fs.resolve(link)
+        let target = match resolved {
+            .Ok(value) => value
+            .Err(_) => {
+                Diagnostics.record(Skip {
+                    agent: .Grok, path: link.clone(), kind: .Unreadable, detail: "cannot read file type",
+                })
+                continue
+            }
+        }
+        if target == link {
+            Diagnostics.record(Skip {
+                agent: .Grok, path: link.clone(), kind: .Unreadable, detail: "cannot resolve symlink",
+            })
+            continue
+        }
+        let stat_result = try std.sys.Fs.stat(target)
+        match stat_result {
+            .Err(_) => {
+                Diagnostics.record(Skip {
+                    agent: .Grok, path: link.clone(), kind: .Unreadable, detail: "cannot read file type",
+                })
+            }
+            .Ok(stat) => {
+                grok_walk_visit(mut walk, link.clone(), target, stat.kind)
+            }
+        }
+    }
+    walk.files.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    walk.files
+}
+
+pub fn load_grok_roots(roots: [str], cmd: Invocation) -> Vec<Session>
+    needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    let files: Vec<File> = []
+    for root in roots {
+        if root.is_empty() { continue }
+        files.append_move(grok_discover(local_join(root, "sessions")))
+    }
+    let loaded: Vec<GrokFileRows> = if cmd.opt.single_thread {
+        let out: Vec<GrokFileRows> = []
+        for file in files {
+            out.push(grok_read_file(file.path))
+        }
+        out
+    } else {
+        std.tasks.par_map_dynamic(files.view_of(), 1) { file => grok_read_file(file.path) }
+    }
+    let event_seen: Set<(str, str)> = Set.new()
+    let rows: Vec<GrokRow> = []
+    let order: u64 = 0
+    for file in move loaded {
+        for row in move file.rows {
+            if !row.event_id.is_empty() {
+                if !event_seen.insert((row.event_id.clone(), row.entry.model.clone())) { continue }
+            }
+            let event_id = row.event_id.clone()
+            let session_id = row.session_id.clone()
+            let project_path = row.project_path.clone()
+            let entry = row.entry
+            let pricing = grok_pricing_model(entry.model, cmd.overrides)
+            entry.pricing_model = pricing
+            rows.push(GrokRow { event_id, session_id, project_path, entry, order })
+            order += 1
+        }
+    }
+    rows.sort_by { a, b =>
+        if a.entry.when_ms != b.entry.when_ms {
+            std.Ord.cmp(a.entry.when_ms, b.entry.when_ms)
+        } else {
+            std.Ord.cmp(a.order, b.order)
+        }
+    }
+    let sessions: Vec<Session> = []
+    let index: Map<str, u64> = Map.new()
+    let latest: Vec<i64> = []
+    for row in move rows {
+        let project_path = row.project_path.clone()
+        let entry_value = row.entry.when_ms
+        let entry = row.entry
+        let slot = index.ensure(row.session_id.clone(), sessions.len())
+        if slot == sessions.len() {
+            sessions.push(Session {
+                agent: .Grok
+                id: row.session_id.clone()
+                project: project_path.clone()
+            })
+            latest.push(entry_value)
+        } else if entry_value > latest[slot] {
+            latest[slot] = entry_value
+            sessions[slot].project = project_path.clone()
+        }
+        sessions[slot].entries.push(entry)
     }
     sessions
-}
-
-priv fn read_grok(f: File) -> GrokLog needs { std.sys.Fs } fails { std.sys.IoError } {
-    let dir = std.path.parent(f.path) ?? ""
-    let summary = std.sys.Fs.read(std.path.join(dir, "summary.json")) ?? []
-    let meta = Fields.new(summary.view_of())
-    let info = meta.field("info") ?? Fields.new("{}")
-    let id = info.str_or("id", session_id(f.relative)) ?? session_id(f.relative)
-    let project = info.str_or("cwd", project_id(f.relative)) ?? project_id(f.relative)
-    let fallback = meta.str_or("current_model_id", "unknown") ?? "unknown"
-    let s = GrokLog { id, project }
-    read_lines(f.path) { line =>
-        if has(line, "turn_completed") || has(line, "\\u") {
-            if (try grok_update(mut s, line, fallback)).is_err() { return }
-        }
-    }?
-    s
-}
-
-test "Grok uses agent millisecond time and charges ticks once per model" {
-    let s = GrokLog { id: "g", project: "p" }
-    let text = r#"{"timestamp":1,"params":{"_meta":{"agentTimestampMs":2001,"eventId":"a"},"update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok":{"inputTokens":130,"cachedReadTokens":100,"costUsdTicks":5000000000}}}}}}"#
-    grok_update(mut s, text, "")?
-    grok_update(mut s, text, "")?
-    let groups = settle_grok([s])
-    assert groups[0].entries.len() == 1
-    assert groups[0].entries[0].when_ms == 2001
-    assert groups[0].entries[0].tokens.input == 30
-    assert groups[0].entries[0].recorded == .Some(0.5)
-}
-test "event IDs deduplicate across Grok sessions while anonymous updates remain local" {
-    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
-        let text = r#"{"timestamp":100,"params":{"_meta":{"eventId":"e"},"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":4}}}}"#
-        let other = r#"{"timestamp":100,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":4}}}}"#
-        for id in ["a", "b"] {
-            std.sys.Fs.make_dir_all("/g/sessions/$id")?
-            std.sys.write_text("/g/sessions/$id/updates.jsonl", "$text\n$other\n$other")?
-        }
-        let groups = read_root(Root { agent: .Grok, path: "/g" })?
-        let n: u64 = 0
-        for s in groups { n += s.entries.len() }
-        assert n == 3
-    }
 }

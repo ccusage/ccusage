@@ -24,7 +24,7 @@ pkgs.runCommand "models-dev-snapshots"
     cp ${./catalog.ts} work/catalog.ts
 
     cd work
-    snapshots="$out/rust/crates/ccusage-pricing-snapshots/src"
+    snapshots="$out/blood/prices"
     mkdir -p "$snapshots"
     OUTFILE="$snapshots/models-dev-pricing.json" \
       CATALOG_RULES_OUTFILE="$snapshots/models-dev-catalog-rules.json" \

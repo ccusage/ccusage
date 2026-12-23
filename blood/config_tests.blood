@@ -1,0 +1,704 @@
+namespace ccusage
+
+priv fn cfg_test_put(path: str, text: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = try { std.path.parent(path)? } catch { std.NotFound {} => "/" }
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.write_text(path, text)?
+}
+
+priv fn cfg_test_cmd(action: Action, agent: Agent, report: Report) -> Invocation {
+    let cmd = Invocation {}
+    cmd.action = action
+    cmd.opt.agent = agent
+    cmd.opt.report = report
+    cmd
+}
+
+priv fn cfg_test_has_warning(cmd: Invocation, needle: str) -> bool {
+    for warning in cmd.warnings {
+        if warning.contains(needle) { return true }
+    }
+    false
+}
+
+priv fn cfg_test_config_args(path: str) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("daily")
+    args.push("--config")
+    args.push(path.clone())
+    args
+}
+
+test "config applies schema backed shared options explicitly" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/config.json", r#"{
+            "defaults": {
+                "since": "2026-01-01",
+                "until": "2026-01-31",
+                "json": true,
+                "mode": "calculate",
+                "debug": true,
+                "debugSamples": 9,
+                "order": "desc",
+                "breakdown": true,
+                "offline": true,
+                "noOffline": true,
+                "color": true,
+                "noColor": true,
+                "timezone": "UTC",
+                "jq": ".totals",
+                "compact": true,
+                "singleThread": true,
+                "noCost": true,
+                "pricingOverrides": {
+                    "sample": {
+                        "inputCostPerToken": 0.1,
+                        "outputCostPerToken": 0.2,
+                        "maxInputTokens": 200000,
+                        "fastMultiplier": 2.0,
+                        "flexMultiplier": 0.5
+                    }
+                }
+            }
+        }"#)?
+        let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args = cfg_test_config_args("/fixture/config.json")
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.opt.since == 1767225600000
+        assert cmd.opt.until == 1769904000000
+        assert cmd.opt.json
+        assert cmd.opt.mode == .Calculate
+        assert cmd.opt.debug
+        assert cmd.opt.debug_samples == 9
+        assert cmd.opt.order == .Desc
+        assert cmd.opt.breakdown
+        assert !cmd.opt.offline
+        assert !cmd.opt.offline_selected
+        assert cmd.colour == .Never
+        assert cmd.timezone == "UTC"
+        assert cmd.jq == .Some(".totals")
+        assert cmd.opt.compact
+        assert cmd.opt.single_thread
+        assert cmd.opt.no_cost
+        assert cmd.overrides.len() == 1
+        let override = cmd.overrides[0]
+        assert override.model == "sample"
+        assert override.input_cost_per_token == .Some(0.1)
+        assert override.output_cost_per_token == .Some(0.2)
+        assert override.max_input_tokens == .Some(200000)
+        assert override.fast_multiplier == .Some(2.0)
+        assert override.flex_multiplier == .Some(0.5)
+        assert cmd.warnings.len() == 0
+    }
+}
+
+test "config applies report and statusline specific options" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/blocks.json", r#"{"commands":{"blocks":{"active":true,"recent":true,"tokenLimit":"500000","sessionLength":6.5}}}"#)?
+        let blocks = cfg_test_cmd(.UsageReport, .Claude, .Blocks)
+        let block_args: Vec<str> = ["claude", "blocks", "--config", "/fixture/blocks.json"]
+        apply_config(mut blocks, block_args.view_of(), .All)?
+        assert blocks.opt.active
+        assert blocks.opt.recent
+        assert blocks.token_limit == .Some(500000)
+        assert blocks.opt.duration == 23400000
+
+        cfg_test_put("/fixture/weekly.json", r#"{"claude":{"commands":{"weekly":{"startOfWeek":"monday"}}}}"#)?
+        let weekly = cfg_test_cmd(.UsageReport, .Claude, .Weekly)
+        let weekly_args: Vec<str> = ["claude", "weekly", "--config", "/fixture/weekly.json"]
+        apply_config(mut weekly, weekly_args.view_of(), .All)?
+        assert weekly.opt.week_start == 1
+
+        cfg_test_put("/fixture/statusline.json", r#"{"commands":{"statusline":{
+            "offline":false,"noOffline":true,"visualBurnRate":"emoji-text","costSource":"both",
+            "cache":false,"noCache":true,"refreshInterval":3,"contextLowThreshold":45,
+            "contextMediumThreshold":75,"timezone":"UTC","debug":true,
+            "modelLabelAliases":{"model-a":"A"}
+        }}}"#)?
+        let statusline = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let status_args: Vec<str> = ["statusline", "--config", "/fixture/statusline.json"]
+        apply_config(mut statusline, status_args.view_of(), .All)?
+        assert !statusline.opt.offline
+        assert !statusline.opt.offline_selected
+        assert statusline.visual_burn_rate == "emoji-text"
+        assert statusline.cost_source == "both"
+        assert !statusline.cache
+        assert statusline.refresh_interval == 3
+        assert statusline.context_low == 45
+        assert statusline.context_medium == 75
+        assert statusline.timezone == "UTC"
+        assert statusline.opt.debug
+        assert statusline.model_labels.len() == 1
+        assert statusline.model_labels[0].model == "model-a"
+        assert statusline.model_labels[0].label == "A"
+
+        cfg_test_put("/fixture/codex_statusline.json", r#"{"codex":{"commands":{"statusline":{"offline":false,"speed":"flex","timezone":"UTC"}}}}"#)?
+        let codex = cfg_test_cmd(.CodexStatusline, .Codex, .Daily)
+        let codex_args: Vec<str> = ["codex", "statusline", "--config", "/fixture/codex_statusline.json"]
+        apply_config(mut codex, codex_args.view_of(), .All)?
+        assert !codex.opt.offline
+        assert !codex.opt.offline_selected
+        assert codex.speed == .Flex
+        assert codex.timezone == "UTC"
+
+        let codex_default = cfg_test_cmd(.CodexStatusline, .Codex, .Daily)
+        let empty_args: Vec<str> = ["codex", "statusline"]
+        apply_config(mut codex_default, empty_args.view_of(), .All)?
+        assert codex_default.opt.offline
+        assert !codex_default.opt.offline_selected
+    }
+}
+
+test "config layer precedence matches focused and unified source views" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/order.json", r#"{"commands":{"daily":{"mode":"display","since":"20260101"},"codex daily":{"mode":"calculate"},"codex:daily":{"mode":"auto"}}}"#)?
+        let focused = cfg_test_cmd(.UsageReport, .Codex, .Daily)
+        let focused_args: Vec<str> = ["codex", "daily", "--config", "/fixture/order.json"]
+        apply_config(mut focused, focused_args.view_of(), .All)?
+        assert focused.opt.mode == .Auto
+        assert focused.opt.since == 1767225600000
+
+        let source = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let source_args: Vec<str> = ["daily", "--config", "/fixture/order.json"]
+        apply_config(mut source, source_args.view_of(), .Codex)?
+        assert source.opt.mode == .Auto
+        assert source.opt.since == 1767225600000
+
+        cfg_test_put("/fixture/cline.json", r#"{
+            "defaults":{"mode":"auto","since":"20260101","pricingOverrides":{"cline-model":{"inputCostPerToken":0.000001}}},
+            "commands":{"weekly":{"mode":"display"},"cline:weekly":{"pricingOverrides":{"cline-model":{"inputCostPerToken":0.000002}}}},
+            "cline":{
+                "defaults":{"mode":"display","offline":true,"since":"20260301","pricingOverrides":{"cline-model":{"outputCostPerToken":0.00002}}},
+                "commands":{"weekly":{"mode":"calculate","json":true,"timezone":"UTC","pricingOverrides":{"cline-model":{"inputCostPerToken":0.000003}}}}
+            }
+        }"#)?
+        let unified = cfg_test_cmd(.UsageReport, .All, .Weekly)
+        let unified_args: Vec<str> = ["weekly", "--config", "/fixture/cline.json"]
+        apply_config(mut unified, unified_args.view_of(), .Cline)?
+        let focused_cline = cfg_test_cmd(.UsageReport, .Cline, .Weekly)
+        let focused_args: Vec<str> = ["cline", "weekly", "--config", "/fixture/cline.json"]
+        apply_config(mut focused_cline, focused_args.view_of(), .All)?
+        for cmd in [unified, focused_cline] {
+            assert cmd.opt.mode == .Calculate
+            assert cmd.opt.since == 1772323200000
+            assert cmd.opt.offline
+            assert cmd.opt.json
+            assert cmd.timezone == "UTC"
+            assert cmd.overrides.len() == 1
+            assert cmd.overrides[0].input_cost_per_token == .Some(0.000003)
+            assert cmd.overrides[0].output_cost_per_token == .Some(0.00002)
+        }
+    }
+}
+
+test "pricing overrides merge fields and preserve zero values" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/prices.json", r#"{
+            "defaults":{"pricingOverrides":{"model":{"inputCostPerToken":0.000001,"cacheCreationInputTokenCostAbove1hr":0.000007,"fastMultiplier":2.0,"flexMultiplier":0.75}}},
+            "commands":{"daily":{"pricingOverrides":{"model":{"outputCostPerToken":0.000002,"cacheCreationInputTokenCostAbove1hr":0,"maxInputTokens":1000000}}}}
+        }"#)?
+        let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args = cfg_test_config_args("/fixture/prices.json")
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.overrides.len() == 1
+        let override = cmd.overrides[0]
+        assert override.input_cost_per_token == .Some(0.000001)
+        assert override.output_cost_per_token == .Some(0.000002)
+        assert override.cache_creation_input_token_cost_above_1hr == .Some(0.0)
+        assert override.fast_multiplier == .Some(2.0)
+        assert override.flex_multiplier == .Some(0.75)
+        assert override.max_input_tokens == .Some(1000000)
+    }
+}
+
+test "unknown keys warn while valid fields survive" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/unknown.json", r#"{"defaults":{"json":true,"jsoon":true,"pricingOverrides":{"model":{"inputCostPerToken":0.1,"inputPrice":9}}},"commands":{"blocks":{"live":true}},"cluade":{}}"#)?
+        let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args = cfg_test_config_args("/fixture/unknown.json")
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.opt.json
+        assert cmd.overrides.len() == 1
+        assert cmd.overrides[0].input_cost_per_token == .Some(0.1)
+        assert cmd.warnings.len() == 4
+        for path in ["defaults.jsoon", "defaults.pricingOverrides.model.inputPrice", "commands.blocks.live", "cluade"] {
+            assert cfg_test_has_warning(cmd, path)
+        }
+    }
+}
+
+test "discovered config prunes invalid fields and retains valid ones" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/selected")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/selected/ccusage.json", r#"{"defaults":{"json":true,"timezone":"UTC","mode":"Calculate","pricingOverrides":{"sample":{"inputCostPerToken":0.1,"outputCostPerToken":"bad"}}},"commands":{"weekly":{"startOfWeek":"Sunday"}}}"#)?
+        let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args: Vec<str> = ["daily"]
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.opt.json
+        assert cmd.timezone == "UTC"
+        assert cmd.opt.mode == .Auto
+        assert cmd.overrides.len() == 1
+        assert cmd.overrides[0].input_cost_per_token == .Some(0.1)
+        assert cmd.overrides[0].output_cost_per_token == .None
+        assert cmd.warnings.len() == 3
+        assert cfg_test_has_warning(cmd, "defaults.mode")
+        assert cfg_test_has_warning(cmd, "defaults.pricingOverrides.sample.outputCostPerToken")
+        assert cfg_test_has_warning(cmd, "commands.weekly.startOfWeek")
+    }
+}
+
+test "explicit config rejects bad types dates and enums with paths" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        let cases: Vec<(str, str)> = [
+            (r#"{"defaults":{"json":"yes"}}"#, "defaults.json"),
+            (r#"{"commands":{"daily":{"mode":"invalid"}}}"#, "commands.daily.mode"),
+            (r#"{"commands":{"statusline":{"contextLowThreshold":256}}}"#, "commands.statusline.contextLowThreshold"),
+            (r#"{"defaults":{"pricingOverrides":{"model":{"inputCostPerToken":"cheap"}}}}"#, "defaults.pricingOverrides.model.inputCostPerToken"),
+            (r#"{"defaults":{"since":"2026-02-30"}}"#, "defaults.since: not a valid date. Expected YYYY-MM-DD or YYYYMMDD"),
+            (r#"{"defaults":{"since":20260710}}"#, "defaults.since: invalid type: integer `20260710`, expected a string"),
+            (r#"{"commands":{"blocks":{"tokenLimit":0}}}"#, "commands.blocks.tokenLimit"),
+            (r#"{"commands":{"blocks":{"sessionLength":-1}}}"#, "commands.blocks.sessionLength")
+        ]
+        for i in 0..cases.len() {
+            let entry = cases[i]
+            let path = "/fixture/bad-${i}.json"
+            cfg_test_put(path, entry.0)?
+            let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+            let args = cfg_test_config_args(path)
+            let message = try { apply_config(mut cmd, args.view_of(), .All)?; "" } catch { CliError { message } => message }
+            assert message.contains(entry.1)
+        }
+    }
+}
+
+test "explicit config rejects broken and missing files" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/broken.json", "{")?
+        for name in ["broken.json", "missing.json"] {
+            let path = "/fixture/${name}"
+            let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+            let args = cfg_test_config_args(path)
+            let message = try { apply_config(mut cmd, args.view_of(), .All)?; "" } catch { CliError { message } => message }
+            assert message.contains(name)
+        }
+    }
+}
+
+test "discovered malformed files warn and continue discovery" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/first,/second")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/first/ccusage.json", "not json")?
+        cfg_test_put("/second/ccusage.json", r#"{"defaults":{"json":true,"offline":true}}"#)?
+        let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args: Vec<str> = ["daily"]
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.opt.json
+        assert cmd.opt.offline
+        assert cmd.warnings.len() == 1
+        assert cfg_test_has_warning(cmd, "/first/ccusage.json")
+    }
+}
+
+test "discovered config loads from xdg and tilde claude config dirs" {
+    let env1 = std.sys.EnvMap.from([("HOME", "/home"), ("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env1) } {
+        cfg_test_put("/xdg/claude/ccusage.json", r#"{"defaults":{"timezone":"UTC"}}"#)?
+        let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args: Vec<str> = ["daily"]
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.timezone == "UTC"
+    }
+    let env2 = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "~/claude-a, ~/claude-b")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env2) } {
+        cfg_test_put("/home/claude-a/.keep", "")?
+        cfg_test_put("/home/claude-b/ccusage.json", r#"{"defaults":{"timezone":"UTC"}}"#)?
+        let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args: Vec<str> = ["daily"]
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.timezone == "UTC"
+    }
+    let env3 = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/archive/projects")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env3) } {
+        std.sys.Fs.make_dir_all("/archive/projects/project")?
+        cfg_test_put("/archive/ccusage.json", r#"{"defaults":{"timezone":"UTC"}}"#)?
+        let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args: Vec<str> = ["daily"]
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.timezone == "UTC"
+    }
+}
+
+test "date errors are fatal for reports but not statusline" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/cfg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/cfg/ccusage.json", r#"{"defaults":{"since":"nope"}}"#)?
+        let report = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let report_args: Vec<str> = ["daily"]
+        let message = try { apply_config(mut report, report_args.view_of(), .All)?; "" } catch { CliError { message } => message }
+        assert message.contains("Invalid ccusage config: /cfg/ccusage.json: defaults.since: not a valid date")
+        let status = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let status_args: Vec<str> = ["statusline"]
+        apply_config(mut status, status_args.view_of(), .All)?
+        assert cfg_test_has_warning(status, "/cfg/ccusage.json: Invalid ccusage config field: defaults.since: not a valid date")
+    }
+}
+
+test "named pi stores validate shapes names duplicates and command gating" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/store.json", r#"{"pi":{"stores":[{"name":"omp","path":"~/.omp/agent/sessions"}]}}"#)?
+        let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args = cfg_test_config_args("/fixture/store.json")
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.pi_stores.len() == 1
+        assert cmd.pi_stores[0].name == "omp"
+        assert cmd.pi_stores[0].path == "~/.omp/agent/sessions"
+
+        let cases: Vec<(str, str)> = [
+            (r#"{"pi":{"stores":[{"name":"omp"}]}}"#, "pi.stores[0]: missing field `path`"),
+            (r#"{"pi":{"stores":[{"name":"Omp","path":"/tmp/omp"}]}}"#, "pi.stores[0].name must match ^[a-z][a-z0-9_-]{0,31}$"),
+            (r#"{"pi":{"stores":[{"name":"pi","path":"/tmp/omp"}]}}"#, "pi.stores name 'pi' collides with a built-in agent"),
+            (r#"{"pi":{"stores":[{"name":"omp","path":"/a"},{"name":"omp","path":"/b"}]}}"#, "duplicate pi.stores name 'omp'"),
+            (r#"{"pi":{"stores":[{"name":"omp","path":"  "}]}}"#, "pi.stores[0] ('omp'): path must be a non-empty string")
+        ]
+        for i in 0..cases.len() {
+            let entry = cases[i]
+            let path = "/fixture/store-${i}.json"
+            cfg_test_put(path, entry.0)?
+            let bad = cfg_test_cmd(.UsageReport, .All, .Daily)
+            let bad_args = cfg_test_config_args(path)
+            let message = try { apply_config(mut bad, bad_args.view_of(), .All)?; "" } catch { CliError { message } => message }
+            assert message.starts_with("Invalid ccusage config: ")
+            assert message.contains("store-${i}.json:")
+            assert message.ends_with(entry.1)
+        }
+        cfg_test_put("/fixture/unknown-store.json", r#"{"pi":{"stores":[{"name":"work","path":"/tmp/work","alias":"w"},{"name":"side","path":"/tmp/side","enabled":true}]}}"#)?
+        let warned = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let warned_args = cfg_test_config_args("/fixture/unknown-store.json")
+        apply_config(mut warned, warned_args.view_of(), .All)?
+        assert warned.pi_stores.len() == 2
+        assert warned.warnings.len() == 2
+        assert cfg_test_has_warning(warned, "pi.stores[0].alias")
+        assert cfg_test_has_warning(warned, "pi.stores[1].enabled")
+    }
+    let discovered = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/cfg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move discovered) } {
+        cfg_test_put("/cfg/ccusage.json", r#"{"pi":{"stores":[{"name":"codex","path":"/tmp/omp"}]}}"#)?
+        let report = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let report_args: Vec<str> = ["daily"]
+        let message = try { apply_config(mut report, report_args.view_of(), .All)?; "" } catch { CliError { message } => message }
+        assert message.contains("collides with a built-in agent")
+        for cmd_kind in 0..3 {
+            let cmd = if cmd_kind == 0 {
+                cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+            } else if cmd_kind == 1 {
+                cfg_test_cmd(.UsageReport, .Claude, .Blocks)
+            } else {
+                cfg_test_cmd(.UsageReport, .Codex, .Daily)
+            }
+            let args: Vec<str> = if cmd_kind == 0 { ["statusline"] } else if cmd_kind == 1 { ["claude", "blocks"] } else { ["codex", "daily"] }
+            apply_config(mut cmd, args.view_of(), .All)?
+        }
+        let explicit = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let explicit_args: Vec<str> = ["statusline", "--config", "/cfg/ccusage.json"]
+        let message = try { apply_config(mut explicit, explicit_args.view_of(), .All)?; "" } catch { CliError { message } => message }
+        assert message.ends_with("pi.stores name 'codex' collides with a built-in agent")
+    }
+}
+
+test "context thresholds validate merged layers and recover discovered overrides" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/good.json", r#"{"defaults":{"contextLowThreshold":90},"commands":{"statusline":{"contextMediumThreshold":95}}}"#)?
+        let good = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let good_args: Vec<str> = ["statusline", "--config", "/fixture/good.json"]
+        apply_config(mut good, good_args.view_of(), .All)?
+        assert good.context_low == 90
+        assert good.context_medium == 95
+        assert good.warnings.len() == 0
+
+        cfg_test_put("/fixture/bad.json", r#"{"commands":{"statusline":{"contextLowThreshold":80,"cache":false}}}"#)?
+        let bad = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let bad_args: Vec<str> = ["statusline", "--config", "/fixture/bad.json"]
+        let message = try { apply_config(mut bad, bad_args.view_of(), .All)?; "" } catch { CliError { message } => message }
+        assert message.contains("commands.statusline.contextLowThreshold")
+        assert message.starts_with("Invalid ccusage config: ")
+    }
+    let discovered = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/cfg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move discovered) } {
+        cfg_test_put("/cfg/ccusage.json", r#"{"defaults":{"contextLowThreshold":70},"commands":{"statusline":{"contextMediumThreshold":60,"cache":false}}}"#)?
+        let cmd = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let args: Vec<str> = ["statusline"]
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.context_low == 70
+        assert cmd.context_medium == 80
+        assert !cmd.cache
+        assert cmd.warnings.len() == 1
+        assert cfg_test_has_warning(cmd, "/cfg/ccusage.json: commands.statusline.contextMediumThreshold")
+
+        let flagged = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let flag_args: Vec<str> = ["statusline", "--context-low-threshold", "60"]
+        apply_config(mut flagged, flag_args.view_of(), .All)?
+        assert flagged.context_low == 60
+        assert flagged.context_medium == 80
+        assert flagged.warnings.len() == 1
+
+        cfg_test_put("/cfg/ccusage.json", r#"{"defaults":{"contextMediumThreshold":40}}"#)?
+        let low_cfg = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let low_cfg_args: Vec<str> = ["statusline", "--context-low-threshold", "60"]
+        apply_config(mut low_cfg, low_cfg_args.view_of(), .All)?
+        assert low_cfg.context_low == 60
+        assert low_cfg.context_medium == 80
+        assert low_cfg.warnings.len() == 1
+        let both = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let both_args: Vec<str> = ["statusline", "--context-low-threshold", "60", "--context-medium-threshold", "40"]
+        let message = try { apply_config(mut both, both_args.view_of(), .All)?; "" } catch { CliError { message } => message }
+        assert message == "Context low threshold (60) must be less than medium threshold (40)"
+    }
+}
+
+test "codex statusline recovers discovered timezone and window warnings" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/cfg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/cfg/ccusage.json", r#"{
+            "defaults":{"since":"20261119","until":"20261119","timezone":"UTC"},
+            "codex":{"commands":{"statusline":{
+                "json":true, "timezone":"Invalid/Zone",
+                "since":"20990101", "until":"20261119"
+            }}}
+        }"#)?
+        let cmd = cfg_test_cmd(.CodexStatusline, .Codex, .Daily)
+        let args: Vec<str> = ["codex", "statusline"]
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.opt.json
+        assert cmd.timezone == "UTC"
+        assert cmd.opt.since == cfg_date_ms("20261119")
+        assert cmd.opt.until == cfg_date_ms("20261119") + 86400000
+        assert cmd.warnings.len() == 2
+        assert cfg_test_has_warning(cmd, "/cfg/ccusage.json: codex.commands.statusline.since: The --since date '20990101' is later than the --until date '20261119'. (paired with codex.commands.statusline.until)")
+        assert cfg_test_has_warning(cmd, "/cfg/ccusage.json: codex.commands.statusline.timezone: unknown IANA timezone 'Invalid/Zone'")
+        assert cmd.warnings[0].contains("codex.commands.statusline.since")
+    }
+}
+
+test "codex statusline recovers reversed discovered windows as a pair" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/cfg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/cfg/ccusage.json", r#"{
+            "codex":{"commands":{"statusline":{"since":"20261118","until":"20000101"}}},
+            "defaults":{"since":"19990101","until":"20261118"}
+        }"#)?
+        let cmd = cfg_test_cmd(.CodexStatusline, .Codex, .Daily)
+        let args: Vec<str> = ["codex", "statusline", "--timezone", "UTC"]
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.opt.since == cfg_date_ms("19990101")
+        assert cmd.opt.until == cfg_date_ms("20261118") + 86400000
+        assert cfg_test_has_warning(cmd, "codex.commands.statusline.since")
+        assert cfg_test_has_warning(cmd, "codex.commands.statusline.until")
+        assert cfg_test_has_warning(cmd, "later than")
+
+        cfg_test_put("/cfg/ccusage.json", r#"{"codex":{"defaults":{"until":"20000101"},"commands":{"statusline":{"since":"20261118"}}}}"#)?
+        let cleared = cfg_test_cmd(.CodexStatusline, .Codex, .Daily)
+        let clear_args: Vec<str> = ["codex", "statusline", "--timezone", "UTC"]
+        apply_config(mut cleared, clear_args.view_of(), .All)?
+        assert cleared.opt.since == std.i64.MIN
+        assert cleared.opt.until == std.i64.MAX
+        assert cfg_test_has_warning(cleared, "codex.commands.statusline.since")
+        assert cfg_test_has_warning(cleared, "codex.defaults.until")
+    }
+}
+
+test "codex statusline names the config field before the paired flag" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/cfg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/cfg/ccusage.json", r#"{"codex":{"commands":{"statusline":{"until":"20000101"}}}}"#)?
+        let cmd = cfg_test_cmd(.CodexStatusline, .Codex, .Daily)
+        let args: Vec<str> = ["codex", "statusline", "--since", "20261118"]
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.opt.since == cfg_date_ms("20261118")
+        assert cmd.opt.until == std.i64.MAX
+        assert cfg_test_has_warning(cmd, "/cfg/ccusage.json: codex.commands.statusline.until: The --since date '20261118' is later than the --until date '20000101'. (paired with --since)")
+
+        cfg_test_put("/cfg/ccusage.json", r#"{"codex":{"commands":{"statusline":{"since":"20990101"}}}}"#)?
+        let other = cfg_test_cmd(.CodexStatusline, .Codex, .Daily)
+        let other_args: Vec<str> = ["codex", "statusline", "--until", "20261118"]
+        apply_config(mut other, other_args.view_of(), .All)?
+        assert other.opt.since == std.i64.MIN
+        assert other.opt.until == cfg_date_ms("20261118") + 86400000
+        assert cfg_test_has_warning(other, "codex.commands.statusline.since: The --since date '20990101' is later than the --until date '20261118'. (paired with --until)")
+    }
+}
+
+test "source views and agent specific options follow the selected agent" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/agents.json", r#"{
+            "defaults":{"speed":"fast","piPath":"/global/pi/sessions","openClawPath":"/global/openclaw"},
+            "commands":{"daily":{"speed":"flex","project":"global"}},
+            "claude":{"commands":{"daily":{"project":"repo"}}}
+        }"#)?
+        let codex = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args: Vec<str> = ["daily", "--config", "/fixture/agents.json"]
+        apply_config(mut codex, args.view_of(), .Codex)?
+        assert codex.speed == .Flex
+        assert codex.pi_path == ""
+        assert codex.open_claw_path == ""
+        assert codex.project == ""
+
+        let pi = cfg_test_cmd(.UsageReport, .All, .Daily)
+        apply_config(mut pi, args.view_of(), .Pi)?
+        assert pi.pi_path == "/global/pi/sessions"
+        assert pi.speed == .Auto
+
+        let openclaw = cfg_test_cmd(.UsageReport, .All, .Daily)
+        apply_config(mut openclaw, args.view_of(), .Openclaw)?
+        assert openclaw.open_claw_path == "/global/openclaw"
+        assert openclaw.speed == .Auto
+
+        let claude = cfg_test_cmd(.UsageReport, .All, .Daily)
+        apply_config(mut claude, args.view_of(), .Claude)?
+        assert claude.project == "repo"
+    }
+}
+
+test "telemetry skips config loading and named stores gate sources" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/cfg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/cfg/ccusage.json", r#"{"pi":{"stores":[{"name":"codex","path":"/tmp/omp"}]}}"#)?
+        let telemetry = cfg_test_cmd(.Telemetry, .All, .Daily)
+        let telemetry_args: Vec<str> = ["--config", "/missing.json", "telemetry", "disable"]
+        apply_config(mut telemetry, telemetry_args.view_of(), .All)?
+        assert telemetry.warnings.len() == 0
+        assert telemetry.pi_stores.len() == 0
+
+    }
+}
+
+test "explicit config invalid named stores fail statusline" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/ccusage.json", r#"{"pi":{"stores":[{"name":"codex","path":"/tmp/omp"}]}}"#)?
+        let cmd = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let args: Vec<str> = ["statusline", "--config", "/fixture/ccusage.json"]
+        let message = try { apply_config(mut cmd, args.view_of(), .All)?; "" } catch { CliError { message } => message }
+        assert message.contains("Invalid ccusage config: /fixture/ccusage.json:")
+        assert message.ends_with("pi.stores name 'codex' collides with a built-in agent")
+    }
+}
+
+test "config date bounds normalize both formats" {
+    assert cfg_date_bound("2026-01-01") == .Some("20260101")
+    assert cfg_date_bound("20260131") == .Some("20260131")
+    assert cfg_date_bound("2024-02-29") == .Some("20240229")
+    assert cfg_date_bound("2026-02-29") == .None
+    assert cfg_date_bound("2026-02-30") == .None
+    assert cfg_date_bound("2026-13-01") == .None
+    assert cfg_date_bound("2026-7-10") == .None
+    assert cfg_date_bound("2026/07/10") == .None
+    assert cfg_date_bound("2026-07-10T00:00:00Z") == .None
+    assert cfg_date_bound("") == .None
+    assert cfg_date_ms("20260101") == 1767225600000
+}
+
+test "config timezone validation names the field and rejects empty names" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        let cases: Vec<(str, str, str)> = [
+            (r#"{"commands":{"statusline":{"timezone":"Not/AZone"}}}"#, "statusline", "commands.statusline.timezone"),
+            (r#"{"commands":{"daily":{"timezone":"Not/AZone"}}}"#, "daily", "commands.daily.timezone"),
+            (r#"{"commands":{"daily":{"timezone":""}}}"#, "daily", "commands.daily.timezone")
+        ]
+        for i in 0..cases.len() {
+            let entry = cases[i]
+            let path = "/fixture/tz-${i}.json"
+            cfg_test_put(path, entry.0)?
+            let args: Vec<str> = [entry.1, "--config", path.clone()]
+            let message = try { let _ = parse_args(args.view_of(), .All)?; "" } catch { CliError { message } => message }
+            assert message.contains("Invalid value for ccusage config field ${path}: ${entry.2}")
+        }
+    }
+}
+
+test "discovered statusline timezone without fallback warns and clears timezone" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/cfg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/cfg/ccusage.json", r#"{"commands":{"statusline":{"timezone":"Not/AZone"}}}"#)?
+        let cmd = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let args: Vec<str> = ["statusline"]
+        apply_config(mut cmd, args.view_of(), .All)?
+        assert cmd.timezone == ""
+        assert cmd.warnings.len() == 1
+        assert cfg_test_has_warning(cmd, "/cfg/ccusage.json: commands.statusline.timezone: unknown IANA timezone 'Not/AZone'")
+    }
+}
+
+test "token limit max and discovered invalid block limits" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/cfg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/max.json", r#"{"commands":{"blocks":{"active":true,"tokenLimit":"max"}}}"#)?
+        let max_cmd = cfg_test_cmd(.UsageReport, .Claude, .Blocks)
+        let max_args: Vec<str> = ["claude", "blocks", "--config", "/fixture/max.json"]
+        apply_config(mut max_cmd, max_args.view_of(), .All)?
+        assert max_cmd.opt.active
+        assert max_cmd.token_limit == .Some(0)
+
+        cfg_test_put("/cfg/ccusage.json", r#"{"commands":{"blocks":{"tokenLimit":0,"active":true,"json":true}}}"#)?
+        let bad = cfg_test_cmd(.UsageReport, .Claude, .Blocks)
+        let bad_args: Vec<str> = ["claude", "blocks"]
+        apply_config(mut bad, bad_args.view_of(), .All)?
+        assert bad.opt.active
+        assert bad.opt.json
+        assert bad.token_limit == .None
+        assert bad.warnings.len() == 1
+        assert cfg_test_has_warning(bad, "commands.blocks.tokenLimit: Expected max or a positive whole number")
+    }
+}
+
+test "schema all and model label aliases validate and prune discovered fields" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("CLAUDE_CONFIG_DIR", "/cfg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/schema.json", r#"{"$schema":null}"#)?
+        let strict = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let strict_args = cfg_test_config_args("/fixture/schema.json")
+        let message = try { apply_config(mut strict, strict_args.view_of(), .All)?; "" } catch { CliError { message } => message }
+        assert message.contains("$$schema: invalid type: null, expected a string")
+
+        cfg_test_put("/cfg/ccusage.json", r#"{"$schema":1,"defaults":{"all":"bad","json":true},"commands":{"statusline":{"cache":false,"modelLabelAliases":{"valid":"short","invalid":123}}}}"#)?
+        let discovered = cfg_test_cmd(.ClaudeStatusline, .Claude, .Daily)
+        let discovered_args: Vec<str> = ["statusline"]
+        apply_config(mut discovered, discovered_args.view_of(), .All)?
+        assert discovered.opt.json
+        assert !discovered.cache
+        assert discovered.model_labels.len() == 1
+        assert discovered.model_labels[0].model == "valid"
+        assert discovered.model_labels[0].label == "short"
+        assert discovered.warnings.len() == 3
+        assert cfg_test_has_warning(discovered, "Invalid ccusage config field: $$schema: invalid type")
+        assert cfg_test_has_warning(discovered, "Invalid ccusage config field: defaults.all: invalid type")
+        assert cfg_test_has_warning(discovered, "commands.statusline.modelLabelAliases.invalid: invalid type")
+    }
+}
+
+test "explicit config rejects bad all field and named stores reserved all" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        cfg_test_put("/fixture/all.json", r#"{"defaults":{"all":"bad"}}"#)?
+        let cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let args = cfg_test_config_args("/fixture/all.json")
+        let message = try { apply_config(mut cmd, args.view_of(), .All)?; "" } catch { CliError { message } => message }
+        assert message.contains("defaults.all")
+
+        cfg_test_put("/fixture/all-store.json", r#"{"pi":{"stores":[{"name":"all","path":"/tmp/all"}]}}"#)?
+        let store_cmd = cfg_test_cmd(.UsageReport, .All, .Daily)
+        let store_args = cfg_test_config_args("/fixture/all-store.json")
+        let store_message = try { apply_config(mut store_cmd, store_args.view_of(), .All)?; "" } catch { CliError { message } => message }
+        assert store_message.ends_with("pi.stores name 'all' collides with a built-in agent")
+    }
+}

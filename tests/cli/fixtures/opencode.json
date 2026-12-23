@@ -1,0 +1,158 @@
+{
+  "env": {
+    "CLAUDE_CONFIG_DIR": "[ROOT]/opencode/claude",
+    "OPENCODE_DATA_DIR": "[ROOT]/opencode/main,[ROOT]/opencode/channel,[ROOT]/opencode/broken,[ROOT]/opencode/empty-db,[ROOT]/opencode/missing"
+  },
+  "dirs": [],
+  "files": {
+    "opencode/broken/opencode.db": {
+      "lines": [
+        "not a sqlite database",
+        ""
+      ]
+    },
+    "opencode/broken/storage/message/ses-broken/msg-broken-1.json": {
+      "text": "{\"id\":\"msg-broken-1\",\"sessionID\":\"ses-broken\",\"role\":\"assistant\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"time\":{\"created\":1767096000000},\"tokens\":{\"input\":17,\"output\":7,\"cache\":{\"read\":0,\"write\":0}}}"
+    },
+    "opencode/channel/opencode-beta.db": {
+      "sql": [
+        "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);",
+        "INSERT INTO \"message\" VALUES('msg-ch-1','ses-ch-gamma','{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767226200000},\"tokens\":{\"input\":600,\"output\":100,\"cache\":{\"read\":3000,\"write\":0}}}');",
+        "INSERT INTO \"message\" VALUES('msg-ch-dup','ses-ch-gamma','{\"role\":\"assistant\",\"modelID\":\"k2p6\",\"providerID\":\"moonshot\",\"time\":{\"created\":1767340800000},\"tokens\":{\"input\":250,\"output\":25,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"message\" VALUES('msg-ch-dup','ses-ch-gamma','{\"role\":\"assistant\",\"modelID\":\"k2p6\",\"providerID\":\"moonshot\",\"time\":{\"created\":1767340800000},\"tokens\":{\"input\":9999,\"output\":9999,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"message\" VALUES('msg-v1-a3','ses-v1-alpha','{\"role\":\"assistant\",\"modelID\":\"opencode-mystery-1\",\"providerID\":\"mystery\",\"time\":{\"created\":1767268800000},\"tokens\":{\"input\":9999,\"output\":9999,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"message\" VALUES('msg-ch-xdir','ses-agg-xdir','{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767085200000},\"tokens\":{\"input\":30,\"output\":3,\"cache\":{\"read\":0,\"write\":0}}}');"
+      ]
+    },
+    "opencode/channel/opencode-zeta.db": {
+      "sql": [
+        "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);",
+        "INSERT INTO \"message\" VALUES('msg-ch-later','ses-ch-gamma','{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767226800000},\"tokens\":{\"input\":9999,\"output\":9999,\"cache\":{\"read\":0,\"write\":0}}}');"
+      ]
+    },
+    "opencode/claude/projects/-Users-dev-agent/claude-native-a.jsonl": {
+      "mtime": 1767398400,
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"sessionId\":\"claude-native-a\",\"version\":\"2.0.14\",\"requestId\":\"req-native-1\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_native_1\",\"model\":\"claude-opus-4-20250514\",\"usage\":{\"input_tokens\":5100,\"output_tokens\":510}}}",
+        ""
+      ]
+    },
+    "opencode/empty-db/opencode.db": {
+      "text": ""
+    },
+    "opencode/main/opencode.db": {
+      "sql": [
+        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);",
+        "INSERT INTO \"message\" VALUES('msg-v1-a1','ses-v1-alpha',1767088800000,'{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767088800000},\"tokens\":{\"input\":1000,\"output\":200,\"cache\":{\"read\":4000,\"write\":300}},\"cost\":0.5}');",
+        "INSERT INTO \"message\" VALUES('msg-v1-a2','ses-v1-alpha',1767195000000,'{\"role\":\"assistant\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"time\":{\"created\":1767195000000},\"tokens\":{\"input\":700,\"output\":150,\"reasoning\":50,\"cache\":{\"read\":2500,\"write\":0}}}');",
+        "INSERT INTO \"message\" VALUES('msg-v1-a3','ses-v1-alpha',1767268800000,'{\"role\":\"assistant\",\"modelID\":\"opencode-mystery-1\",\"providerID\":\"mystery\",\"time\":{\"created\":1767268800000},\"tokens\":{\"input\":300,\"output\":70,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"message\" VALUES('msg-v1-alias','ses-v1-alpha',1767272400000,'{\"role\":\"assistant\",\"modelID\":\"gemini-3-pro-high\",\"providerID\":\"google\",\"time\":{\"created\":1767272400000},\"tokens\":{\"input\":200,\"output\":20,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"message\" VALUES('msg-v1-total','ses-v1-alpha',1767348000000,'{\"role\":\"assistant\",\"modelID\":\"claude-haiku-4.5\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767348000000},\"tokens\":{\"input\":100,\"output\":0,\"total\":345},\"cost\":0}');",
+        "INSERT INTO \"message\" VALUES('msg-v1-user','ses-v1-alpha',1767182400000,'{\"role\":\"user\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":9999,\"output\":9999}}');",
+        "INSERT INTO \"message\" VALUES('msg-v1-no-provider','ses-v1-alpha',1767182400000,'{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":7777,\"output\":7777}}');",
+        "INSERT INTO \"message\" VALUES('msg-v1-zero','ses-v1-alpha',1767182400000,'{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":0,\"output\":0,\"cache\":{\"read\":0,\"write\":0}},\"cost\":7.77}');",
+        "INSERT INTO \"message\" VALUES('msg-v1-odd-tokens','ses-v1-alpha',1767182400000,'{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767182400000},\"tokens\":\"9999\"}');",
+        "INSERT INTO \"message\" VALUES('msg-v1-truncated','ses-v1-alpha',1767182400000,'{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"tokens\":{\"input\":9999,\"outp');",
+        "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, data TEXT);",
+        "INSERT INTO \"part\" VALUES('part-1','msg-v1-a1','{\"type\":\"step-finish\",\"tokens\":{\"input\":9999,\"output\":9999}}');",
+        "CREATE TABLE session (id TEXT PRIMARY KEY, time_created INTEGER, cost REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, tokens_reasoning INTEGER, model TEXT);",
+        "INSERT INTO \"session\" VALUES('ses-legacy-agg',1767358800000,0.0,70,7,0,0,0,'opencode-mystery-1');",
+        "INSERT INTO \"session\" VALUES('ses-agg-only',1767099600000,0.99,9999,9999,9999,9999,0,'{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"}');",
+        "INSERT INTO \"session\" VALUES('ses-v1-alpha',1767099600000,0.99,9999,9999,9999,9999,0,'{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"}');",
+        "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER NOT NULL DEFAULT 0, time_created INTEGER, data TEXT);",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-p1','ses-v2-parent','assistant',0,1767092400000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767092400000},\"tokens\":{\"input\":500,\"output\":100,\"cache\":{\"read\":1000,\"write\":200}},\"cost\":0.25}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-p2','ses-v2-parent','assistant',1,1767171600000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767171600000},\"tokens\":{\"input\":600,\"output\":120,\"cache\":{\"read\":0,\"write\":0}},\"cost\":0}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-p3','ses-v2-parent','assistant',2,1767196800000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767196800000},\"tokens\":{\"input\":700,\"output\":140,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-p-compaction','ses-v2-parent','compaction',3,1767200400000,'{\"role\":\"assistant\",\"model\":{\"id\":\"gpt-5\",\"providerID\":\"openai\"},\"time\":{\"created\":1767200400000},\"tokens\":{\"input\":90,\"output\":9,\"cache\":{\"read\":0,\"write\":0}},\"status\":\"completed\"}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-p4','ses-v2-parent','assistant',5,1767254400000,'{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767254400000},\"tokens\":{\"input\":800,\"output\":160,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-p-compaction-running','ses-v2-parent','compaction',4,1767182400000,'{\"role\":\"assistant\",\"model\":{\"id\":\"gpt-5\",\"providerID\":\"openai\"},\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":9999,\"output\":9999,\"cache\":{\"read\":0,\"write\":0}},\"status\":\"running\"}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-p-user','ses-v2-parent','user',6,1767182400000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":9999,\"output\":9999,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-p-tool','ses-v2-parent','tool-result',7,1767182400000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767182400000},\"tokens\":{\"input\":9999,\"output\":9999,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-p-truncated','ses-v2-parent','assistant',8,1767182400000,'{\"model\":{\"id\":\"gpt-5\",\"providerID\":\"openai\"},\"tokens\":{\"input\":9999,');",
+        "INSERT INTO \"session_message\" VALUES('msg-v1-a1','ses-v1-alpha','assistant',0,1767088800000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767088800000},\"tokens\":{\"input\":9999,\"output\":9999,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-ft-copy-1','ses-v2-fork-through','assistant',0,1767258000000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767258000000},\"tokens\":{\"input\":9001,\"output\":9000,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-ft-copy-2','ses-v2-fork-through','assistant',1,1767258000000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767258000000},\"tokens\":{\"input\":9002,\"output\":9000,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-ft-copy-3','ses-v2-fork-through','assistant',2,1767258000000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767258000000},\"tokens\":{\"input\":9003,\"output\":9000,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-ft-own','ses-v2-fork-through','assistant',6,1767258000000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767258000000},\"tokens\":{\"input\":40,\"output\":4,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-fb-copy-1','ses-v2-fork-before','assistant',0,1767258000000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767258000000},\"tokens\":{\"input\":9004,\"output\":9000,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-fb-copy-2','ses-v2-fork-before','assistant',1,1767258000000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767258000000},\"tokens\":{\"input\":9005,\"output\":9000,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-fb-own','ses-v2-fork-before','assistant',2,1767259800000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767259800000},\"tokens\":{\"input\":33,\"output\":3,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-fl-kept','ses-v2-fork-lost','assistant',0,1767261600000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767261600000},\"tokens\":{\"input\":21,\"output\":2,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-fi-copy-1','ses-v2-fork-idle','assistant',1,1767258000000,'{\"role\":\"assistant\",\"model\":{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"},\"time\":{\"created\":1767258000000},\"tokens\":{\"input\":9006,\"output\":9000,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-compaction-only','ses-v2-compact','compaction',0,1767263400000,'{\"role\":\"assistant\",\"model\":{\"id\":\"gpt-5\",\"providerID\":\"openai\"},\"time\":{\"created\":1767263400000},\"tokens\":{\"input\":60,\"output\":6,\"cache\":{\"read\":0,\"write\":0}},\"status\":\"completed\"}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-column-time','ses-v2-misc','assistant',0,1767351600000,'{\"role\":\"assistant\",\"model\":{\"modelID\":\"gpt-5\",\"providerID\":\"openai\"},\"tokens\":{\"input\":45,\"output\":5,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-no-time','ses-v2-misc','assistant',1,NULL,'{\"role\":\"assistant\",\"model\":{\"id\":\"gpt-5\",\"providerID\":\"openai\"},\"tokens\":{\"input\":11,\"output\":1,\"cache\":{\"read\":0,\"write\":0}}}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-agent-counted','ses-v2-agent','assistant',0,1767182700000,'{\"role\":\"assistant\",\"model\":{\"id\":\"opus\",\"providerID\":\"claude-agent\"},\"time\":{\"created\":1767182700000},\"tokens\":{\"input\":5000,\"output\":500,\"cache\":{\"read\":0,\"write\":0}},\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"native\":{\"sessionID\":\"claude-native-a\",\"messageID\":\"m\"}}],\"cost\":0}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-agent-other-day','ses-v2-agent','assistant',1,1767268800000,'{\"role\":\"assistant\",\"model\":{\"id\":\"opus\",\"providerID\":\"claude-agent\"},\"time\":{\"created\":1767268800000},\"tokens\":{\"input\":64,\"output\":6,\"cache\":{\"read\":0,\"write\":0}},\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"native\":{\"sessionID\":\"claude-native-a\",\"messageID\":\"m\"}}],\"cost\":0}');",
+        "INSERT INTO \"session_message\" VALUES('msg-v2-agent-no-transcript','ses-v2-agent','assistant',2,1767269400000,'{\"role\":\"assistant\",\"model\":{\"id\":\"opus\",\"providerID\":\"claude-agent\"},\"time\":{\"created\":1767269400000},\"tokens\":{\"input\":7,\"output\":1,\"cache\":{\"read\":0,\"write\":0}},\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"native\":{\"sessionID\":\"claude-native-missing\",\"messageID\":\"m\"}}],\"cost\":0}');",
+        "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, time_created INTEGER, cost REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, tokens_reasoning INTEGER, model TEXT, fork_session_id TEXT, fork_boundary TEXT);",
+        "INSERT INTO \"session_v2\" VALUES('ses-v2-parent',1767092400000,0.99,9999,9999,9999,9999,0,'{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"}',NULL,NULL);",
+        "INSERT INTO \"session_v2\" VALUES('ses-v2-fork-through',1767092400000,0.99,9999,9999,9999,9999,0,'{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"}','ses-v2-parent','{\"type\":\"through\",\"messageID\":\"msg-v2-p3\"}');",
+        "INSERT INTO \"session_v2\" VALUES('ses-v2-fork-before',1767092400000,0.99,9999,9999,9999,9999,0,'{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"}','ses-v2-parent','{\"type\":\"before\",\"messageID\":\"msg-v2-p3\"}');",
+        "INSERT INTO \"session_v2\" VALUES('ses-v2-fork-lost',1767092400000,0.99,9999,9999,9999,9999,0,'{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"}','ses-v2-parent','{\"type\":\"through\",\"messageID\":\"msg-v2-gone\"}');",
+        "INSERT INTO \"session_v2\" VALUES('ses-agg-json',1767092400000,0.99,9999,9999,9999,9999,0,'{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"}',NULL,NULL);",
+        "INSERT INTO \"session_v2\" VALUES('ses-agg-xdir',1767092400000,0.99,9999,9999,9999,9999,0,'{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"}',NULL,NULL);",
+        "INSERT INTO \"session_v2\" VALUES('ses-v2-fork-idle',1767344400000,0.05,55,5,0,0,0,'{\"id\":\"claude-opus-4-20250514\",\"providerID\":\"anthropic\"}','ses-v2-parent','{\"type\":\"through\",\"messageID\":\"msg-v2-p3\"}');",
+        "INSERT INTO \"session_v2\" VALUES('ses-v2-compact',1767263400000,0.0,160,16,0,0,0,'{\"modelID\":\"gpt-5\",\"provider\":\"openai\"}',NULL,NULL);",
+        "INSERT INTO \"session_v2\" VALUES('ses-agg-only',1767099600000,0.4,400,80,900,100,20,'{\"id\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\"}',NULL,NULL);",
+        "INSERT INTO \"session_v2\" VALUES('ses-agg-cost-only',1767204000000,0.33,0,0,0,0,0,'gpt-5',NULL,NULL);",
+        "INSERT INTO \"session_v2\" VALUES('ses-agg-zero',1767204000000,0.0,0,0,0,0,0,'gpt-5',NULL,NULL);",
+        "INSERT INTO \"session_v2\" VALUES('ses-agg-no-time',NULL,0.88,8888,8888,0,0,0,'gpt-5',NULL,NULL);"
+      ]
+    },
+    "opencode/main/storage/message/ses-agg-json/msg-json-agg.json": {
+      "text": "{\"id\":\"msg-json-agg\",\"sessionID\":\"ses-agg-json\",\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767276000000},\"tokens\":{\"input\":80,\"output\":8,\"cache\":{\"read\":0,\"write\":0}}}"
+    },
+    "opencode/main/storage/message/ses-json-beta/array.json": {
+      "text": "[\"msg-json-1\"]"
+    },
+    "opencode/main/storage/message/ses-json-beta/empty.json": {
+      "text": ""
+    },
+    "opencode/main/storage/message/ses-json-beta/msg-json-1.json": {
+      "lines": [
+        "{",
+        "  \"id\": \"msg-json-1\",",
+        "  \"sessionID\": \"ses-json-beta\",",
+        "  \"role\": \"assistant\",",
+        "  \"modelID\": \"claude-sonnet-4-20250514\",",
+        "  \"providerID\": \"anthropic\",",
+        "  \"time\": {",
+        "    \"created\": 1766872800000",
+        "  },",
+        "  \"tokens\": {",
+        "    \"input\": 100,",
+        "    \"output\": 50,",
+        "    \"cache\": { \"read\": 0, \"write\": 0 }",
+        "  }",
+        "}",
+        ""
+      ]
+    },
+    "opencode/main/storage/message/ses-json-beta/msg-json-2.json": {
+      "text": "{\"id\":\"msg-json-2\",\"sessionID\":\"ses-json-beta\",\"role\":\"assistant\",\"modelID\":\"claude-haiku-4-5-20251001\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767225000000},\"tokens\":{\"input\":900,\"output\":400,\"cache\":{\"read\":7000,\"write\":200}},\"cost\":2.0}"
+    },
+    "opencode/main/storage/message/ses-json-beta/notes.txt": {
+      "lines": [
+        "not a message",
+        ""
+      ]
+    },
+    "opencode/main/storage/message/ses-json-beta/part.json": {
+      "text": "{\"id\":\"prt-1\",\"type\":\"step-finish\",\"messageID\":\"msg-json-1\",\"reason\":\"stop\"}"
+    },
+    "opencode/main/storage/message/ses-json-beta/truncated.json": {
+      "mtime": 1766872800,
+      "text": "{\"id\":\"msg-json-truncated\",\"sessionID\":\"ses-json-beta\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"tokens\":{\"input\":9999,\"outp"
+    },
+    "opencode/main/storage/message/ses-json-loose/no-id.json": {
+      "text": "{\"role\":\"assistant\",\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"time\":{\"created\":1767355200000},\"tokens\":{\"input\":13,\"output\":3,\"cache\":{\"read\":0,\"write\":0}}}"
+    },
+    "opencode/main/storage/message/ses-v1-alpha/copy-of-a2.json": {
+      "text": "{\"id\":\"msg-v1-a2\",\"sessionID\":\"ses-v1-alpha\",\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767088800000},\"tokens\":{\"input\":9999,\"output\":9999,\"cache\":{\"read\":0,\"write\":0}}}"
+    },
+    "opencode/main/storage/message/ses-v1-alpha/msg-v1-a1.json": {
+      "text": "{\"id\":\"msg-v1-a1\",\"sessionID\":\"ses-v1-alpha\",\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-20250514\",\"providerID\":\"anthropic\",\"time\":{\"created\":1767088800000},\"tokens\":{\"input\":9999,\"output\":9999,\"cache\":{\"read\":0,\"write\":0}}}"
+    }
+  }
+}

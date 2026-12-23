@@ -1,0 +1,287 @@
+namespace ccusage
+
+priv fn amp_parsed(text: str) -> Vec<Usage> {
+    if amp_parse(text) is .Some(thread) { return thread.entries }
+    []
+}
+
+priv fn amp_insert_ledger(base: str, ledger: str) -> str {
+    let rest = base[1..]
+    "{\"usageLedger\":$ledger,$rest"
+}
+
+test "Amp loads a ledger thread with message cache counters and credits" {
+    let text = r#"{"id":"thread-a","messages":[{"role":"assistant","messageId":2,"usage":{"cacheCreationInputTokens":20,"cacheReadInputTokens":10}}],"usageLedger":{"events":[{"id":"event-a","timestamp":"2026-05-01T01:02:03.000Z","model":"claude-sonnet-4-20250514","credits":1.25,"tokens":{"input":100,"output":50},"toMessageId":2}]}}"#
+    let entries = amp_parsed(text)
+    assert entries.len() == 1
+    let e = entries[0]
+    assert e.when_ms == timestamp("2026-05-01T01:02:03.000Z")
+    assert e.model == "claude-sonnet-4-20250514"
+    assert e.tokens.input == 100
+    assert e.tokens.output == 50
+    assert e.tokens.write == 20
+    assert e.tokens.read == 10
+    assert e.credits == 1.25
+    assert e.has_credits
+    assert e.recorded is .None
+    assert !e.aggregate
+}
+
+test "Amp reads message usage without a ledger and trims model and timestamp" {
+    let text = r#"{"id":"T-messages","messages":[{"role":"assistant","messageId":10,"timestamp":" 2026-01-31T11:42:10.652Z ","model":" gpt-5 ","usage":{"inputTokens":10,"outputTokens":178,"cacheCreationInputTokens":986,"cacheReadInputTokens":11372,"credits":0.75}},{"role":"assistant","messageId":"m11","usage":{"model":"claude-haiku-4-5-20251001","totalTokens":345,"timestamp":"2026-02-01T23:59:59Z"}}]}"#
+    let entries = amp_parsed(text)
+    assert entries.len() == 2
+    let first = entries[0]
+    assert first.model == "gpt-5"
+    assert first.when_ms == timestamp("2026-01-31T11:42:10.652Z")
+    assert first.tokens.input == 10
+    assert first.tokens.output == 178
+    assert first.tokens.write == 986
+    assert first.tokens.read == 11372
+    assert first.credits == 0.75
+    assert first.has_credits
+    let second = entries[1]
+    assert second.model == "claude-haiku-4-5-20251001"
+    assert second.tokens.input == 0
+    assert second.tokens.output == 0
+    assert second.tokens.total() == 345
+    assert second.tokens.additional == 345
+    assert !second.has_credits
+}
+
+test "Amp rejects damaged documents while keeping healthy records" {
+    assert amp_parse("") is .None
+    assert amp_parse("7") is .None
+    assert amp_parse(r#"{"id":"T","messages":[{"role":"assistant","usage":{"model":"m","inputTokens":9,"outp"#) is .None
+    let text = r#"{"id":"T","messages":[{"role":"user","content":"hi"},{"role":"assistant","messageId":1,"timestamp":"2026-01-31T11:42:10.652Z","model":"gpt-5","usage":{"inputTokens":10,"outputTokens":178,"credits":0.75}},{"role":"assistant","timestamp":"2026-02-01T23:59:59Z","model":"gpt-5","usage":{"totalTokens":345}},{"role":"assistant","model":"gpt-5","usage":{"timestamp":"yesterday","inputTokens":7}}]}"#
+    let entries = amp_parsed(text)
+    assert entries.len() == 2
+    assert entries[0].tokens.total() == 188
+    assert entries[1].tokens.total() == 345
+    assert entries[1].tokens.additional == 345
+}
+
+test "Amp missing timestamps and invalid dotted fractions are skipped" {
+    let ledger = r#"{"id":"T","usageLedger":{"events":[{"timestamp":"2026-01-30T23:30:00.000000Z","model":"gpt-5","tokens":{"input":9}},{"timestamp":"2026-01-30T23:30:00.000Z","model":"gpt-5","tokens":{"input":4}}]}}"#
+    let entries = amp_parsed(ledger)
+    assert entries.len() == 1
+    assert entries[0].tokens.input == 4
+    let messages = r#"{"id":"T","messages":[{"role":"assistant","model":"gpt-5","timestamp":"2026-01-31T11:42:10Z","usage":{"inputTokens":10,"timestamp":"invalid"}},{"role":"assistant","model":"gpt-5","usage":{"inputTokens":9}}]}"#
+    let more = amp_parsed(messages)
+    assert more.len() == 1
+    assert more[0].tokens.input == 10
+    assert more[0].when_ms == timestamp("2026-01-31T11:42:10Z")
+}
+
+test "Amp timestamp parsing matches the strict RFC 3339 millisecond shape" {
+    assert amp_parse_timestamp("2026-01-31T23:30:00Z") == .Some(timestamp("2026-01-31T23:30:00Z"))
+    assert amp_parse_timestamp("2026-01-31T23:30:00.123+09:30") == .Some(timestamp("2026-01-31T23:30:00.123+09:30"))
+    assert amp_parse_timestamp("2026-01-31T23:30:00.123-05:00") == .Some(timestamp("2026-01-31T23:30:00.123-05:00"))
+    assert amp_parse_timestamp("2026-01-31T23:30:00.12Z") is .None
+    assert amp_parse_timestamp("2026-01-31t23:30:00Z") is .None
+    assert amp_parse_timestamp("2026-02-30T00:00:00Z") is .None
+    assert amp_parse_timestamp("2026-01-31T24:00:00Z") is .None
+    assert amp_parse_timestamp("2026-01-31T23:30:00+24:00") is .None
+}
+
+test "Amp missing id with no counted usage is empty while counted usage is skipped" {
+    let .Some(empty) = amp_parse(r#"{"usageLedger":{"events":[{}]}}"#) else { assert false; return }
+    assert empty.id == ""
+    assert empty.entries.is_empty()
+    let .Some(from_tokens) = amp_parse(r#"{"usageLedger":{"events":[{"tokens":"SECRET_CANARY"}]}}"#) else { assert false; return }
+    assert from_tokens.entries.is_empty()
+    let .Some(from_user) = amp_parse(r#"{"messages":[{"role":"user","usage":{"inputTokens":5}}]}"#) else { assert false; return }
+    assert from_user.entries.is_empty()
+    let .Some(from_zero) = amp_parse(r#"{"messages":[{"role":"assistant","model":"gpt-5","usage":{"inputTokens":0}}]}"#) else { assert false; return }
+    assert from_zero.entries.is_empty()
+    assert amp_parse(r#"{"messages":[{"role":"assistant","model":"gpt-5","usage":{"inputTokens":5}}]}"#) is .None
+    assert amp_parse(r#"{"messages":[{"role":"assistant","model":"gpt-5","usage":"SECRET_CANARY"}]}"#) is .Some(_)
+}
+
+test "Amp ledger selection follows the final events field only" {
+    let base = r#"{"id":"T","messages":[{"role":"assistant","model":"gpt-5","timestamp":"2026-01-19T11:42:10.652Z","usage":{"inputTokens":10,"outputTokens":178}}]}"#
+    for ledger in ["null", "false", "[]", r#"{"events":null}"#, r#"{"events":[],"events":{}}"#] {
+        let text = amp_insert_ledger(base, ledger)
+        let entries = amp_parsed(text)
+        assert entries.len() == 1
+    }
+    for ledger in [r#"{"events":false,"events":[]}"#, r#"{"events":[null,1,{"tokens":"invalid"}]}"#, r#"{"other":[1,2],"events":[],"more":true}"#] {
+        let text = amp_insert_ledger(base, ledger)
+        assert amp_parsed(text).is_empty()
+    }
+    let fallback = r#"{"id":"T","usageLedger":{},"messages":[{"role":"assistant","model":"m","timestamp":"2026-01-19T11:42:10Z","usage":{"inputTokens":10}}]}"#
+    assert amp_parsed(fallback).len() == 1
+    let suppress = r#"{"id":"T","usageLedger":{"events":[{"timestamp":"2026-01-19T11:42:10Z","model":"m","tokens":{"input":15}}]},"messages":[{"role":"assistant","model":"other","timestamp":"2026-01-19T11:42:10Z","usage":{"inputTokens":99}}]}"#
+    let entries = amp_parsed(suppress)
+    assert entries.len() == 1
+    assert entries[0].model == "m"
+}
+
+test "Amp nested token maps keep the last field and malformed elements do not drop the thread" {
+    let text = r#"{"id":"T","messages":[{"role":"assistant","messageId":1,"usage":{"cacheReadInputTokens":3}},{"role":"assistant","messageId":1,"usage":false},{"role":"assistant","messageId":2,"usage":{"cacheReadInputTokens":1,"cacheReadInputTokens":7}}],"usageLedger":{"events":[{"timestamp":"2026-01-31T10:00:00Z","model":"gpt-5","tokens":[8,4,12]},{"timestamp":"2026-01-31T10:00:00Z","model":"gpt-5","tokens":{"input":3,"input":11},"toMessageId":1},{"timestamp":"2026-01-31T10:00:00Z","model":"gpt-5","tokens":{"input":5,"output":null},"toMessageId":2}]}}"#
+    let entries = amp_parsed(text)
+    assert entries.len() == 2
+    assert entries[0].tokens.input == 11
+    assert entries[0].tokens.read == 0
+    assert entries[1].tokens.read == 7
+    let malformed = r#"{"id":"T","usageLedger":"not-an-object","messages":["garbage",{"role":"assistant","usage":{"model":"haiku","inputTokens":10,"outputTokens":178,"timestamp":"2026-01-19T11:42:10.652Z"}}]}"#
+    let more = amp_parsed(malformed)
+    assert more.len() == 1
+    assert more[0].tokens.input == 10
+}
+
+test "Amp discarded ledger values still validate the whole document" {
+    let base = r#"{"id":"T","messages":[]}"#
+    for ledger in [r#"{"other":1e999,"events":[]}"#, r#"["\uDEAD"]"#, r#"{"events":{"unknown":"\uD800"}}"#] {
+        let text = amp_insert_ledger(base, ledger)
+        assert amp_parse(text) is .None
+    }
+}
+
+test "Amp credit presence distinguishes explicit zero from absence" {
+    let zero = r#"{"id":"T","messages":[{"role":"assistant","model":"m","timestamp":"2026-01-01T00:00:00Z","usage":{"inputTokens":4,"credits":0.0}}]}"#
+    let entries = amp_parsed(zero)
+    assert entries.len() == 1
+    assert entries[0].has_credits
+    assert entries[0].credits == 0.0
+    let absent = r#"{"id":"T","messages":[{"role":"assistant","model":"m","timestamp":"2026-01-01T00:00:00Z","usage":{"inputTokens":4}}]}"#
+    let more = amp_parsed(absent)
+    assert !more[0].has_credits
+    assert more[0].credits == 0.0
+    let wrong = r#"{"id":"T","messages":[{"role":"assistant","model":"m","timestamp":"2026-01-01T00:00:00Z","usage":{"inputTokens":4,"credits":"2"}}]}"#
+    let last = amp_parsed(wrong)
+    assert !last[0].has_credits
+    let ledger_zero = r#"{"id":"T","usageLedger":{"events":[{"timestamp":"2026-01-01T00:00:00Z","model":"m","tokens":{"input":4},"credits":0}]}}"#
+    let ledger = amp_parsed(ledger_zero)
+    assert ledger[0].has_credits
+    assert ledger[0].credits == 0.0
+}
+
+test "Amp cache mapping uses assistant numeric message ids only and ignores non-object usage" {
+    let text = r#"{"id":"T","messages":[{"role":"user","messageId":1,"usage":{"cacheCreationInputTokens":9,"cacheReadInputTokens":9}},{"role":"assistant","messageId":1,"usage":{"cacheCreationInputTokens":3,"cacheReadInputTokens":4}},{"role":"assistant","messageId":"2","usage":{"cacheCreationInputTokens":5,"cacheReadInputTokens":6}},{"role":"assistant","messageId":3,"usage":false}],"usageLedger":{"events":[{"timestamp":"2026-01-01T00:00:00Z","model":"m","tokens":{"input":10},"toMessageId":1},{"timestamp":"2026-01-01T00:00:00Z","model":"m","tokens":{"input":10},"toMessageId":2},{"timestamp":"2026-01-01T00:00:00Z","model":"m","tokens":{"input":10},"toMessageId":3},{"timestamp":"2026-01-01T00:00:00Z","model":"m","tokens":{"input":10},"toMessageId":4}]}}"#
+    let entries = amp_parsed(text)
+    assert entries.len() == 4
+    assert entries[0].tokens.write == 3 && entries[0].tokens.read == 4
+    assert entries[1].tokens.write == 0 && entries[1].tokens.read == 0
+    assert entries[2].tokens.write == 0 && entries[2].tokens.read == 0
+    assert entries[3].tokens.write == 0 && entries[3].tokens.read == 0
+}
+
+test "Amp skips usage without model or timestamp and keeps the healthy event" {
+    let text = r#"{"id":"T","usageLedger":{"events":[{"timestamp":"2026-01-01T00:00:00Z","tokens":{"input":5}},{"model":"m","tokens":{"input":6}},{"timestamp":"2026-01-01T00:00:00Z","model":"m","tokens":{"input":7}}]}}"#
+    let entries = amp_parsed(text)
+    assert entries.len() == 1
+    assert entries[0].tokens.input == 7
+    let messages = r#"{"id":"T","messages":[{"role":"assistant","timestamp":"2026-01-01T00:00:00Z","usage":{"inputTokens":5}},{"role":"assistant","timestamp":"2026-01-01T00:00:00Z","model":"m","usage":{"inputTokens":6}}]}"#
+    let more = amp_parsed(messages)
+    assert more.len() == 1
+    assert more[0].tokens.input == 6
+}
+
+test "Amp loader discovers nested json files across roots and merges thread ids by timestamp" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/a/threads/nested")?
+        std.sys.Fs.make_dir_all("/b/threads")?
+        std.sys.write_text("/a/threads/nested/T-later.json", r#"{"id":"same","messages":[{"role":"assistant","model":"m","timestamp":"2026-01-02T00:00:00Z","usage":{"inputTokens":20}}]}"#)?
+        std.sys.write_text("/a/threads/T-first.json", r#"{"id":"same","messages":[{"role":"assistant","model":"m","timestamp":"2026-01-01T00:00:00Z","usage":{"inputTokens":10}}]}"#)?
+        std.sys.write_text("/a/threads/ignore.txt", "nope")?
+        std.sys.write_text("/b/threads/T-b.json", r#"{"id":"other","messages":[{"role":"assistant","model":"m","timestamp":"2026-01-03T00:00:00Z","usage":{"inputTokens":30}}]}"#)?
+        std.sys.write_text("/b/threads/T-empty.json", "")?
+        std.sys.write_text("/b/threads/T-truncated.json", r#"{"id":"bad","messages":[{"role":"assistant","usage":{"model":"m","inputTokens":9999"#)?
+        std.sys.write_text("/b/threads/settings.json", r#"{"messages":[{"role":"assistant","model":"m","inputTokens":5555}]}"#)?
+        let sessions = load_amp_roots(["/a", "/b"], Invocation { opt: Options { single_thread: true } })?
+        assert sessions.len() == 2
+        assert sessions[0].id == "same"
+        assert sessions[0].entries.len() == 2
+        assert sessions[0].entries[0].tokens.input == 10
+        assert sessions[0].entries[1].tokens.input == 20
+        assert sessions[1].id == "other"
+        assert sessions[1].entries[0].tokens.input == 30
+    }
+}
+
+test "Amp loader reads the golden fixture shape and credits totals" {
+    let ledger = r#"{"id":"T-aaaaaaaa-0000-4000-8000-000000000001","messages":[{"role":"assistant","messageId":1,"usage":{"cacheCreationInputTokens":300,"cacheReadInputTokens":4000}},{"role":"assistant","messageId":3,"usage":{"cacheReadInputTokens":2500}}],"usageLedger":{"events":[{"id":"event-a1","timestamp":"2025-12-30T10:00:00.000Z","model":"claude-sonnet-4-20250514","tokens":{"input":1000,"output":200},"toMessageId":1,"credits":1.5},{"id":"event-a2","timestamp":"2025-12-31T15:30:00.000Z","model":"gpt-5","tokens":{"input":700,"output":150},"toMessageId":3,"credits":0.75},{"id":"event-a2","timestamp":"2025-12-31T15:30:00.000Z","model":"gpt-5","tokens":{"input":700,"output":150},"toMessageId":3,"credits":0.75},{"id":"event-a3","timestamp":"2026-01-01T12:00:00.000Z","model":"amp-mystery-1","tokens":{"input":300,"output":70},"credits":0.2},{"id":"event-a4","timestamp":"2026-01-01T12:30:00.000Z","model":"gpt-5","tokens":{"total":345}},{"id":"event-no-timestamp","model":"gpt-5","tokens":{"input":8888}}]}}"#
+    let messages = r#"{"id":"T-bbbbbbbb-0000-4000-8000-000000000002","messages":[{"role":"user","usage":{"model":"claude-sonnet-4-20250514","inputTokens":7777}}, "garbage", {"role":"assistant","messageId":2,"usage":{"model":"claude-haiku-4-5-20251001","inputTokens":900,"outputTokens":400,"cacheCreationInputTokens":200,"cacheReadInputTokens":7000,"credits":2.0,"timestamp":"2025-12-31T23:50:00.000Z"}},{"role":"assistant","messageId":4,"usage":{"model":"claude-haiku-4-5-20251001","inputTokens":600,"outputTokens":100,"cacheReadInputTokens":3000,"timestamp":"2026-01-01T00:10:00.000Z"}}]}"#
+    let first = amp_parsed(ledger)
+    assert first.len() == 5
+    let second = amp_parsed(messages)
+    assert second.len() == 2
+    let total_in: u64 = 0
+    let credits: f64 = 0.0
+    for entry in first { total_in += entry.tokens.input; credits += entry.credits }
+    for entry in second { total_in += entry.tokens.input; credits += entry.credits }
+    assert total_in == 4200
+    assert credits == 5.2
+}
+
+
+test "Amp diagnoses malformed records and inputs without leaking payloads" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        std.sys.Fs.make_dir_all("/amp/threads")?
+        std.sys.write_text("/amp/threads/ledger.json", r#"{"id":"T-ledger","usageLedger":{"events":[{"timestamp":"2026-01-30T23:30:00.000000Z","model":"gpt-5","tokens":{"input":9}},{"model":"gpt-5","tokens":{"input":9}},{"timestamp":"2026-01-30T23:30:00Z","tokens":{"input":9}},{"timestamp":"2026-01-30T23:30:00Z","model":"gpt-5","tokens":{"input":4}}]}}"#)?
+        std.sys.write_text("/amp/threads/messages.json", r#"{"id":"T-msg","messages":[{"role":"assistant","model":"gpt-5","timestamp":"2026-01-31T11:42:10Z","usage":{"inputTokens":10,"timestamp":"SECRET_CANARY"}},{"role":"assistant","model":"gpt-5","usage":{"inputTokens":11}},{"role":"assistant","timestamp":"2026-01-31T11:42:10Z","usage":{"inputTokens":12}},{"role":"assistant","model":"gpt-5","timestamp":"2026-01-31T11:42:10Z","usage":{"inputTokens":13}}]}"#)?
+        std.sys.write_text("/amp/threads/no-id.json", r#"{"messages":[{"role":"assistant","model":"gpt-5","timestamp":"2026-01-31T11:42:10Z","usage":{"inputTokens":5}}]}"#)?
+        std.sys.write_text("/amp/threads/no-id-empty.json", r#"{"messages":[{"role":"user","usage":{"inputTokens":5}}]}"#)?
+        std.sys.write_text("/amp/threads/empty.json", "")?
+        std.sys.write_text("/amp/threads/scalar.json", "7")?
+        std.sys.write_text("/amp/threads/bad-number.json", r#"{"id":"T","usageLedger":{"other":1e999,"events":[]}}"#)?
+        let sessions = load_amp_roots(["/amp"], Invocation { opt: Options { single_thread: true } })?
+        assert sessions.len() == 2
+        let count: u64 = 0
+        let inputs: u64 = 0
+        for session in sessions {
+            count += session.entries.len()
+            for entry in session.entries { inputs += entry.tokens.input }
+        }
+        assert count == 3
+        assert inputs == 27
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 2
+        assert warnings[0] == "WARN  amp: skipped 3 records in 2 inputs (invalid timestamp)"
+        assert warnings[1] == "WARN  amp: skipped 3 inputs and 2 records in 5 inputs (invalid data)"
+        let debug = Diagnostics.lines(false, true)
+        let text = ""
+        for line in debug { text.push(line); text.push("\n") }
+        assert text.contains("amp: /amp/threads/empty.json: empty, read as not yet written")
+        assert text.contains("amp: invalid timestamp: /amp/threads/ledger.json:1: missing or unsupported timestamp")
+        assert text.contains("amp: invalid data: /amp/threads/ledger.json:3: Amp usage record has no model")
+        assert text.contains("amp: invalid timestamp: /amp/threads/messages.json:2: missing or unsupported timestamp")
+        assert text.contains("amp: invalid data: /amp/threads/messages.json:3: Amp usage record has no model")
+        assert text.contains("amp: invalid data: /amp/threads/no-id.json: Amp usage thread has no id")
+        assert text.contains("amp: invalid data: /amp/threads/scalar.json: JSON data error at line 1, column 1")
+        assert text.contains("amp: invalid data: /amp/threads/bad-number.json: JSON syntax error at line 1, column ")
+        assert !text.contains("SECRET_CANARY")
+    }
+}
+
+test "Amp reports a truncated thread with its document location" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        std.sys.Fs.make_dir_all("/amp/threads")?
+        std.sys.write_text("/amp/threads/truncated.json", r#"{"id":"T-truncated","usageLedger":{"events":[{"id":"e1","timest"#)?
+        let sessions = load_amp_roots(["/amp"], Invocation { opt: Options { single_thread: true } })?
+        assert sessions.is_empty()
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  amp: skipped 1 input (invalid data)"
+        let debug = Diagnostics.lines(false, true)
+        assert debug.len() == 1
+        assert debug[0] == "amp: invalid data: /amp/threads/truncated.json: JSON document is truncated at line 1, column 63"
+    }
+}
+
+test "Amp notes unreadable and absent inputs without skips for absent files" {
+    provide { std.sys.MemFs, Diagnostics.Collect } {
+        std.sys.Fs.make_dir_all("/amp/unreadable.json")?
+        assert amp_read_file("/amp/unreadable.json") is .None
+        assert amp_read_file("/amp/missing.json") is .None
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  amp: skipped 1 input (unreadable)"
+        let debug = Diagnostics.lines(false, true)
+        let text = ""
+        for line in debug { text.push(line); text.push("\n") }
+        assert text.contains("/amp/unreadable.json: I/O error (")
+        assert text.contains("amp: /amp/missing.json: removed after discovery, read as absent")
+    }
+}

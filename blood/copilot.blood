@@ -1,0 +1,2378 @@
+namespace ccusage
+
+priv const COPILOT_AIU_USD: f64 = 100000000000.0
+
+@derive(Copy)
+priv struct CopilotSessionUsage {
+    input: u64 = 0
+    output: u64 = 0
+    cache_read: u64 = 0
+    cache_write: u64 = 0
+    reasoning: u64 = 0
+}
+
+priv struct CopilotSessionMetrics {
+    has_usage: bool = false
+    usage: CopilotSessionUsage = CopilotSessionUsage {}
+    has_requests: bool = false
+    requests: u64 = 0
+    total_nano_aiu: Option<f64> = .None
+}
+
+priv struct CopilotUsageRecordData {
+    model: Option<str> = .None
+    has_accounting: bool = false
+    source_session: Option<str> = .None
+    sequence: u64 = 0
+    api_call_id: Option<str> = .None
+    service_request_id: Option<str> = .None
+    has_copilot_usage: bool = false
+    copilot_total_nano_aiu: Option<f64> = .None
+    tokens: CopilotSessionUsage = CopilotSessionUsage {}
+}
+
+priv struct CopilotSessionData {
+    has_model_metrics: bool = false
+    metrics: Vec<CopilotModelMetric> = []
+    total_nano_aiu: Option<f64> = .None
+    has_usage: bool = false
+    usage: CopilotUsageRecordData = CopilotUsageRecordData {}
+    watermarks: Vec<(str, Option<u64>)> = []
+}
+
+priv struct CopilotModelMetric {
+    name: str
+    metrics: CopilotSessionMetrics
+}
+
+priv struct CopilotSessionEvent {
+    event_type: Option<str> = .None
+    id: Option<str> = .None
+    timestamp: Option<str> = .None
+    data: Option<CopilotSessionData> = .None
+}
+
+priv struct CopilotSessionState {
+    entries: Vec<CopilotEntry> = []
+    records: Vec<CopilotUsageRecordEntry> = []
+    snapshots: Vec<CopilotSnapshot> = []
+    covered_by_records: bool = false
+    unproven: bool = false
+}
+
+priv struct CopilotEntry {
+    when_ms: i64
+    session_id: str
+    model: str
+    logged_model: Option<str> = .None
+    input: u64 = 0
+    output: u64 = 0
+    cache_read: u64 = 0
+    cache_write: u64 = 0
+    reasoning: u64 = 0
+    extra: u64 = 0
+    requests: u64 = 0
+    nano_aiu: Option<u64> = .None
+    dedup_key: str = ""
+    response_id: Option<str> = .None
+    service_request_id: Option<str> = .None
+    order: u64 = 0
+}
+
+priv struct CopilotSnapshot {
+    when_ms: i64
+    session_id: str
+    is_shutdown: bool
+    total_nano_aiu: Option<u64> = .None
+    receipt_watermark: Option<u64> = .None
+    dedup_key: str = ""
+}
+
+priv struct CopilotUsageRecordEntry {
+    entry: CopilotEntry
+    source_session_id: Option<str> = .None
+    sequence: Option<u64> = .None
+}
+
+@derive(Copy, Eq)
+priv enum CopilotJsonProblem { Valid, Syntax, Eof }
+
+@derive(Copy)
+priv struct CopilotPendingEof {
+    number: u64
+    column: u64
+}
+
+priv fn copilot_skip_record(path: str, kind: SkipKind, line: u64, detail: str) needs { Diagnostics } {
+    Diagnostics.record(Skip { agent: .Copilot, path: path.clone(), kind, line, detail: detail.clone() })
+}
+
+priv fn copilot_skip_unit(path: str, kind: SkipKind, detail: str) needs { Diagnostics } {
+    Diagnostics.record(Skip { agent: .Copilot, path: path.clone(), kind, detail: detail.clone() })
+}
+
+priv fn copilot_io_kind_name(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "NotFound"
+        .Denied => "PermissionDenied"
+        .Exists => "AlreadyExists"
+        .NotDir => "NotADirectory"
+        .IsDir => "IsADirectory"
+        .Invalid => "InvalidInput"
+        .NotEmpty => "DirectoryNotEmpty"
+        .TimedOut => "TimedOut"
+        .BrokenPipe => "BrokenPipe"
+        .UnexpectedEof => "UnexpectedEof"
+        .WouldBlock => "WouldBlock"
+        .Other { .. } => "Other"
+    }
+}
+
+priv fn copilot_report_source_error(path: str, kind: std.sys.IoKind) needs { std.sys.Fs, Diagnostics } {
+    let state: u64 = try {
+        let meta = std.sys.Fs.stat(path)?
+        if meta.kind == .File && meta.len == 0 { 2 } else { 1 }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => 0
+        std.sys.IoError { .. } => 1
+    }
+    if state == 0 {
+        Diagnostics.note(.Copilot, path, "copilot: $path: removed after discovery, read as absent")
+        return
+    }
+    if state == 2 {
+        Diagnostics.note(.Copilot, path, "copilot: $path: empty, read as not yet written")
+        return
+    }
+    copilot_skip_unit(path, .Unreadable, "I/O error (${copilot_io_kind_name(kind)})")
+}
+
+priv fn copilot_json_problem(line: [u8]) -> CopilotJsonProblem {
+    try {
+        let _doc = std.json.Doc.parse_bytes(line)?
+        .Valid
+    } catch {
+        std.json.Bad { at, found, .. } => {
+            if at >= line.len() { return .Eof }
+            if at < line.len() && line[at] == 34 && !copilot_string_closes(line, at) { return .Eof }
+            match found {
+                .End => .Eof
+                .Missing => .Eof
+                _ => .Syntax
+            }
+        }
+    }
+}
+
+priv fn copilot_string_closes(line: [u8], quote_at: u64) -> bool {
+    let j = quote_at + 1
+    let escaped = false
+    while j < line.len() {
+        let b = line[j]
+        if escaped { escaped = false }
+        else if b == 92 { escaped = true }
+        else if b == 34 { return true }
+        j += 1
+    }
+    false
+}
+
+priv fn copilot_column_at(line: [u8], at: u64) -> u64 {
+    let limit = if at < line.len() { at } else { line.len() }
+    let col: u64 = 1
+    for i in 0..limit {
+        if line[i] == 10 { col = 1 } else { col += 1 }
+    }
+    col
+}
+
+priv fn copilot_duplicate_field_at(line: [u8], field: str) -> u64 {
+    let needle = "\"${field}\""
+    let first = std.bytes.find(line, 0, line.len(), needle)
+    if first == line.len() { return if line.len() > 0 { line.len() - 1 } else { 0 } }
+    let second = std.bytes.find(line, first + needle.len(), line.len(), needle)
+    if second == line.len() { return if line.len() > 0 { line.len() - 1 } else { 0 } }
+    second + needle.len() - 1
+}
+
+priv fn copilot_flush_eof(path: str, pending: CopilotPendingEof) needs { Diagnostics } {
+    copilot_skip_record(path, .InvalidData, pending.number, "JSON EOF error at column ${pending.column}")
+}
+
+priv fn copilot_report_json_fault(path: str, number: u64, line: [u8], at: u64, session_state: bool) -> Option<CopilotPendingEof> needs { Diagnostics } {
+    let problem = copilot_json_problem(line)
+    if problem == .Valid {
+        let confirmed = if session_state { copilot_session_usage_envelope(line) } else { copilot_otel_usage_envelope(line) }
+        let kind = if confirmed { SkipKind.InvalidData } else { SkipKind.UndecodedUsage }
+        let col = if at >= line.len() {
+            if line.len() > 0 { line.len() } else { 1 }
+        } else {
+            copilot_column_at(line, at)
+        }
+        copilot_skip_record(path, kind, number, "JSON data error at column $col")
+        return .None
+    }
+    if problem == .Eof {
+        let column = if line.len() > 0 { line.len() } else { 1 }
+        return .Some(CopilotPendingEof { number, column })
+    }
+    let col = if at >= line.len() {
+        if line.len() > 0 { line.len() } else { 1 }
+    } else {
+        copilot_column_at(line, at)
+    }
+    copilot_skip_record(path, .InvalidData, number, "JSON syntax error at column $col")
+    .None
+}
+
+priv fn copilot_pending_finish(path: str, pending: CopilotPendingEof, ending: StreamEnd) needs { Diagnostics } {
+    if ending == .ChangingTail {
+        changing_tail_note(.Copilot, path, pending.number)
+    } else if ending == .Unterminated {
+        copilot_skip_record(path, .InvalidData, pending.number, "last line is truncated at column ${pending.column}")
+    } else {
+        copilot_flush_eof(path, pending)
+    }
+}
+
+priv fn copilot_contains(line: [u8], needle: str) -> bool {
+    std.bytes.find(line, 0, line.len(), needle) != line.len()
+}
+
+priv fn copilot_parse_u64_digits(raw: [u8]) -> Option<u64> {
+    if raw.len() == 0 { return .None }
+    let n: u64 = 0
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b < 48 || b > 57 { return .None }
+        let d = (b - 48).to_u64()
+        if n > (std.u64.MAX - d) / 10 { return .None }
+        n = n * 10 + d
+    }
+    .Some(n)
+}
+
+priv fn copilot_read_number(mut p: Scan) -> Option<u64> fails { std.json.Bad } {
+    if p.peek_kind()? == .Number {
+        let raw = p.read_raw()?
+        return copilot_parse_u64_digits(raw)
+    }
+    if p.peek_kind()? == .Str {
+        let text = p.read_str()?
+        let parsed: Option<u64> = try std.num.parse_u64(text.trim())
+        return parsed
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn copilot_read_number_only(mut p: Scan) -> Option<u64> fails { std.json.Bad } {
+    if p.peek_kind()? == .Number {
+        let raw = p.read_raw()?
+        return copilot_parse_u64_digits(raw)
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn copilot_read_lenient_u64(mut p: Scan) -> u64 fails { std.json.Bad } {
+    let opt = copilot_read_number_only(mut p)?
+    if opt is .Some(v) { return v }
+    0
+}
+
+
+priv fn copilot_read_f64_only(mut p: Scan) -> Option<f64> fails { std.json.Bad } {
+    if p.peek_kind()? == .Number { return .Some(p.read_f64()?) }
+    p.skip_value()?
+    .None
+}
+
+priv fn copilot_read_string_value(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? != .Str {
+        p.skip_value()?
+        return .None
+    }
+    let s = p.read_str()?
+    let trimmed = s.trim()
+    if trimmed.is_empty() { return .None }
+    .Some(trimmed.clone())
+}
+
+priv fn copilot_read_exact_string(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? != .Str {
+        p.skip_value()?
+        return .None
+    }
+    .Some(p.read_str()?)
+}
+
+priv fn copilot_read_model_attr(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? != .Str {
+        p.skip_value()?
+        return .None
+    }
+    let s = p.read_str()?
+    if s.trim().is_empty() { return .None }
+    .Some(s)
+}
+
+priv fn copilot_valid_ts(ms: i64) -> bool {
+    ms > 0 && ms <= std.i64.MAX / 1000000
+}
+
+priv fn copilot_ts_from_text(text: str) -> Option<i64> {
+    let ms = timestamp(text)
+    if copilot_valid_ts(ms) { return .Some(ms) }
+    .None
+}
+
+priv fn copilot_ts_from_parts(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Array {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_array()?
+    let seconds: Option<u64> = .None
+    let nanos: Option<u64> = .None
+    let index: u64 = 0
+    while p.next_elem_kind()? is .Some(_) {
+        if index == 0 { seconds = copilot_read_number(mut p)? }
+        else if index == 1 { nanos = copilot_read_number(mut p)? }
+        else { p.skip_value()? }
+        index += 1
+    }
+    if seconds is .None || nanos is .None { return .None }
+    let sec = if seconds is .Some(v) { v } else { 0 }
+    let nano = if nanos is .Some(v) { v } else { 0 }
+    if sec > std.u64.MAX / 1000 { return .None }
+    let base = sec * 1000
+    let extra = nano / 1000000
+    if base > std.u64.MAX - extra { return .None }
+    let millis = base + extra
+    if millis > std.i64.MAX.to_u64() { return .None }
+    let ms = millis.to_i64()
+    if !copilot_valid_ts(ms) { return .None }
+    .Some(ms)
+}
+
+priv fn copilot_ts_from_scalar(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    let raw_opt = copilot_read_number(mut p)?
+    if raw_opt is .None { return .None }
+    let raw = if raw_opt is .Some(v) { v } else { 0 }
+    let millis: u64 = 0
+    if raw >= 100000000000000000 { millis = raw / 1000000 }
+    else if raw >= 100000000000000 { millis = raw / 1000 }
+    else {
+        if raw == 0 { return .None }
+        if raw < 10000000000 {
+            if raw > std.u64.MAX / 1000 { return .None }
+            millis = raw * 1000
+        } else { millis = raw }
+    }
+    if millis > std.i64.MAX.to_u64() { return .None }
+    let ms = millis.to_i64()
+    if !copilot_valid_ts(ms) { return .None }
+    .Some(ms)
+}
+
+priv fn copilot_ts_from_unix_nanos(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    let raw_opt = copilot_read_number(mut p)?
+    if raw_opt is .None { return .None }
+    let raw = if raw_opt is .Some(v) { v } else { 0 }
+    if raw == 0 { return .None }
+    let millis = raw / 1000000
+    if millis > std.i64.MAX.to_u64() { return .None }
+    let ms = millis.to_i64()
+    if !copilot_valid_ts(ms) { return .None }
+    .Some(ms)
+}
+
+priv fn copilot_normalize_model(raw: str) -> str {
+    let trimmed = raw.trim()
+    let internal = trimmed.strip_suffix("-1m-internal") ?? trimmed.clone()
+    if internal != trimmed { return internal }
+    let one = trimmed.strip_suffix("-1m") ?? trimmed.clone()
+    if one != trimmed { return one }
+    trimmed.clone()
+}
+
+priv fn copilot_model_names(logged: str) -> (str, Option<str>) {
+    let model = copilot_normalize_model(logged)
+    if logged != model { return (model, .Some(logged.clone())) }
+    (model, .None)
+}
+
+priv fn copilot_nano_aiu(value: Option<f64>) -> Option<u64> {
+    if value is .None { return .None }
+    let v = if value is .Some(x) { x } else { 0.0 }
+    if !std.f64.is_finite(v) || v < 0.0 { return .None }
+    let rounded = std.f64.round(v)
+    if rounded >= 18446744073709551616.0 { return .Some(std.u64.MAX) }
+    .Some(rounded.to_u64())
+}
+
+priv fn copilot_opt_str(value: Option<str>) -> str {
+    if value is .Some(v) { return v.clone() }
+    ""
+}
+
+priv fn copilot_inner_session_usage(raw: [u8]) -> Option<CopilotSessionUsage> fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let usage = CopilotSessionUsage {}
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "inputTokens") { usage.input = copilot_read_lenient_u64(mut p)? }
+        else if key_is(k, "outputTokens") { usage.output = copilot_read_lenient_u64(mut p)? }
+        else if key_is(k, "cacheReadTokens") { usage.cache_read = copilot_read_lenient_u64(mut p)? }
+        else if key_is(k, "cacheWriteTokens") { usage.cache_write = copilot_read_lenient_u64(mut p)? }
+        else if key_is(k, "reasoningTokens") { usage.reasoning = copilot_read_lenient_u64(mut p)? }
+        else { p.skip_value()? }
+    }
+    .Some(usage)
+}
+
+priv fn copilot_inner_accounting(raw: [u8]) -> Option<(Option<str>, u64)> fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let source: Option<str> = .None
+    let sequence: u64 = 0
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "sourceSessionId") { source = copilot_read_string_value(mut p)? }
+        else if key_is(k, "sequence") { sequence = copilot_read_lenient_u64(mut p)? }
+        else { p.skip_value()? }
+    }
+    .Some((source, sequence))
+}
+
+priv fn copilot_inner_credits(raw: [u8]) -> Option<f64> fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let total: Option<f64> = .None
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "totalNanoAiu") { total = copilot_read_f64_only(mut p)? }
+        else { p.skip_value()? }
+    }
+    total
+}
+
+priv fn copilot_inner_usage_record(raw: [u8]) -> Option<CopilotUsageRecordData> fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let rec = CopilotUsageRecordData {}
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "model") {
+            rec.model = copilot_read_string_value(mut p)?
+        } else if key_is(k, "accounting") {
+            let raw_value = p.read_raw()?
+            let parsed = copilot_inner_accounting(raw_value) ?? .None
+            if parsed is .Some(v) {
+                rec.has_accounting = true
+                let pair = v.clone()
+                rec.source_session = pair.0
+                rec.sequence = pair.1
+            }
+        } else if key_is(k, "apiCallId") {
+            rec.api_call_id = copilot_read_string_value(mut p)?
+        } else if key_is(k, "serviceRequestId") {
+            rec.service_request_id = copilot_read_string_value(mut p)?
+        } else if key_is(k, "copilotUsage") {
+            let raw_value = p.read_raw()?
+            let parsed = copilot_inner_credits(raw_value) ?? .None
+            if parsed is .Some(v) {
+                rec.has_copilot_usage = true
+                rec.copilot_total_nano_aiu = .Some(v)
+            }
+        } else if key_is(k, "inputTokens") { rec.tokens.input = copilot_read_lenient_u64(mut p)? }
+        else if key_is(k, "outputTokens") { rec.tokens.output = copilot_read_lenient_u64(mut p)? }
+        else if key_is(k, "cacheReadTokens") { rec.tokens.cache_read = copilot_read_lenient_u64(mut p)? }
+        else if key_is(k, "cacheWriteTokens") { rec.tokens.cache_write = copilot_read_lenient_u64(mut p)? }
+        else if key_is(k, "reasoningTokens") { rec.tokens.reasoning = copilot_read_lenient_u64(mut p)? }
+        else { p.skip_value()? }
+    }
+    .Some(rec)
+}
+
+priv fn copilot_inner_metrics(raw: [u8]) -> Option<CopilotSessionMetrics> fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let m = CopilotSessionMetrics {}
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "usage") {
+            let raw_value = p.read_raw()?
+            let parsed = copilot_inner_session_usage(raw_value) ?? .None
+            if parsed is .Some(v) {
+                m.has_usage = true
+                m.usage = v
+            }
+        } else if key_is(k, "requests") {
+            let raw_value = p.read_raw()?
+            let parsed = copilot_inner_requests(raw_value) ?? .None
+            if parsed is .Some(v) {
+                m.has_requests = true
+                m.requests = v
+            }
+        } else if key_is(k, "totalNanoAiu") {
+            m.total_nano_aiu = copilot_read_f64_only(mut p)?
+        } else { p.skip_value()? }
+    }
+    .Some(m)
+}
+
+priv fn copilot_inner_requests(raw: [u8]) -> Option<u64> fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let count: u64 = 0
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "count") { count = copilot_read_lenient_u64(mut p)? }
+        else { p.skip_value()? }
+    }
+    .Some(count)
+}
+
+priv fn copilot_inner_model_metrics(raw: [u8]) -> Option<Vec<CopilotModelMetric>> fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let out: Vec<CopilotModelMetric> = []
+    while p.next_field_key()? is .Some(k) {
+        let name = unquote(k)?
+        let raw_value = p.read_raw()?
+        let parsed = copilot_inner_metrics(raw_value) ?? .None
+        if parsed is .None { return .None }
+        let metrics = if parsed is .Some(v) { v } else { CopilotSessionMetrics {} }
+        let replaced = false
+        for i in 0..out.len() {
+            if out[i].name == name {
+                out[i].metrics = metrics.clone()
+                replaced = true
+                break
+            }
+        }
+        if !replaced { out.push(CopilotModelMetric { name: name.clone(), metrics }) }
+    }
+    out.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    .Some(out)
+}
+
+priv fn copilot_inner_watermarks(raw: [u8]) -> Option<Vec<(str, Option<u64>)>> fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let out: Vec<(str, Option<u64>)> = []
+    while p.next_field_key()? is .Some(k) {
+        let key = unquote(k)?
+        let raw_value = p.read_raw()?
+        let vp = Scan.new(raw_value)
+        let val = copilot_read_number_only(mut vp) ?? .None
+        let found = false
+        for i in 0..out.len() {
+            if out[i].0 == key {
+                out[i].1 = val
+                found = true
+                break
+            }
+        }
+        if !found { out.push((key.clone(), val)) }
+    }
+    .Some(out)
+}
+
+priv fn copilot_inner_data(raw: [u8]) -> Option<CopilotSessionData> fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let data = CopilotSessionData {}
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "modelMetrics") {
+            let raw_value = p.read_raw()?
+            let parsed = copilot_inner_model_metrics(raw_value) ?? .None
+            if parsed is .Some(v) {
+                data.has_model_metrics = true
+                data.metrics = v.clone()
+            }
+        } else if key_is(k, "totalNanoAiu") {
+            data.total_nano_aiu = copilot_read_f64_only(mut p)?
+        } else if key_is(k, "usage") {
+            let raw_value = p.read_raw()?
+            let parsed = copilot_inner_usage_record(raw_value) ?? .None
+            if parsed is .Some(v) {
+                data.has_usage = true
+                data.usage = v.clone()
+            }
+        } else if key_is(k, "usageAccountingWatermarks") {
+            let raw_value = p.read_raw()?
+            let parsed = copilot_inner_watermarks(raw_value) ?? .None
+            if parsed is .Some(v) { data.watermarks = v.clone() }
+        } else { p.skip_value()? }
+    }
+    .Some(data)
+}
+
+priv fn copilot_data_carries_usage(kind: str, data: CopilotSessionData) -> bool {
+    if kind == "session.usage_record" { return data.has_usage }
+    if kind == "session.shutdown" || kind == "session.usage_checkpoint" {
+        if data.total_nano_aiu is .Some(_) { return true }
+        if data.has_model_metrics {
+            for mm in data.metrics {
+                if mm.metrics.has_usage || mm.metrics.has_requests { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn copilot_session_usage_envelope_inner(line: [u8]) -> bool fails { std.json.Bad } {
+    let p = Scan.new(line)
+    if p.peek_kind()? != .Object { return false }
+    p.enter_object()?
+    let kind: Option<str> = .None
+    let data: Option<CopilotSessionData> = .None
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "type") {
+            kind = copilot_read_string_value(mut p)?
+        } else if key_is(k, "data") {
+            let raw_value = p.read_raw()?
+            let parsed = copilot_inner_data(raw_value) ?? .None
+            data = parsed
+        } else { p.skip_value()? }
+    }
+    if kind is .None || data is .None { return false }
+    let kind_text = copilot_opt_str(kind)
+    let data_value = if data is .Some(v) { v } else { CopilotSessionData {} }
+    copilot_data_carries_usage(kind_text, data_value)
+}
+
+priv fn copilot_session_usage_envelope(line: [u8]) -> bool {
+    try { copilot_session_usage_envelope_inner(line)? } catch { std.json.Bad { .. } => false }
+}
+
+priv fn copilot_otel_attr_has_usage(raw: [u8]) -> bool fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object { return false }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "gen_ai.usage.input_tokens") || key_is(k, "gen_ai.usage.output_tokens") ||
+            key_is(k, "gen_ai.usage.cache_read.input_tokens") || key_is(k, "gen_ai.usage.cache_write.input_tokens") ||
+            key_is(k, "gen_ai.usage.cache_creation.input_tokens") || key_is(k, "gen_ai.usage.reasoning.output_tokens") ||
+            key_is(k, "gen_ai.usage.reasoning_tokens") || key_is(k, "gen_ai.usage.total_tokens") ||
+            key_is(k, "gen_ai.usage.total.token_count") { return true }
+        p.skip_value()?
+    }
+    false
+}
+
+priv fn copilot_otel_usage_envelope_inner(line: [u8]) -> bool fails { std.json.Bad } {
+    let p = Scan.new(line)
+    if p.peek_kind()? != .Object { return false }
+    p.enter_object()?
+    let confirmed = false
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "attributes") {
+            let raw_value = p.read_raw()?
+            let parsed = copilot_otel_attr_has_usage(raw_value) ?? false
+            confirmed = parsed
+        } else { p.skip_value()? }
+    }
+    confirmed
+}
+
+priv fn copilot_otel_usage_envelope(line: [u8]) -> bool {
+    try { copilot_otel_usage_envelope_inner(line)? } catch { std.json.Bad { .. } => false }
+}
+
+priv fn copilot_parse_session_event(line: [u8]) -> Option<CopilotSessionEvent> fails { std.json.Bad } {
+    let p = Scan.new(line)
+    if p.peek_kind()? != .Object {
+        fail std.json.Bad { at: if line.len() > 0 { line.len() - 1 } else { 0 }, field: .None, expected: "object", found: .Other }
+    }
+    p.enter_object()?
+    let ev = CopilotSessionEvent {}
+    let seen_type = false
+    let seen_id = false
+    let seen_ts = false
+    let seen_data = false
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "type") {
+            if seen_type { fail std.json.Bad { at: copilot_duplicate_field_at(line, "type"), field: .None, expected: "unique field", found: .Other } }
+            seen_type = true
+            ev.event_type = copilot_read_string_value(mut p)?
+        } else if key_is(k, "id") {
+            if seen_id { fail std.json.Bad { at: copilot_duplicate_field_at(line, "id"), field: .None, expected: "unique field", found: .Other } }
+            seen_id = true
+            ev.id = copilot_read_string_value(mut p)?
+        } else if key_is(k, "timestamp") {
+            if seen_ts { fail std.json.Bad { at: copilot_duplicate_field_at(line, "timestamp"), field: .None, expected: "unique field", found: .Other } }
+            seen_ts = true
+            ev.timestamp = copilot_read_string_value(mut p)?
+        } else if key_is(k, "data") {
+            if seen_data { fail std.json.Bad { at: copilot_duplicate_field_at(line, "data"), field: .None, expected: "unique field", found: .Other } }
+            seen_data = true
+            let raw_value = p.read_raw()?
+            let parsed = copilot_inner_data(raw_value) ?? .None
+            if parsed is .Some(v) { ev.data = .Some(v.clone()) }
+        } else { p.skip_value()? }
+    }
+    if !Scan.at_end(p) { fail std.json.Bad { at: if line.len() > 0 { line.len() - 1 } else { 0 }, field: .None, expected: "end of input", found: .Other } }
+    .Some(ev)
+}
+
+priv fn copilot_usage_empty(u: CopilotSessionUsage) -> bool {
+    u.input == 0 && u.output == 0 && u.cache_read == 0 && u.cache_write == 0 && u.reasoning == 0
+}
+
+priv fn copilot_uncached_input(u: CopilotSessionUsage) -> u64 {
+    u.input.saturating_sub(u.cache_read.saturating_add(u.cache_write))
+}
+
+priv fn copilot_event_carries_usage(ev: CopilotSessionEvent) -> bool {
+    if ev.event_type is .None { return false }
+    let kind = copilot_opt_str(ev.event_type.clone())
+    if ev.data is .None { return false }
+    let data = if ev.data is .Some(d) { d.clone() } else { CopilotSessionData {} }
+    copilot_data_carries_usage(kind, data)
+}
+
+priv fn copilot_covers_usage_records(data: CopilotSessionData) -> bool {
+    for w in data.watermarks {
+        if w.1 is .Some(v) && v > 0 { return true }
+    }
+    false
+}
+
+priv fn copilot_receipt_watermark(data: CopilotSessionData, session_id: str) -> Option<u64> {
+    let local: Option<u64> = .None
+    for w in data.watermarks {
+        if w.0 == session_id { local = w.1 }
+    }
+    if local is .None { return .None }
+    let value = if local is .Some(v) { v } else { 0 }
+    if value == 0 { return .None }
+    for w in data.watermarks {
+        if w.0 != session_id {
+            if w.1 is .Some(v) {
+                if v != 0 { return .None }
+            } else { return .None }
+        }
+    }
+    .Some(value)
+}
+
+priv fn copilot_snapshot_key(session_id: str, event_id: Option<str>, is_shutdown: bool, when_ms: i64, total: Option<u64>) -> str {
+    if event_id is .Some(id) { return "credits:${session_id}:${id}" }
+    let flag = if is_shutdown { "true" } else { "false" }
+    let total_text = if total is .Some(n) { "Some($n)" } else { "None" }
+    "credits:${session_id}:${flag}:${when_ms}:${total_text}"
+}
+
+priv fn copilot_shutdown_dedup_key(session_id: str, event_id: Option<str>, ts_text: str, model: str, usage: CopilotSessionUsage, requests: u64) -> str {
+    if event_id is .Some(id) { return "shutdown:${session_id}:${id}:${model}" }
+    "shutdown:${session_id}:${ts_text}:${model}:${usage.input}:${usage.output}:${usage.cache_read}:${usage.cache_write}:${usage.reasoning}:${requests}"
+}
+
+priv fn copilot_usage_record_dedup(session_id: str, source: Option<str>, sequence: Option<u64>, event_id: Option<str>, line_index: u64) -> str {
+    if source is .Some(src) && sequence is .Some(seq) { return "usage-record:${src}:${seq}" }
+    if event_id is .Some(id) { return "usage-record:${session_id}:event:${id}" }
+    "usage-record:${session_id}:line:${line_index}"
+}
+
+priv fn copilot_handle_session_event(mut st: CopilotSessionState, ev: CopilotSessionEvent, session_id: str, path: str, number: u64) needs { Diagnostics } {
+    if ev.event_type is .None { return }
+    let kind = copilot_opt_str(ev.event_type.clone())
+    let is_record = kind == "session.usage_record"
+    let is_shutdown = kind == "session.shutdown"
+    let is_checkpoint = kind == "session.usage_checkpoint"
+    if !is_record && !is_shutdown && !is_checkpoint { return }
+    let ts_opt: Option<i64> = if ev.timestamp is .Some(t) { copilot_ts_from_text(t) } else { .None }
+    if is_record {
+        let data = if ev.data is .Some(d) { d.clone() } else { CopilotSessionData {} }
+        if ts_opt is .None {
+            if data.has_usage { copilot_skip_record(path, .InvalidTimestamp, number, "Copilot usage has no valid timestamp") }
+            return
+        }
+        let ts = if ts_opt is .Some(v) { v } else { 0 }
+        if ev.data is .None { return }
+        if !data.has_usage { return }
+        let record = data.usage
+        if record.model is .None { return }
+        let raw_model = copilot_opt_str(record.model.clone())
+        let (model, logged_model) = copilot_model_names(raw_model)
+        if model.is_empty() { return }
+        let source: Option<str> = .None
+        let sequence: Option<u64> = .None
+        if record.source_session is .Some(src) && record.sequence > 0 {
+            source = .Some(src.clone())
+            sequence = .Some(record.sequence)
+        }
+        let nano = copilot_nano_aiu(record.copilot_total_nano_aiu)
+        let dedup = copilot_usage_record_dedup(session_id, source, sequence, ev.id, st.records.len())
+        let tokens = record.tokens
+        let entry = CopilotEntry {
+            when_ms: ts,
+            session_id: session_id.clone(),
+            model,
+            logged_model,
+            input: copilot_uncached_input(tokens),
+            output: tokens.output,
+            cache_read: tokens.cache_read,
+            cache_write: tokens.cache_write,
+            reasoning: tokens.reasoning,
+            extra: 0,
+            requests: 1,
+            nano_aiu: nano,
+            dedup_key: dedup,
+            response_id: record.api_call_id.clone(),
+            service_request_id: record.service_request_id.clone()
+        }
+        st.covered_by_records = true
+        if source is .None || copilot_opt_str(source.clone()) != session_id { st.unproven = true }
+        st.records.push(CopilotUsageRecordEntry { entry, source_session_id: source, sequence })
+        return
+    }
+    let data = if ev.data is .Some(d) { d.clone() } else { CopilotSessionData {} }
+    let carries = copilot_data_carries_usage(kind.clone(), data.clone())
+    let watermark = copilot_receipt_watermark(data.clone(), session_id)
+    if copilot_covers_usage_records(data.clone()) { st.covered_by_records = true }
+    if st.covered_by_records && (watermark is .None || ts_opt is .None) {
+        st.unproven = true
+        return
+    }
+    if ts_opt is .None {
+        if carries { copilot_skip_record(path, .InvalidTimestamp, number, "Copilot usage has no valid timestamp") }
+        return
+    }
+    let ts = if ts_opt is .Some(v) { v } else { 0 }
+    let session_nano = copilot_nano_aiu(data.total_nano_aiu)
+    if !is_shutdown || watermark is .Some(_) {
+        if is_shutdown || session_nano is .Some(_) {
+            let key = copilot_snapshot_key(session_id, ev.id.clone(), is_shutdown, ts, session_nano)
+            st.snapshots.push(CopilotSnapshot {
+                when_ms: ts,
+                session_id: session_id.clone(),
+                is_shutdown,
+                total_nano_aiu: session_nano,
+                receipt_watermark: watermark,
+                dedup_key: key
+            })
+        }
+        return
+    }
+    let models_report = true
+    let event_id = ev.id.clone()
+    for mm in data.metrics {
+        let (model, logged_model) = copilot_model_names(mm.name.clone())
+        let request_count = mm.metrics.requests
+        if !mm.metrics.has_usage { continue }
+        let usage = mm.metrics.usage
+        if model.is_empty() || copilot_usage_empty(usage) && request_count == 0 { continue }
+        let model_nano = copilot_nano_aiu(mm.metrics.total_nano_aiu)
+        if model_nano is .None { models_report = false }
+        let ts_text = iso(ts)
+        let dedup = copilot_shutdown_dedup_key(session_id, event_id, ts_text, model.clone(), usage, request_count)
+        st.entries.push(CopilotEntry {
+            when_ms: ts,
+            session_id: session_id.clone(),
+            model,
+            logged_model,
+            input: copilot_uncached_input(usage),
+            output: usage.output,
+            cache_read: usage.cache_read,
+            cache_write: usage.cache_write,
+            reasoning: usage.reasoning,
+            extra: 0,
+            requests: request_count,
+            nano_aiu: model_nano,
+            dedup_key: dedup,
+            response_id: .None,
+            service_request_id: .None
+        })
+    }
+    let total_filtered: Option<u64> = if models_report { session_nano } else { .None }
+    let key = copilot_snapshot_key(session_id, ev.id.clone(), true, ts, total_filtered)
+    st.snapshots.push(CopilotSnapshot {
+        when_ms: ts,
+        session_id: session_id.clone(),
+        is_shutdown: true,
+        total_nano_aiu: total_filtered,
+        receipt_watermark: .None,
+        dedup_key: key
+    })
+}
+
+priv fn copilot_session_id_from_path(path: str) -> Option<str> {
+    let parent = local_parent(path) ?? ""
+    if parent.is_empty() { return .None }
+    let name = local_file_name(parent) ?? ""
+    let trimmed = name.trim()
+    if trimmed.is_empty() { return .None }
+    .Some(trimmed.clone())
+}
+
+priv fn copilot_parse_session_file(path: str) -> CopilotSessionState needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let state = CopilotSessionState {}
+    let session_opt = copilot_session_id_from_path(path)
+    if session_opt is .None { return state }
+    let session_id = if session_opt is .Some(v) { v } else { "" }
+    let number: u64 = 0
+    let pending: Option<CopilotPendingEof> = .None
+    let ending = read_line_stream(path) { line =>
+        number += 1
+        if pending is .Some(p) { copilot_flush_eof(path, p); pending = .None }
+        if !copilot_contains(line, "session.shutdown") && !copilot_contains(line, "session.usage_checkpoint") && !copilot_contains(line, "session.usage_record") { return }
+        let parsed = try { copilot_parse_session_event(line)? } catch {
+            std.json.Bad { at, .. } => {
+                pending = copilot_report_json_fault(path, number, line, at, true)
+                .None
+            }
+        }
+        let .Some(ev) = parsed else { return }
+        copilot_handle_session_event(mut state, ev, session_id, path, number)
+    }?
+    if pending is .Some(p) { copilot_pending_finish(path, p, ending) }
+    if state.covered_by_records {
+        let any_watermark = false
+        for s in state.snapshots {
+            if s.receipt_watermark is .Some(_) { any_watermark = true }
+        }
+        if state.unproven || !any_watermark { state.snapshots.clear() }
+    }
+    state
+}
+
+priv struct CopilotOtelRecord {
+    line: u64 = 0
+    type_text: Option<str> = .None
+    name: Option<str> = .None
+    span_id: Option<str> = .None
+    trace_id: Option<str> = .None
+    ctx_span: Option<str> = .None
+    ctx_trace: Option<str> = .None
+    start_present: bool = false
+    end_present: bool = false
+    duration_present: bool = false
+    kind_present: bool = false
+    has_attributes: bool = false
+    when_ms: Option<i64> = .None
+    inference_body: bool = false
+    agent_turn_body: bool = false
+    model_response: Option<str> = .None
+    model_request: Option<str> = .None
+    model: Option<str> = .None
+    operation_name: Option<str> = .None
+    event_name: Option<str> = .None
+    response_id: Option<str> = .None
+    service_request_id: Option<str> = .None
+    session: Option<str> = .None
+    session_prio: u8 = 0
+    session_order: u8 = 0
+    input_tokens: u64 = 0
+    output_tokens: u64 = 0
+    cache_read: u64 = 0
+    cache_write: u64 = 0
+    cache_creation: u64 = 0
+    reasoning_output: u64 = 0
+    reasoning_tokens: u64 = 0
+    total_tokens: u64 = 0
+    total_token_count: u64 = 0
+    turn_index: Option<u64> = .None
+    alt_turn_index: Option<u64> = .None
+    turn: Option<u64> = .None
+}
+
+priv struct CopilotOtelContext {
+    model: Option<str> = .None
+    session: Option<str> = .None
+    priority: u8 = 0
+}
+
+priv struct CopilotOtelFile {
+    path: str = ""
+    contexts: Map<str, CopilotOtelContext>
+    records: Vec<CopilotOtelRecord>
+}
+
+priv fn copilot_attr_number(mut p: Scan) -> u64 fails { std.json.Bad } {
+    let opt = copilot_read_number(mut p)?
+    if opt is .Some(v) { return v }
+    0
+}
+
+priv fn copilot_consider_session(mut rec: CopilotOtelRecord, value: Option<str>, prio: u8, order: u8) {
+    if value is .None { return }
+    if prio > rec.session_prio || (prio == rec.session_prio && order >= rec.session_order) {
+        rec.session = value.clone()
+        rec.session_prio = prio
+        rec.session_order = order
+    }
+}
+
+priv fn copilot_otel_attributes(mut p: Scan, mut rec: CopilotOtelRecord) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "gen_ai.usage.input_tokens") { rec.input_tokens = copilot_attr_number(mut p)? }
+        else if key_is(k, "gen_ai.usage.output_tokens") { rec.output_tokens = copilot_attr_number(mut p)? }
+        else if key_is(k, "gen_ai.usage.cache_read.input_tokens") { rec.cache_read = copilot_attr_number(mut p)? }
+        else if key_is(k, "gen_ai.usage.cache_write.input_tokens") { rec.cache_write = copilot_attr_number(mut p)? }
+        else if key_is(k, "gen_ai.usage.cache_creation.input_tokens") { rec.cache_creation = copilot_attr_number(mut p)? }
+        else if key_is(k, "gen_ai.usage.reasoning.output_tokens") { rec.reasoning_output = copilot_attr_number(mut p)? }
+        else if key_is(k, "gen_ai.usage.reasoning_tokens") { rec.reasoning_tokens = copilot_attr_number(mut p)? }
+        else if key_is(k, "gen_ai.usage.total_tokens") { rec.total_tokens = copilot_attr_number(mut p)? }
+        else if key_is(k, "gen_ai.usage.total.token_count") { rec.total_token_count = copilot_attr_number(mut p)? }
+        else if key_is(k, "gen_ai.response.model") { rec.model_response = copilot_read_model_attr(mut p)? }
+        else if key_is(k, "gen_ai.request.model") { rec.model_request = copilot_read_model_attr(mut p)? }
+        else if key_is(k, "gen_ai.response.id") {
+            let value = copilot_read_string_value(mut p)?
+            rec.response_id = value.clone()
+            copilot_consider_session(mut rec, value, 1, 5)
+        } else if key_is(k, "github.copilot.service_request_id") {
+            rec.service_request_id = copilot_read_string_value(mut p)?
+        } else if key_is(k, "gen_ai.operation.name") {
+            rec.operation_name = copilot_read_string_value(mut p)?
+        } else if key_is(k, "event.name") {
+            rec.event_name = copilot_read_string_value(mut p)?
+        } else if key_is(k, "turn.index") {
+            rec.turn_index = copilot_read_number(mut p)?
+        } else if key_is(k, "copilot_chat.turn.index") {
+            rec.alt_turn_index = copilot_read_number(mut p)?
+        } else if key_is(k, "gen_ai.conversation.id") {
+            let value = copilot_read_string_value(mut p)?
+            copilot_consider_session(mut rec, value, 3, 0)
+        } else if key_is(k, "copilot_chat.session_id") {
+            let value = copilot_read_string_value(mut p)?
+            copilot_consider_session(mut rec, value, 3, 1)
+        } else if key_is(k, "copilot_chat.chat_session_id") {
+            let value = copilot_read_string_value(mut p)?
+            copilot_consider_session(mut rec, value, 3, 2)
+        } else if key_is(k, "session.id") {
+            let value = copilot_read_string_value(mut p)?
+            copilot_consider_session(mut rec, value, 3, 3)
+        } else if key_is(k, "github.copilot.interaction_id") {
+            let value = copilot_read_string_value(mut p)?
+            copilot_consider_session(mut rec, value, 2, 4)
+        } else { p.skip_value()? }
+    }
+}
+
+priv fn copilot_inner_span_context(raw: [u8]) -> Option<(Option<str>, Option<str>)> fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_object()?
+    let trace: Option<str> = .None
+    let span: Option<str> = .None
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "traceId") { trace = copilot_read_string_value(mut p)? }
+        else if key_is(k, "spanId") { span = copilot_read_string_value(mut p)? }
+        else { p.skip_value()? }
+    }
+    .Some((trace, span))
+}
+
+priv fn copilot_otel_field(k: [u8]) -> Option<str> {
+    if key_is(k, "type") { return .Some("type") }
+    if key_is(k, "name") { return .Some("name") }
+    if key_is(k, "spanId") { return .Some("spanId") }
+    if key_is(k, "traceId") { return .Some("traceId") }
+    if key_is(k, "spanContext") { return .Some("spanContext") }
+    if key_is(k, "startTime") { return .Some("startTime") }
+    if key_is(k, "endTime") { return .Some("endTime") }
+    if key_is(k, "duration") { return .Some("duration") }
+    if key_is(k, "kind") { return .Some("kind") }
+    if key_is(k, "hrTime") { return .Some("hrTime") }
+    if key_is(k, "_hrTime") { return .Some("_hrTime") }
+    if key_is(k, "time") { return .Some("time") }
+    if key_is(k, "timestamp") { return .Some("timestamp") }
+    if key_is(k, "observedTimestamp") { return .Some("observedTimestamp") }
+    if key_is(k, "timeUnixNano") { return .Some("timeUnixNano") }
+    if key_is(k, "body") { return .Some("body") }
+    if key_is(k, "_body") { return .Some("_body") }
+    if key_is(k, "attributes") { return .Some("attributes") }
+    .None
+}
+
+priv fn copilot_inner_otel_record(line: [u8]) -> Option<CopilotOtelRecord> fails { std.json.Bad } {
+    let p = Scan.new(line)
+    if p.peek_kind()? != .Object {
+        fail std.json.Bad { at: if line.len() > 0 { line.len() - 1 } else { 0 }, field: .None, expected: "object", found: .Other }
+    }
+    p.enter_object()?
+    let rec = CopilotOtelRecord {}
+    let end_ts: Option<i64> = .None
+    let start_ts: Option<i64> = .None
+    let hr_ts: Option<i64> = .None
+    let uhr_ts: Option<i64> = .None
+    let time_ts: Option<i64> = .None
+    let scalar_ts: Option<i64> = .None
+    let observed_ts: Option<i64> = .None
+    let unix_ts: Option<i64> = .None
+    let body_main: Option<str> = .None
+    let body_under: Option<str> = .None
+    let seen: Set<str> = Set.new()
+    while p.next_field_key()? is .Some(k) {
+        if copilot_otel_field(k) is .Some(field_name) {
+            if !seen.insert(field_name.clone()) {
+                fail std.json.Bad { at: copilot_duplicate_field_at(line, field_name), field: .None, expected: "unique field", found: .Other }
+            }
+        }
+        if key_is(k, "type") { rec.type_text = copilot_read_exact_string(mut p)? }
+        else if key_is(k, "name") { rec.name = copilot_read_string_value(mut p)? }
+        else if key_is(k, "spanId") { rec.span_id = copilot_read_string_value(mut p)? }
+        else if key_is(k, "traceId") { rec.trace_id = copilot_read_string_value(mut p)? }
+        else if key_is(k, "spanContext") {
+            let raw = p.read_raw()?
+            let parsed = copilot_inner_span_context(raw) ?? .None
+            if parsed is .Some(v) {
+                let pair = v.clone()
+                rec.ctx_trace = pair.0
+                rec.ctx_span = pair.1
+            }
+        } else if key_is(k, "startTime") {
+            rec.start_present = true
+            start_ts = copilot_ts_from_parts(mut p)?
+        } else if key_is(k, "endTime") {
+            rec.end_present = true
+            end_ts = copilot_ts_from_parts(mut p)?
+        } else if key_is(k, "duration") {
+            rec.duration_present = true
+            p.skip_value()?
+        } else if key_is(k, "kind") {
+            rec.kind_present = true
+            p.skip_value()?
+        } else if key_is(k, "hrTime") { hr_ts = copilot_ts_from_parts(mut p)? }
+        else if key_is(k, "_hrTime") { uhr_ts = copilot_ts_from_parts(mut p)? }
+        else if key_is(k, "time") { time_ts = copilot_ts_from_parts(mut p)? }
+        else if key_is(k, "timestamp") { scalar_ts = copilot_ts_from_scalar(mut p)? }
+        else if key_is(k, "observedTimestamp") { observed_ts = copilot_ts_from_scalar(mut p)? }
+        else if key_is(k, "timeUnixNano") { unix_ts = copilot_ts_from_unix_nanos(mut p)? }
+        else if key_is(k, "body") { body_main = copilot_read_string_value(mut p)? }
+        else if key_is(k, "_body") { body_under = copilot_read_string_value(mut p)? }
+        else if key_is(k, "attributes") {
+            if p.peek_kind()? == .Null {
+                p.skip_value()?
+            } else if p.peek_kind()? == .Object {
+                rec.has_attributes = true
+                copilot_otel_attributes(mut p, mut rec)?
+            } else {
+                fail std.json.Bad { at: if line.len() >= 2 { line.len() - 2 } else { 0 }, field: .None, expected: "object", found: .Other }
+            }
+        } else { p.skip_value()? }
+    }
+    if !Scan.at_end(p) { fail std.json.Bad { at: if line.len() > 0 { line.len() - 1 } else { 0 }, field: .None, expected: "end of input", found: .Other } }
+    if end_ts is .Some(_) { rec.when_ms = end_ts }
+    else if start_ts is .Some(_) { rec.when_ms = start_ts }
+    else if hr_ts is .Some(_) { rec.when_ms = hr_ts }
+    else if uhr_ts is .Some(_) { rec.when_ms = uhr_ts }
+    else if time_ts is .Some(_) { rec.when_ms = time_ts }
+    else if scalar_ts is .Some(_) { rec.when_ms = scalar_ts }
+    else if observed_ts is .Some(_) { rec.when_ms = observed_ts }
+    else if unix_ts is .Some(_) { rec.when_ms = unix_ts }
+    let body_text = if body_main is .Some(_) { copilot_opt_str(body_main) } else { copilot_opt_str(body_under) }
+    if body_text.starts_with("GenAI inference:") { rec.inference_body = true }
+    if body_text.starts_with("copilot_chat.agent.turn") { rec.agent_turn_body = true }
+    if rec.model_response is .Some(_) { rec.model = rec.model_response.clone() }
+    else { rec.model = rec.model_request.clone() }
+    if rec.turn_index is .Some(_) { rec.turn = rec.turn_index } else { rec.turn = rec.alt_turn_index }
+    .Some(rec)
+}
+
+priv fn copilot_effective_trace(rec: CopilotOtelRecord) -> Option<str> {
+    if rec.trace_id is .Some(_) { return rec.trace_id.clone() }
+    rec.ctx_trace.clone()
+}
+
+priv fn copilot_effective_span(rec: CopilotOtelRecord) -> Option<str> {
+    if rec.span_id is .Some(_) { return rec.span_id.clone() }
+    rec.ctx_span.clone()
+}
+
+priv fn copilot_context_add(mut contexts: Map<str, CopilotOtelContext>, trace_id: str, model: Option<str>, session: Option<str>, priority: u8) {
+    let existing = contexts.get_cloned_str(trace_id)
+    let ctx = CopilotOtelContext {}
+    if existing is .Some(v) { ctx = v.clone() }
+    if model is .Some(m) {
+        if ctx.model is .None { ctx.model = .Some(m.clone()) }
+    }
+    if session is .Some(s) {
+        if priority > ctx.priority {
+            ctx.session = .Some(s.clone())
+            ctx.priority = priority
+        }
+    }
+    contexts.insert(trace_id.clone(), ctx)
+}
+
+priv fn copilot_parse_otel_file(path: str) -> CopilotOtelFile needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let file = CopilotOtelFile { path: path.clone(), contexts: Map.new(), records: [] }
+    let number: u64 = 0
+    let pending: Option<CopilotPendingEof> = .None
+    let ending = read_line_stream(path) { line =>
+        number += 1
+        if pending is .Some(p) { copilot_flush_eof(path, p); pending = .None }
+        if !copilot_contains(line, "\"attributes\"") { return }
+        let parsed = try { copilot_inner_otel_record(line)? } catch {
+            std.json.Bad { at, .. } => {
+                pending = copilot_report_json_fault(path, number, line, at, false)
+                .None
+            }
+        }
+        let .Some(rec) = parsed else { return }
+        rec.line = number
+        if rec.has_attributes {
+            let trace_opt = copilot_effective_trace(rec)
+            if trace_opt is .Some(trace_id) {
+                copilot_context_add(mut file.contexts, trace_id, rec.model.clone(), rec.session.clone(), rec.session_prio)
+            }
+        }
+        file.records.push(rec)
+    }?
+    if pending is .Some(p) { copilot_pending_finish(path, p, ending) }
+    file
+}
+
+priv struct CopilotCandidate {
+    source: u8
+    trace_id: Option<str> = .None
+    response_id: Option<str> = .None
+    service_request_id: Option<str> = .None
+    model: str = ""
+    logged_model: Option<str> = .None
+    session_id: str = ""
+    when_ms: i64 = 0
+    input: u64 = 0
+    output: u64 = 0
+    cache_write: u64 = 0
+    cache_read: u64 = 0
+    reasoning_output: u64 = 0
+    extra: u64 = 0
+    fallback: u64 = 0
+    dedup_key: str = ""
+    call_key: Option<str> = .None
+    turn: Option<u64> = .None
+    index: u64 = 0
+}
+
+priv struct CopilotEvidence {
+    response_id: Option<str> = .None
+    service_request_id: Option<str> = .None
+    fallback: u64 = 0
+}
+
+@derive(Copy)
+priv struct CopilotChatCopy {
+    index: u64
+    fallback: u64
+}
+
+priv struct CopilotChatGroup {
+    response_id: str
+    model: str
+    input: u64
+    output: u64
+    cache_write: u64
+    cache_read: u64
+    reasoning: u64
+    extra: u64
+    copies: Vec<CopilotChatCopy> = []
+}
+
+priv fn copilot_checked_total(input: u64, output: u64, cache_write: u64, cache_read: u64, extra: u64) -> Option<u64> {
+    let total = input
+    if total > std.u64.MAX - output { return .None }
+    total += output
+    if total > std.u64.MAX - cache_write { return .None }
+    total += cache_write
+    if total > std.u64.MAX - cache_read { return .None }
+    total += cache_read
+    if total > std.u64.MAX - extra { return .None }
+    total += extra
+    .Some(total)
+}
+
+priv fn copilot_pair_tag(tag: str, left: str, right: str) -> str {
+    "${tag}:${left.len()}:${left}:${right.len()}:${right}"
+}
+
+priv fn copilot_call_key_for(source: u8, trace: Option<str>, span: Option<str>, turn: Option<u64>) -> Option<str> {
+    if source == 1 {
+        if trace is .Some(t) && span is .Some(s) {
+            return .Some(copilot_pair_tag("L", t.clone(), s.clone()))
+        }
+        return .None
+    }
+    if source == 2 {
+        if trace is .Some(t) && turn is .Some(n) {
+            return .Some(copilot_pair_tag("A", t.clone(), "${n}"))
+        }
+        return .None
+    }
+    if trace is .Some(t) && span is .Some(s) {
+        return .Some(copilot_pair_tag("S", t.clone(), s.clone()))
+    }
+    .None
+}
+
+priv fn copilot_fallback_key(source: u8, trace_id: Option<str>, session_id: str, when_ms: i64, turn: Option<u64>, index: u64) -> str {
+    if source == 1 { return "log:${session_id}:${when_ms}:${index}" }
+    if source == 2 {
+        let turn_index = if turn is .Some(n) { "${n}" } else { "idx-${index}" }
+        if trace_id is .Some(t) { return "agent-turn:${t}:${turn_index}" }
+        return "agent-turn:${session_id}:${turn_index}:${index}"
+    }
+    "span:${session_id}:${when_ms}:${index}"
+}
+
+priv fn copilot_same_counts(a: CopilotCandidate, b: CopilotCandidate) -> bool {
+    a.input == b.input && a.output == b.output && a.cache_write == b.cache_write && a.cache_read == b.cache_read && a.reasoning_output == b.reasoning_output && a.extra == b.extra
+}
+
+priv fn copilot_resolve_record(rec: CopilotOtelRecord, index: u64, contexts: Map<str, CopilotOtelContext>, path: str) -> Option<CopilotCandidate> needs { Diagnostics } {
+    if !rec.has_attributes { return .None }
+    let is_span = if rec.type_text is .Some(t) { t == "span" } else {
+        rec.name is .Some(_) && (rec.span_id is .Some(_) || rec.trace_id is .Some(_) || rec.start_present || rec.end_present || rec.duration_present || rec.kind_present)
+    }
+    let op = copilot_opt_str(rec.operation_name.clone())
+    let name = copilot_opt_str(rec.name.clone())
+    let event_name = copilot_opt_str(rec.event_name.clone())
+    let source: u8 = 255
+    if is_span {
+        if op == "chat" || name.starts_with("chat ") { source = 0 }
+        else if op == "invoke_agent" || name.starts_with("invoke_agent ") { source = 3 }
+    } else {
+        if event_name == "gen_ai.client.inference.operation.details" || rec.inference_body { source = 1 }
+        else if event_name == "copilot_chat.agent.turn" || rec.agent_turn_body { source = 2 }
+    }
+    if source == 255 { return .None }
+    let input_raw = rec.input_tokens
+    let output_raw = rec.output_tokens
+    let cache_read = rec.cache_read
+    let cache_write = if rec.cache_write > 0 { rec.cache_write } else { rec.cache_creation }
+    let reasoning = if rec.reasoning_output > 0 { rec.reasoning_output } else { rec.reasoning_tokens }
+    let total = if rec.total_tokens > 0 { rec.total_tokens } else { rec.total_token_count }
+    let input = input_raw.saturating_sub(cache_read.saturating_add(cache_write))
+    let used = input.saturating_add(output_raw).saturating_add(cache_write).saturating_add(cache_read)
+    let remainder = total.saturating_sub(used)
+    let checked_opt = copilot_checked_total(input, output_raw, cache_write, cache_read, remainder)
+    if checked_opt is .None {
+        copilot_skip_record(path, .InvalidData, rec.line, "Copilot token counts exceed the u64 range")
+        return .None
+    }
+    let checked = if checked_opt is .Some(v) { v } else { 0 }
+    if checked == 0 { return .None }
+    if rec.when_ms is .None {
+        copilot_skip_record(path, .InvalidTimestamp, rec.line, "Copilot usage has no valid timestamp")
+        return .None
+    }
+    let when_ms = if rec.when_ms is .Some(v) { v } else { 0 }
+    let matching_output: u64 = 0
+    let extra: u64 = 0
+    let fallback: u64 = 0
+    if output_raw == 0 {
+        matching_output = remainder
+        extra = 0
+        fallback = remainder
+    } else {
+        matching_output = output_raw
+        extra = remainder
+        fallback = 0
+    }
+    let trace_id = copilot_effective_trace(rec)
+    let span_id = copilot_effective_span(rec)
+    let turn = rec.turn
+    let call_key = copilot_call_key_for(source, trace_id.clone(), span_id, turn)
+    let ctx_opt: Option<CopilotOtelContext> = .None
+    if trace_id is .Some(t) { ctx_opt = contexts.get_cloned_str(t) }
+    let ctx = CopilotOtelContext {}
+    if ctx_opt is .Some(v) { ctx = v.clone() }
+    let raw_logged: str = "unknown"
+    if rec.model is .Some(m) { raw_logged = m.clone() }
+    else if ctx.model is .Some(m) { raw_logged = m.clone() }
+    let (model, logged_model) = copilot_model_names(raw_logged)
+    let session_id: str = "unknown-session"
+    if rec.session is .Some(s) { session_id = s.clone() }
+    else if ctx.session is .Some(s) { session_id = s.clone() }
+    else if trace_id is .Some(t) { session_id = t.clone() }
+    let dedup_key = if call_key is .Some(k) { k.clone() } else { copilot_fallback_key(source, trace_id.clone(), session_id.clone(), when_ms, turn, index) }
+    .Some(CopilotCandidate {
+        source,
+        trace_id,
+        response_id: rec.response_id.clone(),
+        service_request_id: rec.service_request_id.clone(),
+        model,
+        logged_model,
+        session_id,
+        when_ms,
+        input,
+        output: matching_output,
+        cache_write,
+        cache_read,
+        reasoning_output: reasoning,
+        extra,
+        fallback,
+        dedup_key,
+        call_key,
+        turn,
+        index
+    })
+}
+
+priv fn copilot_reconcile_otel(files: Vec<CopilotOtelFile>) -> Vec<CopilotEntry> needs { Diagnostics } {
+    let contexts: Map<str, CopilotOtelContext> = Map.new()
+    for fi in 0..files.len() {
+        let ids = files[fi].contexts.keys_view()
+        for i in 0..ids.len() {
+            let id = ids[i].clone()
+            let ctx_opt = files[fi].contexts.get_cloned_str(id)
+            if ctx_opt is .Some(c) {
+                copilot_context_add(mut contexts, id, c.model.clone(), c.session.clone(), c.priority)
+            }
+        }
+    }
+    let candidates: Vec<CopilotCandidate> = []
+    for fi in 0..files.len() {
+        let file_path = files[fi].path.clone()
+        for ri in 0..files[fi].records.len() {
+            let rec = files[fi].records[ri].clone()
+            let resolved = copilot_resolve_record(rec, ri, contexts, file_path)
+            if resolved is .Some(c) { candidates.push(c) }
+        }
+    }
+    let earliest: Map<str, u64> = Map.new()
+    for i in 0..candidates.len() {
+        let c = candidates[i]
+        if c.call_key is .Some(key) {
+            let existing = earliest.get_cloned_str(key)
+            if existing is .Some(kept) {
+                if c.when_ms < candidates[kept].when_ms { earliest.insert(key.clone(), i) }
+            } else { earliest.insert(key.clone(), i) }
+        }
+    }
+    let evidence_map: Map<str, CopilotEvidence> = Map.new()
+    for i in 0..candidates.len() {
+        let c = candidates[i]
+        if c.call_key is .Some(key) {
+            let first_opt = earliest.get_cloned_str(key)
+            if first_opt is .Some(first_idx) {
+                let ev_existing = evidence_map.get_cloned_str(key)
+                let ev = CopilotEvidence { fallback: candidates[first_idx].fallback }
+                if ev_existing is .Some(v) { ev = v.clone() }
+                if ev.response_id is .None && c.response_id is .Some(_) { ev.response_id = c.response_id.clone() }
+                if ev.service_request_id is .None && c.service_request_id is .Some(_) { ev.service_request_id = c.service_request_id.clone() }
+                let first = candidates[first_idx]
+                if first.model == c.model && copilot_same_counts(first, c) {
+                    if c.fallback < ev.fallback { ev.fallback = c.fallback }
+                }
+                evidence_map.insert(key.clone(), ev)
+            }
+        }
+    }
+    let kept_candidates: Vec<CopilotCandidate> = []
+    for i in 0..candidates.len() {
+        let c = candidates[i]
+        if c.call_key is .None {
+            kept_candidates.push(c.clone())
+            continue
+        }
+        let key = copilot_opt_str(c.call_key.clone())
+        let is_kept = false
+        let early = earliest.get_cloned_str(key)
+        if early is .Some(k) { if k == i { is_kept = true } }
+        if !is_kept { continue }
+        let ev_opt = evidence_map.get_cloned_str(key)
+        let ev = CopilotEvidence {}
+        if ev_opt is .Some(v) { ev = v.clone() }
+        let rid: Option<str> = if c.response_id is .None { ev.response_id.clone() } else { c.response_id.clone() }
+        let srid: Option<str> = if c.service_request_id is .None { ev.service_request_id.clone() } else { c.service_request_id.clone() }
+        kept_candidates.push(CopilotCandidate { response_id: rid, service_request_id: srid, fallback: ev.fallback, ..c })
+    }
+    let best_trace: Map<str, u8> = Map.new()
+    let best_response: Map<str, u8> = Map.new()
+    for c in kept_candidates {
+        if c.trace_id is .Some(id) {
+            let existing = best_trace.get_cloned_str(id)
+            let better = false
+            if existing is .None { better = true }
+            else if existing is .Some(v) { if c.source < v { better = true } }
+            if better { best_trace.insert(id.clone(), c.source) }
+        }
+        if c.response_id is .Some(id) {
+            let existing = best_response.get_cloned_str(id)
+            let better = false
+            if existing is .None { better = true }
+            else if existing is .Some(v) { if c.source < v { better = true } }
+            if better { best_response.insert(id.clone(), c.source) }
+        }
+    }
+    let groups: Vec<CopilotChatGroup> = []
+    let repeated: Set<u64> = Set.new()
+    for i in 0..kept_candidates.len() {
+        let c = kept_candidates[i]
+        if c.source != 0 || c.response_id is .None { continue }
+        let rid = copilot_opt_str(c.response_id.clone())
+        let gi: u64 = std.u64.MAX
+        for g in 0..groups.len() {
+            let gr = groups[g]
+            if gr.response_id == rid && gr.model == c.model && gr.input == c.input && gr.output == c.output && gr.cache_write == c.cache_write && gr.cache_read == c.cache_read && gr.reasoning == c.reasoning_output && gr.extra == c.extra {
+                gi = g
+                break
+            }
+        }
+        if gi == std.u64.MAX {
+            groups.push(CopilotChatGroup { response_id: rid.clone(), model: c.model.clone(), input: c.input, output: c.output, cache_write: c.cache_write, cache_read: c.cache_read, reasoning: c.reasoning_output, extra: c.extra })
+            gi = groups.len() - 1
+        }
+        let gidx = gi
+        let found: u64 = std.u64.MAX
+        for ci in 0..groups[gidx].copies.len() {
+            let kept_idx = groups[gidx].copies[ci].index
+            let kept_service = kept_candidates[kept_idx].service_request_id
+            let current_service = c.service_request_id
+            let same = if kept_service is .Some(a) && current_service is .Some(b) { a == b } else { true }
+            if same { found = ci; break }
+        }
+        if found == std.u64.MAX {
+            groups[gidx].copies.push(CopilotChatCopy { index: i, fallback: c.fallback })
+        } else {
+            let cidx = found
+            if c.fallback < groups[gidx].copies[cidx].fallback { groups[gidx].copies[cidx].fallback = c.fallback }
+            let earliest_copy = groups[gidx].copies[cidx].index
+            if c.when_ms < kept_candidates[earliest_copy].when_ms {
+                repeated.insert(earliest_copy)
+                groups[gidx].copies[cidx].index = i
+            } else { repeated.insert(i) }
+        }
+    }
+    for g in 0..groups.len() {
+        for ci in 0..groups[g].copies.len() {
+            let idx = groups[g].copies[ci].index
+            let fb = groups[g].copies[ci].fallback
+            if kept_candidates[idx].fallback != fb { kept_candidates[idx].fallback = fb }
+        }
+    }
+    let entries: Vec<CopilotEntry> = []
+    for i in 0..kept_candidates.len() {
+        let c = kept_candidates[i]
+        if c.source == 0 {
+            if repeated.contains(i) { continue }
+        } else {
+            let outranked = false
+            if c.trace_id is .Some(id) {
+                if best_trace.get_cloned_str(id) is .Some(best) { if best < c.source { outranked = true } }
+            }
+            if c.response_id is .Some(id) {
+                if best_response.get_cloned_str(id) is .Some(best) { if best < c.source { outranked = true } }
+            }
+            if outranked { continue }
+        }
+        let final_output = c.output.saturating_sub(c.fallback)
+        let final_extra = if c.extra > c.fallback { c.extra } else { c.fallback }
+        entries.push(CopilotEntry {
+            when_ms: c.when_ms,
+            session_id: c.session_id.clone(),
+            model: c.model.clone(),
+            logged_model: c.logged_model.clone(),
+            input: c.input,
+            output: final_output,
+            cache_read: c.cache_read,
+            cache_write: c.cache_write,
+            reasoning: c.reasoning_output,
+            extra: final_extra,
+            requests: 1,
+            nano_aiu: .None,
+            dedup_key: c.dedup_key.clone(),
+            response_id: c.response_id.clone(),
+            service_request_id: c.service_request_id.clone()
+        })
+    }
+    entries
+}
+
+priv fn copilot_pair_key(left: str, right: str) -> str {
+    "${left.len()}:${left}:${right}"
+}
+
+priv fn copilot_ts_key(session_id: str, when_ms: i64) -> str {
+    "${session_id.len()}:${session_id}:${when_ms}"
+}
+
+priv struct CopilotSource {
+    kind: CopilotSourceKind
+    path: str
+}
+
+priv fn copilot_dedup_session_entries(entries: Vec<CopilotEntry>) -> Vec<CopilotEntry> {
+    let indexes: Map<str, u64> = Map.new()
+    for i in 0..entries.len() {
+        let key = entries[i].dedup_key.clone()
+        let prev = indexes.get_cloned_str(key)
+        if prev is .None { indexes.insert(key, i) }
+        else if prev is .Some(p) {
+            if entries[p].when_ms <= entries[i].when_ms { indexes.insert(key, i) }
+        }
+    }
+    let idxs = indexes.values()
+    idxs.sort()
+    let out: Vec<CopilotEntry> = []
+    for i in 0..idxs.len() { out.push(entries[idxs[i]].clone()) }
+    out
+}
+
+priv fn copilot_subtract_usage(current: CopilotEntry, baseline: CopilotEntry) -> CopilotEntry {
+    let nano: Option<u64> = .None
+    if current.nano_aiu is .Some(c) && baseline.nano_aiu is .Some(b) {
+        nano = .Some(c.saturating_sub(b))
+    }
+    CopilotEntry {
+        when_ms: current.when_ms,
+        session_id: current.session_id.clone(),
+        model: current.model.clone(),
+        logged_model: current.logged_model.clone(),
+        input: current.input.saturating_sub(baseline.input),
+        output: current.output.saturating_sub(baseline.output),
+        cache_read: current.cache_read.saturating_sub(baseline.cache_read),
+        cache_write: current.cache_write.saturating_sub(baseline.cache_write),
+        reasoning: current.reasoning.saturating_sub(baseline.reasoning),
+        extra: current.extra.saturating_sub(baseline.extra),
+        requests: current.requests.saturating_sub(baseline.requests),
+        nano_aiu: nano,
+        dedup_key: current.dedup_key.clone(),
+        response_id: .None,
+        service_request_id: .None,
+        order: 0
+    }
+}
+
+priv fn copilot_has_usage(entry: CopilotEntry) -> bool {
+    if entry.input > 0 || entry.output > 0 || entry.cache_write > 0 || entry.cache_read > 0 { return true }
+    if entry.reasoning > 0 || entry.extra > 0 || entry.requests > 0 { return true }
+    if entry.nano_aiu is .Some(v) && v > 0 { return true }
+    false
+}
+
+priv fn copilot_otel_replacement_start(entries: [CopilotEntry], sorted: Vec<u64>, calls: Vec<i64>) -> Option<u64> {
+    for i in 0..sorted.len() {
+        if entries[sorted[i]].requests == 0 { return .None }
+    }
+    let start: Option<u64> = .None
+    let counted_calls: u64 = 0
+    let otel_calls: u64 = 0
+    let reported_calls: u64 = 0
+    let previous_requests: u64 = 0
+    for position in 0..sorted.len() {
+        let entry = entries[sorted[position]]
+        let calls_through: u64 = 0
+        for c in calls {
+            if c <= entry.when_ms { calls_through += 1 } else { break }
+        }
+        let interval_calls = calls_through - counted_calls
+        counted_calls = calls_through
+        if start is .None && interval_calls > 0 { start = .Some(position) }
+        if start is .Some(_) {
+            otel_calls += interval_calls
+            reported_calls += entry.requests.saturating_sub(previous_requests)
+        }
+        previous_requests = entry.requests
+    }
+    if start is .Some(_) && otel_calls > reported_calls { return start }
+    .None
+}
+
+@derive(Copy)
+priv struct CopilotCutoff {
+    visible: Option<i64> = .None
+    full: Option<i64> = .None
+}
+
+priv struct CopilotSessionReconciliation {
+    entries: Vec<CopilotEntry>
+    otel_after: Map<str, CopilotCutoff>
+    attributed: Map<str, u64>
+}
+
+priv struct CopilotGroupedKey {
+    session_id: str
+    model: str
+    key: str
+}
+
+priv fn copilot_reconcile_session_state(entries: Vec<CopilotEntry>, otel_calls: Map<str, Vec<i64>>, since: i64, until: i64) -> CopilotSessionReconciliation {
+    let entries = copilot_dedup_session_entries(entries)
+    let groups: Map<str, Vec<u64>> = Map.new()
+    for i in 0..entries.len() {
+        let key = copilot_pair_key(entries[i].session_id, entries[i].model)
+        let existing = groups.get_cloned_str(key)
+        let list: Vec<u64> = []
+        if existing is .Some(v) { list = v.clone() }
+        list.push(i)
+        groups.insert(key, list)
+    }
+    let keys: Vec<CopilotGroupedKey> = []
+    for i in 0..entries.len() {
+        let key = copilot_pair_key(entries[i].session_id, entries[i].model)
+        let found = false
+        for k in 0..keys.len() { if keys[k].key == key { found = true; break } }
+        if !found { keys.push(CopilotGroupedKey { session_id: entries[i].session_id.clone(), model: entries[i].model.clone(), key }) }
+    }
+    keys.sort_by { a, b =>
+        let c = std.text.cmp(a.session_id, b.session_id)
+        if c == .Equal { std.text.cmp(a.model, b.model) } else { c }
+    }
+    let interval_indices: Vec<CopilotEntry> = []
+    let otel_after: Map<str, CopilotCutoff> = Map.new()
+    let attributed: Map<str, u64> = Map.new()
+    for ki in 0..keys.len() {
+        let key_info = keys[ki].clone()
+        let group_opt = groups.get_cloned_str(key_info.key)
+        let sorted: Vec<u64> = []
+        if group_opt is .Some(v) { sorted = v.clone() }
+        sorted.sort_by { a, b =>
+            let c = std.Ord.cmp(entries[a].when_ms, entries[b].when_ms)
+            if c == .Equal { std.Ord.cmp(a, b) } else { c }
+        }
+        let latest_visible: Option<u64> = .None
+        for position in 0..sorted.len() {
+            if entries[sorted[position]].when_ms < until { latest_visible = .Some(position) }
+        }
+        let otel_start: Option<u64> = .None
+        let calls_opt = otel_calls.get_cloned_str(key_info.key)
+        if calls_opt is .Some(calls) {
+            let start_opt = copilot_otel_replacement_start(entries, sorted.clone(), calls)
+            if start_opt is .Some(s) { otel_start = .Some(s) }
+        }
+        let visible_cut: Option<i64> = .None
+        let full_cut: Option<i64> = .None
+        if otel_start is .Some(start) {
+            if start > 0 {
+                let pos = start - 1
+                visible_cut = .Some(entries[sorted[pos]].when_ms)
+                full_cut = .Some(entries[sorted[pos]].when_ms)
+            }
+        } else {
+            if latest_visible is .Some(pos) { visible_cut = .Some(entries[sorted[pos]].when_ms) }
+            if sorted.len() > 0 { full_cut = .Some(entries[sorted[sorted.len() - 1]].when_ms) }
+        }
+        otel_after.insert(key_info.key.clone(), CopilotCutoff { visible: visible_cut, full: full_cut })
+        let previous_index: Option<u64> = .None
+        for position in 0..sorted.len() {
+            let index = sorted[position]
+            let current = entries[index].clone()
+            let reconciled = if previous_index is .None { current.clone() } else {
+                copilot_subtract_usage(current.clone(), entries[if previous_index is .Some(p) { p } else { 0 }].clone())
+            }
+            previous_index = .Some(index)
+            let attr_key = copilot_ts_key(current.session_id, current.when_ms)
+            let prior = attributed.get_cloned_str(attr_key)
+            let old: u64 = 0
+            if prior is .Some(v) { old = v }
+            let add = if reconciled.nano_aiu is .Some(n) { n } else { 0 }
+            attributed.insert(attr_key, old + add)
+            let skip_visible = if latest_visible is .Some(latest) { position > latest } else { true }
+            if skip_visible { continue }
+            if otel_start is .Some(start) && position >= start { continue }
+            if current.when_ms < since { continue }
+            if copilot_has_usage(reconciled.clone()) { interval_indices.push(reconciled) }
+        }
+    }
+    interval_indices.sort_by { a, b =>
+        let c = std.Ord.cmp(a.when_ms, b.when_ms)
+        if c == .Equal { std.text.cmp(a.dedup_key, b.dedup_key) } else { c }
+    }
+    CopilotSessionReconciliation { entries: interval_indices, otel_after, attributed }
+}
+
+priv fn copilot_source_matches(source: Option<str>, session_id: str) -> bool {
+    if source is .Some(s) { return s == session_id }
+    false
+}
+
+priv fn copilot_record_better(a: CopilotUsageRecordEntry, b: CopilotUsageRecordEntry) -> bool {
+    let a_match = copilot_source_matches(a.source_session_id.clone(), a.entry.session_id)
+    let b_match = copilot_source_matches(b.source_session_id.clone(), b.entry.session_id)
+    if a_match != b_match { return a_match }
+    std.text.cmp(a.entry.session_id, b.entry.session_id) == .Less
+}
+
+priv fn copilot_dedup_usage_records(move records: Vec<CopilotUsageRecordEntry>) -> Vec<CopilotUsageRecordEntry> {
+    let positions: Map<str, u64> = Map.new()
+    let kept: Vec<CopilotUsageRecordEntry> = []
+    for record in move records {
+        let key = record.entry.dedup_key.clone()
+        let pos = positions.get_cloned_str(key)
+        if pos is .Some(p) {
+            if copilot_record_better(record.clone(), kept[p].clone()) { kept[p] = record }
+        } else {
+            positions.insert(key, kept.len())
+            kept.push(record)
+        }
+    }
+    kept
+}
+
+priv fn copilot_rows_push(mut rows: Map<str, Vec<u64>>, key: str, index: u64) {
+    let list: Vec<u64> = []
+    let existing = rows.get_cloned_str(key)
+    if existing is .Some(v) { list = v.clone() }
+    list.push(index)
+    rows.insert(key.clone(), list)
+}
+
+priv fn copilot_abs_diff(a: i64, b: i64) -> u64 {
+    if a >= b { return (a - b).to_u64() }
+    (b - a).to_u64()
+}
+
+priv fn copilot_recorded_otel_calls(otel_entries: [CopilotEntry], records: [CopilotUsageRecordEntry]) -> Map<u64, bool> {
+    let replaced: Map<u64, bool> = Map.new()
+    if records.len() == 0 || otel_entries.len() == 0 { return replaced }
+    let rows_by_id: Map<str, Vec<u64>> = Map.new()
+    for i in 0..otel_entries.len() {
+        let e = otel_entries[i]
+        if e.response_id is .Some(id) { copilot_rows_push(mut rows_by_id, "R:${id.len()}:${id}", i) }
+        if e.service_request_id is .Some(id) { copilot_rows_push(mut rows_by_id, "S:${id.len()}:${id}", i) }
+    }
+    let order: Vec<u64> = []
+    for i in 0..records.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let c = std.Ord.cmp(records[a].entry.when_ms, records[b].entry.when_ms)
+        if c == .Equal { std.text.cmp(records[a].entry.dedup_key, records[b].entry.dedup_key) } else { c }
+    }
+    let matched: Set<u64> = Set.new()
+    for kind in 0..2 {
+        for pos in 0..order.len() {
+            let position = pos
+            if matched.contains(position) { continue }
+            let record = records[order[pos]].entry
+            let id_opt = if kind == 0 { record.service_request_id } else { record.response_id }
+            if id_opt is .None { continue }
+            let id = copilot_opt_str(id_opt.clone())
+            let key = if kind == 0 { "S:${id.len()}:${id}" } else { "R:${id.len()}:${id}" }
+            let rows_opt = rows_by_id.get_cloned_str(key)
+            if rows_opt is .None { continue }
+            let rows = if rows_opt is .Some(v) { v } else { [] }
+            let best: Option<u64> = .None
+            let best_dist: u64 = 0
+            let best_ms: i64 = 0
+            for r in 0..rows.len() {
+                let index = rows[r]
+                if otel_entries[index].model != record.model { continue }
+                if replaced.contains(index) { continue }
+                let row_ms = otel_entries[index].when_ms
+                let dist = copilot_abs_diff(row_ms, record.when_ms)
+                let better = if best is .None { true } else {
+                    dist < best_dist || (dist == best_dist && (row_ms < best_ms || (row_ms == best_ms && index < (if best is .Some(b) { b } else { 0 }))))
+                }
+                if better { best = .Some(index); best_dist = dist; best_ms = row_ms }
+            }
+            if best is .Some(index) {
+                replaced.insert(index, otel_entries[index].session_id == record.session_id)
+                matched.insert(position)
+            }
+        }
+    }
+    replaced
+}
+
+@derive(Copy)
+priv struct CopilotReceiptCredit {
+    when_ms: i64
+    sequence: u64
+    nano_aiu: Option<u64> = .None
+}
+
+priv fn copilot_receipt_ledgers(snapshots: [CopilotSnapshot], records: [CopilotUsageRecordEntry]) -> Map<str, Vec<CopilotReceiptCredit>> {
+    let sessions: Set<str> = Set.new()
+    for s in snapshots {
+        if s.receipt_watermark is .Some(_) { sessions.insert(s.session_id.clone()) }
+    }
+    let ledgers: Map<str, Vec<CopilotReceiptCredit>> = Map.new()
+    for r in 0..records.len() {
+        let record = records[r]
+        let session = record.entry.session_id.clone()
+        if !sessions.contains_str(session) { continue }
+        if !copilot_source_matches(record.source_session_id.clone(), session) { continue }
+        if record.sequence is .Some(seq) {
+            let list: Vec<CopilotReceiptCredit> = []
+            let existing = ledgers.get_cloned_str(session)
+            if existing is .Some(v) { list = v.clone() }
+            list.push(CopilotReceiptCredit { when_ms: record.entry.when_ms, sequence: seq, nano_aiu: record.entry.nano_aiu })
+            ledgers.insert(session, list)
+        }
+    }
+    let ids = ledgers.keys_view()
+    let id_list: Vec<str> = []
+    for i in 0..ids.len() { id_list.push(ids[i].clone()) }
+    for i in 0..id_list.len() {
+        let id = id_list[i].clone()
+        let opt = ledgers.get_cloned_str(id)
+        let calls: Vec<CopilotReceiptCredit> = []
+        if opt is .Some(v) { calls = v }
+        calls.sort_by { a, b => std.Ord.cmp(a.sequence, b.sequence) }
+        let total: Option<u64> = .Some(0)
+        for c in 0..calls.len() {
+            let ok = if total is .Some(prev) && calls[c].nano_aiu is .Some(amount) && calls[c].sequence == c + 1 {
+                if prev > std.u64.MAX - amount { false } else {
+                    total = .Some(prev + amount)
+                    true
+                }
+            } else { false }
+            if !ok { total = .None }
+            calls[c].nano_aiu = total
+        }
+        ledgers.insert(id, calls)
+    }
+    ledgers
+}
+
+priv fn copilot_covered_receipt_credits(snapshots: [CopilotSnapshot], calls: [CopilotReceiptCredit]) -> Option<Vec<u64>> {
+    if calls.len() == 0 { return .None }
+    for i in 1..calls.len() { if calls[i].when_ms < calls[i - 1].when_ms { return .None } }
+    let previous_watermark: u64 = 0
+    let previous_total: u64 = 0
+    let amounts: Vec<u64> = []
+    for s in 0..snapshots.len() {
+        let snapshot = snapshots[s]
+        if snapshot.receipt_watermark is .None {
+            if previous_watermark == 0 && snapshot.when_ms < calls[0].when_ms { amounts.push(0) }
+            else { return .None }
+            continue
+        }
+        let watermark = if snapshot.receipt_watermark is .Some(v) { v } else { 0 }
+        if watermark == 0 { return .None }
+        if snapshot.total_nano_aiu is .None { return .None }
+        let total = if snapshot.total_nano_aiu is .Some(v) { v } else { 0 }
+        let index = watermark - 1
+        if index >= calls.len() { return .None }
+        let call = calls[index]
+        if watermark < previous_watermark || total < previous_total || call.when_ms > snapshot.when_ms { return .None }
+        if index + 1 < calls.len() && calls[index + 1].when_ms <= snapshot.when_ms { return .None }
+        previous_watermark = watermark
+        previous_total = total
+        if call.nano_aiu is .None { return .None }
+        let cumulative = if call.nano_aiu is .Some(v) { v } else { 0 }
+        if cumulative > total { return .None }
+        amounts.push(cumulative)
+    }
+    .Some(amounts)
+}
+
+priv struct CopilotGapPoint {
+    snapshot: CopilotSnapshot
+    unexplained: u64
+}
+
+priv struct CopilotSessionSnapshots {
+    id: str
+    snapshots: Vec<CopilotSnapshot>
+}
+
+priv fn copilot_gap_entry(snapshot: CopilotSnapshot, gap: u64) -> CopilotEntry {
+    CopilotEntry {
+        when_ms: snapshot.when_ms,
+        session_id: snapshot.session_id.clone(),
+        model: "unknown",
+        logged_model: .None,
+        input: 0,
+        output: 0,
+        cache_read: 0,
+        cache_write: 0,
+        reasoning: 0,
+        extra: 0,
+        requests: 0,
+        nano_aiu: .Some(gap),
+        dedup_key: snapshot.dedup_key.clone(),
+        response_id: .None,
+        service_request_id: .None,
+        order: 0
+    }
+}
+
+priv fn copilot_credit_gap_entries(move snapshots: Vec<CopilotSnapshot>, attributed: Map<str, u64>, uncovered: Map<str, i64>, ledgers: Map<str, Vec<CopilotReceiptCredit>>, since: i64, until: i64) -> Vec<CopilotEntry> {
+    let seen: Set<str> = Set.new()
+    let groups: Vec<CopilotSessionSnapshots> = []
+    for snapshot in move snapshots {
+        let key = snapshot.dedup_key.clone()
+        if !seen.insert(key) { continue }
+        let sid = snapshot.session_id.clone()
+        let gi: u64 = std.u64.MAX
+        for g in 0..groups.len() { if groups[g].id == sid { gi = g; break } }
+        if gi == std.u64.MAX {
+            groups.push(CopilotSessionSnapshots { id: sid.clone(), snapshots: [snapshot] })
+        } else {
+            groups[gi].snapshots.push(snapshot)
+        }
+    }
+    groups.sort_by { a, b => std.text.cmp(a.id, b.id) }
+    let gaps: Vec<CopilotEntry> = []
+    for gi in 0..groups.len() {
+        let session_id = groups[gi].id.clone()
+        let snaps = groups[gi].snapshots.clone()
+        let all_shutdown = true
+        let shutdown_missing_total = false
+        let any_watermark = false
+        for s in snaps {
+            if !s.is_shutdown { all_shutdown = false }
+            if s.is_shutdown && s.total_nano_aiu is .None { shutdown_missing_total = true }
+            if s.receipt_watermark is .Some(_) { any_watermark = true }
+        }
+        if all_shutdown || shutdown_missing_total { continue }
+        snaps.sort_by { a, b =>
+            let c = std.Ord.cmp(a.when_ms, b.when_ms)
+            if c == .Equal {
+                if a.is_shutdown == b.is_shutdown { .Equal }
+                else if a.is_shutdown { .Greater } else { .Less }
+            } else { c }
+        }
+        let receipt_credits: Vec<u64> = []
+        if any_watermark {
+            let calls_opt = ledgers.get_cloned_str(session_id)
+            if calls_opt is .None { continue }
+            let calls = if calls_opt is .Some(v) { v } else { [] }
+            let covered = copilot_covered_receipt_credits(snaps, calls)
+            if covered is .None { continue }
+            if covered is .Some(v) { receipt_credits = v }
+        }
+        let last_shutdown: Option<u64> = .None
+        for p in 0..snaps.len() { if snaps[p].is_shutdown { last_shutdown = .Some(p) } }
+        let first_uncovered: Option<i64> = uncovered.get_cloned_str(session_id)
+        let session_total: u64 = 0
+        let attributed_total: u64 = 0
+        let points: Vec<CopilotGapPoint> = []
+        for p in 0..snaps.len() {
+            let s = snaps[p]
+            if !s.is_shutdown && last_shutdown is .Some(last) && p < last { continue }
+            let total = if s.total_nano_aiu is .Some(v) { v } else { 0 }
+            if total > session_total { session_total = total }
+            if s.is_shutdown && s.receipt_watermark is .None {
+                let key = copilot_ts_key(session_id, s.when_ms)
+                let add = attributed.get_cloned_str(key)
+                if add is .Some(v) { attributed_total += v }
+            }
+            let receipted = if p < receipt_credits.len() { receipt_credits[p] } else { 0 }
+            let unexplained = session_total.saturating_sub(attributed_total).saturating_sub(receipted)
+            points.push(CopilotGapPoint { snapshot: s.clone(), unexplained })
+        }
+        let lasting: u64 = std.u64.MAX
+        for step in 0..points.len() {
+            let idx = points.len() - 1 - step
+            if points[idx].unexplained < lasting { lasting = points[idx].unexplained }
+            points[idx].unexplained = lasting
+        }
+        let reported: u64 = 0
+        for p in move points {
+            let gap = p.unexplained.saturating_sub(reported)
+            if p.unexplained > reported { reported = p.unexplained }
+            if gap == 0 { continue }
+            if first_uncovered is .Some(t) && t <= p.snapshot.when_ms { continue }
+            if p.snapshot.when_ms < since || p.snapshot.when_ms >= until { continue }
+            gaps.push(copilot_gap_entry(p.snapshot, gap))
+        }
+    }
+    gaps
+}
+
+@derive(Copy, Eq, Hash)
+priv enum CopilotSourceKind { Otel, SessionState }
+
+priv fn copilot_add_source(mut sources: Vec<CopilotSource>, kind: CopilotSourceKind, path: str) {
+    for i in 0..sources.len() { if sources[i].path == path { return } }
+    sources.push(CopilotSource { kind, path: path.clone() })
+}
+
+priv fn copilot_collect_otel(dir: str, mut files: Vec<str>) needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return
+        std.sys.IoError { .. } => {
+            copilot_skip_unit(dir, .Unreadable, "cannot read directory")
+            return
+        }
+    }
+    for e in entries {
+        if e.kind == .Dir {
+            copilot_collect_otel(local_join(dir, e.name), mut files)?
+        } else if e.kind == .File && e.name.ends_with(".jsonl") {
+            files.push(local_join(dir, e.name))
+        }
+    }
+}
+
+priv fn copilot_discover(root: str, exporter: str) -> Vec<CopilotSource> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let sources: Vec<CopilotSource> = []
+    if !root.is_empty() {
+        let base = local_normalize(root)
+        let otel_dir = local_join(base, "otel")
+        let otel_files: Vec<str> = []
+        copilot_collect_otel(otel_dir, mut otel_files)?
+        for p in move otel_files { copilot_add_source(mut sources, .Otel, p) }
+        let state_dir = local_join(base, "session-state")
+        let entries = try { std.sys.Fs.list(state_dir)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => []
+            std.sys.IoError { .. } => {
+                copilot_skip_unit(state_dir, .Unreadable, "cannot read directory")
+                []
+            }
+        }
+        for e in entries {
+            if e.kind != .Dir { continue }
+            let path = local_join(local_join(state_dir, e.name), "events.jsonl")
+            let is_file: bool = try {
+                let st = std.sys.Fs.stat(path)?
+                st.kind == .File
+            } catch {
+                std.sys.IoError { kind: .NotFound, .. } => false
+                std.sys.IoError { .. } => {
+                    copilot_skip_unit(path, .Unreadable, "Copilot source directory could not be read")
+                    false
+                }
+            }
+            if is_file { copilot_add_source(mut sources, .SessionState, path) }
+        }
+    }
+    if !exporter.is_empty() {
+        let trimmed = exporter.trim()
+        if !trimmed.is_empty() {
+            let path = trimmed.clone()
+            let is_file: bool = try {
+                let st = std.sys.Fs.stat(path)?
+                st.kind == .File
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if is_file { copilot_add_source(mut sources, .Otel, path) }
+        }
+    }
+    sources.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    sources
+}
+
+priv fn copilot_otel_call_timestamps(entries: [CopilotEntry]) -> Map<str, Vec<i64>> {
+    let calls: Map<str, Vec<i64>> = Map.new()
+    for i in 0..entries.len() {
+        let key = copilot_pair_key(entries[i].session_id, entries[i].model)
+        let existing = calls.get_cloned_str(key)
+        let list: Vec<i64> = []
+        if existing is .Some(v) { list = v.clone() }
+        list.push(entries[i].when_ms)
+        calls.insert(key, list)
+    }
+    let ids = calls.keys_view()
+    let id_list: Vec<str> = []
+    for i in 0..ids.len() { id_list.push(ids[i].clone()) }
+    for i in 0..id_list.len() {
+        let id = id_list[i].clone()
+        let opt = calls.get_cloned_str(id)
+        let list: Vec<i64> = []
+        if opt is .Some(v) { list = v }
+        list.sort()
+        calls.insert(id, list)
+    }
+    calls
+}
+
+priv fn copilot_survives_shutdown(entry: CopilotEntry, in_report: bool, otel_after: Map<str, CopilotCutoff>) -> bool {
+    let key = copilot_pair_key(entry.session_id, entry.model)
+    let cutoff = otel_after.get_cloned_str(key)
+    if cutoff is .Some(c) {
+        let after = if in_report { c.visible } else { c.full }
+        if after is .Some(t) { return entry.when_ms > t }
+    }
+    true
+}
+
+priv fn copilot_usage_from_entry(entry: CopilotEntry) -> Usage {
+    let reasoning = std.num.min(entry.reasoning, entry.extra)
+    let recorded: Option<f64> = .None
+    if entry.nano_aiu is .Some(n) { recorded = .Some(n.to_f64() / COPILOT_AIU_USD) }
+    let pricing_model: str = ""
+    if entry.logged_model is .Some(m) { pricing_model = m.clone() }
+    Usage {
+        when_ms: entry.when_ms,
+        model: entry.model.clone(),
+        tokens: Tokens {
+            input: entry.input,
+            output: entry.output,
+            read: entry.cache_read,
+            write: entry.cache_write,
+            reasoning,
+            additional: entry.extra
+        },
+        recorded,
+        aggregate: entry.requests != 1,
+        pricing_model,
+        message_count: entry.requests
+    }
+}
+
+priv fn copilot_load(root: str, since: i64, until: i64, exporter: str) -> Vec<Session> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let sources = copilot_discover(root, exporter)?
+    let otel_files: Vec<CopilotOtelFile> = []
+    let session_entries: Vec<CopilotEntry> = []
+    let raw_records: Vec<CopilotUsageRecordEntry> = []
+    let snapshots: Vec<CopilotSnapshot> = []
+    for source in sources {
+        if source.kind == .Otel {
+            let file_opt: Option<CopilotOtelFile> = try {
+                .Some(copilot_parse_otel_file(source.path.clone())?)
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    copilot_report_source_error(source.path.clone(), kind)
+                    .None
+                }
+            }
+            let .Some(file) = file_opt else { continue }
+            otel_files.push(file)
+        } else if source.kind == .SessionState {
+            let state_opt: Option<CopilotSessionState> = try {
+                .Some(copilot_parse_session_file(source.path.clone())?)
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    copilot_report_source_error(source.path.clone(), kind)
+                    .None
+                }
+            }
+            let .Some(state) = state_opt else { continue }
+            session_entries.append_move(state.entries.clone())
+            raw_records.append_move(state.records.clone())
+            snapshots.append_move(state.snapshots.clone())
+        }
+    }
+    let otel_entries = copilot_reconcile_otel(otel_files)
+    let call_times = copilot_otel_call_timestamps(otel_entries)
+    let reconciled = copilot_reconcile_session_state(session_entries, call_times, since, until)
+    let state_entries = reconciled.entries
+    let otel_after = reconciled.otel_after
+    let attributed = reconciled.attributed
+    let usage_records = copilot_dedup_usage_records(move raw_records)
+    let matches = copilot_recorded_otel_calls(otel_entries, usage_records)
+    let any_checkpoint = false
+    for s in snapshots { if !s.is_shutdown { any_checkpoint = true } }
+    let credit_gaps: Vec<CopilotEntry> = []
+    if any_checkpoint {
+        let uncovered: Map<str, i64> = Map.new()
+        for i in 0..otel_entries.len() {
+            let entry = otel_entries[i].clone()
+            if copilot_survives_shutdown(entry.clone(), false, otel_after) {
+                let covered = matches.get_cloned(i)
+                let is_covered = covered is .Some(true)
+                if !is_covered {
+                    let existing = uncovered.get_cloned_str(entry.session_id)
+                    if existing is .None { uncovered.insert(entry.session_id.clone(), entry.when_ms) }
+                    else if existing is .Some(prev) {
+                        if entry.when_ms < prev { uncovered.insert(entry.session_id.clone(), entry.when_ms) }
+                    }
+                }
+            }
+        }
+        let receipts = copilot_receipt_ledgers(snapshots, usage_records)
+        credit_gaps.append_move(copilot_credit_gap_entries(snapshots, attributed, uncovered, receipts, since, until))
+    }
+    let visible_otel: Vec<CopilotEntry> = []
+    for i in 0..otel_entries.len() {
+        let entry = otel_entries[i].clone()
+        if copilot_survives_shutdown(entry.clone(), true, otel_after) {
+            if matches.get_cloned(i) is .None { visible_otel.push(entry) }
+        }
+    }
+    let final_entries: Vec<CopilotEntry> = []
+    let order: u64 = 0
+    for entry in move state_entries {
+        let item = entry
+        item.order = order
+        order += 1
+        final_entries.push(item)
+    }
+    for record in move usage_records {
+        let item = record.entry
+        item.order = order
+        order += 1
+        final_entries.push(item)
+    }
+    for entry in move visible_otel {
+        let item = entry
+        item.order = order
+        order += 1
+        final_entries.push(item)
+    }
+    for entry in move credit_gaps {
+        let item = entry
+        item.order = order
+        order += 1
+        final_entries.push(item)
+    }
+    final_entries.sort_by { a, b =>
+        let c = std.Ord.cmp(a.when_ms, b.when_ms)
+        if c == .Equal { std.Ord.cmp(a.order, b.order) } else { c }
+    }
+    let sessions: Vec<Session> = []
+    let session_index: Map<str, u64> = Map.new()
+    for entry in move final_entries {
+        let sid = entry.session_id.clone()
+        let existing = session_index.get_cloned_str(sid)
+        let idx: u64 = 0
+        if existing is .Some(v) { idx = v }
+        else {
+            idx = sessions.len()
+            sessions.push(Session { agent: .Copilot, id: sid.clone(), project: "GitHub Copilot CLI" })
+            session_index.insert(sid, idx)
+        }
+        let usage = copilot_usage_from_entry(entry)
+        sessions[idx].entries.push(usage)
+    }
+    sessions
+}
+
+priv fn copilot_exporter_from_env() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("COPILOT_OTEL_FILE_EXPORTER_PATH") is .Some(value) { return value }
+    ""
+}
+
+priv fn load_copilot(root: str) -> Vec<Session> needs { std.sys.Fs, std.sys.Env, Diagnostics } fails { std.sys.IoError } {
+    let exporter = copilot_exporter_from_env()
+    copilot_load(root, 0, std.i64.MAX, exporter)?
+}
+
+priv fn load_copilot_for(root: str, since: i64, until: i64) -> Vec<Session> needs { std.sys.Fs, std.sys.Env, Diagnostics } fails { std.sys.IoError } {
+    let exporter = copilot_exporter_from_env()
+    copilot_load(root, since, until, exporter)?
+}
+
+priv fn load_copilot_with_otel(root: str, exporter: str) -> Vec<Session> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    copilot_load(root, 0, std.i64.MAX, exporter)?
+}
+
+priv fn load_copilot_window(root: str, since: i64, until: i64, exporter: str) -> Vec<Session> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    copilot_load(root, since, until, exporter)?
+}

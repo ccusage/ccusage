@@ -1,0 +1,87 @@
+namespace ccusage
+
+priv fn tiered_cost(n: u64, rate: f64, high: Option<f64>, threshold: u64) -> f64 {
+    if n > threshold {
+        if high is .Some(r) { return threshold.to_f64() * rate + (n - threshold).to_f64() * r }
+    }
+    n.to_f64() * rate
+}
+
+priv fn tier_cache(explicit: Option<f64>, input: Option<f64>, multiplier: f64, base: f64) -> Option<f64> {
+    if explicit.is_some() { return explicit }
+    let .Some(r) = input else { return .None }
+    let fallback = r * multiplier
+    .Some(if fallback > base { fallback } else { base })
+}
+
+priv fn prompt_rate(r: Rate, tier: LongRate) -> Rate {
+    Rate {
+        input: tier.input ?? r.input
+        output: tier.output ?? r.output
+        write: tier_cache(tier.write, tier.input, r.write_x, r.write) ?? r.write
+        read: tier_cache(tier.read, tier.input, r.read_x, r.read) ?? r.read
+        hour: tier_cache(tier.hour, tier.input, r.hour_x, r.hour) ?? r.hour
+        ..r
+    }
+}
+
+priv fn request_cost(t: Tokens, rate: Rate, aggregate: bool) -> f64 {
+    let r = rate
+    let hour = std.num.min(t.hour, t.write)
+    let five = t.write - hour
+    let output = if t.additional == 0 { t.output } else { t.output.saturating_add(t.reasoning) }
+    if !aggregate {
+        if r.tier is .Some(tier) {
+            let limit = tier.threshold
+            if !tier.whole {
+                let long_hour = tier_cache(tier.hour, tier.input, r.hour_x, r.hour)
+                return tiered_cost(t.input, r.input, tier.input, limit)
+                    + tiered_cost(output, r.output, tier.output, limit)
+                    + tiered_cost(five, r.write, tier.write, limit)
+                    + tiered_cost(hour, r.hour, long_hour, limit)
+                    + tiered_cost(t.read, r.read, tier.read, limit)
+            }
+            if t.input.saturating_add(t.read).saturating_add(t.write) > limit {
+                r = prompt_rate(r, tier)
+            }
+        }
+    }
+    t.input.to_f64() * r.input + output.to_f64() * r.output
+        + five.to_f64() * r.write + hour.to_f64() * r.hour + t.read.to_f64() * r.read
+}
+
+priv fn cost_of(e: Usage, mode: Mode, quoted: Option<Rate>) -> f64 {
+    if mode != .Calculate {
+        if e.recorded is .Some(cost) { return cost }
+        if mode == .Display { return 0.0 }
+    }
+    let .Some(base) = quoted else { return 0.0 }
+    let rate = if !e.charge_by_date || base.schedule == 0 { base } else { scheduled_rates(base, e.when_ms) }
+    let flat = e.aggregate || (rate.flat_fast && rate.accelerated && rate.explicit & 240 == 0)
+    request_cost(e.tokens, rate, flat) * rate.scale
+}
+
+test "an explicit recorded zero wins in auto and cache duration changes calculated cost" {
+    let e = Usage {
+        when_ms: 1, model: "claude-sonnet-4-5-20250929", recorded: .Some(0.0)
+        tokens: Tokens { input: 1000000, output: 1000000, read: 1000000, write: 2000000, hour: 1000000 }
+    }
+    assert cost_of(e, .Auto, offline_rate(e.model)) == 0.0
+    assert cost_of(e, .Calculate, offline_rate(e.model)) == 48.6
+}
+
+test "Sonnet 4.5 prices the entire prompt when cache reads cross 200k" {
+    let t = Tokens { input: 1, read: 200000, output: 10 }
+    let u = Usage { model: "claude-sonnet-4-5", tokens: t, when_ms: 1 }
+    let amount = cost_of(u, .Auto, offline_rate(u.model))
+    assert amount > 0.12023099999999 && amount < 0.12023100000001
+}
+
+test "marginal prices split each category independently and aggregate logs keep the base price" {
+    let r = Rate { input: 1.0, output: 2.0, read: 0.25, write: 0.5, hour: 1.0
+        tier: .Some(LongRate { input: .Some(3.0), output: .Some(4.0), threshold: 10 }) }
+    let t = Tokens { input: 11, output: 12, write: 1, read: 2 }
+    assert request_cost(t, r, false) == 42.0
+    assert request_cost(t, r, true) == 36.0
+    assert request_cost(Tokens { input: 10, output: 10 }, r, false) == 30.0
+}

@@ -14,13 +14,12 @@ description: Diagnoses and fixes failing GitHub Actions checks with gh. Use when
    | CI job / step                                | Local                                    |
    | -------------------------------------------- | ---------------------------------------- |
    | `preflight`, or `Run nix flake check`        | `just check`                             |
-   | the `ccusage-tests` flake check (Rust tests) | `just rust::test`                        |
+   | the `ccusage-tests` flake check (native CLI) | `just blood::test`                       |
    | `JS tests and typecheck`                     | `just test-node`, `just typecheck`       |
    | `Babashka performance harness test`          | `just ccusage::test-performance-harness` |
    | `Babashka diff-refs test`                    | `just ccusage::test-diff-refs`           |
 
-   Start with the narrowest command that reproduces the failure — a single `cargo test`
-   filter — before the recipe above.
+   Start with the narrowest command that reproduces the failure — a single `just blood::test-unit` filter — before the recipe above.
 
 3. Fix the smallest cause that explains the failed check, using the skill for the area being
    changed: `testing`, `development`, `docs`, or the nearest package `AGENTS.md`. When the

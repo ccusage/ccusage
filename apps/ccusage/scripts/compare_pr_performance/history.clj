@@ -20,7 +20,7 @@
    :threshold {:coerce :double :default 0.1 :ref "RATIO" :desc "CPU-time and RSS change that counts as a regression"}
    :wall-threshold {:coerce :double :default 0.08 :ref "RATIO" :desc "Wall-time change that counts as a regression; 0.08 was measured at 11 rounds on the Linux CI runner, so raise it with fewer rounds or a busier machine"}
    :commands {:ref "LIST" :desc "Comma-separated report commands"}
-   :cache-dir {:ref "DIR" :desc "Built binaries, shared cargo target, and generated fixtures (default: rust/target/bench-history)"}
+   :cache-dir {:ref "DIR" :desc "Built binaries and generated fixtures (default: target/bench-history)"}
    :output {:ref "FILE"}
    :help {:alias :h :coerce :boolean}})
 
@@ -85,49 +85,61 @@
     (.lock channel)
     (f)))
 
-(defn build-key
-  [commit features]
-  (str/join "+" (cons commit (map #(str/replace % "/" "-") features))))
+(defn default-cache-dir [repo]
+  (system/path repo "target" "bench-history"))
 
-(defn- build-commit-locked! [repo cache commit worktree features bin]
+(defn build-key
+  [commit]
+  commit)
+
+(defn nix-build!
+  [checkout commit]
+  (let [result (system/run-checked ["nix" "build" "--no-link" "--print-out-paths" (str checkout "#ccusage")]
+                                   {} (str "nix build " (data/format-sha commit) "#ccusage"))
+        outputs (->> (str/split-lines (:out result)) (map str/trim) (remove str/blank?))]
+    (if-let [out (last outputs)]
+      out
+      (data/fail! (str "nix build " (data/format-sha commit) "#ccusage printed no output path")
+                  {:kind :empty-build-output :commit commit}))))
+
+(defn- build-commit-locked! [repo commit worktree bin]
   (when-not (fs/exists? bin)
     (when-not (fs/exists? worktree)
       (system/run-checked ["git" "worktree" "add" "--detach" "--quiet" worktree commit] {:dir repo} "git worktree add"))
     (system/run-checked ["git" "-C" worktree "checkout" "--detach" "--quiet" commit] {} "git checkout")
-    (system/write-progress (str "building " (build-key (data/format-sha commit) features)))
-    (system/run-checked (cond-> ["cargo" "build" "--manifest-path" (system/path worktree "rust" "Cargo.toml") "--release" "-p" "ccusage" "--bin" "ccusage"]
-                   (seq features) (into ["--features" (str/join "," features)]))
-                 {:env {"CARGO_TARGET_DIR" (system/path cache "target")}} (str "cargo build " (data/format-sha commit)))
-    (fs/create-dirs (fs/parent bin))
-    (let [partial (str bin ".partial")]
-      (fs/copy (system/path cache "target" "release" "ccusage") partial {:copy-attributes true :replace-existing true})
-      (fs/move partial bin {:atomic-move true :replace-existing true}))))
+    (system/write-progress (str "building " (data/format-sha commit) " from " worktree "#ccusage"))
+    (let [out (nix-build! worktree commit)
+          source (system/path out "bin" "ccusage")]
+      (when-not (fs/regular-file? source)
+        (data/fail! (str "nix build " (data/format-sha commit) "#ccusage produced no bin/ccusage at " source)
+                    {:kind :missing-binary :commit commit :output out}))
+      (fs/create-dirs (fs/parent bin))
+      (let [partial (str bin ".partial")]
+        (fs/copy source partial {:copy-attributes true :replace-existing true})
+        (fs/move partial bin {:atomic-move true :replace-existing true})))))
 
 (defn build-commit!
-  [repo cache commit worktree features]
-  (let [bin (system/path cache "bin" (build-key commit features) "ccusage")]
+  [repo cache commit worktree]
+  (let [bin (system/path cache "bin" (build-key commit) "ccusage")]
     (when-not (fs/exists? bin)
-      (with-file-lock (system/path cache "build.lock") #(build-commit-locked! repo cache commit worktree features bin)))
+      (with-file-lock (system/path cache "build.lock") #(build-commit-locked! repo commit worktree bin)))
     bin))
 
 (defn resolve-variants
-  ([repo cache refs] (resolve-variants repo cache refs (constantly [])))
-  ([repo cache refs features-for]
-   (let [scratch (system/temp-dir "ccusage-bench-src.")
-         worktree (system/path scratch "src")]
-     (try
-       (mapv (fn [ref]
-               (if (fs/regular-file? ref)
-                 {:label ref :bin (system/expand ref) :features []}
-                 (let [commit (resolve-commit repo ref)
-                       features (vec (features-for commit))]
-                   {:label ref :commit commit :features features
-                    :bin (build-commit! repo cache commit worktree features)})))
-             refs)
-       (finally
-         (when (fs/exists? worktree)
-           (system/run-process ["git" "worktree" "remove" "--force" worktree] {:dir repo}))
-         (fs/delete-tree scratch))))))
+  [repo cache refs]
+  (let [scratch (system/temp-dir "ccusage-bench-src.")
+        worktree (system/path scratch "src")]
+    (try
+      (mapv (fn [ref]
+              (if (fs/regular-file? ref)
+                {:label ref :bin (system/expand ref)}
+                (let [commit (resolve-commit repo ref)]
+                  {:label ref :commit commit :bin (build-commit! repo cache commit worktree)})))
+            refs)
+      (finally
+        (when (fs/exists? worktree)
+          (system/run-process ["git" "worktree" "remove" "--force" worktree] {:dir repo}))
+        (fs/delete-tree scratch)))))
 
 (defn file-sha256 [file]
   (let [digest (java.security.MessageDigest/getInstance "SHA-256")]
@@ -203,7 +215,7 @@
     (if (:help options)
       (println (history-help-text))
       (let [repo (repo-root)
-            cache (system/expand (or (:cache-dir options) (system/path repo "rust" "target" "bench-history")))
+            cache (system/expand (or (:cache-dir options) (default-cache-dir repo)))
             commands (if (:commands options) (mapv str/trim (str/split (:commands options) #",")) data/default-commands)
             variants (resolve-variants repo cache (:refs options))
             custom-codex (some-> (:codex-fixture-dir options) system/expand)

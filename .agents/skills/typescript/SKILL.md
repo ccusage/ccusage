@@ -11,7 +11,7 @@ globs: '*.ts,*.tsx,*.js,*.jsx'
 
 # ccusage TypeScript
 
-Keep adapter runtime behavior in Rust. Use local `.ts` extensions, static
+Keep adapter runtime behaviour in Blood. Use local `.ts` extensions, static
 imports, Node path utilities, and exports with outside consumers.
 
 Validate literals and mocks with `satisfies`. Reserve assertions for untyped

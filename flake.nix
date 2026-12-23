@@ -16,7 +16,10 @@
       url = "github:nix-community/bun2nix/0456acb1b7394fc14c414b056aa889df5124943a";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    crane.url = "github:ipetkov/crane";
+    blood-nix = {
+      url = "github:polyvariant/blood-nix/2a03691a9dabfdaacde49936a4664600a4cd279c";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     flake-parts.url = "github:hercules-ci/flake-parts";
     agent-skills = {
       url = "github:Kyure-A/agent-skills-nix";
@@ -31,10 +34,6 @@
     models-dev = {
       url = "github:anomalyco/models.dev";
       flake = false;
-    };
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
     };
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
@@ -61,9 +60,7 @@
         ./nix/packages.nix
         ./nix/pnpm.nix
         ./nix/tirith.nix
-        ./nix/static-package.nix
-        ./nix/darwin-package.nix
-        ./nix/tests.nix
+        ./nix/platforms.nix
         ./nix/checks.nix
         ./nix/dev-shell.nix
       ];

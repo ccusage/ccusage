@@ -1,0 +1,75 @@
+{
+  "env": {
+    "GROK_HOME": "[ROOT]/grok"
+  },
+  "dirs": [],
+  "files": {
+    "grok/logs/unified.jsonl": {
+      "text": "{\"timestamp\":1767195000,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":9999,\"outputTokens\":9999}}}},\"_meta\":{\"eventId\":\"evt-unified-log\"}}}"
+    },
+    "grok/sessions/%2Fwork%2Falpha/99999999-0000-4000-8000-000000000007/updates.jsonl": {
+      "base64": "AAAAbm90LWpzb25sIHR1cm5fY29tcGxldGVkCnticm9rZW4="
+    },
+    "grok/sessions/%2Fwork%2Falpha/aaaaaaaa-0000-4000-8000-000000000001/events.jsonl": {
+      "text": "{\"timestamp\":1767195000,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":9999,\"outputTokens\":9999}}}},\"_meta\":{\"eventId\":\"evt-events-file\"}}}"
+    },
+    "grok/sessions/%2Fwork%2Falpha/aaaaaaaa-0000-4000-8000-000000000001/updates.jsonl": {
+      "lines": [
+        "{\"timestamp\":1767088800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"tool_call\",\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}},\"_meta\":{\"eventId\":\"evt-tool\"}}}",
+        "{\"timestamp\":1767088800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999,\"note\":\"turn_completed\"}},\"_meta\":{\"eventId\":\"evt-chunk\"}}}",
+        "{\"timestamp\":1766872800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":1000,\"outputTokens\":200,\"cachedReadTokens\":400,\"reasoningTokens\":50,\"totalTokens\":1200,\"costUsdTicks\":50000000}}}},\"_meta\":{\"eventId\":\"evt-a1\"}}}",
+        "{\"timestamp\":1767348000,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999,\"costUsdTicks\":9999000000,\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":2000,\"outputTokens\":300,\"cachedReadTokens\":500,\"cacheCreationTokens\":100,\"reasoningTokens\":80,\"totalTokens\":2300,\"costUsdTicks\":123000000},\"grok-code-fast-1\":{\"inputTokens\":800,\"outputTokens\":120,\"cachedReadTokens\":0,\"reasoningTokens\":0,\"totalTokens\":920}}}},\"_meta\":{\"eventId\":\"evt-a2\",\"agentTimestampMs\":1767088800000}}}",
+        "{\"timestamp\":1767348000,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999,\"costUsdTicks\":9999000000,\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":2000,\"outputTokens\":300,\"cachedReadTokens\":500,\"cacheCreationTokens\":100,\"reasoningTokens\":80,\"totalTokens\":2300,\"costUsdTicks\":123000000},\"grok-code-fast-1\":{\"inputTokens\":800,\"outputTokens\":120,\"cachedReadTokens\":0,\"reasoningTokens\":0,\"totalTokens\":920}}}},\"_meta\":{\"eventId\":\"evt-a2\",\"agentTimestampMs\":1767088800000}}}",
+        "{\"timestamp\":1767195000,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":3000,\"outputTokens\":500,\"cachedReadTokens\":1000,\"reasoningTokens\":200,\"costUsdTicks\":2000000000}}}},\"_meta\":{\"eventId\":\"evt-a3\"}}}",
+        "{\"timestamp\":1767196800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":7777,\"outputTokens\":7777}}}},\"_meta\":{\"eventId\":\"evt-a3\"}}}",
+        "{\"timestamp\":1767196800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-mystery-1\":{\"inputTokens\":300,\"outputTokens\":70}}}},\"_meta\":{\"eventId\":\"evt-a3\"}}}",
+        "{\"timestamp\":1767196800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.7-build\":{\"reasoningTokens\":42}}}},\"_meta\":{\"eventId\":\"evt-a4\"}}}",
+        "{\"timestamp\":1767268800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":250000,\"outputTokens\":1000,\"cachedReadTokens\":50000,\"costUsdTicks\":4000000000}}}},\"_meta\":{\"eventId\":\"evt-a5\"}}}",
+        "{\"timestamp\":1767270600,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-code-fast-1\":{\"inputTokens\":\"9999\",\"outputTokens\":40,\"cachedReadTokens\":-5,\"cacheCreationTokens\":7777.5,\"costUsdTicks\":\"9999\"}}}},\"_meta\":{\"eventId\":\"evt-a6\"}}}",
+        "{\"timestamp\":1767270600,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\"},\"_meta\":{\"eventId\":\"evt-no-usage\"}}}",
+        "{\"timestamp\":1767270600,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":0,\"outputTokens\":0,\"costUsdTicks\":9999000000}}}},\"_meta\":{\"eventId\":\"evt-zero\"}}}",
+        "{\"timestamp\":1767270600,\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"inputTokens\":9999,\"outp"
+      ]
+    },
+    "grok/sessions/%2Fwork%2Falpha/aaaaaaaa-0000-4000-8000-000000000001/updates.jsonl.bak": {
+      "text": "{\"timestamp\":1767195000,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":9999,\"outputTokens\":9999}}}},\"_meta\":{\"eventId\":\"evt-backup-file\"}}}"
+    },
+    "grok/sessions/%2Fwork%2Falpha/ffffffff-0000-4000-8000-000000000006/updates.jsonl": {
+      "text": ""
+    },
+    "grok/sessions/%2Fwork%2Falpha/nested/deeper/eeeeeeee-0000-4000-8000-000000000005/updates.jsonl": {
+      "text": "{\"timestamp\":1767090600,\"method\":\"_x.ai/session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-code-fast-1\":{\"inputTokens\":120,\"outputTokens\":30}}}},\"_meta\":{\"eventId\":\"evt-e1\"}}}"
+    },
+    "grok/sessions/%2Fwork%2Fbeta/bbbbbbbb-0000-4000-8000-000000000002/summary.json": {
+      "text": "{\"info\":{\"id\":\"summary-session-beta\",\"cwd\":\"/summary/beta\"},\"git_root_dir\":\"/should/not/win\",\"current_model_id\":\"grok-code-fast-1\",\"unknown_field\":true}"
+    },
+    "grok/sessions/%2Fwork%2Fbeta/bbbbbbbb-0000-4000-8000-000000000002/updates.jsonl": {
+      "lines": [
+        "{\"timestamp\":1767225000,\"method\":\"_x.ai/session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"inputTokens\":900,\"outputTokens\":400,\"cachedReadTokens\":700,\"cacheCreationTokens\":50,\"reasoningTokens\":30,\"totalTokens\":1300,\"costUsdTicks\":30000000}},\"_meta\":{\"eventId\":\"evt-b1\"}}}",
+        "{\"timestamp\":1767226200,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"line-session-gamma\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.3-build\":{\"inputTokens\":600,\"outputTokens\":100,\"cachedReadTokens\":3000}}}},\"_meta\":{\"eventId\":\"evt-b2\"}}}",
+        "{\"timestamp\":1767268800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"line-session-gamma\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-mystery-1\":{\"inputTokens\":300,\"outputTokens\":70,\"reasoningTokens\":10}}}}}}",
+        "{\"timestamp\":1767268800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"line-session-gamma\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-mystery-1\":{\"inputTokens\":300,\"outputTokens\":70,\"reasoningTokens\":10}}}},\"_meta\":{\"eventId\":\"\"}}}",
+        "{\"timestamp\":1767268800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"line-session-gamma\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-mystery-1\":{\"inputTokens\":300,\"outputTokens\":70,\"reasoningTokens\":20}}}}}}",
+        "{\"timestamp\":1767348000,\"method\":\"_x.ai/session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"claude-sonnet-4-20250514\":{\"inputTokens\":800,\"outputTokens\":300,\"cachedReadTokens\":100,\"cacheCreationTokens\":5000,\"costUsdTicks\":10000000}}}},\"_meta\":{\"eventId\":\"evt-b4\"}}}",
+        "{\"timestamp\":1767351600.9,\"method\":\"_x.ai/session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-code-fast-1\":{\"inputTokens\":500,\"outputTokens\":50}}}},\"_meta\":{\"eventId\":\"evt-b5\",\"agentTimestampMs\":\"1767088800000\"}}}",
+        "{\"method\":\"_x.ai/session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-code-fast-1\":{\"inputTokens\":11,\"outputTokens\":1}}}},\"_meta\":{\"eventId\":\"evt-b6\",\"agentTimestampMs\":0}}}"
+      ]
+    },
+    "grok/sessions/%2Fwork%2Fbeta/cccccccc-0000-4000-8000-000000000003/summary.json": {
+      "text": "{\"info\":{\"id\":\"never-used\",\"cwd\":\"/never/us"
+    },
+    "grok/sessions/%2Fwork%2Fbeta/cccccccc-0000-4000-8000-000000000003/updates.jsonl": {
+      "lines": [
+        "{\"timestamp\":1767195000,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"sess-alpha\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":8888,\"outputTokens\":8888}}}},\"_meta\":{\"eventId\":\"evt-a3\"}}}",
+        "{\"timestamp\":1767268800,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"line-session-gamma\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-mystery-1\":{\"inputTokens\":300,\"outputTokens\":70,\"reasoningTokens\":10}}}}}}",
+        "{\"timestamp\":1767270600,\"method\":\"_x.ai/session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"inputTokens\":345,\"outputTokens\":55}},\"_meta\":{\"eventId\":\"evt-c3\"}}}"
+      ]
+    },
+    "grok/sessions/plain-project/dddddddd-0000-4000-8000-000000000004/summary.json": {
+      "text": "{\"info\":{\"id\":\"\",\"cwd\":\"\"},\"git_root_dir\":\"/git/delta\"}"
+    },
+    "grok/sessions/plain-project/dddddddd-0000-4000-8000-000000000004/updates.jsonl": {
+      "text": "{\"timestamp\":1767351600,\"method\":\"_x.ai/session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"turn_completed\",\"usage\":{\"modelUsage\":{\"grok-4.5-build\":{\"inputTokens\":400,\"outputTokens\":60,\"cachedReadTokens\":100}}}},\"_meta\":{\"eventId\":\"evt-d1\"}}}"
+    }
+  }
+}

@@ -7,17 +7,9 @@ in
     {
       config,
       pkgs,
-      craneLib,
-      testArtifacts,
       ...
     }:
     let
-      inherit (config.packages.ccusage.passthru)
-        commonArgs
-        version
-        ;
-      inherit (testArtifacts) cargoArtifacts;
-      rustSrc = import ./rust-src.nix { inherit lib root; };
       repoSrc = lib.cleanSourceWith {
         name = "source";
         src = root;
@@ -32,81 +24,6 @@ in
               "coverage"
             ]
           );
-      };
-      clippyArgs = {
-        cargoExtraArgs = "--workspace";
-        cargoClippyExtraArgs = "--all-targets --config 'build.warnings=\"deny\"'";
-      };
-      ccusage-clippy = craneLib.cargoClippy (
-        commonArgs
-        // testArtifacts.consumerArgs
-        // clippyArgs
-        // {
-          src = rustSrc;
-          sourceRoot = "source/rust";
-          cargoLock = root + /rust/Cargo.lock;
-          inherit cargoArtifacts;
-          passthru = { inherit clippyArgs; };
-        }
-      );
-      ccusage-test-only-features = craneLib.mkCargoDerivation (
-        commonArgs
-        // testArtifacts.consumerArgs
-        // {
-          pname = "ccusage-test-only-features";
-          src = rustSrc;
-          sourceRoot = "source/rust";
-          cargoLock = root + /rust/Cargo.lock;
-          cargoArtifacts = null;
-          buildPhaseCargoCommand = ''
-            cargo tree --workspace --edges normal,build --target all --prefix none --format '{p}|{f}' \
-              | awk -F '|' '{ sub(/ \(\*\)$/, "", $2); split($1, package, " "); n = split($2, features, ","); for (i = 1; i <= n; i++) print package[1], features[i] }' \
-              | sort -u > features
-            if ! grep -qx 'ccusage-adapter-common sqlite' features; then
-              echo "cargo tree output format not understood: ccusage-adapter-common's sqlite feature, active in every release build, is missing" >&2
-              exit 1
-            fi
-            if grep -E ' (frozen-test-data|resolver-trace|test-environment)$' features > leaks; then
-              echo "test-only features reach a non-test build:" >&2
-              cat leaks >&2
-              exit 1
-            fi
-          '';
-          installPhaseCommand = "touch $out";
-        }
-      );
-      ccusage-hawk = craneLib.mkCargoDerivation (
-        commonArgs
-        // testArtifacts.consumerArgs
-        // {
-          pname = "ccusage-hawk";
-          src = rustSrc;
-          sourceRoot = "source/rust";
-          cargoLock = root + /rust/Cargo.lock;
-          cargoArtifacts = testArtifacts.hawkArtifacts;
-          nativeBuildInputs = commonArgs.nativeBuildInputs or [ ] ++ [ config.packages.cargo-hawk ];
-          buildPhaseCargoCommand = ''
-            cargo hawk check --manifest-path Cargo.toml --target-dir "''${CARGO_TARGET_DIR:-target}" -D warnings
-          '';
-        }
-      );
-      ccusage-unsafe-code = import ./unsafe-code-check.nix {
-        inherit
-          commonArgs
-          craneLib
-          lib
-          root
-          ;
-        inherit (pkgs) nushell;
-        inherit cargoArtifacts;
-        withScriptTests = true;
-      };
-      ccusage-fmt = craneLib.cargoFmt {
-        pname = "ccusage-rust";
-        inherit version;
-        src = rustSrc;
-        sourceRoot = "source/rust";
-        cargoExtraArgs = "--all";
       };
       bun-nix =
         mkRepoCheck "bun-nix-check"
@@ -140,18 +57,10 @@ in
         '';
         ccusage-package = config.packages.ccusage;
         ccusage-tests = config.packages.ccusage-tests;
-        clippy-config = mkRepoCheck "clippy-config-check" [ pkgs.nushell ] ''
-          nu --no-config-file scripts/check-clippy-config.nu rust
-        '';
         models-dev-dependencies = mkRepoCheck "models-dev-dependencies-check" [ pkgs.nushell ] ''
           nu scripts/check-models-dev-dependencies.nu \
             ${inputs.models-dev}/bun.lock nix/tools/models-dev-gen/package.json
         '';
-        workspace-dependency-inheritance =
-          mkRepoCheck "workspace-dependency-inheritance-check" [ pkgs.nushell ]
-            ''
-              nu --no-config-file scripts/check-workspace-dependency-inheritance.nu rust
-            '';
         comments = mkRepoCheck "comment-check" [ pkgs.nushell pkgs.ast-grep pkgs.just ] ''
           nu --no-config-file scripts/comments/check.nu --source-tree
         '';
@@ -168,7 +77,6 @@ in
               nu --no-config-file scripts/comments/tests/check.test.nu
               nu scripts/validate-commit-scope.test.nu
               nu scripts/check-models-dev-dependencies.test.nu
-              nu scripts/check-workspace-dependency-inheritance.test.nu
               nu scripts/check-nushell.test.nu
               nu apps/ccusage/scripts/verify-native-package.test.nu
               nu .github/scripts/contribution-gate.test.nu
@@ -181,14 +89,12 @@ in
               nu .github/scripts/workflow-shell.test.nu
               nu .github/scripts/install.test.nu
             '';
-        inherit
-          bun-nix
-          ccusage-clippy
-          ccusage-fmt
-          ccusage-hawk
-          ccusage-test-only-features
-          ccusage-unsafe-code
-          ;
+        inherit bun-nix;
+        generated-schemas = mkRepoCheck "ccusage-schema-check" [ pkgs.python3 ] ''
+          python3 blood/config_schema.py --check
+          python3 blood/telemetry_schema.py --check
+          python3 blood/generate_help.py --check
+        '';
         oxlint = mkRepoCheck "oxlint-check" [ config.packages.oxlint ] ''
           oxlint --config nix/oxlint-check.json .
         '';

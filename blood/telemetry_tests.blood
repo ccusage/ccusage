@@ -1,0 +1,456 @@
+namespace ccusage
+
+test "environment opt-outs win in documented order" {
+    let empty = std.sys.EnvMap.from([])?
+    provide { std.sys.Env.Fixed(move empty) } {
+        assert telemetry_env_disabled() is .None
+    }
+    let first = std.sys.EnvMap.from([("DO_NOT_TRACK", "1"), ("CI", "true")])?
+    provide { std.sys.Env.Fixed(move first) } {
+        assert telemetry_env_disabled() == .Some(TelemetryDisabled.EnvVar("DO_NOT_TRACK"))
+    }
+    let second = std.sys.EnvMap.from([("CCUSAGE_TELEMETRY_DISABLED", "yes"), ("DO_NOT_TRACK", "1")])?
+    provide { std.sys.Env.Fixed(move second) } {
+        assert telemetry_env_disabled() == .Some(TelemetryDisabled.EnvVar("CCUSAGE_TELEMETRY_DISABLED"))
+    }
+    let ci = std.sys.EnvMap.from([("CI", "1")])?
+    provide { std.sys.Env.Fixed(move ci) } {
+        assert telemetry_env_disabled() == .Some(TelemetryDisabled.Ci)
+    }
+}
+
+test "empty zero and false do not count as set" {
+    for value in ["", " ", "0", "false", "FALSE", " false "] {
+        let env = std.sys.EnvMap.from([("DO_NOT_TRACK", value.clone()), ("CI", value.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            assert telemetry_env_disabled() is .None
+        }
+    }
+    for value in ["1", "yes", "true", "TRUE", " true "] {
+        let env = std.sys.EnvMap.from([("DO_NOT_TRACK", value.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            assert telemetry_env_disabled() == .Some(TelemetryDisabled.EnvVar("DO_NOT_TRACK"))
+        }
+    }
+}
+
+test "stored preference disables after the environment and before configuration" {
+    let off = TelemetryState { enabled: .Some(false) }
+    let empty = std.sys.EnvMap.from([])?
+    provide { std.sys.Env.Fixed(move empty) } {
+        assert telemetry_effective_disabled(off, "https://telemetry.invalid/v1/ping") == .Some(TelemetryDisabled.Preference)
+        assert telemetry_effective_disabled(TelemetryState {}, "") == .Some(TelemetryDisabled.NotConfigured)
+        assert telemetry_effective_disabled(TelemetryState {}, "https://telemetry.invalid/v1/ping") is .None
+    }
+    let ci = std.sys.EnvMap.from([("CI", "true")])?
+    provide { std.sys.Env.Fixed(move ci) } {
+        assert telemetry_effective_disabled(off, "https://telemetry.invalid/v1/ping") == .Some(TelemetryDisabled.Ci)
+    }
+    let dnt = std.sys.EnvMap.from([("DO_NOT_TRACK", "1")])?
+    provide { std.sys.Env.Fixed(move dnt) } {
+        assert telemetry_effective_disabled(off, "") == .Some(TelemetryDisabled.EnvVar("DO_NOT_TRACK"))
+    }
+}
+
+test "first run only notifies then sends on the following run" {
+    let state = TelemetryState {}
+    let day = 20000 * TELEMETRY_SECONDS_PER_DAY
+    let first = telemetry_plan(mut state, day + 10, true)
+    assert first.notice && !first.send
+    assert state.notified_at == .Some(day + 10)
+    let second = telemetry_plan(mut state, day + 3600, true)
+    assert !second.notice && second.send
+    let third = telemetry_plan(mut state, day + TELEMETRY_SECONDS_PER_DAY, true)
+    assert !third.notice && third.send
+    assert state.last_sent_day == .Some(20001)
+}
+
+test "statusline sends once a day without a notice" {
+    let state = TelemetryState {}
+    let day = 20000 * TELEMETRY_SECONDS_PER_DAY
+    let first = telemetry_plan(mut state, day, false)
+    assert !first.notice && first.send
+    let second = telemetry_plan(mut state, day + 5, false)
+    assert !second.notice && !second.send
+    assert state.notified_at is .None
+    let notice = telemetry_plan(mut state, day + 60, true)
+    assert notice.notice && !notice.send
+}
+
+test "payload carries only the documented fields" {
+    let id = "4fd4c40cb4140e0e8952ceb2b3502e07"
+    let body = telemetry_payload(id, "daily", "20.0.38")
+    let expected = "{\"event\":\"cli_daily_active\",\"anonymousId\":\"${id}\",\"version\":\"20.0.38\",\"os\":\"${telemetry_os()}\",\"arch\":\"${telemetry_arch()}\",\"command\":\"daily\"}"
+    assert body == expected
+    assert telemetry_validate_payload(body)
+}
+
+test "command names match what the user typed" {
+    let all = Invocation { action: .UsageReport, opt: Options { agent: .All, report: .Monthly } }
+    assert telemetry_command_name(all) == "monthly"
+    let codex = Invocation { action: .UsageReport, opt: Options { agent: .Codex, report: .Session } }
+    assert telemetry_command_name(codex) == "codex session"
+    let claude = Invocation { action: .UsageReport, opt: Options { agent: .Claude, report: .Monthly } }
+    assert telemetry_command_name(claude) == "claude monthly"
+    let blocks = Invocation { action: .UsageReport, opt: Options { agent: .Claude, report: .Blocks } }
+    assert telemetry_command_name(blocks) == "claude blocks"
+    let claude_statusline = Invocation { action: .ClaudeStatusline, opt: Options { agent: .Claude, offline: true } }
+    assert telemetry_command_name(claude_statusline) == "statusline"
+    let codex_statusline = Invocation { action: .CodexStatusline, opt: Options { agent: .Codex } }
+    assert telemetry_command_name(codex_statusline) == "codex statusline"
+    let telemetry = Invocation { action: .Telemetry, telemetry: "status" }
+    assert telemetry_command_name(telemetry) == "telemetry"
+}
+
+test "anonymous ids are lowercase random hex" {
+    provide { std.sys.Random.Fixed } {
+        let first = telemetry_new_id() ?? ""
+        assert first.len() == 32
+        assert telemetry_valid_anonymous_id(first)
+    }
+}
+
+test "payload validation enforces the collector schema" {
+    let valid = "{\"event\":\"cli_daily_active\",\"anonymousId\":\"4fd4c40cb4140e0e8952ceb2b3502e07\",\"version\":\"20.0.38\",\"os\":\"macos\",\"arch\":\"aarch64\",\"command\":\"codex monthly\"}"
+    assert telemetry_validate_payload(valid)
+    let extra = "{\"event\":\"cli_daily_active\",\"anonymousId\":\"4fd4c40cb4140e0e8952ceb2b3502e07\",\"version\":\"20.0.38\",\"os\":\"macos\",\"arch\":\"aarch64\",\"command\":\"codex monthly\",\"ip\":\"203.0.113.1\"}"
+    assert telemetry_validate_payload(extra)
+    for bad in [
+        "{",
+        "null",
+        "[]",
+        "{\"event\":\"other\",\"anonymousId\":\"4fd4c40cb4140e0e8952ceb2b3502e07\",\"version\":\"20.0.38\",\"os\":\"macos\",\"arch\":\"aarch64\",\"command\":\"daily\"}",
+        "{\"event\":\"cli_daily_active\",\"anonymousId\":\"not-hex\",\"version\":\"20.0.38\",\"os\":\"macos\",\"arch\":\"aarch64\",\"command\":\"daily\"}",
+        "{\"event\":\"cli_daily_active\",\"anonymousId\":\"4FD4C40CB4140E0E8952CEB2B3502E07\",\"version\":\"20.0.38\",\"os\":\"macos\",\"arch\":\"aarch64\",\"command\":\"daily\"}",
+        "{\"event\":\"cli_daily_active\",\"anonymousId\":\"4fd4c40cb4140e0e8952ceb2b3502e07\",\"version\":\"20.0.38\",\"os\":\"macos\",\"arch\":\"aarch64\",\"command\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+        "{\"event\":\"cli_daily_active\",\"anonymousId\":\"4fd4c40cb4140e0e8952ceb2b3502e07\",\"version\":\"20.0.38\",\"os\":\"\",\"arch\":\"aarch64\",\"command\":\"daily\"}",
+        "{\"event\":\"cli_daily_active\",\"anonymousId\":\"4fd4c40cb4140e0e8952ceb2b3502e07\",\"version\":20,\"os\":\"macos\",\"arch\":\"aarch64\",\"command\":\"daily\"}",
+        "{\"event\":\"cli_daily_active\",\"anonymousId\":\"4fd4c40cb4140e0e8952ceb2b3502e07\",\"version\":\"20.0.38\",\"os\":\"macos\",\"command\":\"daily\"}",
+    ] {
+        assert !telemetry_validate_payload(bad)
+    }
+    let border = "{\"event\":\"cli_daily_active\",\"anonymousId\":\"4fd4c40cb4140e0e8952ceb2b3502e07\",\"version\":\"20.0.38\",\"os\":\"macos\",\"arch\":\"aarch64\",\"command\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}"
+    assert telemetry_validate_payload(border)
+}
+
+test "state path prefers absolute xdg then home" {
+    assert telemetry_state_path_under(.Some("/xdg"), .Some("/home")) == .Some("/xdg/ccusage/telemetry.json")
+    assert telemetry_state_path_under(.Some("relative"), .Some("/home")) == .Some("/home/.config/ccusage/telemetry.json")
+    assert telemetry_state_path_under(.Some(""), .Some("/home")) == .Some("/home/.config/ccusage/telemetry.json")
+    assert telemetry_state_path_under(.None, .None) is .None
+    assert telemetry_state_path_under(.None, .Some("relative")) is .None
+    let home_env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.Env.Fixed(move home_env) } {
+        assert telemetry_state_path() == .Some("/home/.config/ccusage/telemetry.json")
+    }
+    let fallback_env = std.sys.EnvMap.from([("HOME", ""), ("USERPROFILE", "/profile")])?
+    provide { std.sys.Env.Fixed(move fallback_env) } {
+        assert telemetry_state_path() == .Some("/profile/.config/ccusage/telemetry.json")
+    }
+}
+
+test "state round trips and rejects malformed files" {
+    let state = TelemetryState { enabled: .Some(true), anonymous_id: .Some("abc"), notified_at: .Some(1), last_sent_day: .Some(2) }
+    let expected = "{\n  \"enabled\": true,\n  \"anonymousId\": \"abc\",\n  \"notifiedAt\": 1,\n  \"lastSentDay\": 2\n}"
+    let encoded = telemetry_state_json(state)
+    assert encoded == expected
+    let parsed = telemetry_parse_state(encoded) ?? TelemetryState {}
+    assert parsed.enabled == .Some(true)
+    assert parsed.anonymous_id == .Some("abc")
+    assert parsed.notified_at == .Some(1)
+    assert parsed.last_sent_day == .Some(2)
+    assert telemetry_state_json(TelemetryState {}) == "{}"
+    assert telemetry_parse_state("{not json") is .None
+    assert telemetry_parse_state("null") is .None
+    assert telemetry_parse_state("{\"enabled\": 1}") is .None
+    assert telemetry_parse_state("{\"notifiedAt\": -1}") is .None
+    assert telemetry_parse_state("{\"enabled\": true, \"unknown\": 1}") is .Some(TelemetryState { enabled: .Some(true) })
+    let nulls = telemetry_parse_state("{\"enabled\": null, \"anonymousId\": null}") ?? TelemetryState { enabled: .Some(true) }
+    assert nulls.enabled is .None && nulls.anonymous_id is .None
+}
+
+test "first eligible run notifies and the next run sends at most once a day" {
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let endpoint = "https://telemetry.invalid/v1/ping"
+        telemetry_start_with(Invocation {}, endpoint, "20.0.38")
+        let notice = std.sys.Stdio.Capture.stderr_text()?
+        let expected_notice = "ccusage will send minimal usage statistics on a later run: at most one ping per UTC day with version, OS, CPU architecture, first command name, and a random installation ID. Nothing from your agent logs is sent.\nOpt out with `ccusage telemetry disable` or CCUSAGE_TELEMETRY_DISABLED=1. Learn more: https://ccusage.com/guide/telemetry\n\n"
+        assert notice == expected_notice
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let first_text = std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")?
+        let first = telemetry_parse_state(first_text) ?? TelemetryState {}
+        assert first.notified_at == .Some(0)
+        assert first.last_sent_day is .None
+        assert first.anonymous_id is .None
+        assert std.sys.Fs.exists("/xdg/ccusage/telemetry.lock")?
+        std.sys.Stdio.Capture.clear_stderr()
+        telemetry_start_with(Invocation {}, endpoint, "20.0.38")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        let sent_text = std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")?
+        let sent = telemetry_parse_state(sent_text) ?? TelemetryState {}
+        assert sent.notified_at == .Some(0)
+        assert sent.last_sent_day == .Some(0)
+        match sent.anonymous_id {
+            .Some(id) => assert telemetry_valid_anonymous_id(id)
+            .None => assert false
+        }
+        let before = std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")?
+        telemetry_start_with(Invocation {}, endpoint, "20.0.38")
+        let after = std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")?
+        assert before == after
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "statusline sends without a notice and explicit offline blocks it" {
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let endpoint = "https://telemetry.invalid/v1/ping"
+        let command = Invocation { action: .ClaudeStatusline, opt: Options { agent: .Claude, offline: true } }
+        telemetry_start_with(command, endpoint, "20.0.38")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        let text = std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")?
+        let state = telemetry_parse_state(text) ?? TelemetryState {}
+        assert state.notified_at is .None
+        assert state.last_sent_day == .Some(0)
+        assert state.anonymous_id is .Some(id) && telemetry_valid_anonymous_id(id)
+        let before = std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")?
+        telemetry_start_with(Invocation { action: .ClaudeStatusline, opt: Options { agent: .Claude, offline: true } }, endpoint, "20.0.38")
+        assert std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")? == before
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+    let blocked_env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move blocked_env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let command = Invocation { action: .ClaudeStatusline, opt: Options { agent: .Claude, offline: true, offline_selected: true } }
+        telemetry_start_with(command, "https://telemetry.invalid/v1/ping", "20.0.38")
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.json")?
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.lock")?
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "opt-outs and offline commands skip telemetry without touching state" {
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg"), ("DO_NOT_TRACK", "1")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        telemetry_start_with(Invocation {}, "https://telemetry.invalid/v1/ping", "20.0.38")
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.json")?
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.lock")?
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+    let offline_env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move offline_env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let command = Invocation { opt: Options { offline_selected: true } }
+        telemetry_start_with(command, "https://telemetry.invalid/v1/ping", "20.0.38")
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.json")?
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.lock")?
+    }
+    let telemetry_env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move telemetry_env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let command = Invocation { action: .Telemetry, telemetry: "status" }
+        telemetry_start_with(command, "https://telemetry.invalid/v1/ping", "20.0.38")
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.lock")?
+    }
+}
+
+test "stored disable and corrupt state suppress sends without rewriting state" {
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/xdg/ccusage")?
+        std.sys.write_text("/xdg/ccusage/telemetry.json", "{\"enabled\": false}")?
+        telemetry_start_with(Invocation {}, "https://telemetry.invalid/v1/ping", "20.0.38")
+        assert std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")? == "{\"enabled\": false}"
+        assert std.sys.Fs.exists("/xdg/ccusage/telemetry.lock")?
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+    let corrupt_env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move corrupt_env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/xdg/ccusage")?
+        std.sys.write_text("/xdg/ccusage/telemetry.json", "{not json")?
+        telemetry_start_with(Invocation {}, "https://telemetry.invalid/v1/ping", "20.0.38")
+        assert std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")? == "{not json"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "a held state lock suppresses a concurrent daily ping" {
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/xdg/ccusage")?
+        let dismissed = try {
+            std.sys.Fs.with_lock("/xdg/ccusage/telemetry.lock", .Exclusive, { =>
+                telemetry_start_with(Invocation {}, "https://telemetry.invalid/v1/ping", "20.0.38")
+                true
+            })?
+        } catch { std.sys.IoError { .. } => false }
+        assert dismissed
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.json")?
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "debug prints the payload without changing state" {
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg"), ("CCUSAGE_TELEMETRY_DEBUG", "1")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let endpoint = "https://telemetry.invalid/v1/ping"
+        let command = Invocation { action: .CodexStatusline, opt: Options { agent: .Codex } }
+        telemetry_start_with(command, endpoint, "20.0.38")
+        let pretty = std.json.format_pretty(telemetry_payload("<generated on first send>", "codex statusline", "20.0.38")) ?? ""
+        let expected = "[telemetry] would send to ${endpoint}:\n${pretty}\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == expected
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.json")?
+        assert std.sys.Fs.exists("/xdg/ccusage/telemetry.lock")?
+    }
+}
+
+test "telemetry status reports configuration, environment opt-outs and CI" {
+    let endpoint = "https://telemetry.invalid/v1/ping"
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let code = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "status" }, endpoint)
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Status: enabled\nSettings file: /xdg/ccusage/telemetry.json\nLearn more: https://ccusage.com/guide/telemetry\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        let code = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "status" }, "")
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Status: off (this build has no telemetry endpoint and never sends data)\nSettings file: /xdg/ccusage/telemetry.json\nLearn more: https://ccusage.com/guide/telemetry\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.write_text("/xdg/ccusage/telemetry.json", r#"{"enabled":false}"#)?
+        let code = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "status" }, "")
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Status: disabled by `ccusage telemetry disable`\nSettings file: /xdg/ccusage/telemetry.json\nLearn more: https://ccusage.com/guide/telemetry\n"
+    }
+    let dnt = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg"), ("DO_NOT_TRACK", "1")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move dnt), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let code = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "status" }, endpoint)
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Status: disabled by DO_NOT_TRACK\nSettings file: /xdg/ccusage/telemetry.json\nLearn more: https://ccusage.com/guide/telemetry\n"
+    }
+    let ci = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg"), ("CI", "1")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move ci), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let code = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "status" }, endpoint)
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Status: disabled in CI\nSettings file: /xdg/ccusage/telemetry.json\nLearn more: https://ccusage.com/guide/telemetry\n"
+    }
+}
+
+test "telemetry enable and disable persist preferences and clear the anonymous id" {
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let endpoint = "https://telemetry.invalid/v1/ping"
+        let enable = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "enable" }, endpoint)
+        assert enable == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Telemetry enabled.\nStatus: enabled\nSettings file: /xdg/ccusage/telemetry.json\nLearn more: https://ccusage.com/guide/telemetry\n"
+        assert std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")? == "{\n  \"enabled\": true,\n  \"notifiedAt\": 0\n}"
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.write_text("/xdg/ccusage/telemetry.json", r#"{"enabled":true,"anonymousId":"4fd4c40cb4140e0e8952ceb2b3502e07","notifiedAt":5,"lastSentDay":7}"#)?
+        let disable = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "disable" }, endpoint)
+        assert disable == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Telemetry disabled.\nStatus: disabled by `ccusage telemetry disable`\nSettings file: /xdg/ccusage/telemetry.json\nLearn more: https://ccusage.com/guide/telemetry\n"
+        assert std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")? == "{\n  \"enabled\": false,\n  \"notifiedAt\": 5\n}"
+        std.sys.Stdio.Capture.clear_stdout()
+        let status = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "status" }, "")
+        assert status == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Status: disabled by `ccusage telemetry disable`\nSettings file: /xdg/ccusage/telemetry.json\nLearn more: https://ccusage.com/guide/telemetry\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        let reenabled = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "enable" }, endpoint)
+        assert reenabled == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Telemetry enabled.\nStatus: enabled\nSettings file: /xdg/ccusage/telemetry.json\nLearn more: https://ccusage.com/guide/telemetry\n"
+        assert std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")? == "{\n  \"enabled\": true,\n  \"notifiedAt\": 5\n}"
+    }
+}
+
+test "telemetry command reports missing config directories and corrupt state" {
+    let endpoint = "https://telemetry.invalid/v1/ping"
+    let empty = std.sys.EnvMap.from([])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move empty), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let code = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "status" }, endpoint)
+        assert code == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Error: CliError(\"Cannot locate a config directory for the telemetry setting\")\n"
+    }
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/xdg/ccusage")?
+        std.sys.write_text("/xdg/ccusage/telemetry.json", "{not json")?
+        let code = telemetry_command_with(Invocation { action: .Telemetry, telemetry: "status" }, endpoint)
+        assert code == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Error: CliError(\"key must be a string at line 1 column 2\")\n"
+        assert std.sys.Fs.read_text("/xdg/ccusage/telemetry.json")? == "{not json"
+    }
+}
+
+test "telemetry command wrapper disables and reports the stored preference" {
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let code = telemetry_command(Invocation { action: .Telemetry, telemetry: "disable" })
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Telemetry disabled.\nStatus: disabled by `ccusage telemetry disable`\nSettings file: /xdg/ccusage/telemetry.json\nLearn more: https://ccusage.com/guide/telemetry\n"
+    }
+}
+
+test "sender exits early without the sender environment variable" {
+    let empty = std.sys.EnvMap.from([])?
+    provide { std.sys.Env.Fixed(move empty), std.sys.Stdio.Capture, std.sys.Process.Test } {
+        assert !telemetry_sender()
+        assert std.sys.Stdio.Capture.stdin_left() == 0
+    }
+}
+
+test "sender body reads bounded UTF-8 stdin and skips the read without an endpoint" {
+    let valid = r#"{"event":"cli_daily_active","anonymousId":"4fd4c40cb4140e0e8952ceb2b3502e07","version":"20.0.38","os":"macos","arch":"aarch64","command":"codex monthly"}"#
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(valid)
+        let body = telemetry_sender_body("https://telemetry.invalid/v1/ping") ?? ""
+        assert body == valid
+        assert std.sys.Stdio.Capture.stdin_left() == 0
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(valid)
+        assert telemetry_sender_body("") is .None
+        assert std.sys.Stdio.Capture.stdin_left() == valid.len()
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed(b"\xff\xfe")
+        assert telemetry_sender_body("https://telemetry.invalid/v1/ping") is .None
+    }
+    provide { std.sys.Stdio.Capture } {
+        let big = ""
+        for i in 0..1025 { big.push("x") }
+        std.sys.Stdio.Capture.feed_text(big)
+        assert telemetry_sender_body("https://telemetry.invalid/v1/ping") is .None
+    }
+}
+
+test "sender child environment sets the marker once and preserves the rest" {
+    let env = std.sys.EnvMap.from([("PATH", "/bin"), ("CCUSAGE_TELEMETRY_SENDER", "old"), ("HOME", "/home/test")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let entries = telemetry_child_env()
+        assert entries.contains("CCUSAGE_TELEMETRY_SENDER=1")
+        assert entries.contains("PATH=/bin")
+        assert entries.contains("HOME=/home/test")
+        assert !entries.contains("CCUSAGE_TELEMETRY_SENDER=old")
+        let markers = entries.len()
+        assert markers == 3
+    }
+}
+
+test "sender spawn reports failure under the test process layer without sending" {
+    let env = std.sys.EnvMap.from([("PATH", "/bin")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Process.Test } {
+        assert !telemetry_spawn_sender("{}")
+    }
+}
+
+test "telemetry_start wrapper respects early opt-outs" {
+    let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "/xdg")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let command = Invocation { opt: Options { offline_selected: true } }
+        telemetry_start(command)
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.json")?
+        assert !std.sys.Fs.exists("/xdg/ccusage/telemetry.lock")?
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}

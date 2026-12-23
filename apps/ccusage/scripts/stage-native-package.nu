@@ -4,11 +4,6 @@
 use ./native-package-telemetry.nu verify_telemetry_endpoint
 
 def main [--platform: string, --arch: string, --binary: string]: nothing -> nothing {
-    if $platform == 'win32' {
-        error make {
-            msg: 'Windows packages are staged by .github/actions/build-windows-native-package, which runs without Nix'
-        }
-    }
     let repo_root = $env.CURRENT_FILE | path dirname | path join ../../.. | path expand
     let package_root = $repo_root | path join packages $"ccusage-($platform)-($arch)"
     let manifest_path = $package_root | path join package.json

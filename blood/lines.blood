@@ -20,32 +20,100 @@ priv fn feed_lines(mut carry: std.bytes.Bytes, data: [u8], accept: |[u8]| -> () 
     }
 }
 
+priv fn json_failure_at_end(data: [u8], at: u64, expected: str) -> bool {
+    if at >= data.len() { return true }
+    if expected == "closing quote" { return true }
+    if expected == "four hexadecimal digits" && at + 4 > data.len() { return true }
+    if expected == "true" && at + 4 > data.len() { return true }
+    if expected == "false" && at + 5 > data.len() { return true }
+    if expected == "null" && at + 4 > data.len() { return true }
+    false
+}
+
+@derive(Copy, Eq)
+priv enum StreamEnd { Complete, Unterminated, ChangingTail, InvalidZstd, IncompleteZstd, ChangingFrame }
+
+priv fn changed_during_read(path: str, opened: std.sys.Stat) -> bool needs { std.sys.Fs } {
+    let .Ok(now) = try std.sys.Fs.stat(path) else { return false }
+    now.len != opened.len || now.modified.ns != opened.modified.ns
+}
+
+priv fn changing_tail_note(agent: Agent, path: str, number: u64) needs { Diagnostics } {
+    Diagnostics.note(agent, path, "${agent.name()}: $path:$number: last line is incomplete, read as still being written")
+}
+
+priv fn finish_pending(mut pending: Vec<Skip>, index: u64, column: u64, end: StreamEnd) needs { Diagnostics } {
+    if end == .ChangingTail {
+        let skip = pending[index]
+        changing_tail_note(skip.agent, skip.path, skip.line)
+        pending.truncate(index)
+    } else if end == .Unterminated {
+        pending[index].detail = "last line is truncated at column $column"
+    }
+}
+
 priv fn read_lines(path: str, accept: |[u8]| -> () from { accept }) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ending = read_line_stream(path, accept)?
+    if ending == .InvalidZstd || ending == .IncompleteZstd || ending == .ChangingFrame {
+        fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+    }
+}
+
+priv fn read_line_stream(path: str, accept: |[u8]| -> () from { accept }) -> StreamEnd needs { std.sys.Fs } fails { std.sys.IoError } {
+    scan_lines(path, false, accept)?
+}
+
+priv fn scan_lines(path: str, header: bool, accept: |[u8]| -> () from { accept }) -> StreamEnd needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
-    let size = std.sys.Fs.size(fd)?
-    let compressed = path.ends_with(".zst")
-    let data = std.bytes.Bytes.with_capacity(std.num.min(size, CHUNK_SIZE))
+    let opened = std.sys.Fs.stat_fd(fd)?
+    let size = opened.len
+    let compressed = path.ends_with(".zst") || path.ends_with(".zstd")
+    let chunk: u64 = if header { 4096 } else { CHUNK_SIZE }
+    let data = std.bytes.Bytes.with_capacity(std.num.min(size, chunk))
+    let read_header = false
     let carry = std.bytes.Bytes.new()
     let decoder = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: std.u64.MAX })
     let at: u64 = 0
     while at < size {
         data.clear()
-        let n = std.sys.Fs.read_at(fd, at, std.num.min(size - at, CHUNK_SIZE), mut data)?
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(size - at, chunk), mut data)?
         if n == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: path.clone() } }
         at += n
         if compressed {
-            let result = try decoder.drain_with(data.view_of(), 0) { bytes => feed_lines(mut carry, bytes, accept) }
-            if result.is_err() { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+            let result = try decoder.drain_with(data.view_of(), 0) { bytes =>
+                if !header { feed_lines(mut carry, bytes, accept) }
+                else if !read_header { read_header = take_header(mut carry, bytes, accept) }
+            }
+            if read_header { return .Complete }
+            if result.is_err() { return .InvalidZstd }
+        } else if header {
+            if take_header(mut carry, data.view_of(), accept) { return .Complete }
         } else {
             feed_lines(mut carry, data.view_of(), accept)
         }
     }
     if compressed {
-        let result = try decoder.finish_with() { bytes => feed_lines(mut carry, bytes, accept) }
-        if result.is_err() { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+        let result = try decoder.finish_with() { bytes =>
+            if !header { feed_lines(mut carry, bytes, accept) }
+            else if !read_header { read_header = take_header(mut carry, bytes, accept) }
+        }
+        if read_header { return .Complete }
+        if result.is_err() { return if changed_during_read(path, opened) { .ChangingFrame } else { .IncompleteZstd } }
     }
-    if carry.len() > 0 { feed_lines(mut carry, "\n", accept) }
+    if carry.len() > 0 {
+        feed_lines(mut carry, "\n", accept)
+        return if changed_during_read(path, opened) { .ChangingTail } else { .Unterminated }
+    }
+    .Complete
+}
+
+priv fn take_header(mut carry: std.bytes.Bytes, bytes: [u8], accept: |[u8]| -> () from { accept }) -> bool {
+    let end = std.bytes.find_byte(bytes, 0, bytes.len(), 10)
+    carry.push_bytes(bytes[0..end])
+    if end == bytes.len() { return false }
+    accept(carry.view_of())
+    true
 }
 
 priv fn collect_results<T>(move results: Vec<Result<T, std.sys.IoError>>) -> Vec<T> fails { std.sys.IoError } {
@@ -76,5 +144,36 @@ test "a damaged compressed file cannot silently report zero usage" {
         std.sys.write_text("/bad.jsonl.zst", "incomplete")?
         let result = try read_lines("/bad.jsonl.zst") { _line => () }
         assert result.is_err()
+    }
+}
+
+test "a recent partial line counts as active only if its file changed during the read" {
+    provide { std.sys.MemFs } {
+        let path = "/data.jsonl"
+        std.sys.write_text(path, "first\n{")?
+        let closed = read_line_stream(path) { _line => () }?
+        assert closed == .Unterminated
+        let active = read_line_stream(path) { line =>
+            if std.bytes.eq(line, "first") {
+                let _ = try std.sys.write_text(path, "first\n{}\n")
+            }
+        }?
+        assert active == .ChangingTail
+    }
+}
+
+test "cutting a second zstd frame preserves the complete lines of its predecessor" {
+    provide { std.sys.MemFs } {
+        let path = "/log.jsonl.zst"
+        let data = std.compress.zstd.compress("first\n")
+        let torn = std.compress.zstd.compress("second\n")
+        for i in 0..torn.len() / 2 { data.push(torn[i]) }
+        std.sys.Fs.write_atomic(path, data.view_of())?
+        let count: u64 = 0
+        let ending = read_line_stream(path) { line =>
+            if std.bytes.eq(line, "first") { count += 1 }
+        }?
+        assert count == 1
+        assert ending == .IncompleteZstd
     }
 }

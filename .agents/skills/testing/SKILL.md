@@ -1,6 +1,6 @@
 ---
 name: testing
-description: Guides ccusage Rust and Node tests. Use when adding or fixing cargo tests, Node test files, CLI snapshots, Claude model pricing, LiteLLM compatibility, or fixture-backed tests.
+description: Guides Blood, CLI and Node tests, synthetic fixtures, pricing and output snapshots.
 ---
 
 # ccusage Testing
@@ -11,20 +11,17 @@ The `tdd` skill owns the Red-Green-Refactor loop and the focused runner commands
   itself is the behavior under test.
 - Branching behavior belongs in separate tests or table-driven cases rather than an
   `if` inside a test body.
-- Skipped local-data smoke tests are acceptable when real user log directories catch
-  schema drift, as long as they pass on clean CI machines.
+- Isolate the home and data directories of every integration test.
 
-## Rust
+## Native CLI
 
-Unit tests sit next to the module they exercise in `#[cfg(test)] mod tests`. When a
-large module is split, its tests move with the code instead of staying in `main.rs`.
-
-Read [Rust tests](references/rust.md) for fixtures, snapshots, pricing, and model names.
+Keep focused tests in the owning Blood module or its sibling `*_tests.blood`.
+Read [CLI tests](references/native.md) for fixtures, snapshots and model pricing.
 
 ## Node
 
 Read [Node tests](references/node-test.md) for launcher and JS tooling tests.
-Test CLI runtime behavior in Rust.
+Test CLI behaviour through the native executable.
 
 ## Telemetry Worker
 

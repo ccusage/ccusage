@@ -1,0 +1,892 @@
+namespace ccusage
+
+priv struct QwenLine {
+    kind: str = ""
+    has_usage_metadata: bool = false
+    prompt_present: bool = false
+    prompt: u64 = 0
+    candidates_present: bool = false
+    candidates: u64 = 0
+    thoughts: u64 = 0
+    cached: u64 = 0
+    total: u64 = 0
+    timestamp: str = ""
+    session_id: str = ""
+    model: str = ""
+}
+
+priv struct QwenRecord {
+    session_id: str
+    source_timestamp: str
+    when_ms: i64
+    project: str
+    model: str
+    input: u64
+    output: u64
+    cache_read: u64
+    reasoning: u64
+    additional: u64
+    replay_output: u64
+    replay_extra: u64
+}
+
+@derive(Eq, Hash)
+priv struct QwenKey {
+    session_id: str
+    source_timestamp: str
+    model: str
+    input: u64
+    replay_output: u64
+    cache_read: u64
+    replay_extra: u64
+}
+
+priv struct QwenParseReject {
+    kind: SkipKind
+    detail: str
+    eof: bool
+    column: u64
+}
+
+priv fn qwen_bad(at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, expected: expected.clone(), found: .Other }
+}
+
+priv fn qwen_text(mut p: Scan) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? == .Str {
+        let value = p.read_str()?
+        let trimmed = value.trim()
+        if trimmed.is_empty() { return .None }
+        return .Some(trimmed)
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn qwen_plain_u64(raw: [u8]) -> Option<u64> {
+    if raw.len() == 0 { return .None }
+    let value: u64 = 0
+    for byte in raw {
+        if byte < 48 || byte > 57 { return .None }
+        let digit = (byte - 48).to_u64()
+        if value > (std.u64.MAX - digit) / 10 { return .None }
+        value = value * 10 + digit
+    }
+    .Some(value)
+}
+
+priv fn qwen_json_number_valid(raw: [u8]) -> bool {
+    if raw.len() == 0 { return false }
+    let signed = raw[0] == 45
+    let start: u64 = if signed { 1 } else { 0 }
+    if start >= raw.len() { return false }
+    let fractional = false
+    for byte in raw {
+        if byte == 46 || byte == 101 || byte == 69 { fractional = true }
+    }
+    if !fractional {
+        let .Some(magnitude) = qwen_plain_u64(raw[start..]) else { return false }
+        if signed {
+            return magnitude == std.i64.MAX.to_u64() + 1 || magnitude <= std.i64.MAX.to_u64()
+        }
+        return true
+    }
+    let result = try std.num.parse_f64_bytes(raw)
+    match result {
+        .Ok(value) => std.f64.is_finite(value),
+        .Err(_) => false
+    }
+}
+
+priv fn qwen_raw_usage_envelope(line: [u8]) -> bool fails { std.json.Bad } {
+    let p = Scan.new(line)
+    if p.peek_kind()? != .Object {
+        p.skip_value()?
+        if !p.at_end() { fail qwen_bad(p.at, "end of line") }
+        return false
+    }
+    p.enter_object()?
+    let kind = ""
+    let has_usage = false
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "type") {
+            if p.peek_kind()? == .Str { kind = p.read_str()? }
+            else {
+                p.skip_value()?
+                kind = ""
+            }
+        } else if key_is(key, "usageMetadata") {
+            has_usage = true
+            p.skip_value()?
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() { fail qwen_bad(p.at, "end of line") }
+    kind == "assistant" && has_usage
+}
+
+priv fn qwen_classify_failure(line: [u8], error: std.json.Bad) -> QwenParseReject {
+    let raw_result = try qwen_raw_usage_envelope(line)
+    let confirmed = match raw_result {
+        .Ok(value) => value,
+        .Err(raw_error) => {
+            let eof = raw_error.at >= line.len() || raw_error.expected == "closing quote" ||
+                (raw_error.expected == "four hexadecimal digits" && raw_error.at + 4 > line.len())
+            let column = if eof { line.len() + 1 } else { raw_error.at + 1 }
+            let detail = if eof { "JSON EOF error at column $column" } else { "JSON syntax error at column $column" }
+            return QwenParseReject { kind: .InvalidData, detail, eof, column }
+        }
+    }
+    let column = error.at + 1
+    if error.expected == "number" {
+        return QwenParseReject { kind: .InvalidData, detail: "JSON syntax error at column $column", eof: false, column }
+    }
+    let kind: SkipKind = if confirmed { .InvalidData } else { .UndecodedUsage }
+    QwenParseReject { kind, detail: "JSON data error at column $column", eof: false, column }
+}
+
+priv fn qwen_u64(mut p: Scan) -> u64 fails { std.json.Bad } {
+    if p.peek_kind()? == .Number {
+        let at = p.at
+        let raw = p.read_raw()?
+        if !qwen_json_number_valid(raw) { fail qwen_bad(at + raw.len() - 1, "number") }
+        let .Some(value) = qwen_plain_u64(raw) else { return 0 }
+        return value
+    }
+    p.skip_value()?
+    0
+}
+
+priv fn qwen_optional_u64(mut p: Scan) -> Option<u64> fails { std.json.Bad } {
+    if p.peek_kind()? == .Number {
+        let at = p.at
+        let raw = p.read_raw()?
+        if !qwen_json_number_valid(raw) { fail qwen_bad(at + raw.len() - 1, "number") }
+        return qwen_plain_u64(raw)
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn qwen_read_usage_metadata(mut p: Scan, mut line: QwenLine) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "promptTokenCount") {
+            let value = qwen_optional_u64(mut p)?
+            if value is .Some(number) {
+                line.prompt_present = true
+                line.prompt = number
+            } else {
+                line.prompt_present = false
+                line.prompt = 0
+            }
+        } else if key_is(key, "candidatesTokenCount") {
+            line.candidates_present = true
+            line.candidates = qwen_u64(mut p)?
+        } else if key_is(key, "thoughtsTokenCount") {
+            line.thoughts = qwen_u64(mut p)?
+        } else if key_is(key, "cachedContentTokenCount") {
+            line.cached = qwen_u64(mut p)?
+        } else if key_is(key, "totalTokenCount") {
+            line.total = qwen_u64(mut p)?
+        } else { p.skip_value()? }
+    }
+}
+
+priv fn qwen_line(line: [u8]) -> QwenLine fails { std.json.Bad } {
+    let out = QwenLine {}
+    let p = Scan.new(line)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "type") { out.kind = qwen_text(mut p)? ?? "" }
+        else if key_is(key, "usageMetadata") {
+            let kind = p.peek_kind()?
+            if kind == .Null { p.skip_value()? }
+            else if kind == .Object {
+                out.has_usage_metadata = true
+                qwen_read_usage_metadata(mut p, mut out)?
+            } else { fail qwen_bad(p.at, "usageMetadata object") }
+        } else if key_is(key, "timestamp") { out.timestamp = qwen_text(mut p)? ?? "" }
+        else if key_is(key, "sessionId") { out.session_id = qwen_text(mut p)? ?? "" }
+        else if key_is(key, "model") { out.model = qwen_text(mut p)? ?? "" }
+        else { p.skip_value()? }
+    }
+    if !p.at_end() { fail qwen_bad(p.at, "end of line") }
+    out
+}
+
+priv fn qwen_parse_line(line: [u8]) -> (Option<QwenLine>, Option<QwenParseReject>) {
+    let result = try qwen_line(line)
+    match result {
+        .Ok(value) => (.Some(value), .None),
+        .Err(error) => (.None, .Some(qwen_classify_failure(line, error)))
+    }
+}
+
+priv fn qwen_digit(byte: u8) -> Option<u64> {
+    if byte >= 48 && byte <= 57 { return .Some((byte - 48).to_u64()) }
+    .None
+}
+
+priv fn qwen_digits_at(text: str, start: u64, count: u64) -> Option<u64> {
+    let value: u64 = 0
+    for i in start..start + count {
+        let .Some(digit) = qwen_digit(text.byte(i)) else { return .None }
+        value = value * 10 + digit
+    }
+    .Some(value)
+}
+
+priv fn qwen_leap(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+priv fn qwen_days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        4 | 6 | 9 | 11 => 30
+        2 => if qwen_leap(year) { 29 } else { 28 }
+        _ => 0
+    }
+}
+
+priv fn qwen_days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+priv fn qwen_parse_timestamp(text: str) -> Option<i64> {
+    let length = text.len()
+    let millis: u64 = 0
+    let tz_start: u64 = 0
+    if (length == 20 || length == 25) && (text.byte(19) == 90 || text.byte(19) == 43 || text.byte(19) == 45) {
+        tz_start = 19
+    } else if (length == 24 || length == 29) && text.byte(19) == 46 {
+        let .Some(d1) = qwen_digit(text.byte(20)) else { return .None }
+        let .Some(d2) = qwen_digit(text.byte(21)) else { return .None }
+        let .Some(d3) = qwen_digit(text.byte(22)) else { return .None }
+        millis = d1 * 100 + d2 * 10 + d3
+        tz_start = 23
+    } else {
+        return .None
+    }
+    if text.byte(4) != 45 || text.byte(7) != 45 || text.byte(10) != 84
+        || text.byte(13) != 58 || text.byte(16) != 58 {
+        return .None
+    }
+    let .Some(year_value) = qwen_digits_at(text, 0, 4) else { return .None }
+    let .Some(month_value) = qwen_digits_at(text, 5, 2) else { return .None }
+    let .Some(day_value) = qwen_digits_at(text, 8, 2) else { return .None }
+    let .Some(hour) = qwen_digits_at(text, 11, 2) else { return .None }
+    let .Some(minute) = qwen_digits_at(text, 14, 2) else { return .None }
+    let .Some(second) = qwen_digits_at(text, 17, 2) else { return .None }
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let year = year_value.to_i64()
+    let month = month_value.to_i64()
+    let day = day_value.to_i64()
+    if month < 1 || month > 12 { return .None }
+    if day < 1 || day > qwen_days_in_month(year, month) { return .None }
+    let offset: i64 = 0
+    let zone_length = length - tz_start
+    if zone_length == 1 {
+        if text.byte(tz_start) != 90 { return .None }
+    } else if zone_length == 6 {
+        let sign = text.byte(tz_start)
+        if (sign != 43 && sign != 45) || text.byte(tz_start + 3) != 58 { return .None }
+        let .Some(zone_hour) = qwen_digits_at(text, tz_start + 1, 2) else { return .None }
+        let .Some(zone_minute) = qwen_digits_at(text, tz_start + 4, 2) else { return .None }
+        if zone_hour > 23 || zone_minute > 59 { return .None }
+        let total = (zone_hour * 60 + zone_minute).to_i64()
+        offset = if sign == 43 { total } else { -total }
+    } else {
+        return .None
+    }
+    let days = qwen_days_from_civil(year, month, day)
+    let ms = days * 86400000 + hour.to_i64() * 3600000 + minute.to_i64() * 60000
+        + second.to_i64() * 1000 + millis.to_i64() - offset * 60000
+    .Some(ms)
+}
+
+priv fn qwen_has_jsonl_extension(name: str) -> bool {
+    name.ends_with(".jsonl")
+}
+
+priv fn qwen_is_chat_relative(relative: str) -> bool {
+    let parts = relative.split("/")
+    if parts.len() == 3 {
+        return !parts[0].is_empty() && parts[1] == "chats" && qwen_has_jsonl_extension(parts[2])
+    }
+    if parts.len() == 4 {
+        return !parts[0].is_empty() && parts[1] == "chats" && parts[2] == "archive"
+            && qwen_has_jsonl_extension(parts[3])
+    }
+    false
+}
+
+priv fn qwen_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let result = try std.sys.Fs.stat(path)
+    match result {
+        .Ok(st) => st.kind == .Dir,
+        .Err(_) => false
+    }
+}
+
+priv struct QwenWalk {
+    root: str
+    seen: Set<str> = Set.new()
+    links: Vec<str> = []
+    files: Vec<File> = []
+}
+
+priv fn qwen_walk_visit(mut walk: QwenWalk, path: str, identity: str, kind: std.sys.FileKind) needs { std.sys.Fs, Diagnostics } {
+    if kind == .Symlink {
+        walk.links.push(path.clone())
+        return
+    }
+    if kind == .File {
+        if !path.ends_with(".jsonl") || !walk.seen.insert_str_view(identity) { return }
+        let relative = local_relative(walk.root, path)
+        if std.os.target() is .Windows { relative = relative.replace("\\", "/") }
+        walk.files.push(File { path: path.clone(), relative })
+        return
+    }
+    if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
+    let listed = try std.sys.Fs.list(path)
+    let entries = match listed {
+        .Ok(value) => value,
+        .Err(error) => {
+            if error.kind != .NotFound {
+                Diagnostics.record(Skip { agent: .Qwen, path: path.clone(), kind: .Unreadable, detail: "cannot read directory" })
+            }
+            return
+        }
+    }
+    for e in entries {
+        let child = local_join(path, e.name)
+        if e.kind == .Symlink {
+            walk.links.push(child.clone())
+        } else if e.kind == .Dir {
+            qwen_walk_visit(mut walk, child, local_join(identity, e.name), .Dir)
+        } else if e.kind == .File && child.ends_with(".jsonl") {
+            qwen_walk_visit(mut walk, child, local_join(identity, e.name), .File)
+        }
+    }
+}
+
+priv fn qwen_walk_links(mut walk: QwenWalk) needs { std.sys.Fs, Diagnostics } {
+    let i: u64 = 0
+    while i < walk.links.len() {
+        let link = walk.links[i].clone()
+        i += 1
+        let resolved = try std.sys.Fs.resolve(link)
+        let target = match resolved {
+            .Ok(value) => value,
+            .Err(_) => {
+                Diagnostics.record(Skip { agent: .Qwen, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
+                continue
+            }
+        }
+        if target == link {
+            Diagnostics.record(Skip { agent: .Qwen, path: link.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
+            continue
+        }
+        let stat_result = try std.sys.Fs.stat(target)
+        match stat_result {
+            .Ok(st) => qwen_walk_visit(mut walk, link, target, st.kind),
+            .Err(_) => Diagnostics.record(Skip { agent: .Qwen, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
+        }
+    }
+}
+
+priv fn qwen_walk_jsonl(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
+    if root.is_empty() { return [] }
+    let base = local_normalize(root)
+    let walk = QwenWalk { root: base.clone() }
+    let resolved = try std.sys.Fs.resolve(base)
+    let identity = match resolved {
+        .Ok(value) => value,
+        .Err(_) => base.clone()
+    }
+    qwen_walk_visit(mut walk, base, identity, .Dir)
+    qwen_walk_links(mut walk)
+    walk.files.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    walk.files
+}
+
+priv fn qwen_files(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let files: Vec<File> = []
+    let seen: Set<str> = Set.new()
+    for part in root.split(",") {
+        let entry = part.trim()
+        if entry.is_empty() { continue }
+        let base = local_normalize(entry)
+        let projects = local_join(base, "projects")
+        if !qwen_is_dir(projects) { continue }
+        let found = qwen_walk_jsonl(projects)
+        for f in found {
+            if !qwen_is_chat_relative(f.relative) { continue }
+            if !seen.insert(f.path.clone()) { continue }
+            files.push(File { path: f.path.clone(), relative: f.relative.clone() })
+        }
+    }
+    files.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    files
+}
+
+priv fn qwen_project_from_file(path: str) -> Option<str> {
+    let raw = path.split("/")
+    let parts: Vec<str> = []
+    for part in raw {
+        if !part.is_empty() { parts.push(part.clone()) }
+    }
+    if parts.len() < 4 { return .None }
+    let i = parts.len() - 4
+    loop {
+        if parts[i] == "projects" && parts[i + 2] == "chats" {
+            return .Some(parts[i + 1].clone())
+        }
+        if i == 0 { return .None }
+        i -= 1
+    }
+}
+
+priv fn qwen_file_stem(path: str) -> str {
+    let result = try local_file_name(path)
+    let name = match result {
+        .Ok(value) => value,
+        .Err(_) => ""
+    }
+    if name.is_empty() { return "unknown" }
+    let dot = name.rfind(".") ?? name.len()
+    if dot > 0 && dot < name.len() {
+        return name[0..dot].clone()
+    }
+    name.clone()
+}
+
+priv fn qwen_timestamp_skip(path: str, line_no: u64) -> Skip {
+    Skip { agent: .Qwen, path: path.clone(), line: line_no, kind: .InvalidTimestamp, detail: "Qwen usage record has no valid timestamp" }
+}
+
+priv fn qwen_record(file_path: str, line: QwenLine, line_no: u64) -> (Option<QwenRecord>, Option<Skip>) {
+    if line.kind != "assistant" || !line.has_usage_metadata { return (.None, .None) }
+    let prompt = line.prompt
+    let total = line.total
+    let cache_read = std.num.min(line.cached, prompt)
+    let output: u64 = if line.candidates_present {
+        if total > prompt { std.num.min(line.candidates, total - prompt) }
+        else { line.candidates }
+    } else if line.prompt_present {
+        std.u64.saturating_sub(total, prompt)
+    } else {
+        0
+    }
+    let input = prompt - cache_read
+    let prompt_plus_output = std.u64.saturating_add(prompt, output)
+    let remainder = std.u64.saturating_sub(total, prompt_plus_output)
+    let thoughts_only = !line.candidates_present && total == 0
+    let reasoning = if thoughts_only { line.thoughts } else { std.num.min(line.thoughts, remainder) }
+    let extra = if thoughts_only { reasoning } else { remainder }
+    let replay_output: u64 = if thoughts_only || line.candidates_present { output }
+        else if output == 0 { remainder }
+        else { output }
+    let replay_extra: u64 = if thoughts_only || line.candidates_present { extra }
+        else if output == 0 { 0 }
+        else { remainder }
+    if input == 0 && output == 0 && cache_read == 0 && extra == 0 { return (.None, .None) }
+    if line.timestamp.is_empty() { return (.None, .Some(qwen_timestamp_skip(file_path, line_no))) }
+    let parsed_time = qwen_parse_timestamp(line.timestamp)
+    let .Some(when_ms) = parsed_time else { return (.None, .Some(qwen_timestamp_skip(file_path, line_no))) }
+    let project = qwen_project_from_file(file_path) ?? "unknown"
+    let session_id = if line.session_id.is_empty() {
+        let stem = qwen_file_stem(file_path)
+        "$project-$stem"
+    } else {
+        line.session_id.clone()
+    }
+    let model = if line.model.is_empty() { "unknown" } else { line.model.clone() }
+    (.Some(QwenRecord {
+        session_id,
+        source_timestamp: line.timestamp.clone(),
+        when_ms,
+        project,
+        model,
+        input,
+        output,
+        cache_read,
+        reasoning,
+        additional: extra,
+        replay_output,
+        replay_extra
+    }), .None)
+}
+
+priv fn qwen_io_kind(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "NotFound"
+        .Denied => "PermissionDenied"
+        .Exists => "AlreadyExists"
+        .NotDir => "NotADirectory"
+        .IsDir => "IsADirectory"
+        .Invalid => "InvalidData"
+        .NotEmpty => "DirectoryNotEmpty"
+        .TimedOut => "TimedOut"
+        .BrokenPipe => "BrokenPipe"
+        .UnexpectedEof => "UnexpectedEof"
+        .WouldBlock => "WouldBlock"
+        _ => "Other"
+    }
+}
+
+priv fn qwen_record_read_error(path: str, error: std.sys.IoError) needs { std.sys.Fs, Diagnostics } {
+    let stat_result = try std.sys.Fs.stat(path)
+    match stat_result {
+        .Ok(st) => {
+            if st.kind == .File && st.len == 0 {
+                Diagnostics.note(.Qwen, path, "qwen: $path: empty, read as not yet written")
+            } else {
+                Diagnostics.record(Skip { agent: .Qwen, path: path.clone(), kind: .Unreadable, detail: "I/O error (${qwen_io_kind(error.kind)})" })
+            }
+        }
+        .Err(stat_error) => {
+            if stat_error.kind == .NotFound {
+                Diagnostics.note(.Qwen, path, "qwen: $path: removed after discovery, read as absent")
+            } else {
+                Diagnostics.record(Skip { agent: .Qwen, path: path.clone(), kind: .Unreadable, detail: "I/O error (${qwen_io_kind(error.kind)})" })
+            }
+        }
+    }
+}
+
+priv fn qwen_read_pass(path: str) -> (Vec<QwenRecord>, Vec<Skip>) needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let records: Vec<QwenRecord> = []
+    let pending: Vec<Skip> = []
+    let index: u64 = 0
+    let last_eof_index: Option<u64> = .None
+    let last_eof_column: u64 = 0
+    let ending = read_line_stream(path) { line =>
+        index += 1
+        last_eof_index = .None
+        if !has(line, "\"usageMetadata\"") && !has(line, "\\u") { return }
+        let (maybe_line, reject) = qwen_parse_line(line)
+        if reject is .Some(failure) {
+            pending.push(Skip { agent: .Qwen, path: path.clone(), line: index, kind: failure.kind, detail: failure.detail })
+            if failure.eof {
+                last_eof_index = .Some(pending.len() - 1)
+                last_eof_column = failure.column
+            }
+            return
+        }
+        let .Some(parsed) = maybe_line else { return }
+        let (record, skip) = qwen_record(path, parsed, index)
+        if skip is .Some(value) { pending.push(value) }
+        if record is .Some(value) { records.push(value) }
+    }?
+    if last_eof_index is .Some(slot) { finish_pending(mut pending, slot, last_eof_column, ending) }
+    (records, pending)
+}
+
+priv fn qwen_read_file(path: str) -> Vec<QwenRecord> needs { std.sys.Fs, Diagnostics } {
+    let result = try qwen_read_pass(path)
+    match result {
+        .Ok(value) => {
+            let (records, pending) = value
+            for skip in pending { Diagnostics.record(skip) }
+            records
+        }
+        .Err(error) => {
+            qwen_record_read_error(path, error)
+            []
+        }
+    }
+}
+
+priv fn qwen_group(move records: Vec<QwenRecord>) -> Vec<Session> {
+    let unique: Vec<QwenRecord> = []
+    let seen: Set<QwenKey> = Set.new()
+    for record in move records {
+        let key = QwenKey {
+            session_id: record.session_id.clone(),
+            source_timestamp: record.source_timestamp.clone(),
+            model: record.model.clone(),
+            input: record.input,
+            replay_output: record.replay_output,
+            cache_read: record.cache_read,
+            replay_extra: record.replay_extra
+        }
+        if seen.insert(key) { unique.push(record) }
+    }
+    unique.sort_by { a, b => std.Ord.cmp(a.when_ms, b.when_ms) }
+    let sessions: Vec<Session> = []
+    let index: Map<str, u64> = Map.new()
+    for record in move unique {
+        let id = record.session_id.clone()
+        let project = record.project.clone()
+        let tokens = Tokens {
+            input: record.input,
+            output: record.output,
+            read: record.cache_read,
+            reasoning: record.reasoning,
+            additional: record.additional
+        }
+        let usage = Usage { when_ms: record.when_ms, model: record.model.clone(), tokens }
+        if index.lookup_str(id) is .Some(position) {
+            sessions[position].entries.push(usage)
+            sessions[position].project = project
+        } else {
+            let position = sessions.len()
+            index.insert(id.clone(), position)
+            let list: Vec<Usage> = []
+            list.push(usage)
+            sessions.push(Session { id, project, agent: .Qwen, entries: list })
+        }
+    }
+    sessions
+}
+
+priv fn load_qwen(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    let files = qwen_files(root)?
+    if files.is_empty() { return [] }
+    let batches = std.tasks.par_map_dynamic(files.view_of(), 1) { file => qwen_read_file(file.path) }
+    let records: Vec<QwenRecord> = []
+    for batch in move batches { records.append_move(batch) }
+    qwen_group(move records)
+}
+
+priv fn qwen_join_lines(rows: [str]) -> str {
+    let values: Vec<str> = []
+    for row in rows { values.push(row.clone()) }
+    std.text.join(values, "\n")
+}
+
+test "Qwen discovers live and archived chats from comma-separated roots and deduplicates first wins" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        let live = r#"{"type":"assistant","model":"qwen3-coder-plus","timestamp":"2026-02-24T02:00:00.000Z","sessionId":"sess-a","usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":50,"cachedContentTokenCount":5,"totalTokenCount":150}}"#
+        let archived = r#"{"type":"assistant","model":"qwen3-coder-plus","timestamp":"2026-02-24T03:00:00.000Z","sessionId":"sess-arch","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}"#
+        let ignored = r#"{"type":"assistant","timestamp":"2025-12-31T12:00:00.000Z","sessionId":"ignored","usageMetadata":{"promptTokenCount":9999,"candidatesTokenCount":9999}}"#
+        for path in [
+            "/store/primary/projects/alpha/chats",
+            "/store/primary/projects/alpha/chats/archive",
+            "/store/primary/projects/alpha/chats/nested",
+            "/store/primary/projects/alpha/chats/archive/nested",
+            "/store/primary/projects/alpha/logs",
+            "/store/primary/projects/beta/chats",
+            "/store/primary/projects/alpha/archive",
+            "/store/primary/tmp/alpha/chats",
+            "/store/primary/chats",
+            "/store/secondary/projects/beta/chats"
+        ] { std.sys.Fs.make_dir_all(path)? }
+        std.sys.write_text("/store/primary/projects/alpha/chats/live.jsonl", "$live\r\n")?
+        std.sys.write_text("/store/primary/projects/alpha/chats/archive/archived.jsonl", archived)?
+        std.sys.write_text("/store/secondary/projects/beta/chats/dup.jsonl", live)?
+        for path in [
+            "/store/primary/chats/outside-projects.jsonl",
+            "/store/primary/tmp/alpha/chats/wrong-root.jsonl",
+            "/store/primary/projects/loose.jsonl",
+            "/store/primary/projects/alpha/loose.jsonl",
+            "/store/primary/projects/alpha/logs/wrong-directory.jsonl",
+            "/store/primary/projects/alpha/chats/nested/too-deep.jsonl",
+            "/store/primary/projects/alpha/chats/archive/nested/too-deep.jsonl",
+            "/store/primary/projects/alpha/archive/wrong-directory.jsonl",
+            "/store/primary/projects/alpha/chats/wrong-extension.json",
+            "/store/primary/projects/alpha/chats/wrong-extension.jsonl.bak"
+        ] { std.sys.write_text(path, ignored)? }
+        let sessions = load_qwen("/store/primary, /store/secondary, /store/primary, /store/missing")?
+        assert sessions.len() == 2
+        assert sessions[0].id == "sess-a"
+        assert sessions[0].project == "alpha"
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 95
+        assert sessions[0].entries[0].tokens.output == 50
+        assert sessions[0].entries[0].tokens.read == 5
+        assert sessions[0].entries[0].tokens.total() == 150
+        assert sessions[1].id == "sess-arch"
+        assert sessions[1].project == "alpha"
+        assert sessions[1].entries[0].when_ms == 1771902000000
+    }
+}
+
+test "Qwen accounts cache, reasoning, total-only and lenient numeric fields" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/projects/p/chats")?
+        let lines = [
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:24:56.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":200,"cachedContentTokenCount":400,"totalTokenCount":1200}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:24:57.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":200,"thoughtsTokenCount":50,"cachedContentTokenCount":400,"totalTokenCount":1200}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:24:58.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":200,"thoughtsTokenCount":50,"cachedContentTokenCount":400,"totalTokenCount":1250}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:24:59.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":0,"thoughtsTokenCount":50,"totalTokenCount":1050}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:25:00.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":120,"thoughtsTokenCount":30,"cachedContentTokenCount":80}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:25:01.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":100,"thoughtsTokenCount":20}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:25:02.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"totalTokenCount":321}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:25:03.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":1000,"thoughtsTokenCount":60,"totalTokenCount":1500}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:25:04.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"totalTokenCount":321,"thoughtsTokenCount":10}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:25:05.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":50,"cachedContentTokenCount":500}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:25:06.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":"77","totalTokenCount":150}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:25:07.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":12.9,"candidatesTokenCount":"77","cachedContentTokenCount":-5,"thoughtsTokenCount":7}}"#
+        ]
+        std.sys.write_text("/store/projects/p/chats/c.jsonl", qwen_join_lines(lines))?
+        let sessions = load_qwen("/store")?
+        assert sessions.len() == 1
+        let entries = sessions[0].entries
+        assert entries.len() == 11
+        let e0 = entries[0]
+        assert e0.tokens.input == 600 && e0.tokens.output == 200 && e0.tokens.read == 400 && e0.tokens.additional == 0 && e0.tokens.reasoning == 0
+        let e1 = entries[1]
+        assert e1.tokens.input == 600 && e1.tokens.output == 200 && e1.tokens.additional == 0 && e1.tokens.reasoning == 0
+        let e2 = entries[2]
+        assert e2.tokens.input == 600 && e2.tokens.output == 200 && e2.tokens.read == 400 && e2.tokens.additional == 50 && e2.tokens.reasoning == 50 && e2.tokens.total() == 1250
+        let e3 = entries[3]
+        assert e3.tokens.input == 1000 && e3.tokens.output == 0 && e3.tokens.additional == 50 && e3.tokens.reasoning == 50
+        let e4 = entries[4]
+        assert e4.tokens.input == 420 && e4.tokens.output == 120 && e4.tokens.read == 80 && e4.tokens.additional == 0
+        let e5 = entries[5]
+        assert e5.tokens.input == 100 && e5.tokens.output == 0 && e5.tokens.additional == 20 && e5.tokens.reasoning == 20 && e5.tokens.total() == 120
+        let e6 = entries[6]
+        assert e6.tokens.input == 0 && e6.tokens.output == 0 && e6.tokens.additional == 321 && e6.tokens.reasoning == 0 && e6.tokens.total() == 321
+        let e7 = entries[7]
+        assert e7.tokens.input == 1000 && e7.tokens.output == 500 && e7.tokens.additional == 0 && e7.tokens.reasoning == 0 && e7.tokens.total() == 1500
+        let e8 = entries[8]
+        assert e8.tokens.input == 0 && e8.tokens.output == 0 && e8.tokens.additional == 321 && e8.tokens.reasoning == 10
+        let e9 = entries[9]
+        assert e9.tokens.input == 0 && e9.tokens.output == 50 && e9.tokens.read == 100 && e9.tokens.total() == 150
+        let e10 = entries[10]
+        assert e10.tokens.input == 100 && e10.tokens.output == 0 && e10.tokens.additional == 50 && e10.tokens.reasoning == 0
+    }
+}
+
+test "Qwen keeps a session across live and archive files once and trims fields" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/projects/alpha/chats/archive")?
+        std.sys.Fs.make_dir_all("/store/projects/beta/chats/archive")?
+        let transcript = [
+            r#"{"type":"assistant","model":"qwen3-coder-plus","timestamp":"2026-02-24T02:00:00.000Z","sessionId":"session-a","usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":50}}"#,
+            r#"{"type":"assistant","model":"qwen3-coder-plus","timestamp":"2026-02-24T02:01:00.000Z","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}"#
+        ]
+        let text = qwen_join_lines(transcript)
+        std.sys.write_text("/store/projects/alpha/chats/session-a.jsonl", text)?
+        std.sys.write_text("/store/projects/alpha/chats/archive/session-a.jsonl", text)?
+        std.sys.write_text("/store/projects/beta/chats/archive/file-stem.jsonl", r#"{"type":"assistant","model":" qwen3-coder-plus ","timestamp":"2026-02-24T04:00:00.000Z","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}"#)?
+        let sessions = load_qwen("/store")?
+        assert sessions.len() == 3
+        let shared = sessions[0]
+        assert shared.id == "session-a"
+        assert shared.project == "alpha"
+        assert shared.entries.len() == 1
+        assert sessions[1].id == "alpha-session-a"
+        assert sessions[1].project == "alpha"
+        assert sessions[1].entries.len() == 1
+        assert sessions[2].id == "beta-file-stem"
+        assert sessions[2].project == "beta"
+        assert sessions[2].entries[0].model == "qwen3-coder-plus"
+    }
+}
+
+test "Qwen trims text fields, parses timezone offsets and skips malformed records" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/projects/p/chats")?
+        let lines = [
+            r#"{"type":" post ","usageMetadata":{"promptTokenCount":9999,"candidatesTokenCount":9999}}"#,
+            r#"{"type":"assistant","timestamp":1767225599000,"sessionId":"s","usageMetadata":{"promptTokenCount":1}}"#,
+            r#"{"type":"assistant","timestamp":"yesterday","sessionId":"s","usageMetadata":{"promptTokenCount":2}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:24:56.85Z","sessionId":"s","usageMetadata":{"promptTokenCount":3}}"#,
+            r#"{"type":"assistant","timestamp":"2026-02-23T14:24:56.857Z","sessionId":"s","usageMetadata":"SECRET_CANARY"}"#,
+            r#"{"type":"user","timestamp":"2026-02-23T14:24:56.857Z","usageMetadata":"SECRET_CANARY"}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-01T08:59:59+09:00","sessionId":" sess-a ","model":" qwen3-coder-plus ","usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"cachedContentTokenCount":10}}"#,
+            r#"{"type":" assistant ","timestamp":"2026-01-01T00:00:00Z","sessionId":"sess-a","usageMetadata":{"promptTokenCount":70,"candidatesTokenCount":30}}"#,
+            r#"{"type":"Assistant","timestamp":"2026-01-01T00:00:01Z","sessionId":"sess-a","usageMetadata":{"promptTokenCount":7777,"candidatesTokenCount":7777}}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","sessionId":"sess-a","usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0,"totalTokenCount":0}}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:03Z","sessionId":"sess-a","usageMetadata":null}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:04Z","sessionId":"sess-a","message":{"usageMetadata":{"promptTokenCount":6666}}}"#,
+            r#"{"type":"assistant","sessionId":"sess-a","timestamp":"2026-01-01T00:00:05Z","usageMetadata":{"promptTokenCount":9999,"candi"#,
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:06Z","usageMetadata":{"promptTokenCount":70,"candidatesTokenCount":30}}"#
+        ]
+        std.sys.write_text("/store/projects/p/chats/c.jsonl", qwen_join_lines(lines))?
+        let sessions = load_qwen("/store")?
+        assert sessions.len() == 2
+        let sess_a = sessions[0]
+        assert sess_a.id == "sess-a"
+        assert sess_a.entries.len() == 2
+        assert sess_a.entries[0].when_ms == 1767225599000
+        assert sess_a.entries[0].model == "qwen3-coder-plus"
+        assert sess_a.entries[0].tokens.input == 90 && sess_a.entries[0].tokens.read == 10 && sess_a.entries[0].tokens.output == 20
+        assert sess_a.entries[1].when_ms == 1767225600000
+        assert sess_a.entries[1].model == "unknown"
+        let fallback = sessions[1]
+        assert fallback.id == "p-c"
+        assert fallback.entries[0].when_ms == 1767225606000
+        assert fallback.entries[0].model == "unknown"
+    }
+}
+
+test "Qwen keeps the latest session project across projects and does not merge different timestamps" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/projects/alpha/chats")?
+        std.sys.Fs.make_dir_all("/store/projects/beta/chats")?
+        std.sys.write_text("/store/projects/alpha/chats/a.jsonl", r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","sessionId":"shared","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}"#)?
+        std.sys.write_text("/store/projects/beta/chats/b.jsonl", r#"{"type":"assistant","timestamp":"2026-01-02T00:00:00Z","sessionId":"shared","usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":5}}"#)?
+        std.sys.write_text("/store/projects/alpha/chats/z.jsonl", qwen_join_lines([
+            r#"{"type":"assistant","timestamp":"2026-01-03T00:00:00Z","sessionId":"same-instant","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-03T00:00:00.000Z","sessionId":"same-instant","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}"#
+        ]))?
+        let sessions = load_qwen("/store")?
+        assert sessions.len() == 2
+        let shared = sessions[0]
+        assert shared.id == "shared"
+        assert shared.project == "beta"
+        assert shared.entries.len() == 2
+        let same = sessions[1]
+        assert same.id == "same-instant"
+        assert same.entries.len() == 2
+    }
+}
+
+test "Qwen diagnoses malformed lines and untimed usage without leaking raw text" {
+    provide { Diagnostics.Collect, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/store/projects/p/chats")?
+        let lines = [
+            r#"{"type":"assistant","model":"qwen3-coder-plus","timestamp":"2026-02-01T00:30:00.000Z","sessionId":"s","usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3}}"#,
+            r#"{"type":"assistant","usageMetadata":"SECRET_CANARY"}"#,
+            r#"{"type":"user","usageMetadata":"SECRET_CANARY"}"#,
+            r#"{"type":"assistant","usageMetadata":{"promptTokenCount":1}}"#,
+            r#"{"type":"assistant","timestamp":"invalid","usageMetadata":{"promptTokenCount":1}}"#,
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:00:00Z","sessionId":"s","usageMetadata":{"promptTokenCount":1}}"#,
+            r#"{"type":"assistant","usageMetadata":{}}"#,
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:00:01Z","sessionId":"s","usageMetadata":{"promptTokenCount":9999,"candi"#,
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:00:02Z","sessionId":"s","usageMetadata":{"promptTokenCount":2}}"#,
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:00:03Z","sessionId":"s","usageMetadata":{"promptTokenCount":3,"candi"#
+        ]
+        std.sys.write_text("/store/projects/p/chats/chat.jsonl", qwen_join_lines(lines))?
+        let sessions = load_qwen("/store")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "s"
+        assert sessions[0].entries.len() == 3
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 2
+        assert warnings[0] == "WARN  qwen: skipped 2 records in 1 input (invalid timestamp)"
+        assert warnings[1] == "WARN  qwen: skipped 3 records in 1 input (invalid data)"
+        let debug = Diagnostics.lines(false, true)
+        let text = std.text.join(debug, "\n")
+        assert !text.contains("SECRET_CANARY")
+        assert text.contains("qwen: invalid data: /store/projects/p/chats/chat.jsonl:2:")
+        assert text.contains("qwen: undecoded usage: /store/projects/p/chats/chat.jsonl:3:")
+        assert text.contains("qwen: invalid timestamp: /store/projects/p/chats/chat.jsonl:4:")
+        assert text.contains("qwen: invalid timestamp: /store/projects/p/chats/chat.jsonl:5:")
+        assert text.contains("qwen: invalid data: /store/projects/p/chats/chat.jsonl:8:")
+        assert text.contains("qwen: invalid data: /store/projects/p/chats/chat.jsonl:10:")
+        assert text.contains("last line is truncated at column ")
+    }
+}
+
+test "Qwen reports a vanished input as a debug note without warning" {
+    provide { Diagnostics.Collect, std.sys.MemFs } {
+        let records = qwen_read_file("/store/projects/p/chats/gone.jsonl")
+        assert records.is_empty()
+        assert Diagnostics.lines(true, false).is_empty()
+        let debug = Diagnostics.lines(false, true)
+        assert debug.len() == 1
+        assert debug[0] == "qwen: /store/projects/p/chats/gone.jsonl: removed after discovery, read as absent"
+    }
+}

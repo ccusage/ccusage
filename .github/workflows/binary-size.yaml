@@ -8,7 +8,7 @@ on:
         type: string
         default: main
       targets:
-        description: Release targets to build, separated by spaces or commas, from linux-x64, linux-arm64, and darwin-arm64. Empty builds all three.
+        description: Release targets to build, separated by spaces or commas, from linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64, and win32-arm64. Empty builds all six.
         type: string
         default: ''
       limit:
@@ -77,7 +77,7 @@ jobs:
           SHA: ${{ matrix.build.sha }}
           TARGET: ${{ matrix.build.target }}
           PACKAGE: ${{ matrix.build.package }}
-          FALLBACK: ${{ matrix.build.fallback }}
+          FALLBACKS: ${{ toJSON(matrix.build.fallbacks) }}
           SYMBOLS: ${{ matrix.build.symbols }}
         run: |
           symbols=()
@@ -90,7 +90,7 @@ jobs:
             --sha "$SHA" \
             --target "$TARGET" \
             --package "$PACKAGE" \
-            --fallback "$FALLBACK" \
+            --fallbacks "$FALLBACKS" \
             "${symbols[@]}" \
             --out "$RUNNER_TEMP/binary-size"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

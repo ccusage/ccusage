@@ -10,19 +10,10 @@ in
     {
       system,
       pkgs,
-      craneLib,
       ...
     }:
     let
-      # NOTE(2026-06-11, #1260): On Linux this glibc-dynamic build has a runpath into /nix/store. Release binaries use the static build so they run without a Nix store.
-      ccusage = import ../default.nix {
-        inherit
-          craneLib
-          inputs
-          pkgs
-          root
-          ;
-      };
+      ccusage = import ../default.nix { inherit inputs pkgs root; };
       ccusageProgram = pkgs.lib.getExe' ccusage "ccusage";
       bunNodeModules = pkgs.callPackage ../nix/bun-node-modules.nix {
         bun2nix = inputs.bun2nix.packages.${system}.default;
@@ -33,7 +24,6 @@ in
         inherit bunNodeModules;
         modelsDevSrc = inputs.models-dev;
       };
-      cargo-hawk = pkgs.callPackage ./cargo-hawk.nix { inherit (ccusage.passthru) frontendRustflags; };
       blacksmith = pkgs.callPackage ../nix/tools/blacksmith { };
       actionlint = pkgs.callPackage ./actionlint.nix { };
       oxlint = pkgs.callPackage ../nix/tools/oxlint { inherit bunCli; };
@@ -53,10 +43,10 @@ in
 
       packages = {
         default = ccusage;
+        inherit (pkgs) blood;
         inherit
           actionlint
           blacksmith
-          cargo-hawk
           ccusage
           changelogithub
           models-dev-pricing

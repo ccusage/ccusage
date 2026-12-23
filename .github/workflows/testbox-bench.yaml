@@ -34,7 +34,7 @@ jobs:
           cache-scope: build-linux-x64
           save: 'false'
       - name: Warm the dev shell
-        run: nix develop --command cargo fetch --manifest-path rust/Cargo.toml --locked
+        run: nix develop --command blood --version
       - name: Install perf tooling
         run: nix profile install --inputs-from . nixpkgs#valgrind
       - name: Generate fixtures

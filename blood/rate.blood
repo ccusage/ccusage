@@ -1,0 +1,42 @@
+namespace ccusage
+
+@derive(Copy)
+pub struct LongRate {
+    input: Option<f64> = .None
+    output: Option<f64> = .None
+    write: Option<f64> = .None
+    read: Option<f64> = .None
+    hour: Option<f64> = .None
+    threshold: u64 = 200000
+    whole: bool = false
+}
+
+@derive(Copy)
+pub struct Rate {
+    input: f64
+    output: f64
+    read: f64
+    write: f64
+    hour: f64
+    fast: f64 = 1.0
+    flex: f64 = 1.0
+    ultra: f64 = 1.0
+    tier: Option<LongRate> = .None
+    schedule: u8 = 0
+    explicit: u16 = 0
+    flat_fast: bool = false
+    scale: f64 = 1.0
+    accelerated: bool = false
+    estimated: bool = false
+    max_input: u64 = 0
+    read_x: f64 = 0.1
+    write_x: f64 = 1.25
+    hour_x: f64 = 2.0
+}
+
+@derive(Copy)
+pub struct CacheRatios {
+    read: f64
+    write: f64
+    hour: f64
+}

@@ -1,0 +1,648 @@
+namespace ccusage
+
+priv fn claude_status_test_seed() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/fixture/projects/-Users-dev-alpha")?
+    let lines = std.text.join([
+        r#"{"type":"assistant","timestamp":"2026-01-01T12:00:00.000Z","sessionId":"sess-alpha-1","requestId":"req-old","costUSD":0.14,"message":{"id":"msg-old","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":2}}}"#,
+        r#"{"type":"assistant","timestamp":"2026-01-02T08:00:00.000Z","sessionId":"sess-alpha-1","requestId":"req-morning","costUSD":0.03,"message":{"id":"msg-morning","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":2}}}"#,
+        r#"{"type":"assistant","timestamp":"2026-01-02T11:00:00.000Z","sessionId":"sess-alpha-1","requestId":"req-noon","costUSD":0.03,"message":{"id":"msg-noon","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":2}}}"#,
+        r#"{"type":"assistant","message":{"usage":{"input_tokens":0}}}"#
+    ], "\n")
+    std.sys.write_text("/fixture/projects/-Users-dev-alpha/sess-alpha-1.jsonl", lines)?
+}
+
+priv fn claude_status_test_hook(with_context: bool, effort: bool) -> str {
+    let base = r#"{"session_id":"sess-alpha-1","transcript_path":"/fixture/projects/-Users-dev-alpha/sess-alpha-1.jsonl","model":{"id":"claude-sonnet-4-20250514","display_name":"Sonnet 4"},"cost":{"total_cost_usd":1.23}"#
+    let text = base
+    if effort { text.push(r#","effort":{"level":"high"}"#) }
+    if with_context { text.push(r#","context_window":{"total_input_tokens":50000,"context_window_size":200000}"#) }
+    text.push("}")
+    text
+}
+
+priv fn claude_status_test_env() -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([
+        ("CLAUDE_CONFIG_DIR", "/fixture"),
+        ("TMPDIR", "/tmp"),
+        ("TZ", "UTC")
+    ])?
+}
+
+test "statusline transcript context uses latest usage with escaped keys" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move std.sys.EnvMap.empty()), std.sys.Clock.Fixed, Prices.Offline } {
+        let fixture = std.text.join([
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":10}}}"#,
+            r#"{"t\u0079pe":"assist\u0061nt","message":{"usage":{"input\u005ftokens":20,"cache_read_input_tokens":3}}}"#,
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":"invalid"}}}"#
+        ], "\n")
+        std.sys.write_text("/transcript.jsonl", fixture)?
+        let .Some(context) = claude_status_context_from_transcript("/transcript.jsonl", .None, []) else { assert false; return }
+        assert context.total_input_tokens == 23
+    }
+}
+
+test "statusline calculates context tokens from latest assistant transcript line" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move std.sys.EnvMap.empty()), std.sys.Clock.Fixed, Prices.Offline } {
+        let fixture = std.text.join([
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":1000,"output_tokens":999}}}"#,
+            r#"not json"#,
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":2000,"cache_creation_input_tokens":100,"cache_read_input_tokens":50,"output_tokens":888}}}"#
+        ], "\n")
+        std.sys.write_text("/transcript.jsonl", fixture)?
+        let .Some(context) = claude_status_context_from_transcript("/transcript.jsonl", .None, []) else { assert false; return }
+        assert context.total_input_tokens == 2150
+        assert context.context_window_size == 200000
+    }
+}
+
+test "statusline transcript context spans reverse chunks and ignores malformed keys" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move std.sys.EnvMap.empty()), std.sys.Clock.Fixed, Prices.Offline } {
+        let pad = "x".repeat(9000)
+        let fixture = std.text.join([
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":5}}}"#,
+            "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":9000,\"cache_read_input_tokens\":5,\"content\":\"$pad\"}}}",
+            r#"{"type":"user","message":{"usage":{"input_tokens":4444}}}"#
+        ], "\n")
+        std.sys.write_text("/transcript.jsonl", fixture)?
+        let .Some(context) = claude_status_context_from_transcript("/transcript.jsonl", .None, []) else { assert false; return }
+        assert context.total_input_tokens == 9005
+    }
+}
+
+test "statusline uses model context limit overrides for transcript context" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move std.sys.EnvMap.empty()), std.sys.Clock.Fixed, Prices.Offline } {
+        std.sys.write_text("/transcript.jsonl", r#"{"type":"assistant","message":{"usage":{"input_tokens":1000}}}"#)?
+        let overrides: Vec<PriceOverride> = [
+            PriceOverride { model: "test-model-context-limit", max_input_tokens: .Some(1500000) }
+        ]
+        let .Some(context) = claude_status_context_from_transcript("/transcript.jsonl", .Some("test-model-context-limit"), overrides) else { assert false; return }
+        assert context.total_input_tokens == 1000
+        assert context.context_window_size == 1500000
+    }
+}
+
+test "statusline rate only override keeps the model context limit" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move std.sys.EnvMap.empty()), std.sys.Clock.Fixed, Prices.Offline } {
+        std.sys.write_text("/transcript.jsonl", r#"{"type":"assistant","message":{"usage":{"input_tokens":1000}}}"#)?
+        let model = "claude-opus-4-8"
+        let overrides: Vec<PriceOverride> = [
+            PriceOverride {
+                model: model.clone()
+                input_cost_per_token: .Some(50e-6)
+                output_cost_per_token: .Some(50e-6)
+            }
+        ]
+        let .Some(context) = claude_status_context_from_transcript("/transcript.jsonl", .Some(model), overrides) else { assert false; return }
+        assert context.total_input_tokens == 1000
+        assert context.context_window_size == 1000000
+    }
+}
+
+test "statusline colours context percentage by threshold" {
+    let cmd = Invocation {}
+    assert claude_status_context_colour(49, cmd.context_low, cmd.context_medium) == .Green
+    assert claude_status_context_colour(60, cmd.context_low, cmd.context_medium) == .Yellow
+    assert claude_status_context_colour(80, cmd.context_low, cmd.context_medium) == .Red
+    let plain = claude_status_format_context(120000, 200000, cmd, false)
+    assert plain == "120,000 (60%)"
+    let coloured = claude_status_format_context(120000, 200000, cmd, true)
+    assert coloured == "120,000 (\x1b[33m60%\x1b[0m)"
+    let zero = claude_status_format_context(1, 0, cmd, false)
+    assert zero == "1 (0%)"
+}
+
+test "statusline colour selection respects colour flags and environment" {
+    let cmd_on = Invocation { colour: .Always }
+    let cmd_off = Invocation { colour: .Never }
+    let cmd_auto = Invocation {}
+    let env = std.sys.EnvMap.from([("NO_COLOR", "")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        assert !claude_status_use_colour(cmd_on)
+        assert !claude_status_use_colour(cmd_auto)
+    }
+    let env = std.sys.EnvMap.from([("FORCE_COLOR", "1")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        assert claude_status_use_colour(cmd_on)
+        assert claude_status_use_colour(cmd_auto)
+        assert !claude_status_use_colour(cmd_off)
+        std.sys.Stdio.Capture.set_tty(true)
+        assert !claude_status_use_colour(cmd_off)
+    }
+    let env = std.sys.EnvMap.from([])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        assert !claude_status_use_colour(cmd_auto)
+    }
+}
+
+priv fn claude_status_test_tokyo() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/usr/share/zoneinfo/Asia")?
+    std.sys.Fs.write("/usr/share/zoneinfo/Asia/Tokyo", zone_test_tzif(32400))?
+}
+
+test "statusline builds today filter from timezone" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move std.sys.EnvMap.empty()), std.sys.Clock.Fixed, Prices.Offline } {
+        claude_status_test_tokyo()?
+        let zone = read_zone("Asia/Tokyo")?
+        let now: i64 = 1779380820000
+        let (since, until) = claude_status_today_bounds(zone, now)
+        let start_date = std.time.format_date(std.time.civil_from_days(Zone.day(zone, since)))
+        let end_date = std.time.format_date(std.time.civil_from_days(Zone.day(zone, until)))
+        assert start_date == "2026-05-22"
+        assert end_date == "2026-05-23"
+        assert until - since == 86400000
+    }
+}
+
+test "statusline bounds block load behind the session window" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move std.sys.EnvMap.empty()), std.sys.Clock.Fixed, Prices.Offline } {
+        claude_status_test_tokyo()?
+        let zone = read_zone("Asia/Tokyo")?
+        let now: i64 = 1779380820000
+        let one = claude_status_block_since(zone, now, 1)
+        let seven = claude_status_block_since(zone, now, 7)
+        let one_date = std.time.format_date(std.time.civil_from_days(Zone.day(zone, one)))
+        let seven_date = std.time.format_date(std.time.civil_from_days(Zone.day(zone, seven)))
+        assert one_date == "2026-05-20"
+        assert seven_date == "2026-05-14"
+        let cmd = Invocation { opt: Options { agent: .Claude, offline: true, now: now, mode: .Display } }
+        let opt = claude_status_history_options(cmd, one, std.i64.MAX)
+        assert opt.agent == .Claude
+        assert opt.offline
+        assert opt.mode == .Display
+        assert opt.since == one
+        assert opt.until == std.i64.MAX
+    }
+}
+
+test "statusline anchors blocks after the latest long pause" {
+    let HOUR: i64 = 3600000
+    let now: i64 = 1779380820000
+    let session = 5 * HOUR
+    assert claude_status_block_anchor([], now, session) == .NoActiveBlock
+    assert claude_status_block_anchor([now - 30 * HOUR, now - 6 * HOUR], now, session) == .NoActiveBlock
+    assert claude_status_block_anchor([now - 40 * HOUR, now - 30 * HOUR, now - 20 * HOUR, now - 18 * HOUR, now - HOUR], now, session) == .From(now - HOUR)
+    assert claude_status_block_anchor([now - 30 * HOUR, now - 20 * HOUR, now - 16 * HOUR, now - 12 * HOUR, now - 8 * HOUR, now - 4 * HOUR], now, session) == .From(now - 20 * HOUR)
+    assert claude_status_block_anchor([now - 9 * HOUR, now - 4 * HOUR, now - HOUR], now, session) == .NeedsMoreHistory
+    assert claude_status_block_anchor([now - HOUR, now + 8 * HOUR], now, session) == .NeedsFullHistory
+}
+
+test "statusline reuses cache while fresh and transcript unchanged" {
+    let cache = ClaudeStatusCache {
+        date: "2026-01-01T00:00:00.000Z"
+        last_output: "cached status"
+        last_update_time: 10000
+        transcript_path: "/tmp/transcript.jsonl"
+        transcript_mtime: 123
+    }
+    assert claude_status_cached_output(cache, 123, 10500, 1, false) == .Some("cached status")
+}
+
+test "statusline invalidates cache when transcript changes" {
+    let cache = ClaudeStatusCache {
+        date: "2026-01-01T00:00:00.000Z"
+        last_output: "cached status"
+        last_update_time: 10000
+        transcript_path: "/tmp/transcript.jsonl"
+        transcript_mtime: 123
+    }
+    assert claude_status_cached_output(cache, 456, 10500, 1, false) == .None
+}
+
+test "statusline returns stale cache while live process is updating" {
+    let cache = ClaudeStatusCache {
+        date: "2026-01-01T00:00:00.000Z"
+        last_output: "stale status"
+        last_update_time: 10000
+        transcript_path: "/tmp/transcript.jsonl"
+        transcript_mtime: 123
+        is_updating: true
+        pid: .Some(1)
+    }
+    assert claude_status_cached_output(cache, 456, 20000, 1, true) == .Some("stale status")
+}
+
+test "statusline process liveness rejects invalid pids" {
+    provide { std.sys.Process.Test } {
+        assert !claude_status_process_alive(0)
+        assert !claude_status_process_alive(2147483648)
+        assert !claude_status_process_alive(4294967295)
+        assert !claude_status_process_alive(1)
+    }
+}
+
+test "statusline resolves model label from alias map" {
+    let aliases: Vec<LabelAlias> = [
+        LabelAlias {
+            model: "arn:aws:bedrock:ap-northeast-1:012345678910:application-inference-profile/abcde12345"
+            label: "claude-opus-4-6"
+        }
+    ]
+    let long = "arn:aws:bedrock:ap-northeast-1:012345678910:application-inference-profile/abcde12345"
+    assert claude_status_resolve_model_label(aliases, long) == "claude-opus-4-6"
+    let none: Vec<LabelAlias> = []
+    assert claude_status_resolve_model_label(none, "Opus 4.1") == "Opus 4.1"
+}
+
+test "statusline appends effort level to model segment" {
+    assert claude_status_format_model_segment("Fable 5", "high") == "Fable 5 (high)"
+    assert claude_status_format_model_segment("Fable 5", "") == "Fable 5"
+}
+
+test "statusline parses hook with and without effort" {
+    let with_effort = claude_status_parse_hook(r#"{
+        "session_id": "session",
+        "transcript_path": "/tmp/transcript.jsonl",
+        "model": {"id": "claude-fable-5", "display_name": "Fable 5"},
+        "effort": {"level": "xhigh"}
+    }"#)?
+    assert with_effort.effort is .Some(e) && e.level == "xhigh"
+    let without = claude_status_parse_hook(r#"{
+        "session_id": "session",
+        "transcript_path": "/tmp/transcript.jsonl",
+        "model": {"id": "claude-sonnet-4-20250514", "display_name": "Sonnet 4"}
+    }"#)?
+    assert without.effort is .None
+    let missing_transcript = try { claude_status_parse_hook(r#"{"session_id":"s","model":{"display_name":"M"}}"#)?; false } catch { ClaudeStatusParseError { .. } => true }
+    assert missing_transcript
+    let bad_context = try { claude_status_parse_hook(r#"{"session_id":"s","transcript_path":"/t","model":{"display_name":"M"},"context_window":{"total_input_tokens":"x","context_window_size":1}}"#)?; false } catch { ClaudeStatusParseError { .. } => true }
+    assert bad_context
+}
+
+test "statusline computes unrecorded costs with the Prices service" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        std.sys.Fs.make_dir_all("/fixture/projects/-Users-dev-alpha")?
+        let lines = std.text.join([
+            r#"{"type":"assistant","timestamp":"2026-01-01T12:00:00.000Z","sessionId":"sess-alpha-1","requestId":"req-old","costUSD":0.14,"message":{"id":"msg-old","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":2}}}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-02T08:00:00.000Z","sessionId":"sess-alpha-1","requestId":"req-morning","message":{"id":"msg-morning","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10000,"output_tokens":0}}}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-02T11:00:00.000Z","sessionId":"sess-alpha-1","requestId":"req-noon","message":{"id":"msg-noon","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10000,"output_tokens":0}}}"#
+        ], "\n")
+        std.sys.write_text("/fixture/projects/-Users-dev-alpha/sess-alpha-1.jsonl", lines)?
+        let now = timestamp("2026-01-02T12:00:00Z")
+        let cmd = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: now }
+            timezone: "UTC"
+            cost_source: "both"
+            cache: false
+        }
+        let hook = r#"{"session_id":"sess-alpha-1","transcript_path":"/fixture/projects/-Users-dev-alpha/sess-alpha-1.jsonl","model":{"id":"claude-sonnet-4-20250514","display_name":"Sonnet 4"},"cost":{"total_cost_usd":1.23},"context_window":{"total_input_tokens":50000,"context_window_size":200000}}"#
+        std.sys.Stdio.Capture.feed_text(hook)
+        let status = claude_statusline(cmd)
+        assert status == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "🤖 Sonnet 4 | 💰 ($1.23 cc / $0.20 ccusage) session / $0.06 today / $0.06 block (1h 0m left) | 🔥 $0.02/hr | 🧠 50,000 (25%)\n"
+    }
+}
+
+test "statusline rejects empty stdin with the Rust hook error" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        let cmd = Invocation { action: .ClaudeStatusline, opt: Options { agent: .Claude, offline: true }, timezone: "UTC", cache: false }
+        let status = claude_statusline(cmd)
+        assert status == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Error: CliError(\"❌ No input provided\")\n"
+    }
+}
+
+test "statusline both cost sources and transcript context match Rust output" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        claude_status_test_seed()?
+        let now = timestamp("2026-01-02T12:00:00Z")
+        let cmd = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: now }
+            timezone: "UTC"
+            cost_source: "both"
+            cache: false
+        }
+        std.sys.Stdio.Capture.feed_text(claude_status_test_hook(true, true))
+        let status = claude_statusline(cmd)
+        assert status == 0
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert std.sys.Stdio.Capture.stdout_text()? == "🤖 Sonnet 4 (high) | 💰 ($1.23 cc / $0.20 ccusage) session / $0.06 today / $0.06 block (1h 0m left) | 🔥 $0.02/hr | 🧠 50,000 (25%)\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.feed_text(claude_status_test_hook(false, true))
+        let cmd_usage = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: now }
+            timezone: "UTC"
+            cost_source: "ccusage"
+            cache: false
+        }
+        let status = claude_statusline(cmd_usage)
+        assert status == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "🤖 Sonnet 4 (high) | 💰 $0.20 session / $0.06 today / $0.06 block (1h 0m left) | 🔥 $0.02/hr | 🧠 0 (0%)\n"
+    }
+}
+
+test "statusline timezone hook selects Tokyo today and preserves cc cost" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        claude_status_test_seed()?
+        claude_status_test_tokyo()?
+        let now = timestamp("2026-01-02T12:00:00Z")
+        let cmd = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: now }
+            timezone: "Asia/Tokyo"
+            cache: false
+        }
+        std.sys.Stdio.Capture.feed_text(claude_status_test_hook(true, true))
+        let status = claude_statusline(cmd)
+        assert status == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "🤖 Sonnet 4 (high) | 💰 $1.23 session / $0.06 today / $0.06 block (1h 0m left) | 🔥 $0.02/hr | 🧠 50,000 (25%)\n"
+    }
+}
+
+test "statusline cc source loads today and active block separately" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        claude_status_test_seed()?
+        let now = timestamp("2026-01-02T12:00:00Z")
+        let cmd = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: now }
+            timezone: "UTC"
+            cost_source: "cc"
+            cache: false
+        }
+        let hook = r#"{"session_id":"sess-alpha-1","transcript_path":"/fixture/projects/-Users-dev-alpha/sess-alpha-1.jsonl","model":{"id":"claude-sonnet-4-20250514","display_name":"Sonnet 4"},"cost":{"total_cost_usd":0},"context_window":{"total_input_tokens":1,"context_window_size":100}}"#
+        std.sys.Stdio.Capture.feed_text(hook)
+        let status = claude_statusline(cmd)
+        assert status == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "🤖 Sonnet 4 | 💰 $0.00 session / $0.06 today / $0.06 block (1h 0m left) | 🔥 $0.02/hr | 🧠 1 (1%)\n"
+    }
+}
+
+test "statusline auto source without hook cost loads ccusage history" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        claude_status_test_seed()?
+        let now = timestamp("2026-01-02T12:00:00Z")
+        let cmd = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: now }
+            timezone: "UTC"
+            cache: false
+            model_labels: [LabelAlias { model: "Sonnet 4", label: "Alias" }]
+        }
+        let hook = r#"{"session_id":"sess-alpha-1","transcript_path":"/fixture/projects/-Users-dev-alpha/sess-alpha-1.jsonl","model":{"id":"claude-sonnet-4-20250514","display_name":"Sonnet 4"},"context_window":{"total_input_tokens":50000,"context_window_size":200000}}"#
+        std.sys.Stdio.Capture.feed_text(hook)
+        let status = claude_statusline(cmd)
+        assert status == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "🤖 Alias | 💰 $0.20 session / $0.06 today / $0.06 block (1h 0m left) | 🔥 $0.02/hr | 🧠 50,000 (25%)\n"
+    }
+}
+
+test "statusline visual burn rate modes add indicator and label" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        claude_status_test_seed()?
+        let now = timestamp("2026-01-02T12:00:00Z")
+        let cmd = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: now }
+            timezone: "UTC"
+            cost_source: "cc"
+            cache: false
+            visual_burn_rate: "emoji-text"
+        }
+        let hook = r#"{"session_id":"sess-alpha-1","transcript_path":"/fixture/projects/-Users-dev-alpha/sess-alpha-1.jsonl","model":{"display_name":"Model"},"cost":{"total_cost_usd":0},"context_window":{"total_input_tokens":1,"context_window_size":100}}"#
+        std.sys.Stdio.Capture.feed_text(hook)
+        let status = claude_statusline(cmd)
+        assert status == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "🤖 Model | 💰 $0.00 session / $0.06 today / $0.06 block (1h 0m left) | 🔥 $0.02/hr 🟢 (Normal) | 🧠 1 (1%)\n"
+    }
+}
+
+test "statusline cache writes completed output and reuses it while fresh" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        claude_status_test_seed()?
+        let now = timestamp("2026-01-02T12:00:00Z")
+        let cmd = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: now }
+            timezone: "UTC"
+            cache: true
+        }
+        std.sys.Stdio.Capture.feed_text(claude_status_test_hook(true, true))
+        let status = claude_statusline(cmd)
+        assert status == 0
+        let first = std.sys.Stdio.Capture.stdout_text()?
+        assert first == "🤖 Sonnet 4 (high) | 💰 $1.23 session / $0.06 today / $0.06 block (1h 0m left) | 🔥 $0.02/hr | 🧠 50,000 (25%)\n"
+        let cache = std.sys.Fs.read_text("/tmp/ccusage-semaphore/sess-alpha-1.lock")?
+        assert cache.contains("\"lastOutput\":")
+        assert cache.contains("\"isUpdating\":false")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.feed_text(claude_status_test_hook(true, true))
+        let cmd_again = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: now }
+            timezone: "UTC"
+            cache: true
+            cost_source: "cc"
+        }
+        let status = claude_statusline(cmd_again)
+        assert status == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == first
+    }
+}
+
+test "statusline cache writes updating state and fallback can read last output" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move std.sys.EnvMap.empty()), std.sys.Clock.Fixed, Prices.Offline } {
+        let cache = ClaudeStatusCache {
+            date: "2026-01-01T00:00:00.000Z"
+            last_output: "previous status"
+            last_update_time: 500
+            transcript_path: "/tmp/t.jsonl"
+            transcript_mtime: 9
+            is_updating: true
+            pid: .Some(42)
+        }
+        claude_status_write_cache("/cache/state.json", cache)
+        let .Some(decoded) = claude_status_read_cache("/cache/state.json") else { assert false; return }
+        assert decoded.last_output == "previous status"
+        assert decoded.is_updating
+        assert decoded.pid == .Some(42)
+        assert decoded.transcript_mtime == 9
+    }
+}
+priv fn claude_status_test_error(text: str) -> str {
+    try {
+        let _ = claude_status_parse_hook(text)?
+        return "ok"
+    } catch {
+        ClaudeStatusParseError { message } => return message
+    }
+    "ok"
+}
+
+test "statusline hook parser reports serde-style syntax and field diagnostics" {
+    assert claude_status_test_error(r#"nope"#) == "expected ident at line 1 column 2"
+    assert claude_status_test_error(r#"{"session_id":"s","model":{"display_name":"M"}}"#) == "missing field `transcript_path` at line 1 column 47"
+    assert claude_status_test_error(r#"{"session_id":"s","session_id":"t","transcript_path":"/x","model":{"display_name":"M"}}"#) == "duplicate field `session_id` at line 1 column 30"
+    assert claude_status_test_error(r#"{"session_id":"s","transcript_path":"/x","model":{"display_name":"M"},"cost":{"total_cost_usd":"x"}}"#) == r#"invalid type: string "x", expected f64 at line 1 column 98"#
+    assert claude_status_test_error(r#"{"session_id":"s","transcript_path":"/x","model":{"display_name":"M"}} trailing"#) == "trailing characters at line 1 column 72"
+    assert claude_status_test_error(r#"[]"#) == "invalid length 0, expected struct StatuslineHook with 6 elements at line 1 column 2"
+    assert claude_status_test_error("{\"session_id\":\"s\",\"transcript_path\":\"/x\",\"model\":{\"display_name\":\"M\"}} \n") == "ok"
+    let hook = claude_status_parse_hook(r#"{"session\u005fid":"s","transcript_path":"/x","model":{"display_name":"M"}}"#)?
+    assert hook.session_id == "s" && hook.model.display_name == "M"
+    let sequence = claude_status_parse_hook(r#"["s","/x",{"display_name":"M"},null,null,null]"#)?
+    assert sequence.session_id == "s" && sequence.effort is .None
+}
+
+test "statusline reports malformed hook detail on stderr" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        let cmd = Invocation { action: .ClaudeStatusline, opt: Options { agent: .Claude, offline: true }, timezone: "UTC", cache: false }
+        std.sys.Stdio.Capture.feed_text(r#"{"session_id":"s","model":{"display_name":"M"}}"#)
+        assert claude_statusline(cmd) == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Error: CliError(\"Invalid input format: missing field `transcript_path` at line 1 column 47\")\n"
+    }
+}
+
+test "statusline context limit reads known model limits from Prices" {
+    provide { Prices.Offline } {
+        assert claude_status_context_limit(.Some("gpt-5.4"), []) == 1050000
+        assert claude_status_context_limit(.Some("grok-4.3"), []) == 1000000
+        assert claude_status_context_limit(.Some("anthropic/claude-opus-4-8"), []) == 1000000
+        assert claude_status_context_limit(.Some("claude-opus-4-8"), []) == 1000000
+        assert claude_status_context_limit(.Some("claude-opus-4-8-fake"), []) == 200000
+        assert claude_status_context_limit(.Some("unknown-model"), []) == 200000
+        assert claude_status_context_limit(.None, []) == 200000
+        let max_override: Vec<PriceOverride> = [
+            PriceOverride { model: "claude-opus-4-8", max_input_tokens: .Some(123456) }
+        ]
+        assert claude_status_context_limit(.Some("claude-opus-4-8"), max_override) == 123456
+        let rate_override: Vec<PriceOverride> = [
+            PriceOverride { model: "claude-opus-4-8", input_cost_per_token: .Some(50e-6), output_cost_per_token: .Some(50e-6) }
+        ]
+        assert claude_status_context_limit(.Some("claude-opus-4-8"), rate_override) == 1000000
+    }
+}
+
+test "statusline transcript context rejects duplicate keys and trims unicode whitespace" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move std.sys.EnvMap.empty()), std.sys.Clock.Fixed, Prices.Offline } {
+        std.sys.write_text("/duplicate.jsonl", r#"{"type":"assistant","message":{"usage":{"input_tokens":10,"input_tokens":20}}}"#)?
+        assert claude_status_context_from_transcript("/duplicate.jsonl", .None, []) is .None
+        let padded = ""
+        std.text.push_scalar(mut padded, 0xa0)
+        padded.push("{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":10}}}")
+        std.text.push_scalar(mut padded, 0xa0)
+        std.sys.write_text("/padded.jsonl", padded)?
+        let .Some(context) = claude_status_context_from_transcript("/padded.jsonl", .None, []) else { assert false; return }
+        assert context.total_input_tokens == 10
+    }
+}
+
+test "statusline session cost matches recorded and path session ids" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        std.sys.Fs.make_dir_all("/fixture/projects/-Users-dev-alpha")?
+        let line = r#"{"type":"assistant","timestamp":"2026-01-02T11:00:00.000Z","sessionId":"session-recorded","requestId":"req","message":{"id":"msg","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100000,"output_tokens":10000}}}"#
+        std.sys.write_text("/fixture/projects/-Users-dev-alpha/session-path.jsonl", line)?
+        let now = timestamp("2026-01-02T12:00:00Z")
+        for session_id in ["session-path", "session-recorded"] {
+            let cmd = Invocation {
+                action: .ClaudeStatusline
+                opt: Options { agent: .Claude, offline: true, now: now }
+                timezone: "UTC"
+                cost_source: "ccusage"
+                cache: false
+            }
+            std.sys.Stdio.Capture.clear_stdout()
+            let hook = "{\"session_id\":\"${session_id}\",\"transcript_path\":\"/fixture/projects/-Users-dev-alpha/session-path.jsonl\",\"model\":{\"display_name\":\"M\"},\"context_window\":{\"total_input_tokens\":1,\"context_window_size\":100}}"
+            std.sys.Stdio.Capture.feed_text(hook)
+            assert claude_statusline(cmd) == 0
+            let output = std.sys.Stdio.Capture.stdout_text()?
+            assert output.contains("$0.45 session")
+        }
+    }
+}
+
+test "statusline cache timestamps use the wall clock rather than the render clock" {
+    let env = claude_status_test_env()?
+    provide {
+        std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.sys.Process.Test,
+        std.tasks.Tasks.Deterministic, SQLite, Prices.Offline, Diagnostics.Silent
+    } {
+        claude_status_test_seed()?
+        let cmd = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: timestamp("2026-01-02T12:00:00Z") }
+            timezone: "UTC"
+            cost_source: "cc"
+            cache: true
+        }
+        std.sys.Stdio.Capture.feed_text(claude_status_test_hook(true, true))
+        assert claude_statusline(cmd) == 0
+        let first = std.sys.Stdio.Capture.stdout_text()?
+        let cache = std.sys.Fs.read_text("/tmp/ccusage-semaphore/sess-alpha-1.lock")?
+        assert cache.contains("\"date\":\"1970-01-01T00:00:00.000Z\"")
+        assert cache.contains("\"lastUpdateTime\":0")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.feed_text(claude_status_test_hook(true, true).replace("1.23", "2.00"))
+        let later_cmd = Invocation {
+            action: .ClaudeStatusline
+            opt: Options { agent: .Claude, offline: true, now: timestamp("2026-01-02T12:00:02Z") }
+            timezone: "UTC"
+            cost_source: "cc"
+            cache: true
+        }
+        assert claude_statusline(later_cmd) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == first
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2000000000 })
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.feed_text(claude_status_test_hook(true, true).replace("1.23", "2.00"))
+        assert claude_statusline(later_cmd) == 0
+        let second = std.sys.Stdio.Capture.stdout_text()?
+        assert second.contains("$2.00 session")
+        let cache2 = std.sys.Fs.read_text("/tmp/ccusage-semaphore/sess-alpha-1.lock")?
+        assert cache2.contains("\"lastUpdateTime\":2000")
+    }
+}

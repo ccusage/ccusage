@@ -1,0 +1,464 @@
+{
+	"claude-opus-4-5": {
+		"provider": "anthropic",
+		"context": 200000,
+		"input": 5e-6,
+		"output": 2.5e-5,
+		"write": 6.25e-6,
+		"read": 5e-7
+	},
+	"claude-opus-4-6": {
+		"provider": "anthropic",
+		"context": 1000000,
+		"input": 5e-6,
+		"output": 2.5e-5,
+		"write": 6.25e-6,
+		"read": 5e-7
+	},
+	"claude-opus-4-7": {
+		"provider": "anthropic",
+		"context": 1000000,
+		"input": 5e-6,
+		"output": 2.5e-5,
+		"write": 6.25e-6,
+		"read": 5e-7
+	},
+	"claude-opus-4-8": {
+		"provider": "anthropic",
+		"context": 1000000,
+		"input": 5e-6,
+		"output": 2.5e-5,
+		"write": 6.25e-6,
+		"read": 5e-7
+	},
+	"claude-haiku-4-5": {
+		"provider": "anthropic",
+		"context": 200000,
+		"input": 1e-6,
+		"output": 5e-6,
+		"write": 1.25e-6,
+		"read": 1e-7
+	},
+	"claude-opus-4": {
+		"provider": "anthropic",
+		"context": 200000,
+		"input": 1.5e-5,
+		"output": 7.5e-5,
+		"write": 1.875e-5,
+		"read": 1.5e-6
+	},
+	"claude-sonnet-4-6": {
+		"provider": "anthropic",
+		"context": 1000000,
+		"input": 3e-6,
+		"output": 1.5e-5,
+		"write": 3.75e-6,
+		"read": 3e-7
+	},
+	"claude-sonnet-4": {
+		"provider": "anthropic",
+		"context": 200000,
+		"input": 3e-6,
+		"output": 1.5e-5,
+		"write": 3.75e-6,
+		"read": 3e-7
+	},
+	"claude-3-5-haiku": {
+		"provider": "anthropic",
+		"context": 200000,
+		"input": 8e-7,
+		"output": 4e-6,
+		"write": 1e-6,
+		"read": 8e-8
+	},
+	"claude-3-5-haiku-20241022": {
+		"provider": "anthropic",
+		"context": 200000,
+		"input": 8e-7,
+		"output": 4e-6,
+		"write": 1e-6,
+		"read": 8e-8
+	},
+	"claude-3-opus": {
+		"provider": "anthropic",
+		"context": 200000,
+		"input": 1.5e-5,
+		"output": 7.5e-5,
+		"write": 1.875e-5,
+		"read": 1.5e-6
+	},
+	"claude-3-sonnet": {
+		"provider": "anthropic",
+		"context": 200000,
+		"input": 3e-6,
+		"output": 1.5e-5,
+		"write": 3.75e-6,
+		"read": 3e-7
+	},
+	"claude-3-haiku": {
+		"provider": "anthropic",
+		"context": 200000,
+		"input": 2.5e-7,
+		"output": 1.25e-6,
+		"write": 3e-7,
+		"read": 3e-8
+	},
+	"gpt-5": {
+		"provider": "openai",
+		"writeRatio": 1.0,
+		"input": 1.25e-6,
+		"output": 1e-5,
+		"read": 1.25e-7
+	},
+	"gpt-5.1": {
+		"provider": "openai",
+		"writeRatio": 1.0,
+		"input": 1.25e-6,
+		"output": 1e-5,
+		"read": 1.25e-7
+	},
+	"gpt-5.5": {
+		"provider": "openai",
+		"context": 1050000,
+		"writeRatio": 1.0,
+		"input": 5e-6,
+		"output": 3e-5,
+		"read": 5e-7
+	},
+	"grok-4.3": {
+		"provider": "xai",
+		"context": 1000000,
+		"input": 1.25e-6,
+		"output": 2.5e-6,
+		"write": 1.25e-6
+	},
+	"grok-4.7-fast": {
+		"provider": "xai",
+		"context": 500000,
+		"tier": {
+			"threshold": 199999,
+			"input": 6e-6,
+			"output": 1.8e-5,
+			"write": 6e-6,
+			"read": 1.5e-6
+		},
+		"input": 4e-6,
+		"output": 1.2e-5,
+		"write": 4e-6,
+		"read": 1e-6
+	},
+	"moonshot/kimi-k2.5": {
+		"provider": "moonshot",
+		"context": 262144,
+		"writeRatio": 1.25,
+		"input": 6e-7,
+		"output": 3e-6,
+		"read": 1e-7
+	},
+	"moonshot/kimi-k2.6": {
+		"provider": "moonshot",
+		"context": 262144,
+		"writeRatio": 1.25,
+		"input": 9.5e-7,
+		"output": 4e-6,
+		"read": 1.6e-7
+	},
+	"gpt-5.3-codex": {
+		"provider": "openai",
+		"writeRatio": 1.0,
+		"input": 1.75e-6,
+		"output": 1.4e-5,
+		"read": 1.75e-7
+	},
+	"gpt-5.4": {
+		"provider": "openai",
+		"context": 1050000,
+		"writeRatio": 1.0,
+		"input": 2.5e-6,
+		"output": 1.5e-5,
+		"read": 2.5e-7
+	},
+	"gpt-5.4-mini": {
+		"provider": "openai",
+		"writeRatio": 1.0,
+		"input": 7.5e-7,
+		"output": 4.5e-6,
+		"read": 7.5e-8
+	},
+	"gpt-5.4-nano": {
+		"provider": "openai",
+		"writeRatio": 1.0,
+		"input": 2e-7,
+		"output": 1.25e-6,
+		"read": 2e-8
+	},
+	"gpt-5.6-sol": {
+		"provider": "openai",
+		"context": 1050000,
+		"input": 5e-6,
+		"output": 3e-5,
+		"write": 6.25e-6,
+		"read": 5e-7
+	},
+	"gpt-5.6-terra": {
+		"provider": "openai",
+		"context": 1050000,
+		"input": 2.5e-6,
+		"output": 1.5e-5,
+		"write": 3.125e-6,
+		"read": 2.5e-7
+	},
+	"gpt-5.6-luna": {
+		"provider": "openai",
+		"context": 1050000,
+		"input": 1e-6,
+		"output": 6e-6,
+		"write": 1.25e-6,
+		"read": 1e-7
+	},
+	"glm-4.5": {
+		"provider": "zai",
+		"input": 6e-7,
+		"output": 2.2e-6,
+		"write": 0.0,
+		"read": 1.1e-7
+	},
+	"zai/glm-4.5": {
+		"provider": "zai",
+		"input": 6e-7,
+		"output": 2.2e-6,
+		"write": 0.0,
+		"read": 1.1e-7
+	},
+	"glm-4.6": {
+		"provider": "zai",
+		"input": 6e-7,
+		"output": 2.2e-6,
+		"write": 0.0,
+		"read": 1.1e-7
+	},
+	"glm-4.7": {
+		"provider": "zai",
+		"input": 6e-7,
+		"output": 2.2e-6,
+		"write": 0.0,
+		"read": 1.1e-7
+	},
+	"zai/glm-4.5-x": {
+		"provider": "zai",
+		"input": 2.2e-6,
+		"output": 8.9e-6,
+		"write": 0.0,
+		"read": 4.5e-7
+	},
+	"zai/glm-4.5-air": {
+		"provider": "zai",
+		"input": 2e-7,
+		"output": 1.1e-6,
+		"write": 0.0,
+		"read": 3e-8
+	},
+	"zai/glm-4.5-airx": {
+		"provider": "zai",
+		"input": 1.1e-6,
+		"output": 4.5e-6,
+		"write": 0.0,
+		"read": 2.2e-7
+	},
+	"zai/glm-4.5v": {
+		"provider": "zai",
+		"input": 6e-7,
+		"output": 1.8e-6,
+		"write": 0.0,
+		"read": 1.1e-7
+	},
+	"zai/glm-4-32b-0414-128k": {
+		"provider": "zai",
+		"input": 1e-7,
+		"output": 1e-7,
+		"write": 0.0,
+		"read": 0.0
+	},
+	"zai/glm-4.5-flash": {
+		"provider": "zai",
+		"input": 0.0,
+		"output": 0.0,
+		"write": 0.0,
+		"read": 0.0
+	},
+	"glm-5": {
+		"provider": "zai",
+		"input": 1e-6,
+		"output": 3.2e-6,
+		"write": 0.0,
+		"read": 2e-7
+	},
+	"glm-5-turbo": {
+		"provider": "zai",
+		"input": 1.2e-6,
+		"output": 4e-6,
+		"write": 0.0,
+		"read": 2.4e-7
+	},
+	"glm-5.1": {
+		"provider": "zai",
+		"input": 1.4e-6,
+		"output": 4.4e-6,
+		"write": 0.0,
+		"read": 2.6e-7
+	},
+	"qwen-plus-thinking": {
+		"provider": "dashscope",
+		"tier": {
+			"threshold": 256000,
+			"input": 1.2e-6,
+			"output": 1.2e-5,
+			"write": 1.5e-6,
+			"read": 2.4e-7
+		},
+		"input": 4e-7,
+		"output": 4e-6,
+		"write": 5e-7,
+		"read": 8e-8
+	},
+	"qwen-plus-latest-thinking": {
+		"provider": "dashscope",
+		"tier": {
+			"threshold": 256000,
+			"input": 1.2e-6,
+			"output": 1.2e-5,
+			"write": 1.5e-6,
+			"read": 2.4e-7
+		},
+		"input": 4e-7,
+		"output": 4e-6,
+		"write": 5e-7,
+		"read": 8e-8
+	},
+	"qwen-plus-2025-12-01-thinking": {
+		"provider": "dashscope",
+		"tier": {
+			"threshold": 256000,
+			"input": 1.2e-6,
+			"output": 1.2e-5,
+			"write": 1.5e-6,
+			"read": 2.4e-7
+		},
+		"input": 4e-7,
+		"output": 4e-6,
+		"write": 5e-7,
+		"read": 8e-8
+	},
+	"qwen-plus-2025-09-11-thinking": {
+		"provider": "dashscope",
+		"tier": {
+			"threshold": 256000,
+			"input": 1.2e-6,
+			"output": 1.2e-5,
+			"write": 1.5e-6,
+			"read": 2.4e-7
+		},
+		"input": 4e-7,
+		"output": 4e-6,
+		"write": 5e-7,
+		"read": 8e-8
+	},
+	"qwen-plus-2025-07-28-thinking": {
+		"provider": "dashscope",
+		"tier": {
+			"threshold": 256000,
+			"input": 1.2e-6,
+			"output": 1.2e-5,
+			"write": 1.5e-6,
+			"read": 2.4e-7
+		},
+		"input": 4e-7,
+		"output": 4e-6,
+		"write": 5e-7,
+		"read": 8e-8
+	},
+	"qwen-plus-2025-07-14-thinking": {
+		"provider": "dashscope",
+		"input": 4e-7,
+		"output": 4e-6,
+		"write": 5e-7,
+		"read": 8e-8
+	},
+	"qwen-plus-2025-04-28-thinking": {
+		"provider": "dashscope",
+		"input": 4e-7,
+		"output": 4e-6,
+		"write": 5e-7,
+		"read": 8e-8
+	},
+	"qwen-turbo-thinking": {
+		"provider": "dashscope",
+		"input": 5e-8,
+		"output": 5e-7,
+		"write": 6.25e-8,
+		"read": 5e-9
+	},
+	"qwen3-30b-a3b-thinking": {
+		"provider": "dashscope",
+		"input": 2e-7,
+		"output": 2.4e-6,
+		"write": 2.5e-7,
+		"read": 2e-8
+	},
+	"qwen3-14b-thinking": {
+		"provider": "dashscope",
+		"input": 3.5e-7,
+		"output": 4.2e-6,
+		"write": 4.375e-7,
+		"read": 3.5e-8
+	},
+	"qwen3-8b-thinking": {
+		"provider": "dashscope",
+		"input": 1.8e-7,
+		"output": 2.1e-6,
+		"write": 2.25e-7,
+		"read": 1.8e-8
+	},
+	"moonshot/kimi-k2-thinking": {
+		"provider": "moonshot",
+		"context": 262144,
+		"curated": true,
+		"input": 6e-7,
+		"output": 2.5e-6,
+		"write": 6e-7,
+		"read": 1.5e-7
+	},
+	"moonshot/kimi-k2-turbo-preview": {
+		"provider": "moonshot",
+		"context": 262144,
+		"curated": true,
+		"input": 1.15e-6,
+		"output": 8e-6,
+		"write": 1.15e-6,
+		"read": 1.5e-7
+	},
+	"deepseek/deepseek-v3.2": {
+		"provider": "deepseek",
+		"curated": true,
+		"writeRatio": 1.0,
+		"input": 2.8e-7,
+		"output": 4.2e-7,
+		"read": 2.8e-8
+	},
+	"gemini-2.0-flash": {
+		"provider": "gemini",
+		"curated": true,
+		"writeRatio": 1.0,
+		"input": 1e-7,
+		"output": 4e-7,
+		"read": 2.5e-8
+	},
+	"qwen3-coder-plus": {
+		"provider": "dashscope",
+		"curated": true,
+		"input": 1e-6,
+		"output": 5e-6,
+		"write": 1e-6,
+		"read": 2e-7
+	}
+}

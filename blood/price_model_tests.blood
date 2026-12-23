@@ -1,0 +1,444 @@
+namespace ccusage
+
+@derive(Copy, Eq)
+priv enum LcFault { Correct, SplitAsWhole, WholeAsSplit }
+
+@derive(Copy, Hash, Eq)
+priv struct LcState {
+    shape: u64
+    tier: u64
+    aggregate: bool
+    rates: u64
+    stage: u64
+}
+
+@derive(Copy)
+priv enum LcAction {
+    SetWhole(bool)
+    SetAggregate(bool)
+    SetRates(u64)
+}
+
+@derive(Copy)
+priv struct LongContextModel {
+    fault: LcFault
+}
+
+priv fn lc_tokens(shape: u64) -> Tokens {
+    match shape {
+        0 => Tokens { input: 1, output: 2, read: 3, write: 3, hour: 1 }
+        1 => Tokens { input: 2, output: 12, read: 4, write: 4, hour: 6 }
+        2 => Tokens { input: 2, output: 4, read: 4, write: 5, hour: 3 }
+        _ => Tokens { input: 12, output: 3, read: 1, write: 8, hour: 5, reasoning: 7, additional: 1 }
+    }
+}
+
+priv fn lc_rate(rates: u64, whole: bool) -> Rate {
+    let tier = match rates {
+        1 => LongRate {
+            input: .Some(3.0),
+            output: .None,
+            write: .None,
+            read: .None,
+            hour: .None,
+            threshold: 10,
+            whole,
+        }
+        2 => LongRate {
+            input: .Some(2.0),
+            output: .None,
+            write: .None,
+            read: .None,
+            hour: .None,
+            threshold: 10,
+            whole,
+        }
+        _ => LongRate {
+            input: .Some(3.0),
+            output: .Some(4.0),
+            write: .Some(1.5),
+            read: .Some(0.75),
+            hour: .Some(2.5),
+            threshold: 10,
+            whole,
+        }
+    }
+    if rates == 2 {
+        return Rate {
+            input: 1.0,
+            output: 2.0,
+            write: 4.0,
+            read: 2.0,
+            hour: 8.0,
+            read_x: 0.25,
+            write_x: 1.25,
+            hour_x: 1.5,
+            tier: .Some(tier),
+        }
+    }
+    Rate {
+        input: 1.0,
+        output: 2.0,
+        write: 0.5,
+        read: 0.25,
+        hour: 1.0,
+        read_x: 0.25,
+        write_x: 1.25,
+        hour_x: 1.5,
+        tier: .Some(tier),
+    }
+}
+
+priv fn lc_with_whole(rate: Rate, whole: bool) -> Rate {
+    let out = rate
+    if out.tier is .Some(tier) {
+        out.tier = .Some(LongRate { whole, ..tier })
+    }
+    out
+}
+
+priv fn lc_tiered(n: u64, base: f64, high: Option<f64>, threshold: u64) -> f64 {
+    if n > threshold {
+        if high is .Some(r) { return threshold.to_f64() * base + (n - threshold).to_f64() * r }
+    }
+    n.to_f64() * base
+}
+
+priv fn lc_cache(explicit: Option<f64>, input: Option<f64>, multiplier: f64, base: f64) -> Option<f64> {
+    if explicit is .Some(value) { return .Some(value) }
+    if input is .Some(value) {
+        let derived = value * multiplier
+        return .Some(if derived > base { derived } else { base })
+    }
+    .None
+}
+
+priv fn lc_expected(t: Tokens, rate: Rate, aggregate: bool) -> f64 {
+    let hour = std.num.min(t.hour, t.write)
+    let five = t.write - hour
+    let output = if t.additional == 0 { t.output } else { t.output.saturating_add(t.reasoning) }
+    let base = t.input.to_f64() * rate.input + output.to_f64() * rate.output
+        + five.to_f64() * rate.write + hour.to_f64() * rate.hour + t.read.to_f64() * rate.read
+    if aggregate { return base }
+    let .Some(tier) = rate.tier else { return base }
+    let limit = tier.threshold
+    if tier.whole {
+        let prompt_total = t.input.saturating_add(t.read).saturating_add(t.write)
+        if prompt_total > limit {
+            let high_input = tier.input ?? rate.input
+            let high_output = tier.output ?? rate.output
+            let high_write = lc_cache(tier.write, tier.input, rate.write_x, rate.write) ?? rate.write
+            let high_read = lc_cache(tier.read, tier.input, rate.read_x, rate.read) ?? rate.read
+            let high_hour = lc_cache(tier.hour, tier.input, rate.hour_x, rate.hour) ?? rate.hour
+            return t.input.to_f64() * high_input + output.to_f64() * high_output
+                + five.to_f64() * high_write + hour.to_f64() * high_hour + t.read.to_f64() * high_read
+        }
+        return base
+    }
+    let long_hour = lc_cache(tier.hour, tier.input, rate.hour_x, rate.hour)
+    lc_tiered(t.input, rate.input, tier.input, limit)
+        + lc_tiered(output, rate.output, tier.output, limit)
+        + lc_tiered(five, rate.write, tier.write, limit)
+        + lc_tiered(hour, rate.hour, long_hour, limit)
+        + lc_tiered(t.read, rate.read, tier.read, limit)
+}
+
+impl verify.Model<LcState, LcAction> for LongContextModel {
+    fn init(_m: Self, mut out: Vec<LcState>) {
+        for shape in 0..4 {
+            out.push(LcState { shape, tier: 0, aggregate: false, rates: 0, stage: 0 })
+        }
+    }
+
+    fn actions(_m: Self, s: LcState, mut out: Vec<LcAction>) {
+        if s.stage == 0 {
+            out.push(LcAction.SetWhole(false))
+            out.push(LcAction.SetWhole(true))
+        } else if s.stage == 1 {
+            out.push(LcAction.SetAggregate(false))
+            out.push(LcAction.SetAggregate(true))
+        } else if s.stage == 2 {
+            for rates in 0..3 { out.push(LcAction.SetRates(rates)) }
+        }
+    }
+
+    fn step(_m: Self, s: LcState, a: LcAction) -> Option<LcState> {
+        match (s.stage, a) {
+            (0, LcAction.SetWhole(whole)) => .Some(LcState {
+                tier: if whole { 1 } else { 0 },
+                stage: 1,
+                ..s
+            }),
+            (1, LcAction.SetAggregate(aggregate)) => .Some(LcState {
+                aggregate,
+                stage: 2,
+                ..s
+            }),
+            (2, LcAction.SetRates(rates)) => .Some(LcState {
+                rates,
+                stage: 3,
+                ..s
+            }),
+            _ => .None,
+        }
+    }
+
+    fn check(m: Self, s: LcState, mut broken: Vec<verify.FailureId>) {
+        let t = lc_tokens(s.shape)
+        let rate = lc_rate(s.rates, s.tier == 1)
+        let want = lc_expected(t, rate, s.aggregate)
+        let got = match m.fault {
+            LcFault.Correct => request_cost(t, rate, s.aggregate),
+            LcFault.SplitAsWhole => request_cost(t, lc_with_whole(rate, true), s.aggregate),
+            LcFault.WholeAsSplit => request_cost(t, lc_with_whole(rate, false), s.aggregate),
+        }
+        if got != want {
+            broken.push(verify.FailureId.invariant("price model", .Custom("long context rule diverged")))
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum TrFault { Correct, IgnoreCutoff, DropOverride }
+
+@derive(Copy, Hash, Eq)
+priv struct TrState {
+    model_id: u64
+    before: bool
+    shape: u64
+    mask: u64
+    field: u64
+}
+
+@derive(Copy)
+priv enum TrAction { Skip, Apply }
+
+@derive(Copy)
+priv struct TransitionModel {
+    fault: TrFault
+}
+
+priv const TR_BEFORE: str = "2026-03-12T23:59:59Z"
+priv const TR_AFTER: str = "2026-03-13T00:00:00Z"
+
+priv fn tr_ms(instant: str) -> i64 {
+    let value = std.time.parse_rfc3339(instant) ?? std.time.Timestamp { ns: 0 }
+    value.ns / 1000000
+}
+
+priv fn tr_close(got: f64, want: f64) -> bool {
+    std.f64.abs(got - want) <= 1e-12 * (1.0 + std.f64.abs(want))
+}
+
+priv fn tr_model_name(model_id: u64) -> str {
+    if model_id == 0 { "claude-sonnet-4-6" } else { "claude-opus-4-6" }
+}
+
+priv fn tr_tokens(shape: u64) -> Tokens {
+    match shape {
+        0 => Tokens { input: 100000, output: 1000, read: 30000, write: 20000, hour: 5000 }
+        1 => Tokens { input: 100000, output: 5000, read: 50000, write: 50000, hour: 60000 }
+        2 => Tokens { input: 120000, output: 2000, read: 60000, write: 40000, hour: 10000 }
+        _ => Tokens { input: 210000, output: 1000, read: 5000, write: 30000, hour: 20000, reasoning: 1000, additional: 1 }
+    }
+}
+
+priv fn tr_base_rate(model_id: u64, field: u64) -> f64 {
+    let input = if model_id == 0 { 3e-6 } else { 5e-6 }
+    let output = if model_id == 0 { 15e-6 } else { 25e-6 }
+    let write = if model_id == 0 { 3.75e-6 } else { 6.25e-6 }
+    let read = if model_id == 0 { 3e-7 } else { 5e-7 }
+    let hour = if model_id == 0 { 6e-6 } else { 10e-6 }
+    match field {
+        0 => input
+        1 => output
+        2 => write
+        3 => read
+        _ => hour
+    }
+}
+
+priv fn tr_premium_rate(model_id: u64, field: u64) -> f64 {
+    let input = if model_id == 0 { 6e-6 } else { 10e-6 }
+    let output = if model_id == 0 { 22.5e-6 } else { 37.5e-6 }
+    let write = if model_id == 0 { 7.5e-6 } else { 12.5e-6 }
+    let read = if model_id == 0 { 6e-7 } else { 1e-6 }
+    let hour = if model_id == 0 { 12e-6 } else { 20e-6 }
+    match field {
+        0 => input
+        1 => output
+        2 => write
+        3 => read
+        _ => hour
+    }
+}
+
+priv fn tr_override_rate(field: u64) -> f64 {
+    match field {
+        0 => 7e-6
+        1 => 17e-6
+        2 => 2.5e-6
+        3 => 8e-7
+        _ => 3.5e-6
+    }
+}
+
+priv fn tr_effective_rate(model_id: u64, mask: u64, field: u64) -> f64 {
+    if mask & (1u64 << field) != 0 { tr_override_rate(field) } else { tr_base_rate(model_id, field) }
+}
+
+priv fn tr_expected_cost(model_id: u64, before: bool, mask: u64, t: Tokens) -> f64 {
+    let hour = std.num.min(t.hour, t.write)
+    let five = t.write - hour
+    let output = if t.additional == 0 { t.output } else { t.output.saturating_add(t.reasoning) }
+    let prompt_total = t.input.saturating_add(t.read).saturating_add(t.write)
+    if before && mask == 0 && prompt_total > 200000 {
+        return t.input.to_f64() * tr_premium_rate(model_id, 0)
+            + output.to_f64() * tr_premium_rate(model_id, 1)
+            + five.to_f64() * tr_premium_rate(model_id, 2)
+            + hour.to_f64() * tr_premium_rate(model_id, 4)
+            + t.read.to_f64() * tr_premium_rate(model_id, 3)
+    }
+    t.input.to_f64() * tr_effective_rate(model_id, mask, 0)
+        + output.to_f64() * tr_effective_rate(model_id, mask, 1)
+        + five.to_f64() * tr_effective_rate(model_id, mask, 2)
+        + hour.to_f64() * tr_effective_rate(model_id, mask, 4)
+        + t.read.to_f64() * tr_effective_rate(model_id, mask, 3)
+}
+
+priv fn tr_change(model: str, mask: u64) -> PriceOverride {
+    let input: Option<f64> = if mask & 1 != 0 { .Some(7e-6) } else { .None }
+    let output: Option<f64> = if mask & 2 != 0 { .Some(17e-6) } else { .None }
+    let write: Option<f64> = if mask & 4 != 0 { .Some(2.5e-6) } else { .None }
+    let read: Option<f64> = if mask & 8 != 0 { .Some(8e-7) } else { .None }
+    let hour: Option<f64> = if mask & 16 != 0 { .Some(3.5e-6) } else { .None }
+    PriceOverride {
+        model: model.clone()
+        input_cost_per_token: input
+        output_cost_per_token: output
+        cache_creation_input_token_cost: write
+        cache_read_input_token_cost: read
+        cache_creation_input_token_cost_above_1hr: hour
+    }
+}
+
+impl verify.Model<TrState, TrAction> for TransitionModel {
+    fn init(_m: Self, mut out: Vec<TrState>) {
+        for model_id in 0..2 {
+            for before in [false, true] {
+                for shape in 0..4 {
+                    out.push(TrState { model_id, before, shape, mask: 0, field: 0 })
+                }
+            }
+        }
+    }
+
+    fn actions(_m: Self, s: TrState, mut out: Vec<TrAction>) {
+        if s.field < 5 {
+            out.push(TrAction.Skip)
+            out.push(TrAction.Apply)
+        }
+    }
+
+    fn step(_m: Self, s: TrState, a: TrAction) -> Option<TrState> {
+        if s.field >= 5 { return .None }
+        match a {
+            TrAction.Skip => .Some(TrState { field: s.field + 1, ..s }),
+            TrAction.Apply => .Some(TrState {
+                mask: s.mask | (1u64 << s.field),
+                field: s.field + 1,
+                ..s
+            }),
+        }
+    }
+
+    fn check(m: Self, s: TrState, mut broken: Vec<verify.FailureId>) {
+        let model = tr_model_name(s.model_id)
+        let .Some(raw) = offline_rate(model) else {
+            broken.push(verify.FailureId.invariant("price model", .Custom("listed model missing")))
+            return
+        }
+        let t = tr_tokens(s.shape)
+        let drop_override = m.fault is TrFault.DropOverride
+        let rate = if s.mask == 0 || drop_override {
+            raw
+        } else {
+            amended_rate(model, "anthropic", .Some(raw), tr_change(model, s.mask))
+        }
+        let when_ms = if m.fault is TrFault.IgnoreCutoff || s.before {
+            tr_ms(TR_BEFORE)
+        } else {
+            tr_ms(TR_AFTER)
+        }
+        let usage = Usage {
+            when_ms
+            model
+            tokens: t
+            charge_by_date: true
+        }
+        let got = cost_of(usage, .Calculate, .Some(rate))
+        let want = tr_expected_cost(s.model_id, s.before, s.mask, t)
+        if !tr_close(got, want) {
+            broken.push(verify.FailureId.invariant("price model", .Custom("override schedule transition diverged")))
+        }
+    }
+}
+
+test "split and whole request long context prices differ on the same token shape" {
+    let t = lc_tokens(2)
+    let split = lc_rate(0, false)
+    let whole = lc_rate(0, true)
+    assert request_cost(t, split, false) == 15.0
+    assert request_cost(t, whole, false) == 35.5
+    assert request_cost(t, split, true) == 15.0
+    assert request_cost(t, whole, true) == 15.0
+}
+
+test "historical Sonnet base override removes the pre-GA long context premium" {
+    let .Some(raw) = offline_rate("claude-sonnet-4-6") else { assert false; return }
+    let tokens = Tokens { input: 300000, output: 1000 }
+    let before = Usage { when_ms: tr_ms(TR_BEFORE), model: "claude-sonnet-4-6", tokens, charge_by_date: true }
+    let after = Usage { when_ms: tr_ms(TR_AFTER), model: "claude-sonnet-4-6", tokens, charge_by_date: true }
+    assert tr_close(cost_of(before, .Calculate, .Some(raw)), 1.8225)
+    assert tr_close(cost_of(after, .Calculate, .Some(raw)), 0.915)
+    let change = PriceOverride { model: "claude-sonnet-4-6", input_cost_per_token: .Some(7e-6) }
+    let amended = amended_rate("claude-sonnet-4-6", "anthropic", .Some(raw), change)
+    assert tr_close(cost_of(before, .Calculate, .Some(amended)), 2.115)
+    assert tr_close(cost_of(after, .Calculate, .Some(amended)), 2.115)
+}
+
+test "exhaustive split and whole request long context proof" {
+    let spec = verify.spec<LongContextModel, LcState, LcAction>(LongContextModel { fault: .Correct })
+    let checked = spec.try_explore(.{ name: "price model long context" })
+    checked.verdict.assert_proved()
+    assert checked.space.is_exhausted()
+    assert checked.space.states_len() == 76
+    assert checked.space.generated_edges() == 72
+}
+
+test "long context proof rejects split and whole request confusions" {
+    let split = verify.spec<LongContextModel, LcState, LcAction>(LongContextModel { fault: .SplitAsWhole })
+        .try_explore(.{ name: "price model split as whole" })
+    verify.breaks("split tier billed as whole request", split.verdict, .{}).assert_caught()
+    let whole = verify.spec<LongContextModel, LcState, LcAction>(LongContextModel { fault: .WholeAsSplit })
+        .try_explore(.{ name: "price model whole as split" })
+    verify.breaks("whole tier billed marginally", whole.verdict, .{}).assert_caught()
+}
+
+test "exhaustive override and historical schedule transition proof" {
+    let spec = verify.spec<TransitionModel, TrState, TrAction>(TransitionModel { fault: .Correct })
+    let checked = spec.try_explore(.{ name: "price model schedule override" })
+    checked.verdict.assert_proved()
+    assert checked.space.is_exhausted()
+    assert checked.space.states_len() == 1008
+    assert checked.space.generated_edges() == 992
+}
+
+test "schedule transition proof rejects ignored cutoff and dropped override" {
+    let ignored = verify.spec<TransitionModel, TrState, TrAction>(TransitionModel { fault: .IgnoreCutoff })
+        .try_explore(.{ name: "price model ignored cutoff" })
+    verify.breaks("historical cutoff ignored", ignored.verdict, .{}).assert_caught()
+    let dropped = verify.spec<TransitionModel, TrState, TrAction>(TransitionModel { fault: .DropOverride })
+        .try_explore(.{ name: "price model dropped override" })
+    verify.breaks("base override dropped on schedule path", dropped.verdict, .{}).assert_caught()
+}

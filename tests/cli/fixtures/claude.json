@@ -1,0 +1,69 @@
+{
+  "env": {
+    "CLAUDE_CONFIG_DIR": "[ROOT]/claude"
+  },
+  "dirs": [],
+  "files": {
+    "claude/projects/-Users-dev-alpha/sess-alpha-1.jsonl": {
+      "mtime": 1767342660,
+      "lines": [
+        "{\"type\":\"summary\",\"summary\":\"Golden fixture session\",\"leafUuid\":\"leaf-1\"}",
+        "{\"type\":\"user\",\"timestamp\":\"2025-12-30T09:59:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-30T10:00:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-a1\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a1\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":200,\"cache_creation_input_tokens\":300,\"cache_read_input_tokens\":4000}},\"costUSD\":0.05}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-30T10:05:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-a2\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a2\",\"model\":\"claude-opus-4-20250514\",\"usage\":{\"input_tokens\":500,\"output_tokens\":800,\"cache_creation_input_tokens\":600,\"cache_read_input_tokens\":9000,\"cache_creation\":{\"ephemeral_5m_input_tokens\":200,\"ephemeral_1h_input_tokens\":400}}}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-31T09:00:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a4\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":120,\"output_tokens\":10,\"cache_read_input_tokens\":2000}},\"uuid\":\"a4-text\",\"parentUuid\":null}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-31T09:00:02.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a4\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":120,\"output_tokens\":340,\"cache_read_input_tokens\":2000}},\"uuid\":\"a4-tool\",\"parentUuid\":\"a4-text\"}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-31T15:30:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-a3\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a3\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":700,\"output_tokens\":150,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":5000}},\"costUSD\":0.02}",
+        "{\"type\":\"user\",\"timestamp\":\"2025-12-31T15:31:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"toolUseResult\":{\"usage\":{\"input_tokens\":7777,\"output_tokens\":7777}}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T12:00:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-a5\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a5\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":400,\"output_tokens\":90,\"cache_read_input_tokens\":1000,\"iterations\":[{\"type\":\"message\",\"model\":null,\"input_tokens\":400,\"output_tokens\":90},{\"type\":\"advisor_message\",\"model\":\"claude-opus-4-20250514\",\"input_tokens\":250,\"output_tokens\":60,\"cache_read_input_tokens\":500}]}}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T12:30:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-a6\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a6\",\"model\":\"mystery-model-9000\",\"usage\":{\"input_tokens\":300,\"output_tokens\":70,\"cache_read_input_tokens\":800}}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T13:00:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"requestId\":\"req-trunc\",\"message\":{\"id\":\"msg_trunc\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":9999,\"outp",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-02T08:00:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-a7\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a7\",\"model\":\"claude-opus-5\",\"usage\":{\"input_tokens\":200,\"output_tokens\":50,\"cache_read_input_tokens\":300,\"speed\":\"fast\"}}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-02T08:30:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-a8\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a8\",\"model\":\"<synthetic>\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}},\"isApiErrorMessage\":true,\"content\":[{\"type\":\"text\",\"text\":\"Claude AI usage limit reached|1767344400\"}]}"
+      ]
+    },
+    "claude/projects/-Users-dev-alpha/sess-alpha-1/subagents/agent-btw.jsonl": {
+      "mtime": 1767089280,
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-30T10:00:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-btw-1\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a1\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":200,\"cache_creation_input_tokens\":300,\"cache_read_input_tokens\":4000}},\"isSidechain\":true}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-30T10:06:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-btw-2\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a2\",\"model\":\"claude-opus-4-20250514\",\"usage\":{\"input_tokens\":500,\"output_tokens\":800,\"cache_creation_input_tokens\":600,\"cache_read_input_tokens\":9000}},\"isSidechain\":true}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-30T10:07:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-btw-3\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_btw_own\",\"model\":\"claude-haiku-4-5-20251001\",\"usage\":{\"input_tokens\":50,\"output_tokens\":20,\"cache_read_input_tokens\":100}},\"isSidechain\":true}"
+      ]
+    },
+    "claude/projects/-Users-dev-alpha/sess-alpha-1/subagents/workflows/wf-golden/agent-run.jsonl": {
+      "mtime": 1767173460,
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-30T10:00:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-workflow-replay\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a1\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":200,\"cache_creation_input_tokens\":300,\"cache_read_input_tokens\":4000}},\"isSidechain\":true}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-31T09:30:00.000Z\",\"sessionId\":\"sess-alpha-1\",\"version\":\"2.0.14\",\"requestId\":\"req-workflow-own\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_workflow_own\",\"model\":\"claude-haiku-4-5-20251001\",\"usage\":{\"input_tokens\":80,\"output_tokens\":25,\"cache_read_input_tokens\":150}},\"isSidechain\":true,\"costUSD\":0.007}"
+      ]
+    },
+    "claude/projects/-Users-dev-beta/sess-beta-1/chat.jsonl": {
+      "mtime": 1767348060,
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-31T23:50:00.000Z\",\"sessionId\":\"sess-beta-1\",\"version\":\"2.0.14\",\"requestId\":\"req-b1\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_b1\",\"model\":\"claude-opus-4-20250514\",\"usage\":{\"input_tokens\":900,\"output_tokens\":400,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":7000}}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T00:10:00.000Z\",\"sessionId\":\"sess-beta-1\",\"version\":\"2.0.14\",\"requestId\":\"req-b2\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_b2\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":600,\"output_tokens\":100,\"cache_read_input_tokens\":3000}},\"costUSD\":0.5}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T01:00:00.000Z\",\"sessionId\":\"sess-beta-1\",\"version\":\"2.0.14\",\"message\":{\"role\":\"assistant\",\"id\":\"gw-1\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T01:00:00.000Z\",\"sessionId\":\"sess-beta-1\",\"version\":\"2.0.14\",\"message\":{\"role\":\"assistant\",\"id\":\"gw-1\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T01:00:05.000Z\",\"sessionId\":\"sess-beta-1\",\"version\":\"2.0.14\",\"message\":{\"role\":\"assistant\",\"id\":\"gw-1\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}",
+        "{\"type\":\"progress\",\"sessionId\":\"sess-beta-1\",\"data\":{\"message\":{\"timestamp\":\"2026-01-01T02:00:00.000Z\",\"requestId\":\"req-b-wrapped\",\"message\":{\"id\":\"msg_b_wrapped\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":33,\"output_tokens\":44}}}}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-02T10:00:00.000Z\",\"sessionId\":\"sess-beta-1\",\"version\":\"2.0.14\",\"requestId\":\"req-b3\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_b3\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":800,\"output_tokens\":300,\"cache_creation_input_tokens\":50,\"cache_read_input_tokens\":6000}}}"
+      ]
+    },
+    "claude/projects/-Users-dev-beta/sess-beta-2.jsonl": {
+      "mtime": 1767351660,
+      "lines": [
+        "{\"type\":\"assistant\",\"timestamp\":\"2025-12-31T15:30:00.000Z\",\"sessionId\":\"sess-beta-2\",\"version\":\"2.0.14\",\"requestId\":\"req-a3\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_a3\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":700,\"output_tokens\":150,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":5000}},\"costUSD\":0.02}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T03:00:00.000Z\",\"sessionId\":\"sess-beta-2\",\"version\":\"2.0.14\",\"requestId\":\"req-c0\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_c0\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":4,\"output_tokens\":50,\"cache_creation_input_tokens\":1250,\"cache_read_input_tokens\":3000,\"cache_creation\":{\"ephemeral_1h_input_tokens\":1000,\"ephemeral_5m_input_tokens\":0},\"iterations\":[{\"type\":\"message\",\"input_tokens\":2,\"output_tokens\":20,\"cache_read_input_tokens\":1000,\"cache_creation_input_tokens\":1000,\"cache_creation\":{\"ephemeral_5m_input_tokens\":0,\"ephemeral_1h_input_tokens\":1000}},{\"type\":\"advisor_message\",\"model\":\"claude-opus-5\",\"input_tokens\":2000,\"output_tokens\":300,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0},{\"type\":\"message\",\"input_tokens\":2,\"output_tokens\":30,\"cache_read_input_tokens\":2000,\"cache_creation_input_tokens\":250,\"cache_creation\":{\"ephemeral_5m_input_tokens\":250,\"ephemeral_1h_input_tokens\":0}}]}}}",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-02T11:00:00.000Z\",\"sessionId\":\"sess-beta-2\",\"version\":\"2.0.14\",\"requestId\":\"req-c1\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_c1\",\"model\":\"claude-opus-4-20250514\",\"usage\":{\"input_tokens\":150,\"output_tokens\":600,\"cache_read_input_tokens\":2500}}}"
+      ]
+    },
+    "claude/projects/-Users-dev-beta/sess-empty.jsonl": {
+      "mtime": 1767052800,
+      "text": ""
+    },
+    "claude/projects/-Users-dev-gamma/sess-gamma-old.jsonl": {
+      "mtime": 1766872860,
+      "text": "{\"type\":\"assistant\",\"timestamp\":\"2025-12-27T22:00:00.000Z\",\"sessionId\":\"sess-gamma-old\",\"version\":\"2.0.14\",\"requestId\":\"req-g1\",\"message\":{\"role\":\"assistant\",\"id\":\"msg_g1\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input_tokens\":100,\"output_tokens\":50}},\"costUSD\":0.01}"
+    }
+  }
+}

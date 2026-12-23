@@ -29,16 +29,16 @@ def "main plan" [--refs: string = 'main', --targets: string = '']: nothing -> no
     $builds | select id ref sha target | table --expand | print --stderr
 }
 
-# Build the shipped release derivation of one checkout, plus a twin that keeps its symbol table
-# when `--symbols` is set, and record the sizes of both. A commit older than `--package` is
-# measured through `--fallback`, the attribute it does ship.
+# Build the shipped release derivation of one checkout, plus a twin that keeps its symbols and
+# debug info when `--symbols` is set, and record the sizes of both. A commit older than `--package`
+# is measured through the first attribute in `--fallbacks` that it does ship.
 def "main build" [
     --source: path
     --ref: string
     --sha: string
     --target: string
     --package: string
-    --fallback: string
+    --fallbacks: string = '[]'
     --symbols
     --out: path
 ]: nothing -> nothing {
@@ -48,7 +48,21 @@ def "main build" [
         ^nix eval --json $"($flake)#packages.($system)" --apply builtins.attrNames
         | from json
     )
-    let attribute = core resolve-attribute $package $fallback $available
+    let alternatives = $fallbacks | from json
+    let candidates = [$package ...$alternatives]
+    if ('blood' not-in $available) and (($target | str starts-with 'win32-') or $target == 'darwin-x64') and ($candidates | all {|name| $name not-in $available }) {
+        mkdir $out
+        {
+            ref: $ref
+            sha: $sha
+            target: $target
+            unavailable: true
+        }
+        | to json
+        | save --force ($out | path join build.json)
+        return
+    }
+    let attribute = core resolve-attribute $package $alternatives $available
     if $attribute != $package {
         print --stderr $"($package) is missing in ($sha); using ($attribute)"
     }
@@ -62,7 +76,7 @@ def "main build" [
         --argstr package $attribute
         ...$attrs
         | from json
-        | each { get outputs.out | path join bin/ccusage }
+        | each { get outputs.out | path join (core binary-path $target) }
     )
     let shipped = $built | first
     let sections = core parse-sections (^llvm-size -A $shipped)

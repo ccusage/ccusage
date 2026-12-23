@@ -20,6 +20,27 @@
         "type": "github"
       }
     },
+    "blood-nix": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797986484,
+        "narHash": "sha256-MFoMUr/brSx8G9YzhPvi+H1CISn1wJBOmufkLr1pu/Q=",
+        "owner": "polyvariant",
+        "repo": "blood-nix",
+        "rev": "2a03691a9dabfdaacde49936a4664600a4cd279c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "polyvariant",
+        "repo": "blood-nix",
+        "rev": "2a03691a9dabfdaacde49936a4664600a4cd279c",
+        "type": "github"
+      }
+    },
     "bun2nix": {
       "inputs": {
         "flake-parts": "flake-parts",
@@ -41,21 +62,6 @@
         "owner": "nix-community",
         "repo": "bun2nix",
         "rev": "0456acb1b7394fc14c414b056aa889df5124943a",
-        "type": "github"
-      }
-    },
-    "crane": {
-      "locked": {
-        "lastModified": 1796168165,
-        "narHash": "sha256-YWX0RjFUUEPLpV0YAtHc9YNWkcR8Y7RDJ97E5Dmo5gE=",
-        "owner": "ipetkov",
-        "repo": "crane",
-        "rev": "5b11710bb76ad7a97764dc630775a89d34d8c019",
-        "type": "github"
-      },
-      "original": {
-        "owner": "ipetkov",
-        "repo": "crane",
         "type": "github"
       }
     },
@@ -211,36 +217,15 @@
     "root": {
       "inputs": {
         "agent-skills": "agent-skills",
+        "blood-nix": "blood-nix",
         "bun2nix": "bun2nix",
-        "crane": "crane",
         "flake-parts": "flake-parts_2",
         "litellm": "litellm",
         "models-dev": "models-dev",
         "nixpkgs": "nixpkgs",
         "repo-hooks": "repo-hooks",
-        "rust-overlay": "rust-overlay",
         "tirith-nixpkgs": "tirith-nixpkgs",
         "treefmt-nix": "treefmt-nix_2"
-      }
-    },
-    "rust-overlay": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796256626,
-        "narHash": "sha256-/L4uvDrichl8boKZs0QaqdlSAeOezITK6Mhj8bAicAE=",
-        "owner": "oxalica",
-        "repo": "rust-overlay",
-        "rev": "65e6dc6424233dc80372f78d01e284978058c139",
-        "type": "github"
-      },
-      "original": {
-        "owner": "oxalica",
-        "repo": "rust-overlay",
-        "type": "github"
       }
     },
     "systems": {

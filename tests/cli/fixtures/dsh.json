@@ -1,0 +1,141 @@
+{
+  "env": {
+    "DSH_HOME": " [ROOT]/dsh/home-a, ,[ROOT]/dsh/home-b,[ROOT]/dsh/missing,[ROOT]/dsh/home-a"
+  },
+  "dirs": [],
+  "files": {
+    "dsh/home-a/session.v4.jsonl": {
+      "lines": [
+        "{\"type\":\"session\",\"version\":4,\"createdAt\":1767088200000,\"id\":\"sess-alpha\",\"cwd\":\"/work/alpha\",\"isSeeded\":false,\"delegationDepth\":0}",
+        "{\"type\":\"request/header\",\"seq\":1,\"time\":1767175200000,\"data\":{\"header\":{\"config\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-pro\"},\"tools\":[]},\"reason\":\"initial\"}}",
+        "{\"type\":\"assistant/message\",\"seq\":1,\"time\":1767175200000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}"
+      ]
+    },
+    "dsh/home-a/sessions/--work-alpha--/sess-alpha/session.lock": {
+      "text": "locked"
+    },
+    "dsh/home-a/sessions/--work-alpha--/sess-alpha/session.v3.jsonl": {
+      "lines": [
+        "{\"type\":\"session\",\"version\":4,\"createdAt\":1767088200000,\"id\":\"sess-alpha\",\"cwd\":\"/work/alpha\",\"isSeeded\":false,\"delegationDepth\":0}",
+        "{\"type\":\"request/header\",\"seq\":1,\"time\":1767088800000,\"data\":{\"header\":{\"config\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-pro\"},\"tools\":[]},\"reason\":\"initial\"}}",
+        "{\"type\":\"assistant/message\",\"seq\":90,\"time\":1767088800000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}"
+      ]
+    },
+    "dsh/home-a/sessions/--work-alpha--/sess-alpha/session.v4.jsonl": {
+      "lines": [
+        "{\"type\":\"session\",\"version\":4,\"createdAt\":1767088200000,\"id\":\"sess-alpha\",\"cwd\":\"/work/alpha\",\"isSeeded\":false,\"delegationDepth\":0}",
+        "{\"type\":\"request/header\",\"seq\":1,\"time\":1767088800000,\"data\":{\"header\":{\"config\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-pro\"},\"tools\":[]},\"reason\":\"initial\"}}",
+        "{\"type\":\"request/context\",\"seq\":2,\"time\":1767088800000,\"data\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-pro\",\"contextWindow\":1048576}}",
+        "{\"type\":\"assistant/message\",\"seq\":3,\"time\":1767088805000,\"data\":{\"stream\":[{\"type\":\"chunk\",\"chunk\":{\"type\":\"usage\",\"usage\":{\"inputTokens\":9999}}}],\"usage\":{\"inputTokens\":1200,\"outputTokens\":300,\"cacheReadTokens\":8000,\"totalTokens\":9500}}}",
+        "{\"type\":\"assistant/attempt\",\"seq\":4,\"time\":1767175200000,\"data\":{\"stream\":[{\"type\":\"chunk\",\"chunk\":{\"type\":\"usage\",\"usage\":{\"inputTokens\":5,\"outputTokens\":0}}},{\"type\":\"chunk\",\"chunk\":{\"type\":\"text\",\"text\":\"x\"}},{\"type\":\"chunk\",\"chunk\":{\"type\":\"usage\",\"usage\":{\"inputTokens\":50,\"outputTokens\":3}}}]}}",
+        "{\"type\":\"assistant/message\",\"seq\":5,\"time\":1767195000000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":400,\"outputTokens\":120,\"cacheReadTokens\":9000,\"cacheWriteTokens\":600,\"totalTokens\":10120}}}",
+        "{\"type\":\"assistant/message\",\"seq\":5,\"time\":1767195000000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":400,\"outputTokens\":120,\"cacheReadTokens\":9000,\"cacheWriteTokens\":600,\"totalTokens\":10120}}}",
+        "{\"type\":\"assistant/message\",\"seq\":6,\"time\":1767195000000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":400,\"outputTokens\":120,\"cacheReadTokens\":9000,\"cacheWriteTokens\":600,\"totalTokens\":10120}}}",
+        "not json but mentions \"usage\"",
+        "{\"type\":\"request/context\",\"seq\":7,\"time\":1767226200000,\"data\":{\"provider\":\"openrouter\",\"model\":\"anthropic/claude-sonnet-4.5\",\"contextWindow\":200000}}",
+        "{\"type\":\"assistant/message\",\"seq\":8,\"time\":1767226200000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":300,\"outputTokens\":80,\"cacheWriteTokens\":200}}}",
+        "{\"type\":\"request/context\",\"seq\":9,\"time\":1767226200000,\"data\":{\"provider\":\"anthropic\"}}",
+        "{\"type\":\"assistant/message\",\"seq\":10,\"time\":1767268800000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"totalTokens\":432}}}",
+        "{\"type\":\"assistant/message\",\"seq\":11,\"time\":1767268860000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":100,\"outputTokens\":50,\"totalTokens\":400}}}",
+        "{\"type\":\"assistant/message\",\"seq\":12,\"time\":1767268920000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":0,\"outputTokens\":0}}}",
+        "{\"type\":\"compaction/summary\",\"seq\":13,\"time\":1767270600000,\"data\":{\"compactionId\":\"c1\",\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\",\"usage\":{\"inputTokens\":19000,\"outputTokens\":800,\"totalTokens\":19800}}}",
+        "{\"type\":\"compaction/summary\",\"seq\":14,\"time\":1767270600000,\"data\":{\"provider\":\"deepseek-account\",\"usage\":{\"inputTokens\":90,\"outputTokens\":10}}}",
+        "{\"type\":\"user/message\",\"seq\":15,\"time\":1767270600000,\"data\":{\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}",
+        "{\"type\":\"assistant/message\",\"seq\":16,\"time\":1767270600000,\"data\":null}",
+        "{\"type\":\"assistant/message\",\"seq\":17,\"time\":0,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":70,\"outputTokens\":30}}}",
+        "{\"type\":\"assistant/message\",\"seq\":18,\"data\":{\"usage\":{\"inputTokens\":60,\"outputTokens\":20}}}",
+        "{\"type\":\"assistant/message\",\"seq\":19,\"time\":\"2026-01-01T12:00:00Z\",\"data\":{\"usage\":{\"inputTokens\":50,\"outputTokens\":10}}}",
+        "{\"type\":\"assistant/message\",\"seq\":20,\"time\":1767270600000,\"data\":{\"usage\":{\"inputTokens\":\"9999\",\"outputTokens\":7.5,\"cacheReadTokens\":-5,\"cacheWriteTokens\":40}}}",
+        "{\"type\":\"assistant/message\",\"seq\":21,\"data\":{\"usage\":{\"inputTokens\":9999,"
+      ]
+    },
+    "dsh/home-a/sessions/--work-beta--/fork-beta/session.v4.jsonl": {
+      "lines": [
+        "{\"type\":\"session\",\"version\":4,\"createdAt\":1767340800000,\"id\":\"fork-beta\",\"cwd\":\"/work/beta\",\"parentSession\":\"sess-beta\",\"isSeeded\":true}",
+        "{\"type\":\"request/header\",\"seq\":1,\"time\":1767225000000,\"data\":{\"header\":{\"config\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-pro\"},\"tools\":[]},\"reason\":\"initial\"}}",
+        "{\"type\":\"assistant/message\",\"seq\":2,\"time\":1767225000000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":2000,\"outputTokens\":500,\"cacheReadTokens\":6000,\"totalTokens\":8500}}}",
+        "{\"type\":\"session/end-seed\",\"seq\":3,\"time\":1767340800000,\"data\":{}}",
+        "{\"type\":\"session/end-seed\",\"seq\":4,\"time\":1767340800000,\"data\":{\"inherited\":true}}",
+        "{\"type\":\"assistant/message\",\"seq\":5,\"time\":1767340805000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":600,\"outputTokens\":60}}}",
+        "{\"type\":\"request/header\",\"seq\":6,\"time\":1767348000000,\"data\":{\"header\":{\"config\":{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"},\"tools\":[]},\"reason\":\"initial\"}}",
+        "{\"type\":\"assistant/message\",\"seq\":7,\"time\":1767348000000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":1500,\"outputTokens\":250,\"cacheReadTokens\":3000}}}"
+      ]
+    },
+    "dsh/home-a/sessions/--work-beta--/fork-torn/session.v4.jsonl": {
+      "lines": [
+        "{\"type\":\"session\",\"version\":4,\"createdAt\":1767340800000,\"id\":\"fork-torn\",\"isSeeded\":true}",
+        "{\"type\":\"request/header\",\"seq\":1,\"time\":1767225000000,\"data\":{\"header\":{\"config\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-pro\"},\"tools\":[]},\"reason\":\"initial\"}}",
+        "{\"type\":\"assistant/message\",\"seq\":2,\"time\":1767225000000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":2000,\"outputTokens\":500,\"cacheReadTokens\":6000,\"totalTokens\":8500}}}"
+      ]
+    },
+    "dsh/home-a/sessions/--work-beta--/sess-beta/session.v4.jsonl.zstd": {
+      "base64": "KLUv/SBdnQIAwoQRGZC1Ogg5shBG8GGHi7sVgWLtKxkaYKznjiBDwWmvzPJcNFazuJxOe0Ww5iyQc1CCDPUq7Jv+lvPQd4HTANcgPLT6gcGaEAMAWCWJa02F0gQotS/9YGYBPQgAgs8uIUCHuA2Yl022h4SgruoWQjkFMHJHP6khfjC9+giTYcYELoT3nlKJ9nIDAIsCkSRPKUXhZG8nmtQAbTDJKA3tk1IKwTNTxwo01Nh6hNDTk+qam2mnO+seYdNm5qBGlJHM+hiaZfNiTsJ7vdg6ni2nuqdXQIBnZ7ef3te1AsLA0Wafpzu5mLVYbMGhyk21OS6DdY2xFmyZR/gIn53Nk1IQZEksB7w+q58O+Ify0502qQ1Ds0IPdcdrO+hHAR0AViOKNoKljScaSAe4S22etkkKLmuKpM0gurGh43MwFl4+c9YsglGhYUMRgQDrSNa0BO2eGVkwU2NdBe8fHge212JlVNmhBVAotS/9IL0FBABiSBoccMVpAwT1KGXrJuk3RMEmRAFwRwgfwlbSBKiKQ2utJ2Q755zzajKQ4YlRxeqSbcFsvraFOJyveQ=="
+    },
+    "dsh/home-a/sessions/_no-cwd/sess-legacy/session.jsonl": {
+      "lines": [
+        "{\"type\":\"session\",\"version\":4,\"createdAt\":1766872800000}",
+        "{\"type\":\"assistant/message\",\"data\":{\"usage\":{\"inputTokens\":250,\"outputTokens\":40}}}",
+        "{\"type\":\"assistant/message\",\"data\":{\"usage\":{\"inputTokens\":250,\"outputTokens\":40}}}",
+        "{\"type\":\"assistant/message\",\"data\":{\"usage\":{\"inputTokens\":250,\"outputTokens\":41}}}"
+      ]
+    },
+    "dsh/home-a/sessions/bad/corrupt/session.v4.jsonl.zstd": {
+      "text": "not a zstd frame"
+    },
+    "dsh/home-a/sessions/bad/empty/session.v4.jsonl": {
+      "text": ""
+    },
+    "dsh/home-a/sessions/bad/no-header/session.v4.jsonl": {
+      "text": "{\"type\":\"assistant/message\",\"seq\":1,\"time\":1767175200000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}"
+    },
+    "dsh/home-a/sessions/bad/notes/notes.jsonl": {
+      "lines": [
+        "{\"type\":\"session\",\"version\":4,\"createdAt\":1767088200000,\"id\":\"sess-alpha\",\"cwd\":\"/work/alpha\",\"isSeeded\":false,\"delegationDepth\":0}",
+        "{\"type\":\"request/header\",\"seq\":1,\"time\":1767175200000,\"data\":{\"header\":{\"config\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-pro\"},\"tools\":[]},\"reason\":\"initial\"}}",
+        "{\"type\":\"assistant/message\",\"seq\":1,\"time\":1767175200000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}"
+      ]
+    },
+    "dsh/home-a/sessions/bad/notes/session.vx.jsonl": {
+      "lines": [
+        "{\"type\":\"session\",\"version\":4,\"createdAt\":1767088200000,\"id\":\"sess-alpha\",\"cwd\":\"/work/alpha\",\"isSeeded\":false,\"delegationDepth\":0}",
+        "{\"type\":\"request/header\",\"seq\":1,\"time\":1767175200000,\"data\":{\"header\":{\"config\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-pro\"},\"tools\":[]},\"reason\":\"initial\"}}",
+        "{\"type\":\"assistant/message\",\"seq\":1,\"time\":1767175200000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}"
+      ]
+    },
+    "dsh/home-a/sessions/deep/a/b/sess-deep/session.v2.jsonl": {
+      "lines": [
+        "{\"type\":\"session\",\"version\":4,\"createdAt\":1767175200000,\"id\":\"sess-deep\",\"cwd\":\"/work/deep\"}",
+        "{\"type\":\"request/header\",\"seq\":1,\"time\":1767175200000,\"data\":{\"header\":{\"config\":{\"provider\":\"deepseek-official\",\"model\":\"dsh-mystery-1\"},\"tools\":[]},\"reason\":\"initial\"}}",
+        "{\"type\":\"assistant/message\",\"seq\":2,\"time\":1767175201000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":3000,\"outputTokens\":700}}}"
+      ]
+    },
+    "dsh/home-b/sessions/--work-alpha--/sess-alpha/session.v4.jsonl": {
+      "lines": [
+        "{\"type\":\"session\",\"version\":4,\"createdAt\":1767088200000,\"id\":\"sess-alpha\",\"cwd\":\"/work/alpha\",\"isSeeded\":false,\"delegationDepth\":0}",
+        "{\"type\":\"request/header\",\"seq\":1,\"time\":1767088800000,\"data\":{\"header\":{\"config\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-pro\"},\"tools\":[]},\"reason\":\"initial\"}}",
+        "{\"type\":\"request/context\",\"seq\":2,\"time\":1767088800000,\"data\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-pro\",\"contextWindow\":1048576}}",
+        "{\"type\":\"assistant/message\",\"seq\":3,\"time\":1767088805000,\"data\":{\"stream\":[{\"type\":\"chunk\",\"chunk\":{\"type\":\"usage\",\"usage\":{\"inputTokens\":9999}}}],\"usage\":{\"inputTokens\":1200,\"outputTokens\":300,\"cacheReadTokens\":8000,\"totalTokens\":9500}}}",
+        "{\"type\":\"assistant/attempt\",\"seq\":4,\"time\":1767175200000,\"data\":{\"stream\":[{\"type\":\"chunk\",\"chunk\":{\"type\":\"usage\",\"usage\":{\"inputTokens\":5,\"outputTokens\":0}}},{\"type\":\"chunk\",\"chunk\":{\"type\":\"text\",\"text\":\"x\"}},{\"type\":\"chunk\",\"chunk\":{\"type\":\"usage\",\"usage\":{\"inputTokens\":50,\"outputTokens\":3}}}]}}",
+        "{\"type\":\"assistant/message\",\"seq\":5,\"time\":1767195000000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":400,\"outputTokens\":120,\"cacheReadTokens\":9000,\"cacheWriteTokens\":600,\"totalTokens\":10120}}}",
+        "{\"type\":\"assistant/message\",\"seq\":5,\"time\":1767195000000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":400,\"outputTokens\":120,\"cacheReadTokens\":9000,\"cacheWriteTokens\":600,\"totalTokens\":10120}}}",
+        "{\"type\":\"assistant/message\",\"seq\":6,\"time\":1767195000000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":400,\"outputTokens\":120,\"cacheReadTokens\":9000,\"cacheWriteTokens\":600,\"totalTokens\":10120}}}",
+        "not json but mentions \"usage\"",
+        "{\"type\":\"request/context\",\"seq\":7,\"time\":1767226200000,\"data\":{\"provider\":\"openrouter\",\"model\":\"anthropic/claude-sonnet-4.5\",\"contextWindow\":200000}}",
+        "{\"type\":\"assistant/message\",\"seq\":8,\"time\":1767226200000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":300,\"outputTokens\":80,\"cacheWriteTokens\":200}}}",
+        "{\"type\":\"request/context\",\"seq\":9,\"time\":1767226200000,\"data\":{\"provider\":\"anthropic\"}}",
+        "{\"type\":\"assistant/message\",\"seq\":10,\"time\":1767268800000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"totalTokens\":432}}}",
+        "{\"type\":\"assistant/message\",\"seq\":11,\"time\":1767268860000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":100,\"outputTokens\":50,\"totalTokens\":400}}}",
+        "{\"type\":\"assistant/message\",\"seq\":12,\"time\":1767268920000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":0,\"outputTokens\":0}}}",
+        "{\"type\":\"compaction/summary\",\"seq\":13,\"time\":1767270600000,\"data\":{\"compactionId\":\"c1\",\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\",\"usage\":{\"inputTokens\":19000,\"outputTokens\":800,\"totalTokens\":19800}}}",
+        "{\"type\":\"compaction/summary\",\"seq\":14,\"time\":1767270600000,\"data\":{\"provider\":\"deepseek-account\",\"usage\":{\"inputTokens\":90,\"outputTokens\":10}}}",
+        "{\"type\":\"user/message\",\"seq\":15,\"time\":1767270600000,\"data\":{\"usage\":{\"inputTokens\":9999,\"outputTokens\":9999}}}",
+        "{\"type\":\"assistant/message\",\"seq\":16,\"time\":1767270600000,\"data\":null}",
+        "{\"type\":\"assistant/message\",\"seq\":17,\"time\":0,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":70,\"outputTokens\":30}}}",
+        "{\"type\":\"assistant/message\",\"seq\":18,\"data\":{\"usage\":{\"inputTokens\":60,\"outputTokens\":20}}}",
+        "{\"type\":\"assistant/message\",\"seq\":19,\"time\":\"2026-01-01T12:00:00Z\",\"data\":{\"usage\":{\"inputTokens\":50,\"outputTokens\":10}}}",
+        "{\"type\":\"assistant/message\",\"seq\":20,\"time\":1767270600000,\"data\":{\"usage\":{\"inputTokens\":\"9999\",\"outputTokens\":7.5,\"cacheReadTokens\":-5,\"cacheWriteTokens\":40}}}",
+        "{\"type\":\"assistant/message\",\"seq\":30,\"time\":1767340800000,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":[]},\"stream\":[],\"usage\":{\"inputTokens\":800,\"outputTokens\":200,\"cacheReadTokens\":4000}}}"
+      ]
+    }
+  }
+}

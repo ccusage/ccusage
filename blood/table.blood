@@ -1,0 +1,1025 @@
+namespace ccusage
+
+@derive(Copy, Eq)
+priv enum Align { Left, Right }
+
+@derive(Copy, Eq)
+priv enum ColumnKind { Primary, Detail, Models, Text, Numeric }
+
+priv const MAX_MODELS_CONTENT_WIDTH: u64 = 25
+priv const MIN_WRAP_COLUMN_WIDTH: u64 = 8
+priv const MAX_FALLBACK_TEXT_WIDTH: u64 = 12
+
+priv struct TableRow {
+    separator: bool = false
+    cells: Vec<str> = []
+    first_align: Option<Align> = .None
+}
+
+priv struct SimpleTable {
+    headers: Vec<str> = []
+    columns: Vec<ColumnKind> = []
+    rows: Vec<TableRow> = []
+    colour: bool = false
+    terminal_width: u64 = 120
+    compact_dates: bool = false
+    date_compaction_width: Option<u64> = .None
+}
+
+priv fn table_new(headers: Vec<str>, columns: Vec<ColumnKind>, colour: bool) -> SimpleTable {
+    SimpleTable { headers: headers.clone(), columns: columns.clone(), colour }
+}
+
+priv fn SimpleTable.set_table_width(mut t: SimpleTable, width: u64) {
+    t.terminal_width = width
+}
+
+priv fn SimpleTable.set_compact_dates(mut t: SimpleTable, compact: bool) {
+    t.compact_dates = compact
+}
+
+priv fn SimpleTable.set_compact_width(mut t: SimpleTable, width: u64) {
+    t.date_compaction_width = .Some(width)
+}
+
+priv fn column_alignment(kind: ColumnKind) -> Align {
+    match kind {
+        .Numeric => .Right
+        _ => .Left
+    }
+}
+
+priv fn format_number(value: u64) -> str {
+    let digits = std.text.show(value)
+    let out = ""
+    let len = digits.len()
+    let i: u64 = 0
+    while i < len {
+        if i > 0 && (len - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1].clone())
+        i += 1
+    }
+    out
+}
+
+priv fn format_currency(value: f64) -> str {
+    let out = "$"
+    out.push(std.text.fmt_f64_fixed_ties_even(value, 2))
+    out
+}
+
+priv fn format_credit(value: f64) -> str {
+    std.text.fmt_f64_fixed_ties_even(value, 2)
+}
+
+priv fn all_ascii_digits(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn short_model_name(model: str) -> str {
+    let trimmed = model.clone()
+    if model.starts_with("anthropic/claude-") {
+        trimmed = model[17..].clone()
+    } else if model.starts_with("claude-") {
+        trimmed = model[7..].clone()
+    }
+    let parts = trimmed.split("-")
+    if parts.len() >= 3 {
+        let last = parts[parts.len() - 1]
+        if last.len() == 8 && all_ascii_digits(last) {
+            let out = ""
+            for i in 0..parts.len() - 1 {
+                if i > 0 { out.push("-") }
+                out.push(parts[i].clone())
+            }
+            return out
+        }
+    }
+    trimmed
+}
+
+priv fn format_breakdown_model_label(model: str) -> str {
+    let out = "  └─ "
+    out.push(short_model_name(model))
+    out
+}
+
+priv fn format_models_multiline(models: [str]) -> str {
+    let names: Vec<str> = []
+    for model in models { names.push(short_model_name(model)) }
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    let out = ""
+    let previous = ""
+    let first = true
+    for name in names {
+        if !first && name == previous { continue }
+        if !first { out.push("\n") }
+        out.push("- ")
+        out.push(name)
+        previous = name.clone()
+        first = false
+    }
+    out
+}
+
+priv fn parse_project_aliases(raw: str) -> Map<str, str> {
+    let aliases: Map<str, str> = Map.new()
+    if raw.is_empty() { return aliases }
+    for pair in raw.split(",") {
+        if (try std.text.split_once(pair, "=")) is .Ok(both) {
+            let key = both.before.trim()
+            let value = both.after.trim()
+            if !key.is_empty() && !value.is_empty() {
+                aliases.insert(key.clone(), value.clone())
+            }
+        }
+    }
+    aliases
+}
+
+priv fn join_slice_after(parts: [str], start: u64) -> str {
+    let out = ""
+    let i = start
+    while i < parts.len() {
+        if i > start { out.push("-") }
+        out.push(parts[i].clone())
+        i += 1
+    }
+    out
+}
+
+priv fn is_windows_users_path(project: str) -> bool {
+    if project.starts_with("\\Users\\") { return true }
+    project.len() >= 10 && project.byte(1) == 58 && project.byte(2) == 92 && project[3..].starts_with("Users\\")
+}
+
+priv fn parse_project_name(project: str) -> str {
+    if project.is_empty() || project == "unknown" { return "Unknown Project" }
+    let cleaned = project.clone()
+    if is_windows_users_path(cleaned) {
+        let segments = cleaned.split("\\")
+        let index: Option<u64> = .None
+        for i in 0..segments.len() {
+            if segments[i] == "Users" { index = .Some(i); break }
+        }
+        if index is .Some(at) {
+            if at + 3 < segments.len() { cleaned = join_slice_after(segments, at + 3) }
+            else if at + 2 < segments.len() { cleaned = join_slice_after(segments, at + 2) }
+        }
+    } else if cleaned.starts_with("-Users-") || cleaned.starts_with("/Users/") {
+        let separator = if cleaned.starts_with("-Users-") { "-" } else { "/" }
+        let raw = cleaned.split(separator)
+        let segments: Vec<str> = []
+        for segment in raw { if !segment.is_empty() { segments.push(segment.clone()) } }
+        let index: Option<u64> = .None
+        for i in 0..segments.len() {
+            if segments[i] == "Users" { index = .Some(i); break }
+        }
+        if index is .Some(at) {
+            if at + 3 < segments.len() { cleaned = join_slice_after(segments, at + 3) }
+            else if at + 2 < segments.len() { cleaned = join_slice_after(segments, at + 2) }
+        }
+    } else {
+        let trimmed = cleaned.trim_matches("/\\-")
+        cleaned = trimmed.clone()
+    }
+    let hyphen_parts = cleaned.split("-")
+    if hyphen_parts.len() >= 5 && all_hex_or_dash_or_dot(cleaned) {
+        cleaned = join_slice_after(hyphen_parts, hyphen_parts.len() - 2)
+    }
+    if (try std.text.split_once(cleaned, "--")) is .Ok(both) { cleaned = both.before.clone() }
+    if cleaned.contains("-") && cleaned.len() > 20 {
+        let meaningful: Vec<str> = []
+        for segment in cleaned.split("-") {
+            if meaningful_segment(segment) { meaningful.push(segment.clone()) }
+        }
+        if meaningful.len() >= 2 {
+            let last_two = join_slice_after(meaningful, meaningful.len() - 2)
+            if last_two.len() >= 6 { cleaned = last_two }
+            else if meaningful.len() >= 3 { cleaned = join_slice_after(meaningful, meaningful.len() - 3) }
+        }
+    }
+    let final_name = cleaned.trim_matches("/\\-")
+    if final_name.is_empty() { project.clone() } else { final_name.clone() }
+}
+
+priv fn all_hex_or_dash_or_dot(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let hex = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+        if !hex && b != 45 && b != 46 { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn meaningful_segment(segment: str) -> bool {
+    if segment.len() <= 2 { return false }
+    let lower = std.text.ascii_lower_str(segment)
+    match lower {
+        "dev" | "development" | "feat" | "feature" | "fix" | "bug" | "test" | "staging" | "prod" | "production" | "main" | "master" | "branch" => false
+        _ => true
+    }
+}
+
+priv fn format_project_name(project: str, aliases: Map<str, str>) -> str {
+    if aliases.lookup(project) is .Some(alias) { return alias.clone() }
+    let parsed = parse_project_name(project)
+    if aliases.lookup(parsed) is .Some(alias) { return alias.clone() }
+    parsed
+}
+
+priv fn is_control_code(code: u64) -> bool {
+    code < 32 || (code >= 127 && code <= 159)
+}
+
+priv fn push_control_escape(mut out: str, code: u64) {
+    if code == 10 { out.push("\\n") }
+    else if code == 13 { out.push("\\r") }
+    else if code == 9 { out.push("\\t") }
+    else {
+        out.push("\\u{")
+        let digits = ""
+        let value = code
+        if value == 0 { digits.push("0") }
+        else {
+            let n = value
+            while n > 0 {
+                let digit = n % 16
+                let ch = if digit < 10 { 48 + digit } else { 87 + digit }
+                digits.push_byte(ch.to_u8())
+                n /= 16
+            }
+        }
+        let i = digits.len()
+        while i > 0 {
+            i -= 1
+            out.push(digits[i..i + 1].clone())
+        }
+        out.push("}")
+    }
+}
+
+priv fn sanitize_terminal_text(value: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < value.len() {
+        let decoded = std.text.decode_char(value, i)
+        let code: u64 = decoded.c.to_u64()
+        if is_control_code(code) {
+            push_control_escape(mut out, code)
+        } else {
+            out.push(value[i..i + decoded.len].clone())
+        }
+        i += decoded.len
+    }
+    out
+}
+
+priv fn compact_date_cell(value: str) -> Option<str> {
+    if value.len() != 10 { return .None }
+    if value.byte(4) != 45 || value.byte(7) != 45 { return .None }
+    let i: u64 = 0
+    while i < 10 {
+        if i != 4 && i != 7 {
+            let b = value.byte(i)
+            if b < 48 || b > 57 { return .None }
+        }
+        i += 1
+    }
+    let out = value[0..4].clone()
+    out.push("\n")
+    out.push(value[5..10].clone())
+    .Some(out)
+}
+
+priv fn SimpleTable.push(mut t: SimpleTable, cells: Vec<str>) {
+    let row_cells = cells.clone()
+    if t.date_compaction_width is .Some(limit) {
+        if t.terminal_width <= limit && row_cells.len() > 0 {
+            if compact_date_cell(row_cells[0]) is .Some(compact) { row_cells[0] = compact }
+        }
+    }
+    t.rows.push(TableRow { cells: row_cells })
+}
+
+priv fn SimpleTable.push_aligned(mut t: SimpleTable, cells: Vec<str>, first_align: Align) {
+    let row_cells = cells.clone()
+    if t.date_compaction_width is .Some(limit) {
+        if t.terminal_width <= limit && row_cells.len() > 0 {
+            if compact_date_cell(row_cells[0]) is .Some(compact) { row_cells[0] = compact }
+        }
+    }
+    t.rows.push(TableRow { cells: row_cells, first_align: .Some(first_align) })
+}
+
+priv fn SimpleTable.separator(mut t: SimpleTable) {
+    t.rows.push(TableRow { separator: true })
+}
+
+priv fn cli_table_required_width(widths: [u64]) -> u64 {
+    let sum: u64 = 0
+    for width in widths { sum += width }
+    sum + widths.len() + 1
+}
+
+priv fn preferred_wrap_column(kind: Option<ColumnKind>, has_model_column: bool) -> bool {
+    if kind is .Some(k) {
+        match k {
+            .Models => true
+            .Detail => !has_model_column
+            _ => false
+        }
+    } else { false }
+}
+
+priv fn distribute_spare_width(mut widths: Vec<u64>, natural: [u64], spare_value: u64) {
+    if widths.is_empty() { return }
+    let spare = spare_value
+    let start: u64 = 0
+    let count = widths.len()
+    while spare > 0 {
+        let found: Option<u64> = .None
+        let offset: u64 = 0
+        while offset < count {
+            let index = (start + offset) % count
+            if widths[index] < natural[index] { found = .Some(index); break }
+            offset += 1
+        }
+        if found is .Some(index) {
+            widths[index] += 1
+            spare -= 1
+            start = (index + 1) % count
+        } else { break }
+    }
+}
+
+priv fn fit_widths_to_terminal(widths_in: Vec<u64>, columns: [ColumnKind], terminal_width: u64, first_column_min: u64, has_model_column: bool, numeric_content_widths: [u64], text_content_widths: [u64], compact_dates: bool) -> Vec<u64> {
+    let widths = widths_in.clone()
+    if cli_table_required_width(widths) <= terminal_width { return widths }
+    let count = widths.len()
+    let fallback_minimums: Vec<u64> = []
+    for index in 0..count {
+        let kind: Option<ColumnKind> = if index < columns.len() { .Some(columns[index]) } else { .None }
+        let minimum: u64 = if kind is .Some(.Numeric) { 10 }
+        else if kind is .Some(.Primary) { first_column_min }
+        else if preferred_wrap_column(kind, has_model_column) { 12 }
+        else {
+            let text = if index < text_content_widths.len() { text_content_widths[index] } else { 0 }
+            let extra = std.u64.saturating_add(text, 2)
+            if extra < MIN_WRAP_COLUMN_WIDTH { MIN_WRAP_COLUMN_WIDTH }
+            else if extra > MAX_FALLBACK_TEXT_WIDTH { MAX_FALLBACK_TEXT_WIDTH }
+            else { extra }
+        }
+        fallback_minimums.push(minimum)
+    }
+    let content_minimums: Vec<u64> = []
+    for index in 0..count {
+        let minimum = fallback_minimums[index]
+        let kind: Option<ColumnKind> = if index < columns.len() { .Some(columns[index]) } else { .None }
+        if kind is .Some(.Numeric) {
+            let width = if index < numeric_content_widths.len() { numeric_content_widths[index] } else { 0 }
+            content_minimums.push(std.num.max(minimum, std.u64.saturating_add(width, 2)))
+        } else { content_minimums.push(minimum) }
+    }
+    while cli_table_required_width(content_minimums) > terminal_width {
+        let best: Option<u64> = .None
+        let best_preferred = false
+        let best_width: u64 = 0
+        for index in 0..count {
+            let kind: Option<ColumnKind> = if index < columns.len() { .Some(columns[index]) } else { .None }
+            if kind is .Some(.Numeric) || content_minimums[index] <= MIN_WRAP_COLUMN_WIDTH { continue }
+            let preferred = preferred_wrap_column(kind, has_model_column)
+            let width = content_minimums[index]
+            let better = if best.is_none() { true }
+            else if preferred && !best_preferred { true }
+            else if preferred == best_preferred && width >= best_width { true }
+            else { false }
+            if better {
+                best = .Some(index)
+                best_preferred = preferred
+                best_width = width
+            }
+        }
+        if best is .Some(index) {
+            content_minimums[index] -= 1
+        } else { break }
+    }
+    let expansion_limits = widths.clone()
+    if compact_dates && expansion_limits.len() > 0 { expansion_limits[0] = first_column_min }
+    if cli_table_required_width(content_minimums) <= terminal_width {
+        let fitted = content_minimums.clone()
+        let spare = std.u64.saturating_sub(terminal_width, cli_table_required_width(fitted))
+        distribute_spare_width(mut fitted, expansion_limits, spare)
+        return fitted
+    }
+    let minimums = fallback_minimums.clone()
+    let available_width = std.u64.saturating_sub(terminal_width, count + 1)
+    let total_content_width: u64 = 0
+    for width in widths { total_content_width += width }
+    if total_content_width > 0 {
+        let scale = available_width.to_f64() / total_content_width.to_f64()
+        for index in 0..count {
+            let scaled = (widths[index].to_f64() * scale).floor().to_u64()
+            widths[index] = std.num.max(scaled, minimums[index])
+        }
+    }
+    while cli_table_required_width(widths) > terminal_width {
+        let best: Option<u64> = .None
+        let best_non_numeric = false
+        let best_width: u64 = 0
+        for index in 0..count {
+            if widths[index] <= minimums[index] { continue }
+            let kind: Option<ColumnKind> = if index < columns.len() { .Some(columns[index]) } else { .None }
+            let non_numeric = !(kind is .Some(.Numeric))
+            let width = widths[index]
+            let better = if best.is_none() { true }
+            else if non_numeric && !best_non_numeric { true }
+            else if non_numeric == best_non_numeric && width >= best_width { true }
+            else { false }
+            if better {
+                best = .Some(index)
+                best_non_numeric = non_numeric
+                best_width = width
+            }
+        }
+        if best is .Some(index) {
+            widths[index] -= 1
+        } else { break }
+    }
+    let spare = std.u64.saturating_sub(terminal_width, cli_table_required_width(widths))
+    distribute_spare_width(mut widths, expansion_limits, spare)
+    widths
+}
+
+priv fn SimpleTable.column_widths(t: SimpleTable) -> Vec<u64> {
+    let count = t.headers.len()
+    let model_column: Option<u64> = .None
+    for index in 0..t.columns.len() {
+        if t.columns[index] == .Models { model_column = .Some(index); break }
+    }
+    let numeric_content_widths: Vec<u64> = []
+    let text_content_widths: Vec<u64> = []
+    for index in 0..count {
+        let role: ColumnKind = if index < t.columns.len() { t.columns[index] } else { .Text }
+        let numeric = role == .Numeric
+        let widest: u64 = 0
+        for row in t.rows {
+            if row.separator { continue }
+            if index < row.cells.len() {
+                widest = std.num.max(widest, visible_width_max_line(row.cells[index]))
+            }
+        }
+        if numeric {
+            numeric_content_widths.push(widest)
+            text_content_widths.push(0)
+        } else {
+            numeric_content_widths.push(0)
+            text_content_widths.push(widest)
+        }
+    }
+    let content_widths: Vec<u64> = []
+    for index in 0..count {
+        let width = visible_width_max_line(t.headers[index])
+        if model_column == .Some(index) { width = std.num.min(width, MAX_MODELS_CONTENT_WIDTH) }
+        content_widths.push(width)
+    }
+    for row in t.rows {
+        if row.separator { continue }
+        for index in 0..row.cells.len() {
+            let cell_width = visible_width_max_line(row.cells[index])
+            if model_column == .Some(index) { cell_width = std.num.min(cell_width, MAX_MODELS_CONTENT_WIDTH) }
+            if index < content_widths.len() {
+                if content_widths[index] < cell_width { content_widths[index] = cell_width }
+            }
+        }
+    }
+    let widths: Vec<u64> = []
+    for index in 0..count {
+        let width = content_widths[index]
+        let role: Option<ColumnKind> = if index < t.columns.len() { .Some(t.columns[index]) } else { .None }
+        let actual: u64 = if model_column == .Some(index) {
+            let value = width + 2
+            if value < 15 { 15 } else if value > MAX_MODELS_CONTENT_WIDTH + 2 { MAX_MODELS_CONTENT_WIDTH + 2 } else { value }
+        } else if role is .Some(.Numeric) { std.num.max(width + 3, 11) }
+        else if role is .Some(.Detail) { std.num.max(width + 2, 15) }
+        else { std.num.max(width + 2, 10) }
+        widths.push(actual)
+    }
+    let total_required = cli_table_required_width(widths)
+    let first_column_min: u64 = if t.compact_dates && total_required <= t.terminal_width { 12 } else { 10 }
+    fit_widths_to_terminal(widths, t.columns, t.terminal_width, first_column_min, model_column.is_some(), numeric_content_widths, text_content_widths, t.compact_dates)
+}
+
+priv fn pad_cell(cell: str, width: u64, align: Align) -> str {
+    let value = ensure_ansi_reset(cell)
+    let visible = visible_width(value)
+    if visible >= width { return value }
+    let padding = width - visible
+    let out = ""
+    if align == .Right { out.push(" ".repeat(padding)) }
+    out.push(value)
+    if align == .Left { out.push(" ".repeat(padding)) }
+    out
+}
+
+priv fn table_line(cells: [str], columns: [ColumnKind], widths: [u64], first_align: Option<Align>) -> str {
+    let line = "│"
+    for index in 0..widths.len() {
+        let cell = if index < cells.len() { cells[index] } else { "" }
+        let align: Align = .Left
+        if index == 0 && first_align is .Some(a) { align = a }
+        else if index < columns.len() { align = column_alignment(columns[index]) }
+        line.push(" ")
+        line.push(pad_cell(cell, std.u64.saturating_sub(widths[index], 2), align))
+        line.push(" ")
+        line.push("│")
+    }
+    line
+}
+
+priv fn border(left: str, middle: str, right: str, widths: [u64]) -> str {
+    let line = left.clone()
+    for index in 0..widths.len() {
+        line.push("─".repeat(widths[index]))
+        if index + 1 == widths.len() { line.push(right) } else { line.push(middle) }
+    }
+    line
+}
+
+priv fn expand_multiline_row(row: [str], column_count: u64, widths: [u64]) -> Vec<Vec<str>> {
+    let cells: Vec<Vec<str>> = []
+    for index in 0..column_count {
+        let content_width = if index < widths.len() { std.u64.saturating_sub(widths[index], 2) } else { 0 }
+        let lines: Vec<str> = []
+        if index < row.len() {
+            let wrapped = wrap_cell_lines(row[index], content_width)
+            if !wrapped.is_empty() { for line in wrapped { lines.push(line.clone()) } }
+        }
+        if lines.is_empty() { lines.push("") }
+        cells.push(lines)
+    }
+    let height: u64 = 1
+    for lines in cells { height = std.num.max(height, lines.len()) }
+    let result: Vec<Vec<str>> = []
+    for line_index in 0..height {
+        let physical: Vec<str> = []
+        for lines in cells {
+            if line_index < lines.len() { physical.push(lines[line_index].clone()) }
+            else { physical.push("") }
+        }
+        result.push(physical)
+    }
+    result
+}
+
+priv fn wrap_cell_lines(cell: str, width: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    if width == 0 {
+        lines.push("")
+        return lines
+    }
+    for line in std.text.lines(cell) {
+        if visible_width(line) <= width { lines.push(line.clone()) }
+        else { for wrapped in wrap_cell_line(line, width) { lines.push(wrapped.clone()) } }
+    }
+    lines
+}
+
+priv fn is_list_marker(word: str) -> bool {
+    visible_width(word) == 1 && word.contains("-")
+}
+
+priv fn wrap_cell_line(line: str, width: u64) -> Vec<str> {
+    let raw = std.text.split_whitespace(line)
+    let words: Vec<str> = []
+    let at: u64 = 0
+    while at < raw.len() {
+        let word = raw[at]
+        at += 1
+        if is_list_marker(word) && at < raw.len() {
+            let next = raw[at]
+            at += 1
+            let pair = word.clone()
+            pair.push(" ")
+            pair.push(next)
+            words.push(pair)
+        } else { words.push(word.clone()) }
+    }
+    let result: Vec<str> = []
+    if words.len() <= 1 {
+        result.push(truncate_to_width(line, width))
+        return result
+    }
+    let line_pairs: Vec<(str, str)> = []
+    let current = ""
+    let current_source = ""
+    for word in words {
+        let candidate_width = if current.is_empty() { visible_width(word) }
+        else { visible_width(current) + 1 + visible_width(word) }
+        if candidate_width <= width {
+            if !current.is_empty() {
+                current.push(" ")
+                current_source.push(" ")
+            }
+            current.push(word)
+            current_source.push(word)
+        } else {
+            if !current.is_empty() {
+                line_pairs.push((current.clone(), current_source.clone()))
+                current.clear()
+                current_source.clear()
+            }
+            if visible_width(word) > width {
+                current = truncate_to_width(word, width)
+                current_source = word.clone()
+            } else {
+                current_source = word.clone()
+                current = word.clone()
+            }
+        }
+    }
+    if !current.is_empty() { line_pairs.push((current, current_source)) }
+    let continuation = ""
+    for pair in line_pairs {
+        let line_text = pair.0.clone()
+        let source_text = pair.1.clone()
+        if continuation.is_empty() { result.push(line_text) }
+        else {
+            let rendered = continuation.clone()
+            rendered.push(line_text)
+            result.push(rendered)
+        }
+        let combined = continuation.clone()
+        combined.push(source_text)
+        continuation = ansi_continuation(combined)
+    }
+    result
+}
+
+priv fn SimpleTable.compact_date_row(t: SimpleTable, row: [str], widths: [u64]) -> Vec<str> {
+    let cells: Vec<str> = []
+    for cell in row { cells.push(cell.clone()) }
+    if !t.compact_dates { return cells }
+    let first_width = if widths.len() > 0 { widths[0] } else { 0 }
+    if std.u64.saturating_sub(first_width, 2) >= 10 { return cells }
+    if cells.len() > 0 {
+        if compact_date_cell(cells[0]) is .Some(compact) { cells[0] = compact }
+    }
+    cells
+}
+
+priv fn SimpleTable.render_lines(t: SimpleTable) -> Vec<str> {
+    let widths = t.column_widths()
+    let lines: Vec<str> = []
+    lines.push(border("┌", "┬", "┐", widths))
+    for header_row in expand_multiline_row(t.headers, t.headers.len(), widths) {
+        let coloured: Vec<str> = []
+        for header in header_row { coloured.push(terminal_colour(t.colour, header, .Blue)) }
+        lines.push(table_line(coloured, t.columns, widths, .None))
+    }
+    lines.push(border("├", "┼", "┤", widths))
+    let row_count = t.rows.len()
+    for row_index in 0..row_count {
+        let row = t.rows[row_index]
+        if row.separator {
+            lines.push(border("├", "┼", "┤", widths))
+            continue
+        }
+        let cells = t.compact_date_row(row.cells, widths)
+        for physical in expand_multiline_row(cells, t.headers.len(), widths) {
+            lines.push(table_line(physical, t.columns, widths, row.first_align))
+        }
+        if row_index + 1 < row_count && !t.rows[row_index + 1].separator {
+            lines.push(border("├", "┼", "┤", widths))
+        }
+    }
+    lines.push(border("└", "┴", "┘", widths))
+    lines
+}
+
+priv fn SimpleTable.render_text(t: SimpleTable) -> str {
+    let out = ""
+    for line in t.render_lines() {
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+priv fn table_set_width(mut t: SimpleTable, width: u64) { t.set_table_width(width) }
+
+priv fn table_set_compact_dates(mut t: SimpleTable, compact: bool) { t.set_compact_dates(compact) }
+
+priv fn table_set_compact_width(mut t: SimpleTable, width: u64) { t.set_compact_width(width) }
+
+priv fn table_push(mut t: SimpleTable, cells: Vec<str>) { t.push(cells) }
+
+priv fn table_separator(mut t: SimpleTable) { t.separator() }
+
+priv fn table_render_text(t: SimpleTable) -> str { t.render_text() }
+
+priv fn table_set_headers(mut t: SimpleTable, headers: Vec<str>) { t.headers = headers.clone() }
+
+priv fn table_set_columns(mut t: SimpleTable, columns: Vec<ColumnKind>) { t.columns = columns.clone() }
+
+priv fn report_table_new(headers: Vec<str>, columns: Vec<ColumnKind>, colour: bool, width: u64, compact_dates: bool) -> SimpleTable {
+    let t = table_new(headers, columns, colour)
+    t.set_table_width(width)
+    t.set_compact_dates(compact_dates)
+    t
+}
+
+test "format numbers, currency and model names" {
+    assert format_number(0) == "0"
+    assert format_number(1234567) == "1,234,567"
+    assert format_number(548) == "548"
+    assert format_currency(0.0) == "$0.00"
+    assert format_currency(12345.67) == "$12345.67"
+    assert format_currency(0.125) == "$0.12"
+    assert format_credit(1.5) == "1.50"
+    assert short_model_name("claude-sonnet-4-20250514") == "sonnet-4"
+    assert short_model_name("anthropic/claude-sonnet-4-20250514") == "sonnet-4"
+    assert short_model_name("gemini-4-hydrogen") == "gemini-4-hydrogen"
+    assert format_breakdown_model_label("claude-sonnet-4-20250514") == "  └─ sonnet-4"
+    let models = ["claude-sonnet-4-20250514", "gpt-5.2-codex", "claude-sonnet-4-20250514", "unknown"]
+    assert format_models_multiline(models) == "- gpt-5.2-codex\n- sonnet-4\n- unknown"
+    assert sanitize_terminal_text("future\nclient\t\x1b[31m") == "future\\nclient\\t\\u{1b}[31m"
+}
+
+test "project names parse paths and aliases" {
+    let aliases = parse_project_aliases("alpha=Custom Alpha, beta = Beta")
+    assert format_project_name("/Users/alice/ccusage", aliases) == "ccusage"
+    assert format_project_name("/Users/alice/Development/ccusage", aliases) == "ccusage"
+    assert format_project_name("-Users-alice-ccusage", aliases) == "ccusage"
+    assert parse_project_name("") == "Unknown Project"
+    assert parse_project_name("unknown") == "Unknown Project"
+    assert format_project_name("alpha", aliases) == "Custom Alpha"
+    assert format_project_name("beta", aliases) == "Beta"
+    assert parse_project_name("C:\\Users\\alice\\work\\app") == "app"
+}
+
+priv fn sample_table(width: u64, compact: bool) -> SimpleTable {
+    let headers: Vec<str> = []
+    for h in ["Date", "Models", "Input", "Output", "Cost (USD)"] { headers.push(h.clone()) }
+    let columns: Vec<ColumnKind> = [.Primary, .Models, .Numeric, .Numeric, .Numeric]
+    let table = table_new(headers, columns, false)
+    table.set_table_width(width)
+    table.set_compact_dates(compact)
+    let row: Vec<str> = []
+    row.push("2026-05-18")
+    row.push("- claude-sonnet-4-20250514\n- unusually-long-model-name-without-breaks")
+    row.push("123,456,789")
+    row.push("9,876,543")
+    row.push("$12345.67")
+    table.push(row)
+    table
+}
+
+test "narrow table compacts dates, wraps and truncates exactly" {
+    let rendered = sample_table(56, true).render_lines()
+    let expected = [
+        "┌──────────┬────────────┬──────────┬──────────┬──────────┐",
+        "│ Date     │ Models     │    Input │   Output │     Cost │",
+        "│          │            │          │          │    (USD) │",
+        "├──────────┼────────────┼──────────┼──────────┼──────────┤",
+        "│ 2026     │ - claude-… │ 123,456… │ 9,876,5… │ $12345.… │",
+        "│ 05-18    │ - unusual… │          │          │          │",
+        "└──────────┴────────────┴──────────┴──────────┴──────────┘"
+    ]
+    assert rendered.len() == expected.len()
+    for i in 0..expected.len() { assert rendered[i] == expected[i] }
+}
+
+test "full table with multiline cells and separators matches snapshot" {
+    let headers: Vec<str> = []
+    for h in ["Date", "Models", "Input", "Output", "Cost (USD)"] { headers.push(h.clone()) }
+    let columns: Vec<ColumnKind> = [.Primary, .Models, .Numeric, .Numeric, .Numeric]
+    let table = table_new(headers, columns, false)
+    table.set_table_width(120)
+    let row: Vec<str> = []
+    row.push("2026-05-18")
+    row.push("- claude-sonnet-4\n- gpt-5.2-codex")
+    row.push("1,234")
+    row.push("56")
+    row.push("$0.42")
+    table.push(row)
+    table.separator()
+    let assumed: Vec<str> = []
+    assumed.push("(assuming cache warmup)")
+    assumed.push("")
+    assumed.push("0")
+    assumed.push("0")
+    assumed.push("$0.00")
+    table.push_aligned(assumed, .Right)
+    table.separator()
+    let total: Vec<str> = []
+    total.push("Total")
+    total.push("")
+    total.push("1,234")
+    total.push("56")
+    total.push("$0.42")
+    table.push(total)
+    let rendered = table.render_lines()
+    let expected = [
+        "┌─────────────────────────┬───────────────────┬───────────┬───────────┬─────────────┐",
+        "│ Date                    │ Models            │     Input │    Output │  Cost (USD) │",
+        "├─────────────────────────┼───────────────────┼───────────┼───────────┼─────────────┤",
+        "│ 2026-05-18              │ - claude-sonnet-4 │     1,234 │        56 │       $0.42 │",
+        "│                         │ - gpt-5.2-codex   │           │           │             │",
+        "├─────────────────────────┼───────────────────┼───────────┼───────────┼─────────────┤",
+        "│ (assuming cache warmup) │                   │         0 │         0 │       $0.00 │",
+        "├─────────────────────────┼───────────────────┼───────────┼───────────┼─────────────┤",
+        "│ Total                   │                   │     1,234 │        56 │       $0.42 │",
+        "└─────────────────────────┴───────────────────┴───────────┴───────────┴─────────────┘"
+    ]
+    assert rendered.len() == expected.len()
+    for i in 0..expected.len() { assert rendered[i] == expected[i] }
+}
+
+test "caps wide models without truncating large numeric values" {
+    let headers: Vec<str> = []
+    for h in ["Date", "Models", "Input", "Output", "Total Tokens"] { headers.push(h.clone()) }
+    let columns: Vec<ColumnKind> = [.Primary, .Models, .Numeric, .Numeric, .Numeric]
+    let table = table_new(headers, columns, false)
+    table.set_table_width(120)
+    let row: Vec<str> = []
+    row.push("2026-05-18")
+    row.push("- provider/this-is-a-deliberately-wide-model-name")
+    row.push("13,044")
+    row.push("125,061")
+    row.push("43,633")
+    table.push(row)
+    table.separator()
+    let total: Vec<str> = []
+    total.push("Total")
+    total.push("")
+    total.push("99,999,999")
+    total.push("88,888,888")
+    total.push("77,777,777")
+    table.push(total)
+    let widths = table.column_widths()
+    assert widths[1] == 27
+    assert widths[2] == 13
+    assert widths[3] == 13
+    assert widths[4] == 15
+    let rendered = table.render_text()
+    assert rendered.contains("13,044")
+    assert rendered.contains("99,999,999")
+    assert rendered.contains("88,888,888")
+    assert rendered.contains("77,777,777")
+    assert rendered.contains("43,633")
+}
+
+test "ansi continuation after truncation in a narrow table matches snapshot" {
+    let headers: Vec<str> = []
+    for h in ["Date", "Models", "Input", "Output", "Cost (USD)"] { headers.push(h.clone()) }
+    let columns: Vec<ColumnKind> = [.Primary, .Models, .Numeric, .Numeric, .Numeric]
+    let table = table_new(headers, columns, false)
+    table.set_table_width(56)
+    table.set_compact_dates(true)
+    let row: Vec<str> = []
+    row.push("2026-05-18")
+    row.push("\x1b[32m- provider/very-long-model-name another-model")
+    row.push("1,234")
+    row.push("5,678")
+    row.push("$1.23")
+    table.push(row)
+    let rendered = table.render_lines()
+    let expected = [
+        "┌──────────┬──────────┬──────────┬──────────┬──────────┐",
+        "│ Date     │ Models   │    Input │   Output │     Cost │",
+        "│          │          │          │          │    (USD) │",
+        "├──────────┼──────────┼──────────┼──────────┼──────────┤",
+        "│ 2026     │ \x1b[32m- provi\x1b[0m…\x1b[0m │    1,234 │    5,678 │    $1.23 │",
+        "│ 05-18    │ \x1b[32manother…\x1b[0m │          │          │          │",
+        "└──────────┴──────────┴──────────┴──────────┴──────────┘"
+    ]
+    assert rendered.len() == expected.len()
+    for i in 0..expected.len() { assert rendered[i] == expected[i] }
+    for line in rendered { assert visible_width(line) == 56 }
+}
+
+test "keeps status markers when models is not the second column" {
+    let headers: Vec<str> = []
+    for h in ["Block Start", "Duration/Status", "Models", "Tokens", "Cost"] { headers.push(h.clone()) }
+    let columns: Vec<ColumnKind> = [.Primary, .Detail, .Models, .Numeric, .Numeric]
+    let table = table_new(headers, columns, false)
+    table.set_table_width(56)
+    let row: Vec<str> = []
+    row.push("08/31, 10:00 AM")
+    row.push("(inactive)")
+    row.push("- gpt-5")
+    row.push("123")
+    row.push("$1.23")
+    table.push(row)
+    let rendered = table.render_lines()
+    let out = table.render_text()
+    assert out.contains("(inactive)")
+    for line in rendered { assert visible_width(line) <= 56 }
+}
+
+test "colour headers and total cells keep resets inside cells" {
+    let headers: Vec<str> = []
+    for h in ["Date", "Models", "Input"] { headers.push(h.clone()) }
+    let columns: Vec<ColumnKind> = [.Primary, .Models, .Numeric]
+    let table = table_new(headers, columns, true)
+    table.set_table_width(120)
+    let row: Vec<str> = []
+    row.push("2026-05-18")
+    row.push(terminal_colour(true, "- short", .Grey))
+    row.push(terminal_colour(true, "1,234", .Yellow))
+    table.push(row)
+    let rendered = table.render_lines()
+    let coloured_cells: u64 = 0
+    for line in rendered {
+        for cell in line.split("│") {
+            let trimmed = cell.trim_end()
+            if trimmed.contains("\x1b[") {
+                coloured_cells += 1
+                assert trimmed.ends_with("\x1b[0m")
+            }
+        }
+    }
+    assert coloured_cells > 0
+}
+
+test "column widths use max line for multiline cells" {
+    let headers: Vec<str> = []
+    for h in ["Date", "Models", "Input", "Output", "Cost (USD)"] { headers.push(h.clone()) }
+    let columns: Vec<ColumnKind> = [.Primary, .Models, .Numeric, .Numeric, .Numeric]
+    let table = table_new(headers, columns, false)
+    table.set_table_width(200)
+    let cell = "- claude-sonnet-4-20250514 (self-serve)\n- claude-opus-4-5\n- gpt-5.2-codex\n- gemini-3.0-pro-wildly-long\n- claude-haiku-3-5-sonnet"
+    let row: Vec<str> = []
+    row.push("2026-05-18")
+    row.push(cell)
+    row.push("1,234")
+    row.push("56")
+    row.push("$0.42")
+    table.push(row)
+    let widths = table.column_widths()
+    assert widths[1] < 100
+    assert widths[1] <= 30
+}
+
+test "compact date cells split only valid ISO dates" {
+    if compact_date_cell("2026-05-18") is .Some(compact) { assert compact == "2026\n05-18" }
+    else { assert false }
+    assert compact_date_cell("20260518").is_none()
+    assert compact_date_cell("2026-5-18").is_none()
+}
+
+test "width fitting keeps a table inside the requested terminal width" {
+    let widths: Vec<u64> = [20, 40, 14, 14]
+    widths = widths.clone()
+    let fitted = fit_widths_to_terminal(widths, [.Primary, .Detail, .Numeric, .Numeric], 60, 12, false, [], [], false)
+    assert cli_table_required_width(fitted) <= 60
+    let tight = fit_widths_to_terminal([20, 40, 14, 14], [.Primary, .Detail, .Numeric, .Numeric], 49, 12, false, [], [], false)
+    assert tight[2] == 10
+    assert tight[3] == 10
+}
+
+test "right aligned labels align every wrapped line" {
+    let headers: Vec<str> = []
+    headers.push("Label")
+    let columns: Vec<ColumnKind> = [.Primary]
+    let table = table_new(headers, columns, false)
+    table.set_table_width(12)
+    let cells: Vec<str> = []
+    cells.push("longer small tiny")
+    table.push_aligned(cells, .Right)
+    let rendered = table.render_lines()
+    assert rendered.len() == 7
+    assert rendered[3] == "│   longer │"
+    assert rendered[4] == "│    small │"
+    assert rendered[5] == "│     tiny │"
+}
+
+test "list markers stay attached to model names when wrapping" {
+    let headers: Vec<str> = []
+    headers.push("Date")
+    headers.push("Models")
+    headers.push("Input")
+    let columns: Vec<ColumnKind> = [.Primary, .Models, .Numeric]
+    let table = table_new(headers, columns, false)
+    table.set_table_width(56)
+    let cells: Vec<str> = []
+    cells.push("2026-05-18")
+    cells.push("- provider/very-long-model-name")
+    cells.push("12345678901")
+    table.push(cells)
+    let rendered = table.render_text()
+    assert rendered.contains("- provider/")
+    for line in table.render_lines() {
+        let parts = line.split("│")
+        if parts.len() > 2 { assert parts[2].trim() != "-" }
+    }
+}

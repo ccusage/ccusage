@@ -1,0 +1,338 @@
+namespace ccusage
+
+@derive(Copy)
+priv struct ZcodeSchema {
+    has_provider_id: bool
+    has_cache_creation: bool
+    has_cache_read: bool
+    has_computed_total: bool
+    has_session_version: bool = false
+}
+
+priv struct ZcodeUsageRow {
+    id: str
+    session_id: str
+    started_at: i64
+    model_id: str
+    provider_id: str
+    provider_present: bool
+    input_tokens: u64
+    output_tokens: u64
+    cache_creation_input_tokens: u64
+    cache_read_input_tokens: u64
+    computed_total_tokens: u64
+    directory: str
+}
+
+priv struct ZcodeEntry {
+    id: str
+    session_id: str
+    timestamp: i64
+    directory: str
+    model: str
+    provider: str
+    provider_present: bool = false
+    tokens: Tokens
+    order: u64 = 0
+}
+
+priv fn zcode_count(value: i64) -> u64 {
+    if value > 0 { value.to_u64() } else { 0 }
+}
+
+priv struct ZcodeRejection { kind: SkipKind, detail: str }
+
+priv fn zcode_decode_row(move row: ZcodeUsageRow) -> Option<ZcodeEntry> fails { ZcodeRejection } {
+    let cache_read = std.num.min(row.cache_read_input_tokens, row.input_tokens)
+    let after_read = std.u64.saturating_sub(row.input_tokens, cache_read)
+    let cache_creation = std.num.min(row.cache_creation_input_tokens, after_read)
+    let fresh_input = std.u64.saturating_sub(after_read, cache_creation)
+    let output = row.output_tokens
+    let accounted = std.u64.saturating_add(
+        std.u64.saturating_add(fresh_input, output),
+        std.u64.saturating_add(cache_creation, cache_read),
+    )
+    let remainder = std.u64.saturating_sub(row.computed_total_tokens, accounted)
+    if fresh_input == 0 && output == 0 && cache_creation == 0 && cache_read == 0 && remainder == 0 {
+        return .None
+    }
+    if row.id.trim().is_empty() || row.session_id.trim().is_empty() || row.model_id.trim().is_empty() {
+        fail ZcodeRejection { kind: .InvalidData, detail: "completed ZCode usage row has no id, session id or model" }
+    }
+    if row.started_at <= 0 {
+        fail ZcodeRejection { kind: .InvalidTimestamp, detail: "completed ZCode usage row has an invalid start time" }
+    }
+    let model = row.model_id.trim().clone()
+    let directory = if row.directory.trim().is_empty() { "ZCode" } else { row.directory.clone() }
+    let provider = row.provider_id.trim().clone()
+    let tokens = Tokens {
+        input: fresh_input,
+        output,
+        read: cache_read,
+        write: cache_creation,
+        additional: remainder,
+    }
+    .Some(ZcodeEntry {
+        id: row.id,
+        session_id: row.session_id,
+        timestamp: row.started_at,
+        directory,
+        model,
+        provider,
+        provider_present: row.provider_present,
+        tokens,
+    })
+}
+
+priv fn zcode_is_zai_provider(present: bool, provider: str) -> bool {
+    if !present { return false }
+    let normalized = std.text.ascii_lower_str(provider.trim())
+    normalized == "zai"
+        || normalized == "z.ai"
+        || normalized == "zai-coding-plan"
+        || normalized == "builtin:zai-coding-plan"
+        || normalized == "builtin:bigmodel-coding-plan"
+        || normalized.starts_with("account:zai-")
+        || normalized.starts_with("builtin:zai-")
+}
+
+priv fn zcode_is_zai_model(lower_model: str) -> bool {
+    lower_model.starts_with("glm-") || lower_model.starts_with("glm/")
+}
+
+priv fn zcode_push_candidate(mut values: Vec<str>, value: str) {
+    if !values.is_empty() && values[values.len() - 1] == value { return }
+    values.push(value.clone())
+}
+
+priv fn zcode_pricing_candidates(raw_model: str, provider_present: bool, provider: str) -> Vec<str> {
+    let raw = raw_model.trim()
+    let lower = std.text.ascii_lower_str(raw)
+    let candidates: Vec<str> = []
+    zcode_push_candidate(mut candidates, raw)
+    zcode_push_candidate(mut candidates, lower)
+    if zcode_is_zai_provider(provider_present, provider) || !provider_present && zcode_is_zai_model(lower) {
+        zcode_push_candidate(mut candidates, "zai/$raw")
+        zcode_push_candidate(mut candidates, "zai/$lower")
+    }
+    candidates
+}
+
+priv fn zcode_ordered_pricing_candidates(raw_model: str, provider_present: bool, provider: str) -> Vec<str> {
+    let candidates = zcode_pricing_candidates(raw_model, provider_present, provider)
+    let ordered: Vec<str> = []
+    if !provider_present || zcode_is_zai_provider(provider_present, provider) {
+        for i in 0..candidates.len() {
+            if candidates[i].starts_with("zai/") { ordered.push(candidates[i].clone()) }
+        }
+        for i in 0..candidates.len() {
+            if !candidates[i].starts_with("zai/") { ordered.push(candidates[i].clone()) }
+        }
+    }
+    ordered
+}
+
+priv fn zcode_quote(e: Usage) -> Option<Rate> needs { Prices } {
+    let present = e.provider_present || !e.provider.is_empty()
+    for candidate in zcode_pricing_candidates(e.model, present, e.provider) {
+        if Prices.overridden(candidate) { return Prices.for_provider(candidate, e.provider) }
+    }
+    for candidate in zcode_ordered_pricing_candidates(e.model, present, e.provider) {
+        if Prices.for_provider(candidate, e.provider) is .Some(rate) { return .Some(rate) }
+    }
+    .None
+}
+
+priv fn zcode_cost(e: Usage, mode: Mode, rate: Option<Rate>) -> f64 {
+    // NOTE(2026-12-23, #2786): New content can appear under cache creation. Z.ai bills that content at the ordinary input rate.
+    if e.tokens.write > 0 && (zcode_is_zai_provider(true, e.provider) ||
+        (!e.provider_present && e.provider.is_empty() && zcode_is_zai_model(std.text.ascii_lower_str(e.model)))) {
+        let tokens = Tokens { input: e.tokens.input.saturating_add(e.tokens.write), write: 0, ..e.tokens }
+        return cost_of(Usage { tokens, ..e.clone() }, mode, rate)
+    }
+    cost_of(e, mode, rate)
+}
+
+priv fn zcode_db_paths(raw: str) -> Vec<str> needs { std.sys.Fs } {
+    let roots: Vec<str> = []
+    let seen_roots: Set<str> = Set.new()
+    for part in raw.split(",") {
+        let trimmed = part.trim()
+        if trimmed.is_empty() { continue }
+        let root_result = try std.sys.Fs.resolve(trimmed)
+        let resolved = match root_result {
+            .Ok(value) => value
+            .Err(_) => continue
+        }
+        let root_stat_result = try std.sys.Fs.stat(resolved)
+        let root_stat = match root_stat_result {
+            .Ok(value) => value
+            .Err(_) => continue
+        }
+        if root_stat.kind != .Dir { continue }
+        if seen_roots.insert(resolved.clone()) { roots.push(resolved) }
+    }
+    let databases: Vec<str> = []
+    let seen_databases: Set<str> = Set.new()
+    for root in roots {
+        let candidate = local_join(root, "cli/db/db.sqlite")
+        let db_result = try std.sys.Fs.resolve(candidate)
+        let database = match db_result {
+            .Ok(value) => value
+            .Err(_) => continue
+        }
+        let db_stat_result = try std.sys.Fs.stat(database)
+        let db_stat = match db_stat_result {
+            .Ok(value) => value
+            .Err(_) => continue
+        }
+        if db_stat.kind != .File { continue }
+        if seen_databases.insert(database.clone()) { databases.push(database) }
+    }
+    databases
+}
+
+priv fn zcode_pragma(db: Database, sql: std.ffi.CStr) needs { SQLite } fails { DbError } {
+    let query = db.query(sql)?
+    defer query.close()
+    let _ = query.next()?
+}
+
+priv fn zcode_read_columns(query: Query) -> Set<str> needs { SQLite } fails { DbError } {
+    defer query.close()
+    let columns: Set<str> = Set.new()
+    while query.next()? {
+        let _ = columns.insert(query.text(1)?)
+    }
+    columns
+}
+
+priv fn zcode_read_schema(db: Database, path: str) -> Option<ZcodeSchema> needs { SQLite, Diagnostics } fails { DbError } {
+    let model_cols = zcode_read_columns(db.query(c"PRAGMA table_info(model_usage)")?)?
+    let session_cols = zcode_read_columns(db.query(c"PRAGMA table_info(session)")?)?
+    let model_missing: Vec<str> = []
+    let session_missing: Vec<str> = []
+    for column in ["id", "session_id", "started_at", "model_id", "status", "input_tokens", "output_tokens"] {
+        if !model_cols.contains(column) { model_missing.push(column.clone()) }
+    }
+    for column in ["id", "directory"] {
+        if !session_cols.contains(column) { session_missing.push(column.clone()) }
+    }
+    let missing: Vec<str> = []
+    if model_missing.len() > 0 { missing.push("model_usage: ${std.text.join(model_missing, ", ")}") }
+    if session_missing.len() > 0 { missing.push("session: ${std.text.join(session_missing, ", ")}") }
+    if !missing.is_empty() {
+        Diagnostics.record(Skip { agent: .Zcode, path: path.clone(), kind: .Invariant,
+            detail: "database schema is not supported: missing ${std.text.join(missing, "; ")}" })
+        return .None
+    }
+    .Some(ZcodeSchema {
+        has_session_version: session_cols.contains("version"),
+        has_provider_id: model_cols.contains("provider_id"),
+        has_cache_creation: model_cols.contains("cache_creation_input_tokens"),
+        has_cache_read: model_cols.contains("cache_read_input_tokens"),
+        has_computed_total: model_cols.contains("computed_total_tokens"),
+    })
+}
+
+priv fn zcode_prepare_query(db: Database, schema: ZcodeSchema) -> Query needs { SQLite } fails { DbError } {
+    let cache_creation = if schema.has_cache_creation { "m.cache_creation_input_tokens" } else { "0" }
+    let cache_read = if schema.has_cache_read { "m.cache_read_input_tokens" } else { "0" }
+    let computed_total = if schema.has_computed_total { "m.computed_total_tokens" } else { "m.input_tokens + m.output_tokens" }
+    let provider = if schema.has_provider_id { "CASE WHEN typeof(m.provider_id) = 'text' THEN m.provider_id ELSE NULL END" } else { "NULL" }
+    let provider_present = if schema.has_provider_id { "CASE WHEN typeof(m.provider_id) = 'text' THEN 1 ELSE 0 END" } else { "0" }
+    let query = "SELECT CASE WHEN typeof(m.id) = 'text' THEN m.id ELSE NULL END, CASE WHEN typeof(m.session_id) = 'text' THEN m.session_id ELSE NULL END, m.started_at, CASE WHEN typeof(m.model_id) = 'text' THEN m.model_id ELSE NULL END, m.input_tokens, m.output_tokens, $cache_creation, $cache_read, $computed_total, $provider, $provider_present, CASE WHEN typeof(s.directory) = 'text' THEN s.directory ELSE NULL END FROM model_usage m LEFT JOIN session s ON s.id = m.session_id WHERE m.status = 'completed'"
+    provide { std.mem.Arena } {
+        let .Ok(sql) = try std.ffi.CStr.from_str(query) else { fail DbError { code: 20 } }
+        db.query(sql)?
+    }
+}
+
+priv fn zcode_collect_database(path: str, mut entries: Vec<ZcodeEntry>) needs { SQLite, Diagnostics } fails { DbError } {
+    let db = Database.read_only(path)?
+    defer db.close()
+    zcode_pragma(db, c"PRAGMA query_only = ON")?
+    let schema_result = zcode_read_schema(db, path)?
+    let .Some(schema) = schema_result else { return }
+    Diagnostics.note(.Zcode, path, "Reading ZCode SQLite schema at $path (cache_creation=${schema.has_cache_creation}, cache_read=${schema.has_cache_read}, computed_total=${schema.has_computed_total}, provider_id=${schema.has_provider_id}, session_version=${schema.has_session_version})")
+    let query = zcode_prepare_query(db, schema)?
+    defer query.close()
+    let index: u64 = 0
+    while query.next()? {
+        index += 1
+        let row = ZcodeUsageRow {
+            id: query.text(0)?,
+            session_id: query.text(1)?,
+            started_at: query.integer(2),
+            model_id: query.text(3)?,
+            provider_id: query.text(9)?,
+            provider_present: query.integer(10) != 0,
+            input_tokens: zcode_count(query.integer(4)),
+            output_tokens: zcode_count(query.integer(5)),
+            cache_creation_input_tokens: zcode_count(query.integer(6)),
+            cache_read_input_tokens: zcode_count(query.integer(7)),
+            computed_total_tokens: zcode_count(query.integer(8)),
+            directory: query.text(11)?,
+        }
+        let entry = try { zcode_decode_row(move row)? } catch {
+            ZcodeRejection { kind, detail } => {
+                Diagnostics.record(Skip { agent: .Zcode, path: path.clone(), kind, detail, line: index })
+                .None
+            }
+        }
+        if entry is .Some(value) { entries.push(value) }
+    }
+}
+
+priv fn zcode_read_database(path: str, mut entries: Vec<ZcodeEntry>) needs { std.sys.Fs, SQLite, Diagnostics } {
+    if (try std.sys.Fs.stat(path)) is .Ok(meta) && meta.len == 0 {
+        Diagnostics.note(.Zcode, path, "zcode: $path: empty, read as not yet written")
+        return
+    }
+    let previous = entries.len()
+    if (try zcode_collect_database(path, mut entries)) is .Err(error) {
+        database_failure(.Zcode, path, error.code, entries.len() != previous)
+    }
+}
+
+priv fn zcode_settle(move entries: Vec<ZcodeEntry>) -> Vec<Session> {
+    let seen: Set<str> = Set.new()
+    let kept: Vec<ZcodeEntry> = []
+    for entry in move entries {
+        if seen.insert(entry.id.clone()) {
+            let order = kept.len()
+            entry.order = order
+            kept.push(entry)
+        }
+    }
+    kept.sort_by { a, b =>
+        if a.timestamp == b.timestamp { std.Ord.cmp(a.order, b.order) }
+        else { std.Ord.cmp(a.timestamp, b.timestamp) }
+    }
+    let sessions: Vec<Session> = []
+    let index: Map<str, u64> = Map.new()
+    for entry in move kept {
+        let directory = entry.directory.clone()
+        let slot = index.ensure(entry.session_id.clone(), sessions.len())
+        if slot == sessions.len() {
+            sessions.push(Session {
+                id: entry.session_id.clone(), project: directory.clone(),
+                directory: directory.clone(), agent: .Zcode,
+            })
+        }
+        sessions[slot].entries.push(Usage {
+            when_ms: entry.timestamp, model: entry.model, tokens: entry.tokens,
+            provider: entry.provider, provider_present: entry.provider_present,
+        })
+    }
+    sessions
+}
+
+priv fn load_zcode(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } {
+    let paths = zcode_db_paths(root)
+    let entries: Vec<ZcodeEntry> = []
+    for path in paths {
+        zcode_read_database(path, mut entries)
+    }
+    zcode_settle(move entries)
+}

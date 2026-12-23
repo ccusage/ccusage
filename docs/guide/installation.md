@@ -71,7 +71,7 @@ cd ccusage
 direnv allow
 ```
 
-The Nix dev shell provides the pinned `pnpm`, Rust toolchain, GitHub CLI, git hooks, package tooling, and project utilities. Run project tasks with `just`:
+The Nix dev shell provides the pinned `pnpm`, Blood compiler, GitHub CLI, git hooks, package tooling, and project utilities. Run project tasks with `just`:
 
 ```bash
 # Format the tree
@@ -87,7 +87,8 @@ just check
 just build
 
 # Build the native CLI in release mode
-cargo build --manifest-path rust/Cargo.toml --release -p ccusage --bin ccusage
+nix build .#ccusage
+./result/bin/ccusage --version
 ```
 
 You can also run the package directly from source:
@@ -106,7 +107,13 @@ just ccusage::start monthly --json
 
 ### Native Binary
 
-The npm launcher runs the native binary for your operating system and architecture. The package provides binaries for macOS, Linux, and Windows on x64 and arm64.
+The npm launcher runs the native binary for your operating system and architecture. The package provides binaries for macOS, Linux and Windows on x64 and arm64.
+
+- macOS builds require macOS 15 or later.
+- x64 builds target x86-64-v3 with PCLMULQDQ.
+- Linux arm64 builds target Armv8.2-A with dot product, LSE and the cryptographic extensions. Windows arm64 builds require LSE and the cryptographic extensions.
+
+Install `curl` on your `PATH` for online price updates and telemetry. Use `--offline` to work with the bundled prices. The `--jq` option requires `jq` on your `PATH`.
 
 ## Verification
 

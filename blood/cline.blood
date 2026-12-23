@@ -1,0 +1,680 @@
+namespace ccusage
+
+@derive(Copy, Eq)
+priv enum ClineKind { Extension, CliTask, Cli }
+
+priv struct ClineSource {
+    path: str
+    kind: ClineKind
+    session: str
+}
+
+priv struct ClineEntry {
+    when_ms: i64
+    session: str
+    model: str
+    provider: str
+    pricing_model: str
+    tokens: Tokens
+    recorded: Option<f64>
+}
+
+priv struct ClineLoaded {
+    seq: u64
+    entry: ClineEntry
+}
+
+priv enum ClineRecordOutcome {
+    Entry(ClineEntry)
+    InvalidTimestamp
+    Ignored
+}
+
+priv struct ClineMetrics {
+    present: bool = false
+    input: Option<u64> = .None
+    output: Option<u64> = .None
+    read: Option<u64> = .None
+    write: Option<u64> = .None
+    cost: Option<f64> = .None
+}
+
+priv fn cline_trimmed(s: str) -> str {
+    let t = s.trim()
+    if t.is_empty() { return "" }
+    t.clone()
+}
+
+priv fn cline_take_str(mut p: Scan) -> str fails { std.json.Bad } {
+    if p.peek_kind()? == .Str { return p.read_str()? }
+    p.skip_value()?
+    ""
+}
+
+priv fn cline_take_bool(mut p: Scan) -> bool fails { std.json.Bad } {
+    if p.peek_kind()? == .Bool { return p.read_bool()? }
+    p.skip_value()?
+    false
+}
+
+priv fn cline_take_u64(mut p: Scan) -> Option<u64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Number { p.skip_value()?; return .None }
+    let raw = p.read_raw()?
+    let q = Scan.new(raw)
+    let value = try {
+        let number = q.read_u64()?
+        if q.at_end() { .Some(number) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    value
+}
+
+priv fn cline_take_f64(mut p: Scan) -> Option<f64> fails { std.json.Bad } {
+    let kind = p.peek_kind()?
+    if kind == .Number {
+        let raw = p.read_raw()?
+        let q = Scan.new(raw)
+        let value: Option<f64> = try {
+            let number = q.read_f64()?
+            if q.at_end() && std.f64.is_finite(number) && number >= 0.0 { .Some(number) } else { .None }
+        } catch { std.json.Bad { .. } => .None }
+        return value
+    }
+    if kind == .Str {
+        let raw = p.read_raw()?
+        let q = Scan.new(raw)
+        let parsed: Option<f64> = try {
+            let s = q.read_str()?
+            let trimmed = s.trim()
+            let value = std.num.parse_f64(trimmed)?
+            if std.f64.is_finite(value) && value >= 0.0 { .Some(value) } else { .None }
+        } catch {
+            std.json.Bad { .. } => .None
+            std.Malformed { .. } => .None
+        }
+        return parsed
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn cline_valid_model(s: str) -> str {
+    let model = cline_trimmed(s)
+    if model.is_empty() { return "" }
+    if std.text.eq_ignore_ascii_case(model, "unknown") { return "" }
+    model
+}
+
+priv fn cline_host_provider(provider: str) -> Option<str> {
+    let lowered = std.text.ascii_lower_str(provider)
+    let normalized = lowered.replace("-", "_")
+    if normalized == "vertex" || normalized == "vertex_ai" || normalized == "vertexai" || normalized == "google_vertex" || normalized == "google_vertex_ai" {
+        return .Some("vertex_ai")
+    }
+    .None
+}
+
+priv fn cline_pricing_model(model: str, provider: str) -> str {
+    if provider.is_empty() || model.contains("/") { return "" }
+    let host = cline_host_provider(provider) ?? provider.clone()
+    "${host}/${model}"
+}
+
+priv fn cline_checked_add(a: u64, b: u64) -> Option<u64> {
+    if a > std.u64.MAX - b { return .None }
+    .Some(a + b)
+}
+
+priv fn cline_valid_total(t: Tokens) -> bool {
+    let .Some(a) = cline_checked_add(t.input, t.output) else { return false }
+    let .Some(b) = cline_checked_add(a, t.write) else { return false }
+    let .Some(c) = cline_checked_add(b, t.read) else { return false }
+    let _ = c
+    true
+}
+
+priv fn cline_is_jiff_millis(ms: i64) -> bool {
+    ms >= -377705116800000 && ms <= 253402300799999
+}
+
+priv fn cline_u64_millis(value: u64) -> Option<i64> {
+    if value > std.i64.MAX.to_u64() { return .None }
+    let ms = value.to_i64()
+    if !cline_is_jiff_millis(ms) { return .None }
+    .Some(ms)
+}
+
+priv fn cline_parse_iso_ms(s: str) -> Option<i64> {
+    let bytes: [u8] = s
+    let length = bytes.len()
+    let has_fraction = length == 24 || length == 29
+    if !has_fraction && length != 20 && length != 25 { return .None }
+    if bytes[4] != 45 || bytes[7] != 45 || bytes[10] != 84 || bytes[13] != 58 || bytes[16] != 58 { return .None }
+    if !cline_digits_at(bytes, 0, 4) || !cline_digits_at(bytes, 5, 2) || !cline_digits_at(bytes, 8, 2) || !cline_digits_at(bytes, 11, 2) || !cline_digits_at(bytes, 14, 2) || !cline_digits_at(bytes, 17, 2) { return .None }
+    if has_fraction {
+        if bytes[19] != 46 || !cline_digits_at(bytes, 20, 3) { return .None }
+    }
+    let hour = cline_two_digits(bytes, 11)
+    let minute = cline_two_digits(bytes, 14)
+    let second = cline_two_digits(bytes, 17)
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let tz = if has_fraction { 23 } else { 19 }
+    if bytes[tz] == 90 {
+        if tz + 1 != length { return .None }
+    } else {
+        if tz + 6 != length { return .None }
+        if bytes[tz] != 43 && bytes[tz] != 45 { return .None }
+        if bytes[tz + 3] != 58 { return .None }
+        if !cline_digits_at(bytes, tz + 1, 2) || !cline_digits_at(bytes, tz + 4, 2) { return .None }
+        if cline_two_digits(bytes, tz + 1) > 23 || cline_two_digits(bytes, tz + 4) > 59 { return .None }
+    }
+    let .Ok(stamp) = try std.time.parse_rfc3339(s) else { return .None }
+    let ms = stamp.ns / 1000000
+    if !cline_is_jiff_millis(ms) { return .None }
+    .Some(ms)
+}
+
+priv fn cline_digits_at(bytes: [u8], start: u64, count: u64) -> bool {
+    for i in start..start + count {
+        let b = bytes[i]
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+priv fn cline_two_digits(bytes: [u8], start: u64) -> u64 {
+    (bytes[start] - 48).to_u64() * 10 + (bytes[start + 1] - 48).to_u64()
+}
+
+priv fn cline_extension_model(mut p: Scan) -> (str, str) fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { p.skip_value()?; return ("", "") }
+    let model = ""
+    let provider = ""
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "modelId") { model = cline_valid_model(cline_take_str(mut p)?) }
+        else if key_is(k, "providerId") { provider = cline_trimmed(cline_take_str(mut p)?) }
+        else { p.skip_value()? }
+    }
+    (model, provider)
+}
+
+priv fn cline_cli_model(mut p: Scan) -> (str, str) fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { p.skip_value()?; return ("", "") }
+    let model = ""
+    let provider = ""
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "id") { model = cline_valid_model(cline_take_str(mut p)?) }
+        else if key_is(k, "provider") { provider = cline_trimmed(cline_take_str(mut p)?) }
+        else { p.skip_value()? }
+    }
+    (model, provider)
+}
+
+priv fn cline_extension_usage_inner(input: str) -> Option<(Tokens, Option<f64>)> fails { std.json.Bad } {
+    let p = Scan.new(input)
+    if p.peek_kind()? != .Object { return .None }
+    let tokens_in: Option<u64> = .None
+    let tokens_out: Option<u64> = .None
+    let cache_writes: Option<u64> = .None
+    let cache_reads: Option<u64> = .None
+    let cost: Option<f64> = .None
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "tokensIn") { tokens_in = cline_take_u64(mut p)? }
+        else if key_is(k, "tokensOut") { tokens_out = cline_take_u64(mut p)? }
+        else if key_is(k, "cacheWrites") { cache_writes = cline_take_u64(mut p)? }
+        else if key_is(k, "cacheReads") { cache_reads = cline_take_u64(mut p)? }
+        else if key_is(k, "cost") { cost = cline_take_f64(mut p)? }
+        else { p.skip_value()? }
+    }
+    if !p.at_end() { return .None }
+    let .Some(inp) = tokens_in else { return .None }
+    let .Some(out) = tokens_out else { return .None }
+    let .Some(cw) = cache_writes else { return .None }
+    let .Some(cr) = cache_reads else { return .None }
+    let tokens = Tokens { input: inp, output: out, write: cw, read: cr }
+    if !cline_valid_total(tokens) { return .None }
+    .Some((tokens, cost))
+}
+
+priv fn cline_extension_usage(input: str) -> Option<(Tokens, Option<f64>)> {
+    let result = try { cline_extension_usage_inner(input)? } catch { std.json.Bad { .. } => .None }
+    result
+}
+
+priv fn cline_extension_record_inner(raw: [u8]) -> ClineRecordOutcome fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object { return .Ignored }
+    let kind = ""
+    let say = ""
+    let partial = false
+    let text = ""
+    let model = ""
+    let provider = ""
+    let ts: Option<u64> = .None
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "type") { kind = cline_trimmed(cline_take_str(mut p)?) }
+        else if key_is(k, "say") { say = cline_trimmed(cline_take_str(mut p)?) }
+        else if key_is(k, "partial") { partial = cline_take_bool(mut p)? }
+        else if key_is(k, "text") { text = cline_take_str(mut p)? }
+        else if key_is(k, "modelInfo") {
+            let (next_model, next_provider) = cline_extension_model(mut p)?
+            model = next_model
+            provider = next_provider
+        }
+        else if key_is(k, "ts") { ts = cline_take_u64(mut p)? }
+        else { p.skip_value()? }
+    }
+    if !p.at_end() { return .Ignored }
+    if kind != "say" || say != "api_req_started" || partial { return .Ignored }
+    let .Some((tokens, recorded)) = cline_extension_usage(text) else { return .Ignored }
+    if model.is_empty() { return .Ignored }
+    if tokens.input == 0 && tokens.output == 0 && tokens.write == 0 && tokens.read == 0 { return .Ignored }
+    let .Some(raw_ts) = ts else { return .InvalidTimestamp }
+    let .Some(ms) = cline_u64_millis(raw_ts) else { return .InvalidTimestamp }
+    let pricing_model = cline_pricing_model(model, provider)
+    .Entry(ClineEntry { when_ms: ms, session: "", model, provider, pricing_model, tokens, recorded })
+}
+
+priv fn cline_extension_record(raw: [u8]) -> ClineRecordOutcome {
+    let result: ClineRecordOutcome = try { cline_extension_record_inner(raw)? } catch { std.json.Bad { .. } => .Ignored }
+    result
+}
+
+priv fn cline_cli_metrics(mut p: Scan) -> ClineMetrics fails { std.json.Bad } {
+    let metrics = ClineMetrics {}
+    if p.peek_kind()? != .Object { p.skip_value()?; return metrics }
+    metrics.present = true
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "inputTokens") { metrics.input = cline_take_u64(mut p)? }
+        else if key_is(k, "outputTokens") { metrics.output = cline_take_u64(mut p)? }
+        else if key_is(k, "cacheReadTokens") { metrics.read = cline_take_u64(mut p)? }
+        else if key_is(k, "cacheWriteTokens") { metrics.write = cline_take_u64(mut p)? }
+        else if key_is(k, "cost") { metrics.cost = cline_take_f64(mut p)? }
+        else { p.skip_value()? }
+    }
+    metrics
+}
+
+priv fn cline_cli_record_inner(raw: [u8]) -> ClineRecordOutcome fails { std.json.Bad } {
+    let p = Scan.new(raw)
+    if p.peek_kind()? != .Object { return .Ignored }
+    let role = ""
+    let model = ""
+    let provider = ""
+    let metrics = ClineMetrics {}
+    let has_ts = false
+    let ts: Option<u64> = .None
+    let timestamp = ""
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if key_is(k, "role") { role = cline_trimmed(cline_take_str(mut p)?) }
+        else if key_is(k, "metrics") { metrics = cline_cli_metrics(mut p)? }
+        else if key_is(k, "modelInfo") {
+            let (next_model, next_provider) = cline_cli_model(mut p)?
+            model = next_model
+            provider = next_provider
+        }
+        else if key_is(k, "ts") {
+            has_ts = true
+            ts = cline_take_u64(mut p)?
+        }
+        else if key_is(k, "timestamp") { timestamp = cline_trimmed(cline_take_str(mut p)?) }
+        else { p.skip_value()? }
+    }
+    if !p.at_end() { return .Ignored }
+    if role != "assistant" || !metrics.present { return .Ignored }
+    let .Some(inclusive_input) = metrics.input else { return .Ignored }
+    let .Some(output) = metrics.output else { return .Ignored }
+    let .Some(read) = metrics.read else { return .Ignored }
+    let .Some(write) = metrics.write else { return .Ignored }
+    let .Some(cache_total) = cline_checked_add(read, write) else { return .Ignored }
+    if cache_total > inclusive_input { return .Ignored }
+    let tokens = Tokens { input: inclusive_input - cache_total, output, read, write }
+    if tokens.input == 0 && tokens.output == 0 && tokens.write == 0 && tokens.read == 0 { return .Ignored }
+    if !cline_valid_total(tokens) { return .Ignored }
+    if model.is_empty() { return .Ignored }
+    let parsed_ms: Option<i64> = if has_ts {
+        if ts is .Some(value) { cline_u64_millis(value) } else { .None }
+    } else if timestamp.is_empty() {
+        .None
+    } else {
+        cline_parse_iso_ms(timestamp)
+    }
+    let .Some(ms) = parsed_ms else { return .InvalidTimestamp }
+    let pricing_model = cline_pricing_model(model, provider)
+    .Entry(ClineEntry { when_ms: ms, session: "", model, provider, pricing_model, tokens, recorded: metrics.cost })
+}
+
+priv fn cline_cli_record(raw: [u8]) -> ClineRecordOutcome {
+    let result: ClineRecordOutcome = try { cline_cli_record_inner(raw)? } catch { std.json.Bad { .. } => .Ignored }
+    result
+}
+
+priv fn cline_parse_extension_document(root: [u8], src: ClineSource, mut out: Vec<ClineEntry>) needs { Diagnostics } {
+    let p = Scan.new(root)
+    let result = try {
+        p.enter_array()?
+        let line: u64 = 0
+        while p.next_elem_kind()? is .Some(kind) {
+            let raw = p.read_raw()?
+            line += 1
+            if kind == .Object {
+                match cline_extension_record(raw) {
+                    .Entry(entry) => {
+                        entry.session = src.session.clone()
+                        out.push(entry)
+                    }
+                    .InvalidTimestamp => {
+                        Diagnostics.record(Skip { agent: .Cline, path: src.path.clone(), kind: .InvalidTimestamp,
+                            line: line, detail: "Cline usage record has no valid timestamp" })
+                    }
+                    .Ignored => {}
+                }
+            }
+        }
+        p.at_end()
+    } catch { std.json.Bad { .. } => false }
+    let _ = result
+}
+
+priv fn cline_parse_cli_document(root: [u8], src: ClineSource, mut out: Vec<ClineEntry>) needs { Diagnostics } {
+    let p = Scan.new(root)
+    let messages: Vec<u8> = []
+    let has_messages = false
+    let messages_ok = false
+    let found = try {
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if key_is(k, "messages") {
+                has_messages = true
+                if p.peek_kind()? == .Array {
+                    let raw = p.read_raw()?
+                    messages = std.slice.to_vec(raw)
+                    messages_ok = true
+                } else {
+                    p.skip_value()?
+                    messages_ok = false
+                }
+            } else {
+                p.skip_value()?
+            }
+        }
+        p.at_end()
+    } catch { std.json.Bad { .. } => false }
+    if !found || !has_messages || !messages_ok { return }
+    let array = Scan.new(messages.view_of())
+    let parsed = try {
+        array.enter_array()?
+        let line: u64 = 0
+        while array.next_elem_kind()? is .Some(kind) {
+            let raw = array.read_raw()?
+            line += 1
+            if kind == .Object {
+                match cline_cli_record(raw) {
+                    .Entry(entry) => {
+                        entry.session = src.session.clone()
+                        out.push(entry)
+                    }
+                    .InvalidTimestamp => {
+                        Diagnostics.record(Skip { agent: .Cline, path: src.path.clone(), kind: .InvalidTimestamp,
+                            line: line, detail: "Cline usage record has no valid timestamp" })
+                    }
+                    .Ignored => {}
+                }
+            }
+        }
+        array.at_end()
+    } catch { std.json.Bad { .. } => false }
+    let _ = parsed
+}
+
+priv fn cline_all_whitespace(data: [u8]) -> bool {
+    for byte in data {
+        if byte != 32 && byte != 9 && byte != 10 && byte != 13 { return false }
+    }
+    true
+}
+
+priv fn cline_report_json_error(path: str, data: [u8], at: u64) needs { Diagnostics } {
+    if cline_all_whitespace(data) {
+        Diagnostics.note(.Cline, path, "cline: $path: empty, read as not yet written")
+        return
+    }
+    let index = std.num.min(at, data.len())
+    let line: u64 = 1
+    let last_newline: u64 = 0
+    let saw_newline = false
+    for i in 0..index {
+        if data[i] == 10 {
+            line += 1
+            last_newline = i + 1
+            saw_newline = true
+        }
+    }
+    let column = if saw_newline { index - last_newline + 1 } else { index + 1 }
+    let detail = if at >= data.len() {
+        "JSON document is truncated at line $line, column $column"
+    } else {
+        "JSON syntax error at line $line, column $column"
+    }
+    Diagnostics.record(Skip { agent: .Cline, path: path.clone(), kind: .InvalidData, detail: detail })
+}
+
+priv fn cline_parse_document(data: [u8], src: ClineSource, mut out: Vec<ClineEntry>) needs { Diagnostics } {
+    let p = Scan.new(data)
+    let root_kind = try { p.peek_kind()? } catch { std.json.Bad { at, .. } => { cline_report_json_error(src.path, data, at); return } }
+    let root_view = try { p.read_raw()? } catch { std.json.Bad { at, .. } => { cline_report_json_error(src.path, data, at); return } }
+    let root = std.slice.to_vec(root_view)
+    if !p.at_end() {
+        let trailing: u64 = 0
+        let found = false
+        while trailing < data.len() {
+            let byte = data[trailing]
+            if byte != 32 && byte != 9 && byte != 10 && byte != 13 {
+                found = true
+                break
+            }
+            trailing += 1
+        }
+        let at = if found { trailing } else { data.len() }
+        cline_report_json_error(src.path, data, at)
+        return
+    }
+    if src.kind == .Cli {
+        if root_kind == .Object { cline_parse_cli_document(root.view_of(), src, mut out) }
+    } else {
+        if root_kind == .Array { cline_parse_extension_document(root.view_of(), src, mut out) }
+    }
+}
+
+priv fn cline_identity(path: str) -> str needs { std.sys.Fs } {
+    let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => local_normalize(path) }
+    resolved
+}
+
+priv fn cline_is_file(path: str) -> bool needs { std.sys.Fs } {
+    let value = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    if value.kind == .File { return true }
+    if value.kind == .Symlink {
+        let target = cline_identity(path)
+        let target_stat = try { std.sys.Fs.stat(target)? } catch { std.sys.IoError { .. } => return false }
+        return target_stat.kind == .File
+    }
+    false
+}
+
+priv fn cline_list(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, Diagnostics } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound {
+                Diagnostics.record(Skip { agent: .Cline, path: dir.clone(), kind: .Unreadable, detail: "cannot read directory" })
+            }
+            return []
+        }
+    }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    entries
+}
+
+priv fn cline_walk(dir: str, mut files: Vec<str>, mut seen: Set<str>) needs { std.sys.Fs, Diagnostics } {
+    let identity = cline_identity(dir)
+    if !seen.insert(identity) { return }
+    for entry in move cline_list(dir) {
+        if entry.name.is_empty() { continue }
+        let path = local_join(dir, entry.name)
+        if entry.kind == .Dir {
+            cline_walk(path, mut files, mut seen)
+        } else if entry.kind == .File {
+            if entry.name == "ui_messages.json" || entry.name.ends_with(".messages.json") { files.push(path) }
+        } else if entry.kind == .Symlink {
+            if (entry.name == "ui_messages.json" || entry.name.ends_with(".messages.json")) && cline_is_file(path) {
+                files.push(path)
+            }
+        }
+    }
+}
+
+priv fn cline_cli_name_matches(session: str, filename: str) -> bool {
+    !session.is_empty() && filename == "${session}.messages.json"
+}
+
+priv fn cline_classify_file(root: str, path: str) -> Option<ClineSource> {
+    let relative = local_relative(root, path)
+    let comps: Vec<str> = []
+    for part in relative.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { return .None }
+        comps.push(part.clone())
+    }
+    if comps.len() == 3 && comps[0] == "tasks" && comps[2] == "ui_messages.json" && !comps[1].is_empty() {
+        return .Some(ClineSource { path: path.clone(), kind: .Extension, session: "task:${comps[1]}" })
+    }
+    if comps.len() == 4 && comps[0] == "data" && comps[1] == "tasks" && comps[3] == "ui_messages.json" && !comps[2].is_empty() {
+        return .Some(ClineSource { path: path.clone(), kind: .CliTask, session: "task:${comps[2]}" })
+    }
+    if comps.len() == 4 && comps[0] == "data" && comps[1] == "sessions" && cline_cli_name_matches(comps[2], comps[3]) {
+        return .Some(ClineSource { path: path.clone(), kind: .Cli, session: "cli:${comps[2]}" })
+    }
+    if comps.len() == 3 && comps[0] == "sessions" && cline_cli_name_matches(comps[1], comps[2]) {
+        return .Some(ClineSource { path: path.clone(), kind: .Cli, session: "cli:${comps[1]}" })
+    }
+    .None
+}
+
+priv fn cline_collect_root(root: str, mut out: Vec<ClineSource>) needs { std.sys.Fs, Diagnostics } {
+    let base = local_normalize(root)
+    let candidates: Vec<str> = []
+    for relative in ["tasks", "data/tasks", "data/sessions", "sessions"] {
+        let seen: Set<str> = Set.new()
+        cline_walk(local_join(base, relative), mut candidates, mut seen)
+    }
+    candidates.sort_by { a, b => std.text.cmp(a, b) }
+    for path in candidates {
+        if cline_classify_file(base, path) is .Some(source) { out.push(source) }
+    }
+}
+
+priv fn cline_discover(root: str) -> Vec<ClineSource> needs { std.sys.Fs, Diagnostics } {
+    let candidates: Vec<ClineSource> = []
+    let seen_roots: Set<str> = Set.new()
+    let seen_files: Set<str> = Set.new()
+    for piece in root.split(",") {
+        let raw = piece.trim()
+        if raw.is_empty() { continue }
+        let path = raw.clone()
+        let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => continue }
+        let stat = try { std.sys.Fs.stat(resolved)? } catch { std.sys.IoError { .. } => continue }
+        if stat.kind != .Dir { continue }
+        if !seen_roots.insert(resolved.clone()) { continue }
+        let local: Vec<ClineSource> = []
+        cline_collect_root(resolved, mut local)
+        local.sort_by { a, b => std.text.cmp(a.path, b.path) }
+        for source in move local {
+            let identity = cline_identity(source.path)
+            if seen_files.insert(identity) { candidates.push(source) }
+        }
+    }
+    candidates.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    candidates
+}
+
+priv fn cline_io_detail(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "I/O error (NotFound)"
+        .Denied => "I/O error (PermissionDenied)"
+        .NotDir => "I/O error (NotADirectory)"
+        .IsDir => "I/O error (IsADirectory)"
+        .Other { code } => "I/O error (os error $code)"
+        _ => "I/O error"
+    }
+}
+
+priv fn cline_read_failure(path: str, kind: std.sys.IoKind) needs { std.sys.Fs, Diagnostics } {
+    if kind == .NotFound {
+        Diagnostics.note(.Cline, path, "cline: $path: removed after discovery, read as absent")
+        return
+    }
+    let stat_result = try std.sys.Fs.stat(path)
+    match stat_result {
+        .Ok(meta) => {
+            if meta.kind == .File && meta.len == 0 {
+                Diagnostics.note(.Cline, path, "cline: $path: empty, read as not yet written")
+                return
+            }
+        }
+        .Err(error) => {
+            if error.kind == .NotFound {
+                Diagnostics.note(.Cline, path, "cline: $path: removed after discovery, read as absent")
+                return
+            }
+        }
+    }
+    Diagnostics.record(Skip { agent: .Cline, path: path.clone(), kind: .Unreadable, detail: cline_io_detail(kind) })
+}
+
+priv fn cline_read_source(source: ClineSource) -> Vec<ClineEntry> needs { std.sys.Fs, Diagnostics } {
+    let data = try { std.sys.Fs.read(source.path)? } catch { std.sys.IoError { kind, .. } => { cline_read_failure(source.path, kind); return [] } }
+    let out: Vec<ClineEntry> = []
+    cline_parse_document(data.view_of(), source, mut out)
+    out
+}
+
+priv fn load_cline(root: str) -> Vec<Session> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+    let sources = cline_discover(root)
+    let loaded: Vec<ClineLoaded> = []
+    let seq: u64 = 0
+    for source in move sources {
+        let entries = cline_read_source(source)
+        for entry in move entries {
+            loaded.push(ClineLoaded { seq: seq, entry: entry })
+            seq += 1
+        }
+    }
+    loaded.sort_by { a, b =>
+        if a.entry.when_ms != b.entry.when_ms { std.Ord.cmp(a.entry.when_ms, b.entry.when_ms) }
+        else if a.entry.session != b.entry.session { std.text.cmp(a.entry.session, b.entry.session) }
+        else { std.Ord.cmp(a.seq, b.seq) }
+    }
+    let sessions: Vec<Session> = []
+    let index: Map<str, u64> = Map.new()
+    for item in move loaded {
+        let entry = item.entry
+        let slot = index.ensure(entry.session.clone(), sessions.len())
+        if slot == sessions.len() {
+            sessions.push(Session { id: entry.session, project: "Cline", agent: .Cline })
+        }
+        sessions[slot].entries.push(Usage {
+            when_ms: entry.when_ms
+            model: entry.model
+            tokens: entry.tokens
+            recorded: entry.recorded
+            provider: entry.provider
+            pricing_model: entry.pricing_model
+        })
+    }
+    sessions
+}

@@ -1,7 +1,7 @@
 mod ccusage 'apps/ccusage'
 mod telemetry
 mod docs
-mod rust
+mod blood
 
 [private]
 default:
@@ -49,9 +49,9 @@ build: ccusage::build docs::build
 typecheck:
     oxlint .
 
-# Run the full test suite (Rust workspace + Node test) in parallel
+# Run the full test suite (Blood and Node) in parallel
 [parallel]
-test: rust::test test-node
+test: blood::test test-node
 
 # Run the TypeScript package and tooling tests
 test-node: && telemetry::test
@@ -86,7 +86,7 @@ bench-history *args:
 diff-refs *args:
     apps/ccusage/scripts/diff-refs.bb "$@"
 
-# Format the whole tree (Nix, Rust, JS/TS, workflows, typos) via treefmt
+# Format the whole tree (Nix, JS/TS, workflows, typos) via treefmt
 fmt:
     nix fmt
 
@@ -94,63 +94,11 @@ fmt:
 comments:
     scripts/comments/check.nu
 
-# Run every flake check (treefmt, oxlint, clippy, schema drift, gitleaks)
-check: check-pricing-data check-clippy-config check-workspace-dependency-inheritance check-unsafe-code
+# Run the same native, schema, packaging and tooling checks as CI
+check:
     nix flake check
 
-check-clippy-config:
-    scripts/check-clippy-config.nu rust
-
-check-workspace-dependency-inheritance:
-    scripts/check-workspace-dependency-inheritance.nu rust
-
-# Check every crate but ccusage-zstd with unsafe_code forbidden on the rustc command line
-check-unsafe-code:
-    scripts/check-unsafe-code.nu rust/Cargo.toml
-
-[script('bash')]
-check-pricing-data:
-    set -euo pipefail
-    names='deepseek|gemini|glm-|kimi|qwen|grok|claude|gpt-|chatgpt|codex|"o[134]"|anthropic|openai|bedrock|azure|vertex|fireworks|moonshot|zai|volcengine|openrouter'
-    names="$names|google|xai|mistral|llama|minimax|doubao|alibaba|groq|copilot|droid|hermes|kilo|opencode|cline|goose|antigravity"
-    removed='has_primary_price|has_base_rate_override_with_long_context|price_entry_with_zero_fallback|requires_full_vendor_id|direct_deepseek_id|matches_service_plan|literal_pricing_keys|ShorterKeys|ScheduleId|ProviderFamily'
-    collect() {
-        local pattern="$1"
-        local scope="$2"
-        if [[ "$scope" = '-' ]]; then
-            rg -ni "$pattern" - | sed -E '/^[0-9]+:[[:space:]]*\/\//d' || [[ "$?" -eq 1 ]]
-        else
-            rg -n "$pattern" "$scope" || [[ "$?" -eq 1 ]]
-        fi
-    }
-    failed=0
-    for file in rust/crates/ccusage-core/src/pricing.rs rust/crates/ccusage-core/src/pricing/*.rs \
-        rust/crates/ccusage-core/src/pricing/models_dev/*.rs \
-        rust/crates/ccusage-core/src/cost.rs rust/crates/ccusage-pricing-snapshots/src/litellm_filter.rs; do
-        case "$file" in */pricing/data.rs|*/pricing/builtin_pricing.rs|*/pricing/tests.rs) continue ;; esac
-        matches="$(sed '/^mod tests/,$d' "$file" | collect "$names" -)"
-        if [[ -n "$matches" ]]; then
-            printf '%s\n' "$matches" | sed "s|^|$file:|"
-            failed=1
-        fi
-    done
-    data=rust/crates/ccusage-core/src/pricing/data.rs
-    matches="$(collect '\b(fn|match|if|while|for|loop)\b' - < "$data")"
-    if [[ -n "$matches" ]]; then
-        printf '%s\n' "$matches" | sed "s|^|$data:|"
-        failed=1
-    fi
-    matches="$(collect "$removed" rust)"
-    if [[ -n "$matches" ]]; then
-        printf '%s\n' "$matches"
-        failed=1
-    fi
-    exit "$failed"
-
-hawk:
-    cargo hawk check --manifest-path rust/Cargo.toml -D warnings
-
-# Regenerate apps/ccusage/config-schema.json from the Rust source
+# Regenerate the published configuration schema
 schema:
     nix run .#generate-schema
 

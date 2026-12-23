@@ -1,0 +1,719 @@
+namespace ccusage
+
+priv fn openclaw_test_read(line: str) -> Option<OpenclawEntry> {
+    let reader = OpenclawReader { session_id: "session", keep_ids: false }
+    let record = try { openclaw_parse_record(line)? } catch { std.json.Bad { .. } => return .None }
+    openclaw_reader_read(mut reader, record, .None)
+}
+
+test "OpenClaw loads assistant usage after a model change" {
+    let reader = OpenclawReader { session_id: "abc", keep_ids: false }
+    let change = openclaw_parse_record(r#"{"type":"model_change","provider":"openai-codex","modelId":"gpt-5.2"}"#)?
+    assert openclaw_reader_read(mut reader, change, .None).is_none()
+    let record = openclaw_parse_record(r#"{"type":"message","message":{"role":"assistant","usage":{"input":1660,"output":55,"cacheRead":108928,"cost":{"total":0.02}},"timestamp":1769753935279}}"#)?
+    let .Some(entry) = openclaw_reader_read(mut reader, record, .None) else { assert false; return }
+    assert entry.model == "gpt-5.2"
+    assert entry.provider == "openai-codex"
+    assert entry.tokens.input == 1660
+    assert entry.tokens.output == 55
+    assert entry.tokens.read == 108928
+    assert entry.tokens.additional == 0
+    assert entry.tokens.total() == 110643
+    assert entry.recorded == .Some(0.02)
+    assert entry.id.is_empty()
+    assert entry.when_ms == 1769753935279
+}
+
+test "OpenClaw keeps total-only usage out of output tokens" {
+    let .Some(entry) = openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5.2","usage":{"totalTokens":222},"timestamp":"2026-08-17T01:00:00Z"}}"#) else { assert false; return }
+    assert entry.tokens.output == 0
+    assert entry.tokens.additional == 222
+    assert entry.tokens.total() == 222
+    assert entry.when_ms == 1786928400000
+}
+
+test "OpenClaw lenient token counts ignore strings negatives and fractions" {
+    assert openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":"9999","output":-5,"cacheRead":9999.5,"cacheWrite":1.0},"timestamp":"2026-08-17T01:00:00Z"}}"#).is_none()
+    let .Some(entry) = openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":2},"timestamp":"2026-08-17T01:00:00Z"}}"#) else { assert false; return }
+    assert entry.tokens.input == 10
+    assert entry.tokens.total() == 12
+}
+
+test "OpenClaw skips timestamps missing or out of range and falls back" {
+    assert openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":2}}}"#).is_none()
+    let record = openclaw_parse_record(r#"{"type":"message","timestamp":"2026-01-02T00:00:00Z","message":{"role":"assistant","timestamp":"invalid","usage":{"input":10,"output":2}}}"#)?
+    let reader = OpenclawReader { session_id: "s", keep_ids: false }
+    let .Some(entry) = openclaw_reader_read(mut reader, record, .None) else { assert false; return }
+    assert entry.when_ms == 1767312000000
+    for stamp in ["1e300", "9000000000000000000", "9e18"] {
+        let line = "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"model\":\"gpt-5\",\"usage\":{\"input\":10,\"output\":20},\"timestamp\":$stamp}}"
+        let record = openclaw_parse_record(line)?
+        let reader = OpenclawReader { session_id: "s", keep_ids: false }
+        let .Some(entry) = openclaw_reader_read(mut reader, record, .Some(1769753935279)) else { assert false; return }
+        assert entry.when_ms == 1769753935279
+    }
+}
+
+test "OpenClaw skips unrepresentable token sums and malformed messages keep model tracking" {
+    assert openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5.2","usage":{"input":18446744073709551615,"output":1},"timestamp":"2026-08-17T01:00:00Z"}}"#).is_none()
+    let reader = OpenclawReader { session_id: "s", keep_ids: false }
+    let change = openclaw_parse_record(r#"{"type":"model_change","modelId":"gpt-5.2","provider":"openai","message":{"role":1,"secret":"SECRET_CANARY"}}"#)?
+    assert openclaw_reader_read(mut reader, change, .None).is_none()
+    let record = openclaw_parse_record(r#"{"type":"message","message":{"role":"assistant","usage":{"input":10,"output":20},"timestamp":"2026-01-02T00:00:00Z"}}"#)?
+    let .Some(entry) = openclaw_reader_read(mut reader, record, .None) else { assert false; return }
+    assert entry.model == "gpt-5.2"
+    assert entry.provider == "openai"
+    assert entry.tokens.input == 10
+    assert openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","usage":"SECRET_CANARY"}}"#).is_none()
+    let reader2 = OpenclawReader { session_id: "s", keep_ids: false }
+    let change2 = openclaw_parse_record(r#"{"type":"model_change","modelId":"gpt-5.2","provider":"openai","message":"not-an-object"}"#)?
+    assert openclaw_reader_read(mut reader2, change2, .None).is_none()
+    let record2 = openclaw_parse_record(r#"{"type":"message","message":{"role":"assistant","usage":{"input":7,"output":3},"timestamp":"2026-01-02T00:00:00Z"}}"#)?
+    let .Some(entry2) = openclaw_reader_read(mut reader2, record2, .None) else { assert false; return }
+    assert entry2.model == "gpt-5.2"
+    assert entry2.provider == "openai"
+}
+
+test "OpenClaw selects modelId over model and ignores a non-object cost" {
+    let .Some(entry) = openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","modelId":"claude-haiku-4-5-20251001","model":"openclaw-ignored-model","usage":{"input":900,"output":400,"cacheWrite":200,"cacheRead":7000,"cost":9.99},"timestamp":"2026-01-01T09:00:00Z"}}"#) else { assert false; return }
+    assert entry.model == "claude-haiku-4-5-20251001"
+    assert entry.tokens.write == 200
+    assert entry.tokens.read == 7000
+    assert entry.recorded.is_none()
+    assert entry.tokens.total() == 8500
+}
+
+test "OpenClaw parses escaped usage keys and loose timestamps" {
+    let .Some(entry) = openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":20},"timestamp":1769753935279.9}}"#) else { assert false; return }
+    assert entry.when_ms == 1769753935279
+    assert may_have_usage(r#"{"type":"message","message":{"role":"assistant","us\u0061ge":{"input":10},"timestamp":1769753935279}}"#)
+    let .Some(escaped) = openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","us\u0061ge":{"input":10,"output":2},"timestamp":"2026-01-01T00:00:00.123Z"}}"#) else { assert false; return }
+    assert escaped.tokens.input == 10
+    assert escaped.when_ms == 1767225600123
+}
+
+test "OpenClaw discovers sessions and deduplicates repeated JSONL records" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, SQLite, Diagnostics.Silent } {
+        let line = r#"{"type":"message","message":{"role":"assistant","model":"gpt-5.2","usage":{"input":1,"output":1,"totalTokens":2},"timestamp":1769753935279}}"#
+        std.sys.Fs.make_dir_all("/store/agents/main/sessions")?
+        std.sys.Fs.make_dir_all("/store/logs")?
+        std.sys.write_text("/store/agents/main/sessions/session.jsonl", "$line\n$line\n")?
+        std.sys.write_text("/store/agents/main/sessions/other.jsonl.bak", "$line\n")?
+        std.sys.write_text("/store/agents/main/sessions/gamma.jsonl.deleted.1700000000000", r#"{"type":"message","message":{"role":"assistant","model":"claude-opus-4-20250514","usage":{"input":5,"output":2,"cost":{"total":0}},"timestamp":"2026-01-01T00:00:00Z"}}"#)?
+        std.sys.write_text("/store/logs/gateway.jsonl", r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":7,"output":3},"timestamp":"2026-01-01T01:00:00Z"}}"#)?
+        let sessions = load_openclaw("/store")?
+        assert sessions.len() == 3
+        let counts: Map<str, u64> = Map.new()
+        for s in sessions { counts.insert(s.id.clone(), s.entries.len()) }
+        assert (counts.get("session") ?? 0) == 1
+        assert (counts.get("gamma") ?? 0) == 1
+        assert (counts.get("gateway") ?? 0) == 1
+    }
+}
+
+test "OpenClaw keeps JSONL records that differ only in recorded cost" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, SQLite, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/agents/main/sessions")?
+        let a = r#"{"type":"message","message":{"role":"assistant","model":"gpt-5.2","usage":{"input":10,"output":20,"cost":{"total":0.50}},"timestamp":1769753935279}}"#
+        let b = r#"{"type":"message","message":{"role":"assistant","model":"gpt-5.2","usage":{"input":10,"output":20,"cost":{"total":0.49}},"timestamp":1769753935279}}"#
+        std.sys.write_text("/store/agents/main/sessions/session.jsonl", "$a\n$b\n")?
+        let sessions = load_openclaw("/store")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+        assert sessions[0].entries[0].recorded == .Some(0.50)
+        assert sessions[0].entries[1].recorded == .Some(0.49)
+        assert sessions[0].entries[0].model == "[openclaw] gpt-5.2"
+        assert sessions[0].entries[0].pricing_model == "gpt-5.2"
+    }
+}
+
+test "OpenClaw follows symlinked session directories on the host filesystem" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("openclaw-symlink")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        std.sys.Fs.make_dir_all("${root}/store/agents/main/sessions/real")?
+        std.sys.Fs.make_dir_all("${root}/external")?
+        std.sys.write_text("${root}/store/agents/main/sessions/real/session.jsonl", r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":4,"output":2},"timestamp":"2026-01-01T00:00:00Z"}}"#)?
+        std.sys.write_text("${root}/external/linked.jsonl", r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":9,"output":1},"timestamp":"2026-01-01T00:00:00Z"}}"#)?
+        std.sys.Fs.symlink("${root}/external", "${root}/store/agents/main/sessions/linked")?
+        let files = openclaw_discover("${root}/store")
+        assert files.len() == 2
+        let sessions = load_openclaw("${root}/store")?
+        assert sessions.len() == 2
+    }
+}
+
+test "OpenClaw ignores symlinked database paths" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("openclaw-db-link")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        std.sys.Fs.make_dir_all("${root}/store/agents/directory-link")?
+        std.sys.Fs.make_dir_all("${root}/store/agents/file-link/agent")?
+        std.sys.Fs.make_dir_all("${root}/outside")?
+        std.sys.write_text("${root}/outside/openclaw-agent.sqlite", "")?
+        std.sys.Fs.symlink("${root}/outside", "${root}/store/agents/directory-link/agent")?
+        std.sys.Fs.symlink("${root}/outside/openclaw-agent.sqlite", "${root}/store/agents/file-link/agent/openclaw-agent.sqlite")?
+        let sessions = load_openclaw("${root}/store")?
+        assert sessions.is_empty()
+    }
+}
+
+priv extern service OpenclawTestSqlite {
+    fn open(path: std.ffi.CStr, mut db: std.ffi.MutPtr<u8>, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
+    fn close(db: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_close"
+    fn prepare(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, size: i32, mut stmt: std.ffi.MutPtr<u8>, tail: Option<std.ffi.MutPtr<u8>>) -> i32 = "sqlite3_prepare_v2"
+    fn bind(stmt: std.ffi.MutPtr<u8>, index: i32, value: std.ffi.CStr, size: i32, dispose: std.ffi.CSsize) -> i32 = "sqlite3_bind_text"
+    fn step(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_step"
+    fn finish(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_finalize"
+}
+
+priv fn openclaw_test_exec(path: str, sql: str) needs { OpenclawTestSqlite } {
+    provide { std.mem.Arena } {
+        let db = std.ffi.MutPtr.null<u8>()
+        let .Ok(path_c) = try std.ffi.CStr.from_str(path) else { return }
+        let .Ok(sql_c) = try std.ffi.CStr.from_str(sql) else { return }
+        if OpenclawTestSqlite.open(path_c, mut db, 6, .None) != 0 { return }
+        let stmt = std.ffi.MutPtr.null<u8>()
+        if OpenclawTestSqlite.prepare(db, sql_c, -1, mut stmt, .None) == 0 {
+            let _ = OpenclawTestSqlite.step(stmt)
+            let _ = OpenclawTestSqlite.finish(stmt)
+        }
+        let _ = OpenclawTestSqlite.close(db)
+    }
+}
+
+priv fn openclaw_test_row(path: str, session_id: str, seq: i64, event_json: str, created_at: i64) needs { OpenclawTestSqlite } {
+    provide { std.mem.Arena } {
+        let db = std.ffi.MutPtr.null<u8>()
+        let .Ok(path_c) = try std.ffi.CStr.from_str(path) else { return }
+        if OpenclawTestSqlite.open(path_c, mut db, 6, .None) != 0 { return }
+        let stmt = std.ffi.MutPtr.null<u8>()
+        let .Ok(sql_c) = try std.ffi.CStr.from_str("INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES (?1, ?2, ?3, ?4)") else { return }
+        if OpenclawTestSqlite.prepare(db, sql_c, -1, mut stmt, .None) == 0 {
+            let .Ok(sid) = try std.ffi.CStr.from_str(session_id) else { return }
+            let .Ok(seq_text) = try std.ffi.CStr.from_str(std.text.show(seq)) else { return }
+            let .Ok(event) = try std.ffi.CStr.from_str(event_json) else { return }
+            let .Ok(created_text) = try std.ffi.CStr.from_str(std.text.show(created_at)) else { return }
+            let _ = OpenclawTestSqlite.bind(stmt, 1, sid, -1, std.ffi.CSsize.from_i64(-1))
+            let _ = OpenclawTestSqlite.bind(stmt, 2, seq_text, -1, std.ffi.CSsize.from_i64(-1))
+            let _ = OpenclawTestSqlite.bind(stmt, 3, event, -1, std.ffi.CSsize.from_i64(-1))
+            let _ = OpenclawTestSqlite.bind(stmt, 4, created_text, -1, std.ffi.CSsize.from_i64(-1))
+            let _ = OpenclawTestSqlite.step(stmt)
+            let _ = OpenclawTestSqlite.finish(stmt)
+        }
+        let _ = OpenclawTestSqlite.close(db)
+    }
+}
+
+test "OpenClaw reads agent SQLite stores and deduplicates migrated JSONL" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpenclawTestSqlite, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("openclaw-db")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let db = "${root}/store/agents/main/agent/openclaw-agent.sqlite"
+        std.sys.Fs.make_dir_all("${root}/store/agents/main/agent")?
+        std.sys.Fs.make_dir_all("${root}/store/agents/main/sessions")?
+        openclaw_test_exec(db, "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (session_id, seq))")
+        openclaw_test_row(db, "session-a", 0, r#"{"id":"evt-1","type":"model_change","modelId":"gpt-5.2","provider":"openai-codex"}"#, 1769753935279)
+        openclaw_test_row(db, "session-a", 1, r#"{"id":"evt-2","type":"message","message":{"role":"assistant","usage":{"input":1660,"output":55,"cacheRead":108928,"cost":{"total":0.02}},"timestamp":1769753935279}}"#, 1769753935279)
+        let line = r#"{"type":"message","message":{"role":"assistant","model":"gpt-5.2","usage":{"input":10,"output":20,"cost":{"total":0.50}},"timestamp":1769753935279}}"#
+        std.sys.write_text("${root}/store/agents/main/sessions/session-a.jsonl", "$line\n")?
+        let sessions = load_openclaw("${root}/store")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "session-a"
+        assert sessions[0].entries.len() == 2
+        assert sessions[0].entries[0].model == "[openclaw] gpt-5.2"
+        assert sessions[0].entries[0].pricing_model == "gpt-5.2"
+        assert sessions[0].entries[0].provider == "openai-codex"
+        assert sessions[0].entries[0].recorded == .Some(0.02)
+    }
+}
+
+priv fn openclaw_test_session(path: str, lines: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let contents = ""
+    for line in lines {
+        if !contents.is_empty() { contents.push("\n") }
+        contents.push(line)
+    }
+    if !contents.is_empty() { contents.push("\n") }
+    std.sys.write_text(path, contents)?
+}
+
+test "OpenClaw matches the Rust golden fixture across JSONL and SQLite" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpenclawTestSqlite, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("openclaw-golden")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let state = "${root}/state"
+        let alt = "${root}/alt"
+        let sessions_dir = "${state}/agents/main/sessions"
+        std.sys.Fs.make_dir_all(sessions_dir)?
+        std.sys.Fs.make_dir_all("${state}/logs")?
+        std.sys.Fs.make_dir_all("${state}/agents/main/agent")?
+        std.sys.Fs.make_dir_all("${state}/agents/worker/agent")?
+        std.sys.Fs.make_dir_all("${state}/agents/blank/agent")?
+        std.sys.Fs.make_dir_all("${state}/agents/corrupt/agent")?
+        std.sys.Fs.make_dir_all("${state}/agents/other/agent")?
+        std.sys.Fs.make_dir_all("${alt}/agents/main/sessions")?
+
+        let ts = openclaw_parse_rfc3339("2025-12-30T10:00:00Z") ?? 0
+        let replayed = "{\"type\":\"message\",\"id\":\"a-4\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":1000,\"output\":200,\"cacheRead\":4000,\"cacheWrite\":300,\"cost\":{\"total\":0.5}},\"timestamp\":$ts}}"
+        let a6 = "{\"type\":\"message\",\"id\":\"a-6\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":1000,\"output\":200,\"cacheRead\":4000,\"cacheWrite\":300,\"cost\":{\"total\":0.75}},\"timestamp\":$ts}}"
+        let float_ts = openclaw_parse_rfc3339("2025-12-31T16:00:00.000Z") ?? 0
+        openclaw_test_session("${sessions_dir}/alpha.jsonl", [
+            r#"{"type":"session","id":"alpha","usage":{"input":9999,"output":9999}}"#
+            r#"{"type":"message","id":"a-1","message":{"role":"assistant","usage":{"input":11,"output":7},"timestamp":"2025-12-27T22:00:00.000Z"}}"#
+            r#"{"type":"model_change","provider":"anthropic","modelId":"claude-sonnet-4-20250514"}"#
+            r#"{"type":"message","message":{"role":"user","usage":{"input":7777,"output":7777},"timestamp":"2025-12-30T09:59:00.000Z"}}"#
+            replayed.clone()
+            replayed.clone()
+            a6
+            r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":120,"output":30}}}"#
+            r#"{"type":"message","message":{"role":"assistant","usage":{"input":9999,"outp"#
+            r#"{"type":"custom","customType":"note","data":{"modelId":"openclaw-ignored-model"},"usage":{"input":9999}}"#
+            r#"{"type":"custom","customType":"model-snapshot","data":{"provider":"openai","modelId":"gpt-5"}}"#
+            r#"{"type":"message","timestamp":"2025-12-31T15:30:00.000Z","message":{"role":"assistant","usage":{"input":700,"output":150,"cacheRead":2500,"cost":{"total":0.02}}}}"#
+            "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"usage\":{\"totalTokens\":345},\"timestamp\":$float_ts}}"
+            r#"{"type":"message","message":{"role":"assistant","usage":{"input":0,"output":0},"timestamp":"2025-12-31T17:00:00.000Z"}}"#
+            r#"{"type":"message","message":{"role":"assistant","usage":{"input":"9999","output":-5,"cacheRead":9999.5},"timestamp":"2025-12-31T17:01:00.000Z"}}"#
+            r#"{"type":"message","message":{"role":"assistant","modelId":"claude-haiku-4-5-20251001","model":"openclaw-ignored-model","usage":{"input":900,"output":400,"cacheWrite":200,"cacheRead":7000,"cost":9.99},"timestamp":"2026-01-01T09:00:00.000Z"}}"#
+        ])?
+        let beta_model = r#"{"type":"model_change","model":"openclaw-mystery-1","provider":"mystery"}"#
+        let beta_replayed = r#"{"type":"message","message":{"role":"assistant","usage":{"input":300,"output":70,"cost":{"total":0.2}},"timestamp":"2025-12-31T23:50:00.000Z"}}"#
+        openclaw_test_session("${sessions_dir}/beta.jsonl.reset.2026-01-01T00-00-00.000Z", [
+            beta_model.clone()
+            beta_replayed.clone()
+            r#"{"type":"message","message":{"role":"assistant","usage":{"input":40,"output":10},"timestamp":"2025-12-31T23:55:00.000Z"}}"#
+        ])?
+        openclaw_test_session("${sessions_dir}/beta.jsonl", [
+            beta_model.clone()
+            beta_replayed.clone()
+            r#"{"type":"message","message":{"role":"assistant","model":"claude-sonnet-4-20250514","usage":{"input":600,"output":100,"cacheRead":3000},"timestamp":"2026-01-01T00:10:00.000Z"}}"#
+            r#"{"type":"message","message":{"role":"assistant","usage":{"input":800,"output":300,"cacheWrite":50,"cacheRead":6000,"totalTokens":7500,"cost":{"total":0.33}},"timestamp":"2026-01-02T10:00:00.000Z"}}"#
+            r#"{"type":"message","message":{"role":"assistant","modelId":"claude-sonnet-4-20250514","usage":{"input":50,"output":25},"timestamp":-5}}"#
+        ])?
+        openclaw_test_session("${sessions_dir}/gamma.jsonl.deleted.1767000000000", [
+            r#"{"type":"message","message":{"role":"assistant","model":"claude-opus-4-20250514","usage":{"input":100,"output":50,"cost":{"total":0.01}},"timestamp":"2025-12-27T23:00:00Z"}}"#
+            r#"{"type":"message","message":{"role":"assistant","model":"claude-sonnet-4-20250514","usage":{"input":1000,"output":200,"cacheRead":4000,"cacheWrite":300,"cost":{"total":0.5}},"timestamp":"2025-12-30T10:00:00Z"}}"#
+        ])?
+        openclaw_test_session("${sessions_dir}/empty.jsonl", [])?
+        std.sys.write_text("${sessions_dir}/truncated.jsonl", r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":9999,"outp"#)?
+        let not_a_session = r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":7777,"output":7777},"timestamp":"2025-12-31T12:00:00.000Z"}}"#
+        openclaw_test_session("${sessions_dir}/alpha.jsonl.bak", [not_a_session.clone()])?
+        openclaw_test_session("${sessions_dir}/sessions.json", [not_a_session])?
+        openclaw_test_session("${state}/logs/gateway.jsonl", [
+            r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":13,"output":4},"timestamp":"2026-01-01T03:00:00.000Z"}}"#
+        ])?
+
+        let main_db = "${state}/agents/main/agent/openclaw-agent.sqlite"
+        openclaw_test_exec(main_db, "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (session_id, seq))")
+        let created = openclaw_parse_rfc3339("2026-01-01T12:00:00Z") ?? 0
+        openclaw_test_row(main_db, "alpha", 0, r#"{"id":"evt-a10","type":"message","timestamp":"2025-12-31T15:30:00.000Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":700,"output":150,"cacheRead":2500,"cost":{"total":0.03}}}}"#, 0)
+        openclaw_test_row(main_db, "alpha", 1, "{\"id\":\"evt-a4\",\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-20250514\",\"usage\":{\"input\":1000,\"output\":200,\"cacheRead\":4000,\"cacheWrite\":300,\"cost\":{\"total\":0.6}},\"timestamp\":$ts}}" , 0)
+        openclaw_test_row(main_db, "beta", 2, r#"{"type":"message","message":{"role":"assistant","model":"claude-sonnet-4-20250514","usage":{"input":600,"output":100,"cacheRead":3000},"timestamp":"2026-01-01T00:10:00.000Z"}}"#, 0)
+        openclaw_test_row(main_db, "delta", 0, r#"{"id":"evt-d0","type":"model_change","modelId":"claude-haiku-4-5-20251001","provider":"anthropic"}"#, created)
+        openclaw_test_row(main_db, "delta", 1, r#"{"id":"evt-d1","type":"message","message":{"role":"assistant","usage":{"input":2000,"output":500,"cacheRead":10000,"cacheWrite":1000,"cost":{"total":0.11}},"timestamp":"2025-12-31T15:00:00.000Z"}}"#, created)
+        openclaw_test_row(main_db, "delta", 2, r#"{"id":"evt-d1","type":"message","message":{"role":"assistant","usage":{"input":8888,"output":8888},"timestamp":"2025-12-31T15:01:00.000Z"}}"#, created)
+        openclaw_test_row(main_db, "delta", 3, "not json", created)
+        let without_id = r#"{"type":"message","message":{"role":"assistant","usage":{"input":400,"output":100}}}"#
+        openclaw_test_row(main_db, "delta", 4, without_id, created)
+        openclaw_test_row(main_db, "delta", 5, without_id, created)
+        openclaw_test_row(main_db, "delta", 6, r#"{"id":"evt-d9","type":"redaction","message":{"role":"assistant","usage":{"input":9999,"output":9999}}}"#, created)
+        openclaw_test_row(main_db, "delta", 7, r#"{"id":"evt-d10","type":"message","message":{"role":"user","usage":{"input":7777,"output":7777}}}"#, created)
+        openclaw_test_row(main_db, "epsilon", 0, r#"{"id":"evt-d1","type":"message","message":{"role":"assistant","usage":{"input":60,"output":40},"timestamp":"2026-01-02T08:00:00.000Z"}}"#, 0)
+
+        let worker_db = "${state}/agents/worker/agent/openclaw-agent.sqlite"
+        openclaw_test_exec(worker_db, "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (session_id, seq))")
+        openclaw_test_row(worker_db, "delta", 0, r#"{"id":"evt-d1","type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":6666,"output":6666},"timestamp":"2025-12-31T15:02:00.000Z"}}"#, created)
+        openclaw_test_row(worker_db, "zeta", 1, r#"{"id":"evt-z1","type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":500,"output":250,"cacheRead":1500},"timestamp":"2026-01-01T23:30:00.000Z"}}"#, 0)
+        openclaw_test_row(worker_db, "zeta", 2, r#"{"id":"evt-z2","type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":700,"output":150,"cacheRead":2500,"cost":{"total":0.03}},"timestamp":"2025-12-31T15:30:00.000Z"}}"#, 0)
+        std.sys.write_text("${state}/agents/blank/agent/openclaw-agent.sqlite", "")?
+        std.sys.write_text("${state}/agents/corrupt/agent/openclaw-agent.sqlite", "this is not a SQLite database, only a file with its name\n")?
+        openclaw_test_exec("${state}/agents/other/agent/openclaw-agent.sqlite", "CREATE TABLE other (id TEXT)")
+
+        openclaw_test_session("${alt}/agents/main/sessions/beta.jsonl", [
+            beta_model.clone()
+            r#"{"type":"message","message":{"role":"assistant","usage":{"input":40,"output":10},"timestamp":"2025-12-31T23:55:00.000Z"}}"#
+            r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":210,"output":90,"cost":{"total":0.04}},"timestamp":"2026-01-01T06:00:00.000Z"}}"#
+        ])?
+
+        let sessions = load_openclaw(state)?
+        assert sessions.len() == 7
+        let by_id: Map<str, u64> = Map.new()
+        let counts: Map<str, u64> = Map.new()
+        for i in 0..sessions.len() {
+            by_id.insert(sessions[i].id.clone(), i)
+            counts.insert(sessions[i].id.clone(), sessions[i].entries.len())
+        }
+        assert (counts.get("alpha") ?? 0) == 5
+        assert (counts.get("beta") ?? 0) == 4
+        assert (counts.get("gamma") ?? 0) == 2
+        assert (counts.get("delta") ?? 0) == 2
+        assert (counts.get("epsilon") ?? 0) == 1
+        assert (counts.get("zeta") ?? 0) == 2
+        assert (counts.get("gateway") ?? 0) == 1
+        let alpha = by_id.get("alpha") ?? 0
+        let alpha_input: u64 = 0
+        let alpha_output: u64 = 0
+        let alpha_read: u64 = 0
+        let alpha_write: u64 = 0
+        let alpha_additional: u64 = 0
+        for e in sessions[alpha].entries {
+            alpha_input += e.tokens.input
+            alpha_output += e.tokens.output
+            alpha_read += e.tokens.read
+            alpha_write += e.tokens.write
+            alpha_additional += e.tokens.additional
+        }
+        assert alpha_input == 2611
+        assert alpha_output == 757
+        assert alpha_read == 13500
+        assert alpha_write == 500
+        assert alpha_additional == 345
+        let beta = by_id.get("beta") ?? 0
+        let beta_input: u64 = 0
+        let beta_output: u64 = 0
+        for e in sessions[beta].entries {
+            beta_input += e.tokens.input
+            beta_output += e.tokens.output
+        }
+        assert beta_input == 1740
+        assert beta_output == 480
+        assert sessions[beta].entries.len() == 4
+        assert sessions[beta].entries[0].model == "[openclaw] openclaw-mystery-1"
+        assert sessions[beta].entries[0].recorded == .Some(0.2)
+        assert sessions[beta].entries[1].tokens.additional == 0
+        assert sessions[beta].entries[2].model == "[openclaw] claude-sonnet-4-20250514"
+        assert sessions[beta].entries[3].model == "[openclaw] openclaw-mystery-1"
+        assert sessions[beta].entries[3].provider == "mystery"
+        assert sessions[beta].entries[3].recorded == .Some(0.33)
+        assert sessions[beta].entries[3].tokens.additional == 350
+        assert sessions[beta].entries[3].tokens.total() == 7500
+        let haiku_index = 4
+        assert sessions[alpha].entries[haiku_index].model == "[openclaw] claude-haiku-4-5-20251001"
+        assert sessions[alpha].entries[haiku_index].provider == "openai"
+        assert sessions[alpha].entries[haiku_index].recorded.is_none()
+        assert sessions[alpha].entries[3].tokens.total() == 345
+        assert sessions[alpha].entries[3].tokens.additional == 345
+        assert sessions[alpha].entries[3].tokens.output == 0
+        let delta = by_id.get("delta") ?? 0
+        assert sessions[delta].entries[0].tokens.input == 2000
+        assert sessions[delta].entries[1].tokens.input == 400
+        assert sessions[delta].entries[1].when_ms == created
+        assert sessions[delta].entries[1].tokens.read == 0
+        let beta_with_alt = load_openclaw("${state},${alt}")?
+        let alt_counts: Map<str, u64> = Map.new()
+        for s in beta_with_alt { alt_counts.insert(s.id.clone(), s.entries.len()) }
+        assert (alt_counts.get("beta") ?? 0) == 5
+        let missing = load_openclaw("${root}/missing")?
+        assert missing.is_empty()
+        let only_alt = load_openclaw(alt)?
+        assert only_alt.len() == 1
+        assert only_alt[0].entries.len() == 2
+    }
+}
+
+test "OpenClaw filename rules and timestamp edge cases match Rust" {
+    assert openclaw_session_filename("a.jsonl.deleted.1700000000000")
+    assert openclaw_session_filename("a.jsonl.reset.2026-03-20T06-34-44.520Z")
+    assert !openclaw_session_filename("a.json")
+    assert !openclaw_session_filename("a.jsonl.bak")
+    assert !openclaw_session_filename("a.jsonl.bak.jsonl")
+    assert openclaw_session_id("/x/beta.jsonl.reset.2026-01-01") == "beta"
+    assert openclaw_session_id("/x/gamma.jsonl.deleted.1700") == "gamma"
+    assert openclaw_session_id("/x/plain") == "plain"
+    assert openclaw_session_id("/x/.jsonl") == ".jsonl"
+    assert openclaw_parse_rfc3339("2026-01-02T00:00:00Z") == .Some(1767312000000)
+    assert openclaw_parse_rfc3339("2026-01-02T00:00:00.000+01:00") == .Some(1767308400000)
+    assert openclaw_parse_rfc3339("2026-01-02T00:00:00.00Z").is_none()
+    assert openclaw_parse_rfc3339("2026-02-30T00:00:00Z").is_none()
+    assert openclaw_parse_rfc3339("2026-01-02 00:00:00Z").is_none()
+}
+
+test "OpenClaw preserves explicit zero cost and ignores non-numeric totals" {
+    let .Some(zero) = openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":5,"output":2,"cost":{"total":0}},"timestamp":"2026-01-01T00:00:00Z"}}"#) else { assert false; return }
+    assert zero.recorded == .Some(0.0)
+    let .Some(missing) = openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":5,"output":2,"cost":{"total":"9.99"}},"timestamp":"2026-01-01T00:00:00Z"}}"#) else { assert false; return }
+    assert missing.recorded.is_none()
+    let .Some(absent) = openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":" gpt-5 ","provider":" openai ","usage":{"input":5,"output":2},"timestamp":"2026-01-01T00:00:00Z"}}"#) else { assert false; return }
+    assert absent.model == "gpt-5"
+    assert absent.provider == "openai"
+}
+
+test "OpenClaw snapshot data blocks fallback to top-level model fields" {
+    let reader = OpenclawReader { session_id: "s", keep_ids: false }
+    let change = openclaw_parse_record(r#"{"type":"custom","customType":"model-snapshot","modelId":"top-level","provider":"top","data":{"note":"x"}}"#)?
+    assert openclaw_reader_read(mut reader, change, .None).is_none()
+    let record = openclaw_parse_record(r#"{"type":"message","message":{"role":"assistant","usage":{"input":5,"output":2},"timestamp":"2026-01-01T00:00:00Z"}}"#)?
+    let .Some(entry) = openclaw_reader_read(mut reader, record, .None) else { assert false; return }
+    assert entry.model == "unknown"
+    let change2 = openclaw_parse_record(r#"{"type":"custom","customType":"model-snapshot","model":"mystery","provider":"p"}"#)?
+    assert openclaw_reader_read(mut reader, change2, .None).is_none()
+    let record2 = openclaw_parse_record(r#"{"type":"message","message":{"role":"assistant","usage":{"input":5,"output":2},"timestamp":"2026-01-01T00:00:00Z"}}"#)?
+    let .Some(entry2) = openclaw_reader_read(mut reader, record2, .None) else { assert false; return }
+    assert entry2.model == "mystery"
+    assert entry2.provider == "p"
+}
+
+test "OpenClaw SQLite keeps session model state and skips damaged rows and timestamps" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpenclawTestSqlite, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("openclaw-sqlite-edge")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let db = "${root}/store/agents/main/agent/openclaw-agent.sqlite"
+        std.sys.Fs.make_dir_all("${root}/store/agents/main/agent")?
+        openclaw_test_exec(db, "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (session_id, seq))")
+        let created = openclaw_parse_rfc3339("2026-01-01T12:00:00Z") ?? 0
+        openclaw_test_row(db, "session-a", 0, r#"{"id":"evt-0","type":"model_change","modelId":"gpt-5.2","provider":"openai","message":{"role":1}}"#, created)
+        openclaw_test_row(db, "session-a", 1, r#"{"id":"evt-1","type":"message","message":{"role":"assistant","usage":{"input":10,"output":20},"timestamp":1769753935279}}"#, created)
+        openclaw_test_row(db, "session-a", 2, r#"{"id":"evt-x","type":"message","message":{"role":"assistant","usage":"SECRET_CANARY",}"#, created)
+        openclaw_test_row(db, "session-a", 3, r#"{"id":"evt-2","type":"message","message":{"role":"assistant","usage":{"input":"9999","output":-1},"timestamp":"2026-01-02T00:00:00Z"}}"#, created)
+        openclaw_test_row(db, "session-a", 4, r#"{"id":"evt-3","type":"message","message":{"role":"assistant","usage":{"input":30,"output":40},"timestamp":"2026-01-02T00:01:00Z"}}"#, created)
+        openclaw_test_row(db, "session-b", 0, r#"{"id":"evt-4","type":"message","message":{"role":"assistant","usage":{"input":50,"output":60},"timestamp":"2026-01-02T00:02:00Z"}}"#, created)
+        openclaw_test_row(db, "session-c", 0, r#"{"type":"message","message":{"role":"assistant","usage":{"input":1,"output":1}}}"#, created)
+        openclaw_test_exec(db, "INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES ('session-c', 1, '{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input\":2,\"output\":2}}}', 1e300)")
+        let sessions = load_openclaw("${root}/store")?
+        let by_id: Map<str, u64> = Map.new()
+        for i in 0..sessions.len() { by_id.insert(sessions[i].id.clone(), i) }
+        let a = by_id.get("session-a") ?? 0
+        assert sessions[a].entries.len() == 2
+        assert sessions[a].entries[0].model == "[openclaw] gpt-5.2"
+        assert sessions[a].entries[0].provider == "openai"
+        assert sessions[a].entries[0].tokens.input == 30
+        assert sessions[a].entries[1].tokens.input == 10
+        let b = by_id.get("session-b") ?? 0
+        assert sessions[b].entries[0].model == "[openclaw] unknown"
+        assert sessions[b].entries[0].provider == ""
+        let c = by_id.get("session-c") ?? 0
+        assert sessions[c].entries.len() == 1
+        assert sessions[c].entries[0].tokens.input == 1
+    }
+}
+
+test "OpenClaw SQLite deduplicates identified and id-less events in either order" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpenclawTestSqlite, Diagnostics.Silent } {
+        let dir = std.r#test.TempDir.with_prefix("openclaw-sqlite-dedup")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let db = "${root}/store/agents/main/agent/openclaw-agent.sqlite"
+        std.sys.Fs.make_dir_all("${root}/store/agents/main/agent")?
+        openclaw_test_exec(db, "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (session_id, seq))")
+        let id_less = r#"{"type":"message","message":{"role":"assistant","model":"gpt-5.2","usage":{"input":10,"output":20,"cost":{"total":0.51}},"timestamp":1769753935279}}"#
+        let identified = r#"{"id":"evt-x","type":"message","message":{"role":"assistant","model":"gpt-5.2","usage":{"input":10,"output":20,"cost":{"total":0.51}},"timestamp":1769753935279}}"#
+        openclaw_test_row(db, "session-a", 0, identified, 0)
+        openclaw_test_row(db, "session-a", 1, id_less, 0)
+        openclaw_test_row(db, "session-b", 0, id_less, 0)
+        openclaw_test_row(db, "session-b", 1, identified, 0)
+        openclaw_test_row(db, "session-c", 0, r#"{"id":"evt-1","type":"message","message":{"role":"assistant","usage":{"input":10,"output":20},"timestamp":1769753935279}}"#, 0)
+        openclaw_test_row(db, "session-c", 1, r#"{"id":"evt-2","type":"message","message":{"role":"assistant","usage":{"input":10,"output":20},"timestamp":1769753935279}}"#, 0)
+        let sessions = load_openclaw("${root}/store")?
+        let counts: Map<str, u64> = Map.new()
+        for s in sessions { counts.insert(s.id.clone(), s.entries.len()) }
+        assert (counts.get("session-a") ?? 0) == 1
+        assert (counts.get("session-b") ?? 0) == 1
+        assert (counts.get("session-c") ?? 0) == 2
+    }
+}
+
+test "OpenClaw selects escaped usage keys while loading files" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, SQLite, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/agents/main/sessions")?
+        std.sys.write_text("/store/agents/main/sessions/s.jsonl", r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","us\u0061ge":{"input":10,"output":2},"timestamp":"2026-01-01T00:00:00Z"}}"#)?
+        let sessions = load_openclaw("/store")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 1
+        assert sessions[0].entries[0].tokens.input == 10
+    }
+}
+
+test "OpenClaw reports malformed invalid-time and skipped JSONL records" {
+    provide { Diagnostics.Collect, std.sys.MemFs, std.tasks.Tasks.Deterministic, SQLite } {
+        std.sys.Fs.make_dir_all("/store/agents/main/sessions")?
+        let path = "/store/agents/main/sessions/s.jsonl"
+        let lines: Vec<str> = [
+            r#"{"type":"message","id":"ok","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":2},"timestamp":"2026-01-01T00:00:00Z"}}"#
+            r#"{"type":"message","customType":{"secret":"SECRET_CANARY"},"message":{"role":"assistant","usage":{"input":1}}}"#
+            r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":2}}}"#
+            r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":18446744073709551615,"output":1},"timestamp":"2026-08-17T01:00:00Z"}}"#
+            r#"{"type":"message","message":{"role":"assistant","usage":"SECRET_CANARY"}}"#
+            r#"{"type":"message","message":{"role":"toolResult","content":"\u001b[31mred"}}"#
+            r#"{"type":"model_change","modelId":"gpt-5.2","provider":"openai","message":{"role":1,"secret":"SECRET_CANARY"}}"#
+            r#"{"type":"message","message":{"role":"assistant","usage":{"input":30,"output":4},"timestamp":"2026-01-02T00:00:00Z"}}"#
+            r#"{"type":"message","message":{"role":"assistant","usage":{"input":50,"output":5},"timestamp":"2026-01-02T00:01:00Z"}}"#
+        ]
+        let text = std.text.join(lines, "\n")
+        text.push("\n")
+        text.push(r#"{"type":"message","message":{"role":"assistant","usage":{"input":99,"outp"#)
+        std.sys.write_text(path, text)?
+        let sessions = load_openclaw("/store")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 3
+        assert sessions[0].entries[0].model == "[openclaw] gpt-5"
+        assert sessions[0].entries[1].model == "[openclaw] gpt-5.2"
+        assert sessions[0].entries[1].provider == "openai"
+        assert sessions[0].entries[1].tokens.input == 30
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 2
+        assert warnings[0] == "WARN  openclaw: skipped 1 record in 1 input (invalid timestamp)"
+        assert warnings[1] == "WARN  openclaw: skipped 4 records in 1 input (invalid data)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("openclaw: undecoded usage: $path:7: message object did not decode")
+        assert debug.contains("openclaw: invalid timestamp: $path:3: OpenClaw usage record has no timestamp")
+        assert debug.contains("openclaw: invalid data: $path:2: JSON data error at column ")
+        assert debug.contains("openclaw: invalid data: $path:4: OpenClaw token counts exceed the u64 range")
+        assert debug.contains("openclaw: invalid data: $path:5: message object did not decode")
+        assert debug.contains("openclaw: invalid data: $path:10: last line is truncated at column ")
+        assert !debug.contains("$path:6:")
+        assert !debug.contains("SECRET_CANARY")
+    }
+}
+
+test "OpenClaw notes truncated tails that grow without counting a skip" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("openclaw-incomplete")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/session.jsonl"
+        let truncated = r#"{"type":"message","message":{"role":"assistant","usage":{"input":99,"outp"#
+        std.sys.write_text(path, truncated)?
+        let opened = openclaw_file_stamp(path)
+        std.sys.write_text(path, "${truncated}el")?
+        let state = OpenclawSessionRead { reader: OpenclawReader { session_id: "s", keep_ids: false } }
+        openclaw_process_session_line(mut state, truncated, false, 1, path, opened)
+        assert state.skips.is_empty()
+        assert state.entries.is_empty()
+        assert state.notes.len() == 1
+        assert state.notes[0] == "openclaw: $path:1: last line is incomplete, read as still being written"
+        let opened_quiet = openclaw_file_stamp(path)
+        let quiet = OpenclawSessionRead { reader: OpenclawReader { session_id: "s", keep_ids: false } }
+        openclaw_process_session_line(mut quiet, truncated, false, 1, path, opened_quiet)
+        assert quiet.notes.is_empty()
+        assert quiet.skips.len() == 1
+        assert quiet.skips[0].kind == .InvalidData
+        assert quiet.skips[0].detail.starts_with("last line is truncated at column ")
+        let terminated = OpenclawSessionRead { reader: OpenclawReader { session_id: "s", keep_ids: false } }
+        openclaw_process_session_line(mut terminated, truncated, true, 1, path, opened_quiet)
+        assert terminated.notes.is_empty()
+        assert terminated.skips.len() == 1
+        assert terminated.skips[0].detail.starts_with("JSON EOF error at column ")
+    }
+}
+
+test "OpenClaw reports malformed undecodable and undatable SQLite rows" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpenclawTestSqlite, Diagnostics.Collect } {
+        let dir = std.r#test.TempDir.with_prefix("openclaw-sqlite-diagnostics")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let db = "${root}/store/agents/main/agent/openclaw-agent.sqlite"
+        std.sys.Fs.make_dir_all("${root}/store/agents/main/agent")?
+        openclaw_test_exec(db, "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER NOT NULL, event_json TEXT, created_at, PRIMARY KEY (session_id, seq))")
+        openclaw_test_row(db, "s", 0, r#"{"id":"e1","type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":1,"output":2},"timestamp":"2026-01-01T00:00:00Z"}}"#, 0)
+        openclaw_test_row(db, "s", 1, r#"{"usage":"SECRET_CANARY",}"#, 0)
+        openclaw_test_row(db, "s", 2, "not json", 0)
+        openclaw_test_row(db, "s", 3, r#"{"type":"message","message":{"role":"assistant","usage":"SECRET_CANARY"}}"#, 0)
+        openclaw_test_exec(db, r#"INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES ('s', 4, '{"type":"message","message":{"role":"assistant","usage":{"input":10,"output":2}}}', 1e300)"#)
+        openclaw_test_row(db, "s", 5, r#"{"type":"message","type":"redaction","message":{"role":"assistant","usage":{"input":6},"timestamp":0}}"#, 0)
+        openclaw_test_exec(db, r#"INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES (NULL, 6, '{"type":"message","message":{"role":"assistant","usage":{"input":1},"timestamp":0}}', 0)"#)
+        openclaw_test_exec(db, r#"INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES ('s', 7, NULL, 0)"#)
+        openclaw_test_row(db, "s", 8, r#"{"id":"e2","type":"message","message":{"role":"assistant","usage":{"input":3,"output":4}}}"#, 1767312000000)
+        let sessions = load_openclaw("${root}/store")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+        assert sessions[0].entries[0].model == "[openclaw] gpt-5"
+        assert sessions[0].entries[1].model == "[openclaw] unknown"
+        assert sessions[0].entries[1].when_ms == 1767312000000
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 2
+        assert warnings[0] == "WARN  openclaw: skipped 1 record in 1 input (invalid timestamp)"
+        assert warnings[1] == "WARN  openclaw: skipped 4 records in 1 input (invalid data)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("openclaw: undecoded usage: $db:7: JSON data error at column ")
+        assert debug.contains("openclaw: invalid timestamp: $db:6: OpenClaw usage record has no timestamp")
+        assert debug.contains("openclaw: invalid data: $db:1: OpenClaw transcript row has no session id")
+        assert debug.contains("openclaw: invalid data: $db:3: JSON syntax error at column ")
+        assert debug.contains("openclaw: invalid data: $db:5: message object did not decode")
+        assert debug.contains("openclaw: invalid data: $db:8: OpenClaw transcript row has no event data")
+        assert !debug.contains("SECRET_CANARY")
+    }
+}
+
+test "OpenClaw reports missing tables corrupt and empty SQLite databases" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpenclawTestSqlite, Diagnostics.Collect } {
+        let dir = std.r#test.TempDir.with_prefix("openclaw-sqlite-databases")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let state = "${root}/store"
+        std.sys.Fs.make_dir_all("${state}/agents/main/agent")?
+        std.sys.Fs.make_dir_all("${state}/agents/other/agent")?
+        std.sys.Fs.make_dir_all("${state}/agents/blank/agent")?
+        std.sys.Fs.make_dir_all("${state}/agents/corrupt/agent")?
+        openclaw_test_exec("${state}/agents/main/agent/openclaw-agent.sqlite", "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (session_id, seq))")
+        openclaw_test_exec("${state}/agents/other/agent/openclaw-agent.sqlite", "CREATE TABLE other (id TEXT)")
+        std.sys.write_text("${state}/agents/blank/agent/openclaw-agent.sqlite", "")?
+        std.sys.write_text("${state}/agents/corrupt/agent/openclaw-agent.sqlite", "this is not a SQLite database, only a file with its name\n")?
+        let sessions = load_openclaw(state)?
+        assert sessions.is_empty()
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 2
+        assert warnings[0] == "WARN  openclaw: skipped 1 input (unexpected shape)"
+        assert warnings[1] == "WARN  openclaw: skipped 1 input (invalid data)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("openclaw: ${state}/agents/blank/agent/openclaw-agent.sqlite: empty, read as not yet written")
+        assert debug.contains("openclaw: unexpected shape: ${state}/agents/other/agent/openclaw-agent.sqlite: OpenClaw database has no transcript_events table")
+        assert debug.contains("openclaw: invalid data: ${state}/agents/corrupt/agent/openclaw-agent.sqlite: database is corrupt or invalid")
+        assert !debug.contains("agents/main/agent/openclaw-agent.sqlite")
+    }
+}
+
+test "OpenClaw reports unreadable directories" {
+    provide { Diagnostics.Collect, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/store")?
+        std.sys.write_text("/store/file", "not a directory")?
+        assert openclaw_list("/store/file").is_empty()
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  openclaw: skipped 1 input (unreadable)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("openclaw: unreadable: /store/file: cannot read directory")
+    }
+}
+
+test "OpenClaw reports unreadable symlinks and notes removed files" {
+    provide { Diagnostics.Collect, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite } {
+        let dir = std.r#test.TempDir.with_prefix("openclaw-unreadable")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let sessions_dir = "${root}/store/agents/main/sessions"
+        std.sys.Fs.make_dir_all(sessions_dir)?
+        std.sys.write_text("${sessions_dir}/healthy.jsonl", r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":4,"output":2},"timestamp":"2026-01-01T00:00:00Z"}}"#)?
+        std.sys.write_text("${root}/missing-target", "temporary")?
+        std.sys.Fs.symlink("${root}/missing-target", "${sessions_dir}/broken.jsonl")?
+        std.sys.Fs.remove("${root}/missing-target")?
+        let sessions = load_openclaw("${root}/store")?
+        assert sessions.len() == 1
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  openclaw: skipped 1 input (unreadable)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("openclaw: unreadable: ${sessions_dir}/broken.jsonl: cannot read file type")
+        assert openclaw_read_session("/nonexistent/session.jsonl").is_empty()
+        let after = Diagnostics.lines(true, false)
+        assert after.len() == 1
+        let noted = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert noted.contains("openclaw: /nonexistent/session.jsonl: removed after discovery, read as absent")
+    }
+}
+
+test "OpenClaw timestamp bounds match Jiff and duplicate fields are rejected" {
+    assert openclaw_timestamp_from_millis(253402300799999) == .Some(253402300799999)
+    assert openclaw_timestamp_from_millis(253402300800000).is_none()
+    assert openclaw_timestamp_from_millis(-1).is_none()
+    assert openclaw_millis_from_f64(-0.5) == .Some(0)
+    assert openclaw_parse_rfc3339("0000-01-01T00:00:00Z").is_some()
+    let .Some(entry) = openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":2},"timestamp":253402300799999}}"#) else { assert false; return }
+    assert entry.when_ms == 253402300799999
+    assert openclaw_test_read(r#"{"type":"message","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":2},"timestamp":253402300800000}}"#).is_none()
+    let rejected = try { openclaw_parse_record(r#"{"type":"message","type":"redaction","message":{"role":"assistant","usage":{"input":1},"timestamp":0}}"#)?; false } catch { std.json.Bad { .. } => true }
+    assert rejected
+}

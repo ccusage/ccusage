@@ -1,0 +1,122 @@
+{
+  "env": {
+    "QWEN_DATA_DIR": "[ROOT]/qwen/primary,[ROOT]/qwen/secondary,[ROOT]/qwen/primary,[ROOT]/qwen/missing-root"
+  },
+  "dirs": [],
+  "files": {
+    "qwen/primary/chats/outside-projects.jsonl": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-ignored\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}"
+    },
+    "qwen/primary/projects/alpha/archive/wrong-directory.jsonl": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-ignored\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}"
+    },
+    "qwen/primary/projects/alpha/chats/archive/nested/too-deep.jsonl": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-ignored\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}"
+    },
+    "qwen/primary/projects/alpha/chats/archive/session-e.jsonl": {
+      "mtime": 1767258000,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-e\",\"timestamp\":\"2026-01-01T10:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":420,\"candidatesTokenCount\":70,\"cachedContentTokenCount\":100}}"
+    },
+    "qwen/primary/projects/alpha/chats/empty.jsonl": {
+      "mtime": 1766872800,
+      "text": ""
+    },
+    "qwen/primary/projects/alpha/chats/fallback-c.jsonl": {
+      "mtime": 1767196800,
+      "text": "{\"type\":\"assistant\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":150,\"candidatesTokenCount\":25}}"
+    },
+    "qwen/primary/projects/alpha/chats/nested/too-deep.jsonl": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-ignored\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}"
+    },
+    "qwen/primary/projects/alpha/chats/session-a.jsonl": {
+      "mtime": 1767355200,
+      "lines": [
+        "{\"type\":\"user\",\"sessionId\":\"sess-a\",\"timestamp\":\"2025-12-30T08:59:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2025-12-30T09:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":1000,\"candidatesTokenCount\":200,\"thoughtsTokenCount\":50,\"cachedContentTokenCount\":400,\"totalTokenCount\":1250}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2025-12-30T09:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":1000,\"candidatesTokenCount\":200,\"thoughtsTokenCount\":50,\"cachedContentTokenCount\":400,\"totalTokenCount\":1250}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2025-12-30T09:00:00Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":1000,\"candidatesTokenCount\":200,\"thoughtsTokenCount\":50,\"cachedContentTokenCount\":400,\"totalTokenCount\":1250}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2025-12-30T09:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":1000,\"candidatesTokenCount\":201,\"thoughtsTokenCount\":50,\"cachedContentTokenCount\":400,\"totalTokenCount\":1251}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2025-12-31T15:30:00.000Z\",\"model\":\"claude-sonnet-4-20250514\",\"usageMetadata\":{\"promptTokenCount\":500,\"candidatesTokenCount\":120,\"cachedContentTokenCount\":80}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2025-12-31T23:59:59.999Z\",\"model\":\"qwen-mystery-1\",\"usageMetadata\":{\"totalTokenCount\":654}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T00:30:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":40,\"totalTokenCount\":200}}",
+        "{\"type\":\"assistant\",\"sessionId\":\" sess-a \",\"timestamp\":\"2026-01-01T00:30:00.000Z\",\"model\":\" qwen3-coder-plus \",\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":40,\"totalTokenCount\":200}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T08:59:59+09:00\",\"model\":\"qwen-2.5-72b-instruct\",\"usageMetadata\":{\"promptTokenCount\":300,\"candidatesTokenCount\":60}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T10:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":12.9,\"candidatesTokenCount\":\"77\",\"cachedContentTokenCount\":-5,\"thoughtsTokenCount\":7}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T10:30:00.000Z\",\"model\":\"qwen-zero-9\",\"usageMetadata\":{\"promptTokenCount\":0,\"candidatesTokenCount\":0,\"totalTokenCount\":0}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T10:31:00.000Z\",\"model\":\"qwen-null-usage\",\"usageMetadata\":null}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T10:32:00.000Z\",\"model\":\"qwen-string-usage\",\"usageMetadata\":\"9999\"}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T10:33:00.000Z\",\"model\":\"qwen-nested-usage\",\"message\":{\"usageMetadata\":{\"promptTokenCount\":6666,\"candidatesTokenCount\":6666}}}",
+        "{\"type\":\" assistant \",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T11:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":11,\"candidatesTokenCount\":3}}",
+        "{\"type\":\"Assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T11:01:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":7777,\"candidatesTokenCount\":7777}}",
+        "{\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T11:02:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":8888,\"candidatesTokenCount\":8888}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2026-01-01T11:03:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candi",
+        "",
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-01-02T08:00:00.000Z\",\"usageMetadata\":{\"promptTokenCount\":70,\"candidatesTokenCount\":30}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"yesterday\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":60,\"candidatesTokenCount\":15}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":61,\"candidatesTokenCount\":16}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":1767225600000,\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":61,\"candidatesTokenCount\":16}}"
+      ]
+    },
+    "qwen/primary/projects/alpha/chats/wrong-extension.json": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-ignored\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}"
+    },
+    "qwen/primary/projects/alpha/chats/wrong-extension.jsonl.bak": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-ignored\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}"
+    },
+    "qwen/primary/projects/alpha/logs/wrong-directory.jsonl": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-ignored\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}"
+    },
+    "qwen/primary/projects/alpha/loose.jsonl": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-ignored\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}"
+    },
+    "qwen/primary/projects/beta/chats/archive/fallback-c.jsonl": {
+      "mtime": 1767196800,
+      "text": "{\"type\":\"assistant\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":150,\"candidatesTokenCount\":25}}"
+    },
+    "qwen/primary/projects/beta/chats/fallback-c.jsonl": {
+      "mtime": 1767196800,
+      "text": "{\"type\":\"assistant\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":150,\"candidatesTokenCount\":25}}"
+    },
+    "qwen/primary/projects/beta/chats/session-b.jsonl": {
+      "mtime": 1767396600,
+      "lines": [
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-b\",\"timestamp\":\"2025-12-27T22:00:00.000Z\",\"model\":\"claude-sonnet-4-20250514\",\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":50}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-b\",\"timestamp\":\"2025-12-30T20:00:00.000Z\",\"model\":\"qwen-mystery-1\",\"usageMetadata\":{\"promptTokenCount\":33,\"candidatesTokenCount\":11,\"cachedContentTokenCount\":500}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-b\",\"timestamp\":\"2025-12-31T14:59:59.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":2000,\"candidatesTokenCount\":300,\"thoughtsTokenCount\":100,\"cachedContentTokenCount\":1500,\"totalTokenCount\":2400}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-b\",\"timestamp\":\"2025-12-31T15:00:00.000Z\",\"model\":\"qwen-3-30b\",\"usageMetadata\":{\"promptTokenCount\":310,\"candidatesTokenCount\":65}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2025-12-31T15:30:00.000Z\",\"model\":\"claude-sonnet-4-20250514\",\"usageMetadata\":{\"promptTokenCount\":500,\"candidatesTokenCount\":120,\"cachedContentTokenCount\":80}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-b\",\"timestamp\":\"2025-12-31T15:30:00.000Z\",\"model\":\"claude-sonnet-4-20250514\",\"usageMetadata\":{\"promptTokenCount\":500,\"candidatesTokenCount\":120,\"cachedContentTokenCount\":80}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-b\",\"timestamp\":\"2026-01-01T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":300000,\"candidatesTokenCount\":2000,\"cachedContentTokenCount\":100000}}",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-b\",\"timestamp\":\"2026-01-02T23:30:00.000Z\",\"model\":\"claude-sonnet-4-20250514\",\"usageMetadata\":{\"promptTokenCount\":500,\"candidatesTokenCount\":80,\"cachedContentTokenCount\":2000}}"
+      ]
+    },
+    "qwen/primary/projects/beta/chats/truncated.jsonl": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-truncated\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candi"
+    },
+    "qwen/primary/projects/loose.jsonl": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-ignored\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}"
+    },
+    "qwen/primary/tmp/alpha/chats/wrong-root.jsonl": {
+      "mtime": 1766872800,
+      "text": "{\"type\":\"assistant\",\"sessionId\":\"sess-ignored\",\"timestamp\":\"2025-12-31T12:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":9999,\"candidatesTokenCount\":9999}}"
+    },
+    "qwen/secondary/projects/alpha/chats/session-a.jsonl": {
+      "mtime": 1767258000,
+      "lines": [
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-a\",\"timestamp\":\"2025-12-30T09:00:00.000Z\",\"model\":\"qwen3-coder-plus\",\"usageMetadata\":{\"promptTokenCount\":1000,\"candidatesTokenCount\":200,\"thoughtsTokenCount\":50,\"cachedContentTokenCount\":400,\"totalTokenCount\":1250}}\r",
+        "{\"type\":\"assistant\",\"sessionId\":\"sess-d\",\"timestamp\":\"2026-01-01T09:00:00.000Z\",\"model\":\"claude-sonnet-4-20250514\",\"usageMetadata\":{\"promptTokenCount\":250,\"candidatesTokenCount\":50}}\r",
+        ""
+      ]
+    }
+  }
+}

@@ -1,0 +1,1129 @@
+namespace ccusage
+
+priv const OPENCLAW_CHUNK_SIZE: u64 = 524288
+
+@derive(Copy)
+priv struct OpenclawUsageState {
+    input: u64 = 0
+    output: u64 = 0
+    read: u64 = 0
+    write: u64 = 0
+    total: u64 = 0
+    recorded: Option<f64> = .None
+}
+
+priv struct OpenclawMessage {
+    ok: bool = false
+    rejected: bool = false
+    usage_envelope: bool = false
+    role: str = ""
+    model_id: str = ""
+    model: str = ""
+    provider: str = ""
+    timestamp: Option<i64> = .None
+    has_usage: bool = false
+    usage: OpenclawUsageState = OpenclawUsageState {}
+}
+
+priv struct OpenclawRecord {
+    kind: str = ""
+    id: str = ""
+    custom_type: str = ""
+    model_id: str = ""
+    model: str = ""
+    provider: str = ""
+    has_data: bool = false
+    data_model_id: str = ""
+    data_model: str = ""
+    data_provider: str = ""
+    timestamp: Option<i64> = .None
+    message: OpenclawMessage = OpenclawMessage {}
+}
+
+priv struct OpenclawReader {
+    session_id: str = ""
+    keep_ids: bool = false
+    model: str = ""
+    provider: str = ""
+}
+
+priv struct OpenclawEntry {
+    session_id: str
+    when_ms: i64
+    model: str
+    provider: str
+    tokens: Tokens
+    recorded: Option<f64>
+    id: str
+}
+
+priv struct OpenclawWalk {
+    seen: Set<str> = Set.new()
+    files: Vec<str> = []
+    links: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+priv struct OpenclawStamp {
+    len: u64 = 0
+    modified_ns: i64 = 0
+}
+
+@derive(Copy)
+priv struct OpenclawJsonProblem {
+    data: bool = false
+    eof: bool = false
+    at: u64 = 0
+}
+
+priv struct OpenclawDecoded {
+    ok: bool = false
+    record: OpenclawRecord = OpenclawRecord {}
+    problem: Option<OpenclawJsonProblem> = .None
+}
+
+priv struct OpenclawSessionRead {
+    reader: OpenclawReader
+    entries: Vec<OpenclawEntry> = []
+    skips: Vec<Skip> = []
+    notes: Vec<str> = []
+}
+
+@derive(Hash, Eq)
+priv struct OpenclawMigration {
+    session_id: str
+    when_ms: i64
+    model: str
+    input: u64
+    output: u64
+    read: u64
+    write: u64
+    additional: u64
+}
+
+@derive(Hash, Eq)
+priv struct OpenclawContent {
+    migration: OpenclawMigration
+    cost: u64
+}
+
+priv fn openclaw_non_empty(mut p: Scan) -> str fails { std.json.Bad } {
+    if p.peek_kind()? != .Str { p.skip_value()?; return "" }
+    let value = p.read_str()?
+    let trimmed = value.trim()
+    if trimmed.is_empty() { "" } else { trimmed.clone() }
+}
+
+priv fn openclaw_direct_string(mut p: Scan) -> str fails { std.json.Bad } {
+    let kind = p.peek_kind()?
+    if kind == .Null { p.skip_value()?; return "" }
+    if kind == .Str { return p.read_str()? }
+    fail std.json.Bad { at: p.at, expected: "string or null", found: .Other }
+}
+
+priv fn openclaw_lenient_u64(mut p: Scan) -> u64 fails { std.json.Bad } {
+    if p.peek_kind()? != .Number { p.skip_value()?; return 0 }
+    let raw = p.read_raw()?
+    if raw.len() == 0 { return 0 }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b < 48 || b > 57 { return 0 }
+        let d = (b - 48).to_u64()
+        if n > (std.u64.MAX - d) / 10 { return 0 }
+        n = n * 10 + d
+        i += 1
+    }
+    n
+}
+
+priv fn openclaw_lenient_f64(mut p: Scan) -> Option<f64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Number { p.skip_value()?; return .None }
+    let raw = p.read_raw()?
+    let .Ok(value) = try std.num.parse_f64_bytes(raw) else { return .None }
+    if !std.f64.is_finite(value) { return .None }
+    .Some(value)
+}
+
+priv fn openclaw_read_cost(mut p: Scan) -> Option<f64> fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { p.skip_value()?; return .None }
+    p.enter_object()?
+    let total: Option<f64> = .None
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "total") { total = openclaw_lenient_f64(mut p)? }
+        else { p.skip_value()? }
+    }
+    total
+}
+
+priv fn openclaw_parse_usage(mut p: Scan) -> OpenclawUsageState fails { std.json.Bad } {
+    let input: u64 = 0
+    let output: u64 = 0
+    let read: u64 = 0
+    let write: u64 = 0
+    let total: u64 = 0
+    let recorded: Option<f64> = .None
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "input") { input = openclaw_lenient_u64(mut p)? }
+        else if key_is(key, "output") { output = openclaw_lenient_u64(mut p)? }
+        else if key_is(key, "cacheRead") { read = openclaw_lenient_u64(mut p)? }
+        else if key_is(key, "cacheWrite") { write = openclaw_lenient_u64(mut p)? }
+        else if key_is(key, "totalTokens") { total = openclaw_lenient_u64(mut p)? }
+        else if key_is(key, "cost") { recorded = openclaw_read_cost(mut p)? }
+        else { p.skip_value()? }
+    }
+    OpenclawUsageState { input, output, read, write, total, recorded }
+}
+
+priv fn openclaw_parse_message(mut p: Scan) -> OpenclawMessage fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { p.skip_value()?; return OpenclawMessage {} }
+    p.enter_object()?
+    let role = ""
+    let role_is_assistant = false
+    let role_invalid = false
+    let usage_invalid = false
+    let has_usage = false
+    let has_usage_key = false
+    let usage = OpenclawUsageState {}
+    let model_id = ""
+    let model = ""
+    let provider = ""
+    let timestamp: Option<i64> = .None
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "role") {
+            if p.peek_kind()? == .Null {
+                p.skip_value()?
+                role = ""
+                role_is_assistant = false
+                role_invalid = false
+            } else if p.peek_kind()? == .Str {
+                role = p.read_str()?
+                role_is_assistant = role == "assistant"
+                role_invalid = false
+            } else {
+                p.skip_value()?
+                role = ""
+                role_is_assistant = false
+                role_invalid = true
+            }
+        } else if key_is(key, "usage") {
+            has_usage_key = true
+            if p.peek_kind()? == .Null {
+                p.skip_value()?
+                usage = OpenclawUsageState {}
+                has_usage = false
+                usage_invalid = false
+            } else if p.peek_kind()? == .Object {
+                usage = openclaw_parse_usage(mut p)?
+                has_usage = true
+                usage_invalid = false
+            } else {
+                p.skip_value()?
+                usage = OpenclawUsageState {}
+                has_usage = false
+                usage_invalid = true
+            }
+        } else if key_is(key, "timestamp") {
+            timestamp = openclaw_read_timestamp(mut p)?
+        } else if key_is(key, "modelId") {
+            model_id = openclaw_non_empty(mut p)?
+        } else if key_is(key, "model") {
+            model = openclaw_non_empty(mut p)?
+        } else if key_is(key, "provider") {
+            provider = openclaw_non_empty(mut p)?
+        } else { p.skip_value()? }
+    }
+    let rejected = role_invalid || usage_invalid
+    OpenclawMessage {
+        ok: !rejected
+        rejected
+        usage_envelope: role_is_assistant && has_usage_key
+        role
+        model_id
+        model
+        provider
+        timestamp
+        has_usage
+        usage
+    }
+}
+
+priv fn openclaw_parse_data(mut p: Scan) -> (bool, str, str, str) fails { std.json.Bad } {
+    if p.peek_kind()? != .Object { p.skip_value()?; return (false, "", "", "") }
+    p.enter_object()?
+    let model_id = ""
+    let model = ""
+    let provider = ""
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "modelId") { model_id = openclaw_non_empty(mut p)? }
+        else if key_is(key, "model") { model = openclaw_non_empty(mut p)? }
+        else if key_is(key, "provider") { provider = openclaw_non_empty(mut p)? }
+        else { p.skip_value()? }
+    }
+    (true, model_id, model, provider)
+}
+
+priv fn openclaw_digits(bytes: [u8]) -> Option<i64> {
+    if bytes.len() == 0 { return .None }
+    let value: i64 = 0
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b < 48 || b > 57 { return .None }
+        value = value * 10 + (b - 48).to_i64()
+        i += 1
+    }
+    .Some(value)
+}
+
+priv fn openclaw_timezone_offset(bytes: [u8]) -> Option<i64> {
+    let n = bytes.len()
+    if n == 1 {
+        if bytes[0] == 90 { return .Some(0) }
+        return .None
+    }
+    if n != 6 { return .None }
+    if bytes[0] != 43 && bytes[0] != 45 { return .None }
+    if bytes[3] != 58 { return .None }
+    let .Some(hours) = openclaw_digits(bytes[1..3]) else { return .None }
+    let .Some(minutes) = openclaw_digits(bytes[4..6]) else { return .None }
+    if hours > 23 || minutes > 59 { return .None }
+    let offset = hours * 60 + minutes
+    if bytes[0] == 43 { .Some(offset) } else { .Some(-offset) }
+}
+
+priv fn openclaw_parse_rfc3339(s: str) -> Option<i64> {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let timezone_start: u64 = 0
+    let millis: i64 = 0
+    if n == 20 || n == 25 {
+        let last = bytes[19]
+        if last != 90 && last != 43 && last != 45 { return .None }
+        timezone_start = 19
+    } else if n == 24 || n == 29 {
+        if bytes[19] != 46 { return .None }
+        let .Some(value) = openclaw_digits(bytes[20..23]) else { return .None }
+        millis = value
+        timezone_start = 23
+    } else { return .None }
+    if bytes[4] != 45 || bytes[7] != 45 || bytes[10] != 84 || bytes[13] != 58 || bytes[16] != 58 {
+        return .None
+    }
+    let .Some(year) = openclaw_digits(bytes[0..4]) else { return .None }
+    let .Some(month) = openclaw_digits(bytes[5..7]) else { return .None }
+    let .Some(day) = openclaw_digits(bytes[8..10]) else { return .None }
+    let .Some(hour) = openclaw_digits(bytes[11..13]) else { return .None }
+    let .Some(minute) = openclaw_digits(bytes[14..16]) else { return .None }
+    let .Some(second) = openclaw_digits(bytes[17..19]) else { return .None }
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let .Some(offset) = openclaw_timezone_offset(bytes[timezone_start..]) else { return .None }
+    if year < 0 { return .None }
+    let .Ok(date) = try std.time.parse_date(s[0..10]) else { return .None }
+    let days = std.time.days_from_civil(date)
+    let timestamp = days * 86400000 + hour * 3600000 + minute * 60000 + second * 1000 + millis
+    .Some(timestamp - offset * 60000)
+}
+
+priv fn openclaw_timestamp_from_millis(raw: i64) -> Option<i64> {
+    if raw < 0 { return .None }
+    if raw > 253402300799999 { return .None }
+    .Some(raw)
+}
+
+priv fn openclaw_millis_from_f64(raw: f64) -> Option<i64> {
+    if !std.f64.is_finite(raw) { return .None }
+    if std.f64.abs(raw) >= std.i64.MAX.to_f64() { return .None }
+    .Some(std.f64.trunc(raw).to_i64())
+}
+
+priv fn openclaw_read_timestamp(mut p: Scan) -> Option<i64> fails { std.json.Bad } {
+    let kind = p.peek_kind()?
+    if kind == .Number {
+        let raw = p.read_raw()?
+        let floating = false
+        let i: u64 = 0
+        while i < raw.len() {
+            let b = raw[i]
+            if b == 46 || b == 101 || b == 69 { floating = true }
+            i += 1
+        }
+        if floating {
+            let .Ok(value) = try std.num.parse_f64_bytes(raw) else { return .None }
+            let .Some(ms) = openclaw_millis_from_f64(value) else { return .None }
+            return openclaw_timestamp_from_millis(ms)
+        }
+        let text = std.bytes.to_str(raw) ?? ""
+        let parsed: Option<i64> = try std.num.parse_i64(text)
+        let .Some(value) = parsed else { return .None }
+        return openclaw_timestamp_from_millis(value)
+    }
+    if kind == .Str {
+        let text = p.read_str()?
+        return openclaw_parse_rfc3339(text)
+    }
+    p.skip_value()?
+    .None
+}
+
+priv fn openclaw_parse_record(line: [u8]) -> OpenclawRecord fails { std.json.Bad } {
+    let p = Scan.new(line)
+    let record = OpenclawRecord {}
+    p.enter_object()?
+    let seen: u64 = 0
+    while p.next_field_key()? is .Some(key) {
+        if key_is(key, "type") {
+            if seen & 1 != 0 { fail std.json.Bad { at: p.at, expected: "unique field", found: .Other } }
+            seen = seen | 1
+            record.kind = openclaw_direct_string(mut p)?
+        } else if key_is(key, "id") {
+            if seen & 2 != 0 { fail std.json.Bad { at: p.at, expected: "unique field", found: .Other } }
+            seen = seen | 2
+            record.id = openclaw_non_empty(mut p)?
+        } else if key_is(key, "customType") {
+            if seen & 4 != 0 { fail std.json.Bad { at: p.at, expected: "unique field", found: .Other } }
+            seen = seen | 4
+            record.custom_type = openclaw_direct_string(mut p)?
+        } else if key_is(key, "data") {
+            if seen & 8 != 0 { fail std.json.Bad { at: p.at, expected: "unique field", found: .Other } }
+            seen = seen | 8
+            let (has_data, model_id, model, provider) = openclaw_parse_data(mut p)?
+            record.has_data = has_data
+            record.data_model_id = model_id
+            record.data_model = model
+            record.data_provider = provider
+        } else if key_is(key, "modelId") {
+            if seen & 16 != 0 { fail std.json.Bad { at: p.at, expected: "unique field", found: .Other } }
+            seen = seen | 16
+            record.model_id = openclaw_non_empty(mut p)?
+        } else if key_is(key, "model") {
+            if seen & 32 != 0 { fail std.json.Bad { at: p.at, expected: "unique field", found: .Other } }
+            seen = seen | 32
+            record.model = openclaw_non_empty(mut p)?
+        } else if key_is(key, "provider") {
+            if seen & 64 != 0 { fail std.json.Bad { at: p.at, expected: "unique field", found: .Other } }
+            seen = seen | 64
+            record.provider = openclaw_non_empty(mut p)?
+        } else if key_is(key, "message") {
+            if seen & 128 != 0 { fail std.json.Bad { at: p.at, expected: "unique field", found: .Other } }
+            seen = seen | 128
+            record.message = openclaw_parse_message(mut p)?
+        } else if key_is(key, "timestamp") {
+            if seen & 256 != 0 { fail std.json.Bad { at: p.at, expected: "unique field", found: .Other } }
+            seen = seen | 256
+            record.timestamp = openclaw_read_timestamp(mut p)?
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() {
+        fail std.json.Bad { at: 0, expected: "end of record", found: .Other }
+    }
+    record
+}
+
+priv fn openclaw_is_model_change(record: OpenclawRecord) -> bool {
+    if record.kind == "model_change" { return true }
+    record.kind == "custom" && record.custom_type == "model-snapshot"
+}
+
+priv fn openclaw_reader_read_with(mut reader: OpenclawReader, record: OpenclawRecord, fallback: Option<i64>, path: str, line_no: u64) -> (Option<OpenclawEntry>, Option<Skip>) {
+    let pending: Option<Skip> = .None
+    if record.message.rejected {
+        let kind: SkipKind = if record.kind == "message" && record.message.usage_envelope { .InvalidData } else { .UndecodedUsage }
+        pending = .Some(Skip {
+            agent: .Openclaw, path: path.clone(), kind, detail: "message object did not decode", line: line_no
+        })
+    }
+    if openclaw_is_model_change(record) {
+        let model = if record.has_data {
+            if !record.data_model_id.is_empty() { record.data_model_id.clone() } else { record.data_model.clone() }
+        } else if !record.model_id.is_empty() { record.model_id.clone() } else { record.model.clone() }
+        let provider = if record.has_data { record.data_provider.clone() } else { record.provider.clone() }
+        if !model.is_empty() { reader.model = model }
+        if !provider.is_empty() { reader.provider = provider }
+        return (.None, pending)
+    }
+    if record.kind != "message" { return (.None, pending) }
+    let message = record.message
+    if !message.ok || message.role != "assistant" || !message.has_usage { return (.None, pending) }
+    let input = message.usage.input
+    let output = message.usage.output
+    let read = message.usage.read
+    let write = message.usage.write
+    let sum: u64 = input
+    if sum > std.u64.MAX - output {
+        return (.None, .Some(Skip {
+            agent: .Openclaw, path: path.clone(), kind: .InvalidData,
+            detail: "OpenClaw token counts exceed the u64 range", line: line_no
+        }))
+    }
+    sum += output
+    if sum > std.u64.MAX - write {
+        return (.None, .Some(Skip {
+            agent: .Openclaw, path: path.clone(), kind: .InvalidData,
+            detail: "OpenClaw token counts exceed the u64 range", line: line_no
+        }))
+    }
+    sum += write
+    if sum > std.u64.MAX - read {
+        return (.None, .Some(Skip {
+            agent: .Openclaw, path: path.clone(), kind: .InvalidData,
+            detail: "OpenClaw token counts exceed the u64 range", line: line_no
+        }))
+    }
+    sum += read
+    let total = std.num.max(message.usage.total, sum)
+    if total == 0 { return (.None, .None) }
+    let timestamp: Option<i64> = if message.timestamp is .Some(value) {
+        .Some(value)
+    } else if record.timestamp is .Some(value) {
+        .Some(value)
+    } else { fallback }
+    let .Some(when_ms) = timestamp else {
+        return (.None, .Some(Skip {
+            agent: .Openclaw, path: path.clone(), kind: .InvalidTimestamp,
+            detail: "OpenClaw usage record has no timestamp", line: line_no
+        }))
+    }
+    let model = if !message.model_id.is_empty() {
+        message.model_id.clone()
+    } else if !message.model.is_empty() {
+        message.model.clone()
+    } else if !reader.model.is_empty() {
+        reader.model.clone()
+    } else { "unknown" }
+    let provider = if !message.provider.is_empty() { message.provider.clone() } else { reader.provider.clone() }
+    let additional = total - sum
+    let event_id = if reader.keep_ids { record.id.clone() } else { "" }
+    (.Some(OpenclawEntry {
+        session_id: reader.session_id.clone()
+        when_ms
+        model
+        provider
+        tokens: Tokens { input, output, read, write, additional }
+        recorded: message.usage.recorded
+        id: event_id
+    }), .None)
+}
+
+priv fn openclaw_reader_read(mut reader: OpenclawReader, record: OpenclawRecord, fallback: Option<i64>) -> Option<OpenclawEntry> {
+    let (entry, _skip) = openclaw_reader_read_with(mut reader, record, fallback, "", 0)
+    entry
+}
+
+priv fn openclaw_validate_line(line: [u8]) -> Option<OpenclawJsonProblem> {
+    let problem: Option<OpenclawJsonProblem> = try {
+        let p = Scan.new(line)
+        p.skip_value()?
+        if !p.at_end() { fail std.json.Bad { at: p.at, expected: "end of record", found: .Other } }
+        .None
+    } catch {
+        std.json.Bad { at, expected, .. } => {
+            let partial = expected == "closing quote" || expected == "four hexadecimal digits" || expected == "escape code"
+            .Some(OpenclawJsonProblem { data: false, eof: at >= line.len() || partial, at })
+        }
+    }
+    problem
+}
+
+priv fn openclaw_decode_record_line(line: [u8]) -> OpenclawDecoded {
+    if openclaw_validate_line(line) is .Some(problem) {
+        return OpenclawDecoded { problem: .Some(problem) }
+    }
+    let record = try { openclaw_parse_record(line)? } catch {
+        std.json.Bad { at, .. } => return OpenclawDecoded {
+            problem: .Some(OpenclawJsonProblem { data: true, eof: false, at })
+        }
+    }
+    OpenclawDecoded { ok: true, record }
+}
+
+priv fn openclaw_is_usage_envelope(line: [u8]) -> bool {
+    try {
+        let p = Scan.new(line)
+        p.enter_object()?
+        let type_message = false
+        let role_assistant = false
+        let has_usage = false
+        while p.next_field_key()? is .Some(key) {
+            if key_is(key, "type") {
+                if p.peek_kind()? == .Str {
+                    type_message = p.read_str()? == "message"
+                } else {
+                    p.skip_value()?
+                    type_message = false
+                }
+            } else if key_is(key, "message") {
+                role_assistant = false
+                has_usage = false
+                if p.peek_kind()? == .Object {
+                    p.enter_object()?
+                    while p.next_field_key()? is .Some(inner) {
+                        if key_is(inner, "role") {
+                            if p.peek_kind()? == .Str {
+                                role_assistant = p.read_str()? == "assistant"
+                            } else {
+                                p.skip_value()?
+                                role_assistant = false
+                            }
+                        } else if key_is(inner, "usage") {
+                            has_usage = true
+                            p.skip_value()?
+                        } else { p.skip_value()? }
+                    }
+                } else { p.skip_value()? }
+            } else { p.skip_value()? }
+        }
+        type_message && role_assistant && has_usage
+    } catch { std.json.Bad { .. } => false }
+}
+
+priv fn openclaw_hex4(bytes: [u8], start: u64) -> Option<i64> {
+    if start + 4 > bytes.len() { return .None }
+    let code: i64 = 0
+    for i in start..start + 4 {
+        let b = bytes[i]
+        let digit: i64 = if b >= 48 && b <= 57 { (b - 48).to_i64() }
+            else if b >= 65 && b <= 70 { (b - 55).to_i64() }
+            else if b >= 97 && b <= 102 { (b - 87).to_i64() }
+            else { return .None }
+        code = code * 16 + digit
+    }
+    .Some(code)
+}
+
+priv fn openclaw_escaped_marker(line: [u8]) -> bool {
+    if !has(line, "\\") { return false }
+    let decoded = std.bytes.Bytes.with_capacity(line.len())
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line[i]
+        if b != 92 {
+            decoded.push_byte(b)
+            i += 1
+            continue
+        }
+        if i + 1 >= line.len() { i += 1; continue }
+        let next = line[i + 1]
+        if next == 34 || next == 92 || next == 47 { decoded.push_byte(next); i += 2 }
+        else if next == 98 { decoded.push_byte(8); i += 2 }
+        else if next == 102 { decoded.push_byte(12); i += 2 }
+        else if next == 110 { decoded.push_byte(10); i += 2 }
+        else if next == 114 { decoded.push_byte(13); i += 2 }
+        else if next == 116 { decoded.push_byte(9); i += 2 }
+        else if next == 117 && i + 6 <= line.len() {
+            let code = openclaw_hex4(line, i + 2)
+            if code is .Some(scalar) && scalar >= 0 && scalar <= 127 {
+                decoded.push_byte(scalar.to_u8())
+            }
+            i += 6
+        } else { i += 1 }
+    }
+    let view = decoded.view_of()
+    has(view, "\"model_change\"") || has(view, "\"model-snapshot\"") || has(view, "\"usage\"")
+}
+
+priv fn openclaw_selected(line: [u8]) -> bool {
+    let blank = true
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line[i]
+        if b != 32 && b != 9 && b != 13 { blank = false; break }
+        i += 1
+    }
+    if blank { return false }
+    if has(line, "\"model_change\"") || has(line, "\"model-snapshot\"") || has(line, "\"usage\"") { return true }
+    openclaw_escaped_marker(line)
+}
+
+priv fn openclaw_leaf(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    if slash < path.len() { path[slash + 1..].clone() } else { path.clone() }
+}
+
+priv fn openclaw_session_id(path: str) -> str {
+    let leaf = openclaw_leaf(path)
+    let index = leaf.find(".jsonl") ?? leaf.len()
+    if index < leaf.len() && index > 0 { return leaf[0..index].clone() }
+    leaf
+}
+
+priv fn openclaw_session_filename(name: str) -> bool {
+    let at = name.find(".jsonl") ?? name.len()
+    if at >= name.len() { return false }
+    let suffix = name[at..]
+    if suffix == ".jsonl" { return true }
+    suffix.starts_with(".jsonl.deleted.") || suffix.starts_with(".jsonl.reset.")
+}
+
+priv fn openclaw_kind(path: str) -> std.sys.FileKind needs { std.sys.Fs } {
+    try {
+        let stat = std.sys.Fs.stat(path)?
+        if stat.kind != .Symlink { return stat.kind }
+        let followed = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        followed.kind
+    } catch { std.sys.IoError { .. } => .Other }
+}
+
+priv fn openclaw_list(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, Diagnostics } {
+    let entries = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return []
+        std.sys.IoError { .. } => {
+            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .Unreadable, detail: "cannot read directory" })
+            return []
+        }
+    }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    entries
+}
+
+priv fn openclaw_lstat_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs, Diagnostics } {
+    try { .Some(std.sys.Fs.stat(path)?.kind) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        std.sys.IoError { .. } => {
+            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .Unreadable, detail: "cannot read file type" })
+            .None
+        }
+    }
+}
+
+priv fn openclaw_link_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs, Diagnostics } {
+    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind) } catch {
+        std.sys.IoError { .. } => {
+            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .Unreadable, detail: "cannot read file type" })
+            .None
+        }
+    }
+}
+
+priv fn openclaw_path_identity(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => path.clone() }
+}
+
+priv fn openclaw_walk(mut walk: OpenclawWalk, dir: str, identity: str) needs { std.sys.Fs, Diagnostics } {
+    if !walk.seen.insert(identity.clone()) { return }
+    let entries = openclaw_list(dir)
+    for entry in move entries {
+        let path = local_join(dir, entry.name)
+        let child = local_join(identity, entry.name)
+        if entry.kind == .Symlink {
+            walk.links.push(path)
+        } else if entry.kind == .Dir {
+            openclaw_walk(mut walk, path, child)
+        } else if entry.kind == .File && openclaw_session_filename(entry.name) {
+            if walk.seen.insert(child) { walk.files.push(path) }
+        }
+    }
+}
+
+priv fn openclaw_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
+    let walk = OpenclawWalk {}
+    let root_identity = openclaw_path_identity(root)
+    openclaw_walk(mut walk, root, root_identity)
+    let i: u64 = 0
+    while i < walk.links.len() {
+        let path = walk.links[i].clone()
+        i += 1
+        let kind = openclaw_link_kind(path)
+        match kind {
+            .Some(k) => {
+                if k == .Dir {
+                    let identity = openclaw_path_identity(path)
+                    if identity == path {
+                        Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
+                    } else {
+                        openclaw_walk(mut walk, path, identity)
+                    }
+                } else if k == .File {
+                    let leaf = openclaw_leaf(path)
+                    if openclaw_session_filename(leaf) {
+                        let identity = openclaw_path_identity(path)
+                        if identity == path {
+                            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
+                        } else if walk.seen.insert(identity) { walk.files.push(path) }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    walk.files.sort_by { a, b => std.text.cmp(a, b) }
+    walk.files
+}
+
+priv fn openclaw_roots(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for part in root.split(",") {
+        let path = part.trim()
+        if path.is_empty() { continue }
+        let kind = openclaw_kind(path)
+        if kind != .Dir { continue }
+        let identity = std.sys.Fs.resolve(path)?
+        if seen.insert(identity) { out.push(path.clone()) }
+    }
+    out
+}
+
+priv fn openclaw_databases(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
+    let out: Vec<str> = []
+    let agents_path = local_join(root, "agents")
+    let .Some(agents_kind) = openclaw_lstat_kind(agents_path) else { return out }
+    if agents_kind != .Dir { return out }
+    let agents = openclaw_list(agents_path)
+    for agent in move agents {
+        if agent.kind != .Dir { continue }
+        let agent_path = local_join(local_join(agents_path, agent.name), "agent")
+        let .Some(inner_kind) = openclaw_lstat_kind(agent_path) else { continue }
+        if inner_kind != .Dir { continue }
+        let db_path = local_join(agent_path, "openclaw-agent.sqlite")
+        let .Some(db_kind) = openclaw_lstat_kind(db_path) else { continue }
+        if db_kind != .File { continue }
+        out.push(db_path)
+    }
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
+}
+
+priv fn openclaw_query_text(q: Query, column: i32) -> Option<str> needs { SQLite } {
+    try {
+        let bytes = std.bytes.Bytes.new()
+        let _ = q.read(column, mut bytes, 0)?
+        let view = bytes.view_of()
+        let end = std.bytes.find_byte(view, 0, view.len(), 0)
+        let raw: [u8] = if end < view.len() { view[0..end] } else { view }
+        .Some(std.text.from_utf8_lossy(raw))
+    } catch { DbError { .. } => .None }
+}
+
+priv fn openclaw_created_at(q: Query) -> Option<i64> needs { SQLite } {
+    let .Some(kind) = openclaw_query_text(q, 6) else { return .None }
+    if kind == "null" || kind == "blob" { return .None }
+    openclaw_timestamp_from_millis(q.integer(3))
+}
+
+priv fn openclaw_io_kind_name(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "NotFound"
+        .Denied => "PermissionDenied"
+        .Exists => "AlreadyExists"
+        .NotDir => "NotADirectory"
+        .IsDir => "IsADirectory"
+        .Invalid => "InvalidData"
+        .NotEmpty => "DirectoryNotEmpty"
+        .TimedOut => "TimedOut"
+        .BrokenPipe => "BrokenPipe"
+        .UnexpectedEof => "UnexpectedEof"
+        .WouldBlock => "WouldBlock"
+        .Other { .. } => "Uncategorized"
+    }
+}
+
+priv fn openclaw_record_unit_error(path: str, kind: SkipKind, detail: str) needs { std.sys.Fs, Diagnostics } {
+    let note: Option<str> = try {
+        let stat = std.sys.Fs.stat(path)?
+        if stat.kind == .File && stat.len == 0 { .Some("empty, read as not yet written") } else { .None }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Some("removed after discovery, read as absent")
+        std.sys.IoError { .. } => .None
+    }
+    if note is .Some(message) {
+        Diagnostics.note(.Openclaw, path, "openclaw: $path: $message")
+    } else {
+        Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind, detail: detail.clone() })
+    }
+}
+
+priv fn openclaw_record_io_failure(path: str, kind: std.sys.IoKind) needs { std.sys.Fs, Diagnostics } {
+    openclaw_record_unit_error(path, .Unreadable, "I/O error (${openclaw_io_kind_name(kind)})")
+}
+
+priv fn openclaw_sqlite_failure(path: str, code: i32, kept: bool) needs { std.sys.Fs, Diagnostics } {
+    let (kind, detail) = match code & 255 {
+        1 | 17 => (SkipKind.Invariant, if kept { "database schema changed while reading; earlier rows were kept" } else { "database schema is not supported" })
+        11 | 26 => (SkipKind.InvalidData, if kept { "database is corrupt or invalid; earlier rows were kept" } else { "database is corrupt or invalid" })
+        _ => if kept { (SkipKind.ReadInterrupted, "database read stopped early; earlier rows were kept") }
+            else { (SkipKind.Unreadable, "database could not be read") }
+    }
+    openclaw_record_unit_error(path, kind, detail)
+}
+
+priv fn openclaw_read_database(path: str) -> Vec<OpenclawEntry> needs { SQLite, std.sys.Fs, Diagnostics } {
+    let entries: Vec<OpenclawEntry> = []
+    let db = try { Database.read_only(path)? } catch {
+        DbError { code } => { openclaw_sqlite_failure(path, code, false); return entries }
+    }
+    defer db.close()
+    let probe = try { db.query(c"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transcript_events' LIMIT 1")? } catch {
+        DbError { code } => { openclaw_sqlite_failure(path, code, false); return entries }
+    }
+    let exists = try { probe.next()? } catch {
+        DbError { code } => {
+            probe.close()
+            openclaw_sqlite_failure(path, code, false)
+            return entries
+        }
+    }
+    probe.close()
+    if !exists {
+        openclaw_record_unit_error(path, .Invariant, "OpenClaw database has no transcript_events table")
+        return entries
+    }
+    let q = try { db.query(c"SELECT CAST(session_id AS TEXT), seq, CAST(event_json AS TEXT), created_at, typeof(session_id), typeof(event_json), typeof(created_at) FROM transcript_events ORDER BY session_id ASC, seq ASC")? } catch {
+        DbError { code } => { openclaw_sqlite_failure(path, code, false); return entries }
+    }
+    defer q.close()
+    let current = ""
+    let reader = OpenclawReader { session_id: "", keep_ids: true }
+    let row_no: u64 = 0
+    while true {
+        let has_row = try { q.next()? } catch {
+            DbError { code } => { openclaw_sqlite_failure(path, code, true); break }
+        }
+        if !has_row { break }
+        row_no += 1
+        let .Some(session_kind) = openclaw_query_text(q, 4) else { continue }
+        if session_kind == "null" {
+            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .InvalidData,
+                detail: "OpenClaw transcript row has no session id", line: row_no })
+            continue
+        }
+        let .Some(session_id) = openclaw_query_text(q, 0) else {
+            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .InvalidData,
+                detail: "OpenClaw transcript row has no session id", line: row_no })
+            continue
+        }
+        if session_id != current {
+            current = session_id
+            reader = OpenclawReader { session_id: current.clone(), keep_ids: true }
+        }
+        let fallback = openclaw_created_at(q)
+        let .Some(event_kind) = openclaw_query_text(q, 5) else { continue }
+        if event_kind == "null" {
+            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .InvalidData,
+                detail: "OpenClaw transcript row has no event data", line: row_no })
+            continue
+        }
+        let .Some(event_json) = openclaw_query_text(q, 2) else {
+            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .InvalidData,
+                detail: "OpenClaw transcript row has no event data", line: row_no })
+            continue
+        }
+        if !openclaw_selected(event_json) { continue }
+        let decoded = openclaw_decode_record_line(event_json)
+        if !decoded.ok {
+            let .Some(problem) = decoded.problem else { continue }
+            let kind: SkipKind = if problem.data {
+                if openclaw_is_usage_envelope(event_json) { .InvalidData } else { .UndecodedUsage }
+            } else { .InvalidData }
+            let detail: str = if problem.data {
+                "JSON data error at column ${problem.at + 1}"
+            } else if problem.eof {
+                let col = if event_json.len() == 0 { 1 } else { event_json.len() }
+                "JSON EOF error at column $col"
+            } else { "JSON syntax error at column ${problem.at + 1}" }
+            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind, detail, line: row_no })
+            continue
+        }
+        let (entry, skip) = openclaw_reader_read_with(mut reader, decoded.record, fallback, path, row_no)
+        if skip is .Some(s) { Diagnostics.record(s) }
+        if entry is .Some(entry) {
+            entries.push(entry)
+        }
+    }
+    entries
+}
+
+priv fn openclaw_file_stamp(path: str) -> OpenclawStamp needs { std.sys.Fs } {
+    try {
+        let stat = std.sys.Fs.stat(path)?
+        OpenclawStamp { len: stat.len, modified_ns: stat.modified.ns }
+    } catch { std.sys.IoError { .. } => OpenclawStamp {} }
+}
+
+priv fn openclaw_file_changing(path: str, opened: OpenclawStamp) -> bool needs { std.sys.Fs } {
+    try {
+        let stat = std.sys.Fs.stat(path)?
+        let now = OpenclawStamp { len: stat.len, modified_ns: stat.modified.ns }
+        now.len != opened.len || now.modified_ns != opened.modified_ns
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn openclaw_process_session_line(mut state: OpenclawSessionRead, line: [u8], terminated: bool, line_no: u64, path: str, opened: OpenclawStamp) needs { std.sys.Fs } {
+    if !openclaw_selected(line) { return }
+    let decoded = openclaw_decode_record_line(line)
+    if decoded.ok {
+        let (entry, skip) = openclaw_reader_read_with(mut state.reader, decoded.record, .None, path, line_no)
+        if skip is .Some(s) { state.skips.push(s) }
+        if entry is .Some(entry) { state.entries.push(entry) }
+        return
+    }
+    let .Some(problem) = decoded.problem else { return }
+    if problem.data {
+        let kind: SkipKind = if openclaw_is_usage_envelope(line) { .InvalidData } else { .UndecodedUsage }
+        state.skips.push(Skip { agent: .Openclaw, path: path.clone(), kind,
+            detail: "JSON data error at column ${problem.at + 1}", line: line_no })
+    } else if problem.eof {
+        if !terminated && openclaw_file_changing(path, opened) {
+            state.notes.push("openclaw: $path:$line_no: last line is incomplete, read as still being written")
+        } else if !terminated {
+            let col = if line.len() == 0 { 1 } else { line.len() }
+            state.skips.push(Skip { agent: .Openclaw, path: path.clone(), kind: .InvalidData,
+                detail: "last line is truncated at column $col", line: line_no })
+        } else {
+            let col = if line.len() == 0 { 1 } else { line.len() }
+            state.skips.push(Skip { agent: .Openclaw, path: path.clone(), kind: .InvalidData,
+                detail: "JSON EOF error at column $col", line: line_no })
+        }
+    } else {
+        state.skips.push(Skip { agent: .Openclaw, path: path.clone(), kind: .InvalidData,
+            detail: "JSON syntax error at column ${problem.at + 1}", line: line_no })
+    }
+}
+
+priv fn openclaw_read_session(path: str) -> Vec<OpenclawEntry> needs { std.sys.Fs, Diagnostics } {
+    let state = OpenclawSessionRead { reader: OpenclawReader { session_id: openclaw_session_id(path), keep_ids: false } }
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch {
+        std.sys.IoError { kind, .. } => { openclaw_record_io_failure(path, kind); return [] }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = try { std.sys.Fs.size(fd)? } catch {
+        std.sys.IoError { kind, .. } => { openclaw_record_io_failure(path, kind); return [] }
+    }
+    let opened = openclaw_file_stamp(path)
+    let data = std.bytes.Bytes.with_capacity(std.num.min(size, OPENCLAW_CHUNK_SIZE))
+    let carry = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let line_no: u64 = 0
+    while at < size {
+        data.clear()
+        let want = std.num.min(size - at, OPENCLAW_CHUNK_SIZE)
+        let n = try { std.sys.Fs.read_at(fd, at, want, mut data)? } catch {
+            std.sys.IoError { kind, .. } => { openclaw_record_io_failure(path, kind); return [] }
+        }
+        if n == 0 {
+            openclaw_record_io_failure(path, .UnexpectedEof)
+            return []
+        }
+        at += n
+        let pos: u64 = 0
+        let view = data.view_of()
+        while pos < view.len() {
+            let end = std.bytes.find_byte(view, pos, view.len(), 10)
+            if end == view.len() {
+                carry.push_bytes(view[pos..])
+                pos = view.len()
+            } else {
+                line_no += 1
+                if carry.len() == 0 {
+                    openclaw_process_session_line(mut state, view[pos..end], true, line_no, path, opened)
+                } else {
+                    carry.push_bytes(view[pos..end])
+                    openclaw_process_session_line(mut state, carry.view_of(), true, line_no, path, opened)
+                    carry.clear()
+                }
+                pos = end + 1
+            }
+        }
+    }
+    if carry.len() > 0 {
+        line_no += 1
+        openclaw_process_session_line(mut state, carry.view_of(), false, line_no, path, opened)
+    }
+    for skip in move state.skips { Diagnostics.record(skip) }
+    for message in move state.notes { Diagnostics.note(.Openclaw, path, message) }
+    state.entries
+}
+
+priv fn openclaw_migration_id(entry: OpenclawEntry) -> OpenclawMigration {
+    OpenclawMigration {
+        session_id: entry.session_id.clone()
+        when_ms: entry.when_ms
+        model: entry.model.clone()
+        input: entry.tokens.input
+        output: entry.tokens.output
+        read: entry.tokens.read
+        write: entry.tokens.write
+        additional: entry.tokens.additional
+    }
+}
+
+priv fn openclaw_content_id(entry: OpenclawEntry) -> OpenclawContent {
+    let cost: u64 = if entry.recorded is .Some(value) {
+        std.f64.to_bits(value)
+    } else { std.u64.MAX }
+    OpenclawContent { migration: openclaw_migration_id(entry), cost }
+}
+
+priv fn openclaw_usage(entry: OpenclawEntry) -> Usage {
+    let raw = entry.model.clone()
+    Usage {
+        when_ms: entry.when_ms
+        model: "[openclaw] ${raw}"
+        pricing_model: raw
+        tokens: entry.tokens
+        recorded: entry.recorded
+        provider: entry.provider.clone()
+    }
+}
+
+priv fn load_openclaw(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, SQLite, Diagnostics } fails { std.sys.IoError } {
+    let roots = openclaw_roots(root)?
+    let sqlite_entries: Vec<OpenclawEntry> = []
+    let jsonl_entries: Vec<OpenclawEntry> = []
+    for item in roots {
+        for database in openclaw_databases(item) {
+            let batch = openclaw_read_database(database)
+            for entry in move batch { sqlite_entries.push(entry) }
+        }
+        let files = openclaw_discover(item)
+        let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { path => openclaw_read_session(path) }
+        for batch in move reads {
+            for entry in move batch { jsonl_entries.push(entry) }
+        }
+    }
+    let identified: Vec<OpenclawEntry> = []
+    let id_less: Vec<OpenclawEntry> = []
+    for entry in move sqlite_entries {
+        if entry.id.is_empty() { id_less.push(entry) } else { identified.push(entry) }
+    }
+    let events: Set<(str, str)> = Set.new()
+    let contents: Set<OpenclawContent> = Set.new()
+    let sqlite_events: Set<OpenclawMigration> = Set.new()
+    let kept: Vec<OpenclawEntry> = []
+    for entry in move identified {
+        let key = (entry.session_id.clone(), entry.id.clone())
+        if events.insert(key) {
+            let content = openclaw_content_id(entry)
+            contents.insert(content)
+            sqlite_events.insert(openclaw_migration_id(entry))
+            kept.push(entry)
+        }
+    }
+    for entry in move id_less {
+        let content = openclaw_content_id(entry)
+        if !contents.contains(content) {
+            contents.insert(content)
+            sqlite_events.insert(openclaw_migration_id(entry))
+            kept.push(entry)
+        }
+    }
+    for entry in move jsonl_entries {
+        let migration = openclaw_migration_id(entry)
+        if sqlite_events.contains(migration) { continue }
+        let content = openclaw_content_id(entry)
+        if contents.insert(content) { kept.push(entry) }
+    }
+    kept.sort_by { a, b => std.Ord.cmp(a.when_ms, b.when_ms) }
+    let sessions: Vec<Session> = []
+    let indexes: Map<str, u64> = Map.new()
+    for entry in move kept {
+        let index = indexes.ensure(entry.session_id.clone(), sessions.len())
+        if index == sessions.len() {
+            sessions.push(Session { agent: .Openclaw, id: entry.session_id.clone(), project: "OpenClaw" })
+        }
+        sessions[index].entries.push(openclaw_usage(entry))
+    }
+    sessions
+}

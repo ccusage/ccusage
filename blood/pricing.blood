@@ -1,94 +1,297 @@
 namespace ccusage
 
-@derive(Copy)
-pub struct Rate {
-    input: f64
-    output: f64
-    read: f64
-    write: f64
-    hour: f64
-    fast: f64 = 1.0
-    long_prompt: bool = false
-}
-
-priv fn anthropic(input: f64, output: f64, fast: f64) -> Rate {
-    Rate { input, output, read: input * 0.1, write: input * 1.25, hour: input * 2.0, fast }
-}
-
-priv fn openai(input: f64, output: f64, fast: f64) -> Rate {
-    Rate { input, output, read: input * 0.1, write: input, hour: input, fast }
-}
-
 pub service Prices {
+    fn refresh_advice() -> str
+    fn overridden(model: str) -> bool
+    fn exact(model: str, provider: str) -> Option<Rate>
     fn lookup(model: str) -> Option<Rate>
+    fn for_provider(model: str, provider: str) -> Option<Rate>
 }
 
 pub layer Prices.Offline: Prices {
+    fn exact(model: str, provider: str) -> Option<Rate> { published_price(model, provider) }
+    fn refresh_advice() -> str { "" }
+    fn overridden(_model: str) -> bool { false }
     fn lookup(model: str) -> Option<Rate> { offline_rate(model) }
+    fn for_provider(model: str, provider: str) -> Option<Rate> { catalogue_price(model, provider) }
 }
 
 priv layer Prices.Fixed(move rate: Rate): Prices {
+    fn exact(_model: str, _provider: str) -> Option<Rate> { .Some(rate) }
+    fn refresh_advice() -> str { "" }
+    fn overridden(_model: str) -> bool { false }
     fn lookup(_model: str) -> Option<Rate> { .Some(rate) }
+    fn for_provider(_model: str, _provider: str) -> Option<Rate> { .Some(rate) }
 }
 
-priv fn offline_rate(model: str) -> Option<Rate> {
-    let name = model.strip_prefix("[pi] ") ?? model.clone()
-    let fast = name.ends_with("-fast")
-    let base = name.strip_suffix("-fast") ?? name
-    let r = match base {
-        "claude-opus-4-5" | "claude-opus-4-5-20251101" => anthropic(5.0, 25.0, 1.0)
-        "claude-opus-4-6" | "claude-opus-4-7" => anthropic(5.0, 25.0, 6.0)
-        "claude-sonnet-4" | "claude-sonnet-4-20250514" | "claude-sonnet-4-5" | "claude-sonnet-4-5-20250929" | "claude-sonnet-4-6" => anthropic(3.0, 15.0, 1.0)
-        "claude-haiku-4-5" | "claude-haiku-4-5-20251001" => anthropic(1.0, 5.0, 1.0)
-        "gpt-5.1-codex-mini" | "gpt-5-mini" => openai(0.25, 2.0, 1.0)
-        "gpt-5" | "gpt-5-codex" | "gpt-5.1" | "gpt-5.1-codex" => openai(1.25, 10.0, 1.0)
-        "gpt-5.2" | "gpt-5.2-codex" => openai(1.75, 14.0, 1.0)
-        "gpt-5.3-codex" => openai(1.75, 14.0, 2.0)
-        "grok-4.3" | "grok-4.3-build" => Rate { input: 1.25, output: 2.5, read: 0.125, write: 1.25, hour: 1.25, long_prompt: true }
-        "grok-4.5" | "grok-4.5-build" => Rate { input: 2.0, output: 6.0, read: 0.3, write: 2.0, hour: 2.0, long_prompt: true }
-        _ => return .None
-    }
-    .Some(Rate { fast: if fast { r.fast } else { 1.0 }, ..r })
+priv struct QuoteKey {
+    model: str
+    provider: str
+    flags: u64
+    shard: u64
 }
 
-priv fn cost_of(e: Usage, mode: Mode, quoted: Option<Rate>) -> f64 {
-    if mode != .Calculate {
-        if e.recorded is .Some(cost) { return cost }
-        if mode == .Display { return 0.0 }
-    }
-    let .Some(base) = quoted else { return 0.0 }
-    let t = e.tokens
-    let prompt = t.input + t.read + t.write
-    let rate = if !e.aggregate && prompt > 200000 && e.model.contains("claude-sonnet-4") && !e.model.contains("sonnet-4-6") {
-        anthropic(6.0, 22.5, 1.0)
-    } else { base }
-    let extra = if t.additional > 0 { t.reasoning } else { 0 }
-    let amount = t.input.to_f64() * rate.input + (t.output + extra).to_f64() * rate.output
-        + (t.write - t.hour).to_f64() * rate.write + t.hour.to_f64() * rate.hour + t.read.to_f64() * rate.read
-    let factor = if !e.aggregate && rate.long_prompt && prompt >= 200000 { 2.0 } else { 1.0 }
-    amount * rate.fast * factor / 1000000.0
+priv struct PriceIndex {
+    keys: Vec<QuoteKey> = []
+    rows: Map<str, Rate> = Map.new()
 }
 
-test "cache TTL affects calculated cost and explicitly stored zero wins in auto" {
-    let e = Usage {
-        when_ms: 1, model: "claude-sonnet-4-5-20250929", recorded: .Some(0.0)
-        tokens: Tokens { input: 1000000, output: 1000000, read: 1000000, write: 2000000, hour: 1000000 }
-    }
-    assert cost_of(e, .Auto, offline_rate(e.model)) == 0.0
-    assert cost_of(e, .Calculate, offline_rate(e.model)) == 48.6
+priv fn index_listing(mut index: PriceIndex, model: str, provider: str, flags: u64) {
+    let shard = price_shard(std.text.ascii_lower_str(price_leaf(price_spelling(model))))
+    index.keys.push(QuoteKey { model: model.clone(), provider: provider.clone(), flags, shard })
 }
-test "Sonnet 4.5 prices the entire prompt when cache reads cross 200k" {
-    let t = Tokens { input: 1, read: 200000, output: 10 }
-    let u = Usage { model: "claude-sonnet-4-5", tokens: t, when_ms: 1 }
-    let amount = cost_of(u, .Auto, offline_rate(u.model))
-    assert amount > 0.12023099999999 && amount < 0.12023100000001
+
+priv fn PriceIndex.find(index: PriceIndex, model: str, provider: str, only_paid: bool) -> Option<Rate> {
+    if index.rows.is_empty() { return .None }
+    let normal = price_spelling(model)
+    let shard = price_shard(std.text.ascii_lower_str(price_leaf(normal)))
+    let best: i64 = -1
+    let hit: Option<Rate> = .None
+    for key in index.keys {
+        if key.shard != shard { continue }
+        let .Some(rate) = index.rows.lookup_str(key.model) else { continue }
+        let free = rate.input == 0.0 && rate.output == 0.0
+        if free && only_paid { continue }
+        let score = offer_score(model, normal, provider, key.model, key.provider, key.flags, free)
+        if score <= best { continue }
+        if free && key.flags & 3 == 1 {
+            let owner = if (try std.text.split_once(model, "/")) is .Ok(path) { path.before } else { "" }
+            if paid_host(owner) || paid_host(provider) { continue }
+        }
+        best = score
+        hit = .Some(routed_price(rate, model, provider, key.provider, score))
+        if best == 13 || (best == 11 && provider.is_empty()) { break }
+    }
+    hit
+}
+
+priv fn PriceIndex.related(index: PriceIndex, model: str) -> Option<Rate> {
+    if index.rows.is_empty() { return .None }
+    let normal = normal_model(model)
+    let longest: u64 = 0
+    let selected: Option<Rate> = .None
+    for key in index.keys {
+        if key.flags & 4 != 0 || key.model.len() <= longest { continue }
+        if key_matches(key.model, model, normal) {
+            longest = key.model.len()
+            selected = index.rows.lookup_str(key.model)
+        }
+    }
+    selected
+}
+
+priv struct PriceBook {
+    live: PriceIndex = PriceIndex {}
+    models: PriceIndex = PriceIndex {}
+    issue: str = ""
+    aliases: Map<str, str> = Map.new()
+    overrides: Vec<PriceOverride> = []
+    cache: Map<(str, str), Option<Rate>> = Map.new()
+}
+
+priv fn amended_rate(model: str, provider: str, entry: Option<Rate>, change: PriceOverride) -> Rate {
+    let ratios = cache_ratios(model, provider)
+    let r = entry ?? Rate {
+        input: 0.0, output: 0.0, write: 0.0, read: 0.0, hour: 0.0
+        read_x: ratios.read, write_x: ratios.write, hour_x: ratios.hour
+    }
+    let bits: u16 = 0
+    let prior_fast = r.accelerated
+    if change.input_cost_per_token is .Some(n) {
+        r.input = n
+        bits |= 1
+        if entry.is_none() {
+            r.read = n * ratios.read
+            r.write = n * ratios.write
+            r.hour = n * ratios.hour
+        }
+    }
+    if change.output_cost_per_token is .Some(n) { r.output = n; bits |= 2 }
+    if change.cache_creation_input_token_cost is .Some(n) { r.write = n; bits |= 4 }
+    if change.cache_read_input_token_cost is .Some(n) { r.read = n; bits |= 8 }
+    if change.cache_creation_input_token_cost_above_1hr is .Some(n) { r.hour = n; bits |= 256 }
+    if change.fast_multiplier is .Some(n) { r.fast = n; bits |= 512 }
+    if change.flex_multiplier is .Some(n) { r.flex = n; bits |= 1024 }
+    if change.max_input_tokens is .Some(n) { r.max_input = n }
+    let threshold = whole_threshold(model, provider, r.max_input)
+    let long = r.tier ?? LongRate { threshold: threshold ?? 200000, whole: threshold.is_some() }
+    if bits & 15 != 0 {
+        r.tier = .None
+        long = LongRate { threshold: long.threshold, whole: long.whole }
+    }
+    if change.input_cost_per_token_above_200k_tokens is .Some(n) { long.input = .Some(n); bits |= 16 }
+    if change.output_cost_per_token_above_200k_tokens is .Some(n) { long.output = .Some(n); bits |= 32 }
+    if change.cache_creation_input_token_cost_above_200k_tokens is .Some(n) { long.write = .Some(n); bits |= 64 }
+    if change.cache_read_input_token_cost_above_200k_tokens is .Some(n) { long.read = .Some(n); bits |= 128 }
+    if bits & 240 != 0 { r.tier = .Some(long) }
+    if prior_fast { r.scale = r.fast }
+    r.explicit = bits
+    r
+}
+
+priv fn provider_prefix(provider: str) -> str {
+    let id = std.text.ascii_lower_str(provider.trim()).replace("-", "_")
+    match id {
+        "vertex" | "vertex_ai" | "vertexai" | "google_vertex" | "google_vertex_ai" => "vertex_ai"
+        _ => id
+    }
+}
+
+priv fn PriceBook.listing(book: PriceBook, model: str, provider: str, exact: bool) -> Option<Rate> {
+    if !book.live.rows.is_empty() || !book.models.rows.is_empty() {
+        if book.online_identity(model, provider) is .Some(rate) { return .Some(rate) }
+        if !exact {
+            for name in alternative_prices(model) {
+                if book.online_identity(name, provider) is .Some(rate) { return .Some(rate) }
+            }
+            if model.contains("/") {
+                if book.online_identity(price_leaf(model), provider) is .Some(rate) { return .Some(rate) }
+            }
+            if book.live.related(model) is .Some(rate) { return .Some(rate) }
+            if book.models.related(model) is .Some(rate) { return .Some(rate) }
+        }
+        if !book.live.rows.is_empty() && !book.models.rows.is_empty() { return .None }
+        let source: PriceSource = if book.live.rows.is_empty() { .LiteLLM } else { .ModelsDev }
+        if exact { return select_published_price(model, provider, false, source) }
+        return price_identity(model, provider, source)
+    }
+    if exact { published_price(model, provider) } else { catalogue_price(model, provider) }
+}
+
+priv fn primary_quote(book: PriceBook, model: str, provider: str) -> Option<Rate> {
+    if book.live.rows.is_empty() { return select_published_price(model, provider, false, .LiteLLM) }
+    book.live.find(model, provider, false)
+}
+
+priv fn PriceBook.online_identity(book: PriceBook, model: str, provider: str) -> Option<Rate> {
+    if primary_quote(book, model, provider) is .Some(rate) { return .Some(rate) }
+    book.models.find(model, provider, false)
+}
+
+priv fn matching_override(changes: [PriceOverride], model: str, provider: str) -> Option<PriceOverride> {
+    let slow = model.clone()
+    let id = normal_model(slow)
+    for change in changes {
+        if change.model == model { return .Some(change.clone()) }
+    }
+    for change in changes {
+        if normal_model(change.model) == id { return .Some(change.clone()) }
+    }
+    if !provider.is_empty() && provider != "unknown" {
+        let qualified = "${provider_prefix(provider)}/$slow"
+        for change in changes {
+            if change.model == qualified { return .Some(change.clone()) }
+        }
+    }
+    let best: Option<PriceOverride> = .None
+    let length: u64 = 0
+    for change in changes {
+        if change.model.len() <= length || change.model.len() >= model.len() { continue }
+        if names_key(change.model, model, id) {
+            length = change.model.len()
+            best = .Some(change.clone())
+        }
+    }
+    best
+}
+
+priv fn PriceBook.resolve(book: PriceBook, model: str, provider: str, exact: bool) -> Option<Rate> {
+    let raw = unlabelled_model(model)
+    let labelled = price_alias(book.aliases, model)
+    let base = if labelled != model { labelled } else { price_alias(book.aliases, raw) }
+    let rate = book.listing(base, provider, exact)
+    if base != raw && rate.is_none() { rate = book.listing(raw, provider, exact) }
+    if !book.overrides.is_empty() {
+        for candidate in [model.clone(), raw, base] {
+            if matching_override(book.overrides, candidate, provider) is .Some(change) {
+                return .Some(amended_rate(candidate, provider, rate, change))
+            }
+        }
+    }
+    rate
+}
+
+priv fn apply_aliases(mut sessions: Vec<Session>, book: PriceBook) {
+    let aliases = book.aliases
+    if aliases.is_empty() { return }
+    for session in mut sessions {
+        for entry in mut session.entries {
+            let raw = unlabelled_model(entry.model)
+            let alias = price_alias(aliases, entry.model)
+            if entry.model == alias { continue }
+            if session.agent == .Codex && (matching_override(book.overrides, raw, entry.provider).is_some() ||
+                book.resolve(alias, entry.provider, false).is_none()) { continue }
+            if entry.logged_model.is_empty() { entry.logged_model = entry.model.clone() }
+            if entry.service_tier != "fast" { entry.pricing_model = entry.model.clone() }
+            entry.model = alias
+        }
+    }
+}
+
+priv fn PriceBook.quote(mut book: PriceBook, model: str, provider: str) -> Option<Rate> {
+    let key = (model.clone(), provider.clone())
+    if (try book.cache.get(key)) is .Ok(value) { return value }
+    let value = book.resolve(model, provider, false)
+    book.cache.insert(key, value)
+    value
+}
+
+pub layer Prices.Configured(move book: PriceBook): Prices {
+    let store: std.sync.Shared<std.sync.Mutex<PriceBook>> = std.sync.Shared.new_mutex(move book)
+
+    fn exact(model: str, provider: str) -> Option<Rate> {
+        std.sync.Shared.with_mutex<PriceBook, Option<Rate>>(store, |mut data: PriceBook| {
+            data.resolve(model, provider, true)
+        })
+    }
+
+    fn refresh_advice() -> str {
+        std.sync.Shared.with_mutex<PriceBook, str>(store, |mut data: PriceBook| { data.issue.clone() })
+    }
+
+    fn overridden(model: str) -> bool {
+        std.sync.Shared.with_mutex<PriceBook, bool>(store, |mut data: PriceBook| {
+            for change in data.overrides {
+                if change.model == model { return true }
+            }
+            false
+        })
+    }
+
+    fn lookup(model: str) -> Option<Rate> {
+        std.sync.Shared.with_mutex<PriceBook, Option<Rate>>(store, |mut data: PriceBook| {
+            data.quote(model, "")
+        })
+    }
+
+    fn for_provider(model: str, provider: str) -> Option<Rate> {
+        std.sync.Shared.with_mutex<PriceBook, Option<Rate>>(store, |mut data: PriceBook| {
+            data.quote(model, provider)
+        })
+    }
+}
+
+test "overrides patch specific fields of the selected alias and remain scoped to the invocation" {
+    let db = PriceBook {}
+    db.aliases.insert("beta", "gpt-5.3-codex")
+    db.overrides.push(PriceOverride { model: "gpt-5.3-codex", input_cost_per_token: .Some(0.01) })
+    provide { Prices.Configured(move db) } {
+        let .Some(q) = Prices.lookup("beta") else { assert false; return }
+        assert q.input == 0.01 && q.output == 14e-6
+        let .Some(cached) = Prices.lookup("beta") else { assert false; return }
+        assert cached.input == q.input
+        assert Prices.lookup("not-a-model").is_none()
+    }
+    provide { Prices.Offline } {
+        let .Some(q) = Prices.lookup("gpt-5.3-codex") else { assert false; return }
+        assert q.input == 1.75e-6
+    }
 }
 
 test "the report can run with a different price service and no I/O" {
     let e = Usage { when_ms: 1000, model: "local", tokens: Tokens { input: 500000 } }
-    let sample = Session { id: "test", agent: .Claude, entries: [e] }
-    let sessions = [sample]
-    let rate = anthropic(4.0, 20.0, 1.0)
+    let sessions = [Session { id: "test", agent: .Claude, entries: [e] }]
+    let rate = Rate { input: 4e-6, output: 20e-6, read: 0.4e-6, write: 5e-6, hour: 8e-6 }
     provide { Prices.Fixed(move rate) } {
         let groups = aggregate(sessions, Options {})
         assert groups[0].cost == 2.0

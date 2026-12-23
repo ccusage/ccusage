@@ -34,7 +34,7 @@ jobs:
           cache-scope: build-mac-arm64
           save: 'false'
       - name: Warm the dev shell
-        run: nix develop --command cargo fetch --manifest-path rust/Cargo.toml --locked
+        run: nix develop --command blood --version
       - name: Generate fixtures
         run: |
           fixtures="$RUNNER_TEMP/ccusage-fixtures"

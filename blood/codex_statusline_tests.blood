@@ -1,0 +1,198 @@
+namespace ccusage
+
+priv const CODEX_STATUSLINE_TEST_NOW: i64 = 1767355200000
+priv const CODEX_STATUSLINE_TEST_MAIN: str = "11111111-1111-4111-8111-111111111111"
+
+priv fn codex_statusline_test_write_lines(path: str, lines: [str]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts: Vec<str> = []
+    for line in lines { parts.push(line.clone()) }
+    let joined = std.text.join(parts, "\n")
+    std.sys.write_text(path, "${joined}\n")?
+}
+
+priv fn codex_statusline_test_seed() -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/codex/work/sessions/2025/12/30")?
+    std.sys.Fs.make_dir_all("/codex/work/sessions/2026/01/02")?
+    std.sys.Fs.make_dir_all("/codex/personal/2025/12/30")?
+    let main_meta = r#"{"timestamp":"2025-12-30T10:00:00.000Z","type":"session_meta","payload":{"id":"11111111-1111-4111-8111-111111111111"}}"#
+    let work_usage = r#"{"timestamp":"2025-12-30T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":1000,"output_tokens":100}}}}"#
+    let personal_usage = r#"{"timestamp":"2025-12-30T11:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":500,"output_tokens":50}}}}"#
+    let replacement_usage_one = r#"{"timestamp":"2026-01-02T09:30:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":300,"output_tokens":30}}}}"#
+    let replacement_usage_two = r#"{"timestamp":"2026-01-02T11:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":200,"output_tokens":20}}}}"#
+    codex_statusline_test_write_lines(
+        "/codex/work/sessions/2025/12/30/rollout-2025-12-30T10-00-00-11111111-1111-4111-8111-111111111111.jsonl",
+        [main_meta.clone(), work_usage],
+    )?
+    codex_statusline_test_write_lines(
+        "/codex/personal/2025/12/30/rollout-2025-12-30T10-00-00-11111111-1111-4111-8111-111111111111.jsonl",
+        [main_meta.clone(), personal_usage],
+    )?
+    codex_statusline_test_write_lines(
+        "/codex/work/sessions/2026/01/02/rollout-2026-01-02T10-30-00-11111111-1111-4111-8111-111111111111_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.jsonl",
+        [main_meta.clone(), replacement_usage_one, replacement_usage_two],
+    )?
+    std.sys.write_text("/codex/work/sessions/2026/01/02/bad.jsonl.zst", "corrupt rollout")?
+}
+
+priv fn codex_statusline_test_env() -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([
+        ("CODEX_HOME", "/codex/work,/codex/personal"),
+        ("HOME", "/home"),
+        ("LOG_LEVEL", "0"),
+        ("TZDIR", "/zoneinfo"),
+    ])?
+}
+
+test "statusline formats comma grouped tokens and currencies" {
+    assert codex_statusline_format_number(0) == "0"
+    assert codex_statusline_format_number(999) == "999"
+    assert codex_statusline_format_number(1000) == "1,000"
+    assert codex_statusline_format_number(554525) == "554,525"
+    assert codex_statusline_format_currency(0.0) == "$0.00"
+    assert codex_statusline_format_currency(0.58407625) == "$0.58"
+    assert codex_statusline_format_currency(8.0) == "$8.00"
+}
+
+test "statusline text and JSON formatting follow Rust order and no-cost" {
+    let totals = CodexStatusTotals {
+        input: 2000,
+        output: 200,
+        total: 2200,
+        cost: 0.58407625,
+        unpriced: ["unknown-model"],
+    }
+    assert codex_statusline_text(totals, "today", false) == "Codex | Today: 2,200 tokens | Est. $0.58 (incomplete pricing)"
+    assert codex_statusline_text(totals, "range", true) == "Codex | Usage: 2,200 tokens"
+    assert codex_statusline_text(totals, "session", false) == "Codex | Session: 2,200 tokens | Est. $0.58 (incomplete pricing)"
+    assert codex_statusline_json(totals, "session", .Some("id"), false) == "{\"cacheCreationTokens\":0,\"cacheReadTokens\":0,\"costUSD\":0.58407625,\"inputTokens\":2000,\"outputTokens\":200,\"reasoningOutputTokens\":0,\"scope\":\"session\",\"sessionId\":\"id\",\"totalTokens\":2200,\"unpricedModels\":[\"unknown-model\"]}"
+    assert codex_statusline_json(totals, "today", .None, true) == "{\"cacheCreationTokens\":0,\"cacheReadTokens\":0,\"inputTokens\":2000,\"outputTokens\":200,\"reasoningOutputTokens\":0,\"scope\":\"today\",\"totalTokens\":2200,\"unpricedModels\":[\"unknown-model\"]}"
+}
+
+test "statusline resolves session ids and logical replacement files" {
+    let sessions: Vec<Session> = []
+    sessions.push(Session { id: "2025/12/30/rollout-2025-12-30T10-00-00-11111111-1111-4111-8111-111111111111", agent: .Codex })
+    sessions.push(Session { id: "2026/01/02/rollout-2026-01-02T10-30-00-11111111-1111-4111-8111-111111111111_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", agent: .Codex })
+    sessions.push(Session { id: "2026/01/02/rollout-2026-01-02T10-30-00-22222222-2222-4222-8222-222222222222", agent: .Codex })
+    assert codex_statusline_is_uuid(CODEX_STATUSLINE_TEST_MAIN)
+    assert !codex_statusline_is_uuid("not-a-thread-uuid")
+    assert codex_statusline_normalize_session_id("codex://threads/${CODEX_STATUSLINE_TEST_MAIN}") == CODEX_STATUSLINE_TEST_MAIN
+    assert codex_statusline_normalize_session_id("file.jsonl.zst") == "file"
+    let pair = codex_statusline_rollout_identity(sessions[0].id)
+    assert pair is .Some(values) && values.0 == CODEX_STATUSLINE_TEST_MAIN
+    assert codex_statusline_resolve_session_id(sessions.view_of(), "missing").ok == false
+    let resolved = codex_statusline_resolve_session_id(sessions.view_of(), CODEX_STATUSLINE_TEST_MAIN)
+    assert resolved.ok && resolved.id == sessions[0].id
+    assert codex_statusline_has_replacement(sessions.view_of(), CODEX_STATUSLINE_TEST_MAIN)
+    let selected = codex_statusline_select_sessions(sessions.clone(), CODEX_STATUSLINE_TEST_MAIN, false)
+    assert selected.len() == 2
+}
+
+test "statusline session JSON merges roots and logical replacement files" {
+    let env = codex_statusline_test_env()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_statusline_test_seed()?
+        let cmd = Invocation {
+            action: .CodexStatusline,
+            id: CODEX_STATUSLINE_TEST_MAIN,
+            opt: Options { agent: .Codex, now: CODEX_STATUSLINE_TEST_NOW, no_cost: true, json: true },
+            timezone: "UTC",
+        }
+        assert codex_statusline(cmd) == 0
+        let expected = "{\n  \"cacheCreationTokens\": 0,\n  \"cacheReadTokens\": 0,\n  \"inputTokens\": 2000,\n  \"outputTokens\": 200,\n  \"reasoningOutputTokens\": 0,\n  \"scope\": \"session\",\n  \"sessionId\": \"${CODEX_STATUSLINE_TEST_MAIN}\",\n  \"totalTokens\": 2200\n}\n"
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "") == expected
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == ""
+    }
+}
+
+test "statusline selects physical session page and reports missing ids" {
+    let env = codex_statusline_test_env()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_statusline_test_seed()?
+        let physical = Invocation {
+            action: .CodexStatusline,
+            id: "2025/12/30/rollout-2025-12-30T10-00-00-11111111-1111-4111-8111-111111111111",
+            opt: Options { agent: .Codex, now: CODEX_STATUSLINE_TEST_NOW, no_cost: true, json: true },
+            timezone: "UTC",
+        }
+        assert codex_statusline(physical) == 0
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out.contains("\"sessionId\": \"2025/12/30/rollout-2025-12-30T10-00-00-11111111-1111-4111-8111-111111111111\"")
+        assert out.contains("\"totalTokens\": 1650")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let missing = Invocation {
+            action: .CodexStatusline,
+            id: "missing",
+            opt: Options { agent: .Codex, now: CODEX_STATUSLINE_TEST_NOW, json: true },
+            timezone: "UTC",
+        }
+        assert codex_statusline(missing) == 1
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "") == ""
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == "Error: CliError(\"No Codex session found with ID: missing\")\n"
+    }
+}
+
+test "statusline today and range honor filters and selected timezone" {
+    let env = codex_statusline_test_env()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_statusline_test_seed()?
+        let today = Invocation {
+            action: .CodexStatusline,
+            opt: Options { agent: .Codex, now: CODEX_STATUSLINE_TEST_NOW, no_cost: true },
+            timezone: "UTC",
+        }
+        assert codex_statusline(today) == 0
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "") == "Codex | Today: 550 tokens\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Fs.make_dir_all("/zoneinfo/Fixture")?
+        let zone_bytes = zone_test_tzif(32400)
+        std.sys.Fs.write("/zoneinfo/Fixture/PlusNine", zone_bytes)?
+        let main_meta = r#"{"timestamp":"2025-12-30T10:00:00.000Z","type":"session_meta","payload":{"id":"11111111-1111-4111-8111-111111111111"}}"#
+        let early = r#"{"timestamp":"2026-01-02T14:30:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":300,"output_tokens":30}}}}"#
+        let late = r#"{"timestamp":"2026-01-02T16:30:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"model":"gpt-5","last_token_usage":{"input_tokens":200,"output_tokens":20}}}}"#
+        codex_statusline_test_write_lines(
+            "/codex/work/sessions/2026/01/02/rollout-2026-01-02T10-30-00-11111111-1111-4111-8111-111111111111_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.jsonl",
+            [main_meta, early, late],
+        )?
+        let tokyo = Invocation {
+            action: .CodexStatusline,
+            opt: Options { agent: .Codex, now: 1767373200000, no_cost: true, json: true },
+            timezone: "Fixture/PlusNine",
+        }
+        assert codex_statusline(tokyo) == 0
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out.contains("\"scope\": \"today\"")
+        assert out.contains("\"totalTokens\": 220")
+        std.sys.Stdio.Capture.clear_stdout()
+        let range = Invocation {
+            action: .CodexStatusline,
+            opt: Options {
+                agent: .Codex,
+                now: CODEX_STATUSLINE_TEST_NOW,
+                since: 1767052800000,
+                until: 1767139200000,
+                no_cost: true,
+            },
+            timezone: "UTC",
+        }
+        assert codex_statusline(range) == 0
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "") == "Codex | Usage: 1,650 tokens\n"
+    }
+}
+
+test "statusline emits diagnostics unless LOG_LEVEL is zero" {
+    let env = std.sys.EnvMap.from([
+        ("CODEX_HOME", "/codex/work,/codex/personal"),
+        ("HOME", "/home"),
+    ])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
+        codex_statusline_test_seed()?
+        let cmd = Invocation {
+            action: .CodexStatusline,
+            opt: Options { agent: .Codex, now: CODEX_STATUSLINE_TEST_NOW, no_cost: true },
+            timezone: "UTC",
+        }
+        assert codex_statusline(cmd) == 0
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "") == "WARN  codex: skipped 1 input (read interrupted)\n"
+    }
+}

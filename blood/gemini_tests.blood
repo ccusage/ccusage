@@ -1,0 +1,384 @@
+namespace ccusage
+
+priv fn gemini_test_token_total(sessions: [Session], id: str, model: str) -> u64 {
+    let input: u64 = 0
+    let output: u64 = 0
+    let read: u64 = 0
+    let additional: u64 = 0
+    for session in sessions {
+        if session.id == id {
+            for entry in session.entries {
+                if entry.model == model {
+                    input += entry.tokens.input
+                    output += entry.tokens.output
+                    read += entry.tokens.read
+                    additional += entry.tokens.additional
+                }
+            }
+        }
+    }
+    input + output + read + additional
+}
+
+priv fn gemini_test_event_count(sessions: [Session], id: str) -> u64 {
+    let count: u64 = 0
+    for session in sessions {
+        if session.id == id { count += session.entries.len() }
+    }
+    count
+}
+
+priv fn gemini_test_events(sessions: [Session]) -> u64 {
+    let count: u64 = 0
+    for session in sessions { count += session.entries.len() }
+    count
+}
+
+test "Gemini parses JSONL usage and separates cached input" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/root/project/chats")?
+        let header = r#"{"sessionId":"session-a","projectHash":"project-a","startTime":"2026-05-17T11:07:00.000Z"}"#
+        let event = r#"{"id":"msg-a","timestamp":"2026-05-17T11:07:32.000Z","type":"gemini","model":"gemini-3-flash-preview","tokens":{"input":15327,"output":23,"cached":11526,"thoughts":919,"tool":7,"total":16276}}"#
+        std.sys.write_text("/root/project/chats/session-a.jsonl", "$header\n$event\n")?
+        let sessions = load_gemini("/root")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "session-a"
+        assert sessions[0].agent == .Gemini
+        assert sessions[0].project == "gemini"
+        assert sessions[0].entries.len() == 1
+        let entry = sessions[0].entries[0]
+        assert entry.when_ms == (gemini_parse_timestamp("2026-05-17T11:07:32.000Z") ?? 0)
+        assert entry.model == "gemini-3-flash-preview"
+        assert entry.tokens.input == 3808
+        assert entry.tokens.output == 23
+        assert entry.tokens.read == 11526
+        assert entry.tokens.reasoning == 919
+        assert entry.tokens.additional == 919
+        assert entry.tokens.total() == 16276
+        assert entry.recorded.is_none()
+    }
+}
+
+test "Gemini JSONL replay replaces by id without erasing on later failures" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/root")?
+        let lines: Vec<str> = []
+        lines.push(r#"{"sessionId":"s1","model":"m1"}"#)
+        lines.push(r#"{"id":"a","type":"gemini","timestamp":"2026-01-01T00:00:00Z","tokens":{"input":10,"output":2}}"#)
+        lines.push(r#"{"id":"a","type":"gemini","timestamp":"2026-01-01T00:01:00Z","tokens":{"input":20,"output":4}}"#)
+        lines.push(r#"{"id":"a","type":"gemini","timestamp":"2026-01-01T00:02:00Z","tokens":{"input":0,"output":0}}"#)
+        lines.push(r#"{"id":"a","type":"gemini","timestamp":"bad","tokens":{"input":99,"output":1}}"#)
+        lines.push(r#"{"type":"gemini","timestamp":"2026-01-01T00:03:00Z","model":"m2","tokens":{"input":5,"output":1}}"#)
+        lines.push(r#"{"session_id":"s2","type":"stats","timestamp":"2026-01-01T00:04:00Z","stats":{"models":{"m1":{"tokens":{"input":7,"output":1}}}}}"#)
+        lines.push(r#"{"type":"stats","timestamp":"2026-01-01T00:05:00Z","stats":{"input":3,"output":2}}"#)
+        lines.push(r#"{"type":" gemini ","model":"m3","timestamp":"2026-01-01T00:06:00Z","tokens":{"input":100,"output":50}}"#)
+        lines.push(r#"{"id":"a","type":"gemini","timestamp":"2026-01-01T00:07:00Z","tokens":{"input":8,"output":1}}"#)
+        let lines = std.text.join(lines, "\n")
+        std.sys.write_text("/root/s.jsonl", lines)?
+        let sessions = load_gemini("/root")?
+        assert gemini_test_events(sessions) == 4
+        assert gemini_test_event_count(sessions, "s1") == 1
+        assert gemini_test_event_count(sessions, "s2") == 3
+        assert sessions[0].id == "s1"
+        assert sessions[0].entries[0].when_ms == (gemini_parse_timestamp("2026-01-01T00:03:00Z") ?? 0)
+        assert sessions[0].entries[0].model == "m2"
+        assert sessions[0].entries[0].tokens.input == 5
+        assert sessions[0].entries[0].tokens.output == 1
+        assert sessions[1].id == "s2"
+        assert sessions[1].entries[0].when_ms == (gemini_parse_timestamp("2026-01-01T00:04:00Z") ?? 0)
+        assert sessions[1].entries[0].model == "m1"
+        assert sessions[1].entries[0].tokens.input == 7
+        assert sessions[1].entries[1].model == "m2"
+        assert sessions[1].entries[1].tokens.input == 3
+        assert sessions[1].entries[1].tokens.output == 2
+        assert sessions[1].entries[2].when_ms == (gemini_parse_timestamp("2026-01-01T00:07:00Z") ?? 0)
+        assert sessions[1].entries[2].model == "m3"
+        assert sessions[1].entries[2].tokens.input == 8
+        assert sessions[1].entries[2].tokens.output == 1
+    }
+}
+
+test "Gemini undated usage and undated empty records are ignored" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/root")?
+        let lines: Vec<str> = []
+        lines.push(r#"{"type":"gemini","model":"gemini-3-flash-preview","tokens":{"input":10,"output":2}}"#)
+        lines.push(r#"{"type":"gemini","tokens":{"input":10,"output":2}}"#)
+        lines.push(r#"{"type":"gemini","model":"gemini-3-flash-preview","tokens":{"input":0,"output":0}}"#)
+        lines.push(r#"{"stats":{"models":{"gemini-3-flash-preview":{"tokens":{"input":0}}}}}"#)
+        lines.push(r#"{"type":"gemini","timestamp":"2026-05-17T11:07:32Z","model":"gemini-3-flash-preview","tokens":{"input":10,"output":2}}"#)
+        let lines = std.text.join(lines, "\n")
+        std.sys.write_text("/root/chat.jsonl", lines)?
+        let sessions = load_gemini("/root")?
+        assert gemini_test_events(sessions) == 1
+        assert sessions[0].entries[0].tokens.input == 10
+        assert sessions[0].entries[0].tokens.output == 2
+    }
+}
+
+test "Gemini whole-file fallbacks and result stats" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/root/chats")?
+        let result = r#"{"model":"gemini-3-flash-preview","timestamp":"2026-01-01T15:00:00Z","result":{"stats":{"input_tokens":300,"output_tokens":45,"cached_tokens":100,"reasoning_tokens":5,"total_tokens":350}}}"#
+        std.sys.write_text("/root/chats/result.json", result)?
+        let null_stats = r#"{"timestamp":"2026-01-01T16:00:00Z","model":"gemini-3-flash-preview","stats":null,"result":{"stats":{"input":20,"output":4}}}"#
+        std.sys.write_text("/root/chats/null-stats.json", null_stats)?
+        let scalar_stats = r#"{"timestamp":"2026-01-01T17:00:00Z","model":"gemini-3-flash-preview","stats":5,"result":{"stats":{"input":99,"output":99}}}"#
+        std.sys.write_text("/root/chats/scalar-stats.json", scalar_stats)?
+        let null_result = r#"{"timestamp":"2026-01-01T18:00:00Z","model":"gemini-3-flash-preview","result":{"stats":null}}"#
+        std.sys.write_text("/root/chats/null-result.json", null_result)?
+        let fallback = r#"{"timestamp":"2026-01-01T19:00:00Z","stats":{"models":{"gemini-2.5-pro":{"tokens":{}}},"input":33,"output":11}}"#
+        std.sys.write_text("/root/chats/fallback.json", fallback)?
+        let empty_stats = r#"{"timestamp":"2026-01-01T19:30:00Z","model":"gemini-2.5-flash","stats":{},"result":{"stats":{"input":88,"output":88}}}"#
+        std.sys.write_text("/root/chats/empty-stats.json", empty_stats)?
+        let models_scalar = r#"{"timestamp":"2026-01-01T19:45:00Z","model":"gemini-2.5-flash","stats":{"models":5,"input":2,"output":1}}"#
+        std.sys.write_text("/root/chats/models-scalar.json", models_scalar)?
+        let sessions = load_gemini("/root")?
+        assert gemini_test_events(sessions) == 4
+        assert gemini_test_event_count(sessions, "empty-stats") == 0
+        assert gemini_test_token_total(sessions, "models-scalar", "gemini-2.5-flash") == 3
+        let result_tokens = gemini_test_token_total(sessions, "result", "gemini-3-flash-preview")
+        assert result_tokens == 350
+        let null_tokens = gemini_test_token_total(sessions, "null-stats", "gemini-3-flash-preview")
+        assert null_tokens == 24
+        let fallback_tokens = gemini_test_token_total(sessions, "fallback", "unknown")
+        assert fallback_tokens == 44
+        assert gemini_test_event_count(sessions, "scalar-stats") == 0
+        assert gemini_test_event_count(sessions, "null-result") == 0
+    }
+}
+
+test "Gemini whole-file mtime and session timestamp fallbacks" {
+    let top = r#"{"type":"gemini","startTime":"2025-12-30T00:00:00Z","model":"gemini-2.5-pro","tokens":{"input":10,"output":2}}"#
+    let parsed_top: Option<GeminiRecord> = try { gemini_parse_document(top)? } catch { std.json.Bad { .. } => .None }
+    let .Some(top_rec) = parsed_top else { assert false; return }
+    let top_events = provide { Diagnostics.Silent } { gemini_document_events(top_rec, "/chats/session-hhhh.json", .Some(1767225600000)) }
+    assert top_events.len() == 1
+    assert top_events[0].timestamp == 1767225600000
+    assert top_events[0].session_id == "session-hhhh"
+
+    let created = r#"{"type":"gemini","startTime":"2025-12-30T00:00:00Z","created_at":"2026-01-02T10:00:00Z","model":"gemini-2.5-flash","tokens":{"input":4,"output":1}}"#
+    let parsed_created: Option<GeminiRecord> = try { gemini_parse_document(created)? } catch { std.json.Bad { .. } => .None }
+    let .Some(created_rec) = parsed_created else { assert false; return }
+    let created_events = provide { Diagnostics.Silent } { gemini_document_events(created_rec, "/chats/dddd.json", .Some(1767225600000)) }
+    assert created_events.len() == 1
+    assert created_events[0].timestamp == (gemini_parse_timestamp("2026-01-02T10:00:00Z") ?? 0)
+
+    let messages = r#"{"sessionId":"aaaa","startTime":"2025-12-30T09:00:00Z","lastUpdated":"2025-12-31T16:00:00Z","messages":[{"type":"user","tokens":{"input":9999}},{"id":"m1","type":"gemini","timestamp":"yesterday","model":"gemini-2.5-pro","tokens":{"input":70,"output":30}},{"id":"m2","type":"gemini","model":"gemini-2.5-flash","tokens":{"input":5,"output":1}},{"id":"m3","type":"gemini","created_at":"2026-01-02T10:00:00Z","model":"gemini-2.5-flash","tokens":{"input":6,"output":1}}]}"#
+    let parsed_messages: Option<GeminiRecord> = try { gemini_parse_document(messages)? } catch { std.json.Bad { .. } => .None }
+    let .Some(messages_rec) = parsed_messages else { assert false; return }
+    let message_events = provide { Diagnostics.Silent } { gemini_document_events(messages_rec, "/chats/aaaa.json", .Some(1767225600000)) }
+    assert message_events.len() == 3
+    assert message_events[0].timestamp == (gemini_parse_timestamp("2025-12-30T09:00:00Z") ?? 0)
+    assert message_events[1].timestamp == (gemini_parse_timestamp("2025-12-30T09:00:00Z") ?? 0)
+    assert message_events[2].timestamp == (gemini_parse_timestamp("2026-01-02T10:00:00Z") ?? 0)
+
+    let last = r#"{"sessionId":"bbbb","startTime":"bad","lastUpdated":"2025-12-31T16:00:00Z","messages":[{"type":"gemini","model":"gemini-2.5-pro","tokens":{"input":1,"output":1}}]}"#
+    let parsed_last: Option<GeminiRecord> = try { gemini_parse_document(last)? } catch { std.json.Bad { .. } => .None }
+    let .Some(last_rec) = parsed_last else { assert false; return }
+    let last_events = provide { Diagnostics.Silent } { gemini_document_events(last_rec, "/chats/bbbb.json", .Some(99)) }
+    assert last_events[0].timestamp == (gemini_parse_timestamp("2025-12-31T16:00:00Z") ?? 0)
+}
+
+test "Gemini real file modification time is the whole-file fallback" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let dir = std.r#test.TempDir.with_prefix("gemini-test")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("chat.json")?
+        std.sys.write_text(path, r#"{"type":"gemini","model":"gemini-3-flash-preview","tokens":{"input":10,"output":2}}"#)?
+        let expected = gemini_file_mtime(path)
+        assert expected.is_some()
+        let sessions = load_gemini(dir.path())?
+        assert gemini_test_events(sessions) == 1
+        assert sessions[0].entries[0].when_ms == (expected ?? 0)
+    }
+}
+
+test "Gemini malformed JSON and JSONL recover per unit" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/root/chats")?
+        std.sys.write_text("/root/chats/broken.json", r#"{"sessionId":"x","messages":[{"type":"gemini","model":"gemini-2.5-pro","tokens":{"input":9999,"outp"#)?
+        std.sys.write_text("/root/chats/logs.json", r#"[{"sessionId":"s1","type":"user","tokens":{"input":5555,"output":5555}}]"#)?
+        std.sys.write_text("/root/chats/empty.json", "")?
+        std.sys.write_text("/root/chats/scalar.json", "7")?
+        std.sys.write_text("/root/chats/broken-logs.json", r#"[{"sessionId":"s1"},]"#)?
+        std.sys.write_text("/root/chats/trailing.json", r#"{"type":"gemini","timestamp":"2026-01-01T00:00:00Z","model":"gemini-2.5-pro","tokens":{"input":1}} trailing"#)?
+        let lines: Vec<str> = []
+        lines.push(r#"{"type":"gemini","tokens":}"#)
+        lines.push(r#"{"type":"gemini","timestamp":"2026-05-17T11:07:32.000Z","model":"gemini-3-flash-preview","tokens":{"input":100,"output":20}}"#)
+        lines.push(r#"{"sessionId":"dup","sessionId":"dup2","type":"gemini","timestamp":"2026-05-17T11:07:33Z","model":"gemini-3-flash-preview","tokens":{"input":1,"output":1}}"#)
+        lines.push(r#"{"type":"gemini","timestamp":"2026-05-17T11:07:34Z","model":"gemini-3-flash-preview","tokens":{"input":9999,"outp"#)
+        lines.push(r#"{"id":"b-m6","type":"gemini","timestamp":"2026-05-17T11:07:35Z","model":"gemini-3-flash-preview","tokens":{"input":9999,"output":99"#)
+        let lines = std.text.join(lines, "\n")
+        std.sys.write_text("/root/chats/session.jsonl", lines)?
+        let sessions = load_gemini("/root")?
+        assert gemini_test_events(sessions) == 1
+        assert gemini_test_event_count(sessions, "session") == 1
+        assert gemini_test_token_total(sessions, "session", "gemini-3-flash-preview") == 120
+    }
+}
+
+test "Gemini rejects overflowing token sums but keeps later records" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/root")?
+        let lines: Vec<str> = []
+        lines.push(r#"{"type":"gemini","timestamp":"2026-05-17T11:07:32.000Z","model":"gemini-3-flash-preview","tokens":{"input":18446744073709551615,"output":1}}"#)
+        lines.push(r#"{"timestamp":"2026-05-17T11:07:32.000Z","stats":{"models":{"gemini-3-flash-preview":{"tokens":{"input":18446744073709551615,"output":1}}}}}"#)
+        lines.push(r#"{"type":"gemini","timestamp":"2026-05-17T11:07:33.000Z","model":"gemini-3-flash-preview","tokens":{"input":10,"output":2}}"#)
+        let lines = std.text.join(lines, "\n")
+        std.sys.write_text("/root/session.jsonl", lines)?
+        let sessions = load_gemini("/root")?
+        assert gemini_test_events(sessions) == 1
+        assert sessions[0].entries[0].tokens.input == 10
+        assert sessions[0].entries[0].tokens.output == 2
+    }
+}
+
+test "Gemini token aliases, fractions, negative values and total bounds" {
+    let raw = r#"{"type":"gemini","timestamp":"2026-01-01T00:30:00Z","model":"gemini-2.5-flash","tokens":{"input":12.9,"output":-5,"cached":3.2,"total":15.7}}"#
+    let parsed: Option<GeminiRecord> = try { gemini_parse_document(raw)? } catch { std.json.Bad { .. } => .None }
+    let .Some(rec) = parsed else { assert false; return }
+    let events = provide { Diagnostics.Silent } { gemini_document_events(rec, "/chats/a.json", .None) }
+    assert events.len() == 1
+    assert events[0].input == 12
+    assert events[0].output == 0
+    assert events[0].read == 3
+    assert events[0].total == 15
+
+    let total_only = gemini_build_usage("gemini-2.5-pro", GeminiTokens { total: 654, has_total: true }, true)
+    let .Some(total_usage) = total_only else { assert false; return }
+    assert total_usage.input == 0
+    assert total_usage.output == 0
+    assert total_usage.total == 654
+    assert total_usage.reasoning == 0
+
+    let outputs: Vec<u64> = [0, 3]
+    for output in outputs {
+        let tokens = GeminiTokens { input: 10, output: output, thoughts: 7, total: 14, has_total: true }
+        let built = gemini_build_usage("gemini-test", tokens, true)
+        let .Some(usage) = built else { assert false; return }
+        let extra = std.u64.saturating_sub(usage.total, usage.input + usage.output + usage.read)
+        assert usage.output == output
+        assert usage.reasoning == 7
+        assert extra == 4 - output
+    }
+
+    let inclusive = GeminiTokens { input: 1000, output: 200, cached: 400, thoughts: 50, tool: 10, total: 1260, has_total: true }
+    let included = gemini_build_usage("gemini-2.5-pro", inclusive, true)
+    let .Some(inc_usage) = included else { assert false; return }
+    assert inc_usage.input == 610
+    assert inc_usage.output == 200
+    assert inc_usage.read == 400
+    assert inc_usage.total == 1260
+    assert inc_usage.reasoning == 50
+
+    let exclusive = GeminiTokens { input: 800, output: 100, cached: 300, total: 1200, has_total: true }
+    let excluded = gemini_build_usage("gemini-2.5-flash", exclusive, true)
+    let .Some(exc_usage) = excluded else { assert false; return }
+    assert exc_usage.input == 800
+    assert exc_usage.read == 300
+
+    let stats_overlap = GeminiTokens { input: 100, output: 20, cached: 500 }
+    let stats_built = gemini_build_usage("gemini-mystery-1", stats_overlap, false)
+    let .Some(stats_usage) = stats_built else { assert false; return }
+    assert stats_usage.input == 0
+    assert stats_usage.output == 20
+    assert stats_usage.read == 500
+    assert stats_usage.total == 520
+}
+
+test "Gemini stats models sort by name and sum into first-seen order" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/root")?
+        let doc = r#"{"timestamp":"2026-01-01T00:00:00Z","stats":{"models":{"gemini-z":{"tokens":{"input":1,"output":2}},"gemini-a":{"tokens":{"input":3,"output":4}},"empty":{"tokens":{}},"not-tokens":{}}}}"#
+        std.sys.write_text("/root/z.json", doc)?
+        let sessions = load_gemini("/root")?
+        assert sessions.len() == 1
+        assert sessions[0].entries.len() == 2
+        assert sessions[0].entries[0].model == "gemini-a"
+        assert sessions[0].entries[0].tokens.input == 3
+        assert sessions[0].entries[0].tokens.output == 4
+        assert sessions[0].entries[1].model == "gemini-z"
+        assert sessions[0].entries[1].tokens.input == 1
+    }
+}
+
+test "Gemini duplicate suppression is per JSONL file and absent for whole files" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.make_dir_all("/root/chats")?
+        let direct = r#"{"id":"same","type":"gemini","timestamp":"2026-01-01T00:00:00Z","model":"gemini-2.5-pro","tokens":{"input":10,"output":2}}"#
+        std.sys.write_text("/root/chats/a.jsonl", "$direct\n$direct\n")?
+        std.sys.write_text("/root/chats/b.jsonl", "$direct\n")?
+        let whole = r#"{"sessionId":"whole","messages":[{"id":"same","type":"gemini","timestamp":"2026-01-01T00:00:00Z","model":"gemini-2.5-pro","tokens":{"input":10,"output":2}},{"id":"same","type":"gemini","timestamp":"2026-01-01T00:00:00Z","model":"gemini-2.5-pro","tokens":{"input":10,"output":2}},{"type":"gemini","timestamp":"2026-01-01T00:00:00Z","model":"gemini-2.5-pro","tokens":{"input":4,"output":1}},{"type":"gemini","timestamp":"2026-01-01T00:00:00Z","model":"gemini-2.5-pro","tokens":{"input":4,"output":1}}]}"#
+        std.sys.write_text("/root/chats/whole.json", whole)?
+        let sessions = load_gemini("/root")?
+        assert gemini_test_event_count(sessions, "a") == 1
+        assert gemini_test_event_count(sessions, "b") == 1
+        assert gemini_test_event_count(sessions, "whole") == 4
+    }
+}
+
+test "Gemini type discriminator is exact and duplicate known fields reject a line" {
+    let exact = r#"{"type":"gemini","timestamp":"2026-01-01T00:00:00Z","model":"m","tokens":{"input":1}}"#
+    let parsed_exact: Option<GeminiRecord> = try { gemini_line_record(exact)? } catch { std.json.Bad { .. } => .None }
+    let .Some(exact_rec) = parsed_exact else { assert false; return }
+    assert exact_rec.kind == "gemini"
+
+    let padded = r#"{"type":" gemini ","stats":{}}"#
+    let parsed_padded: Option<GeminiRecord> = try { gemini_line_record(padded)? } catch { std.json.Bad { .. } => .None }
+    let .Some(padded_rec) = parsed_padded else { assert false; return }
+    assert padded_rec.kind == " gemini "
+    assert padded_rec.kind != "gemini"
+
+    let numeric = r#"{"type":5,"stats":{}}"#
+    let parsed_numeric: Option<GeminiRecord> = try { gemini_line_record(numeric)? } catch { std.json.Bad { .. } => .None }
+    let .Some(numeric_rec) = parsed_numeric else { assert false; return }
+    assert numeric_rec.kind == ""
+    assert numeric_rec.stats_value.present
+
+    let duplicate = r#"{"type":"gemini","type":"gemini","timestamp":"2026-01-01T00:00:00Z","model":"m","tokens":{"input":1}}"#
+    let parsed_duplicate: Option<GeminiRecord> = try { gemini_line_record(duplicate)? } catch { std.json.Bad { .. } => .None }
+    assert parsed_duplicate.is_none()
+}
+
+test "Gemini discovery walks json and jsonl, ignores other files and merges roots" {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let row = r#"{"type":"gemini","timestamp":"2026-01-01T00:00:00Z","model":"gemini-2.5-flash","tokens":{"input":1,"output":1}}"#
+        std.sys.Fs.make_dir_all("/store/chats")?
+        std.sys.Fs.make_dir_all("/store/settings-backup")?
+        std.sys.write_text("/store/chats/a.json", row)?
+        std.sys.write_text("/store/b.jsonl", "$row\n")?
+        std.sys.write_text("/store/chats/ignore.txt", row)?
+        std.sys.write_text("/store/settings-backup/c.json", row)?
+        let sessions = load_gemini("/store, /store/., /missing")?
+        assert gemini_test_events(sessions) == 3
+        let saved = load_gemini("/store, /store/.")?
+        assert gemini_test_events(saved) == 3
+    }
+}
+
+test "Gemini timestamp parser matches strict RFC3339 shape" {
+    assert gemini_parse_timestamp("2026-01-01T00:00:00Z") == .Some(1767225600000)
+    assert gemini_parse_timestamp("2026-01-01T00:00:00.070Z") == .Some(1767225600070)
+    assert gemini_parse_timestamp("2026-01-01T09:00:00+09:00") == .Some(1767225600000)
+    assert gemini_parse_timestamp("2025-12-31T19:00:00-05:00") == .Some(1767225600000)
+    assert gemini_parse_timestamp("2026-01-01T09:00:00.123+09:30") == .Some(1767225600123 - 1800000)
+    assert gemini_parse_timestamp("2024-02-29T00:00:00Z").is_some()
+    assert gemini_parse_timestamp("2026-02-29T00:00:00Z").is_none()
+    assert gemini_parse_timestamp("2026-01-01T24:00:00Z").is_none()
+    assert gemini_parse_timestamp("2026-01-01T00:60:00Z").is_none()
+    assert gemini_parse_timestamp("2026-01-01T00:00:60Z").is_none()
+    assert gemini_parse_timestamp("2026-01-01T00:00:00.12Z").is_none()
+    assert gemini_parse_timestamp("2026-01-01T00:00:00Zjunk").is_none()
+    assert gemini_parse_timestamp("2026-01-01T00:00:00+24:00").is_none()
+    assert gemini_parse_timestamp("2026-01-01T00:00:00+00:60").is_none()
+    assert gemini_parse_timestamp("2026-01-01 00:00:00Z").is_none()
+    assert gemini_parse_timestamp("yesterday").is_none()
+    assert gemini_file_stem("/tmp/foo.bar.json") == "foo.bar"
+    assert gemini_file_stem("/tmp/.json") == ".json"
+    assert gemini_basename("/tmp/a.json") == "a.json"
+    assert gemini_basename("a.json") == "a.json"
+    assert gemini_log_ext("a.json") == "json"
+    assert gemini_log_ext("a.jsonl") == "jsonl"
+    assert gemini_log_ext(".json") == ""
+}

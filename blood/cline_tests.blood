@@ -1,0 +1,236 @@
+namespace ccusage
+
+priv fn cline_test_write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) ?? ""
+    if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+    std.sys.write_text(path, text)?
+}
+
+test "Cline reads extension legacy task and CLI transcripts while skipping damaged records" {
+    provide { std.sys.MemFs, Diagnostics.Silent } {
+        cline_test_write("/c/tasks/task-a/ui_messages.json", "[{\"ts\":1767088800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"requestId\\\":\\\"req-1\\\",\\\"tokensIn\\\":1000,\\\"tokensOut\\\":200,\\\"cacheReads\\\":4000,\\\"cacheWrites\\\":300,\\\"cost\\\":0.5}\"},{\"ts\":1767225000000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"requestId\\\":\\\"req-1-replay\\\",\\\"tokensIn\\\":5,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\",\"partial\":true},{\"ts\":1767268800000,\"type\":\"ask\",\"ask\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"deleted_api_reqs\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":3,\\\"tokensOut\\\":2,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"text\":\"{\\\"tokensIn\\\":1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"UNKNOWN\"},\"text\":\"{\\\"tokensIn\\\":1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"   \"},\"text\":\"{\\\"tokensIn\\\":1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":5},\"text\":\"{\\\"tokensIn\\\":1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"unknown\"},\"text\":\"{\\\"tokensIn\\\":1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{malformed\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"[9999,9999]\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"null\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":\\\"9999\\\",\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":9999.5,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":-1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":0,\\\"tokensOut\\\":0,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0,\\\"cost\\\":5.55}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":18446744073709551615,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":\"1767225600000\",\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":1767225600000.5,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":10000000000000000000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\",\"providerId\":\"anthropic\",\"mode\":\"act\"},\"text\":\"{\\\"tokensIn\\\":1,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"},{\"ts\":0,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-haiku-4-5-20251001\",\"providerId\":\"anthropic\"},\"text\":\"{\\\"tokensIn\\\":10,\\\"tokensOut\\\":2,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0,\\\"cost\\\":0}\"},{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"custom-model\",\"providerId\":\"vertex-ai\"},\"text\":\"{\\\"tokensIn\\\":3,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0,\\\"cost\\\":\\\"0.25\\\"}\"},{\"ts\":1767268800001,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"custom-model\",\"providerId\":\"openrouter\"},\"text\":\"{\\\"tokensIn\\\":4,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0,\\\"cost\\\":-1}\"},{\"ts\":1767268800002,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"scalar-cache\",\"providerId\":\"unknown\"},\"text\":\"{\\\"tokensIn\\\":100,\\\"tokensOut\\\":10,\\\"cache\\\":0,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0,\\\"cost\\\":true}\"}]")?
+        cline_test_write("/c/data/tasks/legacy/ui_messages.json", "[{\"ts\":1767225000000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"vendor/legacy-model\",\"providerId\":\"openrouter\"},\"text\":\"{\\\"tokensIn\\\":8,\\\"tokensOut\\\":4,\\\"cacheReads\\\":1,\\\"cacheWrites\\\":1,\\\"cost\\\":0.5}\"}]")?
+        cline_test_write("/c/data/sessions/cli-a/cli-a.messages.json", "{\"version\":1,\"messages\":[{\"role\":\"user\",\"ts\":1767182400000,\"modelInfo\":{\"id\":\"claude-sonnet-4-20250514\"},\"metrics\":{\"inputTokens\":9999,\"outputTokens\":9999}},{\"role\":\"assistant\",\"ts\":1767182400000,\"id\":\"assistant-1\",\"modelInfo\":{\"id\":\"claude-sonnet-4-20250514\",\"provider\":\"anthropic\"},\"metrics\":{\"inputTokens\":110,\"outputTokens\":30,\"cacheReadTokens\":80,\"cacheWriteTokens\":30,\"cost\":0}},{\"role\":\"assistant\",\"ts\":1767182400000,\"id\":\"assistant-2\",\"modelInfo\":{\"id\":\"claude-sonnet-4-20250514\",\"provider\":\"anthropic\"},\"metrics\":{\"inputTokens\":90,\"outputTokens\":12,\"cacheReadTokens\":20,\"cacheWriteTokens\":10}},{\"role\":\"assistant\",\"ts\":\"invalid\",\"timestamp\":\"1970-01-01T00:00:00Z\",\"id\":\"assistant-3\",\"modelInfo\":{\"id\":\"claude-sonnet-4-20250514\"},\"metrics\":{\"inputTokens\":10,\"outputTokens\":2,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}},{\"role\":\"assistant\",\"timestamp\":\"2026-01-01T00:10:00Z\",\"id\":\"assistant-4\",\"modelInfo\":{\"id\":\"claude-haiku-4-5-20251001\"},\"metrics\":{\"inputTokens\":10,\"outputTokens\":2,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}},{\"role\":\"assistant\",\"ts\":0,\"modelInfo\":{\"id\":\"gpt-5\"},\"metrics\":{\"inputTokens\":5,\"outputTokens\":2,\"cacheReadTokens\":4,\"cacheWriteTokens\":2}},{\"role\":\"assistant\",\"ts\":1,\"modelInfo\":{\"id\":\"m\"},\"metrics\":{\"inputTokens\":1,\"outputTokens\":18446744073709551615,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}},{\"role\":\"assistant\",\"ts\":2,\"modelInfo\":{\"id\":\"m\"},\"metrics\":{\"inputTokens\":18446744073709551615,\"outputTokens\":2,\"cacheReadTokens\":18446744073709551615,\"cacheWriteTokens\":1}},{\"role\":\"assistant\",\"ts\":3,\"modelInfo\":{\"id\":\"UNKNOWN\"},\"metrics\":{\"inputTokens\":10,\"outputTokens\":2,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}},{\"role\":\"assistant\",\"ts\":4,\"metrics\":{\"inputTokens\":10,\"outputTokens\":2,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}},{\"role\":\"assistant\",\"ts\":5,\"modelInfo\":{\"id\":\"m\"},\"metrics\":{\"inputTokens\":15,\"outputTokens\":2,\"cacheReadTokens\":3}},{\"role\":\"assistant\",\"ts\":6,\"modelInfo\":{\"id\":\"m\"},\"metrics\":{\"inputTokens\":\"15\",\"outputTokens\":2,\"cacheReadTokens\":3,\"cacheWriteTokens\":4}},{\"role\":\"assistant\",\"ts\":7,\"modelInfo\":{\"id\":\"m\",\"provider\":\"vertex\"},\"metrics\":{\"inputTokens\":10,\"outputTokens\":2,\"cacheReadTokens\":0,\"cacheWriteTokens\":0,\"cost\":\"0.5\"}},{\"role\":\"assistant\",\"ts\":8,\"modelInfo\":{\"id\":\"m\"},\"metrics\":{\"inputTokens\":0,\"outputTokens\":0,\"cacheReadTokens\":0,\"cacheWriteTokens\":0,\"cost\":5.55}},{\"role\":\"assistant\",\"timestamp\":\"2025-12-31T12:00:00\",\"modelInfo\":{\"id\":\"m\"},\"metrics\":{\"inputTokens\":10,\"outputTokens\":2,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}},{\"role\":\"assistant\",\"timestamp\":\"2025-12-31T12:00:00.5Z\",\"modelInfo\":{\"id\":\"m\"},\"metrics\":{\"inputTokens\":10,\"outputTokens\":2,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}},{\"role\":\"assistant\",\"timestamp\":\"2026-01-01T09:20:00.123+09:00\",\"id\":\"assistant-16\",\"modelInfo\":{\"id\":\"deepseek-v4-flash\",\"provider\":\"openrouter\"},\"metrics\":{\"inputTokens\":10,\"outputTokens\":1,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}},{\"role\":\"tool\",\"ts\":1767268800000,\"modelInfo\":{\"id\":\"m\"},\"metrics\":{\"inputTokens\":10,\"outputTokens\":2,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}},\"garbage\"]}")?
+        cline_test_write("/c/data/sessions/cli-b/cli-b.messages.json", "{\"version\":1,\"messages\":[{\"role\":\"assistant\",\"ts\":1767225000000,\"id\":\"beta-1\",\"modelInfo\":{\"id\":\"claude-sonnet-4-20250514\",\"provider\":\"anthropic\"},\"metrics\":{\"inputTokens\":100,\"outputTokens\":20,\"cacheReadTokens\":0,\"cacheWriteTokens\":0,\"cost\":0.01}}]}")?
+        cline_test_write("/c/sessions/cli-b/cli-b.messages.json", "{\"version\":1,\"messages\":[{\"role\":\"assistant\",\"ts\":1767225000000,\"id\":\"beta-1\",\"modelInfo\":{\"id\":\"claude-sonnet-4-20250514\",\"provider\":\"anthropic\"},\"metrics\":{\"inputTokens\":100,\"outputTokens\":20,\"cacheReadTokens\":0,\"cacheWriteTokens\":0,\"cost\":0.01}}]}")?
+        cline_test_write("/c/tasks/task-object/ui_messages.json", "{\"version\":1,\"messages\":[{\"role\":\"assistant\",\"ts\":1767268800000,\"modelInfo\":{\"id\":\"claude-sonnet-4-20250514\"},\"metrics\":{\"inputTokens\":9999,\"outputTokens\":9999,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}]}")?
+        cline_test_write("/c/tasks/task-truncated/ui_messages.json", "[{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\")?
+        cline_test_write("/c/tasks/task-empty/ui_messages.json", "")?
+        cline_test_write("/c/tasks/nested/deep/ui_messages.json", "[{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"}]")?
+        cline_test_write("/c/tasks/task-other/other.json", "[{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"}]")?
+        cline_test_write("/c/sessions/cli-array/cli-array.messages.json", "[{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"}]")?
+        cline_test_write("/c/sessions/cli-mismatch/another.messages.json", "{\"version\":1,\"messages\":[{\"role\":\"assistant\",\"ts\":1767268800000,\"modelInfo\":{\"id\":\"claude-sonnet-4-20250514\"},\"metrics\":{\"inputTokens\":9999,\"outputTokens\":9999,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}]}")?
+        cline_test_write("/c/ui_messages.json", "[{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"}]")?
+        cline_test_write("/c/data/settings/ui_messages.json", "[{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"}]")?
+
+        let sessions = load_cline("/c,/c, ,/c/missing")?
+        assert sessions.len() == 4
+        let task_a: Option<Session> = .None
+        let legacy: Option<Session> = .None
+        let cli_a: Option<Session> = .None
+        let cli_b: Option<Session> = .None
+        for session in move sessions {
+            if session.id == "task:task-a" { task_a = .Some(session) }
+            else if session.id == "task:legacy" { legacy = .Some(session) }
+            else if session.id == "cli:cli-a" { cli_a = .Some(session) }
+            else if session.id == "cli:cli-b" { cli_b = .Some(session) }
+        }
+        let .Some(a) = task_a else { assert false; return }
+        assert a.project == "Cline"
+        assert a.agent == .Cline
+        assert a.entries.len() == 7
+        assert a.entries[0].when_ms == 0
+        assert a.entries[0].tokens.input == 10
+        assert a.entries[0].recorded == .Some(0.0)
+        assert a.entries[0].provider == "anthropic"
+        assert a.entries[0].pricing_model == "anthropic/claude-haiku-4-5-20251001"
+        assert a.entries[1].when_ms == 1767088800000
+        assert a.entries[1].model == "claude-sonnet-4-20250514"
+        assert a.entries[1].tokens.input == 1000
+        assert a.entries[1].tokens.output == 200
+        assert a.entries[1].tokens.read == 4000
+        assert a.entries[1].tokens.write == 300
+        assert a.entries[1].tokens.total() == 5500
+        assert a.entries[1].recorded == .Some(0.5)
+        assert a.entries[1].provider == "anthropic"
+        assert a.entries[1].pricing_model == "anthropic/claude-sonnet-4-20250514"
+        assert a.entries[2].when_ms == 1767225000000
+        assert a.entries[2].tokens.input == 5
+        assert a.entries[2].recorded.is_none()
+        assert a.entries[3].when_ms == 1767268800000
+        assert a.entries[3].tokens.input == 3
+        assert a.entries[3].model == "claude-sonnet-4-20250514"
+        assert a.entries[3].provider == "anthropic"
+        assert a.entries[3].recorded.is_none()
+        assert a.entries[4].when_ms == 1767268800000
+        assert a.entries[4].model == "custom-model"
+        assert a.entries[4].provider == "vertex-ai"
+        assert a.entries[4].pricing_model == "vertex_ai/custom-model"
+        assert a.entries[4].recorded == .Some(0.25)
+        assert a.entries[5].when_ms == 1767268800001
+        assert a.entries[5].provider == "openrouter"
+        assert a.entries[5].pricing_model == "openrouter/custom-model"
+        assert a.entries[5].recorded.is_none()
+        assert a.entries[6].when_ms == 1767268800002
+        assert a.entries[6].model == "scalar-cache"
+        assert a.entries[6].provider == "unknown"
+        assert a.entries[6].pricing_model == "unknown/scalar-cache"
+        assert a.entries[6].recorded.is_none()
+        assert a.entries[6].tokens.read == 0
+        assert a.entries[6].tokens.write == 0
+        let .Some(leg) = legacy else { assert false; return }
+        assert leg.entries.len() == 1
+        assert leg.entries[0].model == "vendor/legacy-model"
+        assert leg.entries[0].tokens.input == 8
+        assert leg.entries[0].pricing_model == ""
+        let .Some(ca) = cli_a else { assert false; return }
+        assert ca.entries.len() == 5
+        assert ca.entries[0].when_ms == 7
+        assert ca.entries[0].model == "m"
+        assert ca.entries[0].provider == "vertex"
+        assert ca.entries[0].pricing_model == "vertex_ai/m"
+        assert ca.entries[0].recorded == .Some(0.5)
+        assert ca.entries[1].when_ms == 1767182400000
+        assert ca.entries[1].tokens.input == 0
+        assert ca.entries[1].tokens.read == 80
+        assert ca.entries[1].tokens.write == 30
+        assert ca.entries[1].recorded == .Some(0.0)
+        assert ca.entries[1].pricing_model == "anthropic/claude-sonnet-4-20250514"
+        assert ca.entries[2].when_ms == 1767182400000
+        assert ca.entries[2].tokens.input == 60
+        assert ca.entries[2].recorded.is_none()
+        assert ca.entries[3].when_ms == 1767226200000
+        assert ca.entries[3].model == "claude-haiku-4-5-20251001"
+        assert ca.entries[3].tokens.input == 10
+        assert ca.entries[3].tokens.output == 2
+        assert ca.entries[3].provider == ""
+        assert ca.entries[3].pricing_model == ""
+        assert ca.entries[3].recorded.is_none()
+        assert ca.entries[4].when_ms == 1767226800123
+        assert ca.entries[4].model == "deepseek-v4-flash"
+        assert ca.entries[4].pricing_model == "openrouter/deepseek-v4-flash"
+        assert ca.entries[4].tokens.input == 10
+        assert ca.entries[4].tokens.output == 1
+        let .Some(cb) = cli_b else { assert false; return }
+        assert cb.entries.len() == 2
+        assert cb.entries[0].tokens.input == 100
+        assert cb.entries[0].recorded == .Some(0.01)
+    }
+}
+
+test "Cline deduplicates alias roots and keeps malformed files isolated" {
+    provide { std.sys.MemFs, Diagnostics.Silent } {
+        cline_test_write("/r/tasks/task-z/ui_messages.json", "[{\"ts\":1000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"m\"},\"text\":\"{\\\"tokensIn\\\":4,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"}]")?
+        cline_test_write("/r/data/sessions/cli-z/cli-z.messages.json", "{\"version\":1,\"messages\":[{\"role\":\"assistant\",\"ts\":1767268800000,\"modelInfo\":{\"id\":\"claude-sonnet-4-20250514\"},\"metrics\":{\"inputTokens\":9999,\"outputTokens\":9999,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}]}")?
+        cline_test_write("/r/tasks/broken/ui_messages.json", "{\"type\":}")?
+        let sessions = load_cline("/r,/r/data, /r")?
+        assert sessions.len() == 2
+        let n: u64 = 0
+        for session in move sessions { n += session.entries.len() }
+        assert n == 2
+    }
+}
+
+test "Cline timestamp rules match documented extension and CLI formats" {
+    assert cline_u64_millis(0) == .Some(0)
+    assert cline_u64_millis(1790000000000) == .Some(1790000000000)
+    assert cline_u64_millis(9999999999999999999) == .None
+    assert cline_u64_millis(253402300800000) == .None
+    assert cline_u64_millis(253402300799999) == .Some(253402300799999)
+    assert cline_parse_iso_ms("1970-01-01T00:00:00Z") == .Some(0)
+    assert cline_parse_iso_ms("2026-01-01T00:10:00Z") == .Some(1767226200000)
+    assert cline_parse_iso_ms("2026-01-01T09:20:00.123+09:00") == .Some(1767226800123)
+    assert cline_parse_iso_ms("2025-12-31T12:00:00") == .None
+    assert cline_parse_iso_ms("2025-12-31T12:00:00.5Z") == .None
+    assert cline_parse_iso_ms("2025-12-31T12:00:60Z") == .None
+    assert cline_parse_iso_ms("2025-12-31T12:00:00+24:00") == .None
+    assert cline_parse_iso_ms("not-a-timestamp") == .None
+}
+
+test "Cline diagnoses malformed files, unwritten inputs and invalid timestamps while preserving usage" {
+    provide { std.sys.MemFs, Diagnostics.Collect } {
+        cline_test_write("/c/tasks/healthy/ui_messages.json", r#"[{"ts":1000,"type":"say","say":"api_req_started","modelInfo":{"modelId":"m"},"text":"{\"tokensIn\":10,\"tokensOut\":2,\"cacheReads\":0,\"cacheWrites\":0}"},{"type":"say","say":"api_req_started","modelInfo":{"modelId":"m"},"text":"{\"tokensIn\":4,\"tokensOut\":1,\"cacheReads\":0,\"cacheWrites\":0}"},{"ts":0,"type":"say","say":"api_req_started","modelInfo":{"modelId":"m"},"text":"{\"tokensIn\":1,\"tokensOut\":1,\"cacheReads\":0,\"cacheWrites\":0}"},{"type":"say","say":"api_req_started","partial":true,"modelInfo":{"modelId":"m"},"text":"{\"tokensIn\":9,\"tokensOut\":9,\"cacheReads\":0,\"cacheWrites\":0}"},{"ts":"bad","type":"say","say":"api_req_started","modelInfo":{"modelId":"m"},"text":"{\"tokensIn\":3,\"tokensOut\":1,\"cacheReads\":0,\"cacheWrites\":0}"},{"type":"say","say":"api_req_started","modelInfo":{"modelId":"m"},"text":"{\"tokensIn\":7,\"tokensOut\":1,\"cacheReads\":0}"},{"type":"say","say":"subagent_usage","modelInfo":{"modelId":"m"},"text":"{\"tokensIn\":8,\"tokensOut\":2,\"cacheReads\":0,\"cacheWrites\":0}"},{"type":"say","say":"api_req_started","modelInfo":{"modelId":"unknown"},"text":"{\"tokensIn\":8,\"tokensOut\":2,\"cacheReads\":0,\"cacheWrites\":0}"}]"#)?
+        cline_test_write("/c/data/sessions/s1/s1.messages.json", r#"{"messages":[{"role":"user"},{"role":"assistant","ts":1000,"id":"a1","modelInfo":{"id":"m"},"metrics":{"inputTokens":10,"outputTokens":2,"cacheReadTokens":0,"cacheWriteTokens":0}},{"role":"assistant","id":"a2","modelInfo":{"id":"m"},"metrics":{"inputTokens":10,"outputTokens":2,"cacheReadTokens":0,"cacheWriteTokens":0}},{"role":"assistant","ts":"bad","timestamp":"1970-01-01T00:00:00Z","id":"a3","modelInfo":{"id":"m"},"metrics":{"inputTokens":10,"outputTokens":2,"cacheReadTokens":0,"cacheWriteTokens":0}},{"role":"assistant","modelInfo":{"id":"UNKNOWN"},"metrics":{"inputTokens":10,"outputTokens":2,"cacheReadTokens":0,"cacheWriteTokens":0}},{"role":"assistant","timestamp":"2026-01-01T00:00:00Z","id":"a4","modelInfo":{"id":"m"},"metrics":{"inputTokens":10,"outputTokens":2,"cacheReadTokens":0,"cacheWriteTokens":0}},{"role":"assistant","timestamp":"2026-01-01T00:00:00Z","modelInfo":{"id":"m"},"metrics":{"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"cost":1}}]}"#)?
+        cline_test_write("/c/tasks/damaged/ui_messages.json", r#"{"type":}"#)?
+        cline_test_write("/c/tasks/truncated/ui_messages.json", r#"[{"ts":"#)?
+        cline_test_write("/c/tasks/unwritten/ui_messages.json", "")?
+
+        let sessions = load_cline("/c")?
+        assert sessions.len() == 2
+        let task: Option<Session> = .None
+        let cli_session: Option<Session> = .None
+        for session in move sessions {
+            if session.id == "task:healthy" { task = .Some(session) }
+            else if session.id == "cli:s1" { cli_session = .Some(session) }
+        }
+        let .Some(task_session) = task else { assert false; return }
+        assert task_session.entries.len() == 2
+        assert task_session.entries[0].when_ms == 0
+        assert task_session.entries[0].tokens.input == 1
+        assert task_session.entries[1].when_ms == 1000
+        assert task_session.entries[1].tokens.input == 10
+        let .Some(cli_transcript) = cli_session else { assert false; return }
+        assert cli_transcript.entries.len() == 2
+        assert cli_transcript.entries[0].when_ms == 1000
+        assert cli_transcript.entries[0].tokens.input == 10
+        assert cli_transcript.entries[1].when_ms == 1767225600000
+
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 2
+        assert warnings[0] == "WARN  cline: skipped 4 records in 2 inputs (invalid timestamp)"
+        assert warnings[1] == "WARN  cline: skipped 2 inputs (invalid data)"
+        let debug = Diagnostics.lines(false, true)
+        assert debug.len() == 7
+        assert debug[0] == "cline: /c/tasks/unwritten/ui_messages.json: empty, read as not yet written"
+        assert debug[1] == "cline: invalid timestamp: /c/data/sessions/s1/s1.messages.json:3: Cline usage record has no valid timestamp"
+        assert debug[2] == "cline: invalid timestamp: /c/data/sessions/s1/s1.messages.json:4: Cline usage record has no valid timestamp"
+        assert debug[3] == "cline: invalid timestamp: /c/tasks/healthy/ui_messages.json:2: Cline usage record has no valid timestamp"
+        assert debug[4] == "cline: invalid timestamp: /c/tasks/healthy/ui_messages.json:5: Cline usage record has no valid timestamp"
+        assert debug[5] == "cline: invalid data: /c/tasks/damaged/ui_messages.json: JSON syntax error at line 1, column 9"
+        assert debug[6] == "cline: invalid data: /c/tasks/truncated/ui_messages.json: JSON document is truncated at line 1, column 8"
+    }
+}
+
+test "Cline reports an unreadable discovery directory and keeps healthy roots" {
+    provide { std.sys.MemFs, Diagnostics.Collect } {
+        cline_test_write("/bad/tasks", "blocked")?
+        cline_test_write("/good/tasks/ok/ui_messages.json", r#"[{"ts":1000,"type":"say","say":"api_req_started","modelInfo":{"modelId":"m"},"text":"{\"tokensIn\":4,\"tokensOut\":1,\"cacheReads\":0,\"cacheWrites\":0}"}]"#)?
+        let sessions = load_cline("/bad,/good")?
+        assert sessions.len() == 1
+        assert sessions[0].id == "task:ok"
+        assert sessions[0].entries.len() == 1
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  cline: skipped 1 input (unreadable)"
+        let debug = Diagnostics.lines(false, true)
+        assert debug.len() == 1
+        assert debug[0] == "cline: unreadable: /bad/tasks: cannot read directory"
+    }
+}
+
+test "Cline diagnoses an unreadable file and keeps healthy siblings" {
+    provide { std.sys.Host, Diagnostics.Collect } {
+        let dir = std.r#test.TempDir.with_prefix("cline-unreadable")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let healthy = std.path.join(root, "tasks/healthy/ui_messages.json")
+        let blocked_dir = std.path.join(root, "tasks/blocked")
+        let blocked = std.path.join(blocked_dir, "ui_messages.json")
+        cline_test_write(healthy, r#"[{"ts":1000,"type":"say","say":"api_req_started","modelInfo":{"modelId":"m"},"text":"{\"tokensIn\":4,\"tokensOut\":1,\"cacheReads\":0,\"cacheWrites\":0}"}]"#)?
+        std.sys.Fs.make_dir_all(blocked_dir)?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(blocked), .CreateNew, 0)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "[]")?
+        let denied = try { let _ = std.sys.Fs.read(blocked)?; false } catch { std.sys.IoError { .. } => true }
+        if !denied { return }
+        let sessions = load_cline(root)?
+        assert sessions.len() == 1
+        assert sessions[0].id == "task:healthy"
+        assert sessions[0].entries.len() == 1
+        let warnings = Diagnostics.lines(true, false)
+        assert warnings.len() == 1
+        assert warnings[0] == "WARN  cline: skipped 1 input (unreadable)"
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("cline: unreadable: ${blocked}: I/O error (PermissionDenied)")
+    }
+}

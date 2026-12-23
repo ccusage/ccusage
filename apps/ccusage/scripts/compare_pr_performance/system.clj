@@ -59,7 +59,7 @@
               command))
           command mtime-positions))
 
-(def report-vars (sorted-map "COLUMNS" "200" "NO_COLOR" "1" "TZ" "UTC"))
+(def report-vars (sorted-map "CCUSAGE_TELEMETRY_DISABLED" "1" "COLUMNS" "200" "NO_COLOR" "1" "TZ" "UTC"))
 
 (defn fixture-env
   [fixture-dir codex-fixture-dir grok-fixture-dir empty-home]

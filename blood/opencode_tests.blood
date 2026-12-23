@@ -1,0 +1,500 @@
+namespace ccusage
+
+priv extern service OpencodeTestSqlite {
+    fn open(path: std.ffi.CStr, mut db: std.ffi.MutPtr<u8>, flags: i32, vfs: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_open_v2"
+    fn close(db: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_close"
+    fn prepare(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, size: i32, mut stmt: std.ffi.MutPtr<u8>, tail: Option<std.ffi.MutPtr<u8>>) -> i32 = "sqlite3_prepare_v2"
+    fn bind(stmt: std.ffi.MutPtr<u8>, index: i32, value: std.ffi.CStr, size: i32, dispose: std.ffi.CSsize) -> i32 = "sqlite3_bind_text"
+    fn step(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_step"
+    fn finish(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_finalize"
+}
+
+priv fn opencode_test_sql(path: str, sql: str, args: [str]) needs { OpencodeTestSqlite } {
+    provide { std.mem.Arena } {
+        let db = std.ffi.MutPtr.null<u8>()
+        let .Ok(path_c) = try std.ffi.CStr.from_str(path) else { return }
+        let .Ok(sql_c) = try std.ffi.CStr.from_str(sql) else { return }
+        if OpencodeTestSqlite.open(path_c, mut db, 6, .None) != 0 { return }
+        let stmt = std.ffi.MutPtr.null<u8>()
+        if OpencodeTestSqlite.prepare(db, sql_c, -1, mut stmt, .None) == 0 {
+            let index: i32 = 1
+            for arg in args {
+                let .Ok(value) = try std.ffi.CStr.from_str(arg) else { break }
+                let _ = OpencodeTestSqlite.bind(stmt, index, value, -1, std.ffi.CSsize.from_i64(-1))
+                index += 1
+            }
+            let _ = OpencodeTestSqlite.step(stmt)
+            let _ = OpencodeTestSqlite.finish(stmt)
+        }
+        let _ = OpencodeTestSqlite.close(db)
+    }
+}
+
+priv fn opencode_test_exec(path: str, sql: str) needs { OpencodeTestSqlite } {
+    opencode_test_sql(path, sql, [])
+}
+
+priv fn opencode_test_insert(path: str, table_columns: str, values: [str]) needs { OpencodeTestSqlite } {
+    let placeholders: Vec<str> = []
+    let i: u64 = 0
+    while i < values.len() { placeholders.push("?${i + 1}"); i += 1 }
+    let sql = "INSERT INTO ${table_columns} VALUES (${std.text.join(placeholders, ", ")})"
+    opencode_test_sql(path, sql, values)
+}
+
+priv fn opencode_test_cmd(report: Report, mode: Mode, since: i64, until: i64, last: u64) -> Invocation {
+    Invocation {
+        opt: Options { report, mode, since, until, offline: true }
+        last
+    }
+}
+
+priv fn opencode_test_has(sessions: [Session], id: str) -> bool {
+    for s in sessions { if s.id == id { return true } }
+    false
+}
+
+priv fn opencode_test_tokens(sessions: [Session], id: str) -> u64 {
+    let total: u64 = 0
+    for s in sessions {
+        if s.id == id { for e in s.entries { total += e.tokens.total() } }
+    }
+    total
+}
+
+priv fn opencode_test_recorded(sessions: [Session], id: str) -> f64 {
+    let total: f64 = 0.0
+    for s in sessions {
+        if s.id == id { for e in s.entries { if e.recorded is .Some(value) { total += value } } }
+    }
+    total
+}
+
+priv fn opencode_test_flat(created: i64, input: u64) -> str {
+    "{\"modelID\":\"gpt-5\",\"providerID\":\"openai\",\"time\":{\"created\":${created}},\"tokens\":{\"input\":${input}}}"
+}
+
+test "OpenCode flat payload maps tokens reasoning totals cost and missing fields" {
+    let base = r#"{"id":"m1","sessionID":"s1","modelID":"gpt-5","providerID":"openai","time":{"created":200},"tokens":{"input":20,"output":10,"reasoning":8,"cache":{"read":120,"write":5}},"cost":0}"#
+    let .Some(entry) = opencode_parse_flat(base, "", "", false, OpencodeWindow {})? else { assert false; return }
+    assert entry.when_ms == 200
+    assert entry.model == "gpt-5"
+    assert entry.provider == "openai"
+    assert entry.pricing_model == ""
+    assert entry.message_id == "m1"
+    assert entry.session_id == "s1"
+    assert entry.tokens.input == 20
+    assert entry.tokens.output == 10
+    assert entry.tokens.read == 120
+    assert entry.tokens.write == 5
+    assert entry.tokens.reasoning == 8
+    assert entry.tokens.additional == 8
+    assert entry.tokens.total() == 163
+    assert entry.recorded.is_none()
+    let positive = r#"{"modelID":"gpt-5","providerID":"openai","time":{"created":200},"tokens":{"input":1},"cost":0.02}"#
+    let .Some(paid) = opencode_parse_flat(positive, "", "", false, OpencodeWindow {})? else { assert false; return }
+    assert paid.recorded == .Some(0.02)
+    assert paid.message_id == ""
+    assert paid.session_id == "unknown"
+    let negative = r#"{"modelID":"gpt-5","providerID":"openai","time":{"created":200},"tokens":{"input":1},"cost":-1}"#
+    let .Some(lost) = opencode_parse_flat(negative, "", "", false, OpencodeWindow {})? else { assert false; return }
+    assert lost.recorded.is_none()
+    let total_only = r#"{"modelID":"gpt-5","providerID":"openai","time":{"created":200},"tokens":{"input":100,"output":0,"total":345}}"#
+    let .Some(total) = opencode_parse_flat(total_only, "", "", false, OpencodeWindow {})? else { assert false; return }
+    assert total.tokens.additional == 245
+    assert total.tokens.total() == 345
+    let reasoning_total = r#"{"modelID":"gpt-5","providerID":"openai","time":{"created":200},"tokens":{"input":8,"output":4,"reasoning":2,"total":20}}"#
+    let .Some(rt) = opencode_parse_flat(reasoning_total, "", "", false, OpencodeWindow {})? else { assert false; return }
+    assert rt.tokens.reasoning == 2
+    assert rt.tokens.additional == 8
+    assert rt.tokens.total() == 20
+    let cache_bad = r#"{"modelID":"gpt-5","providerID":"openai","time":{"created":200},"tokens":{"input":100,"output":10,"cache":0},"cost":0.02}"#
+    let .Some(cb) = opencode_parse_flat(cache_bad, "", "", false, OpencodeWindow {})? else { assert false; return }
+    assert cb.tokens.read == 0 && cb.tokens.write == 0 && cb.recorded == .Some(0.02)
+    let string_tokens = r#"{"modelID":"gpt-5","providerID":"openai","time":{"created":200},"tokens":"9999"}"#
+    assert (opencode_parse_flat(string_tokens, "", "", false, OpencodeWindow {}) ?? .None).is_none()
+    let no_provider = r#"{"modelID":"gpt-5","time":{"created":200},"tokens":{"input":1}}"#
+    assert (opencode_parse_flat(no_provider, "", "", false, OpencodeWindow {}) ?? .None).is_none()
+    let no_time = r#"{"modelID":"gpt-5","providerID":"openai","time":{"created":0},"tokens":{"input":1}}"#
+    assert (opencode_parse_flat(no_time, "", "", false, OpencodeWindow {}) ?? .None).is_none()
+    let zero_tokens = r#"{"modelID":"gpt-5","providerID":"openai","time":{"created":200},"tokens":{"input":0},"cost":7.77}"#
+    assert (opencode_parse_flat(zero_tokens, "", "", false, OpencodeWindow {}) ?? .None).is_none()
+}
+
+test "OpenCode lenient numeric fields ignore wrong JSON shapes" {
+    let payload = r#"{"modelID":"gpt-5","providerID":"openai","time":{"created":200},"tokens":{"input":12.5,"output":-1,"reasoning":"7","cache":{"read":7,"write":1.0},"total":"10"},"cost":"x"}"#
+    let .Some(entry) = opencode_parse_flat(payload, "", "", false, OpencodeWindow {})? else { assert false; return }
+    assert entry.tokens.input == 0 && entry.tokens.output == 0 && entry.tokens.reasoning == 0
+    assert entry.tokens.read == 7 && entry.tokens.write == 0 && entry.tokens.additional == 0
+    assert entry.recorded.is_none()
+}
+
+test "OpenCode nested model selection and compaction rules" {
+    let fallback = r#"{"model":{"modelID":"gpt-5","providerID":"openai"},"time":{"created":200},"tokens":{"input":3},"cost":0.01}"#
+    let .Some(flat) = opencode_parse_v2(fallback, "m", "s", .None, false, OpencodeWindow {})? else { assert false; return }
+    assert flat.model == "gpt-5" && flat.provider == "openai" && flat.when_ms == 200
+    let nested = r#"{"model":{"id":"k2p6","providerID":"moonshot"},"modelID":"ignored","providerID":"ignored","tokens":{"input":5},"time":{"created":600}}"#
+    let .Some(alias) = opencode_parse_v2(nested, "m2", "s", .Some(300), false, OpencodeWindow {})? else { assert false; return }
+    assert alias.model == "k2p6"
+    assert alias.provider == "moonshot"
+    assert alias.pricing_model == "kimi-k2.6"
+    assert alias.when_ms == 600
+    let zero_time = r#"{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":5},"time":{"created":0}}"#
+    assert (opencode_parse_v2(zero_time, "m5", "s", .Some(300), false, OpencodeWindow {}) ?? .None).is_none()
+    let column = r#"{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":5}}"#
+    let .Some(used) = opencode_parse_v2(column, "m3", "s", .Some(400), false, OpencodeWindow {})? else { assert false; return }
+    assert used.when_ms == 400
+    let top = r#"{"model":{"id":"","modelID":"gpt-5","providerID":""},"providerID":"openai","tokens":{"input":5},"time":{"created":500}}"#
+    let .Some(top_entry) = opencode_parse_v2(top, "m4", "s", .None, false, OpencodeWindow {})? else { assert false; return }
+    assert top_entry.model == "gpt-5" && top_entry.provider == "openai"
+    let completed = r#"{"status":" completed ","model":{"id":"gpt-5","providerID":"openai"},"time":{"created":600},"tokens":{"input":6}}"#
+    let .Some(c) = opencode_parse_v2(completed, "c1", "s", .None, true, OpencodeWindow {})? else { assert false; return }
+    assert c.compaction && c.tokens.total() == 6
+    let running = r#"{"status":"running","model":{"id":"gpt-5","providerID":"openai"},"time":{"created":600},"tokens":{"input":6}}"#
+    assert (opencode_parse_v2(running, "c2", "s", .None, true, OpencodeWindow {}) ?? .None).is_none()
+    let missing = r#"{"model":{"id":"gpt-5","providerID":"openai"},"time":{"created":600},"tokens":{"input":6}}"#
+    assert (opencode_parse_v2(missing, "c3", "s", .None, true, OpencodeWindow {}) ?? .None).is_none()
+}
+
+test "OpenCode resolves pricing aliases and normalizes Claude model names" {
+    assert opencode_pricing_model("gemini-3-pro-high") == "gemini-3-pro-preview"
+    assert opencode_pricing_model("k2p6") == "kimi-k2.6"
+    assert opencode_pricing_model("claude-sonnet-45") == "claude-sonnet-4-5"
+    assert opencode_pricing_model("claude-sonnet-4.5") == ""
+    assert opencode_pricing_model("claude-haiku-4.5") == ""
+    assert opencode_pricing_model("gpt-5") == ""
+    assert opencode_normalize_model("claude-opus-4.5") == "claude-opus-4-5"
+    assert opencode_normalize_model("claude-opus-45") == "claude-opus-4-5"
+    assert opencode_normalize_model("gemini-3-pro-high") == "gemini-3-pro-high"
+}
+
+test "OpenCode extracts only the top-level creation time" {
+    assert opencode_payload_created(r#"{"metadata":{"time":{"created":1}},"time":{"created":42}}"#) == .Some(42)
+    assert opencode_payload_created(r#"{"time":{"created":42},"broken":"#) == .Some(42)
+    assert opencode_payload_created(r#"{"time":{"created":"42"}}"#).is_none()
+    assert opencode_payload_created(r#"{"time":{"created":-5}}"#).is_none()
+    assert opencode_payload_created(r#"{"parts":[{"time":{"created":1}}]}"#).is_none()
+    assert opencode_payload_created(r#"{"time":{"created":42}}"#) == .Some(42)
+    assert opencode_payload_created(r#"[{"time":{"created":42}}]"#).is_none()
+}
+
+test "OpenCode native links skip malformed parts and blank session ids" {
+    let data = r#"{"model":{"id":"opus","providerID":"claude-agent"},"tokens":{"input":1},"content":[{"native":{"sessionID":" "}},"junk",{"native":{"sessionID":{"x":1}}},{"native":{"sessionID":"claude-1","sessionID":"later"}}]}"#
+    assert opencode_native_session(data) == .Some("claude-1")
+    let empty = r#"{"model":{"id":"opus","providerID":"claude-agent"},"tokens":{"input":1},"content":[]}"#
+    assert opencode_native_session(empty).is_none()
+    let scalar = r#"{"content":"native"}"#
+    assert opencode_native_session(scalar).is_none()
+    let duplicate_native = r#"{"content":[{"native":7,"native":{"sessionID":"s"},"native":{"sessionID":"t"}}]}"#
+    assert opencode_native_session(duplicate_native) == .Some("s")
+    let part = r#"{"type":"text","native":{"sessionID":" claude-part "}}"#
+    assert opencode_part_native_session(part) == .Some("claude-part")
+    assert opencode_part_native_session(r#"{"type":"text"}"#).is_none()
+    assert opencode_part_native_session(r#"{"native":{"sessionID":""}}"#).is_none()
+}
+
+test "OpenCode parses aggregate model column forms" {
+    assert opencode_parse_aggregate_model("gpt-5") == ("gpt-5", "unknown")
+    assert opencode_parse_aggregate_model(r#"{"id":"claude-sonnet-4.5","providerID":"anthropic"}"#) == ("claude-sonnet-4.5", "anthropic")
+    assert opencode_parse_aggregate_model(r#"{"modelID":"gpt-5","provider":"openai"}"#) == ("gpt-5", "openai")
+    assert opencode_parse_aggregate_model(r#"{"id":"m","provider":"v"}"#) == ("m", "v")
+    assert opencode_parse_aggregate_model(r#"{"providerID":"anthropic"}"#) == ("unknown", "unknown")
+    assert opencode_parse_aggregate_model("") == ("unknown", "unknown")
+    assert opencode_parse_aggregate_model("{broken") == ("{broken", "unknown")
+    assert opencode_parse_aggregate_model(r#"{"id":"","modelID":"gpt-5"}"#) == ("unknown", "unknown")
+}
+
+test "OpenCode loads legacy files and databases with message-id dedup" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpencodeTestSqlite } {
+        let dir = std.r#test.TempDir.with_prefix("opencode-load")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let db = "${root}/opencode.db"
+        opencode_test_exec(db, "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
+        opencode_test_sql(db, "INSERT INTO message VALUES (?1, ?2, ?3, ?4)", [
+            "msg-shared", "legacy-session", "1767312000000",
+            r#"{"providerID":"anthropic","modelID":"claude-sonnet-4-20250514","time":{"created":1767312000000},"tokens":{"input":120,"output":60,"cache":{"read":10,"write":20}},"cost":0.03}"#
+        ])
+        opencode_test_sql(db, "INSERT INTO message VALUES (?1, ?2, ?3, ?4)", [
+            "msg-untimed", "legacy-session", "0",
+            r#"{"providerID":"anthropic","modelID":"claude-sonnet-4-20250514","tokens":{"input":5,"output":1}}"#
+        ])
+        opencode_test_exec(db, "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER NOT NULL DEFAULT 0, time_created INTEGER, data TEXT)")
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [
+            "msg-shared", "v2-session", "assistant", "1", "1767312000000",
+            r#"{"model":{"id":"gpt-5","providerID":"openai"},"time":{"created":1767312000000},"tokens":{"input":999,"output":999},"cost":9.99}"#
+        ])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [
+            "msg-v2", "v2-session", "assistant", "2", "1767312001000",
+            r#"{"model":{"id":"gpt-5","providerID":"openai"},"time":{"created":1767312001000},"tokens":{"input":10,"output":2},"cost":0.01}"#
+        ])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [
+            "msg-v2-user", "v2-session", "user", "3", "1767312002000",
+            r#"{"text":"ignored"}"#
+        ])
+        let msgdir = "${root}/storage/message"
+        std.sys.Fs.make_dir_all(msgdir)?
+        std.sys.write_text("${msgdir}/msg-shared.json", r#"{"id":"other-id","sessionID":"should-not-load","modelID":"gpt-5","providerID":"openai","time":{"created":1767312000000},"tokens":{"input":777,"output":1}}"#)?
+        std.sys.write_text("${msgdir}/legacy.json", r#"{"id":"msg-legacy","sessionID":"legacy-json","modelID":"claude-sonnet-4-20250514","providerID":"anthropic","time":{"created":1767312000000},"tokens":{"input":5,"output":1}}"#)?
+        std.sys.write_text("${msgdir}/no-id.json", r#"{"modelID":"gpt-5","providerID":"openai","time":{"created":1767312000000},"tokens":{"input":2,"output":1}}"#)?
+        std.sys.write_text("${msgdir}/array.json", r#"["not-a-message"]"#)?
+        std.sys.write_text("${msgdir}/empty.json", "")?
+        std.sys.write_text("${msgdir}/truncated.json", r#"{"id":"bad","modelID":"gpt-5","providerID":"openai","time":{"created":1767312000000},"tokens":{"input":999"#)?
+        let roots: [str] = [root.clone()]
+        let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let sessions = load_opencode(roots, cmd)?
+        assert sessions.len() == 4
+        assert opencode_test_tokens(sessions, "legacy-session") == 210
+        assert opencode_test_tokens(sessions, "v2-session") == 12
+        assert opencode_test_tokens(sessions, "legacy-json") == 6
+        assert opencode_test_tokens(sessions, "unknown") == 3
+        assert !opencode_test_has(sessions, "should-not-load")
+        assert opencode_test_recorded(sessions, "legacy-session") == 0.03
+        assert opencode_test_recorded(sessions, "v2-session") == 0.01
+        let direct = read_opencode(db)?
+        assert direct.len() == 2
+        assert opencode_test_tokens(direct, "legacy-session") == 210
+        assert opencode_test_tokens(direct, "v2-session") == 12
+    }
+}
+
+test "OpenCode forks exclude copies and include fork-local rows" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpencodeTestSqlite } {
+        let dir = std.r#test.TempDir.with_prefix("opencode-forks")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let db = "${root}/opencode.db"
+        opencode_test_exec(db, "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER NOT NULL DEFAULT 0, time_created INTEGER, data TEXT)")
+        opencode_test_exec(db, "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, time_created INTEGER, cost REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, tokens_reasoning INTEGER, model TEXT, fork_session_id TEXT, fork_boundary TEXT)")
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["p-a", "parent", "assistant", "0", "1767312000000", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000000},"tokens":{"input":100,"output":10}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["p-b", "parent", "assistant", "10", "1767312000001", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000001},"tokens":{"input":200,"output":10}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["p-c", "parent", "assistant", "100", "1767312000002", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000002},"tokens":{"input":300,"output":10}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["ft-copy-1", "fork-through", "assistant", "0", "1767312000003", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000003},"tokens":{"input":9001,"output":9000}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["ft-copy-2", "fork-through", "assistant", "100", "1767312000004", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000004},"tokens":{"input":9002,"output":9000}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["ft-own", "fork-through", "assistant", "150", "1767312000004", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000004},"tokens":{"input":40,"output":4}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["fb-copy-1", "fork-before", "assistant", "0", "1767312000003", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000003},"tokens":{"input":9004,"output":9000}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["fb-copy-2", "fork-before", "assistant", "10", "1767312000004", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000004},"tokens":{"input":9005,"output":9000}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["fb-own", "fork-before", "assistant", "20", "1767312000005", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000005},"tokens":{"input":33,"output":3}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["fl-kept", "fork-lost", "assistant", "0", "1767312000005", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000005},"tokens":{"input":21,"output":2}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["fi-copy", "fork-idle", "assistant", "50", "1767312000005", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000005},"tokens":{"input":9006,"output":9000}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["fa-copy", "fork-agg", "assistant", "10", "1767312000005", r#"{"model":{"id":"claude-opus-4-20250514","providerID":"anthropic"},"time":{"created":1767312000005},"tokens":{"input":9007,"output":9000}}"#])
+        let model = r#"{"id":"claude-opus-4-20250514","providerID":"anthropic"}"#
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", ["fork-through", "1767312000000", "0.99", "9999", "9999", "0", "0", "0", model.clone(), "parent", r#"{"type":"through","messageID":"p-c"}"#])
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", ["fork-before", "1767312000000", "0.99", "9999", "9999", "0", "0", "0", model.clone(), "parent", r#"{"type":"before","messageID":"p-c"}"#])
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", ["fork-lost", "1767312000000", "0.99", "9999", "9999", "0", "0", "0", model.clone(), "parent", r#"{"type":"through","messageID":"missing"}"#])
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", ["fork-idle", "1767312000006", "0.05", "55", "5", "0", "0", "0", model.clone(), "parent", r#"{"type":"through","messageID":"p-c"}"#])
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", ["fork-agg", "1767312000006", "0.25", "66", "6", "0", "0", "0", model.clone(), "fork-through", r#"{"type":"through","messageID":"ft-own"}"#])
+        let roots: [str] = [root.clone()]
+        let session_cmd = opencode_test_cmd(.Session, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let sessions = load_opencode(roots, session_cmd)?
+        assert opencode_test_tokens(sessions, "parent") == 630
+        assert opencode_test_tokens(sessions, "fork-through") == 44
+        assert opencode_test_tokens(sessions, "fork-before") == 36
+        assert opencode_test_tokens(sessions, "fork-lost") == 23
+        assert opencode_test_tokens(sessions, "fork-idle") == 60
+        assert opencode_test_tokens(sessions, "fork-agg") == 72
+        let daily_cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let daily = load_opencode(roots, daily_cmd)?
+        assert !opencode_test_has(daily, "fork-idle")
+        assert opencode_test_tokens(daily, "fork-through") == 44
+    }
+}
+
+test "OpenCode aggregates load only for unbounded session reports" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpencodeTestSqlite } {
+        let dir = std.r#test.TempDir.with_prefix("opencode-agg")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let db = "${root}/opencode.db"
+        opencode_test_exec(db, "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
+        opencode_test_sql(db, "INSERT INTO message VALUES (?1, ?2, ?3, ?4)", [
+            "period-message", "period-session", "1767312000000",
+            r#"{"providerID":"anthropic","modelID":"claude-sonnet-4-20250514","time":{"created":1767312000000},"tokens":{"input":1,"output":1},"cost":0.01}"#
+        ])
+        opencode_test_exec(db, "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)")
+        opencode_test_exec(db, "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, time_created INTEGER, cost REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, tokens_reasoning INTEGER, model TEXT)")
+        opencode_test_exec(db, "CREATE TABLE session (id TEXT PRIMARY KEY, time_created INTEGER, cost REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, tokens_reasoning INTEGER, model TEXT)")
+        let model = r#"{"id":"claude-sonnet-4-20250514","providerID":"anthropic"}"#
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", ["agg-only", "1767312000000", "0.25", "100", "50", "10", "20", "5", model.clone()])
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", ["agg-cost", "1767312000000", "0.33", "0", "0", "0", "0", "0", "gpt-5"])
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", ["agg-zero", "1767312000000", "0", "0", "0", "0", "0", "0", "gpt-5"])
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", ["agg-untimed", "", "0.88", "8888", "0", "0", "0", "0", "gpt-5"])
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", ["cross-session", "1767312000000", "0.99", "9999", "0", "0", "0", "0", model])
+        opencode_test_sql(db, "INSERT INTO session VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", ["legacy-agg", "1767312000000", "0", "70", "7", "0", "0", "0", "opencode-mystery-1"])
+        let roots: [str] = [root.clone()]
+        let session_cmd = opencode_test_cmd(.Session, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let sessions = load_opencode(roots, session_cmd)?
+        assert opencode_test_tokens(sessions, "agg-only") == 185
+        assert opencode_test_recorded(sessions, "agg-only") == 0.25
+        assert opencode_test_tokens(sessions, "agg-cost") == 0
+        assert opencode_test_recorded(sessions, "agg-cost") == 0.33
+        assert !opencode_test_has(sessions, "agg-zero")
+        assert !opencode_test_has(sessions, "agg-untimed")
+        assert opencode_test_tokens(sessions, "legacy-agg") == 77
+        assert opencode_test_recorded(sessions, "legacy-agg") == 0.0
+        let found_agg = false
+        for s in sessions {
+            if s.id == "agg-only" {
+                found_agg = true
+                assert s.entries[0].aggregate
+                assert s.entries[0].tokens.reasoning == 5
+                assert s.entries[0].tokens.additional == 5
+                assert s.entries[0].provider == "anthropic"
+            }
+        }
+        assert found_agg
+        let daily_cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let daily = load_opencode(roots, daily_cmd)?
+        assert daily.len() == 1
+        assert opencode_test_has(daily, "period-session")
+        assert !opencode_test_has(daily, "agg-only")
+        let bounded = opencode_test_cmd(.Session, .Display, 1767398400000, 1767484800000, 0)
+        let windowed = load_opencode(roots, bounded)?
+        assert !opencode_test_has(windowed, "agg-only")
+        assert !opencode_test_has(windowed, "agg-cost")
+        let last_cmd = opencode_test_cmd(.Session, .Display, std.i64.MIN, std.i64.MAX, 1)
+        let recent = load_opencode(roots, last_cmd)?
+        assert !opencode_test_has(recent, "agg-only")
+        let message_dir = "${root}-message"
+        std.sys.Fs.make_dir_all("${message_dir}/storage/message/cross-session")?
+        std.sys.write_text("${message_dir}/storage/message/cross-session/m.json", r#"{"id":"cross-message","sessionID":"cross-session","providerID":"anthropic","modelID":"claude-sonnet-4-20250514","time":{"created":1767312000000},"tokens":{"input":12,"output":6},"cost":0.03}"#)?
+        let two_roots: [str] = [root, message_dir]
+        let combined = load_opencode(two_roots, session_cmd)?
+        assert opencode_test_tokens(combined, "cross-session") == 18
+        assert opencode_test_recorded(combined, "cross-session") == 0.03
+    }
+}
+
+test "OpenCode discovers default and channel databases and ignores broken files" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpencodeTestSqlite } {
+        let dir = std.r#test.TempDir.with_prefix("opencode-discover")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let base = std.r#test.TempDir.path(dir)
+        let channel = "${base}/channel"
+        let default_root = "${base}/default"
+        let broken = "${base}/broken"
+        let empty = "${base}/empty"
+        std.sys.Fs.make_dir_all(channel)?
+        std.sys.Fs.make_dir_all(default_root)?
+        std.sys.Fs.make_dir_all(broken)?
+        std.sys.Fs.make_dir_all(empty)?
+        let msg = r#"{"providerID":"openai","modelID":"gpt-5","time":{"created":1767312000000},"tokens":{"input":7,"output":1}}"#
+        opencode_test_exec("${channel}/opencode-beta.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${channel}/opencode-beta.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-beta", "ses-beta", msg.clone()])
+        opencode_test_exec("${channel}/opencode-zeta.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${channel}/opencode-zeta.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-zeta", "ses-zeta", msg.clone()])
+        opencode_test_exec("${default_root}/opencode.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${default_root}/opencode.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-default", "ses-default", msg.clone()])
+        opencode_test_exec("${default_root}/opencode-alpha.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${default_root}/opencode-alpha.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-alpha", "ses-alpha", msg.clone()])
+        std.sys.write_text("${broken}/opencode.db", "not a sqlite database")?
+        std.sys.Fs.make_dir_all("${broken}/storage/message/ses-broken")?
+        std.sys.write_text("${broken}/storage/message/ses-broken/b.json", r#"{"id":"broken-msg","sessionID":"ses-broken","providerID":"openai","modelID":"gpt-5","time":{"created":1767312000000},"tokens":{"input":7,"output":1}}"#)?
+        std.sys.write_text("${empty}/opencode.db", "")?
+        std.sys.Fs.make_dir_all("${empty}/storage/message/ses-empty")?
+        std.sys.write_text("${empty}/storage/message/ses-empty/e.json", r#"{"id":"empty-msg","sessionID":"ses-empty","providerID":"openai","modelID":"gpt-5","time":{"created":1767312000000},"tokens":{"input":7,"output":1}}"#)?
+        let roots: [str] = [channel, default_root, broken, empty, "${base}/missing"]
+        let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let sessions = load_opencode(roots, cmd)?
+        assert sessions.len() == 4
+        assert opencode_test_has(sessions, "ses-beta")
+        assert opencode_test_has(sessions, "ses-default")
+        assert !opencode_test_has(sessions, "ses-zeta")
+        assert !opencode_test_has(sessions, "ses-alpha")
+        assert opencode_test_has(sessions, "ses-broken")
+        assert opencode_test_has(sessions, "ses-empty")
+    }
+}
+
+test "OpenCode date windows filter indexed and fallback timestamps" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpencodeTestSqlite } {
+        let dir = std.r#test.TempDir.with_prefix("opencode-window")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let db = "${root}/opencode.db"
+        opencode_test_exec(db, "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
+        opencode_test_exec(db, "CREATE INDEX message_session_time_created_id_idx ON message(session_id, time_created, id)")
+        opencode_test_exec(db, "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)")
+        opencode_test_exec(db, "CREATE INDEX session_message_time_created_idx ON session_message(time_created)")
+        opencode_test_exec(db, "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, time_created INTEGER, cost REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, tokens_reasoning INTEGER, model TEXT)")
+        opencode_test_sql(db, "INSERT INTO message VALUES (?1, ?2, ?3, ?4)", ["old", "s", "500", opencode_test_flat(500, 10)])
+        opencode_test_sql(db, "INSERT INTO message VALUES (?1, ?2, ?3, ?4)", ["in", "s", "1500", opencode_test_flat(1500, 20)])
+        opencode_test_sql(db, "INSERT INTO message VALUES (?1, ?2, ?3, ?4)", ["mismatch", "s", "1500", opencode_test_flat(2500, 30)])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["v-in", "v2", "assistant", "0", "1500", r#"{"model":{"id":"gpt-5","providerID":"openai"},"time":{"created":1500},"tokens":{"input":40}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["v-col", "v2", "assistant", "1", "1500", r#"{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":50}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["v-out", "v2", "assistant", "2", "500", r#"{"model":{"id":"gpt-5","providerID":"openai"},"time":{"created":500},"tokens":{"input":60}}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["v-mismatch", "v2", "assistant", "3", "1500", r#"{"model":{"id":"gpt-5","providerID":"openai"},"time":{"created":500},"tokens":{"input":70}}"#])
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", ["v2-agg", "1500", "0.5", "99", "0", "0", "0", "0", "gpt-5"])
+        let roots: [str] = [root.clone()]
+        let cmd = opencode_test_cmd(.Daily, .Display, 1000, 2000, 0)
+        let sessions = load_opencode(roots, cmd)?
+        assert opencode_test_tokens(sessions, "s") == 20
+        assert opencode_test_tokens(sessions, "v2") == 90
+        let session_cmd = opencode_test_cmd(.Session, .Display, 1000, 2000, 0)
+        let bounded = load_opencode(roots, session_cmd)?
+        assert !opencode_test_has(bounded, "v2-agg")
+        assert opencode_test_tokens(bounded, "v2") == 90
+        let unindexed_root = "${root}-unindexed"
+        std.sys.Fs.make_dir_all(unindexed_root)?
+        let db2 = "${unindexed_root}/opencode.db"
+        opencode_test_exec(db2, "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)")
+        opencode_test_sql(db2, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["u-col", "u2", "assistant", "0", "1500", r#"{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":50}}"#])
+        opencode_test_sql(db2, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["u-out", "u2", "assistant", "1", "500", r#"{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":60}}"#])
+        let unindexed_roots: [str] = [unindexed_root]
+        let rows = load_opencode(unindexed_roots, cmd)?
+        assert opencode_test_tokens(rows, "u2") == 50
+    }
+}
+
+test "OpenCode resolves claude-agent links from content and session parts" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpencodeTestSqlite } {
+        let dir = std.r#test.TempDir.with_prefix("opencode-links")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let db = "${root}/opencode.db"
+        opencode_test_exec(db, "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)")
+        opencode_test_exec(db, "CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL)")
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["agent-content", "agent-content", "assistant", "0", "1767312000000", r#"{"model":{"id":"opus","providerID":"claude-agent"},"tokens":{"input":10},"content":[{"type":"reasoning","text":"x"},{"type":"text","native":{"sessionID":"claude-content","messageID":"m"}}],"cost":0}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["agent-part", "agent-part", "assistant", "1", "1767312000001", r#"{"model":{"id":"opus","providerID":"claude-agent"},"tokens":{"input":10},"content":[],"cost":0}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["agent-part2", "agent-part2", "assistant", "2", "1767312000002", r#"{"model":{"id":"opus","providerID":"claude-agent"},"tokens":{"input":10},"content":[{"native":{"sessionID":" "}}],"cost":0}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["agent-unlinked", "agent-unlinked", "assistant", "3", "1767312000003", r#"{"model":{"id":"opus","providerID":"claude-agent"},"tokens":{"input":10},"content":[],"cost":0}"#])
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["plain", "plain", "assistant", "4", "1767312000004", r#"{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":10},"content":[{"native":{"sessionID":"not-claude"}}],"cost":0}"#])
+        opencode_test_sql(db, "INSERT INTO session_part VALUES (?1, ?2, ?3, ?4, ?5)", ["agent-part", "s", "0", "text", "not json"])
+        opencode_test_sql(db, "INSERT INTO session_part VALUES (?1, ?2, ?3, ?4, ?5)", ["agent-part", "s", "1", "text", r#"{"native":{"sessionID":" "}}"#])
+        opencode_test_sql(db, "INSERT INTO session_part VALUES (?1, ?2, ?3, ?4, ?5)", ["agent-part", "s", "2", "tool", r#"{"native":{"sessionID":"claude-part"}}"#])
+        opencode_test_sql(db, "INSERT INTO session_part VALUES (?1, ?2, ?3, ?4, ?5)", ["agent-part", "s", "3", "text", r#"{"native":{"sessionID":"claude-later"}}"#])
+        opencode_test_sql(db, "INSERT INTO session_part VALUES (?1, ?2, ?3, ?4, ?5)", ["agent-part2", "s", "0", "text", r#"{"native":{"sessionID":" claude-part2 "}}"#])
+        opencode_test_sql(db, "INSERT INTO session_part VALUES (?1, ?2, ?3, ?4, ?5)", ["plain", "s", "0", "text", r#"{"native":{"sessionID":"not-claude"}}"#])
+        let roots: [str] = [root.clone()]
+        let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let linked = load_opencode(roots, cmd)?
+        let by_id: Map<str, str> = Map.new()
+        for s in linked {
+            if s.entries.len() > 0 { by_id.insert(s.id.clone(), s.entries[0].native_session.clone()) }
+        }
+        assert (by_id.get("agent-content") ?? "") == "claude-content"
+        assert (by_id.get("agent-part") ?? "") == "claude-part"
+        assert (by_id.get("agent-part2") ?? "") == "claude-part2"
+        assert (by_id.get("agent-unlinked") ?? "x") == ""
+        assert (by_id.get("plain") ?? "x") == ""
+    }
+}
+
+test "OpenCode reads v2 tables without optional time and seq columns" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpencodeTestSqlite } {
+        let dir = std.r#test.TempDir.with_prefix("opencode-optional-cols")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let db = "${root}/opencode.db"
+        opencode_test_exec(db, "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, data TEXT)")
+        opencode_test_sql(db, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4)", ["m1", "s1", "assistant", r#"{"model":{"id":"gpt-5","providerID":"openai"},"time":{"created":1767312000000},"tokens":{"input":7,"output":3},"cost":0.01}"#])
+        opencode_test_exec(db, "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, time_created INTEGER, cost REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, tokens_reasoning INTEGER, model TEXT, fork_session_id TEXT, fork_boundary TEXT)")
+        opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", ["s1", "1767312000000", "0.99", "9999", "0", "0", "0", "0", "gpt-5", "parent", r#"{"type":"through","messageID":"m1"}"#])
+        let roots: [str] = [root]
+        let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let sessions = load_opencode(roots, cmd)?
+        assert sessions.len() == 1
+        assert opencode_test_tokens(sessions, "s1") == 10
+        assert opencode_test_recorded(sessions, "s1") == 0.01
+    }
+}
