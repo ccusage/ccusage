@@ -13,6 +13,8 @@ fn embedded_pricing_includes_codex_priority_multiplier() {
     assert_eq!(pricing.find("gpt-5.3-codex").unwrap().fast_multiplier, 2.0);
     assert_eq!(pricing.find("gpt-6-astra").unwrap().fast_multiplier, 2.0);
     assert_eq!(pricing.find("gpt-6-astra").unwrap().flex_multiplier, 0.5);
+    assert_eq!(pricing.find("gpt-6.2-sol").unwrap().fast_multiplier, 2.0);
+    assert_eq!(pricing.find("gpt-6.2-astra").unwrap().fast_multiplier, 2.0);
 }
 
 #[test]
@@ -55,6 +57,9 @@ fn dated_openai_models_inherit_published_fast_multipliers() {
     for (model, expected) in [
         ("gpt-6-astra-2026-09-24", 2.0),
         ("gpt-6.1-terra", 2.0),
+        ("gpt-6.2-sol-2026-10-01", 2.0),
+        ("global.openai.gpt-6.2-astra", 2.0),
+        ("gpt-6.3-astra-2026-11-01", 2.0),
         ("gpt-5.4-2026-03-05", 2.0),
         ("openai/gpt-5.6-sol-20261001", 2.0),
         ("gpt-5.6-terra-2026-10-01", 2.0),
@@ -253,6 +258,21 @@ fn fills_codex_fast_multiplier_when_litellm_pricing_omits_it() {
                     "input_cost_per_token": 0.000010,
                     "output_cost_per_token": 0.000050,
                     "cache_read_input_token_cost": 0.000001
+                },
+                "gpt-6.2-sol": {
+                    "input_cost_per_token": 0.000002,
+                    "output_cost_per_token": 0.000010,
+                    "cache_read_input_token_cost": 0.0000001
+                },
+                "gpt-6.2-astra": {
+                    "input_cost_per_token": 0.000008,
+                    "output_cost_per_token": 0.000040,
+                    "cache_read_input_token_cost": 0.0000004
+                },
+                "gpt-6.3-astra": {
+                    "input_cost_per_token": 0.000008,
+                    "output_cost_per_token": 0.000040,
+                    "cache_read_input_token_cost": 0.0000004
                 }
             }"#,
     );
@@ -263,6 +283,9 @@ fn fills_codex_fast_multiplier_when_litellm_pricing_omits_it() {
     assert_eq!(pricing.find("gpt-5.2-codex").unwrap().fast_multiplier, 1.0);
     assert_eq!(pricing.find("gpt-6-astra").unwrap().fast_multiplier, 2.0);
     assert_eq!(pricing.find("gpt-6-astra").unwrap().flex_multiplier, 0.5);
+    assert_eq!(pricing.find("gpt-6.2-sol").unwrap().fast_multiplier, 2.0);
+    assert_eq!(pricing.find("gpt-6.2-astra").unwrap().fast_multiplier, 2.0);
+    assert_eq!(pricing.find("gpt-6.3-astra").unwrap().fast_multiplier, 2.0);
 }
 
 #[test]
