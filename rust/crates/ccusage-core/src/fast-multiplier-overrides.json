@@ -13,6 +13,9 @@
 		"gpt-6.2-sol": 2.0,
 		"gpt-6.2-astra": 2.0,
 		"gpt-6.3-astra": 2.0,
+		"gpt-6.2-sol-healthcare": 2.0,
+		"gpt-6.2-astra-healthcare": 2.0,
+		"gpt-6.3-astra-healthcare": 2.0,
 		"gpt-6-luna": 2.0
 	},
 	"normalized_prefix": {
