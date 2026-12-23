@@ -32361,9 +32361,9 @@
 			]
 		},
 		"limit": {
-			"context": 1050000
+			"context": 1000000
 		},
-		"provider": "crossmodel"
+		"provider": "cloudflare-ai-gateway"
 	},
 	"openai/gpt-5.5-fast": {
 		"cost": {
@@ -39121,7 +39121,7 @@
 		"limit": {
 			"context": 4194304
 		},
-		"provider": "subq"
+		"provider": "opencode-go"
 	},
 	"subq-savant-1.5": {
 		"cost": {
@@ -39132,7 +39132,7 @@
 		"limit": {
 			"context": 4194304
 		},
-		"provider": "subq"
+		"provider": "opencode-go"
 	},
 	"subquadratic/subq-savant-1.4": {
 		"cost": {
