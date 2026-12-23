@@ -739,14 +739,11 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     generated = generate_config_schema_json().encode("utf-8")
-    if args.check:
-        if not args.output.is_file() or args.output.read_bytes() != generated:
-            print(
-                f"{args.output} is out of date; run {Path(__file__).name}",
-                file=sys.stderr,
-            )
-            return 1
+    if args.output.is_file() and args.output.read_bytes() == generated:
         return 0
+    if args.check:
+        print(f"{args.output} is out of date. Run {Path(__file__).name}", file=sys.stderr)
+        return 1
     args.output.write_bytes(generated)
     return 0
 

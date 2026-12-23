@@ -158,13 +158,13 @@ def generate() -> str:
 
 
 def main() -> int:
-    generated = generate()
-    if "--check" in sys.argv[1:]:
-        if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != generated:
-            print(f"{OUTPUT} is out of date; run {Path(__file__).name}", file=sys.stderr)
-            return 1
+    generated = generate().encode("utf-8")
+    if OUTPUT.is_file() and OUTPUT.read_bytes() == generated:
         return 0
-    OUTPUT.write_text(generated, encoding="utf-8")
+    if "--check" in sys.argv[1:]:
+        print(f"{OUTPUT} is out of date. Run {Path(__file__).name}", file=sys.stderr)
+        return 1
+    OUTPUT.write_bytes(generated)
     print(f"wrote {OUTPUT}")
     return 0
 

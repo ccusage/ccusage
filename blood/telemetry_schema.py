@@ -384,20 +384,21 @@ def main(argv=None):
     except (ContractError, OSError) as error:
         print(f"telemetry schema: {error}", file=sys.stderr)
         return 1
-    if args.check:
+    if args.check or SCHEMA_PATH.is_file():
         try:
             current = SCHEMA_PATH.read_bytes()
         except OSError as error:
             print(f"telemetry schema: cannot read {SCHEMA_PATH}: {error}", file=sys.stderr)
             return 1
-        if current != expected:
-            print(
-                "telemetry schema: telemetry/src/v1/ping-schema.gen.ts is out of date; "
-                "run `python3 blood/telemetry_schema.py` or `just telemetry::generate-schema`.",
-                file=sys.stderr,
-            )
-            return 1
-        return 0
+        if current == expected:
+            return 0
+    if args.check:
+        print(
+            "telemetry schema: telemetry/src/v1/ping-schema.gen.ts is out of date. "
+            "Run `python3 blood/telemetry_schema.py` or `just telemetry::generate-schema`.",
+            file=sys.stderr,
+        )
+        return 1
     SCHEMA_PATH.parent.mkdir(parents=True, exist_ok=True)
     SCHEMA_PATH.write_bytes(expected)
     return 0
