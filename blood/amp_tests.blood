@@ -189,7 +189,7 @@ test "Amp loader discovers nested json files across roots and merges thread ids 
         std.sys.write_text("/b/threads/T-empty.json", "")?
         std.sys.write_text("/b/threads/T-truncated.json", r#"{"id":"bad","messages":[{"role":"assistant","usage":{"model":"m","inputTokens":9999"#)?
         std.sys.write_text("/b/threads/settings.json", r#"{"messages":[{"role":"assistant","model":"m","inputTokens":5555}]}"#)?
-        let sessions = load_amp_roots(["/a", "/b"], Invocation { opt: Options { single_thread: true } })?
+        let sessions = load_amp_roots(["/a", "/b"], Invocation { opt: Options { single_thread: true } })
         assert sessions.len() == 2
         assert sessions[0].id == "same"
         assert sessions[0].entries.len() == 2
@@ -226,7 +226,7 @@ test "Amp diagnoses malformed records and inputs without leaking payloads" {
         std.sys.write_text("/amp/threads/empty.json", "")?
         std.sys.write_text("/amp/threads/scalar.json", "7")?
         std.sys.write_text("/amp/threads/bad-number.json", r#"{"id":"T","usageLedger":{"other":1e999,"events":[]}}"#)?
-        let sessions = load_amp_roots(["/amp"], Invocation { opt: Options { single_thread: true } })?
+        let sessions = load_amp_roots(["/amp"], Invocation { opt: Options { single_thread: true } })
         assert sessions.len() == 2
         let count: u64 = 0
         let inputs: u64 = 0
@@ -259,7 +259,7 @@ test "Amp reports a truncated thread with its document location" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
         std.sys.Fs.make_dir_all("/amp/threads")?
         std.sys.write_text("/amp/threads/truncated.json", r#"{"id":"T-truncated","usageLedger":{"events":[{"id":"e1","timest"#)?
-        let sessions = load_amp_roots(["/amp"], Invocation { opt: Options { single_thread: true } })?
+        let sessions = load_amp_roots(["/amp"], Invocation { opt: Options { single_thread: true } })
         assert sessions.is_empty()
         let warnings = Diagnostics.lines(true, false)
         assert warnings.len() == 1

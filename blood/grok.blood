@@ -1131,7 +1131,7 @@ priv fn grok_discover(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } 
                 })
             }
             .Ok(stat) => {
-                grok_walk_visit(mut walk, link.clone(), target, stat.kind)
+                grok_walk_visit(mut walk, link, target, stat.kind)
             }
         }
     }
@@ -1140,7 +1140,7 @@ priv fn grok_discover(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } 
 }
 
 pub fn load_grok_roots(roots: [str], cmd: Invocation) -> Vec<Session>
-    needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
     let files: Vec<File> = []
     for root in roots {
         if root.is_empty() { continue }

@@ -760,7 +760,7 @@ priv fn copilot_uncached_input(u: CopilotSessionUsage) -> u64 {
 
 priv fn copilot_event_carries_usage(ev: CopilotSessionEvent) -> bool {
     if ev.event_type is .None { return false }
-    let kind = copilot_opt_str(ev.event_type.clone())
+    let kind = copilot_opt_str(ev.event_type)
     if ev.data is .None { return false }
     let data = if ev.data is .Some(d) { d.clone() } else { CopilotSessionData {} }
     copilot_data_carries_usage(kind, data)
@@ -811,7 +811,7 @@ priv fn copilot_usage_record_dedup(session_id: str, source: Option<str>, sequenc
 
 priv fn copilot_handle_session_event(mut st: CopilotSessionState, ev: CopilotSessionEvent, session_id: str, path: str, number: u64) needs { Diagnostics } {
     if ev.event_type is .None { return }
-    let kind = copilot_opt_str(ev.event_type.clone())
+    let kind = copilot_opt_str(ev.event_type)
     let is_record = kind == "session.usage_record"
     let is_shutdown = kind == "session.shutdown"
     let is_checkpoint = kind == "session.usage_checkpoint"
@@ -828,7 +828,7 @@ priv fn copilot_handle_session_event(mut st: CopilotSessionState, ev: CopilotSes
         if !data.has_usage { return }
         let record = data.usage
         if record.model is .None { return }
-        let raw_model = copilot_opt_str(record.model.clone())
+        let raw_model = copilot_opt_str(record.model)
         let (model, logged_model) = copilot_model_names(raw_model)
         if model.is_empty() { return }
         let source: Option<str> = .None
@@ -858,14 +858,14 @@ priv fn copilot_handle_session_event(mut st: CopilotSessionState, ev: CopilotSes
             service_request_id: record.service_request_id.clone()
         }
         st.covered_by_records = true
-        if source is .None || copilot_opt_str(source.clone()) != session_id { st.unproven = true }
+        if source is .None || copilot_opt_str(source) != session_id { st.unproven = true }
         st.records.push(CopilotUsageRecordEntry { entry, source_session_id: source, sequence })
         return
     }
     let data = if ev.data is .Some(d) { d.clone() } else { CopilotSessionData {} }
-    let carries = copilot_data_carries_usage(kind.clone(), data.clone())
-    let watermark = copilot_receipt_watermark(data.clone(), session_id)
-    if copilot_covers_usage_records(data.clone()) { st.covered_by_records = true }
+    let carries = copilot_data_carries_usage(kind, data)
+    let watermark = copilot_receipt_watermark(data, session_id)
+    if copilot_covers_usage_records(data) { st.covered_by_records = true }
     if st.covered_by_records && (watermark is .None || ts_opt is .None) {
         st.unproven = true
         return
@@ -878,7 +878,7 @@ priv fn copilot_handle_session_event(mut st: CopilotSessionState, ev: CopilotSes
     let session_nano = copilot_nano_aiu(data.total_nano_aiu)
     if !is_shutdown || watermark is .Some(_) {
         if is_shutdown || session_nano is .Some(_) {
-            let key = copilot_snapshot_key(session_id, ev.id.clone(), is_shutdown, ts, session_nano)
+            let key = copilot_snapshot_key(session_id, ev.id, is_shutdown, ts, session_nano)
             st.snapshots.push(CopilotSnapshot {
                 when_ms: ts,
                 session_id: session_id.clone(),
@@ -901,7 +901,7 @@ priv fn copilot_handle_session_event(mut st: CopilotSessionState, ev: CopilotSes
         let model_nano = copilot_nano_aiu(mm.metrics.total_nano_aiu)
         if model_nano is .None { models_report = false }
         let ts_text = iso(ts)
-        let dedup = copilot_shutdown_dedup_key(session_id, event_id, ts_text, model.clone(), usage, request_count)
+        let dedup = copilot_shutdown_dedup_key(session_id, event_id, ts_text, model, usage, request_count)
         st.entries.push(CopilotEntry {
             when_ms: ts,
             session_id: session_id.clone(),
@@ -921,7 +921,7 @@ priv fn copilot_handle_session_event(mut st: CopilotSessionState, ev: CopilotSes
         })
     }
     let total_filtered: Option<u64> = if models_report { session_nano } else { .None }
-    let key = copilot_snapshot_key(session_id, ev.id.clone(), true, ts, total_filtered)
+    let key = copilot_snapshot_key(session_id, ev.id, true, ts, total_filtered)
     st.snapshots.push(CopilotSnapshot {
         when_ms: ts,
         session_id: session_id.clone(),
@@ -1330,18 +1330,18 @@ priv fn copilot_pair_tag(tag: str, left: str, right: str) -> str {
 priv fn copilot_call_key_for(source: u8, trace: Option<str>, span: Option<str>, turn: Option<u64>) -> Option<str> {
     if source == 1 {
         if trace is .Some(t) && span is .Some(s) {
-            return .Some(copilot_pair_tag("L", t.clone(), s.clone()))
+            return .Some(copilot_pair_tag("L", t, s))
         }
         return .None
     }
     if source == 2 {
         if trace is .Some(t) && turn is .Some(n) {
-            return .Some(copilot_pair_tag("A", t.clone(), "${n}"))
+            return .Some(copilot_pair_tag("A", t, "${n}"))
         }
         return .None
     }
     if trace is .Some(t) && span is .Some(s) {
-        return .Some(copilot_pair_tag("S", t.clone(), s.clone()))
+        return .Some(copilot_pair_tag("S", t, s))
     }
     .None
 }
@@ -1365,9 +1365,9 @@ priv fn copilot_resolve_record(rec: CopilotOtelRecord, index: u64, contexts: Map
     let is_span = if rec.type_text is .Some(t) { t == "span" } else {
         rec.name is .Some(_) && (rec.span_id is .Some(_) || rec.trace_id is .Some(_) || rec.start_present || rec.end_present || rec.duration_present || rec.kind_present)
     }
-    let op = copilot_opt_str(rec.operation_name.clone())
-    let name = copilot_opt_str(rec.name.clone())
-    let event_name = copilot_opt_str(rec.event_name.clone())
+    let op = copilot_opt_str(rec.operation_name)
+    let name = copilot_opt_str(rec.name)
+    let event_name = copilot_opt_str(rec.event_name)
     let source: u8 = 255
     if is_span {
         if op == "chat" || name.starts_with("chat ") { source = 0 }
@@ -1413,7 +1413,7 @@ priv fn copilot_resolve_record(rec: CopilotOtelRecord, index: u64, contexts: Map
     let trace_id = copilot_effective_trace(rec)
     let span_id = copilot_effective_span(rec)
     let turn = rec.turn
-    let call_key = copilot_call_key_for(source, trace_id.clone(), span_id, turn)
+    let call_key = copilot_call_key_for(source, trace_id, span_id, turn)
     let ctx_opt: Option<CopilotOtelContext> = .None
     if trace_id is .Some(t) { ctx_opt = contexts.get_cloned_str(t) }
     let ctx = CopilotOtelContext {}
@@ -1426,7 +1426,7 @@ priv fn copilot_resolve_record(rec: CopilotOtelRecord, index: u64, contexts: Map
     if rec.session is .Some(s) { session_id = s.clone() }
     else if ctx.session is .Some(s) { session_id = s.clone() }
     else if trace_id is .Some(t) { session_id = t.clone() }
-    let dedup_key = if call_key is .Some(k) { k.clone() } else { copilot_fallback_key(source, trace_id.clone(), session_id.clone(), when_ms, turn, index) }
+    let dedup_key = if call_key is .Some(k) { k.clone() } else { copilot_fallback_key(source, trace_id, session_id, when_ms, turn, index) }
     .Some(CopilotCandidate {
         source,
         trace_id,
@@ -1458,7 +1458,7 @@ priv fn copilot_reconcile_otel(files: Vec<CopilotOtelFile>) -> Vec<CopilotEntry>
             let id = ids[i].clone()
             let ctx_opt = files[fi].contexts.get_cloned_str(id)
             if ctx_opt is .Some(c) {
-                copilot_context_add(mut contexts, id, c.model.clone(), c.session.clone(), c.priority)
+                copilot_context_add(mut contexts, id, c.model, c.session, c.priority)
             }
         }
     }
@@ -1507,7 +1507,7 @@ priv fn copilot_reconcile_otel(files: Vec<CopilotOtelFile>) -> Vec<CopilotEntry>
             kept_candidates.push(c.clone())
             continue
         }
-        let key = copilot_opt_str(c.call_key.clone())
+        let key = copilot_opt_str(c.call_key)
         let is_kept = false
         let early = earliest.get_cloned_str(key)
         if early is .Some(k) { if k == i { is_kept = true } }
@@ -1542,7 +1542,7 @@ priv fn copilot_reconcile_otel(files: Vec<CopilotOtelFile>) -> Vec<CopilotEntry>
     for i in 0..kept_candidates.len() {
         let c = kept_candidates[i]
         if c.source != 0 || c.response_id is .None { continue }
-        let rid = copilot_opt_str(c.response_id.clone())
+        let rid = copilot_opt_str(c.response_id)
         let gi: u64 = std.u64.MAX
         for g in 0..groups.len() {
             let gr = groups[g]
@@ -1729,8 +1729,8 @@ priv struct CopilotGroupedKey {
     key: str
 }
 
-priv fn copilot_reconcile_session_state(entries: Vec<CopilotEntry>, otel_calls: Map<str, Vec<i64>>, since: i64, until: i64) -> CopilotSessionReconciliation {
-    let entries = copilot_dedup_session_entries(entries)
+priv fn copilot_reconcile_session_state(raw_entries: Vec<CopilotEntry>, otel_calls: Map<str, Vec<i64>>, since: i64, until: i64) -> CopilotSessionReconciliation {
+    let entries = copilot_dedup_session_entries(raw_entries)
     let groups: Map<str, Vec<u64>> = Map.new()
     for i in 0..entries.len() {
         let key = copilot_pair_key(entries[i].session_id, entries[i].model)
@@ -1770,7 +1770,7 @@ priv fn copilot_reconcile_session_state(entries: Vec<CopilotEntry>, otel_calls: 
         let otel_start: Option<u64> = .None
         let calls_opt = otel_calls.get_cloned_str(key_info.key)
         if calls_opt is .Some(calls) {
-            let start_opt = copilot_otel_replacement_start(entries, sorted.clone(), calls)
+            let start_opt = copilot_otel_replacement_start(entries, sorted, calls)
             if start_opt is .Some(s) { otel_start = .Some(s) }
         }
         let visible_cut: Option<i64> = .None
@@ -1804,7 +1804,7 @@ priv fn copilot_reconcile_session_state(entries: Vec<CopilotEntry>, otel_calls: 
             if skip_visible { continue }
             if otel_start is .Some(start) && position >= start { continue }
             if current.when_ms < since { continue }
-            if copilot_has_usage(reconciled.clone()) { interval_indices.push(reconciled) }
+            if copilot_has_usage(reconciled) { interval_indices.push(reconciled) }
         }
     }
     interval_indices.sort_by { a, b =>
@@ -1820,8 +1820,8 @@ priv fn copilot_source_matches(source: Option<str>, session_id: str) -> bool {
 }
 
 priv fn copilot_record_better(a: CopilotUsageRecordEntry, b: CopilotUsageRecordEntry) -> bool {
-    let a_match = copilot_source_matches(a.source_session_id.clone(), a.entry.session_id)
-    let b_match = copilot_source_matches(b.source_session_id.clone(), b.entry.session_id)
+    let a_match = copilot_source_matches(a.source_session_id, a.entry.session_id)
+    let b_match = copilot_source_matches(b.source_session_id, b.entry.session_id)
     if a_match != b_match { return a_match }
     std.text.cmp(a.entry.session_id, b.entry.session_id) == .Less
 }
@@ -1833,7 +1833,7 @@ priv fn copilot_dedup_usage_records(move records: Vec<CopilotUsageRecordEntry>) 
         let key = record.entry.dedup_key.clone()
         let pos = positions.get_cloned_str(key)
         if pos is .Some(p) {
-            if copilot_record_better(record.clone(), kept[p].clone()) { kept[p] = record }
+            if copilot_record_better(record, kept[p].clone()) { kept[p] = record }
         } else {
             positions.insert(key, kept.len())
             kept.push(record)
@@ -1878,7 +1878,7 @@ priv fn copilot_recorded_otel_calls(otel_entries: [CopilotEntry], records: [Copi
             let record = records[order[pos]].entry
             let id_opt = if kind == 0 { record.service_request_id } else { record.response_id }
             if id_opt is .None { continue }
-            let id = copilot_opt_str(id_opt.clone())
+            let id = copilot_opt_str(id_opt)
             let key = if kind == 0 { "S:${id.len()}:${id}" } else { "R:${id.len()}:${id}" }
             let rows_opt = rows_by_id.get_cloned_str(key)
             if rows_opt is .None { continue }
@@ -1923,7 +1923,7 @@ priv fn copilot_receipt_ledgers(snapshots: [CopilotSnapshot], records: [CopilotU
         let record = records[r]
         let session = record.entry.session_id.clone()
         if !sessions.contains_str(session) { continue }
-        if !copilot_source_matches(record.source_session_id.clone(), session) { continue }
+        if !copilot_source_matches(record.source_session_id, session) { continue }
         if record.sequence is .Some(seq) {
             let list: Vec<CopilotReceiptCredit> = []
             let existing = ledgers.get_cloned_str(session)
@@ -2245,10 +2245,10 @@ priv fn copilot_load(root: str, since: i64, until: i64, exporter: str) -> Vec<Se
     for source in sources {
         if source.kind == .Otel {
             let file_opt: Option<CopilotOtelFile> = try {
-                .Some(copilot_parse_otel_file(source.path.clone())?)
+                .Some(copilot_parse_otel_file(source.path)?)
             } catch {
                 std.sys.IoError { kind, .. } => {
-                    copilot_report_source_error(source.path.clone(), kind)
+                    copilot_report_source_error(source.path, kind)
                     .None
                 }
             }
@@ -2256,10 +2256,10 @@ priv fn copilot_load(root: str, since: i64, until: i64, exporter: str) -> Vec<Se
             otel_files.push(file)
         } else if source.kind == .SessionState {
             let state_opt: Option<CopilotSessionState> = try {
-                .Some(copilot_parse_session_file(source.path.clone())?)
+                .Some(copilot_parse_session_file(source.path)?)
             } catch {
                 std.sys.IoError { kind, .. } => {
-                    copilot_report_source_error(source.path.clone(), kind)
+                    copilot_report_source_error(source.path, kind)
                     .None
                 }
             }
@@ -2284,7 +2284,7 @@ priv fn copilot_load(root: str, since: i64, until: i64, exporter: str) -> Vec<Se
         let uncovered: Map<str, i64> = Map.new()
         for i in 0..otel_entries.len() {
             let entry = otel_entries[i].clone()
-            if copilot_survives_shutdown(entry.clone(), false, otel_after) {
+            if copilot_survives_shutdown(entry, false, otel_after) {
                 let covered = matches.get_cloned(i)
                 let is_covered = covered is .Some(true)
                 if !is_covered {
@@ -2302,7 +2302,7 @@ priv fn copilot_load(root: str, since: i64, until: i64, exporter: str) -> Vec<Se
     let visible_otel: Vec<CopilotEntry> = []
     for i in 0..otel_entries.len() {
         let entry = otel_entries[i].clone()
-        if copilot_survives_shutdown(entry.clone(), true, otel_after) {
+        if copilot_survives_shutdown(entry, true, otel_after) {
             if matches.get_cloned(i) is .None { visible_otel.push(entry) }
         }
     }

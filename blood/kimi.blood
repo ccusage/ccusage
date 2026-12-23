@@ -506,7 +506,7 @@ priv fn kimi_walk_jsonl(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics 
     walk.files
 }
 
-priv fn kimi_discover(root: str) -> Vec<KimiWire> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+priv fn kimi_discover(root: str) -> Vec<KimiWire> needs { std.sys.Fs, Diagnostics } {
     let roots = kimi_roots(root)
     let files: Vec<KimiWire> = []
     let seen: Set<str> = Set.new()
@@ -813,8 +813,8 @@ priv fn kimi_group(move entries: Vec<KimiUsageEntry>) -> Vec<Session> {
     sessions
 }
 
-priv fn load_kimi(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
-    let files = kimi_discover(root)?
+priv fn load_kimi(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
+    let files = kimi_discover(root)
     if files.is_empty() { return [] }
     let batches = std.tasks.par_map_dynamic(files.view_of(), 1) { file => kimi_read_file(file) }
     let entries: Vec<KimiUsageEntry> = []
@@ -838,7 +838,7 @@ test "Kimi discovers both wire layouts and derives session files and config root
         std.sys.write_text("/store/sessions/group/wire.jsonl", r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":999,"output":999}}}}"#)?
         std.sys.write_text("/store/sessions/a/b/c/wire.jsonl", r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":999,"output":999}}}}"#)?
         std.sys.write_text("/store/sessions/odd/x/y/z/wire.jsonl", r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":7,"output":3}}}}"#)?
-        let sessions = load_kimi("/store")?
+        let sessions = load_kimi("/store")
         assert sessions.len() == 3
         let a = sessions[0]
         assert a.id == "session-a"
@@ -888,7 +888,7 @@ test "Kimi filters turn scopes, malformed lines, zero records and overflow witho
         ]
         let text = kimi_join_lines(data)
         std.sys.write_text(path, text)?
-        let sessions = load_kimi("/store")?
+        let sessions = load_kimi("/store")
         assert sessions.len() == 1
         let entries = sessions[0].entries
         assert entries.len() == 2
@@ -909,7 +909,7 @@ test "Kimi prefers the complete duplicate copy and matches partial total-only re
             let recorded = r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"message_id":"duplicate","token_usage":{"input_other":100,"output":50,"total":150}}}}"#
             let rows = if reverse { [partial, recorded] } else { [recorded, partial] }
             std.sys.write_text("/store/sessions/g/s/wire.jsonl", kimi_join_lines(rows))?
-            let sessions = load_kimi("/store")?
+            let sessions = load_kimi("/store")
             assert sessions.len() == 1
             assert sessions[0].entries.len() == 1
             assert sessions[0].entries[0].tokens.input == 100
@@ -928,7 +928,7 @@ test "Kimi keeps distinct message ids and merges entries from files sharing a se
         let c = r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"message_id":"a","token_usage":{"input_other":100,"output":20}}}}"#
         std.sys.write_text("/store/sessions/g1/s/wire.jsonl", "$a\n$b")?
         std.sys.write_text("/store/sessions/g2/s/wire.jsonl", "$a\n$c")?
-        let sessions = load_kimi("/store")?
+        let sessions = load_kimi("/store")
         assert sessions.len() == 1
         assert sessions[0].id == "s"
         assert sessions[0].entries.len() == 2
@@ -946,7 +946,7 @@ test "Kimi parses modern records, model prefixes and the K2.6 pricing cutoff" {
             r#"{"type":"usage.record","usage":{"inputOther":200,"output":45,"inputCacheRead":20,"inputCacheCreation":5},"usageScope":"turn","time":1770983427000}"#,
             r#"{"type":"usage.record","model":"kimi-k2","usage":{"inputOther":50,"output":5,"inputCacheRead":7,"inputCacheCreation":3},"usageScope":"turn","time":1770983428000}"#
         ]))?
-        let sessions = load_kimi("/store")?
+        let sessions = load_kimi("/store")
         assert sessions.len() == 1
         let entries = sessions[0].entries
         assert entries.len() == 5
@@ -998,7 +998,7 @@ test "Kimi keeps invalid configs on the default model and diagnoses missing time
             r#"{"type":"usage.record","usage":{"inputOther":10,"output":2},"usageScope":"turn"}"#,
             r#"{"timestamp":1e400,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":9,"output":9}}}}"#
         ]))?
-        let sessions = load_kimi("/store")?
+        let sessions = load_kimi("/store")
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
         assert sessions[0].entries[0].model == "kimi-for-coding"
@@ -1022,7 +1022,7 @@ test "Kimi diagnoses malformed records, overflow and missing times while keeping
             r#"{"type":"usage.record","model":"kimi-for-coding","usage":{"inputOther":100,"output":20},"usageScope":"turn","time":1770983427000}"#
         ]
         std.sys.write_text("/store/sessions/g/s/wire.jsonl", kimi_join_lines(lines))?
-        let sessions = load_kimi("/store")?
+        let sessions = load_kimi("/store")
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
         assert sessions[0].entries[0].tokens.input == 100
@@ -1047,7 +1047,7 @@ test "Kimi diagnoses a truncated final line and an unreadable sessions path" {
     provide { Diagnostics.Collect, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.make_dir_all("/store/sessions/g/s")?
         std.sys.write_text("/store/sessions/g/s/wire.jsonl", r#"{"type":"usage.record","model":"kimi-for-coding","usage":{"inputOther":9,"output":1},"usageScope":"turn","time":1770983427000"#)?
-        let sessions = load_kimi("/store")?
+        let sessions = load_kimi("/store")
         assert sessions.len() == 0
         let warnings = Diagnostics.lines(true, false)
         assert warnings == ["WARN  kimi: skipped 1 record in 1 input (invalid data)"]
@@ -1058,7 +1058,7 @@ test "Kimi diagnoses a truncated final line and an unreadable sessions path" {
     provide { Diagnostics.Collect, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.make_dir_all("/store")?
         std.sys.write_text("/store/sessions", "not a directory")?
-        let sessions = load_kimi("/store")?
+        let sessions = load_kimi("/store")
         assert sessions.len() == 0
         assert Diagnostics.lines(true, false) == ["WARN  kimi: skipped 1 input (unreadable)"]
     }

@@ -1177,7 +1177,7 @@ priv fn pi_read_one(file: File, store_name: str, cmd: Invocation, cutoff: i64) -
         }
         return data
     }
-    pi_read_full(file.path, file.relative.clone(), store_name, cmd)?
+    pi_read_full(file.path, file.relative, store_name, cmd)?
 }
 
 priv fn pi_normalize_path(path: str) -> str needs { std.sys.Fs } {
@@ -1676,7 +1676,7 @@ priv fn pi_named_store_paths(raw: str) -> Vec<str> needs { std.sys.Env, std.sys.
                 let resolved = try std.sys.Fs.resolve(path)
                 let identity = match resolved {
                     .Ok(value) => value
-                    .Err(_) => local_normalize(path.clone())
+                    .Err(_) => local_normalize(path)
                 }
                 if seen.insert(identity) { paths.push(path.clone()) }
             }
@@ -1716,7 +1716,7 @@ pub fn load_pi_stores(roots: [str], cmd: Invocation) -> Vec<Session>
         owners.push(PiOwnerPath { key: pi_path_key(root), label: "default pi store" })
     }
     for store in cmd.pi_stores {
-        let paths = pi_named_store_paths(store.path.clone())
+        let paths = pi_named_store_paths(store.path)
         let collisions: Vec<str> = []
         let selected: Vec<str> = []
         for path in paths {

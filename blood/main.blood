@@ -30,7 +30,7 @@ priv fn print_line(line: str) -> u8 needs { std.sys.Stdio } {
 }
 
 priv fn deliver(move sessions: Vec<Session>, inputs: [Input], cmd: Invocation, zone: Zone, note: bool) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Random, std.tasks.Tasks, SQLite, Prices, Diagnostics, std.os.Libc, WinConsole } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, SQLite, Prices, Diagnostics, std.os.Libc, WinConsole } {
     if cmd.action == .ClaudeStatusline { return claude_statusline(cmd) }
     if cmd.action == .CodexStatusline { return codex_statusline(cmd) }
     try {

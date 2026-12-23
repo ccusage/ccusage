@@ -1242,7 +1242,7 @@ priv fn antigravity_quote(e: Usage) -> Option<Rate> needs { Prices } {
     .None
 }
 
-priv fn load_antigravity(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } fails { std.sys.IoError } {
+priv fn load_antigravity(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } {
     let all_events: Vec<AntigravityUsageEvent> = []
     for path in antigravity_conversation_db_paths(root) {
         if antigravity_parse_database(path) is .Some(events) {

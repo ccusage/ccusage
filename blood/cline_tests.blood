@@ -23,7 +23,7 @@ test "Cline reads extension legacy task and CLI transcripts while skipping damag
         cline_test_write("/c/ui_messages.json", "[{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"}]")?
         cline_test_write("/c/data/settings/ui_messages.json", "[{\"ts\":1767268800000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"claude-sonnet-4-20250514\"},\"text\":\"{\\\"tokensIn\\\":9999,\\\"tokensOut\\\":9999,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"}]")?
 
-        let sessions = load_cline("/c,/c, ,/c/missing")?
+        let sessions = load_cline("/c,/c, ,/c/missing")
         assert sessions.len() == 4
         let task_a: Option<Session> = .None
         let legacy: Option<Session> = .None
@@ -123,7 +123,7 @@ test "Cline deduplicates alias roots and keeps malformed files isolated" {
         cline_test_write("/r/tasks/task-z/ui_messages.json", "[{\"ts\":1000,\"type\":\"say\",\"say\":\"api_req_started\",\"modelInfo\":{\"modelId\":\"m\"},\"text\":\"{\\\"tokensIn\\\":4,\\\"tokensOut\\\":1,\\\"cacheReads\\\":0,\\\"cacheWrites\\\":0}\"}]")?
         cline_test_write("/r/data/sessions/cli-z/cli-z.messages.json", "{\"version\":1,\"messages\":[{\"role\":\"assistant\",\"ts\":1767268800000,\"modelInfo\":{\"id\":\"claude-sonnet-4-20250514\"},\"metrics\":{\"inputTokens\":9999,\"outputTokens\":9999,\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}]}")?
         cline_test_write("/r/tasks/broken/ui_messages.json", "{\"type\":}")?
-        let sessions = load_cline("/r,/r/data, /r")?
+        let sessions = load_cline("/r,/r/data, /r")
         assert sessions.len() == 2
         let n: u64 = 0
         for session in move sessions { n += session.entries.len() }
@@ -155,7 +155,7 @@ test "Cline diagnoses malformed files, unwritten inputs and invalid timestamps w
         cline_test_write("/c/tasks/truncated/ui_messages.json", r#"[{"ts":"#)?
         cline_test_write("/c/tasks/unwritten/ui_messages.json", "")?
 
-        let sessions = load_cline("/c")?
+        let sessions = load_cline("/c")
         assert sessions.len() == 2
         let task: Option<Session> = .None
         let cli_session: Option<Session> = .None
@@ -195,7 +195,7 @@ test "Cline reports an unreadable discovery directory and keeps healthy roots" {
     provide { std.sys.MemFs, Diagnostics.Collect } {
         cline_test_write("/bad/tasks", "blocked")?
         cline_test_write("/good/tasks/ok/ui_messages.json", r#"[{"ts":1000,"type":"say","say":"api_req_started","modelInfo":{"modelId":"m"},"text":"{\"tokensIn\":4,\"tokensOut\":1,\"cacheReads\":0,\"cacheWrites\":0}"}]"#)?
-        let sessions = load_cline("/bad,/good")?
+        let sessions = load_cline("/bad,/good")
         assert sessions.len() == 1
         assert sessions[0].id == "task:ok"
         assert sessions[0].entries.len() == 1
@@ -223,7 +223,7 @@ test "Cline diagnoses an unreadable file and keeps healthy siblings" {
         std.sys.Fs.write_all(fd, "[]")?
         let denied = try { let _ = std.sys.Fs.read(blocked)?; false } catch { std.sys.IoError { .. } => true }
         if !denied { return }
-        let sessions = load_cline(root)?
+        let sessions = load_cline(root)
         assert sessions.len() == 1
         assert sessions[0].id == "task:healthy"
         assert sessions[0].entries.len() == 1

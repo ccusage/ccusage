@@ -383,7 +383,7 @@ priv fn codex_mcp_native_status(cmd: Invocation, thread_id: str) -> CodexMcpNati
         }
     }
     let loaded = codex_settle_rollouts(move files)
-    let zone = read_zone(cmd.timezone.clone())?
+    let zone = read_zone(cmd.timezone)?
     let window = codex_statusline_window(zone, codex_statusline_now(cmd))
     let today = codex_statusline_summarize(loaded.view_of(), cmd.opt.mode, cmd.speed, .Daily, window.since, window.until, .Some(zone))
     let selected = codex_settle_rollouts(move thread)

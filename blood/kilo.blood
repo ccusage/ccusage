@@ -419,7 +419,7 @@ priv fn kilo_db_paths(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
     paths
 }
 
-priv fn load_kilo(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } fails { std.sys.IoError } {
+priv fn load_kilo(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } {
     let db_paths = kilo_db_paths(root)
     let loaded: Vec<KiloLoaded> = []
     let seen: Set<str> = Set.new()

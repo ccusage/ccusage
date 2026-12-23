@@ -939,7 +939,7 @@ priv fn opencode_load_json_files(move files: Vec<str>, cfg: OpencodeConfig, mut 
     }
 }
 
-priv fn opencode_collect(roots: [str], cmd: Invocation) -> Vec<OpencodeEntry> needs { std.sys.Fs, std.tasks.Tasks, SQLite, Diagnostics } fails { std.sys.IoError } {
+priv fn opencode_collect(roots: [str], cmd: Invocation) -> Vec<OpencodeEntry> needs { std.sys.Fs, std.tasks.Tasks, SQLite, Diagnostics } {
     let cfg = opencode_config(cmd)
     let c = OpencodeCollector {}
     for root in roots {
@@ -993,8 +993,8 @@ priv fn opencode_sessions(move entries: Vec<OpencodeEntry>) -> Vec<Session> {
     sessions
 }
 
-priv fn load_opencode(roots: [str], cmd: Invocation) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, SQLite, Diagnostics } fails { std.sys.IoError } {
-    let entries = opencode_collect(roots, cmd)?
+priv fn load_opencode(roots: [str], cmd: Invocation) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, SQLite, Diagnostics } {
+    let entries = opencode_collect(roots, cmd)
     opencode_sessions(move entries)
 }
 

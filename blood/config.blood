@@ -806,7 +806,7 @@ priv fn cfg_zone_valid(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     result
 }
 
-priv fn cfg_apply_timezone(mut cmd: Invocation, layers: Vec<ConfigLayerEntry>, paths: Vec<str>, file_path: str, origin: bool, explicit: bool, args: [str], mut warnings: Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+priv fn cfg_apply_timezone(mut cmd: Invocation, layers: Vec<ConfigLayerEntry>, paths: Vec<str>, file_path: str, origin: bool, explicit: bool, args: [str], mut warnings: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
     let effective_path = ""
     let effective_value: Option<str> = .None
     for path in paths {
@@ -928,6 +928,6 @@ priv fn apply_config(mut cmd: Invocation, args: [str], source: Agent) needs { st
         cfg_apply_thresholds(mut cmd, load.file.layers, paths, load.file.path, load.found, explicit, args, mut warnings)?
     }
     cfg_apply_window(mut cmd, load.file.layers, paths, load.file.path, load.found, explicit, args, mut warnings)?
-    cfg_apply_timezone(mut cmd, load.file.layers, paths, load.file.path, load.found, explicit, args, mut warnings)?
+    cfg_apply_timezone(mut cmd, load.file.layers, paths, load.file.path, load.found, explicit, args, mut warnings)
     for warning in warnings { cmd.warnings.push(warning.clone()) }
 }

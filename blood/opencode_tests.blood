@@ -242,7 +242,7 @@ test "OpenCode loads legacy files and databases with message-id dedup" {
         std.sys.write_text("${msgdir}/truncated.json", r#"{"id":"bad","modelID":"gpt-5","providerID":"openai","time":{"created":1767312000000},"tokens":{"input":999"#)?
         let roots: [str] = [root.clone()]
         let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
-        let sessions = load_opencode(roots, cmd)?
+        let sessions = load_opencode(roots, cmd)
         assert sessions.len() == 4
         assert opencode_test_tokens(sessions, "legacy-session") == 210
         assert opencode_test_tokens(sessions, "v2-session") == 12
@@ -286,7 +286,7 @@ test "OpenCode forks exclude copies and include fork-local rows" {
         opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", ["fork-agg", "1767312000006", "0.25", "66", "6", "0", "0", "0", model.clone(), "fork-through", r#"{"type":"through","messageID":"ft-own"}"#])
         let roots: [str] = [root.clone()]
         let session_cmd = opencode_test_cmd(.Session, .Display, std.i64.MIN, std.i64.MAX, 0)
-        let sessions = load_opencode(roots, session_cmd)?
+        let sessions = load_opencode(roots, session_cmd)
         assert opencode_test_tokens(sessions, "parent") == 630
         assert opencode_test_tokens(sessions, "fork-through") == 44
         assert opencode_test_tokens(sessions, "fork-before") == 36
@@ -294,7 +294,7 @@ test "OpenCode forks exclude copies and include fork-local rows" {
         assert opencode_test_tokens(sessions, "fork-idle") == 60
         assert opencode_test_tokens(sessions, "fork-agg") == 72
         let daily_cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
-        let daily = load_opencode(roots, daily_cmd)?
+        let daily = load_opencode(roots, daily_cmd)
         assert !opencode_test_has(daily, "fork-idle")
         assert opencode_test_tokens(daily, "fork-through") == 44
     }
@@ -323,7 +323,7 @@ test "OpenCode aggregates load only for unbounded session reports" {
         opencode_test_sql(db, "INSERT INTO session VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", ["legacy-agg", "1767312000000", "0", "70", "7", "0", "0", "0", "opencode-mystery-1"])
         let roots: [str] = [root.clone()]
         let session_cmd = opencode_test_cmd(.Session, .Display, std.i64.MIN, std.i64.MAX, 0)
-        let sessions = load_opencode(roots, session_cmd)?
+        let sessions = load_opencode(roots, session_cmd)
         assert opencode_test_tokens(sessions, "agg-only") == 185
         assert opencode_test_recorded(sessions, "agg-only") == 0.25
         assert opencode_test_tokens(sessions, "agg-cost") == 0
@@ -344,22 +344,22 @@ test "OpenCode aggregates load only for unbounded session reports" {
         }
         assert found_agg
         let daily_cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
-        let daily = load_opencode(roots, daily_cmd)?
+        let daily = load_opencode(roots, daily_cmd)
         assert daily.len() == 1
         assert opencode_test_has(daily, "period-session")
         assert !opencode_test_has(daily, "agg-only")
         let bounded = opencode_test_cmd(.Session, .Display, 1767398400000, 1767484800000, 0)
-        let windowed = load_opencode(roots, bounded)?
+        let windowed = load_opencode(roots, bounded)
         assert !opencode_test_has(windowed, "agg-only")
         assert !opencode_test_has(windowed, "agg-cost")
         let last_cmd = opencode_test_cmd(.Session, .Display, std.i64.MIN, std.i64.MAX, 1)
-        let recent = load_opencode(roots, last_cmd)?
+        let recent = load_opencode(roots, last_cmd)
         assert !opencode_test_has(recent, "agg-only")
         let message_dir = "${root}-message"
         std.sys.Fs.make_dir_all("${message_dir}/storage/message/cross-session")?
         std.sys.write_text("${message_dir}/storage/message/cross-session/m.json", r#"{"id":"cross-message","sessionID":"cross-session","providerID":"anthropic","modelID":"claude-sonnet-4-20250514","time":{"created":1767312000000},"tokens":{"input":12,"output":6},"cost":0.03}"#)?
         let two_roots: [str] = [root, message_dir]
-        let combined = load_opencode(two_roots, session_cmd)?
+        let combined = load_opencode(two_roots, session_cmd)
         assert opencode_test_tokens(combined, "cross-session") == 18
         assert opencode_test_recorded(combined, "cross-session") == 0.03
     }
@@ -395,7 +395,7 @@ test "OpenCode discovers default and channel databases and ignores broken files"
         std.sys.write_text("${empty}/storage/message/ses-empty/e.json", r#"{"id":"empty-msg","sessionID":"ses-empty","providerID":"openai","modelID":"gpt-5","time":{"created":1767312000000},"tokens":{"input":7,"output":1}}"#)?
         let roots: [str] = [channel, default_root, broken, empty, "${base}/missing"]
         let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
-        let sessions = load_opencode(roots, cmd)?
+        let sessions = load_opencode(roots, cmd)
         assert sessions.len() == 4
         assert opencode_test_has(sessions, "ses-beta")
         assert opencode_test_has(sessions, "ses-default")
@@ -427,11 +427,11 @@ test "OpenCode date windows filter indexed and fallback timestamps" {
         opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", ["v2-agg", "1500", "0.5", "99", "0", "0", "0", "0", "gpt-5"])
         let roots: [str] = [root.clone()]
         let cmd = opencode_test_cmd(.Daily, .Display, 1000, 2000, 0)
-        let sessions = load_opencode(roots, cmd)?
+        let sessions = load_opencode(roots, cmd)
         assert opencode_test_tokens(sessions, "s") == 20
         assert opencode_test_tokens(sessions, "v2") == 90
         let session_cmd = opencode_test_cmd(.Session, .Display, 1000, 2000, 0)
-        let bounded = load_opencode(roots, session_cmd)?
+        let bounded = load_opencode(roots, session_cmd)
         assert !opencode_test_has(bounded, "v2-agg")
         assert opencode_test_tokens(bounded, "v2") == 90
         let unindexed_root = "${root}-unindexed"
@@ -441,7 +441,7 @@ test "OpenCode date windows filter indexed and fallback timestamps" {
         opencode_test_sql(db2, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["u-col", "u2", "assistant", "0", "1500", r#"{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":50}}"#])
         opencode_test_sql(db2, "INSERT INTO session_message VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ["u-out", "u2", "assistant", "1", "500", r#"{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":60}}"#])
         let unindexed_roots: [str] = [unindexed_root]
-        let rows = load_opencode(unindexed_roots, cmd)?
+        let rows = load_opencode(unindexed_roots, cmd)
         assert opencode_test_tokens(rows, "u2") == 50
     }
 }
@@ -467,7 +467,7 @@ test "OpenCode resolves claude-agent links from content and session parts" {
         opencode_test_sql(db, "INSERT INTO session_part VALUES (?1, ?2, ?3, ?4, ?5)", ["plain", "s", "0", "text", r#"{"native":{"sessionID":"not-claude"}}"#])
         let roots: [str] = [root.clone()]
         let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
-        let linked = load_opencode(roots, cmd)?
+        let linked = load_opencode(roots, cmd)
         let by_id: Map<str, str> = Map.new()
         for s in linked {
             if s.entries.len() > 0 { by_id.insert(s.id.clone(), s.entries[0].native_session.clone()) }
@@ -492,7 +492,7 @@ test "OpenCode reads v2 tables without optional time and seq columns" {
         opencode_test_sql(db, "INSERT INTO session_v2 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", ["s1", "1767312000000", "0.99", "9999", "0", "0", "0", "0", "gpt-5", "parent", r#"{"type":"through","messageID":"m1"}"#])
         let roots: [str] = [root]
         let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
-        let sessions = load_opencode(roots, cmd)?
+        let sessions = load_opencode(roots, cmd)
         assert sessions.len() == 1
         assert opencode_test_tokens(sessions, "s1") == 10
         assert opencode_test_recorded(sessions, "s1") == 0.01

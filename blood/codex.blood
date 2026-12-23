@@ -227,11 +227,12 @@ priv fn codex_header_id(file: CodexFile) -> Option<str> needs { std.sys.Fs } {
     let (path, exists) = codex_resolve_read_path(file.path)
     if !exists { return .None }
     let id: Option<str> = .None
-    let _ = try scan_lines(path, true) { line =>
+    let header = try scan_lines(path, true) { line =>
         if (try rollout_parse_envelope(line)) is .Ok(env) {
             if env.kind == "session_meta" && env.payload.has_id { id = .Some(env.payload.id.clone()) }
         }
     }
+    if header.is_err() { return .None }
     id
 }
 

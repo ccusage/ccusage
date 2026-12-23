@@ -20,20 +20,20 @@ test "Kilo loads SQLite rows across roots, deduplicates messages and skips malfo
         let db_dir = std.path.join(root, "db-dir")
         let file_root = std.path.join(root, "file-root")
         let missing = std.path.join(root, "missing")
-        for path in [primary.clone(), secondary.clone(), wrong.clone(), bad_columns.clone(), corrupt.clone(), empty.clone(), no_db.clone(), db_dir.clone(), std.path.join(db_dir.clone(), "kilo.db")] {
+        for path in [primary.clone(), secondary.clone(), wrong.clone(), bad_columns.clone(), corrupt.clone(), empty.clone(), no_db.clone(), db_dir.clone(), std.path.join(db_dir, "kilo.db")] {
             std.sys.Fs.make_dir_all(path)?
         }
-        std.sys.Fs.write(std.path.join(primary.clone(), "kilo.db"), std.text.from_hex(KILO_PRIMARY_HEX)?)?
-        std.sys.Fs.write(std.path.join(secondary.clone(), "kilo.db"), std.text.from_hex(KILO_SECONDARY_HEX)?)?
-        std.sys.Fs.write(std.path.join(wrong.clone(), "kilo.db"), std.text.from_hex(KILO_WRONG_HEX)?)?
-        std.sys.Fs.write(std.path.join(bad_columns.clone(), "kilo.db"), std.text.from_hex(KILO_BAD_COLUMNS_HEX)?)?
-        std.sys.write_text(std.path.join(corrupt.clone(), "kilo.db"), "SQLite format 3 but truncated\n")?
-        std.sys.write_text(std.path.join(empty.clone(), "kilo.db"), "")?
-        std.sys.write_text(std.path.join(no_db.clone(), "notes.txt"), "not a database\n")?
+        std.sys.Fs.write(std.path.join(primary, "kilo.db"), std.text.from_hex(KILO_PRIMARY_HEX)?)?
+        std.sys.Fs.write(std.path.join(secondary, "kilo.db"), std.text.from_hex(KILO_SECONDARY_HEX)?)?
+        std.sys.Fs.write(std.path.join(wrong, "kilo.db"), std.text.from_hex(KILO_WRONG_HEX)?)?
+        std.sys.Fs.write(std.path.join(bad_columns, "kilo.db"), std.text.from_hex(KILO_BAD_COLUMNS_HEX)?)?
+        std.sys.write_text(std.path.join(corrupt, "kilo.db"), "SQLite format 3 but truncated\n")?
+        std.sys.write_text(std.path.join(empty, "kilo.db"), "")?
+        std.sys.write_text(std.path.join(no_db, "notes.txt"), "not a database\n")?
         std.sys.write_text(file_root, "not a directory\n")?
 
         let configured = "${primary}, ${secondary} , ${primary}, ${missing}, ${no_db}, ${wrong}, ${bad_columns}, ${empty}, ${corrupt}, ${file_root}, ${db_dir}"
-        let sessions = load_kilo(configured)?
+        let sessions = load_kilo(configured)
         assert sessions.len() == 4
         let alpha: Option<Session> = .None
         let beta: Option<Session> = .None
@@ -139,8 +139,8 @@ test "Kilo loads SQLite rows across roots, deduplicates messages and skips malfo
         assert c.entries[0].provider == "vertex-ai"
         assert c.entries[0].pricing_model == "vertex_ai/custom/model"
         assert c.entries[0].recorded == .Some(1.5)
-        assert load_kilo(missing)?.is_empty()
-        assert load_kilo("")?.is_empty()
+        assert load_kilo(missing).is_empty()
+        assert load_kilo("").is_empty()
     }
 }
 
@@ -238,7 +238,7 @@ kilo_test_exec(malformed_db, r#"INSERT INTO message (id, session_id, data) VALUE
         std.sys.write_text(empty_db, "")?
 
         let configured = "${healthy}, ${malformed}, ${wrong}, ${corrupt}, ${empty}, ${missing}"
-        let sessions = load_kilo(configured)?
+        let sessions = load_kilo(configured)
         assert sessions.len() == 2
         assert sessions[0].id == "session-healthy"
         assert sessions[0].entries.len() == 1

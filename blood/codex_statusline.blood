@@ -154,7 +154,7 @@ priv fn codex_statusline_select_sessions(move sessions: Vec<Session>, requested:
     for session in move sessions {
         let id = session.id.clone()
         let owned = false
-        if codex_statusline_rollout_identity(id.clone()) is .Some(pair) {
+        if codex_statusline_rollout_identity(id) is .Some(pair) {
             if pair.0 == requested { owned = true }
         }
         let matched = !logical_session && codex_statusline_session_id_matches(id, requested)
@@ -358,8 +358,8 @@ priv fn codex_statusline_report(cmd: Invocation) -> u8 needs { std.sys.Env, std.
             std.sys.IoError { .. } => return codex_statusline_fail("failed to read Codex usage")
         }
         let requested = codex_statusline_normalize_session_id(cmd.id)
-        let selected = codex_statusline_select_sessions(move loaded, requested.clone(), false)
-        if codex_statusline_has_replacement(selected.view_of(), requested.clone()) {
+        let selected = codex_statusline_select_sessions(move loaded, requested, false)
+        if codex_statusline_has_replacement(selected.view_of(), requested) {
             session_id = .Some(requested.clone())
             totals = codex_statusline_summarize(selected.view_of(), cmd.opt.mode, cmd.speed, .Session, std.i64.MIN, std.i64.MAX, .None)
         } else {
@@ -373,7 +373,7 @@ priv fn codex_statusline_report(cmd: Invocation) -> u8 needs { std.sys.Env, std.
             totals = codex_statusline_summarize(kept.view_of(), cmd.opt.mode, cmd.speed, .Session, std.i64.MIN, std.i64.MAX, .None)
         }
     } else {
-        let zone = try { read_zone(cmd.timezone.clone())? } catch {
+        let zone = try { read_zone(cmd.timezone)? } catch {
             CliError { .. } => return codex_statusline_fail("Invalid timezone")
         }
         let window = codex_statusline_window(zone, codex_statusline_now(cmd))
@@ -394,7 +394,7 @@ priv fn codex_statusline_report(cmd: Invocation) -> u8 needs { std.sys.Env, std.
         if cmd.jq is .Some(filter) {
             return codex_statusline_write_jq(raw, filter)
         }
-        let pretty = try { std.json.format_pretty(raw.clone())? } catch {
+        let pretty = try { std.json.format_pretty(raw)? } catch {
             std.json.Bad { .. } => raw
         }
         if (try std.sys.Stdio.write_out("$pretty\n")).is_err() { return 1 }

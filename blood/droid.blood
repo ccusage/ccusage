@@ -533,7 +533,7 @@ priv fn DroidWalk.finish(mut walk: DroidWalk) needs { std.sys.Fs, Diagnostics } 
     }
 }
 
-priv fn droid_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+priv fn droid_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
     let all: Vec<str> = []
     let roots: Set<str> = Set.new()
     for part in root.split(",") {
@@ -561,7 +561,7 @@ priv fn droid_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } 
     files
 }
 
-priv fn droid_read_settings(path: str) -> Option<DroidEntry> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+priv fn droid_read_settings(path: str) -> Option<DroidEntry> needs { std.sys.Fs, Diagnostics } {
     let before = droid_stat(path)
     let data = try {
         std.sys.Fs.read(path)?
@@ -634,15 +634,14 @@ priv fn droid_to_session(move entry: DroidEntry) -> Session {
     }
 }
 
-priv fn load_droid(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
-    load_droid_stores([root.clone()])?
+priv fn load_droid(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
+    load_droid_stores([root.clone()])
 }
 
-priv fn load_droid_stores(roots: [str]) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+priv fn load_droid_stores(roots: [str]) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
     let files: Vec<str> = []
-    for root in roots { files.append_move(droid_discover(root)?) }
-    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { path => try droid_read_settings(path) }
-    let loaded = collect_results(move reads)?
+    for root in roots { files.append_move(droid_discover(root)) }
+    let loaded = std.tasks.par_map_dynamic(files.view_of(), 1) { path => droid_read_settings(path) }
     let parsed: Vec<DroidParsed> = []
     for item in move loaded {
         if item is .Some(entry) {
@@ -698,7 +697,7 @@ test "Droid loads usage from settings and keeps thinking in total" {
         }"#
         std.sys.write_text("/droid/session-a.settings.json", settings)?
         std.sys.write_text("/droid/zero.settings.json", r#"{"model":"gpt-5","tokenUsage":{"inputTokens":0}}"#)?
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         assert sessions.len() == 1
         let session = sessions[0]
         assert session.id == "session-a"
@@ -722,7 +721,7 @@ test "Droid falls back to total tokens without pricing unsupported parts" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
         std.sys.Fs.make_dir_all("/droid")?
         std.sys.write_text("/droid/session.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"totalTokens":456}}"#)?
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         assert sessions.len() == 1
         let tokens = sessions[0].entries[0].tokens
         assert tokens.output == 0
@@ -739,7 +738,7 @@ test "Droid skips malformed, empty and overflowing settings" {
         std.sys.write_text("/droid/empty.settings.json", "")?
         std.sys.write_text("/droid/overflow.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":18446744073709551615,"outputTokens":1}}"#)?
         std.sys.write_text("/droid/thinking-overflow.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":18446744073709551615,"thinkingTokens":1}}"#)?
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         assert sessions.len() == 1
         assert sessions[0].id == "session-a"
     }
@@ -750,7 +749,7 @@ test "Droid keeps the latest snapshot for duplicate session ids" {
         std.sys.Fs.make_dir_all("/droid/archive")?
         std.sys.write_text("/droid/archive/session-c.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":10,"outputTokens":20}}"#)?
         std.sys.write_text("/droid/session-c.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-02T01:02:03Z","tokenUsage":{"inputTokens":100,"outputTokens":200}}"#)?
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         assert sessions.len() == 1
         assert sessions[0].id == "session-c"
         assert sessions[0].entries[0].tokens.input == 100
@@ -763,7 +762,7 @@ test "Droid falls back to the sidecar model and infers the provider" {
         std.sys.Fs.make_dir_all("/droid")?
         std.sys.write_text("/droid/session-b.settings.json", r#"{"providerLockTimestamp":"2026-05-02T01:02:03Z","tokenUsage":{"inputTokens":10,"outputTokens":20}}"#)?
         std.sys.write_text("/droid/session-b.jsonl", "{\"content\":\"Model: Claude Opus 4.5 Thinking [Anthropic]\"}\n")?
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         assert sessions.len() == 1
         assert sessions[0].entries[0].model == "claude-opus-4-5-thinking"
     }
@@ -773,13 +772,13 @@ test "Droid parses settings metadata without consuming display timestamp for pri
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, Diagnostics.Silent } {
         std.sys.Fs.make_dir_all("/droid")?
         std.sys.write_text("/droid/session.settings.json", r#"{"providerLock":"zai","model":"glm-4.7","providerLockTimestamp":"2026-08-17T01:00:00Z","tokenUsage":{"inputTokens":1}}"#)?
-        let .Some(entry) = droid_read_settings("/droid/session.settings.json")? else { assert false; return }
+        let .Some(entry) = droid_read_settings("/droid/session.settings.json") else { assert false; return }
         assert entry.provider == "zai"
         assert entry.provider_locked
         assert entry.pricing_timestamp == .Some(timestamp("2026-08-17T01:00:00Z"))
         assert entry.logged_model == .Some("glm-4.7")
         assert entry.model == "glm-4-7"
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         assert sessions[0].entries[0].provider == "zai"
         assert sessions[0].entries[0].pricing_model == "glm-4.7"
     }
@@ -790,7 +789,7 @@ test "Droid parses strict RFC3339 timestamps and ignores non-settings json" {
         std.sys.Fs.make_dir_all("/droid/nested")?
         std.sys.write_text("/droid/nested/other.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":9}}"#)?
         std.sys.write_text("/droid/nested/times.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03.123+02:30","tokenUsage":{"inputTokens":9}}"#)?
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         assert sessions.len() == 1
         assert sessions[0].id == "times"
         assert sessions[0].entries[0].when_ms == timestamp("2026-04-30T22:32:03.123Z")
@@ -810,7 +809,7 @@ test "Droid ignores malformed token values and falls back to the modification ti
         let text = r#"{"model":"gpt-5","providerLockTimestamp":"bad","tokenUsage":{"inputTokens":"10","outputTokens":-2,"cacheReadTokens":3.5,"cacheCreationTokens":4}}"#
         std.sys.write_text(path, text)?
         let stat = std.sys.Fs.stat(path)?
-        let sessions = load_droid(dir.path())?
+        let sessions = load_droid(dir.path())
         assert sessions.len() == 1
         let entry = sessions[0].entries[0]
         assert entry.when_ms == stat.modified.ns / 1000000
@@ -842,7 +841,7 @@ test "Droid sidecar skips lines beyond the first 500 and rejects invalid utf8" {
         data.push_byte(255)
         data.push_byte(10)
         std.sys.Fs.write("/droid/bad.jsonl", data)?
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         assert sessions.len() == 2
         let late = sessions[0]
         let bad = sessions[1]
@@ -859,7 +858,7 @@ test "Droid merges comma separated roots and ignores missing roots" {
         std.sys.Fs.make_dir_all("/b")?
         std.sys.write_text("/a/one.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
         std.sys.write_text("/b/two.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-02T01:02:03Z","tokenUsage":{"inputTokens":2}}"#)?
-        let sessions = load_droid(" /a, , /missing, /a, /b ")?
+        let sessions = load_droid(" /a, , /missing, /a, /b ")
         assert sessions.len() == 2
         assert sessions[0].id == "two"
         assert sessions[1].id == "one"
@@ -871,7 +870,7 @@ test "Droid prices thinking and cache tokens in the report" {
         std.sys.Fs.make_dir_all("/droid")?
         let settings = r#"{"model":"Claude-Sonnet-4-[Anthropic]","providerLock":"anthropic","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":100,"outputTokens":50,"cacheCreationTokens":20,"cacheReadTokens":10,"thinkingTokens":5}}"#
         std.sys.write_text("/droid/session-a.settings.json", settings)?
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         let groups = provide { Prices.Offline } { aggregate(sessions, Options { agent: .Droid, mode: .Calculate }) }
         assert groups.len() == 1
         let cost = groups[0].cost
@@ -887,7 +886,7 @@ test "Droid provider inference covers gpt and o-series names" {
         std.sys.write_text("/droid/c.settings.json", r#"{"model":"gemini-2.5-pro","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
         std.sys.write_text("/droid/d.settings.json", r#"{"model":"grok-4","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
         std.sys.write_text("/droid/e.settings.json", r#"{"model":"mystery","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         assert sessions.len() == 5
         for session in sessions {
             let provider = session.entries[0].provider
@@ -911,7 +910,7 @@ test "Droid diagnoses malformed, overflowing and empty settings with debug notes
         std.sys.write_text("/droid/thinking-overflow.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":18446744073709551615,"thinkingTokens":1}}"#)?
         std.sys.write_text("/droid/array.settings.json", r#"[{"model":"gpt-5","tokenUsage":{"inputTokens":1}}]"#)?
         std.sys.write_text("/droid/nousage.settings.json", r#"{"model":"gpt-5"}"#)?
-        let sessions = load_droid("/droid")?
+        let sessions = load_droid("/droid")
         assert sessions.len() == 1
         let warnings = Diagnostics.lines(true, false)
         assert warnings.len() == 1
@@ -938,7 +937,7 @@ test "Droid diagnoses settings without a usable timestamp or modification time" 
             true
         } catch { std.os.Errno { .. } => false }
         assert set
-        let sessions = load_droid(dir.path())?
+        let sessions = load_droid(dir.path())
         assert sessions.is_empty()
         let warnings = Diagnostics.lines(true, false)
         assert warnings.len() == 1
@@ -957,7 +956,7 @@ test "Droid reports dangling symlinks as unreadable" {
         std.sys.Fs.make_dir_all("${root}/sessions")?
         std.sys.write_text("${root}/sessions/good.settings.json", r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":1}}"#)?
         std.sys.Fs.symlink("${root}/missing.settings.json", "${root}/sessions/dangling.settings.json")?
-        let sessions = load_droid("${root}/sessions")?
+        let sessions = load_droid("${root}/sessions")
         assert sessions.len() == 1
         let warnings = Diagnostics.lines(true, false)
         assert warnings.len() == 1

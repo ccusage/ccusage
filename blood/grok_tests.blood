@@ -120,7 +120,7 @@ test "Grok skips malformed and wrong type lines but keeps later records" {
         let no_usage = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed"},"_meta":{"eventId":"evt-none"}}}"#
         let content = "$tool\n$chunk\n{broken turn_completed\n$bad_usage\n$bad_models\n$bad_entry\n$no_usage\n$good"
         std.sys.write_text("/grok/sessions/proj/sess/updates.jsonl", content)?
-        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        let sessions = load_grok_roots(["/grok"], Invocation {})
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
         assert sessions[0].entries[0].tokens.input == 100
@@ -151,7 +151,7 @@ test "Grok uses summary metadata with path fallbacks and errors" {
         std.sys.write_text("/grok/sessions/%2Fwork%2Fbeta/sess-c/summary.json", r#"{"info":{"id":"never-used","cwd":"/never/us"#)?
         std.sys.Fs.make_dir_all("/grok/sessions/%2Fwork%2Falpha/nested/deeper/sess-e")?
         std.sys.write_text("/grok/sessions/%2Fwork%2Falpha/nested/deeper/sess-e/updates.jsonl", r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"m":{"inputTokens":5,"outputTokens":1}}}},"_meta":{"eventId":"evt-e"}}}"#)?
-        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        let sessions = load_grok_roots(["/grok"], Invocation {})
         assert sessions.len() == 4
         for session in sessions {
             if session.id == "line-sess" {
@@ -179,7 +179,7 @@ test "Grok URL encoded and invalid UTF-8 project names stay distinct" {
         std.sys.Fs.make_dir_all("/grok/sessions/%2Ftmp%2F%FEproject/sess-b")?
         std.sys.write_text("/grok/sessions/%2Ftmp%2F%FFproject/sess-a/updates.jsonl", first)?
         std.sys.write_text("/grok/sessions/%2Ftmp%2F%FEproject/sess-b/updates.jsonl", second)?
-        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        let sessions = load_grok_roots(["/grok"], Invocation {})
         assert sessions.len() == 2
         assert sessions[0].project == "%2Ftmp%2F%FFproject"
         assert sessions[1].project == "%2Ftmp%2F%FEproject"
@@ -196,7 +196,7 @@ test "Grok deduplicates events within a file and only events across files" {
         std.sys.Fs.make_dir_all("/grok/sessions/proj/sess-b")?
         std.sys.write_text("/grok/sessions/proj/sess-a/updates.jsonl", "$shared\n$shared\n$other\n$anon\n$anon\n$anon2")?
         std.sys.write_text("/grok/sessions/proj/sess-b/updates.jsonl", "$shared\n$anon")?
-        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        let sessions = load_grok_roots(["/grok"], Invocation {})
         let count: u64 = 0
         let inputs: u64 = 0
         for session in sessions {
@@ -232,10 +232,10 @@ test "Grok file discovery ignores non update jsonl files and empty files" {
         std.sys.write_text("/grok/logs/unified.jsonl", line)?
         std.sys.write_text("/grok/sessions/proj/sess-b/updates.jsonl", "")?
         std.sys.write_text("/grok/sessions/proj/sess-a/summary.json", "{}")?
-        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        let sessions = load_grok_roots(["/grok"], Invocation {})
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
-        let missing = load_grok_roots(["/missing"], Invocation {})?
+        let missing = load_grok_roots(["/missing"], Invocation {})
         assert missing.is_empty()
     }
 }
@@ -261,7 +261,7 @@ test "Grok loader applies pricing model with configured overrides" {
         std.sys.Fs.make_dir_all("/grok/sessions/proj/sess")?
         std.sys.write_text("/grok/sessions/proj/sess/updates.jsonl", line)?
         let cmd = Invocation { overrides: [PriceOverride { model: "grok-4.3-build" }] }
-        let sessions = load_grok_roots(["/grok"], cmd)?
+        let sessions = load_grok_roots(["/grok"], cmd)
         assert sessions[0].entries[0].pricing_model == "grok-4.3-build"
     }
 }
@@ -276,7 +276,7 @@ test "Grok diagnoses malformed lines and invalid timestamps without leaking payl
         let bad_usage = r#"{"timestamp":1750000000,"params":{"update":{"sessionUpdate":"turn_completed","usage":"SECRET_CANARY"}}}"#
         let ignored = r#"{"this is not json"#
         std.sys.write_text("/grok/sessions/proj/sess/updates.jsonl", "$bad_data\n$bad_usage\n$ignored\n$untimed\n$zero\n$good")?
-        let sessions = load_grok_roots(["/grok"], Invocation {})?
+        let sessions = load_grok_roots(["/grok"], Invocation {})
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
         assert sessions[0].entries[0].tokens.input == 10
@@ -309,7 +309,7 @@ test "Grok notes malformed summaries and classifies truncated and unterminated l
         let eof_content = r#"{"timestamp":1750000000,"params":{"sessionId":"eof","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":3"#
         eof_content.push("\n")
         std.sys.write_text("/grok/sessions/proj/eof/updates.jsonl", eof_content)?
-        let sessions = load_grok_roots(["/grok"], Invocation { opt: Options { single_thread: true } })?
+        let sessions = load_grok_roots(["/grok"], Invocation { opt: Options { single_thread: true } })
         assert sessions.len() == 2
         let count: u64 = 0
         for session in sessions { count += session.entries.len() }

@@ -417,7 +417,7 @@ priv fn qwen_walk_jsonl(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics 
     walk.files
 }
 
-priv fn qwen_files(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+priv fn qwen_files(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
     let files: Vec<File> = []
     let seen: Set<str> = Set.new()
     for part in root.split(",") {
@@ -648,8 +648,8 @@ priv fn qwen_group(move records: Vec<QwenRecord>) -> Vec<Session> {
     sessions
 }
 
-priv fn load_qwen(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
-    let files = qwen_files(root)?
+priv fn load_qwen(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
+    let files = qwen_files(root)
     if files.is_empty() { return [] }
     let batches = std.tasks.par_map_dynamic(files.view_of(), 1) { file => qwen_read_file(file.path) }
     let records: Vec<QwenRecord> = []
@@ -695,7 +695,7 @@ test "Qwen discovers live and archived chats from comma-separated roots and dedu
             "/store/primary/projects/alpha/chats/wrong-extension.json",
             "/store/primary/projects/alpha/chats/wrong-extension.jsonl.bak"
         ] { std.sys.write_text(path, ignored)? }
-        let sessions = load_qwen("/store/primary, /store/secondary, /store/primary, /store/missing")?
+        let sessions = load_qwen("/store/primary, /store/secondary, /store/primary, /store/missing")
         assert sessions.len() == 2
         assert sessions[0].id == "sess-a"
         assert sessions[0].project == "alpha"
@@ -728,7 +728,7 @@ test "Qwen accounts cache, reasoning, total-only and lenient numeric fields" {
             r#"{"type":"assistant","timestamp":"2026-02-23T14:25:07.000Z","sessionId":"s","model":"qwen3-coder-plus","usageMetadata":{"promptTokenCount":12.9,"candidatesTokenCount":"77","cachedContentTokenCount":-5,"thoughtsTokenCount":7}}"#
         ]
         std.sys.write_text("/store/projects/p/chats/c.jsonl", qwen_join_lines(lines))?
-        let sessions = load_qwen("/store")?
+        let sessions = load_qwen("/store")
         assert sessions.len() == 1
         let entries = sessions[0].entries
         assert entries.len() == 11
@@ -769,7 +769,7 @@ test "Qwen keeps a session across live and archive files once and trims fields" 
         std.sys.write_text("/store/projects/alpha/chats/session-a.jsonl", text)?
         std.sys.write_text("/store/projects/alpha/chats/archive/session-a.jsonl", text)?
         std.sys.write_text("/store/projects/beta/chats/archive/file-stem.jsonl", r#"{"type":"assistant","model":" qwen3-coder-plus ","timestamp":"2026-02-24T04:00:00.000Z","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}"#)?
-        let sessions = load_qwen("/store")?
+        let sessions = load_qwen("/store")
         assert sessions.len() == 3
         let shared = sessions[0]
         assert shared.id == "session-a"
@@ -804,7 +804,7 @@ test "Qwen trims text fields, parses timezone offsets and skips malformed record
             r#"{"type":"assistant","timestamp":"2026-01-01T00:00:06Z","usageMetadata":{"promptTokenCount":70,"candidatesTokenCount":30}}"#
         ]
         std.sys.write_text("/store/projects/p/chats/c.jsonl", qwen_join_lines(lines))?
-        let sessions = load_qwen("/store")?
+        let sessions = load_qwen("/store")
         assert sessions.len() == 2
         let sess_a = sessions[0]
         assert sess_a.id == "sess-a"
@@ -831,7 +831,7 @@ test "Qwen keeps the latest session project across projects and does not merge d
             r#"{"type":"assistant","timestamp":"2026-01-03T00:00:00Z","sessionId":"same-instant","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}"#,
             r#"{"type":"assistant","timestamp":"2026-01-03T00:00:00.000Z","sessionId":"same-instant","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}"#
         ]))?
-        let sessions = load_qwen("/store")?
+        let sessions = load_qwen("/store")
         assert sessions.len() == 2
         let shared = sessions[0]
         assert shared.id == "shared"
@@ -859,7 +859,7 @@ test "Qwen diagnoses malformed lines and untimed usage without leaking raw text"
             r#"{"type":"assistant","timestamp":"1970-01-01T00:00:03Z","sessionId":"s","usageMetadata":{"promptTokenCount":3,"candi"#
         ]
         std.sys.write_text("/store/projects/p/chats/chat.jsonl", qwen_join_lines(lines))?
-        let sessions = load_qwen("/store")?
+        let sessions = load_qwen("/store")
         assert sessions.len() == 1
         assert sessions[0].id == "s"
         assert sessions[0].entries.len() == 3

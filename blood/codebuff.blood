@@ -791,7 +791,7 @@ priv fn codebuff_record_json_failure(path: str, data: [u8], at: u64, expected: s
     Diagnostics.record(Skip { agent: .Codebuff, path: path.clone(), kind: .InvalidData, detail })
 }
 
-priv fn codebuff_read_chat(path: str) -> Vec<CodebuffEntry> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+priv fn codebuff_read_chat(path: str) -> Vec<CodebuffEntry> needs { std.sys.Fs, Diagnostics } {
     let before = codebuff_stat(path)
     let data = try {
         std.sys.Fs.read(path)?
@@ -905,7 +905,7 @@ priv fn CodebuffWalk.finish(mut walk: CodebuffWalk) needs { std.sys.Fs, Diagnost
     }
 }
 
-priv fn codebuff_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+priv fn codebuff_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
     let all: Vec<str> = []
     let roots: Set<str> = Set.new()
     for part in root.split(",") {
@@ -935,15 +935,14 @@ priv fn codebuff_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics
     files
 }
 
-priv fn load_codebuff(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
-    load_codebuff_stores([root.clone()])?
+priv fn load_codebuff(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
+    load_codebuff_stores([root.clone()])
 }
 
-priv fn load_codebuff_stores(roots: [str]) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
+priv fn load_codebuff_stores(roots: [str]) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
     let files: Vec<str> = []
-    for root in roots { files.append_move(codebuff_discover(root)?) }
-    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { path => try codebuff_read_chat(path) }
-    let batches = collect_results(move reads)?
+    for root in roots { files.append_move(codebuff_discover(root)) }
+    let batches = std.tasks.par_map_dynamic(files.view_of(), 1) { path => codebuff_read_chat(path) }
     let entries: Vec<CodebuffEntry> = []
     for batch in move batches { entries.append_move(batch) }
     let reversed: Vec<CodebuffEntry> = []
@@ -1002,7 +1001,7 @@ test "Codebuff loads assistant usage and credits from chat messages" {
         std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z")?
         let data = r#"[{"role":"user","text":"hello"},{"id":"assistant-message","role":"assistant","timestamp":"2026-01-02T03:04:06.000Z","metadata":{"model":"claude-sonnet-4-20250514","usage":{"inputTokens":100,"outputTokens":50,"cacheCreationInputTokens":20,"cacheReadInputTokens":10}},"credits":1.25}]"#
         std.sys.write_text("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.len() == 1
         let session = sessions[0]
         assert session.id == "cb/project-a/2026-01-02T03-04-05.000Z"
@@ -1026,7 +1025,7 @@ test "Codebuff diagnoses missing timestamps and keeps the epoch timestamp" {
         std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/chat-a")?
         let data = r#"[{"role":"assistant","metadata":{"usage":{"inputTokens":1}}},{"role":"assistant","timestamp":"invalid","metadata":{"usage":{"inputTokens":1}}},{"role":"assistant","timestamp":"1970-01-01T00:00:00Z","metadata":{"usage":{"inputTokens":1}}},{"role":"assistant","metadata":{"usage":{}}}]"#
         std.sys.write_text("/cb/projects/project-a/chats/chat-a/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
         assert sessions[0].entries[0].when_ms == 0
@@ -1049,7 +1048,7 @@ test "Codebuff skips malformed and empty chat files" {
         std.sys.write_text("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z/chat-messages.json", good)?
         std.sys.write_text("/cb/projects/project-b/chats/2026-01-03T03-04-05.000Z/chat-messages.json", "[broken")?
         std.sys.write_text("/cb/projects/project-c/chats/2026-01-04T03-04-05.000Z/chat-messages.json", "")?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.len() == 1
         let warnings = Diagnostics.lines(true, false)
         assert warnings.len() == 1
@@ -1078,7 +1077,7 @@ test "Codebuff deduplicates by message id and orders tied timestamps by dedup ke
         let joined = std.text.join(rows, ",")
         let data = "[$joined]"
         std.sys.write_text("/cb/projects/project-a/chats/chat-a/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 32
         assert sessions[0].entries[0].tokens.input == 99
@@ -1092,7 +1091,7 @@ test "Codebuff falls back to run state provider usage" {
         std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z")?
         let data = r#"[{"variant":"agent","metadata":{"runState":{"sessionState":{"mainAgentState":{"messageHistory":[{"role":"user","providerOptions":{}},{"role":"assistant","providerOptions":{"codebuff":{"model":"openai/gpt-5","usage":{"prompt_tokens":100,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":10}}}}}]}}}}}]"#
         std.sys.write_text("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.len() == 1
         let entry = sessions[0].entries[0]
         assert entry.model == "openai/gpt-5"
@@ -1108,7 +1107,7 @@ test "Codebuff prefers recorded output across metadata sources and keeps total-o
         std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
         let data = r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:01Z","metadata":{"model":"sample","usage":{"inputTokens":100,"outputTokens":0},"codebuff":{"usage":{"outputTokens":50}}}},{"role":"assistant","timestamp":"2026-01-02T03:04:02Z","metadata":{"model":"sample","usage":{"inputTokens":100,"outputTokens":0,"completionTokens":50}}},{"role":"assistant","timestamp":"2026-01-02T03:04:03Z","metadata":{"model":"sample","usage":{"inputTokens":100,"outputTokens":25,"completionTokens":50},"codebuff":{"usage":{"outputTokens":75}}}},{"role":"assistant","timestamp":"2026-01-02T03:04:04Z","metadata":{"model":"sample","usage":{"inputTokens":100,"totalTokens":150},"codebuff":{"usage":{"outputTokens":0}}}}]"#
         std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.len() == 1
         let entries = sessions[0].entries
         assert entries.len() == 4
@@ -1124,7 +1123,7 @@ test "Codebuff keeps total-only usage out of output tokens and parses nested met
         std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
         let data = r#"[{"role":"assistant","metadata":{"model":"sample","usage":{"totalTokens":789}}},{"role":"assistant","metadata":{"model":"sample","usage":{"totalTokens":789,"outputTokens":0}}}]"#
         std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.len() == 1
         let entries = sessions[0].entries
         assert entries.len() == 2
@@ -1138,7 +1137,7 @@ test "Codebuff uses the chat directory timestamp when the message has none" {
         std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
         let data = r#"[{"role":"assistant","metadata":{"model":"sample","usage":{"inputTokens":100}}}]"#
         std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.len() == 1
         assert sessions[0].entries[0].when_ms == timestamp("2026-01-02T03:04:05Z")
     }
@@ -1149,7 +1148,7 @@ test "Codebuff parses usage aliases and duplicate keys with the last value winni
         std.sys.Fs.make_dir_all("/cb/projects/p/chats/chat")?
         let data = r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"model":"outside","usage":{"model":"inside","inputTokens":0,"input_tokens":5,"promptTokens":7,"inputTokens":3,"outputTokens":0,"output_tokens":4,"completionTokens":8,"cacheReadInputTokens":0,"cache_read_input_tokens":5,"promptTokensDetails":{"cachedTokens":9},"cacheCreationInputTokens":0,"cache_creation_input_tokens":0,"cacheCreationTokens":0,"cache_creation_tokens":6,"cachedTokensCreated":8,"cached_tokens_created":9,"totalTokens":0,"total_tokens":11,"total":12,"credits":2.5},"timestamp":"2026-01-02T03:04:06Z"},"timestamp":"2026-01-02T03:04:07Z"}]"#
         std.sys.write_text("/cb/projects/p/chats/chat/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.len() == 1
         let entry = sessions[0].entries[0]
         assert entry.model == "outside"
@@ -1168,7 +1167,7 @@ test "Codebuff prefers message timestamps then created time then metadata timest
         std.sys.Fs.make_dir_all("/cb/projects/p/chats/chat")?
         let data = r#"[{"role":"assistant","createdAt":1767225600,"metadata":{"timestamp":"2026-01-02T03:04:05Z","usage":{"inputTokens":1}}},{"role":"assistant","timestamp":"bad","createdAt":1767225600000,"metadata":{"usage":{"inputTokens":1}}},{"role":"assistant","metadata":{"timestamp":"2026-01-02T03:04:05Z","usage":{"inputTokens":1}}},{"role":"assistant","timestamp":"2026-01-02T03:04:01Z","createdAt":1767225600,"metadata":{"timestamp":"2026-01-02T03:04:05Z","usage":{"inputTokens":1}}}]"#
         std.sys.write_text("/cb/projects/p/chats/chat/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         let entries = sessions[0].entries
         assert entries.len() == 4
         assert entries[0].when_ms == 1767225600000
@@ -1185,12 +1184,12 @@ test "Codebuff ignores file modification time for untimed chat documents and dis
         let path = dir.join("projects/p/chats/chat/chat-messages.json")?
         std.sys.Fs.make_dir_all(local_parent(path) ?? ".")?
         std.sys.write_text(path, r#"[{"role":"assistant","metadata":{"usage":{"inputTokens":1}}}]"#)?
-        let sessions = load_codebuff(dir.path())?
+        let sessions = load_codebuff(dir.path())
         assert sessions.len() == 0
         let damaged = dir.join("projects/p/chats/chat2/chat-messages.json")?
         std.sys.Fs.make_dir_all(local_parent(damaged) ?? ".")?
         std.sys.write_text(damaged, r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"usage":{"inputTokens":1}}},broken]"#)?
-        let sessions = load_codebuff(dir.path())?
+        let sessions = load_codebuff(dir.path())
         assert sessions.len() == 0
     }
 }
@@ -1200,7 +1199,7 @@ test "Codebuff prefers the last history entry and fills missing fields from earl
         std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
         let data = r#"[{"variant":"agent","metadata":{"runState":{"sessionState":{"mainAgentState":{"messageHistory":[{"role":"assistant","providerOptions":{"usage":{"inputTokens":70,"outputTokens":7,"cacheReadInputTokens":3},"codebuff":{"model":"old/model"}}},{"role":"assistant","providerOptions":{"usage":{"inputTokens":10,"outputTokens":0},"codebuff":{"model":"new/model"}}},{"role":"user","providerOptions":{"usage":{"inputTokens":999}}}]}}}}}]"#
         std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.len() == 1
         let entry = sessions[0].entries[0]
         assert entry.model == "new/model"
@@ -1216,7 +1215,7 @@ test "Codebuff applies message credits only when usage credits are missing" {
         std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
         let data = r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:01Z","credits":1.25,"metadata":{"usage":{"inputTokens":1}}},{"role":"assistant","timestamp":"2026-01-02T03:04:02Z","credits":1.25,"metadata":{"usage":{"inputTokens":1,"credits":2.5}}},{"role":"assistant","timestamp":"2026-01-02T03:04:03Z","credits":-4,"metadata":{"usage":{"inputTokens":1}}}]"#
         std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         let entries = sessions[0].entries
         assert entries.len() == 3
         assert entries[0].credits == 1.25
@@ -1230,7 +1229,7 @@ test "Codebuff prices request usage and reports credits" {
         std.sys.Fs.make_dir_all("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z")?
         let data = r#"[{"id":"assistant-message","role":"assistant","timestamp":"2026-01-02T03:04:06.000Z","metadata":{"model":"claude-sonnet-4-20250514","usage":{"inputTokens":100,"outputTokens":50,"cacheCreationInputTokens":20,"cacheReadInputTokens":10}},"credits":1.25}]"#
         std.sys.write_text("/cb/projects/project-a/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         let groups = provide { Prices.Offline } { aggregate(sessions, Options { agent: .Codebuff, mode: .Calculate }) }
         assert groups.len() == 1
         let cost = groups[0].cost
@@ -1247,7 +1246,7 @@ test "Codebuff merges comma separated roots and projects roots" {
         let two = r#"[{"role":"assistant","timestamp":"2026-01-03T03:04:05Z","metadata":{"model":"sample","usage":{"inputTokens":2}}}]"#
         std.sys.write_text("/cb1/projects/p1/chats/chat1/chat-messages.json", one)?
         std.sys.write_text("/cb2/projects/p2/chats/chat2/chat-messages.json", two)?
-        let sessions = load_codebuff(" /cb1, /missing, /cb1/projects, /cb2 ")?
+        let sessions = load_codebuff(" /cb1, /missing, /cb1/projects, /cb2 ")
         assert sessions.len() == 2
         assert sessions[0].id == "cb1/p1/chat1"
         assert sessions[1].id == "cb2/p2/chat2"
@@ -1259,7 +1258,7 @@ test "Codebuff accepts a projects root directly and infers providers from model 
         std.sys.Fs.make_dir_all("/cb/projects/p/chats/2026-01-02T03-04-05.000Z")?
         let data = r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"model":"gpt-5.2","usage":{"inputTokens":1}}}]"#
         std.sys.write_text("/cb/projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json", data)?
-        let sessions = load_codebuff("/cb/projects")?
+        let sessions = load_codebuff("/cb/projects")
         assert sessions.len() == 1
         let entry = sessions[0].entries[0]
         assert entry.provider == "openai"
@@ -1285,7 +1284,7 @@ test "Codebuff diagnoses non-array documents and notes unwritten files" {
         std.sys.write_text("/cb/projects/project-a/chats/chat-a/chat-messages.json", r#"{"version":2,"messages":[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"usage":{"inputTokens":1}}}]}"#)?
         std.sys.write_text("/cb/projects/project-b/chats/chat-b/chat-messages.json", "")?
         std.sys.write_text("/cb/projects/project-c/chats/chat-c/chat-messages.json", " \n\t")?
-        let sessions = load_codebuff("/cb")?
+        let sessions = load_codebuff("/cb")
         assert sessions.is_empty()
         let warnings = Diagnostics.lines(true, false)
         assert warnings.len() == 1
@@ -1307,7 +1306,7 @@ test "Codebuff reports dangling symlinks as unreadable" {
         std.sys.Fs.make_dir_all(chat)?
         std.sys.write_text("${chat}/chat-messages.json", r#"[{"role":"assistant","timestamp":"2026-01-02T03:04:05Z","metadata":{"model":"sample","usage":{"inputTokens":1}}}]"#)?
         std.sys.Fs.symlink("${root}/missing.json", "${chat}/dangling.json")?
-        let sessions = load_codebuff(root)?
+        let sessions = load_codebuff(root)
         assert sessions.len() == 1
         let warnings = Diagnostics.lines(true, false)
         assert warnings.len() == 1

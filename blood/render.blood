@@ -195,7 +195,7 @@ priv fn report_colour(cmd: Invocation) -> bool needs { std.sys.Env, std.sys.Stdi
 }
 
 priv fn render_usage(move sessions: Vec<Session>, inputs: [Input], cmd: Invocation, zone: Zone, note: bool)
-    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.os.Libc, WinConsole, Prices } fails { std.sys.IoError, CliError } {
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.os.Libc, WinConsole, Prices } fails { std.sys.IoError, CliError } {
     let columns = report_width()
     let colour = report_colour(cmd)
     if cmd.opt.report == .Blocks {
