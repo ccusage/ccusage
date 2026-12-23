@@ -399,17 +399,6 @@
 		},
 		"provider": "nano-gpt"
 	},
-	"EVA-UNIT-01/EVA-Qwen2.5-32B-v0.2": {
-		"cost": {
-			"cache_read": 0.3995,
-			"input": 0.799,
-			"output": 0.799
-		},
-		"limit": {
-			"context": 16384
-		},
-		"provider": "nano-gpt"
-	},
 	"EVA-UNIT-01/EVA-Qwen2.5-72B-v0.2": {
 		"cost": {
 			"cache_read": 0.3995,
@@ -2119,17 +2108,6 @@
 		},
 		"provider": "nano-gpt"
 	},
-	"TheDrummer/artemis-31b-v1.2": {
-		"cost": {
-			"cache_read": 0.05,
-			"input": 0.1,
-			"output": 0.45
-		},
-		"limit": {
-			"context": 65536
-		},
-		"provider": "nano-gpt"
-	},
 	"XiaomiMiMo/MiMo-V2.6-Flash": {
 		"cost": {
 			"cache_read": 0.0028,
@@ -2154,9 +2132,9 @@
 	},
 	"XiaomiMiMo/MiMo-V2.6-Flash-RL": {
 		"cost": {
-			"cache_read": 0.0027,
-			"input": 0.126,
-			"output": 0.252
+			"cache_read": 0.05,
+			"input": 0.25,
+			"output": 0.8
 		},
 		"limit": {
 			"context": 1048576
@@ -22948,17 +22926,6 @@
 		},
 		"provider": "nano-gpt"
 	},
-	"huihui-ai/Qwen2.5-32B-Instruct-abliterated": {
-		"cost": {
-			"cache_read": 0.35,
-			"input": 0.7,
-			"output": 0.7
-		},
-		"limit": {
-			"context": 32768
-		},
-		"provider": "nano-gpt"
-	},
 	"humain-m3-preview": {
 		"cost": {
 			"input": 0.3,
@@ -24936,17 +24903,6 @@
 			"context": 65536
 		},
 		"provider": "openrouter"
-	},
-	"liquid/lfm-2.5-2.6b": {
-		"cost": {
-			"cache_read": 0.05,
-			"input": 0.1,
-			"output": 0.2
-		},
-		"limit": {
-			"context": 8192
-		},
-		"provider": "nano-gpt"
 	},
 	"liquid/lfm-2.5-24b-a2b": {
 		"cost": {
@@ -34171,18 +34127,6 @@
 		},
 		"provider": "azure"
 	},
-	"phi-4-mini-instruct": {
-		"cost": {
-			"cache_read": 0.085,
-			"input": 0.17,
-			"output": 0.68
-		},
-		"exactOnly": true,
-		"limit": {
-			"context": 8192
-		},
-		"provider": "nano-gpt"
-	},
 	"phi-4-mini-reasoning": {
 		"cost": {
 			"input": 0.075,
@@ -36008,17 +35952,6 @@
 		},
 		"limit": {
 			"context": 1048576
-		},
-		"provider": "nano-gpt"
-	},
-	"qwen/qwen3.8-27b-swift": {
-		"cost": {
-			"cache_read": 0.05,
-			"input": 0.1,
-			"output": 0.6
-		},
-		"limit": {
-			"context": 65536
 		},
 		"provider": "nano-gpt"
 	},
@@ -38128,6 +38061,17 @@
 		},
 		"provider": "nano-gpt"
 	},
+	"sciforium/deepseek-v4.1-flash-1017": {
+		"cost": {
+			"cache_read": 0.004,
+			"input": 0.2,
+			"output": 0.8
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
 	"scx-ai-gp/deepseek-v4.1-flash": {
 		"cost": {
 			"cache_read": 0.01,
@@ -38560,17 +38504,6 @@
 		},
 		"provider": "nano-gpt"
 	},
-	"sicariussicariistuff/assistant-pepe-32b": {
-		"cost": {
-			"cache_read": 0.05,
-			"input": 0.1,
-			"output": 0.45
-		},
-		"limit": {
-			"context": 40960
-		},
-		"provider": "nano-gpt"
-	},
 	"siliconflow/deepseek-r1-0528": {
 		"cost": {
 			"input": 0.59686,
@@ -38709,17 +38642,6 @@
 			"context": 128000
 		},
 		"provider": "perplexity"
-	},
-	"soob3123/Veiled-Calla-12B": {
-		"cost": {
-			"cache_read": 0.15,
-			"input": 0.3,
-			"output": 0.3
-		},
-		"limit": {
-			"context": 32768
-		},
-		"provider": "nano-gpt"
 	},
 	"space-bunny": {
 		"cost": {
@@ -44858,7 +44780,7 @@
 	},
 	"~glm-latest": {
 		"cost": {
-			"cache_read": 0.14,
+			"cache_read": 0.13,
 			"input": 1.3,
 			"output": 4
 		},
