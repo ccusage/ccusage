@@ -426,6 +426,7 @@ priv fn SimpleTable.column_widths(t: SimpleTable) -> Vec<u64> {
     let numeric_content_widths: Vec<u64> = []
     let text_content_widths: Vec<u64> = []
     let widths: Vec<u64> = []
+    let first_column_min: u64 = 10
     let force_dates = t.force_compact_date()
     let has_models = t.columns.contains(.Models)
     for index in 0..t.headers.len() {
@@ -436,6 +437,7 @@ priv fn SimpleTable.column_widths(t: SimpleTable) -> Vec<u64> {
             for word in std.text.split_whitespace(t.headers[index]) {
                 minimum = std.num.max(minimum, visible_width(word))
             }
+            if index == 0 && role == .Primary { first_column_min = std.num.max(minimum + 2, first_column_min) }
         }
         for row in t.rows {
             if row.separator || index >= row.cells.len() { continue }
@@ -457,8 +459,6 @@ priv fn SimpleTable.column_widths(t: SimpleTable) -> Vec<u64> {
         }
         widths.push(actual)
     }
-    let total_required = cli_table_required_width(widths)
-    let first_column_min: u64 = if t.compact_dates && total_required <= t.terminal_width { 12 } else { 10 }
     fit_widths_to_terminal(widths, t.columns, t.terminal_width, first_column_min, has_models, numeric_content_widths, text_content_widths, t.compact_dates)
 }
 
@@ -871,6 +871,18 @@ test "narrow reports preserve numbers and headings across terminal widths" {
             assert report.contains("2026") && report.contains("05-18")
             assert !report.contains("2026-05-18")
         }
+    }
+}
+
+test "a primary heading stays whole when the grid has to shrink" {
+    for columns in 22..40 {
+        let table = table_new(["ProjectnameExtended", "Input"], [.Primary, .Numeric], false)
+        table.set_table_width(columns)
+        table.push(["a", "5"])
+        let text = table.render_text()
+        for line in std.text.lines(text) { assert visible_width(line) <= columns }
+        assert text.contains("ProjectnameExtended")
+        assert text.starts_with("┌") == (columns >= 32)
     }
 }
 
