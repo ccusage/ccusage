@@ -61,7 +61,7 @@ pub fn collect_layout_files(
             DirectoryMatch::ByDepth => identity.to_path_buf(),
             DirectoryMatch::ByName => path.to_path_buf(),
         };
-        // NOTE(2026-12-24, #2798): A back edge can otherwise supply a missing level and make an unrelated file appear to be a session.
+        // NOTE(2026-12-24, #2798): A cycle can supply a missing level. Reject back edges so an unrelated file cannot become a session.
         if path != identity
             && path
                 .ancestors()
