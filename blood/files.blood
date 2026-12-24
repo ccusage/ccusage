@@ -124,12 +124,14 @@ priv struct FileWalk {
     agent: Agent
     seen: Set<str> = Set.new()
     links: Vec<str> = []
-    files: Vec<File> = []
+    index: u64
 }
 
 priv fn candidate(agent: Agent, path: str) -> bool {
     match agent {
         .Amp => path.ends_with(".json")
+        .Codebuff => codebuff_path_name(path) == "chat-messages.json"
+        .Openclaw => openclaw_session_filename(openclaw_leaf(path))
         .Opencode => path.ends_with(".json") && (local_file_name(path) ?? "").len() > 5
         .Cline => (local_file_name(path) ?? "") == "ui_messages.json" || path.ends_with(".messages.json")
         .Dsh => dsh_session_generation(path).is_some()
@@ -144,13 +146,14 @@ priv fn candidate(agent: Agent, path: str) -> bool {
     }
 }
 
-priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.sys.FileKind)
+priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.sys.FileKind,
+    accept: |u64, str, str, str| -> () from { accept })
     needs { std.sys.Fs, Diagnostics } {
     if kind == .Symlink { walk.links.push(path.clone()); return }
     if kind == .File {
-        if !candidate(walk.agent, path) || !walk.seen.insert_str_view(identity) { return }
+        if !candidate(walk.agent, path) { return }
         let relative = local_relative(walk.root, path)
-        walk.files.push(File { path: path.clone(), relative })
+        accept(walk.index, path, relative, identity)
         return
     }
     if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
@@ -165,16 +168,13 @@ priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.s
     for e in entries {
         if walk.agent == .Pi && e.name == "subagent-artifacts" { continue }
         if e.kind == .File && !candidate(walk.agent, e.name) { continue }
-        walk.visit(local_join(path, e.name), local_join(identity, e.name), e.kind)
+        walk.visit(local_join(path, e.name), local_join(identity, e.name), e.kind, accept)
     }
 }
 
-priv fn walk_files(root: str, agent: Agent) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
-    if root.is_empty() { return [] }
-    let base = local_normalize(root)
-    let walk = FileWalk { root: base.clone(), agent }
-    let identity = std.sys.Fs.resolve(base) ?? base.clone()
-    walk.visit(base, identity, .Dir)
+priv fn FileWalk.follow_links(mut walk: FileWalk, accept: |u64, str, str, str| -> () from { accept })
+    needs { std.sys.Fs, Diagnostics } {
+    let agent = walk.agent
     let i: u64 = 0
     while i < walk.links.len() {
         let link = walk.links[i].clone()
@@ -188,15 +188,109 @@ priv fn walk_files(root: str, agent: Agent) -> Vec<File> needs { std.sys.Fs, Dia
             Diagnostics.record(Skip { agent, path: link, kind: .Unreadable, detail: "cannot resolve symlink" })
             continue
         }
-        walk.visit(link, target, stat.kind)
+        walk.visit(link, target, stat.kind, accept)
     }
-    walk.files
+}
+
+priv fn walk_candidates(roots: [str], agent: Agent, accept: |u64, str, str, str| -> () from { accept })
+    needs { std.sys.Fs, Diagnostics } {
+    let walks: Vec<FileWalk> = []
+    let linked: Vec<FileWalk> = []
+    for i in 0..roots.len() {
+        if roots[i].is_empty() { continue }
+        let base = local_normalize(roots[i])
+        let walk = FileWalk { root: base.clone(), agent, index: i }
+        if roots.len() > 1 && (try std.sys.Fs.stat(base)) is .Ok(info) && info.kind == .Symlink {
+            linked.push(walk)
+            continue
+        }
+        let identity = std.sys.Fs.resolve(base) ?? base.clone()
+        walk.visit(base, identity, .Dir, accept)
+        if !walk.links.is_empty() { walks.push(walk) }
+    }
+    for walk in move linked {
+        let base = walk.root.clone()
+        let identity = std.sys.Fs.resolve(base) ?? base.clone()
+        walk.visit(base, identity, .Dir, accept)
+        if !walk.links.is_empty() { walks.push(walk) }
+    }
+    for walk in mut walks { walk.follow_links(accept) }
+}
+
+priv fn walk_groups(roots: [str], agent: Agent, eligible: |str| -> bool from { eligible }) -> Vec<Vec<File>>
+    needs { std.sys.Fs, Diagnostics } {
+    let groups: Vec<Vec<File>> = []
+    for _ in roots { groups.push([]) }
+    let seen: Set<str> = Set.new()
+    walk_candidates(roots, agent) { index, path, relative, identity =>
+        if eligible(relative) && seen.insert_str_view(identity) {
+            groups[index].push(File { path: path.clone(), relative: relative.clone() })
+        }
+    }
+    groups
+}
+
+priv fn discover_matching(roots: [str], agent: Agent, eligible: |str| -> bool from { eligible }) -> Vec<File>
+    needs { std.sys.Fs, Diagnostics } {
+    let groups = walk_groups(roots, agent, eligible)
+    ordered_files(move groups)
+}
+
+priv fn ordered_files(move groups: Vec<Vec<File>>) -> Vec<File> {
+    let files: Vec<File> = []
+    for group in move groups {
+        group.sort_by { a, b => std.text.cmp(a.path, b.path) }
+        files.append_move(group)
+    }
+    files
+}
+
+priv fn discover_roots(roots: [str], agent: Agent) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
+    discover_matching(roots, agent) { _ => true }
+}
+
+priv fn source_dirs(roots: [str], subdir: str) -> Vec<str> {
+    let dirs: Vec<str> = []
+    for root in roots { dirs.push(if root.is_empty() { "" } else { local_join(root, subdir) }) }
+    dirs
+}
+
+priv fn walk_files(root: str, agent: Agent) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
+    let groups = walk_groups([root.clone()], agent) { _ => true }
+    std.mem.take(mut groups[0])
 }
 
 priv fn discover(root: str, agent: Agent) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
-    let files = walk_files(root, agent)
-    files.sort_by { a, b => std.text.cmp(a.path, b.path) }
-    files
+    discover_roots([root.clone()], agent)
+}
+
+test "file discovery prefers ordinary entries across roots in either order" {
+    provide { std.sys.Host, Diagnostics.Collect } {
+        let temp = std.r#test.TempDir.with_prefix("ccusage-multi-root")?
+        defer temp.close_quiet()
+        let main = local_join(temp.path(), "main")
+        let other = local_join(temp.path(), "other")
+        std.sys.Fs.make_dir_all(main)?
+        std.sys.Fs.make_dir_all(other)?
+        let original = local_join(main, "usage.jsonl")
+        std.sys.write_text(original, "{}")?
+        std.sys.Fs.symlink(original, local_join(other, "alias.jsonl"))?
+        std.sys.Fs.symlink(main, local_join(other, "linked"))?
+        std.sys.Fs.symlink(other, local_join(main, "back"))?
+        for roots in [[main.clone(), other.clone()], [other.clone(), main.clone()]] {
+            let files = discover_roots(roots, .Gemini)
+            assert files.len() == 1
+            assert files[0].path == original
+        }
+        let mounted = local_join(temp.path(), "mounted")
+        std.sys.Fs.symlink(main, mounted)?
+        let linked_roots = discover_roots([mounted, main.clone()], .Gemini)
+        assert linked_roots.len() == 1
+        assert linked_roots[0].path == original
+        let linked = discover_matching([main.clone(), other.clone()], .Gemini) { path => path == "alias.jsonl" }
+        assert linked.len() == 1
+        assert linked[0].relative == "alias.jsonl"
+    }
 }
 
 test "the project and session survive nested subagent storage" {

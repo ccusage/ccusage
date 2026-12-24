@@ -328,21 +328,14 @@ priv fn qwen_is_chat_relative(relative: str) -> bool {
 }
 
 priv fn qwen_files(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
-    let files: Vec<File> = []
-    let seen: Set<str> = Set.new()
+    let roots: Vec<str> = []
     for part in root.split(",") {
         let entry = part.trim()
         if entry.is_empty() { continue }
-        let base = local_normalize(entry)
-        let projects = local_join(base, "projects")
-        if !roots_is_dir(projects) { continue }
-        let found = discover(projects, .Qwen)
-        for f in found {
-            if !qwen_is_chat_relative(f.relative) { continue }
-            if !seen.insert(f.path.clone()) { continue }
-            files.push(File { path: f.path.clone(), relative: f.relative.clone() })
-        }
+        let projects = local_join(local_normalize(entry), "projects")
+        if roots_is_dir(projects) { roots.push(projects) }
     }
+    let files = discover_matching(roots, .Qwen) { relative => qwen_is_chat_relative(relative) }
     files.sort_by { a, b => std.text.cmp(a.path, b.path) }
     files
 }

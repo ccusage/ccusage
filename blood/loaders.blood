@@ -59,18 +59,15 @@ priv fn enabled_sources(cmd: Invocation, args: [str]) -> Vec<Input>
 
 priv fn load_projects(input: Input) -> Vec<Session>
     needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
-    let files: Vec<File> = []
-    for path in input.paths {
-        files.append_move(discover(local_join(path, "projects"), .Claude))
+    let files = discover_roots(source_dirs(input.paths, "projects"), .Claude)
+    if !input.cmd.has_id() && !input.cmd.project.is_empty() {
+        files.retain { f => (project_id(f.relative) == input.cmd.project) != input.claims_only }
     }
     let opt = input.cmd.opt
     let verbose = opt.debug && !input.claims_only && (input.cmd.action == .ClaudeStatusline || opt.report != .Daily)
     let threshold = if opt.since > 0 && opt.report != .Blocks && opt.since <= opt.now {
         opt.since - 86400000
     } else { 0 }
-    if !input.cmd.has_id() && !input.cmd.project.is_empty() {
-        files.retain { f => (project_id(f.relative) == input.cmd.project) != input.claims_only }
-    }
     let found = files.len()
     let selected = if input.detect { move files } else { recent_files(move files, threshold)? }
     if verbose {

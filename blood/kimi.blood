@@ -419,32 +419,26 @@ priv fn kimi_config_root(session: str) -> str {
 priv fn kimi_discover(root: str) -> Vec<KimiWire> needs { std.sys.Fs, Diagnostics } {
     let roots = kimi_roots(root)
     let files: Vec<KimiWire> = []
-    let seen: Set<str> = Set.new()
     let models: Map<str, str> = Map.new()
-    for base in roots {
-        let sessions = local_join(base, "sessions")
-        let found = discover(sessions, .Kimi)
-        for f in found {
-            if !kimi_valid_relative(f.relative) { continue }
-            if !seen.insert(f.path.clone()) { continue }
-            let session = kimi_session_dir(f.path)
-            let session_id = kimi_basename(session)
-            let id = if session_id.is_empty() { "unknown" } else { session_id }
-            let config_root = kimi_config_root(session)
-            let model = if models.lookup_str(config_root) is .Some(value) {
-                value
-            } else {
-                let loaded = kimi_config_model(config_root)
-                models.insert(config_root.clone(), loaded.clone())
-                loaded
-            }
-            files.push(KimiWire {
-                path: f.path.clone(),
-                session_id: id,
-                config_root,
-                legacy_model: model
-            })
+    let found = discover_matching(source_dirs(roots, "sessions"), .Kimi) { relative => kimi_valid_relative(relative) }
+    for f in found {
+        let session = kimi_session_dir(f.path)
+        let session_id = kimi_basename(session)
+        let id = if session_id.is_empty() { "unknown" } else { session_id }
+        let config_root = kimi_config_root(session)
+        let model = if models.lookup_str(config_root) is .Some(value) {
+            value
+        } else {
+            let loaded = kimi_config_model(config_root)
+            models.insert(config_root.clone(), loaded.clone())
+            loaded
         }
+        files.push(KimiWire {
+            path: f.path.clone(),
+            session_id: id,
+            config_root,
+            legacy_model: model
+        })
     }
     files.sort_by { a, b => std.text.cmp(a.path, b.path) }
     files

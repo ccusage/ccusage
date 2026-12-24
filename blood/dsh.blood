@@ -509,33 +509,45 @@ priv fn dsh_roots(raw: str) -> Vec<str> needs { std.sys.Fs } {
     roots
 }
 
+priv struct DshGeneration {
+    root: u64
+    dir: str
+    number: u64
+    order: u64
+    path: str
+    identity: str
+}
+
 priv fn dsh_discover(raw: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
-    let files: Vec<str> = []
-    for root in dsh_roots(raw) {
-        let candidates = walk_files(local_join(root, "sessions"), .Dsh)
-        let dirs: Vec<str> = []
-        let generations: Vec<u64> = []
-        let paths: Vec<str> = []
-        let index: Map<str, u64> = Map.new()
-        for file in candidates {
-            let path = file.path
-            let generation = dsh_session_generation(path) ?? 0
-            let dir = local_parent(path) ?? ""
-            let slot = index.ensure(dir.clone(), dirs.len())
-            if slot == dirs.len() {
-                dirs.push(dir)
-                generations.push(generation)
-                paths.push(path.clone())
-            } else if generation > generations[slot] {
-                generations[slot] = generation
-                paths[slot] = path.clone()
-            }
+    let sessions = source_dirs(dsh_roots(raw), "sessions")
+    let newest: Vec<DshGeneration> = []
+    let index: Map<(u64, str), u64> = Map.new()
+    let order: u64 = 0
+    walk_candidates(sessions, .Dsh) { root, path, _, identity =>
+        let number = dsh_session_generation(path) ?? 0
+        let dir = local_parent(path) ?? ""
+        let slot = index.ensure((root, dir.clone()), newest.len())
+        if slot == newest.len() || newest[slot].number < number {
+            let log = DshGeneration { root, dir, number, order, path: path.clone(), identity: identity.clone() }
+            if slot == newest.len() { newest.push(log) }
+            else { newest[slot] = log }
         }
-        let order: Vec<u64> = []
-        for i in 0..dirs.len() { order.push(i) }
-        order.sort_by { a, b => std.text.cmp(dirs[a], dirs[b]) }
-        for i in order { files.push(paths[i].clone()) }
+        order += 1
     }
+    newest.sort_by { a, b =>
+        if a.root == b.root { std.text.cmp(a.dir, b.dir) }
+        else { std.Ord.cmp(a.root, b.root) }
+    }
+    // NOTE(2026-12-24, #2798): The latest generation can link to a different root. Resolving ownership earlier would bring the previous generation back into the report.
+    let positions: Map<str, u64> = Map.new()
+    let kept: Vec<DshGeneration> = []
+    for log in move newest {
+        let slot = positions.ensure(log.identity.clone(), kept.len())
+        if slot == kept.len() { kept.push(log) }
+        else if log.order < kept[slot].order { kept[slot] = log }
+    }
+    let files: Vec<str> = []
+    for log in move kept { files.push(log.path) }
     files
 }
 
@@ -666,4 +678,20 @@ priv fn dsh_model_candidates(provider: str, model: str) -> Vec<str> {
     }
     candidates.push(model.clone())
     candidates
+}
+
+test "dsh newest linked generation suppresses older history in either root order" {
+    provide { std.sys.MemFs, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/first/sessions/p/a")?
+        std.sys.Fs.make_dir_all("/second/sessions/p/b")?
+        let target = "/first/sessions/p/a/session.v4.jsonl"
+        std.sys.write_text(target, "")?
+        std.sys.write_text("/second/sessions/p/b/session.v3.jsonl", "")?
+        std.sys.Fs.symlink(target, "/second/sessions/p/b/session.v4.jsonl")?
+        for roots in ["/first,/second", "/second,/first"] {
+            let files = dsh_discover(roots)
+            assert files.len() == 1
+            assert files[0] == target
+        }
+    }
 }

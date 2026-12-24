@@ -57,12 +57,6 @@ priv struct OpenclawEntry {
     id: str
 }
 
-priv struct OpenclawWalk {
-    seen: Set<str> = Set.new()
-    files: Vec<str> = []
-    links: Vec<str> = []
-}
-
 @derive(Copy, Eq)
 priv struct OpenclawStamp {
     len: u64 = 0
@@ -685,70 +679,6 @@ priv fn openclaw_lstat_kind(path: str) -> Option<std.sys.FileKind> needs { std.s
     }
 }
 
-priv fn openclaw_link_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs, Diagnostics } {
-    try { .Some(stat_follow(path)?.kind) } catch {
-        std.sys.IoError { .. } => {
-            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .Unreadable, detail: "cannot read file type" })
-            .None
-        }
-    }
-}
-
-priv fn openclaw_path_identity(path: str) -> str needs { std.sys.Fs } {
-    try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => path.clone() }
-}
-
-priv fn openclaw_walk(mut walk: OpenclawWalk, dir: str, identity: str) needs { std.sys.Fs, Diagnostics } {
-    if !walk.seen.insert(identity.clone()) { return }
-    let entries = openclaw_list(dir)
-    for entry in move entries {
-        let path = local_join(dir, entry.name)
-        let child = local_join(identity, entry.name)
-        if entry.kind == .Symlink {
-            walk.links.push(path)
-        } else if entry.kind == .Dir {
-            openclaw_walk(mut walk, path, child)
-        } else if entry.kind == .File && openclaw_session_filename(entry.name) {
-            if walk.seen.insert(child) { walk.files.push(path) }
-        }
-    }
-}
-
-priv fn openclaw_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
-    let walk = OpenclawWalk {}
-    let root_identity = openclaw_path_identity(root)
-    openclaw_walk(mut walk, root, root_identity)
-    let i: u64 = 0
-    while i < walk.links.len() {
-        let path = walk.links[i].clone()
-        i += 1
-        let kind = openclaw_link_kind(path)
-        match kind {
-            .Some(k) => {
-                if k == .Dir {
-                    let identity = openclaw_path_identity(path)
-                    if identity == path {
-                        Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
-                    } else {
-                        openclaw_walk(mut walk, path, identity)
-                    }
-                } else if k == .File {
-                    let leaf = openclaw_leaf(path)
-                    if openclaw_session_filename(leaf) {
-                        let identity = openclaw_path_identity(path)
-                        if identity == path {
-                            Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
-                        } else if walk.seen.insert(identity) { walk.files.push(path) }
-                    }
-                }
-            }
-            .None => {}
-        }
-    }
-    walk.files.sort_by { a, b => std.text.cmp(a, b) }
-    walk.files
-}
-
 priv fn openclaw_roots(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<str> = []
     let seen: Set<str> = Set.new()
@@ -1075,11 +1005,11 @@ priv fn load_openclaw(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.T
             let batch = openclaw_read_database(database)
             for entry in move batch { sqlite_entries.push(entry) }
         }
-        let files = openclaw_discover(item)
-        let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { path => openclaw_read_session(path) }
-        for batch in move reads {
-            for entry in move batch { jsonl_entries.push(entry) }
-        }
+    }
+    let files = discover_roots(roots, .Openclaw)
+    let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { file => openclaw_read_session(file.path) }
+    for batch in move reads {
+        for entry in move batch { jsonl_entries.push(entry) }
     }
     let identified: Vec<OpenclawEntry> = []
     let id_less: Vec<OpenclawEntry> = []

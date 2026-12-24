@@ -830,11 +830,7 @@ priv fn amp_read_file(path: str) -> Option<AmpThreadData> needs { std.sys.Fs, Di
 
 pub fn load_amp_roots(roots: [str], cmd: Invocation) -> Vec<Session>
     needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
-    let files: Vec<File> = []
-    for root in roots {
-        if root.is_empty() { continue }
-        files.append_move(discover(local_join(root, "threads"), .Amp))
-    }
+    let files = discover_roots(source_dirs(roots, "threads"), .Amp)
     let loaded: Vec<Option<AmpThreadData>> = if cmd.opt.single_thread {
         let result: Vec<Option<AmpThreadData>> = []
         for file in files {

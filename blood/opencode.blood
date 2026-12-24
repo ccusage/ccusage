@@ -930,12 +930,14 @@ priv fn opencode_load_json_files(move files: Vec<str>, cfg: OpencodeConfig, mut 
 priv fn opencode_collect(roots: [str], cmd: Invocation) -> Vec<OpencodeEntry> needs { std.sys.Fs, std.tasks.Tasks, SQLite, Diagnostics } {
     let cfg = opencode_config(cmd)
     let c = OpencodeCollector {}
-    for root in roots {
+    let groups = walk_groups(source_dirs(roots, "storage/message"), .Opencode) { _ => true }
+    for i in 0..roots.len() {
+        let root = roots[i]
         if root.is_empty() { continue }
         if opencode_find_db_path(root) is .Some(db_path) {
             opencode_load_database(db_path, cfg, mut c)
         }
-        let files = walk_files(local_join(root, "storage/message"), .Opencode)
+        let files = std.mem.take(mut groups[i])
         let kept: Vec<str> = []
         for file in move files {
             let path = file.path
