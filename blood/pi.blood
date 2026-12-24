@@ -870,7 +870,7 @@ priv fn pi_process_line(mut state: PiParseState, line: [u8], cmd: Invocation, st
     if !state.header_present && !wants_usage { return }
     let info = try { pi_parse_line_raw(line, .Record)? } catch {
         std.json.Bad { at, expected, found } => {
-            // An unreadable message can still change which fork owns the usage.
+            // NOTE(2026-12-24, #2786): A broken parent link prevents replay suppression. Ignore the message shape when checking that link.
             if state.header_present {
                 if pi_parse_line(line, .Link) is .Some(link) {
                     pi_link_step(mut state, link, line_index)
