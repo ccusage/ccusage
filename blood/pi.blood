@@ -1114,9 +1114,9 @@ priv fn pi_read_full(path: str, relative: str, store_name: str, cmd: Invocation)
 }
 
 priv fn pi_read_header_only(path: str) -> Option<PiHeader> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move fd)
-    let size = std.sys.Fs.size(fd)?
+    let size = log_metadata(fd, path)?.len
     let chunk = std.bytes.Bytes.with_capacity(std.num.min(size, 65536))
     let carry = std.bytes.Bytes.new()
     let feed = PiHeaderFeed {}
@@ -1155,7 +1155,7 @@ priv fn pi_read_header_only(path: str) -> Option<PiHeader> needs { std.sys.Fs } 
 
 priv fn pi_stale_file(path: str, cutoff: i64) -> bool needs { std.sys.Fs } {
     if cutoff <= 0 { return false }
-    let stat = try std.sys.Fs.stat(path)
+    let stat = try stat_follow(path)
     match stat {
         .Ok(info) => {
             let modified = info.modified.ns / 1000000
@@ -1567,7 +1567,7 @@ priv fn pi_load_store(roots: [str], store_name: str, cmd: Invocation) -> Vec<Ses
     let files: Vec<File> = []
     for root in roots {
         if root.len() == 0 { continue }
-        let found = discover(root, .Pi)?
+        let found = discover(root, .Pi)
         files.append_move(found)
     }
     if files.is_empty() { return [] }
@@ -1675,7 +1675,7 @@ priv fn pi_named_store_paths(raw: str) -> Vec<str> needs { std.sys.Env, std.sys.
     for entry in entries {
         let expanded = pi_expand_home(entry, home)
         let .Some(path) = expanded else { continue }
-        let stat = try std.sys.Fs.stat(path)
+        let stat = try stat_follow(path)
         if stat is .Ok(info) {
             if info.kind == .Dir {
                 let resolved = try std.sys.Fs.resolve(path)

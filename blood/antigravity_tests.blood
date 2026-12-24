@@ -426,13 +426,13 @@ test "resolved conversation roots merge sort and deduplicate aliases" {
         std.sys.write_text("/fixture/one/one.db", "")?
         std.sys.write_text("/fixture/two/two.db", "")?
         std.sys.write_text("/fixture/one/notes.txt", "")?
-        let paths = antigravity_conversation_db_paths(" /fixture/two , /fixture/one ")
+        let paths = antigravity_conversation_db_paths(test_configured_roots(" /fixture/two , /fixture/one ", .Antigravity))
         assert paths == ["/fixture/one/one.db", "/fixture/two/two.db"]
-        let aliases = antigravity_conversation_db_paths("/fixture/one,/fixture/one/.")
+        let aliases = antigravity_conversation_db_paths(test_configured_roots("/fixture/one,/fixture/one/.", .Antigravity))
         assert aliases == ["/fixture/one/one.db"]
-        let empty = antigravity_conversation_db_paths(" , ")
+        let empty = antigravity_conversation_db_paths(test_configured_roots(" , ", .Antigravity))
         assert empty.is_empty()
-        let missing = antigravity_conversation_db_paths("/fixture/missing,/fixture/one")
+        let missing = antigravity_conversation_db_paths(test_configured_roots("/fixture/missing,/fixture/one", .Antigravity))
         assert missing == ["/fixture/one/one.db"]
     }
 }
@@ -448,12 +448,12 @@ test "database walker follows symlinked directories and database files" {
         std.sys.Fs.symlink("/real/conversations", "/links/conversations")?
         std.sys.Fs.symlink("/elsewhere/extra.db", "/real/conversations/alias.db")?
         std.sys.Fs.symlink("/elsewhere/notdb.txt", "/real/conversations/badlink")?
-        let alias_paths = antigravity_conversation_db_paths("/links/conversations,/real/conversations")
+        let alias_paths = antigravity_conversation_db_paths(test_configured_roots("/links/conversations,/real/conversations", .Antigravity))
         assert alias_paths == [
             "/links/conversations/alias.db",
             "/links/conversations/linked.db",
         ]
-        let real_paths = antigravity_conversation_db_paths("/real/conversations,/links/conversations")
+        let real_paths = antigravity_conversation_db_paths(test_configured_roots("/real/conversations,/links/conversations", .Antigravity))
         assert real_paths == [
             "/real/conversations/alias.db",
             "/real/conversations/linked.db",
@@ -472,7 +472,7 @@ test "database walker diagnoses broken symlinks as unreadable" {
         let broken = std.path.join(root, "broken.db")
         let missing = std.path.join(base.path(), "missing-target.db")
         std.sys.Fs.symlink(missing, broken)?
-        let paths = antigravity_conversation_db_paths(root)
+        let paths = antigravity_conversation_db_paths(test_configured_roots(root, .Antigravity))
         assert paths == [healthy]
         let warnings = Diagnostics.lines(true, false)
         assert warnings.len() == 1
@@ -524,7 +524,7 @@ test "loads generation rows with continuations and token buckets" {
             timestamp_nanos: 123000000,
             ..AntigravityTestGeneration {}
         }))
-        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "conversations")])
         assert sessions.len() == 1
         assert sessions[0].id == "session"
         assert sessions[0].project == "Antigravity"
@@ -622,7 +622,7 @@ test "steps retries and source copies reconcile tokens and models" {
             retries: [step_retry_usage],
             ..AntigravityTestStep {}
         }))
-        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "conversations")])
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 2
         let first = sessions[0].entries[0]
@@ -688,7 +688,7 @@ test "unkeyed mirror copies merge through step links and retry mirrors drop" {
             timestamp_seconds: 1778100000,
             ..AntigravityTestStep {}
         }))
-        let sessions = load_antigravity(std.path.join(base.path(), "one/conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "one/conversations")])
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
         let entry = sessions[0].entries[0]
@@ -720,7 +720,7 @@ test "unkeyed mirror copies merge through step links and retry mirrors drop" {
             retries: [plain_retry],
             ..AntigravityTestGeneration {}
         }))
-        let dropped_sessions = load_antigravity(std.path.join(base.path(), "two/conversations"))
+        let dropped_sessions = load_antigravity([std.path.join(base.path(), "two/conversations")])
         assert dropped_sessions[0].entries.len() == 1
         assert dropped_sessions[0].entries[0].tokens.input == 100
     }
@@ -773,7 +773,7 @@ test "unkeyed failed attempt survives while timed mirror copies merge" {
             timestamp_seconds: 1778100000,
             ..AntigravityTestStep {}
         }))
-        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "conversations")])
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 2
         let first = sessions[0].entries[0]
@@ -819,7 +819,7 @@ test "step and retry usage attribute their token models and explicit names win" 
             retries: [retry_usage],
             ..AntigravityTestStep {}
         }))
-        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "conversations")])
         assert sessions[0].entries.len() == 2
         let step = sessions[0].entries[0]
         assert step.model == "gemini-2.5-pro"
@@ -887,7 +887,7 @@ test "explicit row names survive unknown ids and alias mapped ids win" {
             timestamp_seconds: 1781481602,
             ..AntigravityTestGeneration {}
         }))
-        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "conversations")])
         let entries = sessions[0].entries
         assert entries.len() == 3
         let opus = entries[0]
@@ -942,7 +942,7 @@ test "alternative protobuf fields timestamps and packed step links parse" {
             timestamp_field: 1,
             ..AntigravityTestStep {}
         }))
-        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "conversations")])
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
         let entry = sessions[0].entries[0]
@@ -980,7 +980,7 @@ test "trajectory timestamps date untimed usage and malformed rows skip a databas
         }))
         assert antigravity_test_insert_trajectory(path, antigravity_test_trajectory_blob(0, 0))
         assert antigravity_test_insert_trajectory(path, antigravity_test_trajectory_blob(1778300000, 456000000))
-        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "conversations")])
         assert sessions[0].entries.len() == 1
         assert sessions[0].entries[0].when_ms == 1778300000456
         let untimed = std.path.join(base.path(), "untimed/conversations/session.db")
@@ -1001,7 +1001,7 @@ test "trajectory timestamps date untimed usage and malformed rows skip a databas
             timestamp_seconds: 1778300000,
             ..AntigravityTestGeneration {}
         }))
-        let untimed_sessions = load_antigravity(std.path.join(base.path(), "untimed/conversations"))
+        let untimed_sessions = load_antigravity([std.path.join(base.path(), "untimed/conversations")])
         assert untimed_sessions[0].entries.len() == 1
         assert untimed_sessions[0].entries[0].when_ms == 1778300000000
         let malformed = std.path.join(base.path(), "bad-trajectory/conversations/session.db")
@@ -1017,7 +1017,7 @@ test "trajectory timestamps date untimed usage and malformed rows skip a databas
         }))
         assert antigravity_test_insert_trajectory(malformed, antigravity_test_trajectory_blob(1778300000, 0))
         assert antigravity_test_insert_trajectory(malformed, [0x12, 0x01, 0x80])
-        let malformed_sessions = load_antigravity(std.path.join(base.path(), "bad-trajectory/conversations"))
+        let malformed_sessions = load_antigravity([std.path.join(base.path(), "bad-trajectory/conversations")])
         assert malformed_sessions.is_empty()
     }
 }
@@ -1054,7 +1054,7 @@ test "untimed step usage keeps the linked generation timestamp" {
             usage: step_usage,
             ..AntigravityTestStep {}
         }))
-        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "conversations")])
         assert sessions[0].entries.len() == 1
         let entry = sessions[0].entries[0]
         assert entry.tokens.input == 10
@@ -1138,7 +1138,7 @@ test "unreadable empty unsupported and malformed databases leave healthy usage i
             timestamp_seconds: 1778000001,
             ..AntigravityTestGeneration {}
         }))
-        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "conversations")])
         assert sessions.len() == 2
         let total_input: u64 = 0
         for session in sessions {
@@ -1166,11 +1166,11 @@ test "custom roots replace defaults and canonical aliases read once" {
             ..AntigravityTestGeneration {}
         }))
         let override_root = "${custom_conv}, ${custom_conv}/."
-        let sessions = load_antigravity(override_root)
+        let sessions = load_antigravity(test_configured_roots(override_root, .Antigravity))
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
         assert sessions[0].entries[0].tokens.input == 5
-        let missing = load_antigravity(std.path.join(base.path(), "missing/conversations"))
+        let missing = load_antigravity([std.path.join(base.path(), "missing/conversations")])
         assert missing.is_empty()
     }
 }
@@ -1220,7 +1220,7 @@ test "multiple databases merge identities and session ids" {
             ..AntigravityTestGeneration {}
         }))
         let root = "${std.path.join(base.path(), "first/conversations")},${std.path.join(base.path(), "second/conversations")}"
-        let sessions = load_antigravity(root)
+        let sessions = load_antigravity(test_configured_roots(root, .Antigravity))
         assert sessions.len() == 1
         let merged = sessions[0]
         assert merged.id == "first"
@@ -1312,7 +1312,7 @@ test "model resolution merging and provider metadata are preserved" {
             timestamp_seconds: 1778000006,
             ..AntigravityTestGeneration {}
         }))
-        let sessions = load_antigravity(std.path.join(base.path(), "conversations"))
+        let sessions = load_antigravity([std.path.join(base.path(), "conversations")])
         let entries = sessions[0].entries
         assert entries.len() == 4
         let merged = entries[0]
@@ -1440,7 +1440,7 @@ test "diagnostics classify malformed rows unsupported schemas and untimed record
             ..AntigravityTestGeneration {}
         }))
 
-        let sessions = load_antigravity(conversations)
+        let sessions = load_antigravity(test_configured_roots(conversations, .Antigravity))
         assert sessions.len() == 1
         assert sessions[0].id == "healthy"
         assert sessions[0].entries.len() == 1
@@ -1515,7 +1515,7 @@ test "model precedence keeps explicit names id fallbacks and logged names" {
             timestamp_seconds: 1778200000,
             ..AntigravityTestStep {}
         }))
-        let merged = load_antigravity(std.path.join(base.path(), "merge/conversations"))
+        let merged = load_antigravity([std.path.join(base.path(), "merge/conversations")])
         assert merged.len() == 1
         assert merged[0].entries.len() == 1
         assert merged[0].entries[0].model == "claude-opus-5-5-medium"
@@ -1545,7 +1545,7 @@ test "model precedence keeps explicit names id fallbacks and logged names" {
             timestamp_seconds: 1778200002,
             ..AntigravityTestStep {}
         }))
-        let unlinked = load_antigravity(std.path.join(base.path(), "unlinked/conversations"))
+        let unlinked = load_antigravity([std.path.join(base.path(), "unlinked/conversations")])
         assert unlinked.len() == 1
         assert unlinked[0].entries.len() == 1
         assert unlinked[0].entries[0].model == "model_placeholder_m401"
@@ -1580,7 +1580,7 @@ test "model precedence keeps explicit names id fallbacks and logged names" {
             timestamp_seconds: 1778200004,
             ..AntigravityTestGeneration {}
         }))
-        let continued = load_antigravity(std.path.join(base.path(), "continue/conversations"))
+        let continued = load_antigravity([std.path.join(base.path(), "continue/conversations")])
         assert continued[0].entries.len() == 2
         assert continued[0].entries[0].model == "gemini-2.5-pro"
         assert continued[0].entries[1].model == "gemini-2.5-pro"
@@ -1602,7 +1602,7 @@ test "model precedence keeps explicit names id fallbacks and logged names" {
             timestamp_seconds: 1778200005,
             ..AntigravityTestGeneration {}
         }))
-        let logged = load_antigravity(std.path.join(base.path(), "logged/conversations"))
+        let logged = load_antigravity([std.path.join(base.path(), "logged/conversations")])
         assert logged[0].entries[0].model == "gpt-logged-model"
         assert logged[0].entries[0].logged_model == "GPT-Logged-Model"
 

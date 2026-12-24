@@ -25,23 +25,6 @@ priv fn kilo_trimmed(s: str) -> str {
     t.clone()
 }
 
-priv fn kilo_io_detail(kind: std.sys.IoKind) -> str {
-    match kind {
-        .NotFound => "No such file or directory (os error 2)"
-        .Denied => "Permission denied (os error 13)"
-        .Exists => "File exists (os error 17)"
-        .NotDir => "Not a directory (os error 20)"
-        .IsDir => "Is a directory (os error 21)"
-        .Invalid => "Invalid argument (os error 22)"
-        .Other { code } => "I/O error (os error $code)"
-        .NotEmpty => "Directory not empty (os error 66)"
-        .TimedOut => "Operation timed out"
-        .BrokenPipe => "Broken pipe (os error 32)"
-        .UnexpectedEof => "Unexpected end of file"
-        .WouldBlock => "Resource temporarily unavailable (os error 35)"
-    }
-}
-
 priv fn kilo_json_error_detail(raw: [u8], at: u64) -> str {
     let index = std.num.min(at, raw.len())
     if at >= raw.len() { return "JSON EOF error at column ${raw.len()}" }
@@ -370,61 +353,14 @@ priv fn kilo_read_db(path: str) -> Vec<KiloLoaded> needs { std.sys.Fs, SQLite, D
     loaded
 }
 
-priv fn kilo_identity(path: str) -> str needs { std.sys.Fs } {
-    let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => local_normalize(path) }
-    resolved
-}
-
-priv fn kilo_is_file(path: str) -> bool needs { std.sys.Fs } {
-    let value = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
-    if value.kind == .File { return true }
-    if value.kind == .Symlink {
-        let target = kilo_identity(path)
-        let target_stat = try { std.sys.Fs.stat(target)? } catch { std.sys.IoError { .. } => return false }
-        return target_stat.kind == .File
-    }
-    false
-}
-
-priv fn kilo_db_paths(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
-    let paths: Vec<str> = []
-    let seen: Set<str> = Set.new()
-    for piece in root.split(",") {
-        let raw = piece.trim()
-        if raw.is_empty() { continue }
-        let path = raw.clone()
-        let resolved = try { std.sys.Fs.resolve(path)? } catch {
-            std.sys.IoError { kind, .. } => {
-                Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: .Unreadable,
-                    detail: "Ignoring configured KILO_DATA_DIR root: ${kilo_io_detail(kind)}" })
-                continue
-            }
-        }
-        let stat = try { std.sys.Fs.stat(resolved)? } catch {
-            std.sys.IoError { kind, .. } => {
-                Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: .Unreadable,
-                    detail: "Ignoring configured KILO_DATA_DIR root: ${kilo_io_detail(kind)}" })
-                continue
-            }
-        }
-        if stat.kind != .Dir {
-            Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: .Unreadable,
-                detail: "Ignoring configured KILO_DATA_DIR root: not a directory" })
-            continue
-        }
-        if !seen.insert(resolved) { continue }
-        let db_path = local_join(path, "kilo.db")
-        if kilo_is_file(db_path) { paths.push(db_path) }
-    }
-    paths
-}
-
-priv fn load_kilo(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } {
-    let db_paths = kilo_db_paths(root)
+priv fn load_kilo(roots: [str]) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } {
     let loaded: Vec<KiloLoaded> = []
     let seen: Set<str> = Set.new()
     let seq: u64 = 0
-    for db_path in move db_paths {
+    for root in roots {
+        let db_path = local_join(root, "kilo.db")
+        let .Ok(info) = try stat_follow(db_path) else { continue }
+        if info.kind != .File { continue }
         let rows = kilo_read_db(db_path)
         for row in move rows {
             if !seen.insert(row.message_id.clone()) { continue }

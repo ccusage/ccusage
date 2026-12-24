@@ -368,10 +368,10 @@ priv fn codex_mcp_native_status(cmd: Invocation, thread_id: str) -> CodexMcpNati
     let query = cmd.clone()
     query.opt.since = std.i64.MIN
     query.opt.until = std.i64.MAX
-    let roots = source_roots(.Codex, query)?
     let files: Vec<CodexRollout> = []
     let warnings: Vec<str> = []
     provide { Diagnostics.Collect } {
+        let roots = source_roots(.Codex, query)?
         files = codex_read_rollouts(roots, query)?
         warnings = Diagnostics.lines(!codex_statusline_log_level_zero(), cmd.opt.debug)
     }

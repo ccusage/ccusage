@@ -171,18 +171,53 @@ priv fn roots_is_dir(path: str) -> bool needs { std.sys.Fs } {
     roots_dir_identity(path) is .Some(_)
 }
 
-priv fn roots_discover(paths: Vec<str>, configured: bool) -> SourceRootDiscovery needs { std.sys.Fs } {
-    let candidates: Vec<str> = []
+priv fn roots_discover_with(paths: Vec<str>, configured: bool, identify: |str| -> Option<str> from { identify }) -> SourceRootDiscovery {
     let roots: Vec<str> = []
     let seen: Set<str> = Set.new()
     for path in paths {
-        let identity = roots_dir_identity(path)
-        if identity is .Some(value) {
-            if seen.insert(value) { roots.push(path.clone()) }
+        if identify(path) is .Some(identity) {
+            if seen.insert(identity) { roots.push(path.clone()) }
         }
-        candidates.push(path.clone())
     }
-    SourceRootDiscovery { configured, candidates, roots }
+    SourceRootDiscovery { configured, candidates: paths.clone(), roots }
+}
+
+priv fn roots_discover(paths: Vec<str>, configured: bool) -> SourceRootDiscovery needs { std.sys.Fs } {
+    roots_discover_with(paths, configured, |path| roots_dir_identity(path))
+}
+
+@derive(Copy, Eq)
+priv enum RootPolicy { Antigravity, Kilo, Zcode }
+
+priv fn checked_root(path: str, policy: RootPolicy) -> Option<str> needs { std.sys.Fs, Diagnostics } {
+    let reason = match (try stat_follow(path)) {
+        .Ok(info) => {
+            if info.kind == .Dir { return .Some(std.sys.Fs.resolve(path) ?? path.clone()) }
+            if policy == .Antigravity { return .None }
+            "not a directory"
+        }
+        .Err(error) => {
+            if policy == .Antigravity && (error.kind == .NotFound || error.kind == .NotDir) { return .None }
+            io_error_text(error.kind)
+        }
+    }
+    match policy {
+        .Antigravity => Diagnostics.record(Skip { agent: .Antigravity, path: path.clone(), kind: .Unreadable,
+            detail: "cannot read directory: $reason" })
+        .Kilo => Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: .Unreadable,
+            detail: "Ignoring configured KILO_DATA_DIR root: $reason" })
+        .Zcode => Diagnostics.discovery(.Zcode, "Ignoring configured ZCODE_HOME root $path: $reason")
+    }
+    .None
+}
+
+priv fn checked_roots(paths: Vec<str>, configured: bool, policy: RootPolicy) -> SourceRootDiscovery needs { std.sys.Fs, Diagnostics } {
+    roots_discover_with(paths, configured, |path| checked_root(path, policy))
+}
+
+priv fn configured_roots(name: str, home: str, default_path: str, policy: RootPolicy) -> SourceRootDiscovery needs { std.sys.Env, std.sys.Fs, Diagnostics } {
+    if roots_env_list(name, home) is .Some(paths) { return checked_roots(paths, true, policy) }
+    roots_discover(roots_home_one(home, default_path), false)
 }
 
 priv fn roots_discover_first(paths: Vec<str>, configured: bool) -> SourceRootDiscovery needs { std.sys.Fs } {
@@ -409,7 +444,7 @@ priv fn roots_antigravity_t3_bases() -> Vec<str> needs { std.sys.Env } {
     dirs
 }
 
-priv fn roots_antigravity_expand_layout(bases: Vec<str>, pattern: str) -> Vec<str> needs { std.sys.Fs } {
+priv fn roots_antigravity_expand_layout(bases: Vec<str>, pattern: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
     let current: Vec<str> = []
     for base in bases { current.push(base.clone()) }
     for segment in pattern.split("/") {
@@ -417,15 +452,10 @@ priv fn roots_antigravity_expand_layout(bases: Vec<str>, pattern: str) -> Vec<st
         if segment == "*" {
             let seen: Set<str> = Set.new()
             for dir in current {
-                let identity = roots_dir_identity(dir)
-                let .Some(value) = identity else { continue }
-                if !seen.insert(value) { continue }
-                let listing = try std.sys.Fs.list(dir)
-                let .Ok(entries) = listing else { continue }
-                entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
-                for entry in entries {
+                if !antigravity_is_dir(dir) || !seen.insert(antigravity_path_identity(dir)) { continue }
+                for entry in antigravity_list(dir, dir) {
                     let path = local_join(dir, entry.name)
-                    if entry.kind == .Dir || (entry.kind == .Symlink && roots_is_dir(path)) {
+                    if entry.kind == .Dir || (entry.kind == .Symlink && antigravity_is_dir(path)) {
                         next.push(path)
                     }
                 }
@@ -438,13 +468,13 @@ priv fn roots_antigravity_expand_layout(bases: Vec<str>, pattern: str) -> Vec<st
     current
 }
 
-priv fn roots_antigravity_push_layout(mut dirs: Vec<str>, bases: Vec<str>, pattern: str) needs { std.sys.Fs } {
+priv fn roots_antigravity_push_layout(mut dirs: Vec<str>, bases: Vec<str>, pattern: str) needs { std.sys.Fs, Diagnostics } {
     for root in roots_antigravity_expand_layout(bases, pattern) {
         dirs.push(local_join(root, "conversations"))
     }
 }
 
-priv fn roots_antigravity_defaults(home: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+priv fn roots_antigravity_defaults(home: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, Diagnostics } {
     let dirs: Vec<str> = []
     let node_home = roots_node_home()
     let home_bases = roots_home_one(home, "")
@@ -468,17 +498,17 @@ priv fn roots_antigravity_defaults(home: str) -> Vec<str> needs { std.sys.Fs, st
     dirs
 }
 
-priv fn roots_antigravity(home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
+priv fn roots_antigravity(home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env, Diagnostics } {
     let configured = roots_env_list("ANTIGRAVITY_DATA_DIR", home)
     if configured is .Some(paths) {
         let custom: Vec<str> = []
         for path in paths { custom.push(roots_antigravity_custom(path)) }
-        return roots_discover(custom, true)
+        return checked_roots(custom, true, .Antigravity)
     }
-    roots_discover(roots_antigravity_defaults(home), false)
+    checked_roots(roots_antigravity_defaults(home), false, .Antigravity)
 }
 
-priv fn source_root_discovery(agent: Agent, cmd: Invocation) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+priv fn source_root_discovery(agent: Agent, cmd: Invocation) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env, Diagnostics } fails { CliError } {
     let home = roots_home()
     match agent {
         .Amp => roots_discover_list("AMP_DATA_DIR", home, roots_home_one(home, ".local/share/amp")),
@@ -494,18 +524,18 @@ priv fn source_root_discovery(agent: Agent, cmd: Invocation) -> SourceRootDiscov
         .Goose => roots_goose(home),
         .Grok => roots_discover_single_first("GROK_HOME", home, roots_home_one(home, ".grok")),
         .Hermes => roots_discover_list("HERMES_HOME", home, roots_home_one(home, ".hermes")),
-        .Kilo => roots_discover_list("KILO_DATA_DIR", home, roots_home_one(home, ".local/share/kilo")),
+        .Kilo => configured_roots("KILO_DATA_DIR", home, ".local/share/kilo", .Kilo),
         .Kimi => roots_discover_list("KIMI_DATA_DIR", home, roots_home_many(home, [".kimi", ".kimi-code"])),
         .Openclaw => roots_openclaw(cmd, home),
         .Opencode => roots_opencode(home),
         .Pi => roots_pi(cmd, home),
         .Qwen => roots_discover_list("QWEN_DATA_DIR", home, roots_home_one(home, ".qwen")),
-        .Zcode => roots_discover_list("ZCODE_HOME", home, roots_home_one(home, ".zcode")),
+        .Zcode => configured_roots("ZCODE_HOME", home, ".zcode", .Zcode),
         .All => SourceRootDiscovery { configured: false, candidates: [], roots: [] },
     }
 }
 
-priv fn source_roots(agent: Agent, cmd: Invocation) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+priv fn source_roots(agent: Agent, cmd: Invocation) -> Vec<str> needs { std.sys.Fs, std.sys.Env, Diagnostics } fails { CliError } {
     let discovery = source_root_discovery(agent, cmd)?
     discovery.roots
 }

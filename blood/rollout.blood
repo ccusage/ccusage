@@ -961,7 +961,7 @@ priv fn rollout_process_line(mut st: RolloutParseState, path: str, line: [u8]) n
 }
 
 priv fn rollout_parse_file(path: str, actual_path: str) -> RolloutParseState needs { std.sys.Fs, Diagnostics } {
-    let fallback_ms: i64 = try { std.sys.Fs.stat(actual_path)?.modified.ns / 1000000 } catch { std.sys.IoError { .. } => 0 }
+    let fallback_ms: i64 = try { stat_follow(actual_path)?.modified.ns / 1000000 } catch { std.sys.IoError { .. } => 0 }
     let st = RolloutParseState { fallback_ms }
     try {
         let end = read_line_stream(actual_path) { line => rollout_process_line(mut st, path, line) }?

@@ -115,6 +115,10 @@ priv fn session_id(relative: str) -> str {
     session_parts(relative).0
 }
 
+priv fn stat_follow(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+}
+
 priv struct FileWalk {
     root: str
     agent: Agent
@@ -126,6 +130,13 @@ priv struct FileWalk {
 priv fn candidate(agent: Agent, path: str) -> bool {
     match agent {
         .Amp => path.ends_with(".json")
+        .Opencode => path.ends_with(".json") && (local_file_name(path) ?? "").len() > 5
+        .Cline => (local_file_name(path) ?? "") == "ui_messages.json" || path.ends_with(".messages.json")
+        .Dsh => dsh_session_generation(path).is_some()
+        .Gemini => {
+            let ext = gemini_log_ext(local_file_name(path) ?? "")
+            ext == "json" || ext == "jsonl"
+        }
         .Grok => (local_file_name(path) ?? "") == "updates.jsonl"
         .Codex => path.ends_with(".jsonl") || path.ends_with(".jsonl.zst")
         .Antigravity => path.ends_with(".db")
@@ -134,43 +145,58 @@ priv fn candidate(agent: Agent, path: str) -> bool {
 }
 
 priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.sys.FileKind)
-    needs { std.sys.Fs } fails { std.sys.IoError } {
+    needs { std.sys.Fs, Diagnostics } {
     if kind == .Symlink { walk.links.push(path.clone()); return }
     if kind == .File {
         if !candidate(walk.agent, path) || !walk.seen.insert_str_view(identity) { return }
         let relative = local_relative(walk.root, path)
-        walk.files.push(File { path: identity.clone(), relative })
+        walk.files.push(File { path: path.clone(), relative })
         return
     }
     if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
     let entries = try { std.sys.Fs.list(path)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => return
-        _ => ?
+        std.sys.IoError { .. } => {
+            Diagnostics.record(Skip { agent: walk.agent, path: path.clone(), kind: .Unreadable, detail: "cannot read directory" })
+            return
+        }
     }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for e in entries {
         if walk.agent == .Pi && e.name == "subagent-artifacts" { continue }
         if e.kind == .File && !candidate(walk.agent, e.name) { continue }
-        walk.visit(local_join(path, e.name), local_join(identity, e.name), e.kind)?
+        walk.visit(local_join(path, e.name), local_join(identity, e.name), e.kind)
     }
 }
 
-priv fn discover(root: str, agent: Agent) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn walk_files(root: str, agent: Agent) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
     if root.is_empty() { return [] }
     let base = local_normalize(root)
     let walk = FileWalk { root: base.clone(), agent }
     let identity = std.sys.Fs.resolve(base) ?? base.clone()
-    walk.visit(base, identity, .Dir)?
+    walk.visit(base, identity, .Dir)
     let i: u64 = 0
     while i < walk.links.len() {
         let link = walk.links[i].clone()
         i += 1
-        let .Ok(target) = try std.sys.Fs.resolve(link) else { continue }
-        if target == link { continue }
-        let .Ok(stat) = try std.sys.Fs.stat(target) else { continue }
-        walk.visit(link, target, stat.kind)?
+        let .Ok(stat) = try stat_follow(link) else {
+            Diagnostics.record(Skip { agent, path: link, kind: .Unreadable, detail: "cannot read file type" })
+            continue
+        }
+        let target = std.sys.Fs.resolve(link) ?? link.clone()
+        if target == link {
+            Diagnostics.record(Skip { agent, path: link, kind: .Unreadable, detail: "cannot resolve symlink" })
+            continue
+        }
+        walk.visit(link, target, stat.kind)
     }
-    walk.files.sort_by { a, b => std.text.cmp(a.path, b.path) }
     walk.files
+}
+
+priv fn discover(root: str, agent: Agent) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
+    let files = walk_files(root, agent)
+    files.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    files
 }
 
 test "the project and session survive nested subagent storage" {
@@ -179,4 +205,29 @@ test "the project and session survive nested subagent storage" {
     assert session_id(path) == "uuid"
     assert session_id("sample/uuid.jsonl") == "uuid"
     assert stem("2026/01/rollout.jsonl.zst") == "2026/01/rollout"
+}
+
+test "a source link keeps its file name, counts each target once and reports dangling links" {
+    provide { std.sys.Host, Diagnostics.Collect } {
+        let temp = std.r#test.TempDir.with_prefix("ccusage-discovery")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let store = "${root}/store"
+        std.sys.Fs.make_dir_all(store)?
+        std.sys.write_text("${root}/data", "linked\n")?
+        std.sys.write_text("${store}/direct.jsonl", "direct\n")?
+        std.sys.Fs.symlink("${root}/data", "${store}/session.jsonl")?
+        std.sys.Fs.symlink("${store}/direct.jsonl", "${store}/alias.jsonl")?
+        std.sys.Fs.symlink(store, "${store}/back")?
+        std.sys.Fs.symlink("${root}/missing", "${store}/dangling.jsonl")?
+        let files = discover(store, .Gemini)
+        assert files.len() == 2
+        assert files[0].relative == "direct.jsonl"
+        assert files[1].path == "${store}/session.jsonl"
+        let lines: Vec<str> = []
+        read_lines(files[1].path) { data => lines.push(std.bytes.to_str(data) ?? "") }?
+        assert lines == ["linked"]
+        let debug = std.text.join(Diagnostics.lines(false, true), "\n")
+        assert debug.contains("dangling.jsonl: cannot read file type")
+    }
 }

@@ -15,30 +15,25 @@ priv struct CodexFile {
     configured_tier: Option<RolloutTier> = .None
 }
 
-priv fn codex_is_dir(path: str) -> bool needs { std.sys.Fs } {
-    let result = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
-    result.kind == .Dir
-}
-
 priv fn codex_expand_roots(roots: [str]) -> Vec<CodexSource> needs { std.sys.Fs } {
     let sources: Vec<CodexSource> = []
     let seen: Set<str> = Set.new()
     for raw in roots {
         let home = raw.trim().clone()
         if home.is_empty() { continue }
-        if !codex_is_dir(home) { continue }
+        if !roots_is_dir(home) { continue }
         let tier = rollout_configured_tier(home)
         let sessions = local_join(home, "sessions")
         let archived = local_join(home, "archived_sessions")
         let found = false
-        if codex_is_dir(sessions) {
+        if roots_is_dir(sessions) {
             found = true
             let dir = local_normalize(sessions)
             if seen.insert(dir.clone()) {
                 sources.push(CodexSource { home: home.clone(), dir, configured_tier: tier })
             }
         }
-        if codex_is_dir(archived) {
+        if roots_is_dir(archived) {
             found = true
             let dir = local_normalize(archived)
             if seen.insert(dir.clone()) {
@@ -88,7 +83,7 @@ priv fn codex_path_day(relative: str) -> Option<i64> {
 }
 
 priv fn codex_modified_ms(path: str) -> Option<i64> needs { std.sys.Fs } {
-    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    let st = try { stat_follow(path)? } catch { std.sys.IoError { .. } => return .None }
     .Some(st.modified.ns / 1000000)
 }
 
@@ -106,12 +101,12 @@ priv fn codex_file_eligible(path: str, relative: str, cmd: Invocation) -> bool n
     true
 }
 
-priv fn codex_discover_files(roots: [str], cmd: Invocation, mut excluded: Vec<CodexFile>) -> Vec<CodexFile> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn codex_discover_files(roots: [str], cmd: Invocation, mut excluded: Vec<CodexFile>) -> Vec<CodexFile> needs { std.sys.Fs, Diagnostics } {
     let sources = codex_expand_roots(roots)
     let files: Vec<CodexFile> = []
     let selected: Set<(str, str)> = Set.new()
     for source in sources {
-        let found = discover(source.dir, .Codex)?
+        let found = walk_files(source.dir, .Codex)
         let home_key = local_normalize(source.home)
         for item in found {
             let relative = item.relative.clone()
@@ -137,7 +132,7 @@ priv fn codex_discover_files(roots: [str], cmd: Invocation, mut excluded: Vec<Co
 }
 
 priv fn codex_path_exists(path: str) -> bool needs { std.sys.Fs } {
-    let result = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    let result = try { stat_follow(path)? } catch { std.sys.IoError { .. } => return false }
     result.kind == .File
 }
 
@@ -239,7 +234,7 @@ priv fn codex_header_id(file: CodexFile) -> Option<str> needs { std.sys.Fs } {
 priv fn codex_read_rollouts(roots: [str], cmd: Invocation) -> Vec<CodexRollout>
     needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
     let excluded: Vec<CodexFile> = []
-    let files = codex_discover_files(roots, cmd, mut excluded)?
+    let files = codex_discover_files(roots, cmd, mut excluded)
     if files.is_empty() { return [] }
     let states = std.tasks.par_map_dynamic(files.view_of(), 1) { file => codex_read_raw(file) }
     let selected = states.len()

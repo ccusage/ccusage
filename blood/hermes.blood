@@ -20,19 +20,16 @@ priv struct HermesRowRejection {
 priv const HERMES_INVALID_IDENTITY: str = "Hermes usage row has no valid session identity"
 priv const HERMES_INVALID_TIMESTAMP: str = "Hermes usage row has an invalid timestamp"
 
-priv fn hermes_state_db_paths(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn hermes_state_db_paths(root: str) -> Vec<str> needs { std.sys.Fs } {
     let paths: Vec<str> = []
     let seen: Set<str> = Set.new()
     for entry in root.split(",") {
         let home = entry.trim()
         if home.is_empty() { continue }
-        let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(home)
-        let .Some(info) = stat else { continue }
-        if info.kind != .Dir { continue }
-        let identity = std.sys.Fs.resolve(home)?
+        let .Some(identity) = roots_dir_identity(home) else { continue }
         if !seen.insert(identity) { continue }
         let db = local_join(home, "state.db")
-        let db_stat: Option<std.sys.Stat> = try std.sys.Fs.stat(db)
+        let db_stat: Option<std.sys.Stat> = try stat_follow(db)
         let .Some(db_info) = db_stat else { continue }
         if db_info.kind != .File { continue }
         paths.push(db)
@@ -174,7 +171,7 @@ priv fn hermes_read_row(q: Query) -> Option<HermesRow> needs { SQLite } {
 }
 
 priv fn hermes_record_database_failure(path: str, code: i32, kept: bool) needs { std.sys.Fs, Diagnostics } {
-    let stat: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(path)?) } catch {
+    let stat: Option<std.sys.Stat> = try { .Some(stat_follow(path)?) } catch {
         std.sys.IoError { kind, .. } => {
             if kind is .NotFound {
                 Diagnostics.note(.Hermes, path, "hermes: $path: removed after discovery, read as absent")
@@ -213,17 +210,17 @@ priv fn hermes_read_db(path: str, mut rows: Vec<HermesRow>, mut seen: Set<str>) 
     }
 }
 
-priv fn hermes_read_roots(root: str) -> Vec<HermesRow> needs { std.sys.Fs, SQLite, Diagnostics } fails { std.sys.IoError } {
+priv fn hermes_read_roots(root: str) -> Vec<HermesRow> needs { std.sys.Fs, SQLite, Diagnostics } {
     let rows: Vec<HermesRow> = []
     let seen: Set<str> = Set.new()
-    for path in hermes_state_db_paths(root)? {
+    for path in hermes_state_db_paths(root) {
         hermes_read_db(path, mut rows, mut seen)
     }
     rows
 }
 
-priv fn load_hermes(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } fails { std.sys.IoError } {
-    let rows = hermes_read_roots(root)?
+priv fn load_hermes(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } {
+    let rows = hermes_read_roots(root)
     let sessions: Vec<Session> = []
     sessions.reserve(rows.len())
     for row in move rows {

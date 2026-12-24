@@ -22,7 +22,7 @@ test "list roots trim expand deduplicate and filter missing for every list sourc
         ("QWEN_DATA_DIR", raw.clone()),
         ("ZCODE_HOME", raw.clone()),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         for dir in [
             "/home/user/first",
             "/home/user/second",
@@ -94,7 +94,7 @@ test "blank list overrides fall back to home defaults" {
         ("QWEN_DATA_DIR", " , "),
         ("ZCODE_HOME", " , "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         for dir in [
             "/home/user/.local/share/amp",
             "/home/user/.cline",
@@ -160,7 +160,7 @@ test "missing configured roots do not fall back to defaults" {
         ("HERMES_HOME", "/home/user/missing"),
         ("KILO_DATA_DIR", "/home/user/missing"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         for dir in [
             "/home/user/.local/share/amp",
             "/home/user/.codex",
@@ -195,7 +195,7 @@ test "configured files are not directories and tilde without home yields nothing
         ("CODEX_HOME", "/fixture/file"),
         ("GEMINI_DATA_DIR", "/fixture/file"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/fixture")?
         std.sys.write_text("/fixture/file", "")?
         assert source_roots(.Codex, Invocation {})?.is_empty()
@@ -206,7 +206,7 @@ test "configured files are not directories and tilde without home yields nothing
         ("PI_AGENT_DIR", "~/store"),
         ("GROK_HOME", "~/store"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         assert source_roots(.Codex, Invocation {})?.is_empty()
         assert source_roots(.Pi, Invocation {})?.is_empty()
         assert source_roots(.Grok, Invocation {})?.is_empty()
@@ -220,7 +220,7 @@ test "single roots keep commas and trim whitespace" {
         ("GROK_HOME", " /home/user/first,second "),
         ("COPILOT_HOME", " /home/user/first,second "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/first,second/data/sessions")?
         let goose = source_roots(.Goose, Invocation {})?
         assert goose == ["/home/user/first,second/data/sessions"]
@@ -246,7 +246,7 @@ test "single sources fall back on blank whitespace and skip missing roots" {
         ("GROK_HOME", "   "),
         ("COPILOT_HOME", "   "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         for dir in [
             "/home/user/.local/share/goose/sessions",
             "/home/user/Library/Application Support/goose/sessions",
@@ -270,7 +270,7 @@ test "single sources fall back on blank whitespace and skip missing roots" {
         ("GROK_HOME", "/home/user/missing"),
         ("COPILOT_HOME", "/home/user/missing"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         for dir in [
             "/home/user/.local/share/goose/sessions",
             "/home/user/.grok",
@@ -289,7 +289,7 @@ test "home selection prefers HOME then USERPROFILE then drive and path" {
         ("HOME", "/home/one"),
         ("USERPROFILE", "/home/two"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/one/.codex")?
         std.sys.Fs.make_dir_all("/home/two/.codex")?
         assert source_roots(.Codex, Invocation {})? == ["/home/one/.codex"]
@@ -297,7 +297,7 @@ test "home selection prefers HOME then USERPROFILE then drive and path" {
     let env = std.sys.EnvMap.from([
         ("USERPROFILE", "/home/two"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/two/.codex")?
         assert source_roots(.Codex, Invocation {})? == ["/home/two/.codex"]
     }
@@ -305,7 +305,7 @@ test "home selection prefers HOME then USERPROFILE then drive and path" {
         ("HOMEDRIVE", "/drive"),
         ("HOMEPATH", "/Users/u"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/drive/Users/u/.codex")?
         assert source_roots(.Codex, Invocation {})? == ["/drive/Users/u/.codex"]
     }
@@ -313,7 +313,7 @@ test "home selection prefers HOME then USERPROFILE then drive and path" {
 
 test "missing home yields no default roots and Claude reports no home" {
     let env = std.sys.EnvMap.empty()
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         assert source_roots(.Codex, Invocation {})?.is_empty()
         assert source_roots(.Amp, Invocation {})?.is_empty()
         assert source_roots(.Grok, Invocation {})?.is_empty()
@@ -330,7 +330,7 @@ test "symlink aliases are deduplicated using the first path" {
         ("CODEX_HOME", "/alias,/real/root"),
         ("GEMINI_DATA_DIR", "/alias,/real/root"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/real/root")?
         std.sys.Fs.symlink("/real/root", "/alias")?
         assert source_roots(.Codex, Invocation {})? == ["/alias"]
@@ -343,7 +343,7 @@ test "Claude defaults use XDG config home before home .claude" {
         ("HOME", "/home/user"),
         ("XDG_CONFIG_HOME", "/xdg"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/xdg/claude/projects")?
         std.sys.Fs.make_dir_all("/home/user/.claude/projects")?
         assert source_roots(.Claude, Invocation {})? == ["/xdg/claude", "/home/user/.claude"]
@@ -351,7 +351,7 @@ test "Claude defaults use XDG config home before home .claude" {
     let env = std.sys.EnvMap.from([
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.config/claude/projects")?
         std.sys.Fs.make_dir_all("/home/user/.claude/projects")?
         assert source_roots(.Claude, Invocation {})? == [
@@ -365,7 +365,7 @@ test "Claude configured directories normalize projects and report invalid paths"
         ("HOME", "/home/user"),
         ("CLAUDE_CONFIG_DIR", " ~/cfg , ~/projdir/projects , ~/cfg/. , ~/missing "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/cfg/projects")?
         std.sys.Fs.make_dir_all("/home/user/projdir/projects")?
         assert source_roots(.Claude, Invocation {})? == [
@@ -376,7 +376,7 @@ test "Claude configured directories normalize projects and report invalid paths"
     let env = std.sys.EnvMap.from([
         ("CLAUDE_CONFIG_DIR", raw),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/fixture/one")?
         let result = try source_roots(.Claude, Invocation {})
         let .Err(error) = result else { assert false; return }
@@ -389,14 +389,14 @@ test "Claude blank override uses home defaults and tilde without home is invalid
         ("HOME", "/home/user"),
         ("CLAUDE_CONFIG_DIR", " , "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.config/claude/projects")?
         assert source_roots(.Claude, Invocation {})? == ["/home/user/.config/claude"]
     }
     let env = std.sys.EnvMap.from([
         ("CLAUDE_CONFIG_DIR", "~/store"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         let result = try source_roots(.Claude, Invocation {})
         let .Err(error) = result else { assert false; return }
         assert error.message.ends_with(": ~/store")
@@ -408,7 +408,7 @@ test "OpenCode uses absolute XDG data home and never falls back with XDG set" {
         ("XDG_DATA_HOME", "/xdg"),
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/xdg/opencode")?
         std.sys.Fs.make_dir_all("/home/user/.local/share/opencode")?
         assert source_roots(.Opencode, Invocation {})? == ["/xdg/opencode"]
@@ -417,7 +417,7 @@ test "OpenCode uses absolute XDG data home and never falls back with XDG set" {
         ("XDG_DATA_HOME", "relative-xdg"),
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.local/share/opencode")?
         assert source_roots(.Opencode, Invocation {})? == ["/home/user/.local/share/opencode"]
     }
@@ -425,7 +425,7 @@ test "OpenCode uses absolute XDG data home and never falls back with XDG set" {
         ("XDG_DATA_HOME", "/xdg"),
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/xdg")?
         std.sys.Fs.make_dir_all("/home/user/.local/share/opencode")?
         assert source_roots(.Opencode, Invocation {})?.is_empty()
@@ -436,7 +436,7 @@ test "OpenCode XDG data home works without home and overrides take precedence" {
     let env = std.sys.EnvMap.from([
         ("XDG_DATA_HOME", "/xdg"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/xdg/opencode")?
         assert source_roots(.Opencode, Invocation {})? == ["/xdg/opencode"]
     }
@@ -445,7 +445,7 @@ test "OpenCode XDG data home works without home and overrides take precedence" {
         ("HOME", "/home/user"),
         ("OPENCODE_DATA_DIR", " /custom/one , /custom/one/. , /custom/missing "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/xdg/opencode")?
         std.sys.Fs.make_dir_all("/custom/one")?
         assert source_roots(.Opencode, Invocation {})? == ["/custom/one"]
@@ -457,7 +457,7 @@ test "OpenCode blank override falls back to XDG and home" {
         ("OPENCODE_DATA_DIR", " , "),
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.local/share/opencode")?
         assert source_roots(.Opencode, Invocation {})? == ["/home/user/.local/share/opencode"]
     }
@@ -468,7 +468,7 @@ test "Codebuff maps configured roots to projects unless already named projects" 
         ("HOME", "/home/user"),
         ("CODEBUFF_DATA_DIR", " /custom/channel , /custom/already/projects , /custom/channel/projects "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/custom/channel/projects")?
         std.sys.Fs.make_dir_all("/custom/already/projects")?
         std.sys.Fs.make_dir_all("/home/user/.config/manicode/projects")?
@@ -483,7 +483,7 @@ test "Codebuff default channels only return existing projects roots in order" {
     let env = std.sys.EnvMap.from([
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.config/manicode/projects")?
         std.sys.Fs.make_dir_all("/home/user/.config/manicode-staging/projects")?
         std.sys.Fs.make_dir_all("/home/user/.config/manicode/not-projects")?
@@ -499,7 +499,7 @@ test "Pi overrides combine stores and agent sessions in order" {
         ("HOME", "/home/user"),
         ("PI_AGENT_DIR", "/env/store"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/env/store")?
         std.sys.Fs.make_dir_all("/custom/store")?
         std.sys.Fs.make_dir_all("/agent/one/sessions")?
@@ -521,7 +521,7 @@ test "Pi override paths expand home and support standalone lists" {
     let env = std.sys.EnvMap.from([
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.pi/agent/sessions")?
         std.sys.Fs.make_dir_all("/home/user/agent/one/sessions")?
         assert source_roots(.Pi, Invocation { pi_path: "~/.pi/agent/sessions" })? == [
@@ -539,14 +539,14 @@ test "Pi blank overrides fall back while unresolved tilde override returns empty
         ("HOME", "/home/user"),
         ("PI_AGENT_DIR", "/env/store"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/env/store")?
         assert source_roots(.Pi, Invocation { pi_path: " , ", pi_agent_dir: " , " })? == ["/env/store"]
     }
     let env = std.sys.EnvMap.from([
         ("PI_AGENT_DIR", "/env/store"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/env/store")?
         assert source_roots(.Pi, Invocation { pi_path: "~" })?.is_empty()
     }
@@ -557,7 +557,7 @@ test "OpenClaw custom path overrides environment with list normalization" {
         ("HOME", "/home/user"),
         ("OPENCLAW_DIR", "/env/root"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/env/root")?
         std.sys.Fs.make_dir_all("/home/user/custom")?
         let cmd = Invocation {
@@ -575,7 +575,7 @@ test "OpenClaw default roots filter missing aliases and respect environment" {
     let env = std.sys.EnvMap.from([
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.openclaw")?
         std.sys.Fs.make_dir_all("/home/user/.moldbot")?
         assert source_roots(.Openclaw, Invocation {})? == [
@@ -589,14 +589,14 @@ test "Goose configured path maps data sessions and blank uses defaults" {
         ("HOME", "/home/user"),
         ("GOOSE_PATH_ROOT", " /custom/goose "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/custom/goose/data/sessions")?
         assert source_roots(.Goose, Invocation {})? == ["/custom/goose/data/sessions"]
     }
     let env = std.sys.EnvMap.from([
         ("GOOSE_PATH_ROOT", "/custom/no-sessions"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/custom/no-sessions/data")?
         assert source_roots(.Goose, Invocation {})?.is_empty()
     }
@@ -604,7 +604,7 @@ test "Goose configured path maps data sessions and blank uses defaults" {
         ("HOME", "/home/user"),
         ("GOOSE_PATH_ROOT", "   "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.local/share/goose/sessions")?
         assert source_roots(.Goose, Invocation {})? == ["/home/user/.local/share/goose/sessions"]
     }
@@ -616,7 +616,7 @@ test "Cline defaults cover Cline and editor storage roots in order" {
         ("XDG_CONFIG_HOME", "/xdg"),
         ("APPDATA", "/roaming"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.cline")?
         std.sys.Fs.make_dir_all("/home/user/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev")?
         std.sys.Fs.make_dir_all("/xdg/Cursor/User/globalStorage/saoudrizwan.claude-dev")?
@@ -635,7 +635,7 @@ test "Cline roaming prefers USERPROFILE when APPDATA is unset" {
         ("USERPROFILE", "/profile"),
         ("XDG_CONFIG_HOME", "/xdg"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/profile/AppData/Roaming/VSCodium/User/globalStorage/saoudrizwan.claude-dev")?
         std.sys.Fs.make_dir_all("/xdg/Windsurf/User/globalStorage/saoudrizwan.claude-dev")?
         assert source_roots(.Cline, Invocation {})? == [
@@ -650,7 +650,7 @@ test "Antigravity custom override accepts parent and direct conversation directo
         ("HOME", "/home/user"),
         ("ANTIGRAVITY_DATA_DIR", " /fixture/parent, /fixture/direct, /fixture/parent/. "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/fixture/parent/conversations")?
         std.sys.Fs.make_dir_all("/fixture/direct")?
         assert source_roots(.Antigravity, Invocation {})? == [
@@ -668,7 +668,7 @@ test "Antigravity default layouts cover home xdg orca t3 and wildcard slots" {
         ("ORCA_USER_DATA_PATH", "/orca-dev"),
         ("T3CODE_HOME", "/t3-home"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         for dir in [
             "/home/tester/.gemini/antigravity/conversations",
             "/home/tester/.config/antigravity/conversations",
@@ -704,7 +704,7 @@ test "Antigravity t3code home expands backslash tilde and literal backslash data
         ("USERPROFILE", "/home/tester"),
         ("T3CODE_HOME", "~\\t3-custom"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/tester/t3-custom/userdata/providers/antigravity/profile/antigravity-acp/conversations")?
         assert source_roots(.Antigravity, Invocation {})? == [
             "/home/tester/t3-custom/userdata/providers/antigravity/profile/antigravity-acp/conversations",
@@ -714,7 +714,7 @@ test "Antigravity t3code home expands backslash tilde and literal backslash data
         ("HOME", "/home/tester"),
         ("ANTIGRAVITY_DATA_DIR", "~\\custom"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/tester/custom/conversations")?
         assert source_roots(.Antigravity, Invocation {})?.is_empty()
     }
@@ -725,7 +725,7 @@ test "Antigravity wildcard follows directory symlinks and deduplicates parent al
         ("HOME", "/home/tester"),
         ("T3CODE_HOME", "/home/tester/.t3"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/elsewhere/slot/conversations")?
         std.sys.Fs.make_dir_all("/home/tester/.gemini/sessions")?
         std.sys.write_text("/elsewhere/not-a-slot", "")?
@@ -741,7 +741,7 @@ test "Antigravity wildcard follows directory symlinks and deduplicates parent al
 
 test "all agent returns no roots" {
     let env = std.sys.EnvMap.empty()
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         assert source_roots(.All, Invocation {})?.is_empty()
     }
 }
@@ -754,7 +754,7 @@ test "empty string overrides fall back to defaults" {
         ("GROK_HOME", ""),
         ("GOOSE_PATH_ROOT", ""),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         for dir in [
             "/home/user/.local/share/amp",
             "/home/user/.codex",
@@ -772,7 +772,7 @@ test "empty string overrides fall back to defaults" {
 
 test "missing home yields no roots for remaining default sources" {
     let env = std.sys.EnvMap.empty()
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         for agent in [
             Agent.Antigravity, Agent.Cline, Agent.Codebuff, Agent.Droid,
             Agent.Dsh, Agent.Gemini, Agent.Goose, Agent.Hermes, Agent.Kilo,
@@ -787,7 +787,7 @@ test "OpenClaw unresolved tilde override returns empty without fallback" {
     let env = std.sys.EnvMap.from([
         ("OPENCLAW_DIR", "/env/root"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/env/root")?
         let cmd = Invocation { open_claw_path: "~/custom" }
         assert source_roots(.Openclaw, cmd)?.is_empty()
@@ -798,7 +798,7 @@ test "Claude defaults without projects are empty and blank override without home
     let env = std.sys.EnvMap.from([
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.claude")?
         std.sys.Fs.make_dir_all("/home/user/.config/claude")?
         assert source_roots(.Claude, Invocation {})?.is_empty()
@@ -806,7 +806,7 @@ test "Claude defaults without projects are empty and blank override without home
     let env = std.sys.EnvMap.from([
         ("CLAUDE_CONFIG_DIR", " , "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         let result = try source_roots(.Claude, Invocation {})
         let .Err(error) = result else { assert false; return }
         assert error.message == "home directory is not set"
@@ -817,7 +817,7 @@ test "Antigravity defaults skip layout roots without conversations" {
     let env = std.sys.EnvMap.from([
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.gemini/antigravity")?
         std.sys.Fs.make_dir_all("/home/user/.gemini/antigravity-cli/conversations")?
         assert source_roots(.Antigravity, Invocation {})? == [
@@ -831,7 +831,7 @@ test "Kilo discovery preserves configured invalid roots and separates defaults" 
         ("HOME", "/home/user"),
         ("KILO_DATA_DIR", " /home/user/missing, /fixture/file, /custom/one, /custom/one/. "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/fixture")?
         std.sys.write_text("/fixture/file", "")?
         std.sys.Fs.make_dir_all("/custom/one")?
@@ -851,7 +851,7 @@ test "Kilo discovery preserves configured invalid roots and separates defaults" 
         ("HOME", "/home/user"),
         ("KILO_DATA_DIR", "/home/user/missing"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.local/share/kilo")?
         let discovery = source_root_discovery(.Kilo, Invocation {})?
         assert discovery.configured
@@ -862,7 +862,7 @@ test "Kilo discovery preserves configured invalid roots and separates defaults" 
     let env = std.sys.EnvMap.from([
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.local/share/kilo")?
         let discovery = source_root_discovery(.Kilo, Invocation {})?
         assert !discovery.configured
@@ -873,7 +873,7 @@ test "Kilo discovery preserves configured invalid roots and separates defaults" 
         ("HOME", "/home/user"),
         ("KILO_DATA_DIR", " , "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.local/share/kilo")?
         let discovery = source_root_discovery(.Kilo, Invocation {})?
         assert !discovery.configured
@@ -883,7 +883,7 @@ test "Kilo discovery preserves configured invalid roots and separates defaults" 
     let env = std.sys.EnvMap.from([
         ("KILO_DATA_DIR", "~"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         let discovery = source_root_discovery(.Kilo, Invocation {})?
         assert discovery.configured
         assert discovery.candidates.is_empty()
@@ -896,7 +896,7 @@ test "tilde list paths keep internal components and normalize edges" {
         ("HOME", "/home/user"),
         ("KILO_DATA_DIR", " ~/a/. , ~/b/./x , ~/c//x , ~/d/x/ , ~/./e , ~//f , ~/g/../h , ~/missing "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         let discovery = source_root_discovery(.Kilo, Invocation {})?
         assert discovery.configured
         assert discovery.candidates == [
@@ -915,7 +915,7 @@ test "tilde list paths keep internal components and normalize edges" {
         ("HOME", "/home/user"),
         ("KILO_DATA_DIR", "~,~/,~//"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user")?
         let discovery = source_root_discovery(.Kilo, Invocation {})?
         assert discovery.candidates == ["/home/user", "/home/user", "/home/user"]
@@ -928,7 +928,7 @@ test "OpenCode empty XDG data home falls back to home" {
         ("HOME", "/home/user"),
         ("XDG_DATA_HOME", ""),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.local/share/opencode")?
         let discovery = source_root_discovery(.Opencode, Invocation {})?
         assert !discovery.configured
@@ -940,7 +940,7 @@ test "OpenCode empty XDG data home falls back to home" {
         ("HOME", "/home/user"),
         ("OPENCODE_DATA_DIR", "/home/user/missing"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.local/share/opencode")?
         let discovery = source_root_discovery(.Opencode, Invocation {})?
         assert discovery.configured
@@ -954,7 +954,7 @@ test "Claude empty XDG config home uses defaults and keeps missing candidates" {
         ("HOME", "/home/user"),
         ("XDG_CONFIG_HOME", ""),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.claude/projects")?
         let discovery = source_root_discovery(.Claude, Invocation {})?
         assert !discovery.configured
@@ -966,7 +966,7 @@ test "Claude empty XDG config home uses defaults and keeps missing candidates" {
         ("HOME", "/home/user"),
         ("CLAUDE_CONFIG_DIR", " ~/cfg , ~/missing "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/cfg/projects")?
         let discovery = source_root_discovery(.Claude, Invocation {})?
         assert discovery.configured
@@ -980,7 +980,7 @@ test "Antigravity missing configured root does not fall back and blank uses defa
         ("HOME", "/home/user"),
         ("ANTIGRAVITY_DATA_DIR", "/home/user/missing"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.gemini/antigravity/conversations")?
         let discovery = source_root_discovery(.Antigravity, Invocation {})?
         assert discovery.configured
@@ -992,7 +992,7 @@ test "Antigravity missing configured root does not fall back and blank uses defa
         ("HOME", "/home/user"),
         ("ANTIGRAVITY_DATA_DIR", " , "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         std.sys.Fs.make_dir_all("/home/user/.gemini/antigravity/conversations")?
         let discovery = source_root_discovery(.Antigravity, Invocation {})?
         assert !discovery.configured
@@ -1008,7 +1008,7 @@ test "discovery reports defaults for every source without overrides" {
     let env = std.sys.EnvMap.from([
         ("HOME", "/home/user"),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         for agent in [
             Agent.Amp, Agent.Antigravity, Agent.Claude, Agent.Cline,
             Agent.Codebuff, Agent.Codex, Agent.Copilot, Agent.Droid,
@@ -1037,7 +1037,7 @@ test "blank single and editor overrides report defaults" {
         ("OPENCLAW_DIR", " , "),
         ("CODEBUFF_DATA_DIR", " , "),
     ])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+    provide { Diagnostics.Silent, std.sys.MemFs, std.sys.Env.Fixed(move env) } {
         for dir in [
             "/home/user/.local/share/goose/sessions",
             "/home/user/.grok",
@@ -1078,4 +1078,9 @@ test "blank single and editor overrides report defaults" {
             "/home/user/.config/manicode-staging/projects",
         ]
     }
+}
+
+priv fn test_configured_roots(raw: str, policy: RootPolicy) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
+    let paths = roots_parse_paths(raw, true, "") ?? []
+    checked_roots(paths, true, policy).roots
 }

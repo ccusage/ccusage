@@ -159,20 +159,6 @@ priv fn opencode_find_db_path(root: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-priv fn opencode_collect_json_files(dir: str, mut files: Vec<str>) needs { std.sys.Fs } {
-    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
-    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    for e in entries {
-        if e.kind == .Dir {
-            opencode_collect_json_files(local_join(dir, e.name), mut files)
-        } else if e.kind == .File {
-            if e.name.len() > 5 && e.name.ends_with(".json") {
-                files.push(local_join(dir, e.name))
-            }
-        }
-    }
-}
-
 priv fn opencode_file_name(path: str) -> str {
     std.path.file_name_in(std.path.host_flavor(), path) ?? ""
 }
@@ -949,10 +935,10 @@ priv fn opencode_collect(roots: [str], cmd: Invocation) -> Vec<OpencodeEntry> ne
         if opencode_find_db_path(root) is .Some(db_path) {
             opencode_load_database(db_path, cfg, mut c)
         }
-        let files: Vec<str> = []
-        opencode_collect_json_files(local_join(root, "storage/message"), mut files)
+        let files = walk_files(local_join(root, "storage/message"), .Opencode)
         let kept: Vec<str> = []
-        for path in move files {
+        for file in move files {
+            let path = file.path
             let stem = opencode_file_stem_name(path)
             if !stem.is_empty() && c.claimed.contains(stem) { continue }
             kept.push(path)

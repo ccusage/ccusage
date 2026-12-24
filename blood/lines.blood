@@ -34,7 +34,7 @@ priv fn json_failure_at_end(data: [u8], at: u64, expected: str) -> bool {
 priv enum StreamEnd { Complete, Unterminated, ChangingTail, InvalidZstd, IncompleteZstd, ChangingFrame }
 
 priv fn changed_during_read(path: str, opened: std.sys.Stat) -> bool needs { std.sys.Fs } {
-    let .Ok(now) = try std.sys.Fs.stat(path) else { return false }
+    let .Ok(now) = try stat_follow(path) else { return false }
     now.len != opened.len || now.modified.ns != opened.modified.ns
 }
 
@@ -63,10 +63,16 @@ priv fn read_line_stream(path: str, accept: |[u8]| -> () from { accept }) -> Str
     scan_lines(path, false, accept)?
 }
 
+priv fn log_metadata(fd: std.os.Fd, path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    let info = std.sys.Fs.stat_fd(fd)?
+    if info.kind != .File { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+    info
+}
+
 priv fn scan_lines(path: str, header: bool, accept: |[u8]| -> () from { accept }) -> StreamEnd needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move fd)
-    let opened = std.sys.Fs.stat_fd(fd)?
+    let opened = log_metadata(fd, path)?
     let size = opened.len
     let compressed = path.ends_with(".zst") || path.ends_with(".zstd")
     let chunk: u64 = if header { 4096 } else { CHUNK_SIZE }

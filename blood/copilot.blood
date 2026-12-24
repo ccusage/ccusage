@@ -130,7 +130,7 @@ priv fn copilot_io_kind_name(kind: std.sys.IoKind) -> str {
 
 priv fn copilot_report_source_error(path: str, kind: std.sys.IoKind) needs { std.sys.Fs, Diagnostics } {
     let state: u64 = try {
-        let meta = std.sys.Fs.stat(path)?
+        let meta = stat_follow(path)?
         if meta.kind == .File && meta.len == 0 { 2 } else { 1 }
     } catch {
         std.sys.IoError { kind: .NotFound, .. } => 0
@@ -2112,31 +2112,14 @@ priv fn copilot_add_source(mut sources: Vec<CopilotSource>, kind: CopilotSourceK
     sources.push(CopilotSource { kind, path: path.clone() })
 }
 
-priv fn copilot_collect_otel(dir: str, mut files: Vec<str>) needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
-    let entries = try { std.sys.Fs.list(dir)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } => return
-        std.sys.IoError { .. } => {
-            copilot_skip_unit(dir, .Unreadable, "cannot read directory")
-            return
-        }
-    }
-    for e in entries {
-        if e.kind == .Dir {
-            copilot_collect_otel(local_join(dir, e.name), mut files)?
-        } else if e.kind == .File && e.name.ends_with(".jsonl") {
-            files.push(local_join(dir, e.name))
-        }
-    }
-}
-
-priv fn copilot_discover(root: str, exporter: str) -> Vec<CopilotSource> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
+priv fn copilot_discover(root: str, exporter: str) -> Vec<CopilotSource> needs { std.sys.Fs, Diagnostics } {
     let sources: Vec<CopilotSource> = []
     if !root.is_empty() {
         let base = local_normalize(root)
         let otel_dir = local_join(base, "otel")
-        let otel_files: Vec<str> = []
-        copilot_collect_otel(otel_dir, mut otel_files)?
-        for p in move otel_files { copilot_add_source(mut sources, .Otel, p) }
+        for file in discover(otel_dir, .Copilot) {
+            copilot_add_source(mut sources, .Otel, file.path)
+        }
         let state_dir = local_join(base, "session-state")
         let entries = try { std.sys.Fs.list(state_dir)? } catch {
             std.sys.IoError { kind: .NotFound, .. } => []
@@ -2149,7 +2132,7 @@ priv fn copilot_discover(root: str, exporter: str) -> Vec<CopilotSource> needs {
             if e.kind != .Dir { continue }
             let path = local_join(local_join(state_dir, e.name), "events.jsonl")
             let is_file: bool = try {
-                let st = std.sys.Fs.stat(path)?
+                let st = stat_follow(path)?
                 st.kind == .File
             } catch {
                 std.sys.IoError { kind: .NotFound, .. } => false
@@ -2166,7 +2149,7 @@ priv fn copilot_discover(root: str, exporter: str) -> Vec<CopilotSource> needs {
         if !trimmed.is_empty() {
             let path = trimmed.clone()
             let is_file: bool = try {
-                let st = std.sys.Fs.stat(path)?
+                let st = stat_follow(path)?
                 st.kind == .File
             } catch {
                 std.sys.IoError { .. } => false
@@ -2237,7 +2220,7 @@ priv fn copilot_usage_from_entry(entry: CopilotEntry) -> Usage {
 }
 
 priv fn copilot_load(root: str, since: i64, until: i64, exporter: str) -> Vec<Session> needs { std.sys.Fs, Diagnostics } fails { std.sys.IoError } {
-    let sources = copilot_discover(root, exporter)?
+    let sources = copilot_discover(root, exporter)
     let otel_files: Vec<CopilotOtelFile> = []
     let session_entries: Vec<CopilotEntry> = []
     let raw_records: Vec<CopilotUsageRecordEntry> = []

@@ -327,96 +327,6 @@ priv fn qwen_is_chat_relative(relative: str) -> bool {
     false
 }
 
-priv fn qwen_is_dir(path: str) -> bool needs { std.sys.Fs } {
-    let result = try std.sys.Fs.stat(path)
-    match result {
-        .Ok(st) => st.kind == .Dir,
-        .Err(_) => false
-    }
-}
-
-priv struct QwenWalk {
-    root: str
-    seen: Set<str> = Set.new()
-    links: Vec<str> = []
-    files: Vec<File> = []
-}
-
-priv fn qwen_walk_visit(mut walk: QwenWalk, path: str, identity: str, kind: std.sys.FileKind) needs { std.sys.Fs, Diagnostics } {
-    if kind == .Symlink {
-        walk.links.push(path.clone())
-        return
-    }
-    if kind == .File {
-        if !path.ends_with(".jsonl") || !walk.seen.insert_str_view(identity) { return }
-        let relative = local_relative(walk.root, path)
-        if std.os.target() is .Windows { relative = relative.replace("\\", "/") }
-        walk.files.push(File { path: path.clone(), relative })
-        return
-    }
-    if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
-    let listed = try std.sys.Fs.list(path)
-    let entries = match listed {
-        .Ok(value) => value,
-        .Err(error) => {
-            if error.kind != .NotFound {
-                Diagnostics.record(Skip { agent: .Qwen, path: path.clone(), kind: .Unreadable, detail: "cannot read directory" })
-            }
-            return
-        }
-    }
-    for e in entries {
-        let child = local_join(path, e.name)
-        if e.kind == .Symlink {
-            walk.links.push(child.clone())
-        } else if e.kind == .Dir {
-            qwen_walk_visit(mut walk, child, local_join(identity, e.name), .Dir)
-        } else if e.kind == .File && child.ends_with(".jsonl") {
-            qwen_walk_visit(mut walk, child, local_join(identity, e.name), .File)
-        }
-    }
-}
-
-priv fn qwen_walk_links(mut walk: QwenWalk) needs { std.sys.Fs, Diagnostics } {
-    let i: u64 = 0
-    while i < walk.links.len() {
-        let link = walk.links[i].clone()
-        i += 1
-        let resolved = try std.sys.Fs.resolve(link)
-        let target = match resolved {
-            .Ok(value) => value,
-            .Err(_) => {
-                Diagnostics.record(Skip { agent: .Qwen, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
-                continue
-            }
-        }
-        if target == link {
-            Diagnostics.record(Skip { agent: .Qwen, path: link.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
-            continue
-        }
-        let stat_result = try std.sys.Fs.stat(target)
-        match stat_result {
-            .Ok(st) => qwen_walk_visit(mut walk, link, target, st.kind),
-            .Err(_) => Diagnostics.record(Skip { agent: .Qwen, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
-        }
-    }
-}
-
-priv fn qwen_walk_jsonl(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
-    if root.is_empty() { return [] }
-    let base = local_normalize(root)
-    let walk = QwenWalk { root: base.clone() }
-    let resolved = try std.sys.Fs.resolve(base)
-    let identity = match resolved {
-        .Ok(value) => value,
-        .Err(_) => base.clone()
-    }
-    qwen_walk_visit(mut walk, base, identity, .Dir)
-    qwen_walk_links(mut walk)
-    walk.files.sort_by { a, b => std.text.cmp(a.path, b.path) }
-    walk.files
-}
-
 priv fn qwen_files(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
     let files: Vec<File> = []
     let seen: Set<str> = Set.new()
@@ -425,8 +335,8 @@ priv fn qwen_files(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
         if entry.is_empty() { continue }
         let base = local_normalize(entry)
         let projects = local_join(base, "projects")
-        if !qwen_is_dir(projects) { continue }
-        let found = qwen_walk_jsonl(projects)
+        if !roots_is_dir(projects) { continue }
+        let found = discover(projects, .Qwen)
         for f in found {
             if !qwen_is_chat_relative(f.relative) { continue }
             if !seen.insert(f.path.clone()) { continue }
@@ -543,7 +453,7 @@ priv fn qwen_io_kind(kind: std.sys.IoKind) -> str {
 }
 
 priv fn qwen_record_read_error(path: str, error: std.sys.IoError) needs { std.sys.Fs, Diagnostics } {
-    let stat_result = try std.sys.Fs.stat(path)
+    let stat_result = try stat_follow(path)
     match stat_result {
         .Ok(st) => {
             if st.kind == .File && st.len == 0 {

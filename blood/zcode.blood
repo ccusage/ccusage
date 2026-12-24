@@ -153,41 +153,24 @@ priv fn zcode_cost(e: Usage, mode: Mode, rate: Option<Rate>) -> f64 {
     cost_of(e, mode, rate)
 }
 
-priv fn zcode_db_paths(raw: str) -> Vec<str> needs { std.sys.Fs } {
-    let roots: Vec<str> = []
-    let seen_roots: Set<str> = Set.new()
-    for part in raw.split(",") {
-        let trimmed = part.trim()
-        if trimmed.is_empty() { continue }
-        let root_result = try std.sys.Fs.resolve(trimmed)
-        let resolved = match root_result {
-            .Ok(value) => value
-            .Err(_) => continue
-        }
-        let root_stat_result = try std.sys.Fs.stat(resolved)
-        let root_stat = match root_stat_result {
-            .Ok(value) => value
-            .Err(_) => continue
-        }
-        if root_stat.kind != .Dir { continue }
-        if seen_roots.insert(resolved.clone()) { roots.push(resolved) }
-    }
+priv fn zcode_db_paths(roots: [str]) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
     let databases: Vec<str> = []
-    let seen_databases: Set<str> = Set.new()
+    let seen: Set<str> = Set.new()
     for root in roots {
         let candidate = local_join(root, "cli/db/db.sqlite")
-        let db_result = try std.sys.Fs.resolve(candidate)
-        let database = match db_result {
-            .Ok(value) => value
-            .Err(_) => continue
+        let info = try { stat_follow(candidate)? } catch {
+            std.sys.IoError { kind, .. } => {
+                let reason = io_error_text(kind)
+                Diagnostics.discovery(.Zcode, "Unable to access ZCode database $candidate: $reason")
+                continue
+            }
         }
-        let db_stat_result = try std.sys.Fs.stat(database)
-        let db_stat = match db_stat_result {
-            .Ok(value) => value
-            .Err(_) => continue
+        let path = std.sys.Fs.resolve(candidate) ?? candidate.clone()
+        if info.kind != .File {
+            Diagnostics.discovery(.Zcode, "ZCode database is not a file: $path")
+            continue
         }
-        if db_stat.kind != .File { continue }
-        if seen_databases.insert(database.clone()) { databases.push(database) }
+        if seen.insert(path.clone()) { databases.push(path) }
     }
     databases
 }
@@ -210,6 +193,11 @@ priv fn zcode_read_columns(query: Query) -> Set<str> needs { SQLite } fails { Db
 priv fn zcode_read_schema(db: Database, path: str) -> Option<ZcodeSchema> needs { SQLite, Diagnostics } fails { DbError } {
     let model_cols = zcode_read_columns(db.query(c"PRAGMA table_info(model_usage)")?)?
     let session_cols = zcode_read_columns(db.query(c"PRAGMA table_info(session)")?)?
+    if model_cols.is_empty() || session_cols.is_empty() {
+        Diagnostics.record(Skip { agent: .Zcode, path: path.clone(), kind: .Invariant,
+            detail: "database schema is not supported" })
+        return .None
+    }
     let model_missing: Vec<str> = []
     let session_missing: Vec<str> = []
     for column in ["id", "session_id", "started_at", "model_id", "status", "input_tokens", "output_tokens"] {
@@ -254,7 +242,7 @@ priv fn zcode_collect_database(path: str, mut entries: Vec<ZcodeEntry>) needs { 
     zcode_pragma(db, c"PRAGMA query_only = ON")?
     let schema_result = zcode_read_schema(db, path)?
     let .Some(schema) = schema_result else { return }
-    Diagnostics.note(.Zcode, path, "Reading ZCode SQLite schema at $path (cache_creation=${schema.has_cache_creation}, cache_read=${schema.has_cache_read}, computed_total=${schema.has_computed_total}, provider_id=${schema.has_provider_id}, session_version=${schema.has_session_version})")
+    Diagnostics.discovery(.Zcode, "Reading ZCode SQLite schema at $path (cache_creation=${schema.has_cache_creation}, cache_read=${schema.has_cache_read}, computed_total=${schema.has_computed_total}, provider_id=${schema.has_provider_id}, session_version=${schema.has_session_version})")
     let query = zcode_prepare_query(db, schema)?
     defer query.close()
     let index: u64 = 0
@@ -328,8 +316,8 @@ priv fn zcode_settle(move entries: Vec<ZcodeEntry>) -> Vec<Session> {
     sessions
 }
 
-priv fn load_zcode(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } {
-    let paths = zcode_db_paths(root)
+priv fn load_zcode(roots: [str]) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } {
+    let paths = zcode_db_paths(roots)
     let entries: Vec<ZcodeEntry> = []
     for path in paths {
         zcode_read_database(path, mut entries)

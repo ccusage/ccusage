@@ -496,48 +496,6 @@ priv fn cline_identity(path: str) -> str needs { std.sys.Fs } {
     resolved
 }
 
-priv fn cline_is_file(path: str) -> bool needs { std.sys.Fs } {
-    let value = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
-    if value.kind == .File { return true }
-    if value.kind == .Symlink {
-        let target = cline_identity(path)
-        let target_stat = try { std.sys.Fs.stat(target)? } catch { std.sys.IoError { .. } => return false }
-        return target_stat.kind == .File
-    }
-    false
-}
-
-priv fn cline_list(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, Diagnostics } {
-    let entries = try { std.sys.Fs.list(dir)? } catch {
-        std.sys.IoError { kind, .. } => {
-            if kind != .NotFound {
-                Diagnostics.record(Skip { agent: .Cline, path: dir.clone(), kind: .Unreadable, detail: "cannot read directory" })
-            }
-            return []
-        }
-    }
-    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    entries
-}
-
-priv fn cline_walk(dir: str, mut files: Vec<str>, mut seen: Set<str>) needs { std.sys.Fs, Diagnostics } {
-    let identity = cline_identity(dir)
-    if !seen.insert(identity) { return }
-    for entry in move cline_list(dir) {
-        if entry.name.is_empty() { continue }
-        let path = local_join(dir, entry.name)
-        if entry.kind == .Dir {
-            cline_walk(path, mut files, mut seen)
-        } else if entry.kind == .File {
-            if entry.name == "ui_messages.json" || entry.name.ends_with(".messages.json") { files.push(path) }
-        } else if entry.kind == .Symlink {
-            if (entry.name == "ui_messages.json" || entry.name.ends_with(".messages.json")) && cline_is_file(path) {
-                files.push(path)
-            }
-        }
-    }
-}
-
 priv fn cline_cli_name_matches(session: str, filename: str) -> bool {
     !session.is_empty() && filename == "${session}.messages.json"
 }
@@ -569,8 +527,8 @@ priv fn cline_collect_root(root: str, mut out: Vec<ClineSource>) needs { std.sys
     let base = local_normalize(root)
     let candidates: Vec<str> = []
     for relative in ["tasks", "data/tasks", "data/sessions", "sessions"] {
-        let seen: Set<str> = Set.new()
-        cline_walk(local_join(base, relative), mut candidates, mut seen)
+        let files = discover(local_join(base, relative), .Cline)
+        for file in move files { candidates.push(file.path) }
     }
     candidates.sort_by { a, b => std.text.cmp(a, b) }
     for path in candidates {
@@ -585,10 +543,7 @@ priv fn cline_discover(root: str) -> Vec<ClineSource> needs { std.sys.Fs, Diagno
     for piece in root.split(",") {
         let raw = piece.trim()
         if raw.is_empty() { continue }
-        let path = raw.clone()
-        let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => continue }
-        let stat = try { std.sys.Fs.stat(resolved)? } catch { std.sys.IoError { .. } => continue }
-        if stat.kind != .Dir { continue }
+        let .Some(resolved) = roots_dir_identity(raw) else { continue }
         if !seen_roots.insert(resolved.clone()) { continue }
         let local: Vec<ClineSource> = []
         cline_collect_root(resolved, mut local)
@@ -618,7 +573,7 @@ priv fn cline_read_failure(path: str, kind: std.sys.IoKind) needs { std.sys.Fs, 
         Diagnostics.note(.Cline, path, "cline: $path: removed after discovery, read as absent")
         return
     }
-    let stat_result = try std.sys.Fs.stat(path)
+    let stat_result = try stat_follow(path)
     match stat_result {
         .Ok(meta) => {
             if meta.kind == .File && meta.len == 0 {

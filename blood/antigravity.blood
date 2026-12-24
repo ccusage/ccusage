@@ -1081,37 +1081,8 @@ priv fn antigravity_path_identity(path: str) -> str needs { std.sys.Fs } {
     resolved
 }
 
-priv fn antigravity_io_detail(kind: std.sys.IoKind) -> str {
-    match kind {
-        .NotFound => "No such file or directory (os error 2)"
-        .Denied => "Permission denied (os error 13)"
-        .Exists => "File exists (os error 17)"
-        .NotDir => "Not a directory (os error 20)"
-        .IsDir => "Is a directory (os error 21)"
-        .Invalid => "Invalid argument (os error 22)"
-        .Other { code } => "I/O error (os error $code)"
-        .NotEmpty => "Directory not empty (os error 66)"
-        .TimedOut => "Operation timed out"
-        .BrokenPipe => "Broken pipe (os error 32)"
-        .UnexpectedEof => "Unexpected end of file"
-        .WouldBlock => "Resource temporarily unavailable (os error 35)"
-    }
-}
-
 priv fn antigravity_is_dir(path: str) -> bool needs { std.sys.Fs, Diagnostics } {
-    let resolved = antigravity_path_identity(path)
-    let op = std.path.OsPath.from_str(resolved)
-    let result = try std.sys.Fs.stat_follow_os(op)
-    match result {
-        .Ok(value) => value.kind is .Dir,
-        .Err(error) => {
-            if !(error.kind == .NotFound || error.kind == .NotDir) {
-                Diagnostics.record(Skip { agent: .Antigravity, path: path.clone(), kind: .Unreadable,
-                    detail: "cannot read directory: ${antigravity_io_detail(error.kind)}" })
-            }
-            false
-        }
-    }
+    checked_root(path, .Antigravity).is_some()
 }
 
 priv fn antigravity_list(dir: str, report: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, Diagnostics } {
@@ -1127,19 +1098,6 @@ priv fn antigravity_list(dir: str, report: str) -> Vec<std.sys.DirEntry> needs {
     }
     entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
     entries
-}
-
-priv fn antigravity_conversation_dirs(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
-    let dirs: Vec<str> = []
-    let seen: Set<str> = Set.new()
-    for part in root.split(",") {
-        let trimmed = part.trim()
-        if trimmed.len() == 0 { continue }
-        if !antigravity_is_dir(trimmed) { continue }
-        let identity = antigravity_path_identity(trimmed)
-        if seen.insert(identity) { dirs.push(trimmed.clone()) }
-    }
-    dirs
 }
 
 priv fn antigravity_has_db_extension(path: str) -> bool {
@@ -1200,10 +1158,10 @@ priv fn antigravity_collect_db_files(dir: str, mut files: Vec<str>) needs { std.
     }
 }
 
-priv fn antigravity_conversation_db_paths(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
+priv fn antigravity_conversation_db_paths(roots: [str]) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
     let paths: Vec<str> = []
     let seen: Set<str> = Set.new()
-    for dir in antigravity_conversation_dirs(root) {
+    for dir in roots {
         let files: Vec<str> = []
         antigravity_collect_db_files(dir, mut files)
         for path in files {
@@ -1242,9 +1200,9 @@ priv fn antigravity_quote(e: Usage) -> Option<Rate> needs { Prices } {
     .None
 }
 
-priv fn load_antigravity(root: str) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } {
+priv fn load_antigravity(roots: [str]) -> Vec<Session> needs { std.sys.Fs, SQLite, Diagnostics } {
     let all_events: Vec<AntigravityUsageEvent> = []
-    for path in antigravity_conversation_db_paths(root) {
+    for path in antigravity_conversation_db_paths(roots) {
         if antigravity_parse_database(path) is .Some(events) {
             for event in move events { all_events.push(event) }
         }

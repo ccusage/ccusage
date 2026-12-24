@@ -1,15 +1,20 @@
 namespace ccusage
 
 priv fn io_error_text(kind: std.sys.IoKind) -> str {
-    match kind {
-        .NotFound => "No such file or directory (os error 2)"
-        .Denied => "Permission denied (os error 13)"
-        .NotDir => "Not a directory (os error 20)"
-        .IsDir => "Is a directory (os error 21)"
-        .Exists => "File exists (os error 17)"
-        .Other { code } => "os error ${std.text.show(code)}"
-        _ => kind.message()
+    let code = match kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .Exists => std.os.EEXIST
+        .Invalid => std.os.EINVAL
+        .NotEmpty => std.os.ENOTEMPTY
+        .BrokenPipe => std.os.EPIPE
+        .WouldBlock => std.os.EAGAIN
+        .Other { code } => code
+        _ => return kind.message()
     }
+    "${kind.message()} (os error $code)"
 }
 
 priv fn json_error_text(src: [u8]) -> str {

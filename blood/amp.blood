@@ -828,90 +828,12 @@ priv fn amp_read_file(path: str) -> Option<AmpThreadData> needs { std.sys.Fs, Di
     amp_parse_checked(data, path)
 }
 
-priv struct AmpWalk {
-    root: str
-    agent: Agent
-    seen: Set<str> = Set.new()
-    links: Vec<str> = []
-    files: Vec<File> = []
-}
-
-priv fn amp_walk_visit(mut walk: AmpWalk, path: str, identity: str, kind: std.sys.FileKind)
-    needs { std.sys.Fs, Diagnostics } {
-    if kind == .Symlink { walk.links.push(path.clone()); return }
-    if kind == .File {
-        if !candidate(walk.agent, path) || !walk.seen.insert_str_view(identity) { return }
-        let relative = local_relative(walk.root, path)
-        if std.os.target() is .Windows { relative = relative.replace("\\", "/") }
-        walk.files.push(File { path: path.clone(), relative })
-        return
-    }
-    if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
-    let entries = try { std.sys.Fs.list(path)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } => return
-        std.sys.IoError { .. } => {
-            Diagnostics.record(Skip {
-                agent: walk.agent, path: path.clone(), kind: .Unreadable,
-                detail: "cannot read directory",
-            })
-            return
-        }
-    }
-    for e in entries {
-        if walk.agent == .Pi && e.name == "subagent-artifacts" { continue }
-        if e.kind == .File && !candidate(walk.agent, e.name) { continue }
-        amp_walk_visit(mut walk, local_join(path, e.name), local_join(identity, e.name), e.kind)
-    }
-}
-
-priv fn amp_discover(root: str, agent: Agent) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
-    if root.is_empty() { return [] }
-    let base = local_normalize(root)
-    let walk = AmpWalk { root: base.clone(), agent }
-    let identity = std.sys.Fs.resolve(base) ?? base.clone()
-    amp_walk_visit(mut walk, base, identity, .Dir)
-    let i: u64 = 0
-    while i < walk.links.len() {
-        let link = walk.links[i].clone()
-        i += 1
-        let resolved = try std.sys.Fs.resolve(link)
-        let target = match resolved {
-            .Ok(value) => value
-            .Err(_) => {
-                Diagnostics.record(Skip {
-                    agent, path: link.clone(), kind: .Unreadable, detail: "cannot read file type",
-                })
-                continue
-            }
-        }
-        if target == link {
-            Diagnostics.record(Skip {
-                agent, path: link.clone(), kind: .Unreadable, detail: "cannot resolve symlink",
-            })
-            continue
-        }
-        let stat_result = try std.sys.Fs.stat(target)
-        match stat_result {
-            .Err(_) => {
-                Diagnostics.record(Skip {
-                    agent, path: link.clone(), kind: .Unreadable, detail: "cannot read file type",
-                })
-            }
-            .Ok(stat) => {
-                amp_walk_visit(mut walk, link, target, stat.kind)
-            }
-        }
-    }
-    walk.files.sort_by { a, b => std.text.cmp(a.path, b.path) }
-    walk.files
-}
-
 pub fn load_amp_roots(roots: [str], cmd: Invocation) -> Vec<Session>
     needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
     let files: Vec<File> = []
     for root in roots {
         if root.is_empty() { continue }
-        files.append_move(amp_discover(local_join(root, "threads"), .Amp))
+        files.append_move(discover(local_join(root, "threads"), .Amp))
     }
     let loaded: Vec<Option<AmpThreadData>> = if cmd.opt.single_thread {
         let result: Vec<Option<AmpThreadData>> = []

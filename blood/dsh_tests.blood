@@ -37,14 +37,14 @@ test "dsh parses session generations from file names" {
 }
 
 test "dsh discovers only the newest generation per session directory" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, Diagnostics.Silent } {
         dsh_write("/dsh-home/sessions/--home-u-proj--/s1/session.v3.jsonl.zstd", "")?
         dsh_write("/dsh-home/sessions/--home-u-proj--/s1/session.v4.jsonl.zstd", "")?
         dsh_write("/dsh-home/sessions/--home-u-proj--/s1/session.lock", "")?
         dsh_write("/dsh-home/sessions/--home-u-proj--/s2/session.jsonl", "")?
         dsh_write("/dsh-home/sessions/_no-cwd/s3/session.v4.jsonl", "")?
         dsh_write("/dsh-home/sessions/_no-cwd/s3/notes.jsonl", "")?
-        let files = dsh_discover("/dsh-home")?
+        let files = dsh_discover("/dsh-home")
         assert files.len() == 3
         assert files[0] == "/dsh-home/sessions/--home-u-proj--/s1/session.v4.jsonl.zstd"
         assert files[1] == "/dsh-home/sessions/--home-u-proj--/s2/session.jsonl"

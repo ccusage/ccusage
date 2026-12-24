@@ -24,8 +24,8 @@ def check_effects(work):
     source = work / "negative.blood"
     for diagnostic, effect, body in [
         ("service_wiring", "Prices", "fn f() { let _ = aggregate([], Options {}) }"),
-        ("service_wiring", "std.sys.Fs", "fn f() fails { std.sys.IoError } { let _ = discover(\"\", .Amp)? }"),
-        ("service_wiring", "Diagnostics", 'fn f() { Diagnostics.note(.Claude, "", "") }'),
+        ("service_wiring", "std.sys.Fs", 'fn f() needs { Diagnostics } { let _ = discover("", .Amp) }'),
+        ("service_wiring", "Diagnostics", 'fn f() needs { std.sys.Fs } { let _ = discover("", .Amp) }'),
         ("unhandled_failure", "std.sys.IoError", "fn f() needs { std.sys.Fs } { let _ = std.sys.Fs.read(\"\")? }"),
     ]:
         source.write_text(f"namespace ccusage\n\npriv {body}\n")

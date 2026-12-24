@@ -774,38 +774,18 @@ priv fn gemini_log_ext(name: str) -> str {
 }
 
 priv fn gemini_file_mtime(path: str) -> Option<i64> needs { std.sys.Fs } {
-    let stat = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    let stat = try { stat_follow(path)? } catch { std.sys.IoError { .. } => return .None }
     let ns = stat.modified.ns
     if ns < 0 { return .None }
     .Some(ns / 1000000)
 }
 
-priv fn gemini_collect(base: str, dir: str, mut files: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let entries = try { std.sys.Fs.list(dir)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } => return
-        std.sys.IoError { kind: .NotDir, .. } => return
-        _ => ?
-    }
-    for entry in entries {
-        if entry.kind == .Dir {
-            gemini_collect(base, local_join(dir, entry.name), mut files)?
-        } else if entry.kind == .File {
-            let ext = gemini_log_ext(entry.name)
-            if ext == "json" || ext == "jsonl" {
-                let path = local_join(dir, entry.name)
-                files.push(File { path: path, relative: entry.name.clone() })
-            }
-        }
-    }
-}
-
-priv fn gemini_discover(root: str) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn gemini_discover(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
     let all: Vec<File> = []
     for part in root.split(",") {
         let trimmed = part.trim()
         if trimmed.is_empty() { continue }
-        let base = local_normalize(trimmed)
-        gemini_collect(base, base, mut all)?
+        all.append_move(discover(trimmed, .Gemini))
     }
     all.sort_by { a, b => std.text.cmp(a.path, b.path) }
     let unique: Vec<File> = []
@@ -843,7 +823,7 @@ priv fn gemini_read_file(file: File) -> Vec<GeminiEvent> needs { Diagnostics, st
 }
 
 priv fn load_gemini(root: str) -> Vec<Session> needs { Diagnostics, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
-    let files = gemini_discover(root)?
+    let files = gemini_discover(root)
     let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { f => try gemini_read_file(f) }
     let batches = collect_results(move reads)?
     let events: Vec<GeminiEvent> = []

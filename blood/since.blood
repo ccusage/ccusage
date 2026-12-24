@@ -45,9 +45,9 @@ priv fn stale_tail(data: [u8], partial: bool, threshold: i64) -> Option<bool> {
 }
 
 priv fn probe(f: File, threshold: i64) -> Probe needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(f.path, .ReadNonBlockNoFollow)?
+    let fd = std.sys.Fs.open(f.path, .ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move fd)
-    let st = std.sys.Fs.stat_fd(fd)?
+    let st = log_metadata(fd, f.path)?
     let head = std.sys.Fs.read_exact_at(fd, 0, std.num.min(st.len, 4096))?
     let id = first_id(head.view_of())
     if st.modified.ns / 1000000 >= threshold || id.is_empty() { return Probe { id, stale: false } }

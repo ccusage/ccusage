@@ -205,7 +205,7 @@ test "zcode loads completed rows with millisecond precision" {
         zcode_test_exec(db, "INSERT INTO model_usage VALUES ('usage-1', 'session-1', 1786909042666, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
         zcode_test_exec(db, "INSERT INTO model_usage VALUES ('usage-2', 'session-1', 1786909042666, 'GLM-5.3', 'builtin:zai-coding-plan', 'running', 100, 10, 15, 25, 110, NULL, NULL)")?
         zcode_test_close(db)
-        let sessions = load_zcode(dir.path())
+        let sessions = load_zcode([dir.path()])
         assert sessions.len() == 1
         assert sessions[0].id == "session-1"
         assert sessions[0].project == "/project"
@@ -247,7 +247,7 @@ test "zcode filters completed rows and diagnoses malformed rows by skipping them
         zcode_test_exec(db, "INSERT INTO model_usage VALUES ('no-tokens', 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'completed', -9999, -7777, NULL, 0, 0, NULL, NULL)")?
         zcode_test_exec(db, "INSERT INTO model_usage VALUES ('zero-token-null', NULL, NULL, NULL, NULL, 'completed', 0, 0, 0, 0, 0, NULL, NULL)")?
         zcode_test_close(db)
-        let sessions = load_zcode(dir.path())
+        let sessions = load_zcode([dir.path()])
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
         assert sessions[0].entries[0].when_ms == 1786909042670
@@ -268,7 +268,7 @@ test "zcode preserves odd sqlite types, blank directories and orphan sessions" {
         zcode_test_exec(db, "INSERT INTO model_usage VALUES ('u-implicit-zai', 's-orphan', 1786909042668, 'glm-5.3', NULL, 'completed', 500, 100, 50, 0, 600, NULL, NULL)")?
         zcode_test_exec(db, "INSERT INTO model_usage VALUES ('u-zai-haiku', 's-blank', 1786909042669, 'claude-haiku-4-5-20251001', ' ZAI ', 'completed', 800, 120, 200, 100, 920, NULL, NULL)")?
         zcode_test_close(db)
-        let sessions = load_zcode(dir.path())
+        let sessions = load_zcode([dir.path()])
         assert sessions.len() == 3
         assert sessions[0].id == "s-alpha"
         assert sessions[0].project == "/work/project-alpha"
@@ -316,7 +316,7 @@ test "zcode accepts legacy and minimal schemas without optional columns" {
         zcode_test_exec(minimal, "INSERT INTO model_usage VALUES ('m2', 's-minimal', 1786909042667, 'GLM-5.3', 'running', 9999, 7777)")?
         zcode_test_close(minimal)
         let root_list = "${legacy_root},${minimal_root}"
-        let sessions = load_zcode(root_list)
+        let sessions = load_zcode(test_configured_roots(root_list, .Zcode))
         assert sessions.len() == 2
         assert sessions[0].id == "session-legacy"
         assert sessions[0].project == "ZCode"
@@ -353,7 +353,7 @@ test "zcode deduplicates rows and roots preserving the first configured root" {
         zcode_test_exec(second, "INSERT INTO model_usage VALUES ('only-second', 's-alpha', 1786909042671, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 60, 6, 0, 0, 66, NULL, NULL)")?
         zcode_test_close(second)
         let root_list = " ${first_root} , ${second_root} , ${first_root} "
-        let sessions = load_zcode(root_list)
+        let sessions = load_zcode(test_configured_roots(root_list, .Zcode))
         assert sessions.len() == 1
         assert sessions[0].project == "/project-alpha"
         assert sessions[0].entries.len() == 3
@@ -402,7 +402,7 @@ test "zcode skips corrupt databases, invalid roots and unsupported schemas" {
         std.sys.write_text(file_root, "")?
         let missing_root = std.path.join(base, "missing")
         let root_list = "${healthy_root},${unrelated_root},${incomplete_root},${no_session_root},${empty_root},${truncated_root},${dir_db_root},${file_root},${missing_root}"
-        let sessions = load_zcode(root_list)
+        let sessions = load_zcode(test_configured_roots(root_list, .Zcode))
         assert sessions.len() == 1
         assert sessions[0].id == "session-1"
         assert sessions[0].entries.len() == 1
@@ -426,7 +426,7 @@ test "zcode groups sessions by identity and uses the earliest project directory"
         zcode_test_exec(second, "INSERT INTO session VALUES ('s-alpha', '/early', '0.16.3', NULL)")?
         zcode_test_exec(second, "INSERT INTO model_usage VALUES ('early', 's-alpha', 1786909042666, 'GLM-5.3', NULL, 'completed', 200, 20, 0, 0, 220, NULL, NULL)")?
         zcode_test_close(second)
-        let sessions = load_zcode("${first_root},${second_root}")
+        let sessions = load_zcode(test_configured_roots("${first_root},${second_root}", .Zcode))
         assert sessions.len() == 1
         assert sessions[0].project == "/early"
         assert sessions[0].entries.len() == 2
@@ -449,7 +449,7 @@ test "zcode reads a wal database without closing the writer first" {
         zcode_test_exec(db, "INSERT INTO session VALUES ('session-1', '/project', '0.16.3', NULL)")?
         zcode_test_exec(db, "INSERT INTO model_usage VALUES ('usage-1', 'session-1', 1786909042666, 'GLM-5.3', 'builtin:zai-coding-plan', 'completed', 100, 10, 15, 25, 110, NULL, NULL)")?
         zcode_test_exec(db, "COMMIT")?
-        let sessions = load_zcode(dir.path())
+        let sessions = load_zcode([dir.path()])
         assert sessions.len() == 1
         assert sessions[0].entries.len() == 1
         assert sessions[0].entries[0].tokens.input == 60

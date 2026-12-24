@@ -19,12 +19,14 @@ pub struct Skip {
 
 pub shareable service Diagnostics default Diagnostics.Silent {
     fn record(skip: Skip)
+    fn discovery(agent: Agent, message: str)
     fn note(agent: Agent, path: str, message: str)
     fn lines(warnings: bool, debug: bool) -> Vec<str>
 }
 
 pub layer Diagnostics.Silent: Diagnostics {
     fn record(_skip: Skip) {}
+    fn discovery(_agent: Agent, _message: str) {}
     fn note(_agent: Agent, _path: str, _message: str) {}
     fn lines(_warnings: bool, _debug: bool) -> Vec<str> { [] }
 }
@@ -43,6 +45,7 @@ priv struct DebugNote { source: Agent, path: str, message: str }
 
 priv struct Messages {
     groups: Vec<SkipGroup> = []
+    discovery: Vec<(Agent, str)> = []
     notes: Vec<DebugNote> = []
 }
 
@@ -153,6 +156,9 @@ priv fn Messages.render(mut log: Messages, warn: bool, debug: bool) -> Vec<str> 
     }
     for source in agents() {
         if debug {
+            for entry in log.discovery {
+                if entry.0 == source { out.push(diagnostic_text(entry.1)) }
+            }
             for note in log.notes {
                 if note.source == source { out.push(diagnostic_text(note.message)) }
             }
@@ -180,6 +186,9 @@ pub layer Diagnostics.Collect: Diagnostics {
     let state: std.sync.Mutex<Messages> = std.sync.Mutex.new(Messages {})
     fn record(skip: Skip) {
         state.with { mut log => log.record(skip) }
+    }
+    fn discovery(agent: Agent, message: str) {
+        state.with { mut log => log.discovery.push((agent, message.clone())) }
     }
     fn note(agent: Agent, path: str, message: str) {
         state.with { mut log =>

@@ -497,54 +497,28 @@ priv fn dsh_session_generation(path: str) -> Option<u64> {
     }
 }
 
-priv fn dsh_collect_files(dir: str, mut files: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let entries = try { std.sys.Fs.list(dir)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } => return
-        _ => ?
-    }
-    for entry in entries {
-        let path = local_join(dir, entry.name)
-        if entry.kind == .Dir {
-            dsh_collect_files(path, mut files)?
-        } else if entry.kind == .File {
-            if dsh_session_generation(path).is_some() { files.push(path) }
-        }
-    }
-}
-
 priv fn dsh_roots(raw: str) -> Vec<str> needs { std.sys.Fs } {
     let roots: Vec<str> = []
     let seen: Set<str> = Set.new()
     for part in raw.split(",") {
         let trimmed = part.trim()
         if trimmed.is_empty() { continue }
-        let resolved_result = try std.sys.Fs.resolve(trimmed)
-        let resolved = match resolved_result {
-            .Ok(value) => value
-            .Err(_) => continue
-        }
-        let stat_result = try std.sys.Fs.stat(resolved)
-        let st = match stat_result {
-            .Ok(value) => value
-            .Err(_) => continue
-        }
-        if st.kind != .Dir { continue }
+        let .Some(resolved) = roots_dir_identity(trimmed) else { continue }
         if seen.insert(resolved.clone()) { roots.push(resolved) }
     }
     roots
 }
 
-priv fn dsh_discover(raw: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn dsh_discover(raw: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
     let files: Vec<str> = []
     for root in dsh_roots(raw) {
-        let candidates: Vec<str> = []
-        dsh_collect_files(local_join(root, "sessions"), mut candidates)?
-        candidates.sort_by { a, b => std.text.cmp(a, b) }
+        let candidates = walk_files(local_join(root, "sessions"), .Dsh)
         let dirs: Vec<str> = []
         let generations: Vec<u64> = []
         let paths: Vec<str> = []
         let index: Map<str, u64> = Map.new()
-        for path in candidates {
+        for file in candidates {
+            let path = file.path
             let generation = dsh_session_generation(path) ?? 0
             let dir = local_parent(path) ?? ""
             let slot = index.ensure(dir.clone(), dirs.len())
@@ -661,7 +635,7 @@ priv fn dsh_settle(move logs: Vec<DshLog>) -> Vec<Session> {
 }
 
 priv fn load_dsh(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
-    let files = dsh_discover(root)?
+    let files = dsh_discover(root)
     let reads = std.tasks.par_map_dynamic(files.view_of(), 1) { path => try dsh_read_file(path) }
     let logs = dsh_collect_logs(move reads)?
     dsh_settle(move logs)

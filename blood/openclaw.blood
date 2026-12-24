@@ -659,10 +659,7 @@ priv fn openclaw_session_filename(name: str) -> bool {
 
 priv fn openclaw_kind(path: str) -> std.sys.FileKind needs { std.sys.Fs } {
     try {
-        let stat = std.sys.Fs.stat(path)?
-        if stat.kind != .Symlink { return stat.kind }
-        let followed = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
-        followed.kind
+        stat_follow(path)?.kind
     } catch { std.sys.IoError { .. } => .Other }
 }
 
@@ -689,7 +686,7 @@ priv fn openclaw_lstat_kind(path: str) -> Option<std.sys.FileKind> needs { std.s
 }
 
 priv fn openclaw_link_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs, Diagnostics } {
-    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind) } catch {
+    try { .Some(stat_follow(path)?.kind) } catch {
         std.sys.IoError { .. } => {
             Diagnostics.record(Skip { agent: .Openclaw, path: path.clone(), kind: .Unreadable, detail: "cannot read file type" })
             .None
@@ -822,7 +819,7 @@ priv fn openclaw_io_kind_name(kind: std.sys.IoKind) -> str {
 
 priv fn openclaw_record_unit_error(path: str, kind: SkipKind, detail: str) needs { std.sys.Fs, Diagnostics } {
     let note: Option<str> = try {
-        let stat = std.sys.Fs.stat(path)?
+        let stat = stat_follow(path)?
         if stat.kind == .File && stat.len == 0 { .Some("empty, read as not yet written") } else { .None }
     } catch {
         std.sys.IoError { kind: .NotFound, .. } => .Some("removed after discovery, read as absent")
@@ -937,14 +934,14 @@ priv fn openclaw_read_database(path: str) -> Vec<OpenclawEntry> needs { SQLite, 
 
 priv fn openclaw_file_stamp(path: str) -> OpenclawStamp needs { std.sys.Fs } {
     try {
-        let stat = std.sys.Fs.stat(path)?
+        let stat = stat_follow(path)?
         OpenclawStamp { len: stat.len, modified_ns: stat.modified.ns }
     } catch { std.sys.IoError { .. } => OpenclawStamp {} }
 }
 
 priv fn openclaw_file_changing(path: str, opened: OpenclawStamp) -> bool needs { std.sys.Fs } {
     try {
-        let stat = std.sys.Fs.stat(path)?
+        let stat = stat_follow(path)?
         let now = OpenclawStamp { len: stat.len, modified_ns: stat.modified.ns }
         now.len != opened.len || now.modified_ns != opened.modified_ns
     } catch { std.sys.IoError { .. } => false }
@@ -984,14 +981,15 @@ priv fn openclaw_process_session_line(mut state: OpenclawSessionRead, line: [u8]
 
 priv fn openclaw_read_session(path: str) -> Vec<OpenclawEntry> needs { std.sys.Fs, Diagnostics } {
     let state = OpenclawSessionRead { reader: OpenclawReader { session_id: openclaw_session_id(path), keep_ids: false } }
-    let fd = try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch {
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlock)? } catch {
         std.sys.IoError { kind, .. } => { openclaw_record_io_failure(path, kind); return [] }
     }
     defer std.sys.Fs.close_quiet(move fd)
-    let size = try { std.sys.Fs.size(fd)? } catch {
+    let info = try { log_metadata(fd, path)? } catch {
         std.sys.IoError { kind, .. } => { openclaw_record_io_failure(path, kind); return [] }
     }
-    let opened = openclaw_file_stamp(path)
+    let size = info.len
+    let opened = OpenclawStamp { len: size, modified_ns: info.modified.ns }
     let data = std.bytes.Bytes.with_capacity(std.num.min(size, OPENCLAW_CHUNK_SIZE))
     let carry = std.bytes.Bytes.new()
     let at: u64 = 0

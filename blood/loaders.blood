@@ -19,7 +19,7 @@ priv fn selected_reports(cmd: Invocation) -> Vec<Report> {
 }
 
 priv fn enabled_sources(cmd: Invocation, args: [str]) -> Vec<Input>
-    needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    needs { std.sys.Fs, std.sys.Env, Diagnostics } fails { CliError } {
     let inputs: Vec<Input> = []
     let all = cmd.opt.agent == .All
     let names: Vec<Agent> = [cmd.opt.agent]
@@ -61,7 +61,7 @@ priv fn load_projects(input: Input) -> Vec<Session>
     needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
     let files: Vec<File> = []
     for path in input.paths {
-        files.append_move(discover(local_join(path, "projects"), .Claude)?)
+        files.append_move(discover(local_join(path, "projects"), .Claude))
     }
     let opt = input.cmd.opt
     let verbose = opt.debug && !input.claims_only && (input.cmd.action == .ClaudeStatusline || opt.report != .Daily)
@@ -120,16 +120,16 @@ priv fn load_adapter(input: Input) -> Vec<Session>
         }
         .Droid => load_droid_stores(input.paths)
         .Codebuff => load_codebuff_stores(input.paths)
-        .Hermes => load_hermes(std.text.join(input.paths, ","))?
+        .Hermes => load_hermes(std.text.join(input.paths, ","))
         .Goose => load_goose(std.text.join(input.paths, ","))?
         .Openclaw => load_openclaw(std.text.join(input.paths, ","))?
-        .Kilo => load_kilo(std.text.join(input.paths, ","))
+        .Kilo => load_kilo(input.paths)
         .Copilot => load_copilot_for(std.text.join(input.paths, ","), input.cmd.opt.since, input.cmd.opt.until)?
         .Gemini => load_gemini(std.text.join(input.paths, ","))?
-        .Antigravity => load_antigravity(std.text.join(input.paths, ","))
+        .Antigravity => load_antigravity(input.paths)
         .Kimi => load_kimi(std.text.join(input.paths, ","))
         .Qwen => load_qwen(std.text.join(input.paths, ","))
-        .Zcode => load_zcode(std.text.join(input.paths, ","))
+        .Zcode => load_zcode(input.paths)
         .Cline => load_cline(std.text.join(input.paths, ","))
         .Dsh => load_dsh(std.text.join(input.paths, ","))?
     }
