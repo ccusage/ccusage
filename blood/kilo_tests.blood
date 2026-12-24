@@ -268,3 +268,19 @@ kilo_test_exec(malformed_db, r#"INSERT INTO message (id, session_id, data) VALUE
         assert !debug.contains("SECRET_CANARY")
     }
 }
+
+test "Kilo positional messages use the same fields and diagnostics as named messages" {
+    let .Some(msg) = kilo_parse_record(r#"["assistant",{"input":12,"output":6},"gpt-5",{"created":1767182400000},"abc","id",1.2,"openai"]"#) else { assert false; return }
+    assert msg.tokens.input == 12 && msg.tokens.output == 6
+    assert msg.created == .Some(1767182400000) && msg.model == "gpt-5"
+    assert msg.session_id == "abc" && msg.message_id == "id"
+    assert msg.cost == .Some(1.2) && msg.provider == "openai"
+    let .Skipped(a, invalid) = kilo_parse_row("7777") else { assert false; return }
+    assert a == .UndecodedUsage && invalid == "JSON data error at column 4"
+    let .Skipped(b, role) = kilo_parse_row(r#"{"role":false}"#) else { assert false; return }
+    assert b == .UndecodedUsage && role == "JSON data error at column 13"
+    let .Skipped(c, duplicate) = kilo_parse_row(r#"{"role":"user","role":"assistant"}"#) else { assert false; return }
+    assert c == .UndecodedUsage && duplicate == "JSON data error at column 21"
+    let .Skipped(d, truncated) = kilo_parse_row(r#"{"outp"#) else { assert false; return }
+    assert d == .InvalidData && truncated == "JSON EOF error at column 6"
+}

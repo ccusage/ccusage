@@ -25,10 +25,15 @@ priv fn kilo_trimmed(s: str) -> str {
     t.clone()
 }
 
-priv fn kilo_json_error_detail(raw: [u8], at: u64) -> str {
-    let index = std.num.min(at, raw.len())
-    if at >= raw.len() { return "JSON EOF error at column ${raw.len()}" }
-    "JSON syntax error at column ${index + 1}"
+priv fn kilo_error_column(raw: [u8], end: u64) -> u64 {
+    let start = end
+    while start > 0 && raw[start - 1] != 10 { start -= 1 }
+    end - start
+}
+
+priv fn kilo_data_error(raw: [u8], at: u64) -> KiloRowOutcome {
+    let column = kilo_error_column(raw, at)
+    .Skipped(.UndecodedUsage, "JSON data error at column $column")
 }
 
 priv fn kilo_take_non_empty(mut p: Scan) -> str fails { std.json.Bad } {
@@ -148,50 +153,84 @@ priv fn kilo_parse_time(mut p: Scan, mut msg: KiloMessage) fails { std.json.Bad 
 }
 
 priv enum KiloRowOutcome {
+    Empty
     Message(KiloMessage)
     Skipped(SkipKind, str)
 }
 
-priv fn kilo_parse_object(raw: [u8]) -> KiloRowOutcome fails { std.json.Bad } {
+priv fn kilo_decode_row(raw: [u8]) -> KiloRowOutcome fails { std.json.Bad } {
     let p = Scan.new(raw)
-    let msg = KiloMessage {}
-    let invalid_role = false
-    p.enter_object()?
-    while p.next_field_key()? is .Some(k) {
-        if key_is(k, "role") {
-            let kind = p.peek_kind()?
-            if kind == .Str { msg.role = p.read_str()? }
-            else if kind == .Null { p.skip_value()?; msg.role = "" }
-            else { invalid_role = true; p.skip_value()? }
-        }
-        else if key_is(k, "tokens") { kilo_parse_tokens(mut p, mut msg)? }
-        else if key_is(k, "modelID") { msg.model = kilo_take_non_empty(mut p)? }
-        else if key_is(k, "time") { kilo_parse_time(mut p, mut msg)? }
-        else if key_is(k, "session_id") { msg.session_id = kilo_take_non_empty(mut p)? }
-        else if key_is(k, "id") { msg.message_id = kilo_take_non_empty(mut p)? }
-        else if key_is(k, "cost") { msg.cost = kilo_take_f64_opt(mut p)? }
-        else if key_is(k, "providerID") { msg.provider = kilo_take_non_empty(mut p)? }
-        else { p.skip_value()? }
+    let kind = p.peek_kind()?
+    let positional = kind == .Array
+    if positional { p.enter_array()? }
+    else if kind == .Object { p.enter_object()? }
+    else {
+        p.skip_value()?
+        return kilo_data_error(raw, p.at)
     }
-    if !p.at_end() { return .Skipped(.InvalidData, "JSON syntax error at column 1") }
-    if invalid_role { return .Skipped(.UndecodedUsage, "JSON data error at column 1") }
+    let msg = KiloMessage {}
+    let seen: u16 = 0
+    let next: u64 = 0
+    loop {
+        let field: u64 = if positional {
+            if p.next_elem_kind()?.is_none() { break }
+            if next == 8 { fail invalid(p.at, "end of sequence") }
+            next += 1
+            next - 1
+        } else {
+            let .Some(span) = p.key_range()? else { break }
+            let key = raw[span.0..span.1]
+            let index: u64 = if key_is(key, "role") { 0 }
+                else if key_is(key, "tokens") { 1 }
+                else if key_is(key, "modelID") { 2 }
+                else if key_is(key, "time") { 3 }
+                else if key_is(key, "session_id") { 4 }
+                else if key_is(key, "id") { 5 }
+                else if key_is(key, "cost") { 6 }
+                else if key_is(key, "providerID") { 7 }
+                else { p.skip_value()?; continue }
+            let bit = 1u16 << index.to_u16()
+            if seen & bit != 0 { return kilo_data_error(raw, span.1 + 1) }
+            seen |= bit
+            index
+        }
+        match field {
+            0 => {
+                let role = p.peek_kind()?
+                if role == .Str { msg.role = p.read_str()? }
+                else if role == .Null { p.skip_value()? }
+                else {
+                    if role != .Array && role != .Object { p.skip_value()? }
+                    return kilo_data_error(raw, p.at)
+                }
+            }
+            1 => kilo_parse_tokens(mut p, mut msg)?
+            2 => { msg.model = kilo_take_non_empty(mut p)? }
+            3 => kilo_parse_time(mut p, mut msg)?
+            4 => { msg.session_id = kilo_take_non_empty(mut p)? }
+            5 => { msg.message_id = kilo_take_non_empty(mut p)? }
+            6 => { msg.cost = kilo_take_f64_opt(mut p)? }
+            _ => { msg.provider = kilo_take_non_empty(mut p)? }
+        }
+    }
+    if positional && next == 0 { return .Empty }
     .Message(msg)
 }
 
 priv fn kilo_parse_row(raw: [u8]) -> KiloRowOutcome {
-    let p = Scan.new(raw)
-    let kind: std.json.Kind = try { p.peek_kind()? } catch {
-        std.json.Bad { at, .. } => { return .Skipped(.InvalidData, kilo_json_error_detail(raw, at)) }
+    try {
+        let p = Scan.new(raw)
+        p.skip_value()?
+        if !p.at_end() { fail invalid(ws(raw, p.at), "end of input") }
+        kilo_decode_row(raw)?
+    } catch {
+        std.json.Bad { at, expected, .. } => {
+            let eof = json_failure_at_end(raw, at, expected)
+            let column = kilo_error_column(raw, if eof { raw.len() } else { at + 1 })
+            let reason = if eof { "EOF" } else { "syntax" }
+            .Skipped(.InvalidData, "JSON $reason error at column $column")
+        }
     }
-    let _ = try { p.read_raw()? } catch {
-        std.json.Bad { at, .. } => { return .Skipped(.InvalidData, kilo_json_error_detail(raw, at)) }
-    }
-    if !p.at_end() { return .Skipped(.InvalidData, "JSON syntax error at column 1") }
-    if kind != .Object { return .Skipped(.UndecodedUsage, "JSON data error at column 1") }
-    let result: KiloRowOutcome = try { kilo_parse_object(raw)? } catch {
-        std.json.Bad { at, .. } => .Skipped(.InvalidData, kilo_json_error_detail(raw, at))
-    }
-    result
 }
 
 priv fn kilo_parse_record(raw: [u8]) -> Option<KiloMessage> {
@@ -332,6 +371,7 @@ priv fn kilo_read_db(path: str) -> Vec<KiloLoaded> needs { std.sys.Fs, SQLite, D
         let bytes: [u8] = data
         let msg = match kilo_parse_row(bytes) {
             .Message(value) => value
+            .Empty => continue
             .Skipped(kind, detail) => {
                 Diagnostics.record(Skip { agent: .Kilo, path: path.clone(), kind: kind,
                     line: row_number, detail: detail })
