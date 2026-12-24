@@ -368,6 +368,12 @@ priv fn roots_opencode(home: str) -> SourceRootDiscovery needs { std.sys.Fs, std
     roots_discover(candidates, false)
 }
 
+priv fn pi_directories(paths: Vec<str>, configured: bool) -> SourceRootDiscovery needs { std.sys.Fs } {
+    roots_discover_with(paths, configured, |path| {
+        if roots_is_dir(path) { .Some(path.clone()) } else { .None }
+    })
+}
+
 priv fn roots_pi(cmd: Invocation, home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {
     let stores = roots_parse_paths(cmd.pi_path, true, home)
     let agents = roots_parse_paths(cmd.pi_agent_dir, true, home)
@@ -390,15 +396,15 @@ priv fn roots_pi(cmd: Invocation, home: str) -> SourceRootDiscovery needs { std.
         let candidates: Vec<str> = []
         for path in store_list { candidates.push(path.clone()) }
         for path in agent_list { candidates.push(local_join(path, "sessions")) }
-        return roots_discover(candidates, true)
+        return pi_directories(candidates, true)
     }
     let configured = roots_env_list("PI_AGENT_DIR", home)
-    if configured is .Some(paths) { return roots_discover(paths, true) }
+    if configured is .Some(paths) { return pi_directories(paths, true) }
     let candidates: Vec<str> = []
     if home.len() > 0 {
         candidates.push(local_join(home, ".pi/agent/sessions"))
     }
-    roots_discover(candidates, false)
+    pi_directories(candidates, false)
 }
 
 priv fn roots_openclaw(cmd: Invocation, home: str) -> SourceRootDiscovery needs { std.sys.Fs, std.sys.Env } {

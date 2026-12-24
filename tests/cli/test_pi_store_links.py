@@ -433,6 +433,172 @@ class PiStoreLinkContracts(PiContractTestCase):
                     [("omp", "shared", 100)],
                 )
 
+    def test_fork_through_configured_and_nested_directory_aliases(self):
+        with Fixture() as fixture:
+            root = fixture.path("direct/sessions")
+            self.write_session(fixture, "direct/sessions/real/parent.jsonl", session_id="parent")
+            alias = fixture.path("alias")
+            alias.symlink_to(root.parent, target_is_directory=True)
+            (root / "a").symlink_to(root / "real", target_is_directory=True)
+            (root / "real" / "back").symlink_to(root, target_is_directory=True)
+            for suffix in ("real/parent.jsonl", "a/back/a/parent.jsonl", "a/unknown.jsonl"):
+                reference = alias / "sessions" / suffix
+                fixture.write_records("direct/sessions/child.jsonl", [
+                    session_record("child", "2026-01-02T11:00:00Z", parent=reference),
+                    assistant_record("2026-01-02T10:00:00Z", 100, cost=1.0, entry_id="entry-1"),
+                    assistant_record(
+                        "2026-01-02T12:00:00Z", 200, cost=2.0,
+                        entry_id="entry-2", parent_id="entry-1",
+                    ),
+                ])
+                linked = alias / "sessions"
+                for paths in ((root, linked), (linked, root), (root,)):
+                    raw = ",".join(map(str, paths))
+                    agents = ",".join(str(p.parent) for p in paths)
+                    expected = 400 if linked not in paths or "unknown" in suffix else 300
+                    named = {"pi": {"stores": [{"name": "omp", "path": raw}]}}
+                    for flags, env, config in (
+                        ([], raw, None),
+                        (["--pi-agent-dir", agents], fixture.path("empty"), None),
+                        ([], fixture.path("empty"), named),
+                    ):
+                        for args in (DAILY_ARGS, SESSION_ARGS):
+                            with self.subTest(suffix=suffix, paths=paths, flags=flags, named=bool(config), report=args[0]):
+                                report, stderr = run_json(
+                                    fixture, ["pi", *args, *flags] if flags else args,
+                                    env=self.pi_env(fixture, {"PI_AGENT_DIR": env}), config=config,
+                                )
+                                self.assertEqual(stderr, "")
+                                self.assertEqual(report["totals"]["inputTokens"], expected)
+                                self.assert_money(report["totals"]["totalCost"], expected / 100)
+
+    def test_relative_parent_resolves_beside_linked_child_in_both_root_orders(self):
+        parent_records = [
+            session_record("parent", "2026-01-01T00:00:00Z"),
+            assistant_record("2026-01-02T10:00:00Z", 100, cost=1.0, entry_id="entry-1"),
+        ]
+        child_records = [
+            session_record("child", "2026-01-02T11:00:00Z", parent="parent.jsonl"),
+            assistant_record("2026-01-02T10:00:00Z", 100, cost=1.0, entry_id="entry-1"),
+            assistant_record(
+                "2026-01-02T12:00:00Z",
+                200,
+                cost=2.0,
+                entry_id="entry-2",
+                parent_id="entry-1",
+            ),
+        ]
+        for layout in ("ordinary", "hardlink", "symlink"):
+            with self.subTest(layout=layout), Fixture() as fixture:
+                fixture.write_records("left/parent.jsonl", parent_records)
+                if layout == "ordinary":
+                    fixture.write_records("left/child.jsonl", child_records)
+                    fixture.path("right").mkdir(parents=True, exist_ok=True)
+                elif layout == "hardlink":
+                    fixture.write_records("left/child.jsonl", child_records)
+                    self.link_transcript(
+                        fixture,
+                        "hardlink",
+                        "left/child.jsonl",
+                        "right/child.jsonl",
+                    )
+                else:
+                    fixture.write_records("right/child.jsonl", child_records)
+                    self.link_transcript(
+                        fixture,
+                        "file",
+                        "right/child.jsonl",
+                        "left/child.jsonl",
+                    )
+                roots = [str(fixture.path(root)) for root in ("left", "right")]
+                for paths in (roots, roots[::-1]):
+                    env = self.pi_env(fixture, {"PI_AGENT_DIR": ",".join(paths)})
+                    for args in (DAILY_ARGS, SESSION_ARGS):
+                        with self.subTest(layout=layout, paths=paths, report=args[0]):
+                            report, stderr = run_json(fixture, args, env=env)
+                            self.assertEqual(stderr, "")
+                            self.assertEqual(report["totals"]["inputTokens"], 300)
+                            self.assert_money(report["totals"]["totalCost"], 3.0)
+
+    def test_equal_named_parents_in_separate_roots_stay_ambiguous(self):
+        parent_records = {
+            "left": [
+                session_record("parent-left", "2026-01-01T00:00:00Z"),
+                assistant_record("2026-01-02T10:00:00Z", 100, cost=1.0, entry_id="left-entry"),
+            ],
+            "right": [
+                session_record("parent-right", "2026-01-01T00:00:00Z"),
+                assistant_record("2026-01-02T10:30:00Z", 50, cost=0.5, entry_id="right-entry"),
+            ],
+        }
+        child_records = {
+            "left": [
+                session_record("child", "2026-01-02T11:00:00Z", parent="parent.jsonl"),
+                assistant_record("2026-01-02T10:00:00Z", 100, cost=1.0, entry_id="left-entry"),
+                assistant_record(
+                    "2026-01-02T12:00:00Z",
+                    200,
+                    cost=2.0,
+                    entry_id="own-entry",
+                    parent_id="left-entry",
+                ),
+            ],
+            "right": [
+                session_record("child", "2026-01-02T11:00:00Z", parent="parent.jsonl"),
+                assistant_record("2026-01-02T10:30:00Z", 50, cost=0.5, entry_id="right-entry"),
+                assistant_record(
+                    "2026-01-02T12:00:00Z",
+                    200,
+                    cost=2.0,
+                    entry_id="own-entry",
+                    parent_id="right-entry",
+                ),
+            ],
+        }
+        for layout in ("hardlink", "symlink"):
+            for copy_of in ("left", "right"):
+                with self.subTest(layout=layout, copy_of=copy_of), Fixture() as fixture:
+                    for root in ("left", "right"):
+                        fixture.write_records(
+                            f"{root}/parent.jsonl",
+                            parent_records[root],
+                        )
+                    records = child_records[copy_of]
+                    if layout == "hardlink":
+                        fixture.write_records("left/child.jsonl", records)
+                        self.link_transcript(
+                            fixture,
+                            "hardlink",
+                            "left/child.jsonl",
+                            "right/child.jsonl",
+                        )
+                    else:
+                        fixture.write_records("right/child.jsonl", records)
+                        self.link_transcript(
+                            fixture,
+                            "file",
+                            "right/child.jsonl",
+                            "left/child.jsonl",
+                        )
+                    expected = 100 + 50 + (100 + 200 if copy_of == "left" else 50 + 200)
+                    roots = [str(fixture.path(root)) for root in ("left", "right")]
+                    for paths in (roots, roots[::-1]):
+                        env = self.pi_env(fixture, {"PI_AGENT_DIR": ",".join(paths)})
+                        for args in (DAILY_ARGS, SESSION_ARGS):
+                            with self.subTest(
+                                layout=layout,
+                                copy_of=copy_of,
+                                paths=paths,
+                                report=args[0],
+                            ):
+                                report, stderr = run_json(fixture, args, env=env)
+                                self.assertEqual(stderr, "")
+                                self.assertEqual(report["totals"]["inputTokens"], expected)
+                                self.assert_money(
+                                    report["totals"]["totalCost"],
+                                    expected / 100,
+                                )
+
 
 if __name__ == "__main__":
     unittest.main()

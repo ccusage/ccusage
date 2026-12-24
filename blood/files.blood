@@ -189,6 +189,11 @@ priv fn absolute_route(path: str) -> str needs { std.sys.Fs } {
 priv fn remember_route(mut routes: Map<str, str>, link: str, target: str) needs { std.sys.Fs } {
     routes.insert(absolute_route(link), target.clone())
     let .Ok(raw) = try std.sys.Fs.read_link(link) else { return }
+    if (try local_parent(link)) is .Ok(dir) && (try local_file_name(link)) is .Ok(name) {
+        if (try std.sys.Fs.resolve(dir)) is .Ok(parent) {
+            routes.insert(local_join(parent, name), target.clone())
+        }
+    }
     let joined = if local_absolute(raw) { raw } else { local_join(local_parent(link) ?? "", raw) }
     let spelling = absolute_route(joined)
     if spelling != target && (std.sys.Fs.resolve(spelling) ?? "") == target {
@@ -233,28 +238,40 @@ priv fn FileWalk.follow_links(mut walk: FileWalk, excluded: bool, mut routes: Ma
     }
 }
 
+priv fn path_link_count(path: str) -> u64 needs { std.sys.Fs } {
+    let count: u64 = 0
+    let part = path.clone()
+    while !part.is_empty() {
+        if (try std.sys.Fs.stat(part)) is .Ok(info) && info.kind == .Symlink { count += 1 }
+        let parent = local_parent(part) ?? ""
+        if parent == part { break }
+        part = parent
+    }
+    count
+}
+
 priv fn walk_candidates(roots: [str], agent: Agent, accept: |u64, str, str, str| -> () from { accept }) -> Map<str, str>
     needs { std.sys.Fs, Diagnostics } {
     let routes: Map<str, str> = Map.new()
     let walks: Vec<FileWalk> = []
-    let linked: Vec<FileWalk> = []
+    let ranked: Vec<(u64, u64)> = []
     for i in 0..roots.len() {
         if roots[i].is_empty() { continue }
+        let depth = if roots.len() > 1 { path_link_count(roots[i]) } else { 0 }
+        ranked.push((depth, i))
+    }
+    ranked.sort_by { a, b =>
+        if a.0 == b.0 { std.Ord.cmp(a.1, b.1) } else { std.Ord.cmp(a.0, b.0) }
+    }
+    let visited: Set<str> = Set.new()
+    for (_, i) in ranked {
         let base = local_normalize(roots[i])
         let walk = FileWalk { root: base.clone(), agent, index: i }
-        if roots.len() > 1 && (try std.sys.Fs.stat(base)) is .Ok(info) && info.kind == .Symlink {
-            linked.push(walk)
-            continue
+        let identity = std.sys.Fs.resolve(base) ?? base.clone()
+        if agent == .Pi {
+            if base != identity { remember_route(mut routes, base, identity) }
+            if roots.len() > 1 && !visited.insert(identity.clone()) { continue }
         }
-        let identity = std.sys.Fs.resolve(base) ?? base.clone()
-        if agent == .Pi && base != identity { remember_route(mut routes, base, identity) }
-        walk.visit(base, identity, .Dir, false, accept)
-        if !walk.links.is_empty() || !walk.artifacts.is_empty() { walks.push(walk) }
-    }
-    for walk in move linked {
-        let base = walk.root.clone()
-        let identity = std.sys.Fs.resolve(base) ?? base.clone()
-        if agent == .Pi && base != identity { remember_route(mut routes, base, identity) }
         walk.visit(base, identity, .Dir, false, accept)
         if !walk.links.is_empty() || !walk.artifacts.is_empty() { walks.push(walk) }
     }

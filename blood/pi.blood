@@ -1194,30 +1194,46 @@ priv fn pi_replay_path(path: str, routes: Map<str, str>) -> str needs { std.sys.
     let normalized = absolute_route(path)
     if routes.len() == 0 { return normalized }
     let prefix = normalized.clone()
+    let suffix: Vec<str> = []
     while !prefix.is_empty() {
         if routes.lookup_str(prefix) is .Some(target) {
-            let resolved = if prefix == normalized { target.clone() } else { local_join(target, local_relative(prefix, normalized)) }
+            let resolved = target.clone()
+            while (try suffix.pop()).ok() is .Some(name) {
+                let next = local_join(resolved, name)
+                resolved = routes.lookup_str(next) ?? next
+            }
             return routes.lookup_str(resolved) ?? resolved
         }
         let next = local_parent(prefix) ?? ""
-        if next == prefix { break }
+        if next == prefix || next.is_empty() { break }
+        let .Ok(name) = try local_file_name(prefix) else { break }
+        suffix.push(name)
         prefix = next
     }
     normalized
 }
 
-priv fn pi_parent_matches(parent_path: str, child_path: str, files_by_path: Map<str, u64>, routes: Map<str, str>) -> Option<u64> needs { std.sys.Fs } {
+priv fn pi_parent_matches(parent_path: str, locations: [str], files_by_path: Map<str, u64>,
+    routes: Map<str, str>, files_by_session_id: Map<str, PiOwner>) -> Option<u64> needs { std.sys.Fs } {
     let normalized = pi_replay_path(parent_path, routes)
     if files_by_path.lookup_str(normalized) is .Some(index) { return .Some(index) }
-    if !local_absolute(parent_path) {
-        let child_parent = local_parent(child_path) ?? ""
-        if child_parent.len() > 0 {
-            let joined = local_join(child_parent, parent_path)
-            let normalized_joined = pi_replay_path(joined, routes)
-            if files_by_path.lookup_str(normalized_joined) is .Some(index) { return .Some(index) }
+    if local_absolute(parent_path) { return .None }
+    let found: Option<u64> = .None
+    for location in locations {
+        let parent = local_parent(location) ?? ""
+        if parent.is_empty() { continue }
+        let joined = pi_replay_path(local_join(parent, parent_path), routes)
+        if files_by_path.lookup_str(joined) is .Some(index) {
+            if found is .Some(other) && other != index { return .None }
+            found = .Some(index)
         }
     }
-    .None
+    if found is .None && !parent_path.contains("/") {
+        if files_by_session_id.lookup_str(parent_path) is .Some(owner) && owner.valid {
+            return .Some(owner.index)
+        }
+    }
+    found
 }
 
 @derive(Copy)
@@ -1351,6 +1367,13 @@ priv fn pi_replay_plan(files: [File], loaded: [PiFileData], routes: Map<str, str
             files_by_path.insert(normalized[index].clone(), index)
         }
     }
+    let aliases: Map<u64, Vec<str>> = Map.new()
+    for route in routes.keys_view() {
+        if files_by_path.lookup_str(pi_replay_path(route, routes)) is .Some(index) {
+            let slot = aliases.ensure(index, [])
+            aliases.with_value_mut(slot) { mut paths => paths.push(route.clone()) }
+        }
+    }
     let files_by_session_id: Map<str, PiOwner> = Map.new()
     for index in 0..loaded.len() {
         if !loaded[index].has_header { continue }
@@ -1383,16 +1406,10 @@ priv fn pi_replay_plan(files: [File], loaded: [PiFileData], routes: Map<str, str
         if loaded[child_index].header.parent_kind != .Path { continue }
         let parent_path = loaded[child_index].header.parent_path.clone()
         let fork_ms = loaded[child_index].header.timestamp ?? 0
-        let child_path = files[child_index].path.clone()
-        let parent_index_opt = pi_parent_matches(parent_path, child_path, files_by_path, routes)
-        if parent_index_opt is .None {
-            if !local_absolute(parent_path) && !parent_path.contains("/") {
-                let owner = files_by_session_id.lookup_str(parent_path)
-                if owner is .Some(o) {
-                    if o.valid { parent_index_opt = .Some(o.index) }
-                }
-            }
-        }
+        let locations: Vec<str> = aliases.lookup(child_index) ?? []
+        locations.push(files[child_index].path.clone())
+        locations.push(normalized[child_index].clone())
+        let parent_index_opt = pi_parent_matches(parent_path, locations, files_by_path, routes, files_by_session_id)
         let .Some(parent_index) = parent_index_opt else {
             let _ = invalid.insert(child_index)
             continue
@@ -1669,29 +1686,12 @@ priv fn pi_expand_home(entry: str, home: str) -> Option<str> {
 
 priv fn pi_named_store_paths(raw: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let home = pi_home()
-    let entries: Vec<str> = []
+    let expanded: Vec<str> = []
     for part in raw.split(",") {
-        let trimmed = part.trim()
-        if trimmed.len() > 0 { entries.push(trimmed.clone()) }
+        let entry = part.trim()
+        if !entry.is_empty() && pi_expand_home(entry, home) is .Some(path) { expanded.push(path) }
     }
-    let paths: Vec<str> = []
-    let seen: Set<str> = Set.new()
-    for entry in entries {
-        let expanded = pi_expand_home(entry, home)
-        let .Some(path) = expanded else { continue }
-        let stat = try stat_follow(path)
-        if stat is .Ok(info) {
-            if info.kind == .Dir {
-                let resolved = try std.sys.Fs.resolve(path)
-                let identity = match resolved {
-                    .Ok(value) => value
-                    .Err(_) => local_normalize(path)
-                }
-                if seen.insert(identity) { paths.push(path.clone()) }
-            }
-        }
-    }
-    paths
+    pi_directories(expanded, true).roots
 }
 
 priv fn pi_path_key(path: str) -> str needs { std.sys.Fs } {
@@ -1769,8 +1769,10 @@ priv fn pi_store_roots(roots: [str], named: [NamedStore]) -> Vec<PiStore>
         let label = "pi.stores name '${store.name}'"
         let paths = pi_named_store_paths(store.path)
         let collisions: Vec<str> = []
+        let seen: Set<str> = Set.new()
         for path in paths {
             let key = pi_path_key(path)
+            if !seen.insert(key.clone()) { continue }
             let claimed = false
             for owner in owners {
                 if pi_path_overlap(key, owner.key) {
