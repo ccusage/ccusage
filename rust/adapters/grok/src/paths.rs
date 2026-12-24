@@ -1,9 +1,9 @@
-use std::path::PathBuf;
+use std::{ops::ControlFlow, path::PathBuf};
 
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
 use crate::Result;
-use ccusage_adapter_common::collect_files_matching;
+use ccusage_adapter_common::visit_files_matching;
 use ccusage_core::Diagnostics;
 
 pub(crate) const GROK_HOME_ENV: &str = "GROK_HOME";
@@ -22,10 +22,13 @@ fn resolve_root() -> Option<PathBuf> {
 pub(super) fn discover_session_files(diagnostics: &Diagnostics) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     if let Some(root) = resolve_root() {
-        collect_files_matching(
+        let _ = visit_files_matching(
             &root.join("sessions"),
             &|path| path.file_name().is_some_and(|name| name == "updates.jsonl"),
-            &mut files,
+            &mut |path| {
+                files.push(path);
+                ControlFlow::Continue(())
+            },
             diagnostics,
         );
     }
