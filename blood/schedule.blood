@@ -397,7 +397,7 @@ priv fn sch_curated_tier(name: str) -> Option<LongRate> {
     .None
 }
 
-priv fn curated_tier(model: str, provider: str, rate: Rate) -> Rate {
+priv fn curated_tier(model: str, rate: Rate) -> Rate {
     let name = sch_curated_name(model)
     if name.is_empty() { return rate }
     let base_input: f64 = 3e-6
@@ -409,26 +409,8 @@ priv fn curated_tier(model: str, provider: str, rate: Rate) -> Rate {
         base_input = 5e-6
         base_output = 2.5e-5
     }
-    let direct = sch_provider_vendor(provider) == "anthropic"
-    let listed = sch_close(rate.input, base_input) && sch_close(rate.output, base_output)
-    if !listed && !direct { return rate }
+    if !sch_close(rate.input, base_input) || !sch_close(rate.output, base_output) { return rate }
     let out = rate
-    if direct {
-        let old_input = rate.input
-        if rate.explicit & SCH_FIELD_INPUT == 0 && old_input != base_input {
-            out.input = base_input
-            if rate.explicit & SCH_FIELD_CACHE_CREATE == 0 && sch_close(rate.write, old_input * rate.write_x) {
-                out.write = base_input * rate.write_x
-            }
-            if rate.explicit & SCH_FIELD_CACHE_READ == 0 && sch_close(rate.read, old_input * rate.read_x) {
-                out.read = base_input * rate.read_x
-            }
-            if rate.explicit & SCH_FIELD_CACHE_CREATE_1H == 0 && sch_close(rate.hour, old_input * rate.hour_x) {
-                out.hour = base_input * rate.hour_x
-            }
-        }
-        if rate.explicit & SCH_FIELD_OUTPUT == 0 { out.output = base_output }
-    }
     out.tier = sch_curated_tier(name)
     if name == "claude-sonnet-4-6" {
         out.schedule = 4

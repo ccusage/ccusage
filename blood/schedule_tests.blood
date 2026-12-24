@@ -707,53 +707,50 @@ test "curated anthropic tiers install whole request rates on list priced rows" {
         "claude-sonnet-4-5@20250929", "claude-sonnet-4-5-20250929-thinking",
     ]
     for model in models {
-        for provider in ["anthropic", "bedrock_converse", "amazon-bedrock"] {
-            let rate = Rate { input: 3e-6, output: 1.5e-5, write: 3.75e-6, read: 3e-7, hour: 6e-6, hour_x: 2.0 }
-            let curated = curated_tier(model, provider, rate)
-            assert curated.input == 3e-6 && curated.output == 1.5e-5 && curated.schedule == 0
-            let tier = sch_test_tier(curated)
-            assert tier.whole && tier.threshold == 200000
-            assert sch_test_close(sch_test_some(tier.input), 6e-6)
-            assert sch_test_close(sch_test_some(tier.output), 22.5e-6)
-            assert sch_test_close(sch_test_some(tier.write), 7.5e-6)
-            assert sch_test_close(sch_test_some(tier.read), 6e-7)
-            assert sch_test_close(sch_test_some(tier.hour), 12e-6)
-        }
-    }
-    for provider in ["anthropic", "amazon-bedrock"] {
-        let rate = Rate { input: 1e-7, output: 5e-7, write: 1.25e-7, read: 1e-8, hour: 2e-7, hour_x: 2.0 }
-        let curated = curated_tier("claude-haiku-5-5", provider, rate)
+        let rate = Rate { input: 3e-6, output: 1.5e-5, write: 3.75e-6, read: 3e-7, hour: 6e-6, hour_x: 2.0 }
+        let curated = curated_tier(model, rate)
+        assert curated.input == 3e-6 && curated.output == 1.5e-5 && curated.schedule == 0
         let tier = sch_test_tier(curated)
-        assert tier.whole && tier.threshold == 100000
-        assert sch_test_close(sch_test_some(tier.input), 5e-7)
-        assert sch_test_close(sch_test_some(tier.output), 2.5e-6)
-        assert sch_test_close(sch_test_some(tier.write), 6.25e-7)
-        assert sch_test_close(sch_test_some(tier.read), 5e-8)
-        assert sch_test_close(sch_test_some(tier.hour), 1e-6)
+        assert tier.whole && tier.threshold == 200000
+        assert sch_test_close(sch_test_some(tier.input), 6e-6)
+        assert sch_test_close(sch_test_some(tier.output), 22.5e-6)
+        assert sch_test_close(sch_test_some(tier.write), 7.5e-6)
+        assert sch_test_close(sch_test_some(tier.read), 6e-7)
+        assert sch_test_close(sch_test_some(tier.hour), 12e-6)
     }
+
+    let rate = Rate { input: 1e-7, output: 5e-7, write: 1.25e-7, read: 1e-8, hour: 2e-7, hour_x: 2.0 }
+    let curated = curated_tier("claude-haiku-5-5", rate)
+    let tier = sch_test_tier(curated)
+    assert tier.whole && tier.threshold == 100000
+    assert sch_test_close(sch_test_some(tier.input), 5e-7)
+    assert sch_test_close(sch_test_some(tier.output), 2.5e-6)
+    assert sch_test_close(sch_test_some(tier.write), 6.25e-7)
+    assert sch_test_close(sch_test_some(tier.read), 5e-8)
+    assert sch_test_close(sch_test_some(tier.hour), 1e-6)
 }
 
-test "curated anthropic base rates are corrected only for the direct provider" {
-    let wrong = Rate { input: 4e-6, output: 2e-5, write: 5e-6, read: 4e-7, hour: 8e-6, hour_x: 2.0 }
-    let corrected = curated_tier("claude-sonnet-4-5", "Anthropic", wrong)
-    assert corrected.input == 3e-6 && corrected.output == 1.5e-5
-    assert sch_test_close(corrected.write, 3.75e-6) && sch_test_close(corrected.read, 3e-7) && sch_test_close(corrected.hour, 6e-6)
-    assert sch_test_tier(corrected).whole
+test "a different catalogue price keeps its base, cache rates and tier" {
+    let changed = Rate { input: 4e-6, output: 2e-5, write: 5e-6, read: 4e-7, hour: 8e-6, hour_x: 2.0 }
+    let published = curated_tier("claude-sonnet-4-5", changed)
+    assert published.input == 4e-6 && published.output == 2e-5
+    assert published.write == 5e-6 && published.read == 4e-7 && published.hour == 8e-6
+    assert published.tier.is_none()
 
     let custom = Rate { input: 4e-6, output: 2e-5, write: 7e-6, read: 5e-7, hour: 9e-6, hour_x: 2.0 }
-    let kept_custom = curated_tier("claude-sonnet-4-5", "anthropic", custom)
+    let kept_custom = curated_tier("claude-sonnet-4-5", custom)
     assert kept_custom.write == 7e-6 && kept_custom.read == 5e-7 && kept_custom.hour == 9e-6
 
-    let haiku = curated_tier("claude-haiku-5-5", "anthropic", Rate {
+    let haiku = curated_tier("claude-haiku-5-5", Rate {
         input: 2e-7, output: 1e-6, write: 1.25e-7, read: 1e-8, hour: 2e-7, hour_x: 2.0
     })
-    assert haiku.input == 1e-7 && haiku.output == 5e-7
-    assert sch_test_tier(haiku).threshold == 100000
+    assert haiku.input == 2e-7 && haiku.output == 1e-6
+    assert haiku.tier.is_none()
 
-    let opus = curated_tier("claude-opus-4-7", "anthropic", Rate {
+    let opus = curated_tier("claude-opus-4-7", Rate {
         input: 6e-6, output: 3e-5, write: 7.5e-6, read: 6e-7, hour: 1.2e-5, hour_x: 2.0
     })
-    assert opus.input == 5e-6 && opus.output == 2.5e-5
+    assert opus.input == 6e-6 && opus.output == 3e-5
     assert opus.tier.is_none() && opus.schedule == 0
 
     let regional = Rate {
@@ -763,7 +760,7 @@ test "curated anthropic base rates are corrected only for the direct provider" {
             hour: .None, threshold: 200000, whole: true
         })
     }
-    let kept = curated_tier("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "bedrock_converse", regional)
+    let kept = curated_tier("us.anthropic.claude-sonnet-4-5-20250929-v1:0", regional)
     assert kept.input == 3.3e-6 && kept.output == 1.65e-5
     let kept_tier = sch_test_tier(kept)
     assert sch_test_close(sch_test_some(kept_tier.input), 6.6e-6)
@@ -776,7 +773,6 @@ test "curated later anthropic models clear stale tiers and attach the historical
         "anthropic-claude-4.6-sonnet", "anthropic/claude-sonnet-4.6",
         "global.anthropic.claude-sonnet-4-6",
     ] {
-        let provider = if model.starts_with("global") { "amazon-bedrock" } else { "anthropic" }
         let rate = Rate {
             input: 3e-6, output: 1.5e-5, write: 3.75e-6, read: 3e-7, hour: 6e-6, hour_x: 2.0
             tier: .Some(LongRate {
@@ -784,7 +780,7 @@ test "curated later anthropic models clear stale tiers and attach the historical
                 hour: .None, threshold: 200000, whole: true
             })
         }
-        let curated = curated_tier(model, provider, rate)
+        let curated = curated_tier(model, rate)
         assert curated.tier.is_none()
         assert curated.schedule == 4
     }
@@ -799,7 +795,7 @@ test "curated later anthropic models clear stale tiers and attach the historical
                 hour: .None, threshold: 200000, whole: true
             })
         }
-        let curated = curated_tier(model, "anthropic", rate)
+        let curated = curated_tier(model, rate)
         assert curated.tier.is_none()
         assert curated.schedule == 5
     }
@@ -814,7 +810,7 @@ test "curated later anthropic models clear stale tiers and attach the historical
                 hour: .None, threshold: 200000, whole: true
             })
         }
-        let curated = curated_tier(model, "anthropic", rate)
+        let curated = curated_tier(model, rate)
         assert curated.tier.is_none()
         assert curated.schedule == 0
     }
@@ -829,13 +825,13 @@ test "curated tier leaves unrelated and off list reseller rows untouched" {
             hour: .None, threshold: 200000, whole: true
         })
     }
-    let cloud = curated_tier("claude-4-6-sonnet", "cortecs", rate)
+    let cloud = curated_tier("claude-4-6-sonnet", rate)
     assert cloud.input == 3.411e-6 && cloud.output == 1.7058e-5 && cloud.schedule == 0
     let tier = sch_test_tier(cloud)
     assert sch_test_close(sch_test_some(tier.input), 6.8e-6)
 
     let deepseek = Rate { input: 3e-7, output: 1.2e-6, write: 3e-7, read: 6e-9, hour: 3e-7, hour_x: 1.0, schedule: 1 }
-    let unchanged = curated_tier("deepseek-v4-flash", "deepseek", deepseek)
+    let unchanged = curated_tier("deepseek-v4-flash", deepseek)
     assert unchanged.input == 3e-7 && unchanged.schedule == 1 && unchanged.tier.is_none()
 }
 

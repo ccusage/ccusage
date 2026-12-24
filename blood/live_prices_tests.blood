@@ -730,3 +730,62 @@ test "models.dev rejects malformed payloads and wrong field types" {
     assert parse_model_prices(r#"{ "openai": { "models": { "gpt-test": { "cost": { "input": 1.0, "output": 2.0 } } }, "id": 4 } }"#).is_empty()
     assert parse_model_prices(r#"{ "openai": { "models": { "gpt-test": { "cost": { "input": 1.0, "output": 2.0 }, "exactOnly": "yes" } } } }"#).is_empty()
 }
+
+test "refreshed Anthropic prices take precedence over curated long context defaults" {
+    let lite = parse_lite_prices(r#"{
+        "claude-sonnet-4-5": {
+            "input_cost_per_token": 4e-6, "output_cost_per_token": 20e-6,
+            "input_cost_per_token_above_200k_tokens": 9e-6,
+            "cache_creation_input_token_cost": 7e-6, "litellm_provider": "anthropic"
+        },
+        "claude-4-6-sonnet": {
+            "input_cost_per_token": 3e-6, "output_cost_per_token": 20e-6,
+            "litellm_provider": "anthropic"
+        }
+    }"#)
+    let .Some(sonnet) = lite.lookup_str("claude-sonnet-4-5") else { assert false; return }
+    assert sonnet.input == 4e-6 && sonnet.output == 20e-6 && sonnet.write == 7e-6
+    let .Some(long) = sonnet.tier else { assert false; return }
+    assert long.input == .Some(9e-6)
+    let .Some(alias) = lite.lookup_str("claude-4-6-sonnet") else { assert false; return }
+    assert alias.schedule == 0 && alias.output == 20e-6
+    let secondary = parse_model_prices(r#"{
+        "anthropic": {"models": {"claude-sonnet-4-5": {"cost": {"input": 4, "output": 20}}}}
+    }"#)
+    let .Some(fresh) = secondary.lookup_str("claude-sonnet-4-5") else { assert false; return }
+    assert fresh.input == 4e-6 && fresh.output == 20e-6 && fresh.tier.is_none()
+    let amended = amended_rate("claude-sonnet-4-5", "anthropic", .Some(fresh), PriceOverride {
+        model: "claude-sonnet-4-5", input_cost_per_token: .Some(8e-6)
+    })
+    assert live_test_close(amended.write, 10e-6)
+    assert live_test_close(amended.hour, 16e-6)
+    assert live_test_close(amended.read, 0.8e-6)
+}
+
+test "a live catalogue cannot inherit stale LiteLLM tiers or a fallback hourly rate" {
+    let rates = parse_lite_prices(r#"{
+        "anthropic.claude-sonnet-4-5-20250929-v1:0": {
+            "input_cost_per_token": 4e-6, "output_cost_per_token": 20e-6,
+            "litellm_provider": "bedrock_converse"
+        },
+        "claude-sonnet-4-5": {
+            "input_cost_per_token": 4e-6, "output_cost_per_token": 20e-6,
+            "litellm_provider": "anthropic"
+        },
+        "gpt-5.5-20260701": {
+            "input_cost_per_token": 6e-6, "output_cost_per_token": 31e-6,
+            "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 17e-6,
+            "litellm_provider": "openai"
+        }
+    }"#)
+    let .Some(bedrock) = rates.lookup_str("anthropic.claude-sonnet-4-5-20250929-v1:0") else { assert false; return }
+    assert bedrock.tier.is_none()
+    let .Some(sonnet) = rates.lookup_str("claude-sonnet-4-5") else { assert false; return }
+    let .Some(long) = sonnet.tier else { assert false; return }
+    assert long.input == .Some(6e-6)
+    assert long.hour.is_none()
+    let .Some(dated) = rates.lookup_str("gpt-5.5-20260701") else { assert false; return }
+    let .Some(inherited) = dated.tier else { assert false; return }
+    assert inherited.input == .Some(10e-6)
+    assert inherited.hour == .Some(17e-6)
+}

@@ -140,6 +140,15 @@ class OnlineCatalogueTests(unittest.TestCase):
         self.assertAlmostEqual(self.report(["extra-test"]), 0.006)
         self.assertNotIn("--header", self.requests()[2])
 
+    def test_live_catalogue_keeps_new_anthropic_base_rates(self):
+        self.respond("lite", {
+            "claude-sonnet-4-5": {
+                "input_cost_per_token": 4e-6, "output_cost_per_token": 20e-6,
+                "litellm_provider": "anthropic",
+            }
+        })
+        self.assertAlmostEqual(self.report(["claude-sonnet-4-5"]), 0.006)
+
     def test_invalid_ca_prevents_process_launch(self):
         stderr = self.report(["unknown-test"], table=True, extra={"SSL_CERT_FILE": ""})
         self.assertIn("SSL_CERT_FILE is empty", stderr)

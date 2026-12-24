@@ -60,7 +60,7 @@ priv fn decode_rate(fields: [view str]) -> Rate {
         max_input: limit, tier, write_x, hour_x, read_x: defaults.read
         schedule: if direct { schedule_for(price_leaf(key), provider) } else { 0 }
     }
-    let decoded = curated_tier(key, provider, cr_whole_tier_rates(rate))
+    let decoded = curated_tier(key, cr_whole_tier_rates(rate))
     if rate.tier is .Some(original) && decoded.tier is .Some(tier) && original.hour.is_none() {
         decoded.tier = .Some(LongRate { hour: .None, ..tier })
     }
@@ -162,9 +162,23 @@ priv fn routed_price(quote: Rate, model: str, provider: str, owner_id: str, scor
     rate
 }
 
+priv fn price_page_for(normal: str) -> str {
+    price_page(price_shard(std.text.ascii_lower_str(price_leaf(normal))))
+}
+
+priv fn embedded_model_rate(key: str) -> Option<Rate> {
+    let normal = price_spelling(key)
+    let page = price_page_for(normal)
+    for row in std.text.lines_views(page) {
+        if !row.starts_with(key) || row.len() <= key.len() || row.byte(key.len()) != 9 { continue }
+        if price_offer(row, key, normal, "", -1, false, .ModelsDev) is .Some(offer) { return .Some(offer.1) }
+    }
+    .None
+}
+
 priv fn select_published_price(model: str, provider: str, only_paid: bool, source: PriceSource) -> Option<Rate> {
     let normal = price_spelling(model)
-    let page = price_page(price_shard(std.text.ascii_lower_str(price_leaf(normal))))
+    let page = price_page_for(normal)
     let best: i64 = -1
     let hit: Option<Rate> = .None
     let free_direct = false

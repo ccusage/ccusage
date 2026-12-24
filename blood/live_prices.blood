@@ -279,20 +279,18 @@ priv fn live_speed_rate(model: str) -> Option<Rate> {
     published_price(model, "")
 }
 
-priv fn live_needs_old_tier(rate: Rate) -> bool {
+priv fn live_fill_model_tier(key: str, mut rate: Rate) {
+    let hour: Option<f64> = .None
     if rate.tier is .Some(tier) {
-        return tier.input.is_none() && tier.output.is_none() && tier.write.is_none() && tier.read.is_none()
+        if tier.input.is_some() || tier.output.is_some() || tier.write.is_some() || tier.read.is_some() { return }
+        hour = tier.hour
     }
-    true
-}
-
-priv fn live_merge_old_tier(current: Option<LongRate>, old: LongRate) -> LongRate {
-    let hour = old.hour
-    if current is .Some(tier) { if tier.hour is .Some(value) { hour = .Some(value) } }
-    LongRate {
-        input: old.input, output: old.output, write: old.write, read: old.read
-        hour, threshold: old.threshold, whole: old.whole
-    }
+    let base = live_without_date_suffix(key)
+    let prices: Option<Rate> = .None
+    if pk_pricing_alias(base) is .Some(alias) { prices = embedded_model_rate(alias) }
+    if prices.is_none() { prices = embedded_model_rate(base) }
+    let .Some(secondary) = prices else { return }
+    if secondary.tier is .Some(tier) { rate.tier = .Some(LongRate { hour, ..tier }) }
 }
 
 priv fn live_lite_apply(key: str, row: LiveLiteRow) -> Option<Rate> {
@@ -336,11 +334,8 @@ priv fn live_lite_apply(key: str, row: LiveLiteRow) -> Option<Rate> {
         read_x, write_x, hour_x
         schedule: schedule_for(key, provider)
     }
-    let curated = curated_tier(key, provider, cr_whole_tier_rates(rate))
-    if live_needs_old_tier(curated) {
-        let tier: Option<LongRate> = if offline is .Some(rate) { rate.tier } else { .None }
-        if tier is .Some(old_tier) { curated.tier = .Some(live_merge_old_tier(curated.tier, old_tier)) }
-    }
+    let curated = curated_tier(key, cr_whole_tier_rates(rate))
+    live_fill_model_tier(key, mut curated)
     .Some(curated)
 }
 
@@ -913,7 +908,7 @@ priv fn live_model_prices_inner(bytes: [u8], mut catalogue: PriceIndex) -> Map<s
     for key in sink.row_index.keys_view() {
         if sink.row_index.lookup_str(key) is .Some(index) {
             let slot = sink.row_slots[index]
-            let rate = curated_tier(key, slot.provider, slot.rate)
+            let rate = curated_tier(key, slot.rate)
             let flags: u64 = if slot.exact_only { 6 } else { 2 }
             index_listing(mut catalogue, key, slot.provider, flags)
             out.insert(key.clone(), rate)
