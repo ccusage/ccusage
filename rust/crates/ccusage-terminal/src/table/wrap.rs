@@ -58,7 +58,7 @@ pub(super) fn wrap_label_lines(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-pub(super) fn wrap_cell_lines(cell: &str, width: usize) -> Vec<String> {
+fn wrap_cell_lines(cell: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return vec![String::new()];
     }

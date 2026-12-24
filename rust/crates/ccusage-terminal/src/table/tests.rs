@@ -133,7 +133,10 @@ fn stacked_numbers_do_not_lose_digits_when_aligned_left() {
     let mut table = SimpleTable::new(
         vec!["Tokens"],
         vec![ColumnKind::Numeric],
-        TerminalStyle::default(),
+        TerminalStyle {
+            no_color: true,
+            ..TerminalStyle::default()
+        },
     )
     .with_terminal_width(4);
     table.push_aligned(vec!["12345".into()], Align::Left);
@@ -145,7 +148,10 @@ fn stacked_dates_use_the_compact_form_when_the_date_would_be_clipped() {
     let mut table = SimpleTable::new(
         vec!["Date"],
         vec![ColumnKind::Primary],
-        TerminalStyle::default(),
+        TerminalStyle {
+            no_color: true,
+            ..TerminalStyle::default()
+        },
     )
     .with_terminal_width(8)
     .with_date_compaction(true);
@@ -160,6 +166,46 @@ fn stacked_dates_use_the_compact_form_when_the_date_would_be_clipped() {
         } else {
             assert_eq!(lines.concat(), "Date202605-18");
         }
+    }
+}
+
+#[test]
+fn stacked_dates_observe_the_explicit_compaction_threshold() {
+    let mut table = SimpleTable::new(
+        vec!["Date", "Input"],
+        vec![ColumnKind::Primary, ColumnKind::Numeric],
+        TerminalStyle {
+            no_color: true,
+            ..TerminalStyle::default()
+        },
+    )
+    .with_terminal_width(16)
+    .with_date_compaction_at(20);
+    table.push(vec!["2026-05-18".into(), "1234".into()]);
+    assert_eq!(&table.render_lines()[..3], ["Date", "2026", "05-18"]);
+    let full = table.with_date_compaction_at(15).render_lines();
+    assert_eq!(&full[..2], ["Date", "2026-05-18"]);
+}
+
+#[test]
+fn stacked_text_keeps_long_words_and_explicitly_aligned_limits() {
+    for align in [Align::Left, Align::Right] {
+        let mut table = SimpleTable::new(
+            vec!["Session", "Input"],
+            vec![ColumnKind::Primary, ColumnKind::Numeric],
+            TerminalStyle {
+                no_color: true,
+                ..TerminalStyle::default()
+            },
+        )
+        .with_terminal_width(8);
+        table.push_aligned(vec!["Limit 1,234,567,890".into(), "5".into()], align);
+        table.push(vec!["project-abcdefghi".into(), "6".into()]);
+        let lines = table.render_lines();
+        assert!(lines.iter().all(|line| visible_width(line) <= 8));
+        let text = lines.join("").split_whitespace().collect::<String>();
+        assert!(text.contains("Limit1,234,567,890"), "{lines:?}");
+        assert!(text.contains("project-abcdefghi"), "{lines:?}");
     }
 }
 
