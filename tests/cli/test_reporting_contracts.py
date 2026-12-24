@@ -51,15 +51,15 @@ BASIC_COMPACT_DAILY_TABLE = "\n".join([
 ]) + "\n"
 
 BASIC_NARROW_DAILY_TABLE = "\n".join([
-    "┌──────────┬────────────┬──────────┬──────────┬──────────┬──────────┬──────────┬──────────┐",
-    "│ Date     │ Models     │    Input │   Output │    Cache │    Cache │    Total │     Cost │",
-    "│          │            │          │          │   Create │     Read │   Tokens │    (USD) │",
-    "├──────────┼────────────┼──────────┼──────────┼──────────┼──────────┼──────────┼──────────┤",
-    "│ 2026     │ - opus-4   │    1,500 │    1,000 │      900 │   13,000 │   16,400 │    $3.75 │",
-    "│ 01-02    │ - sonnet-4 │          │          │          │          │          │          │",
-    "├──────────┼────────────┼──────────┼──────────┼──────────┼──────────┼──────────┼──────────┤",
-    "│ Total    │            │    1,500 │    1,000 │      900 │   13,000 │   16,400 │    $3.75 │",
-    "└──────────┴────────────┴──────────┴──────────┴──────────┴──────────┴──────────┴──────────┘",
+    "┌────────┬─────────┬─────────┬─────────┬─────────┬─────────┬─────────┬─────────┐",
+    "│ Date   │ Models  │   Input │  Output │   Cache │   Cache │   Total │    Cost │",
+    "│        │         │         │         │  Create │    Read │  Tokens │   (USD) │",
+    "├────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤",
+    "│ 2026   │ - opus… │   1,500 │   1,000 │     900 │  13,000 │  16,400 │   $3.75 │",
+    "│ 01-02  │ - sonn… │         │         │         │         │         │         │",
+    "├────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤",
+    "│ Total  │         │   1,500 │   1,000 │     900 │  13,000 │  16,400 │   $3.75 │",
+    "└────────┴─────────┴─────────┴─────────┴─────────┴─────────┴─────────┴─────────┘",
 ]) + "\n"
 
 LONG_PLAIN_DAILY_TABLE = "\n".join([
@@ -88,16 +88,37 @@ LONG_DAILY_TABLE_100 = "\n".join([
 ]) + "\n"
 
 LONG_DAILY_TABLE_80 = "\n".join([
-    "┌──────────┬────────────┬──────────┬──────────┬──────────┬──────────┬──────────┬──────────┐",
-    "│ Date     │ Models     │    Input │   Output │    Cache │    Cache │    Total │     Cost │",
-    "│          │            │          │          │   Create │     Read │   Tokens │    (USD) │",
-    "├──────────┼────────────┼──────────┼──────────┼──────────┼──────────┼──────────┼──────────┤",
-    "│ 2026     │ - opus-4   │    2,200 │    1,300 │      950 │   14,200 │   18,650 │    $4.50 │",
-    "│ 01-02    │ - opus-5-… │          │          │          │          │          │          │",
-    "│          │ - sonnet-4 │          │          │          │          │          │          │",
-    "├──────────┼────────────┼──────────┼──────────┼──────────┼──────────┼──────────┼──────────┤",
-    "│ Total    │            │    2,200 │    1,300 │      950 │   14,200 │   18,650 │    $4.50 │",
-    "└──────────┴────────────┴──────────┴──────────┴──────────┴──────────┴──────────┴──────────┘",
+    "┌────────┬─────────┬─────────┬─────────┬─────────┬─────────┬─────────┬─────────┐",
+    "│ Date   │ Models  │   Input │  Output │   Cache │   Cache │   Total │    Cost │",
+    "│        │         │         │         │  Create │    Read │  Tokens │   (USD) │",
+    "├────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤",
+    "│ 2026   │ - opus… │   2,200 │   1,300 │     950 │  14,200 │  18,650 │   $4.50 │",
+    "│ 01-02  │ - opus… │         │         │         │         │         │         │",
+    "│        │ - sonn… │         │         │         │         │         │         │",
+    "├────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤",
+    "│ Total  │         │   2,200 │   1,300 │     950 │  14,200 │  18,650 │   $4.50 │",
+    "└────────┴─────────┴─────────┴─────────┴─────────┴─────────┴─────────┴─────────┘",
+]) + "\n"
+
+LONG_DAILY_TABLE_40 = "\n".join([
+    "Date          2026-01-02",
+    "Models        - opus-4",
+    "              - opus-5-extremely-long-m…",
+    "              - sonnet-4",
+    "Input                              2,200",
+    "Output                             1,300",
+    "Cache Create                         950",
+    "Cache Read                        14,200",
+    "Total Tokens                      18,650",
+    "Cost (USD)                         $4.50",
+    "────────────────────────────────────────",
+    "Total",
+    "Input                              2,200",
+    "Output                             1,300",
+    "Cache Create                         950",
+    "Cache Read                        14,200",
+    "Total Tokens                      18,650",
+    "Cost (USD)                         $4.50",
 ]) + "\n"
 
 LONG_SESSION_TABLE_120 = "\n".join([
@@ -583,10 +604,12 @@ class WidthContractTests(ReportingTestCase):
         self.assertEqual(narrow.returncode, 0, stderr_text(narrow))
         self.assertEqual(stderr_text(narrow), "")
         self.assertEqual(stdout_text(narrow), LONG_DAILY_TABLE_80)
-        clamped = run_command(fixture, DAILY, env={"COLUMNS": "40"})
-        self.assertEqual(clamped.returncode, 0, stderr_text(clamped))
-        self.assertEqual(stderr_text(clamped), "")
-        self.assertEqual(stdout_text(clamped), LONG_DAILY_TABLE_80)
+        self.assertTrue(all(len(line) <= 80 for line in stdout_text(narrow).splitlines()))
+        stacked = run_command(fixture, DAILY, env={"COLUMNS": "40"})
+        self.assertEqual(stacked.returncode, 0, stderr_text(stacked))
+        self.assertEqual(stderr_text(stacked), "")
+        self.assertEqual(stdout_text(stacked), LONG_DAILY_TABLE_40)
+        self.assertTrue(all(len(line) <= 40 for line in stdout_text(stacked).splitlines()))
 
 
 class SectionsContractTests(ReportingTestCase):

@@ -77,6 +77,35 @@ priv fn ensure_ansi_reset(value: str) -> str {
     "${value}\x1b[0m"
 }
 
+priv fn wrap_number(value: str, width: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for number in std.text.lines(value) {
+        let line = ""
+        let used: u64 = 0
+        let i: u64 = 0
+        while i < number.len() {
+            if number.byte(i) == ANSI_ESCAPE {
+                let end = skip_ansi_escape(number, i)
+                line.push(number[i..end].clone())
+                i = end
+                continue
+            }
+            let decoded = std.text.decode_char(number, i)
+            let columns = std.text.char_width(decoded.c)
+            if used > 0 && used + columns > width {
+                lines.push(ensure_ansi_reset(line))
+                line = ansi_continuation(line)
+                used = 0
+            }
+            line.push_scalar(decoded.c)
+            used += columns
+            i += decoded.len
+        }
+        lines.push(ensure_ansi_reset(line))
+    }
+    lines
+}
+
 priv fn truncate_to_width(value: str, width: u64) -> str {
     if visible_width(value) <= width { return value.clone() }
     if width == 0 { return "" }

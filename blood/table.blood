@@ -283,17 +283,22 @@ priv fn sanitize_terminal_text(value: str) -> str {
     out
 }
 
-priv fn compact_date_cell(value: str) -> Option<str> {
-    if value.len() != 10 { return .None }
-    if value.byte(4) != 45 || value.byte(7) != 45 { return .None }
+priv fn table_iso_date(value: str) -> bool {
+    if value.len() != 10 { return false }
+    if value.byte(4) != 45 || value.byte(7) != 45 { return false }
     let i: u64 = 0
     while i < 10 {
         if i != 4 && i != 7 {
             let b = value.byte(i)
-            if b < 48 || b > 57 { return .None }
+            if b < 48 || b > 57 { return false }
         }
         i += 1
     }
+    true
+}
+
+priv fn compact_date_cell(value: str) -> Option<str> {
+    if !table_iso_date(value) { return .None }
     let out = value[0..4].clone()
     out.push("\n")
     out.push(value[5..10].clone())
@@ -301,23 +306,11 @@ priv fn compact_date_cell(value: str) -> Option<str> {
 }
 
 priv fn SimpleTable.push(mut t: SimpleTable, cells: Vec<str>) {
-    let row_cells = cells.clone()
-    if t.date_compaction_width is .Some(limit) {
-        if t.terminal_width <= limit && row_cells.len() > 0 {
-            if compact_date_cell(row_cells[0]) is .Some(compact) { row_cells[0] = compact }
-        }
-    }
-    t.rows.push(TableRow { cells: row_cells })
+    t.rows.push(TableRow { cells: cells.clone() })
 }
 
 priv fn SimpleTable.push_aligned(mut t: SimpleTable, cells: Vec<str>, first_align: Align) {
-    let row_cells = cells.clone()
-    if t.date_compaction_width is .Some(limit) {
-        if t.terminal_width <= limit && row_cells.len() > 0 {
-            if compact_date_cell(row_cells[0]) is .Some(compact) { row_cells[0] = compact }
-        }
-    }
-    t.rows.push(TableRow { cells: row_cells, first_align: .Some(first_align) })
+    t.rows.push(TableRow { cells: cells.clone(), first_align: .Some(first_align) })
 }
 
 priv fn SimpleTable.separator(mut t: SimpleTable) {
@@ -365,37 +358,32 @@ priv fn fit_widths_to_terminal(widths_in: Vec<u64>, columns: [ColumnKind], termi
     let widths = widths_in.clone()
     if cli_table_required_width(widths) <= terminal_width { return widths }
     let count = widths.len()
-    let fallback_minimums: Vec<u64> = []
+    let content_minimums: Vec<u64> = []
     for index in 0..count {
         let kind: Option<ColumnKind> = if index < columns.len() { .Some(columns[index]) } else { .None }
-        let minimum: u64 = if kind is .Some(.Numeric) { 10 }
-        else if kind is .Some(.Primary) { first_column_min }
+        let minimum: u64 = if kind is .Some(.Numeric) {
+            let value = if index < numeric_content_widths.len() { numeric_content_widths[index] } else { 0 }
+            std.num.max(value + 2, 10)
+        } else if kind is .Some(.Primary) { first_column_min }
         else if preferred_wrap_column(kind, has_model_column) { 12 }
         else {
             let text = if index < text_content_widths.len() { text_content_widths[index] } else { 0 }
-            let extra = std.u64.saturating_add(text, 2)
-            if extra < MIN_WRAP_COLUMN_WIDTH { MIN_WRAP_COLUMN_WIDTH }
-            else if extra > MAX_FALLBACK_TEXT_WIDTH { MAX_FALLBACK_TEXT_WIDTH }
-            else { extra }
+            std.num.max(MIN_WRAP_COLUMN_WIDTH, std.num.min(text + 2, MAX_FALLBACK_TEXT_WIDTH))
         }
-        fallback_minimums.push(minimum)
+        content_minimums.push(minimum)
     }
-    let content_minimums: Vec<u64> = []
-    for index in 0..count {
-        let minimum = fallback_minimums[index]
-        let kind: Option<ColumnKind> = if index < columns.len() { .Some(columns[index]) } else { .None }
-        if kind is .Some(.Numeric) {
-            let width = if index < numeric_content_widths.len() { numeric_content_widths[index] } else { 0 }
-            content_minimums.push(std.num.max(minimum, std.u64.saturating_add(width, 2)))
-        } else { content_minimums.push(minimum) }
-    }
+    let first_text = if text_content_widths.len() > 0 { text_content_widths[0] } else { 0 }
+    let primary_min = std.num.min(first_column_min, std.num.max(first_text + 2, 7))
     while cli_table_required_width(content_minimums) > terminal_width {
         let best: Option<u64> = .None
         let best_preferred = false
         let best_width: u64 = 0
         for index in 0..count {
             let kind: Option<ColumnKind> = if index < columns.len() { .Some(columns[index]) } else { .None }
-            if kind is .Some(.Numeric) || content_minimums[index] <= MIN_WRAP_COLUMN_WIDTH { continue }
+            let floor = if index == 0 && (kind is .Some(.Primary)) {
+                std.num.max(primary_min, MIN_WRAP_COLUMN_WIDTH)
+            } else { MIN_WRAP_COLUMN_WIDTH }
+            if kind is .Some(.Numeric) || content_minimums[index] <= floor { continue }
             let preferred = preferred_wrap_column(kind, has_model_column)
             let width = content_minimums[index]
             let better = if best.is_none() { true }
@@ -412,110 +400,66 @@ priv fn fit_widths_to_terminal(widths_in: Vec<u64>, columns: [ColumnKind], termi
             content_minimums[index] -= 1
         } else { break }
     }
-    let expansion_limits = widths.clone()
-    if compact_dates && expansion_limits.len() > 0 { expansion_limits[0] = first_column_min }
-    if cli_table_required_width(content_minimums) <= terminal_width {
-        let fitted = content_minimums.clone()
-        let spare = std.u64.saturating_sub(terminal_width, cli_table_required_width(fitted))
-        distribute_spare_width(mut fitted, expansion_limits, spare)
-        return fitted
-    }
-    let minimums = fallback_minimums.clone()
-    let available_width = std.u64.saturating_sub(terminal_width, count + 1)
-    let total_content_width: u64 = 0
-    for width in widths { total_content_width += width }
-    if total_content_width > 0 {
-        let scale = available_width.to_f64() / total_content_width.to_f64()
+    if cli_table_required_width(content_minimums) > terminal_width {
         for index in 0..count {
-            let scaled = (widths[index].to_f64() * scale).floor().to_u64()
-            widths[index] = std.num.max(scaled, minimums[index])
-        }
-    }
-    while cli_table_required_width(widths) > terminal_width {
-        let best: Option<u64> = .None
-        let best_non_numeric = false
-        let best_width: u64 = 0
-        for index in 0..count {
-            if widths[index] <= minimums[index] { continue }
-            let kind: Option<ColumnKind> = if index < columns.len() { .Some(columns[index]) } else { .None }
-            let non_numeric = !(kind is .Some(.Numeric))
-            let width = widths[index]
-            let better = if best.is_none() { true }
-            else if non_numeric && !best_non_numeric { true }
-            else if non_numeric == best_non_numeric && width >= best_width { true }
-            else { false }
-            if better {
-                best = .Some(index)
-                best_non_numeric = non_numeric
-                best_width = width
+            if index >= columns.len() { continue }
+            if columns[index] == .Numeric {
+                let value = if index < numeric_content_widths.len() { numeric_content_widths[index] } else { 0 }
+                content_minimums[index] = std.num.max(MIN_WRAP_COLUMN_WIDTH, value + 2)
+            } else if index == 0 && compact_dates && columns[0] == .Primary {
+                content_minimums[0] = primary_min
             }
         }
-        if best is .Some(index) {
-            widths[index] -= 1
-        } else { break }
     }
-    let spare = std.u64.saturating_sub(terminal_width, cli_table_required_width(widths))
-    distribute_spare_width(mut widths, expansion_limits, spare)
-    widths
+    if compact_dates && count > 0 { widths[0] = first_column_min }
+    let spare = std.u64.saturating_sub(terminal_width, cli_table_required_width(content_minimums))
+    distribute_spare_width(mut content_minimums, widths, spare)
+    content_minimums
+}
+
+priv fn SimpleTable.force_compact_date(t: SimpleTable) -> bool {
+    if t.date_compaction_width is .Some(limit) { return t.terminal_width <= limit }
+    false
 }
 
 priv fn SimpleTable.column_widths(t: SimpleTable) -> Vec<u64> {
-    let count = t.headers.len()
-    let model_column: Option<u64> = .None
-    for index in 0..t.columns.len() {
-        if t.columns[index] == .Models { model_column = .Some(index); break }
-    }
     let numeric_content_widths: Vec<u64> = []
     let text_content_widths: Vec<u64> = []
-    for index in 0..count {
-        let role: ColumnKind = if index < t.columns.len() { t.columns[index] } else { .Text }
-        let numeric = role == .Numeric
-        let widest: u64 = 0
-        for row in t.rows {
-            if row.separator { continue }
-            if index < row.cells.len() {
-                widest = std.num.max(widest, visible_width_max_line(row.cells[index]))
-            }
-        }
-        if numeric {
-            numeric_content_widths.push(widest)
-            text_content_widths.push(0)
-        } else {
-            numeric_content_widths.push(0)
-            text_content_widths.push(widest)
-        }
-    }
-    let content_widths: Vec<u64> = []
-    for index in 0..count {
-        let width = visible_width_max_line(t.headers[index])
-        if model_column == .Some(index) { width = std.num.min(width, MAX_MODELS_CONTENT_WIDTH) }
-        content_widths.push(width)
-    }
-    for row in t.rows {
-        if row.separator { continue }
-        for index in 0..row.cells.len() {
-            let cell_width = visible_width_max_line(row.cells[index])
-            if model_column == .Some(index) { cell_width = std.num.min(cell_width, MAX_MODELS_CONTENT_WIDTH) }
-            if index < content_widths.len() {
-                if content_widths[index] < cell_width { content_widths[index] = cell_width }
-            }
-        }
-    }
     let widths: Vec<u64> = []
-    for index in 0..count {
-        let width = content_widths[index]
-        let role: Option<ColumnKind> = if index < t.columns.len() { .Some(t.columns[index]) } else { .None }
-        let actual: u64 = if model_column == .Some(index) {
-            let value = width + 2
-            if value < 15 { 15 } else if value > MAX_MODELS_CONTENT_WIDTH + 2 { MAX_MODELS_CONTENT_WIDTH + 2 } else { value }
-        } else if role is .Some(.Numeric) { std.num.max(width + 3, 11) }
-        else if role is .Some(.Detail) { std.num.max(width + 2, 15) }
-        else { std.num.max(width + 2, 10) }
+    let force_dates = t.force_compact_date()
+    let has_models = t.columns.contains(.Models)
+    for index in 0..t.headers.len() {
+        let role: ColumnKind = if index < t.columns.len() { t.columns[index] } else { .Text }
+        let width = visible_width_max_line(t.headers[index])
+        let minimum: u64 = 0
+        if role == .Numeric || role == .Primary {
+            for word in std.text.split_whitespace(t.headers[index]) {
+                minimum = std.num.max(minimum, visible_width(word))
+            }
+        }
+        for row in t.rows {
+            if row.separator || index >= row.cells.len() { continue }
+            let value = row.cells[index]
+            let date = index == 0 && (t.compact_dates || force_dates) && table_iso_date(value)
+            let cell_width = visible_width_max_line(value)
+            let measured: u64 = if date && force_dates { 5 } else { cell_width }
+            let floor: u64 = if date && t.compact_dates { 5 } else { cell_width }
+            width = std.num.max(width, measured)
+            minimum = std.num.max(minimum, floor)
+        }
+        numeric_content_widths.push(if role == .Numeric { minimum } else { 0 })
+        text_content_widths.push(if role != .Numeric { minimum } else { 0 })
+        let actual = match role {
+            .Models => std.num.max(std.num.min(width, MAX_MODELS_CONTENT_WIDTH) + 2, 15)
+            .Numeric => std.num.max(width + 3, 11)
+            .Detail => std.num.max(width + 2, 15)
+            _ => std.num.max(width + 2, 10)
+        }
         widths.push(actual)
     }
     let total_required = cli_table_required_width(widths)
     let first_column_min: u64 = if t.compact_dates && total_required <= t.terminal_width { 12 } else { 10 }
-    fit_widths_to_terminal(widths, t.columns, t.terminal_width, first_column_min, model_column.is_some(), numeric_content_widths, text_content_widths, t.compact_dates)
+    fit_widths_to_terminal(widths, t.columns, t.terminal_width, first_column_min, has_models, numeric_content_widths, text_content_widths, t.compact_dates)
 }
 
 priv fn pad_cell(cell: str, width: u64, align: Align) -> str {
@@ -667,17 +611,65 @@ priv fn wrap_cell_line(line: str, width: u64) -> Vec<str> {
 priv fn SimpleTable.compact_date_row(t: SimpleTable, row: [str], widths: [u64]) -> Vec<str> {
     let cells: Vec<str> = []
     for cell in row { cells.push(cell.clone()) }
-    if !t.compact_dates { return cells }
     let first_width = if widths.len() > 0 { widths[0] } else { 0 }
-    if std.u64.saturating_sub(first_width, 2) >= 10 { return cells }
+    if !t.force_compact_date() && (!t.compact_dates || first_width >= 12) { return cells }
     if cells.len() > 0 {
         if compact_date_cell(cells[0]) is .Some(compact) { cells[0] = compact }
     }
     cells
 }
 
+priv fn compact_hint(columns: u64) -> str {
+    let hint = "Running in Compact Mode\nExpand terminal width to see cache metrics and total tokens"
+    std.text.join(wrap_cell_lines(hint, columns), "\n")
+}
+
+priv fn SimpleTable.render_stacked(t: SimpleTable) -> Vec<str> {
+    let columns = t.terminal_width
+    let labels: Vec<str> = []
+    let label_width: u64 = 0
+    for heading in t.headers {
+        let label = heading.replace("\n", " ")
+        label_width = std.num.max(label_width, visible_width(label))
+        labels.push(terminal_colour(t.colour, label, .Blue))
+    }
+    let value_width = std.u64.saturating_sub(columns, label_width + 2)
+    let lines: Vec<str> = []
+    for pos in 0..t.rows.len() {
+        let row = t.rows[pos]
+        if row.separator { continue }
+        if !lines.is_empty() { lines.push("─".repeat(columns)) }
+        for i in 0..std.num.min(row.cells.len(), labels.len()) {
+            let cell = row.cells[i]
+            let width = visible_width_max_line(cell)
+            if width == 0 { continue }
+            let align: Align = if i < t.columns.len() { column_alignment(t.columns[i]) } else { .Left }
+            let heading = i == 0 && pos > 0 && t.rows[pos - 1].separator
+            let stacked = heading || value_width < 10 || (align == .Right && width > value_width)
+            if stacked && !heading {
+                for line in wrap_cell_lines(labels[i], columns) { lines.push(ensure_ansi_reset(line)) }
+            }
+            let available = if stacked { columns } else { value_width }
+            let values = if align == .Right && width > available { wrap_number(cell, available) }
+                else { wrap_cell_lines(cell, available) }
+            for j in 0..values.len() {
+                let line = ""
+                if !stacked {
+                    let label = if j == 0 { labels[i].clone() } else { "" }
+                    line.push(pad_cell(label, label_width, .Left))
+                    line.push("  ")
+                }
+                line.push(pad_cell(values[j], available, align))
+                lines.push(line.trim_end().clone())
+            }
+        }
+    }
+    lines
+}
+
 priv fn SimpleTable.render_lines(t: SimpleTable) -> Vec<str> {
     let widths = t.column_widths()
+    if cli_table_required_width(widths) > t.terminal_width { return t.render_stacked() }
     let lines: Vec<str> = []
     lines.push(border("┌", "┬", "┐", widths))
     for header_row in expand_multiline_row(t.headers, t.headers.len(), widths) {
@@ -786,16 +778,51 @@ priv fn sample_table(width: u64, compact: bool) -> SimpleTable {
 test "narrow table compacts dates, wraps and truncates exactly" {
     let rendered = sample_table(56, true).render_lines()
     let expected = [
-        "┌──────────┬────────────┬──────────┬──────────┬──────────┐",
-        "│ Date     │ Models     │    Input │   Output │     Cost │",
-        "│          │            │          │          │    (USD) │",
-        "├──────────┼────────────┼──────────┼──────────┼──────────┤",
-        "│ 2026     │ - claude-… │ 123,456… │ 9,876,5… │ $12345.… │",
-        "│ 05-18    │ - unusual… │          │          │          │",
-        "└──────────┴────────────┴──────────┴──────────┴──────────┘"
+        "┌───────┬────────┬─────────────┬───────────┬───────────┐",
+        "│ Date  │ Models │       Input │    Output │      Cost │",
+        "│       │        │             │           │     (USD) │",
+        "├───────┼────────┼─────────────┼───────────┼───────────┤",
+        "│ 2026  │ - cla… │ 123,456,789 │ 9,876,543 │ $12345.67 │",
+        "│ 05-18 │ - unu… │             │           │           │",
+        "└───────┴────────┴─────────────┴───────────┴───────────┘"
     ]
     assert rendered.len() == expected.len()
     for i in 0..expected.len() { assert rendered[i] == expected[i] }
+}
+
+test "narrow reports preserve numbers and headings across terminal widths" {
+    for columns in 24..121 {
+        let table = sample_table(columns, true)
+        table.set_compact_width(120)
+        let report = table.render_text()
+        for value in ["123,456,789", "9,876,543", "$12345.67", "Input", "Output"] {
+            assert report.contains(value)
+        }
+        for line in std.text.lines(report) { assert visible_width(line) <= columns }
+        if columns <= 44 { assert report.contains("2026-05-18") }
+    }
+}
+
+test "narrow reports reserve enough space for months and session labels" {
+    for columns in 55..69 {
+        for pair in [("Month", "2026-05"), ("Session", "sess-42")] {
+            let table = sample_table(columns, true)
+            table.headers[0] = pair.0.clone()
+            table.rows[0].cells[0] = pair.1.clone()
+            let report = table.render_text()
+            assert report.contains(pair.0)
+            assert report.contains(pair.1)
+        }
+    }
+}
+
+test "narrow reports split oversized coloured numbers without losing digits" {
+    let table = table_new(["Input"], [.Numeric], true)
+    table.set_table_width(4)
+    table.push(["\x1b[33m123,456,789\x1b[0m"])
+    let report = table.render_text()
+    assert report.contains("\x1b[33m123,\x1b[0m\n\x1b[33m456,\x1b[0m\n \x1b[33m789\x1b[0m")
+    for line in std.text.lines(report) { assert visible_width(line) <= 4 }
 }
 
 test "full table with multiline cells and separators matches snapshot" {

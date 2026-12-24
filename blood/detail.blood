@@ -293,8 +293,7 @@ priv fn detail_claude_session(sessions: [Session], cmd: Invocation, zone: Zone, 
     out.push(table_render_text(table))
     detail_print_warnings(group, cmd.opt.offline, true)
     if compact {
-        std.sys.Stdio.eprintln("\nRunning in Compact Mode")
-        std.sys.Stdio.eprintln("Expand terminal width to see cache metrics and total tokens")
+        std.sys.Stdio.eprintln("\n${compact_hint(columns)}")
     }
     out
 }

@@ -231,8 +231,7 @@ priv fn render_usage(move sessions: Vec<Session>, inputs: [Input], cmd: Invocati
             if focused_table_style(opt.agent) != .Credits { warn_prices(groups, opt.offline) }
             let style = focused_table_style(opt.agent)
             if section.opt.compact && style != .Credits && style != .Codex {
-                std.sys.Stdio.eprintln("\nRunning in Compact Mode")
-                std.sys.Stdio.eprintln("Expand terminal width to see cache metrics and total tokens")
+                std.sys.Stdio.eprintln("\n${compact_hint(columns)}")
             }
         }
         if show && note { std.sys.Stdio.eprintln("INFO  $PROJECT_NOTE") }
