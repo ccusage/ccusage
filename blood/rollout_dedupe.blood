@@ -232,7 +232,6 @@ priv fn codex_entry(when_ms: i64, move timestamp_text: str, move model: str, raw
         model: model
         tokens
         fallback: fallback
-        provider: "openai"
         pricing_tiers: if tier is .Some(t) { codex_tier_bit(t) } else { configured }
         service_tier: match codex_merge_tier(tier, copy_tier) {
             .Some(.Standard) => "standard"

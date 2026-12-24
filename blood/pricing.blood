@@ -37,47 +37,43 @@ priv struct PriceIndex {
 }
 
 priv fn index_listing(mut index: PriceIndex, model: str, provider: str, flags: u64) {
-    let shard = price_shard(std.text.ascii_lower_str(price_leaf(price_spelling(model))))
+    let shard = price_shard(std.text.ascii_lower_str(price_leaf(pk_normalized_pricing_key(model))))
     index.keys.push(QuoteKey { model: model.clone(), provider: provider.clone(), flags, shard })
 }
 
-priv fn PriceIndex.find(index: PriceIndex, model: str, provider: str, only_paid: bool) -> Option<Rate> {
-    if index.rows.is_empty() { return .None }
-    let normal = price_spelling(model)
+priv fn PriceIndex.offer(index: PriceIndex, model: str, provider: str, only_paid: bool, source: PriceSource) -> PriceOffer {
+    if index.rows.is_empty() { return published_offer(model, provider, only_paid, source) }
+    let normal = pk_normalized_pricing_key(model)
     let shard = price_shard(std.text.ascii_lower_str(price_leaf(normal)))
-    let best: i64 = -1
-    let hit: Option<Rate> = .None
+    let best = PriceOffer {}
     for key in index.keys {
         if key.shard != shard { continue }
         let .Some(rate) = index.rows.lookup_str(key.model) else { continue }
         let free = rate.input == 0.0 && rate.output == 0.0
         if free && only_paid { continue }
         let score = offer_score(model, normal, provider, key.model, key.provider, key.flags, free)
-        if score <= best { continue }
-        if free && key.flags & 3 == 1 {
-            let owner = if (try std.text.split_once(model, "/")) is .Ok(path) { path.before } else { "" }
-            if paid_host(owner) || paid_host(provider) { continue }
+        if score <= best.score { continue }
+        best = PriceOffer {
+            score, rate: .Some(routed_price(rate, model, provider, key.provider, score))
+            free_direct: free && key.flags & 3 == 1
         }
-        best = score
-        hit = .Some(routed_price(rate, model, provider, key.provider, score))
-        if best == 13 || (best == 11 && provider.is_empty()) { break }
+        if definitive_match(score, provider) { break }
     }
-    hit
+    best
 }
 
 priv fn PriceIndex.related(index: PriceIndex, model: str) -> Option<Rate> {
     if index.rows.is_empty() { return .None }
-    let normal = normal_model(model)
-    let longest: u64 = 0
-    let selected: Option<Rate> = .None
+    let normal = pk_normalized_pricing_key(model)
+    let rates = RelatedRates { segment: price_leaf(normal) }
     for key in index.keys {
-        if key.flags & 4 != 0 || key.model.len() <= longest { continue }
-        if key_matches(key.model, model, normal) {
-            longest = key.model.len()
-            selected = index.rows.lookup_str(key.model)
-        }
+        if !key_matches(key.model, model, normal) { continue }
+        if key.flags & 4 != 0 && !names_key(key.model, model, normal) { continue }
+        let .Some(rate) = index.rows.lookup_str(key.model) else { continue }
+        if rate.input == 0.0 && rate.output == 0.0 { continue }
+        consider_related(mut rates, key.model, rate)
     }
-    selected
+    choose_related(rates)
 }
 
 priv struct PriceBook {
@@ -161,13 +157,23 @@ priv fn PriceBook.listing(book: PriceBook, model: str, provider: str, exact: boo
 }
 
 priv fn primary_quote(book: PriceBook, model: str, provider: str) -> Option<Rate> {
-    if book.live.rows.is_empty() { return select_published_price(model, provider, false, .LiteLLM) }
-    book.live.find(model, provider, false)
+    let hit = book.live.offer(model, provider, false, .LiteLLM)
+    if requires_paid_rate(hit, model, provider) { return .None }
+    hit.rate
+}
+
+priv fn PriceBook.online_offer(book: PriceBook, model: str, provider: str, only_paid: bool) -> PriceOffer {
+    let hit = book.live.offer(model, provider, only_paid, .LiteLLM)
+    if definitive_match(hit.score, provider) { return hit }
+    let other = book.models.offer(model, provider, only_paid, .ModelsDev)
+    if other.score > hit.score { other } else { hit }
 }
 
 priv fn PriceBook.online_identity(book: PriceBook, model: str, provider: str) -> Option<Rate> {
-    if primary_quote(book, model, provider) is .Some(rate) { return .Some(rate) }
-    book.models.find(model, provider, false)
+    let hit = book.online_offer(model, provider, false)
+    if !requires_paid_rate(hit, model, provider) { return hit.rate }
+    let .Some(fallback) = book.online_offer(model, provider, true).rate else { return .None }
+    .Some(Rate { estimated: true, ..fallback })
 }
 
 priv fn matching_override(changes: [PriceOverride], model: str, provider: str) -> Option<PriceOverride> {
@@ -304,4 +310,44 @@ test "the report can run with a different price service and no I/O" {
         assert groups[0].cost == 0.0
         assert groups[0].models[0].missing
     }
+}
+
+test "refreshed rates follow the same fuzzy billing rules as the embedded table" {
+    let index = read_prices(r#"{
+        "deepseek-v4-flash": {"litellm_provider": "deepseek", "input_cost_per_token": 3e-7, "output_cost_per_token": 1.2e-6},
+        "claude-opus-4-6": {"litellm_provider": "anthropic", "input_cost_per_token": 5e-6, "output_cost_per_token": 2.5e-5}
+    }"#, false)
+    let .Some(direct) = index.offer("deepseek-v4-flash", "", false, .LiteLLM).rate else { assert false; return }
+    let .Some(fuzzy) = index.related("deepseek-v4-flash-high") else { assert false; return }
+    let .Some(opus) = index.related("claude-opus-4-6-high") else { assert false; return }
+    assert direct.schedule != 0 && fuzzy.schedule == 0 && fuzzy.output == direct.output
+    assert scheduled_rates(opus, 1735689600000).tier.is_some()
+}
+
+test "a refreshed free listing on a paid host keeps the estimated flag on the paid fallback" {
+    let live = read_prices(r#"{
+        "zai/glm-4.7-flash": {"litellm_provider": "zai", "input_cost_per_token": 0, "output_cost_per_token": 0}
+    }"#, false)
+    let models = PriceIndex {}
+    let key = "glm-4.7-flash"
+    index_listing(mut models, key, "cortecs", 6)
+    models.rows.insert(key, Rate { input: 8e-8, output: 4.78e-7, read: 0.0, write: 0.0, hour: 0.0 })
+    let book = PriceBook { live, models }
+    let .Some(direct) = book.listing("zai/glm-4.7-flash", "", false) else { assert false; return }
+    let .Some(hosted) = book.listing("kyma/glm-4.7-flash", "", false) else { assert false; return }
+    assert direct.output == 0.0 && !direct.estimated
+    assert hosted.output == 4.78e-7 && hosted.estimated
+}
+
+test "a matching model segment rules out longer hosted segments in either catalogue" {
+    let live = read_prices(r#"{
+        "global.zai.glm-5.3": {"litellm_provider": "bedrock_converse", "input_cost_per_token": 2e-6, "output_cost_per_token": 6e-6},
+        "zai/glm-5.3": {"litellm_provider": "zai", "input_cost_per_token": 1e-6, "output_cost_per_token": 4e-6}
+    }"#, false)
+    let name = "glm-5.3"
+    let .Some(online) = live.related(name) else { assert false; return }
+    assert online.input == 1e-6
+    let .Some(offline) = related_price(primary_keys(), name, pk_normalized_pricing_key(name), .LiteLLM) else { assert false; return }
+    let .Some(direct) = offline_rate("zai/glm-5.3") else { assert false; return }
+    assert offline.input == direct.input && offline.output == direct.output
 }

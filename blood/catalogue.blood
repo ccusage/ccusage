@@ -67,39 +67,59 @@ priv fn decode_rate(fields: [view str]) -> Rate {
     decoded
 }
 
-priv fn price_spelling(model: str) -> str {
-    std.text.replace_ascii_byte(std.text.replace_ascii_byte(model, 46, 45), 64, 45)
+@derive(Copy, Eq, Ord)
+priv enum PriceRank {
+    Miss, FallbackSuffix, LiteralFallbackSuffix, FreeSuffix, Fallback, LiteralFallback,
+    Suffix, LiteralSuffix, Normalised, Direct, OwnerId, Literal, ProviderFallback, Provider
 }
 
-priv fn offer_score(model: str, normal: str, provider: str, key: str, vendor: str, flags: u64, free: bool) -> i64 {
+@derive(Copy, Eq, Ord)
+priv struct PriceMatch {
+    case_sensitive: bool = false
+    rank: PriceRank = .Miss
+}
+
+priv fn definitive_match(hit: PriceMatch, provider: str) -> bool {
+    hit.case_sensitive && (hit.rank == .Provider || (hit.rank == .Literal && provider.is_empty()))
+}
+
+priv fn price_rank(model: str, normal: str, key: str, short: str, flags: u64, vendor_match: bool, free: bool) -> PriceRank {
     let direct = flags & 1 != 0
     let secondary = flags & 2 != 0
     let exact_only = flags & 4 != 0
     let same = key == model
-    let vendor_match = !provider.is_empty() && provider == vendor
-    let normal_key = price_spelling(key)
+    let normal_key = pk_normalized_pricing_key(key)
     let exact = same || (!exact_only && normal == normal_key)
-    if vendor_match && exact { return if secondary { 12 } else { 13 } }
-    if same && !secondary { return 11 }
-    let short = if direct && !secondary { key.strip_prefix("$vendor/") ?? key.clone() } else { key.clone() }
-    let id = price_spelling(short)
-    if !secondary && direct && vendor_match && id == normal { return 13 }
-    if !secondary && (exact || id == normal) {
-        if short == model { return 10 }
-        return if direct { 9 } else { 8 }
-    }
-    if model.contains("/") && normal.ends_with("/$id") && !secondary && direct {
-        if free { return 4 }
-        return if model.ends_with("/$short") { 7 } else { 6 }
-    }
+    if vendor_match && exact { return if secondary { .ProviderFallback } else { .Provider } }
     if secondary {
-        if same { return 5 }
-        if exact { return 4 }
-        if model.ends_with("/$key") { return 3 }
-        if !exact_only && normal.ends_with("/$normal_key") { return 2 }
+        if same { return .LiteralFallback }
+        if exact { return .Fallback }
+        if model.ends_with("/$key") { return .LiteralFallbackSuffix }
+        if !exact_only && normal.ends_with("/$normal_key") { return .FallbackSuffix }
+        return .Miss
     }
-    if !exact_only && std.text.ascii_lower_str(normal) == std.text.ascii_lower_str(normal_key) { return 0 }
-    -1
+    if same { return .Literal }
+    let id = if short == key { normal_key } else { pk_normalized_pricing_key(short) }
+    if direct && vendor_match && id == normal { return .Provider }
+    if exact || id == normal {
+        if short == model { return .OwnerId }
+        return if direct { .Direct } else { .Normalised }
+    }
+    if direct && normal.ends_with("/$id") {
+        if free { return .FreeSuffix }
+        return if model.ends_with("/$short") { .LiteralSuffix } else { .Suffix }
+    }
+    .Miss
+}
+
+priv fn offer_score(model: str, normal: str, provider: str, key: str, vendor: str, flags: u64, free: bool) -> PriceMatch {
+    let vendor_match = !provider.is_empty() && provider == vendor
+    let short = if flags & 3 == 1 { key.strip_prefix("$vendor/") ?? key.clone() } else { key.clone() }
+    let rank = price_rank(model, normal, key, short, flags, vendor_match, free)
+    if rank != .Miss { return PriceMatch { case_sensitive: true, rank } }
+    let folded = price_rank(std.text.ascii_lower_str(model), std.text.ascii_lower_str(normal),
+        std.text.ascii_lower_str(key), std.text.ascii_lower_str(short), flags, vendor_match, free)
+    PriceMatch { rank: folded }
 }
 
 priv fn paid_host(segment: str) -> bool {
@@ -130,7 +150,19 @@ priv fn PriceSource.accepts(source: PriceSource, flags: u64) -> bool {
     }
 }
 
-priv fn price_offer(row: str, model: str, normal: str, provider: str, minimum: i64, only_paid: bool, source: PriceSource) -> Option<(i64, Rate, bool)> {
+priv struct PriceOffer {
+    score: PriceMatch = PriceMatch {}
+    rate: Option<Rate> = .None
+    free_direct: bool = false
+}
+
+priv fn requires_paid_rate(offer: PriceOffer, model: str, provider: str) -> bool {
+    if !offer.free_direct { return false }
+    let owner = if (try std.text.split_once(model, "/")) is .Ok(path) { path.before } else { "" }
+    paid_host(provider) || paid_host(owner)
+}
+
+priv fn price_offer(row: str, model: str, normal: str, provider: str, minimum: PriceMatch, only_paid: bool, source: PriceSource) -> Option<PriceOffer> {
     let cells = std.text.split_views(row, "\t")
     if cells.len() != 19 { return .None }
     let flags = price_count(cells[2])
@@ -140,10 +172,10 @@ priv fn price_offer(row: str, model: str, normal: str, provider: str, minimum: i
     if score <= minimum { return .None }
     if only_paid && free { return .None }
     let rate = routed_price(decode_rate(cells), model, provider, cells[1], score)
-    .Some((score, rate, free && flags & 3 == 1))
+    .Some(PriceOffer { score, rate: .Some(rate), free_direct: free && flags & 3 == 1 })
 }
 
-priv fn routed_price(quote: Rate, model: str, provider: str, owner_id: str, score: i64) -> Rate {
+priv fn routed_price(quote: Rate, model: str, provider: str, owner_id: str, score: PriceMatch) -> Rate {
     let rate = quote
     let alias = pk_vendor_spelling(model) ?? ""
     let vendor_name = "$owner_id/"
@@ -151,8 +183,8 @@ priv fn routed_price(quote: Rate, model: str, provider: str, owner_id: str, scor
     let hosted = pk_host_billing_vendor(provider_prefix(owner).replace("_", "-"))
     let same_vendor = model.starts_with(vendor_name) || alias.starts_with(vendor_name) ||
         (!provider.is_empty() && hosted == .Some(sch_schedule_vendor(rate.schedule)))
-    if (score == 6 || score == 7) && !same_vendor && rate.schedule != 4 && rate.schedule != 5 {
-        rate.schedule = 0
+    if (score.rank == .Suffix || score.rank == .LiteralSuffix) && !same_vendor {
+        rate.schedule = row_schedule(rate.schedule)
     }
     if !provider.is_empty() && provider != "unknown" {
         let route = provider_prefix(provider).replace("_", "-")
@@ -167,59 +199,95 @@ priv fn price_page_for(normal: str) -> str {
 }
 
 priv fn embedded_model_rate(key: str) -> Option<Rate> {
-    let normal = price_spelling(key)
+    let normal = pk_normalized_pricing_key(key)
     let page = price_page_for(normal)
     for row in std.text.lines_views(page) {
         if !row.starts_with(key) || row.len() <= key.len() || row.byte(key.len()) != 9 { continue }
-        if price_offer(row, key, normal, "", -1, false, .ModelsDev) is .Some(offer) { return .Some(offer.1) }
+        if price_offer(row, key, normal, "", PriceMatch {}, false, .ModelsDev) is .Some(offer) { return offer.rate }
     }
     .None
 }
 
-priv fn select_published_price(model: str, provider: str, only_paid: bool, source: PriceSource) -> Option<Rate> {
-    let normal = price_spelling(model)
+priv fn published_offer(model: str, provider: str, only_paid: bool, source: PriceSource) -> PriceOffer {
+    let normal = pk_normalized_pricing_key(model)
     let page = price_page_for(normal)
-    let best: i64 = -1
-    let hit: Option<Rate> = .None
-    let free_direct = false
+    let best = PriceOffer {}
     for row in std.text.lines_views(page) {
-        if price_offer(row, model, normal, provider, best, only_paid, source) is .Some(better) {
-            let score = better.0
-            best = score
-            hit = .Some(better.1)
-            free_direct = better.2
-            if (score == 11 && provider.is_empty()) || score == 13 { break }
+        if price_offer(row, model, normal, provider, best.score, only_paid, source) is .Some(better) {
+            best = move better
+            if definitive_match(best.score, provider) { break }
         }
     }
-    if free_direct && !only_paid {
-        let owner = if (try std.text.split_once(model, "/")) is .Ok(path) { path.before } else { "" }
-        if paid_host(provider) || paid_host(owner) {
-            let .Some(fallback) = select_published_price(model, provider, true, source) else { return .None }
-            return .Some(Rate { estimated: true, ..fallback })
-        }
-    }
-    hit
+    best
+}
+
+priv fn select_published_price(model: str, provider: str, only_paid: bool, source: PriceSource) -> Option<Rate> {
+    let hit = published_offer(model, provider, only_paid, source)
+    if only_paid || !requires_paid_rate(hit, model, provider) { return hit.rate }
+    let .Some(fallback) = published_offer(model, provider, true, source).rate else { return .None }
+    .Some(Rate { estimated: true, ..fallback })
 }
 
 priv fn published_price(model: str, provider: str) -> Option<Rate> {
     select_published_price(model, provider, false, .Both)
 }
 
-priv fn leaf_offer(row: str, normal: str) -> Option<Rate> {
-    let cells = std.text.split_views(row, "\t")
-    if cells.len() != 19 || price_count(cells[2]) & 6 != 2 { return .None }
-    if normal_model(cells[0].to_owned()).ends_with("/$normal") { return .Some(decode_rate(cells)) }
-    .None
+priv fn related_offer(row: str, key: str, model: str, normal: str, source: PriceSource) -> Option<Rate> {
+    let fields = std.text.split_views(row, "\t")
+    let flags = price_count(fields[2])
+    if !source.accepts(flags) { return .None }
+    if flags & 4 != 0 && !names_key(key, model, normal) { return .None }
+    .Some(decode_rate(fields))
 }
 
-priv fn unqualified_price(model: str) -> Option<Rate> {
-    if model.contains("/") { return .None }
-    let normal = normal_model(model)
-    let page = price_page(price_shard(normal))
-    for row in std.text.lines_views(page) {
-        if leaf_offer(row, normal) is .Some(rate) { return .Some(rate) }
+priv struct RelatedRates {
+    segment: str
+    longest: str = ""
+    best: Option<Rate> = .None
+    bounded: str = ""
+    short: Option<Rate> = .None
+    exact_segment: bool = false
+}
+
+priv fn preferred_key(key: str, current: str) -> bool {
+    key.len() > current.len() || (key.len() == current.len() && std.text.cmp(key, current) == .Less)
+}
+
+priv fn consider_related(mut rates: RelatedRates, key: str, value: Rate) {
+    let rate = Rate { schedule: row_schedule(value.schedule), ..value }
+    if preferred_key(key, rates.longest) {
+        rates.longest = key.clone()
+        rates.best = .Some(rate)
     }
-    .None
+    let leaf = price_leaf(key)
+    if leaf.len() > rates.segment.len() { return }
+    if pk_normalized_pricing_key(leaf) == rates.segment { rates.exact_segment = true }
+    if preferred_key(key, rates.bounded) {
+        rates.bounded = key.clone()
+        rates.short = .Some(rate)
+    }
+}
+
+priv fn choose_related(rates: RelatedRates) -> Option<Rate> {
+    if rates.exact_segment { rates.short } else { rates.best }
+}
+
+priv fn related_price(keys: str, model: str, normal: str, source: PriceSource) -> Option<Rate> {
+    let rates = RelatedRates { segment: price_leaf(normal) }
+    for name in std.text.lines_views(keys) {
+        if !key_matches(name, model, normal) { continue }
+        let key = name.to_owned()
+        let page = price_page_for(pk_normalized_pricing_key(key))
+        for row in std.text.lines_views(page) {
+            if row.len() <= key.len() || row.byte(key.len()) != 9 || !row.starts_with(key) { continue }
+            let .Some(rate) = related_offer(row, key, model, normal, source) else { continue }
+            consider_related(mut rates, key, rate)
+            // NOTE(2026-12-24, #2786): build_prices.py ranks keys by byte length and lexical order. Later keys cannot displace a winner in both pools.
+            if rates.exact_segment || rates.longest == rates.bounded { return choose_related(rates) }
+            break
+        }
+    }
+    choose_related(rates)
 }
 
 priv fn hosted_listing(model: str, provider: str, source: PriceSource) -> Option<Rate> {
@@ -230,7 +298,7 @@ priv fn hosted_listing(model: str, provider: str, source: PriceSource) -> Option
     let .Some(id) = host else { return .None }
     if id != 0 { return .None }
     let leaf = price_leaf(model)
-    let normal = price_spelling(leaf)
+    let normal = pk_normalized_pricing_key(leaf)
     let page = price_page(price_shard(std.text.ascii_lower_str(normal)))
     let fallback: Option<Rate> = .None
     for row in std.text.lines_views(page) {
@@ -266,22 +334,11 @@ priv fn price_identity(model: str, provider: str, source: PriceSource) -> Option
             return .Some(rate)
         }
     }
-    let normal = normal_model(model)
-    let suffix: Option<u64> = try normal.rfind("-")
-    if suffix is .Some(at) {
-        let short = normal[0..at].clone()
-        if key_matches(short, model, normal) {
-            if select_published_price(short, provider, false, source) is .Some(rate) { return .Some(Rate { schedule: 0, ..rate }) }
-        }
+    let normal = pk_normalized_pricing_key(model)
+    if source != .ModelsDev {
+        if related_price(primary_keys(), model, normal, .LiteLLM) is .Some(rate) { return .Some(rate) }
     }
-    for key in std.text.lines_views(price_names()) {
-        if key_matches(key, model, normal) {
-            if select_published_price(key, provider, false, source) is .Some(rate) {
-                return .Some(rate)
-            }
-        }
-    }
-    if source == .LiteLLM { .None } else { unqualified_price(model) }
+    if source == .LiteLLM { .None } else { related_price(fallback_keys(), model, normal, .ModelsDev) }
 }
 
 priv fn unlabelled_model(model: str) -> str {
@@ -306,4 +363,64 @@ test "the embedded catalogue resolves direct prices, owner paths and non-ASCII k
     let .Some(fast) = offline_rate("gpt-5.3-codex-fast") else { assert false; return }
     assert fast.input == 2.0 * gpt.input && fast.output == 2.0 * gpt.output
     assert offline_rate("架空のモデル").is_none()
+}
+
+test "a fuzzy match must retain the catalogue key's provider qualifier" {
+    let .Some(bare) = embedded_model_rate("gemini-3.5-flash") else { assert false; return }
+    let .Some(hosted) = select_published_price("gemini/gemini-3.5-flash", "", false, .LiteLLM) else { assert false; return }
+    assert price_identity("gemini-3.5-flash-high", "", .LiteLLM).is_none()
+    let .Some(a) = offline_rate("gemini-3.5-flash-high") else { assert false; return }
+    let .Some(b) = offline_rate("vertex_ai/gemini-3.5-flash-extra-low") else { assert false; return }
+    let .Some(c) = offline_rate("gemini/gemini-3.5-flash-high") else { assert false; return }
+    let .Some(d) = offline_rate("gemini-3.5-flash") else { assert false; return }
+    assert a.output == bare.output && b.output == bare.output
+    assert c.output == hosted.output && d.output == hosted.output
+}
+
+test "a folded direct model wins before a longer hosted key" {
+    let .Some(direct) = offline_rate("zai/glm-5.3") else { assert false; return }
+    let .Some(folded) = offline_rate("GLM-5.3") else { assert false; return }
+    assert folded.input == direct.input && folded.output == direct.output
+    for id in ["kimi-k2-thinking", "kimi-k2.5"] {
+        let .Some(moonshot) = offline_rate("moonshot/$id") else { assert false; return }
+        let .Some(cased) = offline_rate(std.text.ascii_upper_str(id)) else { assert false; return }
+        assert cased.write == moonshot.write && cased.read == moonshot.read
+    }
+}
+
+test "case folding resolves an exact label before a fuzzy match with a different spelling" {
+    let .Some(listed) = embedded_model_rate("inkling-2-mini") else { assert false; return }
+    let .Some(upper) = offline_rate("Inkling-2-Mini") else { assert false; return }
+    assert upper.output == listed.output
+    assert offline_rate("Inkling-2-Mini-high").is_none()
+    let .Some(v3) = offline_rate("DEEPSEEK-V3.2") else { assert false; return }
+    let .Some(direct) = offline_rate("deepseek/deepseek-v3.2") else { assert false; return }
+    assert v3.output == direct.output
+}
+
+test "case-insensitive lookup keeps provider precedence and the billing route" {
+    let .Some(azure) = offline_rate("azure/apac/gpt-6.1-sol") else { assert false; return }
+    let .Some(upper) = offline_rate("AZURE/APAC/GPT-6.1-SOL") else { assert false; return }
+    assert upper.output == azure.output
+    let .Some(vendor) = offline_rate("deepseek-v4-flash") else { assert false; return }
+    let .Some(hosted) = offline_rate("DEEPINFRA/DEEPSEEK-V4-FLASH") else { assert false; return }
+    assert hosted.output == vendor.output && hosted.schedule == 0
+}
+
+test "fuzzy catalogue matches inherit only schedules tied to the price row" {
+    let .Some(opus) = offline_rate("claude-opus-4-6-high") else { assert false; return }
+    let .Some(flash) = offline_rate("deepseek-v4-flash-high") else { assert false; return }
+    assert scheduled_rates(opus, 1735689600000).tier.is_some()
+    for name in ["claude-sonnet-4-6-extra-low", "anthropic/claude-sonnet-4-6-extra-low", "claude-opus-4-6-extra-low"] {
+        let .Some(variant) = offline_rate(name) else { assert false; return }
+        assert scheduled_rates(variant, 1735689600000).tier.is_some()
+    }
+    assert flash.schedule == 0
+}
+
+test "a paid host falling back from a free direct model still reports an estimate" {
+    let .Some(direct) = offline_rate("zai/glm-4.7-flash") else { assert false; return }
+    let .Some(host) = offline_rate("kyma/glm-4.7-flash") else { assert false; return }
+    assert !direct.estimated && direct.output == 0.0
+    assert host.estimated && host.output > 0.0
 }

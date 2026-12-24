@@ -108,3 +108,14 @@ test "Codex separates reported tiers from the speed used to bill ambiguous copie
     bill_codex(mut bill, Usage { tokens: Tokens { input: 9, read: 2 }, ..entry }, r, .Standard)
     assert bill.usd(r) == 42.75
 }
+
+test "Codex keeps the historical rate for a model from another vendor" {
+    provide { Prices.Offline } {
+        let raw = CodexRawCounts { output: 1, total: 1 }
+        let entry = codex_entry(1767225600000, "2026-01-01T00:00:00Z", "deepseek-v4-flash", raw, false, .None, 0, .None)
+        let .Some(rate) = lookup_usage(.Codex, entry, entry.model) else { assert false; return }
+        let bill = CodexBill {}
+        bill_codex(mut bill, entry, rate, .Auto)
+        assert bill.usd(rate) == 2.8e-7
+    }
+}

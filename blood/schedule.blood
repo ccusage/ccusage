@@ -64,9 +64,8 @@ priv fn sch_empty_long() -> LongRate {
     }
 }
 
-priv fn sch_normalize_key(model: str) -> str {
-    let dashed = std.text.replace_ascii_byte(model, 46, 45)
-    std.text.replace_ascii_byte(dashed, 64, 45)
+priv fn row_schedule(id: u8) -> u8 {
+    if id == 4 || id == 5 { id } else { 0 }
 }
 
 priv fn sch_provider_vendor(provider: str) -> str {
@@ -91,7 +90,7 @@ priv fn sch_schedule_vendor(id: u8) -> str {
 }
 
 priv fn sch_model_schedule(model: str) -> u8 {
-    let normalized = sch_normalize_key(model)
+    let normalized = pk_normalized_pricing_key(model)
     match normalized {
         "deepseek-flash" => 1
         "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp" => 2
@@ -366,7 +365,7 @@ priv fn sch_curated_name(key: str) -> str {
     if (try std.text.rsplit_once(model, "-v")) is .Ok(parts) {
         if sch_all_digits(parts.after) && !parts.after.is_empty() { model = parts.before.clone() }
     }
-    model = sch_normalize_key(model)
+    model = pk_normalized_pricing_key(model)
     if model.starts_with("claude-") {
         if (try model.strip_suffix("thinking")) is .Ok(rest) {
             if (try rest.strip_suffix("-")) is .Ok(trimmed) { model = trimmed.clone() }

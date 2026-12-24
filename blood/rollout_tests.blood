@@ -238,7 +238,7 @@ test "codex records service tier pricing models and fallback attribution" {
         assert entries[2].service_tier == "flex" && entries[2].pricing_tiers == 4
         assert entries[3].service_tier == "ultrafast" && entries[3].pricing_tiers == 8
         assert entries[4].service_tier == "unknown" && entries[4].pricing_tiers == 2
-        assert entries[0].provider == "openai" && !entries[0].fallback
+        assert entries[0].provider.is_empty() && !entries[0].fallback
     }
     provide { Diagnostics.Silent, std.sys.MemFs, std.tasks.Tasks.Deterministic } {
         codex_test_write("/root/sessions/s.jsonl", r#"{"timestamp":"2026-07-22T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":1}}}}"#)?

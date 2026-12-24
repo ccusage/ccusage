@@ -158,6 +158,11 @@ def pack(key, row, speeds):
     return "\t".join((key, row["provider"], str(flags), *map(scalar, values)))
 
 
+def fuzzy_keys(rows):
+    paid = (key for key, row in rows.items() if row.get("input") or row.get("output"))
+    return sorted(paid, key=lambda key: (-len(key.encode()), key))
+
+
 def shard(text):
     n = 0
     for byte in text.encode():
@@ -208,7 +213,6 @@ def generate(source, frozen, version, telemetry):
     with_supplements(builtins, supplements, secondary)
     with_supplements(primary, supplements, secondary)
     shards = defaultdict(list)
-    names = set()
     paid = {row["provider"] for row in secondary.values()}
     for raw in lite.values():
         if (raw.get("input_cost_per_token") or 0) > 0 or (raw.get("output_cost_per_token") or 0) > 0:
@@ -220,9 +224,6 @@ def generate(source, frozen, version, telemetry):
                 raise ValueError(f"Invalid key {key!r}")
             leaf = identity(key.rsplit("/", 1)[-1])
             shards[shard(leaf)].append(pack(key, row, speeds))
-            if row["direct"] and not row.get("exact"):
-                names.add(key.removeprefix(row["provider"] + "/"))
-    keys = sorted(names, key=lambda key: (-len(key), key))
     endpoint = "https://telemetry.ccusage.com/v1/ping" if telemetry else ""
     lines = [
         "namespace ccusage", "",
@@ -235,7 +236,8 @@ def generate(source, frozen, version, telemetry):
         lines.append(f"        {index} => " + quoted("\n".join(rows)))
     lines.extend(["        _ => \"\"", "    }", "}", ""])
     builtin_rows = [pack(key, row, speeds) for key, row in sorted(builtins.items())]
-    for label, items in [("supplement_rows", builtin_rows), ("price_names", keys), ("paid_hosts", sorted(paid)),
+    for label, items in [("supplement_rows", builtin_rows), ("primary_keys", fuzzy_keys(primary)),
+                         ("fallback_keys", fuzzy_keys(secondary)), ("paid_hosts", sorted(paid)),
                          ("direct_hosts", policies["directProviders"]), ("model_owners", rules["owners"]),
                          ("zero_token_providers", policies["zeroTokenRateUnpricedProviders"]),
                          ("model_platforms", rules["platforms"]), ("authored_models", rules["authoredModelIds"]),
