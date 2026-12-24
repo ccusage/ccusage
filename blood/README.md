@@ -93,6 +93,9 @@ must reject unwired pricing, filesystem and diagnostics services and an unhandle
 The [cache model](accounting_tests.blood) explores 24 starting configurations through three
 iterations of six event choices. The [price models](price_model_tests.blood) exercise the
 boundary between split and whole-request long-context prices, historical cut-offs and overrides.
+For cache reads, writes and one-hour writes, they also check every combination of four published
+prices (missing, free, equal to the default or different) and three override choices (missing,
+free or paid) when the input price changes. This adds 64 starting states and 1,728 transitions.
 Each model requires an exhausted state space and a proved verdict. The price tests also inject
 faults and require counterexamples. These checks establish the stated invariants for the finite
 models. Parsing, source discovery, platform integration and the catalogue data still need tests.

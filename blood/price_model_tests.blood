@@ -442,3 +442,109 @@ test "schedule transition proof rejects ignored cutoff and dropped override" {
         .try_explore(.{ name: "price model dropped override" })
     verify.breaks("base override dropped on schedule path", dropped.verdict, .{}).assert_caught()
 }
+
+@derive(Copy, Hash, Eq)
+priv enum CacheQuote { Missing, Free, AtDefault, Other }
+
+priv fn cache_quote_value(price: CacheQuote, fallback: f64) -> Option<f64> {
+    match price {
+        .Missing => .None
+        .Free => .Some(0.0)
+        .AtDefault => .Some(fallback)
+        .Other => .Some(7.0)
+    }
+}
+
+@derive(Copy, Hash, Eq)
+priv struct CachePrices {
+    read: CacheQuote
+    write: CacheQuote
+    hour: CacheQuote
+}
+
+@derive(Copy, Hash, Eq)
+priv struct CachePriceState {
+    listed: CachePrices
+    patch: Option<CachePrices> = .None
+}
+
+@derive(Copy)
+priv struct CachePriceModel {
+    discard_quotes: bool
+}
+
+impl verify.Model<CachePriceState, CachePrices> for CachePriceModel {
+    fn init(_m: Self, mut out: Vec<CachePriceState>) {
+        let choices = [CacheQuote.Missing, CacheQuote.Free, CacheQuote.AtDefault, CacheQuote.Other]
+        for read in choices {
+            for write in choices {
+                for hour in choices {
+                    out.push(CachePriceState { listed: CachePrices { read, write, hour } })
+                }
+            }
+        }
+    }
+
+    fn actions(_m: Self, s: CachePriceState, mut out: Vec<CachePrices>) {
+        if s.patch.is_some() { return }
+        let choices = [CacheQuote.Missing, CacheQuote.Free, CacheQuote.Other]
+        for read in choices {
+            for write in choices {
+                for hour in choices { out.push(CachePrices { read, write, hour }) }
+            }
+        }
+    }
+
+    fn step(_m: Self, s: CachePriceState, patch: CachePrices) -> Option<CachePriceState> {
+        .Some(CachePriceState { patch: .Some(patch), ..s })
+    }
+
+    fn check(m: Self, s: CachePriceState, mut broken: Vec<verify.FailureId>) {
+        let model = "openai/cache-example"
+        let read = cache_quote_value(s.listed.read, 1.0)
+        let write = cache_quote_value(s.listed.write, 10.0)
+        let hour = cache_quote_value(s.listed.hour, 10.0)
+        let .Some(rate) = live_lite_apply(model, LiveLiteRow {
+            provider: "openai", input: .Some(10.0), output: .Some(30.0)
+            cache_read: read, cache_create: write, cache_hour: hour
+        }) else {
+            broken.push(verify.FailureId.invariant("cache prices", .Custom("offer missing")))
+            return
+        }
+        let expected_read = read ?? 1.0
+        let expected_write = write ?? 10.0
+        let expected_hour = hour ?? 10.0
+        if s.patch is .Some(patch) {
+            let new_read = cache_quote_value(patch.read, 2.0)
+            let new_write = cache_quote_value(patch.write, 20.0)
+            let new_hour = cache_quote_value(patch.hour, 20.0)
+            expected_read = new_read ?? (read ?? 2.0)
+            expected_write = new_write ?? (write ?? 20.0)
+            expected_hour = new_hour ?? (hour ?? 20.0)
+            if m.discard_quotes { rate.published_cache = 0 }
+            rate = amended_rate(model, "openai", .Some(rate), PriceOverride {
+                model: model.clone(), input_cost_per_token: .Some(20.0)
+                cache_read_input_token_cost: new_read, cache_creation_input_token_cost: new_write
+                cache_creation_input_token_cost_above_1hr: new_hour
+            })
+        }
+        if rate.read != expected_read || rate.write != expected_write || rate.hour != expected_hour {
+            broken.push(verify.FailureId.invariant("cache prices", .Custom("cache rate precedence diverged")))
+        }
+    }
+}
+
+test "cache price precedence preserves explicit rates through input overrides" {
+    let spec = verify.spec<CachePriceModel, CachePriceState, CachePrices>(CachePriceModel { discard_quotes: false })
+    let checked = spec.try_explore(.{ name: "cache price precedence" })
+    checked.verdict.assert_proved()
+    assert checked.space.is_exhausted()
+    assert checked.space.states_len() == 64 * (1 + 27)
+    assert checked.space.generated_edges() == 64 * 27
+}
+
+test "cache price precedence detects discarded published rates" {
+    let broken = verify.spec<CachePriceModel, CachePriceState, CachePrices>(CachePriceModel { discard_quotes: true })
+        .try_explore(.{ name: "cache prices discarded" })
+    verify.breaks("published rates lost during amendment", broken.verdict, .{}).assert_caught()
+}
