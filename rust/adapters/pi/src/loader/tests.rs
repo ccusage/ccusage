@@ -1573,6 +1573,40 @@ fn skips_subagent_artifact_transcripts_but_keeps_fresh_context_child_sessions() 
 
 #[cfg(unix)]
 #[test]
+fn a_linked_session_directory_takes_precedence_over_debug_aliases() {
+    use std::os::unix::fs::symlink;
+
+    for directory in [true, false] {
+        for name in ["run-abc", "z-run"] {
+            let fixture = Fixture::new();
+            fixture.write_file(
+                "external/primary/session.jsonl",
+                usage_line("2026-01-02T10:00:00.000Z", 100, 1, 0, 0),
+            );
+            let project = fixture.create_dir_all("sessions/project");
+            let primary = fixture.path("external/primary");
+            symlink(&primary, project.join(name)).unwrap();
+            let ignored = project.join("subagent-artifacts");
+            if directory {
+                symlink(&primary, ignored).unwrap();
+            } else {
+                std::fs::create_dir(&ignored).unwrap();
+                symlink(primary.join("session.jsonl"), ignored.join("copy.jsonl")).unwrap();
+            }
+            let shared = SharedArgs::default();
+            for entries in [
+                load_default(&shared, fixture.path("sessions"), None),
+                load_store(&shared, vec![fixture.path("sessions")]),
+            ] {
+                assert_eq!(entries.len(), 1, "directory={directory}, route={name}");
+                assert_eq!(entries[0].usage.input_tokens, 100);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn ignored_links_own_debug_transcripts_before_other_links_in_either_order() {
     use std::os::unix::fs::symlink;
 

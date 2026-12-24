@@ -34,7 +34,7 @@ impl StoreFiles {
             let _ = ccusage_adapter_common::visit_files_excluding(
                 &path,
                 &|file| file.extension().is_some_and(|ext| ext == "jsonl"),
-                &is_subagent_artifact_transcript,
+                Some(&is_subagent_artifact_transcript),
                 &mut |file| {
                     files.push(file);
                     ControlFlow::Continue(())

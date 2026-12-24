@@ -56,15 +56,15 @@ pub fn visit_files_matching(
     visit: &mut dyn FnMut(PathBuf) -> ControlFlow<()>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
-    visit_files_excluding(dir, matches, &|_| false, visit, diagnostics)
+    visit_files_excluding(dir, matches, None, visit, diagnostics)
 }
 
-/// Ordinary files take precedence. Excluded links then reserve their targets
-/// before another alias can make them visible to the visitor.
+/// Sessions found through directories take precedence over debug copies.
+/// A file alias alone cannot make an excluded transcript eligible.
 pub fn visit_files_excluding(
     dir: &Path,
     matches: &dyn Fn(&Path) -> bool,
-    excluded: &dyn Fn(&Path) -> bool,
+    excluded: Option<&dyn Fn(&Path) -> bool>,
     visit: &mut dyn FnMut(PathBuf) -> ControlFlow<()>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
@@ -74,35 +74,45 @@ pub fn visit_files_excluding(
         visit,
         diagnostics,
         seen: FxHashSet::default(),
-        links_after_ordinary_tree: VecDeque::new(),
+        links: VecDeque::new(),
+        excluded_links: Vec::new(),
     };
     walk.visit_directory(dir, path_identity(dir))?;
-    while let Some(path) = walk.links_after_ordinary_tree.pop_front() {
-        walk.visit_symlink(path)?;
+    let mut aliases = Vec::new();
+    while let Some(path) = walk.links.pop_front().or_else(|| walk.excluded_links.pop()) {
+        walk.visit_symlink(path, &mut aliases)?;
+    }
+    for (path, identity) in aliases {
+        walk.visit_file(path, identity)?;
     }
     ControlFlow::Continue(())
 }
 
 struct FileWalk<'a> {
     matches: &'a dyn Fn(&Path) -> bool,
-    excluded: &'a dyn Fn(&Path) -> bool,
+    excluded: Option<&'a dyn Fn(&Path) -> bool>,
     visit: &'a mut dyn FnMut(PathBuf) -> ControlFlow<()>,
     diagnostics: &'a Diagnostics,
     seen: FxHashSet<PathBuf>,
-    links_after_ordinary_tree: VecDeque<PathBuf>,
+    links: VecDeque<PathBuf>,
+    excluded_links: Vec<PathBuf>,
 }
 
 impl FileWalk<'_> {
+    fn is_excluded(&self, path: &Path) -> bool {
+        self.excluded.is_some_and(|excluded| excluded(path))
+    }
+
     fn visit_directory(&mut self, dir: &Path, identity: PathBuf) -> ControlFlow<()> {
         if !self.seen.insert(identity.clone()) {
             return ControlFlow::Continue(());
         }
         for (path, file_type) in dir_entries(dir, self.diagnostics) {
             if file_type.is_symlink() {
-                if (self.excluded)(&path) {
-                    self.links_after_ordinary_tree.push_front(path);
+                if self.is_excluded(&path) {
+                    self.excluded_links.push(path);
                 } else {
-                    self.links_after_ordinary_tree.push_back(path);
+                    self.links.push_back(path);
                 }
             } else if self.is_candidate(&path, file_type)
                 && let Some(name) = path.file_name()
@@ -114,7 +124,11 @@ impl FileWalk<'_> {
         ControlFlow::Continue(())
     }
 
-    fn visit_symlink(&mut self, path: PathBuf) -> ControlFlow<()> {
+    fn visit_symlink(
+        &mut self,
+        path: PathBuf,
+        aliases: &mut Vec<(PathBuf, PathBuf)>,
+    ) -> ControlFlow<()> {
         let Ok(metadata) = fs::metadata(&path) else {
             self.diagnostics.record(Skip::unit(
                 &path,
@@ -137,7 +151,11 @@ impl FileWalk<'_> {
             ));
             return ControlFlow::Continue(());
         }
-        if (self.excluded)(&identity) {
+        if self.is_excluded(&identity) {
+            return ControlFlow::Continue(());
+        }
+        if file_type.is_file() && self.excluded.is_some() && !self.is_excluded(&path) {
+            aliases.push((path, identity));
             return ControlFlow::Continue(());
         }
         self.visit_entry(path, file_type, identity)
@@ -155,7 +173,13 @@ impl FileWalk<'_> {
     ) -> ControlFlow<()> {
         if file_type.is_dir() {
             self.visit_directory(&path, identity)
-        } else if self.seen.insert(identity) && !(self.excluded)(&path) {
+        } else {
+            self.visit_file(path, identity)
+        }
+    }
+
+    fn visit_file(&mut self, path: PathBuf, identity: PathBuf) -> ControlFlow<()> {
+        if self.seen.insert(identity) && !self.is_excluded(&path) {
             (self.visit)(path)
         } else {
             ControlFlow::Continue(())
