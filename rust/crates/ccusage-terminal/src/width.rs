@@ -131,7 +131,10 @@ pub fn truncate_to_width(value: &str, width: usize) -> String {
     output
 }
 
-pub(crate) fn wrap_number(value: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_unbroken(value: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![String::new()];
+    }
     let mut lines = Vec::new();
     for value in value.lines() {
         let mut line = String::new();
@@ -167,9 +170,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_width_does_not_emit_a_digit() {
+        assert_eq!(wrap_unbroken("123", 0), [""]);
+    }
+
+    #[test]
     fn numbers_wider_than_the_terminal_keep_every_digit_and_reset_color() {
         assert_eq!(
-            wrap_number("\x1b[33m123,456,789\x1b[0m", 4),
+            wrap_unbroken("\x1b[33m123,456,789\x1b[0m", 4),
             [
                 "\x1b[33m123,\x1b[0m",
                 "\x1b[33m456,\x1b[0m",

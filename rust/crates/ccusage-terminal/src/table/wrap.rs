@@ -29,6 +29,35 @@ pub(super) fn expand_multiline_row(
         .collect()
 }
 
+pub(super) fn wrap_label_lines(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![String::new()];
+    }
+    let mut lines = Vec::new();
+    for paragraph in text.lines() {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            if !line.is_empty() && visible_width(&line) + 1 + visible_width(word) > width {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            if visible_width(word) > width {
+                let mut parts = crate::width::wrap_unbroken(word, width);
+                line = parts.pop().unwrap_or_default();
+                lines.extend(parts);
+            } else {
+                line.push_str(word);
+            }
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
 pub(super) fn wrap_cell_lines(cell: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return vec![String::new()];

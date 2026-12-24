@@ -115,7 +115,7 @@ impl SimpleTable {
     }
 
     pub fn compact_hint(&self) -> String {
-        wrap::wrap_cell_lines(
+        wrap::wrap_label_lines(
             "Running in Compact Mode\nExpand terminal width to see cache metrics and total tokens",
             self.terminal_width,
         )
@@ -190,26 +190,22 @@ impl SimpleTable {
                 if cell_width == 0 {
                     continue;
                 }
-                let align = self
-                    .columns
-                    .get(index)
-                    .copied()
-                    .map_or(Align::Left, ColumnKind::alignment);
+                let align = cell_alignment(&self.columns, index, row.first_align);
                 let heading = index == 0 && after_separator;
                 let on_own_line = heading
                     || value_width < MIN_VALUE_WIDTH
                     || (align == Align::Right && cell_width > value_width);
-                let label = color(self.style, label, Color::Blue);
                 if on_own_line && !heading {
                     lines.extend(
-                        wrap::wrap_cell_lines(&label, width)
+                        wrap::wrap_label_lines(label, width)
                             .into_iter()
-                            .map(|line| ensure_ansi_reset(&line)),
+                            .map(|line| color(self.style, &line, Color::Blue)),
                     );
                 }
+                let label = color(self.style, label, Color::Blue);
                 let available = if on_own_line { width } else { value_width };
                 let values = if align == Align::Right && cell_width > available {
-                    crate::width::wrap_number(cell, available)
+                    crate::width::wrap_unbroken(cell, available)
                 } else {
                     wrap::wrap_cell_lines(cell, available)
                 };
@@ -382,6 +378,13 @@ impl SimpleTable {
     }
 }
 
+fn cell_alignment(columns: &[ColumnKind], index: usize, first: Option<Align>) -> Align {
+    first
+        .filter(|_| index == 0)
+        .or_else(|| columns.get(index).copied().map(ColumnKind::alignment))
+        .unwrap_or(Align::Left)
+}
+
 fn table_line(
     cells: &[String],
     columns: &[ColumnKind],
@@ -391,10 +394,7 @@ fn table_line(
     let mut line = String::from("│");
     for (index, width) in widths.iter().enumerate() {
         let cell = cells.get(index).map(String::as_str).unwrap_or("");
-        let align = first_align
-            .filter(|_| index == 0)
-            .or_else(|| columns.get(index).copied().map(ColumnKind::alignment))
-            .unwrap_or(Align::Left);
+        let align = cell_alignment(columns, index, first_align);
         line.push(' ');
         line.push_str(&pad_cell(cell, width.saturating_sub(2), align));
         line.push(' ');

@@ -59,11 +59,10 @@ fn numeric_columns_keep_the_reverted_minimum_when_space_is_tight() {
 #[test]
 fn a_compact_report_fits_fifty_eight_columns_without_losing_numbers() {
     let mut table = SimpleTable::new(
-        vec!["Date", "Models", "Input", "Output", "Total", "Cost"],
+        vec!["Date", "Models", "Input", "Output", "Cost (USD)"],
         vec![
             ColumnKind::Primary,
             ColumnKind::Models,
-            ColumnKind::Numeric,
             ColumnKind::Numeric,
             ColumnKind::Numeric,
             ColumnKind::Numeric,
@@ -73,7 +72,7 @@ fn a_compact_report_fits_fifty_eight_columns_without_losing_numbers() {
     .with_terminal_width(58)
     .with_date_compaction(true);
     table.push(
-        ["2026-05-18", "- sonnet", "1,234", "640", "1,874", "$0.42"]
+        ["2026-05-18", "- sonnet", "1,234", "640", "$0.42"]
             .map(String::from)
             .to_vec(),
     );
@@ -99,6 +98,35 @@ fn compact_hint_wraps_on_the_same_width_as_the_table() {
         hint.split_whitespace().collect::<Vec<_>>().join(" "),
         "Running in Compact Mode Expand terminal width to see cache metrics and total tokens"
     );
+}
+
+#[test]
+fn compact_hint_preserves_every_letter_on_narrow_terminals() {
+    let hint =
+        "Running in Compact Mode Expand terminal width to see cache metrics and total tokens";
+    for width in 1..=12 {
+        let table =
+            SimpleTable::new(vec![], vec![], TerminalStyle::default()).with_terminal_width(width);
+        let rendered = table.compact_hint();
+        assert!(rendered.lines().all(|line| visible_width(line) <= width));
+        assert_eq!(
+            rendered.split_whitespace().collect::<String>(),
+            hint.replace(' ', "")
+        );
+    }
+}
+
+#[test]
+fn stacked_totals_keep_the_first_column_alignment() {
+    let mut table = SimpleTable::new(
+        vec!["Date", "Input"],
+        vec![ColumnKind::Primary, ColumnKind::Numeric],
+        TerminalStyle::default(),
+    )
+    .with_terminal_width(16);
+    table.separator();
+    table.push_aligned(vec!["Total".into(), "1234".into()], Align::Right);
+    assert_eq!(table.render_lines()[0], "           Total");
 }
 
 #[test]
@@ -184,7 +212,13 @@ fn narrow_reports_keep_full_totals_and_their_labels() {
             vec![
                 "Total".into(),
                 "".into(),
+                "3,000".into(),
+                "400".into(),
+                "100".into(),
+                "2,000".into(),
+                "23,456,783,612".into(),
                 "\x1b[33m23,456,789,012\x1b[0m".into(),
+                "$1,234.00".into(),
             ],
             Align::Right,
         );
