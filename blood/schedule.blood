@@ -9,9 +9,11 @@ priv const SCH_FIELD_LONG_OUTPUT: u16 = 32
 priv const SCH_FIELD_LONG_CACHE_CREATE: u16 = 64
 priv const SCH_FIELD_LONG_CACHE_READ: u16 = 128
 priv const SCH_FIELD_CACHE_CREATE_1H: u16 = 256
-priv const SCH_FIELD_RATES: u16 = 271
-priv const SCH_FIELD_LONG_RATES: u16 = 240
-priv const SCH_FIELD_OVERRIDDEN_TIER_HOUR: u16 = 511
+priv const SCH_FIELD_FAST: u16 = 512
+priv const SCH_FIELD_FLEX: u16 = 1024
+priv const SCH_FIELD_RATES: u16 = SCH_FIELD_INPUT | SCH_FIELD_OUTPUT | SCH_FIELD_CACHE_CREATE | SCH_FIELD_CACHE_READ | SCH_FIELD_CACHE_CREATE_1H
+priv const SCH_FIELD_LONG_RATES: u16 = SCH_FIELD_LONG_INPUT | SCH_FIELD_LONG_OUTPUT | SCH_FIELD_LONG_CACHE_CREATE | SCH_FIELD_LONG_CACHE_READ
+priv const SCH_FIELD_OVERRIDDEN_TIER_HOUR: u16 = SCH_FIELD_RATES | SCH_FIELD_LONG_RATES
 priv const SCH_F64_EPSILON: f64 = 2.220446049250313e-16
 
 priv const SCH_DEFAULT_THRESHOLD: u64 = 200000
@@ -253,9 +255,7 @@ priv fn scheduled_rates(rate: Rate, when_ms: i64) -> Rate {
     let new_output = if has_explicit && bits & SCH_FIELD_OUTPUT != 0 { original.output } else { scheduled.output }
     let new_write = if has_explicit && bits & SCH_FIELD_CACHE_CREATE != 0 { original.write } else { scheduled.write }
     let new_read = if has_explicit && bits & SCH_FIELD_CACHE_READ != 0 { original.read } else { scheduled.read }
-    let new_hour = if has_explicit && bits & SCH_FIELD_CACHE_CREATE_1H != 0 {
-        original.hour
-    } else if rate.schedule == 4 || rate.schedule == 5 {
+    let new_hour = if (bits | original.published_cache) & SCH_FIELD_CACHE_CREATE_1H != 0 {
         original.hour
     } else {
         new_input * original.hour_x

@@ -290,3 +290,40 @@ test "whole-request tier multipliers match the Rust vendor expectations" {
         assert cr_test_close(cr_test_some(tier.read), 4e-6 * read_x)
     }
 }
+
+test "input overrides reprice only missing cache rates across catalogues" {
+    let model = "gpt-5.3-codex"
+    let patch = PriceOverride { model: model.clone(), input_cost_per_token: .Some(0.01) }
+    let frozen = amended_rate(model, "openai", offline_rate(model), patch)
+    assert frozen.input == 0.01 && frozen.output == 14e-6
+    assert frozen.write == 0.01 && frozen.hour == 0.01
+    assert frozen.read == 1.75e-7
+    let changed = parse_lite_prices(r#"{
+        "openai/new-offer": {
+            "litellm_provider":"openai", "input_cost_per_token":1.0, "output_cost_per_token":2.0,
+            "cache_creation_input_token_cost":1.0, "cache_creation_input_token_cost_above_1hr":0
+        }
+    }"#)
+    let .Some(offer) = changed.lookup_str("openai/new-offer") else { assert false; return }
+    let refreshed = amended_rate("openai/new-offer", "openai", .Some(offer), PriceOverride {
+        model: "openai/new-offer", input_cost_per_token: .Some(0.01)
+    })
+    assert refreshed.write == 1.0 && refreshed.hour == 0.0
+    assert refreshed.read == 0.001
+}
+
+test "a one hour override clears published tiers and keeps explicit long rates" {
+    let model = "claude-sonnet-4-5"
+    let patch = PriceOverride { model: model.clone(), cache_creation_input_token_cost_above_1hr: .Some(0.001) }
+    let source = offline_rate(model)
+    let rate = amended_rate(model, "anthropic", source, patch)
+    assert rate.hour == 0.001 && rate.tier.is_none()
+    let tokens = Tokens { input: 200001, write: 1, hour: 1 }
+    assert request_cost(tokens, rate, false) == 200001.0 * 3e-6 + 0.001
+    let high = amended_rate(model, "anthropic", source, PriceOverride {
+        input_cost_per_token_above_200k_tokens: .Some(0.004), ..patch
+    })
+    let .Some(tier) = high.tier else { assert false; return }
+    assert tier.input == .Some(0.004) && tier.hour == .Some(0.001)
+    assert tier.output.is_none() && tier.write.is_none() && tier.read.is_none()
+}

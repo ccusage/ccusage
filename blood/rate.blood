@@ -24,6 +24,7 @@ pub struct Rate {
     tier: Option<LongRate> = .None
     schedule: u8 = 0
     explicit: u16 = 0
+    published_cache: u16 = 0
     flat_fast: bool = false
     scale: f64 = 1.0
     accelerated: bool = false
@@ -32,6 +33,14 @@ pub struct Rate {
     read_x: f64 = 0.1
     write_x: f64 = 1.25
     hour_x: f64 = 2.0
+}
+
+priv fn published_cache_fields(write: Option<f64>, read: Option<f64>, hour: Option<f64>) -> u16 {
+    let fields: u16 = 0
+    if write.is_some() { fields |= SCH_FIELD_CACHE_CREATE }
+    if read.is_some() { fields |= SCH_FIELD_CACHE_READ }
+    if hour.is_some() { fields |= SCH_FIELD_CACHE_CREATE_1H }
+    fields
 }
 
 @derive(Copy)

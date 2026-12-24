@@ -330,6 +330,7 @@ priv fn live_lite_apply(key: str, row: LiveLiteRow) -> Option<Rate> {
         write: row.cache_create ?? input * write_x
         read: row.cache_read ?? input * read_x
         hour: row.cache_hour ?? input * hour_x
+        published_cache: published_cache_fields(row.cache_create, row.cache_read, row.cache_hour)
         fast, flex, ultra: table_ultra
         max_input, tier
         read_x, write_x, hour_x
@@ -814,6 +815,7 @@ priv fn live_model_rate(model_id: str, provider_id: str, cost: LiveCost, context
     Rate {
         input, output, write, read
         hour: input * hour_x
+        published_cache: published_cache_fields(cost.cache_write, cost.cache_read, .None)
         fast, flex, ultra
         max_input: context ?? 0
         tier

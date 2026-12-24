@@ -57,7 +57,7 @@ priv fn cost_of(e: Usage, mode: Mode, quoted: Option<Rate>) -> f64 {
     }
     let .Some(base) = quoted else { return 0.0 }
     let rate = if !e.charge_by_date || base.schedule == 0 { base } else { scheduled_rates(base, e.when_ms) }
-    let flat = e.aggregate || (rate.flat_fast && rate.accelerated && rate.explicit & 240 == 0)
+    let flat = e.aggregate || (rate.flat_fast && rate.accelerated && rate.explicit & SCH_FIELD_LONG_RATES == 0)
     request_cost(e.tokens, rate, flat) * rate.scale
 }
 

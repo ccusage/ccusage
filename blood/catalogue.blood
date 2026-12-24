@@ -45,11 +45,15 @@ priv fn decode_rate(fields: [view str]) -> Rate {
             write: price_number(fields[11]), read: price_number(fields[12]), hour: price_number(fields[13])
         })
     }
+    let write = price_number(fields[5])
+    let read = price_number(fields[6])
+    let hour = price_number(fields[7])
     let rate = Rate {
         input, output: price_number(fields[4]) ?? 0.0
-        write: price_number(fields[5]) ?? input * write_x
-        read: price_number(fields[6]) ?? input * defaults.read
-        hour: price_number(fields[7]) ?? input * hour_x
+        write: write ?? input * write_x
+        read: read ?? input * defaults.read
+        hour: hour ?? input * hour_x
+        published_cache: published_cache_fields(write, read, hour)
         fast: price_number(fields[15]) ?? 1.0
         flex: price_number(fields[16]) ?? 1.0
         ultra: price_number(fields[17]) ?? 1.0

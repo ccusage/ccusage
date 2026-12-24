@@ -838,3 +838,21 @@ test "curated tier leaves unrelated and off list reseller rows untouched" {
     let unchanged = curated_tier("deepseek-v4-flash", "deepseek", deepseek)
     assert unchanged.input == 3e-7 && unchanged.schedule == 1 && unchanged.tier.is_none()
 }
+
+test "scheduled prices preserve a published one hour rate even when the input rate changes" {
+    let models = parse_lite_prices(r#"{
+        "grok-code-fast-1": {
+            "input_cost_per_token": 2e-7, "output_cost_per_token": 1.5e-6,
+            "cache_creation_input_token_cost_above_1hr": 7e-7, "litellm_provider": "xai"
+        }
+    }"#)
+    let .Some(rate) = models.lookup_str("grok-code-fast-1") else { assert false; return }
+    assert rate.schedule == 6
+    let changed = amended_rate("grok-code-fast-1", "xai", .Some(rate), PriceOverride {
+        model: "grok-code-fast-1", input_cost_per_token: .Some(2e-6)
+    })
+    let priced = scheduled_rates(changed, sch_test_ms("2026-05-16T00:00:00Z"))
+    assert priced.input == 2e-6
+    assert priced.hour == 7e-7
+    assert sch_test_tier(priced).hour == .Some(7e-7)
+}
