@@ -6,7 +6,7 @@ use std::{
 
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
-use ccusage_adapter_common::collect_files_in_roots;
+use ccusage_adapter_common::{DirectoryMatch, collect_layout_files};
 use ccusage_core::Diagnostics;
 
 use crate::Result;
@@ -29,7 +29,18 @@ pub(super) fn discover_wire_files(diagnostics: &Diagnostics) -> Result<Vec<WireF
         .into_iter()
         .map(|path| path.join(KIMI_SESSIONS_DIR_NAME))
         .collect::<Vec<_>>();
-    let mut files = collect_files_in_roots(&sessions, &is_kimi_wire_file, diagnostics);
+    let mut files = collect_layout_files(
+        &sessions,
+        &|relative| {
+            if relative.components().count() <= 4 {
+                DirectoryMatch::ByDepth
+            } else {
+                DirectoryMatch::Skip
+            }
+        },
+        &is_kimi_wire_file,
+        diagnostics,
+    );
     files.sort();
     Ok(WireFile::from_paths(files))
 }
@@ -141,6 +152,27 @@ mod tests {
         })
     }
     use ccusage_test_support::{Environment, fs_fixture};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_link_can_expose_a_wire_file_at_a_supported_depth() {
+        let fixture = fs_fixture!({
+            "sessions/backup/project/s/wire.jsonl": "{}\n",
+            "sessions/loose/wire.jsonl": "{}\n",
+        });
+        std::os::unix::fs::symlink(
+            fixture.path("sessions/backup/project"),
+            fixture.path("sessions/p"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(fixture.path("sessions"), fixture.path("sessions/cycle"))
+            .unwrap();
+        Environment::with_var(KIMI_DATA_DIR_ENV, fixture.root()).run(|| {
+            let files = discover_wire_files(&Diagnostics::new("kimi")).unwrap();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].path, fixture.path("sessions/p/s/wire.jsonl"));
+        })
+    }
 
     #[test]
     fn discovers_wire_jsonl_files_under_sessions_group_session() {

@@ -40,6 +40,54 @@ pub fn collect_files_in_roots(
         .collect()
 }
 
+/// For a fixed layout, only equivalent directory views may share a traversal.
+pub enum DirectoryMatch {
+    Skip,
+    ByDepth,
+    ByName,
+}
+
+pub fn collect_layout_files(
+    dirs: &[PathBuf],
+    directory: &dyn Fn(&Path) -> DirectoryMatch,
+    matches: &dyn Fn(&Path, &Path) -> bool,
+    diagnostics: &Diagnostics,
+) -> Vec<PathBuf> {
+    let view = |index: usize, path: &Path, identity: &Path| {
+        let relative = path.strip_prefix(&dirs[index]).ok()?;
+        let depth = relative.components().count();
+        let key = match directory(relative) {
+            DirectoryMatch::Skip => return None,
+            DirectoryMatch::ByDepth => identity.to_path_buf(),
+            DirectoryMatch::ByName => path.to_path_buf(),
+        };
+        // NOTE(2026-12-24, #2798): A back edge can otherwise supply a missing level and make an unrelated file appear to be a session.
+        if path != identity
+            && path
+                .ancestors()
+                .skip(1)
+                .take(depth)
+                .any(|p| path_identity(p) == identity)
+        {
+            return None;
+        }
+        Some((depth, key))
+    };
+    let mut files = Vec::new();
+    let _ = visit_roots(
+        dirs,
+        &|i, path| matches(&dirs[i], path),
+        &mut |_, path| {
+            files.push(path);
+            ControlFlow::Continue(())
+        },
+        &view,
+        None,
+        diagnostics,
+    );
+    files
+}
+
 /// Visit each matching path with its root index and canonical identity, ordinary
 /// paths first. Use this when selecting versions must precede deduplication.
 pub fn visit_file_candidates(
@@ -48,10 +96,10 @@ pub fn visit_file_candidates(
     visit: &mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
-    walk_candidates(dirs, matches, visit, None, diagnostics)
+    walk_candidates(dirs, matches, visit, CANONICAL, None, diagnostics)
 }
 
-pub fn collect_files_matching(
+fn collect_files_matching(
     dir: &Path,
     matches: &dyn Fn(&Path) -> bool,
     files: &mut Vec<PathBuf>,
@@ -80,6 +128,7 @@ pub fn visit_usage_files(
             visit(path);
             ControlFlow::Continue(())
         },
+        CANONICAL,
         None,
         diagnostics,
     );
@@ -95,6 +144,7 @@ pub fn visit_files_matching(
         &[dir],
         &|_, path| matches(path),
         &mut |_, path| visit(path),
+        CANONICAL,
         None,
         diagnostics,
     )
@@ -119,16 +169,21 @@ fn collect_groups(
             groups[index].push(path);
             ControlFlow::Continue(())
         },
+        CANONICAL,
         links,
         diagnostics,
     );
     groups
 }
 
+type DirectoryView<'a> = dyn Fn(usize, &Path, &Path) -> Option<(usize, PathBuf)> + 'a;
+const CANONICAL: &DirectoryView<'_> = &|_, _, identity| Some((0, identity.to_path_buf()));
+
 fn visit_roots(
     dirs: &[impl AsRef<Path>],
     matches: &dyn Fn(usize, &Path) -> bool,
     visit: &mut dyn FnMut(usize, PathBuf) -> ControlFlow<()>,
+    view: &DirectoryView<'_>,
     links: Option<LinkPolicy<'_>>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
@@ -144,6 +199,7 @@ fn visit_roots(
             }
             ControlFlow::Continue(())
         },
+        view,
         links,
         diagnostics,
     )
@@ -153,11 +209,13 @@ fn walk_candidates(
     dirs: &[impl AsRef<Path>],
     matches: &dyn Fn(usize, &Path) -> bool,
     visit: &mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
+    view: &DirectoryView<'_>,
     links: Option<LinkPolicy<'_>>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
     let mut walk = FileWalk {
         matches,
+        view,
         visit,
         diagnostics,
         directories: FxHashSet::default(),
@@ -193,7 +251,8 @@ struct FileWalk<'a, 'p> {
     matches: &'a dyn Fn(usize, &Path) -> bool,
     visit: &'a mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
     diagnostics: &'a Diagnostics,
-    directories: FxHashSet<(usize, PathBuf)>,
+    view: &'a DirectoryView<'a>,
+    directories: FxHashSet<(usize, usize, PathBuf)>,
     policy: Option<LinkPolicy<'p>>,
     links: VecDeque<(usize, PathBuf)>,
     excluded_links: Vec<(usize, PathBuf)>,
@@ -216,7 +275,10 @@ impl FileWalk<'_, '_> {
 
     fn visit_directory(&mut self, index: usize, dir: &Path, identity: PathBuf) -> ControlFlow<()> {
         // NOTE(2026-12-24, #2786): A nested directory can match a different root-relative layout. Break cycles per root and deduplicate accepted files across all roots.
-        if !self.directories.insert((index, identity.clone())) {
+        let Some((level, key)) = (self.view)(index, dir, &identity) else {
+            return ControlFlow::Continue(());
+        };
+        if !self.directories.insert((index, level, key)) {
             return ControlFlow::Continue(());
         }
         for (path, file_type) in dir_entries(dir, self.diagnostics) {

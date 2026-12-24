@@ -5,7 +5,10 @@ use std::{
 
 use ccusage_core::cli::environment::Environment;
 
-use ccusage_adapter_common::roots::{self, RootsEnv};
+use ccusage_adapter_common::{
+    DirectoryMatch, collect_layout_files,
+    roots::{self, RootsEnv},
+};
 
 use crate::Result;
 use ccusage_core::Diagnostics;
@@ -36,21 +39,18 @@ pub(super) fn discover_files(diagnostics: &Diagnostics) -> Result<Vec<SourceFile
     for root in roots {
         let mut candidates = Vec::new();
         for relative_root in ["tasks", "data/tasks", "data/sessions", "sessions"] {
-            let matches = |path: &Path| {
-                path.file_name().is_some_and(|name| {
-                    name == "ui_messages.json"
-                        || name
-                            .to_str()
-                            .is_some_and(|name| name.ends_with(".messages.json"))
-                })
-            };
             let dir = root.join(relative_root);
-            ccusage_adapter_common::collect_files_matching(
-                &dir,
-                &matches,
-                &mut candidates,
+            candidates.extend(collect_layout_files(
+                &[dir],
+                &|relative| match relative.components().count() {
+                    0 => DirectoryMatch::ByDepth,
+                    1 if relative_root.ends_with("sessions") => DirectoryMatch::ByName,
+                    1 => DirectoryMatch::ByDepth,
+                    _ => DirectoryMatch::Skip,
+                },
+                &|_, path| classify_file(&root, path).is_some(),
                 diagnostics,
-            );
+            ));
         }
         candidates.sort();
 
@@ -168,6 +168,21 @@ mod tests {
             assert_eq!(files.len(), 1);
             assert_eq!(files[0].session_id, "healthy");
             assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::Unreadable), 1);
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_alias_must_match_the_message_filename_before_deduplication() {
+        let fixture = fs_fixture!({
+            "sessions/backup/s.messages.json": "{}",
+        });
+        std::os::unix::fs::symlink(fixture.path("sessions/backup"), fixture.path("sessions/s"))
+            .unwrap();
+        Environment::with_var(CLINE_DATA_DIR_ENV, fixture.root()).run(|| {
+            let files = discover_files(&Diagnostics::new("cline")).unwrap();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].path, fixture.path("sessions/s/s.messages.json"));
         })
     }
 

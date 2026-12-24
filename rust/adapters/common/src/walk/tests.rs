@@ -211,6 +211,40 @@ fn ordinary_files_win_across_roots_without_collapsing_separate_copies() {
     assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::Unreadable), 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_directory_can_match_at_another_depth_but_not_again_at_the_same_depth() {
+    use std::{cell::Cell, os::unix::fs::symlink};
+
+    let fixture = Fixture::new();
+    let file = fixture.write_file("sessions/backup/project/s/wire.jsonl", "");
+    let root = fixture.path("sessions");
+    let project = root.join("backup/project");
+    for link in ["a", "b", "c"] {
+        symlink(&project, root.join(link)).unwrap();
+    }
+    symlink(&root, root.join("cycle")).unwrap();
+    let candidates = Cell::new(0);
+    let files = super::collect_layout_files(
+        std::slice::from_ref(&root),
+        &|dir| match dir.components().count() {
+            0..=4 => super::DirectoryMatch::ByDepth,
+            _ => super::DirectoryMatch::Skip,
+        },
+        &|base, path| {
+            candidates.set(candidates.get() + 1);
+            path.strip_prefix(base).unwrap().components().count() == 3
+        },
+        &ccusage_core::Diagnostics::new("test"),
+    );
+    assert_eq!(files, [root.join("a/s/wire.jsonl")]);
+    assert_eq!(
+        files[0].canonicalize().unwrap(),
+        file.canonicalize().unwrap()
+    );
+    assert_eq!(candidates.get(), 2);
+}
+
 #[test]
 fn a_path_unmatched_by_the_outer_root_can_match_a_nested_root() {
     let fixture = Fixture::new();
