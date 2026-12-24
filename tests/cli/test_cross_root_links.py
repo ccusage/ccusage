@@ -244,6 +244,19 @@ class CrossRootLinkTests(unittest.TestCase):
                 if kind == "session":
                     self.assertEqual(report["sessions"][0]["sessionId"], "u")
 
+    def test_kimi_group_named_agents_uses_the_configured_store_price(self):
+        fixture = ReportingFixture()
+        self.addCleanup(fixture.cleanup)
+        _, key, _, _, lines = next(item for item in CASES if item[0] == "kimi")
+        store = fixture.directory("store")
+        (store / "config.json").write_text('{"model":"gpt-5"}', encoding="utf-8")
+        fixture.write_records("store/sessions/agents/task/wire.jsonl", lines)
+        report = self.load(fixture, "kimi", key, [store], "session")
+        self.assert_nonempty_report(report, "session")
+        self.assertEqual(report["sessions"][0]["sessionId"], "task")
+        self.assertEqual(report["sessions"][0]["modelsUsed"], ["gpt-5"])
+        self.assertAlmostEqual(report["totals"]["totalCost"], (100 * 1.25 + 50 * 10) / 1e6, places=12)
+
     def test_qwen_hidden_file_without_a_stem_only_counts_via_a_valid_name(self):
         _, key, _, _, lines = next(item for item in CASES if item[0] == "qwen")
         for directory in ("chats", "chats/archive"):

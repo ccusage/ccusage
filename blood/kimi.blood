@@ -405,10 +405,10 @@ priv fn kimi_valid_relative(relative: str) -> bool {
     parts[parts.len() - 1] == "wire.jsonl"
 }
 
-priv fn kimi_session_dir(path: str) -> str {
-    let parent = kimi_parent(path)
-    let grand = kimi_parent(parent)
-    if kimi_basename(grand) == "agents" { return kimi_parent(grand) }
+priv fn kimi_session_dir(file: File) -> str {
+    let parent = kimi_parent(file.path)
+    let parts = file.relative.split("/")
+    if parts.len() == 5 && parts[2] == "agents" { return kimi_parent(kimi_parent(parent)) }
     parent
 }
 
@@ -422,7 +422,7 @@ priv fn kimi_discover(root: str) -> Vec<KimiWire> needs { std.sys.Fs, Diagnostic
     let models: Map<str, str> = Map.new()
     let found = discover_matching(source_dirs(roots, "sessions"), .Kimi) { relative => kimi_valid_relative(relative) }
     for f in found {
-        let session = kimi_session_dir(f.path)
+        let session = kimi_session_dir(f)
         let session_id = kimi_basename(session)
         let id = if session_id.is_empty() { "unknown" } else { session_id }
         let config_root = kimi_config_root(session)
@@ -766,6 +766,24 @@ test "Kimi discovers both wire layouts and derives session files and config root
         assert b.entries[0].pricing_model == "moonshot/kimi-k2.5"
         assert b.entries[0].tokens.input == 100
         assert b.entries[0].tokens.output == 50
+    }
+}
+
+test "Kimi recognises agents by layout even if a group is named agents" {
+    provide { std.sys.MemFs, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/sessions/agents/task")?
+        std.sys.Fs.make_dir_all("/store/sessions/ws/sessions/agents/worker")?
+        std.sys.write_text("/store/config.json", r#"{"model":"gpt-5"}"#)?
+        std.sys.write_text("/store/sessions/agents/task/wire.jsonl", "{}")?
+        std.sys.write_text("/store/sessions/ws/sessions/agents/worker/wire.jsonl", "{}")?
+        let files = kimi_discover("/store")
+        assert files.len() == 2
+        assert files[0].session_id == "task"
+        assert files[1].session_id == "sessions"
+        for file in files {
+            assert file.config_root == "/store"
+            assert file.legacy_model == "gpt-5"
+        }
     }
 }
 
