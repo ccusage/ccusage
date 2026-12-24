@@ -99,6 +99,44 @@ class ClaudeRecordValidationTests(unittest.TestCase):
                 self.assertEqual(models[-1]["modelName"], "claude-sonnet-4-6-fast")
                 self.assertEqual(stderr, warning)
 
+    def test_ambiguous_messages_cannot_suppress_valid_advisors(self):
+        for fields in (
+            r'"type":"message","input_tokens":4,"input\u005ftokens":0',
+            r'"type":"message","model":"x","model":"y","output_tokens":3',
+            r'"type":"other","type":"message","input_tokens":3',
+            r'"type":"message","type":"other","input_tokens":3',
+            r'"type":"message","cache_creation":null,"cache_creation":{"ephemeral_1h_input_tokens":3}',
+        ):
+            with self.subTest(fields=fields):
+                row = record()
+                row["message"]["usage"] = {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "iterations": [
+                        "ambiguous",
+                        {"type": "advisor_message", "model": "claude-sonnet-4-6", "input_tokens": 8, "output_tokens": 9},
+                    ],
+                }
+                self.assert_accepted(compact(row).replace('"ambiguous"', "{" + fields + "}"), 17)
+
+    def test_repeated_advisor_identity_rejects_only_that_advisor(self):
+        for fields in (
+            r'"type":"other","type":"advisor_message","model":"x"',
+            r'"type":"advisor_message","type":"other","model":"x"',
+            r'"type":"advisor_message","model":null,"mod\u0065l":"y"',
+            r'"type":"advisor_message","model":"x","model":null',
+        ):
+            with self.subTest(fields=fields):
+                row = record()
+                row["message"]["usage"]["iterations"] = [
+                    "ambiguous",
+                    {"type": "advisor_message", "model": "claude-sonnet-4-6", "input_tokens": 3, "output_tokens": 4},
+                ]
+                bad = "{" + fields + ',"input_tokens":8,"output_tokens":9}'
+                report, stderr = self.load(compact(row).replace('"ambiguous"', bad))
+                self.assertEqual(report["totals"]["totalTokens"], TOTAL_TOKENS + 7)
+                self.assertEqual(stderr, INVALID_DATA)
+
     def test_message_splits_ignore_unrelated_invalid_fields(self):
         row = record()
         row["message"]["usage"] = {

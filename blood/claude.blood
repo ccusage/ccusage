@@ -125,7 +125,9 @@ priv fn split_cache(mut p: Scan) -> CacheSplit fails { std.json.Bad } {
 }
 
 priv struct ClaudeIteration {
-    kind: str = ""
+    message: bool = false
+    advisor: bool = false
+    repeated: bool = false
     model: str = ""
     split: Option<CacheSplit> = .None
     reports_usage: bool = false
@@ -135,24 +137,31 @@ priv fn claude_iteration(raw: [u8]) -> ClaudeIteration fails { std.json.Bad } {
     let p = Scan.new(raw)
     let it = ClaudeIteration {}
     if p.peek_kind()? != .Object { return it }
+    let seen: u16 = 0
     p.enter_object()?
     while p.next_field_key()? is .Some(k) {
-        let is_type = key_is(k, "type")
-        if is_type || key_is(k, "model") {
-            let value = Scan.new(p.read_raw()?)
-            let text = value.read_str() ?? ""
-            if is_type { it.kind = text } else { it.model = text }
-        } else if key_is(k, "cache_creation") {
-            let value = Scan.new(p.read_raw()?)
-            it.split = .None
+        let bit: u16 = if key_is(k, "type") { 1 }
+            else if key_is(k, "model") { 2 }
+            else if key_is(k, "cache_creation") { 4 }
+            else if key_is(k, "input_tokens") { 8 }
+            else if key_is(k, "output_tokens") { 16 }
+            else if key_is(k, "cache_read_input_tokens") { 32 }
+            else if key_is(k, "cache_creation_input_tokens") { 64 }
+            else { p.skip_value()?; continue }
+        if (seen & bit) != 0 { it.repeated = true }
+        seen |= bit
+        let value = Scan.new(p.read_raw()?)
+        if bit == 1 {
+            let kind = value.read_str() ?? ""
+            if kind == "message" { it.message = true }
+            if kind == "advisor_message" { it.advisor = true }
+        } else if bit == 2 {
+            it.model = value.read_str() ?? ""
+        } else if bit == 4 {
             if value.peek_kind()? == .Object && (try split_cache(mut value)) is .Ok(parts) {
                 it.split = .Some(parts)
             }
-        } else if key_is(k, "input_tokens") || key_is(k, "output_tokens") ||
-            key_is(k, "cache_read_input_tokens") || key_is(k, "cache_creation_input_tokens") {
-            let value = Scan.new(p.read_raw()?)
-            if (value.read_u64() ?? 0) > 0 { it.reports_usage = true }
-        } else { p.skip_value()? }
+        } else if (value.read_u64() ?? 0) > 0 { it.reports_usage = true }
     }
     if it.split is .Some(parts) && (parts.hour > 0 || parts.five > 0) { it.reports_usage = true }
     it
@@ -214,10 +223,15 @@ priv fn claude_usage(mut p: Scan, mut row: Response, mut valid: ClaudeValidity, 
             while p.next_elem_kind()? is .Some(_) {
                 let raw = p.read_raw()?
                 let it = claude_iteration(raw)?
-                if it.kind == "message" {
+                if it.repeated {
+                    if it.message { writes.add_message(.None) }
+                    if include_advisors && it.advisor { row.malformed_advisors += 1 }
+                    continue
+                }
+                if it.message {
                     writes.add_message(it.split)
                     if it.reports_usage { message_usage = true }
-                } else if include_advisors && it.kind == "advisor_message" && !it.model.is_empty() {
+                } else if include_advisors && it.advisor && !it.model.is_empty() {
                     let parsed: Option<Option<Usage>> = try claude_advisor(raw, it.model)
                     let .Some(advisor) = parsed else {
                         row.malformed_advisors += 1
