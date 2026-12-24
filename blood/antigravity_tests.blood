@@ -323,6 +323,30 @@ test "model normalisation maps ids placeholders and display names" {
     assert antigravity_normalize_model("   ").is_none()
 }
 
+test "Flash 3.5 efforts use the same listing as the base when catalogues disagree" {
+    let live = read_prices(r#"{
+        "gemini/gemini-3.5-flash": {"litellm_provider": "gemini", "input_cost_per_token": 1.5e-6, "output_cost_per_token": 9e-6}
+    }"#, false)
+    let models = PriceIndex {}
+    let base = "gemini-3.5-flash"
+    index_listing(mut models, base, "google", 2)
+    models.rows.insert(base.clone(), Rate { input: 1.5e-6, output: 7.5e-6, read: 0.0, write: 0.0, hour: 0.0 })
+    let book = PriceBook { live, models }
+    provide { Prices.Configured(move book) } {
+        for raw in [base, "gemini-3-flash-agent", "gemini-3.5-flash-medium", "gemini-3.5-flash-extra-low"] {
+            let .Some(model) = antigravity_normalize_model(raw) else { assert false; return }
+            let usage = Usage {
+                when_ms: 1000,
+                model: model.clone(),
+                pricing_model: antigravity_pricing_model(model),
+                tokens: Tokens { output: 1000000 },
+            }
+            let .Some(rate) = antigravity_quote(usage) else { assert false; return }
+            assert rate.output == 9e-6 && !rate.estimated
+        }
+    }
+}
+
 test "provider candidates and fallback bases mirror the Rust resolver" {
     let bare = antigravity_model_candidates("gemini-unpriced", 26)
     assert bare == ["gemini-unpriced"]
@@ -335,6 +359,10 @@ test "provider candidates and fallback bases mirror the Rust resolver" {
     assert google[4] == "openrouter/google/gemini-unpriced"
     let vertex = antigravity_model_candidates("gemini-unpriced", ANTIGRAVITY_API_GOOGLE_VERTEX)
     assert vertex == ["vertex_ai/gemini-unpriced", "gemini-unpriced"]
+    for variant in ["gemini-3.5-flash-high", "gemini-3.5-flash-medium", "gemini-3.5-flash-extra-low"] {
+        assert antigravity_model_candidates(variant, 0) == [variant.clone(), "gemini-3.5-flash"]
+    }
+    assert antigravity_model_candidates("gemini-3.6-flash-extra-low", 0) == ["gemini-3.6-flash-extra-low"]
     let effort = antigravity_model_candidates("gemini-3.8-flash-high", 0)
     assert effort == ["gemini-3.8-flash-high", "gemini-3.8-flash"]
     assert antigravity_fallback_base_ids("gemini-2.5-flash-thinking") == ["gemini-2.5-flash"]

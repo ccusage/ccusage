@@ -176,7 +176,7 @@ priv fn PriceBook.online_identity(book: PriceBook, model: str, provider: str) ->
     .Some(Rate { estimated: true, ..fallback })
 }
 
-priv fn matching_override(changes: [PriceOverride], model: str, provider: str) -> Option<PriceOverride> {
+priv fn matching_override(changes: [PriceOverride], model: str, provider: str, exact: bool = false) -> Option<PriceOverride> {
     let slow = model.clone()
     let id = normal_model(slow)
     for change in changes {
@@ -191,6 +191,7 @@ priv fn matching_override(changes: [PriceOverride], model: str, provider: str) -
             if change.model == qualified { return .Some(change.clone()) }
         }
     }
+    if exact { return .None }
     let best: Option<PriceOverride> = .None
     let length: u64 = 0
     for change in changes {
@@ -211,7 +212,7 @@ priv fn PriceBook.resolve(book: PriceBook, model: str, provider: str, exact: boo
     if base != raw && rate.is_none() { rate = book.listing(raw, provider, exact) }
     if !book.overrides.is_empty() {
         for candidate in [model.clone(), raw, base] {
-            if matching_override(book.overrides, candidate, provider) is .Some(change) {
+            if matching_override(book.overrides, candidate, provider, exact) is .Some(change) {
                 return .Some(amended_rate(candidate, provider, rate, change))
             }
         }

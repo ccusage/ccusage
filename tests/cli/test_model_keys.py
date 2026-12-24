@@ -399,6 +399,26 @@ class ModelKeysTest(unittest.TestCase):
                     self.assertNotIn('estimatedPricing', breakdowns[model])
                     self.assertNotIn('missingPricing', breakdowns[model])
 
+    def test_antigravity_flash_efforts_prefer_variant_then_base_rates(self):
+        config = pricing_config({
+            'gemini-3.5-flash': {'outputCostPerToken': 7.5e-6},
+            'gemini-3.5-flash-medium': {'outputCostPerToken': 10.5e-6},
+        })
+        for logged, label, output_rate in [
+            ('gemini-3-flash-agent', 'gemini-3.5-flash-high', 7.5),
+            ('gemini-3.5-flash-extra-low', 'gemini-3.5-flash-extra-low', 7.5),
+            ('gemini-3.5-flash-low', 'gemini-3.5-flash-medium', 10.5),
+            ('Gemini 3.5 Flash (Low)', 'gemini-3.5-flash-medium', 10.5),
+            ('Gemini 3.5 Flash (Extra Low)', 'gemini-3.5-flash-extra-low', 7.5),
+        ]:
+            with self.subTest(logged=logged), Fixture() as fixture:
+                env = seed_antigravity(fixture, logged, 0, 1_000_000)
+                report, _ = run_json(fixture, ['antigravity', 'daily', '--mode', 'calculate', '--timezone', 'UTC'],
+                                     env=env, config=config)
+                self.assertEqual(report['daily'][0]['modelsUsed'], [label])
+                self.assert_money(report['totals']['totalCost'], output_rate)
+                self.assertNotIn('estimatedModels', report['totals'])
+
     def test_antigravity_fallback_candidates_are_marked_estimates(self):
         cases = [
             ('gemini-4-hydrogen-tiered-high', 0.009, True),

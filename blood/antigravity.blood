@@ -406,10 +406,12 @@ priv fn antigravity_model_name_from_id(model_id: u64) -> str {
 }
 
 priv fn antigravity_is_flash_family(family: str) -> bool {
-    family == "gemini-3.8-flash" || family == "gemini-3.7-flash" || family == "gemini-3.6-flash"
+    family == "gemini-3.8-flash" || family == "gemini-3.7-flash"
+        || family == "gemini-3.6-flash" || family == "gemini-3.5-flash"
 }
 
 priv fn antigravity_flash_pricing_alias(model: str) -> Option<str> {
+    if model == "gemini-3.5-flash-extra-low" { return .Some("gemini-3.5-flash") }
     let family = ""
     if model.ends_with("-high") {
         family = model[0..model.len() - 5].clone()
@@ -429,7 +431,7 @@ priv fn antigravity_flash_effort_variant(display: str) -> Option<str> {
     if !rest.ends_with(")") { return .None }
     if base.contains("-") { return .None }
     let effort = rest[0..rest.len() - 1].clone()
-    let variant = "${base.replace(" ", "-")}-${effort}"
+    let variant = "${base}-${effort}".replace(" ", "-")
     if antigravity_flash_pricing_alias(variant) is .Some(_) { return .Some(variant) }
     .None
 }
@@ -437,8 +439,8 @@ priv fn antigravity_flash_effort_variant(display: str) -> Option<str> {
 priv fn antigravity_normalize_model(raw: str) -> Option<str> {
     let trimmed = raw.trim()
     if trimmed.len() == 0 { return .None }
-    let lower = std.text.ascii_lower_str(trimmed)
-    if antigravity_flash_effort_variant(lower) is .Some(variant) { return .Some(variant) }
+    let name = std.text.ascii_lower_str(trimmed)
+    let lower = antigravity_flash_effort_variant(name) ?? name
     let open_at = lower.find("(") ?? lower.len()
     let base = if open_at < lower.len() { lower[0..open_at].trim() } else { lower.clone() }
     let normalized = match base {
@@ -520,23 +522,10 @@ priv fn antigravity_pricing_model(model: str) -> str {
     if model.ends_with("-thinking") {
         return model[0..model.len() - 9].clone()
     }
-    if model == "gemini-3.5-flash-extra-low" { return "gemini-3.5-flash" }
     if model == "gemini-4-hydrogen-tiered-high" || model == "gemini-4-hydrogen-tiered-xhigh" {
         return "gemini-4-hydrogen"
     }
-    let base = ""
-    if model.ends_with("-high") {
-        base = model[0..model.len() - 5].clone()
-    } else if model.ends_with("-medium") {
-        base = model[0..model.len() - 7].clone()
-    } else if model.ends_with("-low") {
-        base = model[0..model.len() - 4].clone()
-    }
-    if base == "gemini-3.8-flash" || base == "gemini-3.7-flash"
-        || base == "gemini-3.6-flash" || base == "gemini-3.5-flash" {
-        return base
-    }
-    ""
+    antigravity_flash_pricing_alias(model) ?? ""
 }
 priv fn antigravity_provider_name(provider: u64) -> str {
     if provider == ANTIGRAVITY_API_GOOGLE_VERTEX { return "vertex_ai" }
@@ -1191,7 +1180,7 @@ priv fn antigravity_quote(e: Usage) -> Option<Rate> needs { Prices } {
             else { Prices.for_provider(candidate, e.provider) }
         if quote is .Some(rate) { return .Some(rate) }
     }
-    if base.is_empty() { return .None }
+    if effort || base.is_empty() { return .None }
     for candidate in antigravity_model_candidates(base, provider) {
         if Prices.for_provider(candidate, e.provider) is .Some(rate) {
             return .Some(Rate { estimated: tiered || name.ends_with("-thinking"), ..rate })
