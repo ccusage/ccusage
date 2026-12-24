@@ -10,6 +10,7 @@ LITE = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_
 MODELS = "https://models.dev/api.json"
 TRANSPORT = r'''
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -18,6 +19,11 @@ args = sys.argv[1:]
 with (root / "requests").open("a") as requests:
     print(json.dumps(args), file=requests)
 kind = "models" if args[-1] == "https://models.dev/api.json" else "lite"
+if os.environ.get("HTTPS_PROXY") == "http://proxy.invalid":
+    if "--suppress-connect-headers" not in args:
+        sys.stdout.buffer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+    if "CURL_CA_BUNDLE" in os.environ or "SSL_CERT_DIR" in os.environ:
+        sys.exit(60)
 sys.stdout.buffer.write((root / kind).read_bytes())
 '''
 
@@ -139,6 +145,17 @@ class OnlineCatalogueTests(unittest.TestCase):
         self.assertAlmostEqual(self.report(["extra-test"]), 0.006)
         self.assertAlmostEqual(self.report(["extra-test"]), 0.006)
         self.assertNotIn("--header", self.requests()[2])
+
+    def test_proxy_tunnel_headers_do_not_replace_the_catalogue_or_etag(self):
+        proxy = {"HTTPS_PROXY": "http://proxy.invalid"}
+        self.assertAlmostEqual(self.report(["direct-test"], extra=proxy), 0.0014)
+        self.respond("lite", None, status=304)
+        self.assertAlmostEqual(self.report(["direct-test"], extra=proxy), 0.0014)
+        self.assertIn('If-None-Match: "lite-1"', self.requests()[-1])
+
+    def test_online_prices_do_not_inherit_curl_certificate_overrides(self):
+        env = {"HTTPS_PROXY": "http://proxy.invalid", "SSL_CERT_DIR": "/missing", "CURL_CA_BUNDLE": "/missing"}
+        self.assertAlmostEqual(self.report(["direct-test"], extra=env), 0.0014)
 
     def test_live_catalogue_keeps_new_anthropic_base_rates(self):
         self.respond("lite", {

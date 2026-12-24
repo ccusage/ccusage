@@ -356,6 +356,7 @@ priv fn http_get_args(url: str, etag: Option<str>, cacert: Option<str>) -> Vec<s
     args.push("67108864")
     args.push("--compressed")
     args.push("--include")
+    args.push("--suppress-connect-headers")
     args.push("--user-agent")
     args.push(HTTP_USER_AGENT.clone())
     if etag is .Some(value) {
@@ -406,9 +407,19 @@ priv fn http_post_args(url: str) -> Vec<str> {
     args
 }
 
-priv fn post_json(url: str, payload: str) -> bool needs { std.sys.Process } {
+priv fn http_child_env() -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name == "SSL_CERT_FILE" || name == "SSL_CERT_DIR" || name == "CURL_CA_BUNDLE" || name == TELEMETRY_SENDER_VAR { continue }
+        entries.push("$name=$value")
+    }
+    entries
+}
+
+priv fn post_json(url: str, payload: str) -> bool needs { std.sys.Process, std.sys.Env } {
     if !http_is_https(url) { return false }
     let cmd = std.sys.command("curl")
+    cmd.env = .Some(http_child_env())
     cmd.args = http_post_args(url)
     cmd.timeout_ns = HTTP_TELEMETRY_TIMEOUT_SECONDS * 1000000000
     std.sys.Process.ignore_sigpipe()
@@ -460,6 +471,7 @@ priv fn fetch_catalogue(url: str) -> HttpCatalogue needs { std.sys.Process, std.
         cached_etag = .Some(entry.etag.clone())
     }
     let cmd = std.sys.command("curl")
+    cmd.env = .Some(http_child_env())
     cmd.args = http_get_args(url, cached_etag, cacert)
     cmd.timeout_ns = HTTP_FETCH_TIMEOUT_SECONDS * 1000000000
     let result = try { std.sys.run_bytes(cmd, HTTP_CAPTURE_LIMIT)? } catch {

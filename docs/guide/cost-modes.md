@@ -98,7 +98,9 @@ ccusage claude daily --mode calculate --json | jq '.totals.unpricedModels // []'
 
 To use available online prices, run with `--no-offline`. For private or proxied models, configure a pricing override.
 
-If the online LiteLLM or models.dev refresh fails, ccusage uses its embedded copy of that catalogue, and the warning for a model it cannot price names each failed catalogue and the pricing used instead. A TLS-inspecting proxy is a common cause: install its CA in the operating system's certificate store or point [`SSL_CERT_FILE`](/guide/environment-variables#ssl_cert_file) at a bundle that contains it. The proxy must also offer TLS 1.3 with X25519 key exchange and RSA or ECDSA handshake signatures (Ed25519 is not accepted), because the pricing client supports nothing else; certificate chains verified with rustls-webpki (on Linux, in the embedded-roots fallback, and whenever `SSL_CERT_FILE` supplies the roots) must also use RSA or ECDSA.
+If the online LiteLLM or models.dev refresh fails, ccusage uses its embedded copy of that catalogue, and the warning for a model it cannot price names each failed catalogue and the pricing used instead.
+
+Online pricing requires `curl` in your `PATH` and a working CA store. For a TLS-inspecting proxy, add its CA to the store curl uses or set [`SSL_CERT_FILE`](/guide/environment-variables#ssl_cert_file) to a PEM bundle containing that CA. Use `--offline` to skip the refresh.
 
 ## Estimated Prices
 

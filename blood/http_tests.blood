@@ -251,6 +251,7 @@ test "HTTPS URLs and safe curl argument lists are enforced" {
     assert get_args[0] == "--disable"
     assert get_args.contains("--globoff")
     assert get_args.contains("--include")
+    assert get_args.contains("--suppress-connect-headers")
     assert get_args.contains("--compressed")
     assert get_args.contains("=https")
     assert get_args.contains("--proto")

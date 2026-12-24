@@ -407,11 +407,7 @@ priv fn telemetry_sender_body(endpoint: str) -> Option<str> needs { std.sys.Stdi
 }
 
 priv fn telemetry_child_env() -> Vec<str> needs { std.sys.Env } {
-    let entries: Vec<str> = []
-    for (name, value) in std.sys.Env.vars() {
-        if name == TELEMETRY_SENDER_VAR { continue }
-        entries.push("$name=$value")
-    }
+    let entries = http_child_env()
     entries.push("${TELEMETRY_SENDER_VAR}=1")
     entries
 }

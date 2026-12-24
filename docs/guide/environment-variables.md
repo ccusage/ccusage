@@ -104,15 +104,15 @@ LOG_LEVEL=4 ccusage daily --debug
 
 ## SSL_CERT_FILE
 
-Online pricing fetches trust the operating system's certificate store by default, so a TLS-inspecting proxy whose CA is installed there (Zscaler, Cloudflare WARP, Netskope) needs no extra setup. When the system has no CA certificates, as in some minimal Linux containers, ccusage trusts its embedded Mozilla roots instead. Set `SSL_CERT_FILE` to a PEM bundle to trust only the certificates in that file, for example a bundle that contains your proxy's CA:
+For online prices, ccusage runs `curl` from your `PATH`. By default, [curl uses the trust store configured for its TLS backend](https://curl.se/docs/sslcerts.html). If your proxy signs HTTPS traffic with a private CA, set `SSL_CERT_FILE` to a PEM bundle that includes that CA.
 
 ```bash
 SSL_CERT_FILE=/path/to/corporate-ca-bundle.pem ccusage daily
 ```
 
-If the file is missing or contains no usable certificates, the online refresh fails and ccusage uses its [embedded pricing](/guide/cost-modes#missing-prices). A missing-price warning names the failure, and `LOG_LEVEL=4` logs it. Only pricing fetches read `SSL_CERT_FILE`; an empty value fails the online refresh, so unset the variable to use the default trust policy.
+ccusage checks the bundle and passes it to curl with `--cacert` for pricing requests only. Unset the variable to use curl’s defaults. An empty value, an unreadable file or a bundle without usable certificates prevents the refresh. If curl cannot verify the connection, ccusage uses its [embedded pricing](/guide/cost-modes#missing-prices). Set `LOG_LEVEL=4` to see the reason.
 
-The pricing client connects only with TLS 1.3 and X25519 key exchange, and accepts only RSA or ECDSA handshake signatures (Ed25519 is not accepted). Certificate chains verified with rustls-webpki—on Linux, in the embedded-roots fallback, and whenever `SSL_CERT_FILE` supplies the roots—must also use RSA or ECDSA signatures; macOS and Windows verify chains with the OS verifier when they use the OS trust store. A trusted CA is not enough for a TLS-inspecting proxy that offers only TLS 1.2 or other key-exchange groups: pricing fetches through it still fail.
+The installed curl determines the available TLS versions and certificate algorithms. ccusage does not bundle a fallback CA store. Minimal Linux images need both curl and a CA bundle for online prices. Neither pricing nor telemetry passes `CURL_CA_BUNDLE` or `SSL_CERT_DIR` to curl. Telemetry also ignores `SSL_CERT_FILE`.
 
 ## Additional Environment Variables
 

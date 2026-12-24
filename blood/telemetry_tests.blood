@@ -424,16 +424,20 @@ test "sender body reads bounded UTF-8 stdin and skips the read without an endpoi
     }
 }
 
-test "sender child environment sets the marker once and preserves the rest" {
-    let env = std.sys.EnvMap.from([("PATH", "/bin"), ("CCUSAGE_TELEMETRY_SENDER", "old"), ("HOME", "/home/test")])?
+test "sender child environment replaces the marker and keeps pricing trust settings private" {
+    let env = std.sys.EnvMap.from([
+        ("PATH", "/bin"), ("CCUSAGE_TELEMETRY_SENDER", "old"), ("HOME", "/home/test"),
+        ("SSL_CERT_FILE", "/price.pem"), ("CURL_CA_BUNDLE", "/other.pem"), ("SSL_CERT_DIR", "/ca"),
+        ("HTTPS_PROXY", "http://proxy.invalid")
+    ])?
     provide { std.sys.Env.Fixed(move env) } {
         let entries = telemetry_child_env()
         assert entries.contains("CCUSAGE_TELEMETRY_SENDER=1")
         assert entries.contains("PATH=/bin")
         assert entries.contains("HOME=/home/test")
         assert !entries.contains("CCUSAGE_TELEMETRY_SENDER=old")
-        let markers = entries.len()
-        assert markers == 3
+        assert entries.contains("HTTPS_PROXY=http://proxy.invalid")
+        assert entries.len() == 4
     }
 }
 
