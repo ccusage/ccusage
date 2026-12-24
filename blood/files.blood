@@ -188,6 +188,10 @@ priv fn FileWalk.follow_links(mut walk: FileWalk, accept: |u64, str, str, str| -
             Diagnostics.record(Skip { agent, path: link, kind: .Unreadable, detail: "cannot resolve symlink" })
             continue
         }
+        if agent == .Pi {
+            let separator = if std.os.target() is .Windows { "\\" } else { "/" }
+            if target.split(separator).contains("subagent-artifacts") { continue }
+        }
         walk.visit(link, target, stat.kind, accept)
     }
 }

@@ -205,6 +205,21 @@ class PiStoreLinkContracts(PiContractTestCase):
                 self.assertEqual(row["inputTokens"], 100)
                 self.assert_money(row["totalCost"], 1.0)
 
+    def test_symlinks_cannot_reintroduce_debug_transcripts(self):
+        with Fixture() as fixture:
+            root = "pi/sessions/project-a"
+            self.write_session(fixture, f"{root}/primary.jsonl", session_id="primary")
+            artifacts = f"{root}/subagent-artifacts"
+            self.write_session(fixture, f"{artifacts}/debug.jsonl", session_id="debug")
+            self.link_transcript(fixture, "file", f"{artifacts}/debug.jsonl", f"{root}/alias.jsonl")
+            self.link_transcript(fixture, "directory", f"{artifacts}/debug.jsonl", f"{root}/link")
+            for args in (DAILY_ARGS, SESSION_ARGS):
+                with self.subTest(report=args[0]):
+                    report, stderr = run_json(fixture, args, env=self.pi_env(fixture))
+                    self.assertEqual(stderr, "")
+                    self.assertEqual(report["totals"]["inputTokens"], 100)
+                    self.assert_money(report["totals"]["totalCost"], 1.0)
+
     def test_ignored_subagent_artifacts_link_does_not_create_collision(self):
         with Fixture() as fixture:
             source = "pi/sessions/project-a/agent_shared.jsonl"
