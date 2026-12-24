@@ -633,7 +633,11 @@ class MtimeBoundaryContractTests(FileContractTestCase):
             "data": {"message": json.loads(line)},
         }).replace('"data"', r'"d\u0061ta"').replace('"usage"', r'"us\u0061ge"')
         tail = line + "\n" + old_line
-        for suffix in (wrapper, tail.ljust(16_385), tail.ljust(65_540)):
+        for suffix in (
+            wrapper, tail.ljust(16_385), tail.ljust(65_540),
+            tail.ljust(16_386), tail.ljust(16_385 + len(line) // 2),
+            (wrapper + "\r\n" + old_line).ljust(16_385 + len(wrapper) - 1),
+        ):
             file = fixture.write_text("claude/projects/a/session-a.jsonl", old_line + suffix)
             set_modified(file, old)
             for report in ("daily", "session"):
@@ -644,6 +648,36 @@ class MtimeBoundaryContractTests(FileContractTestCase):
                     ])
                     self.assertEqual(result.returncode, 0, stderr_text(result))
                     self.assertEqual(json.loads(result.stdout)["totals"]["totalTokens"], 120)
+
+    def test_progress_fork_copies_do_not_revive_stale_transcripts(self):
+        fixture = self.fixture()
+        old = "2025-12-20T00:00:00.000Z"
+        message = json.loads(claude_record("2026-01-02T10:00:00.000Z", identifier="live"))
+        for explicit in (True, False):
+            effective = "explicit" if explicit else "child"
+            for parent in ("other", effective):
+                with self.subTest(explicit=explicit, parent=parent):
+                    wrapper = {
+                        "type": "progress", "timestamp": old, "data": {"message": message},
+                        "forkedFrom": {"sessionId": parent},
+                    }
+                    if explicit:
+                        wrapper["sessionId"] = effective
+                    file = fixture.write_lines("claude/projects/a/child.jsonl", [
+                        compact_json({"sessionId": "child", "timestamp": old}),
+                        compact_json(wrapper),
+                        '{"message":{"usage":{"input_tokens":10}}',
+                        "{}",
+                    ])
+                    set_modified(file, old)
+                    result = run_command(fixture, [
+                        "claude", "daily", "--since", "20260102", "--timezone", "UTC",
+                        "--offline", "--json", "--debug",
+                    ], env={"LOG_LEVEL": "0"})
+                    self.assertEqual(result.returncode, 0, stderr_text(result))
+                    expected = 120 if parent == effective else 0
+                    self.assertEqual(json.loads(result.stdout)["totals"]["totalTokens"], expected)
+                    self.assertEqual("child.jsonl:3" in stderr_text(result), parent == effective)
 
     def test_claude_since_margin_and_stale_tail_boundaries(self):
         fixture = self.fixture()

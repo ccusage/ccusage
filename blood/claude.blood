@@ -18,6 +18,12 @@ priv struct Response {
     advisors: Vec<Usage> = []
 }
 
+priv fn claude_is_fork_copy(row: Response, path_session: str) -> bool {
+    if row.fork.is_empty() { return false }
+    if row.session.is_empty() { return row.fork != path_session }
+    row.fork != row.session
+}
+
 @derive(Copy, Eq)
 priv struct CacheSplit {
     five: u64 = 0
@@ -425,8 +431,8 @@ priv fn parse_claude(f: File) -> Transcript needs { std.sys.Fs, Diagnostics } fa
             }
         }
         let .Some(row) = parsed else { claude_chain_link(mut chains, line, result.id); return }
+        if claude_is_fork_copy(row, result.id) { return }
         if row.session.is_empty() { row.session = result.id.clone() }
-        if !row.fork.is_empty() && row.fork != row.session { return }
         for _ in 0..row.malformed_advisors {
             Diagnostics.record(Skip { agent: .Claude, kind: .InvalidData, path: f.path.clone(),
                 line: index, detail: "invalid advisor usage" })

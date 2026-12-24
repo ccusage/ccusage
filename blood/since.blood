@@ -19,8 +19,8 @@ priv fn first_id(head: [u8]) -> str {
 }
 
 // NOTE(2026-12-23, #2786): Imported histories can retain an old mtime. Require a dated tail before pruning.
-priv fn stale_tail(data: [u8], partial: bool, threshold: i64) -> Option<bool> {
-    let i: u64 = if partial { std.bytes.find_byte(data, 0, data.len(), 10) + 1 } else { 0 }
+priv fn stale_tail(data: [u8], threshold: i64, relative: str) -> Option<bool> {
+    let i: u64 = 0
     let dated = false
     while i < data.len() {
         let end = std.bytes.find_byte(data, i, data.len(), 10)
@@ -28,18 +28,14 @@ priv fn stale_tail(data: [u8], partial: bool, threshold: i64) -> Option<bool> {
         i = end + 1
         if line.is_empty() { continue }
         let row = Fields.new(line)
-        let .Ok(time) = try row.opt_str("timestamp") else { continue }
-        if time is .Some(text) {
-            let ms = timestamp(text)
-            if ms >= threshold { return .Some(false) }
-            if ms == 0 { continue }
-            dated = true
-        }
-        if may_have_usage(line) {
-            if (claude_row(line) ?? .None) is .Some(r) {
-                if r.entry.when_ms >= threshold { return .Some(false) }
+        let time = row.opt_str("timestamp") ?? .None
+        let ms = if time is .Some(text) { timestamp(text) } else { 0i64 }
+        if ms != 0 && ms < threshold { dated = true }
+        if may_have_usage(line) && (claude_row(line) ?? .None) is .Some(r) {
+            if r.entry.when_ms >= threshold && !claude_is_fork_copy(r, session_id(relative)) {
+                return .Some(false)
             }
-        }
+        } else if ms != 0 && ms >= threshold { return .Some(false) }
     }
     if dated { .Some(true) } else { .None }
 }
@@ -52,18 +48,36 @@ priv fn probe(f: File, threshold: i64) -> Probe needs { std.sys.Fs } fails { std
     let id = first_id(head.view_of())
     if st.modified.ns / 1000000 >= threshold || id.is_empty() { return Probe { id, stale: false } }
     let window: u64 = 16385
+    let prefix: u64 = 8192
+    let offset = st.len
+    let tail: Vec<u8> = []
     loop {
         let start = st.len.saturating_sub(window)
-        let offset = start.saturating_sub(1)
-        let tail = std.sys.Fs.read_exact_at(fd, offset, st.len - offset)?
-        let partial = start > 0 && tail[0] != 10
-        if stale_tail(tail.view_of()[start - offset..], partial, threshold) is .Some(stale) {
-            return Probe { id, stale }
+        let next = start.saturating_sub(prefix)
+        if next < offset {
+            let earlier = std.sys.Fs.read_exact_at(fd, next, offset - next)?
+            earlier.append_move(tail)
+            tail = move earlier
+            offset = next
         }
-        if start == 0 || window >= CHUNK_SIZE {
-            return Probe { id, stale: start == 0 && !may_have_usage(tail.view_of()) }
+        // NOTE(2026-12-24, #2801): A recent record can straddle the window edge before a stale row. Include only that record from the preceding bytes.
+        let boundary = std.bytes.rfind_byte(tail.view_of()[..start - offset], 10)
+        if boundary is .None && offset > 0 {
+            if tail.len() > CHUNK_SIZE { return Probe { id, stale: false } }
+            prefix = std.num.min(prefix * 3, CHUNK_SIZE + 1 - window)
+            continue
         }
-        window = std.num.min(window * 4, CHUNK_SIZE)
+        let first = if boundary is .Some(i) { i + 1 } else { 0 }
+        let rows = tail.view_of()[first..]
+        if rows.len() > CHUNK_SIZE && std.bytes.find_byte(rows, 0, rows.len(), 10) == rows.len() {
+            return Probe { id, stale: false }
+        }
+        if stale_tail(rows, threshold, f.relative) is .Some(stale) { return Probe { id, stale } }
+        if offset + first == 0 || window >= CHUNK_SIZE {
+            return Probe { id, stale: offset + first == 0 && !may_have_usage(rows) }
+        }
+        window = std.num.min(std.num.max(window * 4, tail.len()), CHUNK_SIZE)
+        prefix = std.num.min(8192, CHUNK_SIZE + 1 - window)
     }
 }
 
@@ -116,10 +130,10 @@ test "a stale modification time cannot hide restored or undated transcripts" {
     let old = r#"{"sessionId":"a","timestamp":"2026-02-01T00:00:00Z"}"#
     let new = r#"{"sessionId":"b","time\u0073tamp":"2026-06-01T00:00:00Z"}"#
     let at = timestamp("2026-05-31T00:00:00Z")
-    assert stale_tail("$old\n", false, at) == .Some(true)
-    assert stale_tail("$old\n$new\n", false, at) != .Some(true)
-    assert stale_tail("cut off", true, at) != .Some(true)
-    assert stale_tail(r#"{"sessionId":"a"}"#, false, at) != .Some(true)
+    assert stale_tail("$old\n", at, "p/s.jsonl") == .Some(true)
+    assert stale_tail("$old\n$new\n", at, "p/s.jsonl") != .Some(true)
+    assert stale_tail("cut off", at, "p/s.jsonl") != .Some(true)
+    assert stale_tail(r#"{"sessionId":"a"}"#, at, "p/s.jsonl") != .Some(true)
 }
 
 test "live sessions bring back parents across path and recorded ID aliases" {
@@ -146,21 +160,38 @@ test "a long final record still gives a dated tail and restored logs are kept" {
     }
 }
 
-test "a complete first record at the tail boundary can keep the transcript live" {
+test "recent records starting at or crossing the tail boundary keep the transcript live" {
     provide { std.sys.MemFs } {
         let old = r#"{"sessionId":"s","timestamp":"2026-01-01T00:00:00Z"}"#
         let new = r#"{"sessionId":"s","timestamp":"2026-09-01T00:00:00Z"}"#
         let suffix = "$new\n$old\n"
-        for size in [16385u64, 65540u64] {
+        for size in [16385u64, 16386u64, 16385u64 + new.len() - 1, 65540u64, 65541u64] {
             let padding = " ".repeat(size - suffix.len())
             let file = File { path: "/restored.jsonl", relative: "p/restored.jsonl" }
             std.sys.write_text(file.path, "$old\n$suffix$padding")?
             assert !probe(file, timestamp("2026-06-01T00:00:00Z"))?.stale
+        }
+        let file = File { path: "/older.jsonl", relative: "p/older.jsonl" }
+        let padding = " ".repeat(16385 - old.len())
+        std.sys.write_text(file.path, "$new\n$old$padding")?
+        assert probe(file, timestamp("2026-06-01T00:00:00Z"))?.stale
+    }
+}
+
+test "a restored line above the probe budget stays eligible for the full reader" {
+    provide { std.sys.MemFs } {
+        let old = r#"{"sessionId":"s","timestamp":"2026-01-01T00:00:00Z"}"#
+        let file = File { path: "/limit.jsonl", relative: "p/limit.jsonl" }
+        let boundary = timestamp("2026-06-01T00:00:00Z")
+        for len in [CHUNK_SIZE, CHUNK_SIZE + 1] {
+            let padding = " ".repeat(len - old.len())
+            std.sys.write_text(file.path, "$old\n$old$padding")?
+            assert probe(file, boundary)?.stale == (len == CHUNK_SIZE)
         }
     }
 }
 
 test "a restored Claude wrapper can spell both data and usage keys with escapes" {
     let wrapped = r#"{"sessionId":"s","timestamp":"2026-01-01T00:00:00Z","d\u0061ta":{"message":{"timestamp":"2026-09-01T00:00:00Z","message":{"id":"m","model":"sonnet","us\u0061ge":{"input_tokens":1,"output_tokens":2}}}}}"#
-    assert stale_tail(wrapped, false, timestamp("2026-06-01T00:00:00Z")) == .Some(false)
+    assert stale_tail(wrapped, timestamp("2026-06-01T00:00:00Z"), "p/s.jsonl") == .Some(false)
 }
