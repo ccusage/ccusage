@@ -32,12 +32,6 @@ priv struct DroidSettingsOutcome {
     invalid_timestamp: bool = false
 }
 
-priv struct DroidWalk {
-    seen: Set<str> = Set.new()
-    links: Vec<str> = []
-    files: Vec<str> = []
-}
-
 priv fn droid_digits(value: str, from: u64, count: u64) -> Option<u64> {
     let result: u64 = 0
     for i in from..from + count {
@@ -479,88 +473,6 @@ priv fn droid_parse_settings(mut p: Scan, path: str) -> DroidSettingsOutcome nee
     }
 }
 
-priv fn DroidWalk.visit(mut walk: DroidWalk, path: str, identity: str, kind: std.sys.FileKind) needs { std.sys.Fs, Diagnostics } {
-    if kind == .Symlink { walk.links.push(path.clone()); return }
-    if kind == .File {
-        if !path.ends_with(".json") || !walk.seen.insert_str_view(identity) { return }
-        walk.files.push(path.clone())
-        return
-    }
-    if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
-    let entries = try { std.sys.Fs.list(path)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } => return
-        std.sys.IoError { .. } => {
-            Diagnostics.record(Skip { agent: .Droid, path: path.clone(), kind: .Unreadable, detail: "cannot read directory" })
-            return
-        }
-    }
-    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    for entry in entries {
-        walk.visit(local_join(path, entry.name), local_join(identity, entry.name), entry.kind)
-    }
-}
-
-priv fn DroidWalk.finish(mut walk: DroidWalk) needs { std.sys.Fs, Diagnostics } {
-    let i: u64 = 0
-    while i < walk.links.len() {
-        let link = walk.links[i].clone()
-        i += 1
-        let resolved = try {
-            std.sys.Fs.resolve(link)?
-        } catch {
-            std.sys.IoError { .. } => {
-                Diagnostics.record(Skip { agent: .Droid, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
-                continue
-            }
-        }
-        let info = try {
-            std.sys.Fs.stat(resolved)?
-        } catch {
-            std.sys.IoError { .. } => {
-                Diagnostics.record(Skip { agent: .Droid, path: link.clone(), kind: .Unreadable, detail: "cannot read file type" })
-                continue
-            }
-        }
-        if resolved == link {
-            Diagnostics.record(Skip { agent: .Droid, path: link.clone(), kind: .Unreadable, detail: "cannot resolve symlink" })
-            continue
-        }
-        if info.kind == .Dir {
-            walk.visit(link, resolved, .Dir)
-        } else if info.kind == .File && link.ends_with(".json") {
-            walk.visit(link, resolved, .File)
-        }
-    }
-}
-
-priv fn droid_discover(root: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
-    let all: Vec<str> = []
-    let roots: Set<str> = Set.new()
-    for part in root.split(",") {
-        let raw = part.trim()
-        if raw.is_empty() { continue }
-        let base = local_normalize(raw)
-        let info = try { std.sys.Fs.stat(base)? } catch { std.sys.IoError { .. } => continue }
-        let identity = try { std.sys.Fs.resolve(base)? } catch { std.sys.IoError { .. } => base.clone() }
-        if info.kind == .Symlink {
-            let followed = try { std.sys.Fs.stat(identity)? } catch { std.sys.IoError { .. } => continue }
-            if followed.kind != .Dir { continue }
-        } else if info.kind != .Dir { continue }
-        if !roots.insert(identity.clone()) { continue }
-        let walk = DroidWalk {}
-        walk.visit(base, identity, .Dir)
-        walk.finish()
-        for path in move walk.files { all.push(path) }
-    }
-    all.sort_by { a, b => std.text.cmp(a, b) }
-    let files: Vec<str> = []
-    for path in move all {
-        if !path.ends_with(".settings.json") { continue }
-        if files.is_empty() || files[files.len() - 1] != path { files.push(path) }
-    }
-    files
-}
-
 priv fn droid_read_settings(path: str) -> Option<DroidEntry> needs { std.sys.Fs, Diagnostics } {
     let before = droid_stat(path)
     let data = try {
@@ -635,12 +547,15 @@ priv fn droid_to_session(move entry: DroidEntry) -> Session {
 }
 
 priv fn load_droid(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
-    load_droid_stores([root.clone()])
+    let roots = roots_from_list(root, "") ?? []
+    load_droid_stores(roots.view_of())
 }
 
 priv fn load_droid_stores(roots: [str]) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
     let files: Vec<str> = []
-    for root in roots { files.append_move(droid_discover(root)) }
+    let found = discover_roots(roots, .Droid)
+    for file in move found { files.push(file.path) }
+    files.sort_by { a, b => std.text.cmp(a, b) }
     let loaded = std.tasks.par_map_dynamic(files.view_of(), 1) { path => droid_read_settings(path) }
     let parsed: Vec<DroidParsed> = []
     for item in move loaded {
@@ -849,6 +764,30 @@ test "Droid sidecar skips lines beyond the first 500 and rejects invalid utf8" {
         assert late.entries[0].model == "claude-unknown"
         assert bad.id == "bad"
         assert bad.entries[0].model == "claude-unknown"
+    }
+}
+
+test "Droid matches settings names before deduplicating linked snapshots" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, Diagnostics.Collect } {
+        let temp = std.r#test.TempDir.with_prefix("droid-links")?
+        defer temp.close_quiet()
+        let main = local_join(temp.path(), "main")
+        let backup = local_join(temp.path(), "backup")
+        std.sys.Fs.make_dir_all(main)?
+        std.sys.Fs.make_dir_all(backup)?
+        let metadata = local_join(main, "other.json")
+        let primary = local_join(main, "session.settings.json")
+        let data = r#"{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":100}}"#
+        std.sys.write_text(metadata, data)?
+        std.sys.Fs.symlink(metadata, primary)?
+        let linked = load_droid(main)
+        assert linked.len() == 1
+        assert linked[0].id == "session"
+        std.sys.write_text(local_join(backup, "own.settings.json"), data)?
+        std.sys.Fs.symlink(local_join(backup, "own.settings.json"), local_join(main, "alias.settings.json"))?
+        let both = load_droid_stores([main.clone(), backup.clone()])
+        assert both.len() == 2
+        assert both[0].id != "alias" && both[1].id != "alias"
     }
 }
 

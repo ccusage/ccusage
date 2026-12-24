@@ -131,6 +131,7 @@ priv struct FileWalk {
 priv fn candidate(agent: Agent, path: str) -> bool {
     match agent {
         .Amp => path.ends_with(".json")
+        .Droid => path.ends_with(".settings.json")
         .Codebuff => codebuff_path_name(path) == "chat-messages.json"
         .Openclaw => openclaw_session_filename(openclaw_leaf(path))
         .Opencode => path.ends_with(".json") && (local_file_name(path) ?? "").len() > 5

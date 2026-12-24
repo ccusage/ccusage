@@ -22,7 +22,17 @@ DSH_OLD = (
     '{"type":"session","version":3,"createdAt":1767312000000,"cwd":"/work/p"}',
     '{"type":"assistant/message","seq":90,"time":1767312009000,"data":{"usage":{"inputTokens":9999,"outputTokens":9999,"totalTokens":19998}}}',
 )
+DROID_CASE = (
+    "droid",
+    "DROID_SESSIONS_DIR",
+    "current.settings.json",
+    "previous.settings.json",
+    (
+        '{"model":"gpt-5","providerLockTimestamp":"2026-05-01T01:02:03Z","tokenUsage":{"inputTokens":100,"outputTokens":50}}',
+    ),
+)
 CASES = (
+    DROID_CASE,
     (
         "amp",
         "AMP_DATA_DIR",
@@ -151,6 +161,17 @@ class CrossRootLinkTests(unittest.TestCase):
         for case in CASES:
             with self.subTest(agent=case[0]):
                 self.check_cross_root_links(case)
+
+    def test_droid_metadata_cannot_hide_a_settings_link(self):
+        fixture = ReportingFixture()
+        self.addCleanup(fixture.cleanup)
+        agent, key, filename, _, lines = DROID_CASE
+        base = fixture.directory("droid")
+        fixture.write_records("droid/archive.json", lines)
+        (base / filename).symlink_to(base / "archive.json")
+        for kind in ("daily", "session"):
+            with self.subTest(report=kind):
+                self.assert_nonempty_report(self.load(fixture, agent, key, [base], kind), kind)
 
     def test_only_eligible_directory_routes_own_sessions(self):
         for agent, hidden, visible, leaf in (
