@@ -386,10 +386,9 @@ impl StaleProbe {
         len: u64,
         path_session: &dyn Fn() -> String,
     ) -> Option<bool> {
-        self.tail.clear();
         let mut end = len;
         let mut window = TAIL_PROBE_BYTES + 1;
-        while end > 0 {
+        loop {
             let start = end.saturating_sub(window);
             let from = self.read_aligned_tail(file, start, end)?;
             match self.judge_records(from, path_session) {
@@ -398,29 +397,36 @@ impl StaleProbe {
                 Records::Absent => {}
             }
             end -= (self.tail.len() - from) as u64;
+            if end == 0 {
+                return Some(false);
+            }
             window = (window * 2).min(PROBE_READ_LIMIT / 2);
         }
-        Some(false)
     }
 
     // NOTE(2026-12-24, #2801): An older whole line cannot rule out usage in a record crossing the window edge. Include that one record and exclude earlier complete lines.
     fn read_aligned_tail(&mut self, file: &File, start: u64, end: u64) -> Option<usize> {
-        let mut prefix = 2048;
-        let max_prefix = PROBE_READ_LIMIT + 1 - (end - start);
+        let mut offset = start.saturating_sub(TAIL_PROBE_BYTES / 2);
+        self.tail.resize(usize::try_from(end - offset).ok()?, 0);
+        read_exact_at(file, &mut self.tail, offset).ok()?;
         loop {
-            let offset = start.saturating_sub(prefix);
-            self.tail.resize(usize::try_from(end - offset).ok()?, 0);
-            read_exact_at(file, &mut self.tail, offset).ok()?;
-            if let Some(newline) = memchr::memrchr(b'\n', &self.tail[..(start - offset) as usize]) {
+            let prefix = start - offset;
+            if let Some(newline) = memchr::memrchr(b'\n', &self.tail[..prefix as usize]) {
                 return Some(newline + 1);
             }
             if offset == 0 {
                 return (end <= PROBE_READ_LIMIT || self.tail.contains(&b'\n')).then_some(0);
             }
-            if prefix >= max_prefix {
+            let available = PROBE_READ_LIMIT + 1 - self.tail.len() as u64;
+            let extra = offset.min(prefix * 2).min(available);
+            if extra == 0 {
                 return None;
             }
-            prefix = (prefix * 4).min(max_prefix);
+            offset -= extra;
+            let len = self.tail.len();
+            self.tail.resize(len + extra as usize, 0);
+            self.tail.copy_within(..len, extra as usize);
+            read_exact_at(file, &mut self.tail[..extra as usize], offset).ok()?;
         }
     }
 
