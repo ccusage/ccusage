@@ -103,7 +103,8 @@ LONG_DAILY_TABLE_80 = "\n".join([
 LONG_DAILY_TABLE_40 = "\n".join([
     "Date          2026-01-02",
     "Models        - opus-4",
-    "              - opus-5-extremely-long-m…",
+    "              - opus-5-extremely-long-mo",
+    "              del-name",
     "              - sonnet-4",
     "Input                              2,200",
     "Output                             1,300",

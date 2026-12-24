@@ -668,22 +668,21 @@ priv fn SimpleTable.render_stacked(t: SimpleTable) -> Vec<str> {
         if row.separator { continue }
         if !lines.is_empty() { lines.push("─".repeat(columns)) }
         for i in 0..std.num.min(row.cells.len(), labels.len()) {
-            let compact: Option<str> = if i == 0 && columns < 10 && (t.compact_dates || t.force_compact_date()) {
+            let compact: Option<str> = if i == 0 && (t.force_compact_date() || (t.compact_dates && columns < 10)) {
                 compact_date_cell(row.cells[i])
             } else { .None }
-            let preserve = compact.is_some() || (i < t.columns.len() && t.columns[i] == .Numeric)
+            let keep_together = compact.is_some() || (i < t.columns.len() && t.columns[i] == .Numeric)
             let cell = compact ?? row.cells[i].clone()
             let width = visible_width_max_line(cell)
             if width == 0 { continue }
             let align = cell_alignment(t.columns, i, row.first_align)
             let heading = i == 0 && pos > 0 && t.rows[pos - 1].separator
-            let stacked = heading || value_width < 10 || (preserve && width > value_width)
+            let stacked = heading || value_width < 10 || (keep_together && width > value_width)
             if stacked && !heading {
                 for line in wrap_label_lines(labels[i], columns) { lines.push(terminal_colour(t.colour, line, .Blue)) }
             }
             let available = if stacked { columns } else { value_width }
-            let values = if preserve && width > available { wrap_unbroken(cell, available) }
-                else { wrap_cell_lines(cell, available) }
+            let values = wrap_unbroken(cell, available)
             for j in 0..values.len() {
                 let line = ""
                 if !stacked {
@@ -861,16 +860,42 @@ test "narrow reports keep dates and left aligned digits within the terminal" {
     }
 }
 
+test "stacked text retains long words and dates follow the explicit threshold" {
+    let dates = table_new(["Date", "Input"], [.Primary, .Numeric], false)
+    dates.set_table_width(16)
+    dates.set_compact_width(20)
+    dates.push(["2026-05-18", "1234"])
+    let compact = dates.render_lines()
+    assert compact[0] == "Date" && compact[1] == "2026" && compact[2] == "05-18"
+    dates.set_compact_width(15)
+    assert dates.render_lines()[1] == "2026-05-18"
+    for align in [Align.Left, Align.Right] {
+        let text = table_new(["Session", "Input"], [.Primary, .Numeric], false)
+        text.set_table_width(8)
+        text.push_aligned(["Limit 1,234,567,890", "5"], align)
+        text.push(["project-abcdefghi", "6"])
+        let lines = text.render_lines()
+        for line in lines { assert visible_width(line) <= 8 }
+        let words = std.text.join(lines, "").replace(" ", "")
+        assert words.contains("Limit1,234,567,890")
+        assert words.contains("project-abcdefghi")
+    }
+}
+
 test "narrow reports preserve numbers and headings across terminal widths" {
     for columns in 24..121 {
         let table = sample_table(columns, true)
+        if columns <= 44 { assert table.render_text().contains("2026-05-18") }
         table.set_compact_width(120)
         let report = table.render_text()
         for value in ["123,456,789", "9,876,543", "$12345.67", "Input", "Output"] {
             assert report.contains(value)
         }
         for line in std.text.lines(report) { assert visible_width(line) <= columns }
-        if columns <= 44 { assert report.contains("2026-05-18") }
+        if columns <= 44 {
+            assert report.contains("2026") && report.contains("05-18")
+            assert !report.contains("2026-05-18")
+        }
     }
 }
 
