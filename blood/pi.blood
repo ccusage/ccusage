@@ -1410,6 +1410,11 @@ priv fn pi_cmp_u64(a: u64, b: u64) -> Ordering {
     .Equal
 }
 
+priv fn PiLoaded.replay_remainder(row: PiLoaded) -> u64 {
+    if row.entry.tokens.output == 0 { return 0 }
+    row.entry.tokens.additional
+}
+
 priv fn pi_compare_loaded(a: PiLoaded, b: PiLoaded) -> Ordering {
     if a.entry.when_ms < b.entry.when_ms { return .Less }
     if a.entry.when_ms > b.entry.when_ms { return .Greater }
@@ -1429,7 +1434,7 @@ priv fn pi_compare_loaded(a: PiLoaded, b: PiLoaded) -> Ordering {
     if order != .Equal { return order }
     order = pi_cmp_u64(a.entry.tokens.read, b.entry.tokens.read)
     if order != .Equal { return order }
-    order = pi_cmp_u64(a.entry.tokens.additional, b.entry.tokens.additional)
+    order = pi_cmp_u64(a.replay_remainder(), b.replay_remainder())
     if order != .Equal { return order }
     order = pi_cmp_u64(a.cost_bits, b.cost_bits)
     if order != .Equal { return order }
@@ -1443,7 +1448,7 @@ priv fn pi_same_call_group(a: PiLoaded, b: PiLoaded) -> bool {
         && a.source_timestamp == b.source_timestamp && a.entry.model == b.entry.model
         && a.entry.tokens.input == b.entry.tokens.input && a.output_replay == b.output_replay
         && a.entry.tokens.write == b.entry.tokens.write && a.entry.tokens.read == b.entry.tokens.read
-        && a.entry.tokens.additional == b.entry.tokens.additional
+        && a.replay_remainder() == b.replay_remainder()
         && a.cost_bits == b.cost_bits && a.carrier == b.carrier
 }
 

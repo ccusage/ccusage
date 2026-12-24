@@ -1,0 +1,73 @@
+namespace ccusage
+
+priv fn pi_replay_cmd(mode: Mode) -> Invocation {
+    Invocation { opt: Options { mode: mode } }
+}
+
+priv fn pi_replay_lines(lines: [str]) -> str {
+    let copy: Vec<str> = []
+    for line in lines { copy.push(line.clone()) }
+    std.text.join(copy, "\n")
+}
+
+test "pi partial and complete copies with one entry id count once" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let text = pi_replay_lines([
+            r#"{"type":"session","id":"s","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"message","id":"call","parentId":null,"timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":110,"cost":{"total":0.5}}}}"#,
+            r#"{"type":"message","id":"call","parentId":null,"timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":110,"cost":{"total":0.5}}}}"#
+        ])
+        std.sys.write_text("/store/p/s.jsonl", text)?
+        for mode in [Mode.Display, Mode.Auto] {
+            let sessions = load_pi_stores(["/store"], pi_replay_cmd(mode))?
+            assert sessions.len() == 1
+            let entries = sessions[0].entries
+            assert entries.len() == 1
+            assert entries[0].tokens.total() == 110
+            assert entries[0].recorded == .Some(0.5)
+        }
+    }
+}
+
+test "pi anonymous partial and complete copies count once" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let text = pi_replay_lines([
+            r#"{"type":"session","id":"s","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":110,"cost":{"total":0.5}}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":110,"cost":{"total":0.5}}}}"#
+        ])
+        std.sys.write_text("/store/p/s.jsonl", text)?
+        for mode in [Mode.Display, Mode.Auto] {
+            let sessions = load_pi_stores(["/store"], pi_replay_cmd(mode))?
+            let entries = sessions[0].entries
+            assert entries.len() == 1
+            assert entries[0].tokens.total() == 110
+        }
+    }
+}
+
+test "pi partial copy dedupe sorts by replay remainder and keeps distinct totals" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, Prices.Offline, Diagnostics.Silent } {
+        std.sys.Fs.make_dir_all("/store/p")?
+        let text = pi_replay_lines([
+            r#"{"type":"session","id":"s","timestamp":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"message","id":"call","parentId":null,"timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":110,"cost":{"total":0.5}}}}"#,
+            r#"{"type":"message","id":"call","parentId":null,"timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":110,"cost":{"total":0.5}}}}"#,
+            r#"{"type":"message","id":"extra","parentId":null,"timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":115,"cost":{"total":0.5}}}}"#
+        ])
+        std.sys.write_text("/store/p/s.jsonl", text)?
+        for mode in [Mode.Display, Mode.Auto] {
+            let sessions = load_pi_stores(["/store"], pi_replay_cmd(mode))?
+            let entries = sessions[0].entries
+            assert entries.len() == 2
+            let total: u64 = 0
+            for e in entries { total += e.tokens.total() }
+            assert total == 225
+        }
+    }
+}
