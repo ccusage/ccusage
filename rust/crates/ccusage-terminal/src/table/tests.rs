@@ -117,6 +117,53 @@ fn compact_hint_preserves_every_letter_on_narrow_terminals() {
 }
 
 #[test]
+fn compact_hint_is_empty_without_a_visible_column() {
+    let table = SimpleTable::new(vec![], vec![], TerminalStyle::default()).with_terminal_width(0);
+    assert_eq!(table.compact_hint(), "");
+}
+
+#[test]
+fn stacked_labels_fit_a_single_column() {
+    assert_eq!(wrap::wrap_label_lines("表a表", 1), ["…", "a", "…"]);
+    assert_eq!(wrap::wrap_label_lines("表a表", 2), ["表", "a", "表"]);
+}
+
+#[test]
+fn stacked_numbers_do_not_lose_digits_when_aligned_left() {
+    let mut table = SimpleTable::new(
+        vec!["Tokens"],
+        vec![ColumnKind::Numeric],
+        TerminalStyle::default(),
+    )
+    .with_terminal_width(4);
+    table.push_aligned(vec!["12345".into()], Align::Left);
+    assert_eq!(table.render_lines(), ["Toke", "ns", "1234", "5"]);
+}
+
+#[test]
+fn stacked_dates_use_the_compact_form_when_the_date_would_be_clipped() {
+    let mut table = SimpleTable::new(
+        vec!["Date"],
+        vec![ColumnKind::Primary],
+        TerminalStyle::default(),
+    )
+    .with_terminal_width(8)
+    .with_date_compaction(true);
+    table.push(vec!["2026-05-18".into()]);
+    assert_eq!(table.render_lines(), ["Date", "2026", "05-18"]);
+    for width in 1..=9 {
+        table = table.with_terminal_width(width);
+        let lines = table.render_lines();
+        assert!(lines.iter().all(|line| visible_width(line) <= width));
+        if width == 9 {
+            assert_eq!(lines[3..5], ["│ 2026  │", "│ 05-18 │"]);
+        } else {
+            assert_eq!(lines.concat(), "Date202605-18");
+        }
+    }
+}
+
+#[test]
 fn stacked_totals_keep_the_first_column_alignment() {
     let mut table = SimpleTable::new(
         vec!["Date", "Input"],

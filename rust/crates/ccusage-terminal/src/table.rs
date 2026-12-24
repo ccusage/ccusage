@@ -186,6 +186,17 @@ impl SimpleTable {
                 lines.push("─".repeat(width));
             }
             for (index, (label, cell)) in labels.iter().zip(&row.cells).enumerate() {
+                let compact = if index == 0
+                    && width < 10
+                    && (self.compact_dates || self.force_compact_date())
+                {
+                    wrap::compact_date_cell(cell)
+                } else {
+                    None
+                };
+                let preserve =
+                    self.columns.get(index) == Some(&ColumnKind::Numeric) || compact.is_some();
+                let cell = compact.as_deref().unwrap_or(cell);
                 let cell_width = visible_width_max_line(cell);
                 if cell_width == 0 {
                     continue;
@@ -194,7 +205,7 @@ impl SimpleTable {
                 let heading = index == 0 && after_separator;
                 let on_own_line = heading
                     || value_width < MIN_VALUE_WIDTH
-                    || (align == Align::Right && cell_width > value_width);
+                    || (preserve && cell_width > value_width);
                 if on_own_line && !heading {
                     lines.extend(
                         wrap::wrap_label_lines(label, width)
@@ -204,7 +215,7 @@ impl SimpleTable {
                 }
                 let label = color(self.style, label, Color::Blue);
                 let available = if on_own_line { width } else { value_width };
-                let values = if align == Align::Right && cell_width > available {
+                let values = if preserve && cell_width > available {
                     crate::width::wrap_unbroken(cell, available)
                 } else {
                     wrap::wrap_cell_lines(cell, available)

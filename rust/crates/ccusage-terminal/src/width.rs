@@ -150,13 +150,16 @@ pub(crate) fn wrap_unbroken(value: &str, width: usize) -> Vec<String> {
             let Some(ch) = value[at..].chars().next() else {
                 break;
             };
-            let columns = char_display_width(ch);
-            if used > 0 && used + columns > width {
+            let (glyph, columns) = match char_display_width(ch) {
+                w if w > width => ('…', 1),
+                w => (ch, w),
+            };
+            if used + columns > width {
                 lines.push(ensure_ansi_reset(&line));
                 line = ansi_continuation(&line);
                 used = 0;
             }
-            line.push(ch);
+            line.push(glyph);
             used += columns;
             at += ch.len_utf8();
         }
