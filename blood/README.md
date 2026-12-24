@@ -66,8 +66,12 @@ online refresh and telemetry. `--jq` uses the external `jq` executable.
 
 [package.nix](../package.nix) defines the release builds. [nix/platforms.nix](../nix/platforms.nix)
 exports `ccusage-release-<platform>-<arch>` for `darwin`, `linux` and `win32` on `arm64` and `x64`.
-The Darwin packages require a Darwin builder. Linux packages link musl statically. The matching
-`-telemetry` variants embed the release endpoint. The test and default packages omit it.
+The Darwin packages require a Darwin builder. Linux packages link musl and mimalloc statically.
+The Blood runtime and SQLite use the same allocator. The Linux builds disable SQLite’s global
+memory counters and mimalloc’s requests for transparent huge pages. Each Linux executable
+carries the allocator’s licence in the `.license.mimalloc` ELF section.
+
+The matching `-telemetry` variants embed the release endpoint. The test and default packages omit it.
 See the [runtime requirements](../docs/guide/installation.md#runtime-requirements) for CPU support.
 
 Native Apple silicon and Linux releases train on the same 27 synthetic reports as the Rust

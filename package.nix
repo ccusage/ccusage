@@ -13,6 +13,7 @@
   tzdata,
   file,
   llvmPackages,
+  mimalloc,
   unzip,
   zig,
   platform,
@@ -32,7 +33,9 @@ let
   intelMac = platform == "darwin" && arch == "x64";
   pgo = profileGuided && canRun && (linux || (platform == "darwin" && !intelMac));
   useIR = windows || linux || intelMac || pgo;
-  sqliteFlags = "-O3 -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_UTF16 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DQS=0 -DSQLITE_TEMP_STORE=3";
+  sqliteFlags =
+    "-O3 -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_UTF16 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DQS=0 -DSQLITE_TEMP_STORE=3"
+    + lib.optionalString linux " -DSQLITE_DEFAULT_MEMSTATUS=0";
   cpu =
     {
       x64 = "x86_64";
@@ -110,7 +113,7 @@ bloodStdenv.mkDerivation {
     unzip
   ]
   ++ lib.optionals (windows || linux || intelMac) [ zig ]
-  ++ lib.optional (intelMac || pgo) llvmPackages.llvm
+  ++ lib.optional (intelMac || linux || pgo) llvmPackages.llvm
   ++ lib.optional pgo nodejs
   ++ lib.optionals testing [ jq ];
   buildInputs = lib.optionals (host.isDarwin && (!useIR || pgo)) [ apple-sdk_15 ];
@@ -155,12 +158,26 @@ bloodStdenv.mkDerivation {
           opt -passes=rewrite-symbols -rewrite-map-file="$TMPDIR/inode64.yaml" \
             "$TMPDIR/ccusage.bc" -o "$TMPDIR/intel.bc"
         ''}
+        ${lib.optionalString linux ''
+          allocator=(
+            -O3 -fno-builtin-malloc -ffunction-sections -fdata-sections
+            -DMI_MALLOC_OVERRIDE -DMI_NO_THP=1 -DMI_DEFAULT_ALLOW_THP=0
+            -DMI_BUILD_RELEASE -DNDEBUG -DMI_DEBUG=0
+            -I${mimalloc.src}/include -I${mimalloc.src}/src
+            -c ${mimalloc.src}/src/static.c
+          )
+        ''}
         ${lib.optionalString pgo ''
           # NOTE(2026-12-23, #2786): Blood 0.0.20 accepts --pgo generate without emitting counters on Darwin. Instrument and optimise the same linked IR with Clang.
           cc=${lib.getExe llvmPackages.clang}
           flags=(-O3 -ffp-contract=off -Wno-override-module -ffunction-sections -fdata-sections)
           "$cc" ${sqliteFlags} -c "$TMPDIR/sqlite3.c" -o "$TMPDIR/sqlite3.o"
-          "$cc" "''${flags[@]}" -fprofile-generate "$TMPDIR/ccusage.bc" "$TMPDIR/sqlite3.o" -lm -pthread -o "$TMPDIR/instrumented"
+          objects=("$TMPDIR/sqlite3.o")
+          ${lib.optionalString linux ''
+            "$cc" "''${allocator[@]}" -o "$TMPDIR/allocator-host.o"
+            objects+=("$TMPDIR/allocator-host.o")
+          ''}
+          "$cc" "''${flags[@]}" -fprofile-generate "$TMPDIR/ccusage.bc" "''${objects[@]}" -lm -pthread -o "$TMPDIR/instrumented"
           ${import ./nix/pgo-profile.nix { inherit root; }}
           "$cc" "''${flags[@]}" -fprofile-use="$TMPDIR/usage.profdata" -Werror=profile-instr-out-of-date \
             -c "$TMPDIR/ccusage.bc" -o "$TMPDIR/ccusage.o"
@@ -175,7 +192,7 @@ bloodStdenv.mkDerivation {
           else
             ''
               export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global" ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local"
-              zig cc -target ${cpu}-${
+              compiler=(zig cc -target ${cpu}-${
                 if linux then
                   "linux-musl"
                 else if windows then
@@ -183,10 +200,12 @@ bloodStdenv.mkDerivation {
                 else
                   "macos.15.0"
               } \
-                -mcpu=${if arch == "x64" then "x86_64_v3" else "generic+dotprod+lse"} \
-                ${
-                  lib.optionalString (!keepSymbols) "-s"
-                } -ffp-contract=off -Wno-override-module -fno-sanitize=all \
+                -mcpu=${if arch == "x64" then "x86_64_v3" else "generic+dotprod+lse"} -fno-sanitize=all)
+              ${lib.optionalString linux ''
+                "''${compiler[@]}" "''${allocator[@]}" -o "$TMPDIR/allocator.o"
+              ''}
+              "''${compiler[@]}" \
+                ${lib.optionalString (!keepSymbols) "-s"} -ffp-contract=off -Wno-override-module \
                 ${sqliteFlags} \
                 ${
                   if pgo then
@@ -200,11 +219,14 @@ bloodStdenv.mkDerivation {
                   if windows then
                     ''"$TMPDIR/ir/blood0.res" -lkernel32 -lbcrypt -lws2_32 -lapi-ms-win-core-synch-l1-2-0 -Wl,--stack,8388608''
                   else if linux then
-                    "-static -lm"
+                    ''"$TMPDIR/allocator.o" -static -lm''
                   else
                     "-lm"
                 } \
                 -o ${exe}
+              ${lib.optionalString linux ''
+                llvm-objcopy --add-section .license.mimalloc=${mimalloc.src}/LICENSE ${exe}
+              ''}
             ''
         }
       ''
