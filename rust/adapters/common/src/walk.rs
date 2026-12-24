@@ -53,6 +53,11 @@ pub fn collect_layout_files(
     matches: &dyn Fn(&Path, &Path) -> bool,
     diagnostics: &Diagnostics,
 ) -> Vec<PathBuf> {
+    use std::cell::RefCell;
+
+    use ccusage_core::fast::FxHashMap;
+
+    let chains = RefCell::new(FxHashMap::default());
     let view = |index: usize, path: &Path, identity: &Path| {
         let relative = path.strip_prefix(&dirs[index]).ok()?;
         let depth = relative.components().count();
@@ -61,17 +66,23 @@ pub fn collect_layout_files(
             DirectoryMatch::ByDepth => identity.to_path_buf(),
             DirectoryMatch::ByName => path.to_path_buf(),
         };
-        // NOTE(2026-12-24, #2798): A cycle can supply a missing level. Reject back edges so an unrelated file cannot become a session.
-        if path != identity
-            && path
-                .ancestors()
-                .skip(1)
-                .take(depth)
-                .any(|p| path_identity(p) == identity)
-        {
-            return None;
+        // NOTE(2026-12-24, #2798): A child can point back to an ancestor on only one route. Share a walk only when both routes would reject the same back edges.
+        let mut ancestors = Vec::with_capacity(depth);
+        for parent in path.ancestors().skip(1).take(depth) {
+            let ancestor = if path == identity {
+                parent.to_path_buf()
+            } else {
+                path_identity(parent)
+            };
+            if ancestor == identity {
+                return None;
+            }
+            ancestors.push(ancestor);
         }
-        Some((depth, key))
+        let mut chains = chains.borrow_mut();
+        let next = chains.len();
+        let chain = *chains.entry(ancestors).or_insert(next);
+        Some((chain, key))
     };
     let mut files = Vec::new();
     let _ = visit_roots(

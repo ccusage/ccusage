@@ -213,7 +213,7 @@ fn ordinary_files_win_across_roots_without_collapsing_separate_copies() {
 
 #[cfg(unix)]
 #[test]
-fn a_directory_can_match_at_another_depth_but_not_again_at_the_same_depth() {
+fn sibling_aliases_share_one_walk_but_other_layout_depths_can_match() {
     use std::{cell::Cell, os::unix::fs::symlink};
 
     let fixture = Fixture::new();
@@ -243,6 +243,38 @@ fn a_directory_can_match_at_another_depth_but_not_again_at_the_same_depth() {
         file.canonicalize().unwrap()
     );
     assert_eq!(candidates.get(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_back_edge_for_one_parent_can_be_a_valid_session_for_another() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("sessions");
+    let first = fixture.create_dir_all("first/x");
+    let second = fixture.create_dir_all("second/u");
+    let shared = fixture.create_dir_all("shared");
+    fixture.write_file("first/wire.jsonl", "");
+    symlink(fixture.path("first"), root.join("a")).unwrap();
+    symlink(&shared, first.join("y")).unwrap();
+    symlink(&shared, second.join("v")).unwrap();
+    symlink(fixture.path("first"), shared.join("back")).unwrap();
+
+    let sessions = || {
+        super::collect_layout_files(
+            std::slice::from_ref(&root),
+            &|dir| match dir.components().count() {
+                0..=4 => super::DirectoryMatch::ByDepth,
+                _ => super::DirectoryMatch::Skip,
+            },
+            &|base, path| matches!(path.strip_prefix(base).unwrap().components().count(), 3 | 5),
+            &ccusage_core::Diagnostics::new("test"),
+        )
+    };
+    assert!(sessions().is_empty());
+    symlink(fixture.path("second"), root.join("b")).unwrap();
+    assert_eq!(sessions(), [root.join("b/u/v/back/wire.jsonl")]);
 }
 
 #[test]
