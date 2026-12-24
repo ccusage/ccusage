@@ -153,22 +153,23 @@ priv fn FileWalk.enter_directory(mut walk: FileWalk, path: str, identity: str) -
         return walk.seen.insert_str_view(identity)
     }
 
-    // NOTE(2026-12-24, #2798): An ineligible alias may visit a directory first. A cycle must never supply a missing level.
     let relative = if path == walk.root { "" } else { local_relative(walk.root, path) }
     let parts = relative.split("/")
     let depth = if relative.is_empty() { 0 } else { parts.len() }
     if walk.agent == .Kimi && depth > 4 { return false }
     if walk.agent == .Qwen && !qwen_chat_prefix(parts) { return false }
     if walk.agent == .Cline && depth > 1 { return false }
-    if path != identity {
-        let parent = path.clone()
-        for _ in 0..depth {
-            parent = local_parent(parent) ?? ""
-            if (std.sys.Fs.resolve(parent) ?? parent.clone()) == identity { return false }
-        }
+    // NOTE(2026-12-24, #2798): A child can point back to an ancestor on only one route. Reuse a walk only when both routes would reject the same back edges.
+    let key = "${identity.len()}:${identity}"
+    let parent = path.clone()
+    for _ in 0..depth {
+        parent = local_parent(parent) ?? ""
+        let ancestor = if path == identity { parent.clone() } else { std.sys.Fs.resolve(parent) ?? parent.clone() }
+        if ancestor == identity { return false }
+        key = "${key}${ancestor.len()}:${ancestor}"
     }
     if walk.agent == .Cline && (local_file_name(walk.root) ?? "") == "sessions" { return true }
-    walk.seen.insert("${depth}:${identity}")
+    walk.seen.insert(key)
 }
 
 priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.sys.FileKind,
@@ -435,6 +436,32 @@ test "directory aliases revisit eligible levels without counting a cycle as a se
         assert files.len() == 1
         assert files[0].relative == "a/s/wire.jsonl"
         assert visits == 2
+    }
+}
+
+test "a Kimi back edge can be a valid agent through another parent" {
+    provide { std.sys.Host, Diagnostics.Collect } {
+        let temp = std.r#test.TempDir.with_prefix("ccusage-ancestry")?
+        defer temp.close_quiet()
+        let base = temp.path()
+        let root = local_join(base, "sessions")
+        let first = local_join(base, "first")
+        let second = local_join(base, "second")
+        let shared = local_join(base, "shared")
+        for dir in [root.clone(), shared.clone(), local_join(first, "x"), local_join(second, "u")] {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        std.sys.write_text(local_join(first, "wire.jsonl"), "{}")?
+        std.sys.Fs.symlink(first, local_join(root, "a"))?
+        std.sys.Fs.symlink(shared, local_join(first, "x/agents"))?
+        std.sys.Fs.symlink(shared, local_join(second, "u/agents"))?
+        std.sys.Fs.symlink(first, local_join(shared, "back"))?
+        assert kimi_discover(base).is_empty()
+        std.sys.Fs.symlink(second, local_join(root, "b"))?
+        let files = kimi_discover(base)
+        assert files.len() == 1
+        assert files[0].session_id == "u"
+        assert files[0].path == local_join(root, "b/u/agents/back/wire.jsonl")
     }
 }
 

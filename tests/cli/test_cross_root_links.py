@@ -216,6 +216,34 @@ class CrossRootLinkTests(unittest.TestCase):
                     report = self.load(fixture, agent, key, [base], kind)
                     self.assertEqual(report["daily" if kind == "daily" else "sessions"], [])
 
+    def test_kimi_back_edge_is_a_valid_agent_from_a_different_parent(self):
+        fixture = ReportingFixture()
+        self.addCleanup(fixture.cleanup)
+        _, key, _, _, lines = next(item for item in CASES if item[0] == "kimi")
+        sessions = fixture.directory("store/sessions")
+        (sessions.parent / "config.json").write_text('{"model":"gpt-5"}', encoding="utf-8")
+        first = fixture.directory("first/x")
+        second = fixture.directory("second/u")
+        shared = fixture.directory("shared")
+        fixture.write_records("first/wire.jsonl", lines)
+        for path, target in (
+            (sessions / "a", first.parent),
+            (first / "agents", shared),
+            (second / "agents", shared),
+            (shared / "back", first.parent),
+        ):
+            path.symlink_to(target, target_is_directory=True)
+        self.assertEqual(self.load(fixture, "kimi", key, [sessions.parent], "session")["sessions"], [])
+        (sessions / "b").symlink_to(second.parent, target_is_directory=True)
+        for kind in ("daily", "session"):
+            with self.subTest(report=kind):
+                report = self.load(fixture, "kimi", key, [sessions.parent], kind)
+                self.assert_nonempty_report(report, kind)
+                self.assertEqual(report["totals"]["outputTokens"], 50)
+                self.assertAlmostEqual(report["totals"]["totalCost"], 0.000625, places=12)
+                if kind == "session":
+                    self.assertEqual(report["sessions"][0]["sessionId"], "u")
+
     def test_qwen_hidden_file_without_a_stem_only_counts_via_a_valid_name(self):
         _, key, _, _, lines = next(item for item in CASES if item[0] == "qwen")
         for directory in ("chats", "chats/archive"):
