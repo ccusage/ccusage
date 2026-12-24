@@ -106,10 +106,11 @@ models. Parsing, source discovery, platform integration and the catalogue data s
 
 Run the commands from a clone containing both commits on an Apple silicon Mac or a Linux x64
 host with Node, Python and Nix. Use native builds on each host so that both compilers can run
-their profile training. The pinned revisions use the same price snapshots. A catalogue update
-can change costs and executable sizes even when the CLI code has not changed.
+their profile training. The M5 Max comparison includes the updated price catalogues and the
+Claude and Pi fixes. The Linux CPU sweep predates those changes. Each pair uses matching
+prices. Keep both revisions together when rerunning a pair on a different host, since a
+catalogue update can change costs and executable sizes.
 
-This compares the Blood 0.0.21 rewrite after the source and pricing fixes with the Rust CLI.
 The [original comparison](https://github.com/ccusage/ccusage/blob/1734abfdccb9efa35d2cd787bae1aa1d832841c7/blood/README.md#reproduce-the-comparison)
 uses the earlier pair of commits and a separate price snapshot.
 
@@ -120,12 +121,18 @@ scanner and field cursor in the build directory. All three builds omit telemetry
 ```sh
 work=$(mktemp -d)
 case "$(uname -s)/$(uname -m)" in
-  Darwin/arm64) target=ccusage-release-darwin-arm64 ;;
-  Linux/x86_64) target=ccusage-release-linux-x64 ;;
+  Darwin/arm64)
+    target=ccusage-release-darwin-arm64
+    base=5256990d8f64380d70f9650f3a87268ad7bb3c05
+    candidate=de5fbd541f921c5212b926ff7e29dfad2195bac0
+    ;;
+  Linux/x86_64)
+    target=ccusage-release-linux-x64
+    base=46b107e390903162f58cacf37c9b4c3e9a10cbaf
+    candidate=5302d06e35f23ee2c8405f706d0fd8380cac3f68
+    ;;
   *) echo "Choose a native release target on a supported host" >&2; exit 1 ;;
 esac
-base=46b107e390903162f58cacf37c9b4c3e9a10cbaf
-candidate=5302d06e35f23ee2c8405f706d0fd8380cac3f68
 repo="git+file://$PWD"
 rust=$(nix build --no-link --print-out-paths "$repo?rev=$base#$target")
 blood=$(nix build --no-link --print-out-paths "$repo?rev=$candidate#$target")
