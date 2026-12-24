@@ -38,35 +38,6 @@ pub fn collect_files_matching(
     );
 }
 
-pub fn collect_files_by_root(
-    dirs: &[PathBuf],
-    matches: &dyn Fn(&Path, &Path) -> bool,
-    diagnostics: &Diagnostics,
-) -> Vec<Vec<PathBuf>> {
-    let mut groups = vec![Vec::new(); dirs.len()];
-    let _ = visit_roots(
-        dirs,
-        &|index, path| matches(&dirs[index], path),
-        &mut |index, path| {
-            groups[index].push(path);
-            ControlFlow::Continue(())
-        },
-        diagnostics,
-    );
-    groups
-}
-
-pub fn collect_files_in_roots(
-    dirs: &[PathBuf],
-    matches: &dyn Fn(&Path, &Path) -> bool,
-    diagnostics: &Diagnostics,
-) -> Vec<PathBuf> {
-    collect_files_by_root(dirs, matches, diagnostics)
-        .into_iter()
-        .flatten()
-        .collect()
-}
-
 pub fn visit_usage_files(
     dirs: &[PathBuf],
     visit: &mut dyn FnMut(PathBuf),
@@ -79,6 +50,7 @@ pub fn visit_usage_files(
             visit(path);
             ControlFlow::Continue(())
         },
+        None,
         diagnostics,
     );
 }
@@ -93,26 +65,69 @@ pub fn visit_files_matching(
         &[dir],
         &|_, path| matches(path),
         &mut |_, path| visit(path),
+        None,
         diagnostics,
     )
+}
+
+/// Directory routes take precedence over excluded targets, then loose file links.
+/// Report each eligible alias even when its target was already discovered.
+pub struct LinkPolicy<'a> {
+    pub excluded: &'a dyn Fn(&Path) -> bool,
+    pub record: &'a mut dyn FnMut(&Path, &Path),
+}
+
+pub fn collect_files_by_root(
+    dirs: &[PathBuf],
+    matches: &dyn Fn(&Path, &Path) -> bool,
+    links: Option<LinkPolicy<'_>>,
+    diagnostics: &Diagnostics,
+) -> Vec<Vec<PathBuf>> {
+    let mut groups = vec![Vec::new(); dirs.len()];
+    let _ = visit_roots(
+        dirs,
+        &|index, path| matches(&dirs[index], path),
+        &mut |index, path| {
+            groups[index].push(path);
+            ControlFlow::Continue(())
+        },
+        links,
+        diagnostics,
+    );
+    groups
+}
+
+pub fn collect_files_in_roots(
+    dirs: &[PathBuf],
+    matches: &dyn Fn(&Path, &Path) -> bool,
+    diagnostics: &Diagnostics,
+) -> Vec<PathBuf> {
+    collect_files_by_root(dirs, matches, None, diagnostics)
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 fn visit_roots(
     dirs: &[impl AsRef<Path>],
     matches: &dyn Fn(usize, &Path) -> bool,
     visit: &mut dyn FnMut(usize, PathBuf) -> ControlFlow<()>,
+    links: Option<LinkPolicy<'_>>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
     let mut files = FxHashSet::default();
-    visit_file_candidates(
+    let excluded = links.as_ref().map(|policy| policy.excluded);
+    walk_candidates(
         dirs,
         matches,
         &mut |index, path, identity| {
-            if files.insert(identity) {
+            // NOTE(2026-12-24, #2800): Reserve excluded targets before a loose file alias can make them billable again.
+            if files.insert(identity) && !excluded.is_some_and(|skip| skip(&path)) {
                 visit(index, path)?;
             }
             ControlFlow::Continue(())
         },
+        links,
         diagnostics,
     )
 }
@@ -125,12 +140,24 @@ pub fn visit_file_candidates(
     visit: &mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
+    walk_candidates(dirs, matches, visit, None, diagnostics)
+}
+
+fn walk_candidates(
+    dirs: &[impl AsRef<Path>],
+    matches: &dyn Fn(usize, &Path) -> bool,
+    visit: &mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
+    links: Option<LinkPolicy<'_>>,
+    diagnostics: &Diagnostics,
+) -> ControlFlow<()> {
     let mut walk = FileWalk {
         matches,
         visit,
         diagnostics,
         directories: FxHashSet::default(),
-        links_after_ordinary_tree: VecDeque::new(),
+        policy: links,
+        links: VecDeque::new(),
+        excluded_links: Vec::new(),
     };
     // NOTE(2026-12-24, #2786): An earlier root can link to a later root's log. Visit all ordinary paths first so the original name determines the session.
     let mut linked_roots = Vec::new();
@@ -139,27 +166,47 @@ pub fn visit_file_candidates(
         if dirs.len() > 1 && dir.is_symlink() {
             linked_roots.push((index, dir));
         } else {
-            walk.visit_directory(index, dir, path_identity(dir))?;
+            walk.visit_root(index, dir)?;
         }
     }
     for (index, dir) in linked_roots {
-        walk.visit_directory(index, dir, path_identity(dir))?;
+        walk.visit_root(index, dir)?;
     }
-    while let Some((index, path)) = walk.links_after_ordinary_tree.pop_front() {
-        walk.visit_symlink(index, path)?;
+    let mut aliases = Vec::new();
+    while let Some((index, path)) = walk.links.pop_front().or_else(|| walk.excluded_links.pop()) {
+        walk.visit_symlink(index, path, &mut aliases)?;
+    }
+    for (index, path, identity) in aliases {
+        (walk.visit)(index, path, identity)?;
     }
     ControlFlow::Continue(())
 }
 
-struct FileWalk<'a> {
+struct FileWalk<'a, 'p> {
     matches: &'a dyn Fn(usize, &Path) -> bool,
     visit: &'a mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
     diagnostics: &'a Diagnostics,
     directories: FxHashSet<(usize, PathBuf)>,
-    links_after_ordinary_tree: VecDeque<(usize, PathBuf)>,
+    policy: Option<LinkPolicy<'p>>,
+    links: VecDeque<(usize, PathBuf)>,
+    excluded_links: Vec<(usize, PathBuf)>,
 }
 
-impl FileWalk<'_> {
+impl FileWalk<'_, '_> {
+    fn is_excluded(&self, path: &Path) -> bool {
+        self.policy.as_ref().is_some_and(|p| (p.excluded)(path))
+    }
+
+    fn visit_root(&mut self, index: usize, dir: &Path) -> ControlFlow<()> {
+        let root = path_identity(dir);
+        if root != dir
+            && let Some(policy) = &mut self.policy
+        {
+            (policy.record)(dir, &root);
+        }
+        self.visit_directory(index, dir, root)
+    }
+
     fn visit_directory(&mut self, index: usize, dir: &Path, identity: PathBuf) -> ControlFlow<()> {
         // NOTE(2026-12-24, #2786): A nested directory can match a different root-relative layout. Break cycles per root and deduplicate accepted files across all roots.
         if !self.directories.insert((index, identity.clone())) {
@@ -167,7 +214,11 @@ impl FileWalk<'_> {
         }
         for (path, file_type) in dir_entries(dir, self.diagnostics) {
             if file_type.is_symlink() {
-                self.links_after_ordinary_tree.push_back((index, path));
+                if self.is_excluded(&path) {
+                    self.excluded_links.push((index, path));
+                } else {
+                    self.links.push_back((index, path));
+                }
             } else if self.is_candidate(index, &path, file_type)
                 && let Some(name) = path.file_name()
             {
@@ -178,7 +229,12 @@ impl FileWalk<'_> {
         ControlFlow::Continue(())
     }
 
-    fn visit_symlink(&mut self, index: usize, path: PathBuf) -> ControlFlow<()> {
+    fn visit_symlink(
+        &mut self,
+        index: usize,
+        path: PathBuf,
+        aliases: &mut Vec<(usize, PathBuf, PathBuf)>,
+    ) -> ControlFlow<()> {
         let Ok(metadata) = fs::metadata(&path) else {
             self.diagnostics.record(Skip::unit(
                 &path,
@@ -200,6 +256,18 @@ impl FileWalk<'_> {
                 "cannot resolve symlink",
             ));
             return ControlFlow::Continue(());
+        }
+        if let Some(policy) = &mut self.policy {
+            if (policy.excluded)(&identity) {
+                return ControlFlow::Continue(());
+            }
+            if !(policy.excluded)(&path) {
+                (policy.record)(&path, &identity);
+                if file_type.is_file() {
+                    aliases.push((index, path, identity));
+                    return ControlFlow::Continue(());
+                }
+            }
         }
         self.visit_entry(index, path, file_type, identity)
     }
