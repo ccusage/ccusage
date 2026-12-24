@@ -220,6 +220,32 @@ class PiStoreLinkContracts(PiContractTestCase):
                     self.assertEqual(report["totals"]["inputTokens"], 100)
                     self.assert_money(report["totals"]["totalCost"], 1.0)
 
+    def test_debug_aliases_are_excluded_in_both_orders_without_hiding_primary_sessions(self):
+        for kind in ("file", "directory"):
+            for alias in ("alias", "zz"):
+                with self.subTest(kind=kind, alias=alias), Fixture() as fixture:
+                    root = "pi/sessions/project-a"
+                    primary = f"{root}/primary.jsonl"
+                    artifacts = f"{root}/subagent-artifacts"
+                    debug = "outside/artifacts/debug.jsonl"
+                    other = "outside/other/linked.jsonl"
+                    self.write_session(fixture, primary, session_id="primary")
+                    self.write_session(fixture, debug, session_id="debug", input_tokens=400, cost=4.0)
+                    self.write_session(fixture, other, session_id="other", input_tokens=200, cost=2.0)
+                    self.link_transcript(fixture, "file", debug, f"{root}/{alias}.jsonl")
+                    self.link_transcript(fixture, "directory", other, f"{root}/other")
+                    if kind == "directory":
+                        self.link_transcript(fixture, kind, debug, artifacts)
+                    else:
+                        self.link_transcript(fixture, kind, debug, f"{artifacts}/debug.jsonl")
+                        self.link_transcript(fixture, kind, primary, f"{artifacts}/copy.jsonl")
+                    for args in (DAILY_ARGS, SESSION_ARGS):
+                        with self.subTest(report=args[0]):
+                            report, stderr = run_json(fixture, args, env=self.pi_env(fixture))
+                            self.assertEqual(stderr, "")
+                            self.assertEqual(report["totals"]["inputTokens"], 300)
+                            self.assert_money(report["totals"]["totalCost"], 3.0)
+
     def test_ignored_subagent_artifacts_link_does_not_create_collision(self):
         with Fixture() as fixture:
             source = "pi/sessions/project-a/agent_shared.jsonl"

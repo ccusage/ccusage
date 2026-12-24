@@ -124,6 +124,7 @@ priv struct FileWalk {
     agent: Agent
     seen: Set<str> = Set.new()
     links: Vec<str> = []
+    artifacts: Vec<str> = []
     index: u64
 }
 
@@ -147,11 +148,19 @@ priv fn candidate(agent: Agent, path: str) -> bool {
 }
 
 priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.sys.FileKind,
-    accept: |u64, str, str, str| -> () from { accept })
+    excluded: bool, accept: |u64, str, str, str| -> () from { accept })
     needs { std.sys.Fs, Diagnostics } {
-    if kind == .Symlink { walk.links.push(path.clone()); return }
+    if kind == .Symlink {
+        if excluded { walk.artifacts.push(path.clone()) } else { walk.links.push(path.clone()) }
+        return
+    }
     if kind == .File {
         if !candidate(walk.agent, path) { return }
+        if excluded {
+            let _claimed = walk.seen.insert_str_view(identity)
+            return
+        }
+        if walk.agent == .Pi && walk.seen.contains_str(identity) { return }
         let relative = local_relative(walk.root, path)
         accept(walk.index, path, relative, identity)
         return
@@ -160,15 +169,19 @@ priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.s
     let entries = try { std.sys.Fs.list(path)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => return
         std.sys.IoError { .. } => {
+            if excluded { return }
             Diagnostics.record(Skip { agent: walk.agent, path: path.clone(), kind: .Unreadable, detail: "cannot read directory" })
             return
         }
     }
     entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for e in entries {
-        if walk.agent == .Pi && e.name == "subagent-artifacts" { continue }
+        if walk.agent == .Pi && e.name == "subagent-artifacts" {
+            walk.artifacts.push(local_join(path, e.name))
+            continue
+        }
         if e.kind == .File && !candidate(walk.agent, e.name) { continue }
-        walk.visit(local_join(path, e.name), local_join(identity, e.name), e.kind, accept)
+        walk.visit(local_join(path, e.name), local_join(identity, e.name), e.kind, excluded, accept)
     }
 }
 
@@ -176,23 +189,30 @@ priv fn FileWalk.follow_links(mut walk: FileWalk, accept: |u64, str, str, str| -
     needs { std.sys.Fs, Diagnostics } {
     let agent = walk.agent
     let i: u64 = 0
+    // NOTE(2026-12-24, #2800): Primary sessions take precedence. Reserve Pi debug targets before other links can reintroduce them.
     while i < walk.links.len() {
-        let link = walk.links[i].clone()
-        i += 1
+        let (link, excluded) = if (try walk.artifacts.pop()) is .Ok(path) {
+            (path, true)
+        } else {
+            let path = walk.links[i].clone()
+            i += 1
+            (path, false)
+        }
         let .Ok(stat) = try stat_follow(link) else {
+            if excluded { continue }
             Diagnostics.record(Skip { agent, path: link, kind: .Unreadable, detail: "cannot read file type" })
             continue
         }
         let target = std.sys.Fs.resolve(link) ?? link.clone()
-        if target == link {
+        if !excluded && target == link {
             Diagnostics.record(Skip { agent, path: link, kind: .Unreadable, detail: "cannot resolve symlink" })
             continue
         }
-        if agent == .Pi {
+        if agent == .Pi && !excluded {
             let separator = if std.os.target() is .Windows { "\\" } else { "/" }
             if target.split(separator).contains("subagent-artifacts") { continue }
         }
-        walk.visit(link, target, stat.kind, accept)
+        walk.visit(link, target, stat.kind, excluded, accept)
     }
 }
 
@@ -209,13 +229,13 @@ priv fn walk_candidates(roots: [str], agent: Agent, accept: |u64, str, str, str|
             continue
         }
         let identity = std.sys.Fs.resolve(base) ?? base.clone()
-        walk.visit(base, identity, .Dir, accept)
+        walk.visit(base, identity, .Dir, false, accept)
         if !walk.links.is_empty() { walks.push(walk) }
     }
     for walk in move linked {
         let base = walk.root.clone()
         let identity = std.sys.Fs.resolve(base) ?? base.clone()
-        walk.visit(base, identity, .Dir, accept)
+        walk.visit(base, identity, .Dir, false, accept)
         if !walk.links.is_empty() { walks.push(walk) }
     }
     for walk in mut walks { walk.follow_links(accept) }
