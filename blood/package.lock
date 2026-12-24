@@ -4,8 +4,8 @@ Lock {
       name: "verify"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.21"
-      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
       hash: "blake3:dc40d281d9ab28f910596b38fd177a0c8042bfa2a74fbcf88ef51d1455dc1e67"
       path: "pkg/verify"
       test_only: true

@@ -8,7 +8,7 @@ compatibility checks at build time. No interpreter is needed to read histories o
 
 From the repository root, use the development shell pinned by [flake.lock](../flake.lock).
 The Blood overlay provides the compiler. [nix/system.nix](../nix/system.nix) selects the upstream
-0.0.21 distribution for each supported build host. [package.lock](package.lock) pins the
+0.0.22 distribution for each supported build host. [package.lock](package.lock) pins the
 test-only `verify` package to the same upstream tag.
 
 ```sh

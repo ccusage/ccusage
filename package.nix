@@ -68,7 +68,7 @@ let
         (root + /blood/package.lock)
       ];
     };
-    hash = "sha256-QDBC19CbhNbG+7TT1p3TbH/k5k7CjgNKKSq+I8uwIpc=";
+    hash = "sha256-g5cBsc7Z3risJolU+O0gsMu04so7h847F9Dd2w9UjkA=";
   };
   nativeSources = lib.fileset.difference (lib.fileset.fileFilter (
     f: (f.hasExt "blood" && f.name != "catalogue_data.blood") || f.name == "package.lock"
