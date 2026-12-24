@@ -731,6 +731,58 @@ fn reads_no_stale_session_group_for_a_transcript_whose_tail_has_no_timestamps() 
 }
 
 #[test]
+fn keeps_restored_progress_usage_by_its_inner_time() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let old = record_at("2026-09-01T12:00:00Z");
+    let recent = r#"{"timestamp":"2026-09-21T12:00:00Z","message":{"id":"m","usage":{"input_tokens":1,"output_tokens":2}}}"#;
+    let wrapped = format!(
+        r#"{{"sessionId":"p","timestamp":"2026-09-01T12:00:00Z","data":{{"message":{recent}}}}}"#
+    );
+    for (name, line) in [
+        ("outer-older", wrapped.clone()),
+        (
+            "escaped",
+            wrapped
+                .replace("data", r"d\u0061ta")
+                .replace("usage", r"us\u0061ge")
+                .replace("timestamp", r"\u0074imestamp"),
+        ),
+        (
+            "no-outer-time",
+            format!(r#"{{"data":{{"message":{recent}}}}}"#),
+        ),
+    ] {
+        let path = fixture.path(format!("projects/p/{name}.jsonl"));
+        std::fs::write(&path, format!("{old}\n{line}\n")).unwrap();
+        let split = stale_since_split(vec![path.clone()]);
+        assert_eq!(split.kept, [path], "{name}");
+    }
+    let path = fixture.write_file(
+        "projects/p/unrelated.jsonl",
+        format!(r#"{{"timestamp":"2026-09-01T12:00:00Z","snapshot":{recent}}}"#),
+    );
+    assert_eq!(stale_since_split(vec![path.clone()]).pruned, [path]);
+}
+
+#[test]
+fn keeps_whole_records_at_the_start_of_the_first_and_expanded_reads() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let old = record_at("2026-09-01T12:00:00Z");
+    let recent = record_at("2026-09-21T12:00:00Z");
+    let first = super::TAIL_PROBE_BYTES as usize + 1;
+    for total in [first, first * 3] {
+        for newline in ["\n", "\r\n"] {
+            let mut tail = format!("{recent}{newline}{old}{newline}");
+            tail.push_str(&" ".repeat(total - tail.len()));
+            let file = fixture.path("projects/p/boundary.jsonl");
+            std::fs::write(&file, format!("{old}{newline}{tail}")).unwrap();
+            let split = stale_since_split(vec![file.clone()]);
+            assert_eq!(split.kept, [file], "tail={total}, delimiter={newline:?}");
+        }
+    }
+}
+
+#[test]
 fn keeps_the_record_a_tail_starts_on_exactly() {
     let in_window = format!("{}\n", record_at("2026-09-21T12:00:00Z"));
     let old_line =

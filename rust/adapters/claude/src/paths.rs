@@ -386,14 +386,19 @@ impl StaleProbe {
         self.partial_line.clear();
         loop {
             let start = end.saturating_sub(window);
-            let read = usize::try_from(end - start).ok()?;
+            let offset = start.saturating_sub(1);
+            let read = usize::try_from(end - offset).ok()?;
             self.tail.resize(read, 0);
-            read_exact_at(file, &mut self.tail, start).ok()?;
+            read_exact_at(file, &mut self.tail, offset).ok()?;
             self.tail.extend_from_slice(&self.partial_line);
-            let (partial_end, whole_lines) = match memchr::memchr(b'\n', &self.tail) {
-                _ if start == 0 => (0, 0),
-                Some(newline) => (newline, newline + 1),
-                None => (self.tail.len(), self.tail.len()),
+            let first = usize::from(start > 0);
+            let (partial_end, whole_lines) = if start == 0 || self.tail[0] == b'\n' {
+                (first, first)
+            } else {
+                match memchr::memchr(b'\n', &self.tail) {
+                    Some(newline) => (newline, newline + 1),
+                    None => (self.tail.len(), self.tail.len()),
+                }
             };
             match self.judge_records(whole_lines) {
                 Records::Reach => return Some(true),
@@ -401,12 +406,12 @@ impl StaleProbe {
                 Records::Absent if start == 0 => return Some(false),
                 Records::Absent => {}
             }
-            if partial_end as u64 > PROBE_READ_LIMIT {
+            if (partial_end - first) as u64 > PROBE_READ_LIMIT {
                 return None;
             }
             self.partial_line.clear();
             self.partial_line
-                .extend_from_slice(&self.tail[..partial_end]);
+                .extend_from_slice(&self.tail[first..partial_end]);
             end = start;
             window = window.saturating_mul(2).min(PROBE_READ_LIMIT);
         }
@@ -425,13 +430,15 @@ impl StaleProbe {
         } = self;
         let window = &tail[from..];
         let mut older = false;
-        let mut judge = |line: &[u8]| match record_timestamp(line) {
-            Some(timestamp) if timestamp >= *threshold => true,
-            Some(_) => {
+        let mut judge = |line: &[u8]| {
+            if let Some(timestamp) = record_timestamp(line) {
+                if timestamp >= *threshold {
+                    return true;
+                }
                 older = true;
-                false
             }
-            None => false,
+            // NOTE(2026-12-24, #2786): The report reader can use a newer timestamp inside a progress entry. Check the same record before pruning its transcript.
+            crate::daily::usage_reaches(line, *threshold)
         };
         escaped_lines.clear();
         for at in escape.find_iter(window) {

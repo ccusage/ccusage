@@ -50,6 +50,10 @@ pub(crate) fn has_usage(path: &Path, projects_root: Option<&Path>) -> bool {
     .is_ok_and(|found| found.is_some())
 }
 
+pub(crate) fn usage_reaches(line: &[u8], threshold: i64) -> bool {
+    admit(&JsonText::new(line)).is_ok_and(|entry| entry.timestamp.as_millis() >= threshold)
+}
+
 pub(super) enum Refusal {
     NotUsage,
     Rejected(Rejection),
