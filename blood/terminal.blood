@@ -77,7 +77,8 @@ priv fn ensure_ansi_reset(value: str) -> str {
     "${value}\x1b[0m"
 }
 
-priv fn wrap_number(value: str, width: u64) -> Vec<str> {
+priv fn wrap_unbroken(value: str, width: u64) -> Vec<str> {
+    if width == 0 { return [""] }
     let lines: Vec<str> = []
     for number in std.text.lines(value) {
         let line = ""

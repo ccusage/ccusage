@@ -474,13 +474,17 @@ priv fn pad_cell(cell: str, width: u64, align: Align) -> str {
     out
 }
 
+priv fn cell_alignment(columns: [ColumnKind], index: u64, first: Option<Align>) -> Align {
+    if index == 0 && first is .Some(value) { return value }
+    if index < columns.len() { return column_alignment(columns[index]) }
+    .Left
+}
+
 priv fn table_line(cells: [str], columns: [ColumnKind], widths: [u64], first_align: Option<Align>) -> str {
     let line = "│"
     for index in 0..widths.len() {
         let cell = if index < cells.len() { cells[index] } else { "" }
-        let align: Align = .Left
-        if index == 0 && first_align is .Some(a) { align = a }
-        else if index < columns.len() { align = column_alignment(columns[index]) }
+        let align = cell_alignment(columns, index, first_align)
         line.push(" ")
         line.push(pad_cell(cell, std.u64.saturating_sub(widths[index], 2), align))
         line.push(" ")
@@ -619,9 +623,33 @@ priv fn SimpleTable.compact_date_row(t: SimpleTable, row: [str], widths: [u64]) 
     cells
 }
 
+priv fn wrap_label_lines(text: str, width: u64) -> Vec<str> {
+    if width == 0 { return [""] }
+    let lines: Vec<str> = []
+    for paragraph in std.text.lines(text) {
+        let line = ""
+        for word in std.text.split_whitespace(paragraph) {
+            let size = visible_width(word)
+            if !line.is_empty() && visible_width(line) + 1 + size > width {
+                lines.push(std.mem.take(mut line))
+            }
+            if !line.is_empty() { line.push(" ") }
+            if size > width {
+                let parts = wrap_unbroken(word, width)
+                for i in 0..parts.len() {
+                    if i + 1 == parts.len() { line = parts[i].clone() }
+                    else { lines.push(parts[i].clone()) }
+                }
+            } else { line.push(word) }
+        }
+        if !line.is_empty() { lines.push(line) }
+    }
+    lines
+}
+
 priv fn compact_hint(columns: u64) -> str {
     let hint = "Running in Compact Mode\nExpand terminal width to see cache metrics and total tokens"
-    std.text.join(wrap_cell_lines(hint, columns), "\n")
+    std.text.join(wrap_label_lines(hint, columns), "\n")
 }
 
 priv fn SimpleTable.render_stacked(t: SimpleTable) -> Vec<str> {
@@ -631,7 +659,7 @@ priv fn SimpleTable.render_stacked(t: SimpleTable) -> Vec<str> {
     for heading in t.headers {
         let label = heading.replace("\n", " ")
         label_width = std.num.max(label_width, visible_width(label))
-        labels.push(terminal_colour(t.colour, label, .Blue))
+        labels.push(label)
     }
     let value_width = std.u64.saturating_sub(columns, label_width + 2)
     let lines: Vec<str> = []
@@ -643,19 +671,19 @@ priv fn SimpleTable.render_stacked(t: SimpleTable) -> Vec<str> {
             let cell = row.cells[i]
             let width = visible_width_max_line(cell)
             if width == 0 { continue }
-            let align: Align = if i < t.columns.len() { column_alignment(t.columns[i]) } else { .Left }
+            let align = cell_alignment(t.columns, i, row.first_align)
             let heading = i == 0 && pos > 0 && t.rows[pos - 1].separator
             let stacked = heading || value_width < 10 || (align == .Right && width > value_width)
             if stacked && !heading {
-                for line in wrap_cell_lines(labels[i], columns) { lines.push(ensure_ansi_reset(line)) }
+                for line in wrap_label_lines(labels[i], columns) { lines.push(terminal_colour(t.colour, line, .Blue)) }
             }
             let available = if stacked { columns } else { value_width }
-            let values = if align == .Right && width > available { wrap_number(cell, available) }
+            let values = if align == .Right && width > available { wrap_unbroken(cell, available) }
                 else { wrap_cell_lines(cell, available) }
             for j in 0..values.len() {
                 let line = ""
                 if !stacked {
-                    let label = if j == 0 { labels[i].clone() } else { "" }
+                    let label = if j == 0 { terminal_colour(t.colour, labels[i], .Blue) } else { "" }
                     line.push(pad_cell(label, label_width, .Left))
                     line.push("  ")
                 }
@@ -788,6 +816,25 @@ test "narrow table compacts dates, wraps and truncates exactly" {
     ]
     assert rendered.len() == expected.len()
     for i in 0..expected.len() { assert rendered[i] == expected[i] }
+}
+
+test "stacked totals keep explicit alignment" {
+    let table = table_new(["Date", "Input"], [.Primary, .Numeric], false)
+    table.set_table_width(16)
+    table.separator()
+    table.push_aligned(["Total", "1234"], .Right)
+    assert table.render_lines()[0] == "           Total"
+    table.set_table_width(0)
+    for line in table.render_lines() { assert visible_width(line) == 0 }
+}
+
+test "compact hint preserves every letter at narrow widths" {
+    let text = "RunninginCompactModeExpandterminalwidthtoseecachemetricsandtotaltokens"
+    for width in 1..13 {
+        let hint = compact_hint(width)
+        assert std.text.join(std.text.split_whitespace(hint), "") == text
+        for line in std.text.lines(hint) { assert visible_width(line) <= width }
+    }
 }
 
 test "narrow reports preserve numbers and headings across terminal widths" {
