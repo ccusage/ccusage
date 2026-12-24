@@ -102,12 +102,13 @@ models. Parsing, source discovery, platform integration and the catalogue data s
 
 ## Reproduce the comparison
 
-Use an Apple silicon Mac with Node, Python and Nix in the pinned shell. Run these commands
-from the repository root in a clone containing both commits. The two revisions use the same
-price snapshots. Pin all three builds because a catalogue update can change costs and binary
-sizes even when the CLI code has not changed.
+Run the commands from a clone containing both commits on an Apple silicon Mac or a Linux x64
+host with Node, Python and Nix. Use native builds on each host so that both compilers can run
+their profile training. The pinned revisions use the same price snapshots. A catalogue update
+can change costs and executable sizes even when the CLI code has not changed.
 
-These are the Blood 0.0.21 confirmation runs. The [original comparison](https://github.com/ccusage/ccusage/blob/1734abfdccb9efa35d2cd787bae1aa1d832841c7/blood/README.md#reproduce-the-comparison)
+This compares the Blood 0.0.21 rewrite after the source and pricing fixes with the Rust CLI.
+The [original comparison](https://github.com/ccusage/ccusage/blob/1734abfdccb9efa35d2cd787bae1aa1d832841c7/blood/README.md#reproduce-the-comparison)
 uses the earlier pair of commits and a separate price snapshot.
 
 Both Blood builds use the same adapters, record filters, pricing and output code. The
@@ -116,15 +117,21 @@ scanner and field cursor in the build directory. All three builds omit telemetry
 
 ```sh
 work=$(mktemp -d)
-target=ccusage-release-darwin-arm64
+case "$(uname -s)/$(uname -m)" in
+  Darwin/arm64) target=ccusage-release-darwin-arm64 ;;
+  Linux/x86_64) target=ccusage-release-linux-x64 ;;
+  *) echo "Choose a native release target on a supported host" >&2; exit 1 ;;
+esac
 base=46b107e390903162f58cacf37c9b4c3e9a10cbaf
-candidate=bd5b86c43740b4e00ec16842162f10ae449bc80f
+candidate=5302d06e35f23ee2c8405f706d0fd8380cac3f68
 repo="git+file://$PWD"
 rust=$(nix build --no-link --print-out-paths "$repo?rev=$base#$target")
 blood=$(nix build --no-link --print-out-paths "$repo?rev=$candidate#$target")
-standard=$(SOURCE_FLAKE="$repo?rev=$candidate" nix build --no-link --print-out-paths --impure --expr '
+standard=$(RELEASE_TARGET="$target" SOURCE_FLAKE="$repo?rev=$candidate" nix build --no-link --print-out-paths --impure --expr '
   let source = builtins.getFlake (builtins.getEnv "SOURCE_FLAKE");
-  in source.packages.aarch64-darwin.ccusage-release-darwin-arm64.override { parserControl = true; }
+      packages = builtins.getAttr builtins.currentSystem source.packages;
+      release = builtins.getAttr (builtins.getEnv "RELEASE_TARGET") packages;
+  in release.override { parserControl = true; }
 ')
 python3 blood/fixtures.py --data "$work" --suite compact
 python3 blood/fixtures.py --data "$work" --suite full
@@ -161,3 +168,28 @@ The results contain SHA-256 digests, byte counts, token totals, individual sampl
 for wall time, user plus system CPU time and peak RSS. The OS file cache stays warm.
 Count changes within 3% of the Rust median as ties. This practical threshold does not provide
 a statistical significance test.
+
+### Varying the CPU count on Linux
+
+Run the same binaries with a smaller CPU affinity mask to see how each implementation scales.
+This test selects the first available logical CPUs from the original mask. The child processes
+inherit the limit. It leaves the parent shell and the rest of the host unchanged.
+
+```sh
+for count in 1 2 4 8 16 32; do
+  cpus=$(python3 -c 'import os, sys
+n = int(sys.argv[1])
+allowed = sorted(os.sched_getaffinity(0))
+if n <= len(allowed):
+    print(",".join(map(str, allowed[:n])))' "$count")
+  [ -n "$cpus" ] || continue
+  taskset --cpu-list "$cpus" python3 blood/bench.py --data "$work" \
+    --rust "$rust/bin/ccusage" --blood "$blood/bin/ccusage" --suite compact \
+    --only combined --rounds 24 --out "$work/compact-$count.json"
+done
+```
+
+Use `--suite all --only all-daily` for all 20 sources, or `--suite full --only combined` for the
+large report, with a fresh output name for each run. The Rust baseline can still load separate
+adapters concurrently with `--single-thread`. An operating system affinity mask constrains every
+thread. Compare results within the same machine and build configuration.
