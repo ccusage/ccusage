@@ -29,7 +29,6 @@ pub(super) fn collect_session_files(roots: &[PathBuf], diagnostics: &Diagnostics
                 .and_then(|name| name.to_str())
                 .is_some_and(is_openclaw_session_file)
         },
-        None,
         diagnostics,
     );
     for files in &mut groups {

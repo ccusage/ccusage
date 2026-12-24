@@ -21,7 +21,7 @@ fn link_policy_keeps_directory_routes_and_records_discarded_file_aliases() {
 
     for roots in [[&first, &second], [&second, &first]] {
         let mut routes = Vec::new();
-        let groups = super::collect_files_by_root(
+        let groups = super::collect_groups(
             &roots.map(Clone::clone),
             &|_, path| path.extension().is_some_and(|ext| ext == "jsonl"),
             Some(super::LinkPolicy {
@@ -92,8 +92,12 @@ fn ordinary_traversal_roots_win_over_directory_links_in_both_orders() {
     let collect = |dirs: &[std::path::PathBuf]| {
         super::collect_files_in_roots(dirs, &|_, _| true, &ccusage_core::Diagnostics::new("test"))
     };
-    for dirs in [[alias.clone(), real.clone()], [real.clone(), alias.clone()]] {
-        assert_eq!(collect(&dirs), std::slice::from_ref(&file));
+    let parent_alias = fixture.path("linked");
+    std::os::unix::fs::symlink(fixture.path("b"), &parent_alias).unwrap();
+    for route in [alias.clone(), parent_alias.join("sessions")] {
+        for dirs in [[route.clone(), real.clone()], [real.clone(), route]] {
+            assert_eq!(collect(&dirs), std::slice::from_ref(&file));
+        }
     }
     assert_eq!(
         collect(std::slice::from_ref(&alias)),
@@ -196,7 +200,6 @@ fn ordinary_files_win_across_roots_without_collapsing_separate_copies() {
         let groups = super::collect_files_by_root(
             &roots.map(Clone::clone),
             &|_, file| file.extension().is_some_and(|ext| ext == "jsonl"),
-            None,
             &diagnostics,
         );
         assert_eq!(

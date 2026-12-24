@@ -35,7 +35,6 @@ pub(super) fn load_directories(
     let groups = ccusage_adapter_common::collect_files_by_root(
         &message_dirs,
         &|_, path| path.extension().is_some_and(|ext| ext == "json"),
-        None,
         diagnostics,
     );
     for (directory, mut files) in directories.iter().zip(groups) {
