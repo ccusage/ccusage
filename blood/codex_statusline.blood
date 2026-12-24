@@ -107,19 +107,6 @@ priv fn codex_statusline_format_number(value: u64) -> str {
     out
 }
 
-priv fn codex_statusline_format_currency(value: f64) -> str {
-    let cents_float = std.f64.round(value * 100.0)
-    let cents = if cents_float <= 0.0 { 0 } else { cents_float.to_u64() }
-    let whole = cents / 100
-    let fraction = cents % 100
-    let out = "$$"
-    std.text.push_u64(mut out, whole)
-    out.push(".")
-    if fraction < 10 { out.push("0") }
-    std.text.push_u64(mut out, fraction)
-    out
-}
-
 priv fn codex_statusline_log_level_zero() -> bool needs { std.sys.Env } {
     let .Some(raw) = std.sys.Env.var("LOG_LEVEL") else { return false }
     let level: u64 = try { std.num.parse_u64(raw)? } catch {
@@ -271,7 +258,7 @@ priv fn codex_statusline_text(totals: CodexStatusTotals, scope: str, no_cost: bo
     let tokens = codex_statusline_format_number(totals.total)
     let out = "Codex | $label: $tokens tokens"
     if !no_cost {
-        out.push(" | Est. ${codex_statusline_format_currency(totals.cost)}")
+        out.push(" | Est. ${format_currency(totals.cost)}")
         if totals.unpriced.len() > 0 { out.push(" (incomplete pricing)") }
     }
     out
@@ -283,8 +270,8 @@ priv fn codex_statusline_format_native(session: CodexStatusTotals, today: CodexS
         let today_tokens = codex_statusline_format_number(today.total)
         return "Codex | Session: $session_tokens tokens | Today: $today_tokens tokens"
     }
-    let session_cost = codex_statusline_format_currency(session.cost)
-    let today_cost = codex_statusline_format_currency(today.cost)
+    let session_cost = format_currency(session.cost)
+    let today_cost = format_currency(today.cost)
     let out = "Codex | Est. $session_cost session / $today_cost today | $session_tokens tokens"
     if session.unpriced.len() > 0 || today.unpriced.len() > 0 {
         out.push(" (incomplete pricing)")

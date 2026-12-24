@@ -48,9 +48,17 @@ test "statusline formats comma grouped tokens and currencies" {
     assert codex_statusline_format_number(999) == "999"
     assert codex_statusline_format_number(1000) == "1,000"
     assert codex_statusline_format_number(554525) == "554,525"
-    assert codex_statusline_format_currency(0.0) == "$0.00"
-    assert codex_statusline_format_currency(0.58407625) == "$0.58"
-    assert codex_statusline_format_currency(8.0) == "$8.00"
+    assert format_currency(0.0) == "$0.00"
+    assert format_currency(0.58407625) == "$0.58"
+    assert format_currency(8.0) == "$8.00"
+}
+
+test "Codex statuslines round half cents to even without changing the billed amount" {
+    let session = CodexStatusTotals { total: 65000, cost: 0.125 }
+    let today = CodexStatusTotals { total: 105000, cost: 0.375 }
+    assert codex_statusline_text(session, "session", false) == "Codex | Session: 65,000 tokens | Est. $0.12"
+    assert codex_statusline_format_native(session, today, false) == "Codex | Est. $0.12 session / $0.38 today | 65,000 tokens"
+    assert codex_statusline_json(session, "session", .None, false).contains("\"costUSD\":0.125")
 }
 
 test "statusline text and JSON formatting follow Rust order and no-cost" {

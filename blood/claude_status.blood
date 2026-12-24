@@ -1441,12 +1441,6 @@ priv fn claude_status_format_number(value: u64) -> str {
     out
 }
 
-priv fn claude_status_currency(value: f64) -> str {
-    let out = "$"
-    out.push(std.text.fmt_f64_fixed_ties_even(value, 2))
-    out
-}
-
 priv fn claude_status_percentage(input_tokens: u64, context_limit: u64) -> u64 {
     if context_limit == 0 { return 0 }
     std.f64.round((input_tokens.to_f64() / context_limit.to_f64()) * 100.0).to_u64()
@@ -1732,7 +1726,7 @@ priv fn claude_status_burn(block: ClaudeStatusBlock, cmd: Invocation) -> str {
         status_text = "High"
     }
     let segments: Vec<str> = []
-    segments.push("${claude_status_currency(cost_per_hour)}/hr")
+    segments.push("${format_currency(cost_per_hour)}/hr")
     if cmd.visual_burn_rate == "emoji" || cmd.visual_burn_rate == "emoji-text" {
         segments.push(emoji.clone())
     }
@@ -2027,11 +2021,11 @@ priv fn claude_status_render(cmd: Invocation, hook: ClaudeStatusHook, now: i64, 
         _ => if cc_cost is .Some(_) { cc_cost } else { ccusage_cost }
     }
     let session_display = if cmd.cost_source == "both" {
-        let cc_text = if cc_cost is .Some(v) { claude_status_currency(v) } else { "N/A" }
-        let usage_text = if ccusage_cost is .Some(v) { claude_status_currency(v) } else { "N/A" }
+        let cc_text = if cc_cost is .Some(v) { format_currency(v) } else { "N/A" }
+        let usage_text = if ccusage_cost is .Some(v) { format_currency(v) } else { "N/A" }
         "(${cc_text} cc / ${usage_text} ccusage)"
     } else if session_cost is .Some(v) {
-        claude_status_currency(v)
+        format_currency(v)
     } else {
         "N/A"
     }
@@ -2039,7 +2033,7 @@ priv fn claude_status_render(cmd: Invocation, hook: ClaudeStatusHook, now: i64, 
     let burn_info: str = ""
     if active_block is .Some(block) {
         let remaining = block.end.saturating_sub(now) / 60000
-        block_info = "${claude_status_currency(block.usage.cost)} block (${claude_status_remaining_time(remaining)})"
+        block_info = "${format_currency(block.usage.cost)} block (${claude_status_remaining_time(remaining)})"
         burn_info = claude_status_burn(block, cmd)
     }
     let colour_on = claude_status_use_colour(cmd)
@@ -2056,7 +2050,7 @@ priv fn claude_status_render(cmd: Invocation, hook: ClaudeStatusHook, now: i64, 
     let model_label = claude_status_resolve_model_label(cmd.model_labels, hook.model.display_name)
     let effort_level = if hook.effort is .Some(effort) { effort.level.clone() } else { "" }
     let model_segment = claude_status_format_model_segment(model_label, effort_level)
-    "🤖 ${model_segment} | 💰 ${session_display} session / ${claude_status_currency(today_cost)} today / ${block_info}${burn_info} | 🧠 ${context_text}"
+    "🤖 ${model_segment} | 💰 ${session_display} session / ${format_currency(today_cost)} today / ${block_info}${burn_info} | 🧠 ${context_text}"
 }
 
 priv fn claude_status_report_error(message: str) -> u8 needs { std.sys.Stdio } {

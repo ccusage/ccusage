@@ -482,6 +482,30 @@ class CodexStatuslineFormatTests(CodexStatuslineTestCase):
             },
         )
 
+    def test_half_cent_cost_matches_the_report_and_native_statusline(self):
+        fixture = self.fixture()
+        write_session(
+            fixture,
+            f"codex/sessions/2025/12/30/rollout-2025-12-30T10-00-00-{SESSION_UUID}.jsonl",
+            [
+                meta_record("2025-12-30T10:00:00Z", SESSION_UUID),
+                usage_record("2025-12-30T10:01:00Z", 60000, 5000),
+            ],
+        )
+        args = [*BASE, "--id", SESSION_UUID]
+        result = run_command(fixture, [*args, "--json"])
+        assert_success(self, result)
+        self.assertEqual(json.loads(stdout_text(result))["costUSD"], 0.125)
+        assert_text_output(
+            self,
+            run_command(fixture, args),
+            "Codex | Session: 65,000 tokens | Est. $0.12\n",
+        )
+        self.assertEqual(
+            read_provider_line(fixture, SESSION_UUID),
+            "Codex | Est. $0.12 session / $0.00 today | 65,000 tokens",
+        )
+
     def test_session_text_and_json_formats(self):
         fixture = self.fixture()
         seed_basic(fixture)
