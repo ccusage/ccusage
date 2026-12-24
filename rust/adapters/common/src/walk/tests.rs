@@ -48,6 +48,26 @@ fn directory_entries_and_recursive_collection_have_path_order() {
 
 #[cfg(unix)]
 #[test]
+fn ordinary_traversal_roots_win_over_directory_links_in_both_orders() {
+    let fixture = Fixture::new();
+    let file = fixture.write_file("b/sessions/p/usage.jsonl", "");
+    let real = fixture.path("b/sessions");
+    let alias = fixture.create_dir_all("a").join("sessions");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let collect = |dirs: &[std::path::PathBuf]| {
+        super::collect_files_in_roots(dirs, &|_, _| true, &ccusage_core::Diagnostics::new("test"))
+    };
+    for dirs in [[alias.clone(), real.clone()], [real.clone(), alias.clone()]] {
+        assert_eq!(collect(&dirs), std::slice::from_ref(&file));
+    }
+    assert_eq!(
+        collect(std::slice::from_ref(&alias)),
+        [alias.join("p/usage.jsonl")]
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn discovery_follows_symlinked_files() {
     let fixture = Fixture::new();
     let target = fixture.write_file("transcript", "");

@@ -133,8 +133,16 @@ pub fn visit_file_candidates(
         links_after_ordinary_tree: VecDeque::new(),
     };
     // NOTE(2026-12-24, #2786): An earlier root can link to a later root's log. Visit all ordinary paths first so the original name determines the session.
+    let mut linked_roots = Vec::new();
     for (index, dir) in dirs.iter().enumerate() {
         let dir = dir.as_ref();
+        if dirs.len() > 1 && dir.is_symlink() {
+            linked_roots.push((index, dir));
+        } else {
+            walk.visit_directory(index, dir, path_identity(dir))?;
+        }
+    }
+    for (index, dir) in linked_roots {
         walk.visit_directory(index, dir, path_identity(dir))?;
     }
     while let Some((index, path)) = walk.links_after_ordinary_tree.pop_front() {
