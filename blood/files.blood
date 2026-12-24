@@ -156,11 +156,6 @@ priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.s
     }
     if kind == .File {
         if !candidate(walk.agent, path) { return }
-        if excluded {
-            let _claimed = walk.seen.insert_str_view(identity)
-            return
-        }
-        if walk.agent == .Pi && walk.seen.contains_str(identity) { return }
         let relative = local_relative(walk.root, path)
         accept(walk.index, path, relative, identity)
         return
@@ -201,44 +196,40 @@ priv fn remember_route(mut routes: Map<str, str>, link: str, target: str) needs 
     }
 }
 
-priv fn FileWalk.follow_links(mut walk: FileWalk, mut routes: Map<str, str>, accept: |u64, str, str, str| -> () from { accept })
+priv fn FileWalk.follow_links(mut walk: FileWalk, excluded: bool, mut routes: Map<str, str>,
+    mut aliases: Vec<(u64, str, str, str)>, accept: |u64, str, str, str| -> () from { accept })
     needs { std.sys.Fs, Diagnostics } {
-    let agent = walk.agent
     let i: u64 = 0
-    let aliases: Vec<(str, str)> = []
-    // NOTE(2026-12-24, #2800): A Pi debug link can point back to a primary session. Reserve its target after scanning directories and before accepting file aliases.
-    while i < walk.links.len() || (!aliases.is_empty() && !walk.artifacts.is_empty()) {
-        let (link, excluded) = if i < walk.links.len() {
+    loop {
+        let link = if excluded {
+            let .Ok(path) = try walk.artifacts.pop() else { break }
+            path
+        } else {
+            if i >= walk.links.len() { break }
             let path = walk.links[i].clone()
             i += 1
-            (path, false)
-        } else {
-            let .Ok(path) = try walk.artifacts.pop() else { break }
-            (path, true)
+            path
         }
         let .Ok(stat) = try stat_follow(link) else {
             if excluded { continue }
-            Diagnostics.record(Skip { agent, path: link, kind: .Unreadable, detail: "cannot read file type" })
+            Diagnostics.record(Skip { agent: walk.agent, path: link, kind: .Unreadable, detail: "cannot read file type" })
             continue
         }
         let target = std.sys.Fs.resolve(link) ?? link.clone()
         if !excluded && target == link {
-            Diagnostics.record(Skip { agent, path: link, kind: .Unreadable, detail: "cannot resolve symlink" })
+            Diagnostics.record(Skip { agent: walk.agent, path: link, kind: .Unreadable, detail: "cannot resolve symlink" })
             continue
         }
-        if agent == .Pi && !excluded {
+        if walk.agent == .Pi && !excluded {
             let separator = if std.os.target() is .Windows { "\\" } else { "/" }
             if target.split(separator).contains("subagent-artifacts") { continue }
             remember_route(mut routes, link, target)
             if stat.kind == .File {
-                aliases.push((link, target))
+                if candidate(.Pi, link) { aliases.push((walk.index, link.clone(), local_relative(walk.root, link), target)) }
                 continue
             }
         }
         walk.visit(link, target, stat.kind, excluded, accept)
-    }
-    for (link, target) in move aliases {
-        walk.visit(link, target, .File, false, accept)
     }
 }
 
@@ -258,16 +249,29 @@ priv fn walk_candidates(roots: [str], agent: Agent, accept: |u64, str, str, str|
         let identity = std.sys.Fs.resolve(base) ?? base.clone()
         if agent == .Pi && base != identity { remember_route(mut routes, base, identity) }
         walk.visit(base, identity, .Dir, false, accept)
-        if !walk.links.is_empty() { walks.push(walk) }
+        if !walk.links.is_empty() || !walk.artifacts.is_empty() { walks.push(walk) }
     }
     for walk in move linked {
         let base = walk.root.clone()
         let identity = std.sys.Fs.resolve(base) ?? base.clone()
         if agent == .Pi && base != identity { remember_route(mut routes, base, identity) }
         walk.visit(base, identity, .Dir, false, accept)
-        if !walk.links.is_empty() { walks.push(walk) }
+        if !walk.links.is_empty() || !walk.artifacts.is_empty() { walks.push(walk) }
     }
-    for walk in mut walks { walk.follow_links(mut routes, accept) }
+    // NOTE(2026-12-24, #2800): A debug link can point at another root's primary session. Establish directory ownership across the store before reserving debug targets and admitting loose aliases.
+    let aliases: Vec<(u64, str, str, str)> = []
+    for walk in mut walks { walk.follow_links(false, mut routes, mut aliases, accept) }
+    if !aliases.is_empty() {
+        let ignored: Set<str> = Set.new()
+        for walk in mut walks {
+            walk.follow_links(true, mut routes, mut aliases) { _, _, _, identity =>
+                let _ = ignored.insert_str_view(identity)
+            }
+        }
+        for (index, path, relative, identity) in move aliases {
+            if !ignored.contains_str(identity) { accept(index, path, relative, identity) }
+        }
+    }
     routes
 }
 
@@ -375,6 +379,15 @@ test "linked Pi directories keep primary sessions and exclude loose debug aliase
         let files = discover(store, .Pi)
         assert files.len() == 1
         assert files[0].relative == "z-project/run-abc/session.jsonl"
+        let other = local_join(temp.path(), "other")
+        std.sys.Fs.make_dir_all(other)?
+        std.sys.Fs.symlink(session, local_join(other, "primary.jsonl"))?
+        std.sys.Fs.symlink(copy, local_join(other, "copy.jsonl"))?
+        for roots in [[other.clone(), store.clone()], [store.clone(), other.clone()]] {
+            let both = discover_roots(roots, .Pi)
+            assert both.len() == 1
+            assert both[0].relative == "z-project/run-abc/session.jsonl"
+        }
     }
 }
 
