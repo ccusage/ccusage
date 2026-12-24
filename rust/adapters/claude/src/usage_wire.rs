@@ -9,7 +9,7 @@ use serde::{
 
 mod iterations;
 
-pub(crate) use iterations::cache_creation_split_reports_usage;
+pub(crate) use iterations::IterationRole;
 use iterations::{Iterations, Lenient};
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -231,6 +231,29 @@ mod tests {
                 .map(|split| split.one_hour_tokens()),
             Some(11142)
         );
+    }
+
+    #[test]
+    fn duplicate_iteration_fields_invalidate_the_whole_split_in_either_order() {
+        for fields in [
+            r#""type":"message","cache_creation":null,"cache_creation":{"ephemeral_1h_input_tokens":5}"#,
+            r#""type":"message","cache_creation":{"ephemeral_1h_input_tokens":5},"cache\u005fcreation":null"#,
+            r#""type":"message","type":"other","cache_creation":{"ephemeral_1h_input_tokens":5}"#,
+            r#""type":"other","type":"message","cache_creation":{"ephemeral_1h_input_tokens":5}"#,
+        ] {
+            let line = format!(
+                r#"{{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":10,"cache_creation":{{"ephemeral_1h_input_tokens":2}},"iterations":[{{{fields}}},{{"type":"message","cache_creation":{{"ephemeral_1h_input_tokens":3}}}}]}}"#
+            );
+            let usage = serde_json::from_str::<IteratedTokenUsage>(&line)
+                .unwrap()
+                .usage;
+            assert_eq!(usage.cache_creation_token_count(), 10);
+            assert_eq!(
+                usage.cache_creation.unwrap().one_hour_tokens(),
+                2,
+                "{fields}"
+            );
+        }
     }
 
     #[test]

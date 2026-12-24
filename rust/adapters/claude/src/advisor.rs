@@ -6,8 +6,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::usage_wire::{
-    GuardedUsage, IteratedTokenUsage, Rejection, cache_creation_split_reports_usage,
-    deserialize_borrowed_usage_line,
+    GuardedUsage, IteratedTokenUsage, IterationRole, Rejection, deserialize_borrowed_usage_line,
 };
 
 #[derive(Debug, Deserialize)]
@@ -88,20 +87,19 @@ fn advisor_usages_from_envelope(
     // NOTE(2026-12-14, Claude Code 2.1.321, #2672): The auto-compact copy keeps the original's iterations, advisor ones included, beside zeroed top-level counters. A real response never reports zero top-level counters beside `message` iterations that report usage, so such a copy counts no advisor usage either; its advisor iterations are still validated.
     let mut compaction_copy = false;
     for raw in iterations {
-        let iteration: serde_json::Value =
-            serde_json::from_str(raw.get()).map_err(|_| Rejection::Malformed)?;
-        if matches!(parent, ParentUsage::Zeroed) && message_reports_usage(&iteration, raw) {
-            compaction_copy = true;
-        }
-        let text = |key: &str| iteration.get(key).and_then(serde_json::Value::as_str);
-        // NOTE(2026-09-16, Claude Code 2.1.268, #1719): Claude Code 2.1.266 onward can write a null model on Fable 5.1 main-model iterations. Require a model only for advisor usage.
-        let Some(model) = text("model").filter(|model| !model.is_empty()) else {
-            continue;
+        let model = match IterationRole::decode(raw.get()).map_err(|_| Rejection::Malformed)? {
+            IterationRole::MessageWithUsage => {
+                compaction_copy |= matches!(parent, ParentUsage::Zeroed);
+                continue;
+            }
+            IterationRole::MalformedAdvisor => {
+                advisors.malformed += 1;
+                continue;
+            }
+            // NOTE(2026-07-10, #1423): Claude Code reports advisor usage separately from the top-level main-model totals. Count only advisor iterations in this additional pass.
+            IterationRole::Advisor(model) => model,
+            IterationRole::Other => continue,
         };
-        // NOTE(2026-07-10, #1423): Claude Code reports advisor usage separately from the top-level main-model totals. Count only advisor iterations in this additional pass.
-        if text("type") != Some("advisor_message") {
-            continue;
-        }
         // NOTE(2026-12-24, #2786): A JSON value keeps only the last duplicate member. Decode counters from the original object so duplicate fields cannot change a charge.
         let Ok(GuardedUsage { usage, has_null }) = serde_json::from_str(raw.get()) else {
             advisors.malformed += 1;
@@ -115,7 +113,7 @@ fn advisor_usages_from_envelope(
             continue;
         }
         advisors.usages.push(AdvisorUsage {
-            model: model.to_owned(),
+            model,
             usage: usage.usage,
         });
     }
@@ -123,24 +121,6 @@ fn advisor_usages_from_envelope(
         advisors.usages.clear();
     }
     Ok(advisors)
-}
-
-fn message_reports_usage(iteration: &serde_json::Value, raw: &RawValue) -> bool {
-    iteration.get("type").and_then(serde_json::Value::as_str) == Some("message")
-        && ([
-            "input_tokens",
-            "output_tokens",
-            "cache_creation_input_tokens",
-            "cache_read_input_tokens",
-        ]
-        .iter()
-        .any(|key| {
-            iteration
-                .get(key)
-                .and_then(serde_json::Value::as_u64)
-                .is_some_and(|tokens| tokens > 0)
-        }) || (iteration.get("cache_creation").is_some()
-            && cache_creation_split_reports_usage(raw.get())))
 }
 
 #[derive(Debug, Clone, Copy)]

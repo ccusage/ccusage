@@ -2,7 +2,7 @@ use std::{fmt, marker::PhantomData};
 
 use serde::{
     Deserialize, Deserializer,
-    de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
+    de::{DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
 
 use super::WireCacheCreation;
@@ -115,12 +115,12 @@ impl LenientValue for Iterations {
         let mut every_message_has_split = true;
         let mut has_advisor_message = false;
         while let Some(Lenient(iteration)) = seq.next_element::<Lenient<Iteration>>()? {
-            has_advisor_message |= matches!(iteration.kind, IterationKind::AdvisorMessage);
-            if !matches!(iteration.kind, IterationKind::Message) {
+            has_advisor_message |= iteration.advisor;
+            if !iteration.message {
                 continue;
             }
             has_message = true;
-            match iteration.cache_creation {
+            match iteration.cache_creation.filter(|_| !iteration.repeated) {
                 Some(split) => {
                     overflows |= add_saturating(
                         &mut total.ephemeral_5m_input_tokens,
@@ -152,10 +152,18 @@ fn add_saturating(total: &mut u64, tokens: u64) -> bool {
     overflows
 }
 
+// NOTE(2026-12-24, #2795): The first pass needs only the cache split and the advisor marker. Skip allocating field values there while using the same duplicate checks for both passes.
 #[derive(Default)]
-struct Iteration {
-    kind: IterationKind,
+struct Iteration<V = IgnoredAny> {
+    message: bool,
+    advisor: bool,
+    repeated: bool,
     cache_creation: Option<WireCacheCreation>,
+    model: Option<V>,
+    input: Option<V>,
+    output: Option<V>,
+    created: Option<V>,
+    read: Option<V>,
 }
 
 #[derive(Deserialize)]
@@ -163,25 +171,49 @@ struct Iteration {
 enum IterationKey {
     Type,
     CacheCreation,
+    Model,
+    InputTokens,
+    OutputTokens,
+    CacheCreationInputTokens,
+    CacheReadInputTokens,
     #[serde(other)]
     Other,
 }
 
-impl LenientValue for Iteration {
+impl<V: Default + DeserializeOwned> LenientValue for Iteration<V> {
     fn from_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<Self, A::Error> {
         let mut iteration = Self::default();
+        let mut saw_type = false;
+        let mut saw_split = false;
         while let Some(key) = map.next_key::<IterationKey>()? {
-            match key {
+            let slot = match key {
                 IterationKey::Type => {
-                    iteration.kind = map.next_value::<Lenient<IterationKind>>()?.0;
+                    iteration.repeated |= saw_type;
+                    saw_type = true;
+                    match map.next_value::<Lenient<IterationKind>>()?.0 {
+                        IterationKind::Message => iteration.message = true,
+                        IterationKind::AdvisorMessage => iteration.advisor = true,
+                        IterationKind::Other => {}
+                    }
+                    continue;
                 }
                 IterationKey::CacheCreation => {
+                    iteration.repeated |= saw_split;
+                    saw_split = true;
                     iteration.cache_creation = map.next_value::<Lenient<CacheCreationSplit>>()?.0.0;
+                    continue;
                 }
+                IterationKey::Model => &mut iteration.model,
+                IterationKey::InputTokens => &mut iteration.input,
+                IterationKey::OutputTokens => &mut iteration.output,
+                IterationKey::CacheCreationInputTokens => &mut iteration.created,
+                IterationKey::CacheReadInputTokens => &mut iteration.read,
                 IterationKey::Other => {
                     map.next_value::<IgnoredAny>()?;
+                    continue;
                 }
-            }
+            };
+            iteration.repeated |= slot.replace(map.next_value()?).is_some();
         }
         Ok(iteration)
     }
@@ -208,13 +240,43 @@ impl LenientValue for IterationKind {
 #[derive(Default)]
 struct CacheCreationSplit(Option<WireCacheCreation>);
 
-pub(crate) fn cache_creation_split_reports_usage(raw: &str) -> bool {
-    serde_json::from_str::<Lenient<Iteration>>(raw)
-        .ok()
-        .and_then(|Lenient(iteration)| iteration.cache_creation)
-        .is_some_and(|split| {
-            split.ephemeral_5m_input_tokens > 0 || split.ephemeral_1h_input_tokens > 0
-        })
+pub(crate) enum IterationRole {
+    Advisor(String),
+    MalformedAdvisor,
+    MessageWithUsage,
+    Other,
+}
+
+impl IterationRole {
+    pub(crate) fn decode(raw: &str) -> serde_json::Result<Self> {
+        let Lenient(it) = serde_json::from_str::<Lenient<Iteration<serde_json::Value>>>(raw)?;
+        if it.repeated {
+            return Ok(if it.advisor {
+                Self::MalformedAdvisor
+            } else {
+                Self::Other
+            });
+        }
+        // NOTE(2026-09-16, Claude Code 2.1.268, #1719): Claude Code 2.1.266 onward can write a null model on Fable 5.1 main-model iterations. Require a model only for advisor usage.
+        if it.advisor
+            && let Some(serde_json::Value::String(model)) = it.model
+            && !model.is_empty()
+        {
+            return Ok(Self::Advisor(model));
+        }
+        if it.message
+            && ([it.input, it.output, it.created, it.read]
+                .iter()
+                .flatten()
+                .any(|v| v.as_u64().is_some_and(|n| n > 0))
+                || it.cache_creation.is_some_and(|s| {
+                    s.ephemeral_5m_input_tokens > 0 || s.ephemeral_1h_input_tokens > 0
+                }))
+        {
+            return Ok(Self::MessageWithUsage);
+        }
+        Ok(Self::Other)
+    }
 }
 
 #[derive(Deserialize)]
