@@ -10,20 +10,20 @@
           (_: previous: {
             blood = previous.blood.override {
               sources = {
-                version = "0.0.20";
-                source = "sha256-RkPexNHGgn8bID0+2mP7otw2nbxBY3uH7w0r8uy3XQQ=";
+                version = "0.0.21";
+                source = "sha256-nAwCPF72hfZpBt4WI1nAnGF8cLv1bdAKvuy/AJFdlBw=";
                 archives = {
                   aarch64-darwin = {
                     host = "macos-arm64";
-                    sha256 = "37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92";
+                    sha256 = "6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a";
                   };
                   x86_64-linux = {
                     host = "linux-x86_64";
-                    sha256 = "84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7";
+                    sha256 = "d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c";
                   };
                   aarch64-linux = {
                     host = "linux-arm64";
-                    sha256 = "0a743a752bc9577bb88f3b4a73ca159025f5397d893754c868adaec1799b280c";
+                    sha256 = "6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870";
                   };
                 };
               };
