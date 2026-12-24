@@ -102,18 +102,23 @@ and whole-request long-context prices, historical cut-offs and overrides.
 For cache reads, writes and one-hour writes, they also check every combination of four published
 prices (missing, free, equal to the default or different) and three override choices (missing,
 free or paid) when the input price changes. This adds 64 starting states and 1,728 transitions.
-Each model requires an exhausted state space and a proved verdict. The price tests also inject
-faults and require counterexamples. These checks establish the stated invariants for the finite
+Together the four checks cover 16,916 states and 16,808 transitions. Each model requires an
+exhausted state space and a proved verdict. The price tests also require counterexamples
+for five deliberately broken variants. These checks establish the stated invariants for the finite
 models. Parsing, source discovery, platform integration and the catalogue data still need tests.
 
 ## Reproduce the comparison
 
 Run the commands from a clone containing both commits on an Apple silicon Mac or a Linux x64
 host with Node, Python and Nix. Use native builds on each host so that both compilers can run
-their profile training. The M5 Max comparison includes the updated price catalogues and the
-Claude and Pi fixes. The Linux CPU sweep predates those changes. Each pair uses matching
-prices. Keep both revisions together when rerunning a pair on a different host, since a
-catalogue update can change costs and executable sizes.
+their profile training. The same pair runs on both platforms. Both implementations embed the
+same three pricing inputs. Keep the pair together when repeating a run, since changing the
+catalogue can change costs and executable sizes.
+
+The cross-device comparison in [#2786](https://github.com/ccusage/ccusage/pull/2786) uses
+Blood 0.0.22. To reproduce the earlier set that ran on both Macs and Linux with the same
+prices, set `candidate=fdce0e24c4e39c76a91419a486fbbb25181a3feb`. The next revision below
+also fixes linked Pi debug transcripts and stacked table output.
 
 The [original comparison](https://github.com/ccusage/ccusage/blob/1734abfdccb9efa35d2cd787bae1aa1d832841c7/blood/README.md#reproduce-the-comparison)
 uses the earlier pair of commits and a separate price snapshot.
@@ -124,16 +129,14 @@ scanner and field cursor in the build directory. All three builds omit telemetry
 
 ```sh
 work=$(mktemp -d)
+base=7bbf43df7f8ae4a140cc703b26b40ec89c7f068f
+candidate=5ff0ea9fef748fbe452a6dd006ac80b5f598d465
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64)
     target=ccusage-release-darwin-arm64
-    base=5256990d8f64380d70f9650f3a87268ad7bb3c05
-    candidate=de5fbd541f921c5212b926ff7e29dfad2195bac0
     ;;
   Linux/x86_64)
     target=ccusage-release-linux-x64
-    base=46b107e390903162f58cacf37c9b4c3e9a10cbaf
-    candidate=5302d06e35f23ee2c8405f706d0fd8380cac3f68
     ;;
   *) echo "Choose a native release target on a supported host" >&2; exit 1 ;;
 esac
@@ -152,12 +155,16 @@ python3 blood/all_agents.py --out "$work/all" --scale 1000
 
 compare_reports() {
   python3 blood/bench.py --data "$work" --rust "$rust/bin/ccusage" \
-    --blood "$blood/bin/ccusage" --standard "$standard/bin/ccusage" "$@"
+    --blood "$blood/bin/ccusage" "$@"
 }
 compare_reports --suite all --only all-daily --rounds 24 --out "$work/confirm-all.json"
 compare_reports --suite compact --only combined --rounds 24 --out "$work/confirm-compact.json"
 compare_reports --suite full --only combined --rounds 24 --out "$work/confirm-full.json"
 ```
+
+The three timed commands compare the two release builds. Add
+`--standard "$standard/bin/ccusage"` to include the parser control in a separate run. Give
+each run a new output filename.
 
 Each generator expects a fresh output directory. The full suite uses about 25 GiB. Compact also
 generates the fork, Amp and Pi cases. `--only combined` selects the single `daily` invocation over
@@ -167,7 +174,7 @@ reports without timing them.
 
 ```sh
 for suite in all compact forks full; do
-  compare_reports --suite "$suite" --rounds 0
+  compare_reports --suite "$suite" --standard "$standard/bin/ccusage" --rounds 0
 done
 ```
 
@@ -180,7 +187,9 @@ output sent to the null device. The runner cycles through every ordering of the 
 The results contain SHA-256 digests, byte counts, token totals, individual samples and medians
 for wall time, user plus system CPU time and peak RSS. The OS file cache stays warm.
 Count changes within 3% of the Rust median as ties. This practical threshold does not provide
-a statistical significance test.
+a statistical significance test. When timings shift during a run, also compare the median of
+the Blood/Rust ratios within each round. The ratio of the two overall medians can change
+substantially if one series crosses the midpoint of a slowdown first.
 
 ### Varying the CPU count on Linux
 
