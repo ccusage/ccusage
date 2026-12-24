@@ -200,7 +200,7 @@ fn read_files_since<T: Send>(
             single_thread,
             |visit| {
                 files(&mut |file| {
-                    let (live, recorded_session) = probe.file(&file);
+                    let (live, recorded_session) = probe.file(&file, projects_roots);
                     if live {
                         visit(file.clone());
                     }
@@ -327,7 +327,6 @@ struct StaleProbe {
     timestamp_key: Finder<'static>,
     escape: Finder<'static>,
     tail: Vec<u8>,
-    partial_line: Vec<u8>,
     escaped_lines: Vec<(usize, usize)>,
     older_lines: Vec<(usize, usize)>,
 }
@@ -340,14 +339,13 @@ impl StaleProbe {
             timestamp_key: Finder::new(br#""timestamp""#),
             escape: Finder::new(br"\u00"),
             tail: Vec::new(),
-            partial_line: Vec::new(),
             escaped_lines: Vec::new(),
             older_lines: Vec::new(),
         }
     }
 
     // NOTE(2026-11-21, #2431): On a recent `--since` most files are stale, and each stale file is opened for its tail anyway. Taking the mtime from the open handle saves a path lookup per stale file, and session grouping's first recorded session is read from the same handle rather than from a second open.
-    fn file(&mut self, path: &Path) -> (bool, Option<Option<String>>) {
+    fn file(&mut self, path: &Path, projects_roots: &[PathBuf]) -> (bool, Option<Option<String>>) {
         let Ok(file) = File::open(path) else {
             return (true, None);
         };
@@ -368,7 +366,9 @@ impl StaleProbe {
             head_recorded_session_id(&self.session_marker, &file, len)
         };
         // NOTE(2026-11-20, #2376): A restored or imported transcript can keep an mtime older than its records. Pruning on mtime alone silently drops in-window usage, so the latest timestamp in the tail must also be stale.
-        let Some(live) = self.tail_reaches(&file, len) else {
+        let path_session =
+            || extract_session_parts(path, containing_projects_root(path, projects_roots)).0;
+        let Some(live) = self.tail_reaches(&file, len, &path_session) else {
             return (true, None);
         };
         let recorded_session = if in_one_window {
@@ -379,46 +379,53 @@ impl StaleProbe {
         (live, recorded_session)
     }
 
-    // NOTE(2026-11-21, #2431): A tail without record timestamps proves nothing, and treating it as live revives the file's whole session group. Read further back until a record timestamp turns up; a file without any holds no dated usage. Reads stop growing at `PROBE_READ_LIMIT` so a large undated file doesn't pin its size in memory, and a line longer than that keeps the file unjudged.
-    fn tail_reaches(&mut self, file: &File, len: u64) -> Option<bool> {
+    // NOTE(2026-11-21, #2431): An undated trailer can follow the last usage. Search backwards in bounded windows and keep a file whose boundary record exceeds the probe budget.
+    fn tail_reaches(
+        &mut self,
+        file: &File,
+        len: u64,
+        path_session: &dyn Fn() -> String,
+    ) -> Option<bool> {
+        self.tail.clear();
         let mut end = len;
         let mut window = TAIL_PROBE_BYTES + 1;
-        self.partial_line.clear();
-        loop {
+        while end > 0 {
             let start = end.saturating_sub(window);
-            let offset = start.saturating_sub(1);
-            let read = usize::try_from(end - offset).ok()?;
-            self.tail.resize(read, 0);
-            read_exact_at(file, &mut self.tail, offset).ok()?;
-            self.tail.extend_from_slice(&self.partial_line);
-            let first = usize::from(start > 0);
-            let (partial_end, whole_lines) = if start == 0 || self.tail[0] == b'\n' {
-                (first, first)
-            } else {
-                match memchr::memchr(b'\n', &self.tail) {
-                    Some(newline) => (newline, newline + 1),
-                    None => (self.tail.len(), self.tail.len()),
-                }
-            };
-            match self.judge_records(whole_lines) {
+            let from = self.read_aligned_tail(file, start, end)?;
+            match self.judge_records(from, path_session) {
                 Records::Reach => return Some(true),
                 Records::Older => return Some(false),
-                Records::Absent if start == 0 => return Some(false),
                 Records::Absent => {}
             }
-            if (partial_end - first) as u64 > PROBE_READ_LIMIT {
+            end -= (self.tail.len() - from) as u64;
+            window = (window * 2).min(PROBE_READ_LIMIT / 2);
+        }
+        Some(false)
+    }
+
+    // NOTE(2026-12-24, #2801): An older whole line cannot rule out usage in a record crossing the window edge. Include that one record and exclude earlier complete lines.
+    fn read_aligned_tail(&mut self, file: &File, start: u64, end: u64) -> Option<usize> {
+        let mut prefix = 2048;
+        let max_prefix = PROBE_READ_LIMIT + 1 - (end - start);
+        loop {
+            let offset = start.saturating_sub(prefix);
+            self.tail.resize(usize::try_from(end - offset).ok()?, 0);
+            read_exact_at(file, &mut self.tail, offset).ok()?;
+            if let Some(newline) = memchr::memrchr(b'\n', &self.tail[..(start - offset) as usize]) {
+                return Some(newline + 1);
+            }
+            if offset == 0 {
+                return (end <= PROBE_READ_LIMIT || self.tail.contains(&b'\n')).then_some(0);
+            }
+            if prefix >= max_prefix {
                 return None;
             }
-            self.partial_line.clear();
-            self.partial_line
-                .extend_from_slice(&self.tail[first..partial_end]);
-            end = start;
-            window = window.saturating_mul(2).min(PROBE_READ_LIMIT);
+            prefix = (prefix * 4).min(max_prefix);
         }
     }
 
     // NOTE(2026-11-21, #2431): Parsing every tail line dominated `--since` on logs where most files are stale. Only a `\u006x` or `\u007x` escape can spell a letter of `timestamp`; outside one, every `timestamp` key at any depth is spelled out. So only lines with an escape, or with a spelled value at or after the threshold or one that can't be read off the bytes, need parsing; otherwise the shortest line with a top-level timestamp is enough to call the tail older.
-    fn judge_records(&mut self, from: usize) -> Records {
+    fn judge_records(&mut self, from: usize, path_session: &dyn Fn() -> String) -> Records {
         let Self {
             threshold,
             timestamp_key,
@@ -431,14 +438,11 @@ impl StaleProbe {
         let window = &tail[from..];
         let mut older = false;
         let mut judge = |line: &[u8]| {
-            if let Some(timestamp) = record_timestamp(line) {
-                if timestamp >= *threshold {
-                    return true;
-                }
-                older = true;
-            }
-            // NOTE(2026-12-24, #2786): The report reader can use a newer timestamp inside a progress entry. Check the same record before pruning its transcript.
-            crate::daily::usage_reaches(line, *threshold)
+            // NOTE(2026-12-24, #2786): A progress entry has its own timestamp and may be a fork copy. Use the report reader's decision when it recognizes the entry.
+            let timestamp = record_timestamp(line);
+            older |= timestamp.is_some_and(|at| at < *threshold);
+            crate::daily::usage_reaches(line, *threshold, path_session)
+                .unwrap_or_else(|| timestamp.is_some_and(|at| at >= *threshold))
         };
         escaped_lines.clear();
         for at in escape.find_iter(window) {

@@ -50,8 +50,14 @@ pub(crate) fn has_usage(path: &Path, projects_root: Option<&Path>) -> bool {
     .is_ok_and(|found| found.is_some())
 }
 
-pub(crate) fn usage_reaches(line: &[u8], threshold: i64) -> bool {
-    admit(&JsonText::new(line)).is_ok_and(|entry| entry.timestamp.as_millis() >= threshold)
+pub(crate) fn usage_reaches(
+    line: &[u8],
+    threshold: i64,
+    path_session: &dyn Fn() -> String,
+) -> Option<bool> {
+    let json = JsonText::new(line);
+    let entry = admit(&json).ok()?;
+    Some(entry.timestamp.as_millis() >= threshold && !entry.record.is_fork_copy(&path_session()))
 }
 
 pub(super) enum Refusal {

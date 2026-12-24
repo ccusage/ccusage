@@ -696,6 +696,8 @@ fn bounded_reports_keep_restored_progress_entries() {
                 let json: serde_json::Value = serde_json::from_str(&output).unwrap();
                 assert_eq!(json["totals"]["totalTokens"], 12, "{output}");
                 assert_eq!(json["totals"]["totalCost"], 1.5, "{output}");
+            } else {
+                assert!(output.contains("$1.50"), "{output}");
             }
         }
     }

@@ -655,7 +655,7 @@ fn keeps_the_probe_buffer_bounded_on_a_large_undated_file() {
     set_modified(&undated, instant("2026-09-01T12:00:00Z"));
     let mut probe = super::StaleProbe::new(instant("2026-09-19T00:00:00Z").millis());
 
-    let (live, _) = probe.file(&undated);
+    let (live, _) = probe.file(&undated, &[]);
 
     assert!(!live);
     let limit = usize::try_from(super::PROBE_READ_LIMIT).unwrap();
@@ -681,7 +681,7 @@ fn revives_a_stale_transcript_whose_recorded_session_follows_a_head_longer_than_
     set_modified(&live, instant("2026-09-21T12:00:00Z"));
     set_modified(&agent, instant("2026-09-01T12:00:00Z"));
     let mut probe = super::StaleProbe::new(instant("2026-09-19T00:00:00Z").millis());
-    assert_eq!(probe.file(&agent), (false, None));
+    assert_eq!(probe.file(&agent, &[]), (false, None));
 
     let split = split_files_before_since(
         vec![live.clone(), agent.clone()],
@@ -783,6 +783,64 @@ fn keeps_whole_records_at_the_start_of_the_first_and_expanded_reads() {
 }
 
 #[test]
+fn a_recent_progress_copy_does_not_revive_an_old_fork() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let path = fixture.path("projects/p/child.jsonl");
+    let inner = r#"{"timestamp":"2026-09-21T12:00:00Z","message":{"id":"m","usage":{"input_tokens":1,"output_tokens":2}}}"#;
+    for (session, effective_id) in [(r#""sessionId":"explicit","#, "explicit"), ("", "child")] {
+        for parent in ["other", effective_id] {
+            let line = format!(
+                r#"{{{session}"forkedFrom":{{"sessionId":"{parent}"}},"timestamp":"2026-09-01T12:00:00Z","data":{{"message":{inner}}}}}"#
+            );
+            std::fs::write(&path, line).unwrap();
+            let split = stale_since_split(vec![path.clone()]);
+            assert_eq!(!split.kept.is_empty(), parent == effective_id, "{session}");
+        }
+    }
+}
+
+#[test]
+fn a_partial_first_record_is_judged_but_earlier_whole_records_are_not() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let old = record_at("2026-09-01T12:00:00Z");
+    let recent = record_at("2026-09-21T12:00:00Z");
+    let size = super::TAIL_PROBE_BYTES as usize + 1;
+    let path = fixture.path("projects/p/transcript.jsonl");
+    for ending in ["\n", "\r\n"] {
+        for cut in [0, 1, recent.len() / 2, recent.len() - 1] {
+            let mut suffix = format!("{recent}{ending}{old}{ending}");
+            suffix.push_str(&" ".repeat(size + cut - suffix.len()));
+            std::fs::write(&path, format!("{old}{ending}{suffix}")).unwrap();
+            let split = stale_since_split(vec![path.clone()]);
+            assert_eq!(
+                split.kept,
+                std::slice::from_ref(&path),
+                "{cut} bytes, {ending:?}"
+            );
+        }
+        let older = format!("{old}{ending}");
+        let outside = format!("{recent}{ending}{older}{}", " ".repeat(size - older.len()));
+        std::fs::write(&path, outside).unwrap();
+        let split = stale_since_split(vec![path.clone()]);
+        assert_eq!(split.pruned, std::slice::from_ref(&path));
+    }
+}
+
+#[test]
+fn a_line_above_the_probe_limit_is_unjudged_even_if_its_start_is_in_the_next_read() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let old = record_at("2026-09-01T12:00:00Z");
+    let limit = super::PROBE_READ_LIMIT as usize;
+    let path = fixture.path("projects/p/oversized.jsonl");
+    for (length, keep) in [(limit, false), (limit + 1, true)] {
+        let line = format!("{old}{}", " ".repeat(length - old.len()));
+        std::fs::write(&path, format!("{old}\n{line}")).unwrap();
+        let split = stale_since_split(vec![path.clone()]);
+        assert_eq!(!split.kept.is_empty(), keep, "line has {length} bytes");
+    }
+}
+
+#[test]
 fn keeps_the_record_a_tail_starts_on_exactly() {
     let in_window = format!("{}\n", record_at("2026-09-21T12:00:00Z"));
     let old_line =
@@ -806,11 +864,7 @@ fn reads_a_file_from_its_first_byte_as_whole_lines() {
     let in_window = format!("{}\n", record_at("2026-09-21T12:00:00Z"));
     let old_line =
         |text: &str| format!(r#"{{"timestamp":"2026-09-01T12:00:00Z","text":"{text}"}}"#) + "\n";
-    for (len, kept) in [
-        (16 * 1024, true),
-        (16 * 1024 + 1, true),
-        (16 * 1024 + 2, false),
-    ] {
+    for len in [16 * 1024, 16 * 1024 + 1, 16 * 1024 + 2] {
         let padding = len - in_window.len() - old_line("").len();
         let content = in_window.clone() + &old_line(&"x".repeat(padding));
         assert_eq!(content.len(), len);
@@ -819,7 +873,7 @@ fn reads_a_file_from_its_first_byte_as_whole_lines() {
 
         let split = stale_since_split(vec![file.clone()]);
 
-        assert_eq!(split.kept.is_empty(), !kept, "{len} bytes");
+        assert_eq!(split.kept, [file], "{len} bytes");
     }
 }
 
