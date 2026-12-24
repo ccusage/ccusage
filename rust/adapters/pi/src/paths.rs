@@ -35,6 +35,32 @@ pub fn named_store_paths(raw: &str) -> Result<Vec<PathBuf>> {
     Ok(roots::from_list(raw).unwrap_or_default())
 }
 
+#[derive(Eq, Hash, PartialEq)]
+pub enum TranscriptId {
+    #[cfg(unix)]
+    File(u64, u64),
+    #[cfg(windows)]
+    File(file_id::FileId),
+    Path(PathBuf),
+}
+
+pub(super) fn transcript(file: &std::path::Path) -> TranscriptId {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(stat) = file.metadata()
+            && stat.ino() != 0
+        {
+            return TranscriptId::File(stat.dev(), stat.ino());
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(id) = file_id::get_high_res_file_id(file) {
+        return TranscriptId::File(id);
+    }
+    TranscriptId::Path(ccusage_core::cli::home::path_identity(file))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

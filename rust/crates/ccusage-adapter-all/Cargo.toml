@@ -31,9 +31,6 @@ ccusage-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-file-id.workspace = true
-
 [dev-dependencies]
 ccusage-adapter-common = { workspace = true, features = ["testing"] }
 ccusage-test-support.workspace = true

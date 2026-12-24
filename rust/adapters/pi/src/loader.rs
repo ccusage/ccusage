@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    ops::{ControlFlow, Range},
+    ops::Range,
     path::{Component, Path, PathBuf},
 };
 
@@ -20,7 +20,8 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
 }
 
 pub(crate) struct StoreFiles {
-    pub(crate) files: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    pub(crate) identities: crate::fast::FxHashMap<paths::TranscriptId, usize>,
     roots: Vec<(PathBuf, Range<usize>)>,
     routes: HashMap<PathBuf, PathBuf>,
 }
@@ -28,20 +29,16 @@ pub(crate) struct StoreFiles {
 impl StoreFiles {
     pub(crate) fn discover(roots: Vec<PathBuf>, diagnostics: &ccusage_core::Diagnostics) -> Self {
         let mut files = Vec::new();
+        let mut identities = crate::fast::FxHashMap::default();
         let mut ranges = Vec::with_capacity(roots.len());
         let mut routes = HashMap::new();
-        for path in roots {
-            let start = files.len();
-            // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
-            let _ = ccusage_adapter_common::visit_files_excluding(
-                &path,
-                &|file| file.extension().is_some_and(|ext| ext == "jsonl"),
-                Some(&is_subagent_artifact_transcript),
-                &mut |file| {
-                    files.push(file);
-                    ControlFlow::Continue(())
-                },
-                &mut |link, target| {
+        // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
+        let groups = ccusage_adapter_common::collect_files_by_root(
+            &roots,
+            &|_, file| file.extension().is_some_and(|ext| ext == "jsonl"),
+            Some(ccusage_adapter_common::LinkPolicy {
+                excluded: &is_subagent_artifact_transcript,
+                record: &mut |link, target| {
                     routes.insert(normalize_path(link), target.to_path_buf());
                     if let Ok(raw) = link.read_link() {
                         let spelling = normalize_path(&link.with_file_name(raw));
@@ -54,12 +51,31 @@ impl StoreFiles {
                         }
                     }
                 },
-                diagnostics,
-            );
-            ranges.push((path, start..files.len()));
+            }),
+            diagnostics,
+        );
+        for (root, group) in roots.into_iter().zip(groups) {
+            let start = files.len();
+            for path in group {
+                match identities.entry(paths::transcript(&path)) {
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(files.len());
+                        files.push(path);
+                    }
+                    std::collections::hash_map::Entry::Occupied(owner) => {
+                        let retained = &files[*owner.get()];
+                        routes.insert(
+                            crate::cli::home::path_identity(&path),
+                            crate::cli::home::path_identity(retained),
+                        );
+                    }
+                }
+            }
+            ranges.push((root, start..files.len()));
         }
         Self {
             files,
+            identities,
             roots: ranges,
             routes,
         }
@@ -73,7 +89,8 @@ impl StoreFiles {
                 if let Some(target) = self.routes.get(prefix)
                     && let Ok(suffix) = path.strip_prefix(prefix)
                 {
-                    return target.join(suffix);
+                    let resolved = target.join(suffix);
+                    return self.routes.get(&resolved).cloned().unwrap_or(resolved);
                 }
             }
         }

@@ -2,6 +2,41 @@ use ccusage_test_support::Fixture;
 
 use super::collect_files_matching;
 
+#[cfg(unix)]
+#[test]
+fn link_policy_keeps_directory_routes_and_records_discarded_file_aliases() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let primary = fixture.write_file("elsewhere/one.jsonl", "");
+    let debug = fixture.write_file("outside/two.jsonl", "");
+    let first = fixture.create_dir_all("first");
+    let second = fixture.create_dir_all("second");
+    let directory = second.join("project");
+    let ignored = second.join("debug");
+    symlink(primary.parent().unwrap(), &directory).unwrap();
+    symlink(debug.parent().unwrap(), &ignored).unwrap();
+    symlink(&primary, first.join("one.jsonl")).unwrap();
+    symlink(&debug, first.join("two.jsonl")).unwrap();
+
+    for roots in [[&first, &second], [&second, &first]] {
+        let mut routes = Vec::new();
+        let groups = super::collect_files_by_root(
+            &roots.map(Clone::clone),
+            &|_, path| path.extension().is_some_and(|ext| ext == "jsonl"),
+            Some(super::LinkPolicy {
+                excluded: &|path| path.starts_with(&ignored),
+                record: &mut |link, target| routes.push((link.to_path_buf(), target.to_path_buf())),
+            }),
+            &ccusage_core::Diagnostics::new("test"),
+        );
+        let files = groups.into_iter().flatten().collect::<Vec<_>>();
+        assert_eq!(files, [directory.join("one.jsonl")]);
+        assert!(routes.contains(&(first.join("one.jsonl"), primary.canonicalize().unwrap())));
+        assert!(routes.iter().all(|(link, _)| link != &ignored));
+    }
+}
+
 #[test]
 fn discovery_is_sorted_and_stops_at_the_first_match() {
     let fixture = Fixture::new();

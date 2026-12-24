@@ -9,32 +9,6 @@ use ccusage_core::fast::FxHashMap;
 
 use crate::{Result, adapter::pi, cli::NamedPiStore};
 
-#[derive(Eq, Hash, PartialEq)]
-enum Transcript {
-    #[cfg(unix)]
-    File(u64, u64),
-    #[cfg(windows)]
-    File(file_id::FileId),
-    Path(PathBuf),
-}
-
-fn transcript(file: &Path) -> Transcript {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(stat) = file.metadata()
-            && stat.ino() != 0
-        {
-            return Transcript::File(stat.dev(), stat.ino());
-        }
-    }
-    #[cfg(windows)]
-    if let Ok(id) = file_id::get_high_res_file_id(file) {
-        return Transcript::File(id);
-    }
-    Transcript::Path(path_identity(file))
-}
-
 fn check_overlap(label: &str, conflicts: BTreeSet<&str>) -> Result<()> {
     if !conflicts.is_empty() {
         let others = conflicts.into_iter().collect::<Vec<_>>().join(", ");
@@ -90,35 +64,27 @@ pub(super) fn resolve_pi_stores(
     }
 
     let discovered = map_parallel(&specs, single_thread, Split::ByCount, |spec| {
-        let source = match spec.name {
+        match spec.name {
             None => pi::Store::primary(spec.paths.clone()),
             Some(name) => pi::Store::named(
                 Box::leak(name.to_owned().into_boxed_str()),
                 spec.paths.clone(),
             ),
-        };
-        let ids = source
-            .transcripts()
-            .iter()
-            .map(|path| transcript(path))
-            .collect::<Vec<_>>();
-        (source, ids)
+        }
     });
 
     let mut seen = FxHashMap::default();
-    let mut resolved = Vec::with_capacity(discovered.len());
-    for (spec, (source, ids)) in specs.iter().zip(discovered) {
+    for (spec, source) in specs.iter().zip(&discovered) {
         let mut conflicts = BTreeSet::new();
-        for id in ids {
+        for id in source.transcript_ids() {
             let owner = *seen.entry(id).or_insert(spec.label.as_str());
             if owner != spec.label {
                 conflicts.insert(owner);
             }
         }
         check_overlap(&spec.label, conflicts)?;
-        resolved.push(source);
     }
-    Ok(resolved)
+    Ok(discovered)
 }
 
 fn paths_overlap(left: &Path, right: &Path) -> bool {

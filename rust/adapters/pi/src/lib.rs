@@ -10,7 +10,7 @@ mod paths;
 #[cfg(test)]
 mod report;
 
-pub use paths::{named_store_paths, paths as default_paths};
+pub use paths::{TranscriptId, named_store_paths, paths as default_paths};
 
 pub struct Pi;
 
@@ -67,8 +67,8 @@ impl Store {
         }
     }
 
-    pub fn transcripts(&self) -> &[std::path::PathBuf] {
-        &self.files.files
+    pub fn transcript_ids(&self) -> impl Iterator<Item = &TranscriptId> {
+        self.files.identities.keys()
     }
 }
 

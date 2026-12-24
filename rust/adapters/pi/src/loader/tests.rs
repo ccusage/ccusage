@@ -1573,6 +1573,84 @@ fn skips_subagent_artifact_transcripts_but_keeps_fresh_context_child_sessions() 
 
 #[cfg(unix)]
 #[test]
+fn a_store_charges_a_linked_transcript_to_its_ordinary_root_once() {
+    use std::os::unix::fs::symlink;
+
+    let shared = SharedArgs::default();
+    for directory in [false, true] {
+        let fixture = Fixture::new();
+        let log = fixture.write_file(
+            "primary/project-a/session.jsonl",
+            usage_line("2026-01-02T10:00:00.000Z", 100, 1, 0, 0),
+        );
+        let primary = fixture.path("primary");
+        let other = fixture.create_dir_all("other");
+        if directory {
+            symlink(log.parent().unwrap(), other.join("project-b")).unwrap();
+        } else {
+            symlink(&log, other.join("alias.jsonl")).unwrap();
+        }
+        for roots in [[&primary, &other], [&other, &primary]] {
+            let list = format!("{},{}", roots[0].display(), roots[1].display());
+            for entries in [
+                load_default(&shared, list.into(), None),
+                load_store(&shared, roots.map(Clone::clone).into()),
+            ] {
+                assert_eq!(entries.len(), 1, "roots={roots:?}, directory={directory}");
+                assert_eq!(entries[0].usage.input_tokens, 100);
+                assert_eq!(&*entries[0].project, "project-a");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_linked_parents_keep_one_owner_and_all_replay_paths() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let left = fixture.create_dir_all("left");
+    let right = fixture.create_dir_all("right");
+    let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+    let parent = fixture.write_file(
+        "left/project-a/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n"),
+    );
+    let alias = fixture.create_dir_all("right/project-b").join("copy.jsonl");
+    std::fs::hard_link(&parent, &alias).unwrap();
+    let via_link = left.join("linked.jsonl");
+    symlink(&alias, &via_link).unwrap();
+    for (reference, expected) in [
+        (parent, 300),
+        (alias, 300),
+        (via_link, 300),
+        (PathBuf::from("parent"), 300),
+        (PathBuf::from("unknown"), 400),
+    ] {
+        fixture.write_file(
+            "right/child.jsonl",
+            [
+                session_line("child", "2026-01-03T00:00:00.000Z", Some(&reference)),
+                replay.clone(),
+                usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+            ]
+            .join("\n"),
+        );
+        for roots in [[&left, &right], [&right, &left]] {
+            let entries = load_store(&SharedArgs::default(), roots.map(Clone::clone).into());
+            let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
+            assert_eq!(input, expected, "roots={roots:?}, reference={reference:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn replay_matches_the_parent_when_discovery_keeps_a_different_route() {
     use std::os::unix::fs::symlink;
 
