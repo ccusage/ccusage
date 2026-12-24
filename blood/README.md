@@ -107,6 +107,9 @@ from the repository root in a clone containing both commits. The two revisions u
 price snapshots. Pin all three builds because a catalogue update can change costs and binary
 sizes even when the CLI code has not changed.
 
+These are the Blood 0.0.21 confirmation runs. The [original comparison](https://github.com/ccusage/ccusage/blob/1734abfdccb9efa35d2cd787bae1aa1d832841c7/blood/README.md#reproduce-the-comparison)
+uses the earlier pair of commits and a separate price snapshot.
+
 Both Blood builds use the same adapters, record filters, pricing and output code. The
 standard-parser control substitutes [standard.blood.in](controls/standard.blood.in) for the
 scanner and field cursor in the build directory. All three builds omit telemetry.
@@ -114,8 +117,8 @@ scanner and field cursor in the build directory. All three builds omit telemetry
 ```sh
 work=$(mktemp -d)
 target=ccusage-release-darwin-arm64
-base=14fc1e5e33520a2dbb16c9c4500e36af5fa9d8eb
-candidate=fec2ea6ae959a39fb00425685ea736c0c7f78302
+base=46b107e390903162f58cacf37c9b4c3e9a10cbaf
+candidate=bd5b86c43740b4e00ec16842162f10ae449bc80f
 repo="git+file://$PWD"
 rust=$(nix build --no-link --print-out-paths "$repo?rev=$base#$target")
 blood=$(nix build --no-link --print-out-paths "$repo?rev=$candidate#$target")
@@ -131,19 +134,22 @@ compare_reports() {
   python3 blood/bench.py --data "$work" --rust "$rust/bin/ccusage" \
     --blood "$blood/bin/ccusage" --standard "$standard/bin/ccusage" "$@"
 }
-compare_reports --suite compact --rounds 18 --out "$work/compact.json"
-compare_reports --suite full --rounds 12 --out "$work/full.json"
-compare_reports --suite forks --rounds 12 --out "$work/forks.json"
-compare_reports --suite all --rounds 12 --out "$work/all.json"
-compare_reports --suite full --only combined --rounds 24 --out "$work/confirm-full.json"
-compare_reports --suite compact --only combined --rounds 24 --out "$work/confirm-compact.json"
 compare_reports --suite all --only all-daily --rounds 24 --out "$work/confirm-all.json"
+compare_reports --suite compact --only combined --rounds 24 --out "$work/confirm-compact.json"
+compare_reports --suite full --only combined --rounds 24 --out "$work/confirm-full.json"
 ```
 
 Each generator expects a fresh output directory. The full suite uses about 25 GiB. Compact also
 generates the fork, Amp and Pi cases. `--only combined` selects the single `daily` invocation over
 Claude, Codex, Grok and OpenCode. The all-agent suite includes daily and session reports for every
-adapter and three unified commands. Use `--rounds 0` to verify outputs alone.
+adapter and three unified commands. Run the following in the same shell to check all 93
+reports without timing them.
+
+```sh
+for suite in all compact forks full; do
+  compare_reports --suite "$suite" --rounds 0
+done
+```
 
 [bench.py](bench.py) creates a temporary home and working directory, sets only the generated
 roots, disables telemetry and runs `--offline --json` in UTC. Before timing, it compares every
@@ -153,6 +159,5 @@ commands stop the run. Three warm-ups per binary precede fresh-process measureme
 output sent to the null device. The runner cycles through every ordering of the binaries.
 The results contain SHA-256 digests, byte counts, token totals, individual samples and medians
 for wall time, user plus system CPU time and peak RSS. The OS file cache stays warm.
-The confirmation runs repeat the primary workloads in a separate session. When summarising
-results, count changes within 3% of the Rust median as ties. This is a practical comparison
-threshold. It does not provide a statistical significance test.
+Count changes within 3% of the Rust median as ties. This practical threshold does not provide
+a statistical significance test.
