@@ -92,13 +92,14 @@ priv fn wrap_unbroken(value: str, width: u64) -> Vec<str> {
                 continue
             }
             let decoded = std.text.decode_char(number, i)
-            let columns = std.text.char_width(decoded.c)
-            if used > 0 && used + columns > width {
+            let glyph_width = std.text.char_width(decoded.c)
+            let columns = if glyph_width > width { 1u64 } else { glyph_width }
+            if used + columns > width {
                 lines.push(ensure_ansi_reset(line))
                 line = ansi_continuation(line)
                 used = 0
             }
-            line.push_scalar(decoded.c)
+            if glyph_width > width { line.push("…") } else { line.push_scalar(decoded.c) }
             used += columns
             i += decoded.len
         }

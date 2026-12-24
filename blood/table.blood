@@ -668,17 +668,21 @@ priv fn SimpleTable.render_stacked(t: SimpleTable) -> Vec<str> {
         if row.separator { continue }
         if !lines.is_empty() { lines.push("─".repeat(columns)) }
         for i in 0..std.num.min(row.cells.len(), labels.len()) {
-            let cell = row.cells[i]
+            let compact: Option<str> = if i == 0 && columns < 10 && (t.compact_dates || t.force_compact_date()) {
+                compact_date_cell(row.cells[i])
+            } else { .None }
+            let preserve = compact.is_some() || (i < t.columns.len() && t.columns[i] == .Numeric)
+            let cell = compact ?? row.cells[i].clone()
             let width = visible_width_max_line(cell)
             if width == 0 { continue }
             let align = cell_alignment(t.columns, i, row.first_align)
             let heading = i == 0 && pos > 0 && t.rows[pos - 1].separator
-            let stacked = heading || value_width < 10 || (align == .Right && width > value_width)
+            let stacked = heading || value_width < 10 || (preserve && width > value_width)
             if stacked && !heading {
                 for line in wrap_label_lines(labels[i], columns) { lines.push(terminal_colour(t.colour, line, .Blue)) }
             }
             let available = if stacked { columns } else { value_width }
-            let values = if align == .Right && width > available { wrap_unbroken(cell, available) }
+            let values = if preserve && width > available { wrap_unbroken(cell, available) }
                 else { wrap_cell_lines(cell, available) }
             for j in 0..values.len() {
                 let line = ""
@@ -834,6 +838,26 @@ test "compact hint preserves every letter at narrow widths" {
         let hint = compact_hint(width)
         assert std.text.join(std.text.split_whitespace(hint), "") == text
         for line in std.text.lines(hint) { assert visible_width(line) <= width }
+    }
+}
+
+test "narrow reports keep dates and left aligned digits within the terminal" {
+    assert compact_hint(0) == ""
+    assert wrap_label_lines("表a表", 1) == ["…", "a", "…"]
+    let numbers = table_new(["Tokens"], [.Numeric], false)
+    numbers.set_table_width(4)
+    numbers.push_aligned(["12345"], .Left)
+    assert numbers.render_lines() == ["Toke", "ns", "1234", "5"]
+    let dates = table_new(["Date"], [.Primary], false)
+    dates.set_compact_dates(true)
+    dates.push(["2026-05-18"])
+    for width in 1..10 {
+        dates.set_table_width(width)
+        let lines = dates.render_lines()
+        if width == 9 {
+            assert lines[3] == "│ 2026  │" && lines[4] == "│ 05-18 │"
+        } else { assert std.text.join(lines, "") == "Date202605-18" }
+        for line in lines { assert visible_width(line) <= width }
     }
 }
 
