@@ -15,7 +15,7 @@ catalogs:
     vitepress-plugin-llms: ^1.15.0
   telemetry:
     '@cloudflare/workers-types': ^5.20261217.1
-    '@hono/zod-validator': ^0.9.1
+    '@hono/zod-validator': ^0.9.2
     '@tanstack/charts': ^1.5.1
     '@void/svelte': 1.11.0
     hono: ^4.13.27
