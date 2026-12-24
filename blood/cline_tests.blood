@@ -131,6 +131,31 @@ test "Cline deduplicates alias roots and keeps malformed files isolated" {
     }
 }
 
+test "Cline keeps the original task across configured stores and layouts" {
+    provide { std.sys.Host, Diagnostics.Collect } {
+        let temp = std.r#test.TempDir.with_prefix("ccusage-cline-alias")?
+        defer temp.close_quiet()
+        let owner = local_join(temp.path(), "owner")
+        let linked = local_join(temp.path(), "linked")
+        let task = local_join(owner, "tasks/real")
+        let original = local_join(task, "ui_messages.json")
+        cline_test_write(original, "[]")?
+        cline_test_write(local_join(owner, "tasks/copy/ui_messages.json"), "[]")?
+        std.sys.Fs.make_dir_all(local_join(linked, "data/tasks"))?
+        std.sys.Fs.symlink(task, local_join(linked, "data/tasks/alias"))?
+        std.sys.Fs.make_dir_all(local_join(owner, "data/sessions/a"))?
+        std.sys.Fs.symlink(original, local_join(owner, "data/sessions/a/a.messages.json"))?
+        for roots in ["${linked},${owner}", "${owner},${linked}"] {
+            let files = cline_discover(roots)
+            assert files.len() == 2
+            assert files[0].session == "task:copy"
+            assert files[1].session == "task:real"
+            assert files[1].kind == .Extension
+            assert files[1].path == original
+        }
+    }
+}
+
 test "Cline timestamp rules match documented extension and CLI formats" {
     assert cline_u64_millis(0) == .Some(0)
     assert cline_u64_millis(1790000000000) == .Some(1790000000000)

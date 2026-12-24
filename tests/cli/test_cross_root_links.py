@@ -298,6 +298,34 @@ class CrossRootLinkTests(unittest.TestCase):
             with self.subTest(report=kind):
                 self.assert_nonempty_report(self.load(fixture, "cline", "CLINE_DATA_DIR", [base], kind), kind)
 
+    def test_cline_direct_task_owns_usage_across_roots_and_layouts(self):
+        fixture = ReportingFixture()
+        self.addCleanup(fixture.cleanup)
+        owner = fixture.directory("owner")
+        linked = fixture.directory("linked")
+        usage = {"request": "first", "tokensIn": 100, "tokensOut": 50, "cacheReads": 0, "cacheWrites": 0, "cost": 0.01}
+        messages = [
+            {"ts": 1767088700000, "type": "say", "say": "text", "text": "fixture"},
+            {
+                "ts": 1767088800000,
+                "type": "say",
+                "say": "api_req_started",
+                "modelInfo": {"modelId": "claude-sonnet-4-20250514", "providerId": "anthropic", "mode": "act"},
+                "text": json.dumps(usage),
+            },
+        ]
+        path = fixture.write_records("owner/tasks/real/ui_messages.json", [json.dumps(messages)])
+        expected = {kind: self.load(fixture, "cline", "CLINE_DATA_DIR", [owner], kind) for kind in ("daily", "session")}
+        self.assert_nonempty_report(expected["session"], "session")
+        self.assertEqual(expected["session"]["sessions"][0]["sessionId"], "task:real")
+        self.assertEqual(expected["session"]["totals"]["totalCost"], 0.01)
+        (fixture.directory("linked/data/tasks") / "alias").symlink_to(path.parent, target_is_directory=True)
+        (fixture.directory("owner/data/sessions/a") / "a.messages.json").symlink_to(path)
+        for roots in ([linked, owner], [owner, linked], [owner]):
+            for kind, report in expected.items():
+                with self.subTest(roots=roots, report=kind):
+                    self.assertEqual(self.load(fixture, "cline", "CLINE_DATA_DIR", roots, kind), report)
+
     def test_kimi_uses_config_of_the_store_containing_the_session(self):
         fixture = ReportingFixture()
         self.addCleanup(fixture.cleanup)
