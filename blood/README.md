@@ -89,7 +89,11 @@ and run the same aggregation without a filesystem or network. `--single-thread` 
 deterministic task implementation during loading.
 
 [experiments.py](experiments.py) checks negative examples in a temporary package. The compiler
-must reject unwired pricing, filesystem and diagnostics services and an unhandled I/O failure.
+must reject unwired pricing, filesystem and diagnostics services, an unhandled I/O failure and
+a worker reading the host environment. The Codex statusline resolves its settings before the
+worker starts. Its reader can serve one of 16 recent thread summaries while a bounded queue
+coalesces refreshes. The worker checks the local day, thread, file metadata and pricing tier
+before parsing any rollouts again. With `--single-thread` the reader refreshes inline.
 The [cache model](accounting_tests.blood) explores 24 starting configurations through three
 iterations of eight event choices. These include valid advisor usage, malformed cache counts
 and a null speed that suppresses just one advisor. The model checks 14,040 states and 14,016

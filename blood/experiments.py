@@ -26,6 +26,14 @@ def check_effects(work):
         ("service_wiring", "Prices", "fn f() { let _ = aggregate([], Options {}) }"),
         ("service_wiring", "std.sys.Fs", 'fn f() needs { Diagnostics } { let _ = discover("", .Amp) }'),
         ("service_wiring", "Diagnostics", 'fn f() needs { std.sys.Fs } { let _ = discover("", .Amp) }'),
+        ("worker_violation", "shareable", """fn f() needs { std.sys.Env, std.tasks.Tasks } {
+    provide { std.sys.SystemEnv, std.tasks.PoolTasks } {
+        scope {
+            let job = fork { std.sys.Env.var("CODEX_HOME") }
+            let _ = std.tasks.Task.join_ok(move job)
+        }
+    }
+}"""),
         ("unhandled_failure", "std.sys.IoError", "fn f() needs { std.sys.Fs } { let _ = std.sys.Fs.read(\"\")? }"),
     ]:
         source.write_text(f"namespace ccusage\n\npriv {body}\n")
