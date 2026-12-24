@@ -29,20 +29,25 @@ pub(super) fn discover_wire_files(diagnostics: &Diagnostics) -> Result<Vec<WireF
         .into_iter()
         .map(|path| path.join(KIMI_SESSIONS_DIR_NAME))
         .collect::<Vec<_>>();
-    let mut files = collect_layout_files(
+    let groups = collect_layout_files(
         &sessions,
-        &|relative| {
+        &|_, relative| {
             if relative.components().count() <= 4 {
                 DirectoryMatch::ByDepth
             } else {
                 DirectoryMatch::Skip
             }
         },
-        &is_kimi_wire_file,
+        &|i, path| is_kimi_wire_file(&sessions[i], path),
         diagnostics,
     );
-    files.sort();
-    Ok(WireFile::from_paths(files))
+    let mut files = sessions
+        .iter()
+        .zip(groups)
+        .flat_map(|(dir, paths)| WireFile::from_paths(dir, paths))
+        .collect::<Vec<_>>();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
 }
 
 // NOTE(2026-07-09, #1362): Kimi CLI writes `sessions/<group>/<session>/wire.jsonl`. Kimi Code adds an `agents/<agent>` level under the session, so discovery accepts both depths.
@@ -81,7 +86,7 @@ impl AsRef<Path> for WireFile {
 }
 
 impl WireFile {
-    pub(super) fn from_paths(paths: Vec<PathBuf>) -> Vec<Self> {
+    pub(super) fn from_paths(sessions: &Path, paths: Vec<PathBuf>) -> Vec<Self> {
         let mut configs = HashMap::new();
         paths
             .into_iter()
@@ -93,11 +98,9 @@ impl WireFile {
                     return None;
                 }
                 let parent = path.parent();
-                let session = if parent
-                    .and_then(Path::parent)
-                    .and_then(Path::file_name)
-                    .and_then(|name| name.to_str())
-                    == Some("agents")
+                let relative = path.strip_prefix(sessions).ok()?;
+                let session = if relative.components().count() == 5
+                    && relative.iter().nth(2).is_some_and(|name| name == "agents")
                 {
                     parent.and_then(Path::parent).and_then(Path::parent)
                 } else {
@@ -133,6 +136,23 @@ impl WireFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_named_agents_is_not_a_nested_agent_directory() {
+        let fixture = fs_fixture!({
+            "sessions/agents/task/wire.jsonl": "{}\n",
+            "sessions/ws/sessions/agents/worker/wire.jsonl": "{}\n",
+        });
+        Environment::with_var(KIMI_DATA_DIR_ENV, fixture.root()).run(|| {
+            let files = discover_wire_files(&Diagnostics::new("kimi")).unwrap();
+            assert_eq!(files.len(), 2);
+            assert_eq!(files[0].session_id, "task");
+            assert_eq!(files[1].session_id, "sessions");
+            for file in files {
+                assert_eq!(file.config.root.as_deref(), Some(fixture.root()));
+            }
+        })
+    }
 
     #[test]
     fn configured_roots_ignore_unrelated_sessions_ancestors() {

@@ -23,7 +23,13 @@ pub(super) fn discover_chat_files(diagnostics: &Diagnostics) -> Result<Vec<PathB
         .map(|root| root.join("projects"))
         .filter(|path| path.is_dir())
         .collect::<Vec<_>>();
-    let mut files = collect_layout_files(&projects, &chat_directory, &is_chat_file, diagnostics);
+    let groups = collect_layout_files(
+        &projects,
+        &|_, dir| chat_directory(dir),
+        &|i, path| is_chat_file(&projects[i], path),
+        diagnostics,
+    );
+    let mut files = groups.into_iter().flatten().collect::<Vec<_>>();
     files.sort();
     Ok(files)
 }

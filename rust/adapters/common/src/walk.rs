@@ -49,10 +49,10 @@ pub enum DirectoryMatch {
 
 pub fn collect_layout_files(
     dirs: &[PathBuf],
-    directory: &dyn Fn(&Path) -> DirectoryMatch,
-    matches: &dyn Fn(&Path, &Path) -> bool,
+    directory: &dyn Fn(usize, &Path) -> DirectoryMatch,
+    matches: &dyn Fn(usize, &Path) -> bool,
     diagnostics: &Diagnostics,
-) -> Vec<PathBuf> {
+) -> Vec<Vec<PathBuf>> {
     use std::cell::RefCell;
 
     use ccusage_core::fast::FxHashMap;
@@ -61,7 +61,7 @@ pub fn collect_layout_files(
     let view = |index: usize, path: &Path, identity: &Path| {
         let relative = path.strip_prefix(&dirs[index]).ok()?;
         let depth = relative.components().count();
-        let key = match directory(relative) {
+        let key = match directory(index, relative) {
             DirectoryMatch::Skip => return None,
             DirectoryMatch::ByDepth => identity.to_path_buf(),
             DirectoryMatch::ByName => path.to_path_buf(),
@@ -84,12 +84,12 @@ pub fn collect_layout_files(
         let chain = *chains.entry(ancestors).or_insert(next);
         Some((chain, key))
     };
-    let mut files = Vec::new();
+    let mut files = vec![Vec::new(); dirs.len()];
     let _ = visit_roots(
         dirs,
-        &|i, path| matches(&dirs[i], path),
-        &mut |_, path| {
-            files.push(path);
+        matches,
+        &mut |i, path| {
+            files[i].push(path);
             ControlFlow::Continue(())
         },
         &view,

@@ -227,19 +227,19 @@ fn sibling_aliases_share_one_walk_but_other_layout_depths_can_match() {
     let candidates = Cell::new(0);
     let files = super::collect_layout_files(
         std::slice::from_ref(&root),
-        &|dir| match dir.components().count() {
+        &|_, dir| match dir.components().count() {
             0..=4 => super::DirectoryMatch::ByDepth,
             _ => super::DirectoryMatch::Skip,
         },
-        &|base, path| {
+        &|_, path| {
             candidates.set(candidates.get() + 1);
-            path.strip_prefix(base).unwrap().components().count() == 3
+            path.strip_prefix(&root).unwrap().components().count() == 3
         },
         &ccusage_core::Diagnostics::new("test"),
     );
-    assert_eq!(files, [root.join("a/s/wire.jsonl")]);
+    assert_eq!(files[0], [root.join("a/s/wire.jsonl")]);
     assert_eq!(
-        files[0].canonicalize().unwrap(),
+        files[0][0].canonicalize().unwrap(),
         file.canonicalize().unwrap()
     );
     assert_eq!(candidates.get(), 2);
@@ -264,17 +264,22 @@ fn a_back_edge_for_one_parent_can_be_a_valid_session_for_another() {
     let sessions = || {
         super::collect_layout_files(
             std::slice::from_ref(&root),
-            &|dir| match dir.components().count() {
+            &|_, dir| match dir.components().count() {
                 0..=4 => super::DirectoryMatch::ByDepth,
                 _ => super::DirectoryMatch::Skip,
             },
-            &|base, path| matches!(path.strip_prefix(base).unwrap().components().count(), 3 | 5),
+            &|_, path| {
+                matches!(
+                    path.strip_prefix(&root).unwrap().components().count(),
+                    3 | 5
+                )
+            },
             &ccusage_core::Diagnostics::new("test"),
         )
     };
-    assert!(sessions().is_empty());
+    assert!(sessions()[0].is_empty());
     symlink(fixture.path("second"), root.join("b")).unwrap();
-    assert_eq!(sessions(), [root.join("b/u/v/back/wire.jsonl")]);
+    assert_eq!(sessions()[0], [root.join("b/u/v/back/wire.jsonl")]);
 }
 
 #[test]
