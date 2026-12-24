@@ -56,8 +56,21 @@ pub fn visit_files_matching(
     visit: &mut dyn FnMut(PathBuf) -> ControlFlow<()>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
+    visit_files_excluding(dir, matches, &|_| false, visit, diagnostics)
+}
+
+/// Ordinary files take precedence. Excluded links then reserve their targets
+/// before another alias can make them visible to the visitor.
+pub fn visit_files_excluding(
+    dir: &Path,
+    matches: &dyn Fn(&Path) -> bool,
+    excluded: &dyn Fn(&Path) -> bool,
+    visit: &mut dyn FnMut(PathBuf) -> ControlFlow<()>,
+    diagnostics: &Diagnostics,
+) -> ControlFlow<()> {
     let mut walk = FileWalk {
         matches,
+        excluded,
         visit,
         diagnostics,
         seen: FxHashSet::default(),
@@ -72,6 +85,7 @@ pub fn visit_files_matching(
 
 struct FileWalk<'a> {
     matches: &'a dyn Fn(&Path) -> bool,
+    excluded: &'a dyn Fn(&Path) -> bool,
     visit: &'a mut dyn FnMut(PathBuf) -> ControlFlow<()>,
     diagnostics: &'a Diagnostics,
     seen: FxHashSet<PathBuf>,
@@ -85,7 +99,11 @@ impl FileWalk<'_> {
         }
         for (path, file_type) in dir_entries(dir, self.diagnostics) {
             if file_type.is_symlink() {
-                self.links_after_ordinary_tree.push_back(path);
+                if (self.excluded)(&path) {
+                    self.links_after_ordinary_tree.push_front(path);
+                } else {
+                    self.links_after_ordinary_tree.push_back(path);
+                }
             } else if self.is_candidate(&path, file_type)
                 && let Some(name) = path.file_name()
             {
@@ -119,6 +137,9 @@ impl FileWalk<'_> {
             ));
             return ControlFlow::Continue(());
         }
+        if (self.excluded)(&identity) {
+            return ControlFlow::Continue(());
+        }
         self.visit_entry(path, file_type, identity)
     }
 
@@ -134,7 +155,7 @@ impl FileWalk<'_> {
     ) -> ControlFlow<()> {
         if file_type.is_dir() {
             self.visit_directory(&path, identity)
-        } else if self.seen.insert(identity) {
+        } else if self.seen.insert(identity) && !(self.excluded)(&path) {
             (self.visit)(path)
         } else {
             ControlFlow::Continue(())

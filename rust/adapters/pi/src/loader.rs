@@ -31,13 +31,12 @@ impl StoreFiles {
         for path in roots {
             let start = files.len();
             // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
-            let _ = ccusage_adapter_common::visit_files_matching(
+            let _ = ccusage_adapter_common::visit_files_excluding(
                 &path,
                 &|file| file.extension().is_some_and(|ext| ext == "jsonl"),
+                &is_subagent_artifact_transcript,
                 &mut |file| {
-                    if !is_subagent_artifact_transcript(&file) {
-                        files.push(file);
-                    }
+                    files.push(file);
                     ControlFlow::Continue(())
                 },
                 diagnostics,
@@ -331,7 +330,7 @@ fn resolve_session_id(
 
 fn is_subagent_artifact_transcript(path: &Path) -> bool {
     path.components()
-        .any(|component| component.as_os_str().to_string_lossy() == "subagent-artifacts")
+        .any(|component| component.as_os_str() == "subagent-artifacts")
 }
 
 fn normalize_path(path: &Path) -> PathBuf {

@@ -32,7 +32,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-winapi-util.workspace = true
+file-id.workspace = true
 
 [dev-dependencies]
 ccusage-adapter-common = { workspace = true, features = ["testing"] }

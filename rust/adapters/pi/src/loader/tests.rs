@@ -1573,6 +1573,46 @@ fn skips_subagent_artifact_transcripts_but_keeps_fresh_context_child_sessions() 
 
 #[cfg(unix)]
 #[test]
+fn ignored_links_own_debug_transcripts_before_other_links_in_either_order() {
+    use std::os::unix::fs::symlink;
+
+    for directory in [true, false] {
+        for name in ["a", "z"] {
+            let fixture = Fixture::new();
+            let debug = "external/debug.jsonl";
+            fixture.write_file(debug, usage_line("2026-01-02T10:00:00.000Z", 400, 1, 0, 0));
+            fixture.write_file(
+                "sessions/project/primary.jsonl",
+                usage_line("2026-01-03T10:00:00.000Z", 100, 1, 0, 0),
+            );
+            let link = format!("sessions/project/{name}.jsonl");
+            symlink(fixture.path(debug), fixture.path(&link)).unwrap();
+            let ignored = fixture.path("sessions/project/subagent-artifacts");
+            if directory {
+                symlink(fixture.path("external"), ignored).unwrap();
+            } else {
+                std::fs::create_dir(&ignored).unwrap();
+                symlink(fixture.path(debug), ignored.join("debug.jsonl")).unwrap();
+                symlink(
+                    fixture.path("sessions/project/primary.jsonl"),
+                    ignored.join("copy.jsonl"),
+                )
+                .unwrap();
+            }
+            let shared = SharedArgs::default();
+            for entries in [
+                load_default(&shared, fixture.path("sessions"), None),
+                load_store(&shared, vec![fixture.path("sessions")]),
+            ] {
+                assert_eq!(entries.len(), 1, "directory={directory}, alias={name}");
+                assert_eq!(entries[0].usage.input_tokens, 100);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_link_outside_the_artifacts_directory_cannot_reintroduce_debug_usage() {
     let fixture = Fixture::new();
     let debug = "sessions/project/subagent-artifacts/debug.jsonl";

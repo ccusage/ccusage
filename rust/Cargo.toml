@@ -46,6 +46,7 @@ ccusage-test-support = { path = "crates/ccusage-test-support", features = [
 ccusage-zstd = { path = "crates/ccusage-zstd" }
 assert_fs = "1.1.4"
 compact_str = "0.10.0"
+file-id = "0.2.3"
 insta = { version = "1.49.0", features = ["json"] }
 jiff = { version = "1.1.1", default-features = false, features = [
 	"std",
@@ -80,7 +81,6 @@ ureq = { version = "3.6.0", default-features = false, features = [
 	"rustls-no-provider",
 	"rustls-webpki-roots",
 ] }
-winapi-util = "0.1.11"
 zstd = { version = "0.14.5", default-features = false }
 zstd-sys = { version = "2.2.0", default-features = false, features = ["experimental"] }
 
