@@ -58,15 +58,18 @@ fn unified_reports_count_claude_agent_sessions_once() {
         ],
     );
     claude_opencode_env(&fixture, fixture.path("claude").into_os_string()).run(|| {
-        let shared = claude_agent_shared("20990101", "20990103");
+        let mut shared = claude_agent_shared("20990101", "20990103");
 
-        for kind in [AgentReportKind::Daily, AgentReportKind::Session] {
-            let result = load_rows(kind, &shared, &NO_SOURCES, WeekDay::Monday).unwrap();
-            let totals = &report_json_with_agents(&result.rows, kind, false)["totals"];
+        for single_thread in [false, true] {
+            shared.single_thread = single_thread;
+            for kind in [AgentReportKind::Daily, AgentReportKind::Session] {
+                let result = load_rows(kind, &shared, &NO_SOURCES, WeekDay::Monday).unwrap();
+                let totals = &report_json_with_agents(&result.rows, kind, false)["totals"];
 
-            assert_eq!(totals["inputTokens"], 127, "{kind:?}");
-            assert_eq!(totals["totalCost"], 1.5, "{kind:?}");
-            assert_eq!(result.detected_agents, ["claude", "opencode"], "{kind:?}");
+                assert_eq!(totals["inputTokens"], 127, "{kind:?}");
+                assert_eq!(totals["totalCost"], 1.5, "{kind:?}");
+                assert_eq!(result.detected_agents, ["claude", "opencode"], "{kind:?}");
+            }
         }
     })
 }

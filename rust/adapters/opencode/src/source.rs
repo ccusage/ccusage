@@ -1,5 +1,5 @@
 use ccusage_adapter_common::{
-    claims::{ClaudeClaimsRx, ClaudeCounted, NativeSessions, native_sessions},
+    claims::{ClaudeCounted, NativeSessions, native_sessions},
     rows::summary_rows,
     source::{LoadRequest, LoadedRows, ProgressOwner, UsageSource},
 };
@@ -15,15 +15,15 @@ pub struct OpenCode;
 pub static SOURCE: OpenCode = OpenCode;
 
 impl OpenCode {
-    pub fn load_with_claims(
+    pub fn load_with_claims<T>(
         &self,
         request: &LoadRequest<'_>,
-        claims: ClaudeClaimsRx,
-    ) -> Result<LoadedRows> {
+        resolve: impl FnOnce(Option<NativeSessions>) -> Result<(T, ClaudeCounted)>,
+    ) -> Result<(T, LoadedRows)> {
         request
             .progress
             .run(UsageLoadAgent("OpenCode"), request.shared.json, || {
-                load_rows(request, |sessions| claims.receive(sessions))
+                load_rows(request, resolve)
             })
     }
 }
@@ -42,18 +42,15 @@ impl UsageSource for OpenCode {
     }
 
     fn load_rows(&self, request: &LoadRequest<'_>) -> Result<LoadedRows> {
-        request
-            .progress
-            .run(UsageLoadAgent("OpenCode"), request.shared.json, || {
-                load_rows(request, |_| Ok(ClaudeCounted::nothing()))
-            })
+        self.load_with_claims(request, |_| Ok(((), ClaudeCounted::nothing())))
+            .map(|((), rows)| rows)
     }
 }
 
-fn load_rows(
+fn load_rows<T>(
     request: &LoadRequest<'_>,
-    counted: impl FnOnce(NativeSessions) -> Result<ClaudeCounted>,
-) -> Result<LoadedRows> {
+    resolve: impl FnOnce(Option<NativeSessions>) -> Result<(T, ClaudeCounted)>,
+) -> Result<(T, LoadedRows)> {
     let diagnostics = Diagnostics::new("opencode");
     let linked = load_entries_with_native_sessions_with_diagnostics(
         request.shared,
@@ -63,11 +60,8 @@ fn load_rows(
     )?;
     let detected = !linked.is_empty() || has_data();
     let sessions = native_sessions(&linked);
-    let mut entries = if sessions.is_empty() {
-        linked.into_iter().map(|(entry, _)| entry).collect()
-    } else {
-        counted(sessions)?.retain_uncounted(linked)
-    };
+    let (other, counted) = resolve((!sessions.is_empty()).then_some(sessions))?;
+    let mut entries = counted.retain_uncounted(linked);
     ccusage_adapter_common::filter_loaded_entries_by_date(&mut entries, request.shared);
     let summaries = summarize_entries(
         &entries,
@@ -75,11 +69,14 @@ fn load_rows(
         crate::cli::WeekDay::Monday,
     )?;
 
-    Ok(LoadedRows {
-        rows: summary_rows("opencode", summaries, false),
-        detected,
-        diagnostics,
-    })
+    Ok((
+        other,
+        LoadedRows {
+            rows: summary_rows("opencode", summaries, false),
+            detected,
+            diagnostics,
+        },
+    ))
 }
 
 #[cfg(test)]
