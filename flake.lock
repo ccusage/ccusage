@@ -129,11 +129,11 @@
     "models-dev": {
       "flake": false,
       "locked": {
-        "lastModified": 1798073501,
-        "narHash": "sha256-19kEPOTwSwY8SIHCHALQf1qETVwrIPk5+oBvFiugKrA=",
+        "lastModified": 1798125158,
+        "narHash": "sha256-F5FEwWyLE+wjN27jO3P4sUSTOCrqIsjS4oAsm9LzuBs=",
         "owner": "anomalyco",
         "repo": "models.dev",
-        "rev": "911b3e8a9c1d636476e63f36a7e88446e9aaf02c",
+        "rev": "29ede8c027410f951769dd190a36f83d377d3d7e",
         "type": "github"
       },
       "original": {
