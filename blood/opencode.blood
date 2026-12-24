@@ -149,6 +149,7 @@ priv fn opencode_find_db_path(root: str) -> Option<str> needs { std.sys.Fs } {
     let default_path = local_join(root, "opencode.db")
     if opencode_is_file(default_path) { return .Some(default_path) }
     let entries = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return .None }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for e in entries {
         if e.name.len() == 0 { continue }
         if !opencode_channel_name(e.name) { continue }
@@ -160,6 +161,7 @@ priv fn opencode_find_db_path(root: str) -> Option<str> needs { std.sys.Fs } {
 
 priv fn opencode_collect_json_files(dir: str, mut files: Vec<str>) needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for e in entries {
         if e.kind == .Dir {
             opencode_collect_json_files(local_join(dir, e.name), mut files)

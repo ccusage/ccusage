@@ -240,6 +240,7 @@ test "OpenCode loads legacy files and databases with message-id dedup" {
         std.sys.write_text("${msgdir}/array.json", r#"["not-a-message"]"#)?
         std.sys.write_text("${msgdir}/empty.json", "")?
         std.sys.write_text("${msgdir}/truncated.json", r#"{"id":"bad","modelID":"gpt-5","providerID":"openai","time":{"created":1767312000000},"tokens":{"input":999"#)?
+        std.sys.write_text("${msgdir}/claimed-content.json", r#"{"id":"msg-shared","sessionID":"should-not-load","modelID":"gpt-5","providerID":"openai","time":{"created":1767312000000},"tokens":{"input":888,"output":1}}"#)?
         let roots: [str] = [root.clone()]
         let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
         let sessions = load_opencode(roots, cmd)
@@ -403,6 +404,78 @@ test "OpenCode discovers default and channel databases and ignores broken files"
         assert !opencode_test_has(sessions, "ses-alpha")
         assert opencode_test_has(sessions, "ses-broken")
         assert opencode_test_has(sessions, "ses-empty")
+    }
+}
+
+test "OpenCode chooses channel database candidates in byte order" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpencodeTestSqlite } {
+        let dir = std.r#test.TempDir.with_prefix("opencode-channel-order")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let msg = r#"{"providerID":"openai","modelID":"gpt-5","time":{"created":1767312000000},"tokens":{"input":7,"output":1}}"#
+        opencode_test_exec("${root}/opencode-zeta.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${root}/opencode-zeta.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-zeta", "ses-zeta", msg.clone()])
+        opencode_test_exec("${root}/opencode-alpha.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${root}/opencode-alpha.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-alpha", "ses-alpha", msg.clone()])
+        opencode_test_exec("${root}/opencode-_alpha.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${root}/opencode-_alpha.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-underscore", "ses-underscore", msg.clone()])
+        opencode_test_exec("${root}/opencode-Beta.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${root}/opencode-Beta.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-uppercase", "ses-uppercase", msg.clone()])
+        opencode_test_exec("${root}/opencode-2.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${root}/opencode-2.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-digit", "ses-digit", msg.clone()])
+        let roots: [str] = [root]
+        let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let sessions = load_opencode(roots, cmd)
+        assert sessions.len() == 1
+        assert opencode_test_has(sessions, "ses-digit")
+        assert !opencode_test_has(sessions, "ses-zeta")
+        assert !opencode_test_has(sessions, "ses-alpha")
+        assert !opencode_test_has(sessions, "ses-underscore")
+        assert !opencode_test_has(sessions, "ses-uppercase")
+    }
+}
+
+test "OpenCode keeps primary database precedence over earlier channel candidates" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpencodeTestSqlite } {
+        let dir = std.r#test.TempDir.with_prefix("opencode-primary-order")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let msg = r#"{"providerID":"openai","modelID":"gpt-5","time":{"created":1767312000000},"tokens":{"input":7,"output":1}}"#
+        opencode_test_exec("${root}/opencode-2.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${root}/opencode-2.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-digit", "ses-channel", msg.clone()])
+        opencode_test_exec("${root}/opencode.db", "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+        opencode_test_sql("${root}/opencode.db", "INSERT INTO message VALUES (?1, ?2, ?3)", ["ch-primary", "ses-primary", msg.clone()])
+        let roots: [str] = [root]
+        let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let sessions = load_opencode(roots, cmd)
+        assert sessions.len() == 1
+        assert opencode_test_has(sessions, "ses-primary")
+        assert !opencode_test_has(sessions, "ses-channel")
+    }
+}
+
+test "OpenCode legacy message files load in byte path order and dedup by first file" {
+    provide { Diagnostics.Silent, std.sys.Host, std.tasks.Tasks.Deterministic, SQLite, OpencodeTestSqlite } {
+        let dir = std.r#test.TempDir.with_prefix("opencode-legacy-order")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let messages = "${root}/storage/message"
+        std.sys.Fs.make_dir_all("${messages}/z")?
+        std.sys.write_text("${messages}/z/dup.json", r#"{"id":"dup","sessionID":"loser-z","modelID":"gpt-5","providerID":"openai","time":{"created":1767312000000},"tokens":{"input":30,"output":1}}"#)?
+        std.sys.Fs.make_dir_all("${messages}/_")?
+        std.sys.write_text("${messages}/_/dup.json", r#"{"id":"dup","sessionID":"loser-underscore","modelID":"gpt-5","providerID":"openai","time":{"created":1767312000000},"tokens":{"input":20,"output":1}}"#)?
+        std.sys.Fs.make_dir_all("${messages}/B")?
+        std.sys.write_text("${messages}/B/later.json", r#"{"id":"dup","sessionID":"loser-B-later","modelID":"gpt-5","providerID":"openai","time":{"created":1767312000000},"tokens":{"input":40,"output":1}}"#)?
+        std.sys.write_text("${messages}/B/dup.json", r#"{"id":"dup","sessionID":"winner-B","modelID":"gpt-5","providerID":"openai","time":{"created":1767312000000},"tokens":{"input":10,"output":1}}"#)?
+        let roots: [str] = [root]
+        let cmd = opencode_test_cmd(.Daily, .Display, std.i64.MIN, std.i64.MAX, 0)
+        let sessions = load_opencode(roots, cmd)
+        assert sessions.len() == 1
+        assert opencode_test_has(sessions, "winner-B")
+        assert opencode_test_tokens(sessions, "winner-B") == 11
+        assert !opencode_test_has(sessions, "loser-z")
+        assert !opencode_test_has(sessions, "loser-underscore")
+        assert !opencode_test_has(sessions, "loser-B-later")
     }
 }
 
