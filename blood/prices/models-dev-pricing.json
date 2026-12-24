@@ -5536,9 +5536,9 @@
 	},
 	"arlen-1": {
 		"cost": {
-			"cache_read": 0.375,
-			"input": 3.75,
-			"output": 12.5
+			"cache_read": 0.1875,
+			"input": 1.875,
+			"output": 6.25
 		},
 		"limit": {
 			"context": 1000000
@@ -10439,7 +10439,7 @@
 	},
 	"cloudflare/clef": {
 		"cost": {
-			"input": 0.24,
+			"input": 0.192,
 			"output": 0
 		},
 		"exactOnly": true,
@@ -14127,9 +14127,9 @@
 	},
 	"deepseek/deepseek-v4.1-flash-1017:tee": {
 		"cost": {
-			"cache_read": 0.006,
-			"input": 0.3,
-			"output": 1.2
+			"cache_read": 0.0021,
+			"input": 0.21,
+			"output": 1.1
 		},
 		"limit": {
 			"context": 1048576
@@ -14218,9 +14218,9 @@
 	},
 	"deepseek/deepseek-v4.1-flash-1214:tee": {
 		"cost": {
-			"cache_read": 0.077,
-			"input": 0.55,
-			"output": 1.4
+			"cache_read": 0.0021,
+			"input": 0.21,
+			"output": 1.1
 		},
 		"limit": {
 			"context": 1048576
@@ -17147,9 +17147,9 @@
 	},
 	"gemma-4-31b-turbo-tee": {
 		"cost": {
-			"cache_read": 0.0692778,
-			"input": 0.11742,
-			"output": 0.362045
+			"cache_read": 0.0708,
+			"input": 0.12,
+			"output": 0.37
 		},
 		"limit": {
 			"context": 131072
@@ -19757,9 +19757,9 @@
 	},
 	"google/gemma-4-26b-a4b-it:thinking": {
 		"cost": {
-			"cache_read": 0.0375,
-			"input": 0.075,
-			"output": 0.225
+			"cache_read": 0.031875,
+			"input": 0.06375,
+			"output": 0.19125
 		},
 		"limit": {
 			"context": 262144
@@ -25965,7 +25965,6 @@
 	"meta/muse-ember": {
 		"cost": {
 			"cache_read": 0.004,
-			"cache_write": 0.125,
 			"input": 0.1,
 			"output": 0.5
 		},
@@ -33589,6 +33588,17 @@
 			"cache_read": 0.15,
 			"input": 0.8,
 			"output": 1.6
+		},
+		"limit": {
+			"context": 1048064
+		},
+		"provider": "nano-gpt"
+	},
+	"orca/orcacyber-glm-5.4": {
+		"cost": {
+			"cache_read": 0.39,
+			"input": 2.1,
+			"output": 6.6
 		},
 		"limit": {
 			"context": 1048064
@@ -44698,9 +44708,9 @@
 	},
 	"~deepseek/deepseek-flash-latest:tee": {
 		"cost": {
-			"cache_read": 0.077,
-			"input": 0.55,
-			"output": 1.4
+			"cache_read": 0.0021,
+			"input": 0.21,
+			"output": 1.1
 		},
 		"exactOnly": true,
 		"limit": {
