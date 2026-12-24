@@ -220,6 +220,43 @@ class PiStoreLinkContracts(PiContractTestCase):
                     self.assertEqual(report["totals"]["inputTokens"], 100)
                     self.assert_money(report["totals"]["totalCost"], 1.0)
 
+    def test_hard_linked_parent_is_charged_once_and_keeps_its_fork_references(self):
+        with Fixture() as fixture:
+            parent = "pi/sessions/a/agent_parent.jsonl"
+            alias = "pi/other/b/agent_copy.jsonl"
+            linked = "pi/sessions/linked.jsonl"
+            self.write_session(fixture, parent, session_id="parent")
+            self.link_transcript(fixture, "hardlink", parent, alias)
+            self.link_transcript(fixture, "file", alias, linked)
+            roots = [str(fixture.path(p)) for p in ("pi/sessions", "pi/other")]
+            for reference, expected in (
+                (fixture.path(parent), 300),
+                (fixture.path(alias), 300),
+                (fixture.path(linked), 300),
+                ("parent", 300),
+                ("missing", 400),
+            ):
+                fixture.write_records("pi/other/child.jsonl", [
+                    session_record("child", "2026-01-02T11:00:00Z", parent=reference),
+                    assistant_record("2026-01-02T10:00:00Z", 100, cost=1.0, entry_id="entry-1"),
+                    assistant_record(
+                        "2026-01-02T12:00:00Z", 200, cost=2.0,
+                        entry_id="entry-2", parent_id="entry-1",
+                    ),
+                ])
+                for paths in (roots, roots[::-1]):
+                    store = ",".join(paths)
+                    named = {"pi": {"stores": [{"name": "omp", "path": store}]}}
+                    for config in (None, named):
+                        source = str(fixture.path("empty")) if config else store
+                        env = self.pi_env(fixture, {"PI_AGENT_DIR": source})
+                        for args in (DAILY_ARGS, SESSION_ARGS):
+                            with self.subTest(report=args[0], parent=reference, paths=paths, named=bool(config)):
+                                report, stderr = run_json(fixture, args, env=env, config=config)
+                                self.assertEqual(stderr, "")
+                                self.assertEqual(report["totals"]["inputTokens"], expected)
+                                self.assert_money(report["totals"]["totalCost"], expected / 100)
+
     def test_parent_reference_survives_a_linked_directory_taking_precedence(self):
         with Fixture() as fixture:
             parent = "outside/parent.jsonl"

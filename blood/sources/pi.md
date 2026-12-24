@@ -61,6 +61,15 @@ project directory called `sessions`. `--pi-agent-dir` and
 first directory beneath the store root; files directly in the root have project
 `unknown`.
 
+The loader charges a transcript once within a store. It compares file IDs
+across the store's roots and uses resolved paths where the filesystem does
+not supply an ID. In that case hard links with different names can still
+count separately. A file shared by different stores is a configuration
+error. Separate files with the same bytes do not overlap.
+A fork can refer to any discovered name for its parent, including an alias
+that discovery discarded. Looking up the reference never opens a file
+outside the discovered set.
+
 Forked session files may replay the usage history of their parent. pi copies
 the path to any entry into a fork and omp copies the whole parent file; both
 keep the copied entry IDs. omp's short random IDs are unique only within one

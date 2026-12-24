@@ -1196,8 +1196,8 @@ priv fn pi_replay_path(path: str, routes: Map<str, str>) -> str needs { std.sys.
     let prefix = normalized.clone()
     while !prefix.is_empty() {
         if routes.lookup_str(prefix) is .Some(target) {
-            if prefix == normalized { return target.clone() }
-            return local_join(target, local_relative(prefix, normalized))
+            let resolved = if prefix == normalized { target.clone() } else { local_join(target, local_relative(prefix, normalized)) }
+            return routes.lookup_str(resolved) ?? resolved
         }
         let next = local_parent(prefix) ?? ""
         if next == prefix { break }
@@ -1631,15 +1631,6 @@ priv fn pi_load_files(files: [File], routes: Map<str, str>, store_name: str, cmd
     sessions
 }
 
-priv fn pi_load_primary(roots: [str], cmd: Invocation) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Prices, Diagnostics } fails { std.sys.IoError } {
-    let (groups, routes) = walk_group_routes(roots, .Pi) { _ => true }
-    pi_load_files(ordered_files(move groups), routes, "pi", cmd)?
-}
-
-priv fn load_pi(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Prices, Diagnostics } fails { std.sys.IoError } {
-    pi_load_primary([root.clone()], Invocation {})?
-}
-
 priv fn pi_home() -> str needs { std.sys.Env } {
     let value = std.sys.Env.var("HOME")
     if value is .Some(home) {
@@ -1728,19 +1719,25 @@ priv fn pi_transcript_id(identity: str) -> str needs { std.sys.Fs } {
     "path:$identity"
 }
 
-priv fn pi_collect_store(roots: [str], owner: str, mut owners: Map<str, str>,
+priv fn pi_collect_store(roots: [str], owner: str, mut owners: Map<str, PiOwnerPath>,
     mut collisions: Vec<str>) -> (Vec<File>, Map<str, str>) needs { std.sys.Fs, Diagnostics } {
     let groups: Vec<Vec<File>> = []
     for _ in roots { groups.push([]) }
+    let aliases: Vec<(str, str)> = []
     let routes = walk_candidates(roots, .Pi) { index, path, relative, identity =>
         let key = pi_transcript_id(identity)
-        if owners.lookup_str(key) is .Some(label) {
-            if label != owner && !collisions.contains(label) { collisions.push(label) }
+        if owners.lookup_str(key) is .Some(previous) {
+            if previous.label != owner {
+                if !collisions.contains(previous.label) { collisions.push(previous.label.clone()) }
+            } else if previous.key != identity {
+                aliases.push((identity.clone(), previous.key.clone()))
+            }
         } else {
-            owners.insert(key, owner.clone())
+            owners.insert(key, PiOwnerPath { key: identity.clone(), label: owner.clone() })
             groups[index].push(File { path: path.clone(), relative: relative.clone() })
         }
     }
+    for (alias, retained) in move aliases { routes.insert(alias, retained) }
     (ordered_files(move groups), routes)
 }
 
@@ -1793,11 +1790,8 @@ priv fn pi_store_roots(roots: [str], named: [NamedStore]) -> Vec<PiStore>
 pub fn load_pi_stores(roots: [str], cmd: Invocation) -> Vec<Session>
     needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, Prices, Diagnostics }
     fails { std.sys.IoError, CliError } {
-    if cmd.pi_stores.is_empty() {
-        return pi_load_primary(roots, cmd)?
-    }
     let stores = pi_store_roots(roots, cmd.pi_stores)?
-    let owners: Map<str, str> = Map.new()
+    let owners: Map<str, PiOwnerPath> = Map.new()
     for i in 0..stores.len() {
         let collisions: Vec<str> = []
         let (files, routes) = pi_collect_store(stores[i].paths, stores[i].label, mut owners, mut collisions)

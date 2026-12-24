@@ -275,22 +275,17 @@ priv fn walk_candidates(roots: [str], agent: Agent, accept: |u64, str, str, str|
     routes
 }
 
-priv fn walk_group_routes(roots: [str], agent: Agent, eligible: |str| -> bool from { eligible }) -> (Vec<Vec<File>>, Map<str, str>)
+priv fn walk_groups(roots: [str], agent: Agent, eligible: |str| -> bool from { eligible }) -> Vec<Vec<File>>
     needs { std.sys.Fs, Diagnostics } {
     let groups: Vec<Vec<File>> = []
     for _ in roots { groups.push([]) }
     let seen: Set<str> = Set.new()
-    let routes = walk_candidates(roots, agent) { index, path, relative, identity =>
+    let _ = walk_candidates(roots, agent) { index, path, relative, identity =>
         if eligible(relative) && seen.insert_str_view(identity) {
             groups[index].push(File { path: path.clone(), relative: relative.clone() })
         }
     }
-    (groups, routes)
-}
-
-priv fn walk_groups(roots: [str], agent: Agent, eligible: |str| -> bool from { eligible }) -> Vec<Vec<File>>
-    needs { std.sys.Fs, Diagnostics } {
-    walk_group_routes(roots, agent, eligible).0
+    groups
 }
 
 priv fn discover_matching(roots: [str], agent: Agent, eligible: |str| -> bool from { eligible }) -> Vec<File>
