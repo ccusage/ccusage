@@ -118,7 +118,8 @@ catalogue can change costs and executable sizes.
 The cross-device comparison in [#2786](https://github.com/ccusage/ccusage/pull/2786) uses
 Blood 0.0.22. To reproduce the earlier set that ran on both Macs and Linux with the same
 prices, set `candidate=fdce0e24c4e39c76a91419a486fbbb25181a3feb`. The default revision below
-also fixes linked Pi session directories, debug transcripts and stacked table output.
+also covers linked Pi session directories, debug transcripts, stacked table output and
+restored Claude usage that straddles the start of the `--since` probe.
 
 The [original comparison](https://github.com/ccusage/ccusage/blob/1734abfdccb9efa35d2cd787bae1aa1d832841c7/blood/README.md#reproduce-the-comparison)
 uses the earlier pair of commits and a separate price snapshot.
@@ -130,7 +131,7 @@ scanner and field cursor in the build directory. All three builds omit telemetry
 ```sh
 work=$(mktemp -d)
 base=7bbf43df7f8ae4a140cc703b26b40ec89c7f068f
-candidate=a233479d9f19ca1cdeadcbe0ea4cb059f358b732
+candidate=462f420efe60e22bd5f081faf38f52331971cd58
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64)
     target=ccusage-release-darwin-arm64
