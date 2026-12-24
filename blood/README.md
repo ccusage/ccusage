@@ -95,20 +95,27 @@ models. Parsing, source discovery, platform integration and the catalogue data s
 
 ## Reproduce the comparison
 
-Run in the pinned shell on a POSIX host with Node, Python and Nix. The following commands use
-the Apple silicon release builds with telemetry omitted and the last Rust revision before the migration.
-The standard-parser control substitutes [standard.blood.in](controls/standard.blood.in) for
-the scanner and field cursor in the build directory. Both variants share the same adapters,
-record filters, pricing and output code.
+Use an Apple silicon Mac with Node, Python and Nix in the pinned shell. Run these commands
+from the repository root in a clone containing both commits. The two revisions use the same
+price snapshots. Pin all three builds because a catalogue update can change costs and binary
+sizes even when the CLI code has not changed.
+
+Both Blood builds use the same adapters, record filters, pricing and output code. The
+standard-parser control substitutes [standard.blood.in](controls/standard.blood.in) for the
+scanner and field cursor in the build directory. All three builds omit telemetry.
 
 ```sh
 work=$(mktemp -d)
 target=ccusage-release-darwin-arm64
 base=14fc1e5e33520a2dbb16c9c4500e36af5fa9d8eb
-rust=$(nix build --no-link --print-out-paths "git+file://$PWD?ref=$(git branch --show-current)&rev=$base#$target")
-blood=$(nix build --no-link --print-out-paths ".#$target")
-standard=$(nix build --no-link --print-out-paths --impure --expr \
-  '(builtins.getFlake ("git+file://" + toString ./.)).packages.aarch64-darwin.ccusage-release-darwin-arm64.override { parserControl = true; }')
+candidate=fec2ea6ae959a39fb00425685ea736c0c7f78302
+repo="git+file://$PWD"
+rust=$(nix build --no-link --print-out-paths "$repo?rev=$base#$target")
+blood=$(nix build --no-link --print-out-paths "$repo?rev=$candidate#$target")
+standard=$(SOURCE_FLAKE="$repo?rev=$candidate" nix build --no-link --print-out-paths --impure --expr '
+  let source = builtins.getFlake (builtins.getEnv "SOURCE_FLAKE");
+  in source.packages.aarch64-darwin.ccusage-release-darwin-arm64.override { parserControl = true; }
+')
 python3 blood/fixtures.py --data "$work" --suite compact
 python3 blood/fixtures.py --data "$work" --suite full
 python3 blood/all_agents.py --out "$work/all" --scale 1000
