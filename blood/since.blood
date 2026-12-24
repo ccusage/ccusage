@@ -151,14 +151,16 @@ test "a complete first record at the tail boundary can keep the transcript live"
         let old = r#"{"sessionId":"s","timestamp":"2026-01-01T00:00:00Z"}"#
         let new = r#"{"sessionId":"s","timestamp":"2026-09-01T00:00:00Z"}"#
         let suffix = "$new\n$old\n"
-        let padding = " ".repeat(16385 - suffix.len())
-        let file = File { path: "/restored.jsonl", relative: "p/restored.jsonl" }
-        std.sys.write_text(file.path, "$old\n$suffix$padding")?
-        assert !probe(file, timestamp("2026-06-01T00:00:00Z"))?.stale
+        for size in [16385u64, 65540u64] {
+            let padding = " ".repeat(size - suffix.len())
+            let file = File { path: "/restored.jsonl", relative: "p/restored.jsonl" }
+            std.sys.write_text(file.path, "$old\n$suffix$padding")?
+            assert !probe(file, timestamp("2026-06-01T00:00:00Z"))?.stale
+        }
     }
 }
 
-test "a restored Claude wrapper can spell its data key with an escape" {
-    let wrapped = r#"{"sessionId":"s","timestamp":"2026-01-01T00:00:00Z","d\u0061ta":{"message":{"timestamp":"2026-09-01T00:00:00Z","message":{"id":"m","model":"sonnet","usage":{"input_tokens":1,"output_tokens":2}}}}}"#
+test "a restored Claude wrapper can spell both data and usage keys with escapes" {
+    let wrapped = r#"{"sessionId":"s","timestamp":"2026-01-01T00:00:00Z","d\u0061ta":{"message":{"timestamp":"2026-09-01T00:00:00Z","message":{"id":"m","model":"sonnet","us\u0061ge":{"input_tokens":1,"output_tokens":2}}}}}"#
     assert stale_tail(wrapped, false, timestamp("2026-06-01T00:00:00Z")) == .Some(false)
 }

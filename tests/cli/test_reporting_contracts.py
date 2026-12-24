@@ -613,6 +613,28 @@ class WidthContractTests(ReportingTestCase):
         self.assertTrue(all(len(line) <= 40 for line in stdout_text(stacked).splitlines()))
 
 
+class TokenCountContractTests(ReportingTestCase):
+    def test_aggregated_tokens_saturate_across_valid_sessions(self):
+        fixture = self.fixture()
+        for session in ("one", "two"):
+            fixture.write_records(
+                f"claude/projects/a/{session}.jsonl",
+                [claude_record(
+                    "2026-01-02T12:00:00.000Z", session=session,
+                    message=session, input_tokens=1 << 63, output_tokens=5,
+                    cache_creation=0, cache_read=0, cost=1.0,
+                )],
+            )
+        for report in ("daily", "session"):
+            with self.subTest(report=report):
+                result = run_command(fixture, ["claude", report, "--offline", "--json"])
+                self.assertEqual(result.returncode, 0, stderr_text(result))
+                totals = json.loads(result.stdout)["totals"]
+                self.assertEqual(totals["inputTokens"], (1 << 64) - 1)
+                self.assertEqual(totals["outputTokens"], 10)
+                self.assertEqual(totals["totalTokens"], (1 << 64) - 1)
+
+
 class SectionsContractTests(ReportingTestCase):
     def test_sections_json_orders_canonical_deduplicated_sections_and_totals(self):
         fixture = self.fixture()

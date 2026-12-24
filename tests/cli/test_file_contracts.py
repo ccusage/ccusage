@@ -622,6 +622,29 @@ class MalformedRecordRecoveryContractTests(FileContractTestCase):
 
 
 class MtimeBoundaryContractTests(FileContractTestCase):
+    def test_restored_claude_usage_survives_nested_and_exact_tail_boundaries(self):
+        fixture = self.fixture()
+        old = "2025-12-20T00:00:00.000Z"
+        current = "2026-01-02T10:00:00.000Z"
+        old_line = compact_json({"sessionId": "session-a", "timestamp": old}) + "\n"
+        line = claude_record(current, identifier="live")
+        wrapper = compact_json({
+            "type": "progress", "sessionId": "session-a", "timestamp": old,
+            "data": {"message": json.loads(line)},
+        }).replace('"data"', r'"d\u0061ta"').replace('"usage"', r'"us\u0061ge"')
+        tail = line + "\n" + old_line
+        for suffix in (wrapper, tail.ljust(16_385), tail.ljust(65_540)):
+            file = fixture.write_text("claude/projects/a/session-a.jsonl", old_line + suffix)
+            set_modified(file, old)
+            for report in ("daily", "session"):
+                with self.subTest(report=report, tail=len(suffix)):
+                    result = run_command(fixture, [
+                        "claude", report, "--since", "20260102", "--timezone", "UTC",
+                        "--offline", "--json",
+                    ])
+                    self.assertEqual(result.returncode, 0, stderr_text(result))
+                    self.assertEqual(json.loads(result.stdout)["totals"]["totalTokens"], 120)
+
     def test_claude_since_margin_and_stale_tail_boundaries(self):
         fixture = self.fixture()
         malformed_line = '{"message":{"usage":{"input_tokens":10}}'

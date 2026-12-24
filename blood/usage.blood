@@ -52,6 +52,20 @@ pub fn Tokens.add(mut t: Tokens, more: Tokens) {
     t.additional = t.additional.saturating_add(more.additional)
 }
 
+test "saturating counters preserve both computed and reported totals" {
+    let max = std.u64.MAX
+    let t = Tokens { input: max - 1, output: 2 }
+    assert t.total() == max
+    let all = Tokens { input: max, output: max, read: max, write: max, hour: max,
+        reasoning: max, additional: max, reported_total: .Some(max) }
+    let combined = all.clone()
+    combined.add(Tokens { input: 1, output: 1, read: 1, write: 1, hour: 1, reasoning: 1, additional: 1 })
+    assert combined == all
+    let reported = Tokens { additional: 2 }
+    reported.add(Tokens { reported_total: .Some(max - 1) })
+    assert reported.reported_total == .Some(max)
+}
+
 @derive(Copy, Eq, Ord, Hash)
 pub enum Agent {
     Claude, Codex, Opencode, Amp, Droid, Codebuff, Hermes, Pi, Goose, Openclaw,
