@@ -225,41 +225,29 @@ priv fn remember_route(mut routes: Map<str, str>, link: str, target: str) needs 
     }
 }
 
-priv fn FileWalk.follow_links(mut walk: FileWalk, excluded: bool, mut routes: Map<str, str>,
+priv fn FileWalk.follow_link(mut walk: FileWalk, move link: str, excluded: bool, mut routes: Map<str, str>,
     mut aliases: Vec<(u64, str, str, str)>, accept: |u64, str, str, str| -> () from { accept })
     needs { std.sys.Fs, Diagnostics } {
-    let i: u64 = 0
-    loop {
-        let link = if excluded {
-            let .Ok(path) = try walk.artifacts.pop() else { break }
-            path
-        } else {
-            if i >= walk.links.len() { break }
-            let path = walk.links[i].clone()
-            i += 1
-            path
-        }
-        let .Ok(stat) = try stat_follow(link) else {
-            if excluded { continue }
-            Diagnostics.record(Skip { agent: walk.agent, path: link, kind: .Unreadable, detail: "cannot read file type" })
-            continue
-        }
-        let target = std.sys.Fs.resolve(link) ?? link.clone()
-        if !excluded && target == link {
-            Diagnostics.record(Skip { agent: walk.agent, path: link, kind: .Unreadable, detail: "cannot resolve symlink" })
-            continue
-        }
-        if walk.agent == .Pi && !excluded {
-            let separator = if std.os.target() is .Windows { "\\" } else { "/" }
-            if target.split(separator).contains("subagent-artifacts") { continue }
-            remember_route(mut routes, link, target)
-            if stat.kind == .File {
-                if candidate(.Pi, link) { aliases.push((walk.index, link.clone(), local_relative(walk.root, link), target)) }
-                continue
-            }
-        }
-        walk.visit(link, target, stat.kind, excluded, accept)
+    let .Ok(stat) = try stat_follow(link) else {
+        if excluded { return }
+        Diagnostics.record(Skip { agent: walk.agent, path: link, kind: .Unreadable, detail: "cannot read file type" })
+        return
     }
+    let target = std.sys.Fs.resolve(link) ?? link.clone()
+    if !excluded && target == link {
+        Diagnostics.record(Skip { agent: walk.agent, path: link, kind: .Unreadable, detail: "cannot resolve symlink" })
+        return
+    }
+    if walk.agent == .Pi && !excluded {
+        let separator = if std.os.target() is .Windows { "\\" } else { "/" }
+        if target.split(separator).contains("subagent-artifacts") { return }
+        remember_route(mut routes, link, target)
+        if stat.kind == .File {
+            if candidate(.Pi, link) { aliases.push((walk.index, link.clone(), local_relative(walk.root, link), target)) }
+            return
+        }
+    }
+    walk.visit(link, target, stat.kind, excluded, accept)
 }
 
 priv fn path_link_count(path: str) -> u64 needs { std.sys.Fs } {
@@ -301,12 +289,25 @@ priv fn walk_candidates(roots: [str], agent: Agent, accept: |u64, str, str, str|
     }
     // NOTE(2026-12-24, #2800): A debug link can point at another root's primary session. Establish directory ownership across the store before reserving debug targets and admitting loose aliases.
     let aliases: Vec<(u64, str, str, str)> = []
-    for walk in mut walks { walk.follow_links(false, mut routes, mut aliases, accept) }
+    loop {
+        let more = false
+        for walk in mut walks {
+            let level = std.mem.take(mut walk.links)
+            for link in move level {
+                walk.follow_link(move link, false, mut routes, mut aliases, accept)
+            }
+            if !walk.links.is_empty() { more = true }
+        }
+        if !more { break }
+    }
     if !aliases.is_empty() {
         let ignored: Set<str> = Set.new()
         for walk in mut walks {
-            walk.follow_links(true, mut routes, mut aliases) { _, _, _, identity =>
-                let _ = ignored.insert_str_view(identity)
+            loop {
+                let .Ok(link) = try walk.artifacts.pop() else { break }
+                walk.follow_link(move link, true, mut routes, mut aliases) { _, _, _, identity =>
+                    let _ = ignored.insert_str_view(identity)
+                }
             }
         }
         for (index, path, relative, identity) in move aliases {
@@ -389,6 +390,28 @@ test "file discovery prefers ordinary entries across roots in either order" {
         let linked = discover_matching([main.clone(), other.clone()], .Gemini) { path => path == "alias.jsonl" }
         assert linked.len() == 1
         assert linked[0].relative == "alias.jsonl"
+    }
+}
+
+test "discovery compares link depth across stores before reserving a file" {
+    provide { std.sys.Host, Diagnostics.Collect } {
+        let temp = std.r#test.TempDir.with_prefix("ccusage-linked-stores")?
+        defer temp.close_quiet()
+        let first = local_join(temp.path(), "first")
+        let second = local_join(temp.path(), "second")
+        let bridge = local_join(temp.path(), "bridge")
+        for dir in [first.clone(), second.clone(), bridge.clone()] { std.sys.Fs.make_dir_all(dir)? }
+        let target = local_join(temp.path(), "external.jsonl")
+        std.sys.write_text(target, "{}")?
+        std.sys.Fs.symlink(target, local_join(bridge, "alias.jsonl"))?
+        std.sys.Fs.symlink(bridge, local_join(first, "group"))?
+        let direct = local_join(second, "direct.jsonl")
+        std.sys.Fs.symlink(target, direct)?
+        for roots in [[first.clone(), second.clone()], [second.clone(), first.clone()]] {
+            let files = discover_roots(roots, .Gemini)
+            assert files.len() == 1
+            assert files[0].path == direct
+        }
     }
 }
 

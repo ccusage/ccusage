@@ -284,6 +284,30 @@ class CrossRootLinkTests(unittest.TestCase):
                 with self.subTest(report=kind, first=roots[0]):
                     self.assertEqual(self.load(fixture, "kimi", key, roots, kind), expected)
 
+    def test_kimi_prefers_the_shorter_chain_inside_the_configured_stores(self):
+        fixture = ReportingFixture()
+        self.addCleanup(fixture.cleanup)
+        _, key, _, _, lines = next(item for item in CASES if item[0] == "kimi")
+        first = fixture.directory("first")
+        second = fixture.directory("second")
+        (first / "config.json").write_text('{"model":"gpt-4o"}', encoding="utf-8")
+        (second / "config.json").write_text('{"model":"gpt-5"}', encoding="utf-8")
+        fixture.write_records("other/group/session/wire.jsonl", lines)
+        group = fixture.path("other/group")
+        bridge = fixture.directory("bridge")
+        (bridge / "session").symlink_to(group / "session", target_is_directory=True)
+        (fixture.directory("first/sessions") / "group").symlink_to(bridge, target_is_directory=True)
+        (fixture.directory("second/sessions") / "group").symlink_to(group, target_is_directory=True)
+        for kind in ("daily", "session"):
+            expected = self.load(fixture, "kimi", key, [second], kind)
+            self.assert_nonempty_report(expected, kind)
+            rows = "daily" if kind == "daily" else "sessions"
+            self.assertEqual(expected[rows][0]["modelsUsed"], ["gpt-5"])
+            self.assertEqual(self.load(fixture, "kimi", key, [first], kind)[rows][0]["modelsUsed"], ["gpt-4o"])
+            for roots in ([first, second], [second, first]):
+                with self.subTest(report=kind, first=roots[0]):
+                    self.assertEqual(self.load(fixture, "kimi", key, roots, kind), expected)
+
     def test_filtering_claude_by_project_never_reassigns_a_linked_transcript(self):
         fixture = ReportingFixture()
         self.addCleanup(fixture.cleanup)
