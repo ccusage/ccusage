@@ -63,7 +63,8 @@ priv fn cache_conserves_tokens(s: CacheTrace) -> bool {
 
     let r = Response {}
     let p = Scan.new(w.view_of())
-    try { claude_usage(mut p, mut r)? } catch {
+    let valid = ClaudeValidity {}
+    try { claude_usage(mut p, mut r, mut valid)? } catch {
         ClaudeTokenOverflow {} => return false
         std.json.Bad { .. } => return false
     }

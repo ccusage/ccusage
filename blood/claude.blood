@@ -11,7 +11,6 @@ priv struct Response {
     side: bool = false
     fork: str = ""
     chain: str = ""
-    saw_usage: bool = false
     api_error: bool = false
     detail: u64 = 0
     entry: Usage = Usage { when_ms: std.i64.MIN, model: "", tokens: Tokens {} }
@@ -60,12 +59,56 @@ priv fn CacheWrites.apply(writes: CacheWrites, mut t: Tokens) -> bool fails { Cl
     parts.is_some()
 }
 
+priv struct ClaudeMembers {
+    seen: u16 = 0
+}
+
+@inline(always)
+priv fn ClaudeMembers.take(mut keys: ClaudeMembers, raw: [u8], name: str, mask: u16, at: u64) -> bool fails { std.json.Bad } {
+    if !key_is(raw, name) { return false }
+    if (keys.seen & mask) != 0 { fail invalid(at, "unique $name") }
+    keys.seen |= mask
+    true
+}
+
+priv struct ClaudeValidity {
+    null_member: bool = false
+    invalid_text: bool = false
+}
+
+@inline(always)
+priv fn ClaudeValidity.present(mut valid: ClaudeValidity, mut p: Scan) -> bool fails { std.json.Bad } {
+    if p.peek_kind()? != .Null { return true }
+    p.skip_value()?
+    valid.null_member = true
+    false
+}
+
+priv fn ClaudeValidity.identity(mut valid: ClaudeValidity, mut p: Scan) -> str fails { std.json.Bad } {
+    if !valid.present(mut p)? { return "" }
+    let value = p.read_str()?
+    if value.is_empty() { valid.invalid_text = true }
+    value
+}
+
+priv fn claude_version_prefix(value: str) -> bool {
+    let i: u64 = 0
+    for _ in 0..2 {
+        let start = i
+        while i < value.len() && digit(value.byte(i)) { i += 1 }
+        if i == start || i == value.len() || value.byte(i) != 46 { return false }
+        i += 1
+    }
+    i < value.len() && digit(value.byte(i))
+}
+
 priv fn split_cache(mut p: Scan) -> CacheSplit fails { std.json.Bad } {
     let parts = CacheSplit {}
+    let keys = ClaudeMembers {}
     p.enter_object()?
     while p.next_field_key()? is .Some(k) {
-        if key_is(k, "ephemeral_5m_input_tokens") { parts.five = p.read_u64()? }
-        else if key_is(k, "ephemeral_1h_input_tokens") { parts.hour = p.read_u64()? }
+        if keys.take(k, "ephemeral_5m_input_tokens", 1, p.at)? { parts.five = p.read_u64()? }
+        else if keys.take(k, "ephemeral_1h_input_tokens", 2, p.at)? { parts.hour = p.read_u64()? }
         else { p.skip_value()? }
     }
     parts
@@ -99,35 +142,29 @@ priv fn claude_iteration(raw: [u8]) -> ClaudeIteration fails { std.json.Bad } {
     it
 }
 
-priv fn claude_usage(mut p: Scan, mut row: Response) fails { std.json.Bad, ClaudeTokenOverflow } {
+priv fn claude_usage(mut p: Scan, mut row: Response, mut valid: ClaudeValidity) fails { std.json.Bad, ClaudeTokenOverflow } {
     let t = Tokens {}
     let writes = CacheWrites {}
     let message_usage = false
-    let input_present = false
-    let output_present = false
+    let keys = ClaudeMembers {}
     p.enter_object()?
     while p.next_field_key()? is .Some(k) {
-        if key_is(k, "input_tokens") {
-            if input_present { fail invalid(p.at, "unique input_tokens") }
-            input_present = true
+        if keys.take(k, "input_tokens", 1, p.at)? {
             t.input = p.read_u64()?
-        } else if key_is(k, "output_tokens") {
-            if output_present { fail invalid(p.at, "unique output_tokens") }
-            output_present = true
+        } else if keys.take(k, "output_tokens", 2, p.at)? {
             t.output = p.read_u64()?
-        }
-        else if key_is(k, "cache_read_input_tokens") { t.read = p.read_u64()? }
-        else if key_is(k, "cache_creation_input_tokens") {
-            if p.peek_kind()? == .Null { p.skip_value()? } else { writes.reported = .Some(p.read_u64()?) }
-        }
-        else if key_is(k, "cache_creation") {
+        } else if keys.take(k, "cache_read_input_tokens", 4, p.at)? {
+            if valid.present(mut p)? { t.read = p.read_u64()? }
+        } else if keys.take(k, "cache_creation_input_tokens", 8, p.at)? {
+            if valid.present(mut p)? { writes.reported = .Some(p.read_u64()?) }
+        } else if keys.take(k, "cache_creation", 16, p.at)? {
             if p.peek_kind()? == .Null { p.skip_value()? } else { writes.top = .Some(split_cache(mut p)?) }
-        } else if key_is(k, "speed") {
-            if p.peek_kind()? == .Null { p.skip_value()?; continue }
+        } else if keys.take(k, "speed", 32, p.at)? {
+            if !valid.present(mut p)? { continue }
             let speed = p.read_str()?
             if speed != "fast" && speed != "standard" { fail invalid(p.at, "speed") }
             row.detail = if speed == "fast" { 4 } else { 2 }
-        } else if key_is(k, "iterations") {
+        } else if keys.take(k, "iterations", 64, p.at)? {
             if p.peek_kind()? != .Array { p.skip_value()?; continue }
             p.enter_array()?
             while p.next_elem_kind()? is .Some(_) {
@@ -149,44 +186,74 @@ priv fn claude_usage(mut p: Scan, mut row: Response) fails { std.json.Bad, Claud
             }
         } else { p.skip_value()? }
     }
-    if !input_present || !output_present { fail invalid(p.at, "input_tokens and output_tokens") }
+    if (keys.seen & 3) != 3 { fail invalid(p.at, "input_tokens and output_tokens") }
     row.entry.hour_detail = writes.apply(mut t)?
     if row.entry.hour_detail { row.detail += 1 }
     row.entry.tokens = t
-    row.saw_usage = true
     if message_usage && t.total() == 0 { row.advisors.clear() }
 }
 
-priv fn claude_message(mut p: Scan, mut row: Response) fails { std.json.Bad, ClaudeTokenOverflow } {
+priv fn claude_message(mut p: Scan, mut row: Response, mut valid: ClaudeValidity) fails { std.json.Bad, ClaudeTokenOverflow } {
+    let keys = ClaudeMembers {}
     p.enter_object()?
     while p.next_field_key()? is .Some(k) {
-        if key_is(k, "model") { row.entry.model = p.read_str()? }
-        else if key_is(k, "id") { row.message = p.read_str()? }
-        else if key_is(k, "usage") { claude_usage(mut p, mut row)? }
+        if keys.take(k, "model", 1, p.at)? { row.entry.model = valid.identity(mut p)? }
+        else if keys.take(k, "id", 2, p.at)? { row.message = valid.identity(mut p)? }
+        else if keys.take(k, "usage", 4, p.at)? { claude_usage(mut p, mut row, mut valid)? }
         else { p.skip_value()? }
     }
+    if (keys.seen & 4) == 0 { fail invalid(p.at, "message.usage") }
 }
 
-priv fn envelope(mut p: Scan, mut row: Response) fails { std.json.Bad, ClaudeTokenOverflow } {
+priv fn claude_envelope(mut p: Scan, mut row: Response, mut valid: ClaudeValidity, nested: bool) fails { std.json.Bad, ClaudeTokenOverflow } {
+    let keys = ClaudeMembers {}
     p.enter_object()?
     while p.next_field_key()? is .Some(k) {
-        if key_is(k, "message") {
-            if p.peek_kind()? == .Object { claude_message(mut p, mut row)? }
-            else { p.skip_value()? }
-        } else if key_is(k, "timestamp") {
+        if keys.take(k, "message", 1, p.at)? {
+            claude_message(mut p, mut row, mut valid)?
+        } else if keys.take(k, "timestamp", 2, p.at)? {
             row.entry.timestamp_text = p.read_str()?
             if (try std.time.parse_rfc3339(row.entry.timestamp_text)) is .Ok(t) {
                 row.entry.when_ms = std.i64.div_floor(t.ns, 1000000)
             }
-        } else if key_is(k, "requestId") { row.request = p.read_str()? }
-        else if key_is(k, "sessionId") { row.session = p.read_str()? }
-        else if key_is(k, "isApiErrorMessage") { row.api_error = p.read_bool()? }
-        else if key_is(k, "isSidechain") { row.side = p.read_bool()? }
-        else if key_is(k, "costUSD") { row.entry.recorded = .Some(p.read_f64()?) }
-        else if key_is(k, "forkedFrom") {
+        } else if keys.take(k, "requestId", 4, p.at)? {
+            row.request = valid.identity(mut p)?
+        } else if keys.take(k, "isApiErrorMessage", 8, p.at)? {
+            if valid.present(mut p)? { row.api_error = p.read_bool()? }
+        } else if keys.take(k, "isSidechain", 16, p.at)? {
+            if p.peek_kind()? == .Null { p.skip_value()? } else { row.side = p.read_bool()? }
+        } else if keys.take(k, "costUSD", 32, p.at)? {
+            if valid.present(mut p)? { row.entry.recorded = .Some(p.read_f64()?) }
+        } else if !nested && keys.take(k, "sessionId", 64, p.at)? {
+            row.session = valid.identity(mut p)?
+        } else if !nested && keys.take(k, "forkedFrom", 128, p.at)? {
             row.fork = Fields.new(p.read_raw()?).str_or("sessionId", "") ?? ""
+        } else if !nested && keys.take(k, "version", 256, p.at)? {
+            if valid.present(mut p)? && !claude_version_prefix(p.read_str()?) { valid.invalid_text = true }
         } else { p.skip_value()? }
     }
+    if (keys.seen & 3) != 3 { fail invalid(p.at, "timestamp and message") }
+}
+
+priv fn claude_progress(mut p: Scan, mut row: Response, mut valid: ClaudeValidity) fails { std.json.Bad, ClaudeTokenOverflow } {
+    let outer = ClaudeMembers {}
+    let data = ClaudeMembers {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if outer.take(k, "sessionId", 1, p.at)? {
+            row.session = valid.identity(mut p)?
+        } else if outer.take(k, "forkedFrom", 2, p.at)? {
+            row.fork = Fields.new(p.read_raw()?).str_or("sessionId", "") ?? ""
+        } else if outer.take(k, "data", 4, p.at)? {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(field) {
+                if data.take(field, "message", 1, p.at)? {
+                    claude_envelope(mut p, mut row, mut valid, true)?
+                } else { p.skip_value()? }
+            }
+        } else { p.skip_value()? }
+    }
+    if data.seen == 0 { fail invalid(p.at, "data.message") }
 }
 
 priv fn claude_reset_time(line: [u8]) -> Option<i64> {
@@ -207,19 +274,19 @@ priv fn claude_reset_time(line: [u8]) -> Option<i64> {
 priv fn claude_row(line: [u8]) -> Option<Response> fails { std.json.Bad, ClaudeTokenOverflow, ClaudeInvalidTimestamp } {
     let p = Scan.new(line)
     let r = Response {}
-    envelope(mut p, mut r)?
-    if !p.at_end() { return .None }
-    if !r.saw_usage {
-        let .Some(data) = Fields.new(line).opt_field("data")? else { return .None }
-        let .Some(event) = data.opt_field("message")? else { return .None }
-        let inner = event.p
-        let nested = Response {}
-        envelope(mut inner, mut nested)?
-        nested.session = r.session.clone()
-        nested.fork = r.fork.clone()
-        r = move nested
+    let valid = ClaudeValidity {}
+    try { claude_envelope(mut p, mut r, mut valid, false)? } catch {
+        ClaudeTokenOverflow {} => fail ClaudeTokenOverflow {}
+        std.json.Bad { .. } => {
+            p = Scan.new(line)
+            r = Response {}
+            valid = ClaudeValidity {}
+            claude_progress(mut p, mut r, mut valid)?
+        }
     }
-    if !r.saw_usage { return .None }
+    if !p.at_end() { fail invalid(p.at, "end of record") }
+    if valid.null_member { return .None }
+    if valid.invalid_text { fail invalid(p.at, "Claude version or identity") }
     if r.entry.when_ms == std.i64.MIN { fail ClaudeInvalidTimestamp {} }
     if r.api_error { r.entry.reset_time = claude_reset_time(line) }
     if r.entry.model == "<synthetic>" || r.detail >= 4 || r.entry.model.ends_with("-fast") { r.entry.logged_model = r.entry.model.clone() }
