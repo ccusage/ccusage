@@ -1606,6 +1606,69 @@ fn a_store_charges_a_linked_transcript_to_its_ordinary_root_once() {
 
 #[cfg(unix)]
 #[test]
+fn configured_root_aliases_remain_available_for_absolute_fork_references() {
+    let fixture = Fixture::new();
+    let agent = fixture.create_dir_all("real");
+    let sessions = fixture.create_dir_all("real/sessions");
+    let alias = fixture.path("alias");
+    std::os::unix::fs::symlink(&agent, &alias).unwrap();
+    let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+    fixture.write_file(
+        "real/sessions/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "real/sessions/child.jsonl",
+        [
+            session_line(
+                "child",
+                "2026-01-03T00:00:00.000Z",
+                Some(&alias.join("sessions/parent.jsonl")),
+            ),
+            replay,
+            usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+        ]
+        .join("\n"),
+    );
+
+    let linked = alias.join("sessions");
+    for roots in [
+        vec![&sessions, &linked],
+        vec![&linked, &sessions],
+        vec![&sessions],
+    ] {
+        let paths = roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let agents = roots
+            .iter()
+            .map(|root| root.parent().unwrap().display().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        for dirs in [
+            paths::paths(Some(&paths), None).unwrap(),
+            paths::paths(None, Some(&agents)).unwrap(),
+            paths::named_store_paths(&paths).unwrap(),
+        ] {
+            let entries = load_store(&SharedArgs::default(), dirs);
+            let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
+            assert_eq!(
+                input,
+                if roots.len() == 2 { 300 } else { 400 },
+                "paths={paths}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn relative_fork_parents_use_all_discovered_child_locations() {
     for hard_link in [true, false] {
         let fixture = Fixture::new();

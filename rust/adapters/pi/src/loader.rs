@@ -27,11 +27,24 @@ pub(crate) struct StoreFiles {
 }
 
 impl StoreFiles {
-    pub(crate) fn discover(roots: Vec<PathBuf>, diagnostics: &ccusage_core::Diagnostics) -> Self {
+    pub(crate) fn discover(
+        mut roots: Vec<PathBuf>,
+        diagnostics: &ccusage_core::Diagnostics,
+    ) -> Self {
         let mut files = Vec::new();
         let mut identities = crate::fast::FxHashMap::default();
         let mut ranges = Vec::with_capacity(roots.len());
         let mut routes = HashMap::new();
+        if roots.len() > 1 {
+            let mut seen = HashSet::new();
+            roots.retain(|root| {
+                let target = crate::cli::home::path_identity(root);
+                if *root != target {
+                    routes.insert(normalize_path(root), target.clone());
+                }
+                seen.insert(target)
+            });
+        }
         // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
         let groups = ccusage_adapter_common::collect_files_with_links(
             &roots,

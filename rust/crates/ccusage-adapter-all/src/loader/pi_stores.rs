@@ -49,8 +49,12 @@ pub(super) fn resolve_pi_stores(
     let mut owners = BTreeMap::<PathBuf, &str>::new();
     for spec in &specs {
         let mut conflicts = BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for path in &spec.paths {
             let key = path_identity(path);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
             if spec.name.is_some()
                 && let Some((_, &label)) =
                     owners.iter().find(|(owned, _)| paths_overlap(&key, owned))
