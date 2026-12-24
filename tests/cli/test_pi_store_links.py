@@ -220,6 +220,41 @@ class PiStoreLinkContracts(PiContractTestCase):
                     self.assertEqual(report["totals"]["inputTokens"], 100)
                     self.assert_money(report["totals"]["totalCost"], 1.0)
 
+    def test_parent_reference_survives_a_linked_directory_taking_precedence(self):
+        with Fixture() as fixture:
+            parent = "outside/parent.jsonl"
+            alias = "pi/sessions/a.jsonl"
+            self.write_session(fixture, parent, session_id="parent")
+            self.link_transcript(fixture, "file", parent, alias)
+            self.link_transcript(fixture, "directory", parent, "pi/sessions/z-run")
+            self.link_transcript(fixture, "directory", parent, "pi/sessions/zz")
+            empty = str(fixture.path("omp/sessions"))
+            named = {"pi": {"stores": [{"name": "omp", "path": empty}]}}
+            for ref, expected in (
+                (fixture.path(alias), 300),
+                (fixture.path(parent), 300),
+                ("../a.jsonl", 300),
+                ("../zz/parent.jsonl", 300),
+                ("../unknown.jsonl", 400),
+            ):
+                fixture.write_records("outside/child.jsonl", [
+                    session_record("child", "2026-01-02T11:00:00Z", parent=ref),
+                    assistant_record("2026-01-02T10:00:00Z", 100, cost=1.0, entry_id="entry-1"),
+                    assistant_record(
+                        "2026-01-02T12:00:00Z", 200, cost=2.0,
+                        entry_id="entry-2", parent_id="entry-1",
+                    ),
+                ])
+                for config in (None, named):
+                    for args in (DAILY_ARGS, SESSION_ARGS):
+                        with self.subTest(report=args[0], parent=ref, named=config is not None):
+                            report, stderr = run_json(
+                                fixture, args, env=self.pi_env(fixture), config=config,
+                            )
+                            self.assertEqual(stderr, "")
+                            self.assertEqual(report["totals"]["inputTokens"], expected)
+                            self.assert_money(report["totals"]["totalCost"], expected / 100)
+
     def test_linked_session_directory_takes_precedence_over_debug_aliases(self):
         for kind in ("file", "directory"):
             for name in ("run-abc", "z-run"):

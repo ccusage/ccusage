@@ -523,7 +523,7 @@ priv fn dsh_discover(raw: str) -> Vec<str> needs { std.sys.Fs, Diagnostics } {
     let newest: Vec<DshGeneration> = []
     let index: Map<(u64, str), u64> = Map.new()
     let order: u64 = 0
-    walk_candidates(sessions, .Dsh) { root, path, _, identity =>
+    let _ = walk_candidates(sessions, .Dsh) { root, path, _, identity =>
         let number = dsh_session_generation(path) ?? 0
         let dir = local_parent(path) ?? ""
         let slot = index.ensure((root, dir.clone()), newest.len())

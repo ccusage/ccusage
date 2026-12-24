@@ -1189,24 +1189,31 @@ priv fn pi_read_one(file: File, store_name: str, cmd: Invocation, cutoff: i64) -
     pi_read_full(file.path, file.relative, store_name, cmd)?
 }
 
-priv fn pi_normalize_path(path: str) -> str needs { std.sys.Fs } {
-    let normalized = local_normalize(path)
-    if local_absolute(normalized) { return normalized }
-    let resolved = try std.sys.Fs.resolve(normalized)
-    match resolved {
-        .Ok(abs) => abs
-        .Err(_) => normalized.clone()
+// NOTE(2026-12-24, #2800): A fork can name a discarded file alias. Resolve paths through discovered links without probing a path supplied by a header.
+priv fn pi_replay_path(path: str, routes: Map<str, str>) -> str needs { std.sys.Fs } {
+    let normalized = absolute_route(path)
+    if routes.len() == 0 { return normalized }
+    let prefix = normalized.clone()
+    while !prefix.is_empty() {
+        if routes.lookup_str(prefix) is .Some(target) {
+            if prefix == normalized { return target.clone() }
+            return local_join(target, local_relative(prefix, normalized))
+        }
+        let next = local_parent(prefix) ?? ""
+        if next == prefix { break }
+        prefix = next
     }
+    normalized
 }
 
-priv fn pi_parent_matches(parent_path: str, child_path: str, files_by_path: Map<str, u64>) -> Option<u64> needs { std.sys.Fs } {
-    let normalized = pi_normalize_path(parent_path)
+priv fn pi_parent_matches(parent_path: str, child_path: str, files_by_path: Map<str, u64>, routes: Map<str, str>) -> Option<u64> needs { std.sys.Fs } {
+    let normalized = pi_replay_path(parent_path, routes)
     if files_by_path.lookup_str(normalized) is .Some(index) { return .Some(index) }
     if !local_absolute(parent_path) {
         let child_parent = local_parent(child_path) ?? ""
         if child_parent.len() > 0 {
             let joined = local_join(child_parent, parent_path)
-            let normalized_joined = pi_normalize_path(joined)
+            let normalized_joined = pi_replay_path(joined, routes)
             if files_by_path.lookup_str(normalized_joined) is .Some(index) { return .Some(index) }
         }
     }
@@ -1327,7 +1334,7 @@ priv fn pi_has_valid_lineage(child: u64, parent_by_child: [Option<PiParentReplay
     !invalid.contains(current)
 }
 
-priv fn pi_replay_plan(files: [File], loaded: [PiFileData]) -> Vec<u64> needs { std.sys.Fs } {
+priv fn pi_replay_plan(files: [File], loaded: [PiFileData], routes: Map<str, str>) -> Vec<u64> needs { std.sys.Fs } {
     let skip: Vec<u64> = Vec.with_capacity(loaded.len())
     for _ in 0..loaded.len() { skip.push(0) }
     let any_parent = false
@@ -1337,7 +1344,7 @@ priv fn pi_replay_plan(files: [File], loaded: [PiFileData]) -> Vec<u64> needs { 
     if !any_parent { return skip }
 
     let normalized: Vec<str> = Vec.with_capacity(files.len())
-    for file in files { normalized.push(pi_normalize_path(file.path)) }
+    for file in files { normalized.push(pi_replay_path(file.path, routes)) }
     let files_by_path: Map<str, u64> = Map.new()
     for index in 0..normalized.len() {
         if !files_by_path.contains_str(normalized[index]) {
@@ -1377,9 +1384,7 @@ priv fn pi_replay_plan(files: [File], loaded: [PiFileData]) -> Vec<u64> needs { 
         let parent_path = loaded[child_index].header.parent_path.clone()
         let fork_ms = loaded[child_index].header.timestamp ?? 0
         let child_path = files[child_index].path.clone()
-        let resolved_path = pi_parent_matches(parent_path, child_path, files_by_path)
-        let resolved: Option<u64> = resolved_path
-        let parent_index_opt = resolved
+        let parent_index_opt = pi_parent_matches(parent_path, child_path, files_by_path, routes)
         if parent_index_opt is .None {
             if !local_absolute(parent_path) && !parent_path.contains("/") {
                 let owner = files_by_session_id.lookup_str(parent_path)
@@ -1572,7 +1577,7 @@ priv fn pi_price_loaded(mut loaded: Vec<PiFileData>, cmd: Invocation, store_name
     }
 }
 
-priv fn pi_load_files(files: [File], store_name: str, cmd: Invocation) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Prices, Diagnostics } fails { std.sys.IoError } {
+priv fn pi_load_files(files: [File], routes: Map<str, str>, store_name: str, cmd: Invocation) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Prices, Diagnostics } fails { std.sys.IoError } {
     if files.is_empty() { return [] }
 
     let cutoff: i64 = 0
@@ -1582,7 +1587,7 @@ priv fn pi_load_files(files: [File], store_name: str, cmd: Invocation) -> Vec<Se
     let reads = std.tasks.par_map_dynamic(files, 1) { file => try pi_read_one(file, store_name, cmd, cutoff) }
     let loaded = collect_results(move reads)?
     pi_price_loaded(mut loaded, cmd, store_name)
-    let plan = pi_replay_plan(files, loaded)
+    let plan = pi_replay_plan(files, loaded, routes)
     let records: Vec<PiLoaded> = []
     let fi: u64 = 0
     for data in move loaded {
@@ -1626,9 +1631,13 @@ priv fn pi_load_files(files: [File], store_name: str, cmd: Invocation) -> Vec<Se
     sessions
 }
 
+priv fn pi_load_primary(roots: [str], cmd: Invocation) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Prices, Diagnostics } fails { std.sys.IoError } {
+    let (groups, routes) = walk_group_routes(roots, .Pi) { _ => true }
+    pi_load_files(ordered_files(move groups), routes, "pi", cmd)?
+}
+
 priv fn load_pi(root: str) -> Vec<Session> needs { std.sys.Fs, std.tasks.Tasks, Prices, Diagnostics } fails { std.sys.IoError } {
-    let files = discover_roots([root.clone()], .Pi)
-    pi_load_files(files, "pi", Invocation {})?
+    pi_load_primary([root.clone()], Invocation {})?
 }
 
 priv fn pi_home() -> str needs { std.sys.Env } {
@@ -1720,10 +1729,10 @@ priv fn pi_transcript_id(identity: str) -> str needs { std.sys.Fs } {
 }
 
 priv fn pi_collect_store(roots: [str], owner: str, mut owners: Map<str, str>,
-    mut collisions: Vec<str>) -> Vec<File> needs { std.sys.Fs, Diagnostics } {
+    mut collisions: Vec<str>) -> (Vec<File>, Map<str, str>) needs { std.sys.Fs, Diagnostics } {
     let groups: Vec<Vec<File>> = []
     for _ in roots { groups.push([]) }
-    walk_candidates(roots, .Pi) { index, path, relative, identity =>
+    let routes = walk_candidates(roots, .Pi) { index, path, relative, identity =>
         let key = pi_transcript_id(identity)
         if owners.lookup_str(key) is .Some(label) {
             if label != owner && !collisions.contains(label) { collisions.push(label) }
@@ -1732,7 +1741,7 @@ priv fn pi_collect_store(roots: [str], owner: str, mut owners: Map<str, str>,
             groups[index].push(File { path: path.clone(), relative: relative.clone() })
         }
     }
-    ordered_files(move groups)
+    (ordered_files(move groups), routes)
 }
 
 priv struct PiStore {
@@ -1740,6 +1749,7 @@ priv struct PiStore {
     label: str
     paths: Vec<str> = []
     files: Vec<File> = []
+    routes: Map<str, str> = Map.new()
 }
 
 priv fn pi_check_overlap(label: str, mut collisions: Vec<str>) fails { CliError } {
@@ -1784,20 +1794,20 @@ pub fn load_pi_stores(roots: [str], cmd: Invocation) -> Vec<Session>
     needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, Prices, Diagnostics }
     fails { std.sys.IoError, CliError } {
     if cmd.pi_stores.is_empty() {
-        let files = discover_roots(roots, .Pi)
-        return pi_load_files(files, "pi", cmd)?
+        return pi_load_primary(roots, cmd)?
     }
     let stores = pi_store_roots(roots, cmd.pi_stores)?
     let owners: Map<str, str> = Map.new()
     for i in 0..stores.len() {
         let collisions: Vec<str> = []
-        let files = pi_collect_store(stores[i].paths, stores[i].label, mut owners, mut collisions)
+        let (files, routes) = pi_collect_store(stores[i].paths, stores[i].label, mut owners, mut collisions)
         pi_check_overlap(stores[i].label, mut collisions)?
         stores[i].files = files
+        stores[i].routes = routes
     }
     let sessions: Vec<Session> = []
     for store in stores {
-        let batch = pi_load_files(store.files, store.name, cmd)?
+        let batch = pi_load_files(store.files, store.routes, store.name, cmd)?
         sessions.append_move(batch)
     }
     sessions
