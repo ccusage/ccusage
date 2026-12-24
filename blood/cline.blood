@@ -527,7 +527,10 @@ priv fn cline_collect_root(root: str, mut out: Vec<ClineSource>) needs { std.sys
     let base = local_normalize(root)
     let candidates: Vec<str> = []
     for relative in ["tasks", "data/tasks", "data/sessions", "sessions"] {
-        let files = discover(local_join(base, relative), .Cline)
+        let dir = local_join(base, relative)
+        let files = discover_matching([dir.clone()], .Cline) { name =>
+            cline_classify_file(base, local_join(dir, name)).is_some()
+        }
         for file in move files { candidates.push(file.path) }
     }
     candidates.sort_by { a, b => std.text.cmp(a, b) }

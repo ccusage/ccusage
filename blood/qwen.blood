@@ -312,19 +312,20 @@ priv fn qwen_parse_timestamp(text: str) -> Option<i64> {
 }
 
 priv fn qwen_has_jsonl_extension(name: str) -> bool {
-    name.ends_with(".jsonl")
+    name != ".jsonl" && name.ends_with(".jsonl")
+}
+
+priv fn qwen_chat_prefix(parts: [str]) -> bool {
+    if parts.len() <= 1 { return true }
+    if parts[0].is_empty() || parts[1] != "chats" { return false }
+    parts.len() == 2 || (parts.len() == 3 && parts[2] == "archive")
 }
 
 priv fn qwen_is_chat_relative(relative: str) -> bool {
     let parts = relative.split("/")
-    if parts.len() == 3 {
-        return !parts[0].is_empty() && parts[1] == "chats" && qwen_has_jsonl_extension(parts[2])
-    }
-    if parts.len() == 4 {
-        return !parts[0].is_empty() && parts[1] == "chats" && parts[2] == "archive"
-            && qwen_has_jsonl_extension(parts[3])
-    }
-    false
+    if parts.len() != 3 && parts.len() != 4 { return false }
+    let last = parts.len() - 1
+    qwen_chat_prefix(parts[0..last]) && qwen_has_jsonl_extension(parts[last])
 }
 
 priv fn qwen_files(root: str) -> Vec<File> needs { std.sys.Fs, Diagnostics } {

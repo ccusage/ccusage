@@ -147,6 +147,29 @@ priv fn candidate(agent: Agent, path: str) -> bool {
     }
 }
 
+priv fn FileWalk.enter_directory(mut walk: FileWalk, path: str, identity: str) -> bool needs { std.sys.Fs } {
+    if walk.agent != .Kimi && walk.agent != .Qwen && walk.agent != .Cline {
+        return walk.seen.insert_str_view(identity)
+    }
+
+    // NOTE(2026-12-24, #2798): An ineligible alias may visit a directory first. A cycle must never supply a missing level.
+    let relative = if path == walk.root { "" } else { local_relative(walk.root, path) }
+    let parts = relative.split("/")
+    let depth = if relative.is_empty() { 0 } else { parts.len() }
+    if walk.agent == .Kimi && depth > 4 { return false }
+    if walk.agent == .Qwen && !qwen_chat_prefix(parts) { return false }
+    if walk.agent == .Cline && depth > 1 { return false }
+    if path != identity {
+        let parent = path.clone()
+        for _ in 0..depth {
+            parent = local_parent(parent) ?? ""
+            if (std.sys.Fs.resolve(parent) ?? parent.clone()) == identity { return false }
+        }
+    }
+    if walk.agent == .Cline && (local_file_name(walk.root) ?? "") == "sessions" { return true }
+    walk.seen.insert("${depth}:${identity}")
+}
+
 priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.sys.FileKind,
     excluded: bool, accept: |u64, str, str, str| -> () from { accept })
     needs { std.sys.Fs, Diagnostics } {
@@ -160,7 +183,7 @@ priv fn FileWalk.visit(mut walk: FileWalk, path: str, identity: str, kind: std.s
         accept(walk.index, path, relative, identity)
         return
     }
-    if kind != .Dir || !walk.seen.insert_str_view(identity) { return }
+    if kind != .Dir || !walk.enter_directory(path, identity) { return }
     let entries = try { std.sys.Fs.list(path)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => return
         std.sys.IoError { .. } => {
@@ -365,6 +388,29 @@ test "file discovery prefers ordinary entries across roots in either order" {
         let linked = discover_matching([main.clone(), other.clone()], .Gemini) { path => path == "alias.jsonl" }
         assert linked.len() == 1
         assert linked[0].relative == "alias.jsonl"
+    }
+}
+
+test "directory aliases revisit eligible levels without counting a cycle as a session" {
+    provide { std.sys.Host, Diagnostics.Collect } {
+        let temp = std.r#test.TempDir.with_prefix("ccusage-layout")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let project = local_join(root, "backup/project")
+        std.sys.Fs.make_dir_all(local_join(project, "s"))?
+        std.sys.write_text(local_join(project, "s/wire.jsonl"), "{}")?
+        for name in ["a", "b", "c"] {
+            std.sys.Fs.symlink(project, local_join(root, name))?
+        }
+        std.sys.Fs.symlink(root, local_join(root, "cycle"))?
+        let visits: u64 = 0
+        let files = discover_matching([root.clone()], .Kimi) { path =>
+            visits += 1
+            kimi_valid_relative(path)
+        }
+        assert files.len() == 1
+        assert files[0].relative == "a/s/wire.jsonl"
+        assert visits == 2
     }
 }
 

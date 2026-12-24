@@ -152,6 +152,117 @@ class CrossRootLinkTests(unittest.TestCase):
             with self.subTest(agent=case[0]):
                 self.check_cross_root_links(case)
 
+    def test_only_eligible_directory_routes_own_sessions(self):
+        for agent, hidden, visible, leaf in (
+            ("kimi", "sessions/a/too", "sessions/z", "sample/wire.jsonl"),
+            ("qwen", "projects/p/backup", "projects/p/chats", "session.jsonl"),
+            ("qwen", "projects/p/backup", "projects/p/chats/archive", "session.jsonl"),
+        ):
+            _, key, _, _, lines = next(item for item in CASES if item[0] == agent)
+            for first_link in (False, True):
+                fixture = ReportingFixture()
+                self.addCleanup(fixture.cleanup)
+                base = fixture.directory("source")
+                first = base / hidden
+                alias = base / visible
+                target = fixture.directory("target") if first_link else first
+                if first_link:
+                    first.parent.mkdir(parents=True, exist_ok=True)
+                    first.symlink_to(target, target_is_directory=True)
+                log = target / leaf
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                alias.parent.mkdir(parents=True, exist_ok=True)
+                alias.symlink_to(target, target_is_directory=True)
+                for kind in ("daily", "session"):
+                    with self.subTest(agent=agent, visible=visible, first_link=first_link, report=kind):
+                        self.assert_nonempty_report(self.load(fixture, agent, key, [base], kind), kind)
+
+    def test_a_directory_cycle_cannot_turn_unrelated_files_into_sessions(self):
+        for agent, parent, alias, leaf in (
+            ("kimi", "sessions", "sessions/p", "sample/wire.jsonl"),
+            ("qwen", "projects/p", "projects/p/chats", "session.jsonl"),
+        ):
+            _, key, _, _, lines = next(item for item in CASES if item[0] == agent)
+            fixture = ReportingFixture()
+            self.addCleanup(fixture.cleanup)
+            base = fixture.directory("source")
+            target = fixture.directory("source/" + parent)
+            fixture.write_records("source/" + parent + "/" + leaf, lines)
+            (base / alias).symlink_to(target, target_is_directory=True)
+            for kind in ("daily", "session"):
+                with self.subTest(agent=agent, report=kind):
+                    report = self.load(fixture, agent, key, [base], kind)
+                    self.assertEqual(report["daily" if kind == "daily" else "sessions"], [])
+
+    def test_qwen_hidden_file_without_a_stem_only_counts_via_a_valid_name(self):
+        _, key, _, _, lines = next(item for item in CASES if item[0] == "qwen")
+        for directory in ("chats", "chats/archive"):
+            with self.subTest(directory=directory):
+                fixture = ReportingFixture()
+                self.addCleanup(fixture.cleanup)
+                base = fixture.directory("source")
+                relative = "projects/p/" + directory
+                hidden = base / relative / ".jsonl"
+                fixture.write_records("source/" + relative + "/.jsonl", lines)
+                self.assertEqual(self.load(fixture, "qwen", key, [base], "daily")["daily"], [])
+                alias = hidden.with_name("sample.jsonl")
+                alias.symlink_to(hidden)
+                self.assert_nonempty_report(self.load(fixture, "qwen", key, [base], "daily"), "daily")
+
+    def test_cline_session_name_is_checked_before_alias_deduplication(self):
+        fixture = ReportingFixture()
+        self.addCleanup(fixture.cleanup)
+        base = fixture.directory("source")
+        target = fixture.directory("source/sessions/backup")
+        message = {
+            "role": "assistant",
+            "ts": 1767312000000,
+            "id": "m",
+            "modelInfo": {"id": "gpt-5", "provider": "openai"},
+            "metrics": {
+                "inputTokens": 100,
+                "outputTokens": 50,
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 0,
+                "cost": 0.01,
+            },
+        }
+        (target / "valid.messages.json").write_text(
+            json.dumps({"version": 1, "messages": [message]}), encoding="utf-8"
+        )
+        (base / "sessions/valid").symlink_to(target, target_is_directory=True)
+        for kind in ("daily", "session"):
+            with self.subTest(report=kind):
+                self.assert_nonempty_report(self.load(fixture, "cline", "CLINE_DATA_DIR", [base], kind), kind)
+
+    def test_kimi_uses_config_of_the_store_containing_the_session(self):
+        fixture = ReportingFixture()
+        self.addCleanup(fixture.cleanup)
+        _, key, _, _, lines = next(item for item in CASES if item[0] == "kimi")
+        owner = fixture.directory("owner")
+        alias = fixture.directory("alias")
+        (owner / "config.json").write_text('{"model":"model-b"}', encoding="utf-8")
+        (alias / "config.json").write_text('{"model":"model-a"}', encoding="utf-8")
+        fixture.write_records("owner/sessions/project/session/wire.jsonl", lines)
+        (fixture.directory("alias/sessions") / "group").symlink_to(
+            owner / "sessions/project", target_is_directory=True
+        )
+        bridge = fixture.directory("bridge")
+        (bridge / "inner").symlink_to(owner, target_is_directory=True)
+        outer = fixture.path("outer")
+        outer.symlink_to(bridge, target_is_directory=True)
+        for kind in ("daily", "session"):
+            expected = self.load(fixture, "kimi", key, [owner], kind)
+            self.assert_nonempty_report(expected, kind)
+            rows = "daily" if kind == "daily" else "sessions"
+            self.assertEqual(expected[rows][0]["modelsUsed"], ["model-b"])
+            linked = self.load(fixture, "kimi", key, [alias], kind)
+            self.assertEqual(linked[rows][0]["modelsUsed"], ["model-a"])
+            for roots in ([alias, outer / "inner"], [outer / "inner", alias]):
+                with self.subTest(report=kind, first=roots[0]):
+                    self.assertEqual(self.load(fixture, "kimi", key, roots, kind), expected)
+
     def test_filtering_claude_by_project_never_reassigns_a_linked_transcript(self):
         fixture = ReportingFixture()
         self.addCleanup(fixture.cleanup)
