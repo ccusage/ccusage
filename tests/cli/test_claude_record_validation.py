@@ -70,6 +70,80 @@ class ClaudeRecordValidationTests(unittest.TestCase):
         self.assertEqual(report["totals"]["totalTokens"], total)
         self.assertEqual(stderr, "")
 
+    def test_advisors_validate_their_own_usage_without_losing_siblings(self):
+        advisor = {
+            "type": "advisor_message",
+            "model": "claude-sonnet-4-6",
+            "input_tokens": 3,
+            "output_tokens": 4,
+        }
+        for change, warning in (
+            ({"speed": None}, ""),
+            ({"cache_read_input_tokens": None}, ""),
+            ({"cache_creation_input_tokens": None}, ""),
+            ({"model": ""}, ""),
+            ({"speed": "unknown"}, INVALID_DATA),
+            ({"cache_creation": "bad"}, INVALID_DATA),
+            ({"input_tokens": "3"}, INVALID_DATA),
+            ({"cache_read_input_tokens": 2**64 - 1}, INVALID_DATA),
+        ):
+            with self.subTest(change=change):
+                row = record()
+                row["message"]["usage"]["iterations"] = [
+                    {**advisor, **change},
+                    {**advisor, "speed": "fast"},
+                ]
+                report, stderr = self.load(compact(row))
+                self.assertEqual(report["totals"]["totalTokens"], TOTAL_TOKENS + 7)
+                models = report["daily"][0]["modelBreakdowns"]
+                self.assertEqual(models[-1]["modelName"], "claude-sonnet-4-6-fast")
+                self.assertEqual(stderr, warning)
+
+    def test_message_splits_ignore_unrelated_invalid_fields(self):
+        row = record()
+        row["message"]["usage"] = {
+            "input_tokens": 1,
+            "output_tokens": 2,
+            "iterations": [
+                {
+                    "type": "message",
+                    "output_tokens": "bad",
+                    "cache_creation": {"ephemeral_1h_input_tokens": 5},
+                }
+            ],
+        }
+        self.assert_accepted(compact(row), total=8)
+
+    def test_compacted_copy_still_detects_usage_beside_an_invalid_split(self):
+        row = record()
+        row["message"]["usage"] = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "iterations": [
+                {
+                    "type": "message",
+                    "input_tokens": 2,
+                    "cache_creation": {"ephemeral_5m_input_tokens": "bad"},
+                },
+                {
+                    "type": "advisor_message",
+                    "model": "advisor",
+                    "input_tokens": 6,
+                    "output_tokens": 1,
+                },
+            ],
+        }
+        self.assert_rejected_quietly(compact(row))
+
+    def test_counter_overflow_is_rejected_per_record_before_aggregation(self):
+        row = record()
+        usage = row["message"]["usage"]
+        usage["input_tokens"] = 2**64 - 1 - (TOTAL_TOKENS - 1000)
+        self.assert_accepted(compact(row), total=2**64 - 1)
+        usage["input_tokens"] += 1
+        self.assert_rejected_as_invalid_data(compact(row))
+
     def test_explicit_nulls_reject_quietly(self):
         changes = (
             ("usage speed", lambda row: row["message"]["usage"].update(speed=None)),

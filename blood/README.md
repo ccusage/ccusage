@@ -91,8 +91,10 @@ deterministic task implementation during loading.
 [experiments.py](experiments.py) checks negative examples in a temporary package. The compiler
 must reject unwired pricing, filesystem and diagnostics services and an unhandled I/O failure.
 The [cache model](accounting_tests.blood) explores 24 starting configurations through three
-iterations of six event choices. The [price models](price_model_tests.blood) exercise the
-boundary between split and whole-request long-context prices, historical cut-offs and overrides.
+iterations of eight event choices. These include valid advisor usage, malformed cache counts
+and a null speed that suppresses just one advisor. The model checks 14,040 states and 14,016
+transitions. The [price models](price_model_tests.blood) exercise the boundary between split
+and whole-request long-context prices, historical cut-offs and overrides.
 For cache reads, writes and one-hour writes, they also check every combination of four published
 prices (missing, free, equal to the default or different) and three override choices (missing,
 free or paid) when the input price changes. This adds 64 starting states and 1,728 transitions.

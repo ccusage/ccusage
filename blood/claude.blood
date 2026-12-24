@@ -12,6 +12,7 @@ priv struct Response {
     fork: str = ""
     chain: str = ""
     api_error: bool = false
+    malformed_advisors: u64 = 0
     detail: u64 = 0
     entry: Usage = Usage { when_ms: std.i64.MIN, model: "", tokens: Tokens {} }
     advisors: Vec<Usage> = []
@@ -104,6 +105,15 @@ priv fn claude_version_prefix(value: str) -> bool {
 
 priv fn split_cache(mut p: Scan) -> CacheSplit fails { std.json.Bad } {
     let parts = CacheSplit {}
+    if p.peek_kind()? == .Array {
+        p.enter_array()?
+        if p.next_elem_kind()?.is_none() { return parts }
+        parts.five = p.read_u64()?
+        if p.next_elem_kind()?.is_none() { return parts }
+        parts.hour = p.read_u64()?
+        if p.next_elem_kind()?.is_some() { fail invalid(p.at, "two cache durations") }
+        return parts
+    }
     let keys = ClaudeMembers {}
     p.enter_object()?
     while p.next_field_key()? is .Some(k) {
@@ -117,32 +127,66 @@ priv fn split_cache(mut p: Scan) -> CacheSplit fails { std.json.Bad } {
 priv struct ClaudeIteration {
     kind: str = ""
     model: str = ""
-    tokens: Tokens = Tokens {}
-    cache: CacheWrites = CacheWrites {}
-    has_input: bool = false
-    has_output: bool = false
+    split: Option<CacheSplit> = .None
+    reports_usage: bool = false
 }
 
 priv fn claude_iteration(raw: [u8]) -> ClaudeIteration fails { std.json.Bad } {
     let p = Scan.new(raw)
     let it = ClaudeIteration {}
+    if p.peek_kind()? != .Object { return it }
     p.enter_object()?
     while p.next_field_key()? is .Some(k) {
-        if key_is(k, "type") { it.kind = p.read_str()? }
-        else if key_is(k, "model") {
-            if p.peek_kind()? == .Str { it.model = p.read_str()? } else { p.skip_value()? }
+        let is_type = key_is(k, "type")
+        if is_type || key_is(k, "model") {
+            let value = Scan.new(p.read_raw()?)
+            let text = value.read_str() ?? ""
+            if is_type { it.kind = text } else { it.model = text }
         } else if key_is(k, "cache_creation") {
-            if p.peek_kind()? == .Object { it.cache.top = .Some(split_cache(mut p)?) } else { p.skip_value()? }
-        } else if key_is(k, "input_tokens") { it.tokens.input = p.read_u64()?; it.has_input = true }
-        else if key_is(k, "output_tokens") { it.tokens.output = p.read_u64()?; it.has_output = true }
-        else if key_is(k, "cache_read_input_tokens") { it.tokens.read = p.read_u64()? }
-        else if key_is(k, "cache_creation_input_tokens") { it.cache.reported = .Some(p.read_u64()?) }
-        else { p.skip_value()? }
+            let value = Scan.new(p.read_raw()?)
+            it.split = .None
+            if value.peek_kind()? == .Object && (try split_cache(mut value)) is .Ok(parts) {
+                it.split = .Some(parts)
+            }
+        } else if key_is(k, "input_tokens") || key_is(k, "output_tokens") ||
+            key_is(k, "cache_read_input_tokens") || key_is(k, "cache_creation_input_tokens") {
+            let value = Scan.new(p.read_raw()?)
+            if (value.read_u64() ?? 0) > 0 { it.reports_usage = true }
+        } else { p.skip_value()? }
     }
+    if it.split is .Some(parts) && (parts.hour > 0 || parts.five > 0) { it.reports_usage = true }
     it
 }
 
-priv fn claude_usage(mut p: Scan, mut row: Response, mut valid: ClaudeValidity) fails { std.json.Bad, ClaudeTokenOverflow } {
+priv fn validate_claude_total(t: Tokens) fails { ClaudeTokenOverflow } {
+    try {
+        let _ = t.input.checked_add(t.output)?.checked_add(t.write)?.checked_add(t.read)?
+    } catch { std.Overflow { .. } => fail ClaudeTokenOverflow {} }
+}
+
+priv fn claude_model(mut entry: Usage, fast: bool) {
+    if entry.model == "<synthetic>" || fast || entry.model.ends_with("-fast") { entry.logged_model = entry.model.clone() }
+    if entry.model == "<synthetic>" { entry.model = "" }
+    if fast && !entry.model.is_empty() {
+        entry.pricing_model = entry.model.clone()
+        entry.service_tier = "fast"
+        entry.model.push("-fast")
+    }
+}
+
+priv fn claude_advisor(raw: [u8], model: str) -> Option<Usage> fails { std.json.Bad, ClaudeTokenOverflow } {
+    let p = Scan.new(raw)
+    let row = Response {}
+    let valid = ClaudeValidity {}
+    claude_usage(mut p, mut row, mut valid, false)?
+    if valid.null_member { return .None }
+    validate_claude_total(row.entry.tokens)?
+    row.entry.model = model.clone()
+    claude_model(mut row.entry, row.detail >= 4)
+    .Some(row.entry)
+}
+
+priv fn claude_usage(mut p: Scan, mut row: Response, mut valid: ClaudeValidity, include_advisors: bool = true) fails { std.json.Bad, ClaudeTokenOverflow } {
     let t = Tokens {}
     let writes = CacheWrites {}
     let message_usage = false
@@ -169,19 +213,17 @@ priv fn claude_usage(mut p: Scan, mut row: Response, mut valid: ClaudeValidity) 
             p.enter_array()?
             while p.next_elem_kind()? is .Some(_) {
                 let raw = p.read_raw()?
-                let .Ok(it) = try claude_iteration(raw) else {
-                    if (Fields.new(raw).str_or("type", "") ?? "") == "message" { writes.add_message(.None) }
-                    continue
-                }
+                let it = claude_iteration(raw)?
                 if it.kind == "message" {
-                    writes.add_message(it.cache.top)
-                    let c = it.cache.top ?? CacheSplit {}
-                    if it.tokens.input > 0 || it.tokens.output > 0 || it.tokens.read > 0 ||
-                        (it.cache.reported ?? 0) > 0 || c.hour > 0 || c.five > 0 { message_usage = true }
-                } else if it.kind == "advisor_message" && !it.model.is_empty() && it.has_input && it.has_output {
-                    let tokens = it.tokens
-                    let .Ok(detail) = try it.cache.apply(mut tokens) else { continue }
-                    row.advisors.push(Usage { when_ms: 0, model: it.model.clone(), tokens, hour_detail: detail })
+                    writes.add_message(it.split)
+                    if it.reports_usage { message_usage = true }
+                } else if include_advisors && it.kind == "advisor_message" && !it.model.is_empty() {
+                    let parsed: Option<Option<Usage>> = try claude_advisor(raw, it.model)
+                    let .Some(advisor) = parsed else {
+                        row.malformed_advisors += 1
+                        continue
+                    }
+                    if advisor is .Some(entry) { row.advisors.push(entry) }
                 }
             }
         } else { p.skip_value()? }
@@ -288,14 +330,9 @@ priv fn claude_row(line: [u8]) -> Option<Response> fails { std.json.Bad, ClaudeT
     if valid.null_member { return .None }
     if valid.invalid_text { fail invalid(p.at, "Claude version or identity") }
     if r.entry.when_ms == std.i64.MIN { fail ClaudeInvalidTimestamp {} }
+    validate_claude_total(r.entry.tokens)?
     if r.api_error { r.entry.reset_time = claude_reset_time(line) }
-    if r.entry.model == "<synthetic>" || r.detail >= 4 || r.entry.model.ends_with("-fast") { r.entry.logged_model = r.entry.model.clone() }
-    if r.entry.model == "<synthetic>" { r.entry.model = "" }
-    if r.detail >= 4 && !r.entry.model.is_empty() {
-        r.entry.pricing_model = r.entry.model.clone()
-        r.entry.service_tier = "fast"
-        r.entry.model.push("-fast")
-    }
+    claude_model(mut r.entry, r.detail >= 4)
     for entry in mut r.advisors { entry.when_ms = r.entry.when_ms }
     .Some(r)
 }
@@ -376,6 +413,10 @@ priv fn parse_claude(f: File) -> Transcript needs { std.sys.Fs, Diagnostics } fa
         let .Some(row) = parsed else { claude_chain_link(mut chains, line, result.id); return }
         if row.session.is_empty() { row.session = result.id.clone() }
         if !row.fork.is_empty() && row.fork != row.session { return }
+        for _ in 0..row.malformed_advisors {
+            Diagnostics.record(Skip { agent: .Claude, kind: .InvalidData, path: f.path.clone(),
+                line: index, detail: "invalid advisor usage" })
+        }
         if row.session != result.id { row.entry.native_session = row.session.clone() }
         row.entry.sidechain = row.side
         for advisor in mut row.advisors {

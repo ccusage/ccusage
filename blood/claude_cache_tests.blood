@@ -16,6 +16,16 @@ test "one missing split prevents a partial sum from determining cache duration" 
     assert r.entry.tokens.write == 0
 }
 
+test "advisor usage takes its own cache durations and skips malformed siblings" {
+    let line = r#"{"timestamp":"2026-01-02T00:00:00Z","message":{"usage":{"input_tokens":1,"output_tokens":2,"iterations":[{"type":"advisor_message","model":"a","input_tokens":3,"output_tokens":4,"cache_creation":[2,5]},{"type":"advisor_message","model":"b","input_tokens":3,"output_tokens":4,"cache_creation":"bad"},{"type":"advisor_message","model":"c","input_tokens":3,"output_tokens":4,"speed":null},{"type":"advisor_message","model":"d","input_tokens":3,"output_tokens":4,"speed":"fast","iterations":[{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":7}}]}]}}}"#
+    let .Some(r) = claude_row(line)? else { assert false; return }
+    assert r.entry.tokens.total() == 3 && r.malformed_advisors == 1
+    assert r.advisors.len() == 2
+    assert r.advisors[0].tokens.write == 7 && r.advisors[0].tokens.hour == 5
+    assert r.advisors[1].tokens.write == 7 && r.advisors[1].tokens.hour == 7
+    assert r.advisors[1].model == "d-fast" && r.advisors[1].service_tier == "fast"
+}
+
 test "a zero parent can still report real advisor usage outside a compacted copy" {
     let solo = r#"{"timestamp":"2026-01-02T00:00:00Z","message":{"usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"advisor_message","model":"advisor","input_tokens":6,"output_tokens":1}]}}}"#
     let .Some(a) = claude_row(solo)? else { assert false; return }

@@ -12,6 +12,8 @@ priv struct CacheTrace {
 @derive(Copy)
 priv struct CacheModel {}
 
+priv const CACHE_ACTIONS: u64 = 8
+
 priv fn cache_fields(mut w: std.json.Writer, five: u64, hour: u64) {
     w.key("cache_creation")
     w.begin_object()
@@ -35,13 +37,13 @@ priv fn cache_conserves_tokens(s: CacheTrace) -> bool {
     w.key("iterations")
     w.begin_array()
     let actions = s.sequence
-    let counts: Vec<u64> = [0, 0, 0, 0, 0, 0]
+    let counts: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0]
     for _ in 0..s.count {
-        let event = actions % 6
-        actions /= 6
+        let event = actions % CACHE_ACTIONS
+        actions /= CACHE_ACTIONS
         counts[event] += 1
         w.begin_object()
-        w.field_str("type", if event == 5 { "advisor_message" } else { "message" })
+        w.field_str("type", if event >= 5 { "advisor_message" } else { "message" })
         match event {
             0 => ()
             1 => cache_fields(mut w, 0, 0)
@@ -52,7 +54,9 @@ priv fn cache_conserves_tokens(s: CacheTrace) -> bool {
                 w.field_str("model", "advisor")
                 w.field_u64("input_tokens", 1)
                 w.field_u64("output_tokens", 2)
-                cache_fields(mut w, 1, 3)
+                if event == 6 { w.field_str("cache_creation", "invalid") }
+                else { cache_fields(mut w, 1, 3) }
+                if event == 7 { w.field_null("speed") }
             }
         }
         w.end_object()
@@ -68,14 +72,18 @@ priv fn cache_conserves_tokens(s: CacheTrace) -> bool {
         ClaudeTokenOverflow {} => return false
         std.json.Bad { .. } => return false
     }
-    let complete = counts[0] == 0 && counts[5] < s.count
+    let complete = counts[0] == 0 && counts[5] + counts[6] + counts[7] < s.count
     let hours: u64 = if complete { counts[3] + counts[4] } else if s.top == 2 { 2 } else { 0 }
     let expected: u64 = if s.explicit > 0 { s.explicit - 1 }
         else if complete { counts[2] + counts[3] + 2 * counts[4] }
         else if s.top == 0 { 0 } else { s.top + 1 }
     let t = r.entry.tokens
+    for advisor in r.advisors {
+        if advisor.tokens.total() != 7 || advisor.tokens.hour != 3 { return false }
+    }
     t.total() == expected + 3 && t.write == expected && t.hour == std.num.min(hours, expected)
         && r.entry.hour_detail == (complete || s.top != 0) && r.advisors.len() == counts[5]
+        && r.malformed_advisors == counts[6] && !valid.null_member
 }
 
 impl verify.Model<CacheTrace, u64> for CacheModel {
@@ -89,12 +97,12 @@ impl verify.Model<CacheTrace, u64> for CacheModel {
 
     fn actions(_m: Self, s: CacheTrace, mut out: Vec<u64>) {
         if s.count < 3 {
-            for event in 0..6 { out.push(event) }
+            for event in 0..CACHE_ACTIONS { out.push(event) }
         }
     }
 
     fn step(_m: Self, s: CacheTrace, event: u64) -> Option<CacheTrace> {
-        .Some(CacheTrace { sequence: 6 * s.sequence + event, count: s.count + 1, ..s })
+        .Some(CacheTrace { sequence: CACHE_ACTIONS * s.sequence + event, count: s.count + 1, ..s })
     }
 
     fn check(_m: Self, s: CacheTrace, mut broken: Vec<verify.FailureId>) {
@@ -109,6 +117,6 @@ test "all cache traces through three iterations conserve billed tokens" {
     let checked = spec.try_explore(.{ name: "claude cache accounting" })
     checked.verdict.assert_proved()
     assert checked.space.is_exhausted()
-    assert checked.space.states_len() == 24 * (1 + 6 + 36 + 216)
-    assert checked.space.generated_edges() == 24 * (6 + 36 + 216)
+    assert checked.space.states_len() == 24 * (1 + 8 + 64 + 512)
+    assert checked.space.generated_edges() == 24 * (8 + 64 + 512)
 }
