@@ -71,3 +71,14 @@ test "pi partial copy dedupe sorts by replay remainder and keeps distinct totals
         }
     }
 }
+
+test "pi links ignore message shape but require a complete record and unique ids" {
+    let bad = r#"{"type":"message","id":"u","parentId":"missing","message":"x"}"#
+    assert pi_parse_line(bad, .Record) is .None
+    let .Some(link) = pi_parse_line(bad, .Link) else { assert false; return }
+    assert link.id == "u" && link.parent_id == "missing"
+    let truncated = r#"{"type":"message","id":"u","parentId":"missing","message":"x""#
+    assert pi_parse_line(truncated, .Link) is .None
+    let duplicate = r#"{"id":"a","id":"b","parentId":"missing","message":"x"}"#
+    assert pi_parse_line(duplicate, .Link) is .None
+}

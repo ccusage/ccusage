@@ -1348,6 +1348,26 @@ class PiCustomStoreContracts(PiContractTestCase):
 
 
 class PiReplayContracts(PiContractTestCase):
+    def test_broken_link_blocks_replay_even_when_message_cannot_be_read(self):
+        marker = '{"type":"message","id":"u","parentId":"missing","message":"x"}'
+        for row, expected in [(marker, 220), (marker[:-1], 110)]:
+            with self.subTest(row=row), Fixture() as fixture:
+                copied = assistant_record("2026-01-02T10:00:00Z", 100, entry_id="a")
+                parent = fixture.write_records(
+                    "pi/sessions/p/root.jsonl",
+                    [session_record("root", "2026-01-01T00:00:00Z"), copied],
+                )
+                fixture.write_records(
+                    "pi/sessions/p/child.jsonl",
+                    [
+                        session_record("child", "2026-01-03T00:00:00Z", parent=parent),
+                        copied,
+                        row,
+                    ],
+                )
+                report, _ = run_json(fixture, ["pi", "daily", "--json"])
+                self.assertEqual(report["totals"]["totalTokens"], expected)
+
     def test_forked_session_suppresses_only_matching_parent_prefix(self):
         with Fixture() as fixture:
             parent = fixture.path("pi/sessions/project-a/agent_root.jsonl")

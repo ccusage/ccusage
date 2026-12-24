@@ -405,7 +405,10 @@ priv fn pi_parse_message(mut p: Scan, mut info: PiLine) fails { std.json.Bad } {
     info.message_usage_end = capture.end
 }
 
-priv fn pi_parse_line_raw(line: [u8]) -> PiLine fails { std.json.Bad } {
+@derive(Copy, Eq)
+priv enum PiFields { Record, Link }
+
+priv fn pi_parse_line_raw(line: [u8], fields: PiFields) -> PiLine fails { std.json.Bad } {
     let info = PiLine {}
     let top_capture = PiUsageCapture {}
     let seen_kind = false
@@ -425,7 +428,7 @@ priv fn pi_parse_line_raw(line: [u8]) -> PiLine fails { std.json.Bad } {
             if seen_kind { fail pi_duplicate_key(p) }
             seen_kind = true
             info.kind = pi_read_nonempty(mut p)?
-        } else if key_is(k, "timestamp") {
+        } else if fields == .Record && key_is(k, "timestamp") {
             if seen_timestamp { fail pi_duplicate_key(p) }
             seen_timestamp = true
             info.timestamp = pi_read_nonempty(mut p)?
@@ -433,15 +436,15 @@ priv fn pi_parse_line_raw(line: [u8]) -> PiLine fails { std.json.Bad } {
             if seen_id { fail pi_duplicate_key(p) }
             seen_id = true
             info.id = pi_read_nonempty(mut p)?
-        } else if key_is(k, "model") {
+        } else if fields == .Record && key_is(k, "model") {
             if seen_model { fail pi_duplicate_key(p) }
             seen_model = true
             info.model = pi_read_nonempty(mut p)?
-        } else if key_is(k, "message") {
+        } else if fields == .Record && key_is(k, "message") {
             if seen_message { fail pi_duplicate_key(p) }
             seen_message = true
             pi_parse_message(mut p, mut info)?
-        } else if key_is(k, "usage") {
+        } else if fields == .Record && key_is(k, "usage") {
             pi_read_usage_capture(mut p, mut top_capture)?
         } else if key_is(k, "parentId") {
             if seen_parent { info.link_valid = false }
@@ -470,8 +473,8 @@ priv fn pi_parse_line_raw(line: [u8]) -> PiLine fails { std.json.Bad } {
     info
 }
 
-priv fn pi_parse_line(line: [u8]) -> Option<PiLine> {
-    let result = try pi_parse_line_raw(line)
+priv fn pi_parse_line(line: [u8], fields: PiFields) -> Option<PiLine> {
+    let result = try pi_parse_line_raw(line, fields)
     match result {
         .Ok(info) => .Some(info)
         .Err(_) => .None
@@ -552,7 +555,7 @@ priv fn pi_parse_header(line: [u8]) -> Option<PiHeader> {
 }
 
 priv fn pi_is_title_line(line: [u8]) -> bool {
-    let parsed = pi_parse_line(line)
+    let parsed = pi_parse_line(line, .Record)
     if parsed is .Some(info) { return info.kind == "title" }
     false
 }
@@ -865,8 +868,14 @@ priv fn pi_process_line(mut state: PiParseState, line: [u8], cmd: Invocation, st
 
     let wants_usage = pi_line_may_have_usage(line)
     if !state.header_present && !wants_usage { return }
-    let info = try { pi_parse_line_raw(line)? } catch {
+    let info = try { pi_parse_line_raw(line, .Record)? } catch {
         std.json.Bad { at, expected, found } => {
+            // An unreadable message can still change which fork owns the usage.
+            if state.header_present {
+                if pi_parse_line(line, .Link) is .Some(link) {
+                    pi_link_step(mut state, link, line_index)
+                }
+            }
             if wants_usage { pi_report_failure(line, std.json.Bad { at, expected, found }, store_name, path, line_index) }
             return
         }
