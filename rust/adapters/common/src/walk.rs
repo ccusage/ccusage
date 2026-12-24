@@ -121,7 +121,7 @@ fn visit_roots(
         dirs,
         matches,
         &mut |index, path, identity| {
-            // NOTE(2026-12-24, #2800): Reserve excluded targets before a loose file alias can make them billable again.
+            // NOTE(2026-12-24, #2800): A loose file alias can point to an excluded target. Reserve the identity before filtering so the alias cannot reintroduce its usage.
             if files.insert(identity) && !excluded.is_some_and(|skip| skip(&path)) {
                 visit(index, path)?;
             }
