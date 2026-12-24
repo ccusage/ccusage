@@ -116,10 +116,10 @@ same three pricing inputs. Keep the pair together when repeating a run, since ch
 catalogue can change costs and executable sizes.
 
 The cross-device comparison in [#2786](https://github.com/ccusage/ccusage/pull/2786) uses
-Blood 0.0.22. To reproduce the earlier set that ran on both Macs and Linux with the same
-prices, set `candidate=fdce0e24c4e39c76a91419a486fbbb25181a3feb`. The default revision below
-also covers Pi directory links, fork replay through aliases, debug transcripts, narrow
-reports and restored Claude usage that straddles the start of the `--since` probe.
+Blood 0.0.22. To reproduce the measurements on both Macs and Linux, set
+`candidate=4635315e8bcba2e87e0b85df0430d7dbf65a9547`. The previous run with the same prices used
+`candidate=fdce0e24c4e39c76a91419a486fbbb25181a3feb`. The default revision below also handles
+debug links across Pi roots and resolves fork references through hard links.
 
 The [original comparison](https://github.com/ccusage/ccusage/blob/1734abfdccb9efa35d2cd787bae1aa1d832841c7/blood/README.md#reproduce-the-comparison)
 uses the earlier pair of commits and a separate price snapshot.
@@ -131,7 +131,7 @@ scanner and field cursor in the build directory. All three builds omit telemetry
 ```sh
 work=$(mktemp -d)
 base=7bbf43df7f8ae4a140cc703b26b40ec89c7f068f
-candidate=4635315e8bcba2e87e0b85df0430d7dbf65a9547
+candidate=6de1557c13f9a0ef345b4d3916548b1a46d2e7dd
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64)
     target=ccusage-release-darwin-arm64
