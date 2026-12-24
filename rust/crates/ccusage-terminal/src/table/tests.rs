@@ -57,6 +57,157 @@ fn numeric_columns_keep_the_reverted_minimum_when_space_is_tight() {
 }
 
 #[test]
+fn a_compact_report_fits_fifty_eight_columns_without_losing_numbers() {
+    let mut table = SimpleTable::new(
+        vec!["Date", "Models", "Input", "Output", "Total", "Cost"],
+        vec![
+            ColumnKind::Primary,
+            ColumnKind::Models,
+            ColumnKind::Numeric,
+            ColumnKind::Numeric,
+            ColumnKind::Numeric,
+            ColumnKind::Numeric,
+        ],
+        TerminalStyle::default(),
+    )
+    .with_terminal_width(58)
+    .with_date_compaction(true);
+    table.push(
+        ["2026-05-18", "- sonnet", "1,234", "640", "1,874", "$0.42"]
+            .map(String::from)
+            .to_vec(),
+    );
+    let lines = table.render_lines();
+    assert!(
+        lines.iter().all(|line| visible_width(line) <= 58),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("1,234") && line.contains("$0.42")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn compact_hint_wraps_on_the_same_width_as_the_table() {
+    let table = SimpleTable::new(vec![], vec![], TerminalStyle::default()).with_terminal_width(58);
+    let hint = table.compact_hint();
+    assert!(hint.lines().all(|line| visible_width(line) <= 58));
+    assert_eq!(
+        hint.split_whitespace().collect::<Vec<_>>().join(" "),
+        "Running in Compact Mode Expand terminal width to see cache metrics and total tokens"
+    );
+}
+
+#[test]
+fn narrow_reports_do_not_shorten_months_or_session_labels_as_dates() {
+    for (label, key) in [("Month", "2026-05"), ("Session", "sess-42")] {
+        for width in 55..=68 {
+            let mut table = SimpleTable::new(
+                vec![label, "Models", "Input", "Output", "Cost (USD)"],
+                vec![
+                    ColumnKind::Primary,
+                    ColumnKind::Models,
+                    ColumnKind::Numeric,
+                    ColumnKind::Numeric,
+                    ColumnKind::Numeric,
+                ],
+                TerminalStyle::default(),
+            )
+            .with_terminal_width(width)
+            .with_date_compaction(true);
+            table.push(
+                [key, "- sonnet", "13,044,466", "125,061", "$123,456,789.01"]
+                    .map(String::from)
+                    .to_vec(),
+            );
+            let output = table.render_lines().join("\n");
+            assert!(
+                output.contains(key) && output.contains(label),
+                "{width} {output}"
+            );
+            assert!(output.contains("$123,456,789.01"), "{width} {output}");
+            assert!(output.lines().all(|line| visible_width(line) <= width));
+        }
+    }
+}
+
+#[test]
+fn narrow_reports_keep_full_totals_and_their_labels() {
+    for width in [16, 32, 58, 88, 97, 120] {
+        let mut table = SimpleTable::new(
+            vec![
+                "Date",
+                "Models",
+                "Input",
+                "Output",
+                "Reasoning",
+                "Cache Create",
+                "Cache Read",
+                "Total Tokens",
+                "Cost (USD)",
+            ],
+            vec![
+                ColumnKind::Primary,
+                ColumnKind::Models,
+                ColumnKind::Numeric,
+                ColumnKind::Numeric,
+                ColumnKind::Numeric,
+                ColumnKind::Numeric,
+                ColumnKind::Numeric,
+                ColumnKind::Numeric,
+                ColumnKind::Numeric,
+            ],
+            TerminalStyle::default(),
+        )
+        .with_terminal_width(width)
+        .with_date_compaction(true);
+        let values = [
+            "13,044,466",
+            "125,061",
+            "97,285",
+            "30,366,617",
+            "43,633,429",
+            "123,456,789",
+            "$12,345.67",
+        ];
+        let mut row = vec![
+            "2026-05-18".to_string(),
+            "\x1b[32m- モデル\x1b[0m\n- second".to_string(),
+        ];
+        row.extend(values.map(String::from));
+        table.push(row);
+        table.separator();
+        table.push_aligned(
+            vec![
+                "Total".into(),
+                "".into(),
+                "\x1b[33m23,456,789,012\x1b[0m".into(),
+            ],
+            Align::Right,
+        );
+        let lines = table.render_lines();
+        assert!(
+            lines.iter().all(|line| visible_width(line) <= width),
+            "{width} {lines:?}"
+        );
+        let text = lines.join("\n");
+        for value in values.into_iter().chain([
+            "23,456,789,012",
+            "Input",
+            "Reasoning",
+            "Cost",
+            "モデル",
+            "Total",
+        ]) {
+            assert!(text.contains(value), "missing {value} at {width}: {text}");
+        }
+    }
+}
+
+#[test]
 fn snapshots_full_table_with_multiline_cells_and_separators() {
     let mut table = SimpleTable::new(
         vec!["Date", "Models", "Input", "Output", "Cost (USD)"],

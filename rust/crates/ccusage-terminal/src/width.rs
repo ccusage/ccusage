@@ -131,9 +131,52 @@ pub fn truncate_to_width(value: &str, width: usize) -> String {
     output
 }
 
+pub(crate) fn wrap_number(value: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for value in value.lines() {
+        let mut line = String::new();
+        let mut used = 0;
+        let mut at = 0;
+        while at < value.len() {
+            if value.as_bytes()[at] == 0x1b {
+                let next = skip_ansi_escape(value.as_bytes(), at);
+                line.push_str(&value[at..next]);
+                at = next;
+                continue;
+            }
+            let Some(ch) = value[at..].chars().next() else {
+                break;
+            };
+            let columns = char_display_width(ch);
+            if used > 0 && used + columns > width {
+                lines.push(ensure_ansi_reset(&line));
+                line = ansi_continuation(&line);
+                used = 0;
+            }
+            line.push(ch);
+            used += columns;
+            at += ch.len_utf8();
+        }
+        lines.push(ensure_ansi_reset(&line));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_wider_than_the_terminal_keep_every_digit_and_reset_color() {
+        assert_eq!(
+            wrap_number("\x1b[33m123,456,789\x1b[0m", 4),
+            [
+                "\x1b[33m123,\x1b[0m",
+                "\x1b[33m456,\x1b[0m",
+                "\x1b[33m789\x1b[0m"
+            ]
+        );
+    }
 
     #[test]
     fn visible_width_handles_combining_marks_and_cjk() {

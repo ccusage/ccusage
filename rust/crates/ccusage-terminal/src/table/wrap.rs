@@ -29,7 +29,7 @@ pub(super) fn expand_multiline_row(
         .collect()
 }
 
-fn wrap_cell_lines(cell: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_cell_lines(cell: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return vec![String::new()];
     }
@@ -121,15 +121,18 @@ pub(super) fn compact_first_cell(cells: &mut [String]) {
     }
 }
 
-pub(super) fn compact_date_cell(value: &str) -> Option<String> {
+pub(super) fn is_iso_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() == 10
+    bytes.len() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && bytes[..4].iter().all(u8::is_ascii_digit)
         && bytes[5..7].iter().all(u8::is_ascii_digit)
         && bytes[8..10].iter().all(u8::is_ascii_digit)
-    {
+}
+
+pub(super) fn compact_date_cell(value: &str) -> Option<String> {
+    if is_iso_date(value) {
         Some(format!("{}\n{}", &value[..4], &value[5..]))
     } else {
         None
