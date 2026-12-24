@@ -191,6 +191,16 @@ priv fn absolute_route(path: str) -> str needs { std.sys.Fs } {
     local_normalize(local_join(cwd, path))
 }
 
+priv fn remember_route(mut routes: Map<str, str>, link: str, target: str) needs { std.sys.Fs } {
+    routes.insert(absolute_route(link), target.clone())
+    let .Ok(raw) = try std.sys.Fs.read_link(link) else { return }
+    let joined = if local_absolute(raw) { raw } else { local_join(local_parent(link) ?? "", raw) }
+    let spelling = absolute_route(joined)
+    if spelling != target && (std.sys.Fs.resolve(spelling) ?? "") == target {
+        let _ = routes.ensure(spelling, target.clone())
+    }
+}
+
 priv fn FileWalk.follow_links(mut walk: FileWalk, mut routes: Map<str, str>, accept: |u64, str, str, str| -> () from { accept })
     needs { std.sys.Fs, Diagnostics } {
     let agent = walk.agent
@@ -219,11 +229,7 @@ priv fn FileWalk.follow_links(mut walk: FileWalk, mut routes: Map<str, str>, acc
         if agent == .Pi && !excluded {
             let separator = if std.os.target() is .Windows { "\\" } else { "/" }
             if target.split(separator).contains("subagent-artifacts") { continue }
-            routes.insert(absolute_route(link), target.clone())
-            if (try std.sys.Fs.read_link(link)) is .Ok(raw) && local_absolute(raw)
-                && raw != target && !raw.split(separator).contains("..") {
-                let _ = routes.ensure(local_normalize(raw), target.clone())
-            }
+            remember_route(mut routes, link, target)
             if stat.kind == .File {
                 aliases.push((link, target))
                 continue
@@ -250,14 +256,14 @@ priv fn walk_candidates(roots: [str], agent: Agent, accept: |u64, str, str, str|
             continue
         }
         let identity = std.sys.Fs.resolve(base) ?? base.clone()
-        if agent == .Pi && base != identity { routes.insert(absolute_route(base), identity.clone()) }
+        if agent == .Pi && base != identity { remember_route(mut routes, base, identity) }
         walk.visit(base, identity, .Dir, false, accept)
         if !walk.links.is_empty() { walks.push(walk) }
     }
     for walk in move linked {
         let base = walk.root.clone()
         let identity = std.sys.Fs.resolve(base) ?? base.clone()
-        if agent == .Pi && base != identity { routes.insert(absolute_route(base), identity.clone()) }
+        if agent == .Pi && base != identity { remember_route(mut routes, base, identity) }
         walk.visit(base, identity, .Dir, false, accept)
         if !walk.links.is_empty() { walks.push(walk) }
     }

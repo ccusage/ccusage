@@ -226,6 +226,8 @@ class PiStoreLinkContracts(PiContractTestCase):
             alias = "pi/sessions/a.jsonl"
             self.write_session(fixture, parent, session_id="parent")
             self.link_transcript(fixture, "file", parent, alias)
+            fixture.path("public").symlink_to("outside", target_is_directory=True)
+            fixture.path("pi/sessions/other.jsonl").symlink_to("../../public/parent.jsonl")
             self.link_transcript(fixture, "directory", parent, "pi/sessions/z-run")
             self.link_transcript(fixture, "directory", parent, "pi/sessions/zz")
             empty = str(fixture.path("omp/sessions"))
@@ -233,6 +235,7 @@ class PiStoreLinkContracts(PiContractTestCase):
             for ref, expected in (
                 (fixture.path(alias), 300),
                 (fixture.path(parent), 300),
+                (fixture.path("public/parent.jsonl"), 300),
                 ("../a.jsonl", 300),
                 ("../zz/parent.jsonl", 300),
                 ("../unknown.jsonl", 400),
