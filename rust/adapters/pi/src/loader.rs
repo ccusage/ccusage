@@ -33,25 +33,29 @@ impl StoreFiles {
         let mut ranges = Vec::with_capacity(roots.len());
         let mut routes = HashMap::new();
         // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
-        let groups = ccusage_adapter_common::collect_files_by_root(
+        let groups = ccusage_adapter_common::collect_files_with_links(
             &roots,
             &|_, file| file.extension().is_some_and(|ext| ext == "jsonl"),
-            Some(ccusage_adapter_common::LinkPolicy {
-                excluded: &is_subagent_artifact_transcript,
-                record: &mut |link, target| {
-                    routes.insert(normalize_path(link), target.to_path_buf());
-                    if let Ok(raw) = link.read_link() {
-                        let spelling = normalize_path(&link.with_file_name(raw));
-                        if spelling != target
-                            && spelling.canonicalize().is_ok_and(|path| path == target)
-                        {
-                            routes
-                                .entry(spelling)
-                                .or_insert_with(|| target.to_path_buf());
-                        }
+            &is_subagent_artifact_transcript,
+            &mut |link, target| {
+                routes.insert(normalize_path(link), target.to_path_buf());
+                if let Ok(raw) = link.read_link() {
+                    if let (Some(dir), Some(name)) = (link.parent(), link.file_name()) {
+                        routes.insert(
+                            crate::cli::home::path_identity(dir).join(name),
+                            target.to_path_buf(),
+                        );
                     }
-                },
-            }),
+                    let spelling = normalize_path(&link.with_file_name(raw));
+                    if spelling != target
+                        && spelling.canonicalize().is_ok_and(|path| path == target)
+                    {
+                        routes
+                            .entry(spelling)
+                            .or_insert_with(|| target.to_path_buf());
+                    }
+                }
+            },
             diagnostics,
         );
         for (root, group) in roots.into_iter().zip(groups) {
@@ -84,17 +88,17 @@ impl StoreFiles {
     // NOTE(2026-12-24, #2800): A fork can name a route discarded during discovery. Reuse discovered links so a header cannot trigger new filesystem lookups.
     fn replay_path(&self, path: &Path) -> PathBuf {
         let path = normalize_path(path);
-        if !self.routes.is_empty() {
-            for prefix in path.ancestors() {
-                if let Some(target) = self.routes.get(prefix)
-                    && let Ok(suffix) = path.strip_prefix(prefix)
-                {
-                    let resolved = target.join(suffix);
-                    return self.routes.get(&resolved).cloned().unwrap_or(resolved);
-                }
+        if self.routes.is_empty() {
+            return path;
+        }
+        let mut resolved = PathBuf::new();
+        for component in path.components() {
+            resolved.push(component);
+            if let Some(target) = self.routes.get(&resolved) {
+                resolved.clone_from(target);
             }
         }
-        path
+        self.routes.get(&resolved).cloned().unwrap_or(resolved)
     }
 }
 
@@ -233,6 +237,12 @@ impl PiReplayPlan {
         for (index, file) in normalized_files.iter().enumerate() {
             files_by_path.entry(file.clone()).or_insert(index);
         }
+        let mut locations: HashMap<usize, Vec<&Path>> = HashMap::new();
+        for route in store.routes.keys() {
+            if let Some(&index) = files_by_path.get(&store.replay_path(route)) {
+                locations.entry(index).or_default().push(route);
+            }
+        }
         // NOTE(2026-12-03, #2629): omp names a fork's parent by session ID rather than file path. Index headers by ID and keep only IDs that identify a single file.
         let mut files_by_session_id = HashMap::new();
         for (index, data) in loaded.iter().enumerate() {
@@ -276,10 +286,18 @@ impl PiReplayPlan {
             let Some(fork_timestamp) = header.timestamp else {
                 continue;
             };
-            let Some(parent_index) =
-                resolve_parent_index(store, parent_ref, &files[child_index], &files_by_path)
-                    .or_else(|| resolve_session_id(parent_ref, &files_by_session_id))
-            else {
+            let Some(parent_index) = resolve_parent_index(
+                store,
+                parent_ref,
+                [
+                    files[child_index].as_path(),
+                    normalized_files[child_index].as_path(),
+                ]
+                .into_iter()
+                .chain(locations.get(&child_index).into_iter().flatten().copied()),
+                &files_by_path,
+                &files_by_session_id,
+            ) else {
                 invalid_lineage.insert(child_index);
                 continue;
             };
@@ -345,24 +363,28 @@ fn has_valid_lineage(
     !invalid_lineage.contains(&current)
 }
 
-fn resolve_parent_index(
+fn resolve_parent_index<'a>(
     store: &StoreFiles,
     parent_path: &Path,
-    child_path: &Path,
+    child_paths: impl Iterator<Item = &'a Path>,
     files_by_path: &HashMap<PathBuf, usize>,
+    files_by_session_id: &HashMap<&str, Option<usize>>,
 ) -> Option<usize> {
-    let normalized_parent = store.replay_path(parent_path);
-    if let Some(parent_index) = files_by_path.get(&normalized_parent).copied() {
-        return Some(parent_index);
+    let direct = files_by_path.get(&store.replay_path(parent_path)).copied();
+    if parent_path.is_absolute() || direct.is_some() {
+        return direct;
     }
-    if parent_path.is_relative()
-        && let Some(parent) = child_path.parent()
-    {
-        return files_by_path
-            .get(&store.replay_path(&parent.join(parent_path)))
-            .copied();
+    let mut found = None;
+    for dir in child_paths.filter_map(Path::parent) {
+        let path = store.replay_path(&dir.join(parent_path));
+        if let Some(&index) = files_by_path.get(&path) {
+            if found.is_some_and(|other| other != index) {
+                return None;
+            }
+            found = Some(index);
+        }
     }
-    None
+    found.or_else(|| resolve_session_id(parent_path, files_by_session_id))
 }
 
 fn resolve_session_id(

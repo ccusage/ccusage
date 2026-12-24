@@ -1606,6 +1606,105 @@ fn a_store_charges_a_linked_transcript_to_its_ordinary_root_once() {
 
 #[cfg(unix)]
 #[test]
+fn relative_fork_parents_use_all_discovered_child_locations() {
+    for hard_link in [true, false] {
+        let fixture = Fixture::new();
+        let left = fixture.create_dir_all("left");
+        let right = fixture.create_dir_all("right");
+        let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+        let parent = [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n");
+        fixture.write_file("left/parent.jsonl", &parent);
+        let child = [
+            session_line(
+                "child",
+                "2026-01-03T00:00:00.000Z",
+                Some(Path::new("parent.jsonl")),
+            ),
+            replay,
+            usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+        ]
+        .join("\n");
+        if hard_link {
+            let file = fixture.write_file("left/child.jsonl", &child);
+            std::fs::hard_link(file, right.join("child.jsonl")).unwrap();
+        } else {
+            let file = fixture.write_file("right/child.jsonl", &child);
+            std::os::unix::fs::symlink(file, left.join("child.jsonl")).unwrap();
+        }
+        for ambiguous in [false, true] {
+            if ambiguous {
+                fixture.write_file(
+                    "right/parent.jsonl",
+                    [
+                        session_line("other", "2026-01-01T00:00:00.000Z", None),
+                        usage_line("2026-01-02T09:00:00.000Z", 75, 8, 0, 0),
+                    ]
+                    .join("\n"),
+                );
+            }
+            for roots in [[&left, &right], [&right, &left]] {
+                let entries = load_store(&SharedArgs::default(), roots.map(Clone::clone).into());
+                let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
+                assert_eq!(
+                    input,
+                    if ambiguous { 475 } else { 300 },
+                    "roots={roots:?}, hard_link={hard_link}, ambiguous={ambiguous}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn replay_resolves_nested_directory_aliases_under_an_unvisited_spelling() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("sessions");
+    let direct = fixture.create_dir_all("sessions/real");
+    let nested = fixture.create_dir_all("external");
+    symlink(&direct, root.join("alias")).unwrap();
+    symlink(&nested, direct.join("next")).unwrap();
+    symlink(&root, direct.join("back")).unwrap();
+    let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+    fixture.write_file(
+        "external/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n"),
+    );
+    for reference in [
+        "alias/next/parent.jsonl",
+        "alias/back/alias/next/parent.jsonl",
+    ] {
+        fixture.write_file(
+            "sessions/child.jsonl",
+            [
+                session_line(
+                    "child",
+                    "2026-01-03T00:00:00.000Z",
+                    Some(&root.join(reference)),
+                ),
+                replay.clone(),
+                usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+            ]
+            .join("\n"),
+        );
+        let entries = load_store(&SharedArgs::default(), vec![root.clone()]);
+        let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
+        assert_eq!(input, 300, "reference={reference:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn hard_linked_parents_keep_one_owner_and_all_replay_paths() {
     use std::os::unix::fs::symlink;
 

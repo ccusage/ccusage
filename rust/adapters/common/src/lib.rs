@@ -7,8 +7,7 @@ mod walk;
 pub use discovery::{DiscoverFiles, DiscoveredFile, read_discovered_files, read_discovered_paths};
 pub use parallel::{Split, chunk_file_indexes_by_size, map_parallel, worker_count};
 pub use walk::{
-    LinkPolicy, any_file_matching, collect_files_by_root, collect_files_in_roots,
-    collect_files_matching, collect_files_with_extension, dir_entries, visit_file_candidates,
+    any_file_matching, collect_files_matching, collect_files_with_extension, dir_entries,
     visit_files_matching, visit_usage_files,
 };
 
@@ -34,6 +33,7 @@ pub mod units;
 #[cfg(any(test, feature = "testing"))]
 pub use pipeline::parity;
 pub use units::{SqliteStage, UnitError, read_units, read_units_flat};
+pub use walk::collect_files_with_links;
 
 pub fn filter_loaded_entries_by_date(entries: &mut Vec<LoadedEntry>, shared: &SharedArgs) {
     pipeline::retain_entries_in(entries, &ReportWindow::from_shared(shared));

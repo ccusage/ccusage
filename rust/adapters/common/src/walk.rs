@@ -7,6 +7,23 @@ use std::{
 
 use ccusage_core::{Diagnostics, Skip, SkipKind, cli::home::path_identity, fast::FxHashSet};
 
+/// Prefer ordinary files and directory routes before exclusions and loose file links.
+/// Record eligible links even when their targets have already been discovered.
+pub fn collect_files_with_links(
+    dirs: &[PathBuf],
+    matches: &dyn Fn(&Path, &Path) -> bool,
+    excluded: &dyn Fn(&Path) -> bool,
+    record: &mut dyn FnMut(&Path, &Path),
+    diagnostics: &Diagnostics,
+) -> Vec<Vec<PathBuf>> {
+    collect_groups(
+        dirs,
+        matches,
+        Some(LinkPolicy { excluded, record }),
+        diagnostics,
+    )
+}
+
 pub fn collect_files_with_extension(
     dir: &Path,
     extension: &str,
@@ -65,14 +82,12 @@ pub fn visit_files_matching(
     )
 }
 
-/// Directory routes take precedence over excluded targets, then loose file links.
-/// Report each eligible alias even when its target was already discovered.
-pub struct LinkPolicy<'a> {
-    pub excluded: &'a dyn Fn(&Path) -> bool,
-    pub record: &'a mut dyn FnMut(&Path, &Path),
+struct LinkPolicy<'a> {
+    excluded: &'a dyn Fn(&Path) -> bool,
+    record: &'a mut dyn FnMut(&Path, &Path),
 }
 
-pub fn collect_files_by_root(
+fn collect_groups(
     dirs: &[PathBuf],
     matches: &dyn Fn(&Path, &Path) -> bool,
     links: Option<LinkPolicy<'_>>,
@@ -90,17 +105,6 @@ pub fn collect_files_by_root(
         diagnostics,
     );
     groups
-}
-
-pub fn collect_files_in_roots(
-    dirs: &[PathBuf],
-    matches: &dyn Fn(&Path, &Path) -> bool,
-    diagnostics: &Diagnostics,
-) -> Vec<PathBuf> {
-    collect_files_by_root(dirs, matches, None, diagnostics)
-        .into_iter()
-        .flatten()
-        .collect()
 }
 
 fn visit_roots(
@@ -127,17 +131,6 @@ fn visit_roots(
     )
 }
 
-/// Visit each matching path with its root index and canonical identity, ordinary
-/// paths first. Use this when selecting versions must precede deduplication.
-pub fn visit_file_candidates(
-    dirs: &[impl AsRef<Path>],
-    matches: &dyn Fn(usize, &Path) -> bool,
-    visit: &mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
-    diagnostics: &Diagnostics,
-) -> ControlFlow<()> {
-    walk_candidates(dirs, matches, visit, None, diagnostics)
-}
-
 fn walk_candidates(
     dirs: &[impl AsRef<Path>],
     matches: &dyn Fn(usize, &Path) -> bool,
@@ -155,17 +148,18 @@ fn walk_candidates(
         excluded_links: Vec::new(),
     };
     // NOTE(2026-12-24, #2786): An earlier root can link to a later root's log. Visit all ordinary paths first so the original name determines the session.
-    let mut linked_roots = Vec::new();
-    for (index, dir) in dirs.iter().enumerate() {
-        let dir = dir.as_ref();
-        if dirs.len() > 1 && dir.is_symlink() {
-            linked_roots.push((index, dir));
-        } else {
+    if let [dir] = dirs {
+        walk.visit_root(0, dir.as_ref())?;
+    } else {
+        let mut roots: Vec<_> = dirs
+            .iter()
+            .enumerate()
+            .map(|(i, dir)| (i, dir.as_ref()))
+            .collect();
+        roots.sort_by_cached_key(|(_, path)| path.ancestors().filter(|p| p.is_symlink()).count());
+        for (index, dir) in roots {
             walk.visit_root(index, dir)?;
         }
-    }
-    for (index, dir) in linked_roots {
-        walk.visit_root(index, dir)?;
     }
     let mut aliases = Vec::new();
     while let Some((index, path)) = walk.links.pop_front().or_else(|| walk.excluded_links.pop()) {

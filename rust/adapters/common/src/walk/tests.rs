@@ -21,7 +21,7 @@ fn link_policy_keeps_directory_routes_and_records_discarded_file_aliases() {
 
     for roots in [[&first, &second], [&second, &first]] {
         let mut routes = Vec::new();
-        let groups = super::collect_files_by_root(
+        let groups = super::collect_groups(
             &roots.map(Clone::clone),
             &|_, path| path.extension().is_some_and(|ext| ext == "jsonl"),
             Some(super::LinkPolicy {
