@@ -1573,6 +1573,57 @@ fn skips_subagent_artifact_transcripts_but_keeps_fresh_context_child_sessions() 
 
 #[cfg(unix)]
 #[test]
+fn replay_matches_the_parent_when_discovery_keeps_a_different_route() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("sessions");
+    let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+    let parent = fixture.write_file(
+        "external/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n"),
+    );
+    let alias = root.join("a.jsonl");
+    symlink(&parent, &alias).unwrap();
+    symlink("external", fixture.path("public")).unwrap();
+    symlink("../public/parent.jsonl", root.join("other.jsonl")).unwrap();
+    symlink(fixture.path("external"), root.join("z-run")).unwrap();
+    symlink(fixture.path("external"), root.join("zz")).unwrap();
+
+    for (reference, expected) in [
+        (alias, 300),
+        (parent, 300),
+        (fixture.path("public/parent.jsonl"), 300),
+        (PathBuf::from("../a.jsonl"), 300),
+        (PathBuf::from("../zz/parent.jsonl"), 300),
+        (PathBuf::from("../unknown.jsonl"), 400),
+    ] {
+        fixture.write_file(
+            "external/child.jsonl",
+            [
+                session_line("child", "2026-01-03T00:00:00.000Z", Some(&reference)),
+                replay.clone(),
+                usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+            ]
+            .join("\n"),
+        );
+        let shared = SharedArgs::default();
+        for entries in [
+            load_default(&shared, root.clone(), None),
+            load_store(&shared, vec![root.clone()]),
+        ] {
+            let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
+            assert_eq!(input, expected, "reference={reference:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_linked_session_directory_takes_precedence_over_debug_aliases() {
     use std::os::unix::fs::symlink;
 

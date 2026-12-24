@@ -56,28 +56,35 @@ pub fn visit_files_matching(
     visit: &mut dyn FnMut(PathBuf) -> ControlFlow<()>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
-    visit_files_excluding(dir, matches, None, visit, diagnostics)
+    visit_files_excluding(dir, matches, None, visit, &mut |_, _| {}, diagnostics)
 }
 
 /// Sessions found through directories take precedence over debug copies.
 /// A file alias alone cannot make an excluded transcript eligible.
+/// Report alternate routes even when the target has already been visited.
 pub fn visit_files_excluding(
     dir: &Path,
     matches: &dyn Fn(&Path) -> bool,
     excluded: Option<&dyn Fn(&Path) -> bool>,
     visit: &mut dyn FnMut(PathBuf) -> ControlFlow<()>,
+    link: &mut dyn FnMut(&Path, &Path),
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
     let mut walk = FileWalk {
         matches,
         excluded,
         visit,
+        link,
         diagnostics,
         seen: FxHashSet::default(),
         links: VecDeque::new(),
         excluded_links: Vec::new(),
     };
-    walk.visit_directory(dir, path_identity(dir))?;
+    let root = path_identity(dir);
+    if root != dir {
+        (walk.link)(dir, &root);
+    }
+    walk.visit_directory(dir, root)?;
     let mut aliases = Vec::new();
     while let Some(path) = walk.links.pop_front().or_else(|| walk.excluded_links.pop()) {
         walk.visit_symlink(path, &mut aliases)?;
@@ -92,6 +99,7 @@ struct FileWalk<'a> {
     matches: &'a dyn Fn(&Path) -> bool,
     excluded: Option<&'a dyn Fn(&Path) -> bool>,
     visit: &'a mut dyn FnMut(PathBuf) -> ControlFlow<()>,
+    link: &'a mut dyn FnMut(&Path, &Path),
     diagnostics: &'a Diagnostics,
     seen: FxHashSet<PathBuf>,
     links: VecDeque<PathBuf>,
@@ -154,9 +162,12 @@ impl FileWalk<'_> {
         if self.is_excluded(&identity) {
             return ControlFlow::Continue(());
         }
-        if file_type.is_file() && self.excluded.is_some() && !self.is_excluded(&path) {
-            aliases.push((path, identity));
-            return ControlFlow::Continue(());
+        if !self.is_excluded(&path) {
+            (self.link)(&path, &identity);
+            if file_type.is_file() && self.excluded.is_some() {
+                aliases.push((path, identity));
+                return ControlFlow::Continue(());
+            }
         }
         self.visit_entry(path, file_type, identity)
     }

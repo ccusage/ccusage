@@ -22,12 +22,14 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
 pub(crate) struct StoreFiles {
     pub(crate) files: Vec<PathBuf>,
     roots: Vec<(PathBuf, Range<usize>)>,
+    routes: HashMap<PathBuf, PathBuf>,
 }
 
 impl StoreFiles {
     pub(crate) fn discover(roots: Vec<PathBuf>, diagnostics: &ccusage_core::Diagnostics) -> Self {
         let mut files = Vec::new();
         let mut ranges = Vec::with_capacity(roots.len());
+        let mut routes = HashMap::new();
         for path in roots {
             let start = files.len();
             // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
@@ -39,6 +41,19 @@ impl StoreFiles {
                     files.push(file);
                     ControlFlow::Continue(())
                 },
+                &mut |link, target| {
+                    routes.insert(normalize_path(link), target.to_path_buf());
+                    if let Ok(raw) = link.read_link() {
+                        let spelling = normalize_path(&link.with_file_name(raw));
+                        if spelling != target
+                            && spelling.canonicalize().is_ok_and(|path| path == target)
+                        {
+                            routes
+                                .entry(spelling)
+                                .or_insert_with(|| target.to_path_buf());
+                        }
+                    }
+                },
                 diagnostics,
             );
             ranges.push((path, start..files.len()));
@@ -46,7 +61,23 @@ impl StoreFiles {
         Self {
             files,
             roots: ranges,
+            routes,
         }
+    }
+
+    // NOTE(2026-12-24, #2800): A fork can name a route discarded during discovery. Reuse discovered links so a header cannot trigger new filesystem lookups.
+    fn replay_path(&self, path: &Path) -> PathBuf {
+        let path = normalize_path(path);
+        if !self.routes.is_empty() {
+            for prefix in path.ancestors() {
+                if let Some(target) = self.routes.get(prefix)
+                    && let Ok(suffix) = path.strip_prefix(prefix)
+                {
+                    return target.join(suffix);
+                }
+            }
+        }
+        path
     }
 }
 
@@ -83,7 +114,7 @@ pub(crate) fn load_store_entries(
         loaded_files.extend(loaded);
     }
 
-    let replay_plan = PiReplayPlan::new(&store.files, &loaded_files);
+    let replay_plan = PiReplayPlan::new(store, &loaded_files);
     let mut records = loaded_files
         .into_iter()
         .enumerate()
@@ -166,7 +197,8 @@ struct PiReplayPlan {
 }
 
 impl PiReplayPlan {
-    fn new(files: &[PathBuf], loaded: &[Option<parser::PiSessionData>]) -> Self {
+    fn new(store: &StoreFiles, loaded: &[Option<parser::PiSessionData>]) -> Self {
+        let files = &store.files;
         if !loaded.iter().flatten().any(|data| {
             data.header
                 .as_ref()
@@ -178,7 +210,7 @@ impl PiReplayPlan {
         }
         let normalized_files = files
             .iter()
-            .map(|file| normalize_path(file))
+            .map(|file| store.replay_path(file))
             .collect::<Vec<_>>();
         let mut files_by_path = HashMap::new();
         for (index, file) in normalized_files.iter().enumerate() {
@@ -228,7 +260,7 @@ impl PiReplayPlan {
                 continue;
             };
             let Some(parent_index) =
-                resolve_parent_index(parent_ref, &files[child_index], &files_by_path)
+                resolve_parent_index(store, parent_ref, &files[child_index], &files_by_path)
                     .or_else(|| resolve_session_id(parent_ref, &files_by_session_id))
             else {
                 invalid_lineage.insert(child_index);
@@ -297,11 +329,12 @@ fn has_valid_lineage(
 }
 
 fn resolve_parent_index(
+    store: &StoreFiles,
     parent_path: &Path,
     child_path: &Path,
     files_by_path: &HashMap<PathBuf, usize>,
 ) -> Option<usize> {
-    let normalized_parent = normalize_path(parent_path);
+    let normalized_parent = store.replay_path(parent_path);
     if let Some(parent_index) = files_by_path.get(&normalized_parent).copied() {
         return Some(parent_index);
     }
@@ -309,7 +342,7 @@ fn resolve_parent_index(
         && let Some(parent) = child_path.parent()
     {
         return files_by_path
-            .get(&normalize_path(&parent.join(parent_path)))
+            .get(&store.replay_path(&parent.join(parent_path)))
             .copied();
     }
     None
