@@ -115,11 +115,12 @@ their profile training. The same pair runs on both platforms. Both implementatio
 same three pricing inputs. Keep the pair together when repeating a run, since changing the
 catalogue can change costs and executable sizes.
 
-The cross-device comparison in [#2786](https://github.com/ccusage/ccusage/pull/2786) uses
-Blood 0.0.22. To reproduce the measurements on both Macs and Linux, set
-`candidate=4635315e8bcba2e87e0b85df0430d7dbf65a9547`. The previous run with the same prices used
-`candidate=fdce0e24c4e39c76a91419a486fbbb25181a3feb`. The default revision below also handles
-debug links across Pi roots and resolves fork references through hard links.
+The three-host comparison in [#2786](https://github.com/ccusage/ccusage/pull/2786) uses
+Blood 0.0.22 and the revisions below. Both Macs ran byte-identical copies of the arm64
+executables. The earlier CPU affinity sweep used `4635315e8bcba2e87e0b85df0430d7dbf65a9547`.
+The fixed-worker experiment used `6de1557c13f9a0ef345b4d3916548b1a46d2e7dd`.
+Those builds have the same price inputs. For the follow-up with the directory layout fixes on
+Linux and the M5 Max, use `candidate=73dbc222e4aa5d2c9d622ee0dcc41a0c43c635a5`.
 
 The [original comparison](https://github.com/ccusage/ccusage/blob/1734abfdccb9efa35d2cd787bae1aa1d832841c7/blood/README.md#reproduce-the-comparison)
 uses the earlier pair of commits and a separate price snapshot.
@@ -131,7 +132,7 @@ scanner and field cursor in the build directory. All three builds omit telemetry
 ```sh
 work=$(mktemp -d)
 base=7bbf43df7f8ae4a140cc703b26b40ec89c7f068f
-candidate=6de1557c13f9a0ef345b4d3916548b1a46d2e7dd
+candidate=9b08457eaf009d39b92ffc42061b05322847624e
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64)
     target=ccusage-release-darwin-arm64
