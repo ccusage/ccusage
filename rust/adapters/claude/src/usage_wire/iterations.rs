@@ -208,10 +208,10 @@ impl LenientValue for IterationKind {
 #[derive(Default)]
 struct CacheCreationSplit(Option<WireCacheCreation>);
 
-pub(crate) fn cache_creation_split_reports_usage(split: &serde_json::Value) -> bool {
-    Lenient::<CacheCreationSplit>::deserialize(split)
+pub(crate) fn cache_creation_split_reports_usage(raw: &str) -> bool {
+    serde_json::from_str::<Lenient<Iteration>>(raw)
         .ok()
-        .and_then(|Lenient(CacheCreationSplit(split))| split)
+        .and_then(|Lenient(iteration)| iteration.cache_creation)
         .is_some_and(|split| {
             split.ephemeral_5m_input_tokens > 0 || split.ephemeral_1h_input_tokens > 0
         })
@@ -230,27 +230,30 @@ enum CacheCreationKey {
 
 impl LenientValue for CacheCreationSplit {
     fn from_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<Self, A::Error> {
-        let mut five_minutes = Some(0);
-        let mut one_hour = Some(0);
+        let mut five_minutes = None;
+        let mut one_hour = None;
+        let mut valid = true;
         while let Some(key) = map.next_key::<CacheCreationKey>()? {
-            match key {
-                CacheCreationKey::FiveMinutes => {
-                    five_minutes = map.next_value::<Lenient<TokenCount>>()?.0.0;
-                }
-                CacheCreationKey::OneHour => {
-                    one_hour = map.next_value::<Lenient<TokenCount>>()?.0.0;
-                }
+            let field = match key {
+                CacheCreationKey::FiveMinutes => &mut five_minutes,
+                CacheCreationKey::OneHour => &mut one_hour,
                 CacheCreationKey::Other => {
                     map.next_value::<IgnoredAny>()?;
+                    continue;
                 }
+            };
+            let Some(tokens) = map.next_value::<Lenient<TokenCount>>()?.0.0 else {
+                valid = false;
+                continue;
+            };
+            if field.replace(tokens).is_some() {
+                valid = false;
             }
         }
-        Ok(Self(five_minutes.zip(one_hour).map(
-            |(ephemeral_5m_input_tokens, ephemeral_1h_input_tokens)| WireCacheCreation {
-                ephemeral_5m_input_tokens,
-                ephemeral_1h_input_tokens,
-            },
-        )))
+        Ok(Self(valid.then_some(WireCacheCreation {
+            ephemeral_5m_input_tokens: five_minutes.unwrap_or_default(),
+            ephemeral_1h_input_tokens: one_hour.unwrap_or_default(),
+        })))
     }
 }
 

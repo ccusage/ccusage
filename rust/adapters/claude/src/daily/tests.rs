@@ -311,6 +311,14 @@ fn counts_advisor_usage_unless_zeroed_counters_contradict_the_message_iterations
             500,
         ),
         (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1},{"type":"message","input_tokens":4}]"#,
+            0,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":1,"ephemeral_1h_input_tokens":7}},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            500,
+        ),
+        (
             r#""input_tokens":4,"output_tokens":0,"iterations":[{"type":"message","input_tokens":4},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
             504,
         ),
@@ -360,6 +368,37 @@ fn malformed_advisors_preserve_parent_and_valid_sibling_usage() {
         [10, 3]
     );
     assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
+}
+
+#[test]
+fn duplicate_advisor_counts_reject_only_the_malformed_iterations() {
+    let record = r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":10,"output_tokens":1,"iterations":[{"type":"advisor_message","model":"bad-input","input_tokens":1,"input\u005ftokens":3,"output_tokens":2},{"type":"advisor_message","model":"bad-cache","input_tokens":4,"output_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":7,"ephemeral_1h_input_tokens":8}},{"type":"advisor_message","model":"bad-null","input_tokens":6,"output_tokens":7,"speed":null,"speed":"fast"},{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":9,"extra":null,"extra":1}]}}}"#;
+    for line in [
+        record.to_owned(),
+        format!(r#"{{"data":{{"message":{record}}}}}"#),
+    ] {
+        let json = ccusage_adapter_common::json::JsonText::new(line.as_bytes());
+        let (_, lookup) = super::parse_usage_line(&json).unwrap();
+        assert_eq!(lookup.usages(line.as_bytes()).unwrap().malformed, 3);
+        let fixture = fs_fixture!({"projects/project-a/session-a.jsonl": line});
+        let path = fixture.path("projects/project-a/session-a.jsonl");
+        let diagnostics = Diagnostics::new("claude");
+        let loaded = super::read_daily_usage_file_with_diagnostics(
+            &path,
+            crate::paths::fixture_projects_root(&path).as_deref(),
+            &JiffTimeZone::UTC,
+            PriceTable::Display,
+            &diagnostics,
+        );
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|entry| entry.usage.input_tokens)
+                .collect::<Vec<_>>(),
+            [10, 8]
+        );
+        assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
+    }
 }
 
 #[test]

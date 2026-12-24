@@ -4,10 +4,7 @@ use ccusage_adapter_common::json::JsonText;
 use ccusage_core::{CacheCreationRaw, Speed, TokenUsageRaw};
 use serde::{
     Deserialize, Deserializer,
-    de::{
-        DeserializeOwned, DeserializeSeed, MapAccess, Visitor,
-        value::{BorrowedStrDeserializer, MapAccessDeserializer, StringDeserializer},
-    },
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
 };
 
 mod iterations;
@@ -34,11 +31,12 @@ enum WireSpeed {
 struct TokenUsageRawJson {
     input_tokens: u64,
     output_tokens: u64,
-    #[serde(default)]
-    cache_creation_input_tokens: Option<u64>,
-    #[serde(default)]
-    cache_read_input_tokens: u64,
-    speed: Option<WireSpeed>,
+    #[serde(default, deserialize_with = "nullable")]
+    cache_creation_input_tokens: Nullable<u64>,
+    #[serde(default, deserialize_with = "nullable")]
+    cache_read_input_tokens: Nullable<u64>,
+    #[serde(default, deserialize_with = "nullable")]
+    speed: Nullable<WireSpeed>,
     #[serde(default)]
     cache_creation: Option<WireCacheCreation>,
     #[serde(default)]
@@ -72,7 +70,7 @@ impl From<TokenUsageRawJson> for TokenUsageRaw {
                 (Some(sum.split), sum.overflows)
             });
         // NOTE(2026-12-14, Claude Code 2.1.321, #2672): Auto-compact copies the last assistant record into the continued transcript with the top-level counters zeroed but the original split and iterations kept. The total is the count; the split only says how much of it used the 1-hour TTL.
-        let (total, cache_creation) = match json.cache_creation_input_tokens {
+        let (total, cache_creation) = match json.cache_creation_input_tokens.flatten() {
             Some(total) => (
                 total,
                 split.map(|split| {
@@ -102,8 +100,8 @@ impl From<TokenUsageRawJson> for TokenUsageRaw {
             input_tokens: json.input_tokens,
             output_tokens: json.output_tokens,
             cache_creation_input_tokens: total,
-            cache_read_input_tokens: json.cache_read_input_tokens,
-            speed: json.speed.map(|speed| match speed {
+            cache_read_input_tokens: json.cache_read_input_tokens.flatten().unwrap_or_default(),
+            speed: json.speed.flatten().map(|speed| match speed {
                 WireSpeed::Standard => Speed::Standard,
                 WireSpeed::Fast => Speed::Fast,
             }),
@@ -117,12 +115,6 @@ pub(crate) enum Rejection {
     // NOTE(2026-11-16): Claude Code writes synthetic error, refusal and interrupt records with null speed and zero tokens. Skip these quietly to avoid invalid-data warnings during normal operation.
     NullContract,
     Malformed,
-}
-
-pub(crate) fn deserialize_usage_line<T: DeserializeOwned>(
-    line: &[u8],
-) -> std::result::Result<T, Rejection> {
-    ccusage_adapter_common::json::parse(line).map_err(|_| Rejection::Malformed)
 }
 
 pub(crate) fn deserialize_borrowed_usage_line<'a, T: Deserialize<'a>>(
@@ -171,118 +163,17 @@ impl<'de> Deserialize<'de> for GuardedUsage {
                 self,
                 map: A,
             ) -> std::result::Result<Self::Value, A::Error> {
-                let mut fields = UsageFields {
-                    map,
-                    pending: None,
-                    has_null: false,
-                };
-                let usage =
-                    IteratedTokenUsage::deserialize(MapAccessDeserializer::new(&mut fields))?;
+                let usage = TokenUsageRawJson::deserialize(MapAccessDeserializer::new(map))?;
+                let has_null = matches!(usage.cache_creation_input_tokens, Some(None))
+                    || matches!(usage.cache_read_input_tokens, Some(None))
+                    || matches!(usage.speed, Some(None));
                 Ok(GuardedUsage {
-                    usage,
-                    has_null: fields.has_null,
+                    usage: usage.into(),
+                    has_null,
                 })
             }
         }
         deserializer.deserialize_map(UsageVisitor)
-    }
-}
-
-fn is_guarded_usage_member(key: &str) -> bool {
-    matches!(
-        key,
-        "speed" | "cache_creation_input_tokens" | "cache_read_input_tokens"
-    )
-}
-
-struct UsageFields<A> {
-    map: A,
-    pending: Option<serde_json::Value>,
-    has_null: bool,
-}
-
-impl<'de, A: MapAccess<'de>> MapAccess<'de> for UsageFields<A> {
-    type Error = A::Error;
-
-    fn next_key_seed<K: DeserializeSeed<'de>>(
-        &mut self,
-        seed: K,
-    ) -> std::result::Result<Option<K::Value>, Self::Error> {
-        loop {
-            let Some(key) = self.map.next_key::<UsageKey<'de>>()? else {
-                return Ok(None);
-            };
-            if !is_guarded_usage_member(key.as_str()) {
-                return key.into_seed(seed).map(Some);
-            }
-            let value = self.map.next_value::<serde_json::Value>()?;
-            if value.is_null() {
-                self.has_null = true;
-            } else {
-                self.pending = Some(value);
-                return key.into_seed(seed).map(Some);
-            }
-        }
-    }
-
-    fn next_value_seed<V: DeserializeSeed<'de>>(
-        &mut self,
-        seed: V,
-    ) -> std::result::Result<V::Value, Self::Error> {
-        match self.pending.take() {
-            Some(value) => seed.deserialize(value).map_err(serde::de::Error::custom),
-            None => self.map.next_value_seed(seed),
-        }
-    }
-}
-
-enum UsageKey<'de> {
-    Borrowed(&'de str),
-    Owned(String),
-}
-
-impl<'de> UsageKey<'de> {
-    fn as_str(&self) -> &str {
-        match self {
-            Self::Borrowed(key) => key,
-            Self::Owned(key) => key,
-        }
-    }
-
-    fn into_seed<K: DeserializeSeed<'de>, E: serde::de::Error>(
-        self,
-        seed: K,
-    ) -> std::result::Result<K::Value, E> {
-        match self {
-            Self::Borrowed(key) => seed.deserialize(BorrowedStrDeserializer::new(key)),
-            Self::Owned(key) => seed.deserialize(StringDeserializer::new(key)),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for UsageKey<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct KeyVisitor;
-        impl<'de> Visitor<'de> for KeyVisitor {
-            type Value = UsageKey<'de>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a usage member name")
-            }
-
-            fn visit_borrowed_str<E>(self, key: &'de str) -> std::result::Result<Self::Value, E> {
-                Ok(UsageKey::Borrowed(key))
-            }
-
-            fn visit_str<E>(self, key: &str) -> std::result::Result<Self::Value, E> {
-                Ok(UsageKey::Owned(key.to_owned()))
-            }
-
-            fn visit_string<E>(self, key: String) -> std::result::Result<Self::Value, E> {
-                Ok(UsageKey::Owned(key))
-            }
-        }
-        deserializer.deserialize_identifier(KeyVisitor)
     }
 }
 
@@ -340,6 +231,20 @@ mod tests {
                 .map(|split| split.one_hour_tokens()),
             Some(11142)
         );
+    }
+
+    #[test]
+    fn duplicate_cache_durations_invalidate_the_iteration_split() {
+        for key in ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] {
+            let line = format!(
+                r#"{{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":10,"cache_creation":{{"ephemeral_1h_input_tokens":2}},"iterations":[{{"type":"message","cache_creation":{{"{key}":3,"{key}":7}}}}]}}"#
+            );
+            let usage = serde_json::from_str::<IteratedTokenUsage>(&line)
+                .unwrap()
+                .usage;
+            assert_eq!(usage.cache_creation_token_count(), 10);
+            assert_eq!(usage.cache_creation.unwrap().one_hour_tokens(), 2, "{key}");
+        }
     }
 
     #[test]
