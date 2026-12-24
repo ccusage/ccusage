@@ -7,6 +7,8 @@ priv fn codex_mcp_test_write_lines(path: str, lines: [str]) -> () needs { std.sy
     for line in lines { parts.push(line.clone()) }
     let joined = std.text.join(parts, "\n")
     std.sys.write_text(path, "${joined}\n")?
+    let now = std.time.Timestamp { ns: CODEX_MCP_TEST_NOW * 1000000 }
+    std.sys.Fs.set_times(path, .Omit, .At { value: now })?
 }
 
 priv fn codex_mcp_test_lines(lines: [str]) -> str {
@@ -31,7 +33,7 @@ priv fn codex_mcp_test_seed() -> () needs { std.sys.Fs } fails { std.sys.IoError
         "/codex/sessions/rollout-2026-01-02T10-00-00-22222222-2222-4222-8222-222222222222.jsonl",
         [other_meta, other_usage],
     )?
-    std.sys.write_text("/codex/sessions/bad.jsonl.zst", "corrupt rollout")?
+    codex_mcp_test_write_lines("/codex/sessions/bad.jsonl.zst", ["corrupt rollout"])?
 }
 
 priv fn codex_mcp_test_env_quiet() -> std.sys.EnvMap fails { std.Malformed } {
@@ -53,7 +55,7 @@ priv fn codex_mcp_test_cmd(no_cost: bool) -> Invocation {
     Invocation {
         action: .CodexStatusline,
         mcp: true,
-        opt: Options { agent: .Codex, now: CODEX_MCP_TEST_NOW, no_cost },
+        opt: Options { agent: .Codex, now: CODEX_MCP_TEST_NOW, single_thread: true, no_cost },
         timezone: "UTC",
     }
 }
@@ -212,6 +214,22 @@ test "MCP native resource handles empty usage" {
     }
 }
 
+test "MCP refresh retires yesterday's total without dropping the thread" {
+    let env = codex_mcp_test_env_quiet()?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, Prices.Offline } {
+        codex_mcp_test_seed()?
+        let ctx = codex_mcp_context(codex_mcp_test_cmd(true))?
+        let thread = "11111111-1111-4111-8111-111111111111"
+        let state = CodexMcpState {}
+        let first = codex_mcp_refresh(ctx, thread, mut state)
+        assert first == "Codex | Session: 300 tokens | Today: 360 tokens"
+        assert codex_mcp_refresh(ctx, thread, mut state) == first
+        ctx.query.opt.now += 86400000
+        let next = codex_mcp_refresh(ctx, thread, mut state)
+        assert next == "Codex | Session: 300 tokens | Today: 0 tokens"
+    }
+}
+
 test "MCP native warnings emit once until they change" {
     let env = codex_mcp_test_env_warn()?
     provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.tasks.Tasks.Deterministic, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, Prices.Offline } {
@@ -223,18 +241,19 @@ test "MCP native warnings emit once until they change" {
         assert (std.sys.Stdio.Capture.stderr_text() ?? "") == "WARN  codex: skipped 1 input (read interrupted)\n"
         std.sys.Stdio.Capture.clear_stdout()
         std.sys.Stdio.Capture.clear_stderr()
+        let ctx = codex_mcp_context(cmd)?
         let state = CodexMcpState {}
-        let first = codex_mcp_dispatch(read_request, cmd, mut state)
+        let first = codex_mcp_dispatch(read_request) { id => codex_mcp_refresh(ctx, id, mut state) }
         assert first is .Some(first_reply) && first_reply.contains("Codex | Session: 300 tokens | Today: 360 tokens")
         assert (std.sys.Stdio.Capture.stderr_text() ?? "") == "WARN  codex: skipped 1 input (read interrupted)\n"
         std.sys.Stdio.Capture.clear_stderr()
-        let _ = codex_mcp_dispatch(read_request, cmd, mut state)
+        let _ = codex_mcp_dispatch(read_request) { id => codex_mcp_refresh(ctx, id, mut state) }
         assert (std.sys.Stdio.Capture.stderr_text() ?? "") == ""
         std.sys.Fs.remove("/codex/sessions/bad.jsonl.zst")?
-        let _ = codex_mcp_dispatch(read_request, cmd, mut state)
+        let _ = codex_mcp_dispatch(read_request) { id => codex_mcp_refresh(ctx, id, mut state) }
         assert (std.sys.Stdio.Capture.stderr_text() ?? "") == ""
-        std.sys.write_text("/codex/sessions/bad.jsonl.zst", "corrupt rollout")?
-        let _ = codex_mcp_dispatch(read_request, cmd, mut state)
+        codex_mcp_test_write_lines("/codex/sessions/bad.jsonl.zst", ["corrupt rollout"])?
+        let _ = codex_mcp_dispatch(read_request) { id => codex_mcp_refresh(ctx, id, mut state) }
         assert (std.sys.Stdio.Capture.stderr_text() ?? "") == "WARN  codex: skipped 1 input (read interrupted)\n"
     }
 }

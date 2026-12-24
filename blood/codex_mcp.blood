@@ -29,15 +29,6 @@ priv struct CodexMcpReplyId {
     raw: str = ""
 }
 
-priv struct CodexMcpState {
-    last_warnings: Vec<str> = []
-}
-
-priv struct CodexMcpNativeResult {
-    line: str = ""
-    warnings: Vec<str> = []
-}
-
 priv fn codex_mcp_parse_state(mut p: Scan, mut params: CodexMcpParams) -> () fails { std.json.Bad } {
     p.enter_object()?
     while p.next_field_key()? is .Some(k) {
@@ -253,7 +244,7 @@ priv fn codex_statusline_append_hex(mut out: str, value: u64) {
 }
 
 priv fn codex_mcp_with_model_label(line: str, display: Option<str>, reasoning: Option<str>) -> str {
-    if line == "Codex | Loading usage..." || line == "Codex | Usage unavailable" {
+    if line == CODEX_MCP_LOADING || line == "Codex | Usage unavailable" {
         return line.clone()
     }
     let .Some(raw_display) = display else { return line.clone() }
@@ -364,35 +355,7 @@ priv fn codex_mcp_write_resource(mut writer: std.json.Writer) {
     writer.end_object()
 }
 
-priv fn codex_mcp_native_status(cmd: Invocation, thread_id: str) -> CodexMcpNativeResult needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Prices } fails { std.sys.IoError, CliError } {
-    let query = cmd.clone()
-    query.opt.since = std.i64.MIN
-    query.opt.until = std.i64.MAX
-    let files: Vec<CodexRollout> = []
-    let warnings: Vec<str> = []
-    provide { Diagnostics.Collect } {
-        let roots = source_roots(.Codex, query)?
-        files = codex_read_rollouts(roots, query)?
-        warnings = Diagnostics.lines(!codex_statusline_log_level_zero(), cmd.opt.debug)
-    }
-    let requested = codex_statusline_normalize_session_id(thread_id)
-    let thread: Vec<CodexRollout> = []
-    for file in files {
-        if codex_statusline_rollout_identity(file.session_id) is .Some(parts) && parts.0 == requested {
-            thread.push(file.clone())
-        }
-    }
-    let loaded = codex_settle_rollouts(move files)
-    let zone = read_zone(cmd.timezone)?
-    let window = codex_statusline_window(zone, codex_statusline_now(cmd))
-    let today = codex_statusline_summarize(loaded.view_of(), cmd.opt.mode, cmd.speed, .Daily, window.since, window.until, .Some(zone))
-    let selected = codex_settle_rollouts(move thread)
-    let session = codex_statusline_summarize(selected.view_of(), cmd.opt.mode, cmd.speed, .Session, std.i64.MIN, std.i64.MAX, .None)
-    let line = codex_statusline_format_native(session, today, cmd.opt.no_cost)
-    CodexMcpNativeResult { line, warnings }
-}
-
-priv fn codex_mcp_dispatch(raw: [u8], cmd: Invocation, mut state: CodexMcpState) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Prices } {
+priv fn codex_mcp_dispatch(raw: [u8], read: |str| -> str from { read }) -> Option<str> {
     let parsed = try { codex_mcp_parse(raw)? } catch {
         std.json.Bad { .. } => {
             return .Some(codex_mcp_error(CodexMcpReplyId {}, -32700, "Parse error"))
@@ -523,27 +486,8 @@ priv fn codex_mcp_dispatch(raw: [u8], cmd: Invocation, mut state: CodexMcpState)
         if req.params.thread_kind == 0 {
             text = "null"
         } else if req.params.thread_kind == 1 && codex_statusline_is_uuid(req.params.thread_id) {
-            let thread_id = req.params.thread_id.clone()
-            let refresh_failed = false
-            let outcome = try { codex_mcp_native_status(cmd, thread_id)? } catch {
-                std.sys.IoError { .. } => {
-                    refresh_failed = true
-                    CodexMcpNativeResult { line: "Codex | Usage unavailable", warnings: [] }
-                }
-                CliError { .. } => {
-                    refresh_failed = true
-                    CodexMcpNativeResult { line: "Codex | Usage unavailable", warnings: [] }
-                }
-            }
-            let new_warnings = outcome.warnings
-            if refresh_failed && (!codex_statusline_log_level_zero() || cmd.opt.debug) {
-                new_warnings.push("WARN  codex: statusline refresh failed: Codex usage unavailable")
-            }
-            if new_warnings != state.last_warnings {
-                for warning in new_warnings { std.sys.Stdio.eprintln(warning) }
-                state.last_warnings = new_warnings
-            }
-            let labeled = codex_mcp_with_model_label(outcome.line, req.params.model_display, req.params.model_reasoning)
+            let line = read(req.params.thread_id)
+            let labeled = codex_mcp_with_model_label(line, req.params.model_display, req.params.model_reasoning)
             text = codex_mcp_json_string(labeled)
         } else {
             return .Some(codex_mcp_error(id, -32602, "Invalid Codex thread ID"))
@@ -569,16 +513,15 @@ priv fn codex_mcp_dispatch(raw: [u8], cmd: Invocation, mut state: CodexMcpState)
     .Some(codex_mcp_error(id, -32601, "Method not found"))
 }
 
-priv fn codex_mcp_serve(cmd: Invocation) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Prices } {
+priv fn codex_mcp_loop(read: |str| -> str from { read }) -> u8 needs { std.sys.Stdio } {
     let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 1048576, buffer_bytes: 0 })
-    let state = CodexMcpState {}
     loop {
         let next = try { std.io.StdinLineReader.next_line_bytes(mut reader)? } catch {
             std.sys.IoError { .. } => { return codex_statusline_fail("failed to read MCP input") }
             std.io.TooLong { .. } => { return codex_statusline_fail("MCP message exceeds 1 MiB") }
         }
         let .Some(raw) = next else { return 0 }
-        let reply = codex_mcp_dispatch(raw.view_of(), cmd, mut state)
+        let reply = codex_mcp_dispatch(raw.view_of(), read)
         if reply is .Some(text) {
             if (try std.sys.Stdio.write_out("${text}\n")).is_err() { return 1 }
         }

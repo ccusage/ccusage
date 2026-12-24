@@ -53,6 +53,7 @@ pub fn main() -> u8 {
         if cmd.action == .Version { return print_line("ccusage $VERSION") }
         cmd.opt.speed = cmd.speed
         cmd.opt.now = std.sys.Clock.wall().ns / 1000000
+        let fixed_now = false
         if TEST_CLOCK {
             if std.sys.Env.var("CCUSAGE_TEST_NOW") is .Some(raw) {
                 let .Ok(time) = try std.time.parse_rfc3339(raw) else {
@@ -60,6 +61,7 @@ pub fn main() -> u8 {
                     return 2
                 }
                 cmd.opt.now = time.ns / 1000000
+                fixed_now = true
             }
         }
         let zone = try {
@@ -102,6 +104,7 @@ pub fn main() -> u8 {
             .Err(error) => return report_error(error.message)
         }
         if cmd.action == .UsageReport { emit_diagnostics(cmd.opt.debug) }
+        if cmd.mcp && !fixed_now { cmd.opt.now = 0 }
         let book = prepare_prices(cmd, sessions)
         apply_aliases(mut sessions, book)
         if cmd.opt.agent == .All {

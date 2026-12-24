@@ -87,8 +87,7 @@ priv fn codex_modified_ms(path: str) -> Option<i64> needs { std.sys.Fs } {
     .Some(st.modified.ns / 1000000)
 }
 
-priv fn codex_file_eligible(path: str, relative: str, cmd: Invocation) -> bool needs { std.sys.Fs } {
-    let opt = cmd.opt
+priv fn codex_file_eligible(relative: str, opt: Options, modified_ms: || -> Option<i64> from { modified_ms }) -> bool {
     if opt.since == std.i64.MIN && opt.until == std.i64.MAX { return true }
     let day = codex_path_day(relative)
     if day is .Some(d) {
@@ -96,7 +95,7 @@ priv fn codex_file_eligible(path: str, relative: str, cmd: Invocation) -> bool n
         if opt.since == std.i64.MIN || d >= (opt.since_day ?? std.i64.div_floor(opt.since, 86400000)) { return true }
     }
     if opt.since != std.i64.MIN {
-        if codex_modified_ms(path) is .Some(modified) { return modified >= opt.since }
+        if modified_ms() is .Some(modified) { return modified >= opt.since }
     }
     true
 }
@@ -115,7 +114,7 @@ priv fn codex_discover_files(roots: [str], cmd: Invocation, mut excluded: Vec<Co
             } else { relative.clone() }
             if selected.insert((home_key.clone(), key_relative)) {
                 let sid = stem(relative).clone()
-                let chosen = codex_file_eligible(item.path, relative, cmd)
+                let chosen = codex_file_eligible(relative, cmd.opt, || codex_modified_ms(item.path))
                 let file = CodexFile {
                     path: item.path.clone()
                     relative: relative.clone()
@@ -235,6 +234,11 @@ priv fn codex_read_rollouts(roots: [str], cmd: Invocation) -> Vec<CodexRollout>
     needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } fails { std.sys.IoError } {
     let excluded: Vec<CodexFile> = []
     let files = codex_discover_files(roots, cmd, mut excluded)
+    codex_read_selection(move files, excluded)
+}
+
+priv fn codex_read_selection(move files: Vec<CodexFile>, excluded: [CodexFile]) -> Vec<CodexRollout>
+    needs { std.sys.Fs, std.tasks.Tasks, Diagnostics } {
     if files.is_empty() { return [] }
     let states = std.tasks.par_map_dynamic(files.view_of(), 1) { file => codex_read_raw(file) }
     let selected = states.len()
@@ -249,7 +253,7 @@ priv fn codex_read_rollouts(roots: [str], cmd: Invocation) -> Vec<CodexRollout>
             }
         }
         if !needed.is_empty() {
-            let ids = std.tasks.par_map_dynamic(excluded.view_of(), 4) { file => codex_header_id(file) }
+            let ids = std.tasks.par_map_dynamic(excluded, 4) { file => codex_header_id(file) }
             for i in 0..ids.len() {
                 if ids[i] is .Some(id) {
                     if needed.remove(id) {

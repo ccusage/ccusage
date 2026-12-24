@@ -1,0 +1,205 @@
+namespace ccusage
+
+priv const CODEX_MCP_LIMIT: u64 = 16
+priv const CODEX_MCP_LOADING: str = "Codex | Loading usage..."
+
+priv struct CodexMcpOutput {
+    id: str
+    line: str
+}
+
+priv struct CodexMcpReplies {
+    pending: Set<str> = Set.new()
+    ready: Vec<CodexMcpOutput> = []
+    replace: u64 = 0
+}
+
+priv fn CodexMcpReplies.receive(mut replies: CodexMcpReplies, move output: CodexMcpOutput) {
+    let _ = replies.pending.remove(output.id)
+    for saved in mut replies.ready {
+        if saved.id == output.id {
+            saved.line = output.line
+            return
+        }
+    }
+    if replies.ready.len() < CODEX_MCP_LIMIT {
+        replies.ready.push(move output)
+    } else {
+        replies.ready[replies.replace] = output
+        replies.replace = (replies.replace + 1) % CODEX_MCP_LIMIT
+    }
+}
+
+priv fn CodexMcpReplies.request_line(mut replies: CodexMcpReplies, id: str,
+    requests: std.sync.Channel<str>, results: std.sync.Channel<CodexMcpOutput>) -> str {
+    while results.try_recv() is .Ok(output) { replies.receive(move output) }
+    if replies.pending.len() < CODEX_MCP_LIMIT && !replies.pending.contains(id) {
+        if requests.try_send(id.clone()) is .Ok(_) { let _ = replies.pending.insert(id.clone()) }
+    }
+    for saved in replies.ready {
+        if saved.id == id { return saved.line.clone() }
+    }
+    CODEX_MCP_LOADING
+}
+
+test "MCP replies bound pending work and retain the last line while refreshing" {
+    let requests = std.sync.Channel.new<str>(CODEX_MCP_LIMIT)
+    let results = std.sync.Channel.new<CodexMcpOutput>(CODEX_MCP_LIMIT)
+    let replies = CodexMcpReplies {}
+    for _ in 0..100 {
+        assert replies.request_line("one", requests, results) == CODEX_MCP_LOADING
+    }
+    assert requests.len() == 1
+    assert requests.try_recv() is .Ok(id) && id == "one"
+    assert results.try_send(CodexMcpOutput { id: "one", line: "ready" }) is .Ok(_)
+    assert replies.request_line("one", requests, results) == "ready"
+    assert replies.request_line("one", requests, results) == "ready"
+    for n in 0..(CODEX_MCP_LIMIT + 2) { let _ = replies.request_line("$n", requests, results) }
+    assert replies.pending.len() == CODEX_MCP_LIMIT
+    assert requests.len() == CODEX_MCP_LIMIT
+    assert replies.request_line("one", requests, results) == "ready"
+    while requests.try_recv() is .Ok(id) {
+        replies.receive(CodexMcpOutput { id, line: "updated" })
+    }
+    replies.receive(CodexMcpOutput { id: "another", line: "ready" })
+    assert replies.ready.len() == CODEX_MCP_LIMIT
+    std.sync.Channel.release<str>(move requests)
+    std.sync.Channel.release<CodexMcpOutput>(move results)
+}
+
+priv struct CodexMcpContext {
+    query: Invocation
+    roots: Vec<str>
+    zone: Zone
+    warnings: bool
+}
+
+priv fn codex_mcp_context(cmd: Invocation) -> CodexMcpContext needs { std.sys.Fs, std.sys.Env } fails { CliError } {
+    let query = cmd.clone()
+    query.opt.since = std.i64.MIN
+    query.opt.until = std.i64.MAX
+    let paths = provide { Diagnostics.Silent } { source_root_discovery(.Codex, cmd)?.candidates }
+    CodexMcpContext { query, roots: paths, zone: read_zone(cmd.timezone)?, warnings: !codex_statusline_log_level_zero() }
+}
+
+@derive(Eq)
+priv struct CodexMcpFile {
+    path: str
+    tier: Option<RolloutTier>
+    metadata: Option<std.sys.Stat>
+}
+
+@derive(Eq)
+priv struct CodexMcpKey {
+    thread: str
+    day: i64
+    files: Vec<CodexMcpFile> = []
+    discovery: Vec<str> = []
+}
+
+priv struct CodexMcpState {
+    key: Option<CodexMcpKey> = .None
+    line: str = ""
+    last_warnings: Vec<str> = []
+}
+
+priv fn codex_mcp_usage(ctx: CodexMcpContext, move files: Vec<CodexFile>, key: CodexMcpKey,
+    window: CodexStatusWindow) -> str needs { std.sys.Fs, std.tasks.Tasks, Diagnostics, Prices } {
+    let opt = Options { since: window.since, until: window.until, since_day: .Some(key.day) }
+    let selected: Vec<CodexFile> = []
+    let excluded: Vec<CodexFile> = []
+    let included: Vec<(bool, bool)> = []
+    let index: u64 = 0
+    for file in move files {
+        let stat = key.files[index].metadata
+        let recent = codex_file_eligible(file.relative, opt) {
+            if stat is .Some(info) { .Some(info.modified.ns / 1000000) } else { .None }
+        }
+        let owned = codex_statusline_rollout_identity(file.session_id) is .Some(parts) && parts.0 == key.thread
+        if recent || owned {
+            included.push((recent, owned))
+            selected.push(move file)
+        } else { excluded.push(move file) }
+        index += 1
+    }
+    let parsed = codex_read_selection(move selected, excluded)
+    let current: Vec<CodexRollout> = []
+    let thread: Vec<CodexRollout> = []
+    for rollout in move parsed {
+        let (recent, owned) = included[rollout.file_index]
+        if recent && owned { thread.push(rollout.clone()) }
+        if recent { current.push(move rollout) } else { thread.push(move rollout) }
+    }
+    let cmd = ctx.query
+    let loaded = codex_settle_rollouts(move current)
+    let today = codex_statusline_summarize(loaded, cmd.opt.mode, cmd.speed, .Daily, window.since, window.until, .Some(ctx.zone.clone()))
+    let sessions = codex_settle_rollouts(move thread)
+    let session = codex_statusline_summarize(sessions, cmd.opt.mode, cmd.speed, .Session, std.i64.MIN, std.i64.MAX, .None)
+    codex_statusline_format_native(session, today, cmd.opt.no_cost)
+}
+
+priv fn codex_mcp_refresh(ctx: CodexMcpContext, thread_id: str, mut state: CodexMcpState) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Prices } {
+    let now = codex_statusline_now(ctx.query)
+    let key = CodexMcpKey { thread: thread_id.clone(), day: ctx.zone.day(now) }
+    let cacheable = true
+    provide { Diagnostics.Collect } {
+        let roots = roots_discover(ctx.roots, false).roots
+        let excluded: Vec<CodexFile> = []
+        let available = codex_discover_files(roots, ctx.query, mut excluded)
+        key.discovery = Diagnostics.lines(ctx.warnings, ctx.query.opt.debug)
+        for file in available {
+            let metadata: Option<std.sys.Stat> = .None
+            if (try stat_follow(file.path)) is .Ok(info) { metadata = .Some(info) }
+            else { cacheable = false }
+            key.files.push(CodexMcpFile { path: file.path.clone(), tier: file.configured_tier, metadata })
+        }
+        if cacheable && state.key is .Some(previous) && previous == key { return state.line.clone() }
+        let window = codex_statusline_window(ctx.zone, now)
+        state.line = codex_mcp_usage(ctx, move available, key, window)
+        let warnings = Diagnostics.lines(ctx.warnings, ctx.query.opt.debug)
+        if warnings != state.last_warnings {
+            for warning in warnings { std.sys.Stdio.eprintln(warning) }
+            state.last_warnings = warnings
+        }
+    }
+    state.key = if cacheable { .Some(key) } else { .None }
+    state.line.clone()
+}
+
+priv fn codex_mcp_worker(ctx: CodexMcpContext, requests: std.sync.Channel<str>, results: std.sync.Channel<CodexMcpOutput>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Prices } {
+    let state = CodexMcpState {}
+    loop {
+        let .Ok(id) = try requests.recv() else { return }
+        if requests.is_closed() { return }
+        let line = codex_mcp_refresh(ctx, id, mut state)
+        let output = CodexMcpOutput { id, line }
+        if results.send(move output).is_err() { return }
+    }
+}
+
+priv fn codex_mcp_serve(cmd: Invocation) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Prices } {
+    let ctx = try { codex_mcp_context(cmd)? } catch { CliError { message } => return report_error(message) }
+    if cmd.opt.single_thread {
+        let state = CodexMcpState {}
+        return provide { std.tasks.Tasks.Deterministic } {
+            codex_mcp_loop { id => codex_mcp_refresh(ctx, id, mut state) }
+        }
+    }
+    let requests = std.sync.Channel.new<str>(CODEX_MCP_LIMIT)
+    let results = std.sync.Channel.new<CodexMcpOutput>(CODEX_MCP_LIMIT)
+    let replies = CodexMcpReplies {}
+    let status = scope {
+        let worker = fork { codex_mcp_worker(ctx, requests, results) }
+        let code = codex_mcp_loop { id => replies.request_line(id, requests, results) }
+        requests.close()
+        results.close()
+        std.tasks.Task.join_ok(move worker)
+        code
+    }
+    std.sync.Channel.release<str>(move requests)
+    std.sync.Channel.release<CodexMcpOutput>(move results)
+    status
+}

@@ -1,6 +1,7 @@
 """End-to-end Codex statusline MCP tests ported from codex_statusline_mcp.rs."""
 
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -303,6 +304,8 @@ class McpProcess:
                 raise AssertionError(
                     f"expected a statusline string, got {compact_json(value)}"
                 )
+            if value == LOADING_TEXT:
+                raise AssertionError("A ready thread returned to the loading state")
             if value == expected:
                 return value
             if time.monotonic() - started >= 5:
@@ -583,6 +586,66 @@ class CodexStatuslineMcpTests(unittest.TestCase):
                 self.assertEqual(
                     process.read_resource_value(read_resource(3, None)),
                     None,
+                )
+                process.finish()
+            finally:
+                process.close()
+
+    def test_native_resource_keeps_last_usage_through_append_and_delete(self):
+        stamp = "2000-01-01T12:00:00Z"
+        first = "Codex | Session: 150 tokens | Today: 0 tokens"
+        appended = "Codex | Session: 450 tokens | Today: 0 tokens"
+        empty = "Codex | Session: 0 tokens | Today: 0 tokens"
+        with Fixture() as fixture:
+            path = fixture.write_file(
+                f"codex/sessions/rollout-2000-01-01T12-00-00-{THREAD_UUID}.jsonl",
+                rollout(THREAD_UUID, stamp, [usage(stamp, 100, 50)]),
+            )
+            process = McpProcess(fixture, ["--no-cost"])
+            try:
+                def assert_ready(start, expected):
+                    for index in range(start, start + 25):
+                        request = read_resource(index, THREAD_UUID)
+                        self.assertEqual(process.read_resource_value(request), expected)
+
+                self.assertEqual(
+                    process.read_resource_value(read_resource(1, THREAD_UUID)), LOADING_TEXT
+                )
+                self.assertEqual(process.read_resource_line(2, THREAD_UUID), first)
+                assert_ready(3, first)
+                with path.open("a", encoding="utf-8") as handle:
+                    handle.write("\n" + usage("2000-01-01T13:00:00Z", 200, 100) + "\n")
+                process.read_resource_line_until(30, THREAD_UUID, appended)
+                assert_ready(31, appended)
+                path.unlink()
+                process.read_resource_line_until(60, THREAD_UUID, empty)
+                assert_ready(61, empty)
+                process.finish()
+            finally:
+                process.close()
+
+    def test_today_filters_stale_files_without_filtering_the_requested_session(self):
+        with Fixture() as fixture:
+            stamp = "2026-11-19T12:00:00Z"
+            for name, thread_id, tokens, fresh in [
+                ("2000/01/01", THREAD_UUID, 110, False),
+                ("undated", OTHER_THREAD_UUID, 220, False),
+                ("archive", OTHER_THREAD_UUID, 330, True),
+                ("2026/11/19", OTHER_THREAD_UUID, 440, False),
+                ("2100/01/01", OTHER_THREAD_UUID, 550, True),
+            ]:
+                path = fixture.write_file(
+                    f"codex/sessions/{name}/rollout-2026-11-19T12-00-00-{thread_id}.jsonl",
+                    rollout(thread_id, stamp, [usage(stamp, tokens, 0)]),
+                )
+                modified = parse_utc_millis(stamp if fresh else "2000-01-01T00:00:00Z") // 1000
+                os.utime(path, (modified, modified))
+
+            process = McpProcess(fixture, ["--no-cost"])
+            try:
+                self.assertEqual(
+                    process.read_resource_line(1, THREAD_UUID),
+                    "Codex | Session: 110 tokens | Today: 770 tokens",
                 )
                 process.finish()
             finally:
