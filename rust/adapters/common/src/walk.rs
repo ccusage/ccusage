@@ -77,6 +77,7 @@ pub fn visit_files_matching(
         &[dir],
         &|_, path| matches(path),
         &mut |_, path| visit(path),
+        CANONICAL,
         None,
         diagnostics,
     )
@@ -101,16 +102,21 @@ fn collect_groups(
             groups[index].push(path);
             ControlFlow::Continue(())
         },
+        CANONICAL,
         links,
         diagnostics,
     );
     groups
 }
 
+type DirectoryView<'a> = dyn Fn(usize, &Path, &Path) -> Option<(usize, PathBuf)> + 'a;
+const CANONICAL: &DirectoryView<'_> = &|_, _, identity| Some((0, identity.to_path_buf()));
+
 fn visit_roots(
     dirs: &[impl AsRef<Path>],
     matches: &dyn Fn(usize, &Path) -> bool,
     visit: &mut dyn FnMut(usize, PathBuf) -> ControlFlow<()>,
+    view: &DirectoryView<'_>,
     links: Option<LinkPolicy<'_>>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
@@ -126,6 +132,7 @@ fn visit_roots(
             }
             ControlFlow::Continue(())
         },
+        view,
         links,
         diagnostics,
     )
@@ -135,11 +142,13 @@ fn walk_candidates(
     dirs: &[impl AsRef<Path>],
     matches: &dyn Fn(usize, &Path) -> bool,
     visit: &mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
+    view: &DirectoryView<'_>,
     links: Option<LinkPolicy<'_>>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
     let mut walk = FileWalk {
         matches,
+        view,
         visit,
         diagnostics,
         directories: FxHashSet::default(),
@@ -175,7 +184,8 @@ struct FileWalk<'a, 'p> {
     matches: &'a dyn Fn(usize, &Path) -> bool,
     visit: &'a mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
     diagnostics: &'a Diagnostics,
-    directories: FxHashSet<(usize, PathBuf)>,
+    view: &'a DirectoryView<'a>,
+    directories: FxHashSet<(usize, usize, PathBuf)>,
     policy: Option<LinkPolicy<'p>>,
     links: VecDeque<(usize, PathBuf)>,
     excluded_links: Vec<(usize, PathBuf)>,
@@ -198,7 +208,10 @@ impl FileWalk<'_, '_> {
 
     fn visit_directory(&mut self, index: usize, dir: &Path, identity: PathBuf) -> ControlFlow<()> {
         // NOTE(2026-12-24, #2786): A nested directory can match a different root-relative layout. Break cycles per root and deduplicate accepted files across all roots.
-        if !self.directories.insert((index, identity.clone())) {
+        let Some((level, key)) = (self.view)(index, dir, &identity) else {
+            return ControlFlow::Continue(());
+        };
+        if !self.directories.insert((index, level, key)) {
             return ControlFlow::Continue(());
         }
         for (path, file_type) in dir_entries(dir, self.diagnostics) {
