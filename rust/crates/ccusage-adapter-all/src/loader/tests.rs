@@ -1205,67 +1205,71 @@ fn load_rows_rejects_named_pi_store_nested_inside_default_pi_path() {
     })
 }
 
-#[cfg(unix)]
 #[test]
 fn linked_pi_transcripts_cannot_belong_to_two_stores() {
-    use std::os::unix::fs::symlink;
-
-    enum Alias {
-        Directory,
-        File,
-        HardLink,
-    }
-
-    for alias in [Alias::Directory, Alias::File, Alias::HardLink] {
-        for default_owner in [false, true] {
-            let fixture = fs_fixture!({
-                "one/project/source.jsonl": "{}",
-            });
-            let owner = fixture.path("one");
-            let second = fixture.create_dir_all("two");
-            let source = owner.join("project/source.jsonl");
-            let link = second.join("other.jsonl");
-            match alias {
-                Alias::Directory => symlink(owner.join("project"), second.join("other")),
-                Alias::File => symlink(source, link),
-                Alias::HardLink => std::fs::hard_link(source, link),
-            }
+    check_shared_transcript(|owner, second| {
+        std::fs::hard_link(
+            owner.join("project/source.jsonl"),
+            second.join("other.jsonl"),
+        )
+        .unwrap();
+    });
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        check_shared_transcript(|owner, second| {
+            symlink(
+                owner.join("project/source.jsonl"),
+                second.join("other.jsonl"),
+            )
             .unwrap();
+        });
+        check_shared_transcript(|owner, second| {
+            symlink(owner.join("project"), second.join("other")).unwrap();
+        });
+    }
+}
 
-            let pi_dir = if default_owner { "one" } else { "default" };
-            isolated_source_environment_with_pi_agent_dir(&fixture, pi_dir).run(|| {
-                let mut stores = Vec::new();
-                if !default_owner {
-                    stores.push(NamedPiStore {
-                        name: "first".into(),
-                        path: owner.to_string_lossy().into_owned(),
-                    });
-                }
+fn check_shared_transcript(link: impl Fn(&std::path::Path, &std::path::Path)) {
+    for default_owner in [false, true] {
+        let fixture = fs_fixture!({
+            "one/project/source.jsonl": "{}",
+        });
+        let owner = fixture.path("one");
+        let second = fixture.create_dir_all("two");
+        link(&owner, &second);
+
+        let pi_dir = if default_owner { "one" } else { "default" };
+        isolated_source_environment_with_pi_agent_dir(&fixture, pi_dir).run(|| {
+            let mut stores = Vec::new();
+            if !default_owner {
                 stores.push(NamedPiStore {
-                    name: "second".into(),
-                    path: second.to_string_lossy().into_owned(),
+                    name: "first".into(),
+                    path: owner.to_string_lossy().into_owned(),
                 });
-                let shared = SharedArgs {
-                    pi_stores: stores,
-                    offline: true,
-                    ..SharedArgs::default()
-                };
-                let Err(error) = run_sources(&shared, &NO_SOURCES) else {
-                    panic!("accepted a transcript shared across stores");
-                };
-                let expected = if default_owner {
-                    "default pi store"
-                } else {
-                    "pi.stores name 'first'"
-                };
-                assert_eq!(
-                    error.to_string(),
-                    format!(
-                        "Invalid ccusage config: pi.stores name 'second' paths overlap {expected}"
-                    )
-                );
+            }
+            stores.push(NamedPiStore {
+                name: "second".into(),
+                path: second.to_string_lossy().into_owned(),
             });
-        }
+            let shared = SharedArgs {
+                pi_stores: stores,
+                offline: true,
+                ..SharedArgs::default()
+            };
+            let Err(error) = run_sources(&shared, &NO_SOURCES) else {
+                panic!("accepted a transcript shared across stores");
+            };
+            let expected = if default_owner {
+                "default pi store"
+            } else {
+                "pi.stores name 'first'"
+            };
+            assert_eq!(
+                error.to_string(),
+                format!("Invalid ccusage config: pi.stores name 'second' paths overlap {expected}")
+            );
+        });
     }
 }
 

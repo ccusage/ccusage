@@ -11,7 +11,7 @@ use crate::{Result, adapter::pi, cli::NamedPiStore};
 
 #[derive(Eq, Hash, PartialEq)]
 enum Transcript {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     File(u64, u64),
     Path(PathBuf),
 }
@@ -25,6 +25,12 @@ fn transcript(file: &Path) -> Transcript {
         {
             return Transcript::File(stat.dev(), stat.ino());
         }
+    }
+    #[cfg(windows)]
+    if let Ok(stat) = std::fs::File::open(file).and_then(winapi_util::file::information)
+        && stat.file_index() != 0
+    {
+        return Transcript::File(stat.volume_serial_number(), stat.file_index());
     }
     Transcript::Path(path_identity(file))
 }

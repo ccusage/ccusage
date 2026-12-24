@@ -1571,6 +1571,25 @@ fn skips_subagent_artifact_transcripts_but_keeps_fresh_context_child_sessions() 
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_outside_the_artifacts_directory_cannot_reintroduce_debug_usage() {
+    let fixture = Fixture::new();
+    let debug = "sessions/project/subagent-artifacts/debug.jsonl";
+    fixture.write_file(
+        debug,
+        usage_line("2026-01-02T10:00:00.000Z", 100, 10, 20, 3),
+    );
+    std::os::unix::fs::symlink(
+        fixture.path(debug),
+        fixture.path("sessions/project/alias.jsonl"),
+    )
+    .unwrap();
+    let shared = SharedArgs::default();
+    assert!(load_default(&shared, fixture.path("sessions"), None).is_empty());
+    assert!(load_store(&shared, vec![fixture.path("sessions")]).is_empty());
+}
+
 #[test]
 fn skips_subagent_artifact_transcripts_for_named_stores() {
     let fixture = Fixture::new();

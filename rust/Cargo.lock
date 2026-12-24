@@ -170,6 +170,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlite",
+ "winapi-util",
 ]
 
 [[package]]

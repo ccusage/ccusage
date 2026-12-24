@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    ops::Range,
+    ops::{ControlFlow, Range},
     path::{Component, Path, PathBuf},
 };
 
@@ -31,13 +31,15 @@ impl StoreFiles {
         for path in roots {
             let start = files.len();
             // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
-            ccusage_adapter_common::collect_files_matching(
+            let _ = ccusage_adapter_common::visit_files_matching(
                 &path,
-                &|file| {
-                    file.extension().is_some_and(|ext| ext == "jsonl")
-                        && !is_subagent_artifact_transcript(file)
+                &|file| file.extension().is_some_and(|ext| ext == "jsonl"),
+                &mut |file| {
+                    if !is_subagent_artifact_transcript(&file) {
+                        files.push(file);
+                    }
+                    ControlFlow::Continue(())
                 },
-                &mut files,
                 diagnostics,
             );
             ranges.push((path, start..files.len()));
