@@ -220,6 +220,24 @@ class PiStoreLinkContracts(PiContractTestCase):
                     self.assertEqual(report["totals"]["inputTokens"], 100)
                     self.assert_money(report["totals"]["totalCost"], 1.0)
 
+    def test_linked_session_directory_takes_precedence_over_debug_aliases(self):
+        for kind in ("file", "directory"):
+            for name in ("run-abc", "z-run"):
+                with self.subTest(kind=kind, name=name), Fixture() as fixture:
+                    root = "pi/sessions/project-a"
+                    primary = "outside/primary/session.jsonl"
+                    self.write_session(fixture, primary, session_id="primary")
+                    self.link_transcript(fixture, "directory", primary, f"{root}/{name}")
+                    ignored = f"{root}/subagent-artifacts"
+                    alias = ignored if kind == "directory" else f"{ignored}/copy.jsonl"
+                    self.link_transcript(fixture, kind, primary, alias)
+                    for args in (DAILY_ARGS, SESSION_ARGS):
+                        with self.subTest(report=args[0]):
+                            report, stderr = run_json(fixture, args, env=self.pi_env(fixture))
+                            self.assertEqual(stderr, "")
+                            self.assertEqual(report["totals"]["inputTokens"], 100)
+                            self.assert_money(report["totals"]["totalCost"], 1.0)
+
     def test_debug_aliases_are_excluded_in_both_orders_without_hiding_primary_sessions(self):
         for kind in ("file", "directory"):
             for alias in ("alias", "zz"):

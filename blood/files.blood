@@ -189,14 +189,16 @@ priv fn FileWalk.follow_links(mut walk: FileWalk, accept: |u64, str, str, str| -
     needs { std.sys.Fs, Diagnostics } {
     let agent = walk.agent
     let i: u64 = 0
-    // NOTE(2026-12-24, #2800): Primary sessions take precedence. Reserve Pi debug targets before other links can reintroduce them.
-    while i < walk.links.len() {
-        let (link, excluded) = if (try walk.artifacts.pop()) is .Ok(path) {
-            (path, true)
-        } else {
+    let aliases: Vec<(str, str)> = []
+    // NOTE(2026-12-24, #2800): Pi sessions found through directories outrank debug copies, which can still exclude loose file aliases.
+    while i < walk.links.len() || (!aliases.is_empty() && !walk.artifacts.is_empty()) {
+        let (link, excluded) = if i < walk.links.len() {
             let path = walk.links[i].clone()
             i += 1
             (path, false)
+        } else {
+            let .Ok(path) = try walk.artifacts.pop() else { break }
+            (path, true)
         }
         let .Ok(stat) = try stat_follow(link) else {
             if excluded { continue }
@@ -211,8 +213,15 @@ priv fn FileWalk.follow_links(mut walk: FileWalk, accept: |u64, str, str, str| -
         if agent == .Pi && !excluded {
             let separator = if std.os.target() is .Windows { "\\" } else { "/" }
             if target.split(separator).contains("subagent-artifacts") { continue }
+            if stat.kind == .File {
+                aliases.push((link, target))
+                continue
+            }
         }
         walk.visit(link, target, stat.kind, excluded, accept)
+    }
+    for (link, target) in move aliases {
+        walk.visit(link, target, .File, false, accept)
     }
 }
 
@@ -314,6 +323,32 @@ test "file discovery prefers ordinary entries across roots in either order" {
         let linked = discover_matching([main.clone(), other.clone()], .Gemini) { path => path == "alias.jsonl" }
         assert linked.len() == 1
         assert linked[0].relative == "alias.jsonl"
+    }
+}
+
+test "linked Pi directories keep primary sessions and exclude loose debug aliases" {
+    provide { std.sys.Host, Diagnostics.Collect } {
+        let temp = std.r#test.TempDir.with_prefix("ccusage-pi-links")?
+        defer temp.close_quiet()
+        let store = local_join(temp.path(), "sessions")
+        let debug = local_join(store, "subagent-artifacts")
+        let primary = local_join(temp.path(), "primary")
+        let project = local_join(temp.path(), "project")
+        std.sys.Fs.make_dir_all(debug)?
+        std.sys.Fs.make_dir_all(primary)?
+        std.sys.Fs.make_dir_all(project)?
+        let session = local_join(primary, "session.jsonl")
+        let copy = local_join(temp.path(), "copy.jsonl")
+        std.sys.write_text(session, "{}")?
+        std.sys.write_text(copy, "{}")?
+        std.sys.Fs.symlink(project, local_join(store, "z-project"))?
+        std.sys.Fs.symlink(primary, local_join(project, "run-abc"))?
+        std.sys.Fs.symlink(session, local_join(debug, "session.jsonl"))?
+        std.sys.Fs.symlink(copy, local_join(debug, "copy.jsonl"))?
+        std.sys.Fs.symlink(copy, local_join(store, "alias.jsonl"))?
+        let files = discover(store, .Pi)
+        assert files.len() == 1
+        assert files[0].relative == "z-project/run-abc/session.jsonl"
     }
 }
 
