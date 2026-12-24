@@ -214,7 +214,11 @@ impl SimpleTable {
                 }
                 let label = color(self.style, label, Color::Blue);
                 let available = if on_own_line { width } else { value_width };
-                let values = crate::width::wrap_unbroken(cell, available);
+                let values = if keep_together {
+                    crate::width::wrap_unbroken(cell, available)
+                } else {
+                    crate::width::wrap_word_lines(cell, available)
+                };
                 for (line, value) in values.into_iter().enumerate() {
                     let prefix = if on_own_line {
                         String::new()

@@ -1,4 +1,4 @@
-use crate::width::{ansi_continuation, truncate_to_width, visible_width};
+use crate::width::{ansi_continuation, cell_words, truncate_to_width, visible_width};
 
 pub(super) fn expand_multiline_row(
     row: &[String],
@@ -30,32 +30,7 @@ pub(super) fn expand_multiline_row(
 }
 
 pub(super) fn wrap_label_lines(text: &str, width: usize) -> Vec<String> {
-    if width == 0 {
-        return vec![String::new()];
-    }
-    let mut lines = Vec::new();
-    for paragraph in text.lines() {
-        let mut line = String::new();
-        for word in paragraph.split_whitespace() {
-            if !line.is_empty() && visible_width(&line) + 1 + visible_width(word) > width {
-                lines.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            if visible_width(word) > width {
-                let mut parts = crate::width::wrap_unbroken(word, width);
-                line = parts.pop().unwrap_or_default();
-                lines.extend(parts);
-            } else {
-                line.push_str(word);
-            }
-        }
-        if !line.is_empty() {
-            lines.push(line);
-        }
-    }
-    lines
+    crate::width::wrap_word_lines(text, width)
 }
 
 fn wrap_cell_lines(cell: &str, width: usize) -> Vec<String> {
@@ -74,19 +49,7 @@ fn wrap_cell_lines(cell: &str, width: usize) -> Vec<String> {
 }
 
 fn wrap_cell_line(line: &str, width: usize) -> Vec<String> {
-    let mut remaining = line.split_whitespace();
-    let mut words = Vec::new();
-    while let Some(word) = remaining.next() {
-        if is_list_marker(word) {
-            words.push(
-                remaining
-                    .next()
-                    .map_or_else(|| word.to_string(), |next| format!("{word} {next}")),
-            );
-        } else {
-            words.push(word.to_string());
-        }
-    }
+    let words = cell_words(line);
     if words.len() <= 1 {
         return vec![truncate_to_width(line, width)];
     }
@@ -136,10 +99,6 @@ fn wrap_cell_line(line: &str, width: usize) -> Vec<String> {
             line
         })
         .collect()
-}
-
-fn is_list_marker(word: &str) -> bool {
-    visible_width(word) == 1 && word.contains('-')
 }
 
 pub(super) fn compact_first_cell(cells: &mut [String]) {

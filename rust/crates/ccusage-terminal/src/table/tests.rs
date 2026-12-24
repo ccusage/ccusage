@@ -209,6 +209,94 @@ fn stacked_text_keeps_long_words_and_explicitly_aligned_limits() {
     }
 }
 
+fn stacked_note(note: &str) -> Vec<String> {
+    let mut table = SimpleTable::new(
+        vec!["Note", "Input"],
+        vec![ColumnKind::Primary, ColumnKind::Numeric],
+        TerminalStyle {
+            no_color: true,
+            ..TerminalStyle::default()
+        },
+    )
+    .with_terminal_width(20);
+    table.push(vec![note.into(), "5".into()]);
+    table.render_lines()
+}
+
+#[test]
+fn stacked_text_wraps_multiword_values_at_word_boundaries() {
+    assert_eq!(
+        stacked_note("alpha beta gamma"),
+        ["Note   alpha beta", "       gamma", "Input              5"]
+    );
+}
+
+#[test]
+fn stacked_text_wraps_overlong_words_without_dropping_characters() {
+    assert_eq!(
+        stacked_note("short project-abcdefghijklmnop end"),
+        [
+            "Note   short",
+            "       project-abcde",
+            "       fghijklmnop",
+            "       end",
+            "Input              5",
+        ]
+    );
+}
+
+#[test]
+fn stacked_text_keeps_the_bullet_with_its_model() {
+    assert_eq!(
+        stacked_note("- model-with-a-long-name"),
+        [
+            "Note   - model-with-",
+            "       a-long-name",
+            "Input              5"
+        ]
+    );
+}
+
+#[test]
+fn stacked_text_preserves_ansi_when_wrapping_words() {
+    assert_eq!(
+        stacked_note("\x1b[32malpha beta gamma\x1b[0m"),
+        [
+            "Note   \x1b[32malpha beta\x1b[0m",
+            "       \x1b[32mgamma\x1b[0m",
+            "Input              5",
+        ]
+    );
+}
+
+#[test]
+fn stacked_text_preserves_fitting_spacing_and_explicit_newlines() {
+    assert_eq!(
+        stacked_note("two  spaces\nsecond line"),
+        [
+            "Note   two  spaces",
+            "       second line",
+            "Input              5"
+        ]
+    );
+}
+
+#[test]
+fn stacked_text_replaces_impossible_glyphs_with_ellipsis() {
+    let mut table = SimpleTable::new(
+        vec!["Note"],
+        vec![ColumnKind::Text],
+        TerminalStyle {
+            no_color: true,
+            ..TerminalStyle::default()
+        },
+    )
+    .with_terminal_width(1);
+    table.push(vec!["表a表".into()]);
+
+    assert_eq!(table.render_lines(), ["N", "o", "t", "e", "…", "a", "…"]);
+}
+
 #[test]
 fn stacked_totals_keep_the_first_column_alignment() {
     let mut table = SimpleTable::new(
