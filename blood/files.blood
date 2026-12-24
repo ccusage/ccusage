@@ -190,7 +190,7 @@ priv fn FileWalk.follow_links(mut walk: FileWalk, accept: |u64, str, str, str| -
     let agent = walk.agent
     let i: u64 = 0
     let aliases: Vec<(str, str)> = []
-    // NOTE(2026-12-24, #2800): Pi sessions found through directories outrank debug copies, which can still exclude loose file aliases.
+    // NOTE(2026-12-24, #2800): A Pi debug link can point back to a primary session. Reserve its target after scanning directories and before accepting file aliases.
     while i < walk.links.len() || (!aliases.is_empty() && !walk.artifacts.is_empty()) {
         let (link, excluded) = if i < walk.links.len() {
             let path = walk.links[i].clone()
