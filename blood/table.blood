@@ -541,26 +541,8 @@ priv fn wrap_cell_lines(cell: str, width: u64) -> Vec<str> {
     lines
 }
 
-priv fn is_list_marker(word: str) -> bool {
-    visible_width(word) == 1 && word.contains("-")
-}
-
 priv fn wrap_cell_line(line: str, width: u64) -> Vec<str> {
-    let raw = std.text.split_whitespace(line)
-    let words: Vec<str> = []
-    let at: u64 = 0
-    while at < raw.len() {
-        let word = raw[at]
-        at += 1
-        if is_list_marker(word) && at < raw.len() {
-            let next = raw[at]
-            at += 1
-            let pair = word.clone()
-            pair.push(" ")
-            pair.push(next)
-            words.push(pair)
-        } else { words.push(word.clone()) }
-    }
+    let words = cell_words(line)
     let result: Vec<str> = []
     if words.len() <= 1 {
         result.push(truncate_to_width(line, width))
@@ -624,27 +606,7 @@ priv fn SimpleTable.compact_date_row(t: SimpleTable, row: [str], widths: [u64]) 
 }
 
 priv fn wrap_label_lines(text: str, width: u64) -> Vec<str> {
-    if width == 0 { return [""] }
-    let lines: Vec<str> = []
-    for paragraph in std.text.lines(text) {
-        let line = ""
-        for word in std.text.split_whitespace(paragraph) {
-            let size = visible_width(word)
-            if !line.is_empty() && visible_width(line) + 1 + size > width {
-                lines.push(std.mem.take(mut line))
-            }
-            if !line.is_empty() { line.push(" ") }
-            if size > width {
-                let parts = wrap_unbroken(word, width)
-                for i in 0..parts.len() {
-                    if i + 1 == parts.len() { line = parts[i].clone() }
-                    else { lines.push(parts[i].clone()) }
-                }
-            } else { line.push(word) }
-        }
-        if !line.is_empty() { lines.push(line) }
-    }
-    lines
+    wrap_stacked(text, width, true)
 }
 
 priv fn compact_hint(columns: u64) -> str {
@@ -682,7 +644,7 @@ priv fn SimpleTable.render_stacked(t: SimpleTable) -> Vec<str> {
                 for line in wrap_label_lines(labels[i], columns) { lines.push(terminal_colour(t.colour, line, .Blue)) }
             }
             let available = if stacked { columns } else { value_width }
-            let values = wrap_unbroken(cell, available)
+            let values = wrap_stacked(cell, available, !keep_together)
             for j in 0..values.len() {
                 let line = ""
                 if !stacked {
@@ -858,6 +820,19 @@ test "narrow reports keep dates and left aligned digits within the terminal" {
         } else { assert std.text.join(lines, "") == "Date202605-18" }
         for line in lines { assert visible_width(line) <= width }
     }
+}
+
+test "stacked text preserves word boundaries, spacing and colour" {
+    let notes = table_new(["Note", "Input"], [.Primary, .Numeric], false)
+    notes.set_table_width(20)
+    notes.push(["alpha beta gamma", "5"])
+    let lines = notes.render_lines()
+    assert lines[0] == "Note   alpha beta"
+    assert lines[1] == "       gamma"
+    assert wrap_label_lines("short project-abcdefghijklmnop end", 13) == ["short", "project-abcde", "fghijklmnop", "end"]
+    assert wrap_label_lines("- model-with-a-long-name", 13) == ["- model-with-", "a-long-name"]
+    assert wrap_label_lines("two  spaces\nsecond line", 13) == ["two  spaces", "second line"]
+    assert wrap_label_lines("\x1b[32malpha beta gamma\x1b[0m", 13) == ["\x1b[32malpha beta\x1b[0m", "\x1b[32mgamma\x1b[0m"]
 }
 
 test "stacked text retains long words and dates follow the explicit threshold" {

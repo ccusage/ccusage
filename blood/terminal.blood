@@ -77,31 +77,67 @@ priv fn ensure_ansi_reset(value: str) -> str {
     "${value}\x1b[0m"
 }
 
-priv fn wrap_unbroken(value: str, width: u64) -> Vec<str> {
+priv fn cell_words(line: str) -> Vec<str> {
+    let raw = std.text.split_whitespace(line)
+    let words: Vec<str> = []
+    let at: u64 = 0
+    while at < raw.len() {
+        let word = raw[at]
+        at += 1
+        if visible_width(word) == 1 && word.contains("-") && at < raw.len() {
+            let next = raw[at]
+            at += 1
+            let pair = word.clone()
+            pair.push(" ")
+            pair.push(next)
+            words.push(pair)
+        } else { words.push(word.clone()) }
+    }
+    words
+}
+
+priv fn wrap_stacked(value: str, width: u64, prefer_words: bool) -> Vec<str> {
     if width == 0 { return [""] }
     let lines: Vec<str> = []
-    for number in std.text.lines(value) {
+    for paragraph in std.text.lines(value) {
+        let words: Vec<str> = if prefer_words && visible_width(paragraph) > width {
+            cell_words(paragraph)
+        } else { [paragraph.clone()] }
+        if words.len() == 0 { words.push(paragraph.clone()) }
         let line = ""
         let used: u64 = 0
-        let i: u64 = 0
-        while i < number.len() {
-            if number.byte(i) == ANSI_ESCAPE {
-                let end = skip_ansi_escape(number, i)
-                line.push(number[i..end].clone())
-                i = end
-                continue
+        for index in 0..words.len() {
+            let word = words[index]
+            if index > 0 {
+                if used + 1 + visible_width(word) > width {
+                    lines.push(ensure_ansi_reset(line))
+                    line = ansi_continuation(line)
+                    used = 0
+                } else {
+                    line.push(" ")
+                    used += 1
+                }
             }
-            let decoded = std.text.decode_char(number, i)
-            let glyph_width = std.text.char_width(decoded.c)
-            let columns = if glyph_width > width { 1u64 } else { glyph_width }
-            if used + columns > width {
-                lines.push(ensure_ansi_reset(line))
-                line = ansi_continuation(line)
-                used = 0
+            let i: u64 = 0
+            while i < word.len() {
+                if word.byte(i) == ANSI_ESCAPE {
+                    let end = skip_ansi_escape(word, i)
+                    line.push(word[i..end].clone())
+                    i = end
+                    continue
+                }
+                let decoded = std.text.decode_char(word, i)
+                let glyph_width = std.text.char_width(decoded.c)
+                let columns = if glyph_width > width { 1u64 } else { glyph_width }
+                if used + columns > width {
+                    lines.push(ensure_ansi_reset(line))
+                    line = ansi_continuation(line)
+                    used = 0
+                }
+                if glyph_width > width { line.push("…") } else { line.push_scalar(decoded.c) }
+                used += columns
+                i += decoded.len
             }
-            if glyph_width > width { line.push("…") } else { line.push_scalar(decoded.c) }
-            used += columns
-            i += decoded.len
         }
         lines.push(ensure_ansi_reset(line))
     }
