@@ -242,6 +242,15 @@ impl SimpleTable {
             .columns
             .iter()
             .position(|role| *role == ColumnKind::Models);
+        let heading_width = |index: usize| {
+            self.headers
+                .get(index)
+                .into_iter()
+                .flat_map(|label| label.split_whitespace())
+                .map(visible_width)
+                .max()
+                .unwrap_or_default()
+        };
         let numeric_content_widths = self
             .columns
             .iter()
@@ -250,14 +259,6 @@ impl SimpleTable {
                 if *role != ColumnKind::Numeric {
                     return 0;
                 }
-                let label = self
-                    .headers
-                    .get(index)
-                    .into_iter()
-                    .flat_map(|s| s.split_whitespace())
-                    .map(visible_width)
-                    .max()
-                    .unwrap_or_default();
                 self.rows
                     .iter()
                     .flatten()
@@ -265,7 +266,7 @@ impl SimpleTable {
                     .map(|cell| visible_width_max_line(cell))
                     .max()
                     .unwrap_or_default()
-                    .max(label)
+                    .max(heading_width(index))
             })
             .collect::<Vec<_>>();
         let text_content_widths = self
@@ -291,15 +292,7 @@ impl SimpleTable {
                     .max()
                     .unwrap_or_default();
                 if *role == ColumnKind::Primary {
-                    let heading = self
-                        .headers
-                        .get(index)
-                        .into_iter()
-                        .flat_map(|s| s.split_whitespace())
-                        .map(visible_width)
-                        .max()
-                        .unwrap_or_default();
-                    minimum.max(heading)
+                    minimum.max(heading_width(index))
                 } else {
                     minimum
                 }
@@ -352,9 +345,8 @@ impl SimpleTable {
                 }
             })
             .collect::<Vec<_>>();
-        let total_required = cli_table_required_width(&widths);
-        let first_column_min = if self.compact_dates && total_required <= self.terminal_width {
-            12
+        let first_column_min = if self.columns.first() == Some(&ColumnKind::Primary) {
+            heading_width(0).saturating_add(2).max(10)
         } else {
             10
         };

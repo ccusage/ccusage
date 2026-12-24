@@ -270,6 +270,31 @@ fn stacked_text_preserves_ansi_when_wrapping_words() {
 }
 
 #[test]
+fn preserves_primary_header_words_when_the_grid_needs_to_shrink() {
+    for width in 22..=39 {
+        let mut table = SimpleTable::new(
+            vec!["ProjectnameExtended", "Input"],
+            vec![ColumnKind::Primary, ColumnKind::Numeric],
+            TerminalStyle {
+                no_color: true,
+                ..TerminalStyle::default()
+            },
+        )
+        .with_terminal_width(width);
+        table.push(vec!["a".into(), "5".into()]);
+        let lines = table.render_lines();
+        assert!(lines.iter().all(|line| visible_width(line) <= width));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("ProjectnameExtended")),
+            "width={width}: {lines:?}"
+        );
+        assert_eq!(lines[0].starts_with('┌'), width >= 32);
+    }
+}
+
+#[test]
 fn stacked_text_preserves_fitting_spacing_and_explicit_newlines() {
     assert_eq!(
         stacked_note("two  spaces\nsecond line"),
