@@ -184,8 +184,8 @@ catalogs:
       specifier: ^5.20261217.1
       version: 5.20261217.1
     '@hono/zod-validator':
-      specifier: ^0.9.1
-      version: 0.9.1
+      specifier: ^0.9.2
+      version: 0.9.2
     '@tanstack/charts':
       specifier: ^1.5.1
       version: 1.5.1
@@ -293,7 +293,7 @@ importers:
         version: 5.20261217.1
       '@hono/zod-validator':
         specifier: catalog:telemetry
-        version: 0.9.1(hono@4.13.27)(zod@4.6.7)
+        version: 0.9.2(hono@4.13.27)(zod@4.6.7)
       '@tanstack/charts':
         specifier: catalog:telemetry
         version: 1.5.1(svelte@5.63.0)(vue@3.5.46)
@@ -1041,8 +1041,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@hono/zod-validator@0.9.1':
-    resolution: {integrity: sha512-iiv6w0qrIc0arfvCtUqBWsvl4fXjzaTcQcCJTTtCnkawF9HHGE+KjEl0ox3gQJ6rKZEgE3mLExlQCF72M+mNuw==}
+  '@hono/zod-validator@0.9.2':
+    resolution: {integrity: sha512-ZQYspiuCcxcy3vPEIegrs+8NcSnDzdQYRzJmu/Y8rZJi0DFJX73IYCK8jXp+ulLRZ/R14LwElylyGURaQWGJaw==}
     peerDependencies:
       hono: '>=4.11.2'
       zod: ^3.25.0 || ^4.0.0
@@ -3722,7 +3722,7 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@hono/zod-validator@0.9.1(hono@4.13.27)(zod@4.6.7)':
+  '@hono/zod-validator@0.9.2(hono@4.13.27)(zod@4.6.7)':
     dependencies:
       hono: 4.13.27
       zod: 4.6.7
