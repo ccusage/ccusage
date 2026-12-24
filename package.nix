@@ -70,9 +70,9 @@ let
     };
     hash = "sha256-QDBC19CbhNbG+7TT1p3TbH/k5k7CjgNKKSq+I8uwIpc=";
   };
-  nativeSources = lib.fileset.fileFilter (
+  nativeSources = lib.fileset.difference (lib.fileset.fileFilter (
     f: (f.hasExt "blood" && f.name != "catalogue_data.blood") || f.name == "package.lock"
-  ) (root + /blood);
+  ) (root + /blood)) (lib.fileset.maybeMissing (root + /blood/.blood));
   source = lib.fileset.toSource {
     inherit root;
     fileset = lib.fileset.unions (
