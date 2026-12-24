@@ -14,7 +14,6 @@ use super::{
 use crate::{
     LoadedEntry,
     cli::{AgentReportKind, CostMode, SharedArgs},
-    collect_files_with_extension,
     parser::{MissingTimestamp, OpenCodeMessage, message_value_to_entry},
 };
 
@@ -29,7 +28,16 @@ pub(super) fn load_directories(
     let tz = context.window().timezone();
     let window = DateWindow::from_shared(shared, tz);
     let mut collector = EntryCollector::default();
-    for directory in directories {
+    let message_dirs = directories
+        .iter()
+        .map(|dir| dir.join("storage/message"))
+        .collect::<Vec<_>>();
+    let groups = ccusage_adapter_common::collect_files_by_root(
+        &message_dirs,
+        &|_, path| path.extension().is_some_and(|ext| ext == "json"),
+        diagnostics,
+    );
+    for (directory, mut files) in directories.iter().zip(groups) {
         if let Some(db_path) = db_path(directory, diagnostics) {
             load_entries_from_database(
                 &DatabaseLoadContext {
@@ -45,10 +53,6 @@ pub(super) fn load_directories(
                 &mut collector,
             );
         }
-
-        let messages_dir = directory.join("storage").join("message");
-        let mut files = Vec::new();
-        collect_files_with_extension(&messages_dir, "json", &mut files, diagnostics);
 
         // NOTE(2026-06-15, #1332): Legacy OpenCode stores messages as storage/message/<sessionID>/<messageID>.json. A claimed file stem lets the loader skip reading the duplicate.
         files.retain(|file| {

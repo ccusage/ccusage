@@ -73,18 +73,14 @@ pub(crate) fn visit_usage_files(
             visit(file);
         }
     };
-    for projects_dir in &roots {
-        if let Some(project_filter) =
-            project_filter.filter(|filter| is_project_path_segment(filter))
-        {
-            visit_usage_files_in(
-                &projects_dir.join(project_filter),
-                &mut filtered_visit,
-                diagnostics,
-            );
-        } else {
-            visit_usage_files_in(projects_dir, &mut filtered_visit, diagnostics);
-        }
+    if let Some(project) = project_filter.filter(|filter| is_project_path_segment(filter)) {
+        let selected = roots
+            .iter()
+            .map(|dir| dir.join(project))
+            .collect::<Vec<_>>();
+        visit_usage_files_in(&selected, &mut filtered_visit, diagnostics);
+    } else {
+        visit_usage_files_in(&roots, &mut filtered_visit, diagnostics);
     }
 }
 

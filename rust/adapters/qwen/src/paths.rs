@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
 use crate::Result;
-use ccusage_adapter_common::collect_files_with_extension;
+use ccusage_adapter_common::collect_files_in_roots;
 use ccusage_core::Diagnostics;
 
 const QWEN_DATA_DIR_ENV: &str = "QWEN_DATA_DIR";
@@ -18,17 +18,12 @@ fn paths() -> Result<Vec<PathBuf>> {
 }
 
 pub(super) fn discover_chat_files(diagnostics: &Diagnostics) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for root in paths()? {
-        let projects = root.join("projects");
-        if !projects.is_dir() {
-            continue;
-        }
-        let mut root_files = Vec::new();
-        collect_files_with_extension(&projects, "jsonl", &mut root_files, diagnostics);
-        root_files.retain(|file| is_chat_file(&projects, file));
-        files.extend(root_files);
-    }
+    let projects = paths()?
+        .into_iter()
+        .map(|root| root.join("projects"))
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    let mut files = collect_files_in_roots(&projects, &is_chat_file, diagnostics);
     files.sort();
     Ok(files)
 }
@@ -59,7 +54,9 @@ fn is_chat_file(projects: &Path, file: &Path) -> bool {
         }
         _ => return false,
     };
-    file.to_string_lossy().ends_with(".jsonl")
+    Path::new(file)
+        .extension()
+        .is_some_and(|ext| ext == "jsonl")
 }
 
 pub(super) fn project_from_file(file: &Path) -> Option<String> {
@@ -104,6 +101,7 @@ mod tests {
             "",
         );
         fixture.write_file("qwen/projects/project-a/chats/other/ignored.jsonl", "");
+        fixture.write_file("qwen/projects/project-a/chats/.jsonl", "");
         Environment::with_var("QWEN_DATA_DIR", fixture.path("qwen")).run(|| {
             assert_eq!(
                 discover_chat_files(&ccusage_core::Diagnostics::new("qwen")).unwrap(),

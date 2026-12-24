@@ -1,11 +1,12 @@
 use std::{
     collections::BTreeMap,
+    ops::ControlFlow,
     path::{Path, PathBuf},
 };
 
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
-use ccusage_adapter_common::collect_files_matching;
+use ccusage_adapter_common::{dedupe::dedupe_preferred, visit_file_candidates};
 
 use crate::{Diagnostics, Result};
 
@@ -25,31 +26,52 @@ fn roots() -> Vec<PathBuf> {
 
 // NOTE(2026-11-16, #2112): DeepSeek Harness retains older immutable log generations after migrating a session. Only the newest generation should contribute usage.
 pub(super) fn discover_session_files(diagnostics: &Diagnostics) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for root in roots() {
-        let mut newest_by_dir = BTreeMap::<PathBuf, (u32, PathBuf)>::new();
-        let mut candidates = Vec::new();
-        collect_files_matching(
-            &root.join(DSH_SESSIONS_DIR_NAME),
-            &|path| session_generation(path).is_some(),
-            &mut candidates,
-            diagnostics,
-        );
-        for file in candidates {
-            let (Some(generation), Some(dir)) = (session_generation(&file), file.parent()) else {
-                continue;
-            };
-            let dir = dir.to_path_buf();
-            match newest_by_dir.get(&dir) {
-                Some((newest, _)) if *newest >= generation => {}
-                _ => {
-                    newest_by_dir.insert(dir, (generation, file));
-                }
-            }
-        }
-        files.extend(newest_by_dir.into_values().map(|(_, file)| file));
+    struct Generation {
+        number: u32,
+        order: usize,
+        file: PathBuf,
+        identity: PathBuf,
     }
-    Ok(files)
+    let sessions = roots()
+        .into_iter()
+        .map(|dir| dir.join(DSH_SESSIONS_DIR_NAME))
+        .collect::<Vec<_>>();
+    let mut newest = BTreeMap::<(usize, PathBuf), Generation>::new();
+    let mut order = 0;
+    let _ = visit_file_candidates(
+        &sessions,
+        &|_, path| session_generation(path).is_some(),
+        &mut |index, file, identity| {
+            let (Some(number), Some(dir)) = (session_generation(&file), file.parent()) else {
+                return ControlFlow::Continue(());
+            };
+            order += 1;
+            let key = (index, dir.to_path_buf());
+            if newest
+                .get(&key)
+                .is_none_or(|previous| previous.number < number)
+            {
+                newest.insert(
+                    key,
+                    Generation {
+                        number,
+                        order,
+                        file,
+                        identity,
+                    },
+                );
+            }
+            ControlFlow::Continue(())
+        },
+        diagnostics,
+    );
+    // NOTE(2026-12-24, #2786): The newest generation can link to another root. Deduplicating before selection would revive the older file.
+    let files = dedupe_preferred(
+        newest.into_values(),
+        |log| log.identity.clone(),
+        |next, old| next.order < old.order,
+    );
+    Ok(files.into_iter().map(|log| log.file).collect())
 }
 
 fn session_generation(path: &Path) -> Option<u32> {
@@ -111,6 +133,32 @@ mod tests {
                 ]
             );
         })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_newest_generation_does_not_revive_older_history() {
+        let fixture = fs_fixture!({
+            "first/sessions/p/a/session.v4.jsonl": "",
+            "second/sessions/p/b/session.v3.jsonl": "",
+        });
+        let target = fixture.path("first/sessions/p/a/session.v4.jsonl");
+        std::os::unix::fs::symlink(
+            &target,
+            fixture.path("second/sessions/p/b/session.v4.jsonl"),
+        )
+        .unwrap();
+        for (a, b) in [("first", "second"), ("second", "first")] {
+            let roots = format!(
+                "{},{}",
+                fixture.path(a).display(),
+                fixture.path(b).display()
+            );
+            Environment::with_var(DSH_HOME_ENV, &roots).run(|| {
+                let files = discover_session_files(&Diagnostics::new("dsh")).unwrap();
+                assert_eq!(files.as_slice(), std::slice::from_ref(&target));
+            });
+        }
     }
 
     #[test]

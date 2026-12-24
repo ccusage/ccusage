@@ -91,7 +91,7 @@ fn discovery_reads_multiple_links_to_the_same_target_once() {
     let diagnostics = ccusage_core::Diagnostics::new("test");
     let reads = crate::read_discovered_paths(
         true,
-        |visit| super::visit_usage_files(&root, visit, &diagnostics),
+        |visit| super::visit_usage_files(std::slice::from_ref(&root), visit, &diagnostics),
         |path| std::fs::read_to_string(path).unwrap(),
     );
 
@@ -114,6 +114,54 @@ fn discovery_prefers_the_original_path_over_its_aliases() {
     super::collect_files_with_extension(&root, "jsonl", &mut files, &diagnostics);
 
     assert_eq!(files, [target, linked]);
+}
+
+#[cfg(unix)]
+#[test]
+fn ordinary_files_win_across_roots_without_collapsing_separate_copies() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let first = fixture.create_dir_all("first");
+    let second = fixture.create_dir_all("second");
+    let target = fixture.write_file("second/dir/report.jsonl", "same");
+    let copy = fixture.write_file("first/copy.jsonl", "same");
+    let external = fixture.write_file("outside.jsonl", "same");
+    symlink(&target, first.join("alias.jsonl")).unwrap();
+    symlink(second.join("dir"), first.join("linked")).unwrap();
+    symlink(&first, second.join("dir/loop")).unwrap();
+    symlink(&external, first.join("other.jsonl")).unwrap();
+    symlink(&external, second.join("other.jsonl")).unwrap();
+
+    let diagnostics = ccusage_core::Diagnostics::new("test");
+    for (roots, expected) in [
+        ([&first, &second], [&copy, &target]),
+        ([&second, &first], [&target, &copy]),
+    ] {
+        let groups = super::collect_files_by_root(
+            &roots.map(Clone::clone),
+            &|_, file| file.extension().is_some_and(|ext| ext == "jsonl"),
+            &diagnostics,
+        );
+        assert_eq!(
+            groups[0],
+            [expected[0].clone(), roots[0].join("other.jsonl")]
+        );
+        assert_eq!(groups[1].as_slice(), std::slice::from_ref(expected[1]));
+    }
+    assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::Unreadable), 0);
+}
+
+#[test]
+fn a_path_unmatched_by_the_outer_root_can_match_a_nested_root() {
+    let fixture = Fixture::new();
+    let target = fixture.write_file("one/two/chats/session.jsonl", "");
+    let files = super::collect_files_in_roots(
+        &[fixture.path("one"), fixture.path("one/two")],
+        &|root, file| file.starts_with(root.join("chats")),
+        &ccusage_core::Diagnostics::new("test"),
+    );
+    assert_eq!(files, [target]);
 }
 
 #[cfg(unix)]

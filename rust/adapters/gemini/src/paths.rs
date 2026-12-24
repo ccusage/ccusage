@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
-use ccusage_adapter_common::collect_files_matching;
+use ccusage_adapter_common::collect_files_in_roots;
 use ccusage_core::Diagnostics;
 
 use crate::Result;
@@ -18,16 +18,15 @@ fn paths() -> Result<Vec<PathBuf>> {
 }
 
 pub(super) fn discover_log_files(diagnostics: &Diagnostics) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    let is_log = |path: &std::path::Path| {
-        path.extension()
-            .is_some_and(|extension| extension == "json" || extension == "jsonl")
-    };
-    for path in paths()? {
-        collect_files_matching(&path, &is_log, &mut files, diagnostics);
-    }
+    let mut files = collect_files_in_roots(
+        &paths()?,
+        &|_, path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json" || extension == "jsonl")
+        },
+        diagnostics,
+    );
     files.sort();
-    files.dedup();
     Ok(files)
 }
 

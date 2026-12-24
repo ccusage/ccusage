@@ -6,7 +6,7 @@ use std::{
 
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
-use ccusage_adapter_common::collect_files_with_extension;
+use ccusage_adapter_common::collect_files_in_roots;
 use ccusage_core::Diagnostics;
 
 use crate::Result;
@@ -25,19 +25,12 @@ fn paths() -> Result<Vec<PathBuf>> {
 }
 
 pub(super) fn discover_wire_files(diagnostics: &Diagnostics) -> Result<Vec<WireFile>> {
-    let mut files = Vec::new();
-    for kimi_path in paths()? {
-        let sessions_path = kimi_path.join(KIMI_SESSIONS_DIR_NAME);
-        let mut candidates = Vec::new();
-        collect_files_with_extension(&sessions_path, "jsonl", &mut candidates, diagnostics);
-        files.extend(
-            candidates
-                .into_iter()
-                .filter(|file| is_kimi_wire_file(&sessions_path, file)),
-        );
-    }
+    let sessions = paths()?
+        .into_iter()
+        .map(|path| path.join(KIMI_SESSIONS_DIR_NAME))
+        .collect::<Vec<_>>();
+    let mut files = collect_files_in_roots(&sessions, &is_kimi_wire_file, diagnostics);
     files.sort();
-    files.dedup();
     Ok(WireFile::from_paths(files))
 }
 

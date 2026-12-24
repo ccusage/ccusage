@@ -12,27 +12,27 @@ use super::{
 pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let pricing = cx.pricing.table(cx.shared.mode);
     let mut sqlite_entries = Vec::new();
-    let mut jsonl_entries = Vec::new();
-    for root in paths(cx.options.open_claw_path) {
+    let roots = paths(cx.options.open_claw_path);
+    for root in &roots {
         sqlite_entries.extend(collect_sqlite_entries(
-            &root,
+            root,
             cx.window.timezone(),
             cx.shared.mode,
             pricing,
             cx.diagnostics,
         ));
-        let files = collect_session_files(&root, cx.diagnostics);
-        let loaded = read_typed_units(&files, cx.shared.single_thread, cx.diagnostics, |file| {
-            parse_session_file(
-                file,
-                cx.window.timezone(),
-                cx.shared.mode,
-                pricing,
-                cx.diagnostics,
-            )
-        });
-        jsonl_entries.extend(loaded.into_iter().flatten().flatten());
     }
+    let files = collect_session_files(&roots, cx.diagnostics);
+    let loaded = read_typed_units(&files, cx.shared.single_thread, cx.diagnostics, |file| {
+        parse_session_file(
+            file,
+            cx.window.timezone(),
+            cx.shared.mode,
+            pricing,
+            cx.diagnostics,
+        )
+    });
+    let jsonl_entries = loaded.into_iter().flatten().flatten();
 
     // NOTE(2026-09-16, #1727): `openclaw doctor --fix` leaves the original JSONL files after migrating their events into SQLite. Prefer the SQLite copies because they can carry corrected provider-billed cost.
     let (identified, id_less): (Vec<_>, Vec<_>) = sqlite_entries
