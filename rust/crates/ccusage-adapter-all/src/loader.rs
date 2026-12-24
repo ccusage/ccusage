@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
 use ccusage_adapter_common::{
     claims::native_sessions,
@@ -117,7 +117,7 @@ enum RunSourceKind {
     Claude,
     OpenCode,
     BuiltIn(&'static dyn UsageSource),
-    Named(pi::NamedStore),
+    PiStore(Box<pi::Store>),
 }
 
 struct RunSource<'a> {
@@ -132,7 +132,7 @@ impl RunSource<'_> {
             RunSourceKind::Claude => &claude::SOURCE,
             RunSourceKind::OpenCode => &opencode::SOURCE,
             RunSourceKind::BuiltIn(source) => *source,
-            RunSourceKind::Named(source) => source,
+            RunSourceKind::PiStore(source) => source.as_ref(),
         }
     }
 
@@ -151,11 +151,6 @@ struct BaseRows<R> {
     rows: Vec<R>,
     detected_agents: Vec<&'static str>,
     diagnostics: Vec<Diagnostics>,
-}
-
-struct ResolvedNamedPiStore {
-    name: String,
-    paths: Vec<PathBuf>,
 }
 
 pub(super) fn load_opencode_entries(

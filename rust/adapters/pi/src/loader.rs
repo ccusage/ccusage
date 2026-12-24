@@ -1,11 +1,10 @@
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     path::{Component, Path, PathBuf},
 };
 
-use ccusage_adapter_common::{
-    collect_files_with_extension, source::LoadContext, units::read_typed_units,
-};
+use ccusage_adapter_common::{source::LoadContext, units::read_typed_units};
 
 use crate::{LoadedEntry, Result};
 
@@ -15,56 +14,75 @@ use super::{
 };
 
 pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
-    load_entries_for_context(
-        cx,
-        &paths::paths(cx.options.pi_path, cx.options.pi_agent_dir)?,
-        "pi",
-    )
+    let roots = paths::paths(cx.options.pi_path, cx.options.pi_agent_dir)?;
+    let store = StoreFiles::discover(roots, cx.diagnostics);
+    load_store_entries(cx, &store, "pi")
 }
 
-pub(crate) fn load_named_store_entries(
-    cx: &LoadContext<'_>,
-    store_paths: &[PathBuf],
-    store_name: &str,
-) -> Result<Vec<LoadedEntry>> {
-    load_entries_for_context(cx, store_paths, store_name)
+pub(crate) struct StoreFiles {
+    pub(crate) files: Vec<PathBuf>,
+    roots: Vec<(PathBuf, Range<usize>)>,
 }
 
-fn load_entries_for_context(
+impl StoreFiles {
+    pub(crate) fn discover(roots: Vec<PathBuf>, diagnostics: &ccusage_core::Diagnostics) -> Self {
+        let mut files = Vec::new();
+        let mut ranges = Vec::with_capacity(roots.len());
+        for path in roots {
+            let start = files.len();
+            // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
+            ccusage_adapter_common::collect_files_matching(
+                &path,
+                &|file| {
+                    file.extension().is_some_and(|ext| ext == "jsonl")
+                        && !is_subagent_artifact_transcript(file)
+                },
+                &mut files,
+                diagnostics,
+            );
+            ranges.push((path, start..files.len()));
+        }
+        Self {
+            files,
+            roots: ranges,
+        }
+    }
+}
+
+pub(crate) fn load_store_entries(
     cx: &LoadContext<'_>,
-    paths: &[PathBuf],
+    store: &StoreFiles,
     store_name: &str,
 ) -> Result<Vec<LoadedEntry>> {
     let pricing = cx.pricing.table(cx.shared.mode);
     let shared = cx.shared;
     let stale = cx.stale_files();
-    let mut discovered_files = Vec::new();
-    let mut loaded_files = Vec::new();
-    for path in paths {
-        let mut files = Vec::new();
-        collect_files_with_extension(path, "jsonl", &mut files, cx.diagnostics);
-        // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
-        files.retain(|file| !is_subagent_artifact_transcript(file));
-        let loaded = read_typed_units(&files, shared.single_thread, cx.diagnostics, |file| {
-            // NOTE(2026-11-23, #2531): A stale session's header keeps its forks' lineage valid, so a live grandchild still suppresses what it replays from its live parent. Only the header is read, and the records a child replays from that session predate the window.
-            if stale(file) {
-                return parser::read_session_header(file, cx.diagnostics);
-            }
-            parser::read_session_file_data_for_store_with_diagnostics(
-                file,
-                path,
-                cx.window.timezone(),
-                shared.mode,
-                pricing,
-                store_name,
-                cx.diagnostics,
-            )
-        });
-        discovered_files.extend(files);
+    let mut loaded_files = Vec::with_capacity(store.files.len());
+    for (path, range) in &store.roots {
+        let loaded = read_typed_units(
+            &store.files[range.clone()],
+            shared.single_thread,
+            cx.diagnostics,
+            |file| {
+                // NOTE(2026-11-23, #2531): A stale session's header keeps its forks' lineage valid, so a live grandchild still suppresses what it replays from its live parent. Only the header is read, and the records a child replays from that session predate the window.
+                if stale(file) {
+                    return parser::read_session_header(file, cx.diagnostics);
+                }
+                parser::read_session_file_data_for_store_with_diagnostics(
+                    file,
+                    path,
+                    cx.window.timezone(),
+                    shared.mode,
+                    pricing,
+                    store_name,
+                    cx.diagnostics,
+                )
+            },
+        );
         loaded_files.extend(loaded);
     }
 
-    let replay_plan = PiReplayPlan::new(&discovered_files, &loaded_files);
+    let replay_plan = PiReplayPlan::new(&store.files, &loaded_files);
     let mut records = loaded_files
         .into_iter()
         .enumerate()

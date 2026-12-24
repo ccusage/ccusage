@@ -35,7 +35,7 @@ fn load_default_with_diagnostics(
 fn load_store(shared: &SharedArgs, paths: Vec<PathBuf>) -> Vec<LoadedEntry> {
     ccusage_test_support::install_pricing_snapshots();
     ccusage_adapter_common::testing::load_entries(
-        &crate::NamedStore::new("omp", paths),
+        &crate::Store::named("omp", paths),
         shared,
         SourceOptions::default(),
         None,
