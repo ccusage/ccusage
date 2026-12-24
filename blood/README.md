@@ -117,8 +117,8 @@ catalogue can change costs and executable sizes.
 
 The cross-device comparison in [#2786](https://github.com/ccusage/ccusage/pull/2786) uses
 Blood 0.0.22. To reproduce the earlier set that ran on both Macs and Linux with the same
-prices, set `candidate=fdce0e24c4e39c76a91419a486fbbb25181a3feb`. The next revision below
-also fixes linked Pi debug transcripts and stacked table output.
+prices, set `candidate=fdce0e24c4e39c76a91419a486fbbb25181a3feb`. The default revision below
+also fixes linked Pi session directories, debug transcripts and stacked table output.
 
 The [original comparison](https://github.com/ccusage/ccusage/blob/1734abfdccb9efa35d2cd787bae1aa1d832841c7/blood/README.md#reproduce-the-comparison)
 uses the earlier pair of commits and a separate price snapshot.
@@ -130,7 +130,7 @@ scanner and field cursor in the build directory. All three builds omit telemetry
 ```sh
 work=$(mktemp -d)
 base=7bbf43df7f8ae4a140cc703b26b40ec89c7f068f
-candidate=5ff0ea9fef748fbe452a6dd006ac80b5f598d465
+candidate=a233479d9f19ca1cdeadcbe0ea4cb059f358b732
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64)
     target=ccusage-release-darwin-arm64
@@ -215,3 +215,16 @@ Use `--suite all --only all-daily` for all 20 sources, or `--suite full --only c
 large report, with a fresh output name for each run. The Rust baseline can still load separate
 adapters concurrently with `--single-thread`. An operating system affinity mask constrains every
 thread. Compare results within the same machine and build configuration.
+
+To vary the Blood runtime's worker count while keeping CPU affinity and the Rust baseline
+fixed, run the following on the same 32-CPU host. The benchmark passes `BLOOD_THREADS` only
+to the Blood executables, including during output verification. It records the override as
+`blood_threads` in the result. A runtime worker limit and the number of Rust file parsers
+control different work. Neither setting limits the total number of operating system threads.
+
+```sh
+for workers in 8 14 22 32; do
+  compare_reports --suite full --only combined --blood-threads "$workers" \
+    --rounds 24 --out "$work/workers-$workers.json"
+done
+```

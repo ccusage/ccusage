@@ -85,9 +85,16 @@ def compare(a, b, path):
         raise ValueError(f"{path}: JSON structure or value differs")
 
 
-def verify(commands, env, case):
+def child_environment(env, name, blood_threads):
+    if name != "rust" and blood_threads is not None:
+        return {**env, "BLOOD_THREADS": str(blood_threads)}
+    return env
+
+
+def verify(commands, env, case, blood_threads=None):
     for name, argv in commands.items():
-        out = subprocess.check_output(argv, env=env, cwd=env["HOME"], stdin=subprocess.DEVNULL)
+        child = child_environment(env, name, blood_threads)
+        out = subprocess.check_output(argv, env=child, cwd=env["HOME"], stdin=subprocess.DEVNULL)
         report = json.loads(out)
         if name == "rust":
             expected = report
@@ -120,7 +127,7 @@ def benchmark(args, bins, home):
             continue
         env = environment(home, sources)
         commands = {k: [str(v), *cmd.split(), "--offline", "--json"] for k, v in bins.items()}
-        tokens = verify(commands, env, case)
+        tokens = verify(commands, env, case, args.blood_threads)
         prepared.append((case, commands, env, tokens))
     if not prepared or (args.only and set(args.only) != {c for c, *_ in prepared}):
         raise ValueError("unknown case")
@@ -133,7 +140,7 @@ def benchmark(args, bins, home):
         samples = {name: [] for name in bins}
         for i in range(-args.warmups, args.rounds):
             for name in orders[i % len(orders)]:
-                sample = measure(commands[name], env)
+                sample = measure(commands[name], child_environment(env, name, args.blood_threads))
                 if i >= 0:
                     samples[name].append(sample)
         medians = {k: list(map(statistics.median, zip(*rows))) for k, rows in samples.items()}
@@ -149,6 +156,7 @@ def main():
     parser.add_argument("--rust", type=Path, required=True)
     parser.add_argument("--blood", type=Path, required=True)
     parser.add_argument("--standard", type=Path)
+    parser.add_argument("--blood-threads", type=int, help="Set BLOOD_THREADS for both Blood builds")
     parser.add_argument("--only", action="append")
     parser.add_argument("--warmups", type=int, default=3)
     parser.add_argument("--rounds", type=int, default=18, help="0 verifies reports only")
@@ -156,6 +164,8 @@ def main():
     args = parser.parse_args()
     if args.warmups < 0 or args.rounds < 0:
         parser.error("counts must be non-negative")
+    if args.blood_threads is not None and args.blood_threads <= 0:
+        parser.error("--blood-threads must be positive")
     bins = {"rust": args.rust.resolve(), "blood": args.blood.resolve()}
     if args.standard:
         bins["standard"] = args.standard.resolve()
@@ -168,6 +178,7 @@ def main():
             python=platform.python_version(), os_release=platform.release(),
             bytes={k: path.stat().st_size for k, path in bins.items()},
             sha256=hashes, warmups=args.warmups, rounds=args.rounds, suite=args.suite,
+            blood_threads=args.blood_threads,
             units=["wall_ms", "cpu_ms", "peak_rss_mib"], results=results,
         )
         with args.out.open("x") as output:
