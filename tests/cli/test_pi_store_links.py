@@ -1,0 +1,304 @@
+"""Linked Pi store transcripts must report overlap errors without over-deduplicating."""
+
+import os
+import unittest
+
+from test_pi_contracts import (
+    Fixture,
+    PiContractTestCase,
+    assistant_record,
+    normalised,
+    run_command,
+    run_json,
+    session_record,
+    stderr_text,
+    stdout_text,
+)
+
+DAILY_ARGS = ["daily", "--json", "--since", "20260102", "--until", "20260102"]
+SESSION_ARGS = ["session", "--json", "--since", "20260102", "--until", "20260102"]
+
+
+@unittest.skipUnless(os.name == "posix", "requires Unix symlinks")
+class PiStoreLinkContracts(PiContractTestCase):
+    def write_session(
+        self,
+        fixture,
+        relative,
+        *,
+        session_id="shared",
+        input_tokens=100,
+        cost=1.0,
+    ):
+        return fixture.write_records(
+            relative,
+            [
+                session_record(session_id, "2026-01-01T00:00:00Z"),
+                assistant_record(
+                    "2026-01-02T10:00:00Z",
+                    input_tokens,
+                    cost=cost,
+                    entry_id="entry-1",
+                ),
+            ],
+        )
+
+    def link_transcript(self, fixture, kind, source, link):
+        source_path = fixture.path(source)
+        link_path = fixture.path(link)
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        if kind == "file":
+            link_path.symlink_to(source_path)
+        elif kind == "hardlink":
+            link_path.hardlink_to(source_path)
+        elif kind == "directory":
+            link_path.symlink_to(source_path.parent, target_is_directory=True)
+        else:
+            raise ValueError(f"unknown link kind {kind}")
+
+    def linked_store_path(self, link_kind, root, *, project="project-link"):
+        if link_kind in ("file", "hardlink"):
+            return f"{root}/{project}/agent_shared.jsonl"
+        return f"{root}/{project}"
+
+    def assert_overlap_error(self, fixture, config, expected_stderr):
+        for args in (DAILY_ARGS, SESSION_ARGS):
+            with self.subTest(report=args[0]):
+                result = run_command(
+                    fixture,
+                    args,
+                    env=self.pi_env(fixture),
+                    config=config,
+                )
+                self.assertEqual(result.returncode, 1, stderr_text(result))
+                self.assertEqual(stdout_text(result), "")
+                self.assertEqual(
+                    normalised(stderr_text(result), fixture),
+                    expected_stderr,
+                )
+
+    def test_root_conflicts_are_reported_before_discovering_nested_links(self):
+        with Fixture() as fixture:
+            source = "pi/sessions/project-a/session.jsonl"
+            self.write_session(fixture, source)
+            self.link_transcript(fixture, "file", source, "alpha/session.jsonl")
+            stores = [
+                {"name": "alpha", "path": str(fixture.path("alpha"))},
+                {"name": "beta", "path": str(fixture.path("pi/sessions/project-a"))},
+            ]
+            self.assert_overlap_error(
+                fixture,
+                {"pi": {"stores": stores}},
+                'Error: CliError("Invalid ccusage config: pi.stores name \'beta\' paths overlap default pi store")\n',
+            )
+
+    def test_linked_transcript_between_default_and_named_store_reports_overlap(self):
+        for link_kind in ("file", "directory", "hardlink"):
+            with self.subTest(link=link_kind), Fixture() as fixture:
+                source = "pi/sessions/project-a/agent_shared.jsonl"
+                self.write_session(fixture, source)
+                self.link_transcript(
+                    fixture,
+                    link_kind,
+                    source,
+                    self.linked_store_path(link_kind, "omp/sessions"),
+                )
+                config = {
+                    "pi": {
+                        "stores": [
+                            {
+                                "name": "omp",
+                                "path": str(fixture.path("omp/sessions")),
+                            }
+                        ]
+                    }
+                }
+                self.assert_overlap_error(
+                    fixture,
+                    config,
+                    'Error: CliError("Invalid ccusage config: pi.stores name \'omp\' paths overlap default pi store")\n',
+                )
+
+    def test_linked_transcript_between_named_stores_reports_overlap(self):
+        for link_kind in ("file", "directory", "hardlink"):
+            with self.subTest(link=link_kind), Fixture() as fixture:
+                source = "alpha/sessions/project-a/agent_shared.jsonl"
+                self.write_session(fixture, source)
+                self.link_transcript(
+                    fixture,
+                    link_kind,
+                    source,
+                    self.linked_store_path(link_kind, "beta/sessions"),
+                )
+                config = {
+                    "pi": {
+                        "stores": [
+                            {
+                                "name": "alpha",
+                                "path": str(fixture.path("alpha/sessions")),
+                            },
+                            {
+                                "name": "beta",
+                                "path": str(fixture.path("beta/sessions")),
+                            },
+                        ]
+                    }
+                }
+                self.assert_overlap_error(
+                    fixture,
+                    config,
+                    'Error: CliError("Invalid ccusage config: pi.stores name \'beta\' paths overlap pi.stores name \'alpha\'")\n',
+                )
+
+    def test_identical_files_in_independent_stores_stay_distinct(self):
+        records = [
+            session_record("shared", "2026-01-01T00:00:00Z"),
+            assistant_record(
+                "2026-01-02T10:00:00Z",
+                100,
+                cost=1.0,
+                entry_id="entry-1",
+            ),
+        ]
+        with Fixture() as fixture:
+            fixture.write_records("pi/sessions/project-a/agent_shared.jsonl", records)
+            fixture.write_records("omp/sessions/project-o/agent_shared.jsonl", records)
+            config = {
+                "pi": {
+                    "stores": [
+                        {
+                            "name": "omp",
+                            "path": str(fixture.path("omp/sessions")),
+                        }
+                    ]
+                }
+            }
+            daily, stderr = run_json(
+                fixture,
+                DAILY_ARGS,
+                env=self.pi_env(fixture),
+                config=config,
+            )
+            self.assertEqual(stderr, "")
+            self.assertEqual(daily["totals"]["inputTokens"], 200)
+            self.assert_money(daily["totals"]["totalCost"], 2.0)
+            self.assertEqual(
+                daily["daily"][0]["metadata"]["agents"],
+                ["omp", "pi"],
+            )
+
+            sessions, stderr = run_json(
+                fixture,
+                SESSION_ARGS,
+                env=self.pi_env(fixture),
+                config=config,
+            )
+            self.assertEqual(stderr, "")
+            self.assertEqual(sessions["totals"]["inputTokens"], 200)
+            self.assert_money(sessions["totals"]["totalCost"], 2.0)
+            rows = {
+                (row["agent"], row["period"]): row
+                for row in sessions["session"]
+            }
+            self.assertEqual(set(rows), {("omp", "shared"), ("pi", "shared")})
+            for row in rows.values():
+                self.assertEqual(row["inputTokens"], 100)
+                self.assert_money(row["totalCost"], 1.0)
+
+    def test_ignored_subagent_artifacts_link_does_not_create_collision(self):
+        with Fixture() as fixture:
+            source = "pi/sessions/project-a/agent_shared.jsonl"
+            self.write_session(fixture, source)
+            self.link_transcript(
+                fixture,
+                "file",
+                source,
+                "omp/sessions/project-o/root/subagent-artifacts/run1_agent_0_transcript.jsonl",
+            )
+            config = {
+                "pi": {
+                    "stores": [
+                        {
+                            "name": "omp",
+                            "path": str(fixture.path("omp/sessions")),
+                        }
+                    ]
+                }
+            }
+            daily, stderr = run_json(
+                fixture,
+                DAILY_ARGS,
+                env=self.pi_env(fixture),
+                config=config,
+            )
+            self.assertEqual(stderr, "")
+            self.assertEqual(daily["totals"]["inputTokens"], 100)
+            self.assert_money(daily["totals"]["totalCost"], 1.0)
+            self.assertEqual(daily["daily"][0]["metadata"]["agents"], ["pi"])
+
+            sessions, stderr = run_json(
+                fixture,
+                SESSION_ARGS,
+                env=self.pi_env(fixture),
+                config=config,
+            )
+            self.assertEqual(stderr, "")
+            self.assertEqual(sessions["totals"]["inputTokens"], 100)
+            self.assert_money(sessions["totals"]["totalCost"], 1.0)
+            self.assertEqual(
+                [
+                    (row["agent"], row["period"], row["inputTokens"])
+                    for row in sessions["session"]
+                ],
+                [("pi", "shared", 100)],
+            )
+
+    def test_two_paths_in_one_named_store_alias_count_once(self):
+        for link_kind in ("file", "directory", "hardlink"):
+            with self.subTest(link=link_kind), Fixture() as fixture:
+                source = "omp/sessions/project-a/agent_shared.jsonl"
+                self.write_session(fixture, source)
+                self.link_transcript(
+                    fixture,
+                    link_kind,
+                    source,
+                    self.linked_store_path(
+                        link_kind,
+                        "omp/alias",
+                        project="project-a",
+                    ),
+                )
+                path = f"{fixture.path('omp/sessions')},{fixture.path('omp/alias')}"
+                config = {"pi": {"stores": [{"name": "omp", "path": path}]}}
+
+                daily, stderr = run_json(
+                    fixture,
+                    DAILY_ARGS,
+                    env=self.pi_env(fixture),
+                    config=config,
+                )
+                self.assertEqual(stderr, "")
+                self.assertEqual(daily["totals"]["inputTokens"], 100)
+                self.assert_money(daily["totals"]["totalCost"], 1.0)
+                self.assertEqual(daily["daily"][0]["metadata"]["agents"], ["omp"])
+
+                sessions, stderr = run_json(
+                    fixture,
+                    SESSION_ARGS,
+                    env=self.pi_env(fixture),
+                    config=config,
+                )
+                self.assertEqual(stderr, "")
+                self.assertEqual(sessions["totals"]["inputTokens"], 100)
+                self.assert_money(sessions["totals"]["totalCost"], 1.0)
+                self.assertEqual(
+                    [
+                        (row["agent"], row["period"], row["inputTokens"])
+                        for row in sessions["session"]
+                    ],
+                    [("omp", "shared", 100)],
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
