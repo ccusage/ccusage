@@ -12,18 +12,28 @@ use protocol::{Staging, commit};
 /// serialization between writers and decides how to handle a failed publication.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    publish(path, bytes, &NEXT)
+}
 
-    let mut name = path
-        .file_name()
-        .ok_or(io::ErrorKind::InvalidInput)?
-        .to_owned();
-    name.push(format!(
-        ".tmp.{}.{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut stage = StagedFile::create(path, path.with_file_name(name))?;
-    commit(&mut stage, bytes)
+const STAGING_NAMES: u64 = 16;
+
+fn publish(path: &Path, bytes: &[u8], next: &AtomicU64) -> io::Result<()> {
+    let base = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    // A terminated process may leave its staging name behind when the OS recycles its PID.
+    for _ in 0..STAGING_NAMES {
+        let mut name = base.to_owned();
+        name.push(format!(
+            ".tmp.{}.{}",
+            std::process::id(),
+            next.fetch_add(1, Ordering::Relaxed)
+        ));
+        match StagedFile::create(path, path.with_file_name(name)) {
+            Ok(mut stage) => return commit(&mut stage, bytes),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
 struct StagedFile<'a> {
@@ -114,6 +124,41 @@ mod tests {
         assert!(write_atomically(&target, b"new").is_err());
         assert_eq!(fs::read(child).unwrap(), b"old");
         assert_eq!(read_fixture_dir(parent).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_reused_pid_cannot_overwrite_staging_files_or_block_publication() {
+        let dir = Fixture::new();
+        let target = dir.write_file("state", "old");
+        let existing = dir.write_file(format!("state.tmp.{}.0", std::process::id()), "pending");
+        let next = AtomicU64::new(0);
+        publish(&target, b"new", &next).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"new");
+        assert_eq!(fs::read(existing).unwrap(), b"pending");
+        assert_eq!(next.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn occupied_names_are_bounded_and_other_errors_stop_immediately() {
+        let dir = Fixture::new();
+        let target = dir.write_file("state", "old");
+        let next = AtomicU64::new(0);
+        for i in 0..STAGING_NAMES {
+            dir.write_file(format!("state.tmp.{}.{i}", std::process::id()), "pending");
+        }
+        assert_eq!(
+            publish(&target, b"new", &next).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert_eq!(next.load(Ordering::Relaxed), STAGING_NAMES);
+
+        let missing = dir.path("missing/state");
+        assert_eq!(
+            publish(&missing, b"new", &next).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(next.load(Ordering::Relaxed), STAGING_NAMES + 1);
     }
 
     #[test]
