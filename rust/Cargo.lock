@@ -499,10 +499,12 @@ dependencies = [
  "memchr",
  "miniz_oxide",
  "rustc-hash",
+ "rustix",
  "serde",
  "serde_json",
  "smallvec",
  "stats_alloc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -548,6 +550,7 @@ dependencies = [
  "ccusage-core",
  "ccusage-pricing-snapshots",
  "jiff",
+ "rustix",
 ]
 
 [[package]]

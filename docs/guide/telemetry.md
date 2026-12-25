@@ -97,6 +97,8 @@ ccusage telemetry disable
 
 `ccusage telemetry status` reports whether telemetry is on, and if it is off, which setting turned it off. The preference is stored in `$XDG_CONFIG_HOME/ccusage/telemetry.json`, or `~/.config/ccusage/telemetry.json` when `XDG_CONFIG_HOME` is not set.
 
+The settings file must be a regular file of at most 4 KiB. If you manage it through a symbolic link, ccusage can read the preference but leaves both the link and its target untouched. Edit the target directly to change the preference. Telemetry stays silent when ccusage cannot save a daily reservation, including when the settings path is a symbolic link.
+
 To see the exact payload without sending it, set `CCUSAGE_TELEMETRY_DEBUG=1`:
 
 ```bash

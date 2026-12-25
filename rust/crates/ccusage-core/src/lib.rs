@@ -16,6 +16,7 @@ pub mod progress;
 pub mod project_names;
 mod publication;
 pub mod sort;
+pub mod state_file;
 pub mod summary;
 pub mod types;
 pub mod window;

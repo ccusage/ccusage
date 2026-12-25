@@ -23,6 +23,7 @@ pub(crate) use sender::{ApprovedPing, run_sender};
 pub(crate) const ENDPOINT: Option<&str> = option_env!("CCUSAGE_TELEMETRY_ENDPOINT");
 const DOCS_URL: &str = "https://ccusage.com/guide/telemetry";
 const DISABLE_VARS: [&str; 2] = ["CCUSAGE_TELEMETRY_DISABLED", "DO_NOT_TRACK"];
+const MAX_STATE_BYTES: u64 = 4096;
 
 #[derive(Debug, Eq, PartialEq)]
 enum Disabled {
@@ -307,12 +308,32 @@ fn state_path_under(xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> 
 
 // NOTE(2026-11-22): Read errors are not the default state. Do not silently re-enable telemetry.
 fn load_state(path: &Path) -> io::Result<State> {
-    match fs::read_to_string(path) {
-        Ok(contents) => serde_json::from_str(&contents)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(State::default()),
-        Err(error) => Err(error),
-    }
+    let file = match ccusage_core::state_file::open_config(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // NOTE(2026-12-25): A missing symlink target could contain an opt-out. Only a missing directory entry permits the default.
+            if path
+                .symlink_metadata()
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                return Ok(State::default());
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "cannot resolve telemetry settings at {}. Check the link target",
+                    path.display()
+                ),
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    let contents =
+        ccusage_core::bounded::read_bounded_string(file, MAX_STATE_BYTES)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "telemetry state is too large")
+        })?;
+    serde_json::from_str(&contents)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 struct StateLock(File);
@@ -337,12 +358,7 @@ impl StateLock {
             fs::create_dir_all(parent)?;
         }
         let lock_path = path.with_extension("lock");
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock_path)?;
+        let file = ccusage_core::state_file::open_for_lock(&lock_path)?;
         lock(&file)?;
         Ok(Self(file))
     }
@@ -358,7 +374,27 @@ fn save_state(path: &Path, state: &State) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    ccusage_core::write_atomically(path, &serde_json::to_vec_pretty(state)?)
+    let bytes = serde_json::to_vec_pretty(state)?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "telemetry state is too large",
+        ));
+    }
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "telemetry settings at {} are managed by a symlink. Edit the target directly",
+                    path.display()
+                ),
+            ));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    ccusage_core::write_atomically(path, &bytes)
 }
 
 fn new_anonymous_id() -> Option<String> {
@@ -664,6 +700,88 @@ mod tests {
             load_state(&fixture.path("missing.json")).unwrap(),
             State::default()
         );
+    }
+
+    #[test]
+    fn oversized_state_is_rejected_instead_of_becoming_a_default() {
+        let fixture = fs_fixture!({});
+        let path = fixture.path("oversized.json");
+        let mut content = String::from(r#"{"enabled":false}"#);
+        content.push_str(&" ".repeat(MAX_STATE_BYTES as usize - content.len()));
+        fs::write(&path, &content).unwrap();
+        assert_eq!(load_state(&path).unwrap().enabled, Some(false));
+        let oversized = State {
+            anonymous_id: Some("a".repeat(MAX_STATE_BYTES as usize)),
+            ..State::default()
+        };
+        assert!(save_state(&path, &oversized).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        content.push(' ');
+        fs::write(&path, content).unwrap();
+
+        assert_eq!(
+            load_state(&path)
+                .expect_err("oversized state must fail closed")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_settings_preserve_opt_out_and_a_missing_target_fails_closed() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = fs_fixture!({});
+        let state_path = fixture.path("telemetry.json");
+        let target = fixture.path("managed.json");
+        assert!(load_state(&state_path).is_ok());
+        symlink(&target, &state_path).unwrap();
+        assert!(load_state(&state_path).is_err());
+        fs::write(&target, r#"{"enabled":false}"#).unwrap();
+        let (state, _) = update_setting(&state_path, TelemetryAction::Status).unwrap();
+        assert_eq!(state.enabled, Some(false));
+        assert!(state_path.is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_managed_settings_link_survives_updates_and_send_reservations() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = fs_fixture!({});
+        let settings = fixture.path("telemetry.json");
+        let target = fixture.path("managed.json");
+        let content = r#"{"enabled":true,"notifiedAt":1}"#;
+        fs::write(&target, content).unwrap();
+        symlink(&target, &settings).unwrap();
+        assert!(reserve_ping(&settings, ELIGIBLE, None, false, save_state).is_none());
+        assert!(settings.is_symlink());
+        let error = update_setting(&settings, TelemetryAction::Disable).unwrap_err();
+        assert!(error.to_string().contains("telemetry.json"));
+        assert_eq!(fs::read_link(&settings).unwrap(), target);
+        assert_eq!(fs::read_to_string(target).unwrap(), content);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_state_and_lock_paths_are_rejected_without_waiting() {
+        ccusage_test_support::without_fifo_peer(|| {
+            let fixture = fs_fixture!({});
+            let state_path = fixture.path("telemetry.json");
+            ccusage_test_support::make_fifo(&state_path);
+            assert!(
+                load_state(&state_path).is_err(),
+                "a FIFO is not a missing state file"
+            );
+
+            let lock_path = fixture.path("telemetry.lock");
+            ccusage_test_support::make_fifo(&lock_path);
+            assert!(
+                StateLock::acquire(&state_path).is_err(),
+                "a FIFO is not a lock file"
+            );
+        });
     }
 
     #[test]
