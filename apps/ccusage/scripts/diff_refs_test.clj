@@ -75,7 +75,7 @@
 (deftest report-matrix-covers-the-cli
   (let [source (system/path script-dir "../../../rust/crates/ccusage-cli-parser/src/cli-commands.json")
         {:keys [root pages]} (cheshire.core/parse-string (slurp source) true)
-        menus (into {[] (:commands root)} (map (just :path :commands) pages))
+        menus (into {[] (:commands root)} (for [{:keys [path commands]} pages] [path commands]))
         leaves (for [{:keys [path commands]} pages :when (and (empty? commands) (not= "statusline" (last path)))]
                  (clojure.string/join " " path))
         weekly (for [{[agent report] :path} pages :when (= "monthly" report)] (str agent " weekly"))
