@@ -1,11 +1,11 @@
 use std::{
     env, fs,
-    io::{self, Seek, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ccusage_adapter_common::units::read_json;
+use ccusage_adapter_common::units::{decode_json, read_json};
 use ccusage_core::{Diagnostics, TimestampMs, format_rfc3339_millis};
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +14,7 @@ use decision::{CacheDecision, decide};
 
 mod decision;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct StatuslineCache {
     pub(super) date: String,
     #[serde(rename = "lastOutput")]
@@ -117,8 +117,8 @@ impl<'a> CacheFile<'a> {
     }
 
     pub(super) fn begin_update(mut self, diagnostics: &Diagnostics) -> Option<CacheUpdate<'a>> {
-        let mut file = match self.lock() {
-            Ok(file) => file,
+        let mut file = match self.lock_if_unchanged() {
+            Ok(file) => file?,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => return None,
             Err(error) => {
                 self.write_error(diagnostics, error);
@@ -139,17 +139,21 @@ impl<'a> CacheFile<'a> {
         Some(CacheUpdate { file, cache: self })
     }
 
-    fn lock(&self) -> io::Result<fs::File> {
+    fn lock_if_unchanged(&self) -> io::Result<Option<fs::File>> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let file = fs::File::options()
+        let mut file = fs::File::options()
             .create(true)
             .truncate(false)
+            .read(true)
             .write(true)
             .open(&self.path)?;
         file.try_lock()?;
-        Ok(file)
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let current = decode_json::<StatuslineCache>(&bytes).ok();
+        Ok((current == self.previous).then_some(file))
     }
 
     fn write_error(&self, diagnostics: &Diagnostics, error: io::Error) {
@@ -214,28 +218,48 @@ mod tests {
     use super::*;
     use ccusage_test_support::Fixture;
 
+    fn hook() -> StatuslineHook {
+        serde_json::from_str(
+            r#"{"session_id":"session","transcript_path":"session.jsonl","model":{"display_name":"Claude"}}"#,
+        ).unwrap()
+    }
+
+    fn read_cache<'a>(path: &Path, hook: &'a StatuslineHook) -> CacheFile<'a> {
+        CacheFile {
+            path: path.to_owned(),
+            hook,
+            transcript_mtime: Some(20),
+            previous: read_json(path).ok(),
+        }
+    }
+
     #[test]
     fn an_interrupted_update_keeps_the_timestamp_of_the_output_it_carries() {
         let fixture = Fixture::new();
         let path = fixture.path("session.lock");
-        let hook: StatuslineHook = serde_json::from_str(
-            r#"{"session_id":"session","transcript_path":"session.jsonl","model":{"display_name":"Claude"}}"#,
-        ).unwrap();
-        let cache = CacheFile {
-            path: path.clone(),
-            hook: &hook,
-            transcript_mtime: Some(20),
-            previous: Some(StatuslineCache::completed(
-                &hook,
-                "first".to_string(),
-                Some(10),
-                1000,
-            )),
-        };
+        let hook = hook();
+        let first = StatuslineCache::completed(&hook, "first".to_string(), Some(10), 1000);
+        fs::write(&path, serde_json::to_vec(&first).unwrap()).unwrap();
+        let cache = read_cache(&path, &hook);
         let update = cache.begin_update(&Diagnostics::new("claude")).unwrap();
         drop(update);
         let mut marker: StatuslineCache = read_json(&path).unwrap();
         marker.pid = Some(0);
         assert_eq!(cached_statusline_output(&marker, Some(20), 1001, 600), None);
+    }
+
+    #[test]
+    fn a_late_writer_preserves_an_update_completed_since_its_read() {
+        let fixture = Fixture::new();
+        let path = fixture.path("session.lock");
+        let hook = hook();
+        let diagnostics = Diagnostics::new("claude");
+        let late = read_cache(&path, &hook);
+        let other = read_cache(&path, &hook).begin_update(&diagnostics).unwrap();
+        other.complete("newer".to_string(), &diagnostics);
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(late.begin_update(&diagnostics).is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        assert_eq!(read_cache(&path, &hook).cached_output(600), Some("newer"));
     }
 }
