@@ -332,11 +332,31 @@ fn config_loader_rejects_pipes_even_during_automatic_discovery() {
         let fixture = fs_fixture!({});
         let path = fixture.path("ccusage.json");
         ccusage_test_support::make_fifo(&path);
-        for explicit in [false, true] {
-            let (file, error, _) = load_config_paths(explicit, vec![path.clone()]);
-            assert!(file.is_none());
-            assert!(error.unwrap().contains("ccusage.json"));
-        }
+        ccusage_test_support::Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(
+            || {
+                let statusline = ConfigContext::from_args(&["statusline".into()]);
+                let warnings = statusline.warnings();
+                assert!(statusline.config_error().is_none());
+                assert_eq!(warnings.len(), 1, "{warnings:?}");
+                assert!(
+                    warnings[0].contains("expected a regular file"),
+                    "{warnings:?}"
+                );
+                for args in [
+                    vec!["daily".into()],
+                    vec![
+                        "statusline".into(),
+                        "--config".into(),
+                        path.display().to_string(),
+                    ],
+                ] {
+                    let config = ConfigContext::from_args(&args);
+                    let error = config.config_error().expect("the FIFO must be rejected");
+                    assert!(error.contains("ccusage.json"), "{error}");
+                    assert!(error.contains("expected a regular file"), "{error}");
+                }
+            },
+        );
     });
 }
 
