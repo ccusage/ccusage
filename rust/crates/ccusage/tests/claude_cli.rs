@@ -62,6 +62,19 @@ fn calculate_mode_uses_primary_mythos_prices_from_the_embedded_snapshot() {
 }
 
 #[test]
+fn missing_session_passes_json_null_through_jq() {
+    let fixture = Fixture::new();
+    fixture.create_dir_all("projects");
+    let mut command = support::hermetic_command_with_tools(fixture.root(), &["jq"]);
+    command.env("CLAUDE_CONFIG_DIR", fixture.root());
+    let args = ["claude", "session", "--id", "missing", "--offline"];
+    let plain = run_ccusage(&fixture, &[&args[..], &["--json"]].concat(), None);
+    assert_eq!(plain.trim(), "null");
+    let filtered = run_command(command, &[&args[..], &["--jq", ". == null"]].concat(), None);
+    assert_eq!(filtered.trim(), "true");
+}
+
+#[test]
 fn session_id_deduplicates_repeated_message_usage() {
     let fixture = Fixture::new();
     let messages = [
@@ -1018,6 +1031,46 @@ fn claude_sessions_fold_workflow_runs_into_their_parent_session() {
 }
 
 #[test]
+fn no_cost_preserves_projects_named_like_cost_fields() {
+    let fixture = Fixture::new();
+    let names = ["cost", "totalCost", "costUSD", "costPerHour", "storedCost"];
+    for name in names {
+        fixture.write_file(
+            format!("projects/{name}/{name}.jsonl"),
+            usage_line(
+                "2026-09-11T10:00:00Z",
+                name,
+                &format!("msg-{name}"),
+                &format!("req-{name}"),
+                1.0,
+            ),
+        );
+    }
+    let report = |extra: &[&str]| {
+        let mut args = vec![
+            "claude",
+            "daily",
+            "--instances",
+            "--mode",
+            "display",
+            "--offline",
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        serde_json::from_str::<serde_json::Value>(&run_ccusage(&fixture, &args, None)).unwrap()
+    };
+    let priced = report(&[]);
+    let hidden = report(&["--no-cost"]);
+    for name in names {
+        let row = &priced["projects"][name][0];
+        let filtered = &hidden["projects"][name][0];
+        assert_eq!(row["totalCost"], 1.0, "{name} in {priced}");
+        assert_eq!(filtered["totalTokens"], 12, "{name} in {hidden}");
+        assert!(filtered.get("totalCost").is_none());
+    }
+}
+
+#[test]
 fn reads_transcripts_below_a_config_directory_named_under_projects() {
     let fixture = Fixture::new();
     let config_dir = fixture.root().join("projects/cfg");
@@ -1192,6 +1245,64 @@ fn claude_command_at_now(fixture: &Fixture) -> std::process::Command {
     let mut command = claude_command(fixture);
     command.env("CCUSAGE_TEST_NOW", NOW);
     command
+}
+
+#[test]
+fn no_cost_hides_active_block_rates_and_projections_but_keeps_token_rates() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/demo/session.jsonl",
+        [
+            usage_line("2026-09-12T10:00:00Z", "session", "msg-1", "req-1", 1.0),
+            usage_line("2026-09-12T11:00:00Z", "session", "msg-2", "req-2", 2.0),
+        ]
+        .join("\n"),
+    );
+    let report = |extra: &[&str]| {
+        let mut command = support::hermetic_command_with_tools(fixture.root(), &["jq"]);
+        command
+            .env("CLAUDE_CONFIG_DIR", fixture.root())
+            .env("CCUSAGE_TEST_NOW", NOW);
+        let mut args = vec![
+            "claude",
+            "blocks",
+            "--active",
+            "--mode",
+            "display",
+            "--offline",
+            "--timezone",
+            "UTC",
+        ];
+        args.extend_from_slice(extra);
+        let output = run_command(command, &args, None);
+        serde_json::from_str::<serde_json::Value>(&output).unwrap()
+    };
+    let priced = report(&["--json"]);
+    let hidden = report(&["--no-cost", "--json"]);
+    assert_eq!(
+        report(&[
+            "--no-cost",
+            "--jq",
+            ".blocks[0].burnRate | has(\"costPerHour\")"
+        ]),
+        false
+    );
+    let block = &priced["blocks"][0];
+    let redacted = &hidden["blocks"][0];
+    assert_eq!(block["costUSD"], 3);
+    assert_eq!(block["burnRate"]["costPerHour"], 3.0);
+    assert_eq!(block["projection"]["totalCost"], 12.0);
+    for path in ["/costUSD", "/projection/totalCost", "/burnRate/costPerHour"] {
+        assert!(redacted.pointer(path).is_none(), "{path} in {hidden}");
+    }
+    for path in ["/burnRate/tokensPerMinute", "/projection/totalTokens"] {
+        assert!(
+            block
+                .pointer(path)
+                .is_some_and(serde_json::Value::is_number)
+        );
+        assert_eq!(redacted.pointer(path), block.pointer(path));
+    }
 }
 
 const STATUSLINE_ARGS: [&str; 7] = [
@@ -1720,6 +1831,7 @@ fn auto_mode_breakdowns_report_the_stored_part_of_cost() {
     };
     let reports = [
         (&["claude", "daily"][..], "/daily/0/modelBreakdowns/0"),
+        (&["claude", "weekly"][..], "/weekly/0/modelBreakdowns/0"),
         (&["claude", "session"][..], "/sessions/0/modelBreakdowns/0"),
         (
             &["claude", "session", "--id", "session-a"][..],
@@ -1753,6 +1865,7 @@ fn auto_mode_breakdowns_report_the_stored_part_of_cost() {
             .chain(["--no-cost"])
             .collect::<Vec<_>>();
         let stripped = breakdown(&args, pointer);
+        assert!(stripped.get("cost").is_none(), "{args:?}: {stripped}");
         assert!(stripped.get("storedCost").is_none(), "{args:?}: {stripped}");
     }
 }

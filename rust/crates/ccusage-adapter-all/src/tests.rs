@@ -238,6 +238,7 @@ fn assert_daily_family_and_session_sections_match_standalone(shared: &SharedArgs
             &section_rows.sections,
             command_kind,
             false,
+            None,
         ))
         .unwrap();
 

@@ -27,6 +27,14 @@ and in the arithmetic that follows. Tests evaluate request, aggregate
 and fast charges at compile time. Rust still allows panics in constant
 functions, and the surrounding resolver and reporting code can perform I/O.
 
+## JSON reports
+
+[`json_output`](src/output/json.rs) returns a `JsonOutput` only when
+the caller requested JSON or a jq filter. It carries the filter and
+cost visibility together. With `--no-cost`, single reports and ordered
+sections remove scalar costs before writing to stdout or feeding jq. Cover new
+cost fields with the actual serialized keys in the CLI tests.
+
 ## Checking timestamp arithmetic
 
 The [time calculations](src/date_utils/time_math.rs) convert a parsed

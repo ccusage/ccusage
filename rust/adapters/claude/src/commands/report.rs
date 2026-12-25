@@ -7,9 +7,9 @@ use ccusage_core::{
         AgentReportKind, BlocksArgs, ClaudeReport, DailyArgs, SessionArgs, SharedArgs, SortOrder,
     },
     fast::FxHashMap,
-    print_json_or_jq, print_usage_table, sort_report_rows,
+    json_output, print_usage_table, sort_report_rows,
     summary::{Bucket, summarize_bucket, summarize_by_day},
-    summary_period, totals_json, wants_json,
+    summary_period, totals_json,
 };
 use serde_json::json;
 
@@ -48,19 +48,19 @@ fn run_daily(args: DailyArgs, project: Option<&str>) -> Result<()> {
         |row| row.total_cost,
     );
 
-    if wants_json(&shared) {
+    if let Some(json) = json_output(&shared) {
         if args.instances && rows.iter().any(|row| row.project.is_some()) {
             let output = json!({
                 "projects": group_project_output(&rows),
                 "totals": totals_json(&rows),
             });
-            print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+            json.print(output)?;
         } else {
             let output = json!({
                 "daily": rows.iter().map(summary_json).collect::<Vec<_>>(),
                 "totals": totals_json(&rows),
             });
-            print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+            json.print(output)?;
         }
         return Ok(());
     }
@@ -103,7 +103,7 @@ fn run_bucket(shared: SharedArgs, bucket: Bucket, project: Option<&str>) -> Resu
         row.total_cost
     });
 
-    if wants_json(&shared) {
+    if let Some(json) = json_output(&shared) {
         let key = match bucket {
             Bucket::Monthly => "monthly",
             Bucket::Weekly(_) => "weekly",
@@ -112,7 +112,7 @@ fn run_bucket(shared: SharedArgs, bucket: Bucket, project: Option<&str>) -> Resu
             key: buckets.iter().map(summary_json).collect::<Vec<_>>(),
             "totals": totals_json(&buckets),
         });
-        print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+        json.print(output)?;
         return Ok(());
     }
 
@@ -145,12 +145,12 @@ fn run_session(args: SessionArgs, project: Option<&str>) -> Result<()> {
         |row| row.total_cost,
     );
 
-    if wants_json(&shared) {
+    if let Some(json) = json_output(&shared) {
         let output = json!({
             "sessions": rows.iter().map(session_summary_json).collect::<Vec<_>>(),
             "totals": totals_json(&rows),
         });
-        print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+        json.print(output)?;
         return Ok(());
     }
 
@@ -200,8 +200,8 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
     session_entries.sort_by_key(|entry| entry.timestamp);
 
     if session_entries.is_empty() {
-        if wants_json(shared) {
-            ccusage_core::outln!("null")?;
+        if let Some(json) = json_output(shared) {
+            json.print(serde_json::Value::Null)?;
         } else {
             ccusage_core::errln!("No session found with ID: {id}");
         }
@@ -215,7 +215,7 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
     let mut summary = session.into_summary()?;
     summary.session_id = Some(id.to_string());
 
-    if wants_json(shared) {
+    if let Some(json) = json_output(shared) {
         if shared.requested_order() == Some(SortOrder::Desc) {
             // NOTE(2026-11-21): The entries are already sorted ascending. Flipping each equal-timestamp run back keeps ties in the order a stable descending sort gives.
             session_entries.reverse();
@@ -240,7 +240,7 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
                 "costUSD": entry.recorded_cost.unwrap_or(0.0),
             })).collect::<Vec<_>>(),
         });
-        print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+        json.print(output)?;
         return Ok(());
     }
 
@@ -286,11 +286,11 @@ fn run_blocks(args: BlocksArgs, project: Option<&str>) -> Result<()> {
         .token_limit
         .unwrap_or(ccusage_core::cli::TokenLimit::Max)
         .resolve(max_tokens);
-    if wants_json(&shared) {
+    if let Some(json) = json_output(&shared) {
         let output = json!({
             "blocks": blocks.iter().map(|block| block_json(block, args.token_limit.and(token_limit), now)).collect::<Vec<_>>(),
         });
-        print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+        json.print(output)?;
         return Ok(());
     }
 
