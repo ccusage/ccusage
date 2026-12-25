@@ -8,19 +8,36 @@ pub(crate) struct SessionHint {
     pub(crate) id: Option<String>,
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn combine(left: SessionHint, right: SessionHint) -> SessionHint {
+        if left.priority > right.priority {
+            left
+        } else if right.priority > left.priority {
+            right
+        } else if left.id.deep_view() == right.id.deep_view() {
+            left
+        } else {
+            SessionHint { priority: left.priority, id: None }
+        }
+    }
+
+    spec fn agrees(a: SessionHint, b: SessionHint) -> bool {
+        a.priority == b.priority && a.id.deep_view() == b.id.deep_view()
+    }
+
+    proof fn merge_laws(a: SessionHint, b: SessionHint, c: SessionHint)
+        ensures
+            agrees(combine(a, a), a),
+            agrees(combine(a, b), combine(b, a)),
+            agrees(combine(combine(a, b), c), combine(a, combine(b, c))),
+    {}
+}
+
 impl SessionHint {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures
-            final(self).priority ==
-                vstd::math::max(other.priority as int, old(self).priority as int),
-            other.priority > old(self).priority ==> final(self).id == other.id,
-            other.priority < old(self).priority ==> final(self).id == old(self).id,
-            other.priority == old(self).priority ==> final(self).id.deep_view() ==
-                (if other.id.deep_view() == old(self).id.deep_view() {
-                    other.id.deep_view()
-                } else {
-                    None
-                }),
+            agrees(*final(self), combine(*old(self), other)),
     ))]
     pub(crate) fn merge(&mut self, other: Self) {
         if other.priority > self.priority {
