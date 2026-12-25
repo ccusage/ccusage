@@ -13,7 +13,7 @@ use memchr::memmem::Finder;
 
 use crate::{
     Diagnostics, ReportWindow, Result, TimestampMs,
-    cli::{SharedArgs, home},
+    cli::{SharedArgs, environment::Environment, home},
     cli_error,
     fast::{FxHashMap, LinePrefilter},
     parse_ts_timestamp,
@@ -21,7 +21,7 @@ use crate::{
 };
 use ccusage_adapter_common::{
     plan_reads, read_discovered_paths, read_discovered_paths_with_limit,
-    visit_usage_files as visit_usage_files_in,
+    visit_usage_files as visit_usage_files_in, visit_usage_files_with_threads,
 };
 use ccusage_core::{PruneBefore, profiler::CountedRead};
 
@@ -67,6 +67,28 @@ pub(crate) fn usage_files(
     files
 }
 
+const WALK_THREADS_ENV: &str = "CCUSAGE_WALK_THREADS";
+const LATENCY_BOUND_THREADS: usize = 16;
+
+// NOTE(2026-12-09): Listing a 9P or SMB root waits on one round trip per directory, about 1.8 ms on WSL2 drvfs, so the walk lists directories ahead on several threads there. Local roots stay serial because they gained nothing. CCUSAGE_WALK_THREADS overrides the count.
+fn usage_walk_threads(roots: &[PathBuf]) -> usize {
+    Environment::current()
+        .var_os(WALK_THREADS_ENV)
+        .and_then(|value| value.to_str()?.trim().parse().ok())
+        .unwrap_or_else(|| latency_bound_threads(roots))
+}
+
+fn latency_bound_threads(roots: &[PathBuf]) -> usize {
+    if roots
+        .iter()
+        .any(|root| ccusage_adapter_common::is_latency_bound(root))
+    {
+        LATENCY_BOUND_THREADS
+    } else {
+        1
+    }
+}
+
 pub(crate) fn visit_usage_files(
     paths: &[PathBuf],
     project_filter: Option<&str>,
@@ -74,6 +96,7 @@ pub(crate) fn visit_usage_files(
     diagnostics: &Diagnostics,
 ) {
     let roots = projects_roots(paths);
+    let walk_threads = usage_walk_threads(&roots);
     let mut filtered_visit = |file: PathBuf| {
         if project_filter.is_none_or(|filter| {
             extract_project(&file, containing_projects_root(&file, &roots)) == filter
@@ -82,7 +105,7 @@ pub(crate) fn visit_usage_files(
         }
     };
     // NOTE(2026-12-24, #2798): A project can link to another project's transcript. Establish ownership before filtering so project totals agree with the unfiltered report.
-    visit_usage_files_in(&roots, &mut filtered_visit, diagnostics);
+    visit_usage_files_with_threads(&roots, walk_threads, &mut filtered_visit, diagnostics);
 }
 
 pub(crate) fn projects_roots(config_dirs: &[PathBuf]) -> Vec<PathBuf> {

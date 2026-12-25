@@ -7,6 +7,7 @@ use std::{
 
 use ccusage_core::{Diagnostics, Skip, SkipKind, cli::home::path_identity, fast::FxHashSet};
 
+mod prefetch;
 mod queue;
 use queue::{Work, take_next};
 
@@ -30,6 +31,7 @@ pub fn collect_files_with_links(
         CANONICAL,
         Some(LinkPolicy { excluded, record }),
         diagnostics,
+        &mut SerialListing,
     );
     files
 }
@@ -64,6 +66,7 @@ pub fn collect_files_by_root(
         CANONICAL,
         None,
         diagnostics,
+        &mut SerialListing,
     );
     groups
 }
@@ -134,6 +137,7 @@ pub fn collect_layout_files(
         &view,
         None,
         diagnostics,
+        &mut SerialListing,
     );
     files
 }
@@ -153,7 +157,15 @@ pub fn visit_file_candidates(
     visit: &mut dyn FnMut(FileCandidate) -> ControlFlow<()>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
-    walk_candidates(dirs, matches, visit, CANONICAL, None, diagnostics)
+    walk_candidates(
+        dirs,
+        matches,
+        visit,
+        CANONICAL,
+        None,
+        diagnostics,
+        &mut SerialListing,
+    )
 }
 
 fn collect_files_matching(
@@ -178,17 +190,45 @@ pub fn visit_usage_files(
     visit: &mut dyn FnMut(PathBuf),
     diagnostics: &Diagnostics,
 ) {
-    let _ = visit_roots(
+    visit_usage_files_with_threads(dirs, 1, visit, diagnostics);
+}
+
+/// Like [`visit_usage_files`], but above 1 thread, directory listings are prefetched on
+/// `threads` threads without changing the visited files, their order, or the recorded
+/// diagnostics.
+pub fn visit_usage_files_with_threads(
+    dirs: &[PathBuf],
+    threads: usize,
+    visit: &mut dyn FnMut(PathBuf),
+    diagnostics: &Diagnostics,
+) {
+    let _ = visit_roots_with_threads(
         dirs,
+        threads,
         &|_, path| path.extension().is_some_and(|ext| ext == "jsonl"),
         &mut |_, path| {
             visit(path);
             ControlFlow::Continue(())
         },
-        CANONICAL,
-        None,
         diagnostics,
     );
+}
+
+fn visit_roots_with_threads(
+    dirs: &[impl AsRef<Path>],
+    threads: usize,
+    matches: &dyn Fn(usize, &Path) -> bool,
+    visit: &mut dyn FnMut(usize, PathBuf) -> ControlFlow<()>,
+    diagnostics: &Diagnostics,
+) -> ControlFlow<()> {
+    let mut walk = |listing: &mut dyn DirListing| {
+        visit_roots(dirs, matches, visit, CANONICAL, None, diagnostics, listing)
+    };
+    if threads <= 1 {
+        walk(&mut SerialListing)
+    } else {
+        prefetch::with_prefetched_listings(threads, |listing| walk(listing))
+    }
 }
 
 pub fn visit_files_matching(
@@ -204,12 +244,25 @@ pub fn visit_files_matching(
         CANONICAL,
         None,
         diagnostics,
+        &mut SerialListing,
     )
 }
 
 struct LinkPolicy<'a> {
     excluded: &'a dyn Fn(&Path) -> bool,
     record: &'a mut dyn FnMut(&Path, &Path),
+}
+
+trait DirListing {
+    fn entries(&mut self, dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::FileType)>;
+}
+
+struct SerialListing;
+
+impl DirListing for SerialListing {
+    fn entries(&mut self, dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::FileType)> {
+        dir_entries(dir, diagnostics)
+    }
 }
 
 type DirectoryView<'a> = dyn Fn(usize, &Path, &Path) -> Option<(usize, PathBuf)> + 'a;
@@ -222,6 +275,7 @@ fn visit_roots(
     view: &DirectoryView<'_>,
     links: Option<LinkPolicy<'_>>,
     diagnostics: &Diagnostics,
+    listing: &mut dyn DirListing,
 ) -> ControlFlow<()> {
     let mut files = FxHashSet::default();
     let excluded = links.as_ref().map(|policy| policy.excluded);
@@ -238,6 +292,7 @@ fn visit_roots(
         view,
         links,
         diagnostics,
+        listing,
     )
 }
 
@@ -248,6 +303,7 @@ fn walk_candidates(
     view: &DirectoryView<'_>,
     links: Option<LinkPolicy<'_>>,
     diagnostics: &Diagnostics,
+    listing: &mut dyn DirListing,
 ) -> ControlFlow<()> {
     let mut walk = FileWalk {
         matches,
@@ -259,6 +315,7 @@ fn walk_candidates(
         directories: Vec::new(),
         links: VecDeque::new(),
         excluded_links: Vec::new(),
+        listing,
     };
     // NOTE(2026-12-24, #2786): An earlier root can link to a later root's log. Visit all ordinary paths first so the original name determines the session.
     let roots: Vec<(usize, &Path)> = if let [dir] = dirs {
@@ -327,6 +384,7 @@ struct FileWalk<'a, 'p> {
     directories: Vec<Directory>,
     links: VecDeque<(usize, PathBuf)>,
     excluded_links: Vec<(usize, PathBuf)>,
+    listing: &'a mut dyn DirListing,
 }
 
 impl FileWalk<'_, '_> {
@@ -345,7 +403,7 @@ impl FileWalk<'_, '_> {
         self.directories.push(Directory {
             index,
             identity,
-            entries: dir_entries(dir, self.diagnostics).into_iter(),
+            entries: self.listing.entries(dir, self.diagnostics).into_iter(),
         });
     }
 
@@ -460,13 +518,17 @@ pub fn any_file_matching(
 }
 
 pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::FileType)> {
+    list_directory(dir, |skip| diagnostics.record(skip))
+}
+
+fn list_directory(dir: &Path, mut record: impl FnMut(Skip)) -> Vec<(PathBuf, fs::FileType)> {
     let _span = ccusage_core::profiler::span("walk.dir_entries");
     ccusage_core::profiler::count("io.read_dir", 1);
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
-                diagnostics.record(Skip::unit(
+                record(Skip::unit(
                     dir,
                     SkipKind::Unreadable,
                     "cannot read directory",
@@ -478,7 +540,7 @@ pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::F
     let mut entries: Vec<_> = entries
         .filter_map(|entry| {
             let Ok(entry) = entry else {
-                diagnostics.record(Skip::unit(
+                record(Skip::unit(
                     dir,
                     SkipKind::ReadInterrupted,
                     "cannot read directory entry",
@@ -489,7 +551,7 @@ pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::F
             match entry.file_type() {
                 Ok(file_type) => Some((path, file_type)),
                 Err(_) => {
-                    diagnostics.record(Skip::unit(
+                    record(Skip::unit(
                         &path,
                         SkipKind::Unreadable,
                         "cannot read file type",
