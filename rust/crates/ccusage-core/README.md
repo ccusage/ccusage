@@ -45,6 +45,12 @@ exceeds the threshold. Output tokens do not select the tier.
 These proofs cover the integer decisions. Tests still check which counts
 reach them and how the selected rates translate into charges.
 
+[Inclusive input](src/input.rs) has two distinct contracts. Codex, Grok,
+Qwen and ZCode allocate cache reads first, then cap writes at the remaining
+input. Copilot and Gemini keep the logged cache counts and subtract only
+their overlap from ordinary input. Gemini decides which records include
+cache reads before applying this subtraction.
+
 ## Build layer
 
 Built in the `foundation` Crane layer. A change here recompiles every adapter.

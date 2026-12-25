@@ -396,7 +396,11 @@ fn to_call(
     let total = attr_number_first(attributes, &TOTAL_TOKENS_ATTRIBUTES);
     // NOTE(2026-10-10, #1858): Copilot session-state and OpenTelemetry input counts already include cache reads and writes. Carve those buckets out of the reported input to avoid double counting.
     let usage = TokenUsageRaw {
-        input_tokens: input.saturating_sub(cache_read.saturating_add(cache_creation)),
+        input_tokens: ccusage_core::input::non_cached_input_tokens(
+            input,
+            cache_read,
+            cache_creation,
+        ),
         output_tokens: output,
         cache_creation_input_tokens: cache_creation,
         cache_read_input_tokens: cache_read,
