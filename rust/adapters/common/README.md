@@ -27,6 +27,17 @@ Verus checks the [decoder choices](src/jsonl/encoding.rs) and when
 an alternate is allowed. Fixtures cover suffix recognition, the path
 actually opened and corrupt input.
 
+## Directory traversal
+
+The shared walker stores unfinished directories on a stack, so the depth of
+the directory tree does not determine the depth of the Rust call stack.
+Verus checks [the work queue](src/walk/queue.rs) used at each step. A pending
+directory runs before any deferred link. Links are taken in discovery order.
+Taking one item preserves the other items. The queue returns no work exactly
+when both collections are empty. Fixtures test early termination by the
+visitor, filesystem identity resolution, duplicate suppression and directory
+entry order.
+
 ## Build layer
 
 Built in the `foundation` Crane layer. A change here recompiles every adapter.

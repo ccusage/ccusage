@@ -70,6 +70,7 @@ runCommand "verify-rust"
     verify ${../rust/adapters/common/src/jsonl/encoding.rs} alternate_encoding
     verify ${../rust/adapters/common/src/parallel/readers.rs} plan_reads
     verify ${../rust/adapters/common/src/parallel/readers.rs} grouped_workers
+    verify ${../rust/adapters/common/src/walk/queue.rs} take_next
     verify ${../rust/adapters/copilot/src/loader/balance.rs} claim_gap
     verify ${../rust/adapters/copilot/src/loader/balance.rs} count_requests
     verify ${../rust/adapters/copilot/src/loader/balance.rs} unexplained_credits
