@@ -17,6 +17,33 @@ Existing lenient field conversions are unchanged.
 
 Statusline reads share caller-owned diagnostics and emit warnings once after rendering.
 
+## Statusline cache
+
+Run `nix build --no-link .#verify-rust` from the repository root to verify
+when [`decide`](src/commands/statusline/cache/decision.rs) returns `Reuse`,
+`Refresh` or `CheckOwner(pid)`. The proof covers exact expiry and a clock
+moving backwards. Only stale, non-empty output with an update in progress
+and a recorded PID can trigger `CheckOwner`. This Rust `const fn` cannot
+read the clock or probe a process itself.
+
+[Adapter tests](src/commands/statusline/tests.rs) cover the caller's process
+checks. On `CheckOwner`, the caller reuses the output if the updater is alive.
+[CLI tests](../../crates/ccusage/tests/claude_cli.rs) cover cache file access.
+With `--no-cache`, the command skips the cache file but can still read the
+transcript to render the statusline.
+
+The cache compares transcript modification times at the precision reported
+by the filesystem. If two writes have identical timestamps, the old output
+can remain visible until the refresh interval expires. Older entries with only
+a millisecond timestamp refresh once. The cached output keeps its original
+timestamp until the new output is ready.
+
+On a cache miss, the process holding the file lock updates the entry.
+Other invocations can render without waiting. The lock only coordinates
+writers that use it. Older versions can still overwrite the file during an
+upgrade or rollback. If the cache cannot be written, `--debug` reports the
+failure and rendering continues.
+
 ## Build layer
 
 Built in the `adapters` Crane artifact layer.

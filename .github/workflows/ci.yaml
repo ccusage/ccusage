@@ -151,7 +151,7 @@ jobs:
       - parallel:
           - name: Run nix flake check
             run: nix flake check --print-build-logs
-          - name: Verify Rust accounting
+          - name: Verify Rust contracts
             run: nix build --no-link .#verify-rust
           - name: JS tests and typecheck
             run: |

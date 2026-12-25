@@ -482,6 +482,150 @@ fn run_command_output(
     output
 }
 
+fn statusline_output(fixture: &Fixture, model: &str, flags: &[&str]) -> std::process::Output {
+    let hook = serde_json::json!({
+        "session_id": "session-now",
+        "transcript_path": fixture.path("transcript.jsonl"),
+        "model": {"display_name": model},
+        "cost": {"total_cost_usd": 1.0}
+    })
+    .to_string();
+    let mut command = claude_command(fixture);
+    command
+        .env("TMP", fixture.path("tmp"))
+        .env("TEMP", fixture.path("tmp"))
+        .args(["claude", "statusline", "--offline"]);
+    run_command_output(command, flags, Some(&hook))
+}
+
+#[test]
+fn statusline_only_reuses_and_writes_the_cache_when_enabled() {
+    let fixture = Fixture::new();
+    fixture.write_file("transcript.jsonl", "");
+    let cache = fixture.path("tmp/ccusage-semaphore/session-now.lock");
+    let render = |flag: &str, model: &str, interval: &str| {
+        let output = statusline_output(&fixture, model, &[flag, "--refresh-interval", interval]);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(render("--no-cache", "First", "600").contains("First"));
+    assert!(!cache.exists());
+    let cached = render("--cache", "Second", "600");
+    let saved = std::fs::read(&cache).unwrap();
+    assert!(cached.contains("Second"));
+    assert!(render("--no-cache", "Third", "600").contains("Third"));
+    assert_eq!(std::fs::read(&cache).unwrap(), saved);
+    assert_eq!(render("--cache", "Fourth", "600"), cached);
+    assert!(render("--cache", "Fifth", "0").contains("Fifth"));
+}
+
+#[test]
+fn statusline_detects_transcript_changes_before_and_at_the_unix_epoch() {
+    let fixture = Fixture::new();
+    let render = |model: &str| {
+        let output = statusline_output(&fixture, model, &["--cache", "--refresh-interval", "600"]);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let transcript = fixture.write_file("transcript.jsonl", "");
+    set_modified(&transcript, instant("1969-12-31T00:00:00Z"));
+    let first = render("First");
+    assert!(first.contains("First"));
+    assert_eq!(render("Unchanged"), first);
+    set_modified(&transcript, instant("1969-12-31T23:59:59.999500Z"));
+    assert!(render("LastMillisecond").contains("LastMillisecond"));
+    set_modified(&transcript, instant("1969-12-31T23:59:59.999900Z"));
+    assert!(render("BeforeEpoch").contains("BeforeEpoch"));
+    set_modified(&transcript, instant("1970-01-01T00:00:00Z"));
+    assert!(render("Epoch").contains("Epoch"));
+    std::fs::remove_file(transcript).unwrap();
+    assert!(render("Missing").contains("Missing"));
+}
+
+#[test]
+fn statusline_detects_two_transcript_writes_in_one_millisecond() {
+    let fixture = Fixture::new();
+    let transcript = fixture.write_file("transcript.jsonl", "");
+    let render = |model: &str| {
+        let output = statusline_output(&fixture, model, &["--cache", "--refresh-interval", "600"]);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    set_modified(&transcript, instant("2026-01-01T00:00:00.000100Z"));
+    assert!(render("First").contains("First"));
+    set_modified(&transcript, instant("2026-01-01T00:00:00.000900Z"));
+    let second = render("Second");
+    assert!(second.contains("Second"), "{second}");
+    assert_eq!(render("Unchanged"), second);
+}
+
+#[test]
+fn statusline_reports_cache_write_failures_once_only_in_debug_mode() {
+    let blocked_parent = Fixture::new();
+    blocked_parent.write_file("tmp/ccusage-semaphore", "not a directory");
+    let blocked_file = Fixture::new();
+    blocked_file.create_dir_all("tmp/ccusage-semaphore/session-now.lock");
+    for fixture in [&blocked_parent, &blocked_file] {
+        fixture.write_file("transcript.jsonl", "");
+        let quiet = statusline_output(fixture, "Quiet", &["--cache"]);
+        assert!(String::from_utf8(quiet.stdout).unwrap().contains("Quiet"));
+        assert!(quiet.stderr.is_empty());
+        let debug = statusline_output(fixture, "Debug", &["--cache", "--debug"]);
+        assert!(String::from_utf8(debug.stdout).unwrap().contains("Debug"));
+        let stderr = String::from_utf8(debug.stderr).unwrap();
+        assert_eq!(
+            stderr.matches("could not write statusline cache").count(),
+            1,
+            "{stderr}"
+        );
+        let bypass = statusline_output(fixture, "Bypass", &["--no-cache", "--debug"]);
+        assert!(bypass.stderr.is_empty());
+    }
+}
+
+#[test]
+fn statusline_renders_without_overwriting_another_updater() {
+    let fixture = Fixture::new();
+    let transcript = fixture.write_file("transcript.jsonl", "");
+    let marker = serde_json::json!({
+        "date": "2026-01-01T00:00:00Z",
+        "lastOutput": "",
+        "lastUpdateTime": 0,
+        "transcriptPath": transcript,
+        "transcriptMtime": 0,
+        "isUpdating": true,
+        "pid": std::process::id()
+    })
+    .to_string();
+    let path = fixture.write_file("tmp/ccusage-semaphore/session-now.lock", &marker);
+    let owner = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    owner.try_lock().unwrap();
+    let output = statusline_output(&fixture, "Concurrent", &["--cache", "--debug"]);
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("Concurrent")
+    );
+    // NOTE(2026-12-25, #2818): Parallel tests can fork with this descriptor open. Closing our copy alone can leave the lock held until exec.
+    owner.unlock().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), marker);
+    assert!(output.stderr.is_empty());
+
+    let refreshed = statusline_output(
+        &fixture,
+        "Refreshed",
+        &["--cache", "--refresh-interval", "600"],
+    );
+    assert!(String::from_utf8_lossy(&refreshed.stdout).contains("Refreshed"));
+    let cached = statusline_output(
+        &fixture,
+        "Cached",
+        &["--cache", "--refresh-interval", "600"],
+    );
+    assert_eq!(cached.stdout, refreshed.stdout);
+}
+
 #[test]
 fn statusline_emits_one_warning_across_repeated_usage_loads() {
     let fixture = Fixture::new();
