@@ -5,7 +5,7 @@ pub fn open_config(path: &Path) -> io::Result<File> {
     open(path, Access::Config)
 }
 
-/// Cache files and locks must not follow a final symlink on Unix.
+/// Cache files and locks must not follow a final symlink.
 pub fn open_for_read(path: &Path) -> io::Result<File> {
     open(path, Access::Cache)
 }
@@ -37,6 +37,14 @@ fn open(path: &Path, access: Access) -> io::Result<File> {
             flags |= OFlags::NOFOLLOW;
         }
         options.custom_flags(flags.bits().cast_signed()).mode(0o600);
+    }
+    #[cfg(not(unix))]
+    if !matches!(access, Access::Config) {
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidInput.into()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
     }
     let file = options.open(path)?;
     if file.metadata()?.is_file() {

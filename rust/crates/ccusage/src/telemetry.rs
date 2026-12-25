@@ -320,7 +320,10 @@ fn load_state(path: &Path) -> io::Result<State> {
             }
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "cannot resolve telemetry settings",
+                format!(
+                    "cannot resolve telemetry settings at {}. Check the link target",
+                    path.display()
+                ),
             ));
         }
         Err(error) => return Err(error),
@@ -377,6 +380,19 @@ fn save_state(path: &Path, state: &State) -> io::Result<()> {
             io::ErrorKind::InvalidData,
             "telemetry state is too large",
         ));
+    }
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "telemetry settings at {} are managed by a symlink. Edit the target directly",
+                    path.display()
+                ),
+            ));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
     }
     ccusage_core::write_atomically(path, &bytes)
 }
@@ -726,6 +742,25 @@ mod tests {
         let (state, _) = update_setting(&state_path, TelemetryAction::Status).unwrap();
         assert_eq!(state.enabled, Some(false));
         assert!(state_path.is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_managed_settings_link_survives_updates_and_send_reservations() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = fs_fixture!({});
+        let settings = fixture.path("telemetry.json");
+        let target = fixture.path("managed.json");
+        let content = r#"{"enabled":true,"notifiedAt":1}"#;
+        fs::write(&target, content).unwrap();
+        symlink(&target, &settings).unwrap();
+        assert!(reserve_ping(&settings, ELIGIBLE, None, false, save_state).is_none());
+        assert!(settings.is_symlink());
+        let error = update_setting(&settings, TelemetryAction::Disable).unwrap_err();
+        assert!(error.to_string().contains("telemetry.json"));
+        assert_eq!(fs::read_link(&settings).unwrap(), target);
+        assert_eq!(fs::read_to_string(target).unwrap(), content);
     }
 
     #[cfg(unix)]
