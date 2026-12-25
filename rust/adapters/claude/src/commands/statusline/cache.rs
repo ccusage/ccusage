@@ -177,8 +177,7 @@ fn regular_or_absent(path: &Path) -> io::Result<()> {
     }
 }
 
-fn prepare(path: &Path) -> io::Result<()> {
-    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+fn ensure_directory(parent: &Path) -> io::Result<fs::Metadata> {
     let meta = match fs::symlink_metadata(parent) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let mut builder = fs::DirBuilder::new();
@@ -199,15 +198,29 @@ fn prepare(path: &Path) -> io::Result<()> {
     if !meta.is_dir() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    Ok(meta)
+}
+
+fn cache_directory() -> io::Result<PathBuf> {
+    let parent = env::temp_dir().join("ccusage-semaphore");
+    #[cfg(not(unix))]
+    ensure_directory(&parent)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = ensure_directory(&parent)?;
         let owner = rustix::process::geteuid().as_raw();
-        if meta.uid() != owner {
-            return Err(io::ErrorKind::PermissionDenied.into());
+        if meta.uid() != owner || meta.mode() & 0o022 != 0 {
+            // Changing permissions would leave old entries and open writer handles in use.
+            let private = parent.with_file_name(format!("ccusage-semaphore-{owner}"));
+            let checked = ensure_directory(&private)?;
+            if checked.uid() != owner || checked.mode() & 0o077 != 0 {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            return Ok(private);
         }
         if meta.mode() & 0o077 != 0 {
-            let directory = fs::File::open(parent)?;
+            let directory = fs::File::open(&parent)?;
             let opened = directory.metadata()?;
             if !opened.is_dir()
                 || opened.uid() != owner
@@ -218,7 +231,7 @@ fn prepare(path: &Path) -> io::Result<()> {
             directory.set_permissions(fs::Permissions::from_mode(opened.mode() & 0o700))?;
         }
     }
-    regular_or_absent(path)
+    Ok(parent)
 }
 
 pub(super) fn access<'a>(
@@ -233,10 +246,19 @@ pub(super) fn access<'a>(
     if session::windows_device(&hook.session_id) {
         return CacheAccess::Render(None);
     }
-    let path = env::temp_dir()
-        .join("ccusage-semaphore")
-        .join(format!("{}.lock", hook.session_id));
-    if let Err(error) = prepare(&path) {
+    let dir = match cache_directory() {
+        Ok(dir) => dir,
+        Err(error) => {
+            write_error(
+                diagnostics,
+                &env::temp_dir().join("ccusage-semaphore"),
+                error,
+            );
+            return CacheAccess::Render(None);
+        }
+    };
+    let path = dir.join(format!("{}.lock", hook.session_id));
+    if let Err(error) = regular_or_absent(&path) {
         write_error(diagnostics, &path, error);
         return CacheAccess::Render(None);
     }

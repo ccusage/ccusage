@@ -535,20 +535,45 @@ fn statusline_rejects_session_paths_as_cache_names() {
 
 #[test]
 #[cfg(unix)]
-fn statusline_can_upgrade_its_own_group_writable_directory() {
+fn statusline_leaves_shared_legacy_entries_behind_on_upgrade() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new();
-    fixture.write_file("transcript.jsonl", "");
+    let transcript = fixture.write_file("transcript.jsonl", "");
     let dir = fixture.create_dir_all("tmp/ccusage-semaphore");
+    let previous = serde_json::json!({
+        "date": "2026-01-01T00:00:00Z",
+        "lastOutput": "Untrusted",
+        "lastUpdateTime": 0,
+        "transcriptPath": transcript,
+        "transcriptMtime": 0,
+        "isUpdating": true,
+        "pid": std::process::id()
+    })
+    .to_string();
+    let old = fixture.write_file("tmp/ccusage-semaphore/session-now.lock", &previous);
+    let legacy = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&old)
+        .unwrap();
+    legacy.try_lock().unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
     for model in ["First", "Second"] {
         let output = statusline_output(&fixture, model, &["--cache", "--refresh-interval", "600"]);
-        assert!(String::from_utf8(output.stdout).unwrap().contains("First"));
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("First"), "{text}");
     }
+    assert_eq!(std::fs::read_to_string(old).unwrap(), previous);
+    let mut directories = ccusage_test_support::read_fixture_dir(&fixture.path("tmp"))
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .filter(|path| path != &dir && path.join("session-now.lock").is_file());
+    let private = directories.next().expect("private cache directory");
     assert_eq!(
-        std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        std::fs::metadata(private).unwrap().permissions().mode() & 0o777,
         0o700
     );
+    assert!(directories.next().is_none());
 }
 
 #[test]

@@ -60,8 +60,10 @@ timestamp until the new output is ready.
 
 Verus checks that a session name is non-empty and contains no path separator,
 colon or ASCII control character before the CLI appends the file extension.
-Windows also skips reserved device names. On Unix the CLI restricts older
-cache directories to the owner after checking ownership and file identity.
+Windows also skips reserved device names. On Unix the CLI uses a separate,
+owner-only directory when a legacy cache directory is writable by others
+or belongs to another user. Existing entries in a shared directory are
+never read or deleted.
 It rejects symbolic links at the cache directory and entry. These
 filesystem checks assume a trusted temporary directory and no concurrent
 replacement of path components.
