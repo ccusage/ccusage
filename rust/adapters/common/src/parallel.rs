@@ -19,7 +19,10 @@ fn chunk_indexes_by_size<I>(
 ) -> Vec<Vec<usize>> {
     let sizes = items
         .iter()
-        .map(|item| fs::metadata(path(item)).map_or(0, |metadata| metadata.len()))
+        .map(|item| {
+            ccusage_core::profiler::count("io.metadata.path", 1);
+            fs::metadata(path(item)).map_or(0, |metadata| metadata.len())
+        })
         .collect();
     balance_chunks(sizes, chunk_count)
 }

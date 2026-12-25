@@ -11,11 +11,13 @@ path = "src/main.rs"
 
 [features]
 test-clock = []
+profiling = ["dep:ccusage-alloc-counter", "ccusage-core/profiling"]
 fetch-litellm-pricing = ["ccusage-pricing-snapshots/fetch-litellm-pricing"]
 
 [dependencies]
 ccusage-adapter-all.workspace = true
 ccusage-adapter-claude.workspace = true
+ccusage-alloc-counter = { workspace = true, optional = true }
 ccusage-cli-parser.workspace = true
 ccusage-cli.workspace = true
 ccusage-config.workspace = true

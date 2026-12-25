@@ -38,6 +38,7 @@ rust/src/lib.rs:23: rust-doc-scope: //! This is module documentation.
 rust/src/lib.rs:26: rust-doc-scope: #[doc = "Internal attribute documentation."]
 rust/src/lib.rs:33: rust-doc-scope: /// Unreachable public item.
 rust/src/lib.rs:36: rust-doc-scope: #[doc = "Unreachable public attribute documentation."]
+rust/src/lib.rs:50: safety-placement: // SAFETY: A safe impl takes no safety comment.
 rust/src/module.rs:1: rust-doc-scope: //! Module only.
 script.bb:3: note-format: ; Untracked provenance.
 script.bb:3: trailing-comment: ; Untracked provenance.

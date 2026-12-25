@@ -20,7 +20,7 @@ use crate::{
     usage_wire::Text,
 };
 use ccusage_adapter_common::{read_discovered_paths, visit_usage_files as visit_usage_files_in};
-use ccusage_core::parallel::spawn_scoped_worker;
+use ccusage_core::{parallel::spawn_scoped_worker, profiler::CountedRead};
 
 pub(crate) fn claude_paths() -> Result<Vec<PathBuf>> {
     let (env_value, dirs) = match home::claude_config_dirs() {
@@ -200,7 +200,8 @@ fn read_files_since<T: Send>(
             single_thread,
             |visit| {
                 files(&mut |file| {
-                    let (live, recorded_session) = probe.file(&file);
+                    let (live, recorded_session) =
+                        ccusage_core::profile!("claude.stale_probe", probe.file(&file));
                     if live {
                         visit(file.clone());
                     }
@@ -220,6 +221,7 @@ fn read_files_since<T: Send>(
         };
     }
 
+    let _span = ccusage_core::profiler::span("claude.session_groups");
     let mut sessions = SessionGroups::default();
     let groups = discovered
         .into_iter()
@@ -348,9 +350,11 @@ impl StaleProbe {
 
     // NOTE(2026-11-21, #2431): On a recent `--since` most files are stale, and each stale file is opened for its tail anyway. Taking the mtime from the open handle saves a path lookup per stale file, and session grouping's first recorded session is read from the same handle rather than from a second open.
     fn file(&mut self, path: &Path) -> (bool, Option<Option<String>>) {
+        ccusage_core::profiler::count("io.open", 1);
         let Ok(file) = File::open(path) else {
             return (true, None);
         };
+        ccusage_core::profiler::count("io.metadata.handle", 1);
         let Some((modified, len)) = file
             .metadata()
             .ok()
@@ -389,6 +393,7 @@ impl StaleProbe {
             let read = usize::try_from(end - start).ok()?;
             self.tail.resize(read, 0);
             read_exact_at(file, &mut self.tail, start).ok()?;
+            ccusage_core::profiler::count("io.read.plain_bytes", self.tail.len() as u64);
             self.tail.extend_from_slice(&self.partial_line);
             let (partial_end, whole_lines) = match memchr::memchr(b'\n', &self.tail) {
                 _ if start == 0 => (0, 0),
@@ -560,6 +565,7 @@ fn session_marker() -> LinePrefilter {
 }
 
 fn first_recorded_session_id(path: &Path) -> Option<String> {
+    ccusage_core::profiler::count("io.open", 1);
     recorded_session_id_in(&session_marker(), &File::open(path).ok()?)
 }
 
@@ -569,7 +575,10 @@ fn head_recorded_session_id(
     file: &File,
     len: u64,
 ) -> Option<Option<String>> {
-    let mut lines = BufReader::new(io::Read::take(file, HEAD_PROBE_BYTES));
+    let mut lines = BufReader::new(CountedRead::new(
+        "io.read.plain_bytes",
+        io::Read::take(file, HEAD_PROBE_BYTES),
+    ));
     let mut line = Vec::new();
     while lines.read_until(b'\n', &mut line).ok()? > 0 {
         if let Some(session_id) = recorded_session_id(marker, &line) {
@@ -581,7 +590,7 @@ fn head_recorded_session_id(
 }
 
 fn recorded_session_id_in(marker: &LinePrefilter, file: &File) -> Option<String> {
-    let mut lines = BufReader::new(file);
+    let mut lines = BufReader::new(CountedRead::new("io.read.plain_bytes", file));
     let mut line = Vec::new();
     while lines.read_until(b'\n', &mut line).ok()? > 0 {
         if let Some(session_id) = recorded_session_id(marker, &line) {

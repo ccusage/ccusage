@@ -12,7 +12,7 @@ description: Applies the ccusage comment rule when writing, reviewing, or deleti
   YAML and just, `;` for Babashka). Date the fact when it was found or verified.
   Name the agent CLI and version used to verify any claim about its log format.
   Include the issue or PR when one exists. The source must be clear.
-- Allow `// SAFETY:` immediately above a Rust unsafe block. Allow `///` on
+- Allow `// SAFETY:` immediately above a Rust unsafe block or `unsafe impl`. Allow `///` on
   `pub` items that another crate uses as API and on the schema structs and their
   fields in `config_schema.rs`. Allow `//!` at crate roots only.
 - No comments after code on the same line. No TODO, FIXME, HACK or XXX markers.
