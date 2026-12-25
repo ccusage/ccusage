@@ -37,8 +37,9 @@ cost fields with the actual serialized keys in the CLI tests.
 
 Verus checks the [output routing and call order](src/output/json/delivery.rs)
 under the callbacks’ contracts. Given the cost visibility and filter options,
-the verified code calls the redaction callback exactly when requested before
-choosing stdout or jq. It passes the original filter to the jq callback.
+the verified code calls the redaction callback exactly when requested. It
+runs before the stdout or jq callback. The jq callback receives the original
+filter.
 Once a child exists, the input callback runs before the wait callback, even
 when writing fails. Both must succeed. CLI tests cover JSON serialization,
 the keys redacted, pipe closure and the behavior of an actual jq process.
