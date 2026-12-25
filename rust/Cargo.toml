@@ -80,7 +80,7 @@ ureq = { version = "3.6.0", default-features = false, features = [
 	"rustls-no-provider",
 	"rustls-webpki-roots",
 ] }
-windows-sys = { version = "0.61.2", default-features = false }
+windows-sys = { version = "0.101.0", default-features = false }
 zstd = { version = "0.14.5", default-features = false }
 zstd-sys = { version = "2.2.0", default-features = false, features = ["experimental"] }
 
