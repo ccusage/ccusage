@@ -40,7 +40,8 @@
 (def stub-help
   (str "case \"$*\" in\n"
        "  --help) printf 'USAGE:\\n  ccusage <COMMANDS>\\n\\nCOMMANDS:\\n  daily       Show\\n  blocks      Show\\n"
-       "  statusline  Show\\n  claude      Show\\n  codex       Show\\n\\nOPTIONS:\\n  -j, --json  Output\\n'; exit 0;;\n"
+       "  statusline  Show\\n  telemetry   Manage\\n  claude      Show\\n  codex       Show\\n\\nOPTIONS:\\n  -j, --json  Output\\n'; exit 0;;\n"
+       "  'telemetry --help') printf 'COMMANDS:\\n  enable      Enable\\n  disable     Disable\\n  status      Show\\n'; exit 0;;\n"
        "  'claude --help') printf 'COMMANDS:\\n  daily       Show\\n  blocks      Show\\n  statusline  Show\\n'; exit 0;;\n"
        "  'codex --help') printf 'COMMANDS:\\n  daily    Show\\n  monthly  Show\\n'; exit 0;;\n"
        "  *--help) printf 'OPTIONS:\\n  -j, --json  Output\\n'; exit 0;;\n"
@@ -49,12 +50,15 @@
 (deftest report-matrix
   (let [dir (babashka.fs/create-temp-dir {:prefix "ccusage-diff-help."})]
     (try
-      (testing "every report the head binary's help lists, statusline left out"
+      (testing "reports exclude statuslines and commands that manage telemetry"
         (is (= ["daily" "blocks" "claude daily" "claude blocks" "codex daily" "codex monthly"]
                (diff/report-commands (stub-binary dir "cli" stub-help)))))
       (testing "a help page without commands cannot yield an empty plan"
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"lists no report commands"
                               (diff/report-commands (stub-binary dir "bare" "echo 'OPTIONS:'")))))
+      (testing "a command outside the supported reports cannot be run as a report"
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"lists no report commands"
+                              (diff/report-commands (stub-binary dir "control" "printf 'COMMANDS:\\n  reset  Clear settings\\n'")))))
       (finally (babashka.fs/delete-tree dir)))))
 
 (def planned ["daily" "weekly" "blocks" "claude daily" "claude blocks" "codex session"])
@@ -116,21 +120,22 @@
                                     "CCUSAGE_TEST_NOW" "2026-01-02T12:00:00Z"})))))
 
 (deftest pinned-clock-builds
-  (testing "a ref is built with the test clock only when its ccusage-core declares it"
+  (testing "a ref is built with the test clock only when a manifest declares it"
     (is (true? (diff/declares-test-clock? "[features]\ntest-snapshots = [\"dep:x\"]\ntest-clock = []\n")))
     (is (false? (diff/declares-test-clock? "[features]\ntest-snapshots = [\"dep:x\"]\n")))
     (is (false? (diff/declares-test-clock? nil))))
   (testing "refs use the binary feature when present, with the core feature for older refs"
-    (doseq [[ref expected] [["old" ["ccusage-core/test-clock"]] ["new" ["ccusage/test-clock"]] ["none" []]]]
+    (doseq [[ref expected] [["old" ["ccusage-core/test-clock"]] ["new" ["test-clock"]] ["none" []]]]
       (with-redefs [system/run-process
                     (fn [[_ _ source] _]
                       (if (#{"old:rust/crates/ccusage-core/Cargo.toml" "new:rust/crates/ccusage/Cargo.toml"} source)
                         {:exit 0 :out "[features]\ntest-clock = []\n"}
                         {:exit 1}))]
         (is (= expected (diff/clock-features "." ref))))))
-  (testing "a test-clock build is cached apart from the plain release build"
+  (testing "a test-clock build cannot reuse the plain release or an earlier unpinned build"
     (is (= "abc" (history/build-key "abc" [])))
-    (is (not= (history/build-key "abc" []) (history/build-key "abc" ["ccusage/test-clock"])))))
+    (is (apply distinct? (map #(history/build-key "abc" %) [[] ["ccusage/test-clock"] ["test-clock"]])))
+    (is (not (diff/pins-clock? {:features ["ccusage/test-clock"]})))))
 
 (defn- run-diff-main
   [variants]
@@ -149,14 +154,14 @@
 (deftest pinned-clock-comparisons
   (testing "refs are built with the test clock where they declare it"
     (let [features-for (:features-for (run-diff-main [{:bin "b" :features []} {:bin "h" :features []}]))]
-      (is (some #{(first (features-for "HEAD"))} diff/test-clock-features))))
+      (is (diff/pins-clock? {:features (features-for "HEAD")}))))
   (testing "both sides pinned keep the golden clock"
-    (let [{:keys [envs]} (run-diff-main [{:bin "b" :features ["ccusage-core/test-clock"]} {:bin "h" :features ["ccusage/test-clock"]}])]
+    (let [{:keys [envs]} (run-diff-main [{:bin "b" :features ["ccusage-core/test-clock"]} {:bin "h" :features ["test-clock"]}])]
       (is (seq envs))
       (is (every? #(= "2026-01-02T12:00:00Z" (get-in % [:vars "CCUSAGE_TEST_NOW"])) envs))))
   (testing "one side that cannot pin it moves both to the wall clock, with a notice naming it"
     (let [{:keys [envs progress]} (run-diff-main [{:label "v18.0.0" :bin "b" :features []}
-                                                  {:label "HEAD" :bin "h" :features ["ccusage/test-clock"]}])]
+                                                  {:label "HEAD" :bin "h" :features ["test-clock"]}])]
       (is (seq envs))
       (is (not-any? #(contains? (:vars %) "CCUSAGE_TEST_NOW") envs))
       (is (some #(and (.contains ^String % "v18.0.0") (.contains ^String % "wall clock")) progress)))))
