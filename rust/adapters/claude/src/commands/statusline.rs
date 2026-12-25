@@ -22,7 +22,7 @@ mod cache;
 mod context;
 
 use block::{find_active_block, load_statusline_active_block};
-use cache::CacheFile;
+use cache::CacheAccess;
 use context::{calculate_context_tokens_from_transcript, format_statusline_context};
 
 pub fn run_statusline(args: StatuslineArgs) -> Result<()> {
@@ -35,17 +35,14 @@ pub fn run_statusline(args: StatuslineArgs) -> Result<()> {
     let hook: StatuslineHook =
         serde_json::from_str(stdin.trim()).context("Invalid input format")?;
     let shared = statusline_shared(&args);
-    let cache = CacheFile::open(&hook, &args);
-    if let Some(output) = cache
-        .as_ref()
-        .and_then(|file| file.cached_output(args.refresh_interval))
-    {
-        ccusage_core::outln!("{output}")?;
-        return Ok(());
-    }
-
     let diagnostics = Diagnostics::new("claude");
-    let update = cache.and_then(|file| file.begin_update(&diagnostics));
+    let update = match cache::access(&hook, &args, &diagnostics) {
+        CacheAccess::Reuse(output) => {
+            ccusage_core::outln!("{output}")?;
+            return Ok(());
+        }
+        CacheAccess::Render(update) => update,
+    };
     let statusline = render_statusline(&hook, &args, &shared, &diagnostics);
     let shown = ccusage_core::outln!("{statusline}");
     if let Some(update) = update {

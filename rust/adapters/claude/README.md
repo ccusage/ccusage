@@ -58,11 +58,23 @@ can remain visible until the refresh interval expires. Older entries with only
 a millisecond timestamp refresh once. The cached output keeps its original
 timestamp until the new output is ready.
 
-On a cache miss, the process holding the file lock updates the entry.
-Other invocations can render without waiting. The lock only coordinates
-writers that use it. Older versions can still overwrite the file during an
-upgrade or rollback. If the cache cannot be written, `--debug` reports the
-failure and rendering continues.
+Verus checks that a session name is non-empty and contains no path separator,
+colon or ASCII control character before the CLI appends the file extension.
+Windows also skips reserved device names. On Unix the CLI uses a separate,
+owner-only directory when a legacy cache directory is writable by others
+or belongs to another user. Existing entries in a shared directory are
+never read or deleted.
+It rejects symbolic links at the cache directory and entry. These
+filesystem checks assume a trusted temporary directory and no concurrent
+replacement of path components.
+
+A separate writer lock survives replacement of the cache entry. On Unix a
+contending reader can reuse the last output for the same transcript. If a
+Windows lock prevents reading that entry, the CLI renders without waiting.
+The writer checks for changes under the lock and publishes a complete
+entry by renaming a sibling file. Interrupting a refresh leaves the previous
+file intact. Older versions can still race during upgrades. If the
+cache cannot be written, `--debug` reports the failure and rendering continues.
 
 ## Build layer
 
