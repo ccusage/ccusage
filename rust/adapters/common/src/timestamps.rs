@@ -4,7 +4,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ccusage_core::TimestampMs;
+use ccusage_core::{MILLIS_PER_SECOND, PruneBefore, TimestampMs};
 
 const SECONDS_BELOW: i64 = 10_000_000_000;
 
@@ -17,19 +17,19 @@ fn epoch_millis(time: SystemTime) -> Option<i64> {
 }
 
 // NOTE(2026-11-23, #2531): On Unix every write, copy, restore or touch resets a file's ctime, while mtime follows writes alone; elsewhere creation time stands in for ctime. The later of the two therefore comes after every record a log holds, even when a restore kept an older mtime.
-pub(crate) fn changed_before(path: &Path, cutoff: i64) -> bool {
+pub(crate) fn changed_before(path: &Path, cutoff: PruneBefore) -> bool {
     fs::metadata(path)
         .ok()
         .as_ref()
         .and_then(changed_millis)
-        .is_some_and(|changed| changed < cutoff)
+        .is_some_and(|changed| cutoff.is_stale(changed))
 }
 
 fn changed_millis(metadata: &Metadata) -> Option<i64> {
     #[cfg(unix)]
     let changed = {
         use std::os::unix::fs::MetadataExt;
-        let millis = metadata.ctime().checked_mul(1_000)?;
+        let millis = metadata.ctime().checked_mul(MILLIS_PER_SECOND)?;
         millis.checked_add(metadata.ctime_nsec() / 1_000_000)?
     };
     #[cfg(not(unix))]
@@ -42,7 +42,7 @@ pub fn epoch_secs_or_millis(raw: i64) -> Option<TimestampMs> {
         return None;
     }
     let millis = if raw < SECONDS_BELOW {
-        raw.checked_mul(1_000)?
+        raw.checked_mul(MILLIS_PER_SECOND)?
     } else {
         raw
     };
@@ -51,12 +51,13 @@ pub fn epoch_secs_or_millis(raw: i64) -> Option<TimestampMs> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::SystemTime;
-
-    use ccusage_core::TimestampMs;
+    use ccusage_core::{
+        ReportWindow, TimestampMs,
+        cli::{ReportTimezone, SharedArgs},
+    };
     use ccusage_test_support::{Fixture, instant, set_modified};
 
-    use super::{changed_before, epoch_millis, epoch_secs_or_millis, file_mtime};
+    use super::{changed_before, epoch_secs_or_millis, file_mtime};
 
     #[test]
     fn reads_an_epoch_number_by_its_magnitude() {
@@ -99,14 +100,23 @@ mod tests {
         let fixture = Fixture::new();
         let restored = fixture.write_file("restored.jsonl", "{}\n");
         let touched = fixture.write_file("touched.jsonl", "{}\n");
-        set_modified(&restored, instant("2026-01-01T00:00:00Z"));
+        set_modified(&restored, instant("2000-01-01T00:00:00Z"));
         set_modified(&touched, instant("2099-01-01T00:00:00Z"));
-        let now = epoch_millis(SystemTime::now()).unwrap();
-        let hour = 3_600_000;
-
-        assert!(!changed_before(&restored, now - hour));
-        assert!(changed_before(&restored, now + hour));
-        assert!(!changed_before(&touched, now + hour));
-        assert!(!changed_before(&fixture.path("missing.jsonl"), now + hour));
+        let cutoff = |since: &str| {
+            ReportWindow::from_shared(&SharedArgs {
+                since: Some(since.parse().unwrap()),
+                timezone: Some(ReportTimezone::UTC),
+                ..SharedArgs::default()
+            })
+            .prune_before(TimestampMs::from_millis(
+                instant("2099-01-01T00:00:00Z").millis(),
+            ))
+            .unwrap()
+        };
+        let later = cutoff("20980101");
+        assert!(!changed_before(&restored, cutoff("20010101")));
+        assert!(changed_before(&restored, later));
+        assert!(!changed_before(&touched, later));
+        assert!(!changed_before(&fixture.path("missing.jsonl"), later));
     }
 }

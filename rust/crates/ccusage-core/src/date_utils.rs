@@ -2,10 +2,11 @@ use ccusage_cli::{DateBound, IsoDate, ReportTimezone, parse_digits};
 
 use jiff::{Timestamp as JiffTimestamp, tz::TimeZone as JiffTimeZone};
 
-const MILLIS_PER_SECOND: i64 = 1_000;
-pub const MILLIS_PER_MINUTE: i64 = 60 * MILLIS_PER_SECOND;
-pub const MILLIS_PER_HOUR: i64 = 60 * MILLIS_PER_MINUTE;
-pub const MILLIS_PER_DAY: i64 = 24 * MILLIS_PER_HOUR;
+mod time_math;
+pub(crate) use time_math::pruning_cutoff;
+pub use time_math::{
+    MILLIS_PER_DAY, MILLIS_PER_HOUR, MILLIS_PER_MINUTE, MILLIS_PER_SECOND, PruneBefore,
+};
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TimestampMs(i64);

@@ -27,6 +27,18 @@ and in the arithmetic that follows. Tests evaluate request, aggregate
 and fast charges at compile time. Rust still allows panics in constant
 functions, and the surrounding resolver and reporting code can perform I/O.
 
+## Checking log pruning
+
+`ReportWindow::prune_before` supplies the threshold needed to probe stale
+logs in Claude Code, Pi, Kimi and Qwen. Verus checks that a future or
+absent start cannot enable pruning and that the margin is exactly 24
+hours. A timestamp on the boundary still qualifies for reading. The
+threshold cannot be constructed directly outside the policy module.
+
+Timezone conversion, filesystem timestamps and Claude's transcript
+probes are covered by fixtures. The proof assumes the supplied start and
+current time and does not infer a file's contents from its metadata.
+
 ## Checking token accounting
 
 Run `nix build --no-link .#verify-rust` from the repository root. CI and
