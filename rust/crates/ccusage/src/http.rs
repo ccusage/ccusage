@@ -7,7 +7,10 @@ use std::{
 
 use ccusage_cli::environment::Environment;
 
+mod policy;
 mod tls;
+
+use policy::{Change, Origin, Response, cache_change, response as plan_response, valid_tag};
 
 const PRICING_FETCH_TIMEOUT_SECONDS: u64 = 10;
 const PRICING_FETCH_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -72,59 +75,84 @@ fn fetch_json_with_cache_dir_with_agent(
     agent: &ureq::Agent,
 ) -> io::Result<()> {
     let cache = cache_dir.map(|dir| CacheEntry::for_url(dir, url));
-    let cached = cache.as_ref().and_then(CacheEntry::read);
+    let mut cached = cache.as_ref().and_then(CacheEntry::read);
 
-    let mut request = agent.get(url);
-    if let Some(cached) = cached.as_ref() {
-        request = request.header("if-none-match", &cached.etag);
-    }
-    let mut response = request
-        .call()
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let status = response.status().as_u16();
-
-    if status == 304 {
-        let Some(cached) = cached else {
-            return Err(io::Error::other("HTTP 304 without a cached body"));
+    // NOTE(2026-12-25, #2845): If a stale entry cannot be removed, a later invocation would send the same validator. Only the first request has a validator, so a second 304 always fails.
+    loop {
+        let mut request = agent.get(url);
+        if let Some(cached) = cached.as_ref() {
+            request = request.header("if-none-match", &cached.etag);
+        }
+        let mut response = request
+            .call()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let status = response.status().as_u16();
+        let declared = response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        let matches_validator = !response.headers().contains_key("etag")
+            || cached.as_ref().is_some_and(|entry| {
+                single_tag(response.headers())
+                    .is_some_and(|tag| opaque_tag(tag) == opaque_tag(&entry.etag))
+            });
+        let (body, origin) = match plan_response(
+            status,
+            cached.take(),
+            matches_validator,
+            declared,
+            PRICING_FETCH_MAX_BYTES,
+        ) {
+            Response::Cached(entry) => (entry.body, Origin::Revalidated),
+            Response::Conflict => {
+                if cache
+                    .as_ref()
+                    .is_some_and(|entry| entry.invalidate().is_err())
+                {
+                    continue;
+                }
+                return Err(io::Error::other("HTTP 304 with a different entity tag"));
+            }
+            Response::Download => {
+                let body = read_bounded_body(
+                    response.body_mut().with_config().reader(),
+                    PRICING_FETCH_MAX_BYTES,
+                )
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+                (body, Origin::Downloaded(single_tag(response.headers())))
+            }
+            Response::NoValidator => {
+                return Err(io::Error::other("HTTP 304 without a cached body"));
+            }
+            Response::TooLarge => {
+                return Err(io::Error::other(format!(
+                    "response body over {PRICING_FETCH_MAX_BYTES} bytes"
+                )));
+            }
+            Response::Reject(code) => return Err(io::Error::other(format!("HTTP {code}"))),
         };
-        if !load(&cached.body)
-            && let Some(cache) = cache.as_ref()
-        {
-            cache.invalidate();
+
+        let accepted = load(&body);
+        if let Some(cache) = cache.as_ref() {
+            match cache_change(origin, accepted) {
+                Change::Publish(tag) => cache.write(tag, &body),
+                Change::Invalidate if cache.invalidate().is_err() => continue,
+                Change::Invalidate | Change::Keep => {}
+            }
         }
         return Ok(());
     }
-    if status != 200 {
-        return Err(io::Error::other(format!("HTTP {status}")));
-    }
+}
 
-    if response
-        .headers()
-        .get("content-length")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .is_some_and(|length| length > PRICING_FETCH_MAX_BYTES)
-    {
-        return Err(io::Error::other(format!(
-            "response body over {PRICING_FETCH_MAX_BYTES} bytes"
-        )));
-    }
+fn single_tag(headers: &ureq::http::HeaderMap) -> Option<&str> {
+    let mut tags = headers.get_all("etag").iter();
+    let tag = tags.next()?.to_str().ok()?;
+    (tags.next().is_none() && valid_tag(tag.as_bytes(), CACHE_ETAG_MAX_BYTES)).then_some(tag)
+}
 
-    let body = read_bounded_body(
-        response.body_mut().with_config().reader(),
-        PRICING_FETCH_MAX_BYTES,
-    )
-    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-    if load(&body)
-        && let Some(etag) = response
-            .headers()
-            .get("etag")
-            .and_then(|value| value.to_str().ok())
-        && let Some(cache) = cache.as_ref()
-    {
-        cache.write(etag, &body);
-    }
-    Ok(())
+fn opaque_tag(tag: &str) -> &str {
+    tag.strip_prefix("W/").unwrap_or(tag)
 }
 
 fn http_agent(timeout: Duration, tls_config: ureq::tls::TlsConfig) -> ureq::Agent {
@@ -166,8 +194,7 @@ impl CacheEntry {
         if body.len() as u64 > PRICING_FETCH_MAX_BYTES {
             return None;
         }
-        let etag = etag.trim();
-        if !valid_etag(etag) {
+        if !valid_tag(etag.as_bytes(), CACHE_ETAG_MAX_BYTES) {
             return None;
         }
         Some(CachedResponse {
@@ -177,7 +204,7 @@ impl CacheEntry {
     }
 
     fn write(&self, etag: &str, body: &str) {
-        if !valid_etag(etag) {
+        if !valid_tag(etag.as_bytes(), CACHE_ETAG_MAX_BYTES) {
             return;
         }
         if let Some(parent) = self.path.parent()
@@ -188,16 +215,12 @@ impl CacheEntry {
         let _ = ccusage_core::write_atomically(&self.path, format!("{etag}\n{body}").as_bytes());
     }
 
-    fn invalidate(&self) {
-        let _ = fs::remove_file(&self.path);
+    fn invalidate(&self) -> io::Result<()> {
+        match fs::remove_file(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
-}
-
-fn valid_etag(etag: &str) -> bool {
-    !etag.is_empty()
-        && etag.len() as u64 <= CACHE_ETAG_MAX_BYTES
-        && etag.is_ascii()
-        && !etag.bytes().any(|byte| byte.is_ascii_control())
 }
 
 fn cache_file_stem(url: &str) -> String {
@@ -329,6 +352,13 @@ mod tests {
     fn serve_responses(
         responses: Vec<String>,
     ) -> (String, thread::JoinHandle<io::Result<Vec<String>>>) {
+        serve_with_first_request(responses, |_| {})
+    }
+
+    fn serve_with_first_request(
+        responses: Vec<String>,
+        on_first_request: impl FnOnce(&str) + Send + 'static,
+    ) -> (String, thread::JoinHandle<io::Result<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         listener
             .set_nonblocking(true)
@@ -337,11 +367,16 @@ mod tests {
             "http://{}/pricing.json",
             listener.local_addr().expect("test server address")
         );
+        let first_url = url.clone();
         let handle = ccusage_core::parallel::spawn_worker(move || {
+            let mut on_first_request = Some(on_first_request);
             let mut requests = Vec::new();
             for response in responses {
                 let mut stream = accept_with_timeout(&listener)?;
                 requests.push(read_request(&mut stream)?);
+                if let Some(hook) = on_first_request.take() {
+                    hook(&first_url);
+                }
                 stream.write_all(response.as_bytes())?;
             }
             Ok(requests)
@@ -461,9 +496,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let entry = CacheEntry::for_url(&dir, "https://example.com/pricing.json");
 
-        entry.write("etag", "small body");
+        entry.write("\"tag\"", "small body");
         let body = "x".repeat((PRICING_FETCH_MAX_BYTES + 1) as usize);
-        fs::write(&entry.path, format!("etag\n{body}")).expect("overwrite cache");
+        fs::write(&entry.path, format!("\"tag\"\n{body}")).expect("overwrite cache");
 
         assert!(
             entry.read().is_none(),
@@ -517,6 +552,148 @@ mod tests {
             leftovers.is_empty(),
             "leftover temporary files: {leftovers:?}"
         );
+    }
+
+    #[test]
+    fn validator_bounds_include_both_quotes_and_the_weak_prefix() {
+        for tag in [r#""""#, r#""!#~""#, r#"W/"a,b""#] {
+            assert!(super::valid_tag(tag.as_bytes(), tag.len() as u64));
+            assert!(!super::valid_tag(tag.as_bytes(), tag.len() as u64 - 1));
+        }
+        for tag in [
+            "",
+            "W/",
+            "w/\"a\"",
+            "\"a b\"",
+            "\"a\x7f\"",
+            "\"a\rb\"",
+            "\"a\"b\"",
+        ] {
+            assert!(!super::valid_tag(tag.as_bytes(), 100));
+        }
+    }
+
+    #[test]
+    fn wildcard_or_multiple_tags_cannot_revalidate_a_cached_price() {
+        let fixture = Fixture::new();
+        let dir = fixture.create_dir_all("http-cache");
+        for malformed in ["*", "\"prior\", \"other\"", "W/weak", "unquoted"] {
+            let (url, server) = serve_responses(vec![not_modified_response()]);
+            let entry = CacheEntry::for_url(&dir, &url);
+            fs::write(&entry.path, format!("{malformed}\n{CACHED_BODY}")).unwrap();
+
+            let (result, bodies) = fetch(&url, &dir, true);
+            let requests = server.join().unwrap().unwrap();
+            assert!(bodies.is_empty(), "revalidated {malformed} as {bodies:?}");
+            assert!(result.is_err());
+            assert!(!requests[0].to_ascii_lowercase().contains("if-none-match:"));
+        }
+    }
+
+    #[test]
+    fn only_single_quoted_validators_survive_a_download() {
+        let fixture = Fixture::new();
+        let dir = fixture.path("http-cache");
+        let (url, server) = serve_responses(vec![
+            ok_response("*", FRESH_BODY),
+            ok_response("W/\"tag,2\"", FRESH_BODY),
+            not_modified_response(),
+        ]);
+        let entry = CacheEntry::for_url(&dir, &url);
+        let (result, bodies) = fetch(&url, &dir, true);
+        result.unwrap();
+        assert_eq!(bodies, [FRESH_BODY]);
+        assert!(entry.read().is_none());
+        fetch(&url, &dir, true).0.unwrap();
+        let (result, bodies) = fetch(&url, &dir, true);
+        result.unwrap();
+        assert_eq!(bodies, [FRESH_BODY]);
+        let requests = server.join().unwrap().unwrap();
+        assert!(!requests[1].to_ascii_lowercase().contains("if-none-match:"));
+        assert!(
+            requests[2]
+                .to_ascii_lowercase()
+                .contains("if-none-match: w/\"tag,2\"")
+        );
+    }
+
+    #[test]
+    fn revalidation_accepts_weak_matches_and_rejects_conflicting_or_duplicate_validators() {
+        let fixture = Fixture::new();
+        let dir = fixture.path("http-cache");
+        let reply = |headers: &str| {
+            format!("HTTP/1.1 304 Not Modified\r\n{headers}\r\nconnection: close\r\n\r\n")
+        };
+        let (url, server) = serve_responses(vec![
+            reply("etag: \"different\""),
+            ok_response("\"cached\"", FRESH_BODY),
+            reply("etag: \"cached\"\r\netag: \"different\""),
+            ok_response("\"cached\"", FRESH_BODY),
+            reply("etag: W/\"cached\""),
+        ]);
+        let entry = CacheEntry::for_url(&dir, &url);
+        entry.write("\"cached\"", CACHED_BODY);
+        for _ in 0..2 {
+            let (result, bodies) = fetch(&url, &dir, true);
+            assert!(result.is_err());
+            assert!(bodies.is_empty());
+            assert!(entry.read().is_none());
+            let (result, bodies) = fetch(&url, &dir, true);
+            result.unwrap();
+            assert_eq!(bodies, [FRESH_BODY]);
+        }
+        let (result, bodies) = fetch(&url, &dir, true);
+        result.unwrap();
+        assert_eq!(bodies, [FRESH_BODY]);
+        let requests = server.join().unwrap().unwrap();
+        for (i, request) in requests.iter().enumerate() {
+            assert_eq!(
+                request.to_ascii_lowercase().contains("if-none-match"),
+                i % 2 == 0
+            );
+        }
+    }
+
+    #[test]
+    fn an_unremovable_stale_entry_allows_one_unconditional_download() {
+        for (revalidate, fresh, expected) in [
+            (false, true, vec![FRESH_BODY]),
+            (false, false, vec![]),
+            (true, true, vec![CACHED_BODY, FRESH_BODY]),
+        ] {
+            let fixture = Fixture::new();
+            let dir = fixture.path("http-cache");
+            let conflict =
+                "HTTP/1.1 304 Not Modified\r\netag: \"different\"\r\nconnection: close\r\n\r\n";
+            let responses = vec![
+                if revalidate {
+                    not_modified_response()
+                } else {
+                    conflict.to_owned()
+                },
+                if fresh {
+                    ok_response("\"fresh\"", FRESH_BODY)
+                } else {
+                    conflict.to_owned()
+                },
+            ];
+            let parent = dir.clone();
+            let (url, server) = serve_with_first_request(responses, move |url| {
+                let entry = CacheEntry::for_url(&parent, url);
+                fs::remove_file(&entry.path).unwrap();
+                fs::create_dir(&entry.path).unwrap();
+            });
+            let entry = CacheEntry::for_url(&dir, &url);
+            entry.write("\"stale\"", CACHED_BODY);
+            let (result, bodies) = fetch(&url, &dir, !revalidate);
+            assert_eq!(result.is_ok(), fresh);
+            assert_eq!(bodies, expected);
+            let requests = server.join().unwrap().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[0].to_ascii_lowercase().contains("if-none-match"));
+            assert!(!requests[1].to_ascii_lowercase().contains("if-none-match"));
+            assert!(entry.path.is_dir());
+        }
     }
 
     #[test]

@@ -84,6 +84,9 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} emit
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} deliver
     verify ${../rust/crates/ccusage-core/src/publication/protocol.rs} commit
+    verify ${../rust/crates/ccusage/src/http/policy.rs} valid_tag 2
+    verify ${../rust/crates/ccusage/src/http/policy.rs} response
+    verify ${../rust/crates/ccusage/src/http/policy.rs} cache_change
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} eligible
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} plan
     verify ${../rust/crates/ccusage-core/src/accounting.rs} add_optional_count

@@ -19,6 +19,22 @@ and failed writes. The caller needs the permit to start the sender and
 receives it only after saving the reservation. The proofs do not cover
 file persistence or network delivery.
 
+## HTTP pricing cache
+
+Only a single quoted ASCII entity tag can identify a stored catalogue.
+A wildcard tests whether a resource exists and a list can match a different
+version. Neither can validate this file. A 304 requires a usable stored
+entry. If that response supplies an ETag, it must match the stored tag
+under [weak comparison](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3.2).
+
+Verus checks [the tag grammar, response selection and cache decisions](src/http/policy.rs).
+A 200 can replace the cache only after the loader accepts the body. A
+conflicting 304 validator or a rejected cached body triggers removal of the
+entry. If removal fails, the client makes one unconditional request. A
+further 304 fails without passing the stale body to the loader. Local
+servers exercise header parsing, transport, weak comparison and the
+loader's acceptance and rejection paths.
+
 ## Build layer
 
 The final binary builds outside the cached Crane layers.
