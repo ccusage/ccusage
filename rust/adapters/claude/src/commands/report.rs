@@ -1,12 +1,9 @@
-use std::sync::Arc;
-
 use ccusage_core::{
     DEFAULT_RECENT_DAYS, MILLIS_PER_DAY, ReportWindow, Result, SessionAccumulator, TimestampMs,
     UsageSummary,
     cli::{
         AgentReportKind, BlocksArgs, ClaudeReport, DailyArgs, SessionArgs, SharedArgs, SortOrder,
     },
-    fast::FxHashMap,
     json_output, print_usage_table, sort_report_rows,
     summary::{Bucket, summarize_bucket, summarize_by_day},
     summary_period, totals_json,
@@ -18,6 +15,7 @@ use crate::{
         block_json, filter_blocks_by_date, identify_session_blocks, print_active_block_detail,
         print_blocks_table, sort_blocks,
     },
+    daily::session::load_session_rows,
     load::load_block_entries,
     load_daily_summaries, load_entries_since,
 };
@@ -171,38 +169,12 @@ fn run_session(args: SessionArgs, project: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn load_session_rows(shared: &SharedArgs, project: Option<&str>) -> Result<Vec<UsageSummary>> {
-    let entries = load_entries_since(shared, project)?;
-    let mut grouped = Vec::<SessionAccumulator>::new();
-    let mut group_indexes = FxHashMap::<(Arc<str>, Arc<str>), usize>::default();
-    for entry in &entries {
-        let key = (
-            Arc::clone(&entry.project_path),
-            Arc::clone(&entry.session_id),
-        );
-        let index = *group_indexes.entry(key).or_insert_with(|| {
-            let index = grouped.len();
-            grouped.push(SessionAccumulator::default());
-            index
-        });
-        grouped[index].add_entry(entry);
-    }
-
-    let mut rows = Vec::with_capacity(grouped.len());
-    for group in grouped {
-        rows.push(group.into_summary()?);
-    }
-    Ok(rows)
-}
-
 fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
-    let entries = load_entries_since(shared, None)?;
-    let mut session_entries = entries
-        .into_iter()
-        .filter(|entry| {
-            entry.recorded_session_id.as_deref() == Some(id) || entry.session_id.as_ref() == id
-        })
-        .collect::<Vec<_>>();
+    let mut entries = load_entries_since(shared, None)?;
+    entries.retain(|entry| {
+        entry.recorded_session_id.as_deref() == Some(id) || entry.session_id.as_ref() == id
+    });
+    let mut session_entries = entries.iter().collect::<Vec<_>>();
     session_entries.sort_by_key(|entry| entry.timestamp);
 
     if session_entries.is_empty() {
@@ -215,7 +187,7 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
     }
 
     let mut session = SessionAccumulator::default();
-    for entry in &session_entries {
+    for &entry in &session_entries {
         session.add_entry(entry);
     }
     let mut summary = session.into_summary()?;

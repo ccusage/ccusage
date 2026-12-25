@@ -49,7 +49,7 @@ pub(super) fn summarize_daily_entries(
 }
 
 #[derive(Default)]
-struct DailyAccumulator {
+pub(super) struct DailyAccumulator {
     counts: TokenCounts,
     cost: f64,
     models: Vec<String>,
@@ -58,7 +58,7 @@ struct DailyAccumulator {
 }
 
 impl DailyAccumulator {
-    fn add_entry(&mut self, entry: &ClaudeEntry) {
+    pub(super) fn add_entry<P>(&mut self, entry: &ClaudeEntry<P>) {
         self.counts.add_usage(entry.usage);
         self.cost += entry.cost;
         if let Some(model) = &entry.model {
@@ -87,7 +87,7 @@ impl DailyAccumulator {
         }
     }
 
-    fn into_summary(mut self) -> UsageSummary {
+    pub(super) fn into_summary(mut self) -> UsageSummary {
         ModelBreakdown::sort_by_cost_desc(&mut self.breakdowns);
         UsageSummary {
             date: None,
