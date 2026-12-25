@@ -85,7 +85,7 @@ fn reserve_ping(
     debug: bool,
     save: impl FnOnce(&Path, &State) -> io::Result<()>,
 ) -> Option<(Permit, sender::Request)> {
-    let _lock = StateLock::try_acquire(path).ok()?;
+    let lock = StateLock::try_acquire(path).ok()?;
     let mut state = load_state(path).ok()?;
     // NOTE(2026-11-25): Statusline output is consumed by Claude Code and redrawn every few seconds, so a notice there is never read. Statusline sends without one; the statusline and telemetry guides disclose it instead.
     let can_notify = !is_statusline(command);
@@ -93,11 +93,13 @@ fn reserve_ping(
     let permit = match state.plan(eligible, unix_seconds(), can_notify, debug) {
         Plan::Skip => return None,
         Plan::Preview => {
+            drop(lock);
             print_debug_payload(&state, command);
             return None;
         }
         Plan::Notice => {
             save(path, &state).ok()?;
+            drop(lock);
             print_notice();
             return None;
         }
