@@ -30,7 +30,9 @@ fn droid_and_hermes() -> Fixture {
              message_count INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
              cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated_cost_usd REAL, actual_cost_usd REAL);
              INSERT INTO sessions (id, model, started_at, message_count, input_tokens, output_tokens)
-             VALUES ('test', '{model}', 1794909600, 0, 1000000, 1000000);"
+             VALUES ('test', '{model}', 1794909600, 0, 999999, 1000000);
+             INSERT INTO sessions (id, model, started_at, message_count, input_tokens, output_tokens)
+             VALUES ('test-null', '{model}', 1794909601, NULL, 1, 0);"
         ))
         .unwrap();
 
@@ -55,13 +57,28 @@ fn unified(args: &[&str]) -> serde_json::Value {
 }
 
 #[test]
-fn unified_session_distinguishes_zero_messages_from_an_absent_count() {
+fn unified_session_preserves_zero_and_missing_hermes_message_counts() {
     let report = unified(&["session"]);
     let sessions = report["session"].as_array().unwrap();
-    let metadata =
-        |agent: &str| &sessions.iter().find(|row| row["agent"] == agent).unwrap()["metadata"];
-    assert_eq!(metadata("hermes")["messageCount"], 0, "{report}");
-    assert!(metadata("droid").get("messageCount").is_none(), "{report}");
+    let row = |agent: &str, period: &str| {
+        sessions
+            .iter()
+            .find(|row| row["agent"] == agent && row["period"] == period)
+            .unwrap()
+    };
+    assert_eq!(
+        row("hermes", "test")["metadata"]["messageCount"],
+        0,
+        "{report}"
+    );
+    assert!(
+        row("hermes", "test-null")["metadata"]
+            .get("messageCount")
+            .is_none(),
+        "{report}"
+    );
+    let droid = sessions.iter().find(|row| row["agent"] == "droid").unwrap();
+    assert!(droid["metadata"].get("messageCount").is_none(), "{report}");
 }
 
 #[test]
