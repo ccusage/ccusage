@@ -126,6 +126,16 @@ the destination intact. Concurrent writers need their own coordination
 when the order of their updates matters. The protocol makes no guarantee
 about power loss or whether the OS can remove an abandoned file.
 
+## Bounded input
+
+Pricing responses, local HTTP cache files and Codex MCP messages use the
+[same read protocol](src/bounded/protocol.rs). Verus checks that successful
+reads return a complete frame within the limit. Overflow consumes one extra
+byte and clears the buffer. An unrepresentable probe is rejected before
+reading. An I/O error also clears the buffer. The proof assumes the Rust
+reader returns the requested prefix or an error. Tests cover actual byte
+streams, newline framing, invalid UTF-8 and interrupted reads.
+
 ## Build layer
 
 Built in the `foundation` Crane layer. A change here recompiles every adapter.
