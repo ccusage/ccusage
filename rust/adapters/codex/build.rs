@@ -2,41 +2,48 @@ use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
+    path::Path,
 };
 
+fn hash_sources(path: &Path, revision: &mut DefaultHasher) -> io::Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The build script fingerprints crate sources before adapter discovery is available"
+    )]
+    let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_unstable_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            hash_sources(&path, revision)?;
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            path.hash(revision);
+            fs::read(path)?.hash(revision);
+        }
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
-    // NOTE(2026-12-25): Adapter crates share a fixed package version. Changes to model routing or usage decoding must invalidate archived records even in development builds.
+    // NOTE(2026-12-25): Adapter versions stay fixed in development. A change anywhere in the reader or its dependencies can alter a stored record.
     let mut revision = DefaultHasher::new();
-    for input in [
-        "../../Cargo.lock",
-        "../../crates/ccusage-core/src/date_utils.rs",
-        "../../crates/ccusage-core/src/date_utils/time_math.rs",
-        "../../crates/ccusage-core/src/fast.rs",
-        "../../crates/ccusage-core/src/types.rs",
-        "../common/src/json.rs",
-        "../common/src/jsonl.rs",
-        "../common/src/jsonl/encoding.rs",
-        "../common/src/jsonl/lenient.rs",
-        "../common/src/timestamps.rs",
-        "src/parser.rs",
-        "src/parser/cache.rs",
-        "src/parser/cache/limits.rs",
-        "src/parser/cache/wire.rs",
-        "src/parser/exec.rs",
-        "src/parser/model.rs",
-        "src/parser/replay_filter.rs",
-        "src/parser/timestamp.rs",
-        "src/parser/usage.rs",
-        "src/reader.rs",
-        "src/replay.rs",
-        "src/session_id.rs",
-        "src/speed.rs",
-        "src/types.rs",
-        "src/types/wire.rs",
-    ] {
+    for input in ["../../Cargo.lock", "../../Cargo.toml"] {
         println!("cargo:rerun-if-changed={input}");
-        input.hash(&mut revision);
         fs::read(input)?.hash(&mut revision);
+    }
+    for root in [
+        ".",
+        "../common",
+        "../../crates/ccusage-core",
+        "../../crates/ccusage-zstd",
+    ] {
+        let root = Path::new(root);
+        let manifest = root.join("Cargo.toml");
+        let src = root.join("src");
+        println!("cargo:rerun-if-changed={}", manifest.display());
+        println!("cargo:rerun-if-changed={}", src.display());
+        fs::read(manifest)?.hash(&mut revision);
+        hash_sources(&src, &mut revision)?;
     }
     println!(
         "cargo:rustc-env=CCUSAGE_ROLLOUT_REVISION={:016x}",
