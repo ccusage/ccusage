@@ -39238,7 +39238,7 @@
 		"limit": {
 			"context": 4194304
 		},
-		"provider": "opencode-go"
+		"provider": "opencode"
 	},
 	"subq-savant-1.5": {
 		"cost": {
@@ -39249,7 +39249,7 @@
 		"limit": {
 			"context": 4194304
 		},
-		"provider": "opencode-go"
+		"provider": "opencode"
 	},
 	"subquadratic/subq-savant-1.4": {
 		"cost": {
