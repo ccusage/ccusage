@@ -19,6 +19,13 @@ Statusline reads share caller-owned diagnostics and emit warnings once after ren
 
 ## Block projections
 
+[Block windows](src/blocks/window.rs) use the hour containing the
+first entry unless rounding down would put the entry at or beyond
+expiry. In that case the block starts with the entry itself. Verus
+checks that a positive duration covers the first entry when a later
+millisecond exists, that activity cannot precede the entry and that
+only a pause longer than the duration produces a gap.
+
 [Block forecasts](src/blocks/projection/counts.rs) round the remaining
 time to whole minutes, apply the observed token rate as an exact ratio
 and round half tokens up. Three tokens in 104 seconds with 13 minutes

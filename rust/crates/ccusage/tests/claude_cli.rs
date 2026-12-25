@@ -1248,6 +1248,55 @@ fn claude_command_at_now(fixture: &Fixture) -> std::process::Command {
 }
 
 #[test]
+fn block_window_excludes_future_sessions_from_active_results_even_in_the_same_hour() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/a/session.jsonl",
+        [
+            usage_line("2026-09-12T12:00:00.001Z", "session", "a", "req-a", 1.0),
+            usage_line("2026-09-12T20:30:00Z", "session", "b", "req-b", 2.0),
+        ]
+        .join("\n"),
+    );
+    let args = ["claude", "blocks", "--offline", "--json"];
+    let all = run_command(claude_command_at_now(&fixture), &args, None);
+    let all: serde_json::Value = serde_json::from_str(&all).unwrap();
+    let blocks = all["blocks"].as_array().unwrap();
+    assert_eq!(blocks.iter().filter(|b| b["isGap"] == false).count(), 2);
+    assert!(blocks.iter().all(|b| b["isActive"] == false), "{blocks:?}");
+    let active = run_command(
+        claude_command_at_now(&fixture),
+        &[&args[..], &["--active"]].concat(),
+        None,
+    );
+    let active: serde_json::Value = serde_json::from_str(&active).unwrap();
+    assert_eq!(active["blocks"], serde_json::json!([]));
+}
+
+#[test]
+fn block_window_includes_the_first_entry_when_a_short_session_would_already_be_over() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/a/session.jsonl",
+        usage_line("2026-09-12T11:53:00Z", "session", "a", "req-a", 1.0),
+    );
+    let args = [
+        "claude",
+        "blocks",
+        "--offline",
+        "--json",
+        "--session-length",
+        "0.25",
+    ];
+    let output = run_command(claude_command_at_now(&fixture), &args, None);
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let block = &report["blocks"][0];
+    assert_eq!(block["isActive"], true, "{block}");
+    assert_eq!(block["startTime"], "2026-09-12T11:53:00.000Z");
+    assert_eq!(block["endTime"], "2026-09-12T12:08:00.000Z");
+}
+
+#[test]
 fn no_cost_hides_active_block_rates_and_projections_but_keeps_token_rates() {
     let fixture = Fixture::new();
     fixture.write_file(
