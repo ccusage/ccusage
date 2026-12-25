@@ -5,7 +5,7 @@ use ccusage_core::{
 
 use crate::{
     ClaudeEntry,
-    blocks::{SessionBlock, identify_session_blocks, starts_fresh_block},
+    blocks::{SessionBlock, active_session_block, starts_fresh_block},
     load_entries_since_with_diagnostics,
 };
 
@@ -47,13 +47,7 @@ pub(super) fn find_active_block(
     entries: Vec<ClaudeEntry>,
     now: TimestampMs,
 ) -> Option<SessionBlock> {
-    identify_session_blocks(
-        entries.into_iter().map(|entry| entry.entry).collect(),
-        ccusage_core::cli::SessionLength::DEFAULT,
-        now,
-    )
-    .into_iter()
-    .find(|block| block.is_active && !block.is_gap)
+    active_session_block(entries.into_iter().map(|entry| entry.entry).collect(), now)
 }
 
 #[derive(Debug, PartialEq)]

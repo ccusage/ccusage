@@ -2,19 +2,21 @@ use ccusage_core::cli::SessionLength;
 use std::num::NonZeroU64;
 
 use ccusage_core::{
-    LoadedEntry, ReportWindow, TimestampMs, TokenCounts, cli::SortOrder, fast::FxHashSet,
-    format_rfc3339_millis, json_float, model_aliases,
+    LoadedEntry, ReportWindow, Result, TimestampMs, TokenCounts, cli::SortOrder, cli_error,
+    fast::FxHashSet, format_rfc3339_millis, json_float, model_aliases,
 };
 use serde_json::{Value, json};
 
 mod projection;
 mod table;
 mod time;
+mod window;
 
 pub(crate) use projection::calculate_burn_rate;
 use projection::{limit_status, project_block_usage};
 pub(crate) use table::{print_active_block_detail, print_blocks_table};
 pub(crate) use time::format_remaining_time;
+use window::{Window, block_window, gap_start};
 
 #[derive(Debug, Clone)]
 pub(crate) struct SessionBlock {
@@ -32,74 +34,94 @@ pub(crate) struct SessionBlock {
 }
 
 pub(crate) fn identify_session_blocks(
+    entries: Vec<LoadedEntry>,
+    session_duration: SessionLength,
+    now: TimestampMs,
+) -> Result<Vec<SessionBlock>> {
+    collect_blocks(entries, session_duration, now, Scope::All)
+}
+
+pub(crate) fn active_session_block(
+    entries: Vec<LoadedEntry>,
+    now: TimestampMs,
+) -> Option<SessionBlock> {
+    collect_blocks(entries, SessionLength::DEFAULT, now, Scope::Active)
+        .ok()?
+        .pop()
+        .filter(|block| block.is_active)
+}
+
+enum Scope {
+    All,
+    Active,
+}
+
+fn collect_blocks(
     mut entries: Vec<LoadedEntry>,
     session_duration: SessionLength,
     now: TimestampMs,
-) -> Vec<SessionBlock> {
-    if entries.is_empty() {
-        return Vec::new();
-    }
+    scope: Scope,
+) -> Result<Vec<SessionBlock>> {
     let session_duration = session_duration.as_millis();
     LoadedEntry::sort_by_timestamp(&mut entries);
+    let mut entries = entries.into_iter();
+    let Some(first) = entries.next() else {
+        return Ok(Vec::new());
+    };
+    let window_for = |timestamp: TimestampMs, previous_end| {
+        block_window(
+            timestamp.floor_to_hour().as_millis(),
+            timestamp.as_millis(),
+            session_duration,
+            now.as_millis(),
+            previous_end,
+            jiff::Timestamp::MAX.as_millisecond(),
+        )
+        .ok_or_else(|| {
+            cli_error(format!(
+                "Entry {} and session length {session_duration} ms put the block end outside the supported timestamp range",
+                format_rfc3339_millis(timestamp),
+            ))
+        })
+    };
     let mut blocks = Vec::new();
-    let mut current_start: Option<TimestampMs> = None;
-    let mut current_entries = Vec::new();
+    let mut last = first.timestamp;
+    let mut window = window_for(last, None)?;
+    let mut current_entries = vec![first];
 
     for entry in entries {
-        if let Some(start) = current_start {
-            let last_time = current_entries
-                .last()
-                .map(|entry: &LoadedEntry| entry.timestamp)
-                .unwrap_or(start);
-            let since_start = entry.timestamp.duration_since(start);
-            let starts_fresh = starts_fresh_block(last_time, entry.timestamp, session_duration);
-            if since_start > session_duration || starts_fresh {
-                blocks.push(create_block(
-                    start,
-                    std::mem::take(&mut current_entries),
-                    now,
-                    session_duration,
-                ));
-                if starts_fresh {
-                    blocks.push(create_gap_block(
-                        last_time,
-                        entry.timestamp,
-                        session_duration,
-                    ));
+        let next = entry.timestamp;
+        if next.as_millis() > window.end {
+            let previous_end = window.end;
+            match scope {
+                Scope::Active if next > now => break,
+                Scope::Active => current_entries.clear(),
+                Scope::All => {
+                    blocks.push(create_block(window, std::mem::take(&mut current_entries)));
+                    if let Some(start) =
+                        gap_start(last.as_millis(), next.as_millis(), session_duration)
+                    {
+                        blocks.push(create_gap_block(TimestampMs::from_millis(start), next));
+                    }
                 }
-                current_start = Some(floor_to_hour(entry.timestamp));
             }
-        } else {
-            current_start = Some(floor_to_hour(entry.timestamp));
+            window = window_for(next, Some(previous_end))?;
         }
+        last = next;
         current_entries.push(entry);
     }
 
-    if let Some(start) = current_start
-        && !current_entries.is_empty()
-    {
-        blocks.push(create_block(start, current_entries, now, session_duration));
-    }
-    blocks
+    blocks.push(create_block(window, current_entries));
+    Ok(blocks)
 }
 
 pub(crate) fn starts_fresh_block(prev: TimestampMs, next: TimestampMs, session_ms: i64) -> bool {
-    next.duration_since(prev) > session_ms
+    gap_start(prev.as_millis(), next.as_millis(), session_ms).is_some()
 }
 
-fn floor_to_hour(timestamp: TimestampMs) -> TimestampMs {
-    timestamp.floor_to_hour()
-}
-
-fn create_block(
-    start: TimestampMs,
-    entries: Vec<LoadedEntry>,
-    now: TimestampMs,
-    duration: i64,
-) -> SessionBlock {
-    let end = start.checked_add_millis(duration).unwrap_or(start);
+fn create_block(window: Window, entries: Vec<LoadedEntry>) -> SessionBlock {
+    let start = TimestampMs::from_millis(window.start);
     let actual_end = entries.last().map(|entry| entry.timestamp);
-    let is_active = actual_end.is_some_and(|last| now.duration_since(last) < duration && now < end);
     let mut token_counts = TokenCounts::default();
     let mut cost = 0.0;
     let mut models = Vec::new();
@@ -119,9 +141,9 @@ fn create_block(
     SessionBlock {
         id: format_rfc3339_millis(start),
         start_time: start,
-        end_time: end,
+        end_time: TimestampMs::from_millis(window.end),
         actual_end_time: actual_end,
-        is_active,
+        is_active: window.active,
         is_gap: false,
         entries,
         token_counts,
@@ -131,8 +153,7 @@ fn create_block(
     }
 }
 
-fn create_gap_block(last: TimestampMs, next: TimestampMs, duration: i64) -> SessionBlock {
-    let start = last.checked_add_millis(duration).unwrap_or(last);
+fn create_gap_block(start: TimestampMs, next: TimestampMs) -> SessionBlock {
     SessionBlock {
         id: format!("gap-{}", format_rfc3339_millis(start)),
         start_time: start,

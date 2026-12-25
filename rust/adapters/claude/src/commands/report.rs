@@ -259,7 +259,7 @@ fn run_blocks(args: BlocksArgs, project: Option<&str>) -> Result<()> {
     let shared = args.shared.clone();
     let now = shared.clock.now().into();
     let entries = load_entries(&shared, project)?;
-    let mut blocks = identify_session_blocks(entries, session_duration, now);
+    let mut blocks = identify_session_blocks(entries, session_duration, now)?;
     let window = ReportWindow::from_shared(&shared);
     filter_blocks_by_date(&mut blocks, &window);
     sort_blocks(&mut blocks, &shared.order.unwrap_or_default());

@@ -1248,6 +1248,55 @@ fn claude_command_at_now(fixture: &Fixture) -> std::process::Command {
 }
 
 #[test]
+fn block_window_excludes_future_sessions_from_active_results_even_in_the_same_hour() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/a/session.jsonl",
+        [
+            usage_line("2026-09-12T12:00:00.001Z", "session", "a", "req-a", 1.0),
+            usage_line("2026-09-12T20:30:00Z", "session", "b", "req-b", 2.0),
+        ]
+        .join("\n"),
+    );
+    let args = ["claude", "blocks", "--offline", "--json"];
+    let all = run_command(claude_command_at_now(&fixture), &args, None);
+    let all: serde_json::Value = serde_json::from_str(&all).unwrap();
+    let blocks = all["blocks"].as_array().unwrap();
+    assert_eq!(blocks.iter().filter(|b| b["isGap"] == false).count(), 2);
+    assert!(blocks.iter().all(|b| b["isActive"] == false), "{blocks:?}");
+    let active = run_command(
+        claude_command_at_now(&fixture),
+        &[&args[..], &["--active"]].concat(),
+        None,
+    );
+    let active: serde_json::Value = serde_json::from_str(&active).unwrap();
+    assert_eq!(active["blocks"], serde_json::json!([]));
+}
+
+#[test]
+fn block_window_includes_the_first_entry_when_a_short_session_would_already_be_over() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/a/session.jsonl",
+        usage_line("2026-09-12T11:53:00Z", "session", "a", "req-a", 1.0),
+    );
+    let args = [
+        "claude",
+        "blocks",
+        "--offline",
+        "--json",
+        "--session-length",
+        "0.25",
+    ];
+    let output = run_command(claude_command_at_now(&fixture), &args, None);
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let block = &report["blocks"][0];
+    assert_eq!(block["isActive"], true, "{block}");
+    assert_eq!(block["startTime"], "2026-09-12T11:53:00.000Z");
+    assert_eq!(block["endTime"], "2026-09-12T12:08:00.000Z");
+}
+
+#[test]
 fn no_cost_hides_active_block_rates_and_projections_but_keeps_token_rates() {
     let fixture = Fixture::new();
     fixture.write_file(
@@ -1378,6 +1427,53 @@ fn bounded_unified_reports_still_detect_claude_with_only_stale_files() {
         None,
     );
     assert!(output.contains("Detected: Claude"), "{output}");
+}
+
+#[test]
+fn a_future_window_outside_the_clock_range_cannot_hide_the_active_block() {
+    let fixture = Fixture::new();
+    let future = "9999-12-30T21:00:00.000Z";
+    let transcript = fixture.write_file(
+        "projects/project-a/session-now.jsonl",
+        [
+            usage_line(
+                "2026-09-12T11:00:00.000Z",
+                "session-now",
+                "now",
+                "req-1",
+                1.0,
+            ),
+            usage_line(
+                "2026-09-12T12:30:00.000Z",
+                "session-now",
+                "later",
+                "req-3",
+                2.0,
+            ),
+            usage_line(future, "session-now", "future", "req-2", 9.0),
+        ]
+        .join("\n"),
+    );
+    let hook = statusline_hook("session-now", &transcript);
+    for source in ["cc", "ccusage", "both", "auto"] {
+        let mut args = STATUSLINE_ARGS;
+        args[4] = source;
+        let output = run_command(claude_command_at_now(&fixture), &args, Some(&hook));
+        assert!(
+            output.contains("$3.00 today / $3.00 block (4h 0m left)"),
+            "{source}: {output}"
+        );
+    }
+
+    let report = claude_command_at_now(&fixture)
+        .args(["claude", "blocks", "--offline", "--json"])
+        .output()
+        .unwrap();
+    assert!(!report.status.success());
+    assert!(report.stdout.is_empty());
+    let error = String::from_utf8_lossy(&report.stderr);
+    assert!(error.contains(future), "{error}");
+    assert!(error.contains("18000000 ms"), "{error}");
 }
 
 #[test]
@@ -2579,7 +2675,19 @@ fn colored_blocks_right_align_assumptions_like_plain_blocks() {
 fn blocks_reject_unrepresentable_session_lengths() {
     let fixture = Fixture::new();
     write_two_model_session(&fixture);
-    for value in ["NaN", "inf", "1e300"] {
+    for (value, reason) in [
+        ("NaN", "Session length"),
+        ("inf", "Session length"),
+        ("1e300", "Session length"),
+        (
+            "2562047788015",
+            "block end outside the supported timestamp range",
+        ),
+        (
+            "100000000",
+            "block end outside the supported timestamp range",
+        ),
+    ] {
         let output = claude_command(&fixture)
             .args([
                 "claude",
@@ -2592,7 +2700,11 @@ fn blocks_reject_unrepresentable_session_lengths() {
             .output()
             .unwrap();
         assert!(!output.status.success(), "accepted {value}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("Session length"));
+        assert!(output.stdout.is_empty(), "partial output for {value}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{value}"
+        );
     }
 }
 
