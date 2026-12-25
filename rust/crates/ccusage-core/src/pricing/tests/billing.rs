@@ -94,10 +94,10 @@ fn stored_costs_skip_the_live_catalogue_unless_recalculated() {
 
     static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
     let prices = PricingMap {
-        load_models_dev: Some(|| {
+        models_dev_source: Some(crate::pricing::fetch::Secondary::Fixture(|| {
             ATTEMPTS.fetch_add(1, Ordering::Relaxed);
             None
-        }),
+        })),
         ..PricingMap::default()
     };
     let entry = || EntryPricing {

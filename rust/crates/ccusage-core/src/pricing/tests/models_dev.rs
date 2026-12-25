@@ -21,10 +21,10 @@ fn live_catalogue_is_selected_once_after_authoritative_misses() {
     static LIVE: std::sync::OnceLock<PricingMap> = std::sync::OnceLock::new();
     static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
     LIVE.set(live).unwrap();
-    pricing.load_models_dev = Some(|| {
+    pricing.models_dev_source = Some(crate::pricing::fetch::Secondary::Fixture(|| {
         ATTEMPTS.fetch_add(1, Ordering::Relaxed);
         LIVE.get()
-    });
+    }));
     let pricing = pricing.with_user_overrides([]);
     assert_eq!(
         pricing

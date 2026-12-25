@@ -15,6 +15,7 @@ use embedded::build_time_pricing_json;
 use embedded::embedded_pricing_table;
 pub use embedded::{EmbeddedSnapshots, set_embedded_snapshots};
 mod fetch;
+pub use access::CatalogueRequest;
 pub use fetch::{JsonFetcher, set_json_fetcher};
 pub(crate) use fetch::{PricingRefreshFailures, pricing_refresh_failures};
 mod keys;
@@ -64,7 +65,7 @@ pub struct PricingMap {
     override_shadows: OnceLock<FxHashSet<usize>>,
     models_dev: Option<Arc<PricingRows>>,
     live_models_dev: OnceLock<Option<Arc<PricingRows>>>,
-    load_models_dev: Option<fn() -> Option<&'static PricingMap>>,
+    models_dev_source: Option<fetch::Secondary>,
     find_cache: OnceLock<NameCache>,
     requests: OnceLock<RequestCache>,
 }
@@ -76,7 +77,7 @@ impl Default for PricingMap {
             overrides: Arc::default(),
             models_dev: None,
             live_models_dev: OnceLock::new(),
-            load_models_dev: None,
+            models_dev_source: None,
             find_cache: OnceLock::new(),
             requests: OnceLock::new(),
             override_shadows: OnceLock::new(),
@@ -147,7 +148,7 @@ impl PricingMap {
             overrides: Arc::clone(&self.overrides),
             models_dev: self.models_dev.clone(),
             live_models_dev: self.live_models_dev.clone(),
-            load_models_dev: self.load_models_dev,
+            models_dev_source: self.models_dev_source,
             find_cache: OnceLock::new(),
             requests: OnceLock::new(),
             override_shadows: OnceLock::new(),
