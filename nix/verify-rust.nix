@@ -63,6 +63,8 @@ runCommand "verify-rust"
     verify ${../rust/adapters/copilot/src/loader/balance.rs} unexplained_credits
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} eligible
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} plan
+    verify ${../rust/crates/ccusage-core/src/accounting.rs} add_optional_count
+    verify ${../rust/crates/ccusage-core/src/accounting.rs} report_token_total
     verify ${../rust/crates/ccusage-core/src/accounting.rs} report_remainder
     verify ${../rust/crates/ccusage-core/src/accounting.rs} exceeds_context_threshold
     verify ${../rust/crates/ccusage-core/src/accounting.rs} split_tokens_at

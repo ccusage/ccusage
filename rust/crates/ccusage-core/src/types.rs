@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::TimestampMs;
+use crate::{
+    TimestampMs,
+    accounting::{add_optional_count, report_token_total},
+};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TokenUsageRaw {
@@ -85,12 +88,14 @@ impl TokenCounts {
             .saturating_add(usage.cache_read_input_tokens);
     }
 
-    pub fn total(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cache_creation_tokens)
-            .saturating_add(self.cache_read_tokens)
-            .saturating_add(self.extra_total_tokens)
+    pub const fn total(&self) -> u64 {
+        report_token_total(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_creation_tokens,
+            self.cache_read_tokens,
+            self.extra_total_tokens,
+        )
     }
 }
 
@@ -236,10 +241,7 @@ impl ModelBreakdown {
     }
 
     fn add_cache_creation_1h_tokens(&mut self, tokens: Option<u64>) {
-        if let Some(tokens) = tokens {
-            let total = self.cache_creation_1h_tokens.get_or_insert(0);
-            *total = total.saturating_add(tokens);
-        }
+        self.cache_creation_1h_tokens = add_optional_count(self.cache_creation_1h_tokens, tokens);
     }
 
     pub fn add_stored_cost(&mut self, stored_cost: Option<f64>) {
@@ -248,12 +250,14 @@ impl ModelBreakdown {
         }
     }
 
-    pub fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cache_creation_tokens)
-            .saturating_add(self.cache_read_tokens)
-            .saturating_add(self.extra_total_tokens)
+    pub const fn total_tokens(&self) -> u64 {
+        report_token_total(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_creation_tokens,
+            self.cache_read_tokens,
+            self.extra_total_tokens,
+        )
     }
 }
 
@@ -321,12 +325,14 @@ pub struct UsageSummary {
 }
 
 impl UsageSummary {
-    pub fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cache_creation_tokens)
-            .saturating_add(self.cache_read_tokens)
-            .saturating_add(self.extra_total_tokens)
+    pub const fn total_tokens(&self) -> u64 {
+        report_token_total(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_creation_tokens,
+            self.cache_read_tokens,
+            self.extra_total_tokens,
+        )
     }
 
     fn totals_row(&self) -> TotalsRow<'_> {
@@ -402,11 +408,13 @@ impl Totals {
 }
 
 pub const fn total_usage_tokens(usage: TokenUsageRaw) -> u64 {
-    usage
-        .input_tokens
-        .saturating_add(usage.output_tokens)
-        .saturating_add(usage.cache_creation_token_count())
-        .saturating_add(usage.cache_read_input_tokens)
+    report_token_total(
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_creation_token_count(),
+        usage.cache_read_input_tokens,
+        0,
+    )
 }
 
 /// Sums the token buckets without wrapping, returning `None` when a log line
