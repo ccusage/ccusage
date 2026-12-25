@@ -216,7 +216,7 @@ impl Entry<'_> {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let flags = OFlags::WRONGLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
         let Ok(fd) = openat(dir, tmp.as_str(), flags, Mode::RUSR | Mode::WUSR) else {
             return;
         };

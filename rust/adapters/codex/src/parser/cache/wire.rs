@@ -3,6 +3,8 @@ use super::{
     Rollout,
 };
 
+const REVISION: &[u8] = env!("CCUSAGE_ROLLOUT_REVISION").as_bytes();
+
 fn put_text(out: &mut Vec<u8>, text: Option<&str>) -> Option<()> {
     // NOTE(2026-12-25): Validated identifiers cannot be empty. Reserve zero length for a missing identifier.
     let text = text.unwrap_or_default();
@@ -17,7 +19,8 @@ impl Rollout {
         if self.compactions.len() > MAX_PAYLOAD / size_of::<(String, i64)>() {
             return None;
         }
-        let mut out = vec![u8::from(self.is_session_meta), u8::from(self.spawned)];
+        let mut out = REVISION.to_vec();
+        out.extend([u8::from(self.is_session_meta), u8::from(self.spawned)]);
         put_text(&mut out, self.session_id.as_deref())?;
         put_text(&mut out, self.parent_id.as_deref())?;
         put_text(&mut out, self.lineage_parent_id.as_deref())?;
@@ -86,7 +89,7 @@ impl Rollout {
         if bytes.len() > MAX_PAYLOAD {
             return None;
         }
-        let mut input = Input(bytes);
+        let mut input = Input(bytes.strip_prefix(REVISION)?);
         let is_session_meta = input.flag()?;
         let spawned = input.flag()?;
         let session_id = input.identifier()?;

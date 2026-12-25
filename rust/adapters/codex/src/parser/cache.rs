@@ -6,7 +6,7 @@ use ccusage_adapter_common::{
 };
 
 use super::{
-    CodexOwnershipMarker, CodexRawUsage, CodexReplayFilter, CodexReplayResolution,
+    CodexForkReplay, CodexOwnershipMarker, CodexRawUsage, CodexReplayFilter, CodexReplayResolution,
     CodexServiceTier, CodexSessionMetadata, CodexTokenUsageEvent, ParentUsage, TimestampMs,
 };
 
@@ -161,7 +161,29 @@ fn identifier(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_./:".contains(&b))
 }
 
+pub(super) fn matches_replay(
+    is_fork: bool,
+    session_id: Option<&str>,
+    spawned: bool,
+    replay: Option<CodexForkReplay<'_>>,
+) -> bool {
+    is_fork == replay.is_some()
+        && replay.is_none_or(|fork| {
+            fork.child_id == session_id.filter(|id| !id.trim().is_empty())
+                && fork.ends_at_usage_record == spawned
+        })
+}
+
 impl Rollout {
+    pub(super) fn matches_replay(&self, replay: Option<CodexForkReplay<'_>>) -> bool {
+        matches_replay(
+            self.parent_id.is_some(),
+            self.session_id.as_deref(),
+            self.spawned,
+            replay,
+        )
+    }
+
     fn valid(&self) -> bool {
         let instant = |ms| TimestampMs::from_instant_millis(ms).is_some();
         self.timestamp.is_none_or(instant)
@@ -270,6 +292,9 @@ impl Rollout {
                     filter.visit(event, emit);
                 }
             }
+        }
+        if let Some(history) = history {
+            history.compact();
         }
         missing_parent
     }

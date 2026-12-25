@@ -59,6 +59,9 @@ fn cache_round_trip_preserves_every_usage_field_and_both_response_kinds() {
         records: recording.records,
     };
     let bytes = rollout.encode().unwrap();
+    let mut older_revision = bytes.clone();
+    older_revision[0] ^= 1;
+    assert!(Rollout::decode(&older_revision).is_none());
     let decoded: Rollout = Rollout::decode(&bytes).unwrap();
     assert!(decoded.valid());
     let mut actual = Vec::new();
@@ -77,6 +80,24 @@ fn cache_round_trip_preserves_every_usage_field_and_both_response_kinds() {
     assert_eq!(metadata.timestamp, Some(timestamp));
     assert_eq!(history.unwrap().compactions["resp_2"], timestamp);
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn only_matching_fork_markers_can_be_replayed() {
+    use super::{CodexForkReplay, matches_replay};
+
+    let replay = Some(CodexForkReplay {
+        parent_usage: &[],
+        missing_parent: None,
+        child_id: Some("child"),
+        ends_at_usage_record: false,
+    });
+    assert!(matches_replay(true, Some("child"), false, replay));
+    assert!(!matches_replay(true, Some("other"), false, replay));
+    assert!(!matches_replay(true, Some("child"), true, replay));
+    assert!(!matches_replay(true, Some("child"), false, None));
+    assert!(!matches_replay(false, Some("child"), false, replay));
+    assert!(matches_replay(false, Some("child"), false, None));
 }
 
 #[cfg(unix)]

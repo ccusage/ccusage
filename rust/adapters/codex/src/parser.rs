@@ -203,7 +203,9 @@ fn visit_codex_session_file_inner(
     let mut replay = CodexReplayFilter::new(fork_replay);
     let mut writer = match cache::Lookup::open(reader.cache, path) {
         cache::Lookup::Hit(rollout) => {
-            if let Some((metadata, stop_at_fork)) = first_line.as_mut() {
+            if let Some((metadata, stop_at_fork)) = first_line.as_mut()
+                && (*stop_at_fork || rollout.matches_replay(fork_replay))
+            {
                 let missing = rollout.replay(
                     &session_id,
                     metadata,
@@ -374,11 +376,12 @@ fn visit_codex_session_file_inner(
         && let Some(writer) = writer
         && let Some(recording) = replay.recording.take()
         && let Some((metadata, _)) = first_line
-        && metadata.is_fork() == fork_replay.is_some()
-        && fork_replay.is_none_or(|fork| {
-            fork.child_id == metadata.session_id().filter(|id| !id.trim().is_empty())
-                && fork.ends_at_usage_record == metadata.spawned
-        })
+        && cache::matches_replay(
+            metadata.is_fork(),
+            metadata.session_id(),
+            metadata.spawned,
+            fork_replay,
+        )
     {
         writer.store(metadata, history.as_ref(), recording);
     }

@@ -68,13 +68,17 @@ impl ParentUsage {
         }
     }
 
+    pub(super) fn compact(&mut self) {
+        self.timestamps.shrink_to_fit();
+        self.usage.shrink_to_fit();
+    }
+
     pub(super) fn finish(
         &mut self,
         compacted: FxHashSet<String>,
         recorded: FxHashMap<String, TimestampMs>,
     ) {
-        self.timestamps.shrink_to_fit();
-        self.usage.shrink_to_fit();
+        self.compact();
         for id in compacted {
             if let Some(&timestamp) = recorded.get(&id) {
                 self.compactions.insert(id, timestamp);
