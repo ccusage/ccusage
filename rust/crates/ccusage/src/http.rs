@@ -6,6 +6,7 @@ use std::{
 };
 
 use ccusage_cli::environment::Environment;
+use ccusage_core::pricing::CatalogueRequest;
 
 mod policy;
 mod tls;
@@ -17,9 +18,12 @@ const PRICING_FETCH_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const CACHE_ETAG_MAX_BYTES: u64 = 4096;
 const CACHE_FILE_MAX_BYTES: u64 = PRICING_FETCH_MAX_BYTES + CACHE_ETAG_MAX_BYTES + 1;
 
-pub(crate) fn fetch_json(url: &str, load: &mut dyn FnMut(&str) -> bool) -> io::Result<()> {
+pub(crate) fn fetch_json(
+    request: &CatalogueRequest,
+    load: &mut dyn FnMut(&str) -> bool,
+) -> io::Result<()> {
     let cache_dir = default_cache_dir();
-    fetch_json_with_cache_dir(url, cache_dir.as_deref(), load)
+    fetch_json_with_cache_dir(request.url(), cache_dir.as_deref(), load)
 }
 
 pub(crate) fn post_json(url: &str, body: &str, timeout: Duration) -> io::Result<()> {

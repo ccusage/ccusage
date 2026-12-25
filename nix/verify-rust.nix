@@ -83,6 +83,7 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} route
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} emit
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} deliver
+    verify ${../rust/crates/ccusage-core/src/pricing/access.rs} ModelsDev::request
     verify ${../rust/crates/ccusage-core/src/publication/protocol.rs} commit
     verify ${../rust/crates/ccusage/src/http/policy.rs} valid_tag 2
     verify ${../rust/crates/ccusage/src/http/policy.rs} response

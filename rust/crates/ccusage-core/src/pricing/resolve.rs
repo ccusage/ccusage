@@ -341,7 +341,7 @@ impl PricingMap {
         candidates: &[(&'a str, MatchKind)],
         lookup: Lookup,
     ) -> Option<(&'a str, RowMatch<'_>, CachedHit)> {
-        self.resolve_row_with(reported, candidates, lookup, self.load_models_dev)
+        self.resolve_row_with(reported, candidates, lookup, self.models_dev_loader())
     }
 
     pub(super) fn resolve_row_with<'a, 'live>(
@@ -962,7 +962,7 @@ impl PricingMap {
     }
 
     pub fn context_limit(&self, model: &str) -> Option<u64> {
-        self.resolve_context_limit(model, MatchKind::Fuzzy, self.load_models_dev)
+        self.resolve_context_limit(model, MatchKind::Fuzzy, self.models_dev_loader())
     }
 
     pub(super) fn resolve_context_limit<'live>(

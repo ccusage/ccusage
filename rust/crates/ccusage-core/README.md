@@ -11,10 +11,13 @@ facts missing from the live response.
 
 The [access decision](src/pricing/access.rs) grants a refresh only for
 online reports. Verus checks that rule. The same decision selects the
-process cache. Only a `Refresh` can initialize the online map, which
-refreshes LiteLLM when it loads. The map also carries a
-function that can fetch models.dev after a miss. The first attempt is cached,
-including failure. Embedded and offline maps have no such function. Applying
+process cache. Only a `Refresh` can initialize the online map.
+It supplies the LiteLLM request and a separate permit for a models.dev
+lookup after a miss. Verus checks which catalogue each can select.
+The HTTP client takes a borrowed `CatalogueRequest`. The request constructor
+is private and the two compiled URLs are tested with an in-memory client.
+The first models.dev attempt is cached, including failure. Embedded and
+offline maps carry no permission to make the deferred request. Applying
 user overrides preserves that choice. Display mode and automatic mode with
 a recorded cost skip lookup altogether. The [fetch test](tests/pricing_fetch.rs)
 checks both catalogues with an in-memory client while alternating online

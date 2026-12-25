@@ -1,37 +1,61 @@
 use std::sync::OnceLock;
 
-use super::{PricingMap, access::Refresh, embedded_models_dev_pricing};
+use super::{
+    CatalogueRequest, PricingMap,
+    access::{ModelsDev, Refresh},
+    embedded_models_dev_pricing,
+};
 
-const LITELLM_PRICING_URL: &str =
-    "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
-const MODELS_DEV_API_URL: &str = "https://models.dev/api.json";
+fn fetch_catalogue(
+    request: &CatalogueRequest,
+    load: &mut dyn FnMut(&str) -> bool,
+) -> std::io::Result<()> {
+    let Some(fetch) = JSON_FETCHER.get() else {
+        return Err(std::io::Error::other(
+            "no HTTP client installed for pricing refresh",
+        ));
+    };
+    fetch(request, load)
+}
 
 impl Refresh {
     pub(super) fn load(self, log: bool) -> PricingMap {
-        fn fetch_json_url(url: &str, load: &mut dyn FnMut(&str) -> bool) -> std::io::Result<()> {
-            let Some(fetch) = JSON_FETCHER.get() else {
-                return Err(std::io::Error::other(
-                    "no HTTP client installed for pricing refresh",
-                ));
-            };
-            fetch(url, load)
-        }
-
         let mut map = PricingMap::load_embedded();
         if let Some(failure) = crate::progress::track_status(
             log && crate::progress::usage_load_output_is_tty(),
             "Refreshing model pricing from LiteLLM...",
-            || map.refresh_litellm(|load| fetch_json_url(LITELLM_PRICING_URL, load)),
+            || map.refresh_litellm(|load| fetch_catalogue(&self.litellm, load)),
         ) {
             let _ = LITELLM_REFRESH_FAILURE.set(failure);
         }
-        map.load_models_dev = Some(|| {
-            load_models_dev_pricing_once(&MODELS_DEV_PRICING, |load| {
-                fetch_json_url(MODELS_DEV_API_URL, load)
-            })
-            .ok()
-        });
+        map.models_dev_source = Some(Secondary::Online(self.models_dev));
         map
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Secondary {
+    Online(ModelsDev),
+    #[cfg(test)]
+    Fixture(fn() -> Option<&'static PricingMap>),
+}
+
+impl PricingMap {
+    pub(super) fn models_dev_loader(
+        &self,
+    ) -> Option<impl Fn() -> Option<&'static PricingMap> + use<>> {
+        self.models_dev_source.map(|source| {
+            move || match source {
+                Secondary::Online(access) => {
+                    load_models_dev_pricing_once(&MODELS_DEV_PRICING, |load| {
+                        fetch_catalogue(&access.request(), load)
+                    })
+                    .ok()
+                }
+                #[cfg(test)]
+                Secondary::Fixture(load) => load(),
+            }
+        })
     }
 }
 
@@ -137,7 +161,7 @@ where
     }
 }
 
-pub type JsonFetcher = fn(&str, &mut dyn FnMut(&str) -> bool) -> std::io::Result<()>;
+pub type JsonFetcher = fn(&CatalogueRequest, &mut dyn FnMut(&str) -> bool) -> std::io::Result<()>;
 
 static JSON_FETCHER: OnceLock<JsonFetcher> = OnceLock::new();
 
