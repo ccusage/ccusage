@@ -40,7 +40,7 @@ impl session::Reader for Connection {
     fn restrict_to_queries(&mut self) -> Result<(), UnitError> {
         self.execute("PRAGMA query_only = ON")
             .map_err(setup_error)?;
-        // SQLite silently accepts unknown pragmas, including ones omitted at build time.
+        // NOTE(2026-12-25): SQLite silently accepts unknown pragmas. Read the setting back so a build without the pragma cannot appear to enforce it.
         let mut check = self.prepare("PRAGMA query_only").map_err(setup_error)?;
         if check.next().map_err(setup_error)? != State::Row
             || check.read::<i64, _>(0).map_err(setup_error)? != 1
