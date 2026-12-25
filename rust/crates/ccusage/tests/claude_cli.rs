@@ -1031,6 +1031,46 @@ fn claude_sessions_fold_workflow_runs_into_their_parent_session() {
 }
 
 #[test]
+fn no_cost_preserves_projects_named_like_cost_fields() {
+    let fixture = Fixture::new();
+    let names = ["cost", "totalCost", "costUSD", "costPerHour", "storedCost"];
+    for name in names {
+        fixture.write_file(
+            format!("projects/{name}/{name}.jsonl"),
+            usage_line(
+                "2026-09-11T10:00:00Z",
+                name,
+                &format!("msg-{name}"),
+                &format!("req-{name}"),
+                1.0,
+            ),
+        );
+    }
+    let report = |extra: &[&str]| {
+        let mut args = vec![
+            "claude",
+            "daily",
+            "--instances",
+            "--mode",
+            "display",
+            "--offline",
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        serde_json::from_str::<serde_json::Value>(&run_ccusage(&fixture, &args, None)).unwrap()
+    };
+    let priced = report(&[]);
+    let hidden = report(&["--no-cost"]);
+    for name in names {
+        let row = &priced["projects"][name][0];
+        let filtered = &hidden["projects"][name][0];
+        assert_eq!(row["totalCost"], 1.0, "{name} in {priced}");
+        assert_eq!(filtered["totalTokens"], 12, "{name} in {hidden}");
+        assert!(filtered.get("totalCost").is_none());
+    }
+}
+
+#[test]
 fn reads_transcripts_below_a_config_directory_named_under_projects() {
     let fixture = Fixture::new();
     let config_dir = fixture.root().join("projects/cfg");

@@ -169,14 +169,14 @@ pub fn json_float(value: f64) -> Value {
 }
 
 fn keep_report_field(key: &str, value: &mut Value) -> bool {
-    if matches!(
+    if value.is_array() || value.is_object() {
+        strip_cost_json(value);
+        return true;
+    }
+    !matches!(
         key,
         "totalCost" | "costUSD" | "cost" | "storedCost" | "costPerHour"
-    ) {
-        return false;
-    }
-    strip_cost_json(value);
-    true
+    )
 }
 
 fn strip_cost_json(value: &mut Value) {
