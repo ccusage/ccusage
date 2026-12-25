@@ -16,11 +16,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Result, http};
 
+mod policy;
+use policy::{Eligible, Permit, Plan};
+
 const ENDPOINT: Option<&str> = option_env!("CCUSAGE_TELEMETRY_ENDPOINT");
 const DOCS_URL: &str = "https://ccusage.com/guide/telemetry";
 const SEND_TIMEOUT: Duration = Duration::from_secs(3);
 const SENDER_VAR: &str = "CCUSAGE_TELEMETRY_SENDER";
-const SECONDS_PER_DAY: u64 = 86_400;
 const DISABLE_VARS: [&str; 2] = ["CCUSAGE_TELEMETRY_DISABLED", "DO_NOT_TRACK"];
 
 #[derive(Debug, Eq, PartialEq)]
@@ -44,10 +46,18 @@ struct State {
     last_sent_day: Option<u64>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
-struct Plan {
-    notice: bool,
-    send: bool,
+impl State {
+    const fn plan(&mut self, eligible: Eligible, now: u64, can_notify: bool, debug: bool) -> Plan {
+        policy::plan(
+            eligible,
+            self.enabled,
+            debug,
+            can_notify,
+            &mut self.notified_at,
+            &mut self.last_sent_day,
+            now,
+        )
+    }
 }
 
 pub(crate) fn start(command: Option<&Command>) {
@@ -68,50 +78,52 @@ pub(crate) fn run_sender() -> bool {
 }
 
 fn send_daily_ping(command: Option<&Command>) -> Option<()> {
-    if matches!(command, Some(Command::Telemetry(_))) {
-        return None;
-    }
-    if command_offline(command) {
-        return None;
-    }
-    if env_disabled(env_var).is_some() {
-        return None;
-    }
-    ENDPOINT?;
+    let eligible = policy::eligible(
+        matches!(command, Some(Command::Telemetry(_))),
+        command_offline(command),
+        env_disabled(env_var).is_some(),
+        ENDPOINT.is_some(),
+    )?;
     let path = state_path()?;
-    let _lock = StateLock::try_acquire(&path).ok()?;
-    let mut state = load_state(&path).ok()?;
-    if state.enabled == Some(false) {
-        return None;
-    }
-    if truthy(env_var("CCUSAGE_TELEMETRY_DEBUG").as_deref()) {
-        print_debug_payload(&state, command);
-        return None;
-    }
+    let debug = truthy(env_var("CCUSAGE_TELEMETRY_DEBUG").as_deref());
+    let (permit, id) = reserve_ping(&path, eligible, command, debug)?;
+    let body = serde_json::to_string(&payload(&id, command)).ok()?;
+    spawn_sender(permit, &body).ok()
+}
+
+fn reserve_ping(
+    path: &Path,
+    eligible: Eligible,
+    command: Option<&Command>,
+    debug: bool,
+) -> Option<(Permit, String)> {
+    let _lock = StateLock::try_acquire(path).ok()?;
+    let mut state = load_state(path).ok()?;
     // NOTE(2026-11-25): Statusline output is consumed by Claude Code and redrawn every few seconds, so a notice there is never read. Statusline sends without one; the statusline and telemetry guides disclose it instead.
     let can_notify = !is_statusline(command);
-    let now = unix_seconds();
     // NOTE(2026-11-22): The first eligible invocation only shows the notice. This lets users opt out before a ping.
-    let plan = plan(&mut state, now, can_notify);
-    if !plan.send {
-        if plan.notice {
-            save_state(&path, &state).ok()?;
-            print_notice();
+    let permit = match state.plan(eligible, unix_seconds(), can_notify, debug) {
+        Plan::Skip => return None,
+        Plan::Preview => {
+            print_debug_payload(&state, command);
+            return None;
         }
-        return None;
-    }
+        Plan::Notice => {
+            save_state(path, &state).ok()?;
+            print_notice();
+            return None;
+        }
+        Plan::Send(permit) => permit,
+    };
     if state.anonymous_id.is_none() {
         state.anonymous_id = Some(new_anonymous_id()?);
     }
-    save_state(&path, &state).ok()?;
-    drop(_lock);
-
-    let body = serde_json::to_string(&payload(state.anonymous_id.as_deref()?, command)).ok()?;
-    spawn_sender(&body).ok()
+    save_state(path, &state).ok()?;
+    Some((permit, state.anonymous_id?))
 }
 
 // NOTE(2026-11-25): A sender thread dies when the command exits, and statusline exits within milliseconds. A detached process lets the request finish without delaying any command.
-fn spawn_sender(body: &str) -> io::Result<()> {
+fn spawn_sender(_permit: Permit, body: &str) -> io::Result<()> {
     let mut command = std::process::Command::new(env::current_exe()?);
     command
         .env(SENDER_VAR, "1")
@@ -214,19 +226,6 @@ fn print_debug_payload(state: &State, command: Option<&Command>) {
         );
         ccusage_core::errln!("{body}");
     }
-}
-
-fn plan(state: &mut State, now: u64, can_notify: bool) -> Plan {
-    let notice = can_notify && state.notified_at.is_none();
-    if notice {
-        state.notified_at = Some(now);
-    }
-    let today = now / SECONDS_PER_DAY;
-    let send = !notice && state.last_sent_day != Some(today);
-    if send {
-        state.last_sent_day = Some(today);
-    }
-    Plan { notice, send }
 }
 
 fn payload(anonymous_id: &str, command: Option<&Command>) -> Ping {
@@ -419,6 +418,9 @@ mod tests {
 
     use super::*;
 
+    const SECONDS_PER_DAY: u64 = 86_400;
+    const ELIGIBLE: Eligible = policy::eligible(false, false, false, true).unwrap();
+
     fn lookup(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let vars = vars
             .iter()
@@ -477,28 +479,20 @@ mod tests {
         let mut state = State::default();
         let day = 20_000 * SECONDS_PER_DAY;
 
-        assert_eq!(
-            plan(&mut state, day + 10, true),
-            Plan {
-                notice: true,
-                send: false
-            }
-        );
+        assert!(matches!(
+            state.plan(ELIGIBLE, day + 10, true, false),
+            Plan::Notice
+        ));
         assert_eq!(state.notified_at, Some(day + 10));
-        assert_eq!(
-            plan(&mut state, day + 3_600, true),
-            Plan {
-                notice: false,
-                send: true
-            }
-        );
-        assert_eq!(
-            plan(&mut state, day + SECONDS_PER_DAY, true),
-            Plan {
-                notice: false,
-                send: true
-            }
-        );
+        assert_eq!(state.last_sent_day, None);
+        assert!(matches!(
+            state.plan(ELIGIBLE, day + 3_600, true, false),
+            Plan::Send(_)
+        ));
+        assert!(matches!(
+            state.plan(ELIGIBLE, day + SECONDS_PER_DAY, true, false),
+            Plan::Send(_)
+        ));
         assert_eq!(state.last_sent_day, Some(20_001));
     }
 
@@ -507,28 +501,97 @@ mod tests {
         let mut state = State::default();
         let day = 20_000 * SECONDS_PER_DAY;
 
-        assert_eq!(
-            plan(&mut state, day, false),
-            Plan {
-                notice: false,
-                send: true
-            }
-        );
-        assert_eq!(
-            plan(&mut state, day + 5, false),
-            Plan {
-                notice: false,
-                send: false
-            }
-        );
+        assert!(matches!(
+            state.plan(ELIGIBLE, day, false, false),
+            Plan::Send(_)
+        ));
+        assert!(matches!(
+            state.plan(ELIGIBLE, day + 5, false, false),
+            Plan::Skip
+        ));
         assert_eq!(state.notified_at, None);
+        assert!(matches!(
+            state.plan(ELIGIBLE, day + 60, true, false),
+            Plan::Notice
+        ));
+    }
+
+    #[test]
+    fn clock_rollback_cannot_reopen_a_day_already_reserved() {
+        let mut state = State::default();
+        let day = 20_000 * SECONDS_PER_DAY;
+        assert!(matches!(
+            state.plan(ELIGIBLE, day, false, false),
+            Plan::Send(_)
+        ));
+        for now in [day - 1, day, day + SECONDS_PER_DAY - 1] {
+            assert!(matches!(
+                state.plan(ELIGIBLE, now, false, false),
+                Plan::Skip
+            ));
+            assert_eq!(state.last_sent_day, Some(20_000));
+        }
+        assert!(matches!(
+            state.plan(ELIGIBLE, day + SECONDS_PER_DAY, false, false),
+            Plan::Send(_)
+        ));
+    }
+
+    #[test]
+    fn disabled_and_debug_plans_leave_the_state_untouched() {
+        const SKIP: Plan = policy::plan(
+            ELIGIBLE,
+            Some(false),
+            true,
+            true,
+            &mut None,
+            &mut None,
+            u64::MAX,
+        );
+        assert!(matches!(SKIP, Plan::Skip));
+        let mut state = State::default();
+        assert!(matches!(
+            state.plan(ELIGIBLE, u64::MAX, false, true),
+            Plan::Preview
+        ));
+        assert_eq!(state, State::default());
+        state.enabled = Some(false);
+        assert!(matches!(
+            state.plan(ELIGIBLE, u64::MAX, false, false),
+            Plan::Skip
+        ));
         assert_eq!(
-            plan(&mut state, day + 60, true),
-            Plan {
-                notice: true,
-                send: false
+            state,
+            State {
+                enabled: Some(false),
+                ..State::default()
             }
         );
+    }
+
+    #[test]
+    fn a_sender_requires_a_persisted_reservation_under_the_lock() {
+        let fixture = fs_fixture!({});
+        let path = fixture.path("telemetry.json");
+        let initial = State {
+            notified_at: Some(1),
+            anonymous_id: Some("fixture".to_string()),
+            ..State::default()
+        };
+        save_state(&path, &initial).unwrap();
+        let held = StateLock::acquire(&path).unwrap();
+        assert!(reserve_ping(&path, ELIGIBLE, None, false).is_none());
+        drop(held);
+        let blocked = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        fs::create_dir(&blocked).unwrap();
+        assert!(reserve_ping(&path, ELIGIBLE, None, false).is_none());
+        assert_eq!(load_state(&path).unwrap(), initial);
+        fs::remove_dir(blocked).unwrap();
+
+        let (_, id) = reserve_ping(&path, ELIGIBLE, None, false).unwrap();
+        assert_eq!(id, "fixture");
+        let _lock = StateLock::try_acquire(&path).unwrap();
+        assert!(load_state(&path).unwrap().last_sent_day.is_some());
     }
 
     #[test]
