@@ -15017,6 +15017,28 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"entrim/deepseek-v4.1-flash-1214": {
+		"cost": {
+			"cache_read": 0.0045,
+			"input": 0.18,
+			"output": 0.54
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
+	"entrim/deepseek-v4.1-flash-latest": {
+		"cost": {
+			"cache_read": 0.0045,
+			"input": 0.18,
+			"output": 0.54
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
 	"entrim/glm-5.3": {
 		"cost": {
 			"cache_read": 0.135,
@@ -19814,9 +19836,9 @@
 	},
 	"google/gemma-4-26b-a4b-it:thinking": {
 		"cost": {
-			"cache_read": 0.031875,
-			"input": 0.06375,
-			"output": 0.19125
+			"cache_read": 0.0375,
+			"input": 0.075,
+			"output": 0.225
 		},
 		"limit": {
 			"context": 262144
@@ -23955,9 +23977,9 @@
 	},
 	"inference.net/glm-5.3": {
 		"cost": {
-			"cache_read": 0.15,
-			"input": 0.9,
-			"output": 3
+			"cache_read": 0.085,
+			"input": 0.32,
+			"output": 2.8
 		},
 		"limit": {
 			"context": 1048576
@@ -23966,9 +23988,9 @@
 	},
 	"inference.net/glm-5.3-flash": {
 		"cost": {
-			"cache_read": 0.02,
-			"input": 0.09,
-			"output": 0.28
+			"cache_read": 0.026,
+			"input": 0.1,
+			"output": 0.4
 		},
 		"limit": {
 			"context": 1048576
@@ -25420,6 +25442,17 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"lyber/cyberseek-1214": {
+		"cost": {
+			"cache_read": 0.033,
+			"input": 0.33,
+			"output": 1.33
+		},
+		"limit": {
+			"context": 1040000
+		},
+		"provider": "nano-gpt"
+	},
 	"lyber/deepseek-v4.1-flash-1214-abliterated": {
 		"cost": {
 			"cache_read": 0.02,
@@ -25449,6 +25482,17 @@
 			"output": 3.33
 		},
 		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "nano-gpt"
+	},
+	"lyber/hy4.1-flash-abliterated": {
+		"cost": {
+			"cache_read": 0.002,
+			"input": 0.05,
+			"output": 0.2
+		},
 		"limit": {
 			"context": 1048576
 		},
@@ -33890,7 +33934,7 @@
 	"orion-plus-27.1": {
 		"cost": {
 			"cache_read": 0.003,
-			"input": 0.056,
+			"input": 0.055,
 			"output": 0.333
 		},
 		"exactOnly": true,
@@ -33902,8 +33946,8 @@
 	"orion-pro": {
 		"cost": {
 			"cache_read": 0.036,
-			"input": 0.148,
-			"output": 1.534
+			"input": 0.147,
+			"output": 1.532
 		},
 		"exactOnly": true,
 		"limit": {
@@ -39527,17 +39571,6 @@
 		},
 		"provider": "siliconflow"
 	},
-	"tencent/Hy4.1-flash": {
-		"cost": {
-			"cache_read": 0.0024,
-			"input": 0.056,
-			"output": 0.2248
-		},
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "deepinfra"
-	},
 	"tencent/deepseek-v4-pro": {
 		"cost": {
 			"cache_read": 0.022,
@@ -39732,15 +39765,14 @@
 	},
 	"tencent/hy3": {
 		"cost": {
-			"cache_read": 0.04,
-			"cache_write": 0.16,
-			"input": 0.16,
-			"output": 0.64
+			"cache_read": 0.035,
+			"input": 0.14,
+			"output": 0.58
 		},
 		"limit": {
 			"context": 262144
 		},
-		"provider": "crossmodel"
+		"provider": "kilo"
 	},
 	"tencent/hy3-paid": {
 		"cost": {
@@ -39778,15 +39810,14 @@
 	},
 	"tencent/hy4-flash": {
 		"cost": {
-			"cache_read": 0.0032,
-			"cache_write": 0.08,
-			"input": 0.08,
-			"output": 0.32
+			"cache_read": 0.003,
+			"input": 0.07,
+			"output": 0.281
 		},
 		"limit": {
-			"context": 1048576
+			"context": 1024000
 		},
-		"provider": "crossmodel"
+		"provider": "commandcode"
 	},
 	"tencent/hy4-preview": {
 		"cost": {
@@ -39798,6 +39829,18 @@
 			"context": 1048576
 		},
 		"provider": "commandcode"
+	},
+	"tencent/hy4.1-flash": {
+		"cost": {
+			"cache_read": 0.0032,
+			"cache_write": 0.08,
+			"input": 0.08,
+			"output": 0.32
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "crossmodel"
 	},
 	"tencent/kimi-k2.6": {
 		"cost": {
@@ -39938,6 +39981,28 @@
 			"context": 8192
 		},
 		"provider": "openai"
+	},
+	"thaumic-ai/deepseek-v4.1-flash-1214": {
+		"cost": {
+			"cache_read": 0.003,
+			"input": 0.15,
+			"output": 0.6
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
+	"thaumic-ai/deepseek-v4.1-flash-latest": {
+		"cost": {
+			"cache_read": 0.003,
+			"input": 0.15,
+			"output": 0.6
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
 	},
 	"thedrummer/cydonia-24b-v4.1": {
 		"cost": {
