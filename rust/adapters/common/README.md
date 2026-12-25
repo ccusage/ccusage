@@ -5,6 +5,18 @@ Share adapter file discovery, parsing infrastructure, and reports here. Choose
 source with its own report pipeline. Keep typed read errors up to the shared
 diagnostics boundary and keep raw log values out of warnings.
 
+## Read concurrency
+
+The [read plan](src/parallel/readers.rs) issues `ReadWorkers` for parallel
+file discovery, chunked reads, the Claude walker and OpenCode message
+scans. Serial reads skip the sizing callback. A stream can overlap
+discovery with one reader. A fixed batch needs at least two workers.
+
+Verus checks the permission and worker counts, including the cap for
+grouped files. Tests check which thread runs callbacks. The policy
+applies within a source. Independent sources and the native statusline
+have their own scheduling.
+
 ## Build layer
 
 Built in the `foundation` Crane layer. A change here recompiles every adapter.

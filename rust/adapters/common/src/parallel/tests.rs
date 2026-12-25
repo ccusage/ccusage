@@ -91,6 +91,21 @@ fn count_split_keeps_item_order() {
 }
 
 #[test]
+fn serial_and_trivial_reads_do_not_probe_sizes_or_spawn_workers() {
+    use super::ReadWorkers;
+    assert!(ReadWorkers::for_items(true, || panic!("sizing a serial read")).is_none());
+    for count in [0, 1] {
+        assert!(ReadWorkers::for_items(false, || count).is_none());
+    }
+    let caller = std::thread::current().id();
+    let items = [0, 1, 2];
+    let ids = map_parallel(&items, true, Split::ByCount, |_| {
+        std::thread::current().id()
+    });
+    assert_eq!(ids, [caller; 3]);
+}
+
+#[test]
 fn worker_count_is_one_for_a_single_thread_or_at_most_one_item() {
     assert_eq!(worker_count(true, 100), 1);
     assert_eq!(worker_count(false, 0), 1);
