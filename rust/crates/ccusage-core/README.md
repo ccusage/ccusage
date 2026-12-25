@@ -31,8 +31,8 @@ functions, and the surrounding resolver and reporting code can perform I/O.
 
 [`json_output`](src/output/json.rs) returns a `JsonOutput` only when
 the caller requested JSON or a jq filter. It carries the filter and
-cost visibility together. Both single reports and ordered sections
-remove cost fields before writing to stdout or feeding jq. Cover new
+cost visibility together. With `--no-cost`, single reports and ordered
+sections remove scalar costs before writing to stdout or feeding jq. Cover new
 cost fields with the actual serialized keys in the CLI tests.
 
 ## Checking timestamp arithmetic

@@ -1831,6 +1831,7 @@ fn auto_mode_breakdowns_report_the_stored_part_of_cost() {
     };
     let reports = [
         (&["claude", "daily"][..], "/daily/0/modelBreakdowns/0"),
+        (&["claude", "weekly"][..], "/weekly/0/modelBreakdowns/0"),
         (&["claude", "session"][..], "/sessions/0/modelBreakdowns/0"),
         (
             &["claude", "session", "--id", "session-a"][..],
@@ -1864,6 +1865,7 @@ fn auto_mode_breakdowns_report_the_stored_part_of_cost() {
             .chain(["--no-cost"])
             .collect::<Vec<_>>();
         let stripped = breakdown(&args, pointer);
+        assert!(stripped.get("cost").is_none(), "{args:?}: {stripped}");
         assert!(stripped.get("storedCost").is_none(), "{args:?}: {stripped}");
     }
 }
