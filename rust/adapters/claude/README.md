@@ -17,6 +17,17 @@ Existing lenient field conversions are unchanged.
 
 Statusline reads share caller-owned diagnostics and emit warnings once after rendering.
 
+## Block projections
+
+[Block forecasts](src/blocks/projection/counts.rs) round the remaining
+time to whole minutes, apply the observed token rate as an exact ratio
+and round half tokens up. Three tokens in 104 seconds with 13 minutes
+remaining give 25.5 tokens, rounded to 26. A limit of 25 is exceeded.
+
+Verus checks integer rounding, saturation and the strict thresholds
+for a warning (above 80%) and an overrun (above 100%). Currency amounts
+and displayed percentages still use floating point.
+
 ## Statusline cache
 
 Run `nix build --no-link .#verify-rust` from the repository root to verify

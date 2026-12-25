@@ -36,6 +36,53 @@ fn fractional_session_hours_keep_exact_millisecond_boundaries() {
 }
 
 #[test]
+fn projection_rounds_a_half_token_up_before_comparing_with_the_limit() {
+    let fixture = fs_fixture!({
+        "projects/p/s.jsonl": [
+            r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":1,"output_tokens":0}}}"#,
+            r#"{"timestamp":"2026-01-02T10:01:44Z","message":{"usage":{"input_tokens":2,"output_tokens":0}}}"#,
+        ].join("\n"),
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let entries = crate::load_entries(
+            &SharedArgs {
+                mode: ccusage_core::cli::CostMode::Display,
+                ..SharedArgs::default()
+            },
+            None,
+        )
+        .unwrap();
+        let now = crate::parse_ts_timestamp("2026-01-02T14:47:00Z").unwrap();
+        let blocks = identify_session_blocks(entries, SessionLength::DEFAULT, now);
+        let json = block_json(&blocks[0], NonZeroU64::new(25), now);
+        assert_eq!(json["totalTokens"], 3);
+        assert_eq!(json["projection"]["remainingMinutes"], 13);
+        assert_eq!(json["projection"]["totalTokens"], 26);
+        assert_eq!(json["tokenLimitStatus"]["projectedUsage"], 26);
+        assert_eq!(json["tokenLimitStatus"]["status"], "exceeds");
+    })
+}
+
+#[test]
+fn projection_warnings_use_exact_fifths_even_for_large_limits() {
+    use projection::LimitStatus;
+    for (projected, limit, expected) in [
+        (4, 5, LimitStatus::Ok),
+        (5, 5, LimitStatus::Warning),
+        (6, 5, LimitStatus::Exceeds),
+        (7_205_759_403_792_793, 1 << 53, LimitStatus::Ok),
+        (7_205_759_403_792_794, 1 << 53, LimitStatus::Warning),
+        (u64::MAX, u64::MAX, LimitStatus::Warning),
+    ] {
+        assert_eq!(
+            limit_status(projected, NonZeroU64::new(limit).unwrap()),
+            expected,
+            "{projected} of {limit}"
+        );
+    }
+}
+
+#[test]
 fn saturated_block_buckets_do_not_overflow_the_burn_rate() {
     let fixture = fs_fixture!({
         "projects/p/s.jsonl": [
