@@ -129,6 +129,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sessions_exclude_versions_and_activity_outside_the_report_window() {
+        let fixture = fs_fixture!({
+            "projects/test/chat.jsonl": [
+                r#"{"timestamp":"2026-08-13T23:59:59Z","version":"1.0.0","message":{"id":"before","usage":{"input_tokens":99,"output_tokens":1}}}"#,
+                r#"{"timestamp":"2026-08-14T00:00:00Z","message":{"id":"inside","usage":{"input_tokens":12,"output_tokens":3}}}"#,
+                r#"{"timestamp":"2026-08-15T00:00:00Z","version":"2.0.0","message":{"id":"after","usage":{"input_tokens":101,"output_tokens":1}}}"#,
+            ].join("\n"),
+        });
+        let shared = SharedArgs {
+            mode: CostMode::Display,
+            timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+            since: Some("20260814".parse().unwrap()),
+            until: Some("20260814".parse().unwrap()),
+            ..SharedArgs::default()
+        };
+        let rows = Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root())
+            .run(|| load_session_rows(&shared, None).unwrap());
+        let [row] = rows.as_slice() else {
+            panic!("expected only the matching session");
+        };
+        assert_eq!((row.input_tokens, row.output_tokens), (12, 3));
+        assert!(row.versions.as_ref().unwrap().is_empty());
+        assert_eq!(
+            row.first_activity.as_deref(),
+            Some("2026-08-14T00:00:00.000Z")
+        );
+        assert_eq!(row.last_activity, row.first_activity);
+    }
+
+    #[test]
     fn session_groups_follow_paths_across_recorded_ids_and_versions() {
         let fixture = fs_fixture!({
             "projects/first/chat.jsonl": [
