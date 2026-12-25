@@ -25,11 +25,15 @@ impl<R: BufRead> protocol::Source for Line<R> {
 }
 
 /// Returns `None` when the body exceeds the limit or the extra probe byte cannot be reserved.
-pub fn read_bounded_string(reader: impl Read, limit: u64) -> io::Result<Option<String>> {
+pub fn read_bounded_bytes(reader: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    if !protocol::read(&mut Body(reader), limit, &mut bytes)? {
+    Ok(protocol::read(&mut Body(reader), limit, &mut bytes)?.then_some(bytes))
+}
+
+pub fn read_bounded_string(reader: impl Read, limit: u64) -> io::Result<Option<String>> {
+    let Some(bytes) = read_bounded_bytes(reader, limit)? else {
         return Ok(None);
-    }
+    };
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.utf8_error()))
@@ -60,7 +64,17 @@ pub fn read_bounded_line(
 mod tests {
     use std::io::{self, BufReader, Cursor, Read};
 
-    use super::{Frame, read_bounded_line, read_bounded_string};
+    use super::{Frame, read_bounded_bytes, read_bounded_line, read_bounded_string};
+
+    #[test]
+    fn binary_bodies_keep_non_utf8_bytes_and_reject_overflow() {
+        let body = [0xff, 0x00];
+        assert_eq!(
+            read_bounded_bytes(&body[..], 2).unwrap(),
+            Some(body.to_vec())
+        );
+        assert!(read_bounded_bytes(&body[..], 1).unwrap().is_none());
+    }
 
     #[test]
     fn exact_limits_empty_bodies_and_invalid_utf8_are_distinct() {

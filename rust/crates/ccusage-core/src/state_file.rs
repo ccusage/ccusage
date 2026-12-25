@@ -14,17 +14,25 @@ pub fn open_for_lock(path: &Path) -> io::Result<File> {
     open(path, Access::Lock)
 }
 
+pub fn open_existing_for_lock(path: &Path) -> io::Result<File> {
+    open(path, Access::ExistingLock)
+}
+
 enum Access {
     Config,
     Cache,
     Lock,
+    ExistingLock,
 }
 
 fn open(path: &Path, access: Access) -> io::Result<File> {
     let mut options = File::options();
     options.read(true);
-    if matches!(access, Access::Lock) {
-        options.write(true).create(true).truncate(false);
+    if matches!(access, Access::Lock | Access::ExistingLock) {
+        options
+            .write(true)
+            .create(matches!(access, Access::Lock))
+            .truncate(false);
     }
     #[cfg(unix)]
     {
@@ -76,7 +84,7 @@ fn open(path: &Path, access: Access) -> io::Result<File> {
 
 #[cfg(test)]
 mod tests {
-    use super::{open_config, open_for_lock, open_for_read};
+    use super::{open_config, open_existing_for_lock, open_for_lock, open_for_read};
     use ccusage_test_support::Fixture;
 
     #[test]
@@ -85,7 +93,9 @@ mod tests {
         let path = fixture.write_file("state.json", "{}");
         assert!(open_config(&path).is_ok());
         assert!(open_for_read(&path).is_ok());
+        assert!(open_existing_for_lock(&fixture.path("state.lock")).is_err());
         assert!(open_for_lock(&fixture.path("state.lock")).is_ok());
+        assert!(open_existing_for_lock(&fixture.path("state.lock")).is_ok());
         assert!(open_for_read(fixture.root()).is_err());
         assert!(open_for_lock(fixture.root()).is_err());
     }
@@ -117,6 +127,7 @@ mod tests {
         assert!(open_config(&link).is_ok());
         assert!(open_for_read(&link).is_err());
         assert!(open_for_lock(&link).is_err());
+        assert!(open_existing_for_lock(&link).is_err());
     }
 
     #[cfg(unix)]

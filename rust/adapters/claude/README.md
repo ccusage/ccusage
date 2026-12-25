@@ -68,6 +68,10 @@ It rejects symbolic links at the cache directory and entry. These
 filesystem checks assume a trusted temporary directory and no concurrent
 replacement of path components.
 
+The CLI reads at most 1 MiB plus one byte to detect an oversized entry.
+A successful refresh can repair that entry. If the new entry is too large,
+the CLI still renders the statusline and leaves the file untouched.
+
 A separate writer lock survives replacement of the cache entry. On Unix a
 contending reader can reuse the last output for the same transcript. If a
 Windows lock prevents reading that entry, the CLI renders without waiting.
