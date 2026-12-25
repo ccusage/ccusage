@@ -155,7 +155,6 @@ impl CodexModelUsage {
         copies: Option<ConfiguredTiers>,
         timestamp: Option<crate::TimestampMs>,
     ) {
-        // Flat rates can use the report totals until the next request would saturate them.
         if timestamp.is_some() || !self.price_batches.is_empty() || !self.usage.can_add(&usage) {
             let batches = self.price_batches.entry(timestamp).or_default();
             if timestamp.is_none() && batches.is_empty() {
