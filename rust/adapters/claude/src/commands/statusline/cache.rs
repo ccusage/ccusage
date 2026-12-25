@@ -1,11 +1,11 @@
 use std::{
-    env, fs,
-    io::{self, Read},
+    env, fs, io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ccusage_adapter_common::units::{decode_json, read_json};
+use ccusage_adapter_common::units::decode_json;
+use ccusage_core::state_file::{open_existing_for_lock, open_for_lock, open_for_read};
 use ccusage_core::{Diagnostics, TimestampMs, format_rfc3339_millis, write_atomically};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,8 @@ use decision::{CacheDecision, decide};
 
 mod decision;
 mod session;
+
+const MAX_CACHE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct StatuslineCache {
@@ -133,7 +135,7 @@ impl<'a> CacheFile<'a> {
                 _ => CacheAccess::Render(None),
             },
             Err(error) => {
-                write_error(diagnostics, &self.path, error);
+                cache_error(diagnostics, &self.path, error);
                 CacheAccess::Render(None)
             }
         }
@@ -141,29 +143,22 @@ impl<'a> CacheFile<'a> {
 
     fn lock_if_unchanged(&self) -> io::Result<Option<Locks>> {
         let writer = self.path.with_extension("writer");
-        regular_or_absent(&writer)?;
-        let writer = fs::File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(writer)?;
+        let writer = open_for_lock(&writer)?;
         writer.try_lock()?;
         let mut locks = Locks {
             writer,
             legacy: None,
         };
-        let current = match fs::File::options().read(true).write(true).open(&self.path) {
+        let current = match open_existing_for_lock(&self.path) {
             Ok(mut file) => {
                 // NOTE(2026-12-25, #2839): An exclusive Windows lock stops readers from reusing the last output during a render. A shared lock still excludes legacy writers.
                 #[cfg(windows)]
                 file.try_lock_shared()?;
                 #[cfg(not(windows))]
                 file.try_lock()?;
-                let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes)?;
+                let current = read_cache_file(&mut file)?;
                 locks.legacy = Some(file);
-                decode_json::<StatuslineCache>(&bytes).ok()
+                current
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
@@ -172,13 +167,17 @@ impl<'a> CacheFile<'a> {
     }
 }
 
-fn regular_or_absent(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(()),
-        Ok(_) => Err(io::ErrorKind::InvalidInput.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+fn read_cache_path(path: &Path) -> io::Result<Option<StatuslineCache>> {
+    match open_for_read(path) {
+        Ok(mut file) => read_cache_file(&mut file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+fn read_cache_file(file: &mut fs::File) -> io::Result<Option<StatuslineCache>> {
+    let bytes = ccusage_core::bounded::read_bounded_bytes(file, MAX_CACHE_BYTES as u64)?;
+    Ok(bytes.and_then(|data| decode_json::<StatuslineCache>(&data).ok()))
 }
 
 fn ensure_directory(parent: &Path) -> io::Result<fs::Metadata> {
@@ -253,7 +252,7 @@ pub(super) fn access<'a>(
     let dir = match cache_directory() {
         Ok(dir) => dir,
         Err(error) => {
-            write_error(
+            cache_error(
                 diagnostics,
                 &env::temp_dir().join("ccusage-semaphore"),
                 error,
@@ -262,12 +261,15 @@ pub(super) fn access<'a>(
         }
     };
     let path = dir.join(format!("{}.lock", hook.session_id));
-    if let Err(error) = regular_or_absent(&path) {
-        write_error(diagnostics, &path, error);
-        return CacheAccess::Render(None);
-    }
+    let previous = match read_cache_path(&path) {
+        Ok(previous) => previous,
+        Err(error) => {
+            cache_error(diagnostics, &path, error);
+            return CacheAccess::Render(None);
+        }
+    };
     let cache = CacheFile {
-        previous: read_json(&path).ok(),
+        previous,
         path,
         hook,
         transcript_mtime: transcript_mtime(Path::new(&hook.transcript_path)),
@@ -278,13 +280,10 @@ pub(super) fn access<'a>(
     cache.begin_update(diagnostics)
 }
 
-fn write_error(diagnostics: &Diagnostics, path: &Path, error: io::Error) {
+fn cache_error(diagnostics: &Diagnostics, path: &Path, error: io::Error) {
     diagnostics.debug_note(
         path,
-        format!(
-            "claude: could not write statusline cache ({})",
-            error.kind()
-        ),
+        format!("claude: statusline cache unavailable ({})", error.kind()),
     );
 }
 
@@ -314,7 +313,7 @@ impl CacheUpdate<'_> {
         let entry =
             StatuslineCache::completed(self.hook, statusline, self.transcript_mtime, now_millis());
         if let Err(error) = self.locks.publish(&self.path, &entry) {
-            write_error(diagnostics, &self.path, error);
+            cache_error(diagnostics, &self.path, error);
         }
     }
 }
@@ -322,6 +321,12 @@ impl CacheUpdate<'_> {
 impl Locks {
     fn publish(&mut self, path: &Path, entry: &StatuslineCache) -> io::Result<()> {
         let bytes = serde_json::to_vec(entry)?;
+        if bytes.len() > MAX_CACHE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "statusline cache entry exceeds the size limit",
+            ));
+        }
         // NOTE(2026-12-25, #2839): Windows filesystems without POSIX rename semantics cannot replace an open target. The separate writer lock still serializes publishers.
         #[cfg(windows)]
         drop(self.legacy.take());
@@ -367,7 +372,7 @@ mod tests {
             path: path.to_owned(),
             hook,
             transcript_mtime: Some((20, 200)),
-            previous: read_json(path).ok(),
+            previous: super::read_cache_path(path).ok().flatten(),
         }
     }
 
@@ -400,7 +405,7 @@ mod tests {
             fs::read(&path).unwrap(),
             serde_json::to_vec(&first).unwrap()
         );
-        let saved: StatuslineCache = read_json(&path).unwrap();
+        let saved = super::read_cache_path(&path).unwrap().unwrap();
         assert_eq!(
             cached_statusline_output(&saved, Some((20, 200)), 1001, 600),
             None
@@ -488,5 +493,111 @@ mod tests {
         ));
         assert_eq!(fs::read_to_string(&path).unwrap(), saved);
         assert_eq!(read_cache(&path, &hook).cached_output(600), Some("newer"));
+    }
+
+    fn oversized_cache(path: &Path, hook: &StatuslineHook) {
+        let entry =
+            StatuslineCache::completed(hook, "old".to_owned(), Some((20, 200)), now_millis());
+        let mut bytes = serde_json::to_vec(&entry).unwrap();
+        bytes.resize(MAX_CACHE_BYTES, b' ');
+        fs::write(path, &bytes).unwrap();
+        assert_eq!(read_cache_path(path).unwrap(), Some(entry));
+        bytes.push(b' ');
+        fs::write(path, bytes).unwrap();
+        assert!(read_cache_path(path).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_oversized_cache_is_replaced_by_a_refresh() {
+        let fixture = Fixture::new();
+        let path = fixture.path("session.lock");
+        let hook = hook();
+        oversized_cache(&path, &hook);
+        let diagnostics = Diagnostics::new("claude");
+        let cache = read_cache(&path, &hook);
+        assert!(cache.previous.is_none());
+        let CacheAccess::Render(Some(update)) = cache.begin_update(&diagnostics) else {
+            panic!("oversized cache must allow a refresh to repair it");
+        };
+        update.complete("recovered".to_owned(), &diagnostics);
+        assert!(fs::metadata(&path).unwrap().len() <= MAX_CACHE_BYTES as u64);
+        assert_eq!(
+            read_cache(&path, &hook).cached_output(600),
+            Some("recovered")
+        );
+    }
+
+    #[test]
+    fn a_late_refresh_from_an_oversized_cache_preserves_its_repair() {
+        let fixture = Fixture::new();
+        let path = fixture.path("session.lock");
+        let hook = hook();
+        oversized_cache(&path, &hook);
+        let diagnostics = Diagnostics::new("claude");
+        let late = read_cache(&path, &hook);
+        let CacheAccess::Render(Some(repair)) = read_cache(&path, &hook).begin_update(&diagnostics)
+        else {
+            panic!("oversized cache must allow a refresh to repair it");
+        };
+        repair.complete("recovered".to_owned(), &diagnostics);
+        let saved = fs::read(&path).unwrap();
+        assert!(matches!(
+            late.begin_update(&diagnostics),
+            CacheAccess::Render(None)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(
+            read_cache(&path, &hook).cached_output(600),
+            Some("recovered")
+        );
+    }
+
+    #[test]
+    fn an_oversized_serialized_entry_is_not_published() {
+        let fixture = Fixture::new();
+        let path = fixture.path("session.lock");
+        let hook = hook();
+        let mut locks = read_cache(&path, &hook)
+            .lock_if_unchanged()
+            .unwrap()
+            .unwrap();
+        let entry =
+            StatuslineCache::completed(&hook, "x".repeat(MAX_CACHE_BYTES), Some((20, 200)), 1000);
+        let error = locks.publish(&path, &entry).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_cannot_block_cache_selection() {
+        ccusage_test_support::without_fifo_peer(|| {
+            let fixture = ccusage_test_support::Fixture::new();
+            let path = fixture.path("pipe");
+            ccusage_test_support::make_fifo(&path);
+            assert!(super::read_cache_path(&path).is_err());
+            assert!(ccusage_core::state_file::open_existing_for_lock(&path).is_err());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_cache_is_refused() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = Fixture::new();
+        let target = fixture.path("target");
+        let path = fixture.path("session.lock");
+        fs::write(&target, b"protected").unwrap();
+        symlink(&target, &path).unwrap();
+        assert!(super::read_cache_path(&path).is_err());
+
+        let hook = hook();
+        let diagnostics = Diagnostics::new("claude");
+        assert!(matches!(
+            read_cache(&path, &hook).begin_update(&diagnostics),
+            CacheAccess::Render(None)
+        ));
+        assert_eq!(fs::read(&target).unwrap(), b"protected");
     }
 }
