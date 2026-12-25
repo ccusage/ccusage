@@ -187,8 +187,8 @@ catalogs:
       specifier: ^0.9.2
       version: 0.9.2
     '@tanstack/charts':
-      specifier: ^1.5.1
-      version: 1.5.1
+      specifier: ^1.6.0
+      version: 1.6.1
     '@void/svelte':
       specifier: 1.11.0
       version: 1.11.0
@@ -296,7 +296,7 @@ importers:
         version: 0.9.2(hono@4.13.27)(zod@4.6.7)
       '@tanstack/charts':
         specifier: catalog:telemetry
-        version: 1.5.1(svelte@5.63.0)(vue@3.5.46)
+        version: 1.6.1(svelte@5.63.0)(vue@3.5.46)
       '@types/node':
         specifier: catalog:types
         version: 26.6.12
@@ -1513,8 +1513,8 @@ packages:
       svelte: ^5.46.4
       vite: ^8.0.0-beta.7 || ^8.0.0
 
-  '@tanstack/charts@1.5.1':
-    resolution: {integrity: sha512-FN0g+KXA6M59lo0jkSY7fj9Z3C7Mes5MgmeSCyhDyhomg2hayFY7sagIYCRip4zZFawDh4imi+5ETzryKbtc4Q==}
+  '@tanstack/charts@1.6.1':
+    resolution: {integrity: sha512-2D0M/GRbNBhJRW/Xxd5ns1xNcoMQK4zzmD6DCDWV7HM8wLIaynpCjBZpQsZd/w5wWNzdbrND2M/Usz2DWOMFyw==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/platform-browser': '>=19'
@@ -4069,7 +4069,7 @@ snapshots:
       vite: 8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
       vitefu: 1.1.4(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
-  '@tanstack/charts@1.5.1(svelte@5.63.0)(vue@3.5.46)':
+  '@tanstack/charts@1.6.1(svelte@5.63.0)(vue@3.5.46)':
     dependencies:
       '@types/d3-force': 3.0.10
       '@types/d3-geo': 3.1.1

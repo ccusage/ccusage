@@ -16,7 +16,7 @@ catalogs:
   telemetry:
     '@cloudflare/workers-types': ^5.20261217.1
     '@hono/zod-validator': ^0.9.2
-    '@tanstack/charts': ^1.5.1
+    '@tanstack/charts': ^1.6.0
     '@void/svelte': 1.11.0
     hono: ^4.13.27
     json-schema-to-ts: ^3.1.1
