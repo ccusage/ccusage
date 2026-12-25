@@ -1512,24 +1512,31 @@ fn statusline_uses_the_same_cost_mode_for_today_and_the_block_with_hook_cost() {
         ("calculate", "$0.60"),
         ("auto", "$7.25"),
     ] {
-        let mut args = STATUSLINE_ARGS.to_vec();
-        let config = fixture.write_file(
-            "ccusage.json",
-            serde_json::json!({"defaults": {
-                "mode": mode,
+        for direct in [false, true] {
+            let mut defaults = serde_json::json!({
                 "pricingOverrides": {"fixture-model": {
                     "inputCostPerToken": 0.000003,
                     "outputCostPerToken": 0.000015
                 }}
-            }})
-            .to_string(),
-        );
-        args.extend(["--config", config.to_str().unwrap()]);
-        let output = run_command(claude_command_at_now(&fixture), &args, Some(&hook));
-        assert!(
-            output.contains(&format!("$0.00 session / {amount} today / {amount} block")),
-            "{mode}: {output}"
-        );
+            });
+            let mut args = Vec::new();
+            if direct {
+                args.extend(["--mode", mode]);
+            } else {
+                defaults["mode"] = mode.into();
+            }
+            let config = fixture.write_file(
+                "ccusage.json",
+                serde_json::json!({"defaults": defaults}).to_string(),
+            );
+            args.extend(STATUSLINE_ARGS);
+            args.extend(["--config", config.to_str().unwrap()]);
+            let output = run_command(claude_command_at_now(&fixture), &args, Some(&hook));
+            assert!(
+                output.contains(&format!("$0.00 session / {amount} today / {amount} block")),
+                "{args:?}: {output}"
+            );
+        }
     }
 }
 
