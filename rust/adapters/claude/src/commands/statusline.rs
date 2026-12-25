@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::{
     blocks::{calculate_burn_rate, format_remaining_time},
-    daily::BlockEntry,
+    daily::{BlockEntry, BlockView},
     load::read_block_entries,
 };
 
@@ -21,7 +21,7 @@ mod block;
 mod cache;
 mod context;
 
-use block::{find_active_block, load_statusline_active_block};
+use block::{find_active_block, windowed_costs};
 use cache::CacheAccess;
 use context::{calculate_context_tokens_from_transcript, format_statusline_context};
 
@@ -91,7 +91,15 @@ fn render_statusline(
     let needs_history = matches!(args.cost_source, CostSource::Ccusage | CostSource::Both)
         || (args.cost_source == CostSource::Auto && hook.cost.is_none());
     let history = needs_history
-        .then(|| read_block_entries(shared, None, Some(&hook.session_id), diagnostics).ok())
+        .then(|| {
+            read_block_entries(
+                shared,
+                None,
+                BlockView::Session(&hook.session_id),
+                diagnostics,
+            )
+            .ok()
+        })
         .flatten();
     let ccusage_cost = history.as_deref().map(calculate_session_cost);
     let cc_cost = hook.cost.as_ref().map(|cost| cost.total_cost_usd);
@@ -103,10 +111,10 @@ fn render_statusline(
     };
 
     let today_shared = statusline_today_shared(args, shared, now);
-    let today_cost = if let Some(entries) = history.as_ref() {
+    let (today_cost, active_block) = if let Some(entries) = history {
         let window = ReportWindow::from_shared(&today_shared);
         let (since, until) = window.bounds_ms();
-        sum_costs(
+        let today_cost = sum_costs(
             entries
                 .iter()
                 .filter(|entry| {
@@ -115,17 +123,10 @@ fn render_statusline(
                         && until.is_none_or(|until| timestamp < until)
                 })
                 .map(|entry| entry.details.cost),
-        )
+        );
+        (today_cost, find_active_block(entries, now))
     } else {
-        read_block_entries(&today_shared, None, Some(&hook.session_id), diagnostics)
-            .map(|entries| sum_costs(entries.iter().map(|entry| entry.details.cost)))
-            .unwrap_or(0.0)
-    };
-
-    let active_block = if let Some(entries) = history {
-        find_active_block(entries, now)
-    } else {
-        load_statusline_active_block(args, shared, now, diagnostics, &hook.session_id)
+        windowed_costs(args, shared, &today_shared, now, diagnostics).unwrap_or_default()
     };
     let (block_info, burn_rate_info) = if let Some(block) = active_block.as_ref() {
         let remaining = block.end_time.duration_since(now) / MILLIS_PER_MINUTE;

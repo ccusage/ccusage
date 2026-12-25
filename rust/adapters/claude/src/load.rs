@@ -262,7 +262,12 @@ pub(crate) fn load_block_entries(
     project_filter: Option<&str>,
 ) -> Result<Vec<daily::BlockEntry>> {
     let diagnostics = Diagnostics::new("claude");
-    let entries = read_block_entries(shared, project_filter, None, &diagnostics)?;
+    let entries = read_block_entries(
+        shared,
+        project_filter,
+        daily::BlockView::Report,
+        &diagnostics,
+    )?;
     diagnostics.emit(shared.debug);
     Ok(entries)
 }
@@ -270,27 +275,23 @@ pub(crate) fn load_block_entries(
 pub(crate) fn read_block_entries(
     shared: &SharedArgs,
     project_filter: Option<&str>,
-    hook_session: Option<&str>,
+    view: daily::BlockView<'_>,
     diagnostics: &Diagnostics,
 ) -> Result<Vec<daily::BlockEntry>> {
-    let mut entries =
+    let entries =
         progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
             load_entries_with_mode(
                 shared,
                 project_filter,
-                hook_session.is_some(),
+                false,
                 diagnostics,
                 shared.mode,
                 |path, root, tz, pricing, diagnostics| {
-                    daily::read_block_file(path, root, tz, pricing, diagnostics, hook_session)
+                    daily::read_block_file(path, root, tz, pricing, diagnostics, view)
                 },
             )
         })?
         .entries;
-    if hook_session.is_some() {
-        let window = crate::ReportWindow::from_shared(shared);
-        entries.retain(|entry| window.contains_entry_date(entry.details.date));
-    }
     Ok(entries)
 }
 

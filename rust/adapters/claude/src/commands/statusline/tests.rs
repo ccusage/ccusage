@@ -30,8 +30,13 @@ fn session_cost_recognizes_both_path_and_recorded_ids_after_deduplication() {
             offline: true,
             ..SharedArgs::default()
         };
-        let entries =
-            read_block_entries(&shared, None, Some("hook"), &Diagnostics::new("claude")).unwrap();
+        let entries = read_block_entries(
+            &shared,
+            None,
+            BlockView::Session("hook"),
+            &Diagnostics::new("claude"),
+        )
+        .unwrap();
         assert_eq!(entries.len(), 3);
         assert_eq!(calculate_session_cost(&entries), 3.0);
     });
@@ -319,6 +324,52 @@ fn bounds_statusline_block_load_behind_the_session_window() {
         Some("Asia/Tokyo")
     );
     assert!(block_shared.offline);
+}
+
+#[test]
+fn windowed_costs_keep_today_but_replay_earlier_copies_before_anchoring() {
+    use ccusage_test_support::{instant, set_modified};
+
+    let fixture = fs_fixture!({
+        "projects/p/archive.jsonl": r#"{"timestamp":"2026-01-01T12:00:00Z","sessionId":"archive","costUSD":64,"message":{"id":"old","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        "projects/p/first.jsonl": r#"{"timestamp":"2026-02-01T18:00:00Z","sessionId":"first","requestId":"copy","costUSD":16,"message":{"id":"shared","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        "projects/p/live.jsonl": [
+            r#"{"timestamp":"invalid","sessionId":"live","message":{"id":"bad","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-02T23:00:00Z","sessionId":"live","costUSD":1,"message":{"id":"a","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-02T23:00:00Z","sessionId":"live","costUSD":2,"message":{"id":"b","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-03T00:00:00Z","sessionId":"live","requestId":"copy","costUSD":4,"message":{"id":"shared","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-03T00:30:00Z","sessionId":"live","costUSD":8,"message":{"id":"last","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ].join("\n"),
+    });
+    for (name, written) in [
+        ("archive", "2026-01-01T12:00:00Z"),
+        ("first", "2026-02-01T18:00:00Z"),
+        ("live", "2026-02-03T00:30:00Z"),
+    ] {
+        set_modified(
+            &fixture.path(format!("projects/p/{name}.jsonl")),
+            instant(written),
+        );
+    }
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let args = StatuslineArgs {
+            timezone: Some("UTC".parse().unwrap()),
+            mode: ccusage_core::cli::CostMode::Display,
+            offline: true,
+            ..StatuslineArgs::default()
+        };
+        let now = TimestampMs::from_millis(instant("2026-02-03T01:00:00Z").millis());
+        let shared = statusline_shared(&args);
+        let today = statusline_today_shared(&args, &shared, now);
+        let diagnostics = Diagnostics::new("claude");
+        let (cost, block) = windowed_costs(&args, &shared, &today, now, &diagnostics).unwrap();
+        assert_eq!(cost, 4.0 + 8.0);
+        assert_eq!(block.unwrap().cost_usd, 1.0 + 2.0 + 8.0);
+        assert_eq!(
+            diagnostics.skipped(ccusage_core::SkipKind::InvalidTimestamp),
+            1
+        );
+    });
 }
 
 #[test]

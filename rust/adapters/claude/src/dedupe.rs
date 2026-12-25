@@ -190,18 +190,23 @@ pub(super) fn dedupe_files<E: DedupEntry>(
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     files.sort_by(|(left, _), (right, _)| usage_file_order(left, right));
     let entry_count = files.iter().map(|(_, entries)| entries.len()).sum();
+    dedupe_ordered(files.into_iter().flat_map(|(_, rows)| rows), entry_count)
+}
+
+pub(super) fn dedupe_ordered<E: DedupEntry>(
+    entries: impl Iterator<Item = E>,
+    entry_count: usize,
+) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     let mut deduped_indexes = DedupeIndexes::with_capacity(entry_count);
     let mut deduped = Vec::with_capacity(entry_count);
     let mut copies = Vec::new();
-    for (_, entries) in files {
-        for entry in entries {
-            if let Some((index, discarded)) =
-                push_deduped_entry(entry, &mut deduped_indexes, &mut deduped)
-                && discarded.session_id() != deduped[index].session_id()
-                && !discarded.is_sidechain()
-            {
-                copies.push((index, discarded.owned_session_id()));
-            }
+    for entry in entries {
+        if let Some((index, discarded)) =
+            push_deduped_entry(entry, &mut deduped_indexes, &mut deduped)
+            && discarded.session_id() != deduped[index].session_id()
+            && !discarded.is_sidechain()
+        {
+            copies.push((index, discarded.owned_session_id()));
         }
     }
     if deduped_indexes.merged.is_empty() {
@@ -284,6 +289,33 @@ pub(super) trait DedupEntry {
     fn is_sidechain(&self) -> bool;
     fn usage(&self) -> &TokenUsageRaw;
     fn records_cost(&self) -> bool;
+}
+
+impl<E: DedupEntry> DedupEntry for &E {
+    fn timestamp(&self) -> TimestampMs {
+        E::timestamp(self)
+    }
+    fn session_id(&self) -> &str {
+        E::session_id(self)
+    }
+    fn owned_session_id(&self) -> Arc<str> {
+        E::owned_session_id(self)
+    }
+    fn message_id(&self) -> Option<&str> {
+        E::message_id(self)
+    }
+    fn request(&self) -> &Request {
+        E::request(self)
+    }
+    fn is_sidechain(&self) -> bool {
+        E::is_sidechain(self)
+    }
+    fn usage(&self) -> &TokenUsageRaw {
+        E::usage(self)
+    }
+    fn records_cost(&self) -> bool {
+        E::records_cost(self)
+    }
 }
 
 fn usage_token_total(entry: &impl DedupEntry) -> u64 {
