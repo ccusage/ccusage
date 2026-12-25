@@ -295,7 +295,7 @@ pub(crate) fn read_block_entries(
     Ok(entries)
 }
 
-fn load_entries_with_mode<E: dedupe::DedupEntry + Send>(
+pub(super) fn load_entries_with_mode<E: dedupe::DedupEntry + Send>(
     shared: &SharedArgs,
     project_filter: Option<&str>,
     skip_files_before_since: bool,
