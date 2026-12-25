@@ -1,18 +1,19 @@
 use std::{
     env, fs,
-    io::{self, Read, Seek, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use ccusage_adapter_common::units::{decode_json, read_json};
-use ccusage_core::{Diagnostics, TimestampMs, format_rfc3339_millis};
+use ccusage_core::{Diagnostics, TimestampMs, format_rfc3339_millis, write_atomically};
 use serde::{Deserialize, Serialize};
 
 use super::{StatuslineArgs, StatuslineHook};
 use decision::{CacheDecision, decide};
 
 mod decision;
+mod session;
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct StatuslineCache {
@@ -87,7 +88,12 @@ pub(super) fn process_is_alive(pid: u32) -> bool {
     pid == std::process::id()
 }
 
-pub(super) struct CacheFile<'a> {
+pub(super) enum CacheAccess<'a> {
+    Reuse(String),
+    Render(Option<CacheUpdate<'a>>),
+}
+
+struct CacheFile<'a> {
     path: PathBuf,
     hook: &'a StatuslineHook,
     transcript_mtime: Option<(i64, u32)>,
@@ -95,106 +101,184 @@ pub(super) struct CacheFile<'a> {
 }
 
 impl<'a> CacheFile<'a> {
-    pub(super) fn open(hook: &'a StatuslineHook, args: &StatuslineArgs) -> Option<Self> {
-        if !args.cache {
+    fn cached_output(&self, refresh_interval: u64) -> Option<&str> {
+        let previous = self.previous.as_ref()?;
+        if previous.transcript_path != self.hook.transcript_path {
             return None;
         }
-        let path = env::temp_dir()
-            .join("ccusage-semaphore")
-            .join(format!("{}.lock", hook.session_id));
-        let transcript_mtime = transcript_mtime(Path::new(&hook.transcript_path));
-        Some(Self {
-            previous: read_json(&path).ok(),
-            path,
-            hook,
-            transcript_mtime,
-        })
-    }
-
-    pub(super) fn cached_output(&self, refresh_interval: u64) -> Option<&str> {
         cached_statusline_output(
-            self.previous.as_ref()?,
+            previous,
             self.transcript_mtime,
             now_millis(),
             refresh_interval,
         )
     }
 
-    pub(super) fn begin_update(mut self, diagnostics: &Diagnostics) -> Option<CacheUpdate<'a>> {
-        let mut file = match self.lock_if_unchanged() {
-            Ok(file) => file?,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return None,
+    fn begin_update(self, diagnostics: &Diagnostics) -> CacheAccess<'a> {
+        match self.lock_if_unchanged() {
+            Ok(Some(locks)) => CacheAccess::Render(Some(CacheUpdate {
+                path: self.path,
+                hook: self.hook,
+                transcript_mtime: self.transcript_mtime,
+                _locks: locks,
+            })),
+            Ok(None) => CacheAccess::Render(None),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => match self.previous {
+                Some(previous)
+                    if previous.transcript_path == self.hook.transcript_path
+                        && !previous.last_output.is_empty() =>
+                {
+                    CacheAccess::Reuse(previous.last_output)
+                }
+                _ => CacheAccess::Render(None),
+            },
             Err(error) => {
-                self.write_error(diagnostics, error);
-                return None;
+                write_error(diagnostics, &self.path, error);
+                CacheAccess::Render(None)
             }
-        };
-        let mut marker = self
-            .previous
-            .take()
-            .unwrap_or_else(|| StatuslineCache::completed(self.hook, String::new(), None, 0));
-        marker.date = format_cache_date(now_millis());
-        marker.is_updating = true;
-        marker.pid = Some(std::process::id());
-        if let Err(error) = write(&mut file, &marker) {
-            self.write_error(diagnostics, error);
-            return None;
         }
-        Some(CacheUpdate { file, cache: self })
     }
 
-    fn lock_if_unchanged(&self) -> io::Result<Option<fs::File>> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut file = fs::File::options()
+    fn lock_if_unchanged(&self) -> io::Result<Option<Locks>> {
+        let writer = self.path.with_extension("writer");
+        regular_or_absent(&writer)?;
+        let writer = fs::File::options()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(&self.path)?;
-        file.try_lock()?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        let current = decode_json::<StatuslineCache>(&bytes).ok();
-        Ok((current == self.previous).then_some(file))
+            .open(writer)?;
+        writer.try_lock()?;
+        let mut locks = Locks {
+            writer,
+            legacy: None,
+        };
+        let current = match fs::File::options().read(true).write(true).open(&self.path) {
+            Ok(mut file) => {
+                file.try_lock()?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                locks.legacy = Some(file);
+                decode_json::<StatuslineCache>(&bytes).ok()
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        Ok((current == self.previous).then_some(locks))
     }
+}
 
-    fn write_error(&self, diagnostics: &Diagnostics, error: io::Error) {
-        diagnostics.debug_note(
-            &self.path,
-            format!(
-                "claude: could not write statusline cache ({})",
-                error.kind()
-            ),
-        );
+fn regular_or_absent(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(io::ErrorKind::InvalidInput.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn prepare(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let meta = match fs::symlink_metadata(parent) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            if let Err(error) = builder.create(parent)
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(error);
+            }
+            fs::symlink_metadata(parent)?
+        }
+        result => result?,
+    };
+    if !meta.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    regular_or_absent(path)
+}
+
+pub(super) fn access<'a>(
+    hook: &'a StatuslineHook,
+    args: &StatuslineArgs,
+    diagnostics: &Diagnostics,
+) -> CacheAccess<'a> {
+    if !args.cache || !session::session_name(hook.session_id.as_bytes()) {
+        return CacheAccess::Render(None);
+    }
+    let path = env::temp_dir()
+        .join("ccusage-semaphore")
+        .join(format!("{}.lock", hook.session_id));
+    if let Err(error) = prepare(&path) {
+        write_error(diagnostics, &path, error);
+        return CacheAccess::Render(None);
+    }
+    let cache = CacheFile {
+        previous: read_json(&path).ok(),
+        path,
+        hook,
+        transcript_mtime: transcript_mtime(Path::new(&hook.transcript_path)),
+    };
+    if let Some(output) = cache.cached_output(args.refresh_interval) {
+        return CacheAccess::Reuse(output.to_owned());
+    }
+    cache.begin_update(diagnostics)
+}
+
+fn write_error(diagnostics: &Diagnostics, path: &Path, error: io::Error) {
+    diagnostics.debug_note(
+        path,
+        format!(
+            "claude: could not write statusline cache ({})",
+            error.kind()
+        ),
+    );
+}
+
+struct Locks {
+    writer: fs::File,
+    legacy: Option<fs::File>,
+}
+
+impl Drop for Locks {
+    fn drop(&mut self) {
+        if let Some(file) = &self.legacy {
+            let _ = file.unlock();
+        }
+        let _ = self.writer.unlock();
     }
 }
 
 pub(super) struct CacheUpdate<'a> {
-    file: fs::File,
-    cache: CacheFile<'a>,
+    path: PathBuf,
+    hook: &'a StatuslineHook,
+    transcript_mtime: Option<(i64, u32)>,
+    _locks: Locks,
 }
 
 impl CacheUpdate<'_> {
-    pub(super) fn complete(mut self, statusline: String, diagnostics: &Diagnostics) {
-        let entry = StatuslineCache::completed(
-            self.cache.hook,
-            statusline,
-            self.cache.transcript_mtime,
-            now_millis(),
-        );
-        if let Err(error) = write(&mut self.file, &entry) {
-            self.cache.write_error(diagnostics, error);
+    pub(super) fn complete(self, statusline: String, diagnostics: &Diagnostics) {
+        let entry =
+            StatuslineCache::completed(self.hook, statusline, self.transcript_mtime, now_millis());
+        if let Err(error) = write(&self.path, &entry) {
+            write_error(diagnostics, &self.path, error);
         }
     }
 }
 
-fn write(file: &mut fs::File, entry: &StatuslineCache) -> io::Result<()> {
-    let bytes = serde_json::to_vec(entry)?;
-    file.rewind()?;
-    file.set_len(0)?;
-    file.write_all(&bytes)
+fn write(path: &Path, entry: &StatuslineCache) -> io::Result<()> {
+    write_atomically(path, &serde_json::to_vec(entry)?)
 }
 
 fn transcript_mtime(path: &Path) -> Option<(i64, u32)> {
@@ -247,12 +331,31 @@ mod tests {
         let first = StatuslineCache::completed(&hook, "first".to_string(), Some((20, 100)), 1000);
         fs::write(&path, serde_json::to_vec(&first).unwrap()).unwrap();
         let cache = read_cache(&path, &hook);
-        let update = cache.begin_update(&Diagnostics::new("claude")).unwrap();
+        let other = read_cache(&path, &hook);
+        let mut different = self::hook();
+        different.transcript_path = "other.jsonl".to_string();
+        let mut foreign = read_cache(&path, &different);
+        foreign.transcript_mtime = Some((20, 100));
+        assert!(foreign.cached_output(u64::MAX).is_none());
+        let diagnostics = Diagnostics::new("claude");
+        let CacheAccess::Render(Some(update)) = cache.begin_update(&diagnostics) else {
+            panic!("first writer must acquire the update");
+        };
+        assert!(matches!(
+            foreign.begin_update(&diagnostics),
+            CacheAccess::Render(None)
+        ));
+        assert!(
+            matches!(other.begin_update(&diagnostics), CacheAccess::Reuse(output) if output == "first")
+        );
         drop(update);
-        let mut marker: StatuslineCache = read_json(&path).unwrap();
-        marker.pid = Some(0);
         assert_eq!(
-            cached_statusline_output(&marker, Some((20, 200)), 1001, 600),
+            fs::read(&path).unwrap(),
+            serde_json::to_vec(&first).unwrap()
+        );
+        let saved: StatuslineCache = read_json(&path).unwrap();
+        assert_eq!(
+            cached_statusline_output(&saved, Some((20, 200)), 1001, 600),
             None
         );
     }
@@ -280,10 +383,16 @@ mod tests {
         let hook = hook();
         let diagnostics = Diagnostics::new("claude");
         let late = read_cache(&path, &hook);
-        let other = read_cache(&path, &hook).begin_update(&diagnostics).unwrap();
+        let CacheAccess::Render(Some(other)) = read_cache(&path, &hook).begin_update(&diagnostics)
+        else {
+            panic!("uncontended writer must acquire the update");
+        };
         other.complete("newer".to_string(), &diagnostics);
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(late.begin_update(&diagnostics).is_none());
+        assert!(matches!(
+            late.begin_update(&diagnostics),
+            CacheAccess::Render(None)
+        ));
         assert_eq!(fs::read_to_string(&path).unwrap(), saved);
         assert_eq!(read_cache(&path, &hook).cached_output(600), Some("newer"));
     }

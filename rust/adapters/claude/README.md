@@ -58,11 +58,18 @@ can remain visible until the refresh interval expires. Older entries with only
 a millisecond timestamp refresh once. The cached output keeps its original
 timestamp until the new output is ready.
 
-On a cache miss, the process holding the file lock updates the entry.
-Other invocations can render without waiting. The lock only coordinates
-writers that use it. Older versions can still overwrite the file during an
-upgrade or rollback. If the cache cannot be written, `--debug` reports the
-failure and rendering continues.
+Verus checks that a session name is non-empty and contains no path separator,
+colon or NUL before the CLI appends the file extension. The CLI also checks
+the cache directory and rejects symbolic links at the cache path. These
+filesystem checks assume a trusted temporary directory and no concurrent
+replacement of path components.
+
+A separate writer lock survives replacement of the cache entry. On contention
+the CLI can reuse the last output for the same transcript. Otherwise it renders
+without waiting. The writer checks for changes under the lock and publishes a
+complete entry by renaming a sibling file. Interrupting a refresh leaves the
+previous file intact. Older versions can still race during upgrades. If the
+cache cannot be written, `--debug` reports the failure and rendering continues.
 
 ## Build layer
 

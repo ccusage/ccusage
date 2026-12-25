@@ -49,10 +49,11 @@ runCommand "verify-rust"
     verify() {
       ./rust_verify --sysroot ${rust} --edition=2024 --crate-type=lib --crate-name ccusage \
         --verify-root --verify-function "$2" --output-json "$1" > result.json
-      jq -er --arg target "ccusage::$2" '
-        if ."verification-results".verified == 1 and (."func-details" | has($target))
+      jq -er --arg target "ccusage::$2" --argjson expected "''${3:-1}" '
+        if (."verification-results" | .verified == $expected and .errors == 0 and ."encountered-error" == false and ."encountered-vir-error" == false)
+           and (."func-details" | has($target))
         then "Verified \($target)"
-        else error("Expected one verification for \($target)")
+        else error("Expected \($expected) obligations for \($target)")
         end
       ' result.json
     }
@@ -61,6 +62,7 @@ runCommand "verify-rust"
     verify ${../rust/adapters/claude/src/blocks/window.rs} block_window
     verify ${../rust/adapters/claude/src/blocks/window.rs} gap_start
     verify ${../rust/adapters/claude/src/commands/statusline/cache/decision.rs} decide
+    verify ${../rust/adapters/claude/src/commands/statusline/cache/session.rs} session_name 2
     verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation
     verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} record_occurrence
     verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} paired_copies

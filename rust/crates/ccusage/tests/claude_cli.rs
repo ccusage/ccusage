@@ -512,6 +512,60 @@ fn statusline_output(fixture: &Fixture, model: &str, flags: &[&str]) -> std::pro
 }
 
 #[test]
+fn statusline_rejects_session_paths_as_cache_names() {
+    let fixture = Fixture::new();
+    let transcript = fixture.write_file("transcript.jsonl", "");
+    let outside = fixture.write_file("tmp/outside.lock", "unchanged");
+    let cache_dir = fixture.path("tmp/ccusage-semaphore");
+    for session in ["../outside", "nested/child", r"..\outside", "c:drive"] {
+        let mut command = claude_command(&fixture);
+        command
+            .env("TMP", fixture.path("tmp"))
+            .env("TEMP", fixture.path("tmp"));
+        let output = run_command_output(
+            command,
+            &["claude", "statusline", "--offline", "--cache"],
+            Some(&statusline_hook(session, &transcript)),
+        );
+        assert!(String::from_utf8(output.stdout).unwrap().contains("Model"));
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "unchanged");
+        assert!(!cache_dir.exists(), "{session}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn statusline_does_not_follow_a_link_in_the_cache_path() {
+    use std::os::unix::fs::symlink;
+
+    for part in ["directory", "entry", "writer"] {
+        let fixture = Fixture::new();
+        fixture.write_file("transcript.jsonl", "");
+        let outside = fixture.write_file("outside/session-now.lock", "unchanged");
+        let dir = fixture.path("tmp/ccusage-semaphore");
+        if part == "directory" {
+            fixture.create_dir_all("tmp");
+            symlink(outside.parent().unwrap(), &dir).unwrap();
+        } else {
+            fixture.create_dir_all("tmp/ccusage-semaphore");
+            let extension = if part == "entry" { "lock" } else { "writer" };
+            symlink(&outside, dir.join(format!("session-now.{extension}"))).unwrap();
+        }
+        let output = statusline_output(&fixture, "Fresh", &["--cache", "--debug"]);
+        assert!(String::from_utf8(output.stdout).unwrap().contains("Fresh"));
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("could not write statusline cache")
+        );
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "unchanged");
+        if part == "writer" {
+            assert!(!dir.join("session-now.lock").exists());
+        }
+    }
+}
+
+#[test]
 fn statusline_only_reuses_and_writes_the_cache_when_enabled() {
     let fixture = Fixture::new();
     fixture.write_file("transcript.jsonl", "");
@@ -521,7 +575,7 @@ fn statusline_only_reuses_and_writes_the_cache_when_enabled() {
         String::from_utf8(output.stdout).unwrap()
     };
     assert!(render("--no-cache", "First", "600").contains("First"));
-    assert!(!cache.exists());
+    assert!(!cache.parent().unwrap().exists());
     let cached = render("--cache", "Second", "600");
     let saved = std::fs::read(&cache).unwrap();
     assert!(cached.contains("Second"));
