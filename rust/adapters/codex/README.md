@@ -25,7 +25,10 @@ On Unix this includes device, inode and change time, so replacing a file
 while preserving its length and modification time invalidates the entry.
 Other platforms use creation time when available. These checks use the
 existing metadata read. A change that leaves every field unchanged can
-still escape detection. Incomplete metadata and read failures prevent reuse.
+still escape detection. Missing metadata or read failures for selected
+rollouts prevent reuse. Discovery runs on every refresh, so an unresolved
+link can keep reporting a warning without forcing a full reload. Once its
+target appears the file list changes.
 
 ## Checking input accounting
 

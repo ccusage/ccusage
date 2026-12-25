@@ -73,7 +73,7 @@ impl Fingerprint {
                 }
             }
         }
-        if !complete || !read_succeeded(diagnostics) {
+        if !complete {
             return None;
         }
         Some(Self {
@@ -102,6 +102,44 @@ mod tests {
 
     use super::*;
     use crate::paths::CodexUsageSource;
+
+    #[test]
+    #[cfg(unix)]
+    fn an_unresolved_link_does_not_disable_reuse_and_its_target_is_discovered_later() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = Fixture::new();
+        fixture.write_file("sessions/rollout-1.jsonl", "{}");
+        symlink(
+            fixture.path("target"),
+            fixture.path("sessions/rollout-2.jsonl"),
+        )
+        .unwrap();
+        let source = CodexUsageSource::new(fixture.path("sessions"), fixture.root().to_owned());
+        let scan = || {
+            let diagnostics = Diagnostics::new("codex");
+            let groups = crate::paths::collect_deduped_codex_usage_files(
+                std::slice::from_ref(&source),
+                &diagnostics,
+            );
+            let stamp = Fingerprint::capture(
+                "thread",
+                "20260912".parse().unwrap(),
+                CodexSpeedPolicy::Auto,
+                &groups,
+                &diagnostics,
+            );
+            (stamp, diagnostics.skipped(SkipKind::Unreadable))
+        };
+        let (first, warnings) = scan();
+        assert_eq!(warnings, 1);
+        assert!(first.is_some());
+        assert!(scan().0 == first);
+        fixture.write_file("target", "{}");
+        let (repaired, warnings) = scan();
+        assert_eq!(warnings, 0);
+        assert!(repaired.is_some() && repaired != first);
+    }
 
     #[test]
     fn incomplete_file_lists_cannot_match_a_shorter_scan() {
