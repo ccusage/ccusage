@@ -2,7 +2,7 @@ use ccusage_adapter_common::source::ReportPricing;
 use ccusage_core::{
     Diagnostics, Result,
     cli::{AgentReportKind, CodexStatuslineArgs},
-    date_at, format_currency, format_number, print_json_or_jq, resolve_tz, wants_json,
+    date_at, format_currency, format_number, json_output, resolve_tz,
 };
 use serde_json::Value;
 
@@ -22,8 +22,8 @@ pub fn run_statusline(args: CodexStatuslineArgs) -> Result<()> {
     }
     let pricing = ReportPricing::for_load(&args.shared, None);
     let summary = summarize(&args, &pricing)?;
-    if wants_json(&args.shared) {
-        return print_json_or_jq(summary, args.shared.jq.as_deref(), args.shared.no_cost);
+    if let Some(json) = json_output(&args.shared) {
+        return json.print(summary);
     }
     ccusage_core::outln!("{}", format_summary(&summary, args.shared.no_cost))?;
     Ok(())

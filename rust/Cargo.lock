@@ -167,7 +167,6 @@ dependencies = [
  "ccusage-core",
  "ccusage-test-support",
  "insta",
- "serde",
  "serde_json",
  "sqlite",
 ]

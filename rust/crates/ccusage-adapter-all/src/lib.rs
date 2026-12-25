@@ -9,9 +9,9 @@ use ccusage_core::{
     Skip, SkipKind, Totals, TotalsRow, USAGE_COMPACT_WIDTH_THRESHOLD, attach_estimated_models,
     attach_unpriced_models, cli, cli_error, color, fast, first_column,
     format_breakdown_model_label, format_currency, format_models_multiline, format_number,
-    json_float, log_level, output, print_box_title, print_estimated_pricing_notes_for_models,
-    print_json_or_jq, print_missing_pricing_warnings_for_models, progress,
-    should_use_compact_layout, terminal_style, terminal_width, wants_json,
+    json_float, json_output, log_level, output, print_box_title,
+    print_estimated_pricing_notes_for_models, print_missing_pricing_warnings_for_models, progress,
+    should_use_compact_layout, terminal_style, terminal_width,
 };
 
 mod adapter {
@@ -90,15 +90,13 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
         let sections = requested_sections(kind, sections);
         let result = loader::load_sections(&sections, &shared, &sources, start_of_week)?;
         emit_diagnostics(&result.diagnostics, &shared, &sources);
-        if wants_json(&shared) {
-            return report::print_sections_report_json(
+        if let Some(json) = json_output(&shared) {
+            return json.print(report::sections_report_json(
                 &result.sections,
                 kind,
                 include_agents,
-                shared.jq.as_deref(),
-                shared.no_cost,
                 note,
-            );
+            ));
         }
         for (section_kind, rows) in &result.sections {
             report::print_table(
@@ -111,12 +109,12 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
     } else {
         let result = loader::load_rows(kind, &shared, &sources, start_of_week)?;
         emit_diagnostics(&result.diagnostics, &shared, &sources);
-        if wants_json(&shared) {
+        if let Some(json) = json_output(&shared) {
             let mut output = report::report_json_with_agents(&result.rows, kind, include_agents);
             if let Some(note) = note {
                 output["notes"] = serde_json::json!([note]);
             }
-            return print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost);
+            return json.print(output);
         }
         report::print_table(&result.rows, kind, &shared, &result.detected_agents)?;
     }
