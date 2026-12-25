@@ -19,17 +19,18 @@ Statusline reads share caller-owned diagnostics and emit warnings once after ren
 
 ## Statusline cache
 
-The [cache decision](src/commands/statusline/cache/decision.rs) takes the timestamps,
-transcript change and updater state as values. It can ask the caller to reuse the
-output, refresh it or check a specific process. Only stale, non-empty output with
-an updater and a recorded PID can request a process check. The caller uses that
-output only if the process is alive.
+Run `nix build --no-link .#verify-rust` from the repository root to verify
+when [`decide`](src/commands/statusline/cache/decision.rs) returns `Reuse`,
+`Refresh` or `CheckOwner(pid)`. The proof covers exact expiry and a clock
+moving backwards. Only stale, non-empty output with an update in progress
+and a recorded PID can trigger `CheckOwner`. This Rust `const fn` cannot
+read the clock or probe a process itself.
 
-Run `nix build --no-link .#verify-rust` from the repository root to verify these
-conditions, including exact expiry and a clock moving backwards. The decision is
-a Rust `const fn`. It cannot read the clock or call the process probe itself.
-With `--no-cache`, the command gets no cache file handle. Rendering can still read
-the transcript.
+[Adapter tests](src/commands/statusline/tests.rs) cover the caller's process
+checks. On `CheckOwner`, the caller reuses the output if the updater is alive.
+[CLI tests](../../crates/ccusage/tests/claude_cli.rs) cover cache file access.
+With `--no-cache`, the command skips the cache file but can still read the
+transcript to render the statusline.
 
 ## Build layer
 
