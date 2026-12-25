@@ -221,13 +221,10 @@ fn statusline_today_shared(
     let today =
         ccusage_core::date_at(now, &ccusage_core::resolve_tz(args.timezone.as_ref())).into();
     SharedArgs {
-        clock: shared.clock,
         since: Some(today),
         until: Some(today),
-        offline: shared.offline,
-        pricing_overrides: shared.pricing_overrides.clone(),
         timezone: args.timezone.clone(),
-        ..SharedArgs::default()
+        ..shared.clone()
     }
 }
 
