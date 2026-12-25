@@ -196,7 +196,7 @@ fn visit_codex_session_file_inner(
     let result = jsonl::read(
         path,
         Some(diagnostics),
-        rollout_policy(path, READ_BUFFER_SIZE, true),
+        rollout_policy(READ_BUFFER_SIZE, true),
         |current, opened_path, _| {
             let line = current.raw;
             let mut has_metadata = false;

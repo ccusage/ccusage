@@ -466,7 +466,7 @@ fn read_codex_session_metadata(
     jsonl::read(
         path,
         diagnostics,
-        rollout_policy(path, PROBE_BUFFER_SIZE, false),
+        rollout_policy(PROBE_BUFFER_SIZE, false),
         |line, _, _| ControlFlow::Break(session_metadata_from_line(path, line.raw)),
     )
     .ok()

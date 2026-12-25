@@ -163,7 +163,7 @@ pub(super) fn read_session_file(
     let prefilter = LinePrefilter::any(&EVENT_MARKERS);
     let policy = if is_compressed(path) {
         ReadPolicy {
-            compressed: true,
+            source: jsonl::ReadSource::Zstd,
             keep_interrupted_tail: |kind| kind != io::ErrorKind::UnexpectedEof,
             interrupted: compressed_interruption,
             ..ReadPolicy::PLAIN

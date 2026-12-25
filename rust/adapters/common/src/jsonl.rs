@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use serde::{Deserialize, de::DeserializeOwned};
@@ -22,8 +22,11 @@ use crate::{
     units::{Completion, FileStamp},
 };
 
+mod encoding;
 mod lenient;
 
+pub use encoding::{Encoding, ReadSource};
+use encoding::{alternate_encoding, primary_encoding};
 pub use lenient::{
     FieldName, FirstField, LenientSeq, LenientString, lenient_array, lenient_array_field,
     lenient_f64, lenient_i64, lenient_object, lenient_optional_u64, lenient_u64, lenient_vec,
@@ -67,8 +70,7 @@ impl Lines {
 #[derive(Clone, Copy)]
 pub struct ReadPolicy {
     pub capacity: usize,
-    pub compressed: bool,
-    pub retry_missing: Option<fn(&Path) -> PathBuf>,
+    pub source: ReadSource,
     pub keep_interrupted_tail: fn(io::ErrorKind) -> bool,
     pub open_failure: Option<&'static str>,
     pub interrupted: fn(ReadFailure) -> Interruption,
@@ -78,8 +80,7 @@ pub struct ReadPolicy {
 impl ReadPolicy {
     pub const PLAIN: Self = Self {
         capacity: DEFAULT_BUFFER_SIZE,
-        compressed: false,
-        retry_missing: None,
+        source: ReadSource::Plain,
         keep_interrupted_tail: |_| false,
         open_failure: None,
         interrupted: |failure| Interruption::Reject(failure.error.into()),
@@ -119,13 +120,22 @@ impl Opened<'_> {
     }
 }
 
-fn open_input(path: &Path, capacity: usize, compressed: bool) -> io::Result<(Input, FileStamp)> {
-    let file = File::open(path)?;
-    let stamp = FileStamp::of(&file.metadata()?);
-    let input = if compressed {
-        Input::Zstd(ZstdLines::new(file, capacity)?)
+/// Recognizes a plain JSONL file and its zstd sibling.
+pub fn jsonl_encoding(path: &Path) -> Option<Encoding> {
+    if path.extension()? == "jsonl" {
+        Some(Encoding::Plain)
+    } else if path.extension()? == "zst" && Path::new(path.file_stem()?).extension()? == "jsonl" {
+        Some(Encoding::Zstd)
     } else {
-        Input::Plain(file)
+        None
+    }
+}
+
+fn open_input(file: File, capacity: usize, codec: Encoding) -> io::Result<(Input, FileStamp)> {
+    let stamp = FileStamp::of(&file.metadata()?);
+    let input = match codec {
+        Encoding::Zstd => Input::Zstd(ZstdLines::new(file, capacity)?),
+        Encoding::Plain => Input::Plain(file),
     };
     Ok((input, stamp))
 }
@@ -136,43 +146,50 @@ fn open<'a>(
     policy: ReadPolicy,
     diagnostics: Option<&Diagnostics>,
 ) -> Result<(Input, Opened<'a>), UnitError> {
-    let (failure, error) = match (
-        open_input(path, policy.capacity, policy.compressed),
-        policy.retry_missing,
-    ) {
-        (Ok((input, stamp)), _) => {
-            return Ok((
-                input,
-                Opened {
-                    path: Cow::Borrowed(path),
-                    stamp,
-                },
-            ));
+    let failed = |failed_path: &Path, error: io::Error| {
+        if let (Some(detail), Some(diagnostics)) = (policy.open_failure, diagnostics) {
+            UnitError::new(SkipKind::Unreadable, detail).record(failed_path, diagnostics);
         }
-        (Err(error), Some(retry)) if error.kind() == io::ErrorKind::NotFound => {
-            let alternate = retry(path);
-            match open_input(&alternate, policy.capacity, !policy.compressed) {
-                Ok((input, stamp)) => {
-                    return Ok((
-                        input,
-                        Opened {
-                            path: Cow::Owned(alternate),
-                            stamp,
-                        },
-                    ));
-                }
+        UnitError::from(error)
+    };
+    let name = match policy.source {
+        ReadSource::MigratingJsonl => jsonl_encoding(path),
+        ReadSource::Plain | ReadSource::Zstd => None,
+    };
+    let (file, codec, opened) = match File::open(path) {
+        Ok(file) => (
+            file,
+            primary_encoding(policy.source, name),
+            Cow::Borrowed(path),
+        ),
+        Err(error) => {
+            let Some(other) =
+                alternate_encoding(policy.source, name, error.kind() == io::ErrorKind::NotFound)
+            else {
+                return Err(failed(path, error));
+            };
+            let alternate = match other {
+                Encoding::Plain => path.with_extension(""),
+                Encoding::Zstd => path.with_added_extension("zst"),
+            };
+            match File::open(&alternate) {
+                Ok(file) => (file, other, Cow::Owned(alternate)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    (Cow::Borrowed(path), error)
+                    return Err(failed(path, error));
                 }
-                Err(error) => (Cow::Owned(alternate), error),
+                Err(error) => return Err(failed(&alternate, error)),
             }
         }
-        (Err(error), _) => (Cow::Borrowed(path), error),
     };
-    if let (Some(detail), Some(diagnostics)) = (policy.open_failure, diagnostics) {
-        UnitError::new(SkipKind::Unreadable, detail).record(&failure, diagnostics);
-    }
-    Err(error.into())
+    let (input, stamp) =
+        open_input(file, policy.capacity, codec).map_err(|error| failed(&opened, error))?;
+    Ok((
+        input,
+        Opened {
+            path: opened,
+            stamp,
+        },
+    ))
 }
 
 #[inline(never)]
@@ -628,6 +645,44 @@ mod tests {
     use ccusage_core::fast::LinePrefilter;
 
     #[test]
+    fn only_migrating_jsonl_can_open_the_other_encoding_of_a_missing_file() {
+        use super::ReadSource;
+
+        let fixture = Fixture::new();
+        let inspect = |path: &Path, source| {
+            read(
+                path,
+                None,
+                ReadPolicy {
+                    source,
+                    ..ReadPolicy::PLAIN
+                },
+                |line, opened, _| ControlFlow::Break((line.bytes().to_vec(), opened.to_owned())),
+            )
+        };
+        let plain = fixture.write_file("a.jsonl", "first\n");
+        let compressed = fixture.path("b.jsonl.zst");
+        let packed = zstd::stream::encode_all(b"second\n".as_slice(), 0).unwrap();
+        std::fs::write(&compressed, &packed).unwrap();
+        let missing_zstd = fixture.path("a.jsonl.zst");
+        let missing_plain = fixture.path("b.jsonl");
+        assert!(inspect(&missing_plain, ReadSource::Plain).is_err());
+        assert!(inspect(&missing_zstd, ReadSource::Zstd).is_err());
+        assert_eq!(
+            inspect(&missing_zstd, ReadSource::MigratingJsonl).unwrap(),
+            Some((b"first".to_vec(), plain)),
+        );
+        assert_eq!(
+            inspect(&missing_plain, ReadSource::MigratingJsonl).unwrap(),
+            Some((b"second".to_vec(), compressed)),
+        );
+        std::fs::write(fixture.path("other.log.zst"), packed).unwrap();
+        assert!(inspect(&fixture.path("other.log"), ReadSource::MigratingJsonl).is_err());
+        std::fs::write(&missing_zstd, b"not a zstd stream").unwrap();
+        assert!(inspect(&missing_zstd, ReadSource::MigratingJsonl).is_err());
+    }
+
+    #[test]
     fn reading_plain_files_reuses_a_buffer_at_the_cache_limit() {
         let fixture = Fixture::new();
         let limit = 1 << 20;
@@ -716,7 +771,7 @@ mod tests {
             &path,
             Some(&diagnostics),
             ReadPolicy {
-                compressed: true,
+                source: super::ReadSource::Zstd,
                 keep_interrupted_tail: |_| true,
                 interrupted: |_| {
                     super::Interruption::KeepRecords(SkipKind::ReadInterrupted, "file read failed")
@@ -886,7 +941,7 @@ mod tests {
     }
 
     const TORN_ZSTD: ReadPolicy = ReadPolicy {
-        compressed: true,
+        source: super::ReadSource::Zstd,
         interrupted: |failure| {
             super::Interruption::KeepUnit(failure.incomplete("zstd stream ends inside a frame"))
         },
