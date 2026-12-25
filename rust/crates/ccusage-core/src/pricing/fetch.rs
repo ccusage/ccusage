@@ -1,28 +1,41 @@
 use std::sync::OnceLock;
 
-use super::{PricingMap, embedded_models_dev_pricing};
+use super::{PricingMap, access::Refresh, embedded_models_dev_pricing};
 
 const LITELLM_PRICING_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 const MODELS_DEV_API_URL: &str = "https://models.dev/api.json";
 
-impl PricingMap {
-    pub(super) fn load_base(offline: bool, log: bool) -> Self {
-        let mut map = Self::load_embedded();
-        if offline {
-            return map;
+impl Refresh {
+    pub(super) fn load(self, log: bool) -> PricingMap {
+        fn fetch_json_url(url: &str, load: &mut dyn FnMut(&str) -> bool) -> std::io::Result<()> {
+            let Some(fetch) = JSON_FETCHER.get() else {
+                return Err(std::io::Error::other(
+                    "no HTTP client installed for pricing refresh",
+                ));
+            };
+            fetch(url, load)
         }
+
+        let mut map = PricingMap::load_embedded();
         if let Some(failure) = crate::progress::track_status(
             log && crate::progress::usage_load_output_is_tty(),
             "Refreshing model pricing from LiteLLM...",
-            || map.refresh_litellm(fetch_pricing_json),
+            || map.refresh_litellm(|load| fetch_json_url(LITELLM_PRICING_URL, load)),
         ) {
             let _ = LITELLM_REFRESH_FAILURE.set(failure);
         }
-        map.load_models_dev = Some(models_dev_pricing);
+        map.load_models_dev = Some(|| {
+            load_models_dev_pricing_once(&MODELS_DEV_PRICING, |load| {
+                fetch_json_url(MODELS_DEV_API_URL, load)
+            })
+            .ok()
+        });
         map
     }
+}
 
+impl PricingMap {
     pub(super) fn refresh_litellm<F>(&mut self, fetch_json: F) -> Option<String>
     where
         F: FnOnce(&mut dyn FnMut(&str) -> bool) -> std::io::Result<()>,
@@ -83,10 +96,6 @@ pub(crate) fn pricing_refresh_failures() -> PricingRefreshFailures<'static> {
     }
 }
 
-fn models_dev_pricing() -> Option<&'static PricingMap> {
-    load_models_dev_pricing_once(&MODELS_DEV_PRICING, fetch_models_dev_json).ok()
-}
-
 pub(super) fn load_models_dev_pricing_once<F>(
     cell: &OnceLock<Result<PricingMap, String>>,
     fetch_json: F,
@@ -128,14 +137,6 @@ where
     }
 }
 
-fn fetch_pricing_json(load: &mut dyn FnMut(&str) -> bool) -> std::io::Result<()> {
-    fetch_json_url(LITELLM_PRICING_URL, load)
-}
-
-fn fetch_models_dev_json(load: &mut dyn FnMut(&str) -> bool) -> std::io::Result<()> {
-    fetch_json_url(MODELS_DEV_API_URL, load)
-}
-
 pub type JsonFetcher = fn(&str, &mut dyn FnMut(&str) -> bool) -> std::io::Result<()>;
 
 static JSON_FETCHER: OnceLock<JsonFetcher> = OnceLock::new();
@@ -143,13 +144,4 @@ static JSON_FETCHER: OnceLock<JsonFetcher> = OnceLock::new();
 /// Installs the HTTP client used to refresh pricing. Without it, only the embedded snapshots are available.
 pub fn set_json_fetcher(fetcher: JsonFetcher) {
     let _ = JSON_FETCHER.set(fetcher);
-}
-
-fn fetch_json_url(url: &str, load: &mut dyn FnMut(&str) -> bool) -> std::io::Result<()> {
-    let Some(fetch) = JSON_FETCHER.get() else {
-        return Err(std::io::Error::other(
-            "no HTTP client installed for pricing refresh",
-        ));
-    };
-    fetch(url, load)
 }

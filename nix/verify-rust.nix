@@ -63,5 +63,6 @@ runCommand "verify-rust"
     verify ${../rust/adapters/codex/src/input.rs} split_input
     verify ${../rust/crates/ccusage-core/src/accounting.rs} report_remainder
     verify ${../rust/crates/ccusage-core/src/accounting.rs} exceeds_context_threshold
+    verify ${../rust/crates/ccusage-core/src/pricing/access.rs} refresh_access
     touch "$out"
   ''

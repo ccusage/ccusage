@@ -178,7 +178,6 @@ fn render_statusline(
             calculate_context_tokens_from_transcript(
                 Path::new(&hook.transcript_path),
                 hook.model.id.as_deref(),
-                shared.offline,
                 shared,
             )
             .map(|context| (context.total_input_tokens, context.context_window_size))
