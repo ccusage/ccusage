@@ -2593,6 +2593,93 @@ fn keeps_the_earliest_copy_of_one_span_identity_in_one_file_or_several() {
     assert_eq!(split, earliest);
 }
 
+fn call_with_session_fallback(key: &str) -> String {
+    let mut call: serde_json::Value =
+        serde_json::from_str(&otel_call("span-1", "2026-01-02T09:00:00.000Z")).unwrap();
+    let attrs = call["attributes"].as_object_mut().unwrap();
+    attrs.remove("gen_ai.conversation.id");
+    attrs.insert(key.into(), json!("fallback"));
+    attrs.insert("gen_ai.usage.input_tokens".into(), json!(100));
+    attrs.insert("gen_ai.usage.output_tokens".into(), json!(10));
+    call.to_string()
+}
+
+fn trace_session(id: &str) -> String {
+    json!({"traceId":"trace-1","attributes":{"copilot_chat.session_id":id}}).to_string()
+}
+
+#[test]
+fn a_session_from_the_trace_keeps_one_call_from_being_billed_twice() {
+    let context = trace_session("session-1");
+    let shutdown = shutdown_with_requests("shutdown", "2026-01-02T09:01:00.000Z", 1);
+    for key in ["gen_ai.response.id", "github.copilot.interaction_id"] {
+        let call = call_with_session_fallback(key);
+        for split in [false, true] {
+            let fixture = fs_fixture!({
+                "home/.copilot/session-state/session-1/events.jsonl": shutdown.clone(),
+            });
+            if split {
+                fixture.write_file("home/.copilot/otel/a.jsonl", &context);
+                fixture.write_file("home/.copilot/otel/b.jsonl", &call);
+            } else {
+                fixture.write_file("home/.copilot/otel/a.jsonl", format!("{call}\n{context}"));
+            }
+            let entries = load_copilot_home(&fixture, &utc_args());
+            assert_eq!(entries.len(), 1, "{key}, split = {split}");
+            let entry = &entries[0];
+            assert_eq!(&*entry.session_id, "session-1");
+            assert_eq!(entry.message_count, Some(1));
+            assert_eq!(entry.usage.input_tokens, 100);
+            assert_eq!(entry.usage.output_tokens, 10);
+        }
+    }
+}
+
+#[test]
+fn conflicting_trace_sessions_never_override_a_call_identifier() {
+    let a = trace_session("a");
+    let b = trace_session("b");
+    for key in ["gen_ai.response.id", "session.id"] {
+        for (first, second) in [(&a, &b), (&b, &a)] {
+            for split in [false, true] {
+                let fixture = fs_fixture!({
+                    "home/.copilot/otel/c.jsonl": first,
+                    "home/.copilot/otel/call.jsonl": call_with_session_fallback(key),
+                });
+                if split {
+                    fixture.write_file("home/.copilot/otel/a.jsonl", first);
+                    fixture.write_file("home/.copilot/otel/b.jsonl", second);
+                } else {
+                    fixture.write_file("home/.copilot/otel/a.jsonl", format!("{first}\n{second}"));
+                }
+                let entries = load_copilot_home(&fixture, &utc_args());
+                assert_eq!(entries.len(), 1);
+                assert_eq!(&*entries[0].session_id, "fallback");
+            }
+        }
+    }
+}
+
+#[test]
+fn conflicting_session_attributes_do_not_pick_a_shutdown_by_key_order() {
+    let shutdown = shutdown_with_requests("shutdown", "2026-01-02T09:01:00.000Z", 1);
+    for on_call in [false, true] {
+        let mut call: serde_json::Value =
+            serde_json::from_str(&call_with_session_fallback("gen_ai.response.id")).unwrap();
+        let mut context = json!({"traceId": "trace-1", "attributes": {}});
+        let row = if on_call { &mut call } else { &mut context };
+        row["attributes"]["gen_ai.conversation.id"] = json!("another-session");
+        row["attributes"]["session.id"] = json!("session-1");
+        let fixture = fs_fixture!({
+            "home/.copilot/session-state/session-1/events.jsonl": shutdown.clone(),
+            "home/.copilot/otel/events.jsonl": format!("{call}\n{context}"),
+        });
+        let entries = load_copilot_home(&fixture, &utc_args());
+        assert_eq!(entries.len(), 2, "on_call = {on_call}");
+        assert!(entries.iter().any(|row| &*row.session_id == "fallback"));
+    }
+}
+
 #[test]
 fn a_re_export_inherits_its_trace_model_from_another_file() {
     let response = ("gen_ai.response.id", "response-1");

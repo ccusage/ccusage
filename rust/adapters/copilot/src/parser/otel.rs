@@ -1,3 +1,5 @@
+mod session;
+
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -11,6 +13,7 @@ use crate::{TimestampMs, TokenUsageRaw, fast::LinePrefilter};
 use ccusage_adapter_common::{jsonl, units::UnitError};
 use ccusage_core::AdditionalTokens;
 use ccusage_core::Diagnostics;
+use session::SessionHint;
 
 // NOTE(2026-05-19, #1023): Copilot OpenTelemetry exporters write timestamps as scalars or `[seconds, nanos]` arrays. Keep both representations readable.
 #[derive(Debug, Deserialize)]
@@ -57,21 +60,15 @@ enum CopilotUsageSource {
 #[derive(Debug, Default)]
 struct TraceContext {
     model: Option<String>,
-    session_id: Option<String>,
-    session_id_priority: u8,
+    session: SessionHint,
 }
 
 impl TraceContext {
-    fn add(&mut self, model: Option<String>, session: Option<(String, u8)>) {
+    fn add(&mut self, model: Option<String>, session: SessionHint) {
         if self.model.is_none() {
             self.model = model;
         }
-        if let Some((session_id, priority)) = session
-            && priority > self.session_id_priority
-        {
-            self.session_id = Some(session_id);
-            self.session_id_priority = priority;
-        }
+        self.session.merge(session);
     }
 }
 
@@ -88,7 +85,7 @@ struct OtelCall {
     response_id: Option<String>,
     service_request_id: Option<String>,
     logged_model: Option<String>,
-    session: Option<String>,
+    session: SessionHint,
     timestamp: TimestampMs,
     usage: TokenUsageRaw,
     reasoning_output_tokens: u64,
@@ -109,7 +106,7 @@ impl OtelCall {
         let (model, logged_model) = copilot_model_names(logged_model);
         let session_id = self
             .session
-            .or_else(|| trace_context.and_then(|context| context.session_id.clone()))
+            .resolve(trace_context.map(|context| &context.session))
             .or_else(|| self.trace_id.clone())
             .unwrap_or_else(|| "unknown-session".to_string());
         let dedup_key = self.call_key.as_ref().map_or_else(
@@ -214,13 +211,10 @@ pub(crate) fn reconcile_otel_calls(files: Vec<OtelFileCalls>) -> Vec<CopilotUsag
     let mut trace_contexts = HashMap::<String, TraceContext>::new();
     for file in &files {
         for (trace_id, context) in &file.trace_contexts {
-            trace_contexts.entry(trace_id.clone()).or_default().add(
-                context.model.clone(),
-                context
-                    .session_id
-                    .clone()
-                    .map(|session_id| (session_id, context.session_id_priority)),
-            );
+            trace_contexts
+                .entry(trace_id.clone())
+                .or_default()
+                .add(context.model.clone(), context.session.clone());
         }
     }
     let calls = files
@@ -363,7 +357,7 @@ fn collect_trace_contexts(records: &[CopilotRecord]) -> HashMap<String, TraceCon
         };
         contexts.entry(trace_id).or_default().add(
             first_non_empty_model_attr(attributes),
-            best_session_attr(attributes),
+            explicit_session(attributes).unwrap_or_else(|| call_identifier(attributes)),
         );
     }
     contexts
@@ -442,7 +436,9 @@ fn to_call(
         response_id: attr_string(attributes, "gen_ai.response.id"),
         service_request_id: attr_string(attributes, "github.copilot.service_request_id"),
         logged_model: first_non_empty_model_attr(attributes),
-        session: best_session_attr(attributes).map(|(session_id, _)| session_id),
+        session: explicit_session(attributes)
+            .filter(|hint| hint.id.is_some())
+            .unwrap_or_else(|| call_identifier(attributes)),
         timestamp,
         usage: TokenUsageRaw {
             output_tokens: matching_output,
@@ -581,14 +577,6 @@ fn should_emit_candidate(
 }
 
 const MODEL_ATTRS: &[&str] = &["gen_ai.response.model", "gen_ai.request.model"];
-const SESSION_ATTRS: &[(&str, u8)] = &[
-    ("gen_ai.conversation.id", 3),
-    ("copilot_chat.session_id", 3),
-    ("copilot_chat.chat_session_id", 3),
-    ("session.id", 3),
-    ("github.copilot.interaction_id", 2),
-    ("gen_ai.response.id", 1),
-];
 
 fn first_non_empty_model_attr(attributes: &Map<String, Value>) -> Option<String> {
     MODEL_ATTRS
@@ -740,11 +728,38 @@ fn attr_number_first(attributes: &Map<String, Value>, keys: &[&str]) -> u64 {
         .unwrap_or_default()
 }
 
-fn best_session_attr(attributes: &Map<String, Value>) -> Option<(String, u8)> {
-    SESSION_ATTRS
-        .iter()
-        .filter_map(|(key, priority)| attr_string(attributes, key).map(|value| (value, *priority)))
-        .max_by_key(|(_, priority)| *priority)
+fn explicit_session(attributes: &Map<String, Value>) -> Option<SessionHint> {
+    [
+        "gen_ai.conversation.id",
+        "copilot_chat.session_id",
+        "copilot_chat.chat_session_id",
+        "session.id",
+    ]
+    .into_iter()
+    .filter_map(|key| attr_string(attributes, key))
+    .map(|id| SessionHint {
+        priority: 3,
+        id: Some(id),
+    })
+    .reduce(|mut hint, other| {
+        hint.merge(other);
+        hint
+    })
+}
+
+fn call_identifier(attributes: &Map<String, Value>) -> SessionHint {
+    [
+        ("github.copilot.interaction_id", 2),
+        ("gen_ai.response.id", 1),
+    ]
+    .into_iter()
+    .find_map(|(key, priority)| {
+        Some(SessionHint {
+            priority,
+            id: Some(attr_string(attributes, key)?),
+        })
+    })
+    .unwrap_or_default()
 }
 
 fn timestamp_from_record(record: &CopilotRecord) -> Option<TimestampMs> {
