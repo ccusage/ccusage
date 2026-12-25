@@ -68,14 +68,26 @@ impl ApprovedPing {
     }
 }
 
-pub(crate) fn run_sender() -> bool {
-    let marked = env_var(SENDER_VAR).as_deref() == Some("1");
-    let dedicated = marked && env::args_os().skip(1).eq([OsStr::new(SENDER_FLAG)]);
-    match policy::sender(
+fn route(
+    lookup: impl Fn(&str) -> Option<String>,
+    has_sender_flag: impl FnOnce() -> bool,
+    configured: bool,
+) -> policy::Sender {
+    let marked = lookup(SENDER_VAR).as_deref() == Some("1");
+    let dedicated = marked && has_sender_flag();
+    policy::sender(
         marked,
         dedicated,
-        dedicated && env_disabled(env_var).is_some(),
-        dedicated && truthy(env_var("CCUSAGE_TELEMETRY_DEBUG").as_deref()),
+        dedicated && env_disabled(&lookup).is_some(),
+        dedicated && truthy(lookup("CCUSAGE_TELEMETRY_DEBUG").as_deref()),
+        configured,
+    )
+}
+
+pub(crate) fn run_sender() -> bool {
+    match route(
+        env_var,
+        || env::args_os().skip(1).eq([OsStr::new(SENDER_FLAG)]),
         ENDPOINT.is_some(),
     ) {
         policy::Sender::Normal => false,
@@ -83,7 +95,7 @@ pub(crate) fn run_sender() -> bool {
         policy::Sender::Receive(eligible) => {
             if let Some(request) = Request::read(io::stdin().lock())
                 && let Some(path) = state_path()
-                && let Some(ping) = claim_ping(&path, eligible, request, unix_seconds(), save_state)
+                && let Some(ping) = claim_ping(&path, eligible, request, unix_seconds, save_state)
             {
                 let _ = crate::http::post_ping(ping);
             }
@@ -96,17 +108,18 @@ fn claim_ping(
     path: &Path,
     eligible: Eligible,
     request: Request,
-    now: u64,
+    now: impl FnOnce() -> u64,
     save: impl FnOnce(&Path, &State) -> io::Result<()>,
 ) -> Option<ApprovedPing> {
-    let _lock = StateLock::try_acquire(path).ok()?;
+    // NOTE(2026-12-25): The foreground command has already reserved this day. A detached sender that skips a busy lock would lose the only claim.
+    let _lock = StateLock::acquire(path).ok()?;
     let mut state = load_state(path).ok()?;
     let claim = policy::claim(
         eligible,
         state.enabled,
         state.anonymous_id.as_deref() == Some(request.id.as_str()),
         request.day,
-        now,
+        now(),
         state.last_sent_day,
         &mut state.pending_day,
     )?;
@@ -220,21 +233,70 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_claim_can_only_be_used_once() {
+    fn each_opt_out_prevents_a_configured_sender_from_reading_stdin() {
+        let configured = |flag: &str| {
+            route(
+                |key| (key == SENDER_VAR || key == flag).then(|| "1".to_owned()),
+                || true,
+                true,
+            )
+        };
+        assert!(matches!(configured(""), policy::Sender::Receive(_)));
+        for name in [
+            "CCUSAGE_TELEMETRY_DISABLED",
+            "DO_NOT_TRACK",
+            "CI",
+            "CCUSAGE_TELEMETRY_DEBUG",
+        ] {
+            assert!(matches!(configured(name), policy::Sender::Ignore), "{name}");
+        }
+    }
+
+    #[test]
+    fn detached_senders_share_one_claim_even_under_contention() {
         let fixture = Fixture::new();
         let path = fixture.path("state.json");
         save_state(&path, &reserved()).unwrap();
         let held = StateLock::acquire(&path).unwrap();
-        assert!(claim_ping(&path, ELIGIBLE, request(), NOW, save_state).is_none());
-        drop(held);
+        let ready = std::sync::Barrier::new(5);
+        let sent = std::thread::scope(|scope| {
+            let senders = (0..4)
+                .map(|_| {
+                    ccusage_core::parallel::spawn_scoped_worker(scope, || {
+                        ready.wait();
+                        claim_ping(&path, ELIGIBLE, request(), || NOW, save_state).is_some()
+                    })
+                })
+                .collect::<Vec<_>>();
+            ready.wait();
+            drop(held);
+            senders
+                .into_iter()
+                .map(|sender| sender.join().unwrap())
+                .filter(|sent| *sent)
+                .count()
+        });
+        assert_eq!(sent, 1);
+        assert_eq!(load_state(&path).unwrap().pending_day, None);
+    }
+
+    #[test]
+    fn a_saved_claim_can_only_be_used_once() {
+        let fixture = Fixture::new();
+        let path = fixture.path("state.json");
+        save_state(&path, &reserved()).unwrap();
         assert!(
-            claim_ping(&path, ELIGIBLE, request(), NOW, |_, _| Err(
-                io::ErrorKind::StorageFull.into()
-            ))
+            claim_ping(
+                &path,
+                ELIGIBLE,
+                request(),
+                || NOW,
+                |_, _| Err(io::ErrorKind::StorageFull.into())
+            )
             .is_none()
         );
         assert_eq!(load_state(&path).unwrap(), reserved());
-        let ping = claim_ping(&path, ELIGIBLE, request(), NOW, save_state)
+        let ping = claim_ping(&path, ELIGIBLE, request(), || NOW, save_state)
             .unwrap()
             .into_payload();
         assert_eq!(ping.anonymous_id, ID);
@@ -246,7 +308,7 @@ mod tests {
                 ..reserved()
             }
         );
-        assert!(claim_ping(&path, ELIGIBLE, request(), NOW, save_state).is_none());
+        assert!(claim_ping(&path, ELIGIBLE, request(), || NOW, save_state).is_none());
     }
 
     #[test]
@@ -295,9 +357,13 @@ mod tests {
         ] {
             save_state(&path, &state).unwrap();
             assert!(
-                claim_ping(&path, ELIGIBLE, request(), clock, |_, _| panic!(
-                    "unexpected save"
-                ))
+                claim_ping(
+                    &path,
+                    ELIGIBLE,
+                    request(),
+                    || clock,
+                    |_, _| panic!("unexpected save")
+                )
                 .is_none()
             );
             assert_eq!(load_state(&path).unwrap(), state);
