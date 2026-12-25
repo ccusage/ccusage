@@ -63,6 +63,7 @@ runCommand "verify-rust"
     verify ${../rust/adapters/claude/src/blocks/window.rs} gap_start
     verify ${../rust/adapters/claude/src/commands/statusline/cache/decision.rs} decide
     verify ${../rust/adapters/claude/src/commands/statusline/cache/session.rs} session_name 2
+    verify ${../rust/adapters/claude/src/commands/statusline/context/percentage.rs} rounded_percent
     verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation
     verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} record_occurrence
     verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} paired_copies

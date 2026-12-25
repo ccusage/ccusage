@@ -609,6 +609,26 @@ fn statusline_does_not_follow_a_link_in_the_cache_path() {
 }
 
 #[test]
+fn statusline_rounds_an_exact_half_percent_up() {
+    let fixture = Fixture::new();
+    let path = fixture.write_file("transcript.jsonl", "");
+    let input = serde_json::json!({
+        "session_id":"half",
+        "transcript_path":path,
+        "model":{"display_name":"Example"},
+        "cost":{"total_cost_usd":0.0},
+        "context_window":{"total_input_tokens":29_000,"context_window_size":200_000},
+    })
+    .to_string();
+    let output = run_command(
+        claude_command(&fixture),
+        &["claude", "statusline", "--offline", "--no-cache"],
+        Some(&input),
+    );
+    assert!(output.contains("29,000 (15%)"), "{output}");
+}
+
+#[test]
 fn statusline_only_reuses_and_writes_the_cache_when_enabled() {
     let fixture = Fixture::new();
     fixture.write_file("transcript.jsonl", "");
