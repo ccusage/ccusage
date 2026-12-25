@@ -19,7 +19,7 @@ lenient field conversions are unchanged.
 
 ## Checking input accounting
 
-The cost calculation and reports share [the non-cached input calculation](src/input.rs).
+The cost calculation and reports share [the non-cached input calculation](../../crates/ccusage-core/src/input.rs).
 For each bucket, ordinary input plus cache reads and writes must equal the input
 total when the cache counts fit. If they exceed the total, ordinary input must
 be zero, including when adding the cache counts would overflow a `u64`.

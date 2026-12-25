@@ -147,19 +147,6 @@ fn cost_usd_from_ticks(ticks: u64) -> Option<f64> {
     (ticks > 0).then_some(ticks as f64 / COST_USD_TICKS_PER_USD)
 }
 
-fn split_tokens(input: u64, cached: u64) -> (u64, u64) {
-    let cache = cached.min(input);
-    let uncached = input.saturating_sub(cache);
-    (uncached, cache)
-}
-
-// NOTE(2026-11-20, Grok CLI 1.0.45, #2257): Grok Build's `PromptUsageModel` sums the full prompt into `inputTokens`, folding in both `cachedReadTokens` and `cacheCreationTokens`; only its Anthropic Messages path reports cache writes, and the xAI Responses path always reports zero. Subtracting both from the input total leaves the uncached prompt tokens.
-fn split_input_tokens(input: u64, cached_read: u64, cache_creation: u64) -> (u64, u64, u64) {
-    let (uncached, cache_read) = split_tokens(input, cached_read);
-    let cache_creation = cache_creation.min(uncached);
-    (uncached - cache_creation, cache_read, cache_creation)
-}
-
 fn pricing_candidates(raw_model: &str) -> Vec<(String, MatchKind)> {
     let mut candidates: Vec<(String, MatchKind)> = Vec::new();
     let mut push = |value: String, kind| {
@@ -226,16 +213,17 @@ pub(super) fn parse_session_files_with_diagnostics(
             let model_rows = model_usage_rows(usage, meta.default_model.as_deref())
                 .into_iter()
                 .filter_map(|(raw_model, model_usage)| {
-                    let (uncached, cache, cache_creation) = split_input_tokens(
+                    // NOTE(2026-11-20, Grok CLI 1.0.45, #2257): Grok Build's `PromptUsageModel` sums the full prompt into `inputTokens`, folding in both `cachedReadTokens` and `cacheCreationTokens`; only its Anthropic Messages path reports cache writes, and the xAI Responses path always reports zero. Subtracting both from the input total leaves the uncached prompt tokens.
+                    let split = ccusage_core::input::split_input(
                         model_usage.input_tokens,
                         model_usage.cached_read_tokens,
                         model_usage.cache_creation_tokens,
                     );
                     let usage_raw = TokenUsageRaw {
-                        input_tokens: uncached,
+                        input_tokens: split.ordinary,
                         output_tokens: model_usage.output_tokens,
-                        cache_creation_input_tokens: cache_creation,
-                        cache_read_input_tokens: cache,
+                        cache_creation_input_tokens: split.write,
+                        cache_read_input_tokens: split.read,
                         speed: None,
                         cache_creation: None,
                     };
@@ -695,13 +683,6 @@ mod tests {
                 .collect::<Vec<_>>()
         })
         .unwrap()
-    }
-
-    #[test]
-    fn splits_uncached_input_from_cache() {
-        assert_eq!(split_tokens(100, 40), (60, 40));
-        assert_eq!(split_tokens(10, 40), (0, 10));
-        assert_eq!(split_tokens(0, 5), (0, 0));
     }
 
     #[test]
@@ -1386,13 +1367,6 @@ mod tests {
         assert!(stored_cost(CostMode::Auto).is_some_and(|cost| (cost - 0.0185192).abs() < 1e-12));
         assert_eq!(stored_cost(CostMode::Calculate), None);
         assert_eq!(stored_cost(CostMode::Display), None);
-    }
-
-    #[test]
-    fn splits_cache_creation_out_of_the_uncached_input() {
-        assert_eq!(split_input_tokens(100, 40, 25), (35, 40, 25));
-        assert_eq!(split_input_tokens(100, 40, 0), (60, 40, 0));
-        assert_eq!(split_input_tokens(100, 40, 999), (0, 40, 60));
     }
 
     #[test]

@@ -6,6 +6,7 @@ pub mod date_utils;
 pub mod diagnostics;
 mod error;
 pub mod fast;
+pub mod input;
 pub mod model_aliases;
 pub mod output;
 pub mod parallel;

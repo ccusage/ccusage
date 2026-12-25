@@ -58,13 +58,13 @@ runCommand "verify-rust"
     }
     verify ${../rust/adapters/claude/src/commands/statusline/cache/decision.rs} decide
     verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation
-    verify ${../rust/adapters/codex/src/input.rs} non_cached_input_tokens
-    verify ${../rust/adapters/codex/src/input.rs} split_context_input
-    verify ${../rust/adapters/codex/src/input.rs} split_input
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} eligible
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} plan
     verify ${../rust/crates/ccusage-core/src/accounting.rs} report_remainder
     verify ${../rust/crates/ccusage-core/src/accounting.rs} exceeds_context_threshold
+    verify ${../rust/crates/ccusage-core/src/input.rs} non_cached_input_tokens
+    verify ${../rust/crates/ccusage-core/src/input.rs} split_context_input
+    verify ${../rust/crates/ccusage-core/src/input.rs} split_input
     verify ${../rust/crates/ccusage-core/src/pricing/access.rs} refresh_access
     touch "$out"
   ''
