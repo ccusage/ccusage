@@ -132,6 +132,7 @@ pub(super) struct CodexReplayFile<'a> {
 }
 
 impl CodexReplayPlan {
+    #[cfg(test)]
     pub(super) fn for_selection<'a>(
         selected: &[(&'a Path, &'a [PathBuf])],
         available: impl IntoIterator<Item = (&'a Path, &'a [PathBuf])>,

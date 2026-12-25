@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Mutex, PoisonError},
     thread,
 };
@@ -39,11 +39,6 @@ impl ReadWorkers {
     }
 }
 
-pub fn chunk_file_indexes_by_size(files: &[PathBuf], chunk_count: usize) -> Vec<Vec<usize>> {
-    let chunk_count = chunk_count.max(1);
-    chunk_indexes_by_size(files, PathBuf::as_path, chunk_count)
-}
-
 fn chunk_indexes_by_size<I>(
     items: &[I],
     path: fn(&I) -> &Path,
@@ -53,7 +48,7 @@ fn chunk_indexes_by_size<I>(
         .iter()
         .map(|item| fs::metadata(path(item)).map_or(0, |metadata| metadata.len()))
         .collect();
-    balance_chunks(sizes, chunk_count)
+    balance_chunks(sizes, chunk_count.max(1))
 }
 
 fn balance_chunks(sizes: Vec<u64>, chunk_count: usize) -> Vec<Vec<usize>> {
