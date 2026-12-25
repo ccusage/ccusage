@@ -51,6 +51,7 @@ fn stored_costs_skip_the_live_catalogue_unless_recalculated() {
     }
     assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
     assert!(price_entry(entry(), PriceTable::Calculate(&prices)).missing_pricing);
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
     assert!(prices.find("another-miss").is_none());
     assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
 }

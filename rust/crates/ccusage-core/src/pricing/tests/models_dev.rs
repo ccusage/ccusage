@@ -36,6 +36,7 @@ fn live_catalogue_is_selected_once_after_authoritative_misses() {
     );
     assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
     assert!(pricing.find("trigger").is_none());
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
     assert_eq!(
         pricing
             .resolve_at(None, &[("sample-20260101", MatchKind::Exact)], None)
