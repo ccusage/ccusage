@@ -1126,6 +1126,47 @@ fn prices_flash_agent_routing_names_as_the_mapped_flash_model() {
 }
 
 #[test]
+fn flash_35_efforts_use_the_listed_variant_or_the_configured_base_price() {
+    ccusage_test_support::install_pricing_snapshots();
+    let rate = |output| crate::cli::PricingOverride {
+        input_cost_per_token: Some(1.5e-6),
+        output_cost_per_token: Some(output),
+        cache_read_input_token_cost: Some(0.15e-6),
+        ..crate::cli::PricingOverride::default()
+    };
+    let pricing = PricingMap::load_embedded().with_user_overrides([
+        (&"gemini-3.5-flash".to_owned(), &rate(7.5e-6)),
+        (&"gemini-3.5-flash-medium".to_owned(), &rate(10.5e-6)),
+    ]);
+    for (logged, expected, rate) in [
+        ("gemini-3-flash-agent", "gemini-3.5-flash-high", 7.5),
+        (
+            "gemini-3.5-flash-extra-low",
+            "gemini-3.5-flash-extra-low",
+            7.5,
+        ),
+        ("gemini-3.5-flash-low", "gemini-3.5-flash-medium", 10.5),
+        ("Gemini 3.5 Flash (Low)", "gemini-3.5-flash-medium", 10.5),
+        (
+            "Gemini 3.5 Flash (Extra Low)",
+            "gemini-3.5-flash-extra-low",
+            7.5,
+        ),
+    ] {
+        let entries =
+            load_from_fixture_with_pricing(&routing_model_fixture(logged), true, &pricing);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].model.as_deref(), Some(expected));
+        let cost = (940.0 * 1.5 + 120.0 * rate + 2_000.0 * 0.15) / 1_000_000.0;
+        assert!(
+            (entries[0].cost - cost).abs() < 1e-12,
+            "{logged}: {}",
+            entries[0].cost
+        );
+    }
+}
+
+#[test]
 fn prices_pro_agent_routing_name_as_the_mapped_pro_model_online() {
     ccusage_test_support::install_pricing_snapshots();
     ccusage_core::pricing::set_json_fetcher(|request, load| {
