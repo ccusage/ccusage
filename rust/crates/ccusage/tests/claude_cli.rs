@@ -1471,6 +1471,41 @@ fn no_cost_hides_active_block_rates_and_projections_but_keeps_token_rates() {
     }
 }
 
+#[test]
+fn statusline_charges_a_replayed_request_to_the_session_with_the_winning_usage() {
+    let fixture = Fixture::new();
+    for (session, tokens) in [("a", 1), ("b", 2)] {
+        fixture.write_file(
+            format!("projects/p/{session}.jsonl"),
+            serde_json::json!({
+                "timestamp": NOW, "sessionId": session, "requestId": "r", "costUSD": tokens,
+                "message": {"id": "m", "usage": {"input_tokens": tokens, "output_tokens": 1}},
+            })
+            .to_string(),
+        );
+    }
+    for (session, expected) in [("a", "$0.00"), ("b", "$2.00")] {
+        let transcript = fixture.path(format!("projects/p/{session}.jsonl"));
+        let output = run_command(
+            claude_command_at_now(&fixture),
+            &[
+                "statusline",
+                "--offline",
+                "--no-cache",
+                "--cost-source",
+                "ccusage",
+                "--timezone",
+                "UTC",
+            ],
+            Some(&statusline_hook(session, &transcript)),
+        );
+        assert!(
+            output.contains(&format!("{expected} session / $2.00 today / $2.00 block")),
+            "{session}: {output}"
+        );
+    }
+}
+
 const STATUSLINE_ARGS: [&str; 7] = [
     "statusline",
     "--offline",

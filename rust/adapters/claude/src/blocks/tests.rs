@@ -11,7 +11,7 @@ fn statusline_and_complete_reports_select_the_same_active_entries() {
         .collect::<Vec<_>>();
     let fixture = fs_fixture!({ "projects/p/s.jsonl": lines.join("\n") });
     Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
-        let entries = crate::load_entries(
+        let entries = crate::load::load_block_entries(
             &SharedArgs {
                 mode: ccusage_core::cli::CostMode::Display,
                 ..SharedArgs::default()
@@ -24,9 +24,8 @@ fn statusline_and_complete_reports_select_the_same_active_entries() {
             "08:54", "08:55", "12:59", "13:00", "13:01", "14:00", "18:00", "18:01", "20:00",
         ] {
             let now = crate::parse_ts_timestamp(&format!("2026-01-02T{time}:00Z")).unwrap();
-            let all =
-                identify_session_blocks(entries.clone(), SessionLength::DEFAULT, now).unwrap();
-            let current = active_session_block(entries.clone(), now);
+            let all = identify_session_blocks(&entries, SessionLength::DEFAULT, now).unwrap();
+            let current = active_session_block(&chronological(&entries), now);
             let expected = all.iter().find(|block| block.is_active && !block.is_gap);
             let render = |block: &SessionBlock| block_json(block, None, now);
             assert_eq!(current.as_ref().map(render), expected.map(render), "{time}");
@@ -43,7 +42,7 @@ fn fractional_session_hours_keep_exact_millisecond_boundaries() {
         ].join("\n"),
     });
     Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
-        let entries = crate::load_entries(
+        let entries = crate::load::load_block_entries(
             &SharedArgs {
                 mode: ccusage_core::cli::CostMode::Display,
                 ..SharedArgs::default()
@@ -52,7 +51,7 @@ fn fractional_session_hours_keep_exact_millisecond_boundaries() {
         )
         .unwrap();
         let now = crate::parse_ts_timestamp("2026-01-03T00:00:00Z").unwrap();
-        let blocks = identify_session_blocks(entries, "4.35".parse().unwrap(), now).unwrap();
+        let blocks = identify_session_blocks(&entries, "4.35".parse().unwrap(), now).unwrap();
         assert_eq!(blocks.len(), 3);
         assert_eq!(
             block_json(&blocks[0], None, now)["endTime"],
@@ -75,7 +74,7 @@ fn rounding_never_reopens_the_previous_usage_window() {
             .collect::<Vec<_>>();
         let fixture = fs_fixture!({ "projects/p/s.jsonl": lines.join("\n") });
         Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
-            let entries = crate::load_entries(
+            let entries = crate::load::load_block_entries(
                 &SharedArgs {
                     mode: ccusage_core::cli::CostMode::Display,
                     ..SharedArgs::default()
@@ -84,7 +83,7 @@ fn rounding_never_reopens_the_previous_usage_window() {
             )
             .unwrap();
             let now = crate::parse_ts_timestamp("2026-01-02T18:50:00Z").unwrap();
-            let blocks = identify_session_blocks(entries, "4.35".parse().unwrap(), now).unwrap();
+            let blocks = identify_session_blocks(&entries, "4.35".parse().unwrap(), now).unwrap();
             let gaps = blocks.iter().filter(|block| block.is_gap).count();
             assert_eq!(gaps, usize::from(expect_gap));
             if expect_gap {
@@ -129,7 +128,7 @@ fn projection_rounds_a_half_token_up_before_comparing_with_the_limit() {
         ].join("\n"),
     });
     Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
-        let entries = crate::load_entries(
+        let entries = crate::load::load_block_entries(
             &SharedArgs {
                 mode: ccusage_core::cli::CostMode::Display,
                 ..SharedArgs::default()
@@ -138,7 +137,7 @@ fn projection_rounds_a_half_token_up_before_comparing_with_the_limit() {
         )
         .unwrap();
         let now = crate::parse_ts_timestamp("2026-01-02T14:47:00Z").unwrap();
-        let blocks = identify_session_blocks(entries, SessionLength::DEFAULT, now).unwrap();
+        let blocks = identify_session_blocks(&entries, SessionLength::DEFAULT, now).unwrap();
         let json = block_json(&blocks[0], NonZeroU64::new(25), now);
         assert_eq!(json["totalTokens"], 3);
         assert_eq!(json["projection"]["remainingMinutes"], 13);
@@ -177,7 +176,7 @@ fn saturated_block_buckets_do_not_overflow_the_burn_rate() {
         .join("\n"),
     });
     Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
-        let entries = crate::load_entries(
+        let entries = crate::load::load_block_entries(
             &SharedArgs {
                 mode: ccusage_core::cli::CostMode::Display,
                 ..SharedArgs::default()
@@ -186,7 +185,7 @@ fn saturated_block_buckets_do_not_overflow_the_burn_rate() {
         )
         .unwrap();
         let now = crate::parse_ts_timestamp("2026-01-02T10:06:00Z").unwrap();
-        let blocks = identify_session_blocks(entries, "4.35".parse().unwrap(), now).unwrap();
+        let blocks = identify_session_blocks(&entries, "4.35".parse().unwrap(), now).unwrap();
 
         let json = block_json(&blocks[0], None, now);
 
@@ -249,7 +248,7 @@ fn only_a_pause_longer_than_the_session_creates_a_gap() {
             {{"timestamp":"{next}","message":{{"usage":{{"input_tokens":20,"output_tokens":1}}}}}}"#),
         });
         Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
-            let entries = crate::load_entries(
+            let entries = crate::load::load_block_entries(
                 &SharedArgs {
                     mode: ccusage_core::cli::CostMode::Display,
                     ..SharedArgs::default()
@@ -258,7 +257,7 @@ fn only_a_pause_longer_than_the_session_creates_a_gap() {
             )
             .unwrap();
             let blocks = identify_session_blocks(
-                entries,
+                &entries,
                 SessionLength::DEFAULT,
                 crate::parse_ts_timestamp("2026-01-02T16:00:00Z").unwrap(),
             )
@@ -290,7 +289,7 @@ fn block_summaries_preserve_ties_elapsed_time_and_deduplication() {
         ].join("\n"),
     });
     Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
-        let entries = crate::load_entries(
+        let entries = crate::load::load_block_entries(
             &SharedArgs {
                 mode: ccusage_core::cli::CostMode::Display,
                 ..SharedArgs::default()
@@ -299,7 +298,7 @@ fn block_summaries_preserve_ties_elapsed_time_and_deduplication() {
         )
         .unwrap();
         let now = crate::parse_ts_timestamp("2026-01-02T11:00:00Z").unwrap();
-        let blocks = identify_session_blocks(entries, SessionLength::DEFAULT, now).unwrap();
+        let blocks = identify_session_blocks(&entries, SessionLength::DEFAULT, now).unwrap();
         assert_eq!(blocks.len(), 1);
         let json = block_json(&blocks[0], None, now);
         assert_eq!(json["entries"], 3);
