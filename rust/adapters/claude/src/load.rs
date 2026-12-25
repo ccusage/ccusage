@@ -111,7 +111,7 @@ pub(crate) fn load_entries_since(
     Ok(entries)
 }
 
-pub(crate) fn load_entries_since_with_diagnostics(
+fn load_entries_since_with_diagnostics(
     shared: &SharedArgs,
     project_filter: Option<&str>,
     diagnostics: &Diagnostics,
