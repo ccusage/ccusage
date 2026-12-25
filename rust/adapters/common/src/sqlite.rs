@@ -167,6 +167,25 @@ pub fn read_f64(statement: &Statement<'_>, index: usize) -> Option<f64> {
     read_number(statement, index).map(Number::as_f64)
 }
 
+/// Missing or malformed counts must remain distinguishable from an explicit zero.
+pub fn read_optional_count(statement: &Statement<'_>, index: usize) -> Option<u64> {
+    let count = if statement.column_type(index).ok()? == Type::String {
+        let text = TextColumn::read(statement, index).ok()??;
+        std::str::from_utf8(&text.0)
+            .ok()?
+            .trim()
+            .parse::<i64>()
+            .ok()?
+    } else {
+        let number = read_number(statement, index)?;
+        if matches!(number, Number::Real(value) if value.fract() != 0.0) {
+            return None;
+        }
+        number.as_i64()?
+    };
+    u64::try_from(count).ok()
+}
+
 pub fn read_count(statement: &Statement<'_>, index: usize) -> u64 {
     session::count(read_i64(statement, index))
 }

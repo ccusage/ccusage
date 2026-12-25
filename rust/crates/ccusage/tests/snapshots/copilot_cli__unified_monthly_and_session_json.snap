@@ -92,7 +92,8 @@ Session JSON
       "cacheReadTokens": 0,
       "inputTokens": 40,
       "metadata": {
-        "lastActivity": "2026-02-04T01:00:00.000Z"
+        "lastActivity": "2026-02-04T01:00:00.000Z",
+        "messageCount": 2
       },
       "modelBreakdowns": [
         {
@@ -129,7 +130,8 @@ Session JSON
       "cacheReadTokens": 20,
       "inputTokens": 163,
       "metadata": {
-        "lastActivity": "2026-01-03T02:20:00.000Z"
+        "lastActivity": "2026-01-03T02:20:00.000Z",
+        "messageCount": 4
       },
       "modelBreakdowns": [
         {
@@ -181,7 +183,8 @@ Session JSON
       "cacheReadTokens": 0,
       "inputTokens": 7,
       "metadata": {
-        "lastActivity": "2026-02-02T01:20:00.000Z"
+        "lastActivity": "2026-02-02T01:20:00.000Z",
+        "messageCount": 1
       },
       "modelBreakdowns": [
         {
