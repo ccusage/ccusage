@@ -1,7 +1,7 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct SessionHint {
     pub(crate) priority: u8,
