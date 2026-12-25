@@ -128,6 +128,7 @@ dependencies = [
  "jiff",
  "mimalloc",
  "ring",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "rustls-webpki",

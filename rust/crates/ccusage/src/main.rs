@@ -1,6 +1,7 @@
 mod adapter;
 mod cli;
 mod http;
+mod state_file;
 mod telemetry;
 
 use std::process::ExitCode;

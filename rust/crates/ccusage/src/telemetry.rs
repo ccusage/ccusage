@@ -23,6 +23,7 @@ pub(crate) use sender::{ApprovedPing, run_sender};
 pub(crate) const ENDPOINT: Option<&str> = option_env!("CCUSAGE_TELEMETRY_ENDPOINT");
 const DOCS_URL: &str = "https://ccusage.com/guide/telemetry";
 const DISABLE_VARS: [&str; 2] = ["CCUSAGE_TELEMETRY_DISABLED", "DO_NOT_TRACK"];
+const MAX_STATE_BYTES: u64 = 4096;
 
 #[derive(Debug, Eq, PartialEq)]
 enum Disabled {
@@ -307,12 +308,17 @@ fn state_path_under(xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> 
 
 // NOTE(2026-11-22): Read errors are not the default state. Do not silently re-enable telemetry.
 fn load_state(path: &Path) -> io::Result<State> {
-    match fs::read_to_string(path) {
-        Ok(contents) => serde_json::from_str(&contents)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(State::default()),
-        Err(error) => Err(error),
-    }
+    let file = match crate::state_file::open_for_read(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
+        Err(error) => return Err(error),
+    };
+    let contents =
+        ccusage_core::bounded::read_bounded_string(file, MAX_STATE_BYTES)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "telemetry state is too large")
+        })?;
+    serde_json::from_str(&contents)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 struct StateLock(File);
@@ -337,12 +343,7 @@ impl StateLock {
             fs::create_dir_all(parent)?;
         }
         let lock_path = path.with_extension("lock");
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock_path)?;
+        let file = crate::state_file::open_for_lock(&lock_path)?;
         lock(&file)?;
         Ok(Self(file))
     }
@@ -358,7 +359,14 @@ fn save_state(path: &Path, state: &State) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    ccusage_core::write_atomically(path, &serde_json::to_vec_pretty(state)?)
+    let bytes = serde_json::to_vec_pretty(state)?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "telemetry state is too large",
+        ));
+    }
+    ccusage_core::write_atomically(path, &bytes)
 }
 
 fn new_anonymous_id() -> Option<String> {
@@ -663,6 +671,50 @@ mod tests {
         assert_eq!(
             load_state(&fixture.path("missing.json")).unwrap(),
             State::default()
+        );
+    }
+
+    #[test]
+    fn oversized_state_is_rejected_instead_of_becoming_a_default() {
+        let fixture = fs_fixture!({});
+        let path = fixture.path("oversized.json");
+        let mut content = String::from(r#"{"enabled":false}"#);
+        content.push_str(&" ".repeat(MAX_STATE_BYTES as usize - content.len()));
+        fs::write(&path, &content).unwrap();
+        assert_eq!(load_state(&path).unwrap().enabled, Some(false));
+        let oversized = State {
+            anonymous_id: Some("a".repeat(MAX_STATE_BYTES as usize)),
+            ..State::default()
+        };
+        assert!(save_state(&path, &oversized).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        content.push(' ');
+        fs::write(&path, content).unwrap();
+
+        assert_eq!(
+            load_state(&path)
+                .expect_err("oversized state must fail closed")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_state_and_lock_paths_are_rejected_without_waiting() {
+        let fixture = fs_fixture!({});
+        let state_path = fixture.path("telemetry.json");
+        crate::state_file::make_fifo(&state_path);
+        assert!(
+            load_state(&state_path).is_err(),
+            "a FIFO is not a missing state file"
+        );
+
+        let lock_path = fixture.path("telemetry.lock");
+        crate::state_file::make_fifo(&lock_path);
+        assert!(
+            StateLock::acquire(&state_path).is_err(),
+            "a FIFO is not a lock file"
         );
     }
 
