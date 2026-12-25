@@ -155,6 +155,10 @@ impl<'a> CacheFile<'a> {
         };
         let current = match fs::File::options().read(true).write(true).open(&self.path) {
             Ok(mut file) => {
+                // NOTE(2026-12-25, #2839): An exclusive Windows lock stops readers from reusing the last output during a render. A shared lock still excludes legacy writers.
+                #[cfg(windows)]
+                file.try_lock_shared()?;
+                #[cfg(not(windows))]
                 file.try_lock()?;
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes)?;
@@ -375,7 +379,6 @@ mod tests {
         let first = StatuslineCache::completed(&hook, "first".to_string(), Some((20, 100)), 1000);
         fs::write(&path, serde_json::to_vec(&first).unwrap()).unwrap();
         let cache = read_cache(&path, &hook);
-        let other = read_cache(&path, &hook);
         let mut different = self::hook();
         different.transcript_path = "other.jsonl".to_string();
         let mut foreign = read_cache(&path, &different);
@@ -390,7 +393,7 @@ mod tests {
             CacheAccess::Render(None)
         ));
         assert!(
-            matches!(other.begin_update(&diagnostics), CacheAccess::Reuse(output) if output == "first")
+            matches!(read_cache(&path, &hook).begin_update(&diagnostics), CacheAccess::Reuse(output) if output == "first")
         );
         drop(update);
         assert_eq!(
@@ -421,7 +424,36 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_replaces_an_existing_entry_under_the_writer_lock() {
+    fn the_writer_lock_outlives_replacement_of_the_legacy_target() {
+        let fixture = Fixture::new();
+        let path = fixture.path("session.lock");
+        let hook = hook();
+        let entry = StatuslineCache::completed(&hook, "old".to_owned(), Some((20, 100)), 1000);
+        fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+        let mut locks = read_cache(&path, &hook)
+            .lock_if_unchanged()
+            .unwrap()
+            .unwrap();
+        assert!(locks.legacy.is_some());
+        let fresh = StatuslineCache::completed(&hook, "fresh".to_owned(), Some((20, 200)), 1200);
+        locks.publish(&path, &fresh).unwrap();
+        assert_eq!(locks.legacy.is_none(), cfg!(windows));
+        let writer = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(path.with_extension("writer"))
+            .unwrap();
+        assert!(matches!(
+            writer.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(locks);
+        writer.try_lock().unwrap();
+        assert_eq!(read_cache(&path, &hook).previous.unwrap(), fresh);
+    }
+
+    #[test]
+    fn a_refresh_replaces_an_existing_entry() {
         let fixture = Fixture::new();
         let path = fixture.path("session.lock");
         let hook = hook();
