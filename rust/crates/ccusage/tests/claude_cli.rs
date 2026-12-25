@@ -1443,6 +1443,13 @@ fn a_future_window_outside_the_clock_range_cannot_hide_the_active_block() {
                 "req-1",
                 1.0,
             ),
+            usage_line(
+                "2026-09-12T12:30:00.000Z",
+                "session-now",
+                "later",
+                "req-3",
+                2.0,
+            ),
             usage_line(future, "session-now", "future", "req-2", 9.0),
         ]
         .join("\n"),
@@ -1453,7 +1460,10 @@ fn a_future_window_outside_the_clock_range_cannot_hide_the_active_block() {
         &STATUSLINE_ARGS,
         Some(&hook),
     );
-    assert!(output.contains("$1.00 block (4h 0m left)"), "{output}");
+    assert!(
+        output.contains("$3.00 today / $3.00 block (4h 0m left)"),
+        "{output}"
+    );
 
     let report = claude_command_at_now(&fixture)
         .args(["claude", "blocks", "--offline", "--json"])

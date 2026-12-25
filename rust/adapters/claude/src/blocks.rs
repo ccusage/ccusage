@@ -34,9 +34,33 @@ pub(crate) struct SessionBlock {
 }
 
 pub(crate) fn identify_session_blocks(
+    entries: Vec<LoadedEntry>,
+    session_duration: SessionLength,
+    now: TimestampMs,
+) -> Result<Vec<SessionBlock>> {
+    collect_blocks(entries, session_duration, now, Scope::All)
+}
+
+pub(crate) fn active_session_block(
+    entries: Vec<LoadedEntry>,
+    now: TimestampMs,
+) -> Option<SessionBlock> {
+    collect_blocks(entries, SessionLength::DEFAULT, now, Scope::Active)
+        .ok()?
+        .pop()
+        .filter(|block| block.is_active)
+}
+
+enum Scope {
+    All,
+    Active,
+}
+
+fn collect_blocks(
     mut entries: Vec<LoadedEntry>,
     session_duration: SessionLength,
     now: TimestampMs,
+    scope: Scope,
 ) -> Result<Vec<SessionBlock>> {
     let session_duration = session_duration.as_millis();
     LoadedEntry::sort_by_timestamp(&mut entries);
@@ -69,9 +93,17 @@ pub(crate) fn identify_session_blocks(
         let next = entry.timestamp;
         if next.as_millis() > window.end {
             let previous_end = window.end;
-            blocks.push(create_block(window, std::mem::take(&mut current_entries)));
-            if let Some(start) = gap_start(last.as_millis(), next.as_millis(), session_duration) {
-                blocks.push(create_gap_block(TimestampMs::from_millis(start), next));
+            match scope {
+                Scope::Active if next > now => break,
+                Scope::Active => current_entries.clear(),
+                Scope::All => {
+                    blocks.push(create_block(window, std::mem::take(&mut current_entries)));
+                    if let Some(start) =
+                        gap_start(last.as_millis(), next.as_millis(), session_duration)
+                    {
+                        blocks.push(create_gap_block(TimestampMs::from_millis(start), next));
+                    }
+                }
             }
             window = window_for(next, Some(previous_end))?;
         }

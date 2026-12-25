@@ -4,6 +4,37 @@ use ccusage_core::cli::SharedArgs;
 use ccusage_test_support::{Environment, fs_fixture};
 
 #[test]
+fn statusline_and_complete_reports_select_the_same_active_entries() {
+    let lines = ["20:00", "08:55", "08:59", "13:00", "13:01", "14:30", "18:02"]
+        .into_iter()
+        .map(|time| format!(r#"{{"timestamp":"2026-01-02T{time}:00Z","message":{{"usage":{{"input_tokens":1,"output_tokens":0}}}}}}"#))
+        .collect::<Vec<_>>();
+    let fixture = fs_fixture!({ "projects/p/s.jsonl": lines.join("\n") });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let entries = crate::load_entries(
+            &SharedArgs {
+                mode: ccusage_core::cli::CostMode::Display,
+                ..SharedArgs::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), lines.len());
+        for time in [
+            "08:54", "08:55", "12:59", "13:00", "13:01", "14:00", "18:00", "18:01", "20:00",
+        ] {
+            let now = crate::parse_ts_timestamp(&format!("2026-01-02T{time}:00Z")).unwrap();
+            let all =
+                identify_session_blocks(entries.clone(), SessionLength::DEFAULT, now).unwrap();
+            let current = active_session_block(entries.clone(), now);
+            let expected = all.iter().find(|block| block.is_active && !block.is_gap);
+            let render = |block: &SessionBlock| block_json(block, None, now);
+            assert_eq!(current.as_ref().map(render), expected.map(render), "{time}");
+        }
+    })
+}
+
+#[test]
 fn fractional_session_hours_keep_exact_millisecond_boundaries() {
     let fixture = fs_fixture!({
         "projects/p/s.jsonl": [
