@@ -62,14 +62,28 @@
                                 (diff/report-commands control)))))
       (finally (babashka.fs/delete-tree dir)))))
 
+(defn- page-help
+  [commands]
+  (let [names (mapv :name commands)
+        ; NOTE(2026-12-25, #2837): The CLI build adds weekly reports to agent pages with monthly reports. Include those generated commands in the help fixture.
+        names (cond-> names
+                (and (some #{"monthly"} names) (not-any? #{"weekly"} names)) (conj "weekly"))]
+    (if (seq names)
+      (str "COMMANDS:\n" (clojure.string/join "\n" names))
+      "OPTIONS:")))
+
 (deftest report-matrix-covers-the-cli
   (let [source (system/path script-dir "../../../rust/crates/ccusage-cli-parser/src/cli-commands.json")
-        pages (:pages (cheshire.core/parse-string (slurp source) true))
-        leaves (for [{:keys [path commands]} pages :when (and (= 1 (count path)) (empty? commands))]
-                 (first path))
-        help (str "COMMANDS:\n" (clojure.string/join "\n" leaves))]
-    (with-redefs [system/run-checked (fn [[_ command] _ _] {:out (if (= command "--help") help "OPTIONS:")})]
-      (is (= (disj (set leaves) "statusline") (set (diff/report-commands "cli")))))))
+        {:keys [root pages]} (cheshire.core/parse-string (slurp source) true)
+        menus (into {[] (:commands root)} (map (just :path :commands) pages))
+        leaves (for [{:keys [path commands]} pages :when (and (empty? commands) (not= "statusline" (last path)))]
+                 (clojure.string/join " " path))
+        weekly (for [{[agent report] :path} pages :when (= "monthly" report)] (str agent " weekly"))
+        expected (set (concat leaves weekly))]
+    (with-redefs [system/run-checked (fn [[_ & args] _ _] {:out (page-help (menus (vec (butlast args))))})]
+      (let [actual (diff/report-commands "cli")]
+        (is (= expected (set actual)))
+        (is (apply distinct? actual))))))
 
 (def planned ["daily" "weekly" "blocks" "claude daily" "claude blocks" "codex session"])
 
