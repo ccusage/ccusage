@@ -344,7 +344,11 @@ fn aggregate_discovered(
 }
 
 fn aggregate_files_with_dedupe(run: &CodexAggregateRun<'_>, seen: &CodexDedupe<'_>) -> Result<()> {
-    let workers = ccusage_adapter_common::worker_count(run.shared.single_thread, run.files.len());
+    let workers = ccusage_adapter_common::reader_count(
+        run.shared.single_thread,
+        run.files.len(),
+        run.source.dir(),
+    );
     let chunks = if workers == 1 {
         vec![(0..run.files.len()).collect()]
     } else {

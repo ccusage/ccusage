@@ -16,17 +16,25 @@ fn split_files_before_since(files: Vec<PathBuf>, shared: &SharedArgs, now: Times
         .iter()
         .filter_map(|file| super::fixture_projects_root(file))
         .collect::<Vec<_>>();
-    let split = super::read_files_since(
-        shared.single_thread,
-        super::prune_threshold(shared, now),
-        &roots,
-        |visit| files.iter().cloned().for_each(visit),
-        |file| file.clone(),
-    );
-    assert!(split.kept.iter().all(|(file, read)| file == read));
+    let [serial, parallel] = [1, 8].map(|probe_threads| {
+        let split = super::read_files_since(
+            shared.single_thread,
+            probe_threads,
+            super::prune_threshold(shared, now),
+            &roots,
+            |visit| files.iter().cloned().for_each(visit),
+            |file| file.clone(),
+        );
+        assert!(split.kept.iter().all(|(file, read)| file == read));
+        (
+            in_input_order(split.kept.into_iter().map(|(file, _)| file).collect()),
+            split.pruned,
+        )
+    });
+    assert_eq!(serial, parallel, "probe threads 1 and 8 split differently");
     Split {
-        kept: in_input_order(split.kept.into_iter().map(|(file, _)| file).collect()),
-        pruned: in_input_order(split.pruned),
+        kept: serial.0,
+        pruned: in_input_order(serial.1),
     }
 }
 
@@ -718,6 +726,7 @@ fn reads_no_stale_session_group_for_a_transcript_whose_tail_has_no_timestamps() 
 
     super::read_files_since(
         false,
+        1,
         super::prune_threshold(
             &shared_since(Some("20260920")),
             TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
@@ -803,5 +812,149 @@ fn walk_beside_hands_over_every_path_once_in_walk_order() {
                 "count {count}, single_thread {single_thread}"
             );
         }
+    }
+}
+
+#[test]
+fn probe_files_hands_over_every_path_once_in_walk_order() {
+    let batch = super::PROBE_BATCH;
+    for count in [0, 1, batch - 1, batch, batch + 1, 7 * batch + 3] {
+        let walked = (0..count)
+            .map(|index| PathBuf::from(format!("missing/{index}.jsonl")))
+            .collect::<Vec<_>>();
+        for workers in [1, 2, 8] {
+            let mut probed = Vec::new();
+            super::probe_files(
+                0,
+                workers,
+                &mut |visit| walked.iter().cloned().for_each(visit),
+                &mut |(file, live, recorded_session)| {
+                    assert!(live && recorded_session.is_none());
+                    probed.push(file);
+                },
+            );
+            assert_eq!(probed, walked, "count {count}, workers {workers}");
+        }
+    }
+}
+
+#[test]
+fn many_stale_fresh_restored_and_revived_sessions_split_alike_on_every_probe_thread_count() {
+    let fixture = fs_fixture!({ "projects/.keep": "" });
+    let old = record_at("2026-09-01T12:00:00Z");
+    let new = record_at("2026-09-21T12:00:00Z");
+    let mut files = Vec::new();
+    for index in 0..120 {
+        let project = format!("projects/p{}", index % 7);
+        let (name, content, written) = match index % 6 {
+            0 => (
+                format!("fresh-{index}.jsonl"),
+                new.clone(),
+                "2026-09-21T12:00:00Z",
+            ),
+            1 => (
+                format!("restored-{index}.jsonl"),
+                new.clone(),
+                "2026-09-01T12:00:00Z",
+            ),
+            2 => (
+                format!("fresh-{}/subagents/agent-{index}.jsonl", index - 2),
+                old.clone(),
+                "2026-09-01T12:00:00Z",
+            ),
+            3 => (
+                format!("agent-{index}.jsonl"),
+                format!(
+                    r#"{{"sessionId":"fresh-{}","timestamp":"2026-09-01T12:00:00Z"}}"#,
+                    index - 3
+                ),
+                "2026-09-01T12:00:00Z",
+            ),
+            4 => (
+                format!("stale-{index}/subagents/agent-{index}.jsonl"),
+                old.clone(),
+                "2026-09-01T12:00:00Z",
+            ),
+            _ => (
+                format!("stale-{index}.jsonl"),
+                old.clone(),
+                "2026-09-01T12:00:00Z",
+            ),
+        };
+        let file = fixture.path(format!("{project}/{name}"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, content).unwrap();
+        set_modified(&file, instant(written));
+        files.push(file);
+    }
+    let shared = shared_since(Some("20260920"));
+    let now = TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis());
+    let roots = [fixture.path("projects")];
+
+    let [serial, parallel] = [1, 8].map(|probe_threads| {
+        let split = super::read_files_since(
+            true,
+            probe_threads,
+            super::prune_threshold(&shared, now),
+            &roots,
+            |visit| files.iter().cloned().for_each(visit),
+            |file| file.clone(),
+        );
+        (
+            split
+                .kept
+                .into_iter()
+                .map(|(file, _)| file)
+                .collect::<Vec<_>>(),
+            split.pruned,
+        )
+    });
+
+    assert_eq!(serial, parallel);
+    let (kept, pruned) = serial;
+    assert_eq!((kept.len(), pruned.len()), (80, 40));
+    for file in &kept {
+        let name = file.to_string_lossy();
+        assert!(
+            ["fresh-", "restored-", "agent-"]
+                .iter()
+                .any(|prefix| name.contains(prefix))
+                && !name.contains("/stale-"),
+            "{name}"
+        );
+    }
+    assert!(
+        pruned
+            .iter()
+            .all(|file| file.to_string_lossy().contains("/stale-"))
+    );
+}
+
+#[test]
+fn probe_threads_come_from_the_environment_unless_single_threaded() {
+    use ccusage_core::cli::environment::Environment;
+
+    for (value, single_thread, expected) in [
+        (None, false, 1),
+        (Some("8"), false, 8),
+        (Some(" 4 "), false, 4),
+        (Some("0"), false, 1),
+        (Some("many"), false, 1),
+        (Some("1000"), false, super::MAX_PROBE_THREADS),
+        (Some("8"), true, 1),
+    ] {
+        let shared = SharedArgs {
+            single_thread,
+            ..SharedArgs::default()
+        };
+        let threads = Environment::with_vars([(
+            super::PROBE_THREADS_ENV,
+            value.map(std::ffi::OsString::from),
+        )])
+        .run(|| super::probe_threads(&shared, &[]));
+        assert_eq!(
+            threads, expected,
+            "{value:?}, single_thread {single_thread}"
+        );
     }
 }
