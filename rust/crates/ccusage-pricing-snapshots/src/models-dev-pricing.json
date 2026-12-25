@@ -2457,6 +2457,17 @@
 		},
 		"provider": "fireworks-ai"
 	},
+	"accounts/fireworks/models/glm-5p4": {
+		"cost": {
+			"cache_read": 0.26,
+			"input": 1.4,
+			"output": 4.4
+		},
+		"limit": {
+			"context": 1048573
+		},
+		"provider": "fireworks-ai"
+	},
 	"accounts/fireworks/models/hy4-flash": {
 		"cost": {
 			"cache_read": 0.003,
@@ -17733,9 +17744,9 @@
 	},
 	"glm-5.2-tee": {
 		"cost": {
-			"cache_read": 0.25441,
-			"input": 1.3699,
-			"output": 4.3054
+			"cache_read": 0.26,
+			"input": 1.4,
+			"output": 4.4
 		},
 		"exactOnly": true,
 		"limit": {
@@ -17892,9 +17903,9 @@
 	},
 	"glm-5.3-flash-tee": {
 		"cost": {
-			"cache_read": 0.029355,
-			"input": 0.146775,
-			"output": 0.48925
+			"cache_read": 0.02935191,
+			"input": 0.14675955,
+			"output": 0.4891985
 		},
 		"exactOnly": true,
 		"limit": {
@@ -28606,6 +28617,17 @@
 		},
 		"provider": "morph"
 	},
+	"morph-glm54": {
+		"cost": {
+			"cache_read": 0.18,
+			"input": 1.4,
+			"output": 4.4
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "morph"
+	},
 	"morph-kimik3": {
 		"cost": {
 			"cache_read": 0.29,
@@ -37230,9 +37252,9 @@
 	},
 	"qwen3.8-27b-tee": {
 		"cost": {
-			"cache_read": 0.019469472,
-			"input": 0.19469472,
-			"output": 1.4602104
+			"cache_read": 0.031724,
+			"input": 0.31724,
+			"output": 2.3793
 		},
 		"exactOnly": true,
 		"limit": {
