@@ -6,7 +6,7 @@ Official ccusage releases collect minimal usage data so the project can understa
 
 Every part of the pipeline is public, so you never have to take this page's word for it:
 
-- **Client source** - the code that decides what to send and when lives in [`rust/crates/ccusage/src/telemetry.rs`](https://github.com/ccusage/ccusage/blob/main/rust/crates/ccusage/src/telemetry.rs).
+- **Client source** - [telemetry settings and scheduling](https://github.com/ccusage/ccusage/blob/main/rust/crates/ccusage/src/telemetry.rs) decide when a ping is due. The [background sender](https://github.com/ccusage/ccusage/blob/main/rust/crates/ccusage/src/telemetry/sender.rs) checks the reservation and builds the payload. The [HTTP client](https://github.com/ccusage/ccusage/blob/main/rust/crates/ccusage/src/http.rs) sends it without following redirects.
 - **Server source** - the collector that receives the ping is a small Cloudflare Worker in [`telemetry`](https://github.com/ccusage/ccusage/tree/main/telemetry), in the same repository. You can read exactly what it validates and stores.
 - **Public statistics** - the [usage dashboard](https://telemetry.ccusage.com/) publishes the daily aggregates used to understand adoption. Its [JSON endpoint](https://telemetry.ccusage.com/v1/stats) is public too; neither exposes installation IDs.
 - **One definition of the payload** - the ping's format is defined once, as the Rust [`Ping`](https://github.com/ccusage/ccusage/blob/main/rust/crates/ccusage-telemetry/src/lib.rs) type. The Worker's validation schema is generated from it, and CI fails if the two ever disagree, so the CLI cannot quietly start sending a field the collector does not document.
@@ -39,7 +39,7 @@ After the first-run notice, or from the first statusline run, the first eligible
 
 That is the complete list. ccusage never sends anything read from your agent logs: no token counts, costs, model names, project names, paths, session IDs, or prompts. Arguments and option values are not sent either.
 
-The ping is sent by a short-lived background copy of ccusage, so the command you ran, including statusline, never waits for the network. It never changes report output, never writes to stdout, and a slow or failed request is dropped without a retry.
+A short-lived background copy of ccusage sends the ping. Reports and statusline never wait for the network. The sender rechecks your settings, consumes a pending reservation for the same UTC day and builds the six fields above. It ignores expired or repeated requests and follows no redirects. It never changes report output or writes to stdout. A slow or failed request is dropped without a retry.
 
 ## What Is Stored
 

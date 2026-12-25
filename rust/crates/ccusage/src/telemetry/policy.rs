@@ -1,3 +1,5 @@
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
+
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -72,5 +74,91 @@ pub(crate) const fn plan(
             *last_day = Some(today);
             Plan::Send(Permit(()))
         }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Claim(());
+
+#[cfg_attr(verus_keep_ghost, verus_spec(grant =>
+    ensures
+        grant.is_some() <==> (enabled != Some(false) && same_id && requested == now / 86_400
+            && reserved == Some(requested) && *old(pending) == Some(requested)),
+        grant.is_some() ==> final(pending).is_none(),
+        grant.is_none() ==> *final(pending) == *old(pending),
+))]
+pub(crate) const fn claim(
+    _eligible: Eligible,
+    enabled: Option<bool>,
+    same_id: bool,
+    requested: u64,
+    now: u64,
+    reserved: Option<u64>,
+    pending: &mut Option<u64>,
+) -> Option<Claim> {
+    if matches!(enabled, Some(false)) || !same_id || requested != now / 86_400 {
+        return None;
+    }
+    let (Some(last), Some(waiting)) = (reserved, *pending) else {
+        return None;
+    };
+    if last != requested || waiting != requested {
+        return None;
+    }
+    *pending = None;
+    Some(Claim(()))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid <==> id.len() == 32 && forall |k: int| 0 <= k < id.len() ==>
+        b'0' <= #[trigger] id[k] <= b'9' || b'a' <= id[k] <= b'f',
+))]
+pub(crate) const fn valid_id(id: &[u8]) -> bool {
+    if id.len() != 32 {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= id.len(),
+            forall |k: int| 0 <= k < i ==> b'0' <= #[trigger] id[k] <= b'9' || b'a' <= id[k] <= b'f',
+        decreases id.len() - i,
+    ))]
+    while i < id.len() {
+        let b = id[i];
+        if !(b'0' <= b && b <= b'9' || b'a' <= b && b <= b'f') {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Sender {
+    Normal,
+    Ignore,
+    Receive(Eligible),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(route =>
+    ensures
+        route == Sender::Normal <==> !marked || !dedicated,
+        route == Sender::Ignore <==> marked && dedicated && (disabled || debug || !configured),
+        route == Sender::Receive(Eligible(())) <==> marked && dedicated && !disabled && !debug && configured,
+))]
+pub(crate) const fn sender(
+    marked: bool,
+    dedicated: bool,
+    disabled: bool,
+    debug: bool,
+    configured: bool,
+) -> Sender {
+    if !marked || !dedicated {
+        return Sender::Normal;
+    }
+    match eligible(false, false, disabled || debug, configured) {
+        Some(access) => Sender::Receive(access),
+        None => Sender::Ignore,
     }
 }
