@@ -19,7 +19,7 @@ const STAGING_NAMES: u64 = 16;
 
 fn publish(path: &Path, bytes: &[u8], next: &AtomicU64) -> io::Result<()> {
     let base = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    // A terminated process may leave its staging name behind when the OS recycles its PID.
+    // NOTE(2026-12-25, #2838): A terminated process can leave its staging file behind. A later process can inherit its PID, so a collision must not prevent publication.
     for _ in 0..STAGING_NAMES {
         let mut name = base.to_owned();
         name.push(format!(
