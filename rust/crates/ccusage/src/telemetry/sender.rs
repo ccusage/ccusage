@@ -233,6 +233,24 @@ mod tests {
     }
 
     #[test]
+    fn the_sender_marker_and_dedicated_invocation_are_both_required() {
+        for (marker, dedicated) in [(None, true), (Some("true"), true), (Some("1"), false)] {
+            let action = route(
+                |key| {
+                    if key == SENDER_VAR {
+                        marker.map(str::to_owned)
+                    } else {
+                        None
+                    }
+                },
+                || dedicated,
+                true,
+            );
+            assert!(matches!(action, policy::Sender::Normal));
+        }
+    }
+
+    #[test]
     fn each_opt_out_prevents_a_configured_sender_from_reading_stdin() {
         let configured = |flag: &str| {
             route(

@@ -120,27 +120,34 @@ pub(crate) fn run(action: TelemetryAction) -> Result<()> {
     let path = state_path().ok_or_else(|| {
         ccusage_core::cli_error("Cannot locate a config directory for the telemetry setting")
     })?;
-    let _lock = StateLock::acquire(&path)?;
-    let mut state = load_state(&path)?;
-    match action {
-        TelemetryAction::Status => {}
+    let (state, notice) = update_setting(&path, action)?;
+    if let Some(notice) = notice {
+        ccusage_core::outln!("{notice}")?;
+    }
+    print_status(&state, &path)
+}
+
+fn update_setting(path: &Path, action: TelemetryAction) -> Result<(State, Option<&'static str>)> {
+    let _lock = StateLock::acquire(path)?;
+    let mut state = load_state(path)?;
+    let notice = match action {
+        TelemetryAction::Status => None,
         TelemetryAction::Enable => {
             state.enabled = Some(true);
             state.notified_at.get_or_insert_with(unix_seconds);
-            save_state(&path, &state)?;
-            ccusage_core::outln!("Telemetry enabled.")?;
+            save_state(path, &state)?;
+            Some("Telemetry enabled.")
         }
         TelemetryAction::Disable => {
             state.enabled = Some(false);
             state.anonymous_id = None;
             state.last_sent_day = None;
             state.pending_day = None;
-            save_state(&path, &state)?;
-            ccusage_core::outln!("Telemetry disabled.")?;
+            save_state(path, &state)?;
+            Some("Telemetry disabled.")
         }
-    }
-    print_status(&state, &path)?;
-    Ok(())
+    };
+    Ok((state, notice))
 }
 
 fn print_status(state: &State, path: &Path) -> Result<()> {
