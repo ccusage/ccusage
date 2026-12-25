@@ -24,7 +24,8 @@ mod response_chain;
 use accumulate::summarize_daily_entries;
 use read::read_daily_usage_file_with_diagnostics;
 pub(super) use read::{
-    ClaimEntry, find_mirror_sessions, has_usage, read_claim_entries, read_usage_file,
+    BlockEntry, ClaimEntry, find_mirror_sessions, has_usage, read_block_file, read_claim_entries,
+    read_usage_file,
 };
 pub(super) use record::parse_usage_line;
 use record::{ClaudeEntry, RecordedCost};

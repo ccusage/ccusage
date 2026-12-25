@@ -13,6 +13,31 @@ use super::context::statusline_context_color;
 use super::*;
 
 #[test]
+fn session_cost_recognizes_both_path_and_recorded_ids_after_deduplication() {
+    let fixture = fs_fixture!({
+        "projects/p/hook.jsonl": [
+            r#"{"timestamp":"2026-02-01T01:00:00Z","sessionId":"nested","requestId":"r1","costUSD":1,"message":{"id":"m1","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-01T01:00:00Z","sessionId":"nested","requestId":"r1","costUSD":1,"message":{"id":"m1","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ].join("\n"),
+        "projects/p/other.jsonl": [
+            r#"{"timestamp":"2026-02-01T02:00:00Z","sessionId":"hook","requestId":"r2","costUSD":2,"message":{"id":"m2","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-01T03:00:00Z","sessionId":"unrelated","requestId":"r3","costUSD":4,"message":{"id":"m3","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ].join("\n"),
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let shared = SharedArgs {
+            mode: ccusage_core::cli::CostMode::Display,
+            offline: true,
+            ..SharedArgs::default()
+        };
+        let entries =
+            read_block_entries(&shared, None, Some("hook"), &Diagnostics::new("claude")).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(calculate_session_cost(&entries), 3.0);
+    });
+}
+
+#[test]
 fn transcript_context_uses_the_latest_usage_with_escaped_json_keys() {
     let fixture = ccusage_test_support::Fixture::new();
     let transcript = fixture.write_file(
@@ -304,31 +329,35 @@ fn anchors_statusline_blocks_after_the_latest_long_pause() {
     let session = 5 * HOUR;
 
     assert_eq!(
-        statusline_block_anchor(&[], now, session),
+        statusline_block_anchor([].into_iter(), now, session),
         BlockAnchor::NoActiveBlock
     );
     assert_eq!(
-        statusline_block_anchor(&[at(30), at(6)], now, session),
+        statusline_block_anchor([at(30), at(6)].into_iter(), now, session),
         BlockAnchor::NoActiveBlock
     );
     assert_eq!(
-        statusline_block_anchor(&[at(40), at(30), at(20), at(18), at(1)], now, session),
+        statusline_block_anchor(
+            [at(40), at(30), at(20), at(18), at(1)].into_iter(),
+            now,
+            session
+        ),
         BlockAnchor::From(at(1))
     );
     assert_eq!(
         statusline_block_anchor(
-            &[at(30), at(20), at(16), at(12), at(8), at(4)],
+            [at(30), at(20), at(16), at(12), at(8), at(4)].into_iter(),
             now,
             session
         ),
         BlockAnchor::From(at(20))
     );
     assert_eq!(
-        statusline_block_anchor(&[at(9), at(4), at(1)], now, session),
+        statusline_block_anchor([at(9), at(4), at(1)].into_iter(), now, session),
         BlockAnchor::NeedsMoreHistory
     );
     assert_eq!(
-        statusline_block_anchor(&[at(1), at(-8)], now, session),
+        statusline_block_anchor([at(1), at(-8)].into_iter(), now, session),
         BlockAnchor::NeedsFullHistory
     );
 }

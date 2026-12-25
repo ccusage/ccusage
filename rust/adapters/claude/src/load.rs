@@ -61,11 +61,20 @@ pub(super) fn load_deduped_entries_with_progress(
     owner.run(progress::UsageLoadAgent("Claude"), shared.json, load)
 }
 
-#[derive(Default)]
-pub(crate) struct DedupedEntries {
-    pub(super) entries: Vec<ClaudeEntry>,
+pub(crate) struct DedupedEntries<E = ClaudeEntry> {
+    pub(super) entries: Vec<E>,
     pub(super) detected: bool,
     pub(super) copies: Vec<(usize, Arc<str>)>,
+}
+
+impl<E> Default for DedupedEntries<E> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            copies: Vec::new(),
+            detected: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -182,7 +191,14 @@ pub(super) fn load_windowed_entries(
     diagnostics: &Diagnostics,
     mode: CostMode,
 ) -> Result<DedupedEntries> {
-    let mut loaded = load_entries_with_mode(shared, project_filter, true, diagnostics, mode)?;
+    let mut loaded = load_entries_with_mode(
+        shared,
+        project_filter,
+        true,
+        diagnostics,
+        mode,
+        read_usage_file_with_diagnostics,
+    )?;
     retain_copied_entries(
         &mut loaded.entries,
         &mut loaded.copies,
@@ -237,16 +253,62 @@ fn load_entries_inner(
         skip_files_before_since,
         diagnostics,
         shared.mode,
+        read_usage_file_with_diagnostics,
     )
 }
 
-fn load_entries_with_mode(
+pub(crate) fn load_block_entries(
+    shared: &SharedArgs,
+    project_filter: Option<&str>,
+) -> Result<Vec<daily::BlockEntry>> {
+    let diagnostics = Diagnostics::new("claude");
+    let entries = read_block_entries(shared, project_filter, None, &diagnostics)?;
+    diagnostics.emit(shared.debug);
+    Ok(entries)
+}
+
+pub(crate) fn read_block_entries(
+    shared: &SharedArgs,
+    project_filter: Option<&str>,
+    hook_session: Option<&str>,
+    diagnostics: &Diagnostics,
+) -> Result<Vec<daily::BlockEntry>> {
+    let mut entries =
+        progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
+            load_entries_with_mode(
+                shared,
+                project_filter,
+                hook_session.is_some(),
+                diagnostics,
+                shared.mode,
+                |path, root, tz, pricing, diagnostics| {
+                    daily::read_block_file(path, root, tz, pricing, diagnostics, hook_session)
+                },
+            )
+        })?
+        .entries;
+    if hook_session.is_some() {
+        let window = crate::ReportWindow::from_shared(shared);
+        entries.retain(|entry| window.contains_entry_date(entry.details.date));
+    }
+    Ok(entries)
+}
+
+fn load_entries_with_mode<E: dedupe::DedupEntry + Send>(
     shared: &SharedArgs,
     project_filter: Option<&str>,
     skip_files_before_since: bool,
     diagnostics: &Diagnostics,
     mode: CostMode,
-) -> Result<DedupedEntries> {
+    read_file: impl Fn(
+        &Path,
+        Option<&Path>,
+        &JiffTimeZone,
+        ccusage_core::cost::PriceTable<'_>,
+        &Diagnostics,
+    ) -> Vec<E>
+    + Sync,
+) -> Result<DedupedEntries<E>> {
     let paths = claude_paths()?;
     debug_log(
         shared,
@@ -262,7 +324,7 @@ fn load_entries_with_mode(
     let context = UsageLoadContext::new(shared);
     let projects_roots = projects_roots(&paths);
     let read = |file: &PathBuf| {
-        read_usage_file_with_diagnostics(
+        read_file(
             file,
             containing_projects_root(file, &projects_roots),
             context.window().timezone(),

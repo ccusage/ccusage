@@ -12,9 +12,9 @@ use ccusage_core::{
 use serde::Deserialize;
 
 use crate::{
-    ClaudeEntry,
     blocks::{calculate_burn_rate, format_remaining_time},
-    load_entries_since_with_diagnostics,
+    daily::BlockEntry,
+    load::read_block_entries,
 };
 
 mod block;
@@ -91,11 +91,9 @@ fn render_statusline(
     let needs_history = matches!(args.cost_source, CostSource::Ccusage | CostSource::Both)
         || (args.cost_source == CostSource::Auto && hook.cost.is_none());
     let history = needs_history
-        .then(|| load_entries_since_with_diagnostics(shared, None, diagnostics).ok())
+        .then(|| read_block_entries(shared, None, Some(&hook.session_id), diagnostics).ok())
         .flatten();
-    let ccusage_cost = history
-        .as_deref()
-        .map(|entries| calculate_session_cost(&hook.session_id, entries));
+    let ccusage_cost = history.as_deref().map(calculate_session_cost);
     let cc_cost = hook.cost.as_ref().map(|cost| cost.total_cost_usd);
     let session_cost = match args.cost_source {
         CostSource::Cc => cc_cost,
@@ -112,22 +110,22 @@ fn render_statusline(
             entries
                 .iter()
                 .filter(|entry| {
-                    let timestamp = entry.timestamp.as_millis();
+                    let timestamp = entry.key.timestamp.as_millis();
                     since.is_none_or(|since| timestamp >= since)
                         && until.is_none_or(|until| timestamp < until)
                 })
-                .map(|entry| entry.cost),
+                .map(|entry| entry.details.cost),
         )
     } else {
-        load_entries_since_with_diagnostics(&today_shared, None, diagnostics)
-            .map(|entries| sum_costs(entries.iter().map(|entry| entry.cost)))
+        read_block_entries(&today_shared, None, Some(&hook.session_id), diagnostics)
+            .map(|entries| sum_costs(entries.iter().map(|entry| entry.details.cost)))
             .unwrap_or(0.0)
     };
 
     let active_block = if let Some(entries) = history {
         find_active_block(entries, now)
     } else {
-        load_statusline_active_block(args, shared, now, diagnostics)
+        load_statusline_active_block(args, shared, now, diagnostics, &hook.session_id)
     };
     let (block_info, burn_rate_info) = if let Some(block) = active_block.as_ref() {
         let remaining = block.end_time.duration_since(now) / MILLIS_PER_MINUTE;
@@ -228,15 +226,12 @@ fn statusline_today_shared(
     }
 }
 
-fn calculate_session_cost(session_id: &str, entries: &[ClaudeEntry]) -> f64 {
+fn calculate_session_cost(entries: &[BlockEntry]) -> f64 {
     sum_costs(
         entries
             .iter()
-            .filter(|entry| {
-                entry.recorded_session_id.as_deref() == Some(session_id)
-                    || entry.session_id.as_ref() == session_id
-            })
-            .map(|entry| entry.cost),
+            .filter(|entry| entry.details.in_session)
+            .map(|entry| entry.details.cost),
     )
 }
 

@@ -18,7 +18,8 @@ use crate::{
         block_json, filter_blocks_by_date, identify_session_blocks, print_active_block_detail,
         print_blocks_table, sort_blocks,
     },
-    load_daily_summaries, load_entries, load_entries_since,
+    load::load_block_entries,
+    load_daily_summaries, load_entries_since,
 };
 
 mod json;
@@ -258,8 +259,8 @@ fn run_blocks(args: BlocksArgs, project: Option<&str>) -> Result<()> {
     let session_duration = args.session_length;
     let shared = args.shared.clone();
     let now = shared.clock.now().into();
-    let entries = load_entries(&shared, project)?;
-    let mut blocks = identify_session_blocks(entries, session_duration, now)?;
+    let entries = load_block_entries(&shared, project)?;
+    let mut blocks = identify_session_blocks(&entries, session_duration, now)?;
     let window = ReportWindow::from_shared(&shared);
     filter_blocks_by_date(&mut blocks, &window);
     sort_blocks(&mut blocks, &shared.order.unwrap_or_default());

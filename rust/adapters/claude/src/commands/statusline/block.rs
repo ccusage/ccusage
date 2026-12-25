@@ -4,9 +4,9 @@ use ccusage_core::{
 };
 
 use crate::{
-    ClaudeEntry,
-    blocks::{SessionBlock, active_session_block, starts_fresh_block},
-    load_entries_since_with_diagnostics,
+    blocks::{SessionBlock, active_session_block, chronological, starts_fresh_block},
+    daily::BlockEntry,
+    load::read_block_entries,
 };
 
 const STATUSLINE_BLOCK_LOOKBACK_DAYS: [i64; 3] = [1, 7, 30];
@@ -16,38 +16,36 @@ pub(super) fn load_statusline_active_block(
     shared: &SharedArgs,
     now: TimestampMs,
     diagnostics: &Diagnostics,
+    hook_session: &str,
 ) -> Option<SessionBlock> {
     let session_ms = ccusage_core::cli::SessionLength::DEFAULT.as_millis();
     for lookback_days in STATUSLINE_BLOCK_LOOKBACK_DAYS {
         let window_shared = statusline_block_shared(args, shared, now, lookback_days);
-        let mut entries =
-            load_entries_since_with_diagnostics(&window_shared, None, diagnostics).ok()?;
-        entries.sort_by_key(|entry| entry.timestamp);
-        let timestamps = entries
-            .iter()
-            .map(|entry| entry.timestamp)
-            .collect::<Vec<_>>();
-        match statusline_block_anchor(&timestamps, now, session_ms) {
+        let entries =
+            read_block_entries(&window_shared, None, Some(hook_session), diagnostics).ok()?;
+        let ordered = chronological(&entries);
+        let timestamps = ordered.iter().map(|entry| entry.key.timestamp);
+        match statusline_block_anchor(timestamps, now, session_ms) {
             BlockAnchor::NoActiveBlock => return None,
             BlockAnchor::From(start) => {
-                entries.retain(|entry| entry.timestamp >= start);
-                return find_active_block(entries, now);
+                let first = ordered.partition_point(|entry| entry.key.timestamp < start);
+                return active_session_block(&ordered[first..], now);
             }
             BlockAnchor::NeedsMoreHistory => {}
             BlockAnchor::NeedsFullHistory => break,
         }
     }
     find_active_block(
-        load_entries_since_with_diagnostics(shared, None, diagnostics).ok()?,
+        read_block_entries(shared, None, Some(hook_session), diagnostics).ok()?,
         now,
     )
 }
 
 pub(super) fn find_active_block(
-    entries: Vec<ClaudeEntry>,
+    entries: Vec<BlockEntry>,
     now: TimestampMs,
 ) -> Option<SessionBlock> {
-    active_session_block(entries.into_iter().map(|entry| entry.entry).collect(), now)
+    active_session_block(&chronological(&entries), now)
 }
 
 #[derive(Debug, PartialEq)]
@@ -59,11 +57,11 @@ pub(super) enum BlockAnchor {
 }
 
 pub(super) fn statusline_block_anchor(
-    timestamps: &[TimestampMs],
+    mut timestamps: impl DoubleEndedIterator<Item = TimestampMs>,
     now: TimestampMs,
     session_ms: i64,
 ) -> BlockAnchor {
-    let Some(&last) = timestamps.last() else {
+    let Some(mut last) = timestamps.next_back() else {
         return BlockAnchor::NoActiveBlock;
     };
     if last > now {
@@ -72,12 +70,13 @@ pub(super) fn statusline_block_anchor(
     if now.duration_since(last) >= session_ms {
         return BlockAnchor::NoActiveBlock;
     }
-    timestamps
-        .windows(2)
-        .rposition(|pair| starts_fresh_block(pair[0], pair[1], session_ms))
-        .map_or(BlockAnchor::NeedsMoreHistory, |index| {
-            BlockAnchor::From(timestamps[index + 1])
-        })
+    for previous in timestamps.rev() {
+        if starts_fresh_block(previous, last, session_ms) {
+            return BlockAnchor::From(last);
+        }
+        last = previous;
+    }
+    BlockAnchor::NeedsMoreHistory
 }
 
 pub(super) fn statusline_block_shared(

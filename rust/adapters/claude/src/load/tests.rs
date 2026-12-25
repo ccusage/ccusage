@@ -597,7 +597,7 @@ fn malformed_wrapped_advisors_keep_parent_and_valid_siblings() {
         let shared = display_shared_in_utc();
         let diagnostics = crate::Diagnostics::new("claude");
         let entries =
-            crate::load_entries_since_with_diagnostics(&shared, None, &diagnostics).unwrap();
+            super::load_entries_since_with_diagnostics(&shared, None, &diagnostics).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(
             entries
