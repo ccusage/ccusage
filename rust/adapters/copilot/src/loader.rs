@@ -24,6 +24,7 @@ use crate::{
     LoadedEntry, Result, TimestampMs, TokenUsageRaw, cli::CostMode, date_at, stored_cost_for_mode,
 };
 
+mod balance;
 mod credits;
 mod reconcile;
 
@@ -108,7 +109,7 @@ pub(crate) fn load_entries_for_context(cx: &LoadContext<'_>) -> Result<Vec<Loade
         let receipts = receipt_ledgers(&credit_snapshots, &usage_records);
         credit_gap_entries(
             credit_snapshots,
-            &session_state.attributed_nano_aiu,
+            session_state.attributed_nano_aiu,
             &uncovered,
             &receipts,
             since_millis,
