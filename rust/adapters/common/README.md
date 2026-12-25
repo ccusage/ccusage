@@ -33,9 +33,10 @@ The shared walker stores unfinished directories on a stack, so the depth of
 the directory tree does not determine the depth of the Rust call stack.
 Verus checks [the work queue](src/walk/queue.rs) used at each step. A pending
 directory runs before any deferred link. Links are taken in discovery order.
-Taking one item preserves the other items and the walk ends when both queues
-are empty or the visitor stops it. Filesystem identity resolution, duplicate
-suppression and the ordering of directory entries are tested on fixtures.
+Taking one item preserves the other items. The queue returns no work exactly
+when both collections are empty. Fixtures test early termination by the
+visitor, filesystem identity resolution, duplicate suppression and directory
+entry order.
 
 ## Build layer
 
