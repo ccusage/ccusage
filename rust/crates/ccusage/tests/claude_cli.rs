@@ -3187,3 +3187,78 @@ fn user_config_in_a_tilde_claude_config_dir_entry_is_loaded() {
 
     assert_eq!(json["totals"]["totalCost"], 1.0);
 }
+
+#[test]
+fn weekly_and_monthly_reports_count_each_in_range_request_once() {
+    let fixture = Fixture::new();
+    let line = |time: &str, id: &str, model: &str, input: u64, output: u64, cost: f64| {
+        serde_json::json!({
+            "timestamp": time, "sessionId": "session-a", "requestId": id, "costUSD": cost,
+            "message": {"id": id, "model": model, "usage": {"input_tokens": input, "output_tokens": output}},
+        })
+        .to_string()
+    };
+    let sonnet = "claude-sonnet-4-20250514";
+    let opus = "claude-opus-4-20250514";
+    fixture.write_file(
+        "projects/project-a/session-a.jsonl",
+        [
+            line("2026-09-06T23:30:00Z", "before", sonnet, 100, 10, 8.0),
+            line("2026-09-07T00:30:00Z", "m1", sonnet, 10, 2, 1.0),
+            line("2026-09-07T00:30:01Z", "m1", sonnet, 10, 2, 1.0),
+            line("2026-09-12T23:30:00Z", "m2", opus, 30, 4, 2.0),
+            line("2026-09-13T00:30:00Z", "m3", opus, 5, 1, 0.5),
+            line("2026-10-01T00:30:00Z", "m4", sonnet, 7, 3, 0.75),
+        ]
+        .join("\n"),
+    );
+
+    let report = |command: &str| {
+        serde_json::from_str::<serde_json::Value>(&run_ccusage(
+            &fixture,
+            &[
+                "claude",
+                command,
+                "--since",
+                "20260907",
+                "--until",
+                "20261001",
+                "--timezone",
+                "UTC",
+                "--json",
+                "--offline",
+                "--mode",
+                "display",
+            ],
+            None,
+        ))
+        .unwrap()
+    };
+
+    let weekly = report("weekly");
+    let weeks = weekly["weekly"].as_array().unwrap();
+    assert_eq!(weeks.len(), 3, "{weekly}");
+    assert_eq!(weeks[0]["week"], "2026-09-06");
+    assert_eq!(weeks[0]["totalTokens"], 46);
+    assert_eq!(weeks[0]["totalCost"], 3.0);
+    assert_eq!(weeks[1]["week"], "2026-09-13");
+    assert_eq!(weeks[1]["totalTokens"], 6);
+    assert_eq!(weeks[1]["totalCost"], 0.5);
+    assert_eq!(weeks[2]["week"], "2026-09-27");
+    assert_eq!(weeks[2]["totalTokens"], 10);
+    assert_eq!(weeks[2]["totalCost"], 0.75);
+    assert_eq!(weekly["totals"]["totalTokens"], 62);
+    assert_eq!(weekly["totals"]["totalCost"], 4.25);
+
+    let monthly = report("monthly");
+    let months = monthly["monthly"].as_array().unwrap();
+    assert_eq!(months.len(), 2, "{monthly}");
+    assert_eq!(months[0]["month"], "2026-09");
+    assert_eq!(months[0]["totalTokens"], 52);
+    assert_eq!(months[0]["totalCost"], 3.5);
+    assert_eq!(months[1]["month"], "2026-10");
+    assert_eq!(months[1]["totalTokens"], 10);
+    assert_eq!(months[1]["totalCost"], 0.75);
+    assert_eq!(monthly["totals"]["totalTokens"], 62);
+    assert_eq!(monthly["totals"]["totalCost"], 4.25);
+}

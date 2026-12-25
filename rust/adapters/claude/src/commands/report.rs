@@ -78,11 +78,16 @@ fn run_daily(args: DailyArgs, project: Option<&str>) -> Result<()> {
 }
 
 fn run_bucket(shared: SharedArgs, bucket: Bucket, project: Option<&str>) -> Result<()> {
-    let entries = load_entries_since(&shared, project)?
-        .into_iter()
-        .map(|entry| entry.entry)
-        .collect::<Vec<_>>();
-    let mut daily = summarize_by_day(&entries)?;
+    // NOTE(2026-12-25): Only the full loader emits the file and deduplication counts for --debug.
+    let mut daily = if shared.debug {
+        let entries = load_entries_since(&shared, project)?
+            .into_iter()
+            .map(|entry| entry.entry)
+            .collect::<Vec<_>>();
+        summarize_by_day(&entries)?
+    } else {
+        load_daily_summaries(&shared, project, false)?
+    };
     sort_report_rows(
         &mut daily,
         AgentReportKind::Daily,
