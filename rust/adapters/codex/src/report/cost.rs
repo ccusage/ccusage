@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    CodexServiceTier, CodexUsageBucket, TierBuckets, speed::CodexSpeedPolicy,
-    types::ConfiguredTiers,
+    CodexServiceTier, CodexUsageBucket, TierBuckets, input::non_cached_input_tokens,
+    speed::CodexSpeedPolicy, types::ConfiguredTiers,
 };
 
 pub(super) fn calculate_codex_usage_cost(
@@ -77,12 +77,12 @@ fn calculate_codex_bucket_cost(usage: &CodexUsageBucket, pricing: &crate::Pricin
     let short_cache_creation = usage
         .cache_creation_tokens
         .saturating_sub(long_cache_creation);
-    let short_non_cached = usage
-        .input_tokens
-        .saturating_sub(long_input)
-        .saturating_sub(short_cached.saturating_add(short_cache_creation));
-    let long_non_cached =
-        long_input.saturating_sub(long_cached.saturating_add(long_cache_creation));
+    let short_non_cached = non_cached_input_tokens(
+        usage.input_tokens.saturating_sub(long_input),
+        short_cached,
+        short_cache_creation,
+    );
+    let long_non_cached = non_cached_input_tokens(long_input, long_cached, long_cache_creation);
     short_non_cached as f64 * pricing.input
         + short_cached as f64 * cache_read
         + short_cache_creation as f64 * cache_creation

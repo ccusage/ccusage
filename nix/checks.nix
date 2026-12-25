@@ -135,6 +135,7 @@ in
     in
     {
       checks = {
+        codex-input = pkgs.callPackage ./verify-codex-input.nix { };
         clj-kondo = mkRepoCheck "clj-kondo-check" [ pkgs.clj-kondo pkgs.fd ] ''
           fd --hidden --exclude .git --type file --extension clj --extension cljc --extension bb --exec-batch clj-kondo --lint
         '';

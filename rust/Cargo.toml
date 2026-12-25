@@ -104,6 +104,7 @@ unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 unfulfilled_lint_expectations = "deny"

@@ -10,6 +10,7 @@ use ccusage_core::{
 };
 
 mod aggregate;
+mod input;
 mod parser;
 mod paths;
 mod reader;
