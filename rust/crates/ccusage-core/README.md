@@ -35,6 +35,13 @@ cost visibility together. With `--no-cost`, single reports and ordered
 sections remove scalar costs before writing to stdout or feeding jq. Cover new
 cost fields with the actual serialized keys in the CLI tests.
 
+Verus checks [output delivery](src/output/json/delivery.rs) from the parsed
+JSON and filter options. Emission invokes redaction exactly when requested,
+then passes the original filter to jq or writes to stdout. After spawning jq,
+the CLI closes the input before waiting, including on a write error. Both
+steps must succeed. The proof assumes the Rust callbacks perform their stated
+operations. CLI tests check the serialized keys and a real failing filter.
+
 ## Checking timestamp arithmetic
 
 The [time calculations](src/date_utils/time_math.rs) convert a parsed
