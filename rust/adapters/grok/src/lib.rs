@@ -43,6 +43,7 @@ mod smoke_tests {
     #[test]
     #[ignore = "requires real Grok home with sessions/**/updates.jsonl"]
     fn smoke_real_grok_home_loads_without_error() {
+        ccusage_test_support::install_pricing_snapshots();
         let shared = SharedArgs {
             timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
             ..SharedArgs::default()
