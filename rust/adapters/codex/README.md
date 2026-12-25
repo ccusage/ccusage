@@ -45,6 +45,20 @@ assigned to short requests. Tests cover parsing, batching, request classificatio
 and final currency amounts.
 Normal Cargo builds do not need Verus.
 
+## Checking replay counts
+
+Within one rollout, each occurrence of a signature advances its count.
+Only an event without a matching record advances the recordless ordinal.
+The [counter and pairing rules](src/aggregate/dedupe/occurrences.rs)
+use Verus to check that an ordinal cannot wrap and that pairing at one
+fork depth cannot discard a request needed to explain the largest
+rollout. If the same signature exceeds `u32::MAX` occurrences in one
+file, the report fails before reusing an ordinal.
+
+Fixtures check how the parser matches response IDs, advances cumulative
+usage and assigns events to fork depths. These steps determine the
+inputs to the pairing rule.
+
 ## Build layer
 
 Built in the `adapters` Crane artifact layer.
