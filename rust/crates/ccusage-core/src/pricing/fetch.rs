@@ -7,6 +7,22 @@ const LITELLM_PRICING_URL: &str =
 const MODELS_DEV_API_URL: &str = "https://models.dev/api.json";
 
 impl PricingMap {
+    pub(super) fn load_base(offline: bool, log: bool) -> Self {
+        let mut map = Self::load_embedded();
+        if offline {
+            return map;
+        }
+        if let Some(failure) = crate::progress::track_status(
+            log && crate::progress::usage_load_output_is_tty(),
+            "Refreshing model pricing from LiteLLM...",
+            || map.refresh_litellm(fetch_pricing_json),
+        ) {
+            let _ = LITELLM_REFRESH_FAILURE.set(failure);
+        }
+        map.load_models_dev = Some(models_dev_pricing);
+        map
+    }
+
     pub(super) fn refresh_litellm<F>(&mut self, fetch_json: F) -> Option<String>
     where
         F: FnOnce(&mut dyn FnMut(&str) -> bool) -> std::io::Result<()>,
@@ -57,10 +73,6 @@ pub(crate) struct PricingRefreshFailures<'a> {
 static LITELLM_REFRESH_FAILURE: OnceLock<String> = OnceLock::new();
 static MODELS_DEV_PRICING: OnceLock<Result<PricingMap, String>> = OnceLock::new();
 
-pub(super) fn record_litellm_refresh_failure(reason: String) {
-    let _ = LITELLM_REFRESH_FAILURE.set(reason);
-}
-
 pub(crate) fn pricing_refresh_failures() -> PricingRefreshFailures<'static> {
     PricingRefreshFailures {
         litellm: LITELLM_REFRESH_FAILURE.get().map(String::as_str),
@@ -71,7 +83,7 @@ pub(crate) fn pricing_refresh_failures() -> PricingRefreshFailures<'static> {
     }
 }
 
-pub(super) fn models_dev_pricing() -> Option<&'static PricingMap> {
+fn models_dev_pricing() -> Option<&'static PricingMap> {
     load_models_dev_pricing_once(&MODELS_DEV_PRICING, fetch_models_dev_json).ok()
 }
 
@@ -116,7 +128,7 @@ where
     }
 }
 
-pub(super) fn fetch_pricing_json(load: &mut dyn FnMut(&str) -> bool) -> std::io::Result<()> {
+fn fetch_pricing_json(load: &mut dyn FnMut(&str) -> bool) -> std::io::Result<()> {
     fetch_json_url(LITELLM_PRICING_URL, load)
 }
 
