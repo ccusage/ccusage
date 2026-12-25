@@ -60,19 +60,16 @@ impl TimestampMs {
     }
 
     pub fn utc_parts(self) -> UtcParts {
-        let seconds = self.0.div_euclid(MILLIS_PER_SECOND);
-        let millisecond = self.0.rem_euclid(MILLIS_PER_SECOND) as u32;
-        let days = seconds.div_euclid(86_400);
-        let second_of_day = seconds.rem_euclid(86_400);
-        let (year, month, day) = IsoDate::from_epoch_days(days).parts();
+        let time = time_math::day_time(self.0);
+        let (year, month, day) = IsoDate::from_epoch_days(time.days).parts();
         UtcParts {
             year,
             month,
             day,
-            hour: (second_of_day / 3_600) as u32,
-            minute: ((second_of_day % 3_600) / 60) as u32,
-            second: (second_of_day % 60) as u32,
-            millisecond,
+            hour: time.hour,
+            minute: time.minute,
+            second: time.second,
+            millisecond: time.millisecond,
         }
     }
 }
@@ -128,13 +125,9 @@ fn parse_timezone_offset(bytes: &[u8]) -> Option<i32> {
     if bytes.len() != 6 || !matches!(bytes[0], b'+' | b'-') || bytes[3] != b':' {
         return None;
     }
-    let hours = parse_digits(&bytes[1..3])?;
-    let minutes = parse_digits(&bytes[4..6])?;
-    if hours > 23 || minutes > 59 {
-        return None;
-    }
-    let offset = i32::try_from(hours * 60 + minutes).ok()?;
-    Some(if bytes[0] == b'+' { offset } else { -offset })
+    let hours = u8::try_from(parse_digits(&bytes[1..3])?).ok()?;
+    let minutes = u8::try_from(parse_digits(&bytes[4..6])?).ok()?;
+    time_math::offset_minutes(bytes[0] == b'-', hours, minutes)
 }
 
 pub fn date_range_bounds_ms(
@@ -227,6 +220,11 @@ mod tests {
             "2026-12-31T23:59:59.999-23:59",
         ] {
             let expected: jiff::Timestamp = timestamp.parse().unwrap();
+            assert_eq!(
+                super::format_rfc3339_millis(expected.into()),
+                format!("{expected:.3}"),
+                "{timestamp}"
+            );
             assert_eq!(
                 super::parse_ts_timestamp(timestamp),
                 Some(expected.into()),

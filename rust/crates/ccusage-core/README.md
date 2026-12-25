@@ -31,8 +31,10 @@ functions, and the surrounding resolver and reporting code can perform I/O.
 
 The [time calculations](src/date_utils/time_math.rs) convert a parsed
 day, time and signed offset to UTC milliseconds. Verus checks the
-clock ranges and the sign and scale of the offset. It also checks that
-flooring to the hour never moves a timestamp forwards. An hour below
+clock ranges and the sign and scale of the offset. In the other direction,
+the day count and clock fields must reconstruct the original millisecond,
+including times before 1970. Flooring never moves a timestamp forwards.
+An hour below
 the first representable millisecond is clamped to `i64::MIN`.
 
 Parsing, calendar validity and timezone rules are tested separately.
