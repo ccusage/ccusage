@@ -78,7 +78,7 @@ fn run_daily(args: DailyArgs, project: Option<&str>) -> Result<()> {
 }
 
 fn run_bucket(shared: SharedArgs, bucket: Bucket, project: Option<&str>) -> Result<()> {
-    // NOTE(2026-12-25): Only the full loader emits the file and deduplication counts for --debug.
+    // NOTE(2026-12-25): The compact reader skips scan statistics. Keep the full loader so --debug reports file and deduplication counts.
     let mut daily = if shared.debug {
         let entries = load_entries_since(&shared, project)?
             .into_iter()
