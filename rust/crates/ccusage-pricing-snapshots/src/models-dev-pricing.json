@@ -1059,7 +1059,7 @@
 		"limit": {
 			"context": 131072
 		},
-		"provider": "huggingface"
+		"provider": "nebius"
 	},
 	"PrimeIntellect/INTELLECT-4": {
 		"cost": {
@@ -2476,6 +2476,17 @@
 		},
 		"limit": {
 			"context": 524288
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/models/hy4p1-flash": {
+		"cost": {
+			"cache_read": 0.003,
+			"input": 0.07,
+			"output": 0.281
+		},
+		"limit": {
+			"context": 524283
 		},
 		"provider": "fireworks-ai"
 	},
@@ -12460,14 +12471,14 @@
 	},
 	"deepseek-ai/DeepSeek-V4-Pro": {
 		"cost": {
-			"cache_read": 0.1,
-			"input": 1.3,
-			"output": 2.6
+			"cache_read": 0.133,
+			"input": 1.6,
+			"output": 3.2
 		},
 		"limit": {
-			"context": 1048576
+			"context": 1000000
 		},
-		"provider": "deepinfra"
+		"provider": "chutes"
 	},
 	"deepseek-ai/DeepSeek-V4-Pro-0813": {
 		"cost": {
@@ -23688,6 +23699,18 @@
 		},
 		"provider": "infer"
 	},
+	"infer/gpt-5.6-luna:low-cost": {
+		"cost": {
+			"cache_read": 0.01,
+			"cache_write": 0.08,
+			"input": 0.06,
+			"output": 0.27
+		},
+		"limit": {
+			"context": 271999
+		},
+		"provider": "infer"
+	},
 	"infer/gpt-5.6-sol:low-cost": {
 		"cost": {
 			"cache_read": 0.06,
@@ -30183,17 +30206,6 @@
 			"context": 262144
 		},
 		"provider": "crusoe"
-	},
-	"nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": {
-		"cost": {
-			"cache_read": 0.012,
-			"input": 0.06,
-			"output": 0.24
-		},
-		"limit": {
-			"context": 262144
-		},
-		"provider": "huggingface"
 	},
 	"nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-FP8": {
 		"cost": {
@@ -44160,6 +44172,17 @@
 			"context": 262144
 		},
 		"provider": "thinkingmachines"
+	},
+	"zai-org/GLM-5.3-Prime": {
+		"cost": {
+			"cache_read": 0.374,
+			"input": 1.867,
+			"output": 5.867
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "chutes"
 	},
 	"zai-org/GLM-5.3-Uncensored": {
 		"cost": {
