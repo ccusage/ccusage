@@ -18,6 +18,15 @@ grouped files. Tests check which thread runs callbacks. The policy
 applies within a source. Independent sources and the native statusline
 have their own scheduling.
 
+## Opening JSONL files
+
+An adapter selects a fixed decoder or opts into `MigratingJsonl`.
+Only Codex uses the latter. If opening a discovered rollout returns
+`NotFound`, the reader can open its `.jsonl` or `.jsonl.zst` sibling.
+Verus checks the [decoder choices](src/jsonl/encoding.rs) and when
+an alternate is allowed. Fixtures cover suffix recognition, the path
+actually opened and corrupt input.
+
 ## Build layer
 
 Built in the `foundation` Crane layer. A change here recompiles every adapter.
