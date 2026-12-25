@@ -2,7 +2,7 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Mutex, PoisonError, mpsc},
     thread,
     time::UNIX_EPOCH,
 };
@@ -153,6 +153,9 @@ const PROBE_READ_LIMIT: u64 = 1024 * 1024;
 const HEAD_PROBE_BYTES: u64 = 64 * 1024;
 const WALK_BACKLOG: usize = 1024;
 const WALK_BATCH: usize = 64;
+const PROBE_BATCH: usize = 16;
+const MAX_PROBE_THREADS: usize = 64;
+const PROBE_THREADS_ENV: &str = "CCUSAGE_PROBE_THREADS";
 
 pub(super) struct SinceFiles<T> {
     pub(super) kept: Vec<(PathBuf, T)>,
@@ -168,10 +171,12 @@ pub(super) fn read_usage_files_since<T: Send>(
     now: TimestampMs,
     read: impl Fn(&PathBuf) -> T + Sync,
 ) -> SinceFiles<T> {
+    let roots = projects_roots(paths);
     read_files_since(
         shared.single_thread,
+        probe_threads(shared, &roots),
         prune_threshold(shared, now),
-        &projects_roots(paths),
+        &roots,
         |visit| visit_usage_files(paths, project_filter, visit, diagnostics),
         read,
     )
@@ -197,6 +202,7 @@ pub(super) fn select_usage_files(
     let mut files = files.into_iter();
     let selected = read_files_since(
         shared.single_thread,
+        probe_threads(shared, roots),
         threshold,
         roots,
         |visit| files.by_ref().for_each(visit),
@@ -208,8 +214,23 @@ pub(super) fn select_usage_files(
     )
 }
 
+fn probe_threads(shared: &SharedArgs, roots: &[PathBuf]) -> usize {
+    if shared.single_thread {
+        return 1;
+    }
+    Environment::current()
+        .var(PROBE_THREADS_ENV)
+        .ok()
+        .and_then(|threads| threads.trim().parse::<usize>().ok())
+        .map_or_else(
+            || latency_bound_threads(roots),
+            |threads| threads.clamp(1, MAX_PROBE_THREADS),
+        )
+}
+
 fn read_files_since<T: Send>(
     single_thread: bool,
+    probe_threads: usize,
     threshold: Option<i64>,
     projects_roots: &[PathBuf],
     discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
@@ -223,17 +244,15 @@ fn read_files_since<T: Send>(
     };
     // NOTE(2026-11-20, #2355): Stat'ing and probing from the parallel readers contends in the kernel. The walker checks each mtime and probes stale files before queuing; live files' session probes run serially after parsing.
     let mut discovered = Vec::new();
-    let mut probe = StaleProbe::new(threshold);
     let mut kept = walk_beside(single_thread, discover, |files| {
         read_discovered_paths(
             single_thread,
             |visit| {
-                files(&mut |file| {
-                    let (live, recorded_session) = probe.file(&file);
-                    if live {
-                        visit(file.clone());
+                probe_files(threshold, probe_threads, files, &mut |probed| {
+                    if probed.1 {
+                        visit(probed.0.clone());
                     }
-                    discovered.push((file, live, recorded_session));
+                    discovered.push(probed);
                 });
             },
             &read,
@@ -306,6 +325,102 @@ fn walk_beside<R>(
         });
         consume(&mut |visit| batches.iter().flatten().for_each(&mut *visit))
     })
+}
+
+type Probed = (PathBuf, bool, Option<Option<String>>);
+type VisitFiles<'a> = dyn FnMut(&mut dyn FnMut(PathBuf)) + 'a;
+
+// NOTE(2026-12-09): On WSL drvfs and 9P mounts each stale probe's open, read and close waits about a millisecond on the host, so probing thousands of stale files one after another takes seconds. Latency-bound roots probe on `workers` threads in batches that come back in walk order, while native roots keep one worker because parallel probes were slower on native kernels in #2355. CCUSAGE_PROBE_THREADS overrides the count.
+fn probe_files(
+    threshold: i64,
+    workers: usize,
+    files: &mut VisitFiles<'_>,
+    probed: &mut dyn FnMut(Probed),
+) {
+    if workers <= 1 {
+        let mut probe = StaleProbe::new(threshold);
+        files(&mut |file| {
+            let (live, recorded_session) = probe.file(&file);
+            probed((file, live, recorded_session));
+        });
+        return;
+    }
+    let (jobs, job_queue) = mpsc::channel::<(usize, Vec<PathBuf>)>();
+    let job_queue = Mutex::new(job_queue);
+    thread::scope(|scope| {
+        let (results_sender, results) = mpsc::channel::<(usize, Vec<Probed>)>();
+        let handles = (0..workers)
+            .map(|_| {
+                let results_sender = results_sender.clone();
+                let job_queue = &job_queue;
+                spawn_scoped_worker(scope, move || {
+                    let mut probe = StaleProbe::new(threshold);
+                    loop {
+                        let job = job_queue
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .recv();
+                        let Ok((index, batch)) = job else {
+                            break;
+                        };
+                        let batch = batch
+                            .into_iter()
+                            .map(|file| {
+                                let (live, recorded_session) = probe.file(&file);
+                                (file, live, recorded_session)
+                            })
+                            .collect();
+                        if results_sender.send((index, batch)).is_err() {
+                            break;
+                        }
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        drop(results_sender);
+        let mut in_order = InOrder::default();
+        let mut batch = Vec::with_capacity(PROBE_BATCH);
+        let mut sent = 0;
+        files(&mut |file| {
+            batch.push(file);
+            if batch.len() == PROBE_BATCH {
+                let full = std::mem::replace(&mut batch, Vec::with_capacity(PROBE_BATCH));
+                let _ = jobs.send((sent, full));
+                sent += 1;
+                results
+                    .try_iter()
+                    .for_each(|done| in_order.accept(done, probed));
+            }
+        });
+        if !batch.is_empty() {
+            let _ = jobs.send((sent, batch));
+        }
+        drop(jobs);
+        results
+            .iter()
+            .for_each(|done| in_order.accept(done, probed));
+        for handle in handles {
+            handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        }
+    });
+}
+
+#[derive(Default)]
+struct InOrder {
+    next: usize,
+    pending: std::collections::BTreeMap<usize, Vec<Probed>>,
+}
+
+impl InOrder {
+    fn accept(&mut self, (index, batch): (usize, Vec<Probed>), probed: &mut dyn FnMut(Probed)) {
+        self.pending.insert(index, batch);
+        while let Some(batch) = self.pending.remove(&self.next) {
+            batch.into_iter().for_each(&mut *probed);
+            self.next += 1;
+        }
+    }
 }
 
 #[derive(Default)]
