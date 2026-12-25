@@ -46,6 +46,11 @@ tokens to currency. The parts sum to the original count, even when the
 limit is zero or larger than the bucket. Codex uses the same split for
 reported long-context output and the remaining short-context output.
 
+Entry, model and report totals include each supplied bucket once and
+saturate at `u64::MAX`. Message counts and one-hour cache counts stay
+absent until at least one count is recorded, including an explicit zero.
+Parsing can still reject an overflowing log entry via `checked_total_usage_tokens`.
+
 These proofs cover the integer decisions. Tests still check which counts
 reach them and how the selected rates translate into charges.
 
