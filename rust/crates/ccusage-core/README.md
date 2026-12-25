@@ -92,6 +92,20 @@ input. Copilot and Gemini keep the logged cache counts and subtract only
 their overlap from ordinary input. Gemini decides which records include
 cache reads before applying this subtraction.
 
+## Replacing state files
+
+Verus checks the order of writes, renames and cleanup in the production
+[publication protocol](src/publication/protocol.rs). Given a fresh
+sibling file, it proves that success publishes exactly the
+requested bytes. On a write or rename error the old destination remains
+visible and the caller attempts to remove the temporary file.
+
+The proof assumes that the [filesystem operations](src/publication.rs)
+obey their contracts. In particular, an unsuccessful rename must leave
+the destination intact. Concurrent writers need their own coordination
+when the order of their updates matters. The protocol makes no guarantee
+about power loss or whether the OS can remove an abandoned file.
+
 ## Build layer
 
 Built in the `foundation` Crane layer. A change here recompiles every adapter.
