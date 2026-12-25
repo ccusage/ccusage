@@ -6,13 +6,14 @@ use std::{
 
 use ccusage_adapter_common::units::UnitError;
 use ccusage_core::{Diagnostics, SkipKind, cli::DateBound};
+use jiff::tz::TimeZone;
 
 use crate::{CodexServiceTier, paths::CodexUsageFileGroup, speed::CodexSpeedPolicy};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Fingerprint {
-    thread_id: String,
     today: DateBound,
+    timezone: TimeZone,
     speed: CodexSpeedPolicy,
     files: Vec<RolloutStamp>,
 }
@@ -54,8 +55,8 @@ impl RolloutStamp {
 
 impl Fingerprint {
     pub(super) fn capture(
-        thread_id: &str,
         today: DateBound,
+        timezone: TimeZone,
         speed: CodexSpeedPolicy,
         groups: &[CodexUsageFileGroup],
         diagnostics: &Diagnostics,
@@ -77,8 +78,8 @@ impl Fingerprint {
             return None;
         }
         Some(Self {
-            thread_id: thread_id.to_owned(),
             today,
+            timezone,
             speed,
             files,
         })
@@ -123,8 +124,8 @@ mod tests {
                 &diagnostics,
             );
             let stamp = Fingerprint::capture(
-                "thread",
                 "20260912".parse().unwrap(),
+                TimeZone::UTC,
                 CodexSpeedPolicy::Auto,
                 &groups,
                 &diagnostics,
@@ -152,8 +153,8 @@ mod tests {
         let diagnostics = Diagnostics::new("codex");
         let capture = |group: &CodexUsageFileGroup| {
             Fingerprint::capture(
-                "thread",
                 "20260912".parse().unwrap(),
+                TimeZone::UTC,
                 CodexSpeedPolicy::Auto,
                 std::slice::from_ref(group),
                 &diagnostics,

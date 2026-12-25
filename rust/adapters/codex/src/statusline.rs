@@ -79,9 +79,7 @@ fn summarize(args: &CodexStatuslineArgs, pricing: &ReportPricing<'_>) -> Result<
         None
     };
     let speed = resolve_codex_speed(args.codex_speed);
-    let mut output =
-        report::report_from_groups(&groups, kind, pricing, speed, shared.mode, None)["totals"]
-            .take();
+    let mut output = report::totals_from_groups(&groups, pricing, speed, shared.mode);
     output["scope"] = scope.into();
     if let Some(id) = session_id {
         output["sessionId"] = id.into();
