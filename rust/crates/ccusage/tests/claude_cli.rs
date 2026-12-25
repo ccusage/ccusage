@@ -1430,6 +1430,43 @@ fn bounded_unified_reports_still_detect_claude_with_only_stale_files() {
 }
 
 #[test]
+fn a_future_window_outside_the_clock_range_cannot_hide_the_active_block() {
+    let fixture = Fixture::new();
+    let future = "9999-12-30T21:00:00.000Z";
+    let transcript = fixture.write_file(
+        "projects/project-a/session-now.jsonl",
+        [
+            usage_line(
+                "2026-09-12T11:00:00.000Z",
+                "session-now",
+                "now",
+                "req-1",
+                1.0,
+            ),
+            usage_line(future, "session-now", "future", "req-2", 9.0),
+        ]
+        .join("\n"),
+    );
+    let hook = statusline_hook("session-now", &transcript);
+    let output = run_command(
+        claude_command_at_now(&fixture),
+        &STATUSLINE_ARGS,
+        Some(&hook),
+    );
+    assert!(output.contains("$1.00 block (4h 0m left)"), "{output}");
+
+    let report = claude_command_at_now(&fixture)
+        .args(["claude", "blocks", "--offline", "--json"])
+        .output()
+        .unwrap();
+    assert!(!report.status.success());
+    assert!(report.stdout.is_empty());
+    let error = String::from_utf8_lossy(&report.stderr);
+    assert!(error.contains(future), "{error}");
+    assert!(error.contains("18000000 ms"), "{error}");
+}
+
+#[test]
 fn statusline_keeps_the_current_block_before_future_dated_entries() {
     let fixture = Fixture::new();
     let now = instant(NOW);

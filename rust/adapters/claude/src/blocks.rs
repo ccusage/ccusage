@@ -54,7 +54,10 @@ pub(crate) fn identify_session_blocks(
             jiff::Timestamp::MAX.as_millisecond(),
         )
         .ok_or_else(|| {
-            cli_error("The entry timestamp and session length put the block end outside the supported timestamp range")
+            cli_error(format!(
+                "Entry {} and session length {session_duration} ms put the block end outside the supported timestamp range",
+                format_rfc3339_millis(timestamp),
+            ))
         })
     };
     let mut blocks = Vec::new();

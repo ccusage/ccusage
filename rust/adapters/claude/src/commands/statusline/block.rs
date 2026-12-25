@@ -48,7 +48,11 @@ pub(super) fn find_active_block(
     now: TimestampMs,
 ) -> Option<SessionBlock> {
     identify_session_blocks(
-        entries.into_iter().map(|entry| entry.entry).collect(),
+        entries
+            .into_iter()
+            .filter(|entry| entry.timestamp <= now)
+            .map(|entry| entry.entry)
+            .collect(),
         ccusage_core::cli::SessionLength::DEFAULT,
         now,
     )
