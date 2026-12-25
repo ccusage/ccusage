@@ -44,27 +44,29 @@ pub(crate) fn identify_session_blocks(
     let Some(first) = entries.next() else {
         return Vec::new();
     };
-    let window_for = |timestamp: TimestampMs| {
+    let window_for = |timestamp: TimestampMs, previous_end| {
         block_window(
             timestamp.floor_to_hour().as_millis(),
             timestamp.as_millis(),
             session_duration,
             now.as_millis(),
+            previous_end,
         )
     };
     let mut blocks = Vec::new();
     let mut last = first.timestamp;
-    let mut window = window_for(last);
+    let mut window = window_for(last, None);
     let mut current_entries = vec![first];
 
     for entry in entries {
         let next = entry.timestamp;
         if next.as_millis() > window.end {
+            let previous_end = window.end;
             blocks.push(create_block(window, std::mem::take(&mut current_entries)));
             if let Some(start) = gap_start(last.as_millis(), next.as_millis(), session_duration) {
                 blocks.push(create_gap_block(TimestampMs::from_millis(start), next));
             }
-            window = window_for(next);
+            window = window_for(next, Some(previous_end));
         }
         last = next;
         current_entries.push(entry);

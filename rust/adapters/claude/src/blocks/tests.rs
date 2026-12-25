@@ -36,6 +36,48 @@ fn fractional_session_hours_keep_exact_millisecond_boundaries() {
 }
 
 #[test]
+fn rounding_never_reopens_the_previous_usage_window() {
+    for (last, expect_gap) in [("10:01", true), ("10:10", false)] {
+        let lines = ["10:00", last, "14:30", "18:51", "18:52"]
+            .into_iter()
+            .map(|time| format!(r#"{{"timestamp":"2026-01-02T{time}:00Z","message":{{"usage":{{"input_tokens":1,"output_tokens":0}}}}}}"#))
+            .collect::<Vec<_>>();
+        let fixture = fs_fixture!({ "projects/p/s.jsonl": lines.join("\n") });
+        Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+            let entries = crate::load_entries(
+                &SharedArgs {
+                    mode: ccusage_core::cli::CostMode::Display,
+                    ..SharedArgs::default()
+                },
+                None,
+            )
+            .unwrap();
+            let now = crate::parse_ts_timestamp("2026-01-02T18:50:00Z").unwrap();
+            let blocks = identify_session_blocks(entries, "4.35".parse().unwrap(), now);
+            assert_eq!(blocks.iter().any(|block| block.is_gap), expect_gap);
+            let usage: Vec<_> = blocks.iter().filter(|block| !block.is_gap).collect();
+            assert_eq!(usage.len(), 3);
+            assert!(
+                usage
+                    .windows(2)
+                    .all(|pair| pair[0].end_time <= pair[1].start_time)
+            );
+            assert_eq!(
+                format_rfc3339_millis(usage[1].start_time),
+                "2026-01-02T14:30:00.000Z"
+            );
+            assert_eq!(
+                format_rfc3339_millis(usage[1].end_time),
+                "2026-01-02T18:51:00.000Z"
+            );
+            assert_eq!(usage[1].entries.len(), 2);
+            assert!(usage[1].is_active);
+            assert!(!usage[2].is_active);
+        });
+    }
+}
+
+#[test]
 fn projection_rounds_a_half_token_up_before_comparing_with_the_limit() {
     let fixture = fs_fixture!({
         "projects/p/s.jsonl": [
