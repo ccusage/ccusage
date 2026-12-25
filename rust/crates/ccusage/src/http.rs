@@ -2,7 +2,6 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -194,28 +193,12 @@ impl CacheEntry {
         if !valid_etag(etag) {
             return;
         }
-        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let Some(file_name) = self.path.file_name().and_then(|name| name.to_str()) else {
+        if let Some(parent) = self.path.parent()
+            && fs::create_dir_all(parent).is_err()
+        {
             return;
-        };
-        let tmp_path = self.path.with_file_name(format!(
-            "{file_name}.tmp.{}.{}",
-            std::process::id(),
-            TMP_SEQ.fetch_add(1, Ordering::Relaxed),
-        ));
-        match fs::write(&tmp_path, format!("{etag}\n{body}")) {
-            Ok(()) => {
-                if fs::rename(&tmp_path, &self.path).is_err() {
-                    let _ = fs::remove_file(&tmp_path);
-                }
-            }
-            Err(_) => {
-                let _ = fs::remove_file(&tmp_path);
-            }
         }
+        let _ = ccusage_core::write_atomically(&self.path, format!("{etag}\n{body}").as_bytes());
     }
 
     fn invalidate(&self) {

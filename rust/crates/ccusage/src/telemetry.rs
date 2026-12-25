@@ -86,7 +86,7 @@ fn send_daily_ping(command: Option<&Command>) -> Option<()> {
     )?;
     let path = state_path()?;
     let debug = truthy(env_var("CCUSAGE_TELEMETRY_DEBUG").as_deref());
-    let (permit, id) = reserve_ping(&path, eligible, command, debug)?;
+    let (permit, id) = reserve_ping(&path, eligible, command, debug, save_state)?;
     let body = serde_json::to_string(&payload(&id, command)).ok()?;
     spawn_sender(permit, &body).ok()
 }
@@ -96,6 +96,7 @@ fn reserve_ping(
     eligible: Eligible,
     command: Option<&Command>,
     debug: bool,
+    save: impl FnOnce(&Path, &State) -> io::Result<()>,
 ) -> Option<(Permit, String)> {
     let _lock = StateLock::try_acquire(path).ok()?;
     let mut state = load_state(path).ok()?;
@@ -109,7 +110,7 @@ fn reserve_ping(
             return None;
         }
         Plan::Notice => {
-            save_state(path, &state).ok()?;
+            save(path, &state).ok()?;
             print_notice();
             return None;
         }
@@ -118,7 +119,7 @@ fn reserve_ping(
     if state.anonymous_id.is_none() {
         state.anonymous_id = Some(new_anonymous_id()?);
     }
-    save_state(path, &state).ok()?;
+    save(path, &state).ok()?;
     Some((permit, state.anonymous_id?))
 }
 
@@ -390,11 +391,7 @@ fn save_state(path: &Path, state: &State) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&temporary, serde_json::to_string_pretty(state)?)?;
-    fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = fs::remove_file(&temporary);
-    })
+    ccusage_core::write_atomically(path, &serde_json::to_vec_pretty(state)?)
 }
 
 fn new_anonymous_id() -> Option<String> {
@@ -580,15 +577,13 @@ mod tests {
         };
         save_state(&path, &initial).unwrap();
         let held = StateLock::acquire(&path).unwrap();
-        assert!(reserve_ping(&path, ELIGIBLE, None, false).is_none());
+        assert!(reserve_ping(&path, ELIGIBLE, None, false, save_state).is_none());
         drop(held);
-        let blocked = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        fs::create_dir(&blocked).unwrap();
-        assert!(reserve_ping(&path, ELIGIBLE, None, false).is_none());
+        let disk_full = |_: &Path, _: &State| Err(io::ErrorKind::StorageFull.into());
+        assert!(reserve_ping(&path, ELIGIBLE, None, false, disk_full).is_none());
         assert_eq!(load_state(&path).unwrap(), initial);
-        fs::remove_dir(blocked).unwrap();
 
-        let (_, id) = reserve_ping(&path, ELIGIBLE, None, false).unwrap();
+        let (_, id) = reserve_ping(&path, ELIGIBLE, None, false, save_state).unwrap();
         assert_eq!(id, "fixture");
         let _lock = StateLock::try_acquire(&path).unwrap();
         assert!(load_state(&path).unwrap().last_sent_day.is_some());

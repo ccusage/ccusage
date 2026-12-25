@@ -71,6 +71,7 @@ runCommand "verify-rust"
     verify ${../rust/adapters/copilot/src/loader/balance.rs} claim_gap
     verify ${../rust/adapters/copilot/src/loader/balance.rs} count_requests
     verify ${../rust/adapters/copilot/src/loader/balance.rs} unexplained_credits
+    verify ${../rust/crates/ccusage-core/src/publication/protocol.rs} commit
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} eligible
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} plan
     verify ${../rust/crates/ccusage-core/src/accounting.rs} add_optional_count
