@@ -90,15 +90,24 @@ fn fetch_json_with_cache_dir_with_agent(
         .get("content-length")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
-    let (body, origin) = match plan_response(status, cached, declared, PRICING_FETCH_MAX_BYTES) {
-        Response::Cached(entry) => {
-            if response.headers().contains_key("etag")
-                && !single_tag(response.headers())
-                    .is_some_and(|tag| opaque_tag(tag) == opaque_tag(&entry.etag))
-            {
-                return Err(io::Error::other("HTTP 304 with a different entity tag"));
+    let matches_validator = !response.headers().contains_key("etag")
+        || cached.as_ref().is_some_and(|entry| {
+            single_tag(response.headers())
+                .is_some_and(|tag| opaque_tag(tag) == opaque_tag(&entry.etag))
+        });
+    let (body, origin) = match plan_response(
+        status,
+        cached,
+        matches_validator,
+        declared,
+        PRICING_FETCH_MAX_BYTES,
+    ) {
+        Response::Cached(entry) => (entry.body, Origin::Revalidated),
+        Response::Conflict => {
+            if let Some(entry) = cache {
+                entry.invalidate();
             }
-            (entry.body, Origin::Revalidated)
+            return Err(io::Error::other("HTTP 304 with a different entity tag"));
         }
         Response::Download => {
             let body = read_bounded_body(
@@ -594,7 +603,9 @@ mod tests {
         };
         let (url, server) = serve_responses(vec![
             reply("etag: \"different\""),
+            ok_response("\"cached\"", FRESH_BODY),
             reply("etag: \"cached\"\r\netag: \"different\""),
+            ok_response("\"cached\"", FRESH_BODY),
             reply("etag: W/\"cached\""),
         ]);
         let entry = CacheEntry::for_url(&dir, &url);
@@ -603,11 +614,21 @@ mod tests {
             let (result, bodies) = fetch(&url, &dir, true);
             assert!(result.is_err());
             assert!(bodies.is_empty());
+            assert!(entry.read().is_none());
+            let (result, bodies) = fetch(&url, &dir, true);
+            result.unwrap();
+            assert_eq!(bodies, [FRESH_BODY]);
         }
         let (result, bodies) = fetch(&url, &dir, true);
         result.unwrap();
-        assert_eq!(bodies, [CACHED_BODY]);
-        server.join().unwrap().unwrap();
+        assert_eq!(bodies, [FRESH_BODY]);
+        let requests = server.join().unwrap().unwrap();
+        for (i, request) in requests.iter().enumerate() {
+            assert_eq!(
+                request.to_ascii_lowercase().contains("if-none-match"),
+                i % 2 == 0
+            );
+        }
     }
 
     #[test]

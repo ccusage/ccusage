@@ -57,6 +57,7 @@ pub(crate) enum Response<C> {
     Cached(C),
     Download,
     NoValidator,
+    Conflict,
     TooLarge,
     Reject(u16),
 }
@@ -64,7 +65,8 @@ pub(crate) enum Response<C> {
 #[cfg_attr(verus_keep_ghost, verus_spec(plan =>
     ensures
         match plan {
-            Response::Cached(value) => status == 304 && cached == Some(value),
+            Response::Cached(value) => status == 304 && matches_validator && cached == Some(value),
+            Response::Conflict => status == 304 && !matches_validator && cached.is_some(),
             Response::NoValidator => status == 304 && cached.is_none(),
             Response::Download => status == 200 && (declared.is_none() || declared.unwrap() <= limit),
             Response::TooLarge => status == 200 && declared.is_some() && declared.unwrap() > limit,
@@ -74,12 +76,14 @@ pub(crate) enum Response<C> {
 pub(crate) fn response<C>(
     status: u16,
     cached: Option<C>,
+    matches_validator: bool,
     declared: Option<u64>,
     limit: u64,
 ) -> Response<C> {
     match status {
         304 => match cached {
-            Some(entry) => Response::Cached(entry),
+            Some(entry) if matches_validator => Response::Cached(entry),
+            Some(_) => Response::Conflict,
             None => Response::NoValidator,
         },
         200 => match declared {

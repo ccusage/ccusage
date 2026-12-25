@@ -29,7 +29,8 @@ under [weak comparison](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.
 
 Verus checks [the tag grammar, response selection and cache decisions](src/http/policy.rs).
 A 200 can replace the cache only after the loader accepts the body. Rejection
-of a revalidated body invalidates the entry. Header parsing, transport,
+of a revalidated body or a conflicting 304 validator invalidates the
+entry so the next request can fetch a fresh body. Header parsing, transport,
 weak comparison and catalogue decoding are exercised with local servers.
 
 ## Build layer
