@@ -43,7 +43,7 @@ fn keeps_named_pi_store_errors_gated_to_commands_that_read_them() {
                     .map(|arg| arg.to_string())
                     .collect::<Vec<_>>();
                 assert!(
-                    ConfigContext::from_args(&args).config_error().is_none(),
+                    fixture_config(&fixture, &args).config_error().is_none(),
                     "{command:?}"
                 );
             }
@@ -58,7 +58,7 @@ fn keeps_named_pi_store_errors_gated_to_commands_that_read_them() {
                     .map(|arg| arg.to_string())
                     .collect::<Vec<_>>();
                 assert!(
-                    ConfigContext::from_args(&args).config_error().is_some(),
+                    fixture_config(&fixture, &args).config_error().is_some(),
                     "{command:?}"
                 );
             }
@@ -84,7 +84,7 @@ fn discovered_date_errors_only_affect_commands_reading_the_layer() {
                 .iter()
                 .map(|arg| arg.to_string())
                 .collect::<Vec<_>>();
-            let context = ConfigContext::from_args(&args);
+            let context = fixture_config(&fixture, &args);
             assert!(
                 context.config_error().is_none(),
                 "{command:?}: {:?}",
@@ -99,7 +99,7 @@ fn discovered_date_errors_only_affect_commands_reading_the_layer() {
                 .iter()
                 .map(|arg| arg.to_string())
                 .collect::<Vec<_>>();
-            let context = ConfigContext::from_args(&args);
+            let context = fixture_config(&fixture, &args);
             assert!(
                 context
                     .config_error()
@@ -305,20 +305,23 @@ fn only_discovered_statusline_configs_can_recover_from_an_oversized_file() {
     let oversized = format!("{{}}{}", " ".repeat(MAX_CONFIG_BYTES as usize - 1));
     let fixture = fs_fixture!({"ccusage.json": oversized});
     ccusage_test_support::Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
-        let discovered = ConfigContext::from_args(&["statusline".into()]);
+        let discovered = fixture_config(&fixture, &["statusline".into()]);
         let warnings = discovered.warnings();
         assert!(discovered.config_error().is_none());
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("config file exceeds"), "{warnings:?}");
 
-        let explicit = ConfigContext::from_args(&[
-            "statusline".into(),
-            "--config".into(),
-            fixture.path("ccusage.json").display().to_string(),
-        ]);
+        let explicit = fixture_config(
+            &fixture,
+            &[
+                "statusline".into(),
+                "--config".into(),
+                fixture.path("ccusage.json").display().to_string(),
+            ],
+        );
         assert!(explicit.config_error().is_some());
         assert!(
-            ConfigContext::from_args(&["daily".into()])
+            fixture_config(&fixture, &["daily".into()])
                 .config_error()
                 .is_some()
         );
@@ -334,7 +337,7 @@ fn config_loader_rejects_pipes_even_during_automatic_discovery() {
         ccusage_test_support::make_fifo(&path);
         ccusage_test_support::Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(
             || {
-                let statusline = ConfigContext::from_args(&["statusline".into()]);
+                let statusline = fixture_config(&fixture, &["statusline".into()]);
                 let warnings = statusline.warnings();
                 assert!(statusline.config_error().is_none());
                 assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -350,7 +353,7 @@ fn config_loader_rejects_pipes_even_during_automatic_discovery() {
                         path.display().to_string(),
                     ],
                 ] {
-                    let config = ConfigContext::from_args(&args);
+                    let config = fixture_config(&fixture, &args);
                     let error = config.config_error().expect("the FIFO must be rejected");
                     assert!(error.contains("ccusage.json"), "{error}");
                     assert!(error.contains("expected a regular file"), "{error}");
@@ -474,12 +477,12 @@ fn discovered_default_date_errors_are_fatal_except_for_statusline() {
             fs_fixture!({"ccusage.json": json!({"defaults": {field: "nope"}}).to_string()});
         ccusage_test_support::Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
             assert!(
-                ConfigContext::from_args(&["daily".into()])
+                fixture_config(&fixture, &["daily".into()])
                     .config_error()
                     .is_some()
             );
             assert!(
-                ConfigContext::from_args(&["statusline".into()])
+                fixture_config(&fixture, &["statusline".into()])
                     .config_error()
                     .is_none()
             );
@@ -649,7 +652,7 @@ use ccusage_cli::{
     BlocksArgs, CliConfig, CodexSpeed, ColorChoice, CostMode, PricingOverride, SharedArgs,
     SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs,
 };
-use ccusage_test_support::{Environment, fs_fixture};
+use ccusage_test_support::{Environment, Fixture, fs_fixture};
 use std::collections::BTreeSet;
 
 #[test]
@@ -1475,8 +1478,32 @@ fn normalizes_valid_config_date_bounds() {
     );
 }
 
-fn user_config_timezone() -> Option<String> {
-    let config = ConfigContext::from_args(&["daily".to_string()]);
+fn fixture_config(fixture: &Fixture, args: &[String]) -> ConfigContext {
+    ConfigContext::from_args_in(args, || Ok(fixture.root().to_owned()))
+}
+
+#[test]
+fn project_config_shadows_the_user_file_but_never_an_explicit_path() {
+    let fixture = fs_fixture!({
+        ".ccusage/ccusage.json": r#"{"defaults":{"timezone":"Europe/London"}}"#,
+        "ccusage.json": r#"{"defaults":{"timezone":"Asia/Tokyo"}}"#,
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let discovered = fixture_config(&fixture, &["daily".into()]);
+        assert_eq!(discovered.timezone(), Some("Europe/London"));
+
+        let args = [
+            "daily".into(),
+            "--config".into(),
+            fixture.path("ccusage.json").display().to_string(),
+        ];
+        let explicit = ConfigContext::from_args_in(&args, || panic!("unexpected project lookup"));
+        assert_eq!(explicit.timezone(), Some("Asia/Tokyo"));
+    });
+}
+
+fn user_config_timezone(fixture: &Fixture) -> Option<String> {
+    let config = fixture_config(fixture, &["daily".to_string()]);
     config.timezone().map(str::to_owned)
 }
 
@@ -1491,7 +1518,10 @@ fn loads_the_user_config_from_xdg_config_home() {
         ("XDG_CONFIG_HOME", Some(fixture.path("xdg").into())),
     ])
     .run(|| {
-        assert_eq!(user_config_timezone().as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            user_config_timezone(&fixture).as_deref(),
+            Some("Asia/Tokyo")
+        );
     })
 }
 
@@ -1506,7 +1536,10 @@ fn loads_the_user_config_from_a_tilde_claude_config_dir_entry() {
         ("CLAUDE_CONFIG_DIR", Some("~/claude-a, ~/claude-b".into())),
     ])
     .run(|| {
-        assert_eq!(user_config_timezone().as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            user_config_timezone(&fixture).as_deref(),
+            Some("Asia/Tokyo")
+        );
     })
 }
 
@@ -1521,7 +1554,10 @@ fn loads_the_user_config_beside_a_projects_claude_config_dir_entry() {
         Some(fixture.path("archive/projects").into()),
     )])
     .run(|| {
-        assert_eq!(user_config_timezone().as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            user_config_timezone(&fixture).as_deref(),
+            Some("Asia/Tokyo")
+        );
     })
 }
 

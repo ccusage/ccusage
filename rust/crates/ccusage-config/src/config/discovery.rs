@@ -1,5 +1,5 @@
 use std::{
-    env, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -13,6 +13,7 @@ pub(super) const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 pub(super) fn load_config_value(
     path: Option<&Path>,
+    current_dir: impl FnOnce() -> io::Result<PathBuf>,
 ) -> (
     Option<crate::layers::ConfigFile>,
     Option<String>,
@@ -22,7 +23,7 @@ pub(super) fn load_config_value(
         path.is_some(),
         match path {
             Some(path) => vec![path.to_path_buf()],
-            None => discover_config_paths(),
+            None => discover_config_paths(current_dir().ok().as_deref()),
         },
     )
 }
@@ -117,9 +118,9 @@ fn read_config(path: &Path) -> io::Result<String> {
     })
 }
 
-fn discover_config_paths() -> Vec<PathBuf> {
+fn discover_config_paths(cwd: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Ok(cwd) = env::current_dir() {
+    if let Some(cwd) = cwd {
         paths.push(cwd.join(".ccusage").join("ccusage.json"));
     }
     paths.extend(
