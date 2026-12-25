@@ -403,15 +403,54 @@ fn saturates_usage_totals_across_distinct_requests() {
         usage.tier_usage[crate::CodexServiceTier::Fast].cached_input_tokens,
         2
     );
-    assert_eq!(
-        usage
-            .timestamped_usage
-            .values()
-            .next()
-            .unwrap()
-            .usage
-            .input_tokens,
-        u64::MAX
+    let timestamp = parse_ts_timestamp("2026-09-01T08:00:00Z").unwrap();
+    let batches = &usage.price_batches[&Some(timestamp)];
+    assert_eq!(batches.len(), 2);
+    for batch in batches {
+        assert_eq!(batch.usage.input_tokens, u64::MAX);
+        assert_eq!(batch.usage.output_tokens, u64::MAX);
+        assert_eq!(
+            batch.tier_usage[CodexServiceTier::Fast].cached_input_tokens,
+            1
+        );
+    }
+}
+
+#[test]
+fn flat_prices_keep_copy_and_service_tiers_across_multiple_full_batches() {
+    use CodexServiceTier::{Fast, Flex};
+
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = PricingMap::default();
+    pricing.load_json(
+        r#"{"gpt-test":{
+            "input_cost_per_token":1, "output_cost_per_token":1,
+            "provider_specific_entry":{"fast":2,"flex":0.5}
+        }}"#,
+    );
+    let input = |input_tokens| CodexUsageBucket {
+        input_tokens,
+        ..Default::default()
+    };
+    let mut copies = ConfiguredTiers::from(Some(Fast));
+    copies.merge(Some(Flex).into());
+    let mut usage = crate::CodexModelUsage::default();
+    usage.add_usage(input(u64::MAX - 1), None, Some(copies), None);
+    usage.add_usage(input(1), None, Some(copies), None);
+    assert!(usage.price_batches.is_empty());
+    usage.add_usage(input(u64::MAX), Some(Flex), None, None);
+    usage.add_usage(input(u64::MAX), None, Some(copies), None);
+
+    let cost = crate::report::calculate_codex_model_cost(
+        "gpt-test",
+        &usage,
+        Some(&pricing),
+        CodexSpeedPolicy::Auto,
+    );
+    let expected = u64::MAX as f64 * (2.0 + 0.5 + 2.0);
+    assert!(
+        (cost - expected).abs() <= expected * f64::EPSILON,
+        "{cost} vs {expected}"
     );
 }
 
@@ -640,8 +679,8 @@ fn stores_timestamped_usage_only_for_time_dependent_models() {
     );
     let models = &groups["2026-08-17"].models;
 
-    assert!(models["gpt-5"].timestamped_usage.is_empty());
-    assert_eq!(models["deepseek-v4-flash"].timestamped_usage.len(), 1);
+    assert!(models["gpt-5"].price_batches.is_empty());
+    assert_eq!(models["deepseek-v4-flash"].price_batches.len(), 1);
 }
 
 #[test]

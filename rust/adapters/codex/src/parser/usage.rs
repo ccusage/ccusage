@@ -125,11 +125,13 @@ pub(super) fn codex_token_count_usage(
 }
 
 pub(super) fn normalize_codex_raw_usage(mut usage: CodexRawUsage) -> CodexRawUsage {
-    (usage.cached_input_tokens, usage.cache_creation_tokens, _) = split_input(
+    let split = split_input(
         usage.input_tokens,
         usage.cached_input_tokens,
         usage.cache_creation_tokens,
     );
+    usage.cached_input_tokens = split.read;
+    usage.cache_creation_tokens = split.write;
     usage
 }
 

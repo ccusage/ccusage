@@ -1297,6 +1297,42 @@ fn codex_command(mut command: std::process::Command, fixture: &Fixture) -> std::
 }
 
 #[test]
+fn saturated_codex_reports_charge_each_request_at_its_own_rate() {
+    let fixture = Fixture::new();
+    for (file, read, write) in [(SESSION_UUID, u64::MAX, 0), (OTHER_UUID, 0, u64::MAX)] {
+        fixture.write_file(
+            format!("codex/sessions/rollout-2026-09-19T23-22-40-{file}.jsonl"),
+            json!({
+                "timestamp": "2026-09-19T23:22:40Z",
+                "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "model": "gpt-5.5",
+                    "last_token_usage": {
+                        "input_tokens": u64::MAX,
+                        "cached_input_tokens": read,
+                        "cache_write_input_tokens": write
+                    }
+                }}
+            })
+            .to_string(),
+        );
+    }
+    let report = |kind| {
+        serde_json::from_str::<Value>(&run_cli(&fixture, &["codex", kind, "--json"])).unwrap()
+    };
+    let sessions = report("session");
+    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 2);
+    let expected = u64::MAX as f64 * (1e-6 + 10e-6);
+    let separate = sessions["totals"]["costUSD"].as_f64().unwrap();
+    assert!((separate - expected).abs() <= expected * f64::EPSILON);
+    for kind in ["daily", "weekly", "monthly"] {
+        let totals = &report(kind)["totals"];
+        assert_eq!(totals["totalTokens"], u64::MAX);
+        assert_eq!(totals["costUSD"], sessions["totals"]["costUSD"], "{kind}");
+    }
+}
+
+#[test]
 fn json_reports_split_model_tokens_by_recorded_service_tier() {
     let settings = |timestamp: &str, tier: &str| {
         json!({

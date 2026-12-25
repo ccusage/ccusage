@@ -472,7 +472,7 @@ impl CodexRawUsage {
             .reasoning_output_tokens
             .or(fields.reasoning_tokens)
             .unwrap_or(0);
-        let (cached_input, cache_creation, _) = split_input(
+        let split = split_input(
             input,
             fields
                 .cached_input_tokens
@@ -486,8 +486,8 @@ impl CodexRawUsage {
         );
         Self {
             input_tokens: input,
-            cached_input_tokens: cached_input,
-            cache_creation_tokens: cache_creation,
+            cached_input_tokens: split.read,
+            cache_creation_tokens: split.write,
             output_tokens: output,
             reasoning_output_tokens: reasoning,
             // NOTE(2026-07-27, #1499): Codex includes reasoning in `output_tokens`. Saved `codex exec --json` usage can omit the total or report zero with nonzero components, so derive it from input and output.

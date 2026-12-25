@@ -99,24 +99,23 @@ pub(super) fn calculate_codex_model_cost(
     let Some(handle) = pricing.and_then(|table| table.find_handle(model)) else {
         return 0.0;
     };
-    if !usage.timestamped_usage.is_empty() {
+    if !usage.price_batches.is_empty() {
         return sum_costs(
             usage
-                .timestamped_usage
+                .price_batches
                 .iter()
-                .map(|(timestamp, timestamped_usage)| {
-                    handle.with_rates_at(
-                        Some(crate::TimestampMs::from_millis(*timestamp)),
-                        |rates| {
+                .flat_map(|(&timestamp, batches)| {
+                    batches.iter().map(move |batch| {
+                        handle.with_rates_at(timestamp, |rates| {
                             calculate_codex_usage_cost(
-                                &timestamped_usage.usage,
-                                &timestamped_usage.tier_usage,
-                                &timestamped_usage.configured_copy_usage,
+                                &batch.usage,
+                                &batch.tier_usage,
+                                &batch.configured_copy_usage,
                                 rates,
                                 speed,
                             )
-                        },
-                    )
+                        })
+                    })
                 }),
         );
     }
