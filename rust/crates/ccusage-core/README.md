@@ -27,6 +27,18 @@ and in the arithmetic that follows. Tests evaluate request, aggregate
 and fast charges at compile time. Rust still allows panics in constant
 functions, and the surrounding resolver and reporting code can perform I/O.
 
+## Checking timestamp arithmetic
+
+The [time calculations](src/date_utils/time_math.rs) convert a parsed
+day, time and signed offset to UTC milliseconds. Verus checks the
+clock ranges and the sign and scale of the offset. In the other direction,
+the day count and clock fields must reconstruct the original millisecond,
+including times before 1970. Flooring never moves a timestamp forwards.
+An hour below
+the first representable millisecond is clamped to `i64::MIN`.
+
+Parsing, calendar validity and timezone rules are tested separately.
+
 ## Checking log pruning
 
 `ReportWindow::prune_before` supplies the threshold needed to probe stale
