@@ -56,6 +56,17 @@ the first representable millisecond is clamped to `i64::MIN`.
 
 Parsing, calendar validity and timezone rules are tested separately.
 
+## Reading lines
+
+The [line reader](src/fast/line_reader.rs) keeps complete lines separate
+from the remaining bytes when a stream fails. Verus checks how the cursor
+advances to the byte after a newline, returns an unterminated tail at EOF,
+and preserves both unread and already scanned lengths during compaction.
+An impossible byte count from a reader leaves the cursor unchanged and
+returns an error. These checks assume the newline search returns a valid
+index, the buffer copy preserves bytes and the reader fills the bytes
+it reports. Tests exercise short reads, interruption and resumption.
+
 ## Checking log pruning
 
 `ReportWindow::prune_before` supplies the threshold needed to probe stale
