@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ccusage_adapter_common::{
     billing::{host_provider, price_entry_for_provider},
-    sqlite::{read_count, read_f64, read_i64},
+    sqlite::{read_count, read_f64, read_optional_count},
 };
 use ccusage_core::SkipKind;
 use jiff::tz::TimeZone as JiffTimeZone;
@@ -53,7 +53,7 @@ pub(super) fn read_session_row(
     statement: &sqlite::Statement<'_>,
 ) -> Result<Option<HermesEntry>, SessionRowError> {
     let provider_raw = statement.read::<String, _>(2).ok();
-    let message_count = read_i64(statement, 4).and_then(|count| u64::try_from(count).ok());
+    let message_count = read_optional_count(statement, 4);
     let input_tokens = read_count(statement, 5);
     let output_tokens = read_count(statement, 6);
     let cache_read_tokens = read_count(statement, 7);
@@ -298,7 +298,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn message_count_preserves_zero_and_positive_values_but_not_missing_or_negative_values() {
+    fn message_count_keeps_only_exact_non_negative_integers() {
         let fixture = ccusage_test_support::Fixture::new();
         let connection = sqlite::open(fixture.path("rows.db")).unwrap();
 
@@ -306,7 +306,19 @@ mod tests {
             ("NULL", None),
             ("0", Some(0)),
             ("-1", None),
+            ("-0.5", None),
+            ("0.5", None),
+            ("1.2", None),
+            ("1e999", None),
+            ("'broken'", None),
+            ("'2.3'", None),
+            ("CAST('1' AS BLOB)", None),
+            ("0.0", Some(0)),
+            ("42.0", Some(42)),
+            ("'42'", Some(42)),
             ("42", Some(42)),
+            ("9007199254740993", Some(9_007_199_254_740_993)),
+            ("9223372036854775807", Some(i64::MAX as u64)),
         ] {
             let mut statement = connection
                 .prepare(format!(

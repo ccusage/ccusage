@@ -30,9 +30,9 @@ fn droid_and_hermes() -> Fixture {
              message_count INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
              cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated_cost_usd REAL, actual_cost_usd REAL);
              INSERT INTO sessions (id, model, started_at, message_count, input_tokens, output_tokens)
-             VALUES ('test', '{model}', 1794909600, 0, 999999, 1000000);
+             VALUES ('test', '{model}', 1794909600, 0, 999998, 1000000);
              INSERT INTO sessions (id, model, started_at, message_count, input_tokens, output_tokens)
-             VALUES ('test-null', '{model}', 1794909601, NULL, 1, 0);"
+             VALUES ('test-null', '{model}', 1794909601, NULL, 1, 0), ('test-fraction', '{model}', 1794909602, -0.5, 1, 0);"
         ))
         .unwrap();
 
@@ -73,6 +73,12 @@ fn unified_session_preserves_zero_and_missing_hermes_message_counts() {
     );
     assert!(
         row("hermes", "test-null")["metadata"]
+            .get("messageCount")
+            .is_none(),
+        "{report}"
+    );
+    assert!(
+        row("hermes", "test-fraction")["metadata"]
             .get("messageCount")
             .is_none(),
         "{report}"
