@@ -1,6 +1,7 @@
 {
   autoPatchelfHook,
   fetchurl,
+  jq,
   lib,
   runCommand,
   rust-bin,
@@ -30,9 +31,13 @@ let
     inherit hash;
   };
 in
-runCommand "verify-codex-input"
+runCommand "verify-rust"
   {
-    nativeBuildInputs = [ unzip ] ++ lib.optionals stdenv.hostPlatform.isLinux [ autoPatchelfHook ];
+    nativeBuildInputs = [
+      jq
+      unzip
+    ]
+    ++ lib.optionals stdenv.hostPlatform.isLinux [ autoPatchelfHook ];
     buildInputs = [ rust ] ++ lib.optionals stdenv.hostPlatform.isLinux [ stdenv.cc.cc.lib ];
   }
   ''
@@ -41,8 +46,18 @@ runCommand "verify-codex-input"
     ${lib.optionalString stdenv.hostPlatform.isLinux "autoPatchelf ."}
     ${lib.optionalString stdenv.hostPlatform.isDarwin "export DYLD_FALLBACK_LIBRARY_PATH=${rust}/lib"}
     export VERUS_Z3_PATH="$PWD/z3"
-    ./rust_verify --sysroot ${rust} --edition=2024 --crate-type=lib --crate-name codex_input \
-      --verify-root --verify-function non_cached_input_tokens \
-      ${../rust/adapters/codex/src/input.rs}
+    verify() {
+      ./rust_verify --sysroot ${rust} --edition=2024 --crate-type=lib --crate-name ccusage \
+        --verify-root --verify-function "$2" --output-json "$1" > result.json
+      jq -er --arg target "ccusage::$2" '
+        if ."verification-results".verified == 1 and (."func-details" | has($target))
+        then "Verified \($target)"
+        else error("Expected one verification for \($target)")
+        end
+      ' result.json
+    }
+    verify ${../rust/adapters/codex/src/input.rs} non_cached_input_tokens
+    verify ${../rust/crates/ccusage-core/src/accounting.rs} report_remainder
+    verify ${../rust/crates/ccusage-core/src/accounting.rs} exceeds_context_threshold
     touch "$out"
   ''

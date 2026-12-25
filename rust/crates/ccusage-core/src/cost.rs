@@ -183,12 +183,13 @@ pub(crate) const fn calculate_cost_from_pricing(
     if let Some(context) = pricing.long_context
         && matches!(context.mode, LongContextMode::WholeRequest)
     {
-        let context_tokens = usage
-            .input_tokens
-            .saturating_add(usage.cache_read_input_tokens)
-            .saturating_add(cache_create_5m_tokens)
-            .saturating_add(cache_create_1h_tokens);
-        let rates = if context_tokens > context.threshold {
+        let rates = if crate::accounting::exceeds_context_threshold(
+            usage.input_tokens,
+            usage.cache_read_input_tokens,
+            cache_create_5m_tokens,
+            cache_create_1h_tokens,
+            context.threshold,
+        ) {
             pricing.whole_request_rates(context)
         } else {
             LongContextRates::EMPTY

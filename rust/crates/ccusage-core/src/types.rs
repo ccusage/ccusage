@@ -15,7 +15,7 @@ pub struct TokenUsageRaw {
 }
 
 impl TokenUsageRaw {
-    pub fn cache_creation_token_count(&self) -> u64 {
+    pub const fn cache_creation_token_count(&self) -> u64 {
         if let Some(b) = &self.cache_creation {
             b.ephemeral_5m_input_tokens
                 .saturating_add(b.ephemeral_1h_input_tokens)
@@ -401,7 +401,7 @@ impl Totals {
     }
 }
 
-pub fn total_usage_tokens(usage: TokenUsageRaw) -> u64 {
+pub const fn total_usage_tokens(usage: TokenUsageRaw) -> u64 {
     usage
         .input_tokens
         .saturating_add(usage.output_tokens)
@@ -428,11 +428,14 @@ pub struct AdditionalTokens {
 }
 
 impl AdditionalTokens {
-    pub fn from_total(usage: TokenUsageRaw, reasoning: u64, total: u64) -> Self {
+    pub const fn from_total(usage: TokenUsageRaw, reasoning: u64, total: u64) -> Self {
         Self {
             reasoning,
-            report_remainder: total
-                .saturating_sub(total_usage_tokens(usage).saturating_add(reasoning)),
+            report_remainder: crate::accounting::report_remainder(
+                total_usage_tokens(usage),
+                reasoning,
+                total,
+            ),
         }
     }
 
@@ -579,6 +582,24 @@ mod tests {
         assert_eq!(additional.reasoning, 10);
         assert_eq!(additional.report_remainder, 15);
         assert_eq!(additional.replay_counts(usage.output_tokens), (50, 25));
+    }
+
+    #[test]
+    fn a_report_with_more_reasoning_than_remaining_tokens_has_no_remainder() {
+        const TOKENS: AdditionalTokens = AdditionalTokens::from_total(
+            TokenUsageRaw {
+                input_tokens: u64::MAX - 1,
+                output_tokens: 0,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 0,
+                speed: None,
+                cache_creation: None,
+            },
+            2,
+            u64::MAX,
+        );
+        assert_eq!(TOKENS.report_remainder, 0);
+        assert_eq!(TOKENS.total(), 2);
     }
 
     #[test]

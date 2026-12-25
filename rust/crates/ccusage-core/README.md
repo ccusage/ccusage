@@ -23,6 +23,23 @@ time to keep that restriction in place. This guarantee covers the calculation
 itself. Rust still allows panics in constant functions, and the surrounding
 resolver and reporting code can perform I/O.
 
+## Checking token accounting
+
+Run `nix build --no-link .#verify-rust` from the repository root. CI and
+`just check` run the same proofs on the Rust functions used by the CLI.
+Verus accepts a unique substring as a function selector. Each check also
+requires the exact function name in the Verus report so a renamed function
+cannot silently take its place.
+
+In [accounting.rs](src/accounting.rs), the unclassified count fills the gap
+between the reported total and the known counts including reasoning. It is
+zero when the known counts exceed the report. Whole-request pricing switches
+tiers only when the saturated sum of input, reads and both write durations
+exceeds the threshold. Output tokens do not select the tier.
+
+These proofs cover the integer decisions. Tests still check which counts
+reach them and how the selected rates translate into charges.
+
 ## Build layer
 
 Built in the `foundation` Crane layer. A change here recompiles every adapter.
