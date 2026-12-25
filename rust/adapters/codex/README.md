@@ -47,8 +47,9 @@ Normal Cargo builds do not need Verus.
 
 ## Checking replay counts
 
-Within one rollout, each occurrence of a signature advances its count.
-Only an event without a matching record advances the recordless ordinal.
+Within one rollout, each event tracked by signature advances its count.
+Only events without a recorded response ID advance the recordless ordinal,
+even if a later pass pairs them with a named request.
 The [counter and pairing rules](src/aggregate/dedupe/occurrences.rs)
 use Verus to check that an ordinal cannot wrap and that pairing at one
 fork depth cannot discard a request needed to explain the largest
