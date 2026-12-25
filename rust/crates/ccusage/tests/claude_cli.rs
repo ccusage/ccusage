@@ -539,6 +539,75 @@ fn statusline_detects_transcript_changes_before_and_at_the_unix_epoch() {
 }
 
 #[test]
+fn statusline_reports_cache_write_failures_once_only_in_debug_mode() {
+    let blocked_parent = Fixture::new();
+    blocked_parent.write_file("tmp/ccusage-semaphore", "not a directory");
+    let blocked_file = Fixture::new();
+    blocked_file.create_dir_all("tmp/ccusage-semaphore/session-now.lock");
+    for fixture in [&blocked_parent, &blocked_file] {
+        fixture.write_file("transcript.jsonl", "");
+        let quiet = statusline_output(fixture, "Quiet", &["--cache"]);
+        assert!(String::from_utf8(quiet.stdout).unwrap().contains("Quiet"));
+        assert!(quiet.stderr.is_empty());
+        let debug = statusline_output(fixture, "Debug", &["--cache", "--debug"]);
+        assert!(String::from_utf8(debug.stdout).unwrap().contains("Debug"));
+        let stderr = String::from_utf8(debug.stderr).unwrap();
+        assert_eq!(
+            stderr.matches("could not write statusline cache").count(),
+            1,
+            "{stderr}"
+        );
+        let bypass = statusline_output(fixture, "Bypass", &["--no-cache", "--debug"]);
+        assert!(bypass.stderr.is_empty());
+    }
+}
+
+#[test]
+fn statusline_renders_without_overwriting_another_updater() {
+    let fixture = Fixture::new();
+    let transcript = fixture.write_file("transcript.jsonl", "");
+    let marker = serde_json::json!({
+        "date": "2026-01-01T00:00:00Z",
+        "lastOutput": "",
+        "lastUpdateTime": 0,
+        "transcriptPath": transcript,
+        "transcriptMtime": 0,
+        "isUpdating": true,
+        "pid": std::process::id()
+    })
+    .to_string();
+    let path = fixture.write_file("tmp/ccusage-semaphore/session-now.lock", &marker);
+    let owner = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    owner.try_lock().unwrap();
+    let output = statusline_output(&fixture, "Concurrent", &["--cache", "--debug"]);
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("Concurrent")
+    );
+    drop(owner);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), marker);
+    assert!(output.stderr.is_empty());
+
+    let refreshed = statusline_output(
+        &fixture,
+        "Refreshed",
+        &["--cache", "--refresh-interval", "600"],
+    );
+    assert!(String::from_utf8_lossy(&refreshed.stdout).contains("Refreshed"));
+    let cached = statusline_output(
+        &fixture,
+        "Cached",
+        &["--cache", "--refresh-interval", "600"],
+    );
+    assert_eq!(cached.stdout, refreshed.stdout);
+}
+
+#[test]
 fn statusline_emits_one_warning_across_repeated_usage_loads() {
     let fixture = Fixture::new();
     let transcript = fixture.write_file(

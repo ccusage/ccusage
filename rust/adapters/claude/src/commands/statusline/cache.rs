@@ -1,11 +1,12 @@
 use std::{
     env, fs,
+    io::{self, Seek, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use ccusage_adapter_common::units::read_json;
-use ccusage_core::{TimestampMs, format_rfc3339_millis};
+use ccusage_core::{Diagnostics, TimestampMs, format_rfc3339_millis};
 use serde::{Deserialize, Serialize};
 
 use super::{StatuslineArgs, StatuslineHook};
@@ -44,27 +45,6 @@ impl StatuslineCache {
             transcript_mtime,
             is_updating: false,
             pid: None,
-        }
-    }
-
-    fn updating(
-        hook: &StatuslineHook,
-        transcript_mtime: Option<i64>,
-        previous: Option<&Self>,
-    ) -> Self {
-        let now = now_millis();
-        Self {
-            date: format_cache_date(now),
-            last_output: previous
-                .map(|cache| cache.last_output.clone())
-                .unwrap_or_default(),
-            last_update_time: previous
-                .map(|cache| cache.last_update_time)
-                .unwrap_or_default(),
-            transcript_path: hook.transcript_path.clone(),
-            transcript_mtime,
-            is_updating: true,
-            pid: Some(std::process::id()),
         }
     }
 }
@@ -136,46 +116,77 @@ impl<'a> CacheFile<'a> {
         )
     }
 
-    pub(super) fn previous_output(&self) -> Option<&str> {
-        self.previous
-            .as_ref()
-            .map(|entry| entry.last_output.as_str())
-            .filter(|output| !output.is_empty())
-    }
-
-    pub(super) fn mark_updating(&self) {
-        self.write(StatuslineCache::updating(
-            self.hook,
-            self.transcript_mtime,
-            self.previous.as_ref(),
-        ));
-    }
-
-    pub(super) fn complete(self, statusline: String) {
-        self.write(StatuslineCache::completed(
-            self.hook,
-            statusline,
-            self.transcript_mtime,
-            now_millis(),
-        ));
-    }
-
-    pub(super) fn release(self) {
-        if let Ok(mut cache) = read_json::<StatuslineCache>(&self.path) {
-            cache.is_updating = false;
-            cache.pid = None;
-            self.write(cache);
+    pub(super) fn begin_update(mut self, diagnostics: &Diagnostics) -> Option<CacheUpdate<'a>> {
+        let mut file = match self.lock() {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return None,
+            Err(error) => {
+                self.write_error(diagnostics, error);
+                return None;
+            }
+        };
+        let mut marker = self
+            .previous
+            .take()
+            .unwrap_or_else(|| StatuslineCache::completed(self.hook, String::new(), None, 0));
+        marker.date = format_cache_date(now_millis());
+        marker.is_updating = true;
+        marker.pid = Some(std::process::id());
+        if let Err(error) = write(&mut file, &marker) {
+            self.write_error(diagnostics, error);
+            return None;
         }
+        Some(CacheUpdate { file, cache: self })
     }
 
-    fn write(&self, cache: StatuslineCache) {
+    fn lock(&self) -> io::Result<fs::File> {
         if let Some(parent) = self.path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        if let Ok(bytes) = serde_json::to_vec(&cache) {
-            let _ = fs::write(&self.path, bytes);
+        let file = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.path)?;
+        file.try_lock()?;
+        Ok(file)
+    }
+
+    fn write_error(&self, diagnostics: &Diagnostics, error: io::Error) {
+        diagnostics.debug_note(
+            &self.path,
+            format!(
+                "claude: could not write statusline cache ({})",
+                error.kind()
+            ),
+        );
+    }
+}
+
+pub(super) struct CacheUpdate<'a> {
+    file: fs::File,
+    cache: CacheFile<'a>,
+}
+
+impl CacheUpdate<'_> {
+    pub(super) fn complete(mut self, statusline: String, diagnostics: &Diagnostics) {
+        let entry = StatuslineCache::completed(
+            self.cache.hook,
+            statusline,
+            self.cache.transcript_mtime,
+            now_millis(),
+        );
+        if let Err(error) = write(&mut self.file, &entry) {
+            self.cache.write_error(diagnostics, error);
         }
     }
+}
+
+fn write(file: &mut fs::File, entry: &StatuslineCache) -> io::Result<()> {
+    let bytes = serde_json::to_vec(entry)?;
+    file.rewind()?;
+    file.set_len(0)?;
+    file.write_all(&bytes)
 }
 
 fn transcript_mtime_ms(path: &Path) -> Option<i64> {
@@ -196,4 +207,35 @@ fn format_cache_date(millis: u64) -> String {
     format_rfc3339_millis(TimestampMs::from_millis(
         i64::try_from(millis).unwrap_or(i64::MAX),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ccusage_test_support::Fixture;
+
+    #[test]
+    fn an_interrupted_update_keeps_the_timestamp_of_the_output_it_carries() {
+        let fixture = Fixture::new();
+        let path = fixture.path("session.lock");
+        let hook: StatuslineHook = serde_json::from_str(
+            r#"{"session_id":"session","transcript_path":"session.jsonl","model":{"display_name":"Claude"}}"#,
+        ).unwrap();
+        let cache = CacheFile {
+            path: path.clone(),
+            hook: &hook,
+            transcript_mtime: Some(20),
+            previous: Some(StatuslineCache::completed(
+                &hook,
+                "first".to_string(),
+                Some(10),
+                1000,
+            )),
+        };
+        let update = cache.begin_update(&Diagnostics::new("claude")).unwrap();
+        drop(update);
+        let mut marker: StatuslineCache = read_json(&path).unwrap();
+        marker.pid = Some(0);
+        assert_eq!(cached_statusline_output(&marker, Some(20), 1001, 600), None);
+    }
 }

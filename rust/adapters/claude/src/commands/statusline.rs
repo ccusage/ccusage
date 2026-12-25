@@ -36,37 +36,23 @@ pub fn run_statusline(args: StatuslineArgs) -> Result<()> {
         serde_json::from_str(stdin.trim()).context("Invalid input format")?;
     let shared = statusline_shared(&args);
     let cache = CacheFile::open(&hook, &args);
-    if let Some(file) = &cache {
-        if let Some(output) = file.cached_output(args.refresh_interval) {
-            ccusage_core::outln!("{output}")?;
-            return Ok(());
-        }
-        file.mark_updating();
+    if let Some(output) = cache
+        .as_ref()
+        .and_then(|file| file.cached_output(args.refresh_interval))
+    {
+        ccusage_core::outln!("{output}")?;
+        return Ok(());
     }
 
     let diagnostics = Diagnostics::new("claude");
-    let statusline_result = render_statusline(&hook, &args, &shared, &diagnostics);
-    diagnostics.emit(args.debug);
-    match statusline_result {
-        Ok(statusline) => {
-            ccusage_core::outln!("{statusline}")?;
-            if let Some(file) = cache {
-                file.complete(statusline);
-            }
-        }
-        Err(error) => {
-            let fallback = cache
-                .as_ref()
-                .and_then(CacheFile::previous_output)
-                .unwrap_or("❌ Error generating status");
-            let shown = ccusage_core::outln!("{fallback}");
-            if let Some(file) = cache {
-                file.release();
-            }
-            shown?;
-            return Err(error);
-        }
+    let update = cache.and_then(|file| file.begin_update(&diagnostics));
+    let statusline = render_statusline(&hook, &args, &shared, &diagnostics);
+    let shown = ccusage_core::outln!("{statusline}");
+    if let Some(update) = update {
+        update.complete(statusline, &diagnostics);
     }
+    diagnostics.emit(args.debug);
+    shown?;
     Ok(())
 }
 
@@ -103,7 +89,7 @@ fn render_statusline(
     args: &StatuslineArgs,
     shared: &SharedArgs,
     diagnostics: &Diagnostics,
-) -> Result<String> {
+) -> String {
     let now = shared.clock.now().into();
     let needs_history = matches!(args.cost_source, CostSource::Ccusage | CostSource::Both)
         || (args.cost_source == CostSource::Auto && hook.cost.is_none());
@@ -220,7 +206,7 @@ fn render_statusline(
     let model_label = resolve_model_label(&args.model_label_aliases, &hook.model.display_name);
     let model_segment = format_model_segment(model_label, hook.effort.as_ref());
 
-    Ok(format!(
+    format!(
         "🤖 {} | 💰 {} session / {} today / {}{} | 🧠 {}",
         model_segment,
         session_display,
@@ -228,7 +214,7 @@ fn render_statusline(
         block_info,
         burn_rate_info,
         context_info.unwrap_or_else(|| "N/A".to_string())
-    ))
+    )
 }
 
 fn statusline_today_shared(

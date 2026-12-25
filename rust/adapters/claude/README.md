@@ -32,6 +32,11 @@ checks. On `CheckOwner`, the caller reuses the output if the updater is alive.
 With `--no-cache`, the command skips the cache file but can still read the
 transcript to render the statusline.
 
+On a cache miss, only the process holding the file lock can update the
+entry. Other processes can render without waiting. The cached output keeps
+its original transcript timestamp until the new output is ready. If the
+cache cannot be written, `--debug` reports the failure and rendering continues.
+
 ## Build layer
 
 Built in the `adapters` Crane artifact layer.
