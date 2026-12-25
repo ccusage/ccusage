@@ -122,7 +122,7 @@ pub(crate) trait Pipe {
 ))]
 pub(crate) fn deliver<P: Pipe>(pipe: &mut P) -> Result<(), P::Error> {
     let write = pipe.write_and_close();
-    // A rejected filter can close stdin before the first write and cause a broken pipe.
+    // NOTE(2026-12-25): A filter may reject the program before reading stdin. Prefer its diagnostic to the resulting broken pipe.
     match pipe.wait() {
         Ok(()) => write,
         Err(error) => Err(error),
