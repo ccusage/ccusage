@@ -1,5 +1,6 @@
 use crate::{
     CodexRawUsage,
+    input::split_input,
     types::{CodexInfo, CodexLogEntry, CodexUsageCandidate},
 };
 
@@ -124,10 +125,11 @@ pub(super) fn codex_token_count_usage(
 }
 
 pub(super) fn normalize_codex_raw_usage(mut usage: CodexRawUsage) -> CodexRawUsage {
-    usage.cached_input_tokens = usage.cached_input_tokens.min(usage.input_tokens);
-    usage.cache_creation_tokens = usage
-        .cache_creation_tokens
-        .min(usage.input_tokens.saturating_sub(usage.cached_input_tokens));
+    (usage.cached_input_tokens, usage.cache_creation_tokens, _) = split_input(
+        usage.input_tokens,
+        usage.cached_input_tokens,
+        usage.cache_creation_tokens,
+    );
     usage
 }
 

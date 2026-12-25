@@ -282,6 +282,41 @@ fn reports_non_cached_codex_input_separately_from_cached_input() {
 }
 
 #[test]
+fn charges_only_writes_that_fit_after_cache_reads() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = PricingMap::default();
+    pricing.load_json(
+        r#"{"cache-probe":{
+            "input_cost_per_token": 1,
+            "output_cost_per_token": 0,
+            "cache_read_input_token_cost": 0.25,
+            "cache_creation_input_token_cost": 0.5
+        }}"#,
+    );
+    let line = token_count_line(
+        "2026-01-02T00:00:00Z",
+        "cache-probe",
+        json!({
+            "input_tokens": 100,
+            "cached_input_tokens": 90,
+            "cache_write_input_tokens": 20
+        }),
+    );
+    let report = rollout_report(
+        &[line],
+        AgentReportKind::Daily,
+        &pricing,
+        CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+    );
+    let row = &report["daily"][0];
+    assert_eq!(row["inputTokens"], 0);
+    assert_eq!(row["cacheReadTokens"], 90);
+    assert_eq!(row["cacheCreationTokens"], 10);
+    assert_eq!(row["costUSD"], 27.5);
+    assert_eq!(report["totals"]["costUSD"], 27.5);
+}
+
+#[test]
 fn prices_mixed_deepseek_timestamps_in_model_totals() {
     ccusage_test_support::install_pricing_snapshots();
     let mut pricing = PricingMap::default();

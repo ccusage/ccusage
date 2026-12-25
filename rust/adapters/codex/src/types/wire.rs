@@ -3,6 +3,7 @@ use std::{borrow::Cow, marker::PhantomData};
 use serde::Deserialize;
 
 use super::{CodexRawUsage, CodexTimestamp, CodexUsageCandidate};
+use crate::input::split_input;
 
 impl<'de> Deserialize<'de> for CodexUsageCandidate {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -471,17 +472,18 @@ impl CodexRawUsage {
             .reasoning_output_tokens
             .or(fields.reasoning_tokens)
             .unwrap_or(0);
-        let cached_input = fields
-            .cached_input_tokens
-            .or(fields.cache_read_input_tokens)
-            .or(fields.cached_tokens)
-            .unwrap_or(0)
-            .min(input);
-        let cache_creation = fields
-            .cache_write_input_tokens
-            .or(fields.cache_creation_input_tokens)
-            .unwrap_or(0)
-            .min(input.saturating_sub(cached_input));
+        let (cached_input, cache_creation, _) = split_input(
+            input,
+            fields
+                .cached_input_tokens
+                .or(fields.cache_read_input_tokens)
+                .or(fields.cached_tokens)
+                .unwrap_or(0),
+            fields
+                .cache_write_input_tokens
+                .or(fields.cache_creation_input_tokens)
+                .unwrap_or(0),
+        );
         Self {
             input_tokens: input,
             cached_input_tokens: cached_input,

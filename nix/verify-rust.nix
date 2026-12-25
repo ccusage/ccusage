@@ -56,7 +56,9 @@ runCommand "verify-rust"
         end
       ' result.json
     }
+    verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation
     verify ${../rust/adapters/codex/src/input.rs} non_cached_input_tokens
+    verify ${../rust/adapters/codex/src/input.rs} split_input
     verify ${../rust/crates/ccusage-core/src/accounting.rs} report_remainder
     verify ${../rust/crates/ccusage-core/src/accounting.rs} exceeds_context_threshold
     touch "$out"
