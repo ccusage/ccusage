@@ -491,7 +491,7 @@ The samples below are real output from the test fixtures that pin ccusage's repo
 
 ### Session Reports
 
-`ccusage session --json` emits a `session` array. Each row is one session of one source: `agent` names the source and `period` holds the session ID. When present, `metadata.lastActivity` is an RFC 3339 timestamp. Some sources add more `metadata`, such as `projectPath`, `credits`, or `reasoningOutputTokens`.
+`ccusage session --json` emits a `session` array. Each row is one session of one source: `agent` names the source and `period` holds the session ID. When present, `metadata.lastActivity` is an RFC 3339 timestamp. Copilot and Hermes include `metadata.messageCount` when a count is available. A value of `0` means the source recorded zero messages. Other session fields can include `projectPath`, `credits`, or `reasoningOutputTokens`.
 
 ```json
 {
