@@ -12,15 +12,18 @@ use crate::{
     cli_error,
 };
 
+mod delivery;
+use delivery::{Destination, Pipe};
+
 /// Keeps the requested filter and cost visibility together until emission.
 pub struct JsonOutput<'a> {
-    jq: Option<&'a str>,
+    destination: Destination<'a>,
     no_cost: bool,
 }
 
 pub fn json_output(shared: &SharedArgs) -> Option<JsonOutput<'_>> {
-    (shared.json || shared.jq.is_some()).then_some(JsonOutput {
-        jq: shared.jq.as_deref(),
+    Some(JsonOutput {
+        destination: delivery::route(shared.json, shared.jq.as_deref())?,
         no_cost: shared.no_cost,
     })
 }
@@ -125,32 +128,61 @@ impl Serialize for ReportJson {
 
 impl JsonOutput<'_> {
     pub fn print(self, report: impl Into<ReportJson>) -> Result<()> {
-        let mut value = report.into();
-        if self.no_cost {
-            value.strip_costs();
-        }
-        if let Some(filter) = self.jq {
-            let mut child = std::process::Command::new("jq")
-                .arg(filter)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::inherit())
-                .spawn()
-                .map_err(|error| cli_error(format!("failed to run jq: {error}")))?;
-            if let Some(stdin) = child.stdin.take() {
-                let mut stdin = BufWriter::new(stdin);
-                serde_json::to_writer(&mut stdin, &value)?;
-                stdin.write_all(b"\n")?;
-                stdin.flush()?;
-            }
-            let status = child.wait()?;
-            if !status.success() {
-                return Err(cli_error("jq failed"));
-            }
-        } else {
-            let mut stdout = BufWriter::new(ccusage_terminal::stdout());
-            serde_json::to_writer_pretty(&mut stdout, &value)?;
-            stdout.write_all(b"\n")?;
-            stdout.flush()?;
+        delivery::emit(&mut report.into(), self.no_cost, self.destination)
+    }
+}
+
+impl delivery::Report for ReportJson {
+    type Error = crate::CliError;
+
+    fn redact(&mut self) {
+        self.strip_costs();
+    }
+
+    fn stdout(&mut self) -> Result<()> {
+        let mut stdout = BufWriter::new(ccusage_terminal::stdout());
+        serde_json::to_writer_pretty(&mut stdout, self)?;
+        stdout.write_all(b"\n")?;
+        stdout.flush()?;
+        Ok(())
+    }
+
+    fn jq(&mut self, filter: &str) -> Result<()> {
+        let child = std::process::Command::new("jq")
+            .arg(filter)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::inherit())
+            .spawn()
+            .map_err(|error| cli_error(format!("failed to run jq: {error}")))?;
+        delivery::deliver(&mut Jq { child, value: self })
+    }
+}
+
+struct Jq<'a> {
+    child: std::process::Child,
+    value: &'a ReportJson,
+}
+
+impl Pipe for Jq<'_> {
+    type Error = crate::CliError;
+
+    fn write_and_close(&mut self) -> Result<()> {
+        let stdin = self
+            .child
+            .stdin
+            .take()
+            .ok_or_else(|| cli_error("jq stdin is unavailable"))?;
+        let mut stdin = BufWriter::new(stdin);
+        serde_json::to_writer(&mut stdin, self.value)?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    fn wait(&mut self) -> Result<()> {
+        let status = self.child.wait()?;
+        if !status.success() {
+            return Err(cli_error("jq failed"));
         }
         Ok(())
     }

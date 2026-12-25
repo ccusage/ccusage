@@ -73,6 +73,9 @@ runCommand "verify-rust"
     verify ${../rust/adapters/copilot/src/loader/balance.rs} claim_gap
     verify ${../rust/adapters/copilot/src/loader/balance.rs} count_requests
     verify ${../rust/adapters/copilot/src/loader/balance.rs} unexplained_credits
+    verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} route
+    verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} emit
+    verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} deliver
     verify ${../rust/crates/ccusage-core/src/publication/protocol.rs} commit
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} eligible
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} plan
