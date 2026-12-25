@@ -71,17 +71,16 @@ impl LongContextRates {
         }
     }
 
+    const fn has_rates(self) -> bool {
+        self.input.is_some()
+            || self.output.is_some()
+            || self.cache_create.is_some()
+            || self.cache_create_1h.is_some()
+            || self.cache_read.is_some()
+    }
+
     pub(super) fn marginal(self) -> Option<LongContext> {
-        [
-            self.input,
-            self.output,
-            self.cache_create,
-            self.cache_create_1h,
-            self.cache_read,
-        ]
-        .iter()
-        .any(Option::is_some)
-        .then_some(LongContext {
+        self.has_rates().then_some(LongContext {
             rates: self,
             ..LongContext::empty_marginal()
         })
@@ -331,37 +330,36 @@ impl Pricing {
         self
     }
 
-    pub(crate) fn at_speed(mut self, fast: bool) -> Self {
+    pub(crate) const fn at_speed(mut self, fast: bool) -> Self {
         if fast && self.flat_long_context_in_fast_mode {
             self.long_context = self.explicit_long_context();
         }
         self
     }
 
-    fn explicit_long_context(&self) -> Option<LongContext> {
-        let explicit = self.explicit_fields;
-        let kept = |bit: u16, rate: Option<f64>| rate.filter(|_| explicit & bit != 0);
-        let one_hour = self.one_hour_cache_creation_rate();
-        self.long_context.and_then(|context| {
-            LongContextRates {
-                input: kept(OverrideFields::LONG_INPUT, context.rates.input),
-                output: kept(OverrideFields::LONG_OUTPUT, context.rates.output),
-                cache_create: kept(
-                    OverrideFields::LONG_CACHE_CREATE,
-                    context.rates.cache_create,
-                ),
-                cache_create_1h: None,
-                cache_read: kept(OverrideFields::LONG_CACHE_READ, context.rates.cache_read),
-            }
-            .marginal()
-            .map(|marginal| LongContext {
-                rates: LongContextRates {
-                    cache_create_1h: Some(one_hour),
-                    ..marginal.rates
-                },
-                ..context
-            })
-        })
+    const fn explicit_long_context(&self) -> Option<LongContext> {
+        let Some(mut context) = self.long_context else {
+            return None;
+        };
+        let rates = &mut context.rates;
+        if self.explicit_fields & OverrideFields::LONG_INPUT == 0 {
+            rates.input = None;
+        }
+        if self.explicit_fields & OverrideFields::LONG_OUTPUT == 0 {
+            rates.output = None;
+        }
+        if self.explicit_fields & OverrideFields::LONG_CACHE_CREATE == 0 {
+            rates.cache_create = None;
+        }
+        if self.explicit_fields & OverrideFields::LONG_CACHE_READ == 0 {
+            rates.cache_read = None;
+        }
+        rates.cache_create_1h = None;
+        if !rates.has_rates() {
+            return None;
+        }
+        rates.cache_create_1h = Some(self.one_hour_cache_creation_rate());
+        Some(context)
     }
 
     pub(super) fn explicit_long_rate_fields(&self) -> u16 {

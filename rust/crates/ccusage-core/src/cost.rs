@@ -108,7 +108,7 @@ fn price_entry_with<'a>(
     };
     match resolve(map, &entry) {
         Some((model, rates)) => EntryPrice {
-            cost: cost_at_speed(usage, &rates_for(entry.granularity, rates)),
+            cost: resolved_charge(usage, entry.granularity, rates),
             matched: Some(model),
             missing_pricing: false,
             estimated: rates.estimated,
@@ -130,7 +130,9 @@ pub fn price_resolved_usage(
 ) -> (f64, Option<String>) {
     match rates {
         Some(handle) => (
-            handle.with_rates_at(Some(timestamp), |rates| cost_at_speed(usage, rates)),
+            handle.with_rates_at(Some(timestamp), |rates| {
+                resolved_charge(usage, UsageGranularity::Request, *rates)
+            }),
             None,
         ),
         None => {
@@ -142,14 +144,14 @@ pub fn price_resolved_usage(
 }
 
 // NOTE(2026-11-20, #2365): Vendors choose the long-context tier per request. An aggregate entry records no per-request split, so it is priced at the base tier as the closest estimate.
-fn rates_for(granularity: UsageGranularity, mut rates: Pricing) -> Pricing {
-    if granularity == UsageGranularity::Aggregate {
+pub(crate) const fn resolved_charge(
+    usage: crate::TokenUsageRaw,
+    granularity: UsageGranularity,
+    mut rates: Pricing,
+) -> f64 {
+    if matches!(granularity, UsageGranularity::Aggregate) {
         rates.long_context = None;
     }
-    rates
-}
-
-fn cost_at_speed(usage: crate::TokenUsageRaw, rates: &Pricing) -> f64 {
     let fast = matches!(usage.speed, Some(Speed::Fast));
     let multiplier = if fast { rates.fast_multiplier } else { 1.0 };
     calculate_cost_from_pricing(usage, &rates.at_speed(fast)) * multiplier
@@ -233,10 +235,11 @@ pub const fn tiered_cost(tokens: u64, base: f64, above: Option<f64>, threshold: 
     if tokens == 0 {
         return 0.0;
     }
-    if let Some(above) = above
-        && tokens > threshold
-    {
-        return (threshold as f64 * base) + ((tokens - threshold) as f64 * above);
+    if let Some(above) = above {
+        let (regular, excess) = crate::split_tokens_at(tokens, threshold);
+        if excess > 0 {
+            return regular as f64 * base + excess as f64 * above;
+        }
     }
     tokens as f64 * base
 }

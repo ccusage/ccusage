@@ -1,6 +1,22 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::{SpecAdd, SpecOrd, verus_spec};
 
+/// Splits a count into the tokens up to a limit and the excess.
+#[cfg_attr(verus_keep_ghost, verus_spec(parts =>
+    ensures
+        parts.0 + parts.1 == tokens,
+        parts.0 <= limit,
+        tokens <= limit ==> parts.1 == 0,
+        tokens > limit ==> parts.0 == limit,
+))]
+pub const fn split_tokens_at(tokens: u64, limit: u64) -> (u64, u64) {
+    if tokens > limit {
+        (limit, tokens - limit)
+    } else {
+        (tokens, 0)
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(remainder =>
     ensures
         known + reasoning <= reported ==> known + reasoning + remainder == reported,

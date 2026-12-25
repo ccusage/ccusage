@@ -23,6 +23,44 @@ fn a_resolved_charge_can_be_evaluated_at_compile_time() {
 }
 
 #[test]
+fn fast_and_aggregate_charges_can_be_resolved_without_io() {
+    use crate::pricing::{LongContext, LongContextMode, LongContextRates, Pricing, rates};
+
+    const PRICES: Pricing = Pricing {
+        long_context: Some(LongContext {
+            threshold: 2,
+            mode: LongContextMode::Marginal,
+            rates: LongContextRates {
+                input: Some(5.0),
+                ..LongContextRates::EMPTY
+            },
+        }),
+        fast_multiplier: 3.0,
+        flat_long_context_in_fast_mode: true,
+        ..rates(1.0, 0.0, 0.0, 0.0)
+    };
+    const USAGE: TokenUsageRaw = TokenUsageRaw {
+        input_tokens: 3,
+        output_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+        speed: None,
+        cache_creation: None,
+    };
+    const REQUEST: f64 = crate::cost::resolved_charge(USAGE, UsageGranularity::Request, PRICES);
+    const AGGREGATE: f64 = crate::cost::resolved_charge(USAGE, UsageGranularity::Aggregate, PRICES);
+    const FAST: f64 = crate::cost::resolved_charge(
+        TokenUsageRaw {
+            speed: Some(crate::Speed::Fast),
+            ..USAGE
+        },
+        UsageGranularity::Request,
+        PRICES,
+    );
+    assert_eq!((REQUEST, AGGREGATE, FAST), (7.0, 3.0, 9.0));
+}
+
+#[test]
 fn whole_request_pricing_compares_the_saturated_context_with_the_threshold() {
     use crate::pricing::{LongContext, LongContextMode, LongContextRates, rates};
 

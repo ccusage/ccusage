@@ -34,12 +34,14 @@ would overflow an input or output count, pricing starts a new batch before
 adding it. This keeps the request at its original rate and service tier
 even when the report can no longer display the full count.
 
-CI and `just check` run Verus on all three functions over their full `u64` domains.
+CI and `just check` run Verus on these input functions and the
+[output split](../../crates/ccusage-core/src/accounting.rs) over their full `u64` domains.
 From the repository root, run `nix build --no-link .#verify-rust`
 to check them alongside the shared accounting proofs.
 The proofs cover subtraction and the splits within each batch. They check
 that the six short and long input counts sum to the batch input and preserve
-valid cache counts. Tests cover parsing, batching, request classification
+valid cache counts. Long output is capped at total output, with the rest
+assigned to short requests. Tests cover parsing, batching, request classification
 and final currency amounts.
 Normal Cargo builds do not need Verus.
 
