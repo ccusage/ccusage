@@ -113,7 +113,7 @@ fn rounding_never_reopens_the_previous_usage_window() {
                 format_rfc3339_millis(usage[1].end_time),
                 "2026-01-02T18:51:00.000Z"
             );
-            assert_eq!(usage[1].entries.len(), 2);
+            assert_eq!(usage[1].entry_count, 2);
             assert!(usage[1].is_active);
             assert!(!usage[2].is_active);
         });
@@ -277,4 +277,37 @@ fn only_a_pause_longer_than_the_session_creates_a_gap() {
             );
         })
     }
+}
+
+#[test]
+fn block_summaries_preserve_ties_elapsed_time_and_deduplication() {
+    let fixture = fs_fixture!({
+        "projects/p/s.jsonl": [
+            r#"{"timestamp":"2026-01-02T10:22:00Z","costUSD":0.75,"message":{"id":"third","model":"model-b","usage":{"input_tokens":3,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-01-02T10:20:00Z","requestId":"r","costUSD":0.25,"message":{"id":"first","model":"model-z","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-01-02T10:20:00Z","costUSD":0.5,"message":{"id":"second","model":"model-a","usage":{"input_tokens":2,"output_tokens":2}}}"#,
+            r#"{"timestamp":"2026-01-02T10:20:00Z","requestId":"r","costUSD":0.25,"message":{"id":"first","model":"model-z","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ].join("\n"),
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let entries = crate::load_entries(
+            &SharedArgs {
+                mode: ccusage_core::cli::CostMode::Display,
+                ..SharedArgs::default()
+            },
+            None,
+        )
+        .unwrap();
+        let now = crate::parse_ts_timestamp("2026-01-02T11:00:00Z").unwrap();
+        let blocks = identify_session_blocks(entries, SessionLength::DEFAULT, now).unwrap();
+        assert_eq!(blocks.len(), 1);
+        let json = block_json(&blocks[0], None, now);
+        assert_eq!(json["entries"], 3);
+        assert_eq!(json["models"], json!(["model-z", "model-a", "model-b"]));
+        assert_eq!(json["actualEndTime"], "2026-01-02T10:22:00.000Z");
+        assert_eq!(json["totalTokens"], 10);
+        assert_eq!(json["costUSD"], 1.5);
+        assert_eq!(json["burnRate"]["costPerHour"], 45.0);
+        assert_eq!(json["burnRate"]["tokensPerMinute"], 5.0);
+    });
 }

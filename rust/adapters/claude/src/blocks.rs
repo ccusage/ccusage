@@ -26,7 +26,8 @@ pub(crate) struct SessionBlock {
     actual_end_time: Option<TimestampMs>,
     pub(crate) is_active: bool,
     pub(crate) is_gap: bool,
-    entries: Vec<LoadedEntry>,
+    first_entry_time: Option<TimestampMs>,
+    entry_count: usize,
     pub(crate) token_counts: TokenCounts,
     pub(crate) cost_usd: f64,
     models: Vec<String>,
@@ -57,15 +58,15 @@ enum Scope {
 }
 
 fn collect_blocks(
-    mut entries: Vec<LoadedEntry>,
+    entries: Vec<LoadedEntry>,
     session_duration: SessionLength,
     now: TimestampMs,
     scope: Scope,
 ) -> Result<Vec<SessionBlock>> {
     let session_duration = session_duration.as_millis();
-    LoadedEntry::sort_by_timestamp(&mut entries);
-    let mut entries = entries.into_iter();
-    let Some(first) = entries.next() else {
+    let mut ordered = entries.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|entry| entry.timestamp);
+    let Some(first) = ordered.first() else {
         return Ok(Vec::new());
     };
     let window_for = |timestamp: TimestampMs, previous_end| {
@@ -87,17 +88,19 @@ fn collect_blocks(
     let mut blocks = Vec::new();
     let mut last = first.timestamp;
     let mut window = window_for(last, None)?;
-    let mut current_entries = vec![first];
-
-    for entry in entries {
+    let mut start = 0;
+    for (index, entry) in ordered.iter().enumerate().skip(1) {
         let next = entry.timestamp;
         if next.as_millis() > window.end {
             let previous_end = window.end;
             match scope {
-                Scope::Active if next > now => break,
-                Scope::Active => current_entries.clear(),
+                Scope::Active if next > now => {
+                    blocks.push(create_block(window, &ordered[start..index]));
+                    return Ok(blocks);
+                }
+                Scope::Active => {}
                 Scope::All => {
-                    blocks.push(create_block(window, std::mem::take(&mut current_entries)));
+                    blocks.push(create_block(window, &ordered[start..index]));
                     if let Some(start) =
                         gap_start(last.as_millis(), next.as_millis(), session_duration)
                     {
@@ -106,12 +109,11 @@ fn collect_blocks(
                 }
             }
             window = window_for(next, Some(previous_end))?;
+            start = index;
         }
         last = next;
-        current_entries.push(entry);
     }
-
-    blocks.push(create_block(window, current_entries));
+    blocks.push(create_block(window, &ordered[start..]));
     Ok(blocks)
 }
 
@@ -119,21 +121,25 @@ pub(crate) fn starts_fresh_block(prev: TimestampMs, next: TimestampMs, session_m
     gap_start(prev.as_millis(), next.as_millis(), session_ms).is_some()
 }
 
-fn create_block(window: Window, entries: Vec<LoadedEntry>) -> SessionBlock {
+fn create_block(window: Window, entries: &[&LoadedEntry]) -> SessionBlock {
     let start = TimestampMs::from_millis(window.start);
     let actual_end = entries.last().map(|entry| entry.timestamp);
     let mut token_counts = TokenCounts::default();
     let mut cost = 0.0;
     let mut models = Vec::new();
     let mut seen_models = FxHashSet::default();
+    let mut previous_model = None;
     let mut usage_limit_reset_time = None;
-    for entry in &entries {
+    for entry in entries {
         token_counts.add_usage(entry.usage);
         cost += entry.cost;
-        if let Some(model) = &entry.model {
-            let model = model_aliases::resolve_model_name(model).into_owned();
-            if seen_models.insert(model.clone()) {
-                models.push(model);
+        if let Some(model) = entry.model.as_deref()
+            && previous_model != Some(model)
+        {
+            previous_model = Some(model);
+            let resolved = model_aliases::resolve_model_name(model);
+            if seen_models.insert(resolved.clone()) {
+                models.push(resolved.into_owned());
             }
         }
         usage_limit_reset_time = usage_limit_reset_time.or(entry.usage_limit_reset_time);
@@ -145,7 +151,8 @@ fn create_block(window: Window, entries: Vec<LoadedEntry>) -> SessionBlock {
         actual_end_time: actual_end,
         is_active: window.active,
         is_gap: false,
-        entries,
+        entry_count: entries.len(),
+        first_entry_time: entries.first().map(|entry| entry.timestamp),
         token_counts,
         cost_usd: cost,
         models,
@@ -161,7 +168,8 @@ fn create_gap_block(start: TimestampMs, next: TimestampMs) -> SessionBlock {
         actual_end_time: None,
         is_active: false,
         is_gap: true,
-        entries: Vec::new(),
+        entry_count: 0,
+        first_entry_time: None,
         token_counts: TokenCounts::default(),
         cost_usd: 0.0,
         models: Vec::new(),
@@ -216,7 +224,7 @@ pub(crate) fn block_json(
         "actualEndTime": block.actual_end_time.map(format_rfc3339_millis),
         "isActive": block.is_active,
         "isGap": block.is_gap,
-        "entries": block.entries.len(),
+        "entries": block.entry_count,
         "tokenCounts": {
             "inputTokens": block.token_counts.input_tokens,
             "outputTokens": block.token_counts.output_tokens,

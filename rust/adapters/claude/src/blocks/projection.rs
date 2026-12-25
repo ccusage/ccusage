@@ -32,8 +32,8 @@ fn rate_and_elapsed(block: &SessionBlock) -> Option<(BurnRate, i64)> {
     if block.is_gap {
         return None;
     }
-    let first = block.entries.first()?.timestamp;
-    let last = block.entries.last()?.timestamp;
+    let first = block.first_entry_time?;
+    let last = block.actual_end_time?;
     let elapsed = last.duration_since(first);
     if elapsed <= 0 {
         return None;
