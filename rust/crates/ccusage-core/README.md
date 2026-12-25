@@ -27,7 +27,9 @@ resolver and reporting code can perform I/O.
 
 Run `nix build --no-link .#verify-rust` from the repository root. CI and
 `just check` run the same proofs on the Rust functions used by the CLI.
-Each check names its function so that losing an annotation fails the build.
+Verus accepts a unique substring as a function selector. Each check also
+requires the exact function name in the Verus report so a renamed function
+cannot silently take its place.
 
 In [accounting.rs](src/accounting.rs), the unclassified count fills the gap
 between the reported total and the known counts including reasoning. It is

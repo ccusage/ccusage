@@ -1,6 +1,7 @@
 {
   autoPatchelfHook,
   fetchurl,
+  jq,
   lib,
   runCommand,
   rust-bin,
@@ -32,7 +33,11 @@ let
 in
 runCommand "verify-rust"
   {
-    nativeBuildInputs = [ unzip ] ++ lib.optionals stdenv.hostPlatform.isLinux [ autoPatchelfHook ];
+    nativeBuildInputs = [
+      jq
+      unzip
+    ]
+    ++ lib.optionals stdenv.hostPlatform.isLinux [ autoPatchelfHook ];
     buildInputs = [ rust ] ++ lib.optionals stdenv.hostPlatform.isLinux [ stdenv.cc.cc.lib ];
   }
   ''
@@ -43,7 +48,13 @@ runCommand "verify-rust"
     export VERUS_Z3_PATH="$PWD/z3"
     verify() {
       ./rust_verify --sysroot ${rust} --edition=2024 --crate-type=lib --crate-name ccusage \
-        --verify-root --verify-function "$2" "$1"
+        --verify-root --verify-function "$2" --output-json "$1" > result.json
+      jq -er --arg target "ccusage::$2" '
+        if ."verification-results".verified == 1 and (."func-details" | has($target))
+        then "Verified \($target)"
+        else error("Expected one verification for \($target)")
+        end
+      ' result.json
     }
     verify ${../rust/adapters/codex/src/input.rs} non_cached_input_tokens
     verify ${../rust/crates/ccusage-core/src/accounting.rs} report_remainder
