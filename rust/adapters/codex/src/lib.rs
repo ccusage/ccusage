@@ -1,4 +1,3 @@
-use ccusage_adapter_common::chunk_file_indexes_by_size;
 use ccusage_core::{
     Color, ColumnKind, MILLIS_PER_DAY, Pricing, PricingMap, Result, SimpleTable, TimestampMs,
     attach_estimated_models, attach_unpriced_models, cli, cli_error, color, date_range_bounds_ms,

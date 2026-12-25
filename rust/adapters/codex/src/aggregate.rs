@@ -23,13 +23,9 @@ mod intern;
 
 use dedupe::{CodexDedupe, CodexEventProvenance};
 
-struct CodexAggregateRun<'a> {
-    source: &'a paths::CodexUsageSource,
-    files: &'a [PathBuf],
-    shared: &'a SharedArgs,
-    replay: &'a CodexReplayPlan,
-    file_offset: usize,
-    diagnostics: &'a Diagnostics,
+struct RolloutSources<'a> {
+    sources: &'a [&'a paths::CodexUsageSource],
+    selection_pool: Option<&'a [paths::CodexUsageFileGroup]>,
 }
 
 pub(super) fn load_groups_with_diagnostics(
@@ -61,7 +57,10 @@ pub(super) fn load_groups_from_sources_with_diagnostics(
         paths::visit_deduped_codex_usage_files(sources, diagnostics, emit);
     };
     aggregate_discovered(
-        &source_refs,
+        RolloutSources {
+            sources: &source_refs,
+            selection_pool: None,
+        },
         shared,
         kind,
         start_of_week,
@@ -116,101 +115,40 @@ pub(super) fn load_groups_from_file_selection(
     pricing: Option<&PricingMap>,
     diagnostics: &Diagnostics,
 ) -> Result<BTreeMap<String, CodexGroup>> {
-    let all_files = file_groups
+    let sources = file_groups
         .iter()
-        .map(|group| (group.source.dir(), group.files.as_slice()))
+        .map(|group| &group.source)
         .collect::<Vec<_>>();
-    let selected_files = file_groups
+    let filtered = file_groups
         .iter()
         .zip(files_by_group)
-        .map(|(group, files)| (&group.source, files.as_slice()))
-        .collect::<Vec<_>>();
-    aggregate_file_groups(
-        &selected_files,
-        &all_files,
+        .any(|(group, files)| files.len() != group.files.len());
+    aggregate_discovered(
+        RolloutSources {
+            sources: &sources,
+            selection_pool: (filtered || has_date_bounds(shared)).then_some(file_groups),
+        },
         shared,
         kind,
+        WeekDay::Monday,
         pricing,
         diagnostics,
-    )
-}
-
-fn aggregate_file_groups(
-    selected: &[(&paths::CodexUsageSource, &[PathBuf])],
-    available: &[(&Path, &[PathBuf])],
-    shared: &SharedArgs,
-    kind: AgentReportKind,
-    pricing: Option<&PricingMap>,
-    diagnostics: &Diagnostics,
-) -> Result<BTreeMap<String, CodexGroup>> {
-    let filtered = selected
-        .iter()
-        .zip(available)
-        .any(|((_, files), (_, all_files))| files.len() != all_files.len());
-    if !filtered && !has_date_bounds(shared) {
-        let sources = selected
-            .iter()
-            .map(|(source, _)| *source)
-            .collect::<Vec<_>>();
-        return aggregate_discovered(
-            &sources,
-            shared,
-            kind,
-            WeekDay::Monday,
-            pricing,
-            diagnostics,
-            &mut |emit| {
-                for (group, (_, files)) in selected.iter().enumerate() {
-                    for file in *files {
-                        emit(group, file.clone());
-                    }
+        &mut |emit| {
+            for (group, files) in files_by_group.iter().enumerate() {
+                for file in files {
+                    emit(group, file.clone());
                 }
-            },
-        )
-        .map(|(groups, _)| groups);
-    }
-
-    let selected_paths = selected
-        .iter()
-        .map(|(source, files)| (source.dir(), *files))
-        .collect::<Vec<_>>();
-    let replay = CodexReplayPlan::for_selection(
-        &selected_paths,
-        available.iter().copied(),
-        shared.single_thread,
-        diagnostics,
-    );
-    aggregate_planned(selected, shared, kind, pricing, diagnostics, &replay)
-}
-
-fn aggregate_planned(
-    selected: &[(&paths::CodexUsageSource, &[PathBuf])],
-    shared: &SharedArgs,
-    kind: AgentReportKind,
-    pricing: Option<&PricingMap>,
-    diagnostics: &Diagnostics,
-    replay: &CodexReplayPlan,
-) -> Result<BTreeMap<String, CodexGroup>> {
-    let seen = CodexDedupe::new(selected.iter().map(|(_, files)| files.len()).sum(), pricing);
-    seen.record_lineage_edges(replay.lineage_edges())?;
-    let mut file_offset = 0;
-    for &(source, files) in selected {
-        let run = CodexAggregateRun {
-            source,
-            files,
-            shared,
-            replay,
-            file_offset,
-            diagnostics,
-        };
-        aggregate_files_with_dedupe(&run, &seen)?;
-        file_offset += files.len();
-    }
-    seen.fold(shared, kind, WeekDay::Monday)
+            }
+        },
+    )
+    .map(|(groups, _)| groups)
 }
 
 fn aggregate_discovered(
-    sources: &[&paths::CodexUsageSource],
+    RolloutSources {
+        sources,
+        selection_pool,
+    }: RolloutSources<'_>,
     shared: &SharedArgs,
     kind: AgentReportKind,
     start_of_week: WeekDay,
@@ -219,7 +157,10 @@ fn aggregate_discovered(
     discover: &mut DiscoverFiles<'_>,
 ) -> Result<(BTreeMap<String, CodexGroup>, bool)> {
     let seen = CodexDedupe::new(usize::MAX, pricing);
-    let eligibility = paths::CodexFileEligibility::from_shared(shared);
+    let eligibility = match selection_pool {
+        Some(_) => None,
+        None => paths::CodexFileEligibility::from_shared(shared),
+    };
     let histories = Mutex::new(replay::ReplayHistories::default());
     let mut loaded = read_discovered_files(shared.single_thread, discover, |file| {
         let source = sources[file.group];
@@ -253,7 +194,7 @@ fn aggregate_discovered(
     });
     if has_forks {
         loaded.sort_unstable_by_key(|(file, _)| file.index);
-        let bounded = has_date_bounds(shared);
+        let bounded = selection_pool.is_some() || has_date_bounds(shared);
         let mut available = vec![Vec::new(); sources.len()];
         let mut probes = Vec::new();
         let mut replay_files = Vec::new();
@@ -278,7 +219,9 @@ fn aggregate_discovered(
                 if let Some(metadata) = metadata {
                     probes.push((file.path.clone(), dir, metadata));
                 }
-                available[file.group].push(file.path);
+                if selection_pool.is_none() {
+                    available[file.group].push(file.path);
+                }
             } else if let Some(metadata) = metadata {
                 replay_files.push(CodexReplayFile {
                     path: file.path,
@@ -290,10 +233,13 @@ fn aggregate_discovered(
         let replay = if bounded {
             CodexReplayPlan::for_probes(
                 probes,
-                sources
-                    .iter()
-                    .map(|source| source.dir())
-                    .zip(available.iter().map(Vec::as_slice)),
+                sources.iter().enumerate().map(|(index, source)| {
+                    let files = match selection_pool {
+                        Some(groups) => &groups[index].files,
+                        None => &available[index],
+                    };
+                    (source.dir(), files.as_slice())
+                }),
                 shared.single_thread,
                 diagnostics,
             )
@@ -341,35 +287,6 @@ fn aggregate_discovered(
     }
     seen.fold(shared, kind, start_of_week)
         .map(|groups| (groups, detected))
-}
-
-fn aggregate_files_with_dedupe(run: &CodexAggregateRun<'_>, seen: &CodexDedupe<'_>) -> Result<()> {
-    let workers = ccusage_adapter_common::worker_count(run.shared.single_thread, run.files.len());
-    let chunks = if workers == 1 {
-        vec![(0..run.files.len()).collect()]
-    } else {
-        crate::chunk_file_indexes_by_size(run.files, workers)
-    };
-    ccusage_adapter_common::map_parallel(
-        &chunks,
-        run.shared.single_thread,
-        ccusage_adapter_common::Split::ByCount,
-        |chunk| {
-            for &index in chunk {
-                fold_rollout(
-                    seen,
-                    Some(run.replay),
-                    run.source,
-                    &run.files[index],
-                    run.file_offset + index,
-                    run.diagnostics,
-                )?;
-            }
-            Ok(())
-        },
-    )
-    .into_iter()
-    .collect()
 }
 
 fn fold_rollout(

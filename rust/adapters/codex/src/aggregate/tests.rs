@@ -1582,12 +1582,18 @@ fn uses_the_parent_usage_already_counted_when_a_rollout_moves_during_discovery()
     ccusage_test_support::install_pricing_snapshots();
     for compressed in [false, true] {
         for bounded in [false, true] {
-            assert_parent_usage_reused(compressed, bounded);
+            assert_parent_usage_reused(compressed, bounded, false);
         }
     }
 }
 
-fn assert_parent_usage_reused(compressed: bool, bounded: bool) {
+#[test]
+fn selected_rollouts_reuse_parent_usage_when_the_parent_moves() {
+    ccusage_test_support::install_pricing_snapshots();
+    assert_parent_usage_reused(true, true, true);
+}
+
+fn assert_parent_usage_reused(compressed: bool, bounded: bool, selected: bool) {
     let parent = [
         session_meta_line("2026-05-12T08:00:00Z", "parent", None),
         fork_token_count_line("2026-05-12T08:01:00Z", 1_000, 1_000),
@@ -1619,8 +1625,20 @@ fn assert_parent_usage_reused(compressed: bool, bounded: bool) {
     }
     let day = bounded.then(|| "20260512".parse().unwrap());
     let diagnostics = Diagnostics::new("codex");
+    let source = directory_source(fixture.root());
+    let pool = [paths::CodexUsageFileGroup {
+        source: source.clone(),
+        files: vec![
+            path.clone(),
+            fixture.path("child.jsonl"),
+            fixture.path("sibling.jsonl"),
+        ],
+    }];
     let (groups, _) = aggregate_discovered(
-        &[&directory_source(fixture.root())],
+        RolloutSources {
+            sources: &[&source],
+            selection_pool: selected.then_some(&pool),
+        },
         &SharedArgs {
             single_thread: true,
             since: day,
