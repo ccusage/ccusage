@@ -141,3 +141,26 @@ fn bucket_promotion_preserves_distinct_aliases_and_insertion_order() {
     );
     assert_eq!(entries(18), [(2, Some("c".into())), (2, None)]);
 }
+
+#[test]
+fn fresh_slots_preserve_replay_order_across_repeated_keys_and_aliases() {
+    let mut indexes = DedupeIndexes::default();
+    for index in 0..1024 {
+        indexes.insert_new(17, index);
+        indexes.insert_new(17, index);
+    }
+    indexes.insert(17, 42, Some("copy"));
+    indexes.insert_new(17, 1024);
+    indexes.insert(17, 42, None);
+    let mut routes = Vec::new();
+    indexes.buckets[&17].find_map(|index, alias| {
+        routes.push((index, alias.map(str::to_owned)));
+        None::<()>
+    });
+    assert_eq!(routes.len(), 1026);
+    for (i, route) in routes.iter().take(1024).enumerate() {
+        assert_eq!(route, &(i, None));
+    }
+    assert_eq!(routes[1024], (42, Some("copy".into())));
+    assert_eq!(routes[1025], (1024, None));
+}

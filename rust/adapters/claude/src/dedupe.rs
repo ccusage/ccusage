@@ -38,10 +38,13 @@ impl Bucket {
         {
             return;
         }
-        let next = DedupeIndex {
+        self.push(DedupeIndex {
             index,
             session_alias: alias.map(Arc::from),
-        };
+        });
+    }
+
+    fn push(&mut self, next: DedupeIndex) {
         match self {
             Self::Single(first) => {
                 let previous = DedupeIndex {
@@ -82,6 +85,25 @@ impl DedupeIndexes {
                     session_alias: Some(Arc::from(session)),
                 }])),
             });
+    }
+
+    // NOTE(2026-12-25): New slots are appended in order. Scanning a shared replay route for each one makes reused message IDs quadratic.
+    fn insert_new(&mut self, hash: u64, index: usize) {
+        self.buckets
+            .entry(hash)
+            .and_modify(|bucket| {
+                let last = match bucket {
+                    Bucket::Single(first) => Some(*first),
+                    Bucket::Shared(entries) => entries.last().map(|entry| entry.index),
+                };
+                if last != Some(index) {
+                    bucket.push(DedupeIndex {
+                        index,
+                        session_alias: None,
+                    });
+                }
+            })
+            .or_insert(Bucket::Single(index));
     }
 
     fn resolve(&self, mut index: usize) -> usize {
@@ -400,23 +422,18 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
     let index = deduped.len();
     deduped.push(entry);
     if let Some((hash, None)) = dedupe_lookup {
-        deduped_indexes.insert(hash, index, None);
+        deduped_indexes.insert_new(hash, index);
         if let Some(response_hash) = requestless_response_hash(&deduped[index]) {
-            deduped_indexes.insert(response_hash, index, None);
+            deduped_indexes.insert_new(response_hash, index);
         }
         let survivor = &deduped[index];
         if let Some(message_id) = survivor.message_id() {
             let session_id = survivor.session_id();
-            deduped_indexes.insert(
-                sidechain_replay_dedupe_hash(message_id, session_id),
-                index,
-                None,
-            );
+            deduped_indexes.insert_new(sidechain_replay_dedupe_hash(message_id, session_id), index);
             if survivor.is_sidechain() {
-                deduped_indexes.insert(
+                deduped_indexes.insert_new(
                     sidechain_entry_replay_dedupe_hash(message_id, session_id),
                     index,
-                    None,
                 );
             }
         }
