@@ -7,6 +7,38 @@ use std::{
 
 use ccusage_core::parallel::spawn_scoped_worker;
 
+mod readers;
+pub(crate) use readers::grouped_workers;
+pub use readers::{ReadWorkers, plan_reads};
+
+impl ReadWorkers {
+    /// Skips workload inspection and the CPU query for a serial scan.
+    pub fn for_items(single_thread: bool, size: impl FnOnce() -> usize) -> Option<Self> {
+        if single_thread {
+            return None;
+        }
+        let items = size();
+        let available = if items > 1 {
+            thread::available_parallelism().map_or(1, usize::from)
+        } else {
+            1
+        };
+        plan_reads(single_thread, available, Some(items))
+    }
+
+    pub fn spawn<'scope, F, T>(
+        self,
+        scope: &'scope thread::Scope<'scope, '_>,
+        work: F,
+    ) -> thread::ScopedJoinHandle<'scope, T>
+    where
+        F: FnOnce() -> T + Send + 'scope,
+        T: Send + 'scope,
+    {
+        spawn_scoped_worker(scope, work)
+    }
+}
+
 pub fn chunk_file_indexes_by_size(files: &[PathBuf], chunk_count: usize) -> Vec<Vec<usize>> {
     let chunk_count = chunk_count.max(1);
     chunk_indexes_by_size(files, PathBuf::as_path, chunk_count)
@@ -57,12 +89,7 @@ fn chunk_by_count(len: usize, workers: usize) -> Vec<Vec<usize>> {
 }
 
 pub fn worker_count(single_thread: bool, items: usize) -> usize {
-    if single_thread || items <= 1 {
-        return 1;
-    }
-    thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(items)
+    ReadWorkers::for_items(single_thread, || items).map_or(1, ReadWorkers::count)
 }
 
 pub enum Split<I> {
@@ -76,16 +103,16 @@ where
     T: Send,
     F: Fn(&I) -> T + Sync,
 {
-    let workers = worker_count(single_thread, items.len());
-    if workers == 1 {
+    let Some(readers) = ReadWorkers::for_items(single_thread, || items.len()) else {
         return items.iter().map(map).collect();
-    }
+    };
+    let workers = readers.count();
     let chunks = match split {
         Split::BySize(path) => chunk_indexes_by_size(items, path, workers),
         Split::ByCount => chunk_by_count(items.len(), workers),
     };
     let results = Mutex::new(Vec::with_capacity(items.len()));
-    run_chunks(chunks, &|chunk| {
+    run_chunks(readers, chunks, &|chunk| {
         let done = chunk
             .into_iter()
             .map(|index| (index, map(&items[index])))
@@ -105,11 +132,11 @@ where
     results.into_iter().map(|(_, result)| result).collect()
 }
 
-fn run_chunks(chunks: Vec<Vec<usize>>, work: &(dyn Fn(Vec<usize>) + Sync)) {
+fn run_chunks(readers: ReadWorkers, chunks: Vec<Vec<usize>>, work: &(dyn Fn(Vec<usize>) + Sync)) {
     thread::scope(|scope| {
         let workers = chunks
             .into_iter()
-            .map(|chunk| spawn_scoped_worker(scope, move || work(chunk)))
+            .map(|chunk| readers.spawn(scope, move || work(chunk)))
             .collect::<Vec<_>>();
         for worker in workers {
             worker

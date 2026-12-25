@@ -19,8 +19,10 @@ use crate::{
     parse_ts_timestamp,
     usage_wire::Text,
 };
-use ccusage_adapter_common::{read_discovered_paths, visit_usage_files as visit_usage_files_in};
-use ccusage_core::{PruneBefore, parallel::spawn_scoped_worker};
+use ccusage_adapter_common::{
+    plan_reads, read_discovered_paths, visit_usage_files as visit_usage_files_in,
+};
+use ccusage_core::PruneBefore;
 
 pub(crate) fn claude_paths() -> Result<Vec<PathBuf>> {
     let (env_value, dirs) = match home::claude_config_dirs() {
@@ -252,12 +254,12 @@ fn walk_beside<R>(
     mut discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
     consume: impl FnOnce(&mut dyn FnMut(&mut dyn FnMut(PathBuf))) -> R,
 ) -> R {
-    if single_thread {
+    let Some(walker) = plan_reads(single_thread, 1, None) else {
         return consume(&mut discover);
-    }
+    };
     thread::scope(|scope| {
         let (sender, batches) = mpsc::sync_channel::<Vec<PathBuf>>(WALK_BACKLOG / WALK_BATCH);
-        spawn_scoped_worker(scope, move || {
+        walker.spawn(scope, move || {
             let mut batch = Vec::with_capacity(WALK_BATCH);
             discover(&mut |file| {
                 batch.push(file);

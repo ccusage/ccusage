@@ -1,10 +1,9 @@
 use ccusage_adapter_common::{
-    jsonl,
+    ReadWorkers, jsonl,
     sqlite::{TextColumn, open_read_only, read_i64},
     units::UnitError,
-    worker_count,
 };
-use ccusage_core::{Diagnostics, Skip, SkipKind, parallel::spawn_scoped_worker};
+use ccusage_core::{Diagnostics, Skip, SkipKind};
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
@@ -78,20 +77,17 @@ pub(super) fn load_session_message_rows(
         return;
     }
     let window = schema.pushdown(context);
-    let workers = parallel_workers(context);
-    let parallel = (workers > 1)
-        .then(|| {
-            load_rows_in_parallel(
-                schema,
-                window,
-                fork_copies,
-                context,
-                collector,
-                workers,
-                &|| open_read_only(context.db_path),
-            )
-        })
-        .flatten();
+    let parallel = parallel_workers(context).and_then(|workers| {
+        load_rows_in_parallel(
+            schema,
+            window,
+            fork_copies,
+            context,
+            collector,
+            workers,
+            &|| open_read_only(context.db_path),
+        )
+    });
     let Some((rows, entries)) = parallel.or_else(|| {
         load_rows_in_order(connection, schema, window, fork_copies, context, collector)
     }) else {
@@ -111,13 +107,13 @@ pub(super) fn load_session_message_rows(
 const BYTES_PER_WORKER: u64 = 16 << 20;
 const MAX_WORKERS: usize = 6;
 
-fn parallel_workers(context: &DatabaseLoadContext<'_>) -> usize {
-    let bytes = std::fs::metadata(context.db_path).map_or(0, |metadata| metadata.len());
-    worker_count(
-        context.shared.single_thread,
-        usize::try_from(bytes / BYTES_PER_WORKER).unwrap_or(usize::MAX),
-    )
-    .min(MAX_WORKERS)
+fn parallel_workers(context: &DatabaseLoadContext<'_>) -> Option<ReadWorkers> {
+    ReadWorkers::for_items(context.shared.single_thread, || {
+        let bytes = std::fs::metadata(context.db_path).map_or(0, |metadata| metadata.len());
+        usize::try_from(bytes / BYTES_PER_WORKER)
+            .unwrap_or(usize::MAX)
+            .min(MAX_WORKERS)
+    })
 }
 
 fn load_rows_in_order(
@@ -172,14 +168,14 @@ fn load_rows_in_parallel(
     fork_copies: &HashMap<String, i64>,
     context: &DatabaseLoadContext<'_>,
     collector: &mut EntryCollector,
-    workers: usize,
+    workers: ReadWorkers,
     open: &OpenConnection<'_>,
 ) -> Option<(u32, u32)> {
     // NOTE(2026-11-21): SQLite resolves `rowid` to a declared column of that name. Such a column need not identify rows, so only the ordered scan reads those tables.
     if schema.declares("rowid") {
         return None;
     }
-    let (scan, lanes) = pin_snapshots(context.db_path, workers, open)?;
+    let (scan, lanes) = pin_snapshots(context.db_path, workers.count(), open)?;
     let ranges = rowid_ranges(&scan)?;
     let mut part_links = PartLinks::new(&scan);
     let diagnostics = context.diagnostics.for_table(schema.table.name());
@@ -190,7 +186,7 @@ fn load_rows_in_parallel(
         for (lane, db) in lanes.into_iter().take(ranges.len()).enumerate() {
             let jobs = ranges.iter().copied().skip(lane).step_by(width);
             let (send, results) = sync_channel(1);
-            spawn_scoped_worker(scope, move || {
+            workers.spawn(scope, move || {
                 let mut reader =
                     match RangeReader::new(&db, schema, window, !fork_copies.is_empty()) {
                         Ok(reader) => reader,

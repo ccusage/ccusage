@@ -62,6 +62,8 @@ runCommand "verify-rust"
     verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation
     verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} record_occurrence
     verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} paired_copies
+    verify ${../rust/adapters/common/src/parallel/readers.rs} plan_reads
+    verify ${../rust/adapters/common/src/parallel/readers.rs} grouped_workers
     verify ${../rust/adapters/copilot/src/loader/balance.rs} claim_gap
     verify ${../rust/adapters/copilot/src/loader/balance.rs} count_requests
     verify ${../rust/adapters/copilot/src/loader/balance.rs} unexplained_credits
