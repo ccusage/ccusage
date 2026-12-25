@@ -38,8 +38,16 @@ pub fn collect_files_matching(
     );
 }
 
-pub fn visit_usage_files(dir: &Path, visit: &mut dyn FnMut(PathBuf), diagnostics: &Diagnostics) {
-    let _ = visit_files_matching(
+/// Visits `.jsonl` files in sorted depth-first order, following symlinks after the ordinary
+/// tree. Above 1 thread, directory listings are prefetched on `threads` threads without
+/// changing the visited files, their order, or the recorded diagnostics.
+pub fn visit_usage_files_with_threads(
+    dir: &Path,
+    threads: usize,
+    visit: &mut dyn FnMut(PathBuf),
+    diagnostics: &Diagnostics,
+) {
+    let _ = visit_files_matching_with_threads(
         dir,
         &|path| path.extension().is_some_and(|ext| ext == "jsonl"),
         &mut |path| {
@@ -47,6 +55,7 @@ pub fn visit_usage_files(dir: &Path, visit: &mut dyn FnMut(PathBuf), diagnostics
             ControlFlow::Continue(())
         },
         diagnostics,
+        threads,
     );
 }
 
@@ -56,10 +65,36 @@ pub fn visit_files_matching(
     visit: &mut dyn FnMut(PathBuf) -> ControlFlow<()>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
+    walk_files(dir, matches, visit, diagnostics, &mut SerialListing)
+}
+
+fn visit_files_matching_with_threads(
+    dir: &Path,
+    matches: &dyn Fn(&Path) -> bool,
+    visit: &mut dyn FnMut(PathBuf) -> ControlFlow<()>,
+    diagnostics: &Diagnostics,
+    threads: usize,
+) -> ControlFlow<()> {
+    if threads <= 1 {
+        return visit_files_matching(dir, matches, visit, diagnostics);
+    }
+    prefetch::with_prefetched_listings(threads, |listing| {
+        walk_files(dir, matches, visit, diagnostics, listing)
+    })
+}
+
+fn walk_files<L: DirListing>(
+    dir: &Path,
+    matches: &dyn Fn(&Path) -> bool,
+    visit: &mut dyn FnMut(PathBuf) -> ControlFlow<()>,
+    diagnostics: &Diagnostics,
+    listing: &mut L,
+) -> ControlFlow<()> {
     let mut walk = FileWalk {
         matches,
         visit,
         diagnostics,
+        listing,
         seen: FxHashSet::default(),
         links_after_ordinary_tree: VecDeque::new(),
     };
@@ -70,20 +105,33 @@ pub fn visit_files_matching(
     ControlFlow::Continue(())
 }
 
-struct FileWalk<'a> {
+trait DirListing {
+    fn entries(&mut self, dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::FileType)>;
+}
+
+struct SerialListing;
+
+impl DirListing for SerialListing {
+    fn entries(&mut self, dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::FileType)> {
+        dir_entries(dir, diagnostics)
+    }
+}
+
+struct FileWalk<'a, L> {
     matches: &'a dyn Fn(&Path) -> bool,
     visit: &'a mut dyn FnMut(PathBuf) -> ControlFlow<()>,
     diagnostics: &'a Diagnostics,
+    listing: &'a mut L,
     seen: FxHashSet<PathBuf>,
     links_after_ordinary_tree: VecDeque<PathBuf>,
 }
 
-impl FileWalk<'_> {
+impl<L: DirListing> FileWalk<'_, L> {
     fn visit_directory(&mut self, dir: &Path, identity: PathBuf) -> ControlFlow<()> {
         if !self.seen.insert(identity.clone()) {
             return ControlFlow::Continue(());
         }
-        for (path, file_type) in dir_entries(dir, self.diagnostics) {
+        for (path, file_type) in self.listing.entries(dir, self.diagnostics) {
             if file_type.is_symlink() {
                 self.links_after_ordinary_tree.push_back(path);
             } else if self.is_candidate(&path, file_type)
@@ -151,11 +199,15 @@ pub fn any_file_matching(
 }
 
 pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::FileType)> {
+    list_directory(dir, |skip| diagnostics.record(skip))
+}
+
+fn list_directory(dir: &Path, mut record: impl FnMut(Skip)) -> Vec<(PathBuf, fs::FileType)> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
-                diagnostics.record(Skip::unit(
+                record(Skip::unit(
                     dir,
                     SkipKind::Unreadable,
                     "cannot read directory",
@@ -167,7 +219,7 @@ pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::F
     let mut entries: Vec<_> = entries
         .filter_map(|entry| {
             let Ok(entry) = entry else {
-                diagnostics.record(Skip::unit(
+                record(Skip::unit(
                     dir,
                     SkipKind::ReadInterrupted,
                     "cannot read directory entry",
@@ -178,7 +230,7 @@ pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::F
             match entry.file_type() {
                 Ok(file_type) => Some((path, file_type)),
                 Err(_) => {
-                    diagnostics.record(Skip::unit(
+                    record(Skip::unit(
                         &path,
                         SkipKind::Unreadable,
                         "cannot read file type",
@@ -192,5 +244,6 @@ pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::F
     entries
 }
 
+mod prefetch;
 #[cfg(test)]
 mod tests;
