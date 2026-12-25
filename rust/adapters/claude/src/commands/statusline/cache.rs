@@ -25,6 +25,8 @@ pub(super) struct StatuslineCache {
     pub(super) transcript_path: String,
     #[serde(rename = "transcriptMtime")]
     pub(super) transcript_mtime: Option<i64>,
+    #[serde(rename = "transcriptMtimeSubmsNanos")]
+    pub(super) transcript_mtime_subms_nanos: Option<u32>,
     #[serde(rename = "isUpdating", default)]
     pub(super) is_updating: bool,
     pub(super) pid: Option<u32>,
@@ -34,15 +36,17 @@ impl StatuslineCache {
     fn completed(
         hook: &StatuslineHook,
         last_output: String,
-        transcript_mtime: Option<i64>,
+        mtime: Option<(i64, u32)>,
         last_update_time: u64,
     ) -> Self {
+        let (transcript_mtime, transcript_mtime_subms_nanos) = mtime.unzip();
         Self {
             date: format_cache_date(last_update_time),
             last_output,
             last_update_time,
             transcript_path: hook.transcript_path.clone(),
             transcript_mtime,
+            transcript_mtime_subms_nanos,
             is_updating: false,
             pid: None,
         }
@@ -51,7 +55,7 @@ impl StatuslineCache {
 
 pub(super) fn cached_statusline_output(
     cache: &StatuslineCache,
-    current_mtime: Option<i64>,
+    current_mtime: Option<(i64, u32)>,
     now: u64,
     refresh_interval: u64,
 ) -> Option<&str> {
@@ -60,7 +64,7 @@ pub(super) fn cached_statusline_output(
         cache.last_update_time,
         now,
         refresh_interval,
-        cache.transcript_mtime != current_mtime,
+        (cache.transcript_mtime, cache.transcript_mtime_subms_nanos) != current_mtime.unzip(),
         cache.is_updating,
         cache.pid,
     ) {
@@ -86,7 +90,7 @@ pub(super) fn process_is_alive(pid: u32) -> bool {
 pub(super) struct CacheFile<'a> {
     path: PathBuf,
     hook: &'a StatuslineHook,
-    transcript_mtime: Option<i64>,
+    transcript_mtime: Option<(i64, u32)>,
     previous: Option<StatuslineCache>,
 }
 
@@ -98,7 +102,7 @@ impl<'a> CacheFile<'a> {
         let path = env::temp_dir()
             .join("ccusage-semaphore")
             .join(format!("{}.lock", hook.session_id));
-        let transcript_mtime = transcript_mtime_ms(Path::new(&hook.transcript_path));
+        let transcript_mtime = transcript_mtime(Path::new(&hook.transcript_path));
         Some(Self {
             previous: read_json(&path).ok(),
             path,
@@ -193,10 +197,12 @@ fn write(file: &mut fs::File, entry: &StatuslineCache) -> io::Result<()> {
     file.write_all(&bytes)
 }
 
-fn transcript_mtime_ms(path: &Path) -> Option<i64> {
+fn transcript_mtime(path: &Path) -> Option<(i64, u32)> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
     let nanos = jiff::Timestamp::try_from(modified).ok()?.as_nanosecond();
-    nanos.div_euclid(1_000_000).try_into().ok()
+    let millis = nanos.div_euclid(1_000_000).try_into().ok()?;
+    let subms_nanos = nanos.rem_euclid(1_000_000).try_into().ok()?;
+    Some((millis, subms_nanos))
 }
 
 fn now_millis() -> u64 {
@@ -228,7 +234,7 @@ mod tests {
         CacheFile {
             path: path.to_owned(),
             hook,
-            transcript_mtime: Some(20),
+            transcript_mtime: Some((20, 200)),
             previous: read_json(path).ok(),
         }
     }
@@ -238,14 +244,33 @@ mod tests {
         let fixture = Fixture::new();
         let path = fixture.path("session.lock");
         let hook = hook();
-        let first = StatuslineCache::completed(&hook, "first".to_string(), Some(10), 1000);
+        let first = StatuslineCache::completed(&hook, "first".to_string(), Some((20, 100)), 1000);
         fs::write(&path, serde_json::to_vec(&first).unwrap()).unwrap();
         let cache = read_cache(&path, &hook);
         let update = cache.begin_update(&Diagnostics::new("claude")).unwrap();
         drop(update);
         let mut marker: StatuslineCache = read_json(&path).unwrap();
         marker.pid = Some(0);
-        assert_eq!(cached_statusline_output(&marker, Some(20), 1001, 600), None);
+        assert_eq!(
+            cached_statusline_output(&marker, Some((20, 200)), 1001, 600),
+            None
+        );
+    }
+
+    #[test]
+    fn a_millisecond_only_cache_entry_needs_one_refresh_even_at_an_exact_millisecond() {
+        let old: StatuslineCache = serde_json::from_str(
+            r#"{"date":"","lastOutput":"old","lastUpdateTime":1000,"transcriptPath":"session.jsonl","transcriptMtime":20}"#,
+        )
+        .unwrap();
+        let mtime = Some((20, 0));
+        assert_eq!(cached_statusline_output(&old, mtime, 1001, 600), None);
+        assert_eq!(cached_statusline_output(&old, None, 1001, 600), None);
+        let new = StatuslineCache::completed(&hook(), "new".to_string(), mtime, 1001);
+        assert_eq!(
+            cached_statusline_output(&new, mtime, 1002, 600),
+            Some("new")
+        );
     }
 
     #[test]

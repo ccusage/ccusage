@@ -339,12 +339,13 @@ fn reuses_statusline_cache_while_fresh_and_transcript_unchanged() {
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
         transcript_mtime: Some(123),
+        transcript_mtime_subms_nanos: Some(0),
         is_updating: false,
         pid: None,
     };
 
     assert_eq!(
-        cached_statusline_output(&cache, Some(123), 10_500, 1),
+        cached_statusline_output(&cache, Some((123, 0)), 10_500, 1),
         Some("cached status")
     );
 }
@@ -357,11 +358,15 @@ fn invalidates_statusline_cache_when_transcript_changes() {
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
         transcript_mtime: Some(123),
+        transcript_mtime_subms_nanos: Some(0),
         is_updating: false,
         pid: None,
     };
 
-    assert_eq!(cached_statusline_output(&cache, Some(456), 10_500, 1), None);
+    assert_eq!(
+        cached_statusline_output(&cache, Some((456, 0)), 10_500, 1),
+        None
+    );
 }
 
 #[test]
@@ -372,12 +377,13 @@ fn returns_stale_statusline_cache_while_live_process_is_updating() {
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
         transcript_mtime: Some(123),
+        transcript_mtime_subms_nanos: Some(0),
         is_updating: true,
         pid: Some(std::process::id()),
     };
 
     assert_eq!(
-        cached_statusline_output(&cache, Some(456), 20_000, 1),
+        cached_statusline_output(&cache, Some((456, 0)), 20_000, 1),
         Some("stale status")
     );
 }

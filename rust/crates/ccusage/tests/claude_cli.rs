@@ -532,10 +532,28 @@ fn statusline_detects_transcript_changes_before_and_at_the_unix_epoch() {
     assert_eq!(render("Unchanged"), first);
     set_modified(&transcript, instant("1969-12-31T23:59:59.999500Z"));
     assert!(render("LastMillisecond").contains("LastMillisecond"));
+    set_modified(&transcript, instant("1969-12-31T23:59:59.999900Z"));
+    assert!(render("BeforeEpoch").contains("BeforeEpoch"));
     set_modified(&transcript, instant("1970-01-01T00:00:00Z"));
     assert!(render("Epoch").contains("Epoch"));
     std::fs::remove_file(transcript).unwrap();
     assert!(render("Missing").contains("Missing"));
+}
+
+#[test]
+fn statusline_detects_two_transcript_writes_in_one_millisecond() {
+    let fixture = Fixture::new();
+    let transcript = fixture.write_file("transcript.jsonl", "");
+    let render = |model: &str| {
+        let output = statusline_output(&fixture, model, &["--cache", "--refresh-interval", "600"]);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    set_modified(&transcript, instant("2026-01-01T00:00:00.000100Z"));
+    assert!(render("First").contains("First"));
+    set_modified(&transcript, instant("2026-01-01T00:00:00.000900Z"));
+    let second = render("Second");
+    assert!(second.contains("Second"), "{second}");
+    assert_eq!(render("Unchanged"), second);
 }
 
 #[test]

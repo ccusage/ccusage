@@ -32,10 +32,17 @@ checks. On `CheckOwner`, the caller reuses the output if the updater is alive.
 With `--no-cache`, the command skips the cache file but can still read the
 transcript to render the statusline.
 
-On a cache miss, only the process holding the file lock can update the
-entry. Other processes can render without waiting. The cached output keeps
-its original transcript timestamp until the new output is ready. If the
-cache cannot be written, `--debug` reports the failure and rendering continues.
+The cache compares transcript modification times at the precision reported
+by the filesystem. If two writes have identical timestamps, the old output
+can remain visible until the refresh interval expires. Older entries with only
+a millisecond timestamp refresh once. The cached output keeps its original
+timestamp until the new output is ready.
+
+On a cache miss, the process holding the file lock updates the entry.
+Other invocations can render without waiting. The lock only coordinates
+writers that use it. Older versions can still overwrite the file during an
+upgrade or rollback. If the cache cannot be written, `--debug` reports the
+failure and rendering continues.
 
 ## Build layer
 
