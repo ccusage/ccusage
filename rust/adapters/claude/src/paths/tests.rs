@@ -805,3 +805,56 @@ fn walk_beside_hands_over_every_path_once_in_walk_order() {
         }
     }
 }
+
+#[test]
+fn parallel_probes_split_a_large_scan_like_the_serial_walk() {
+    let fixture = ccusage_test_support::Fixture::new();
+    let mut files = Vec::new();
+    for session in 0..super::PARALLEL_PROBE_MIN_FILES / 2 + 1 {
+        let parent = format!("projects/p/s{session}.jsonl");
+        let agent = format!("projects/p/s{session}/subagents/agent-{session}.jsonl");
+        let parent_written = if session % 2 == 0 {
+            "2026-09-21T12:00:00Z"
+        } else {
+            "2026-09-01T12:00:00Z"
+        };
+        for (file, written) in [(parent, parent_written), (agent, "2026-09-01T12:00:00Z")] {
+            fixture.write_file(&file, record_at("2026-09-01T12:00:00Z"));
+            let file = fixture.root().join(file);
+            set_modified(&file, instant(written));
+            files.push(file);
+        }
+    }
+    assert!(files.len() >= super::PARALLEL_PROBE_MIN_FILES);
+    let roots = [fixture.root().join("projects")];
+    let threshold = super::prune_threshold(
+        &shared_since(Some("20260920")),
+        TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
+    )
+    .unwrap();
+    let sorted = |mut files: Vec<PathBuf>| {
+        files.sort();
+        files
+    };
+
+    let parallel =
+        super::read_files_since_parallel_probe(threshold, &roots, files.clone(), |file| {
+            file.clone()
+        });
+    let serial = super::read_files_since(
+        true,
+        Some(threshold),
+        &roots,
+        |visit| files.iter().cloned().for_each(visit),
+        |file| file.clone(),
+    );
+
+    assert!(parallel.kept.iter().all(|(file, read)| file == read));
+    let kept = sorted(parallel.kept.into_iter().map(|(file, _)| file).collect());
+    assert_eq!(kept.len(), files.len() / 2 + 1);
+    assert_eq!(
+        kept,
+        sorted(serial.kept.into_iter().map(|(file, _)| file).collect())
+    );
+    assert_eq!(parallel.pruned, serial.pruned);
+}
