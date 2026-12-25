@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    CodexServiceTier, CodexUsageBucket, TierBuckets, input::non_cached_input_tokens,
+    CodexServiceTier, CodexUsageBucket, TierBuckets, input::split_context_input,
     speed::CodexSpeedPolicy, types::ConfiguredTiers,
 };
 
@@ -63,32 +63,21 @@ fn calculate_codex_bucket_cost(usage: &CodexUsageBucket, pricing: &crate::Pricin
     let long_output_rate = rates.output.unwrap_or(pricing.output);
     let long_cache_read = rates.cache_read.unwrap_or(cache_read);
     let long_cache_creation_rate = rates.cache_create.unwrap_or(cache_creation);
-    let long_input = usage.long_context_input_tokens.min(usage.input_tokens);
-    let long_cached = usage
-        .long_context_cached_input_tokens
-        .min(usage.cached_input_tokens)
-        .min(long_input);
-    let long_cache_creation = usage
-        .long_context_cache_creation_tokens
-        .min(usage.cache_creation_tokens)
-        .min(long_input.saturating_sub(long_cached));
-    let long_output = usage.long_context_output_tokens.min(usage.output_tokens);
-    let short_cached = usage.cached_input_tokens.saturating_sub(long_cached);
-    let short_cache_creation = usage
-        .cache_creation_tokens
-        .saturating_sub(long_cache_creation);
-    let short_non_cached = non_cached_input_tokens(
-        usage.input_tokens.saturating_sub(long_input),
-        short_cached,
-        short_cache_creation,
+    let input = split_context_input(
+        usage.input_tokens,
+        usage.cached_input_tokens,
+        usage.cache_creation_tokens,
+        usage.long_context_input_tokens,
+        usage.long_context_cached_input_tokens,
+        usage.long_context_cache_creation_tokens,
     );
-    let long_non_cached = non_cached_input_tokens(long_input, long_cached, long_cache_creation);
-    short_non_cached as f64 * pricing.input
-        + short_cached as f64 * cache_read
-        + short_cache_creation as f64 * cache_creation
+    let long_output = usage.long_context_output_tokens.min(usage.output_tokens);
+    input.short.ordinary as f64 * pricing.input
+        + input.short.read as f64 * cache_read
+        + input.short.write as f64 * cache_creation
         + (usage.output_tokens - long_output) as f64 * pricing.output
-        + long_non_cached as f64 * long_input_rate
-        + long_cached as f64 * long_cache_read
-        + long_cache_creation as f64 * long_cache_creation_rate
+        + input.long.ordinary as f64 * long_input_rate
+        + input.long.read as f64 * long_cache_read
+        + input.long.write as f64 * long_cache_creation_rate
         + long_output as f64 * long_output_rate
 }

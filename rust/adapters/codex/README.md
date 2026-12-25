@@ -24,11 +24,23 @@ For each bucket, ordinary input plus cache reads and writes must equal the input
 total when the cache counts fit. If they exceed the total, ordinary input must
 be zero, including when adding the cache counts would overflow a `u64`.
 
-CI and `just check` run Verus on that function for all three `u64` inputs.
+When reading a record, deriving a delta or pricing a request, cache reads take
+priority. Writes can fill only the remaining input. Pricing assigns long
+requests their share first. The short requests can use only the input,
+reads and writes left over.
+
+Report counters saturate independently at `u64::MAX`. If adding a request
+would overflow an input or output count, pricing starts a new batch before
+adding it. This keeps the request at its original rate and service tier
+even when the report can no longer display the full count.
+
+CI and `just check` run Verus on all three functions over their full `u64` domains.
 From the repository root, run `nix build --no-link .#verify-rust`
-to check it alongside the shared accounting proofs.
-The proof covers the subtraction within a bucket. Parsing, classification into
-short and long requests and the final currency amounts still rely on tests.
+to check them alongside the shared accounting proofs.
+The proofs cover subtraction and the splits within each batch. They check
+that the six short and long input counts sum to the batch input and preserve
+valid cache counts. Tests cover parsing, batching, request classification
+and final currency amounts.
 Normal Cargo builds do not need Verus.
 
 ## Build layer
