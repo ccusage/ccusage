@@ -65,6 +65,7 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} plan
     verify ${../rust/crates/ccusage-core/src/accounting.rs} report_remainder
     verify ${../rust/crates/ccusage-core/src/accounting.rs} exceeds_context_threshold
+    verify ${../rust/crates/ccusage-core/src/accounting.rs} split_tokens_at
     verify ${../rust/crates/ccusage-core/src/input.rs} non_cached_input_tokens
     verify ${../rust/crates/ccusage-core/src/input.rs} split_context_input
     verify ${../rust/crates/ccusage-core/src/input.rs} split_input

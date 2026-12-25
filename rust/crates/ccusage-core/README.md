@@ -20,13 +20,12 @@ a recorded cost skip lookup altogether. The [fetch test](tests/pricing_fetch.rs)
 checks both catalogues with an in-memory client while alternating online
 and offline reports in one process.
 
-After model, date, granularity and speed select the rates,
-`calculate_cost_from_pricing` takes only those rates and the token counts.
-It is a `const fn` so Rust rejects ordinary file, network, clock and terminal
-calls in the arithmetic and its callees. A test evaluates a charge at compile
-time to keep that restriction in place. This guarantee covers the calculation
-itself. Rust still allows panics in constant functions, and the surrounding
-resolver and reporting code can perform I/O.
+After model and date resolution, `resolved_charge` takes the rates,
+token counts and granularity. It is a `const fn` so Rust rejects ordinary
+file, network, clock and terminal calls during speed and tier selection
+and in the arithmetic that follows. Tests evaluate request, aggregate
+and fast charges at compile time. Rust still allows panics in constant
+functions, and the surrounding resolver and reporting code can perform I/O.
 
 ## Checking token accounting
 
@@ -41,6 +40,11 @@ between the reported total and the known counts including reasoning. It is
 zero when the known counts exceed the report. Whole-request pricing switches
 tiers only when the saturated sum of input, reads and both write durations
 exceeds the threshold. Output tokens do not select the tier.
+
+Marginal pricing splits each bucket at its threshold before converting
+tokens to currency. The parts sum to the original count, even when the
+limit is zero or larger than the bucket. Codex uses the same split for
+reported long-context output and the remaining short-context output.
 
 These proofs cover the integer decisions. Tests still check which counts
 reach them and how the selected rates translate into charges.

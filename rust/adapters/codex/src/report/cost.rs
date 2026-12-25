@@ -71,11 +71,12 @@ fn calculate_codex_bucket_cost(usage: &CodexUsageBucket, pricing: &crate::Pricin
         usage.long_context_cached_input_tokens,
         usage.long_context_cache_creation_tokens,
     );
-    let long_output = usage.long_context_output_tokens.min(usage.output_tokens);
+    let (long_output, short_output) =
+        ccusage_core::split_tokens_at(usage.output_tokens, usage.long_context_output_tokens);
     input.short.ordinary as f64 * pricing.input
         + input.short.read as f64 * cache_read
         + input.short.write as f64 * cache_creation
-        + (usage.output_tokens - long_output) as f64 * pricing.output
+        + short_output as f64 * pricing.output
         + input.long.ordinary as f64 * long_input_rate
         + input.long.read as f64 * long_cache_read
         + input.long.write as f64 * long_cache_creation_rate

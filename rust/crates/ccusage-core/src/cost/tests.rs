@@ -32,7 +32,7 @@ fn calculate_cost_from_tokens(
     }) else {
         return 0.0;
     };
-    cost_at_speed(usage, &pricing)
+    resolved_charge(usage, UsageGranularity::Request, pricing)
 }
 
 fn calculate_cost_for_usage(

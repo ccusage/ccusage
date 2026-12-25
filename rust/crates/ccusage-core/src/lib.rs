@@ -25,6 +25,7 @@ pub mod cli {
     pub use ccusage_cli::*;
 }
 
+pub use accounting::split_tokens_at;
 pub use cost::{stored_cost_for_mode, sum_costs};
 pub use date_utils::*;
 pub use diagnostics::{Diagnostics, Skip, SkipKind};
