@@ -97,6 +97,7 @@ comments:
 # Run every flake check (treefmt, oxlint, clippy, schema drift, gitleaks)
 check: check-pricing-data check-clippy-config check-workspace-dependency-inheritance check-unsafe-code
     nix flake check
+    nix build --no-link .#verify-codex-input
 
 check-clippy-config:
     scripts/check-clippy-config.nu rust

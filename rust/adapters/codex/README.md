@@ -24,9 +24,9 @@ For each bucket, ordinary input plus cache reads and writes must equal the input
 total when the cache counts fit. If they exceed the total, ordinary input must
 be zero, including when adding the cache counts would overflow a `u64`.
 
-`nix flake check` runs Verus on that function for all three `u64` inputs.
-To run just this check on the current system, use
-`nix build --no-link ".#checks.$(nix eval --impure --raw --expr builtins.currentSystem).codex-input"`.
+CI and `just check` run Verus on that function for all three `u64` inputs.
+From the repository root, run `nix build --no-link .#verify-codex-input`
+to check the proof on its own.
 The proof covers the subtraction within a bucket. Parsing, classification into
 short and long requests and the final currency amounts still rely on tests.
 Normal Cargo builds do not need Verus.

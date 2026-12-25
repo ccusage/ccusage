@@ -53,6 +53,7 @@ in
 
       packages = {
         default = ccusage;
+        verify-codex-input = pkgs.callPackage ./verify-codex-input.nix { };
         inherit
           actionlint
           blacksmith
