@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn only_user_settings_can_follow_a_link_to_a_regular_file() {
         let fixture = Fixture::new();
-        let target = fixture.write_file("target.json", "{}");
+        let target = fixture.path("target.json");
         let link = fixture.path("link.json");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &link).unwrap();
@@ -110,6 +110,10 @@ mod tests {
             return;
         }
 
+        assert!(open_for_lock(&link).is_err());
+        assert!(!target.try_exists().unwrap());
+
+        fixture.write_file("target.json", "{}");
         assert!(open_config(&link).is_ok());
         assert!(open_for_read(&link).is_err());
         assert!(open_for_lock(&link).is_err());
