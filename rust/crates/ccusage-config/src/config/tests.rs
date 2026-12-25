@@ -1479,7 +1479,7 @@ fn normalizes_valid_config_date_bounds() {
 }
 
 fn fixture_config(fixture: &Fixture, args: &[String]) -> ConfigContext {
-    ConfigContext::from_args_in(args, || Ok(fixture.root().to_owned()))
+    ConfigContext::from_args_in_project(args, fixture.root())
 }
 
 #[test]

@@ -30,6 +30,11 @@ impl ConfigContext {
         Self::from_args_in(args, std::env::current_dir)
     }
 
+    #[cfg(any(test, feature = "test-environment"))]
+    pub fn from_args_in_project(args: &[String], project: &std::path::Path) -> Self {
+        Self::from_args_in(args, || Ok(project.to_owned()))
+    }
+
     fn from_args_in(args: &[String], current_dir: impl FnOnce() -> io::Result<PathBuf>) -> Self {
         let command = detect_config_command(args);
         if args
