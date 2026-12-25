@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     sync::{Arc, Condvar, Mutex, PoisonError},
 };
 
@@ -19,11 +19,37 @@ use crate::{
 mod fingerprint;
 use fingerprint::{Fingerprint, read_succeeded};
 
+const MAX_PENDING_THREADS: usize = 16;
+const MAX_CACHED_OUTPUTS: usize = 32;
+
 #[derive(Default)]
 struct State {
     pending: VecDeque<String>,
     stopped: bool,
-    output: HashMap<String, String>,
+    output: VecDeque<(String, String)>,
+}
+
+impl State {
+    fn request(&mut self, thread_id: &str) -> String {
+        // NOTE(2026-12-25): A read can arrive after the worker has sampled the file. Keep one follow-up pending so that update is visible.
+        if !self.pending.iter().any(|id| id == thread_id) {
+            if self.pending.len() == MAX_PENDING_THREADS {
+                self.pending.pop_front();
+            }
+            self.pending.push_back(thread_id.to_owned());
+        }
+        let Some(position) = self.output.iter().position(|(id, _)| id == thread_id) else {
+            return "Codex | Loading usage...".to_owned();
+        };
+        self.output.make_contiguous()[..=position].rotate_right(1);
+        self.output[0].1.clone()
+    }
+
+    fn publish(&mut self, thread_id: String, output: String) {
+        self.output.retain(|(id, _)| id != &thread_id);
+        self.output.push_front((thread_id, output));
+        self.output.truncate(MAX_CACHED_OUTPUTS);
+    }
 }
 
 pub(super) struct NativeUsageReader {
@@ -71,7 +97,7 @@ impl NativeUsageReader {
                     ccusage_core::errln!("{warning}");
                 }
                 let mut state = worker.0.lock().unwrap_or_else(PoisonError::into_inner);
-                state.output.insert(thread_id, output);
+                state.publish(thread_id, output);
             }
         });
         Self { state }
@@ -79,15 +105,9 @@ impl NativeUsageReader {
 
     pub(super) fn read(&self, thread_id: &str) -> String {
         let mut state = self.state.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if !state.pending.iter().any(|id| id == thread_id) {
-            state.pending.push_back(thread_id.to_string());
-        }
+        let output = state.request(thread_id);
         self.state.1.notify_one();
-        state
-            .output
-            .get(thread_id)
-            .cloned()
-            .unwrap_or_else(|| "Codex | Loading usage...".to_string())
+        output
     }
 }
 
@@ -272,6 +292,47 @@ mod tests {
     }
 
     #[test]
+    fn requests_during_a_refresh_queue_one_follow_up() {
+        let mut state = State::default();
+        assert_eq!(state.request("a"), "Codex | Loading usage...");
+        let first = state.pending.pop_front().unwrap();
+        state.publish(first, "previous".into());
+        assert_eq!(state.request("a"), "previous");
+        let active = state.pending.pop_front().unwrap();
+        for _ in 0..100 {
+            assert_eq!(state.request("a"), "previous");
+        }
+        state.publish(active, "snapshot".into());
+        let next = state.pending.pop_front().unwrap();
+        assert_eq!(next, "a");
+        assert!(state.pending.is_empty());
+        state.publish(next, "latest".into());
+        assert_eq!(state.request("a"), "latest");
+        assert_eq!(state.output.len(), 1);
+    }
+
+    #[test]
+    fn thread_churn_keeps_recent_work_and_recently_requested_results() {
+        let mut state = State::default();
+        for index in 0..MAX_CACHED_OUTPUTS {
+            state.publish(index.to_string(), format!("output-{index}"));
+        }
+        assert_eq!(state.request("0"), "output-0");
+        state.publish("new".into(), "new output".into());
+        assert_eq!(state.output.len(), MAX_CACHED_OUTPUTS);
+        assert_eq!(state.request("0"), "output-0");
+        assert_eq!(state.request("1"), "Codex | Loading usage...");
+
+        for index in 0..MAX_PENDING_THREADS * 2 {
+            state.request(&format!("thread-{index}"));
+        }
+        let expected = (MAX_PENDING_THREADS..MAX_PENDING_THREADS * 2)
+            .map(|index| format!("thread-{index}"))
+            .collect::<VecDeque<_>>();
+        assert_eq!(state.pending, expected);
+    }
+
+    #[test]
     fn a_poisoned_state_still_serves_cached_usage_and_shuts_down() {
         let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let reader = NativeUsageReader {
@@ -280,9 +341,7 @@ mod tests {
         let poisoned = Arc::clone(&state);
         let result = ccusage_core::parallel::spawn_worker(move || {
             let mut state = poisoned.0.lock().unwrap();
-            state
-                .output
-                .insert("thread".to_string(), "usage".to_string());
+            state.publish("thread".to_string(), "usage".to_string());
             panic!("poison the state");
         })
         .join();
