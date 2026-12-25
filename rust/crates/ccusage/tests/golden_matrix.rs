@@ -153,7 +153,7 @@ fn cost_visibility_precedes_json_and_jq_across_reports() {
             &[
                 "--no-cost",
                 "--jq",
-                "{report: ., fields: keys_unsorted, prices: [.. | objects | (.cost, .storedCost, .costUSD, .totalCost, .costPerHour) | numbers]}",
+                r#"{report: ., fields: keys_unsorted, prices: [paths(numbers) | .[-1] | strings | select(test("cost"; "i"))]}"#,
             ],
         );
         let cost = if args[0] == "codex" {
