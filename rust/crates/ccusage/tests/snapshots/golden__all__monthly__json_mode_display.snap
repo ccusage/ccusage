@@ -557,7 +557,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 4540,
       "cacheReadTokens": 1011008,
-      "inputTokens": 1131553,
+      "inputTokens": 1131773,
       "metadata": {
         "agents": [
           "amp",
@@ -675,10 +675,18 @@ exit: 0
         {
           "cacheCreationTokens": 200,
           "cacheReadTokens": 7000,
-          "cost": 0.03,
-          "inputTokens": 940,
+          "cost": 0.034,
+          "inputTokens": 1010,
           "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 410
+          "outputTokens": 417
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 1000,
+          "cost": 0.003,
+          "inputTokens": 2160,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 556
         },
         {
           "cacheCreationTokens": 50,
@@ -1074,14 +1082,6 @@ exit: 0
         },
         {
           "cacheCreationTokens": 0,
-          "cacheReadTokens": 1000,
-          "cost": 0.0,
-          "inputTokens": 2100,
-          "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 550
-        },
-        {
-          "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.0,
           "inputTokens": 300,
@@ -1204,10 +1204,10 @@ exit: 0
         "unknown",
         "zcode-mystery-1"
       ],
-      "outputTokens": 23771,
+      "outputTokens": 23793,
       "period": "2026-01",
-      "totalCost": 2.9509999999999996,
-      "totalTokens": 2177683
+      "totalCost": 2.961,
+      "totalTokens": 2177925
     },
     {
       "agent": "all",
@@ -1241,10 +1241,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1261107,
-    "outputTokens": 54292,
-    "totalCost": 23.343299999999996,
-    "totalTokens": 2650938
+    "inputTokens": 1261327,
+    "outputTokens": 54314,
+    "totalCost": 23.353299999999994,
+    "totalTokens": 2651180
   }
 }
 

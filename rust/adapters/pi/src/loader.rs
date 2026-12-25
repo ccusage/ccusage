@@ -4,8 +4,7 @@ use std::{
 };
 
 use ccusage_adapter_common::{
-    collect_files_with_extension, dedupe::dedupe_first_wins, source::LoadContext,
-    units::read_typed_units,
+    collect_files_with_extension, source::LoadContext, units::read_typed_units,
 };
 
 use crate::{LoadedEntry, Result};
@@ -66,17 +65,76 @@ fn load_entries_for_context(
     }
 
     let replay_plan = PiReplayPlan::new(&discovered_files, &loaded_files);
-    let records = loaded_files
+    let mut records = loaded_files
         .into_iter()
         .enumerate()
-        .flat_map(|(index, data)| {
+        .flat_map(|(file, data)| {
             data.into_iter()
                 .flat_map(|data| data.entries)
-                .skip(replay_plan.skip_prefix(index))
-        });
-    let mut entries = dedupe_first_wins(records, parser::entry_id);
-    entries.sort_by_cached_key(|entry| (entry.timestamp, parser::entry_id(entry)));
-    Ok(entries.into_iter().map(|entry| entry.entry).collect())
+                .skip(replay_plan.skip_prefix(file))
+                .map(move |entry| JournalCall {
+                    file,
+                    entry,
+                    keep: true,
+                })
+        })
+        .collect::<Vec<_>>();
+    records.sort_by(|left, right| {
+        left.entry
+            .timestamp
+            .cmp(&right.entry.timestamp)
+            .then_with(|| left.id().cmp(&right.id()))
+    });
+    for calls in records
+        .chunk_by_mut(|a, b| a.entry.timestamp == b.entry.timestamp && a.id().usage == b.id().usage)
+    {
+        if calls.len() > 1 {
+            select_distinct_calls(calls);
+        }
+    }
+    Ok(records
+        .into_iter()
+        .filter(|call| call.keep)
+        .map(|call| call.entry.entry)
+        .collect())
+}
+
+struct JournalCall {
+    file: usize,
+    entry: parser::PiLoadedEntry,
+    keep: bool,
+}
+
+impl JournalCall {
+    fn id(&self) -> parser::PiEntryId<'_> {
+        parser::entry_id(&self.entry)
+    }
+}
+
+fn select_distinct_calls(calls: &mut [JournalCall]) {
+    let first_id = calls.partition_point(|call| call.id().source_entry_id.is_none());
+    let (anonymous, identified) = calls.split_at_mut(first_id);
+    let mut ids_per_file = HashMap::<usize, usize>::new();
+    let mut distinct_ids = 0;
+    for copies in identified.chunk_by_mut(|a, b| a.id().source_entry_id == b.id().source_entry_id) {
+        if !anonymous.is_empty() {
+            distinct_ids += 1;
+            // NOTE(2026-12-21): The stable sort preserves file order within an ID. This makes repeated copies from the same file adjacent.
+            for file in copies.chunk_by(|a, b| a.file == b.file) {
+                *ids_per_file.entry(file[0].file).or_default() += 1;
+            }
+        }
+        for duplicate in &mut copies[1..] {
+            duplicate.keep = false;
+        }
+    }
+    // NOTE(2026-12-17, omp 19.4.1, #2728): Migration assigns IDs to older calls. An anonymous call is distinct only if its own file already contains every ID with the same usage.
+    let mut kept = false;
+    for call in anonymous {
+        call.keep =
+            !kept && ids_per_file.get(&call.file).copied().unwrap_or_default() == distinct_ids;
+        kept |= call.keep;
+    }
 }
 
 struct ParentReplay {
@@ -90,6 +148,15 @@ struct PiReplayPlan {
 
 impl PiReplayPlan {
     fn new(files: &[PathBuf], loaded: &[Option<parser::PiSessionData>]) -> Self {
+        if !loaded.iter().flatten().any(|data| {
+            data.header
+                .as_ref()
+                .is_some_and(|header| matches!(header.parent_session, ParentSession::Path(_)))
+        }) {
+            return Self {
+                skip_by_file: HashMap::new(),
+            };
+        }
         let normalized_files = files
             .iter()
             .map(|file| normalize_path(file))

@@ -8,10 +8,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 14567,
-    "outputTokens": 3496,
-    "totalCost": 7.845,
-    "totalTokens": 65497
+    "inputTokens": 14787,
+    "outputTokens": 3518,
+    "totalCost": 7.8549999999999995,
+    "totalTokens": 65739
   },
   "weekly": [
     {
@@ -57,23 +57,23 @@ exit: 0
     {
       "cacheCreationTokens": 1101,
       "cacheReadTokens": 44006,
-      "inputTokens": 10155,
+      "inputTokens": 10375,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 601,
           "cacheReadTokens": 21006,
-          "cost": 4.03,
-          "inputTokens": 2790,
+          "cost": 4.034,
+          "inputTokens": 2860,
           "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 1216
+          "outputTokens": 1223
         },
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 1000,
-          "cost": 1.1,
-          "inputTokens": 2370,
+          "cost": 1.103,
+          "inputTokens": 2430,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 640
+          "outputTokens": 646
         },
         {
           "cacheCreationTokens": 0,
@@ -107,9 +107,9 @@ exit: 0
         "[pi] gpt-5",
         "[pi] pi-mystery-1"
       ],
-      "outputTokens": 3054,
-      "totalCost": 4.47,
-      "totalTokens": 59066,
+      "outputTokens": 3076,
+      "totalCost": 4.4799999999999995,
+      "totalTokens": 59308,
       "week": "2025-12-29"
     }
   ]

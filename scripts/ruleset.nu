@@ -1,5 +1,5 @@
 #!/usr/bin/env nix
-#! nix shell --inputs-from .. nixpkgs#nushell nixpkgs#gh nixpkgs#diffutils --command nu
+#! nix shell --inputs-from .. nixpkgs#nushell nixpkgs#gh nixpkgs#diffutils --command nu --no-config-file
 
 const RULESETS = path self ../.github/rulesets
 

@@ -473,9 +473,9 @@ fn session_state_dedup_key(
 }
 
 fn uncached_session_input_tokens(usage: &CopilotSessionUsage) -> u64 {
-    usage.input_tokens.saturating_sub(
-        usage
-            .cache_read_tokens
-            .saturating_add(usage.cache_write_tokens),
+    ccusage_core::input::non_cached_input_tokens(
+        usage.input_tokens,
+        usage.cache_read_tokens,
+        usage.cache_write_tokens,
     )
 }

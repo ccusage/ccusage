@@ -7,6 +7,9 @@ use std::{
 
 use ccusage_core::{Diagnostics, Skip, SkipKind, cli::home::path_identity, fast::FxHashSet};
 
+mod queue;
+use queue::{Work, take_next};
+
 pub fn collect_files_with_extension(
     dir: &Path,
     extension: &str,
@@ -61,13 +64,22 @@ pub fn visit_files_matching(
         visit,
         diagnostics,
         seen: FxHashSet::default(),
+        directories: Vec::new(),
         links_after_ordinary_tree: VecDeque::new(),
     };
-    walk.visit_directory(dir, path_identity(dir))?;
-    while let Some(path) = walk.links_after_ordinary_tree.pop_front() {
-        walk.visit_symlink(path)?;
+    walk.enter(dir, path_identity(dir));
+    while let Some(work) = take_next(&mut walk.directories, &mut walk.links_after_ordinary_tree) {
+        match work {
+            Work::Ordinary(directory) => walk.visit_directory(directory)?,
+            Work::Link(path) => walk.visit_symlink(path)?,
+        }
     }
     ControlFlow::Continue(())
+}
+
+struct Directory {
+    identity: PathBuf,
+    entries: std::vec::IntoIter<(PathBuf, fs::FileType)>,
 }
 
 struct FileWalk<'a> {
@@ -75,22 +87,36 @@ struct FileWalk<'a> {
     visit: &'a mut dyn FnMut(PathBuf) -> ControlFlow<()>,
     diagnostics: &'a Diagnostics,
     seen: FxHashSet<PathBuf>,
+    directories: Vec<Directory>,
     links_after_ordinary_tree: VecDeque<PathBuf>,
 }
 
 impl FileWalk<'_> {
-    fn visit_directory(&mut self, dir: &Path, identity: PathBuf) -> ControlFlow<()> {
-        if !self.seen.insert(identity.clone()) {
-            return ControlFlow::Continue(());
+    fn enter(&mut self, dir: &Path, identity: PathBuf) {
+        if self.seen.insert(identity.clone()) {
+            self.directories.push(Directory {
+                identity,
+                entries: dir_entries(dir, self.diagnostics).into_iter(),
+            });
         }
-        for (path, file_type) in dir_entries(dir, self.diagnostics) {
+    }
+
+    fn visit_directory(&mut self, mut directory: Directory) -> ControlFlow<()> {
+        while let Some((path, file_type)) = directory.entries.next() {
             if file_type.is_symlink() {
                 self.links_after_ordinary_tree.push_back(path);
             } else if self.is_candidate(&path, file_type)
                 && let Some(name) = path.file_name()
             {
-                let identity = identity.join(name);
-                self.visit_entry(path, file_type, identity)?;
+                let identity = directory.identity.join(name);
+                if file_type.is_dir() {
+                    if directory.entries.len() > 0 {
+                        self.directories.push(directory);
+                    }
+                    self.enter(&path, identity);
+                    break;
+                }
+                self.visit_file(path, identity)?;
             }
         }
         ControlFlow::Continue(())
@@ -119,22 +145,20 @@ impl FileWalk<'_> {
             ));
             return ControlFlow::Continue(());
         }
-        self.visit_entry(path, file_type, identity)
+        if file_type.is_dir() {
+            self.enter(&path, identity);
+            ControlFlow::Continue(())
+        } else {
+            self.visit_file(path, identity)
+        }
     }
 
     fn is_candidate(&self, path: &Path, file_type: fs::FileType) -> bool {
         file_type.is_dir() || (file_type.is_file() && (self.matches)(path))
     }
 
-    fn visit_entry(
-        &mut self,
-        path: PathBuf,
-        file_type: fs::FileType,
-        identity: PathBuf,
-    ) -> ControlFlow<()> {
-        if file_type.is_dir() {
-            self.visit_directory(&path, identity)
-        } else if self.seen.insert(identity) {
+    fn visit_file(&mut self, path: PathBuf, identity: PathBuf) -> ControlFlow<()> {
+        if self.seen.insert(identity) {
             (self.visit)(path)
         } else {
             ControlFlow::Continue(())

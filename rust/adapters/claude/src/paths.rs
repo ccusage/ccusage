@@ -12,15 +12,17 @@ use serde::Deserialize;
 use memchr::memmem::Finder;
 
 use crate::{
-    Diagnostics, MILLIS_PER_DAY, Result, TimestampMs,
+    Diagnostics, ReportWindow, Result, TimestampMs,
     cli::{SharedArgs, home},
-    cli_error, date_range_bounds_ms,
+    cli_error,
     fast::{FxHashMap, FxHashSet, LinePrefilter},
-    parse_ts_timestamp, resolve_tz,
+    parse_ts_timestamp,
     usage_wire::Text,
 };
-use ccusage_adapter_common::{read_discovered_paths, visit_usage_files as visit_usage_files_in};
-use ccusage_core::parallel::spawn_scoped_worker;
+use ccusage_adapter_common::{
+    plan_reads, read_discovered_paths, visit_usage_files as visit_usage_files_in,
+};
+use ccusage_core::PruneBefore;
 
 pub(crate) fn claude_paths() -> Result<Vec<PathBuf>> {
     let (env_value, dirs) = match home::claude_config_dirs() {
@@ -118,7 +120,6 @@ pub(crate) fn usage_file_order(left: &Path, right: &Path) -> std::cmp::Ordering 
     left.as_os_str().cmp(right.as_os_str())
 }
 
-const MTIME_PRUNE_MARGIN_MS: i64 = MILLIS_PER_DAY;
 const TAIL_PROBE_BYTES: u64 = 16 * 1024;
 const PROBE_READ_LIMIT: u64 = 1024 * 1024;
 const HEAD_PROBE_BYTES: u64 = 64 * 1024;
@@ -148,12 +149,8 @@ pub(super) fn read_usage_files_since<T: Send>(
     )
 }
 
-fn prune_threshold(shared: &SharedArgs, now: TimestampMs) -> Option<i64> {
-    let timezone = resolve_tz(shared.timezone.as_ref());
-    let (since, _) = date_range_bounds_ms(shared.since, None, &timezone);
-    since
-        .filter(|since| *since <= now.as_millis())
-        .map(|since| since.saturating_sub(MTIME_PRUNE_MARGIN_MS))
+fn prune_threshold(shared: &SharedArgs, now: TimestampMs) -> Option<PruneBefore> {
+    ReportWindow::from_shared(shared).prune_before(now)
 }
 
 pub(super) fn select_usage_files(
@@ -165,23 +162,33 @@ pub(super) fn select_usage_files(
     if threshold.is_none() {
         return (files, Vec::new());
     }
-    let mut files = files.into_iter();
-    let selected = read_files_since(
-        shared.single_thread,
-        threshold,
-        roots,
-        |visit| files.by_ref().for_each(visit),
-        |_| (),
-    );
+    let selected = read_remaining_since(files, roots, shared.single_thread, threshold, |_| ());
     (
         selected.kept.into_iter().map(|(file, ())| file).collect(),
         selected.pruned,
     )
 }
 
+pub(super) fn read_remaining_since<T: Send>(
+    remaining: Vec<PathBuf>,
+    roots: &[PathBuf],
+    single_thread: bool,
+    threshold: Option<PruneBefore>,
+    read: impl Fn(&PathBuf) -> T + Sync,
+) -> SinceFiles<T> {
+    let mut files = remaining.into_iter();
+    read_files_since(
+        single_thread,
+        threshold,
+        roots,
+        |visit| files.by_ref().for_each(visit),
+        read,
+    )
+}
+
 fn read_files_since<T: Send>(
     single_thread: bool,
-    threshold: Option<i64>,
+    threshold: Option<PruneBefore>,
     projects_roots: &[PathBuf],
     discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
     read: impl Fn(&PathBuf) -> T + Sync,
@@ -257,12 +264,12 @@ fn walk_beside<R>(
     mut discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
     consume: impl FnOnce(&mut dyn FnMut(&mut dyn FnMut(PathBuf))) -> R,
 ) -> R {
-    if single_thread {
+    let Some(walker) = plan_reads(single_thread, 1, None) else {
         return consume(&mut discover);
-    }
+    };
     thread::scope(|scope| {
         let (sender, batches) = mpsc::sync_channel::<Vec<PathBuf>>(WALK_BACKLOG / WALK_BATCH);
-        spawn_scoped_worker(scope, move || {
+        walker.spawn(scope, move || {
             let mut batch = Vec::with_capacity(WALK_BATCH);
             discover(&mut |file| {
                 batch.push(file);
@@ -322,7 +329,7 @@ impl SessionGroups {
 }
 
 struct StaleProbe {
-    threshold: i64,
+    threshold: PruneBefore,
     session_marker: LinePrefilter,
     timestamp_key: Finder<'static>,
     escape: Finder<'static>,
@@ -333,7 +340,7 @@ struct StaleProbe {
 }
 
 impl StaleProbe {
-    fn new(threshold: i64) -> Self {
+    fn new(threshold: PruneBefore) -> Self {
         Self {
             threshold,
             session_marker: session_marker(),
@@ -358,7 +365,7 @@ impl StaleProbe {
         else {
             return (true, None);
         };
-        if modified >= self.threshold {
+        if !self.threshold.is_stale(modified) {
             return (true, None);
         }
         let in_one_window = len <= TAIL_PROBE_BYTES + 1;
@@ -426,7 +433,7 @@ impl StaleProbe {
         let window = &tail[from..];
         let mut older = false;
         let mut judge = |line: &[u8]| match record_timestamp(line) {
-            Some(timestamp) if timestamp >= *threshold => true,
+            Some(timestamp) if !threshold.is_stale(timestamp) => true,
             Some(_) => {
                 older = true;
                 false
@@ -456,7 +463,7 @@ impl StaleProbe {
             }
             match spelled_value(&window[key + timestamp_key.needle().len()..]) {
                 SpelledValue::NotKey => {}
-                SpelledValue::At(timestamp) if timestamp < *threshold => {
+                SpelledValue::At(timestamp) if threshold.is_stale(timestamp) => {
                     if older_lines.last().is_none_or(|&(_, end)| end < key) {
                         older_lines.push(line_around(window, key));
                     }

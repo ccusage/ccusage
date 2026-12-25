@@ -1,15 +1,17 @@
 use std::ffi::OsString;
 
+use ccusage_cli::{CliConfig, NoConfig};
 use ccusage_config::ConfigContext;
 use ccusage_test_support::fs_fixture;
 
 fn validated(args: &[&str]) -> Result<(), String> {
-    let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
-    let config = ConfigContext::from_args(&args);
+    validated_with(args, &NoConfig)
+}
+
+fn validated_with(args: &[&str], config: &dyn CliConfig) -> Result<(), String> {
     ccusage_cli_parser::parse_from_with_config(
-        std::iter::once(OsString::from("ccusage"))
-            .chain(args.iter().map(|arg| OsString::from(arg.as_str()))),
-        &config,
+        std::iter::once(OsString::from("ccusage")).chain(args.iter().map(OsString::from)),
+        config,
     )
     .map(|_| ())
 }
@@ -70,6 +72,10 @@ fn checks_config_timezones_after_flags_override_them() {
         "ccusage.json": r#"{ "defaults": { "timezone": "Not/AZone" } }"#,
     });
     let config = fixture.path("ccusage.json").to_string_lossy().into_owned();
+    let configured = |args: &[&str]| {
+        let strings = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        validated_with(args, &ConfigContext::from_args(&strings))
+    };
     let configured_rejection = Err(format!(
         "Invalid value for ccusage config field {config}: defaults.timezone 'Not/AZone'. Expected an IANA timezone name such as UTC or America/New_York, or 'local' for the system timezone."
     ));
@@ -79,13 +85,13 @@ fn checks_config_timezones_after_flags_override_them() {
         &["claude", "weekly", "--config", &config],
         &["statusline", "--config", &config],
     ] {
-        assert_eq!(validated(args), configured_rejection, "{args:?}");
+        assert_eq!(configured(args), configured_rejection, "{args:?}");
     }
     for args in [
         &["daily", "--config", &config, "--timezone", "UTC"][..],
         &["--timezone", "UTC", "daily", "--config", &config],
         &["statusline", "--config", &config, "-z", "UTC"],
     ] {
-        assert_eq!(validated(args), Ok(()), "{args:?}");
+        assert_eq!(configured(args), Ok(()), "{args:?}");
     }
 }

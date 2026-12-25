@@ -8,10 +8,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1261107,
-    "outputTokens": 54292,
-    "totalCost": 23.343299999999996,
-    "totalTokens": 2650938
+    "inputTokens": 1261327,
+    "outputTokens": 54314,
+    "totalCost": 23.353299999999994,
+    "totalTokens": 2651180
   },
   "weekly": [
     {
@@ -201,7 +201,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 16501,
       "cacheReadTokens": 1305207,
-      "inputTokens": 1252613,
+      "inputTokens": 1252833,
       "metadata": {
         "agents": [
           "amp",
@@ -230,10 +230,10 @@ exit: 0
         {
           "cacheCreationTokens": 601,
           "cacheReadTokens": 21006,
-          "cost": 4.03,
-          "inputTokens": 2790,
+          "cost": 4.034,
+          "inputTokens": 2860,
           "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 1216
+          "outputTokens": 1223
         },
         {
           "cacheCreationTokens": 1670,
@@ -270,20 +270,20 @@ exit: 0
           "outputTokens": 4049
         },
         {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 1000,
+          "cost": 1.103,
+          "inputTokens": 2430,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 646
+        },
+        {
           "cacheCreationTokens": 600,
           "cacheReadTokens": 11000,
           "cost": 1.1,
           "inputTokens": 2600,
           "modelName": "[openclaw] claude-sonnet-4-20250514",
           "outputTokens": 500
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 1000,
-          "cost": 1.1,
-          "inputTokens": 2370,
-          "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 640
         },
         {
           "cacheCreationTokens": 300,
@@ -996,10 +996,10 @@ exit: 0
         "unknown",
         "zcode-mystery-1"
       ],
-      "outputTokens": 52125,
+      "outputTokens": 52147,
       "period": "2025-12-29",
-      "totalCost": 19.533299999999997,
-      "totalTokens": 2635890
+      "totalCost": 19.543299999999995,
+      "totalTokens": 2636132
     },
     {
       "agent": "all",

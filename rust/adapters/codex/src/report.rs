@@ -7,6 +7,7 @@ use crate::{
     CodexGroup, CodexModelUsage, PricingMap, Result, SimpleTable, attach_estimated_models,
     attach_unpriced_models,
     cli::{AgentReportKind, CostMode, SharedArgs, SortOrder},
+    input::non_cached_input_tokens,
     print_box_title, print_estimated_pricing_notes_for_models,
     print_missing_pricing_warnings_for_models, sum_costs,
 };
@@ -32,20 +33,31 @@ pub(super) fn report_from_groups(
     mode: CostMode,
     order: Option<SortOrder>,
 ) -> Value {
-    let pricing = pricing.filter(|_| mode != CostMode::Display);
-    let rows = ordered_groups(groups, kind, order, pricing, speed)
+    let row_pricing = pricing.filter(|_| mode != CostMode::Display);
+    let rows = ordered_groups(groups, kind, order, row_pricing, speed)
         .into_iter()
-        .map(|(period, group, cost)| group_json(period, group, kind, pricing, mode, cost))
+        .map(|(period, group, cost)| group_json(period, group, kind, row_pricing, mode, cost))
         .collect::<Vec<_>>();
+    let totals = totals_from_groups(groups, pricing, speed, mode);
+    json!({
+        rows_key(kind): rows,
+        "totals": totals,
+    })
+}
+
+pub(super) fn totals_from_groups(
+    groups: &BTreeMap<String, CodexGroup>,
+    pricing: Option<&PricingMap>,
+    speed: CodexSpeedPolicy,
+    mode: CostMode,
+) -> Value {
+    let pricing = pricing.filter(|_| mode != CostMode::Display);
     let mut totals = totals_json(groups.values(), pricing, speed);
     if mode != CostMode::Display {
         attach_unpriced_models(&mut totals, codex_missing_pricing_models(groups, pricing));
         attach_estimated_models(&mut totals, codex_estimated_models(groups, pricing));
     }
-    json!({
-        rows_key(kind): rows,
-        "totals": totals,
-    })
+    totals
 }
 
 pub(super) fn session_detail_json(
@@ -70,14 +82,6 @@ pub(super) fn session_detail_json(
         object.insert("totalCost".to_string(), cost);
     }
     row
-}
-
-pub(super) fn non_cached_input_tokens(
-    input_tokens: u64,
-    cached_input_tokens: u64,
-    cache_creation_tokens: u64,
-) -> u64 {
-    input_tokens.saturating_sub(cached_input_tokens.saturating_add(cache_creation_tokens))
 }
 
 pub(crate) fn recorded_tier_breakdowns(usage: &CodexModelUsage) -> Option<Vec<TierBreakdown>> {
@@ -106,24 +110,23 @@ pub(super) fn calculate_codex_model_cost(
     let Some(handle) = pricing.and_then(|table| table.find_handle(model)) else {
         return 0.0;
     };
-    if !usage.timestamped_usage.is_empty() {
+    if !usage.price_batches.is_empty() {
         return sum_costs(
             usage
-                .timestamped_usage
+                .price_batches
                 .iter()
-                .map(|(timestamp, timestamped_usage)| {
-                    handle.with_rates_at(
-                        Some(crate::TimestampMs::from_millis(*timestamp)),
-                        |rates| {
+                .flat_map(|(&timestamp, batches)| {
+                    batches.iter().map(move |batch| {
+                        handle.with_rates_at(timestamp, |rates| {
                             calculate_codex_usage_cost(
-                                &timestamped_usage.usage,
-                                &timestamped_usage.tier_usage,
-                                &timestamped_usage.configured_copy_usage,
+                                &batch.usage,
+                                &batch.tier_usage,
+                                &batch.configured_copy_usage,
                                 rates,
                                 speed,
                             )
-                        },
-                    )
+                        })
+                    })
                 }),
         );
     }

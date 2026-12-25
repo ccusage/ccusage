@@ -14,7 +14,7 @@ Arguments:
 1. Read the state and recent history — `git status --short`, `git diff HEAD`, `git log --oneline -10` — and match the granularity, scopes, and explanation style already in the log.
 2. Split the diff into independently revertable units, hunk by hunk rather than file by file.
 3. Stage each unit with `git apply --cached -v <patch>`. `git add -p` and `git add --interactive` hang in this environment, so a patch is the only way to stage part of a file. Read `references/git-apply.md` when one fails to apply.
-4. Commit, then confirm with `git show HEAD`.
+4. Commit.
 
 ## Reversibility
 

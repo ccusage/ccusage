@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-use ccusage_core::parallel::spawn_scoped_worker;
+use crate::{ReadWorkers, parallel::grouped_workers, plan_reads};
 
 const PLAIN_PATH_BACKLOG: usize = 1024;
 
@@ -62,11 +62,20 @@ fn collect_discovered<T: Send>(
     discover: &mut DiscoverFiles<'_>,
     read: impl Fn(DiscoveredFile) -> T + Sync,
 ) -> Vec<T> {
-    if single_thread {
+    let available = if single_thread {
+        0
+    } else {
+        thread::available_parallelism().map_or(1, usize::from)
+    };
+    let count = match workload {
+        ReadWorkload::PlainPaths => available,
+        ReadWorkload::GroupedFiles => grouped_workers(available),
+    };
+    let Some(readers) = plan_reads(single_thread, count, None) else {
         let mut results = Vec::new();
         index_discovered(discover, &mut |file| results.push(read(file)));
         return results;
-    }
+    };
 
     let batches = Mutex::new(Vec::new());
     let consume = |files: &mut dyn Iterator<Item = DiscoveredFile>| {
@@ -76,7 +85,7 @@ fn collect_discovered<T: Send>(
             .unwrap_or_else(PoisonError::into_inner)
             .push(results);
     };
-    read_discovered_in_parallel(workload, discover, &consume);
+    read_discovered_in_parallel(readers, workload, discover, &consume);
     let batches = batches.into_inner().unwrap_or_else(PoisonError::into_inner);
     let mut results = Vec::with_capacity(batches.iter().map(Vec::len).sum());
     for batch in batches {
@@ -97,17 +106,15 @@ type ConsumeFiles<'a> = dyn Fn(&mut dyn Iterator<Item = DiscoveredFile>) + Sync 
 
 #[inline(never)]
 fn read_discovered_in_parallel(
+    readers: ReadWorkers,
     workload: ReadWorkload,
     discover: &mut DiscoverFiles<'_>,
     consume: &ConsumeFiles<'_>,
 ) {
-    let parallelism = thread::available_parallelism().map_or(1, usize::from);
-    let (workers, capacity) = match workload {
-        ReadWorkload::PlainPaths => (parallelism, PLAIN_PATH_BACKLOG),
-        ReadWorkload::GroupedFiles => {
-            let workers = grouped_workers(parallelism);
-            (workers, workers)
-        }
+    let workers = readers.count();
+    let capacity = match workload {
+        ReadWorkload::PlainPaths => PLAIN_PATH_BACKLOG,
+        ReadWorkload::GroupedFiles => workers,
     };
     let queue = &WorkQueue::new(capacity, workers);
     thread::scope(|scope| {
@@ -118,7 +125,7 @@ fn read_discovered_in_parallel(
         let mut started = 0;
         index_discovered(discover, &mut |file| {
             if started < workers {
-                spawn_scoped_worker(scope, || {
+                readers.spawn(scope, || {
                     let _worker = QueueLifetime {
                         queue,
                         producer: false,
@@ -130,15 +137,6 @@ fn read_discovered_in_parallel(
             queue.push(file);
         });
     });
-}
-
-const GROUPED_EVERY_CORE_UP_TO: usize = 16;
-
-// NOTE(2026-11-21, #2476): Codex parsing gets faster with every core on 2-, 4- and 12-core machines, but on a 32-vCPU box it stops at about 22 parsers, and 32 parsers only add 23-29% CPU. Above 16 cores use 16 parsers, or two thirds of the cores once that is more (25 cores and up), until the contention past that point is understood.
-fn grouped_workers(parallelism: usize) -> usize {
-    parallelism
-        .min(GROUPED_EVERY_CORE_UP_TO)
-        .max(parallelism - parallelism / 3)
 }
 
 struct WorkQueue {

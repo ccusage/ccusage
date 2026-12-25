@@ -1128,7 +1128,8 @@ fn prices_flash_agent_routing_names_as_the_mapped_flash_model() {
 #[test]
 fn prices_pro_agent_routing_name_as_the_mapped_pro_model_online() {
     ccusage_test_support::install_pricing_snapshots();
-    ccusage_core::pricing::set_json_fetcher(|url, load| {
+    ccusage_core::pricing::set_json_fetcher(|request, load| {
+        let url = request.url();
         let live = if url.ends_with("/model_prices_and_context_window.json") {
             r#"{
                     "gemini-pro": {"input_cost_per_token": 0.0000005, "output_cost_per_token": 0.0000015},
@@ -1274,6 +1275,10 @@ fn returns_empty_report_for_fresh_install_without_conversations_directory() {
         .unwrap();
     Environment::with_vars([
         (super::super::paths::ANTIGRAVITY_DATA_DIR_ENV, None),
+        ("ORCA_USER_DATA_PATH", None),
+        ("T3CODE_HOME", None),
+        ("XDG_CONFIG_HOME", None),
+        ("APPDATA", None),
         ("HOME", Some(OsString::from(fixture.root()))),
         ("USERPROFILE", Some(OsString::from(fixture.root()))),
     ])

@@ -1,5 +1,5 @@
 use std::{
-    env, fs,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -9,8 +9,11 @@ use ccusage_cli::{command_has_flag, command_tokens};
 
 use super::{ConfigCommand, config_error, pi_stores::parse_named_pi_stores};
 
+pub(super) const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
 pub(super) fn load_config_value(
     path: Option<&Path>,
+    current_dir: impl FnOnce() -> io::Result<PathBuf>,
 ) -> (
     Option<crate::layers::ConfigFile>,
     Option<String>,
@@ -20,7 +23,7 @@ pub(super) fn load_config_value(
         path.is_some(),
         match path {
             Some(path) => vec![path.to_path_buf()],
-            None => discover_config_paths(),
+            None => discover_config_paths(current_dir().ok().as_deref()),
         },
     )
 }
@@ -35,7 +38,7 @@ pub(super) fn load_config_paths(
 ) {
     let mut warnings = Vec::new();
     for path in paths {
-        let content = match fs::read_to_string(&path) {
+        let content = match read_config(&path) {
             Ok(content) => content,
             Err(error) if !explicit && error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
@@ -105,9 +108,19 @@ pub(super) fn load_config_paths(
     (None, None, warnings)
 }
 
-fn discover_config_paths() -> Vec<PathBuf> {
+fn read_config(path: &Path) -> io::Result<String> {
+    let file = ccusage_core::state_file::open_config(path)?;
+    ccusage_core::bounded::read_bounded_string(file, MAX_CONFIG_BYTES)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("config file exceeds {MAX_CONFIG_BYTES} bytes"),
+        )
+    })
+}
+
+fn discover_config_paths(cwd: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Ok(cwd) = env::current_dir() {
+    if let Some(cwd) = cwd {
         paths.push(cwd.join(".ccusage").join("ccusage.json"));
     }
     paths.extend(

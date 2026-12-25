@@ -67,7 +67,7 @@ ccusage daily --json --no-cost
 ccusage daily --json --breakdown
 ```
 
-`--no-cost` removes cost columns from table output and removes cost fields such as `totalCost`, `costUSD`, and `cost` from JSON output.
+`--no-cost` removes cost columns from tables and cost fields from [JSON reports](./json-output.md), including hourly rates in active blocks. A `--jq` filter receives the report with these fields already removed.
 
 ### Cost Calculation Mode
 

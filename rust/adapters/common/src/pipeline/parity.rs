@@ -131,7 +131,7 @@ fn unified_totals<S: EntrySource>(
         cache_creation_tokens: sum(|row| row.cache_creation_tokens),
         cache_read_tokens: sum(|row| row.cache_read_tokens),
         total_tokens: sum(|row| row.total_tokens),
-        total_cost: rows.iter().map(|row| row.total_cost).sum(),
+        total_cost: ccusage_core::sum_costs(rows.iter().map(|row| row.total_cost)),
     })
 }
 

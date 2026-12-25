@@ -25,6 +25,7 @@ ccusage-telemetry.workspace = true
 jiff.workspace = true
 ring.workspace = true
 rustls.workspace = true
+rustls-platform-verifier.workspace = true
 rustls-webpki.workspace = true
 serde.workspace = true
 serde_json.workspace = true

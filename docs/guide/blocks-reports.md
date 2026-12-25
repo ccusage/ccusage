@@ -38,7 +38,7 @@ This excerpt of `ccusage claude blocks --offline` on the test fixtures keeps the
 
 ccusage estimates Claude Code blocks from usage timestamps, using a **5-hour window** by default:
 
-- **Block Start**: Triggered by your first message, rounded down to the hour
+- **Block Start**: The start time rounds down to the hour. If that would overlap the previous usage block or end the block at or before the first message, the block starts at the first message.
 - **Block Duration**: Lasts 5 hours from the start time
 - **Rolling Windows**: New blocks start with activity after the previous block expires
 
@@ -118,6 +118,10 @@ The limit must be `max` or a positive integer; zero and invalid text are rejecte
 Change the block duration (default is 5 hours):
 
 Session lengths must be finite, positive, and representable as at least one millisecond. Fractional hours are stored in whole milliseconds. For example, a `4.35`-hour block starting at `10:00:00` ends at `14:21:00.000`.
+
+With `ccusage claude blocks --session-length 0.25`, a first message at `11:53` starts a 15-minute block ending at `12:08`. At noon, `--active` includes that block. A block whose first message is still in the future stays out of the active report.
+
+With `--session-length 4.35`, a block starting at `10:00` ends at `14:21`. If your next message arrives at `14:30`, its block starts at `14:30` and ends at `18:51`. Rounding down to `14:00` would count 21 minutes in both windows.
 
 ```bash
 # 3-hour blocks

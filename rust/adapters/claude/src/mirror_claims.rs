@@ -76,9 +76,9 @@ pub(super) fn read_claiming_files<E: DedupEntry + Send>(
         }
     }
     if !has_report_usage && !pruned_usage {
-        pruned_usage = pruned
-            .iter()
-            .any(|file| !claim_paths.contains(file) && has_usage(file));
+        pruned_usage = pruned.iter().any(|file| {
+            !claim_paths.contains(file) && has_usage(file, containing_projects_root(file, &roots))
+        });
     }
     Ok(ClaimingFiles {
         report,

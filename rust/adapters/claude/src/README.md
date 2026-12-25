@@ -43,6 +43,11 @@ Sidechain entries:
 - When `requestId` is present, all reports deduplicate matching message and
   request IDs across sessions because Claude Code can copy one response into
   multiple session transcripts.
+- Claude Agent SDK `forkSession` transcripts copy earlier entries into a new
+  session and mark each copy with `forkedFrom.sessionId` naming the parent
+  session. All reports skip a usage record whose `forkedFrom.sessionId` names
+  another session, while keeping the fork's own records and records whose
+  `forkedFrom.sessionId` names their own session.
 
 The term `session` has two meanings in this codebase:
 
@@ -63,6 +68,24 @@ Advisor entries:
 - Advisor iterations do not include a precomputed `costUSD`, so `auto` and
   `calculate` modes price their tokens separately while `display` mode reports
   zero cost for them.
+
+The top-level `cache_creation_input_tokens`, when present, is the record's cache-write
+count, and the `cache_creation` split, or the summed splits of its `message`
+iterations, only says how much of that count used the 1-hour TTL; the rest counts as
+5-minute writes. Without the top-level field, the split total is the count. After
+auto-compact, Claude Code 2.1.321 copies the last assistant record into the continued
+transcript with zeroed top-level counters but the original split and iterations, so
+that copy counts nothing even after the original transcript is deleted. A real
+response never reports zero top-level counters beside `message` iterations that
+report usage, so such a record also adds no advisor entries, though its malformed
+advisor iterations are still diagnosed; while the original transcript remains, its
+advisor entries are counted once.
+
+Run `nix build --no-link .#verify-rust` from the repository root to check
+[the split](usage_wire/cache_split.rs) for every pair of counts. The one-hour
+share cannot exceed the declared total, and the five-minute share accounts
+for the rest. Fixture tests cover which fields supply those counts and what
+happens when the total is absent.
 
 All reports parse direct assistant records first, then AgentProgress records under
 `data.message.message`. Duplicate selection prefers main-thread usage, then the

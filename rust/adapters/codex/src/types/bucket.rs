@@ -15,6 +15,11 @@ pub struct CodexUsageBucket {
 }
 
 impl CodexUsageBucket {
+    pub(super) const fn can_add(&self, other: &Self) -> bool {
+        self.input_tokens <= u64::MAX - other.input_tokens
+            && self.output_tokens <= u64::MAX - other.output_tokens
+    }
+
     pub(crate) fn from_usage(usage: CodexRawUsage, is_long_context: bool) -> Self {
         Self {
             input_tokens: usage.input_tokens,
