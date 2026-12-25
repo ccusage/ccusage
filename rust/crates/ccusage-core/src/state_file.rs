@@ -38,7 +38,14 @@ fn open(path: &Path, access: Access) -> io::Result<File> {
         }
         options.custom_flags(flags.bits().cast_signed()).mode(0o600);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if !matches!(access, Access::Config) {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(not(any(unix, windows)))]
     if !matches!(access, Access::Config) {
         match path.symlink_metadata() {
             Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidInput.into()),
@@ -47,7 +54,17 @@ fn open(path: &Path, access: Access) -> io::Result<File> {
         }
     }
     let file = options.open(path)?;
-    if file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    #[cfg(windows)]
+    if !matches!(access, Access::Config) {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+    }
+    if metadata.is_file() {
         Ok(file)
     } else {
         Err(io::Error::new(
@@ -73,15 +90,25 @@ mod tests {
         assert!(open_for_lock(fixture.root()).is_err());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn only_user_settings_can_follow_a_link_to_a_regular_file() {
-        use std::os::unix::fs::symlink;
-
         let fixture = Fixture::new();
         let target = fixture.write_file("target.json", "{}");
         let link = fixture.path("link.json");
-        symlink(&target, &link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(&target, &link) {
+            use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+
+            assert_eq!(
+                error.raw_os_error(),
+                Some(ERROR_PRIVILEGE_NOT_HELD.cast_signed()),
+                "{error}"
+            );
+            return;
+        }
 
         assert!(open_config(&link).is_ok());
         assert!(open_for_read(&link).is_err());

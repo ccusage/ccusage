@@ -504,6 +504,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "stats_alloc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
