@@ -7,6 +7,8 @@ use std::{
 
 use ccusage_core::parallel::spawn_scoped_worker;
 
+use crate::latency::{LatencyProbe, latency_bound_readers};
+
 const PLAIN_PATH_BACKLOG: usize = 1024;
 
 #[derive(Clone, Copy)]
@@ -102,14 +104,16 @@ fn read_discovered_in_parallel(
     consume: &ConsumeFiles<'_>,
 ) {
     let parallelism = thread::available_parallelism().map_or(1, usize::from);
-    let (workers, capacity) = match workload {
+    let (native_workers, capacity) = match workload {
         ReadWorkload::PlainPaths => (parallelism, PLAIN_PATH_BACKLOG),
         ReadWorkload::GroupedFiles => {
             let workers = grouped_workers(parallelism);
             (workers, workers)
         }
     };
-    let queue = &WorkQueue::new(capacity, workers);
+    let queue = &WorkQueue::new(capacity, native_workers);
+    let mut workers = native_workers;
+    let mut latency = LatencyProbe::new();
     thread::scope(|scope| {
         let _producer = QueueLifetime {
             queue,
@@ -117,6 +121,9 @@ fn read_discovered_in_parallel(
         };
         let mut started = 0;
         index_discovered(discover, &mut |file| {
+            if latency.first_latency_bound(&file.path) {
+                workers = latency_bound_readers(native_workers);
+            }
             if started < workers {
                 spawn_scoped_worker(scope, || {
                     let _worker = QueueLifetime {

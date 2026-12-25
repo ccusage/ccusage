@@ -65,6 +65,14 @@ pub fn worker_count(single_thread: bool, items: usize) -> usize {
         .min(items)
 }
 
+pub fn reader_count(single_thread: bool, items: usize, root: &Path) -> usize {
+    let workers = worker_count(single_thread, items);
+    if single_thread || items <= 1 || !crate::latency::is_latency_bound(root) {
+        return workers;
+    }
+    crate::latency::latency_bound_readers(workers).min(items)
+}
+
 pub enum Split<I> {
     BySize(fn(&I) -> &Path),
     ByCount,

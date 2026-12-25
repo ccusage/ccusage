@@ -1722,3 +1722,74 @@ fn single_and_multi_thread_keep_the_same_copy_from_invalid_utf8_project_dirs() {
         }
     });
 }
+
+#[test]
+fn walk_threads_keep_the_loaded_entries_and_their_order() {
+    let line = |session: &str, request: &str, minute: u32| {
+        format!(
+            r#"{{"timestamp":"2026-01-02T10:{minute:02}:00Z","sessionId":"{session}","requestId":"{request}","message":{{"id":"msg-{request}","model":"claude-sonnet-4-20250514","usage":{{"input_tokens":{minute},"output_tokens":1}}}}}}"#
+        )
+    };
+    let fixture = ccusage_test_support::Fixture::new();
+    for project in 0..12 {
+        for session in 0..3 {
+            let name = format!("s{session}");
+            fixture.write_file(
+                format!("projects/p{project:02}/{name}.jsonl"),
+                [
+                    line(&name, "shared", 1),
+                    line(&name, &format!("{project}-{session}"), 2),
+                ]
+                .join("\n"),
+            );
+            fixture.write_file(
+                format!("projects/p{project:02}/{name}/subagents/agent.jsonl"),
+                line(&name, &format!("agent-{project}-{session}"), 3),
+            );
+        }
+    }
+    let load = |walk_threads: Option<&str>, single_thread: bool| {
+        Environment::with_vars([
+            (
+                "CLAUDE_CONFIG_DIR",
+                Some(fixture.root().as_os_str().to_os_string()),
+            ),
+            ("CCUSAGE_WALK_THREADS", walk_threads.map(Into::into)),
+        ])
+        .run(|| {
+            let shared = SharedArgs {
+                mode: CostMode::Display,
+                offline: true,
+                single_thread,
+                timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+                ..Default::default()
+            };
+            let diagnostics = Diagnostics::new("claude");
+            let loaded =
+                super::load_windowed_entries(&shared, None, &diagnostics, CostMode::Calculate)
+                    .unwrap();
+            (
+                format!("{:?}", loaded.entries),
+                diagnostics.warnings(&shared),
+            )
+        })
+    };
+
+    let serial = load(None, true);
+    assert!(serial.0.contains("agent-11-2"));
+    for single_thread in [true, false] {
+        for threads in [
+            Some("1"),
+            Some("16"),
+            Some("32"),
+            Some(" 8 "),
+            Some("bogus"),
+        ] {
+            assert_eq!(
+                load(threads, single_thread),
+                serial,
+                "{threads:?} {single_thread}"
+            );
+        }
+    }
+}
