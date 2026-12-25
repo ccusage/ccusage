@@ -599,7 +599,7 @@ fn statusline_does_not_follow_a_link_in_the_cache_path() {
         assert!(
             String::from_utf8(output.stderr)
                 .unwrap()
-                .contains("could not write statusline cache")
+                .contains("statusline cache unavailable")
         );
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "unchanged");
         if part == "writer" {
@@ -687,7 +687,7 @@ fn statusline_detects_two_transcript_writes_in_one_millisecond() {
 }
 
 #[test]
-fn statusline_reports_cache_write_failures_once_only_in_debug_mode() {
+fn statusline_reports_cache_failures_once_only_in_debug_mode() {
     let blocked_parent = Fixture::new();
     blocked_parent.write_file("tmp/ccusage-semaphore", "not a directory");
     let blocked_file = Fixture::new();
@@ -701,7 +701,7 @@ fn statusline_reports_cache_write_failures_once_only_in_debug_mode() {
         assert!(String::from_utf8(debug.stdout).unwrap().contains("Debug"));
         let stderr = String::from_utf8(debug.stderr).unwrap();
         assert_eq!(
-            stderr.matches("could not write statusline cache").count(),
+            stderr.matches("statusline cache unavailable").count(),
             1,
             "{stderr}"
         );

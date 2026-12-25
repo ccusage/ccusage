@@ -135,7 +135,7 @@ impl<'a> CacheFile<'a> {
                 _ => CacheAccess::Render(None),
             },
             Err(error) => {
-                write_error(diagnostics, &self.path, error);
+                cache_error(diagnostics, &self.path, error);
                 CacheAccess::Render(None)
             }
         }
@@ -252,7 +252,7 @@ pub(super) fn access<'a>(
     let dir = match cache_directory() {
         Ok(dir) => dir,
         Err(error) => {
-            write_error(
+            cache_error(
                 diagnostics,
                 &env::temp_dir().join("ccusage-semaphore"),
                 error,
@@ -264,7 +264,7 @@ pub(super) fn access<'a>(
     let previous = match read_cache_path(&path) {
         Ok(previous) => previous,
         Err(error) => {
-            write_error(diagnostics, &path, error);
+            cache_error(diagnostics, &path, error);
             return CacheAccess::Render(None);
         }
     };
@@ -280,13 +280,10 @@ pub(super) fn access<'a>(
     cache.begin_update(diagnostics)
 }
 
-fn write_error(diagnostics: &Diagnostics, path: &Path, error: io::Error) {
+fn cache_error(diagnostics: &Diagnostics, path: &Path, error: io::Error) {
     diagnostics.debug_note(
         path,
-        format!(
-            "claude: could not write statusline cache ({})",
-            error.kind()
-        ),
+        format!("claude: statusline cache unavailable ({})", error.kind()),
     );
 }
 
@@ -316,7 +313,7 @@ impl CacheUpdate<'_> {
         let entry =
             StatuslineCache::completed(self.hook, statusline, self.transcript_mtime, now_millis());
         if let Err(error) = self.locks.publish(&self.path, &entry) {
-            write_error(diagnostics, &self.path, error);
+            cache_error(diagnostics, &self.path, error);
         }
     }
 }
@@ -498,12 +495,24 @@ mod tests {
         assert_eq!(read_cache(&path, &hook).cached_output(600), Some("newer"));
     }
 
+    fn oversized_cache(path: &Path, hook: &StatuslineHook) {
+        let entry =
+            StatuslineCache::completed(hook, "old".to_owned(), Some((20, 200)), now_millis());
+        let mut bytes = serde_json::to_vec(&entry).unwrap();
+        bytes.resize(MAX_CACHE_BYTES, b' ');
+        fs::write(path, &bytes).unwrap();
+        assert_eq!(read_cache_path(path).unwrap(), Some(entry));
+        bytes.push(b' ');
+        fs::write(path, bytes).unwrap();
+        assert!(read_cache_path(path).unwrap().is_none());
+    }
+
     #[test]
     fn an_oversized_cache_is_replaced_by_a_refresh() {
         let fixture = Fixture::new();
         let path = fixture.path("session.lock");
-        fs::write(&path, vec![b' '; MAX_CACHE_BYTES + 1]).unwrap();
         let hook = hook();
+        oversized_cache(&path, &hook);
         let diagnostics = Diagnostics::new("claude");
         let cache = read_cache(&path, &hook);
         assert!(cache.previous.is_none());
@@ -522,8 +531,8 @@ mod tests {
     fn a_late_refresh_from_an_oversized_cache_preserves_its_repair() {
         let fixture = Fixture::new();
         let path = fixture.path("session.lock");
-        fs::write(&path, vec![b' '; MAX_CACHE_BYTES + 1]).unwrap();
         let hook = hook();
+        oversized_cache(&path, &hook);
         let diagnostics = Diagnostics::new("claude");
         let late = read_cache(&path, &hook);
         let CacheAccess::Render(Some(repair)) = read_cache(&path, &hook).begin_update(&diagnostics)
