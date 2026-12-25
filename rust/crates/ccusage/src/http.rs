@@ -75,66 +75,74 @@ fn fetch_json_with_cache_dir_with_agent(
     agent: &ureq::Agent,
 ) -> io::Result<()> {
     let cache = cache_dir.map(|dir| CacheEntry::for_url(dir, url));
-    let cached = cache.as_ref().and_then(CacheEntry::read);
+    let mut cached = cache.as_ref().and_then(CacheEntry::read);
 
-    let mut request = agent.get(url);
-    if let Some(cached) = cached.as_ref() {
-        request = request.header("if-none-match", &cached.etag);
-    }
-    let mut response = request
-        .call()
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let status = response.status().as_u16();
-    let declared = response
-        .headers()
-        .get("content-length")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
-    let matches_validator = !response.headers().contains_key("etag")
-        || cached.as_ref().is_some_and(|entry| {
-            single_tag(response.headers())
-                .is_some_and(|tag| opaque_tag(tag) == opaque_tag(&entry.etag))
-        });
-    let (body, origin) = match plan_response(
-        status,
-        cached,
-        matches_validator,
-        declared,
-        PRICING_FETCH_MAX_BYTES,
-    ) {
-        Response::Cached(entry) => (entry.body, Origin::Revalidated),
-        Response::Conflict => {
-            if let Some(entry) = cache {
-                entry.invalidate();
+    // NOTE(2026-12-25, #2845): If a stale entry cannot be removed, a later invocation would send the same validator. Only the first request has a validator, so a second 304 always fails.
+    loop {
+        let mut request = agent.get(url);
+        if let Some(cached) = cached.as_ref() {
+            request = request.header("if-none-match", &cached.etag);
+        }
+        let mut response = request
+            .call()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let status = response.status().as_u16();
+        let declared = response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        let matches_validator = !response.headers().contains_key("etag")
+            || cached.as_ref().is_some_and(|entry| {
+                single_tag(response.headers())
+                    .is_some_and(|tag| opaque_tag(tag) == opaque_tag(&entry.etag))
+            });
+        let (body, origin) = match plan_response(
+            status,
+            cached.take(),
+            matches_validator,
+            declared,
+            PRICING_FETCH_MAX_BYTES,
+        ) {
+            Response::Cached(entry) => (entry.body, Origin::Revalidated),
+            Response::Conflict => {
+                if cache
+                    .as_ref()
+                    .is_some_and(|entry| entry.invalidate().is_err())
+                {
+                    continue;
+                }
+                return Err(io::Error::other("HTTP 304 with a different entity tag"));
             }
-            return Err(io::Error::other("HTTP 304 with a different entity tag"));
-        }
-        Response::Download => {
-            let body = read_bounded_body(
-                response.body_mut().with_config().reader(),
-                PRICING_FETCH_MAX_BYTES,
-            )
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-            (body, Origin::Downloaded(single_tag(response.headers())))
-        }
-        Response::NoValidator => return Err(io::Error::other("HTTP 304 without a cached body")),
-        Response::TooLarge => {
-            return Err(io::Error::other(format!(
-                "response body over {PRICING_FETCH_MAX_BYTES} bytes"
-            )));
-        }
-        Response::Reject(code) => return Err(io::Error::other(format!("HTTP {code}"))),
-    };
+            Response::Download => {
+                let body = read_bounded_body(
+                    response.body_mut().with_config().reader(),
+                    PRICING_FETCH_MAX_BYTES,
+                )
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+                (body, Origin::Downloaded(single_tag(response.headers())))
+            }
+            Response::NoValidator => {
+                return Err(io::Error::other("HTTP 304 without a cached body"));
+            }
+            Response::TooLarge => {
+                return Err(io::Error::other(format!(
+                    "response body over {PRICING_FETCH_MAX_BYTES} bytes"
+                )));
+            }
+            Response::Reject(code) => return Err(io::Error::other(format!("HTTP {code}"))),
+        };
 
-    let accepted = load(&body);
-    if let Some(cache) = cache {
-        match cache_change(origin, accepted) {
-            Change::Publish(tag) => cache.write(tag, &body),
-            Change::Invalidate => cache.invalidate(),
-            Change::Keep => {}
+        let accepted = load(&body);
+        if let Some(cache) = cache.as_ref() {
+            match cache_change(origin, accepted) {
+                Change::Publish(tag) => cache.write(tag, &body),
+                Change::Invalidate if cache.invalidate().is_err() => continue,
+                Change::Invalidate | Change::Keep => {}
+            }
         }
+        return Ok(());
     }
-    Ok(())
 }
 
 fn single_tag(headers: &ureq::http::HeaderMap) -> Option<&str> {
@@ -207,8 +215,11 @@ impl CacheEntry {
         let _ = ccusage_core::write_atomically(&self.path, format!("{etag}\n{body}").as_bytes());
     }
 
-    fn invalidate(&self) {
-        let _ = fs::remove_file(&self.path);
+    fn invalidate(&self) -> io::Result<()> {
+        match fs::remove_file(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 }
 
@@ -341,6 +352,13 @@ mod tests {
     fn serve_responses(
         responses: Vec<String>,
     ) -> (String, thread::JoinHandle<io::Result<Vec<String>>>) {
+        serve_with_first_request(responses, |_| {})
+    }
+
+    fn serve_with_first_request(
+        responses: Vec<String>,
+        on_first_request: impl FnOnce(&str) + Send + 'static,
+    ) -> (String, thread::JoinHandle<io::Result<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         listener
             .set_nonblocking(true)
@@ -349,11 +367,16 @@ mod tests {
             "http://{}/pricing.json",
             listener.local_addr().expect("test server address")
         );
+        let first_url = url.clone();
         let handle = ccusage_core::parallel::spawn_worker(move || {
+            let mut on_first_request = Some(on_first_request);
             let mut requests = Vec::new();
             for response in responses {
                 let mut stream = accept_with_timeout(&listener)?;
                 requests.push(read_request(&mut stream)?);
+                if let Some(hook) = on_first_request.take() {
+                    hook(&first_url);
+                }
                 stream.write_all(response.as_bytes())?;
             }
             Ok(requests)
@@ -628,6 +651,48 @@ mod tests {
                 request.to_ascii_lowercase().contains("if-none-match"),
                 i % 2 == 0
             );
+        }
+    }
+
+    #[test]
+    fn an_unremovable_stale_entry_allows_one_unconditional_download() {
+        for (revalidate, fresh, expected) in [
+            (false, true, vec![FRESH_BODY]),
+            (false, false, vec![]),
+            (true, true, vec![CACHED_BODY, FRESH_BODY]),
+        ] {
+            let fixture = Fixture::new();
+            let dir = fixture.path("http-cache");
+            let conflict =
+                "HTTP/1.1 304 Not Modified\r\netag: \"different\"\r\nconnection: close\r\n\r\n";
+            let responses = vec![
+                if revalidate {
+                    not_modified_response()
+                } else {
+                    conflict.to_owned()
+                },
+                if fresh {
+                    ok_response("\"fresh\"", FRESH_BODY)
+                } else {
+                    conflict.to_owned()
+                },
+            ];
+            let parent = dir.clone();
+            let (url, server) = serve_with_first_request(responses, move |url| {
+                let entry = CacheEntry::for_url(&parent, url);
+                fs::remove_file(&entry.path).unwrap();
+                fs::create_dir(&entry.path).unwrap();
+            });
+            let entry = CacheEntry::for_url(&dir, &url);
+            entry.write("\"stale\"", CACHED_BODY);
+            let (result, bodies) = fetch(&url, &dir, !revalidate);
+            assert_eq!(result.is_ok(), fresh);
+            assert_eq!(bodies, expected);
+            let requests = server.join().unwrap().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[0].to_ascii_lowercase().contains("if-none-match"));
+            assert!(!requests[1].to_ascii_lowercase().contains("if-none-match"));
+            assert!(entry.path.is_dir());
         }
     }
 
