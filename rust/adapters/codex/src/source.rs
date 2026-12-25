@@ -8,9 +8,10 @@ use ccusage_core::{ModelBreakdown, PricingMap, Result, cli::CostMode, progress::
 
 use crate::{
     CodexGroup,
+    input::non_cached_input_tokens,
     report::{
         calculate_codex_model_cost, calculate_group_cost, codex_model_estimated,
-        codex_model_missing_pricing, non_cached_input_tokens, recorded_tier_breakdowns,
+        codex_model_missing_pricing, recorded_tier_breakdowns,
     },
     resolve_codex_speed,
 };

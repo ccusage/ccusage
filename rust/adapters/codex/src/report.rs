@@ -7,6 +7,7 @@ use crate::{
     CodexGroup, CodexModelUsage, PricingMap, Result, SimpleTable, attach_estimated_models,
     attach_unpriced_models,
     cli::{AgentReportKind, CostMode, SharedArgs, SortOrder},
+    input::non_cached_input_tokens,
     print_box_title, print_estimated_pricing_notes_for_models,
     print_missing_pricing_warnings_for_models, sum_costs,
 };
@@ -70,14 +71,6 @@ pub(super) fn session_detail_json(
         object.insert("totalCost".to_string(), cost);
     }
     row
-}
-
-pub(super) fn non_cached_input_tokens(
-    input_tokens: u64,
-    cached_input_tokens: u64,
-    cache_creation_tokens: u64,
-) -> u64 {
-    input_tokens.saturating_sub(cached_input_tokens.saturating_add(cache_creation_tokens))
 }
 
 pub(crate) fn recorded_tier_breakdowns(usage: &CodexModelUsage) -> Option<Vec<TierBreakdown>> {
