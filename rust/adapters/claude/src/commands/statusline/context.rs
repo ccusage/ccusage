@@ -11,17 +11,15 @@ use serde::Deserialize;
 
 use super::HookContext;
 
+mod percentage;
+
 pub(super) fn format_statusline_context(
     input_tokens: u64,
     context_limit: u64,
     args: &StatuslineArgs,
     shared: &SharedArgs,
 ) -> String {
-    let percentage = if context_limit == 0 {
-        0
-    } else {
-        ((input_tokens as f64 / context_limit as f64) * 100.0).round() as u64
-    };
+    let percentage = percentage::rounded_percent(input_tokens, context_limit);
     let context_color = statusline_context_color(percentage, args);
     format!(
         "{} ({})",
