@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use ccusage_adapter_common::{
-    claims::{ClaudeClaimsTx, ClaudeCounted, NativeSessions},
+    claims::{ClaudeCounted, NativeSessions},
     rows::{summarize_entry_sessions, summary_rows},
     source::{LoadKind, LoadRequest, LoadedRows, UsageSource},
 };
@@ -39,32 +39,29 @@ impl Claude {
     pub fn load_with_claims(
         &self,
         request: &LoadRequest<'_>,
-        claims: ClaudeClaimsTx,
-    ) -> Result<LoadedRows> {
+        mut request_sessions: impl FnMut() -> Option<NativeSessions>,
+    ) -> Result<(LoadedRows, ClaudeCounted)> {
         let project = request.options.claude_project;
         let bounded_project =
             project.filter(|_| !ReportWindow::from_shared(request.shared).is_unbounded());
-        let mut wanted = bounded_project.and_then(|_| claims.requested());
+        let mut wanted = bounded_project.and_then(|_| request_sessions());
         let joint_project = bounded_project.filter(|_| wanted.is_some());
         let requested = || {
             if bounded_project.is_none() {
-                wanted = claims.requested();
+                wanted = request_sessions();
             }
             wanted.is_some()
         };
         let (rows, sessions) = self.load(request, true, joint_project, requested)?;
-        if let Some(wanted) = wanted {
+        let counted = if let Some(wanted) = wanted {
             let missing = project
                 .filter(|_| joint_project.is_none())
                 .map(|project| (wanted, Some(project)));
-            claims.publish(mirror_claims(
-                request.shared,
-                sessions,
-                missing,
-                &rows.diagnostics,
-            )?);
-        }
-        Ok(rows)
+            mirror_claims(request.shared, sessions, missing, &rows.diagnostics)?
+        } else {
+            ClaudeCounted::nothing()
+        };
+        Ok((rows, counted))
     }
 
     fn load(
