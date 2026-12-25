@@ -300,6 +300,31 @@ fn config_size_limit_accepts_the_limit_and_rejects_the_next_byte() {
     );
 }
 
+#[test]
+fn only_discovered_statusline_configs_can_recover_from_an_oversized_file() {
+    let oversized = format!("{{}}{}", " ".repeat(MAX_CONFIG_BYTES as usize - 1));
+    let fixture = fs_fixture!({"ccusage.json": oversized});
+    ccusage_test_support::Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let discovered = ConfigContext::from_args(&["statusline".into()]);
+        let warnings = discovered.warnings();
+        assert!(discovered.config_error().is_none());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("config file exceeds"), "{warnings:?}");
+
+        let explicit = ConfigContext::from_args(&[
+            "statusline".into(),
+            "--config".into(),
+            fixture.path("ccusage.json").display().to_string(),
+        ]);
+        assert!(explicit.config_error().is_some());
+        assert!(
+            ConfigContext::from_args(&["daily".into()])
+                .config_error()
+                .is_some()
+        );
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn config_loader_rejects_pipes_even_during_automatic_discovery() {
