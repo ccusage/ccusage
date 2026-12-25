@@ -4,6 +4,7 @@ use ccusage_cli::PricingOverride;
 
 use crate::fast::FxHashSet;
 
+mod access;
 mod builtin_pricing;
 mod cache;
 use cache::{CachedHit, Candidate, HitKind, Name, NameCache, Pass, RequestCache, RequestHit};
@@ -83,10 +84,13 @@ impl Default for PricingMap {
     }
 }
 
-fn base_pricing(offline: bool) -> &'static OnceLock<PricingMap> {
+fn base_pricing(offline: bool, log: bool) -> &'static PricingMap {
     static ONLINE: OnceLock<PricingMap> = OnceLock::new();
     static OFFLINE: OnceLock<PricingMap> = OnceLock::new();
-    if offline { &OFFLINE } else { &ONLINE }
+    match access::refresh_access(offline) {
+        None => OFFLINE.get_or_init(PricingMap::load_embedded),
+        Some(refresh) => ONLINE.get_or_init(|| refresh.load(log)),
+    }
 }
 
 impl PricingMap {
@@ -129,9 +133,7 @@ impl PricingMap {
     where
         I: IntoIterator<Item = (&'a String, &'a PricingOverride)>,
     {
-        base_pricing(offline)
-            .get_or_init(|| Self::load_base(offline, log))
-            .with_user_overrides(overrides)
+        base_pricing(offline, log).with_user_overrides(overrides)
     }
 
     /// Shares the base prices with a report that supplies its own user overrides.

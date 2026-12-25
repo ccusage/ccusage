@@ -25,7 +25,7 @@ fn transcript_context_uses_the_latest_usage_with_escaped_json_keys() {
     );
 
     let context =
-        calculate_context_tokens_from_transcript(&transcript, None, true, &SharedArgs::default())
+        calculate_context_tokens_from_transcript(&transcript, None, &SharedArgs::default())
             .unwrap();
 
     assert_eq!(context.total_input_tokens, 23);
@@ -132,7 +132,6 @@ fn calculates_context_tokens_from_latest_assistant_transcript_line() {
     let context = calculate_context_tokens_from_transcript(
         &fixture.path("transcript.jsonl"),
         None,
-        true,
         &SharedArgs::default(),
     )
     .unwrap();
@@ -148,7 +147,10 @@ fn uses_model_context_limit_for_transcript_context_tokens() {
         "transcript.jsonl": r#"{"type":"assistant","message":{"usage":{"input_tokens":1000}}}"#,
     });
 
-    let mut shared = SharedArgs::default();
+    let mut shared = SharedArgs {
+        offline: true,
+        ..SharedArgs::default()
+    };
     shared.pricing_overrides.insert(
         "test-model-context-limit".to_string(),
         PricingOverride {
@@ -160,7 +162,6 @@ fn uses_model_context_limit_for_transcript_context_tokens() {
     let context = calculate_context_tokens_from_transcript(
         &fixture.path("transcript.jsonl"),
         Some("test-model-context-limit"),
-        true,
         &shared,
     )
     .unwrap();
@@ -176,11 +177,13 @@ fn pricing_92_rate_only_override_keeps_the_statusline_context_limit() {
         "transcript.jsonl": r#"{"type":"assistant","message":{"usage":{"input_tokens":1000}}}"#,
     });
     let model = "claude-opus-4-8";
-    let mut shared = SharedArgs::default();
+    let mut shared = SharedArgs {
+        offline: true,
+        ..SharedArgs::default()
+    };
     let base = calculate_context_tokens_from_transcript(
         &fixture.path("transcript.jsonl"),
         Some(model),
-        true,
         &shared,
     )
     .unwrap();
@@ -195,7 +198,6 @@ fn pricing_92_rate_only_override_keeps_the_statusline_context_limit() {
     let overridden = calculate_context_tokens_from_transcript(
         &fixture.path("transcript.jsonl"),
         Some(model),
-        true,
         &shared,
     )
     .unwrap();

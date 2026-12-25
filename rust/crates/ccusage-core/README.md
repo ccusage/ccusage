@@ -9,11 +9,16 @@ facts missing from the live response.
 
 ## Pricing and I/O
 
-An online `PricingMap` can refresh LiteLLM when it loads. It also carries a
+The [access decision](src/pricing/access.rs) grants a refresh only for
+online reports. Verus checks that rule. The same decision selects the
+process cache. Only a `Refresh` can initialize the online map, which
+refreshes LiteLLM when it loads. The map also carries a
 function that can fetch models.dev after a miss. The first attempt is cached,
 including failure. Embedded and offline maps have no such function. Applying
 user overrides preserves that choice. Display mode and automatic mode with
-a recorded cost skip lookup altogether.
+a recorded cost skip lookup altogether. The [fetch test](tests/pricing_fetch.rs)
+checks both catalogues with an in-memory client while alternating online
+and offline reports in one process.
 
 After model, date, granularity and speed select the rates,
 `calculate_cost_from_pricing` takes only those rates and the token counts.

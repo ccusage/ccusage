@@ -45,7 +45,6 @@ const DEFAULT_CONTEXT_WINDOW_TOKENS: u64 = 200_000;
 pub(super) fn calculate_context_tokens_from_transcript(
     path: &Path,
     model_id: Option<&str>,
-    offline: bool,
     shared: &SharedArgs,
 ) -> Option<HookContext> {
     let marker = ccusage_core::fast::LinePrefilter::all(&[br#""input_tokens""#]);
@@ -66,7 +65,7 @@ pub(super) fn calculate_context_tokens_from_transcript(
     let context_window_size = model_id
         .filter(|model_id| !model_id.is_empty())
         .and_then(|model_id| {
-            PricingMap::load_with_overrides(offline, false, shared.pricing_overrides.iter())
+            PricingMap::load_with_overrides(shared.offline, false, shared.pricing_overrides.iter())
                 .context_limit(model_id)
         })
         .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS);
