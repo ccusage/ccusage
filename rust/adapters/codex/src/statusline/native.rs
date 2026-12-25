@@ -6,7 +6,7 @@ use std::{
 use ccusage_adapter_common::source::ReportPricing;
 use ccusage_core::{
     Diagnostics, Result,
-    cli::{AgentReportKind, CodexStatuslineArgs, DateBound, SharedArgs},
+    cli::{AgentReportKind, CodexStatuslineArgs, SharedArgs},
     date_at, format_currency, format_number, log_level, resolve_tz, sanitize_terminal_text,
 };
 use serde_json::Value;
@@ -79,18 +79,8 @@ impl NativeUsageReader {
                     };
                     thread_id
                 };
-                let now = args.shared.clock.now();
                 let diagnostics = Diagnostics::new("codex");
-                let timezone = resolve_tz(args.shared.timezone.as_ref());
-                let today = date_at(now.into(), &timezone).into();
-                let result = refresh(
-                    &args,
-                    &pricing,
-                    &thread_id,
-                    &mut cached,
-                    &diagnostics,
-                    today,
-                );
+                let result = refresh(&args, &pricing, &thread_id, &mut cached, &diagnostics);
                 let (output, warnings) =
                     refresh_output(result, &diagnostics, &args.shared, &mut last_warnings);
                 for warning in warnings {
@@ -149,8 +139,44 @@ fn refresh_output<'a>(
 
 struct CachedUsage {
     fingerprint: Fingerprint,
-    text: String,
-    load_diagnostics: Diagnostics,
+    session: Option<CachedSession>,
+    today: Option<Reading>,
+}
+
+struct CachedSession {
+    thread_id: String,
+    reading: Reading,
+}
+
+struct Reading {
+    totals: Totals,
+    diagnostics: Diagnostics,
+}
+
+impl Reading {
+    fn reuse(&self, diagnostics: &Diagnostics) -> Totals {
+        diagnostics.merge(&self.diagnostics);
+        self.totals
+    }
+}
+
+impl CachedUsage {
+    fn update(cache: &mut Option<Self>, fingerprint: Option<Fingerprint>) {
+        if cache.as_ref().map(|usage| &usage.fingerprint) != fingerprint.as_ref() {
+            *cache = fingerprint.map(|fingerprint| Self {
+                fingerprint,
+                session: None,
+                today: None,
+            });
+        }
+    }
+
+    fn session_for(&self, thread_id: &str) -> Option<&Reading> {
+        self.session
+            .as_ref()
+            .filter(|session| session.thread_id == thread_id)
+            .map(|session| &session.reading)
+    }
 }
 
 fn refresh(
@@ -159,96 +185,132 @@ fn refresh(
     thread_id: &str,
     cached: &mut Option<CachedUsage>,
     diagnostics: &Diagnostics,
-    today: DateBound,
 ) -> Result<String> {
     let mut shared = args.shared.clone();
+    let timezone = resolve_tz(shared.timezone.as_ref());
+    let today = date_at(shared.clock.now().into(), &timezone).into();
     shared.since = None;
     shared.until = None;
     let file_groups =
         paths::collect_deduped_codex_usage_files(&paths::codex_usage_sources()?, diagnostics);
     let speed = resolve_codex_speed(args.codex_speed);
-    let fingerprint = Fingerprint::capture(thread_id, today, speed, &file_groups, diagnostics);
-    if let (Some(current), Some(cached)) = (&fingerprint, cached.as_ref())
-        && *current == cached.fingerprint
-    {
-        diagnostics.merge(&cached.load_diagnostics);
-        return Ok(cached.text.clone());
-    }
-    *cached = None;
+    let fingerprint = Fingerprint::capture(today, timezone, speed, &file_groups, diagnostics);
+    CachedUsage::update(cached, fingerprint);
 
-    let load_diagnostics = diagnostics.isolated();
-    let session_files = select_session_files(&file_groups, thread_id, true);
     let pricing = pricing.get();
-    let session = load_groups_from_file_selection(
-        &file_groups,
-        &session_files,
-        &shared,
-        AgentReportKind::Session,
-        pricing,
-        &load_diagnostics,
-    )?;
-    shared.since = Some(today);
-    shared.until = Some(today);
-    let today_files = file_groups
-        .iter()
-        .map(|group| paths::filter_codex_usage_files(group.source.dir(), &group.files, &shared))
-        .collect::<Vec<_>>();
-    let today = load_groups_from_file_selection(
-        &file_groups,
-        &today_files,
-        &shared,
-        AgentReportKind::Daily,
-        pricing,
-        &load_diagnostics,
-    )?;
-    diagnostics.merge(&load_diagnostics);
-    let session = report::report_from_groups(
-        &session,
-        AgentReportKind::Session,
-        pricing,
-        speed,
-        shared.mode,
-        None,
-    )["totals"]
-        .take();
-    let today = report::report_from_groups(
-        &today,
-        AgentReportKind::Daily,
-        pricing,
-        speed,
-        shared.mode,
-        None,
-    )["totals"]
-        .take();
-    let text = format_native(&session, &today, shared.no_cost);
-    *cached = fingerprint
-        .filter(|_| read_succeeded(&load_diagnostics))
-        .map(|fingerprint| CachedUsage {
-            fingerprint,
-            text: text.clone(),
-            load_diagnostics,
-        });
-    Ok(text)
+    let session = match cached
+        .as_ref()
+        .and_then(|cached| cached.session_for(thread_id))
+    {
+        Some(reading) => reading.reuse(diagnostics),
+        None => {
+            let load_diagnostics = diagnostics.isolated();
+            let session_files = select_session_files(&file_groups, thread_id, true);
+            let session = load_groups_from_file_selection(
+                &file_groups,
+                &session_files,
+                &shared,
+                AgentReportKind::Session,
+                pricing,
+                &load_diagnostics,
+            )?;
+            let session = Totals::from_report(&report::totals_from_groups(
+                &session,
+                pricing,
+                speed,
+                shared.mode,
+            ));
+            diagnostics.merge(&load_diagnostics);
+            if read_succeeded(&load_diagnostics)
+                && let Some(cached) = cached.as_mut()
+            {
+                cached.session = Some(CachedSession {
+                    thread_id: thread_id.to_owned(),
+                    reading: Reading {
+                        totals: session,
+                        diagnostics: load_diagnostics,
+                    },
+                });
+            }
+            session
+        }
+    };
+
+    let today = match cached.as_ref().and_then(|cached| cached.today.as_ref()) {
+        Some(reading) => reading.reuse(diagnostics),
+        None => {
+            let load_diagnostics = diagnostics.isolated();
+            shared.since = Some(today);
+            shared.until = Some(today);
+            let today_files = file_groups
+                .iter()
+                .map(|group| {
+                    paths::filter_codex_usage_files(group.source.dir(), &group.files, &shared)
+                })
+                .collect::<Vec<_>>();
+            let today = load_groups_from_file_selection(
+                &file_groups,
+                &today_files,
+                &shared,
+                AgentReportKind::Daily,
+                pricing,
+                &load_diagnostics,
+            )?;
+            let today = Totals::from_report(&report::totals_from_groups(
+                &today,
+                pricing,
+                speed,
+                shared.mode,
+            ));
+            diagnostics.merge(&load_diagnostics);
+            if read_succeeded(&load_diagnostics)
+                && let Some(cached) = cached.as_mut()
+            {
+                cached.today = Some(Reading {
+                    totals: today,
+                    diagnostics: load_diagnostics,
+                });
+            }
+            today
+        }
+    };
+
+    Ok(format_native(session, today, shared.no_cost))
 }
 
-fn format_native(session: &Value, today: &Value, no_cost: bool) -> String {
-    let tokens = format_number(session["totalTokens"].as_u64().unwrap_or_default());
+#[derive(Clone, Copy)]
+struct Totals {
+    tokens: u64,
+    cost: f64,
+    incomplete: bool,
+}
+
+impl Totals {
+    fn from_report(summary: &Value) -> Self {
+        Self {
+            tokens: summary["totalTokens"].as_u64().unwrap_or_default(),
+            cost: summary["costUSD"].as_f64().unwrap_or_default(),
+            incomplete: summary["unpricedModels"]
+                .as_array()
+                .is_some_and(|models| !models.is_empty()),
+        }
+    }
+}
+
+fn format_native(session: Totals, today: Totals, no_cost: bool) -> String {
+    let tokens = format_number(session.tokens);
     if no_cost {
         return format!(
             "Codex | Session: {tokens} tokens | Today: {} tokens",
-            format_number(today["totalTokens"].as_u64().unwrap_or_default())
+            format_number(today.tokens)
         );
     }
     let mut text = format!(
         "Codex | Est. {} session / {} today | {tokens} tokens",
-        format_currency(session["costUSD"].as_f64().unwrap_or_default()),
-        format_currency(today["costUSD"].as_f64().unwrap_or_default()),
+        format_currency(session.cost),
+        format_currency(today.cost),
     );
-    if [session, today].iter().any(|summary| {
-        summary["unpricedModels"]
-            .as_array()
-            .is_some_and(|models| !models.is_empty())
-    }) {
+    if session.incomplete || today.incomplete {
         text.push_str(" (incomplete pricing)");
     }
     text
@@ -257,6 +319,8 @@ fn format_native(session: &Value, today: &Value, no_cost: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::CodexUsageSource;
+    use ccusage_test_support::Fixture;
 
     #[test]
     fn refresh_failure_is_reported_once_until_the_warning_changes() {
@@ -330,6 +394,109 @@ mod tests {
             .map(|index| format!("thread-{index}"))
             .collect::<VecDeque<_>>();
         assert_eq!(state.pending, expected);
+    }
+
+    #[test]
+    fn changing_zone_within_the_same_date_recomputes_today_for_the_next_thread() {
+        use crate::test_support::token_count_line;
+        use ccusage_core::cli::{ReportClock, ReportTimezone};
+        use ccusage_test_support::Environment;
+
+        ccusage_test_support::install_pricing_snapshots();
+        let fixture = Fixture::new();
+        let thread_one = "0199e106-f147-72d2-87dc-387af8a62d14";
+        let thread_two = "0199e106-f147-72d2-87dc-387af8a62d15";
+        for (thread, hour, input) in [(thread_one, "18", 10), (thread_two, "02", 15)] {
+            fixture.write_file(
+                format!("sessions/rollout-2026-09-12T{hour}-00-00-{thread}.jsonl"),
+                token_count_line(
+                    &format!("2026-09-12T{hour}:00:00Z"),
+                    "gpt-5",
+                    serde_json::json!({"input_tokens":input, "total_tokens":input}),
+                ),
+            );
+        }
+        Environment::with_var("CODEX_HOME", fixture.root()).run(|| {
+            let mut args = CodexStatuslineArgs {
+                shared: SharedArgs {
+                    clock: ReportClock::Fixed("2026-09-12T10:00:00Z".parse().unwrap()),
+                    timezone: Some(ReportTimezone::UTC),
+                    offline: true,
+                    no_cost: true,
+                    ..Default::default()
+                },
+                codex_speed: Default::default(),
+                session_id: None,
+                mcp: true,
+            };
+            let pricing = ReportPricing::for_load(&args.shared, None);
+            let mut cache = None;
+            let load =
+                |args: &CodexStatuslineArgs, thread: &str, cache: &mut Option<CachedUsage>| {
+                    refresh(args, &pricing, thread, cache, &Diagnostics::new("codex")).unwrap()
+                };
+            assert_eq!(
+                load(&args, thread_one, &mut cache),
+                "Codex | Session: 10 tokens | Today: 25 tokens"
+            );
+            args.shared.timezone = Some("Asia/Tokyo".parse().unwrap());
+            let next = load(&args, thread_two, &mut cache);
+            assert_eq!(next, "Codex | Session: 15 tokens | Today: 15 tokens");
+            assert_eq!(next, load(&args, thread_two, &mut None));
+        });
+    }
+
+    #[test]
+    fn daily_totals_remain_reusable_after_a_thread_change() {
+        let fixture = Fixture::new();
+        fixture.write_file("sessions/rollout.jsonl", "{}");
+        let source = CodexUsageSource::new(fixture.path("sessions"), fixture.root().to_owned());
+        let fingerprint = || {
+            let diagnostics = Diagnostics::new("codex");
+            let groups = paths::collect_deduped_codex_usage_files(
+                std::slice::from_ref(&source),
+                &diagnostics,
+            );
+            Fingerprint::capture(
+                "20260912".parse().unwrap(),
+                jiff::tz::TimeZone::UTC,
+                crate::speed::CodexSpeedPolicy::Auto,
+                &groups,
+                &diagnostics,
+            )
+            .unwrap()
+        };
+        let reading = |tokens| Reading {
+            totals: Totals {
+                tokens,
+                cost: 0.0,
+                incomplete: false,
+            },
+            diagnostics: Diagnostics::new("codex"),
+        };
+        let mut cache = Some(CachedUsage {
+            fingerprint: fingerprint(),
+            session: Some(CachedSession {
+                thread_id: "first".to_owned(),
+                reading: reading(10),
+            }),
+            today: Some(reading(25)),
+        });
+
+        CachedUsage::update(&mut cache, Some(fingerprint()));
+        let usage = cache.as_ref().unwrap();
+        assert_eq!(usage.session_for("first").unwrap().totals.tokens, 10);
+        assert!(usage.session_for("second").is_none());
+        assert_eq!(usage.today.as_ref().unwrap().totals.tokens, 25);
+
+        fixture.write_file("sessions/rollout.jsonl", "{}\n{}");
+        CachedUsage::update(&mut cache, Some(fingerprint()));
+        let usage = cache.as_ref().unwrap();
+        assert!(usage.session.is_none());
+        assert!(usage.today.is_none());
+
+        CachedUsage::update(&mut cache, None);
+        assert!(cache.is_none());
     }
 
     #[test]

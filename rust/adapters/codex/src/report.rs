@@ -33,20 +33,31 @@ pub(super) fn report_from_groups(
     mode: CostMode,
     order: Option<SortOrder>,
 ) -> Value {
-    let pricing = pricing.filter(|_| mode != CostMode::Display);
-    let rows = ordered_groups(groups, kind, order, pricing, speed)
+    let row_pricing = pricing.filter(|_| mode != CostMode::Display);
+    let rows = ordered_groups(groups, kind, order, row_pricing, speed)
         .into_iter()
-        .map(|(period, group, cost)| group_json(period, group, kind, pricing, mode, cost))
+        .map(|(period, group, cost)| group_json(period, group, kind, row_pricing, mode, cost))
         .collect::<Vec<_>>();
+    let totals = totals_from_groups(groups, pricing, speed, mode);
+    json!({
+        rows_key(kind): rows,
+        "totals": totals,
+    })
+}
+
+pub(super) fn totals_from_groups(
+    groups: &BTreeMap<String, CodexGroup>,
+    pricing: Option<&PricingMap>,
+    speed: CodexSpeedPolicy,
+    mode: CostMode,
+) -> Value {
+    let pricing = pricing.filter(|_| mode != CostMode::Display);
     let mut totals = totals_json(groups.values(), pricing, speed);
     if mode != CostMode::Display {
         attach_unpriced_models(&mut totals, codex_missing_pricing_models(groups, pricing));
         attach_estimated_models(&mut totals, codex_estimated_models(groups, pricing));
     }
-    json!({
-        rows_key(kind): rows,
-        "totals": totals,
-    })
+    totals
 }
 
 pub(super) fn session_detail_json(
