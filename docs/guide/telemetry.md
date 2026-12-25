@@ -39,7 +39,7 @@ After the first-run notice, or from the first statusline run, the first eligible
 
 That is the complete list. ccusage never sends anything read from your agent logs: no token counts, costs, model names, project names, paths, session IDs, or prompts. Arguments and option values are not sent either.
 
-The ping is sent by a short-lived background copy of ccusage, so the command you ran, including statusline, never waits for the network. It never changes report output, never writes to stdout, and a slow or failed request is dropped without a retry.
+A short-lived background copy of ccusage sends the ping. Reports and statusline never wait for the network. The sender rechecks your settings, consumes a pending reservation for the same UTC day and builds the six fields above. It ignores expired or repeated requests and follows no redirects. It never changes report output or writes to stdout. A slow or failed request is dropped without a retry.
 
 ## What Is Stored
 

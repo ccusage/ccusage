@@ -105,5 +105,8 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage-core/src/input.rs} split_context_input
     verify ${../rust/crates/ccusage-core/src/input.rs} split_input
     verify ${../rust/crates/ccusage-core/src/pricing/access.rs} refresh_access
+    verify ${../rust/crates/ccusage/src/telemetry/policy.rs} sender
+    verify ${../rust/crates/ccusage/src/telemetry/policy.rs} claim
+    verify ${../rust/crates/ccusage/src/telemetry/policy.rs} valid_id 2
     touch "$out"
   ''

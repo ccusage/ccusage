@@ -12,12 +12,19 @@ whether to skip, preview, notify or grant a single-use send permit. Only
 the last case can advance the recorded UTC day. If the clock moves
 backwards, the previous day stays reserved until a later day arrives.
 
+A detached sender needs both a dedicated argument and the parent marker.
+It accepts at most 256 bytes, checks the installation ID and command
+against the CLI definitions and rechecks opt-outs. Under the lock it
+consumes a matching pending UTC day exactly once. Saving that change
+produces the value accepted by the HTTP client. The client builds a
+request for the compiled endpoint and follows no redirects.
+
 Run `nix build --no-link .#verify-rust` from the repository root to check
-the decisions and the changes to the two timestamps. These checks assume
-the supplied settings and state. Tests cover the CLI flags, the state lock
-and failed writes. The caller needs the permit to start the sender and
-receives it only after saving the reservation. The proofs do not cover
-file persistence or network delivery.
+the eligibility, routing, ID format, reservation and claim decisions.
+These proofs assume the supplied settings, clock, identity comparison
+and state. Tests cover argument matching, label validation, locking and
+failed writes. A crash after reservation can lose that day's ping.
+The proof does not cover file persistence, TLS or network delivery.
 
 ## HTTP pricing cache
 

@@ -26,8 +26,15 @@ pub(crate) fn fetch_json(
     fetch_json_with_cache_dir(request.url(), cache_dir.as_deref(), load)
 }
 
-pub(crate) fn post_json(url: &str, body: &str, timeout: Duration) -> io::Result<()> {
-    let status = http_agent(timeout, tls::telemetry_config())
+pub(crate) fn post_ping(ping: crate::telemetry::ApprovedPing) -> io::Result<()> {
+    let url = crate::telemetry::ENDPOINT.ok_or(io::ErrorKind::NotConnected)?;
+    let body = serde_json::to_vec(&ping.into_payload())?;
+    let status = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(3)))
+        .max_redirects(0)
+        .tls_config(tls::telemetry_config())
+        .build()
+        .new_agent()
         .post(url)
         .header("content-type", "application/json")
         .send(body)
