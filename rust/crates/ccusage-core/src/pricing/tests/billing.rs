@@ -23,6 +23,34 @@ fn a_resolved_charge_can_be_evaluated_at_compile_time() {
 }
 
 #[test]
+fn whole_request_pricing_compares_the_saturated_context_with_the_threshold() {
+    use crate::pricing::{LongContext, LongContextMode, LongContextRates, rates};
+
+    let usage = TokenUsageRaw {
+        input_tokens: u64::MAX - 1,
+        cache_read_input_tokens: 2,
+        output_tokens: 1,
+        ..Default::default()
+    };
+    for (threshold, expected) in [(u64::MAX - 1, 2.0), (u64::MAX, 1.0)] {
+        let mut pricing = rates(0.0, 1.0, 0.0, 0.0);
+        pricing.long_context = Some(LongContext {
+            threshold,
+            mode: LongContextMode::WholeRequest,
+            rates: LongContextRates {
+                output: Some(2.0),
+                ..Default::default()
+            },
+        });
+        assert_eq!(
+            crate::cost::calculate_cost_from_pricing(usage, &pricing),
+            expected,
+            "threshold {threshold}"
+        );
+    }
+}
+
+#[test]
 fn stored_costs_skip_the_live_catalogue_unless_recalculated() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
