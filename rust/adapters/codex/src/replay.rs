@@ -37,7 +37,7 @@ struct ParentReplay {
 pub(super) struct ParentUsage {
     timestamps: Vec<TimestampMs>,
     usage: Vec<CodexRawUsage>,
-    compactions: FxHashMap<String, TimestampMs>,
+    pub(super) compactions: FxHashMap<String, TimestampMs>,
 }
 
 impl ParentUsage {
@@ -68,13 +68,17 @@ impl ParentUsage {
         }
     }
 
+    pub(super) fn compact(&mut self) {
+        self.timestamps.shrink_to_fit();
+        self.usage.shrink_to_fit();
+    }
+
     pub(super) fn finish(
         &mut self,
         compacted: FxHashSet<String>,
         recorded: FxHashMap<String, TimestampMs>,
     ) {
-        self.timestamps.shrink_to_fit();
-        self.usage.shrink_to_fit();
+        self.compact();
         for id in compacted {
             if let Some(&timestamp) = recorded.get(&id) {
                 self.compactions.insert(id, timestamp);
@@ -439,11 +443,11 @@ fn decode_probes<'a>(
 pub(super) struct CodexSessionMetadata {
     pub(super) history: Option<Box<ParentUsage>>,
     pub(super) is_session_meta: bool,
-    session_id: Option<String>,
-    parent_id: Option<String>,
-    lineage_parent_id: Option<String>,
-    timestamp: Option<TimestampMs>,
-    spawned: bool,
+    pub(super) session_id: Option<String>,
+    pub(super) parent_id: Option<String>,
+    pub(super) lineage_parent_id: Option<String>,
+    pub(super) timestamp: Option<TimestampMs>,
+    pub(super) spawned: bool,
 }
 
 impl CodexSessionMetadata {
@@ -544,7 +548,10 @@ mod tests {
                 fixture.root(),
                 &fixture.root().join("session.jsonl"),
                 |_| {},
-                &Diagnostics::new("codex"),
+                crate::parser::RolloutReader {
+                    diagnostics: &Diagnostics::new("codex"),
+                    cache: None,
+                },
             )
             .unwrap();
             assert_eq!(metadata.history.is_some(), retained);

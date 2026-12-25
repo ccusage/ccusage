@@ -1,4 +1,8 @@
-use ccusage_adapter_common::{json::JsonText, jsonl};
+use ccusage_adapter_common::{
+    file_cache::{FileCache, Source},
+    json::JsonText,
+    jsonl,
+};
 use ccusage_core::{Diagnostics, Skip, SkipKind, fast::LinePrefilter};
 use std::{ops::ControlFlow, path::Path, sync::LazyLock};
 
@@ -17,6 +21,7 @@ use super::{
     types::{CodexLogEntry, CodexTimestamp, CodexUsageCandidate},
 };
 
+mod cache;
 mod exec;
 mod model;
 mod replay_filter;
@@ -95,6 +100,12 @@ pub(super) struct CodexForkReplay<'a> {
     pub(super) ends_at_usage_record: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct RolloutReader<'a> {
+    pub(super) diagnostics: &'a Diagnostics,
+    pub(super) cache: Option<&'a FileCache>,
+}
+
 pub(super) fn read_parent_history(
     sessions_dir: &Path,
     path: &Path,
@@ -107,7 +118,10 @@ pub(super) fn read_parent_history(
         None,
         &mut history,
         |_| {},
-        diagnostics,
+        RolloutReader {
+            diagnostics,
+            cache: None,
+        },
         None,
     );
     history.expect("required parent history is retained")
@@ -127,7 +141,10 @@ pub(super) fn visit_codex_session_file_with_diagnostics(
         fork_replay,
         &mut None,
         visit,
-        diagnostics,
+        RolloutReader {
+            diagnostics,
+            cache: None,
+        },
         None,
     );
 }
@@ -136,7 +153,7 @@ pub(super) fn visit_codex_session_file_unless_fork(
     sessions_dir: &Path,
     path: &Path,
     visit: impl FnMut(CodexTokenUsageEvent),
-    diagnostics: &Diagnostics,
+    reader: RolloutReader<'_>,
 ) -> Option<CodexSessionMetadata> {
     let mut metadata = CodexSessionMetadata::default();
     let mut history = None;
@@ -146,7 +163,7 @@ pub(super) fn visit_codex_session_file_unless_fork(
         None,
         &mut history,
         visit,
-        diagnostics,
+        reader,
         Some((&mut metadata, true)),
     );
     metadata.history = history.map(Box::new);
@@ -158,7 +175,7 @@ pub(super) fn visit_codex_session_file_with_metadata(
     path: &Path,
     fork_replay: Option<CodexForkReplay<'_>>,
     visit: impl FnMut(CodexTokenUsageEvent),
-    diagnostics: &Diagnostics,
+    reader: RolloutReader<'_>,
 ) -> Option<CodexSessionMetadata> {
     let mut metadata = CodexSessionMetadata::default();
     let opened = visit_codex_session_file_inner(
@@ -167,7 +184,7 @@ pub(super) fn visit_codex_session_file_with_metadata(
         fork_replay,
         &mut None,
         visit,
-        diagnostics,
+        reader,
         Some((&mut metadata, false)),
     );
     opened.then_some(metadata)
@@ -179,31 +196,60 @@ fn visit_codex_session_file_inner(
     fork_replay: Option<CodexForkReplay<'_>>,
     history: &mut Option<ParentUsage>,
     mut emit: impl FnMut(CodexTokenUsageEvent),
-    diagnostics: &Diagnostics,
+    reader: RolloutReader<'_>,
     mut first_line: Option<(&mut CodexSessionMetadata, bool)>,
 ) -> bool {
     let session_id = codex_session_id(sessions_dir, path);
+    let mut replay = CodexReplayFilter::new(fork_replay);
+    let mut writer = match cache::Lookup::open(reader.cache, path) {
+        cache::Lookup::Hit(rollout) => {
+            if let Some((metadata, stop_at_fork)) = first_line.as_mut()
+                && (*stop_at_fork || rollout.matches_replay(fork_replay))
+            {
+                let missing = rollout.replay(
+                    &session_id,
+                    metadata,
+                    *stop_at_fork,
+                    history,
+                    &mut replay,
+                    &mut emit,
+                );
+                finish_replay(path, reader.diagnostics, replay, missing, &mut emit);
+                return true;
+            }
+            None
+        }
+        cache::Lookup::Miss(writer) => {
+            replay.recording = Some(cache::Recording::default());
+            Some(writer)
+        }
+        cache::Lookup::Direct => None,
+    };
+    let isolated = writer.as_ref().map(|_| reader.diagnostics.isolated());
+    let diagnostics = isolated.as_ref().unwrap_or(reader.diagnostics);
     let mut state = CodexSessionUsageState::default();
     let required = history.is_some();
     if required {
         state.compaction_usage.recorded_usage_timestamps = Some(FxHashMap::default());
     }
     let mut fallback_timestamp = None;
-    let mut replay = CodexReplayFilter::new(fork_replay);
     let mut missing_parent = None;
     let mut seen_session_meta = false;
 
-    let result = jsonl::read(
+    let result = read_rollout(
+        writer.as_mut().map(|w| &mut w.source),
         path,
         Some(diagnostics),
         rollout_policy(READ_BUFFER_SIZE, true),
         |current, opened_path, _| {
             let line = current.raw;
             let mut has_metadata = false;
-            if let Some((metadata, stop_at_fork)) = first_line.take() {
-                *metadata = session_metadata_from_line(path, line);
+            if current.index == 0
+                && let Some((metadata, stop_at_fork)) = first_line.as_mut()
+            {
+                **metadata = session_metadata_from_line(path, line);
                 has_metadata = metadata.is_session_meta;
-                if stop_at_fork {
+                if *stop_at_fork {
                     if metadata.is_fork() {
                         return ControlFlow::Break(());
                     }
@@ -305,17 +351,65 @@ fn visit_codex_session_file_inner(
             {
                 *history = None;
                 state.compaction_usage.recorded_usage_timestamps = None;
+                replay.recording = None;
             }
             ControlFlow::Continue(())
         },
     );
-    match result {
-        Err(_) => return false,
-        Ok(Some(())) => return true,
-        Ok(None) => {}
+    if let Some(local) = &isolated {
+        reader.diagnostics.merge(local);
     }
+    let complete = match result {
+        Err(_) => return false,
+        Ok((Some(()), _)) => return true,
+        Ok((None, complete)) => complete,
+    };
 
-    if let Some(CodexReplayResolution::MissingParent(parent_id)) = replay.finish(&mut emit) {
+    if let Some(history) = history
+        && let Some(timestamps) = state.compaction_usage.recorded_usage_timestamps
+    {
+        history.finish(state.compaction_usage.compacted_response_ids, timestamps);
+    }
+    if complete
+        && fallback_timestamp.is_none()
+        && diagnostics.is_empty()
+        && let Some(writer) = writer
+        && let Some(recording) = replay.recording.take()
+        && let Some((metadata, _)) = first_line
+        && cache::matches_replay(
+            metadata.is_fork(),
+            metadata.session_id(),
+            metadata.spawned,
+            fork_replay,
+        )
+    {
+        writer.store(metadata, history.as_ref(), recording);
+    }
+    finish_replay(path, reader.diagnostics, replay, missing_parent, &mut emit);
+    true
+}
+
+fn read_rollout(
+    input: Option<&mut Source>,
+    path: &Path,
+    diagnostics: Option<&Diagnostics>,
+    policy: jsonl::ReadPolicy,
+    visit: impl FnMut(jsonl::Line<'_>, &Path, Option<&Diagnostics>) -> ControlFlow<()>,
+) -> Result<(Option<()>, bool), ccusage_adapter_common::UnitError> {
+    match input {
+        Some(source) => jsonl::read_opened(source, path, diagnostics, policy, visit),
+        None => jsonl::read(path, diagnostics, policy, visit).map(|value| (value, false)),
+    }
+}
+
+fn finish_replay<'a>(
+    path: &Path,
+    diagnostics: &Diagnostics,
+    mut replay: CodexReplayFilter<'a>,
+    mut missing_parent: Option<&'a str>,
+    emit: &mut impl FnMut(CodexTokenUsageEvent),
+) {
+    if let Some(CodexReplayResolution::MissingParent(parent_id)) = replay.finish(emit) {
         missing_parent = Some(parent_id);
     }
     if let Some(parent_id) = missing_parent {
@@ -325,13 +419,6 @@ fn visit_codex_session_file_inner(
             format_args!("parent session {parent_id}"),
         ));
     }
-
-    if let Some(history) = history
-        && let Some(timestamps) = state.compaction_usage.recorded_usage_timestamps
-    {
-        history.finish(state.compaction_usage.compacted_response_ids, timestamps);
-    }
-    true
 }
 
 fn ownership_marker(value: &CodexLogEntry<'_>) -> Option<CodexOwnershipMarker> {

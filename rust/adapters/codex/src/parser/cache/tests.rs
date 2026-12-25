@@ -1,0 +1,287 @@
+use serde_json::json;
+
+#[test]
+fn cache_round_trip_preserves_every_usage_field_and_both_response_kinds() {
+    use super::{
+        CodexRawUsage, CodexReplayFilter, CodexServiceTier, CodexSessionMetadata,
+        CodexTokenUsageEvent, Recording, Rollout,
+    };
+
+    let activity = "2026-09-01T00:00:10.123+01:00";
+    let timestamp = crate::parse_ts_timestamp(activity).unwrap();
+    let event = CodexTokenUsageEvent {
+        session_id: "session".into(),
+        timestamp,
+        last_activity: activity.into(),
+        model: "gpt-5".into(),
+        is_fallback_model: true,
+        service_tier: Some(CodexServiceTier::Fast),
+        input_tokens: 101,
+        cached_input_tokens: 23,
+        cache_creation_tokens: 17,
+        output_tokens: 29,
+        reasoning_output_tokens: 7,
+        total_tokens: 130,
+        response_id: None,
+        record_response_id: Some("resp_1".into()),
+    };
+    let aliases: CodexRawUsage = serde_json::from_value(json!({
+        "prompt_tokens": 101, "cache_read_input_tokens": 23, "cache_write_input_tokens": 17,
+        "completion_tokens": 29, "reasoning_tokens": 7,
+    }))
+    .unwrap();
+    assert_eq!(event.raw_usage(), aliases);
+    let compaction = CodexTokenUsageEvent {
+        response_id: Some("resp_2".into()),
+        record_response_id: None,
+        is_fallback_model: false,
+        service_tier: None,
+        ..event.clone()
+    };
+    let delta = CodexTokenUsageEvent {
+        total_tokens: 0,
+        record_response_id: None,
+        ..event.clone()
+    };
+    let expected = [event, compaction, delta];
+    let mut recording = Recording::default();
+    for event in &expected {
+        recording.event(event);
+    }
+    let rollout = Rollout {
+        is_session_meta: true,
+        session_id: Some("thread".into()),
+        parent_id: None,
+        lineage_parent_id: None,
+        timestamp: Some(timestamp.as_millis()),
+        spawned: false,
+        compactions: vec![("resp_2".into(), timestamp.as_millis())],
+        records: recording.records,
+    };
+    let bytes = rollout.encode().unwrap();
+    let mut older_revision = bytes.clone();
+    older_revision[0] ^= 1;
+    assert!(Rollout::decode(&older_revision).is_none());
+    let decoded: Rollout = Rollout::decode(&bytes).unwrap();
+    assert!(decoded.valid());
+    let mut actual = Vec::new();
+    let mut metadata = CodexSessionMetadata::default();
+    let mut history = None;
+    let missing = decoded.replay(
+        "session",
+        &mut metadata,
+        true,
+        &mut history,
+        &mut CodexReplayFilter::new(None),
+        &mut |event| actual.push(event),
+    );
+    assert_eq!(missing, None);
+    assert_eq!(metadata.session_id(), Some("thread"));
+    assert_eq!(metadata.timestamp, Some(timestamp));
+    assert_eq!(history.unwrap().compactions["resp_2"], timestamp);
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn only_matching_fork_markers_can_be_replayed() {
+    use super::{CodexForkReplay, matches_replay};
+
+    let replay = Some(CodexForkReplay {
+        parent_usage: &[],
+        missing_parent: None,
+        child_id: Some("child"),
+        ends_at_usage_record: false,
+    });
+    assert!(matches_replay(true, Some("child"), false, replay));
+    assert!(!matches_replay(true, Some("other"), false, replay));
+    assert!(!matches_replay(true, Some("child"), true, replay));
+    assert!(!matches_replay(true, Some("child"), false, None));
+    assert!(!matches_replay(false, Some("child"), false, replay));
+    assert!(matches_replay(false, Some("child"), false, None));
+}
+
+#[cfg(unix)]
+mod persisted {
+    use std::{fs, path::Path};
+
+    use ccusage_adapter_common::file_cache::{FileCache, open_source};
+    use ccusage_test_support::{Environment, Fixture};
+    use serde_json::json;
+
+    use super::super::{Lookup, SCHEMA};
+    use crate::{
+        cli::{AgentReportKind, SharedArgs},
+        test_support::{load_groups_from_directory, token_count_line},
+    };
+
+    fn write_archive(dir: &Path, id: &str, data: &str) -> std::path::PathBuf {
+        let path = dir.join(format!("{id}.jsonl.zst"));
+        fs::write(&path, zstd::stream::encode_all(data.as_bytes(), 1).unwrap()).unwrap();
+        path
+    }
+
+    fn count(seconds: u8, input: u64) -> String {
+        token_count_line(
+            &format!("2026-09-01T00:00:{seconds:02}Z"),
+            "gpt-5",
+            json!({"input_tokens":input,"total_tokens":input}),
+        )
+    }
+
+    fn child_tokens(dir: &Path, single_thread: bool) -> u64 {
+        load_groups_from_directory(
+            dir,
+            &SharedArgs {
+                single_thread,
+                ..Default::default()
+            },
+            AgentReportKind::Session,
+        )
+        .unwrap()["child"]
+            .input_tokens
+    }
+
+    #[test]
+    fn cached_compressed_child_rechecks_ownership_against_the_current_parent() {
+        ccusage_test_support::install_pricing_snapshots();
+        let fixture = Fixture::new();
+        let dir = fixture.create_dir_all("sessions");
+        let parent = |input| {
+            let header = r#"{"type":"session_meta","payload":{"id":"parent","base_instructions":"private"}}"#;
+            write_archive(&dir, "parent", &format!("{header}\n{}", count(1, input)))
+        };
+        let parent_path = parent(13);
+        let records = [
+            r#"{"timestamp":"2026-09-01T00:00:02Z","type":"session_meta","payload":{"id":"child","forked_from_id":"parent"}}"#.to_string(),
+            r#"{"type":"token_usage_record","payload":{"thread_id":""}}"#.to_string(),
+            r#"{"type":"token_usage_record","payload":{"thread_id":"  "}}"#.to_string(),
+            count(3, 13),
+            r#"{"type":"token_usage_record","payload":{"thread_id":"parent"}}"#.to_string(),
+            count(4, 7),
+            r#"{"type":"token_usage_record","payload":{"thread_id":"child"}}"#.to_string(),
+            count(5, 17),
+        ];
+        let child = write_archive(&dir, "child", &records.join("\n"));
+        let index = fixture.create_dir_all("index").canonicalize().unwrap();
+        Environment::with_var("CCUSAGE_INDEX_DIR", index).run(|| {
+            assert_eq!(child_tokens(&dir, true), 17);
+            let cache = FileCache::from_env().unwrap();
+            for path in [&child, &parent_path] {
+                assert!(matches!(Lookup::open(Some(&cache), path), Lookup::Hit(_)));
+            }
+            let payload = cache
+                .entry(&parent_path, SCHEMA)
+                .unwrap()
+                .load(&mut open_source(&parent_path).unwrap())
+                .unwrap();
+            assert!(!payload.windows(7).any(|bytes| bytes == b"private"));
+            assert_eq!(child_tokens(&dir, false), 17);
+            parent(16);
+            assert_eq!(child_tokens(&dir, true), 30);
+            fs::remove_file(parent_path).unwrap();
+            assert_eq!(child_tokens(&dir, false), 30);
+        });
+    }
+
+    #[test]
+    fn warm_parent_retains_compactions_covered_by_a_snapshot() {
+        ccusage_test_support::install_pricing_snapshots();
+        let fixture = Fixture::new();
+        let record = r#"{"timestamp":"2026-09-01T00:00:01Z","type":"token_usage_record","payload":{"response_id":"resp_1","usage":{"input_tokens":13,"total_tokens":13}}}"#;
+        let compacted = r#"{"type":"compacted","payload":{"compaction_response_id":"resp_1"}}"#;
+        let dir = fixture.create_dir_all("sessions");
+        let parent = write_archive(
+            &dir,
+            "parent",
+            &[
+                r#"{"type":"session_meta","payload":{"id":"parent"}}"#,
+                record,
+                &count(2, 13),
+                compacted,
+            ]
+            .join("\n"),
+        );
+        let records = [
+            r#"{"timestamp":"2026-09-01T00:00:03Z","type":"session_meta","payload":{"id":"child","forked_from_id":"parent"}}"#,
+            record,
+            compacted,
+            &count(4, 17),
+        ];
+        let plain = fixture.write_file("sessions/child.jsonl", records.join("\n"));
+        let load = || child_tokens(&fixture.path("sessions"), true);
+        assert_eq!(load(), 17);
+        let index = fixture.create_dir_all("index").canonicalize().unwrap();
+        Environment::with_var("CCUSAGE_INDEX_DIR", index).run(|| {
+            assert_eq!(load(), 17);
+            let cache = FileCache::from_env().unwrap();
+            assert!(matches!(
+                Lookup::open(Some(&cache), &parent),
+                Lookup::Hit(_)
+            ));
+            assert!(matches!(Lookup::open(Some(&cache), &plain), Lookup::Direct));
+            assert_eq!(load(), 17);
+        });
+    }
+
+    #[test]
+    fn interrupted_frames_and_file_dated_events_are_never_published() {
+        ccusage_test_support::install_pricing_snapshots();
+        let fixture = Fixture::new();
+        let dir = fixture.create_dir_all("sessions");
+        let torn_path = dir.join("torn.jsonl.zst");
+        let mut frame =
+            zstd::stream::encode_all(format!("{}\n", count(1, 11)).as_bytes(), 1).unwrap();
+        frame.extend_from_within(..frame.len() / 2);
+        fs::write(&torn_path, frame).unwrap();
+        let headless = write_archive(&dir, "exec", r#"{"usage":{"input_tokens":12}}"#);
+        let index = fixture.create_dir_all("index").canonicalize().unwrap();
+        Environment::with_var("CCUSAGE_INDEX_DIR", index).run(|| {
+            let groups =
+                load_groups_from_directory(&dir, &SharedArgs::default(), AgentReportKind::Session)
+                    .unwrap();
+            assert_eq!(groups["torn"].input_tokens, 11);
+            assert_eq!(groups["exec"].input_tokens, 12);
+            let cache = FileCache::from_env().unwrap();
+            for path in [&torn_path, &headless] {
+                assert!(!matches!(Lookup::open(Some(&cache), path), Lookup::Hit(_)));
+            }
+        });
+    }
+}
+
+#[test]
+fn wire_rejects_truncation_trailing_bytes_bad_tags_and_unbounded_counts() {
+    use super::{CodexOwnershipMarker, Record, Rollout};
+
+    let rollout = Rollout {
+        is_session_meta: false,
+        session_id: None,
+        parent_id: None,
+        lineage_parent_id: None,
+        timestamp: None,
+        spawned: true,
+        compactions: vec![],
+        records: vec![Record::Marker(CodexOwnershipMarker::ThreadSettings, None)],
+    };
+    let bytes = rollout.encode().unwrap();
+    assert!(matches!(
+        Rollout::decode(&bytes).unwrap().records.as_slice(),
+        [Record::Marker(CodexOwnershipMarker::ThreadSettings, None)]
+    ));
+    for end in 0..bytes.len() {
+        assert!(Rollout::decode(&bytes[..end]).is_none());
+    }
+    let mut extra = bytes.clone();
+    extra.push(0);
+    assert!(Rollout::decode(&extra).is_none());
+    let mut corrupt = bytes.clone();
+    let marker = bytes.len() - 3;
+    corrupt[marker] = 255;
+    assert!(Rollout::decode(&corrupt).is_none());
+    let mut corrupt = bytes.clone();
+    corrupt[marker - 4..marker].fill(255);
+    assert!(Rollout::decode(&corrupt).is_none());
+    let mut corrupt = bytes;
+    corrupt[marker + 1..].fill(255);
+    assert!(Rollout::decode(&corrupt).is_none());
+}

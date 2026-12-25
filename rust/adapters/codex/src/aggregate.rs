@@ -1,4 +1,6 @@
-use ccusage_adapter_common::{DiscoverFiles, DiscoveredFile, read_discovered_files};
+use ccusage_adapter_common::{
+    DiscoverFiles, DiscoveredFile, file_cache::FileCache, read_discovered_files,
+};
 use ccusage_core::{Diagnostics, PricingMap};
 use std::{
     collections::BTreeMap,
@@ -34,13 +36,16 @@ pub(super) fn load_groups_with_diagnostics(
     pricing: Option<&PricingMap>,
     diagnostics: &Diagnostics,
 ) -> Result<(BTreeMap<String, CodexGroup>, bool)> {
-    load_groups_from_sources_with_diagnostics(
+    load_sources(
         &paths::codex_usage_sources()?,
         shared,
         kind,
         WeekDay::Monday,
         pricing,
-        diagnostics,
+        parser::RolloutReader {
+            diagnostics,
+            cache: None,
+        },
     )
 }
 
@@ -52,9 +57,30 @@ pub(super) fn load_groups_from_sources_with_diagnostics(
     pricing: Option<&PricingMap>,
     diagnostics: &Diagnostics,
 ) -> Result<(BTreeMap<String, CodexGroup>, bool)> {
+    load_sources(
+        sources,
+        shared,
+        kind,
+        start_of_week,
+        pricing,
+        parser::RolloutReader {
+            diagnostics,
+            cache: FileCache::from_env().as_ref(),
+        },
+    )
+}
+
+fn load_sources(
+    sources: &[paths::CodexUsageSource],
+    shared: &SharedArgs,
+    kind: AgentReportKind,
+    start_of_week: WeekDay,
+    pricing: Option<&PricingMap>,
+    reader: parser::RolloutReader<'_>,
+) -> Result<(BTreeMap<String, CodexGroup>, bool)> {
     let source_refs = sources.iter().collect::<Vec<_>>();
     let mut discover = |emit: &mut dyn FnMut(usize, PathBuf)| {
-        paths::visit_deduped_codex_usage_files(sources, diagnostics, emit);
+        paths::visit_deduped_codex_usage_files(sources, reader.diagnostics, emit);
     };
     aggregate_discovered(
         RolloutSources {
@@ -65,7 +91,7 @@ pub(super) fn load_groups_from_sources_with_diagnostics(
         kind,
         start_of_week,
         pricing,
-        diagnostics,
+        reader,
         &mut discover,
     )
 }
@@ -132,7 +158,10 @@ pub(super) fn load_groups_from_file_selection(
         kind,
         WeekDay::Monday,
         pricing,
-        diagnostics,
+        parser::RolloutReader {
+            diagnostics,
+            cache: None,
+        },
         &mut |emit| {
             for (group, files) in files_by_group.iter().enumerate() {
                 for file in files {
@@ -153,9 +182,10 @@ fn aggregate_discovered(
     kind: AgentReportKind,
     start_of_week: WeekDay,
     pricing: Option<&PricingMap>,
-    diagnostics: &Diagnostics,
+    reader: parser::RolloutReader<'_>,
     discover: &mut DiscoverFiles<'_>,
 ) -> Result<(BTreeMap<String, CodexGroup>, bool)> {
+    let diagnostics = reader.diagnostics;
     let seen = CodexDedupe::new(usize::MAX, pricing);
     let eligibility = match selection_pool {
         Some(_) => None,
@@ -168,7 +198,7 @@ fn aggregate_discovered(
             .is_none_or(|filter| filter.contains_file(source.dir(), &file.path))
             .then(|| -> Result<_> {
                 let mut metadata =
-                    fold_rollout(&seen, None, source, &file.path, file.index, diagnostics)?;
+                    fold_rollout(&seen, None, source, &file.path, file.index, reader)?;
                 if let Some(meta) = &mut metadata {
                     histories
                         .lock()
@@ -258,7 +288,7 @@ fn aggregate_discovered(
                     sources[file.group],
                     &file.path,
                     file.index,
-                    diagnostics,
+                    reader,
                 )
                 .map(|_| ())
             },
@@ -295,7 +325,7 @@ fn fold_rollout(
     source: &paths::CodexUsageSource,
     path: &Path,
     index: usize,
-    diagnostics: &Diagnostics,
+    reader: parser::RolloutReader<'_>,
 ) -> Result<Option<CodexSessionMetadata>> {
     let mut provenance = CodexEventProvenance::new(index, source.configured_tier);
     let mut result = Ok(());
@@ -314,10 +344,10 @@ fn fold_rollout(
             path,
             replay.fork_replay(path),
             &mut visit,
-            diagnostics,
+            reader,
         )
     } else {
-        parser::visit_codex_session_file_unless_fork(source.dir(), path, &mut visit, diagnostics)
+        parser::visit_codex_session_file_unless_fork(source.dir(), path, &mut visit, reader)
     };
     result?;
     if let Some(metadata) = &metadata {

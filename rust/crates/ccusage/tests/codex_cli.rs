@@ -724,6 +724,113 @@ fn reports_ambiguous_codex_session_uuid() {
     )));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_indexed_rollout_uses_the_current_price_table() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let path = fixture.write_file(format!("codex/sessions/{SESSION_FILE}.jsonl.zst"), "");
+    let line = usage("2026-09-19T23:22:40.000Z", 100, 50);
+    std::fs::write(path, zstd::stream::encode_all(line.as_bytes(), 1).unwrap()).unwrap();
+    let root = fixture.create_dir_all("index").canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (price, expected) in [(0.01, 1.95), (0.02, 2.85)] {
+        let config = fixture.write_file(
+            "rates.json",
+            json!({
+                "codex": {"commands": {"daily": {"pricingOverrides": {"gpt-5": {
+                    "inputCostPerToken": price,
+                    "outputCostPerToken": 0.02,
+                    "cacheReadInputTokenCost": 0.005
+                }}}}}
+            })
+            .to_string(),
+        );
+        let output = codex_command(support::hermetic_command(fixture.root()), &fixture)
+            .env("CCUSAGE_INDEX_DIR", &root)
+            .args([
+                "codex",
+                "daily",
+                "--json",
+                "--mode",
+                "calculate",
+                "--config",
+            ])
+            .arg(config)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["totals"]["totalTokens"], 150);
+        let cost = report["totals"]["costUSD"].as_f64().unwrap();
+        assert!((cost - expected).abs() < 1e-12, "{cost}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn indexed_archives_follow_rewrites_appends_and_removals() {
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let fixture = codex_fixture();
+    let root = fixture.create_dir_all("index").canonicalize().unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = fixture.write_file(
+        format!("codex/archived_sessions/2026/09/21/{SESSION_FILE}-archive.jsonl.zst"),
+        "",
+    );
+    let frame = |timestamp, input| {
+        let body = format!("{}\n", usage(timestamp, input, 25));
+        zstd::stream::encode_all(body.as_bytes(), 3).unwrap()
+    };
+    let report = |indexed: bool| {
+        let mut cmd = codex_command(support::hermetic_command(fixture.root()), &fixture);
+        if indexed {
+            cmd.env("CCUSAGE_INDEX_DIR", &root);
+        }
+        let output = cmd.args(["codex", "daily", "--json"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    let compare = |total| {
+        let expected = report(false);
+        let summary: Value = serde_json::from_slice(&expected).unwrap();
+        assert_eq!(summary["totals"]["totalTokens"], total);
+        assert_eq!(report(true), expected);
+    };
+    let timestamp = "2026-09-21T08:00:00.000Z";
+    fs::write(&path, frame(timestamp, 300)).unwrap();
+    compare(1475);
+    let entries = || {
+        let mut dirs = ccusage_test_support::read_fixture_dir(&root).unwrap();
+        let dir = dirs.next().unwrap().unwrap().path();
+        assert!(dirs.next().is_none());
+        ccusage_test_support::read_fixture_dir(&dir)
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .collect::<Vec<_>>()
+    };
+    let stored = entries();
+    assert_eq!(stored.len(), 1);
+    let original = fs::metadata(&stored[0]).unwrap().ino();
+    compare(1475);
+    assert_eq!(fs::metadata(&stored[0]).unwrap().ino(), original);
+
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, frame(timestamp, 400)).unwrap();
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    file.set_modified(modified).unwrap();
+    compare(1575);
+    file.write_all(&frame("2026-09-21T09:00:00.000Z", 50))
+        .unwrap();
+    compare(1650);
+    fs::remove_file(&path).unwrap();
+    compare(1150);
+}
+
 #[test]
 fn reports_compressed_codex_rollouts_alongside_plain_ones() {
     let fixture = codex_fixture();
