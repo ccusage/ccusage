@@ -350,7 +350,8 @@ exit: 0
       "cacheReadTokens": 800,
       "inputTokens": 1300,
       "metadata": {
-        "lastActivity": "2026-01-01T12:00:00.000Z"
+        "lastActivity": "2026-01-01T12:00:00.000Z",
+        "messageCount": 4
       },
       "modelBreakdowns": [
         {
@@ -396,6 +397,9 @@ exit: 0
       "cacheCreationTokens": 0,
       "cacheReadTokens": 2500,
       "inputTokens": 700,
+      "metadata": {
+        "messageCount": 8
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -805,7 +809,8 @@ exit: 0
       "cacheReadTokens": 1200,
       "inputTokens": 850,
       "metadata": {
-        "lastActivity": "2026-01-01T15:31:00.000Z"
+        "lastActivity": "2026-01-01T15:31:00.000Z",
+        "messageCount": 3
       },
       "modelBreakdowns": [
         {
@@ -955,6 +960,9 @@ exit: 0
       "cacheCreationTokens": 50,
       "cacheReadTokens": 3000,
       "inputTokens": 600,
+      "metadata": {
+        "messageCount": 4
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 50,
@@ -1363,7 +1371,8 @@ exit: 0
       "cacheReadTokens": 800,
       "inputTokens": 2400,
       "metadata": {
-        "lastActivity": "2025-12-31T23:30:00.000Z"
+        "lastActivity": "2025-12-31T23:30:00.000Z",
+        "messageCount": 4
       },
       "modelBreakdowns": [
         {
@@ -1609,6 +1618,9 @@ exit: 0
       "cacheCreationTokens": 200,
       "cacheReadTokens": 7000,
       "inputTokens": 900,
+      "metadata": {
+        "messageCount": 5
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 200,
@@ -2046,6 +2058,9 @@ exit: 0
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
       "inputTokens": 400,
+      "metadata": {
+        "messageCount": 2
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -2205,7 +2220,8 @@ exit: 0
       "cacheReadTokens": 0,
       "inputTokens": 500,
       "metadata": {
-        "lastActivity": "2025-12-31T18:00:00.500Z"
+        "lastActivity": "2025-12-31T18:00:00.500Z",
+        "messageCount": 1
       },
       "modelBreakdowns": [
         {
@@ -2329,7 +2345,8 @@ exit: 0
       "cacheReadTokens": 100,
       "inputTokens": 560,
       "metadata": {
-        "lastActivity": "2026-01-01T11:00:00.000Z"
+        "lastActivity": "2026-01-01T11:00:00.000Z",
+        "messageCount": 3
       },
       "modelBreakdowns": [
         {
@@ -2517,6 +2534,9 @@ exit: 0
       "cacheCreationTokens": 20,
       "cacheReadTokens": 500,
       "inputTokens": 250,
+      "metadata": {
+        "messageCount": 3
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 20,
@@ -2541,7 +2561,8 @@ exit: 0
       "cacheReadTokens": 0,
       "inputTokens": 900,
       "metadata": {
-        "lastActivity": "2026-01-01T10:00:00.000Z"
+        "lastActivity": "2026-01-01T10:00:00.000Z",
+        "messageCount": 2
       },
       "modelBreakdowns": [
         {
@@ -2638,6 +2659,9 @@ exit: 0
       "cacheCreationTokens": 0,
       "cacheReadTokens": 45,
       "inputTokens": 120,
+      "metadata": {
+        "messageCount": 3
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -2996,6 +3020,9 @@ exit: 0
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
       "inputTokens": 300,
+      "metadata": {
+        "messageCount": 2
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -3096,7 +3123,8 @@ exit: 0
       "cacheReadTokens": 0,
       "inputTokens": 40,
       "metadata": {
-        "lastActivity": "2025-12-31T12:00:00.000Z"
+        "lastActivity": "2025-12-31T12:00:00.000Z",
+        "messageCount": 1
       },
       "modelBreakdowns": [
         {
