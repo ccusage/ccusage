@@ -190,23 +190,25 @@ pub(super) fn dedupe_files<E: DedupEntry>(
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     files.sort_by(|(left, _), (right, _)| usage_file_order(left, right));
     let entry_count = files.iter().map(|(_, entries)| entries.len()).sum();
-    dedupe_ordered(files.into_iter().flat_map(|(_, rows)| rows), entry_count)
+    dedupe_ordered(files.into_iter().map(|(_, rows)| rows), entry_count)
 }
 
 pub(super) fn dedupe_ordered<E: DedupEntry>(
-    entries: impl Iterator<Item = E>,
+    batches: impl IntoIterator<Item = impl IntoIterator<Item = E>>,
     entry_count: usize,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     let mut deduped_indexes = DedupeIndexes::with_capacity(entry_count);
     let mut deduped = Vec::with_capacity(entry_count);
     let mut copies = Vec::new();
-    for entry in entries {
-        if let Some((index, discarded)) =
-            push_deduped_entry(entry, &mut deduped_indexes, &mut deduped)
-            && discarded.session_id() != deduped[index].session_id()
-            && !discarded.is_sidechain()
-        {
-            copies.push((index, discarded.owned_session_id()));
+    for entries in batches {
+        for entry in entries {
+            if let Some((index, discarded)) =
+                push_deduped_entry(entry, &mut deduped_indexes, &mut deduped)
+                && discarded.session_id() != deduped[index].session_id()
+                && !discarded.is_sidechain()
+            {
+                copies.push((index, discarded.owned_session_id()));
+            }
         }
     }
     if deduped_indexes.merged.is_empty() {

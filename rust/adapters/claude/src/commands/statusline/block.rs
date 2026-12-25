@@ -101,7 +101,7 @@ pub(super) fn windowed_costs(
 fn deduplicated(files: &mut [(PathBuf, Vec<BlockEntry>)]) -> Vec<&BlockEntry> {
     files.sort_by(|(left, _), (right, _)| usage_file_order(left, right));
     let count = files.iter().map(|(_, records)| records.len()).sum();
-    dedupe_ordered(files.iter().flat_map(|(_, records)| records), count).0
+    dedupe_ordered(files.iter().map(|(_, records)| records), count).0
 }
 
 pub(super) fn find_active_block(
