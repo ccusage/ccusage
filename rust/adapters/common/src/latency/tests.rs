@@ -1,4 +1,6 @@
-use super::{Device, is_network_share, remote_devices_in};
+use ccusage_core::cli::environment::Environment;
+
+use super::{Device, is_network_share, latency_bound_readers, remote_devices_in};
 
 #[test]
 fn unc_shares_are_network_paths() {
@@ -117,4 +119,20 @@ fn raw_device_numbers_split_like_glibc() {
             minor: 258
         }
     );
+}
+
+#[test]
+fn readers_default_to_at_least_thirty_two_unless_overridden() {
+    Environment::with_vars([("CCUSAGE_IO_THREADS", None)]).run(|| {
+        assert_eq!(latency_bound_readers(4), 32);
+        assert_eq!(latency_bound_readers(48), 48);
+    });
+    Environment::with_var("CCUSAGE_IO_THREADS", " 64 ").run(|| {
+        assert_eq!(latency_bound_readers(4), 64);
+    });
+    for invalid in ["0", "-1", "many", ""] {
+        Environment::with_var("CCUSAGE_IO_THREADS", invalid).run(|| {
+            assert_eq!(latency_bound_readers(4), 32, "{invalid}");
+        });
+    }
 }
