@@ -84,7 +84,7 @@ mkdir -m 700 "$HOME/.ccusage-index"
 CCUSAGE_INDEX_DIR="$HOME/.ccusage-index" ccusage codex daily --offline
 ```
 
-The first report builds the index and can take longer. Each subsequent report reads the compressed bytes again to check for changes. When the content matches, ccusage reuses parsed usage records and recalculates pricing and session ownership. Plain JSONL files and statusline requests bypass the index. Unsupported platforms, unavailable directories and unusable entries fall back to normal processing.
+The first report builds the index and can take longer. Each subsequent report reads the compressed bytes again to check for changes. When both the file identity and the content match, ccusage reuses parsed usage records and recalculates pricing and session ownership. Plain JSONL files and statusline requests bypass the index. Unsupported platforms, unavailable directories and unusable entries fall back to normal processing.
 
 The `ccusage-file-cache-v1` subdirectory contains unencrypted usage data, including token counts, models, timestamps, session and response identifiers, and relationships between sessions. It excludes conversation text. Keep the directory private. Each source can be up to 1 GiB and each stored payload up to 8 MiB. There is no total size limit or automatic expiry. Removing a log removes it from future reports, but its index entry can remain on disk. To clear the index, delete this subdirectory while ccusage is idle.
 
@@ -197,7 +197,7 @@ The data directory variables replace a source's default locations, except `ORCA_
 To see which environment variables are set:
 
 ```bash
-env | grep -E "CLAUDE|CODEX|OPENCODE|AMP|DROID|CODEBUFF|CLINE|HERMES|PI_AGENT|GOOSE|OPENCLAW|KILO|KIMI|QWEN|COPILOT|GEMINI|ANTIGRAVITY|ORCA_USER_DATA_PATH|T3CODE_HOME|GROK|ZCODE|DSH|LOG_LEVEL"
+env | grep -E "CLAUDE|CODEX|OPENCODE|AMP|DROID|CODEBUFF|CLINE|HERMES|PI_AGENT|GOOSE|OPENCLAW|KILO|KIMI|QWEN|COPILOT|GEMINI|ANTIGRAVITY|ORCA_USER_DATA_PATH|T3CODE_HOME|GROK|ZCODE|DSH|CCUSAGE_INDEX_DIR|LOG_LEVEL"
 ```
 
 ## Related Documentation

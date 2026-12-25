@@ -153,6 +153,8 @@ mod persisted {
         let parent_path = parent(13);
         let records = [
             r#"{"timestamp":"2026-09-01T00:00:02Z","type":"session_meta","payload":{"id":"child","forked_from_id":"parent"}}"#.to_string(),
+            r#"{"type":"token_usage_record","payload":{"thread_id":""}}"#.to_string(),
+            r#"{"type":"token_usage_record","payload":{"thread_id":"  "}}"#.to_string(),
             count(3, 13),
             r#"{"type":"token_usage_record","payload":{"thread_id":"parent"}}"#.to_string(),
             count(4, 7),
