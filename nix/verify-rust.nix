@@ -72,6 +72,8 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage-core/src/accounting.rs} split_tokens_at
     verify ${../rust/crates/ccusage-core/src/date_utils/time_math.rs} pruning_cutoff
     verify ${../rust/crates/ccusage-core/src/date_utils/time_math.rs} PruneBefore::is_stale
+    verify ${../rust/crates/ccusage-core/src/date_utils/time_math.rs} hour_start
+    verify ${../rust/crates/ccusage-core/src/date_utils/time_math.rs} utc_millis
     verify ${../rust/crates/ccusage-core/src/input.rs} non_cached_input_tokens
     verify ${../rust/crates/ccusage-core/src/input.rs} split_context_input
     verify ${../rust/crates/ccusage-core/src/input.rs} split_input
