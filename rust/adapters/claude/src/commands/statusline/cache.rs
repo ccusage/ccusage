@@ -211,7 +211,7 @@ fn cache_directory() -> io::Result<PathBuf> {
         let meta = ensure_directory(&parent)?;
         let owner = rustix::process::geteuid().as_raw();
         if meta.uid() != owner || meta.mode() & 0o022 != 0 {
-            // Changing permissions would leave old entries and open writer handles in use.
+            // NOTE(2026-12-25): Old entries and open writer handles survive a permission change. A fresh directory isolates the upgraded cache.
             let private = parent.with_file_name(format!("ccusage-semaphore-{owner}"));
             let checked = ensure_directory(&private)?;
             if checked.uid() != owner || checked.mode() & 0o077 != 0 {
