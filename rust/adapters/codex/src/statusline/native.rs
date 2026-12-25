@@ -198,80 +198,58 @@ fn refresh(
     CachedUsage::update(cached, fingerprint);
 
     let pricing = pricing.get();
+    let load = |files: &[Vec<std::path::PathBuf>], kind, shared: &SharedArgs| -> Result<_> {
+        let isolated = diagnostics.isolated();
+        let groups =
+            load_groups_from_file_selection(&file_groups, files, shared, kind, pricing, &isolated)?;
+        let totals = Totals::from_report(&report::totals_from_groups(
+            &groups,
+            pricing,
+            speed,
+            shared.mode,
+        ));
+        diagnostics.merge(&isolated);
+        let reading = read_succeeded(&isolated).then_some(Reading {
+            totals,
+            diagnostics: isolated,
+        });
+        Ok((totals, reading))
+    };
+
     let session = match cached
         .as_ref()
         .and_then(|cached| cached.session_for(thread_id))
     {
         Some(reading) => reading.reuse(diagnostics),
         None => {
-            let load_diagnostics = diagnostics.isolated();
-            let session_files = select_session_files(&file_groups, thread_id, true);
-            let session = load_groups_from_file_selection(
-                &file_groups,
-                &session_files,
-                &shared,
-                AgentReportKind::Session,
-                pricing,
-                &load_diagnostics,
-            )?;
-            let session = Totals::from_report(&report::totals_from_groups(
-                &session,
-                pricing,
-                speed,
-                shared.mode,
-            ));
-            diagnostics.merge(&load_diagnostics);
-            if read_succeeded(&load_diagnostics)
-                && let Some(cached) = cached.as_mut()
-            {
+            let files = select_session_files(&file_groups, thread_id, true);
+            let (totals, reading) = load(&files, AgentReportKind::Session, &shared)?;
+            if let (Some(cached), Some(reading)) = (cached.as_mut(), reading) {
                 cached.session = Some(CachedSession {
                     thread_id: thread_id.to_owned(),
-                    reading: Reading {
-                        totals: session,
-                        diagnostics: load_diagnostics,
-                    },
+                    reading,
                 });
             }
-            session
+            totals
         }
     };
 
     let today = match cached.as_ref().and_then(|cached| cached.today.as_ref()) {
         Some(reading) => reading.reuse(diagnostics),
         None => {
-            let load_diagnostics = diagnostics.isolated();
             shared.since = Some(today);
             shared.until = Some(today);
-            let today_files = file_groups
+            let files = file_groups
                 .iter()
                 .map(|group| {
                     paths::filter_codex_usage_files(group.source.dir(), &group.files, &shared)
                 })
                 .collect::<Vec<_>>();
-            let today = load_groups_from_file_selection(
-                &file_groups,
-                &today_files,
-                &shared,
-                AgentReportKind::Daily,
-                pricing,
-                &load_diagnostics,
-            )?;
-            let today = Totals::from_report(&report::totals_from_groups(
-                &today,
-                pricing,
-                speed,
-                shared.mode,
-            ));
-            diagnostics.merge(&load_diagnostics);
-            if read_succeeded(&load_diagnostics)
-                && let Some(cached) = cached.as_mut()
-            {
-                cached.today = Some(Reading {
-                    totals: today,
-                    diagnostics: load_diagnostics,
-                });
+            let (totals, reading) = load(&files, AgentReportKind::Daily, &shared)?;
+            if let Some(cached) = cached.as_mut() {
+                cached.today = reading;
             }
-            today
+            totals
         }
     };
 
@@ -397,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn changing_zone_within_the_same_date_recomputes_today_for_the_next_thread() {
+    fn thread_changes_reuse_today_until_the_zone_changes_even_on_the_same_date() {
         use crate::test_support::token_count_line;
         use ccusage_core::cli::{ReportClock, ReportTimezone};
         use ccusage_test_support::Environment;
@@ -438,6 +416,19 @@ mod tests {
             assert_eq!(
                 load(&args, thread_one, &mut cache),
                 "Codex | Session: 10 tokens | Today: 25 tokens"
+            );
+            // NOTE(2026-12-25): The real files add up to 25. A sentinel distinguishes a cache hit from a second scan producing the same total.
+            cache
+                .as_mut()
+                .unwrap()
+                .today
+                .as_mut()
+                .unwrap()
+                .totals
+                .tokens = 123;
+            assert_eq!(
+                load(&args, thread_two, &mut cache),
+                "Codex | Session: 15 tokens | Today: 123 tokens"
             );
             args.shared.timezone = Some("Asia/Tokyo".parse().unwrap());
             let next = load(&args, thread_two, &mut cache);
