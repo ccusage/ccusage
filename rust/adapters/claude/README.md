@@ -59,16 +59,19 @@ a millisecond timestamp refresh once. The cached output keeps its original
 timestamp until the new output is ready.
 
 Verus checks that a session name is non-empty and contains no path separator,
-colon or NUL before the CLI appends the file extension. The CLI also checks
-the cache directory and rejects symbolic links at the cache path. These
+colon or ASCII control character before the CLI appends the file extension.
+Windows also skips reserved device names. On Unix the CLI restricts older
+cache directories to the owner after checking ownership and file identity.
+It rejects symbolic links at the cache directory and entry. These
 filesystem checks assume a trusted temporary directory and no concurrent
 replacement of path components.
 
-A separate writer lock survives replacement of the cache entry. On contention
-the CLI can reuse the last output for the same transcript. Otherwise it renders
-without waiting. The writer checks for changes under the lock and publishes a
-complete entry by renaming a sibling file. Interrupting a refresh leaves the
-previous file intact. Older versions can still race during upgrades. If the
+A separate writer lock survives replacement of the cache entry. On Unix a
+contending reader can reuse the last output for the same transcript. If a
+Windows lock prevents reading that entry, the CLI renders without waiting.
+The writer checks for changes under the lock and publishes a complete
+entry by renaming a sibling file. Interrupting a refresh leaves the previous
+file intact. Older versions can still race during upgrades. If the
 cache cannot be written, `--debug` reports the failure and rendering continues.
 
 ## Build layer

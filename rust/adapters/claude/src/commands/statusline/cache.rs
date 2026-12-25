@@ -201,9 +201,21 @@ fn prepare(path: &Path) -> io::Result<()> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let owner = rustix::process::geteuid().as_raw();
+        if meta.uid() != owner {
             return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if meta.mode() & 0o077 != 0 {
+            let directory = fs::File::open(parent)?;
+            let opened = directory.metadata()?;
+            if !opened.is_dir()
+                || opened.uid() != owner
+                || (opened.dev(), opened.ino()) != (meta.dev(), meta.ino())
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            directory.set_permissions(fs::Permissions::from_mode(opened.mode() & 0o700))?;
         }
     }
     regular_or_absent(path)
@@ -215,6 +227,10 @@ pub(super) fn access<'a>(
     diagnostics: &Diagnostics,
 ) -> CacheAccess<'a> {
     if !args.cache || !session::session_name(hook.session_id.as_bytes()) {
+        return CacheAccess::Render(None);
+    }
+    #[cfg(windows)]
+    if session::windows_device(&hook.session_id) {
         return CacheAccess::Render(None);
     }
     let path = env::temp_dir()

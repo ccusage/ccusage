@@ -535,6 +535,24 @@ fn statusline_rejects_session_paths_as_cache_names() {
 
 #[test]
 #[cfg(unix)]
+fn statusline_can_upgrade_its_own_group_writable_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    fixture.write_file("transcript.jsonl", "");
+    let dir = fixture.create_dir_all("tmp/ccusage-semaphore");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+    for model in ["First", "Second"] {
+        let output = statusline_output(&fixture, model, &["--cache", "--refresh-interval", "600"]);
+        assert!(String::from_utf8(output.stdout).unwrap().contains("First"));
+    }
+    assert_eq!(
+        std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn statusline_does_not_follow_a_link_in_the_cache_path() {
     use std::os::unix::fs::symlink;
 
