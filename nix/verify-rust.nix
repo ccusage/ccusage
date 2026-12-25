@@ -78,6 +78,9 @@ runCommand "verify-rust"
     verify ${../rust/adapters/copilot/src/loader/balance.rs} claim_gap
     verify ${../rust/adapters/copilot/src/loader/balance.rs} count_requests
     verify ${../rust/adapters/copilot/src/loader/balance.rs} unexplained_credits
+    verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::merge
+    verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::resolve
+    verify ${../rust/adapters/copilot/src/parser/otel/session.rs} merge_laws
     verify ${../rust/crates/ccusage-core/src/bounded/protocol.rs} read
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::scan
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::compact
