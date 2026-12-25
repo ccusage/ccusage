@@ -258,6 +258,90 @@ fn unreadable_discovered_config_does_not_select_another_file() {
     assert!(file.is_none());
     assert!(error.unwrap().contains("selected.json"));
 }
+
+#[test]
+fn config_size_limit_accepts_the_limit_and_rejects_the_next_byte() {
+    let size = MAX_CONFIG_BYTES as usize;
+    let exact_limit = format!("{{}}{}", " ".repeat(size - 2));
+    let over_limit = format!("{{}}{}", " ".repeat(size - 1));
+    let fixture = fs_fixture!({
+        "exact.json": exact_limit,
+        "oversized.json": over_limit,
+        "fallback.json": r#"{"defaults":{"json":true}}"#,
+    });
+
+    let (file, error, warnings) = load_config_paths(true, vec![fixture.path("exact.json")]);
+    assert!(error.is_none(), "{error:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(file.unwrap().path, fixture.path("exact.json"));
+
+    let (file, error, warnings) = load_config_paths(
+        false,
+        vec![
+            fixture.path("oversized.json"),
+            fixture.path("fallback.json"),
+        ],
+    );
+    assert!(file.is_none());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let error = error.unwrap();
+    assert!(error.contains("oversized.json"), "{error}");
+    assert!(
+        error.contains(&format!("config file exceeds {MAX_CONFIG_BYTES} bytes")),
+        "{error}"
+    );
+
+    let (file, error, _) = load_config_paths(true, vec![fixture.path("oversized.json")]);
+    assert!(file.is_none());
+    assert!(
+        error
+            .unwrap()
+            .contains(&format!("config file exceeds {MAX_CONFIG_BYTES} bytes"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn config_loader_rejects_pipes_even_during_automatic_discovery() {
+    ccusage_test_support::without_fifo_peer(|| {
+        let fixture = fs_fixture!({});
+        let path = fixture.path("ccusage.json");
+        ccusage_test_support::make_fifo(&path);
+        for explicit in [false, true] {
+            let (file, error, _) = load_config_paths(explicit, vec![path.clone()]);
+            assert!(file.is_none());
+            assert!(error.unwrap().contains("ccusage.json"));
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn config_loader_follows_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = fs_fixture!({"target.json": r#"{"defaults":{"json":true}}"#});
+    let link = fixture.path("link.json");
+    symlink(fixture.path("target.json"), &link).unwrap();
+
+    for explicit in [false, true] {
+        let (file, error, warnings) = load_config_paths(explicit, vec![link.clone()]);
+        assert!(error.is_none(), "{error:?}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(file.unwrap().layers["defaults"].shared.json, Some(true));
+    }
+}
+
+#[test]
+fn explicit_config_rejects_non_regular_paths() {
+    let fixture = fs_fixture!({});
+    let path = fixture.create_dir_all("config.json");
+    let (file, error, _) = load_config_paths(true, vec![path]);
+
+    assert!(file.is_none());
+    assert!(error.unwrap().contains("config.json"));
+}
+
 #[test]
 fn token_limits_accept_numbers_and_strings() {
     for raw in [
@@ -508,7 +592,7 @@ use super::{
         apply_config_to_blocks_args, apply_config_to_shared, apply_config_to_statusline_args,
         apply_config_to_weekly_args,
     },
-    discovery::load_config_paths,
+    discovery::{MAX_CONFIG_BYTES, load_config_paths},
     pi_stores::{
         parse_named_pi_stores, reserved_named_pi_store_names, validate_named_pi_store_name,
     },

@@ -1,5 +1,5 @@
 use std::{
-    env, fs,
+    env, io,
     path::{Path, PathBuf},
 };
 
@@ -8,6 +8,8 @@ use serde_json::Value;
 use ccusage_cli::{command_has_flag, command_tokens};
 
 use super::{ConfigCommand, config_error, pi_stores::parse_named_pi_stores};
+
+pub(super) const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 pub(super) fn load_config_value(
     path: Option<&Path>,
@@ -35,7 +37,7 @@ pub(super) fn load_config_paths(
 ) {
     let mut warnings = Vec::new();
     for path in paths {
-        let content = match fs::read_to_string(&path) {
+        let content = match read_config(&path) {
             Ok(content) => content,
             Err(error) if !explicit && error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
@@ -103,6 +105,16 @@ pub(super) fn load_config_paths(
         }
     }
     (None, None, warnings)
+}
+
+fn read_config(path: &Path) -> io::Result<String> {
+    let file = ccusage_core::state_file::open_config(path)?;
+    ccusage_core::bounded::read_bounded_string(file, MAX_CONFIG_BYTES)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("config file exceeds {MAX_CONFIG_BYTES} bytes"),
+        )
+    })
 }
 
 fn discover_config_paths() -> Vec<PathBuf> {
