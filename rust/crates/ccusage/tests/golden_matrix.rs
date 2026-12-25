@@ -128,22 +128,18 @@ fn a_failing_filter_makes_the_report_fail() {
     let fixture = Fixture::new();
     let root = fixture.root();
     let seeded = golden::claude::seed(root);
-    let command = support::hermetic_command_with_tools(root, &["jq"]);
-    let output = golden::configure_command(command, &seeded, golden::WIDE_COLUMNS)
-        .args([
-            "claude",
-            "daily",
-            "--offline",
-            "--jq",
-            r#"error("fixture")"#,
-        ])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("fixture"), "{error}");
-    assert!(error.contains("jq failed"), "{error}");
+    for (filter, diagnostic) in [(r#"error("fixture")"#, "fixture"), (".[", "error")] {
+        let command = support::hermetic_command_with_tools(root, &["jq"]);
+        let output = golden::configure_command(command, &seeded, golden::WIDE_COLUMNS)
+            .args(["claude", "daily", "--offline", "--jq", filter])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(diagnostic), "{error}");
+        assert!(error.contains("jq failed"), "{error}");
+    }
 }
 
 #[test]

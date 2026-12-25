@@ -122,9 +122,9 @@ pub(crate) trait Pipe {
 ))]
 pub(crate) fn deliver<P: Pipe>(pipe: &mut P) -> Result<(), P::Error> {
     let write = pipe.write_and_close();
-    let status = pipe.wait();
-    match write {
-        Ok(()) => status,
+    // A rejected filter can close stdin before the first write and cause a broken pipe.
+    match pipe.wait() {
+        Ok(()) => write,
         Err(error) => Err(error),
     }
 }
@@ -154,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn every_delivery_closes_then_waits_and_preserves_the_first_error() {
+    fn every_delivery_closes_then_waits_and_reports_filter_failure_first() {
         for write in [Ok(()), Err("write")] {
             for wait in [Ok(()), Err("wait")] {
                 let mut pipe = Stub {
@@ -162,7 +162,7 @@ mod tests {
                     wait,
                     calls: Vec::new(),
                 };
-                assert_eq!(deliver(&mut pipe), write.and(wait));
+                assert_eq!(deliver(&mut pipe), wait.and(write));
                 assert_eq!(pipe.calls, ["close", "wait"]);
             }
         }
