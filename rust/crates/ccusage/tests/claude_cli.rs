@@ -607,7 +607,8 @@ fn statusline_renders_without_overwriting_another_updater() {
             .unwrap()
             .contains("Concurrent")
     );
-    drop(owner);
+    // NOTE(2026-12-25, #2818): Parallel tests can fork with this descriptor open. Closing our copy alone can leave the lock held until exec.
+    owner.unlock().unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), marker);
     assert!(output.stderr.is_empty());
 
