@@ -128,7 +128,6 @@ dependencies = [
  "jiff",
  "mimalloc",
  "ring",
- "rustix",
  "rustls",
  "rustls-platform-verifier",
  "rustls-webpki",
@@ -500,6 +499,7 @@ dependencies = [
  "memchr",
  "miniz_oxide",
  "rustc-hash",
+ "rustix",
  "serde",
  "serde_json",
  "smallvec",
@@ -549,6 +549,7 @@ dependencies = [
  "ccusage-core",
  "ccusage-pricing-snapshots",
  "jiff",
+ "rustix",
 ]
 
 [[package]]

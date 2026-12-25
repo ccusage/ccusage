@@ -197,7 +197,7 @@ impl CacheEntry {
 
     fn read(&self) -> Option<CachedResponse> {
         let raw = ccusage_core::bounded::read_bounded_string(
-            crate::state_file::open_for_read(&self.path).ok()?,
+            ccusage_core::state_file::open_for_read(&self.path).ok()?,
             CACHE_FILE_MAX_BYTES,
         )
         .ok()??;
@@ -524,10 +524,10 @@ mod tests {
     fn cache_read_rejects_a_fifo_without_waiting_for_a_writer() {
         let fixture = Fixture::new();
         let path = fixture.path("http-cache/entry.cache");
-        crate::state_file::make_fifo(&path);
+        ccusage_test_support::make_fifo(&path);
         let entry = CacheEntry { path };
 
-        assert!(entry.read().is_none());
+        ccusage_test_support::without_fifo_peer(move || assert!(entry.read().is_none()));
     }
 
     #[cfg(unix)]

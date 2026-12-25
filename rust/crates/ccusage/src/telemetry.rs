@@ -308,9 +308,21 @@ fn state_path_under(xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> 
 
 // NOTE(2026-11-22): Read errors are not the default state. Do not silently re-enable telemetry.
 fn load_state(path: &Path) -> io::Result<State> {
-    let file = match crate::state_file::open_for_read(path) {
+    let file = match ccusage_core::state_file::open_config(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // NOTE(2026-12-25): A missing symlink target could contain an opt-out. Only a missing directory entry permits the default.
+            if path
+                .symlink_metadata()
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                return Ok(State::default());
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cannot resolve telemetry settings",
+            ));
+        }
         Err(error) => return Err(error),
     };
     let contents =
@@ -343,7 +355,7 @@ impl StateLock {
             fs::create_dir_all(parent)?;
         }
         let lock_path = path.with_extension("lock");
-        let file = crate::state_file::open_for_lock(&lock_path)?;
+        let file = ccusage_core::state_file::open_for_lock(&lock_path)?;
         lock(&file)?;
         Ok(Self(file))
     }
@@ -701,21 +713,40 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn fifo_state_and_lock_paths_are_rejected_without_waiting() {
+    fn linked_settings_preserve_opt_out_and_a_missing_target_fails_closed() {
+        use std::os::unix::fs::symlink;
+
         let fixture = fs_fixture!({});
         let state_path = fixture.path("telemetry.json");
-        crate::state_file::make_fifo(&state_path);
-        assert!(
-            load_state(&state_path).is_err(),
-            "a FIFO is not a missing state file"
-        );
+        let target = fixture.path("managed.json");
+        assert!(load_state(&state_path).is_ok());
+        symlink(&target, &state_path).unwrap();
+        assert!(load_state(&state_path).is_err());
+        fs::write(&target, r#"{"enabled":false}"#).unwrap();
+        let (state, _) = update_setting(&state_path, TelemetryAction::Status).unwrap();
+        assert_eq!(state.enabled, Some(false));
+        assert!(state_path.is_symlink());
+    }
 
-        let lock_path = fixture.path("telemetry.lock");
-        crate::state_file::make_fifo(&lock_path);
-        assert!(
-            StateLock::acquire(&state_path).is_err(),
-            "a FIFO is not a lock file"
-        );
+    #[cfg(unix)]
+    #[test]
+    fn fifo_state_and_lock_paths_are_rejected_without_waiting() {
+        ccusage_test_support::without_fifo_peer(|| {
+            let fixture = fs_fixture!({});
+            let state_path = fixture.path("telemetry.json");
+            ccusage_test_support::make_fifo(&state_path);
+            assert!(
+                load_state(&state_path).is_err(),
+                "a FIFO is not a missing state file"
+            );
+
+            let lock_path = fixture.path("telemetry.lock");
+            ccusage_test_support::make_fifo(&lock_path);
+            assert!(
+                StateLock::acquire(&state_path).is_err(),
+                "a FIFO is not a lock file"
+            );
+        });
     }
 
     #[test]

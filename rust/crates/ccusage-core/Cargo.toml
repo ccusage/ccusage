@@ -25,5 +25,8 @@ ccusage-test-support.workspace = true
 insta.workspace = true
 stats_alloc.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [lints]
 workspace = true
