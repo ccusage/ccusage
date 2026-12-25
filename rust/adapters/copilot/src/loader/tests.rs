@@ -183,6 +183,29 @@ fn skips_and_diagnoses_token_counts_that_exceed_the_u64_range() {
 }
 
 #[test]
+fn keeps_decoded_record_indices_and_uses_context_from_rejected_calls() {
+    let fixture = fs_fixture!({
+        "copilot.jsonl": [
+            r#"{"unrelated":true}"#,
+            r#"{"attributes":{}}"#,
+            r#"{"attributes":{"gen_ai.usage.input_tokens": "#,
+            r#"{"traceId":"trace","name":"chat test-model","type":"span","endTime":[1700000000,0],"attributes":{"gen_ai.usage.input_tokens":5}}"#,
+            r#"{"traceId":"trace","name":"chat test-model","type":"span","attributes":{"session.id":"session","gen_ai.request.model":"test-model","gen_ai.usage.input_tokens":1}}"#,
+        ]
+        .join("\n"),
+    });
+    let diagnostics = Diagnostics::new("copilot");
+    let entries = parse_otel_file(&fixture.path("copilot.jsonl"), &diagnostics).unwrap();
+
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].dedup_key, "span:session:1700000000000:1");
+    assert_eq!(entries[0].model, "test-model");
+    assert_eq!(entries[0].input_tokens, 5);
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 1);
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), 1);
+}
+
+#[test]
 fn reports_malformed_usage_lines_and_keeps_the_next_record() {
     let fixture = fs_fixture!({
         "copilot.jsonl": [

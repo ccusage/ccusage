@@ -182,46 +182,54 @@ pub(crate) fn read_otel_calls(
     diagnostics: &Diagnostics,
 ) -> Result<OtelFileCalls, UnitError> {
     let prefilter = LinePrefilter::all(&[br#""attributes""#]);
-    let mut numbers = Vec::new();
-    let mut records = Vec::new();
+    let mut trace_contexts = HashMap::<String, TraceContext>::new();
+    let mut calls = Vec::new();
+    let mut index = 0;
     jsonl::read_records::<CopilotRecord>(
         path,
         Some(&prefilter),
         diagnostics,
         is_otel_usage_envelope,
-        |number, record, _| {
-            numbers.push(number);
-            records.push(record);
+        |number, record, local| {
+            if let Some(attributes) = record.attributes.as_ref()
+                && let Some(trace_id) = trace_id_from_record(&record)
+            {
+                trace_contexts.entry(trace_id).or_default().add(
+                    first_non_empty_model_attr(attributes),
+                    explicit_session(attributes).unwrap_or_else(|| call_identifier(attributes)),
+                );
+            }
+            if let Some(call) = to_call(&record, index, path, number, local) {
+                calls.push(call);
+            }
+            index += 1;
         },
     )?;
-    let trace_contexts = collect_trace_contexts(&records);
-    let calls = records
-        .iter()
-        .enumerate()
-        .zip(numbers)
-        .filter_map(|((index, record), number)| to_call(record, index, path, number, diagnostics))
-        .collect();
     Ok(OtelFileCalls {
         trace_contexts,
         calls,
     })
 }
 
-pub(crate) fn reconcile_otel_calls(files: Vec<OtelFileCalls>) -> Vec<CopilotUsageEntry> {
+fn resolve_calls(mut files: Vec<OtelFileCalls>) -> Vec<CopilotUsageCandidate> {
     let mut trace_contexts = HashMap::<String, TraceContext>::new();
-    for file in &files {
-        for (trace_id, context) in &file.trace_contexts {
+    for file in &mut files {
+        for (trace_id, context) in std::mem::take(&mut file.trace_contexts) {
             trace_contexts
-                .entry(trace_id.clone())
+                .entry(trace_id)
                 .or_default()
-                .add(context.model.clone(), context.session.clone());
+                .add(context.model, context.session);
         }
     }
-    let calls = files
+    files
         .into_iter()
         .flat_map(|file| file.calls)
         .map(|call| call.resolve(&trace_contexts))
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+pub(crate) fn reconcile_otel_calls(files: Vec<OtelFileCalls>) -> Vec<CopilotUsageEntry> {
+    let calls = resolve_calls(files);
     let mut earliest = HashMap::<&CallKey, usize>::new();
     for (index, call) in calls.iter().enumerate() {
         if let Some(key) = &call.call_key {
@@ -344,23 +352,6 @@ pub(super) fn is_otel_usage_envelope(value: &Value) -> bool {
             .chain(TOTAL_TOKENS_ATTRIBUTES)
             .any(|key| attributes.contains_key(key))
         })
-}
-
-fn collect_trace_contexts(records: &[CopilotRecord]) -> HashMap<String, TraceContext> {
-    let mut contexts = HashMap::<String, TraceContext>::new();
-    for record in records {
-        let Some(trace_id) = trace_id_from_record(record) else {
-            continue;
-        };
-        let Some(attributes) = record.attributes.as_ref() else {
-            continue;
-        };
-        contexts.entry(trace_id).or_default().add(
-            first_non_empty_model_attr(attributes),
-            explicit_session(attributes).unwrap_or_else(|| call_identifier(attributes)),
-        );
-    }
-    contexts
 }
 
 fn to_call(
