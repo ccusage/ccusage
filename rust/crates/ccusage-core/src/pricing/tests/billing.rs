@@ -6,6 +6,56 @@ use crate::{
 use ccusage_cli::PricingOverride;
 use serde_json::json;
 
+#[test]
+fn a_resolved_charge_can_be_evaluated_at_compile_time() {
+    const CHARGE: f64 = crate::cost::calculate_cost_from_pricing(
+        TokenUsageRaw {
+            input_tokens: 1,
+            output_tokens: 2,
+            cache_creation_input_tokens: 3,
+            cache_read_input_tokens: 4,
+            speed: None,
+            cache_creation: None,
+        },
+        &crate::pricing::rates(1.0, 2.0, 4.0, 8.0),
+    );
+    assert_eq!(CHARGE, 49.0);
+}
+
+#[test]
+fn stored_costs_skip_the_live_catalogue_unless_recalculated() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+    let prices = PricingMap {
+        load_models_dev: Some(|| {
+            ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+            None
+        }),
+        ..PricingMap::default()
+    };
+    let entry = || EntryPricing {
+        usage: TokenUsageRaw {
+            input_tokens: 1,
+            ..Default::default()
+        },
+        granularity: UsageGranularity::Request,
+        reasoning_tokens: 0,
+        reported_model: Some("unknown"),
+        candidates: &[("unknown", MatchKind::Exact)],
+        stored_cost: Some(7.0),
+        timestamp: None,
+    };
+    for mode in [PriceTable::Display, PriceTable::Auto(&prices)] {
+        assert_eq!(price_entry(entry(), mode).cost, 7.0);
+    }
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
+    assert!(price_entry(entry(), PriceTable::Calculate(&prices)).missing_pricing);
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
+    assert!(prices.find("another-miss").is_none());
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
+}
+
 fn combinations<T: Copy, const N: usize, const K: usize>(
     choices: [[T; K]; N],
 ) -> impl Iterator<Item = [T; N]> {

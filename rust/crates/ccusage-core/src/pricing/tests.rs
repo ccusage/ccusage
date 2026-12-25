@@ -65,19 +65,19 @@ impl PricingMap {
     }
 
     fn context_limit_entry(&self, model: &str, kind: MatchKind) -> Option<u64> {
-        self.resolve_context_limit(model, kind, || None)
+        self.resolve_context_limit(model, kind, self.load_models_dev)
     }
 
     fn find_with_live<'a>(
         &self,
         model: &str,
-        live: impl FnOnce() -> Option<&'a Self>,
+        live: impl Fn() -> Option<&'a Self>,
     ) -> Option<Pricing> {
         self.resolve_row_with(
             Some(model),
             &[(model, MatchKind::Fuzzy)],
             Lookup::Pricing,
-            live,
+            self.load_models_dev.map(|_| live),
         )
         .map(|(_, found, _)| found.row.rates())
     }
@@ -85,18 +85,23 @@ impl PricingMap {
     fn context_limit_with_live<'a>(
         &self,
         model: &str,
-        live: impl FnOnce() -> Option<&'a Self>,
+        live: impl Fn() -> Option<&'a Self>,
     ) -> Option<u64> {
-        self.resolve_context_limit(model, MatchKind::Fuzzy, live)
+        self.resolve_context_limit(model, MatchKind::Fuzzy, self.load_models_dev.map(|_| live))
     }
 
     fn with_live_layer<'a>(
         &self,
         model: &str,
         lookup: Lookup,
-        live: impl FnOnce() -> Option<&'a Self>,
+        live: impl Fn() -> Option<&'a Self>,
     ) -> &Self {
-        self.resolve_row_with(Some(model), &[(model, MatchKind::Fuzzy)], lookup, live);
+        self.resolve_row_with(
+            Some(model),
+            &[(model, MatchKind::Fuzzy)],
+            lookup,
+            self.load_models_dev.map(|_| live),
+        );
         self
     }
 
@@ -110,13 +115,13 @@ impl PricingMap {
     }
 
     fn models_dev_fallback_enabled(&self) -> bool {
-        self.enable_models_dev_fallback
+        self.load_models_dev.is_some()
     }
 }
 
 fn online(primary: &PricingMap) -> PricingMap {
     let mut map = primary.with_user_overrides(std::iter::empty());
-    map.enable_models_dev_fallback = true;
+    map.load_models_dev = Some(|| None);
     map
 }
 
