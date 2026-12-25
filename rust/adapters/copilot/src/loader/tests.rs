@@ -1419,6 +1419,62 @@ fn reports_session_credits_missing_from_model_metrics() {
 }
 
 #[test]
+fn shutdowns_in_the_same_millisecond_consume_their_model_credits_once() {
+    let timestamp = "2026-01-02T10:20:00.000Z";
+    let fixture = fs_fixture!({
+        "home/.copilot/session-state/session-1/events.jsonl": [
+            checkpoint("checkpoint-1", "2026-01-02T10:00:00.000Z", 20),
+            shutdown("shutdown-1", timestamp, 40, Some(10)),
+            shutdown("shutdown-2", timestamp, 40, Some(20)),
+        ]
+        .join("\n"),
+    });
+
+    let entries = load_copilot_home(&fixture, &utc_args());
+    assert_eq!(
+        credit_rows(&entries),
+        [
+            ("2026-01-02".to_string(), "test-model".to_string(), 150, 10),
+            ("2026-01-02".to_string(), "test-model".to_string(), 0, 10),
+            ("2026-01-02".to_string(), "unknown".to_string(), 0, 20),
+        ]
+    );
+}
+
+#[test]
+fn large_model_credits_cannot_wrap_into_an_unattributed_charge() {
+    let large = 1_u64 << 63;
+    let shutdown = |id: &str, timestamp: &str, model: &str| {
+        json!({
+            "type": "session.shutdown",
+            "id": id,
+            "timestamp": timestamp,
+            "data": {
+                "totalNanoAiu": u64::MAX,
+                "modelMetrics": {(model): {
+                    "totalNanoAiu": large,
+                    "usage": {"inputTokens": 1}
+                }}
+            }
+        })
+        .to_string()
+    };
+    for second in ["2026-01-02T10:10:00.000Z", "2026-01-02T10:20:00.000Z"] {
+        let fixture = fs_fixture!({
+            "home/.copilot/session-state/session-1/events.jsonl": [
+                checkpoint("checkpoint-1", "2026-01-02T10:00:00.000Z", 1),
+                shutdown("shutdown-1", "2026-01-02T10:10:00.000Z", "model-a"),
+                shutdown("shutdown-2", second, "model-b"),
+            ]
+            .join("\n"),
+        });
+        let entries = load_copilot_home(&fixture, &utc_args());
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry.usage.input_tokens == 1));
+    }
+}
+
+#[test]
 fn reports_checkpoint_credits_of_sessions_without_a_shutdown() {
     let fixture = fs_fixture!({
         "home/.copilot/session-state/session-1/events.jsonl": [
@@ -1992,6 +2048,34 @@ fn keeps_shutdown_usage_from_before_the_otel_export_started() {
             ("2026-01-02T20:00:00.000Z".to_string(), 1),
             ("2026-01-02T21:00:00.000Z".to_string(), 1),
             ("2026-01-03T09:00:00.000Z".to_string(), 1),
+        ]
+    );
+}
+
+#[test]
+fn resetting_a_large_request_counter_cannot_make_otel_look_more_complete() {
+    let counts = [u64::MAX, 1, 2];
+    let fixture = fs_fixture!({
+        "home/.copilot/session-state/session-1/events.jsonl": counts
+            .into_iter().enumerate().map(|(index, count)| json!({
+                "type": "session.shutdown",
+                "id": format!("shutdown-{index}"),
+                "timestamp": format!("2026-01-02T1{index}:00:00.000Z"),
+                "data": {"modelMetrics": {"test-model": {
+                    "usage": {"inputTokens": 100},
+                    "requests": {"count": count}
+                }}}
+            }).to_string()).collect::<Vec<_>>().join("\n"),
+        "home/.copilot/otel/otel.jsonl":
+            otel_call("first", "2026-01-02T09:00:00.000Z"),
+    });
+
+    let entries = load_copilot_home(&fixture, &utc_args());
+    assert_eq!(
+        usage_rows(&entries),
+        [
+            ("2026-01-02T10:00:00.000Z".to_string(), 100),
+            ("2026-01-02T12:00:00.000Z".to_string(), 0),
         ]
     );
 }

@@ -78,6 +78,14 @@ residuals unresolved. A residual that persists across later snapshots becomes a 
 ledger before applying date filters. It requires a checkpoint and complete shutdown credit
 totals.
 
+Model credit deltas are grouped by session and millisecond. Two different shutdowns can
+share that key, so the first consumes the combined attribution and the next cannot deduct
+it again. The loader tests cover this grouping, receipt matching and date filtering.
+Run `nix build --no-link .#verify-rust` from the repository root to check the
+[integer rules](src/loader/balance.rs) for counting calls after a reset, subtracting model
+and receipt credits, and emitting only the increase in a persistent gap. Each step
+uses the supplied counters. The proofs do not establish that the export is complete.
+
 ## Build layer
 
 Built in the `adapters` Crane artifact layer.

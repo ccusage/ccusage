@@ -58,6 +58,9 @@ runCommand "verify-rust"
     }
     verify ${../rust/adapters/claude/src/commands/statusline/cache/decision.rs} decide
     verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation
+    verify ${../rust/adapters/copilot/src/loader/balance.rs} claim_gap
+    verify ${../rust/adapters/copilot/src/loader/balance.rs} count_requests
+    verify ${../rust/adapters/copilot/src/loader/balance.rs} unexplained_credits
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} eligible
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} plan
     verify ${../rust/crates/ccusage-core/src/accounting.rs} report_remainder

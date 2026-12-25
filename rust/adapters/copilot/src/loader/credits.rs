@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::balance::{claim_gap, unexplained_credits};
+use super::reconcile::ModelCredits;
 use crate::TimestampMs;
 use crate::parser::{CallIds, CopilotCreditSnapshot, CopilotUsageEntry, CopilotUsageRecordEntry};
 
@@ -86,7 +88,7 @@ const UNATTRIBUTED_MODEL: &str = "unknown";
 // NOTE(2026-10-10, #1824): Copilot session `totalNanoAiu` covers the whole session while `modelMetrics` can omit the earlier process. Older versions without checkpoints restart both totals on resume, so the difference is only useful for sessions with checkpoints.
 pub(super) fn credit_gap_entries(
     snapshots: Vec<CopilotCreditSnapshot>,
-    attributed_nano_aiu: &HashMap<(String, i64), u64>,
+    mut attributed_nano_aiu: ModelCredits,
     uncovered_otel: &HashMap<&str, TimestampMs>,
     receipt_ledgers: &HashMap<&str, Vec<ReceiptCredit>>,
     since_millis: Option<i64>,
@@ -135,20 +137,19 @@ pub(super) fn credit_gap_entries(
             if !snapshot.is_shutdown && last_shutdown.is_some_and(|last| position < last) {
                 continue;
             }
-            session_total = session_total.max(snapshot.total_nano_aiu.unwrap_or_default());
-            if snapshot.is_shutdown && snapshot.receipt_watermark.is_none() {
-                attributed += attributed_nano_aiu
-                    .get(&(session_id.clone(), snapshot.timestamp.as_millis()))
-                    .copied()
-                    .unwrap_or_default();
-            }
-            let receipted = receipt_credits.get(position).copied().unwrap_or_default();
-            points.push((
-                snapshot,
-                session_total
-                    .saturating_sub(attributed)
-                    .saturating_sub(receipted),
-            ));
+            let delta = if snapshot.is_shutdown && snapshot.receipt_watermark.is_none() {
+                attributed_nano_aiu.take(&session_id, snapshot.timestamp)
+            } else {
+                0
+            };
+            let remaining = unexplained_credits(
+                &mut session_total,
+                &mut attributed,
+                snapshot.total_nano_aiu.unwrap_or_default(),
+                delta,
+                receipt_credits.get(position).copied().unwrap_or_default(),
+            );
+            points.push((snapshot, remaining));
         }
         let mut lasting = u64::MAX;
         for (_, unexplained) in points.iter_mut().rev() {
@@ -157,8 +158,7 @@ pub(super) fn credit_gap_entries(
         }
         let mut reported = 0_u64;
         for (snapshot, lasting) in points {
-            let gap = lasting.saturating_sub(reported);
-            reported = reported.max(lasting);
+            let gap = claim_gap(&mut reported, lasting);
             let millis = snapshot.timestamp.as_millis();
             if gap == 0
                 || first_uncovered.is_some_and(|timestamp| *timestamp <= snapshot.timestamp)
