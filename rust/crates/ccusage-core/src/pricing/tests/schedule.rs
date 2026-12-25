@@ -933,6 +933,167 @@ fn google_spellings_follow_the_announced_gemini_price_changes() {
 }
 
 #[test]
+fn openai_and_anthropic_usage_keeps_the_price_of_its_day_after_a_price_change() {
+    crate::test_support::install_pricing_snapshots();
+    let pricing = PricingMap::load_embedded();
+    for (model, instant, expected) in [
+        (
+            "gpt-5.6-terra",
+            "2026-07-29T23:59:59.999Z",
+            [2.5, 15.0, 3.125, 0.25],
+        ),
+        (
+            "gpt-5.6-terra",
+            "2026-07-30T00:00:00Z",
+            [2.0, 12.0, 2.5, 0.2],
+        ),
+        (
+            "gpt-5.6-luna",
+            "2026-07-29T23:59:59.999Z",
+            [1.0, 6.0, 1.25, 0.1],
+        ),
+        (
+            "gpt-5.6-luna",
+            "2026-07-30T00:00:00Z",
+            [0.2, 1.2, 0.25, 0.02],
+        ),
+        (
+            "gpt-reserve",
+            "2026-07-29T23:59:59.999Z",
+            [1.0, 6.0, 1.25, 0.1],
+        ),
+        (
+            "gpt-reserve",
+            "2026-07-30T00:00:00Z",
+            [0.2, 1.2, 0.25, 0.02],
+        ),
+        (
+            "gpt-5.6-sol",
+            "2026-08-20T23:59:59.999Z",
+            [5.0, 30.0, 6.25, 0.5],
+        ),
+        ("gpt-5.6-sol", "2026-08-21T00:00:00Z", [4.0, 20.0, 5.0, 0.4]),
+        (
+            "gpt-5.6-sol",
+            "2026-11-30T23:59:59.999Z",
+            [4.0, 20.0, 5.0, 0.4],
+        ),
+        (
+            "gpt-5.6-sol",
+            "2026-12-01T00:00:00Z",
+            [5.0, 30.0, 6.25, 0.5],
+        ),
+        ("gpt-5.6", "2026-08-21T00:00:00Z", [4.0, 20.0, 5.0, 0.4]),
+        ("gpt-5.6", "2026-12-01T00:00:00Z", [5.0, 30.0, 6.25, 0.5]),
+        (
+            "claude-sonnet-5-5",
+            "2026-10-06T23:59:59.999Z",
+            [2.0, 10.0, 2.5, 0.2],
+        ),
+        (
+            "claude-sonnet-5-5",
+            "2026-10-07T00:00:00Z",
+            [2.0, 10.0, 2.5, 0.1],
+        ),
+    ] {
+        let rates = pricing.find_at(model, timestamp(instant)).unwrap();
+        let actual = [
+            rates.input,
+            rates.output,
+            rates.cache_create.unwrap(),
+            rates.cache_read.unwrap(),
+        ];
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(
+                (actual * 1e6 - expected).abs() < 1e-9,
+                "{model} at {instant}: {rates:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_long_gpt_5_6_request_pays_the_long_context_price_of_its_day() {
+    crate::test_support::install_pricing_snapshots();
+    let pricing = PricingMap::load_embedded();
+    for (model, instant, input, output) in [
+        ("gpt-5.6-terra", "2026-07-29T23:59:59.999Z", 5.0, 22.5),
+        ("gpt-5.6-terra", "2026-07-30T00:00:00Z", 4.0, 18.0),
+        ("gpt-5.6-luna", "2026-07-29T23:59:59.999Z", 2.0, 9.0),
+        ("gpt-5.6-luna", "2026-07-30T00:00:00Z", 0.4, 1.8),
+        ("gpt-5.6-sol", "2026-08-21T00:00:00Z", 8.0, 30.0),
+        ("gpt-5.6-sol", "2026-12-01T00:00:00Z", 10.0, 45.0),
+    ] {
+        let context = pricing
+            .find_at(model, timestamp(instant))
+            .and_then(|rates| rates.long_context)
+            .unwrap();
+        assert_eq!(context.threshold, 272_000, "{model} at {instant}");
+        assert_eq!(
+            context.mode,
+            super::super::LongContextMode::WholeRequest,
+            "{model} at {instant}"
+        );
+        for (actual, expected) in [
+            (context.rates.input, input),
+            (context.rates.output, output),
+            (context.rates.cache_create, input * 1.25),
+            (context.rates.cache_create_1h, input * 2.5),
+            (context.rates.cache_read, input * 0.1),
+        ] {
+            assert!(
+                (actual.unwrap() * 1e6 - expected).abs() < 1e-9,
+                "{model} at {instant}: {context:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_recorded_provider_decides_whether_a_vendors_price_change_applies() {
+    crate::test_support::install_pricing_snapshots();
+    let pricing = PricingMap::load_embedded();
+    for (provider, model, instant, cache_read) in [
+        (
+            "anthropic",
+            "claude-sonnet-5-5",
+            "2026-10-06T23:59:59.999Z",
+            0.2,
+        ),
+        (
+            "anthropic",
+            "claude-sonnet-5-5",
+            "2026-10-07T00:00:00Z",
+            0.1,
+        ),
+        (
+            "openrouter",
+            "gpt-5.6-luna",
+            "2026-07-29T23:59:59.999Z",
+            0.02,
+        ),
+        ("openrouter", "gpt-5.6-luna", "2026-07-30T00:00:00Z", 0.02),
+        ("azure", "gpt-5.6-luna", "2026-07-29T23:59:59.999Z", 0.02),
+        ("azure", "gpt-5.6-luna", "2026-07-30T00:00:00Z", 0.02),
+    ] {
+        let route = super::super::direct_billing_vendor(provider)
+            .map_or(BillingRoute::Foreign, BillingRoute::Direct);
+        let exact = format!("{provider}/{model}");
+        let candidates = [
+            (exact.as_str(), MatchKind::Exact),
+            (model, MatchKind::Fuzzy),
+        ];
+        let (_, rates) = pricing
+            .resolve_on_route_at(Some(model), &candidates, route, Some(timestamp(instant)))
+            .unwrap();
+        assert!(
+            (rates.cache_read.unwrap() * 1e6 - cache_read).abs() < 1e-9,
+            "{provider}/{model} at {instant}: {rates:?}"
+        );
+    }
+}
+
+#[test]
 fn usage_billed_by_google_follows_the_gemini_price_change_and_foreign_hosts_stay_flat() {
     crate::test_support::install_pricing_snapshots();
     let pricing = PricingMap::load_embedded();

@@ -582,6 +582,7 @@ const GEMINI_DECEMBER_2026_MS: i64 = 1_796_083_200_000;
 const GEMINI_JANUARY_2027_MS: i64 = 1_798_761_600_000;
 
 const fn date_step(
+    vendor: &'static str,
     cutoff_ms: i64,
     before: ScheduledRates,
     after: ScheduledRates,
@@ -596,12 +597,13 @@ const fn date_step(
         successor: None,
         follows_row: false,
         flat_in_fast_mode: false,
-        vendor: "google",
+        vendor,
     }
 }
 
 // NOTE(2026-11-21, #2226): https://ai.google.dev/gemini-api/docs/pricing lists Gemini 4 Argon and Carbon at $2.00 input, $10.00 output and $0.10 cached through November 30, 2026, and $4.00, $20.00 and $0.20 from December 1, 2026. Google names the date but not the time, so the change starts at 00:00 UTC, which bills the higher rate no later than Google does. Implicit caching has no write charge, so writes keep the input rate as the GEMINI cache defaults do.
 const GEMINI_4_PRO_TIER: PricingSchedule = date_step(
+    "google",
     GEMINI_DECEMBER_2026_MS,
     ScheduledRates {
         input: 2.0e-6,
@@ -622,6 +624,7 @@ const GEMINI_4_PRO_TIER: PricingSchedule = date_step(
 // NOTE(2026-11-21, #2226): https://cloud.google.com/vertex-ai/generative-ai/pricing also places Gemini 3.7 Flash, which the Gemini API page does not list, on the same introductory rate and January 1, 2027 step as 3.8 Flash. LiteLLM's `gemini/gemini-3.7-flash` row carries the introductory rate, so 3.7 Flash shares this schedule.
 // NOTE(2026-11-21, #2226): https://ai.google.dev/gemini-api/docs/pricing lists Gemini 3.8 Flash and 3.6 Flash at $0.75 input, $3.75 output and $0.075 cached through December 31, 2026, and $1.50, $7.50 and $0.15 from January 1, 2027. The change starts at 00:00 UTC for the same reason as Gemini 4.
 const GEMINI_FLASH_2027: PricingSchedule = date_step(
+    "google",
     GEMINI_JANUARY_2027_MS,
     ScheduledRates {
         input: 0.75e-6,
@@ -718,6 +721,7 @@ const GEMINI_2_5_FLASH: PricingSchedule = PricingSchedule {
 
 // NOTE(2026-11-21, #2226): https://ai.google.dev/gemini-api/docs/pricing lists Gemini 3.8 Flash TTS at $0.50 text input and $9.00 audio output through December 31, 2026 and $1.00 and $18.00 from January 1, 2027. Speech generation lists no cache rate, so cache fields keep the input rate for writes and the Gemini 0.1x read default.
 const GEMINI_3_8_FLASH_TTS: PricingSchedule = date_step(
+    "google",
     GEMINI_JANUARY_2027_MS,
     ScheduledRates {
         input: 0.5e-6,
@@ -737,6 +741,7 @@ const GEMINI_3_8_FLASH_TTS: PricingSchedule = date_step(
 
 // NOTE(2026-11-21, #2226): The same page lists Gemini 3.8 Flash-Lite TTS at $0.50 text input and $6.00 audio output through December 31, 2026 and $1.00 and $12.00 from January 1, 2027. Cache fields follow the Gemini 3.8 Flash TTS schedule.
 const GEMINI_3_8_FLASH_LITE_TTS: PricingSchedule = date_step(
+    "google",
     GEMINI_JANUARY_2027_MS,
     ScheduledRates {
         input: 0.5e-6,
@@ -756,6 +761,7 @@ const GEMINI_3_8_FLASH_LITE_TTS: PricingSchedule = date_step(
 
 // NOTE(2026-11-21, #2226): The same page lists Gemini Robotics-ER 2 Preview and its streaming preview at $1.00 input, $5.00 output and $0.10 cached through December 31, 2026 and $2.00, $10.00 and $0.20 from January 1, 2027. The streaming preview lists no caching, so it shares the preview's rates.
 const GEMINI_ROBOTICS_ER_2: PricingSchedule = date_step(
+    "google",
     GEMINI_JANUARY_2027_MS,
     ScheduledRates {
         input: 1.0e-6,
@@ -810,6 +816,86 @@ const GROK_CODE_FAST_1: PricingSchedule = PricingSchedule {
     vendor: "xai",
 };
 
+const OPENAI_JULY_30_2026_MS: i64 = 1_785_369_600_000;
+const OPENAI_AUGUST_21_2026_MS: i64 = 1_787_270_400_000;
+const OPENAI_DECEMBER_2026_MS: i64 = 1_796_083_200_000;
+const ANTHROPIC_OCTOBER_7_2026_MS: i64 = 1_791_331_200_000;
+
+const fn openai_gpt_5_6(input: f64, output: f64) -> ScheduledRates {
+    let cache_create = input * OPENAI_GPT_5_6.write_x;
+    let cache_read = input * OPENAI_GPT_5_6.read_x;
+    ScheduledRates {
+        input,
+        output,
+        cache_create,
+        cache_read,
+        long_context: Some(whole_request(
+            272_000,
+            [
+                input * 2.0,
+                output * 1.5,
+                cache_create * 2.0,
+                input * OPENAI_GPT_5_6.write_1h_x * 2.0,
+                cache_read * 2.0,
+            ],
+        )),
+    }
+}
+
+// NOTE(2026-12-25, #2822): OpenAI cut GPT-5.6 Terra by 20% and GPT-5.6 Luna by 80% on July 30, 2026 (https://developers.openai.com/api/docs/changelog), to $2 / $12 and $0.20 / $1.20. It names no hour, so the change starts at 00:00 UTC. Every GPT-5.6 model bills a whole request over 272K input tokens at 2x input and 1.5x output, on its model page under https://developers.openai.com/api/docs/models.
+const GPT_5_6_TERRA: PricingSchedule = date_step(
+    "openai",
+    OPENAI_JULY_30_2026_MS,
+    openai_gpt_5_6(2.5e-6, 15e-6),
+    openai_gpt_5_6(2e-6, 12e-6),
+);
+const GPT_5_6_LUNA: PricingSchedule = date_step(
+    "openai",
+    OPENAI_JULY_30_2026_MS,
+    openai_gpt_5_6(1e-6, 6e-6),
+    openai_gpt_5_6(0.2e-6, 1.2e-6),
+);
+
+// NOTE(2026-12-25, #2822): GPT-5.6 Sol cost $4 / $20 instead of $5 / $30 from August 21, 2026 (https://developers.openai.com/api/docs/changelog). OpenAI's sources disagree on November 30: its pricing page offered the promotion "until November 30, 2026" and still listed it on December 1 (https://web.archive.org/web/20261201093454/https://developers.openai.com/api/docs/pricing), while its November 4 email to customers said standard pricing starts on November 30 (https://drag.email/updates/openai/gpt-5-6-sol-promo-ending). Neither gives an hour. The list price returns here at 00:00 UTC on December 1, an estimate that follows the pricing page.
+const GPT_5_6_SOL_LIST: ScheduledRates = openai_gpt_5_6(5e-6, 30e-6);
+const GPT_5_6_SOL_PROMOTION: ScheduledRates = openai_gpt_5_6(4e-6, 20e-6);
+const GPT_5_6_SOL_AFTER_PROMOTION: PricingSchedule = date_step(
+    "openai",
+    OPENAI_DECEMBER_2026_MS,
+    GPT_5_6_SOL_PROMOTION,
+    GPT_5_6_SOL_LIST,
+);
+const GPT_5_6_SOL: PricingSchedule = PricingSchedule {
+    successor: Some(Successor {
+        from_ms: OPENAI_DECEMBER_2026_MS,
+        schedule: &GPT_5_6_SOL_AFTER_PROMOTION,
+    }),
+    ..date_step(
+        "openai",
+        OPENAI_AUGUST_21_2026_MS,
+        GPT_5_6_SOL_LIST,
+        GPT_5_6_SOL_PROMOTION,
+    )
+};
+
+// NOTE(2026-12-25, #2822): Anthropic cut Claude Sonnet 5.5 cache reads from $0.20 to $0.10 per 1M on October 7, 2026 and left its other prices unchanged (https://platform.claude.com/docs/en/release-notes/overview). It names no hour, so the change starts at 00:00 UTC.
+const CLAUDE_SONNET_5_5: ScheduledRates = ScheduledRates {
+    input: 2e-6,
+    output: 10e-6,
+    cache_create: 2.5e-6,
+    cache_read: 0.1e-6,
+    long_context: None,
+};
+const CLAUDE_SONNET_5_5_CACHE_READS: PricingSchedule = date_step(
+    "anthropic",
+    ANTHROPIC_OCTOBER_7_2026_MS,
+    ScheduledRates {
+        cache_read: 0.2e-6,
+        ..CLAUDE_SONNET_5_5
+    },
+    CLAUDE_SONNET_5_5,
+);
+
 // NOTE(2026-11-21, #2455): A schedule is a vendor's own price list, so on a recorded billing route it applies only to usage that vendor billed itself. These provider IDs name a vendor's own API: DeepSeek's, xAI's and Anthropic's LiteLLM provider IDs (https://docs.litellm.ai/docs/providers/deepseek, https://docs.litellm.ai/docs/providers/xai, https://docs.litellm.ai/docs/providers/anthropic) and DeepSeek Harness's `deepseek-official` and `deepseek-account` routes. Any other provider ID bills at its own flat rate.
 // NOTE(2026-11-21, #2226): Google's Gemini Developer API is recorded as `google` (models.dev, https://models.dev/providers/google) or `gemini` (https://docs.litellm.ai/docs/providers/gemini), and Google bills its dated price changes itself. Vertex AI is not one of them: it is a separate host, routed through `HOSTS_FOLLOWING_VENDOR_PRICES` instead.
 // NOTE(2026-11-21, #2226): Vertex AI lists the same dated Gemini price changes as Google's own API at https://cloud.google.com/vertex-ai/generative-ai/pricing. Vertex usage bills Vertex's own listing when the catalogue has one; when it falls back to Google's row, Google's schedule applies so the estimate never bills below Google's rate at the time.
@@ -835,6 +921,11 @@ pub(super) static SCHEDULES: &[(&str, PricingSchedule)] = &[
     ("deepseek-v4-pro", DEEPSEEK_V4_PRO),
     ("claude-sonnet-4-6", SONNET_4_6_1M_BETA),
     ("claude-opus-4-6", OPUS_4_6_1M_BETA),
+    ("claude-sonnet-5-5", CLAUDE_SONNET_5_5_CACHE_READS),
+    ("gpt-5-6", GPT_5_6_SOL),
+    ("gpt-5-6-sol", GPT_5_6_SOL),
+    ("gpt-5-6-terra", GPT_5_6_TERRA),
+    ("gpt-5-6-luna", GPT_5_6_LUNA),
     ("grok-code-fast-1", GROK_CODE_FAST_1),
     ("grok-code-fast", GROK_CODE_FAST_1),
     ("grok-code-fast-1-0825", GROK_CODE_FAST_1),
