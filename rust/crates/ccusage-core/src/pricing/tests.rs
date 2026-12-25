@@ -1,3 +1,4 @@
+mod billing;
 mod context_limits;
 mod curated;
 mod embedded;
