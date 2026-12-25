@@ -1,4 +1,4 @@
-use super::IteratedTokenUsage;
+use super::GuardedUsage;
 use serde_json::{Value, json};
 
 type Split = (u64, u64);
@@ -58,11 +58,20 @@ fn check(events: &[Iteration]) {
         });
     for top in [None, Some((2, 0)), Some((1, 2))] {
         let split = complete.or(top);
-        for explicit in [None, Some(0), Some(1), Some(2)] {
-            let total = explicit.unwrap_or_else(|| split.map_or(0, |(five, hour)| five + hour));
+        for explicit in [
+            None,
+            Some(json!(0)),
+            Some(json!(1)),
+            Some(json!(2)),
+            Some(Value::Null),
+        ] {
+            let total = explicit
+                .as_ref()
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| split.map_or(0, |(five, hour)| five + hour));
             let hour = split.map(|(_, hour)| hour.min(total));
             let mut fields = String::new();
-            if let Some(n) = explicit {
+            if let Some(n) = &explicit {
                 fields.push_str(&format!(r#","cache_creation_input_tokens":{n}"#));
             }
             if let Some(top) = top {
@@ -72,7 +81,13 @@ fn check(events: &[Iteration]) {
                 let line = format!(
                     r#"{{"input_tokens":1,"output_tokens":2{before},"iterations":{iterations}{after}}}"#
                 );
-                let parsed: IteratedTokenUsage = serde_json::from_str(&line).unwrap();
+                let guarded: GuardedUsage = serde_json::from_str(&line).unwrap();
+                let null_total = explicit == Some(Value::Null);
+                assert_eq!(guarded.has_null, null_total, "{line}");
+                if null_total {
+                    continue;
+                }
+                let parsed = guarded.usage;
                 let usage = parsed.usage;
                 assert_eq!(parsed.has_advisor_iteration, has_advisor, "{line}");
                 assert_eq!(usage.cache_creation_input_tokens, total, "{line}");
