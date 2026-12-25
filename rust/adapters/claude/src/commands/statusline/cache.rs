@@ -23,7 +23,7 @@ pub(super) struct StatuslineCache {
     #[serde(rename = "transcriptPath")]
     pub(super) transcript_path: String,
     #[serde(rename = "transcriptMtime")]
-    pub(super) transcript_mtime: u64,
+    pub(super) transcript_mtime: Option<i64>,
     #[serde(rename = "isUpdating", default)]
     pub(super) is_updating: bool,
     pub(super) pid: Option<u32>,
@@ -33,7 +33,7 @@ impl StatuslineCache {
     fn completed(
         hook: &StatuslineHook,
         last_output: String,
-        transcript_mtime: u64,
+        transcript_mtime: Option<i64>,
         last_update_time: u64,
     ) -> Self {
         Self {
@@ -47,7 +47,11 @@ impl StatuslineCache {
         }
     }
 
-    fn updating(hook: &StatuslineHook, transcript_mtime: u64, previous: Option<&Self>) -> Self {
+    fn updating(
+        hook: &StatuslineHook,
+        transcript_mtime: Option<i64>,
+        previous: Option<&Self>,
+    ) -> Self {
         let now = now_millis();
         Self {
             date: format_cache_date(now),
@@ -67,7 +71,7 @@ impl StatuslineCache {
 
 pub(super) fn cached_statusline_output(
     cache: &StatuslineCache,
-    current_mtime: u64,
+    current_mtime: Option<i64>,
     now: u64,
     refresh_interval: u64,
 ) -> Option<&str> {
@@ -102,7 +106,7 @@ pub(super) fn process_is_alive(pid: u32) -> bool {
 pub(super) struct CacheFile<'a> {
     path: PathBuf,
     hook: &'a StatuslineHook,
-    transcript_mtime: u64,
+    transcript_mtime: Option<i64>,
     previous: Option<StatuslineCache>,
 }
 
@@ -114,8 +118,7 @@ impl<'a> CacheFile<'a> {
         let path = env::temp_dir()
             .join("ccusage-semaphore")
             .join(format!("{}.lock", hook.session_id));
-        let transcript_mtime =
-            transcript_mtime_ms(Path::new(&hook.transcript_path)).unwrap_or_default();
+        let transcript_mtime = transcript_mtime_ms(Path::new(&hook.transcript_path));
         Some(Self {
             previous: read_json(&path).ok(),
             path,
@@ -175,14 +178,10 @@ impl<'a> CacheFile<'a> {
     }
 }
 
-fn transcript_mtime_ms(path: &Path) -> Option<u64> {
-    fs::metadata(path)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+fn transcript_mtime_ms(path: &Path) -> Option<i64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    let nanos = jiff::Timestamp::try_from(modified).ok()?.as_nanosecond();
+    nanos.div_euclid(1_000_000).try_into().ok()
 }
 
 fn now_millis() -> u64 {

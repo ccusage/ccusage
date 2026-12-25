@@ -482,35 +482,30 @@ fn run_command_output(
     output
 }
 
+fn statusline_output(fixture: &Fixture, model: &str, flags: &[&str]) -> std::process::Output {
+    let hook = serde_json::json!({
+        "session_id": "session-now",
+        "transcript_path": fixture.path("transcript.jsonl"),
+        "model": {"display_name": model},
+        "cost": {"total_cost_usd": 1.0}
+    })
+    .to_string();
+    let mut command = claude_command(fixture);
+    command
+        .env("TMP", fixture.path("tmp"))
+        .env("TEMP", fixture.path("tmp"))
+        .args(["claude", "statusline", "--offline"]);
+    run_command_output(command, flags, Some(&hook))
+}
+
 #[test]
 fn statusline_only_reuses_and_writes_the_cache_when_enabled() {
     let fixture = Fixture::new();
-    let transcript = fixture.write_file("transcript.jsonl", "");
+    fixture.write_file("transcript.jsonl", "");
     let cache = fixture.path("tmp/ccusage-semaphore/session-now.lock");
     let render = |flag: &str, model: &str, interval: &str| {
-        let hook = serde_json::json!({
-            "session_id": "session-now",
-            "transcript_path": transcript,
-            "model": {"display_name": model},
-            "cost": {"total_cost_usd": 1.0}
-        })
-        .to_string();
-        let mut command = claude_command(&fixture);
-        command
-            .env("TMP", fixture.path("tmp"))
-            .env("TEMP", fixture.path("tmp"));
-        run_command(
-            command,
-            &[
-                "claude",
-                "statusline",
-                "--offline",
-                flag,
-                "--refresh-interval",
-                interval,
-            ],
-            Some(&hook),
-        )
+        let output = statusline_output(&fixture, model, &[flag, "--refresh-interval", interval]);
+        String::from_utf8(output.stdout).unwrap()
     };
     assert!(render("--no-cache", "First", "600").contains("First"));
     assert!(!cache.exists());
@@ -521,6 +516,26 @@ fn statusline_only_reuses_and_writes_the_cache_when_enabled() {
     assert_eq!(std::fs::read(&cache).unwrap(), saved);
     assert_eq!(render("--cache", "Fourth", "600"), cached);
     assert!(render("--cache", "Fifth", "0").contains("Fifth"));
+}
+
+#[test]
+fn statusline_detects_transcript_changes_before_and_at_the_unix_epoch() {
+    let fixture = Fixture::new();
+    let render = |model: &str| {
+        let output = statusline_output(&fixture, model, &["--cache", "--refresh-interval", "600"]);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let transcript = fixture.write_file("transcript.jsonl", "");
+    set_modified(&transcript, instant("1969-12-31T00:00:00Z"));
+    let first = render("First");
+    assert!(first.contains("First"));
+    assert_eq!(render("Unchanged"), first);
+    set_modified(&transcript, instant("1969-12-31T23:59:59.999500Z"));
+    assert!(render("LastMillisecond").contains("LastMillisecond"));
+    set_modified(&transcript, instant("1970-01-01T00:00:00Z"));
+    assert!(render("Epoch").contains("Epoch"));
+    std::fs::remove_file(transcript).unwrap();
+    assert!(render("Missing").contains("Missing"));
 }
 
 #[test]
