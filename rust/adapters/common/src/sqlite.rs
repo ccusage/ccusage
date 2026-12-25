@@ -14,14 +14,41 @@ static SQLITE_UTF8_ONLY: LazyLock<bool> = LazyLock::new(|| {
     )
 });
 
+mod session;
+
 pub fn open_read_only(path: &Path) -> Result<Connection, UnitError> {
-    LazyLock::force(&SQLITE_UTF8_ONLY);
-    let mut connection = Connection::open_with_flags(path, OpenFlags::new().with_read_only())
-        .map_err(|error| UnitError::sqlite(SqliteStage::Setup, error.code))?;
-    connection
-        .set_busy_timeout(5000)
-        .map_err(|error| UnitError::sqlite(SqliteStage::Setup, error.code))?;
-    Ok(connection)
+    session::open(path)
+}
+
+fn setup_error(error: sqlite::Error) -> UnitError {
+    UnitError::sqlite(SqliteStage::Setup, error.code)
+}
+
+impl session::Reader for Connection {
+    type Error = UnitError;
+    type Path = Path;
+
+    fn open_existing(path: &Path) -> Result<Self, UnitError> {
+        LazyLock::force(&SQLITE_UTF8_ONLY);
+        Self::open_with_flags(path, OpenFlags::new().with_read_only()).map_err(setup_error)
+    }
+
+    fn wait_for_locks(&mut self, millis: usize) -> Result<(), UnitError> {
+        self.set_busy_timeout(millis).map_err(setup_error)
+    }
+
+    fn restrict_to_queries(&mut self) -> Result<(), UnitError> {
+        self.execute("PRAGMA query_only = ON")
+            .map_err(setup_error)?;
+        // NOTE(2026-12-25): SQLite silently accepts unknown pragmas. Read the setting back so a build without the pragma cannot appear to enforce it.
+        let mut check = self.prepare("PRAGMA query_only").map_err(setup_error)?;
+        if check.next().map_err(setup_error)? != State::Row
+            || check.read::<i64, _>(0).map_err(setup_error)? != 1
+        {
+            return Err(UnitError::sqlite(SqliteStage::Setup, None));
+        }
+        Ok(())
+    }
 }
 
 pub fn table_exists(connection: &Connection, table: &str) -> sqlite::Result<bool> {
@@ -141,9 +168,7 @@ pub fn read_f64(statement: &Statement<'_>, index: usize) -> Option<f64> {
 }
 
 pub fn read_count(statement: &Statement<'_>, index: usize) -> u64 {
-    read_i64(statement, index)
-        .and_then(|value| u64::try_from(value).ok())
-        .unwrap_or(0)
+    session::count(read_i64(statement, index))
 }
 
 /// A potentially large SQLite text column with the same decoding as `read::<String, _>`.
@@ -365,7 +390,19 @@ mod tests {
             .unwrap()
             .execute("CREATE TABLE records (value INTEGER)")
             .unwrap();
+        let before = std::fs::read(&path).unwrap();
         let connection = super::open_read_only(&path).unwrap();
+        let mut query_only = connection.prepare("PRAGMA query_only").unwrap();
+        assert_eq!(query_only.next().unwrap(), sqlite::State::Row);
+        assert_eq!(query_only.read::<i64, _>(0).unwrap(), 1);
+        drop(query_only);
+        assert!(
+            connection
+                .execute("CREATE TEMP TABLE scratch (id INTEGER)")
+                .is_err()
+        );
+        assert!(connection.execute("PRAGMA user_version = 4").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(
             connection
                 .execute("INSERT INTO records VALUES (1)")
