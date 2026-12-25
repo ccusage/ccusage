@@ -2274,7 +2274,28 @@ fn matches_recordless_copies_to_recorded_requests_in_either_file_order() {
     let sibling = recorded_requests(None, &[Some("resp_b1"), Some("resp_b2")]);
     let copy = recorded_requests(None, &[None, None]);
     let partial = recorded_requests(None, &[Some("resp_a2")]);
+    let repeated = recorded_requests(None, &[Some("resp_a2"), Some("resp_a2")]);
+    let snapshot_copy = format!("{partial}\n{partial}");
+    let single = recorded_requests(None, &[None]);
+    let mixed_repeat = recorded_requests(None, &[Some("resp_a2"), None, Some("resp_a2")]);
     let scenarios = [
+        (
+            "same ID and cumulative snapshot",
+            vec![&snapshot_copy, &single],
+            1,
+        ),
+        ("same ID but cumulative usage advanced", vec![&repeated], 2),
+        ("advancing snapshot and copy", vec![&repeated, &single], 2),
+        (
+            "copy before advancing snapshot",
+            vec![&single, &repeated],
+            2,
+        ),
+        (
+            "three advancing snapshots and two copies",
+            vec![&mixed_repeat, &copy],
+            3,
+        ),
         ("recorded first", vec![&original, &copy], 2),
         ("recordless first", vec![&copy, &original], 2),
         ("siblings, then copy", vec![&original, &sibling, &copy], 4),
