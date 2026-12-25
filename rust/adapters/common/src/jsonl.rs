@@ -14,7 +14,7 @@ use ccusage_core::{
     fast::{LinePrefilter, LineReader, newline_offsets},
 };
 
-use ccusage_zstd::ZstdLines;
+use ccusage_zstd::{FileRead, ZstdLines};
 
 use crate::{
     UnitError,
@@ -41,17 +41,17 @@ thread_local! {
     static LINE_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-enum Input {
-    Plain(File),
-    Zstd(ZstdLines),
+enum Input<R> {
+    Plain(R),
+    Zstd(ZstdLines<R>),
 }
 
-enum Lines {
-    Plain(LineReader<File>),
-    Zstd(ZstdLines),
+enum Lines<R> {
+    Plain(LineReader<R>),
+    Zstd(ZstdLines<R>),
 }
 
-impl Lines {
+impl<R: FileRead> Lines<R> {
     fn next_line(&mut self) -> io::Result<Option<&[u8]>> {
         match self {
             Self::Plain(reader) => reader.next_line(),
@@ -131,7 +131,11 @@ pub fn jsonl_encoding(path: &Path) -> Option<Encoding> {
     }
 }
 
-fn open_input(file: File, capacity: usize, codec: Encoding) -> io::Result<(Input, FileStamp)> {
+fn open_input<R: FileRead>(
+    file: R,
+    capacity: usize,
+    codec: Encoding,
+) -> io::Result<(Input<R>, FileStamp)> {
     let stamp = FileStamp::of(&file.metadata()?);
     let input = match codec {
         Encoding::Zstd => Input::Zstd(ZstdLines::new(file, capacity)?),
@@ -145,7 +149,7 @@ fn open<'a>(
     path: &'a Path,
     policy: ReadPolicy,
     diagnostics: Option<&Diagnostics>,
-) -> Result<(Input, Opened<'a>), UnitError> {
+) -> Result<(Input<File>, Opened<'a>), UnitError> {
     let failed = |failed_path: &Path, error: io::Error| {
         if let (Some(detail), Some(diagnostics)) = (policy.open_failure, diagnostics) {
             UnitError::new(SkipKind::Unreadable, detail).record(failed_path, diagnostics);
@@ -232,10 +236,44 @@ pub fn read<B>(
     path: &Path,
     diagnostics: Option<&Diagnostics>,
     policy: ReadPolicy,
-    mut visit: impl FnMut(Line<'_>, &Path, Option<&Diagnostics>) -> ControlFlow<B>,
+    visit: impl FnMut(Line<'_>, &Path, Option<&Diagnostics>) -> ControlFlow<B>,
 ) -> Result<Option<B>, UnitError> {
+    let input = open(path, policy, diagnostics)?;
+    read_from(input, path, diagnostics, policy, visit).map(|(found, _)| found)
+}
+
+/// The flag indicates clean EOF. Visitor diagnostics are independent of reader completion.
+pub fn read_opened<B>(
+    file: &mut crate::file_cache::Source,
+    path: &Path,
+    diagnostics: Option<&Diagnostics>,
+    policy: ReadPolicy,
+    visit: impl FnMut(Line<'_>, &Path, Option<&Diagnostics>) -> ControlFlow<B>,
+) -> Result<(Option<B>, bool), UnitError> {
+    let codec = primary_encoding(policy.source, jsonl_encoding(path));
+    let (input, stamp) = open_input(file, policy.capacity, codec).map_err(|error| {
+        if let (Some(detail), Some(diagnostics)) = (policy.open_failure, diagnostics) {
+            UnitError::new(SkipKind::Unreadable, detail).record(path, diagnostics);
+        }
+        UnitError::from(error)
+    })?;
+    let opened = Opened {
+        path: Cow::Borrowed(path),
+        stamp,
+    };
+    read_from((input, opened), path, diagnostics, policy, visit)
+}
+
+fn read_from<B, R: FileRead>(
+    source: (Input<R>, Opened<'_>),
+    path: &Path,
+    diagnostics: Option<&Diagnostics>,
+    policy: ReadPolicy,
+    mut visit: impl FnMut(Line<'_>, &Path, Option<&Diagnostics>) -> ControlFlow<B>,
+) -> Result<(Option<B>, bool), UnitError> {
     let mut found = None;
-    read_with(
+    let complete = read_with(
+        source,
         path,
         diagnostics,
         policy,
@@ -248,19 +286,20 @@ pub fn read<B>(
             }
         },
     )?;
-    Ok(found)
+    Ok((found, complete))
 }
 
 type LineVisitor<'a> = dyn FnMut(Line<'_>, &Path, Option<&Diagnostics>) -> ControlFlow<()> + 'a;
 
 #[inline(never)]
-fn read_with(
+fn read_with<R: FileRead>(
+    source: (Input<R>, Opened<'_>),
     path: &Path,
     diagnostics: Option<&Diagnostics>,
     policy: ReadPolicy,
     visit: &mut LineVisitor<'_>,
-) -> Result<(), UnitError> {
-    let (input, opened) = open(path, policy, diagnostics)?;
+) -> Result<bool, UnitError> {
+    let (input, opened) = source;
     let staged = if policy.stage_diagnostics {
         diagnostics.map(Diagnostics::isolated)
     } else {
@@ -270,7 +309,7 @@ fn read_with(
     let capacity = policy.capacity.max(1);
     let mut reader = line_reader(capacity, input);
     let mut index = 0;
-    let failure = loop {
+    let (failure, complete) = loop {
         match reader.next_line() {
             Ok(Some(raw)) => {
                 let json = JsonText::new(raw.strip_suffix(b"\n").unwrap_or(raw));
@@ -281,10 +320,10 @@ fn read_with(
                     opened: &opened,
                 };
                 if visit(line, &opened.path, local).is_break() {
-                    break None;
+                    break (None, false);
                 }
             }
-            Ok(None) => break None,
+            Ok(None) => break (None, true),
             Err(error) => {
                 let tail = reader.rest();
                 if !tail.is_empty() && (policy.keep_interrupted_tail)(error.kind()) {
@@ -297,22 +336,26 @@ fn read_with(
                     };
                     let _ = visit(line, &opened.path, local);
                 }
-                break Some(ReadFailure {
-                    error,
-                    complete_lines: index,
-                    tail_bytes: tail.len(),
-                    completion: opened.completion(),
-                });
+                break (
+                    Some(ReadFailure {
+                        error,
+                        complete_lines: index,
+                        tail_bytes: tail.len(),
+                        completion: opened.completion(),
+                    }),
+                    false,
+                );
             }
         }
         index += 1;
     };
     recycle_line_buffer(reader);
-    finish(path, diagnostics, staged.as_ref(), policy, failure)
+    finish(path, diagnostics, staged.as_ref(), policy, failure)?;
+    Ok(complete)
 }
 
 #[inline(never)]
-fn line_reader(capacity: usize, input: Input) -> Lines {
+fn line_reader<R: FileRead>(capacity: usize, input: Input<R>) -> Lines<R> {
     let file = match input {
         Input::Plain(file) => file,
         Input::Zstd(reader) => return Lines::Zstd(reader),
@@ -324,7 +367,7 @@ fn line_reader(capacity: usize, input: Input) -> Lines {
 }
 
 #[inline(never)]
-fn recycle_line_buffer(reader: Lines) {
+fn recycle_line_buffer<R: FileRead>(reader: Lines<R>) {
     let Lines::Plain(reader) = reader else {
         return;
     };
@@ -643,6 +686,61 @@ mod tests {
         lenient_i64, lenient_object, lenient_u64, lenient_vec, non_empty_string, read,
     };
     use ccusage_core::fast::LinePrefilter;
+
+    #[cfg(unix)]
+    #[test]
+    fn opened_reader_delivers_the_unterminated_tail_before_reporting_eof() {
+        let fixture = Fixture::new();
+        let path = fixture.path("session.jsonl");
+        std::fs::write(&path, b"1\n2\n3").unwrap();
+        let mut file = crate::file_cache::open_source(&path).unwrap();
+        let mut lines = Vec::new();
+        let result = super::read_opened(&mut file, &path, None, ReadPolicy::PLAIN, |line, _, _| {
+            lines.push((
+                line.number(),
+                line.decode::<u32>().unwrap(),
+                line.unterminated(),
+            ));
+            ControlFlow::<()>::Continue(())
+        })
+        .unwrap();
+        assert_eq!(result, (None, true));
+        assert_eq!(lines, [(1, 1, false), (2, 2, false), (3, 3, true)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opened_reader_break_is_incomplete_even_on_the_last_line() {
+        let fixture = Fixture::new();
+        let path = fixture.path("session.jsonl");
+        std::fs::write(&path, b"1\n").unwrap();
+        let mut file = crate::file_cache::open_source(&path).unwrap();
+        let result = super::read_opened(&mut file, &path, None, ReadPolicy::PLAIN, |line, _, _| {
+            ControlFlow::Break(line.number())
+        })
+        .unwrap();
+        assert_eq!(result, (Some(1), false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opened_reader_keeps_records_from_a_torn_frame_without_claiming_eof() {
+        let fixture = Fixture::new();
+        let path = torn_zstd_session(&fixture, MTIMES[0]);
+        let mut file = crate::file_cache::open_source(&path).unwrap();
+        let policy = ReadPolicy {
+            source: super::ReadSource::MigratingJsonl,
+            ..TORN_ZSTD
+        };
+        let mut lines = Vec::new();
+        let result = super::read_opened(&mut file, &path, None, policy, |line, _, _| {
+            lines.push(line.number());
+            ControlFlow::<()>::Continue(())
+        })
+        .unwrap();
+        assert_eq!(lines, [1]);
+        assert_eq!(result, (None, false));
+    }
 
     #[test]
     fn only_migrating_jsonl_can_open_the_other_encoding_of_a_missing_file() {

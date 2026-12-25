@@ -75,6 +75,19 @@ For directory variables, a blank override falls back to the default locations, a
 
 Specifies where ccusage should look for Claude Code data. See [Claude Code](/guide/claude/) for default paths, multiple-directory behavior, and Claude-specific examples.
 
+## CCUSAGE_INDEX_DIR
+
+On Unix, set this variable to an existing, private directory to speed up repeated [Codex reports](/guide/codex/) over compressed `.jsonl.zst` files. The index is off by default. Use an absolute path without symbolic links or `..` components. You must own the directory and only your account may write to it.
+
+```sh
+mkdir -m 700 "$HOME/.ccusage-index"
+CCUSAGE_INDEX_DIR="$HOME/.ccusage-index" ccusage codex daily --offline
+```
+
+The first report builds the index and can take longer. Each subsequent report reads the compressed bytes again to check for changes. When the content matches, ccusage reuses parsed usage records and recalculates pricing and session ownership. Plain JSONL files and statusline requests bypass the index. Unsupported platforms, unavailable directories and unusable entries fall back to normal processing.
+
+The `ccusage-file-cache-v1` subdirectory contains unencrypted usage data, including token counts, models, timestamps, session and response identifiers, and relationships between sessions. It excludes conversation text. Keep the directory private. Each source can be up to 1 GiB and each stored payload up to 8 MiB. There is no total size limit or automatic expiry. Removing a log removes it from future reports, but its index entry can remain on disk. To clear the index, delete this subdirectory while ccusage is idle.
+
 ## Telemetry
 
 `CCUSAGE_TELEMETRY_DISABLED`, `DO_NOT_TRACK`, and `CI` disable the anonymous daily usage ping when their value is non-empty and is neither `0` nor `false`. The comparison ignores surrounding whitespace, and `false` is case-insensitive. `CCUSAGE_TELEMETRY_DEBUG=1` prints the payload instead of sending it. See [Telemetry](/guide/telemetry) for exactly what is sent.

@@ -67,6 +67,7 @@ runCommand "verify-rust"
     verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation
     verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} record_occurrence
     verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} paired_copies
+    verify ${../rust/adapters/common/src/file_cache/decision.rs} payload_size
     verify ${../rust/adapters/common/src/jsonl/encoding.rs} primary_encoding
     verify ${../rust/adapters/common/src/jsonl/encoding.rs} alternate_encoding
     verify ${../rust/adapters/common/src/parallel/readers.rs} plan_reads
@@ -109,5 +110,6 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} sender
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} claim
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} valid_id 2
+    verify ${../rust/adapters/codex/src/parser/cache/limits.rs} fits_count
     touch "$out"
   ''

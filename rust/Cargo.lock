@@ -264,6 +264,8 @@ dependencies = [
  "ccusage-core",
  "ccusage-test-support",
  "ccusage-zstd",
+ "ring",
+ "rustix",
  "serde",
  "serde_json",
  "simdutf8",

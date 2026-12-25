@@ -1649,7 +1649,10 @@ fn assert_parent_usage_reused(compressed: bool, bounded: bool, selected: bool) {
         AgentReportKind::Session,
         WeekDay::Monday,
         None,
-        &diagnostics,
+        parser::RolloutReader {
+            diagnostics: &diagnostics,
+            cache: None,
+        },
         &mut |emit| {
             emit(0, path.clone());
             std::fs::rename(&path, fixture.path("moved")).unwrap();
