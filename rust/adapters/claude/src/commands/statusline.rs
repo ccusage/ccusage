@@ -22,11 +22,7 @@ mod cache;
 mod context;
 
 use block::{find_active_block, load_statusline_active_block};
-use cache::{
-    StatuslineCache, cached_statusline_output, mark_statusline_cache_updating, now_millis,
-    read_statusline_cache, release_statusline_cache, statusline_cache_path, transcript_mtime_ms,
-    write_statusline_cache,
-};
+use cache::CacheFile;
 use context::{calculate_context_tokens_from_transcript, format_statusline_context};
 
 pub fn run_statusline(args: StatuslineArgs) -> Result<()> {
@@ -39,26 +35,13 @@ pub fn run_statusline(args: StatuslineArgs) -> Result<()> {
     let hook: StatuslineHook =
         serde_json::from_str(stdin.trim()).context("Invalid input format")?;
     let shared = statusline_shared(&args);
-    let cache_enabled = args.cache;
-    let cache_path = statusline_cache_path(&hook.session_id);
-    let transcript_path = Path::new(&hook.transcript_path);
-    let current_mtime = transcript_mtime_ms(transcript_path).unwrap_or_default();
-    let initial_cache = if cache_enabled {
-        read_statusline_cache(&cache_path)
-    } else {
-        None
-    };
-
-    if let Some(cache) = initial_cache.as_ref()
-        && let Some(output) =
-            cached_statusline_output(cache, current_mtime, now_millis(), args.refresh_interval)
-    {
-        ccusage_core::outln!("{output}")?;
-        return Ok(());
-    }
-
-    if cache_enabled {
-        mark_statusline_cache_updating(&cache_path, &hook, current_mtime, initial_cache.as_ref());
+    let cache = CacheFile::open(&hook, &args);
+    if let Some(file) = &cache {
+        if let Some(output) = file.cached_output(args.refresh_interval) {
+            ccusage_core::outln!("{output}")?;
+            return Ok(());
+        }
+        file.mark_updating();
     }
 
     let diagnostics = Diagnostics::new("claude");
@@ -67,22 +50,18 @@ pub fn run_statusline(args: StatuslineArgs) -> Result<()> {
     match statusline_result {
         Ok(statusline) => {
             ccusage_core::outln!("{statusline}")?;
-            if cache_enabled {
-                write_statusline_cache(
-                    &cache_path,
-                    StatuslineCache::completed(&hook, statusline, current_mtime, now_millis()),
-                );
+            if let Some(file) = cache {
+                file.complete(statusline);
             }
         }
         Err(error) => {
-            let fallback = initial_cache
+            let fallback = cache
                 .as_ref()
-                .map(|cache| cache.last_output.as_str())
-                .filter(|output| !output.is_empty())
+                .and_then(CacheFile::previous_output)
                 .unwrap_or("❌ Error generating status");
             let shown = ccusage_core::outln!("{fallback}");
-            if cache_enabled {
-                release_statusline_cache(&cache_path);
+            if let Some(file) = cache {
+                file.release();
             }
             shown?;
             return Err(error);

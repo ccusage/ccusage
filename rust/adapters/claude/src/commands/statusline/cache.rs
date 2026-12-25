@@ -8,7 +8,10 @@ use ccusage_adapter_common::units::read_json;
 use ccusage_core::{TimestampMs, format_rfc3339_millis};
 use serde::{Deserialize, Serialize};
 
-use super::StatuslineHook;
+use super::{StatuslineArgs, StatuslineHook};
+use decision::{CacheDecision, decide};
+
+mod decision;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct StatuslineCache {
@@ -27,7 +30,7 @@ pub(super) struct StatuslineCache {
 }
 
 impl StatuslineCache {
-    pub(super) fn completed(
+    fn completed(
         hook: &StatuslineHook,
         last_output: String,
         transcript_mtime: u64,
@@ -68,19 +71,19 @@ pub(super) fn cached_statusline_output(
     now: u64,
     refresh_interval: u64,
 ) -> Option<&str> {
-    if cache.last_output.is_empty() {
-        return None;
+    match decide(
+        !cache.last_output.is_empty(),
+        cache.last_update_time,
+        now,
+        refresh_interval,
+        cache.transcript_mtime != current_mtime,
+        cache.is_updating,
+        cache.pid,
+    ) {
+        CacheDecision::Reuse => Some(&cache.last_output),
+        CacheDecision::Refresh => None,
+        CacheDecision::CheckOwner(pid) => process_is_alive(pid).then_some(&cache.last_output),
     }
-    let expired =
-        now.saturating_sub(cache.last_update_time) >= refresh_interval.saturating_mul(1000);
-    let file_modified = cache.transcript_mtime != current_mtime;
-    if expired || file_modified {
-        if cache.is_updating && cache.pid.is_some_and(process_is_alive) {
-            return Some(cache.last_output.as_str());
-        }
-        return None;
-    }
-    Some(cache.last_output.as_str())
 }
 
 #[cfg(unix)]
@@ -96,46 +99,83 @@ pub(super) fn process_is_alive(pid: u32) -> bool {
     pid == std::process::id()
 }
 
-pub(super) fn statusline_cache_path(session_id: &str) -> PathBuf {
-    env::temp_dir()
-        .join("ccusage-semaphore")
-        .join(format!("{session_id}.lock"))
-}
-
-pub(super) fn read_statusline_cache(path: &Path) -> Option<StatuslineCache> {
-    read_json(path).ok()
-}
-
-pub(super) fn write_statusline_cache(path: &Path, cache: StatuslineCache) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(bytes) = serde_json::to_vec(&cache) {
-        let _ = fs::write(path, bytes);
-    }
-}
-
-pub(super) fn mark_statusline_cache_updating(
-    path: &Path,
-    hook: &StatuslineHook,
+pub(super) struct CacheFile<'a> {
+    path: PathBuf,
+    hook: &'a StatuslineHook,
     transcript_mtime: u64,
-    previous: Option<&StatuslineCache>,
-) {
-    write_statusline_cache(
-        path,
-        StatuslineCache::updating(hook, transcript_mtime, previous),
-    );
+    previous: Option<StatuslineCache>,
 }
 
-pub(super) fn release_statusline_cache(path: &Path) {
-    if let Some(mut cache) = read_statusline_cache(path) {
-        cache.is_updating = false;
-        cache.pid = None;
-        write_statusline_cache(path, cache);
+impl<'a> CacheFile<'a> {
+    pub(super) fn open(hook: &'a StatuslineHook, args: &StatuslineArgs) -> Option<Self> {
+        if !args.cache {
+            return None;
+        }
+        let path = env::temp_dir()
+            .join("ccusage-semaphore")
+            .join(format!("{}.lock", hook.session_id));
+        let transcript_mtime =
+            transcript_mtime_ms(Path::new(&hook.transcript_path)).unwrap_or_default();
+        Some(Self {
+            previous: read_json(&path).ok(),
+            path,
+            hook,
+            transcript_mtime,
+        })
+    }
+
+    pub(super) fn cached_output(&self, refresh_interval: u64) -> Option<&str> {
+        cached_statusline_output(
+            self.previous.as_ref()?,
+            self.transcript_mtime,
+            now_millis(),
+            refresh_interval,
+        )
+    }
+
+    pub(super) fn previous_output(&self) -> Option<&str> {
+        self.previous
+            .as_ref()
+            .map(|entry| entry.last_output.as_str())
+            .filter(|output| !output.is_empty())
+    }
+
+    pub(super) fn mark_updating(&self) {
+        self.write(StatuslineCache::updating(
+            self.hook,
+            self.transcript_mtime,
+            self.previous.as_ref(),
+        ));
+    }
+
+    pub(super) fn complete(self, statusline: String) {
+        self.write(StatuslineCache::completed(
+            self.hook,
+            statusline,
+            self.transcript_mtime,
+            now_millis(),
+        ));
+    }
+
+    pub(super) fn release(self) {
+        if let Ok(mut cache) = read_json::<StatuslineCache>(&self.path) {
+            cache.is_updating = false;
+            cache.pid = None;
+            self.write(cache);
+        }
+    }
+
+    fn write(&self, cache: StatuslineCache) {
+        if let Some(parent) = self.path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(bytes) = serde_json::to_vec(&cache) {
+            let _ = fs::write(&self.path, bytes);
+        }
     }
 }
 
-pub(super) fn transcript_mtime_ms(path: &Path) -> Option<u64> {
+fn transcript_mtime_ms(path: &Path) -> Option<u64> {
     fs::metadata(path)
         .ok()?
         .modified()
@@ -145,7 +185,7 @@ pub(super) fn transcript_mtime_ms(path: &Path) -> Option<u64> {
         .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
 }
 
-pub(super) fn now_millis() -> u64 {
+fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

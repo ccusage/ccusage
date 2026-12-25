@@ -56,6 +56,7 @@ runCommand "verify-rust"
         end
       ' result.json
     }
+    verify ${../rust/adapters/claude/src/commands/statusline/cache/decision.rs} decide
     verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation
     verify ${../rust/adapters/codex/src/input.rs} non_cached_input_tokens
     verify ${../rust/adapters/codex/src/input.rs} split_context_input
