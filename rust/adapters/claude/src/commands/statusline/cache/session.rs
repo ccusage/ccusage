@@ -44,7 +44,7 @@ pub(crate) fn windows_device(id: &str) -> bool {
     (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
         && matches!(
             digit,
-            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
         )
 }
 
@@ -65,7 +65,16 @@ mod tests {
         ] {
             assert!(windows_device(name), "{name}");
         }
-        for name in ["COM", "LPT10", "nully", "日本語", "aux-session", "a.b"] {
+        for name in [
+            "COM",
+            "COM0",
+            "lpt0.file",
+            "LPT10",
+            "nully",
+            "日本語",
+            "aux-session",
+            "a.b",
+        ] {
             assert!(!windows_device(name), "{name}");
         }
     }

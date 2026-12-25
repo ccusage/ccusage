@@ -120,7 +120,7 @@ impl<'a> CacheFile<'a> {
                 path: self.path,
                 hook: self.hook,
                 transcript_mtime: self.transcript_mtime,
-                _locks: locks,
+                locks,
             })),
             Ok(None) => CacheAccess::Render(None),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => match self.previous {
@@ -302,21 +302,27 @@ pub(super) struct CacheUpdate<'a> {
     path: PathBuf,
     hook: &'a StatuslineHook,
     transcript_mtime: Option<(i64, u32)>,
-    _locks: Locks,
+    locks: Locks,
 }
 
 impl CacheUpdate<'_> {
-    pub(super) fn complete(self, statusline: String, diagnostics: &Diagnostics) {
+    pub(super) fn complete(mut self, statusline: String, diagnostics: &Diagnostics) {
         let entry =
             StatuslineCache::completed(self.hook, statusline, self.transcript_mtime, now_millis());
-        if let Err(error) = write(&self.path, &entry) {
+        if let Err(error) = self.locks.publish(&self.path, &entry) {
             write_error(diagnostics, &self.path, error);
         }
     }
 }
 
-fn write(path: &Path, entry: &StatuslineCache) -> io::Result<()> {
-    write_atomically(path, &serde_json::to_vec(entry)?)
+impl Locks {
+    fn publish(&mut self, path: &Path, entry: &StatuslineCache) -> io::Result<()> {
+        let bytes = serde_json::to_vec(entry)?;
+        // NOTE(2026-12-25, #2839): Windows filesystems without POSIX rename semantics cannot replace an open target. The separate writer lock still serializes publishers.
+        #[cfg(windows)]
+        drop(self.legacy.take());
+        write_atomically(path, &bytes)
+    }
 }
 
 fn transcript_mtime(path: &Path) -> Option<(i64, u32)> {
@@ -412,6 +418,23 @@ mod tests {
             cached_statusline_output(&new, mtime, 1002, 600),
             Some("new")
         );
+    }
+
+    #[test]
+    fn a_refresh_replaces_an_existing_entry_under_the_writer_lock() {
+        let fixture = Fixture::new();
+        let path = fixture.path("session.lock");
+        let hook = hook();
+        let diagnostics = Diagnostics::new("claude");
+        for output in ["first", "second"] {
+            let CacheAccess::Render(Some(update)) =
+                read_cache(&path, &hook).begin_update(&diagnostics)
+            else {
+                panic!("uncontended refresh must acquire the writer lock");
+            };
+            update.complete(output.to_owned(), &diagnostics);
+            assert_eq!(read_cache(&path, &hook).cached_output(600), Some(output));
+        }
     }
 
     #[test]
