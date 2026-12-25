@@ -162,17 +162,27 @@ pub(super) fn select_usage_files(
     if threshold.is_none() {
         return (files, Vec::new());
     }
-    let mut files = files.into_iter();
-    let selected = read_files_since(
-        shared.single_thread,
-        threshold,
-        roots,
-        |visit| files.by_ref().for_each(visit),
-        |_| (),
-    );
+    let selected = read_remaining_since(files, roots, shared.single_thread, threshold, |_| ());
     (
         selected.kept.into_iter().map(|(file, ())| file).collect(),
         selected.pruned,
+    )
+}
+
+pub(super) fn read_remaining_since<T: Send>(
+    remaining: Vec<PathBuf>,
+    roots: &[PathBuf],
+    single_thread: bool,
+    threshold: Option<PruneBefore>,
+    read: impl Fn(&PathBuf) -> T + Sync,
+) -> SinceFiles<T> {
+    let mut files = remaining.into_iter();
+    read_files_since(
+        single_thread,
+        threshold,
+        roots,
+        |visit| files.by_ref().for_each(visit),
+        read,
     )
 }
 

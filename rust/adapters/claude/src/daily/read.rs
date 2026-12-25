@@ -258,14 +258,25 @@ pub(crate) struct BlockDetails {
 
 pub(crate) type BlockEntry = UsageRecord<BlockDetails>;
 
+#[derive(Clone, Copy)]
+pub(crate) enum BlockView<'a> {
+    Report,
+    Session(&'a str),
+    Window,
+}
+
 pub(crate) fn read_block_file(
     path: &Path,
     projects_root: Option<&Path>,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
     diagnostics: &Diagnostics,
-    hook_session: Option<&str>,
+    view: BlockView<'_>,
 ) -> Vec<BlockEntry> {
+    let hook_session = match view {
+        BlockView::Session(id) => Some(id),
+        BlockView::Window | BlockView::Report => None,
+    };
     let path_matches =
         hook_session.is_some_and(|id| crate::extract_session_parts(path, projects_root).0 == id);
     let mut models = DisplayModels::default();
@@ -278,7 +289,7 @@ pub(crate) fn read_block_file(
         |parsed, line| {
             let details = BlockDetails {
                 cost: parsed.cost,
-                model: if hook_session.is_none() {
+                model: if matches!(view, BlockView::Report) {
                     models.intern(parsed.raw_model.as_deref(), &parsed.usage)
                 } else {
                     None
