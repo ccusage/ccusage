@@ -56,10 +56,20 @@
       (testing "a help page without commands cannot yield an empty plan"
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"lists no report commands"
                               (diff/report-commands (stub-binary dir "bare" "echo 'OPTIONS:'")))))
-      (testing "a command outside the supported reports cannot be run as a report"
-        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"lists no report commands"
-                              (diff/report-commands (stub-binary dir "control" "printf 'COMMANDS:\\n  reset  Clear settings\\n'")))))
+      (testing "a top-level control with no subcommands cannot run as a report"
+        (let [control (stub-binary dir "control" "if [ \"$1\" = --help ]; then printf 'COMMANDS:\\n  reset  Clear settings\\n'; fi")]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"lists no report commands"
+                                (diff/report-commands control)))))
       (finally (babashka.fs/delete-tree dir)))))
+
+(deftest report-matrix-covers-the-cli
+  (let [source (system/path script-dir "../../../rust/crates/ccusage-cli-parser/src/cli-commands.json")
+        pages (:pages (cheshire.core/parse-string (slurp source) true))
+        leaves (for [{:keys [path commands]} pages :when (and (= 1 (count path)) (empty? commands))]
+                 (first path))
+        help (str "COMMANDS:\n" (clojure.string/join "\n" leaves))]
+    (with-redefs [system/run-checked (fn [[_ command] _ _] {:out (if (= command "--help") help "OPTIONS:")})]
+      (is (= (disj (set leaves) "statusline") (set (diff/report-commands "cli")))))))
 
 (def planned ["daily" "weekly" "blocks" "claude daily" "claude blocks" "codex session"])
 
