@@ -13,16 +13,21 @@ pub(crate) struct Window {
         duration > 0,
         rounded <= first,
         previous_end.is_some() ==> previous_end.unwrap() < first,
-    ensures
-        window.start <= first,
-        previous_end.is_some() ==> previous_end.unwrap() <= window.start,
-        window.start == if first < rounded + duration
+    ensures ({
+        let start = if first < rounded + duration
             && (previous_end.is_none() || previous_end.unwrap() <= rounded)
-            { rounded } else { first },
-        window.start + duration <= i64::MAX ==> window.end == window.start + duration,
-        window.start + duration > i64::MAX ==> window.end == i64::MAX,
-        first < i64::MAX ==> first < window.end,
-        window.active == (first <= now && now < window.end),
+            { rounded } else { first };
+        &&& window.is_some() == (start + duration <= latest)
+        &&& (window.is_some() ==> {
+            let w = window.unwrap();
+            &&& w.start == start
+            &&& w.start <= first < w.end
+            &&& (previous_end.is_some() ==> previous_end.unwrap() <= w.start)
+            &&& w.end == w.start + duration
+            &&& w.end <= latest
+            &&& w.active == (first <= now && now < w.end)
+        })
+    }),
 ))]
 pub(crate) const fn block_window(
     rounded: i64,
@@ -30,21 +35,21 @@ pub(crate) const fn block_window(
     duration: i64,
     now: i64,
     previous_end: Option<i64>,
-) -> Window {
+    latest: i64,
+) -> Option<Window> {
     let overlaps = matches!(previous_end, Some(end) if rounded < end);
     let start = if overlaps || first as i128 - rounded as i128 >= duration as i128 {
         first
     } else {
         rounded
     };
-    let end = match start.checked_add(duration) {
-        Some(end) => end,
-        None => i64::MAX,
-    };
-    Window {
-        start,
-        end,
-        active: first <= now && now < end,
+    match start.checked_add(duration) {
+        Some(end) if end <= latest => Some(Window {
+            start,
+            end,
+            active: first <= now && now < end,
+        }),
+        _ => None,
     }
 }
 
@@ -75,14 +80,27 @@ mod tests {
 
     #[test]
     fn the_first_record_opens_the_window_and_expiry_closes_it() {
-        assert!(!block_window(0, 4, 5, 3, None).active);
-        assert!(block_window(0, 4, 5, 4, None).active);
-        assert!(!block_window(0, 4, 5, 5, None).active);
-        assert_eq!(block_window(0, 5, 5, 5, None).start, 5);
-        assert_eq!(block_window(0, 4, 5, 4, Some(0)).start, 0);
-        assert_eq!(block_window(0, 4, 5, 4, Some(1)).start, 4);
-        let late = block_window(i64::MAX - 3, i64::MAX - 1, 5, i64::MAX - 1, None);
-        assert_eq!(late.end, i64::MAX);
-        assert!(late.active);
+        assert!(!block_window(0, 4, 5, 3, None, i64::MAX).unwrap().active);
+        assert!(block_window(0, 4, 5, 4, None, i64::MAX).unwrap().active);
+        assert!(!block_window(0, 4, 5, 5, None, i64::MAX).unwrap().active);
+        assert_eq!(block_window(0, 5, 5, 5, None, i64::MAX).unwrap().start, 5);
+        assert_eq!(
+            block_window(0, 4, 5, 4, Some(0), i64::MAX).unwrap().start,
+            0
+        );
+        assert_eq!(
+            block_window(0, 4, 5, 4, Some(1), i64::MAX).unwrap().start,
+            4
+        );
+    }
+
+    #[test]
+    fn the_last_representable_endpoint_is_inclusive() {
+        let latest = jiff::Timestamp::MAX.as_millisecond();
+        let exact = block_window(latest - 5, latest - 2, 5, latest - 1, None, latest).unwrap();
+        assert_eq!(exact.end, latest);
+        assert!(exact.active);
+        assert!(block_window(latest - 5, latest - 2, 6, latest - 1, None, latest).is_none());
+        assert!(block_window(i64::MAX - 1, i64::MAX - 1, 2, 0, None, i64::MAX).is_none());
     }
 }

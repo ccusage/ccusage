@@ -2,8 +2,8 @@ use ccusage_core::cli::SessionLength;
 use std::num::NonZeroU64;
 
 use ccusage_core::{
-    LoadedEntry, ReportWindow, TimestampMs, TokenCounts, cli::SortOrder, fast::FxHashSet,
-    format_rfc3339_millis, json_float, model_aliases,
+    LoadedEntry, ReportWindow, Result, TimestampMs, TokenCounts, cli::SortOrder, cli_error,
+    fast::FxHashSet, format_rfc3339_millis, json_float, model_aliases,
 };
 use serde_json::{Value, json};
 
@@ -37,12 +37,12 @@ pub(crate) fn identify_session_blocks(
     mut entries: Vec<LoadedEntry>,
     session_duration: SessionLength,
     now: TimestampMs,
-) -> Vec<SessionBlock> {
+) -> Result<Vec<SessionBlock>> {
     let session_duration = session_duration.as_millis();
     LoadedEntry::sort_by_timestamp(&mut entries);
     let mut entries = entries.into_iter();
     let Some(first) = entries.next() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let window_for = |timestamp: TimestampMs, previous_end| {
         block_window(
@@ -51,11 +51,15 @@ pub(crate) fn identify_session_blocks(
             session_duration,
             now.as_millis(),
             previous_end,
+            jiff::Timestamp::MAX.as_millisecond(),
         )
+        .ok_or_else(|| {
+            cli_error("Session length puts the block end outside the supported timestamp range")
+        })
     };
     let mut blocks = Vec::new();
     let mut last = first.timestamp;
-    let mut window = window_for(last, None);
+    let mut window = window_for(last, None)?;
     let mut current_entries = vec![first];
 
     for entry in entries {
@@ -66,14 +70,14 @@ pub(crate) fn identify_session_blocks(
             if let Some(start) = gap_start(last.as_millis(), next.as_millis(), session_duration) {
                 blocks.push(create_gap_block(TimestampMs::from_millis(start), next));
             }
-            window = window_for(next, Some(previous_end));
+            window = window_for(next, Some(previous_end))?;
         }
         last = next;
         current_entries.push(entry);
     }
 
     blocks.push(create_block(window, current_entries));
-    blocks
+    Ok(blocks)
 }
 
 pub(crate) fn starts_fresh_block(prev: TimestampMs, next: TimestampMs, session_ms: i64) -> bool {

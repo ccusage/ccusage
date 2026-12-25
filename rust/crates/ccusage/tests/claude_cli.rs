@@ -2628,7 +2628,7 @@ fn colored_blocks_right_align_assumptions_like_plain_blocks() {
 fn blocks_reject_unrepresentable_session_lengths() {
     let fixture = Fixture::new();
     write_two_model_session(&fixture);
-    for value in ["NaN", "inf", "1e300"] {
+    for value in ["NaN", "inf", "1e300", "2562047788015", "100000000"] {
         let output = claude_command(&fixture)
             .args([
                 "claude",
@@ -2641,6 +2641,7 @@ fn blocks_reject_unrepresentable_session_lengths() {
             .output()
             .unwrap();
         assert!(!output.status.success(), "accepted {value}");
+        assert!(output.stdout.is_empty(), "partial output for {value}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("Session length"));
     }
 }

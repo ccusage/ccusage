@@ -24,7 +24,8 @@ the hour. If that would overlap the previous usage block or put the
 first entry at or beyond expiry, the block starts at the entry itself.
 Given the previous expiry and a later first entry, Verus checks that
 the new block starts at or after that expiry, covers its first entry
-when a later millisecond exists and cannot be active before the entry.
+and cannot be active before the entry. The window builder rejects exactly
+those endpoints that exceed the timestamp limit supplied by Jiff.
 It also checks that only a pause longer than the duration produces a gap.
 
 [Block forecasts](src/blocks/projection/counts.rs) round the remaining

@@ -52,6 +52,7 @@ pub(super) fn find_active_block(
         ccusage_core::cli::SessionLength::DEFAULT,
         now,
     )
+    .ok()?
     .into_iter()
     .find(|block| block.is_active && !block.is_gap)
 }
