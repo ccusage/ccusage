@@ -106,3 +106,38 @@ fn merging_slots_leaves_a_forwarded_sidechain_out_of_the_sessions() {
 
     assert!(indexes.copies.is_empty());
 }
+
+#[test]
+fn bucket_promotion_preserves_distinct_aliases_and_insertion_order() {
+    let mut indexes = DedupeIndexes::default();
+    for (slot, alias) in [
+        (4, None),
+        (4, None),
+        (4, Some("a")),
+        (1, None),
+        (4, Some("a")),
+        (4, Some("b")),
+    ] {
+        indexes.insert(17, slot, alias);
+    }
+    indexes.insert(18, 2, Some("c"));
+    indexes.insert(18, 2, None);
+    let entries = |key| {
+        let mut seen = Vec::new();
+        indexes.buckets[&key].find_map(|slot, alias| {
+            seen.push((slot, alias.map(str::to_owned)));
+            None::<()>
+        });
+        seen
+    };
+    assert_eq!(
+        entries(17),
+        [
+            (4, None),
+            (4, Some("a".into())),
+            (1, None),
+            (4, Some("b".into()))
+        ]
+    );
+    assert_eq!(entries(18), [(2, Some("c".into())), (2, None)]);
+}
