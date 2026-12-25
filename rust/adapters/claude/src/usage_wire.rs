@@ -10,6 +10,8 @@ use serde::{
     },
 };
 
+#[cfg(test)]
+mod cache_model;
 mod iterations;
 
 pub(crate) use iterations::cache_creation_split_reports_usage;
