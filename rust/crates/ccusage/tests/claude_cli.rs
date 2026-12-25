@@ -1455,15 +1455,15 @@ fn a_future_window_outside_the_clock_range_cannot_hide_the_active_block() {
         .join("\n"),
     );
     let hook = statusline_hook("session-now", &transcript);
-    let output = run_command(
-        claude_command_at_now(&fixture),
-        &STATUSLINE_ARGS,
-        Some(&hook),
-    );
-    assert!(
-        output.contains("$3.00 today / $3.00 block (4h 0m left)"),
-        "{output}"
-    );
+    for source in ["cc", "ccusage", "both", "auto"] {
+        let mut args = STATUSLINE_ARGS;
+        args[4] = source;
+        let output = run_command(claude_command_at_now(&fixture), &args, Some(&hook));
+        assert!(
+            output.contains("$3.00 today / $3.00 block (4h 0m left)"),
+            "{source}: {output}"
+        );
+    }
 
     let report = claude_command_at_now(&fixture)
         .args(["claude", "blocks", "--offline", "--json"])
