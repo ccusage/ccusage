@@ -7,7 +7,10 @@ use std::{
 
 use ccusage_cli::environment::Environment;
 
+mod policy;
 mod tls;
+
+use policy::{Change, Origin, Response, cache_change, response as plan_response, valid_tag};
 
 const PRICING_FETCH_TIMEOUT_SECONDS: u64 = 10;
 const PRICING_FETCH_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -82,49 +85,57 @@ fn fetch_json_with_cache_dir_with_agent(
         .call()
         .map_err(|error| io::Error::other(error.to_string()))?;
     let status = response.status().as_u16();
-
-    if status == 304 {
-        let Some(cached) = cached else {
-            return Err(io::Error::other("HTTP 304 without a cached body"));
-        };
-        if !load(&cached.body)
-            && let Some(cache) = cache.as_ref()
-        {
-            cache.invalidate();
-        }
-        return Ok(());
-    }
-    if status != 200 {
-        return Err(io::Error::other(format!("HTTP {status}")));
-    }
-
-    if response
+    let declared = response
         .headers()
         .get("content-length")
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .is_some_and(|length| length > PRICING_FETCH_MAX_BYTES)
-    {
-        return Err(io::Error::other(format!(
-            "response body over {PRICING_FETCH_MAX_BYTES} bytes"
-        )));
-    }
+        .and_then(|value| value.parse::<u64>().ok());
+    let (body, origin) = match plan_response(status, cached, declared, PRICING_FETCH_MAX_BYTES) {
+        Response::Cached(entry) => {
+            if response.headers().contains_key("etag")
+                && !single_tag(response.headers())
+                    .is_some_and(|tag| opaque_tag(tag) == opaque_tag(&entry.etag))
+            {
+                return Err(io::Error::other("HTTP 304 with a different entity tag"));
+            }
+            (entry.body, Origin::Revalidated)
+        }
+        Response::Download => {
+            let body = read_bounded_body(
+                response.body_mut().with_config().reader(),
+                PRICING_FETCH_MAX_BYTES,
+            )
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+            (body, Origin::Downloaded(single_tag(response.headers())))
+        }
+        Response::NoValidator => return Err(io::Error::other("HTTP 304 without a cached body")),
+        Response::TooLarge => {
+            return Err(io::Error::other(format!(
+                "response body over {PRICING_FETCH_MAX_BYTES} bytes"
+            )));
+        }
+        Response::Reject(code) => return Err(io::Error::other(format!("HTTP {code}"))),
+    };
 
-    let body = read_bounded_body(
-        response.body_mut().with_config().reader(),
-        PRICING_FETCH_MAX_BYTES,
-    )
-    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-    if load(&body)
-        && let Some(etag) = response
-            .headers()
-            .get("etag")
-            .and_then(|value| value.to_str().ok())
-        && let Some(cache) = cache.as_ref()
-    {
-        cache.write(etag, &body);
+    let accepted = load(&body);
+    if let Some(cache) = cache {
+        match cache_change(origin, accepted) {
+            Change::Publish(tag) => cache.write(tag, &body),
+            Change::Invalidate => cache.invalidate(),
+            Change::Keep => {}
+        }
     }
     Ok(())
+}
+
+fn single_tag(headers: &ureq::http::HeaderMap) -> Option<&str> {
+    let mut tags = headers.get_all("etag").iter();
+    let tag = tags.next()?.to_str().ok()?;
+    (tags.next().is_none() && valid_tag(tag.as_bytes(), CACHE_ETAG_MAX_BYTES)).then_some(tag)
+}
+
+fn opaque_tag(tag: &str) -> &str {
+    tag.strip_prefix("W/").unwrap_or(tag)
 }
 
 fn http_agent(timeout: Duration, tls_config: ureq::tls::TlsConfig) -> ureq::Agent {
@@ -166,8 +177,7 @@ impl CacheEntry {
         if body.len() as u64 > PRICING_FETCH_MAX_BYTES {
             return None;
         }
-        let etag = etag.trim();
-        if !valid_etag(etag) {
+        if !valid_tag(etag.as_bytes(), CACHE_ETAG_MAX_BYTES) {
             return None;
         }
         Some(CachedResponse {
@@ -177,7 +187,7 @@ impl CacheEntry {
     }
 
     fn write(&self, etag: &str, body: &str) {
-        if !valid_etag(etag) {
+        if !valid_tag(etag.as_bytes(), CACHE_ETAG_MAX_BYTES) {
             return;
         }
         if let Some(parent) = self.path.parent()
@@ -191,13 +201,6 @@ impl CacheEntry {
     fn invalidate(&self) {
         let _ = fs::remove_file(&self.path);
     }
-}
-
-fn valid_etag(etag: &str) -> bool {
-    !etag.is_empty()
-        && etag.len() as u64 <= CACHE_ETAG_MAX_BYTES
-        && etag.is_ascii()
-        && !etag.bytes().any(|byte| byte.is_ascii_control())
 }
 
 fn cache_file_stem(url: &str) -> String {
@@ -461,9 +464,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let entry = CacheEntry::for_url(&dir, "https://example.com/pricing.json");
 
-        entry.write("etag", "small body");
+        entry.write("\"tag\"", "small body");
         let body = "x".repeat((PRICING_FETCH_MAX_BYTES + 1) as usize);
-        fs::write(&entry.path, format!("etag\n{body}")).expect("overwrite cache");
+        fs::write(&entry.path, format!("\"tag\"\n{body}")).expect("overwrite cache");
 
         assert!(
             entry.read().is_none(),
@@ -517,6 +520,94 @@ mod tests {
             leftovers.is_empty(),
             "leftover temporary files: {leftovers:?}"
         );
+    }
+
+    #[test]
+    fn validator_bounds_include_both_quotes_and_the_weak_prefix() {
+        for tag in [r#""""#, r#""!#~""#, r#"W/"a,b""#] {
+            assert!(super::valid_tag(tag.as_bytes(), tag.len() as u64));
+            assert!(!super::valid_tag(tag.as_bytes(), tag.len() as u64 - 1));
+        }
+        for tag in [
+            "",
+            "W/",
+            "w/\"a\"",
+            "\"a b\"",
+            "\"a\x7f\"",
+            "\"a\rb\"",
+            "\"a\"b\"",
+        ] {
+            assert!(!super::valid_tag(tag.as_bytes(), 100));
+        }
+    }
+
+    #[test]
+    fn wildcard_or_multiple_tags_cannot_revalidate_a_cached_price() {
+        let fixture = Fixture::new();
+        let dir = fixture.create_dir_all("http-cache");
+        for malformed in ["*", "\"prior\", \"other\"", "W/weak", "unquoted"] {
+            let (url, server) = serve_responses(vec![not_modified_response()]);
+            let entry = CacheEntry::for_url(&dir, &url);
+            fs::write(&entry.path, format!("{malformed}\n{CACHED_BODY}")).unwrap();
+
+            let (result, bodies) = fetch(&url, &dir, true);
+            let requests = server.join().unwrap().unwrap();
+            assert!(bodies.is_empty(), "revalidated {malformed} as {bodies:?}");
+            assert!(result.is_err());
+            assert!(!requests[0].to_ascii_lowercase().contains("if-none-match:"));
+        }
+    }
+
+    #[test]
+    fn only_single_quoted_validators_survive_a_download() {
+        let fixture = Fixture::new();
+        let dir = fixture.path("http-cache");
+        let (url, server) = serve_responses(vec![
+            ok_response("*", FRESH_BODY),
+            ok_response("W/\"tag,2\"", FRESH_BODY),
+            not_modified_response(),
+        ]);
+        let entry = CacheEntry::for_url(&dir, &url);
+        let (result, bodies) = fetch(&url, &dir, true);
+        result.unwrap();
+        assert_eq!(bodies, [FRESH_BODY]);
+        assert!(entry.read().is_none());
+        fetch(&url, &dir, true).0.unwrap();
+        let (result, bodies) = fetch(&url, &dir, true);
+        result.unwrap();
+        assert_eq!(bodies, [FRESH_BODY]);
+        let requests = server.join().unwrap().unwrap();
+        assert!(!requests[1].to_ascii_lowercase().contains("if-none-match:"));
+        assert!(
+            requests[2]
+                .to_ascii_lowercase()
+                .contains("if-none-match: w/\"tag,2\"")
+        );
+    }
+
+    #[test]
+    fn revalidation_accepts_weak_matches_and_rejects_conflicting_or_duplicate_validators() {
+        let fixture = Fixture::new();
+        let dir = fixture.path("http-cache");
+        let reply = |headers: &str| {
+            format!("HTTP/1.1 304 Not Modified\r\n{headers}\r\nconnection: close\r\n\r\n")
+        };
+        let (url, server) = serve_responses(vec![
+            reply("etag: \"different\""),
+            reply("etag: \"cached\"\r\netag: \"different\""),
+            reply("etag: W/\"cached\""),
+        ]);
+        let entry = CacheEntry::for_url(&dir, &url);
+        entry.write("\"cached\"", CACHED_BODY);
+        for _ in 0..2 {
+            let (result, bodies) = fetch(&url, &dir, true);
+            assert!(result.is_err());
+            assert!(bodies.is_empty());
+        }
+        let (result, bodies) = fetch(&url, &dir, true);
+        result.unwrap();
+        assert_eq!(bodies, [CACHED_BODY]);
+        server.join().unwrap().unwrap();
     }
 
     #[test]
