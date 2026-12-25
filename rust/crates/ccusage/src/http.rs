@@ -135,18 +135,9 @@ fn http_agent(timeout: Duration, tls_config: ureq::tls::TlsConfig) -> ureq::Agen
         .new_agent()
 }
 
-fn read_bounded_body(mut reader: impl Read, max_bytes: u64) -> io::Result<String> {
-    let mut body = String::new();
-    let bytes_read = reader
-        .by_ref()
-        .take(max_bytes + 1)
-        .read_to_string(&mut body)?;
-    if bytes_read as u64 > max_bytes {
-        return Err(io::Error::other(format!(
-            "response body over {max_bytes} bytes"
-        )));
-    }
-    Ok(body)
+fn read_bounded_body(reader: impl Read, max_bytes: u64) -> io::Result<String> {
+    ccusage_core::bounded::read_bounded_string(reader, max_bytes)?
+        .ok_or_else(|| io::Error::other(format!("response body over {max_bytes} bytes")))
 }
 
 struct CacheEntry {
@@ -166,15 +157,11 @@ impl CacheEntry {
     }
 
     fn read(&self) -> Option<CachedResponse> {
-        let mut raw = String::new();
-        let bytes_read = fs::File::open(&self.path)
-            .ok()?
-            .take(CACHE_FILE_MAX_BYTES + 1)
-            .read_to_string(&mut raw)
-            .ok()?;
-        if bytes_read as u64 > CACHE_FILE_MAX_BYTES {
-            return None;
-        }
+        let raw = ccusage_core::bounded::read_bounded_string(
+            fs::File::open(&self.path).ok()?,
+            CACHE_FILE_MAX_BYTES,
+        )
+        .ok()??;
         let (etag, body) = raw.split_once('\n')?;
         if body.len() as u64 > PRICING_FETCH_MAX_BYTES {
             return None;
