@@ -58,12 +58,13 @@ jobs:
           echo "Baseline: $(git rev-parse --short "$base")  Candidate: $(git rev-parse --short HEAD)"
           git worktree add --detach "$RUNNER_TEMP/base" "$base"
           # NOTE(2026-12-04): rustup reads rust-toolchain.toml from the working directory, not from --manifest-path. Each tree builds with its own pin so a toolchain bump shows up in the comparison.
+          # NOTE(2026-12-25): The candidate checkout is older than the baseline build's outputs, so a shared target directory let cargo treat it as fresh and copy the baseline binary again. Each tree builds into its own target directory.
           build() {
             channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$1/rust-toolchain.toml")"
             rustup toolchain install "$channel" --profile minimal --no-self-update
-            RUSTUP_TOOLCHAIN="$channel" CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --manifest-path "$1/rust/Cargo.toml" \
+            RUSTUP_TOOLCHAIN="$channel" CARGO_TARGET_DIR="$RUNNER_TEMP/target-$2" cargo build --manifest-path "$1/rust/Cargo.toml" \
               --release --locked --bin ccusage --features fetch-litellm-pricing
-            cp "$RUNNER_TEMP/target/release/ccusage.exe" "$RUNNER_TEMP/$2.exe"
+            cp "$RUNNER_TEMP/target-$2/release/ccusage.exe" "$RUNNER_TEMP/$2.exe"
           }
           build "$RUNNER_TEMP/base" base
           build . candidate
