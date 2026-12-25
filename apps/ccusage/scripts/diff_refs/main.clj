@@ -127,7 +127,7 @@
 
 (def test-clock-var "CCUSAGE_TEST_NOW")
 
-;; NOTE(2026-12-25): With -p ccusage, ccusage/test-clock selects the self dev-dependency and leaves the release binary on the system clock.
+; NOTE(2026-12-25): With -p ccusage, ccusage/test-clock selects the self dev-dependency. Use test-clock directly so the release binary reads the fixture clock.
 (def clock-targets [["ccusage" "test-clock"] ["ccusage-core" "ccusage-core/test-clock"]])
 
 (defn declares-test-clock? [cargo-toml]
