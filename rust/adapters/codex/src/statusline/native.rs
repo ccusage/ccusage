@@ -1,12 +1,9 @@
 use std::{
     collections::{HashMap, VecDeque},
-    fs,
-    path::PathBuf,
     sync::{Arc, Condvar, Mutex, PoisonError},
-    time::SystemTime,
 };
 
-use ccusage_adapter_common::{source::ReportPricing, units::UnitError};
+use ccusage_adapter_common::source::ReportPricing;
 use ccusage_core::{
     Diagnostics, Result,
     cli::{AgentReportKind, CodexStatuslineArgs, DateBound, SharedArgs},
@@ -15,11 +12,12 @@ use ccusage_core::{
 use serde_json::Value;
 
 use crate::{
-    CodexServiceTier,
     aggregate::{load_groups_from_file_selection, select_session_files},
     paths, report, resolve_codex_speed,
-    speed::CodexSpeedPolicy,
 };
+
+mod fingerprint;
+use fingerprint::{Fingerprint, read_succeeded};
 
 #[derive(Default)]
 struct State {
@@ -129,14 +127,6 @@ fn refresh_output<'a>(
     }
 }
 
-#[derive(PartialEq, Eq)]
-struct Fingerprint {
-    thread_id: String,
-    today: ccusage_core::cli::DateBound,
-    speed: CodexSpeedPolicy,
-    files: Vec<(PathBuf, u64, SystemTime, Option<CodexServiceTier>)>,
-}
-
 struct CachedUsage {
     fingerprint: Fingerprint,
     text: String,
@@ -157,36 +147,14 @@ fn refresh(
     let file_groups =
         paths::collect_deduped_codex_usage_files(&paths::codex_usage_sources()?, diagnostics);
     let speed = resolve_codex_speed(args.codex_speed);
-    let files = file_groups
-        .iter()
-        .flat_map(|group| {
-            let configured_tier = group.source.configured_tier;
-            group.files.iter().filter_map(move |path| {
-                match fs::metadata(path)
-                    .and_then(|metadata| Ok((metadata.len(), metadata.modified()?)))
-                {
-                    Ok((len, modified)) => Some((path.clone(), len, modified, configured_tier)),
-                    Err(error) => {
-                        UnitError::from(error).record(path, diagnostics);
-                        None
-                    }
-                }
-            })
-        })
-        .collect();
-    let fingerprint = Fingerprint {
-        thread_id: thread_id.to_string(),
-        today,
-        speed,
-        files,
-    };
-    if let Some(cached) = cached
-        .as_ref()
-        .filter(|cached| cached.fingerprint == fingerprint)
+    let fingerprint = Fingerprint::capture(thread_id, today, speed, &file_groups, diagnostics);
+    if let (Some(current), Some(cached)) = (&fingerprint, cached.as_ref())
+        && *current == cached.fingerprint
     {
         diagnostics.merge(&cached.load_diagnostics);
         return Ok(cached.text.clone());
     }
+    *cached = None;
 
     let load_diagnostics = diagnostics.isolated();
     let session_files = select_session_files(&file_groups, thread_id, true);
@@ -233,11 +201,13 @@ fn refresh(
     )["totals"]
         .take();
     let text = format_native(&session, &today, shared.no_cost);
-    *cached = Some(CachedUsage {
-        fingerprint,
-        text: text.clone(),
-        load_diagnostics,
-    });
+    *cached = fingerprint
+        .filter(|_| read_succeeded(&load_diagnostics))
+        .map(|fingerprint| CachedUsage {
+            fingerprint,
+            text: text.clone(),
+            load_diagnostics,
+        });
     Ok(text)
 }
 

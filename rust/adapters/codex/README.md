@@ -17,6 +17,16 @@ retained. Focused loaders print the warnings after loading; unified reports retu
 source rows. Optional missing sources and deliberately suppressed records stay quiet. Existing
 lenient field conversions are unchanged.
 
+## Native statusline cache
+
+The native statusline refreshes in the background. Reuse requires the same
+thread, local day, speed policy and [rollout metadata](src/statusline/native/fingerprint.rs).
+On Unix this includes device, inode and change time, so replacing a file
+while preserving its length and modification time invalidates the entry.
+Other platforms use creation time when available. These checks use the
+existing metadata read. A change that leaves every field unchanged can
+still escape detection. Incomplete metadata and read failures prevent reuse.
+
 ## Checking input accounting
 
 The cost calculation and reports share [the non-cached input calculation](../../crates/ccusage-core/src/input.rs).
