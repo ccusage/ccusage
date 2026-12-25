@@ -52,25 +52,21 @@ pub(super) fn windowed_costs(
     );
     let session_ms = ccusage_core::cli::SessionLength::DEFAULT.as_millis();
     for days in STATUSLINE_BLOCK_LOOKBACK_DAYS {
-        if remaining.is_empty() {
-            break;
-        }
         let wider = statusline_block_shared(args, shared, now, days);
         let window = ReportWindow::from_shared(&wider);
-        let next = read_remaining_since(
-            remaining,
-            &roots,
-            shared.single_thread,
-            window.prune_before(now),
-            read,
-        );
-        remaining = next.pruned;
-        if !next.kept.is_empty() {
-            files.extend(next.kept);
-            entries = deduplicated(&mut files);
-        }
-        if remaining.is_empty() {
-            break;
+        if !remaining.is_empty() {
+            let next = read_remaining_since(
+                remaining,
+                &roots,
+                shared.single_thread,
+                window.prune_before(now),
+                read,
+            );
+            remaining = next.pruned;
+            if !next.kept.is_empty() {
+                files.extend(next.kept);
+                entries = deduplicated(&mut files);
+            }
         }
         let mut ordered = entries
             .iter()
@@ -88,8 +84,8 @@ pub(super) fn windowed_costs(
                 let first = ordered.partition_point(|entry| entry.key.timestamp < start);
                 return Ok((today_cost, active_session_block(&ordered[first..], now)));
             }
-            BlockAnchor::NeedsMoreHistory => {}
-            BlockAnchor::NeedsFullHistory => break,
+            BlockAnchor::NeedsMoreHistory if !remaining.is_empty() => {}
+            BlockAnchor::NeedsMoreHistory | BlockAnchor::NeedsFullHistory => break,
         }
     }
     if !remaining.is_empty() {
