@@ -24,8 +24,13 @@ use crate::{
 use ccusage_adapter_common::{json, jsonl, units::UnitError};
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 
+mod omp_fill;
 mod replay;
 
+use omp_fill::{
+    OmpTokenCounts, RecordedTotalTokens, replay_effective_total, replay_total_tokens,
+    reported_total_tokens,
+};
 use replay::{copied_by_entry_id, copied_by_position, entry_links, replay_billed_cost_bits};
 
 #[derive(Debug, Deserialize)]
@@ -336,11 +341,49 @@ struct PiUsage {
     #[serde(
         rename = "totalTokens",
         default,
-        deserialize_with = "jsonl::lenient_u64"
+        deserialize_with = "recorded_total_tokens"
     )]
-    total_tokens: u64,
+    total_tokens: RecordedTotalTokens,
     #[serde(default, deserialize_with = "cost_object")]
     cost: Option<PiCost>,
+    #[serde(default, deserialize_with = "jsonl::lenient_object")]
+    orchestration: Option<PiOrchestrationUsage>,
+}
+
+impl PiUsage {
+    fn omp_token_counts(&self) -> OmpTokenCounts {
+        let orchestration = self.orchestration.as_ref();
+        OmpTokenCounts {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+            orchestration_input: orchestration.map_or(0, |o| o.input),
+            orchestration_cache_read: orchestration.map_or(0, |o| o.cache_read),
+            orchestration_output: orchestration.map_or(0, |o| o.output),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PiOrchestrationUsage {
+    #[serde(default, deserialize_with = "jsonl::lenient_u64")]
+    input: u64,
+    #[serde(default, deserialize_with = "jsonl::lenient_u64")]
+    output: u64,
+    #[serde(rename = "cacheRead", default, deserialize_with = "jsonl::lenient_u64")]
+    cache_read: u64,
+}
+
+fn recorded_total_tokens<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RecordedTotalTokens, D::Error> {
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        None => RecordedTotalTokens::Absent,
+        Some(value) => value
+            .as_u64()
+            .map_or(RecordedTotalTokens::Invalid, RecordedTotalTokens::Value),
+    })
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -736,7 +779,8 @@ fn read_session_file_data_with_context(
         let output = usage_value.output;
         let cache_read = usage_value.cache_read;
         let cache_create = usage_value.cache_write;
-        let total = usage_value.total_tokens;
+        let counts = usage_value.omp_token_counts();
+        let total = reported_total_tokens(usage_value.total_tokens);
         let usage = TokenUsageRaw {
             input_tokens: input,
             output_tokens: output,
@@ -798,6 +842,10 @@ fn read_session_file_data_with_context(
         let estimated_pricing = priced.estimated;
         let extra_total_tokens = additional.report_remainder;
         if header.is_some() {
+            let replay_total =
+                replay_total_tokens(usage_value.total_tokens, counts, call.omp_fills_usage);
+            let replay_additional =
+                ccusage_core::AdditionalTokens::from_total(usage, 0, replay_total);
             let replay_cost = match call
                 .omp_fills_usage
                 .then(|| omp_filled_cost_total(usage_value.cost.as_ref()))
@@ -812,11 +860,14 @@ fn read_session_file_data_with_context(
                     timestamp,
                     model: raw_model.map(str::to_owned),
                     input_tokens: usage.input_tokens,
-                    output_tokens: additional.replay_counts(usage.output_tokens).0,
+                    output_tokens: replay_additional.replay_counts(usage.output_tokens).0,
                     cache_creation_input_tokens: usage.cache_creation_input_tokens,
                     cache_read_input_tokens: usage.cache_read_input_tokens,
-                    effective_total_tokens: crate::total_usage_tokens(usage)
-                        .saturating_add(extra_total_tokens),
+                    effective_total_tokens: replay_effective_total(
+                        usage_value.total_tokens,
+                        counts,
+                        call.omp_fills_usage,
+                    ),
                     billed_cost_bits: replay_billed_cost_bits(mode, replay_cost),
                     carrier,
                 },
