@@ -3102,3 +3102,200 @@ fn tier_breakdowns_list_a_recorded_tier_whose_request_reported_no_token_counts()
         }
     }
 }
+
+#[test]
+fn parallel_fold_matches_serial_price_batches_across_the_ninth_shard() {
+    const REQUESTS_PER_PERIOD: usize = 8_192;
+
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = PricingMap::default();
+    pricing.load_json(
+        r#"{"fold-overflow":{
+            "input_cost_per_token":1, "output_cost_per_token":1,
+            "provider_specific_entry":{"fast":2,"flex":0.5}
+        }}"#,
+    );
+    let dates = ["2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z"]
+        .map(|date| parse_ts_timestamp(date).unwrap());
+    let events = (0..REQUESTS_PER_PERIOD * dates.len())
+        .map(|index| {
+            let period = index / REQUESTS_PER_PERIOD;
+            let tier = match index % 256 {
+                0 => Some(CodexServiceTier::Fast),
+                1 => Some(CodexServiceTier::Flex),
+                _ => None,
+            };
+            let input_tokens = if tier.is_some() {
+                7_000_000_000_000_000_000 + u64::try_from(index).unwrap()
+            } else {
+                0
+            };
+            let output_tokens = input_tokens / 7;
+            CodexTokenUsageEvent {
+                session_id: "session".into(),
+                response_id: Some(format!("price-request-{index}")),
+                record_response_id: None,
+                timestamp: dates[period],
+                last_activity: if period == 0 {
+                    "2026-09-01T00:00:00Z"
+                } else {
+                    "2026-09-02T00:00:00Z"
+                }
+                .into(),
+                model: "fold-overflow".into(),
+                input_tokens,
+                cached_input_tokens: 0,
+                cache_creation_tokens: 0,
+                output_tokens,
+                reasoning_output_tokens: 0,
+                total_tokens: input_tokens + output_tokens,
+                is_fallback_model: false,
+                service_tier: tier,
+            }
+        })
+        .collect::<Vec<_>>();
+    let build = || {
+        let seen = CodexDedupe::with_shards(9, None);
+        let mut provenance = CodexEventProvenance::new(0, None);
+        for event in &events {
+            seen.record(event, &mut provenance).unwrap();
+        }
+        seen
+    };
+
+    let serial_shared = SharedArgs {
+        single_thread: true,
+        timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+        ..SharedArgs::default()
+    };
+    let parallel_shared = SharedArgs {
+        timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+        ..SharedArgs::default()
+    };
+    let serial = build()
+        .fold(&serial_shared, AgentReportKind::Daily, WeekDay::Monday)
+        .unwrap();
+    let parallel = build()
+        .fold(&parallel_shared, AgentReportKind::Daily, WeekDay::Monday)
+        .unwrap();
+    let batch_state = |usage: &crate::CodexModelUsage| {
+        usage
+            .price_batches
+            .iter()
+            .map(|(&timestamp, batches)| {
+                (
+                    timestamp,
+                    batches
+                        .iter()
+                        .map(|batch| {
+                            (
+                                batch.usage,
+                                batch.tier_usage,
+                                batch.configured_copy_usage.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for period in ["2026-09-01", "2026-09-02"] {
+        let serial_usage = &serial[period].models["fold-overflow"];
+        let parallel_usage = &parallel[period].models["fold-overflow"];
+        assert!(
+            serial_usage
+                .price_batches
+                .get(&None)
+                .is_some_and(|batches| batches.len() > 1),
+            "expected overflow price batches for {period}"
+        );
+        assert_eq!(batch_state(serial_usage), batch_state(parallel_usage));
+        assert_eq!(
+            crate::report::calculate_group_cost(
+                &serial[period],
+                Some(&pricing),
+                CodexSpeedPolicy::Auto,
+            ),
+            crate::report::calculate_group_cost(
+                &parallel[period],
+                Some(&pricing),
+                CodexSpeedPolicy::Auto,
+            ),
+            "price differs for {period}"
+        );
+    }
+}
+
+#[test]
+fn the_parallel_fold_counts_each_request_once_in_its_own_period_and_tier() {
+    let dates = [
+        "2026-09-01T00:00:00Z",
+        "2026-09-02T00:00:00Z",
+        "2026-09-03T00:00:00Z",
+        "2026-09-04T00:00:00Z",
+    ]
+    .map(|date| parse_ts_timestamp(date).unwrap());
+
+    for single_thread in [true, false] {
+        let seen = CodexDedupe::new(32, None);
+        for copy in 0..2 {
+            let mut provenance = CodexEventProvenance::new(copy, None);
+            for index in 0..18_000 {
+                let day = (index / 2) % dates.len();
+                let fast = index % 2 == 0;
+                let event = CodexTokenUsageEvent {
+                    session_id: "session".into(),
+                    response_id: None,
+                    record_response_id: fast.then(|| format!("request-{index}").into()),
+                    timestamp: dates[day]
+                        .checked_add_millis(i64::try_from(index).unwrap())
+                        .unwrap(),
+                    last_activity: format!("2026-09-{:02}T00:00:00Z", day + 1),
+                    model: if fast { "fixture-fast" } else { "fixture-flex" }.into(),
+                    input_tokens: if fast { 2 } else { 5 },
+                    cached_input_tokens: u64::from(!fast),
+                    cache_creation_tokens: 0,
+                    output_tokens: if fast { 1 } else { 2 },
+                    reasoning_output_tokens: u64::from(!fast),
+                    total_tokens: if fast { 3 } else { 7 },
+                    is_fallback_model: false,
+                    service_tier: Some(if fast {
+                        CodexServiceTier::Fast
+                    } else {
+                        CodexServiceTier::Flex
+                    }),
+                };
+                seen.record(&event, &mut provenance).unwrap();
+            }
+        }
+        let shared = SharedArgs {
+            single_thread,
+            timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+            since: Some("20260902".parse().unwrap()),
+            until: Some("20260903".parse().unwrap()),
+            ..SharedArgs::default()
+        };
+        let groups = seen
+            .fold(&shared, AgentReportKind::Daily, WeekDay::Monday)
+            .unwrap();
+        assert_eq!(groups.len(), 2);
+        for day in ["2026-09-02", "2026-09-03"] {
+            let group = &groups[day];
+            assert_eq!(group.last_activity, Some(format!("{day}T00:00:00Z")));
+            assert_eq!(group.input_tokens, 15_750);
+            assert_eq!(group.cached_input_tokens, 2_250);
+            assert_eq!(group.output_tokens, 6_750);
+            assert_eq!(group.reasoning_output_tokens, 2_250);
+            assert_eq!(group.total_tokens, 22_500);
+            assert_eq!(group.models.len(), 2);
+            let fast = &group.models["fixture-fast"];
+            assert_eq!(fast.total_tokens, 6_750);
+            assert_eq!(fast.tier_usage[CodexServiceTier::Fast].input_tokens, 4_500);
+            let flex = &group.models["fixture-flex"];
+            assert_eq!(flex.usage.cached_input_tokens, 2_250);
+            assert_eq!(flex.total_tokens, 15_750);
+            assert_eq!(flex.tier_usage[CodexServiceTier::Flex].input_tokens, 11_250);
+        }
+    }
+}
