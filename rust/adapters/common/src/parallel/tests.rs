@@ -33,6 +33,28 @@ fn small_file_batches_run_on_the_caller() {
 }
 
 #[test]
+fn size_limits_only_apply_when_all_the_input_bytes_are_known() {
+    let fixture = Fixture::new();
+    let plain = fixture.write_file("log.jsonl", "{}");
+    for name in [
+        "log.jsonl.zst",
+        "log.jsonl.zstd",
+        "state.db",
+        "db.sqlite",
+        "opaque",
+    ] {
+        let paths = [plain.clone(), fixture.write_file(name, "data")];
+        let chunks = chunk_indexes_by_size(&paths, PathBuf::as_path, 2);
+        assert_eq!(chunks.len(), 2, "{name}");
+    }
+    let renamed = [plain, fixture.path("migrating.jsonl")];
+    assert_eq!(
+        chunk_indexes_by_size(&renamed, PathBuf::as_path, 2).len(),
+        2
+    );
+}
+
+#[test]
 fn file_batches_respect_the_volume_and_the_reader_limit() {
     use super::readers::file_workers;
     const BATCH: u64 = 512 * 1024;
@@ -80,6 +102,15 @@ fn balances_file_chunks_by_size() {
         })
         .collect::<Vec<_>>();
     assert_eq!(chunk_sizes, vec![512 * 1024 + 1; 2]);
+
+    if worker_count(false, files.len()) > 1 {
+        let caller = std::thread::current().id();
+        let threads = map_parallel(&files, false, Split::BySize(PathBuf::as_path), |_| {
+            std::thread::current().id()
+        });
+        assert!(threads.iter().all(|id| *id != caller));
+        assert_ne!(threads[0], threads[3]);
+    }
 }
 
 #[test]
