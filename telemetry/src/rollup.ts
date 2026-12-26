@@ -1,4 +1,6 @@
-import * as z from 'zod';
+import { type } from 'arktype';
+
+import { calendarDate, count, timestamp } from './schema.ts';
 
 const DATASET = 'events.analyticsEngine.ccusage_telemetry';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -8,43 +10,39 @@ export const PUBLIC_STATS_KEY = 'public-stats.json';
 const MAX_PUBLIC_DAYS = 90;
 const MAX_BREAKDOWN_ROWS = 20;
 
-const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const usersSchema = z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const platformSchema = z.object({ os: z.string(), arch: z.string(), users: count });
-const versionSchema = z.object({ version: z.string(), users: count });
-const platformRowSchema = z.object({ os: z.string(), arch: z.string(), users: usersSchema });
-const versionRowSchema = z.object({ version: z.string(), users: usersSchema });
-const commandRowSchema = z.object({ command: z.string(), users: usersSchema });
-const countRowSchema = z.object({ users: usersSchema, maxSampleInterval: usersSchema });
-const samplingRowSchema = z.object({ maxSampleInterval: usersSchema });
-const publicDaySchema = z.object({
-	date: z.iso.date(),
-	generatedAt: z.iso.datetime({ offset: true }),
+const usersSchema = count.or(type('string.integer.parse').to(count));
+const platformSchema = type({ os: 'string', arch: 'string', users: count });
+const versionSchema = type({ version: 'string', users: count });
+const platformRowSchema = type({
+	os: 'string',
+	arch: 'string',
+	users: usersSchema,
+}).onUndeclaredKey('delete');
+const versionRowSchema = type({ version: 'string', users: usersSchema }).onUndeclaredKey('delete');
+const commandRowSchema = type({ command: 'string', users: usersSchema }).onUndeclaredKey('delete');
+const countRowsSchema = type([{ users: usersSchema, maxSampleInterval: usersSchema.or('null') }]);
+const samplingRowSchema = type({ maxSampleInterval: usersSchema }).onUndeclaredKey('delete');
+const publicDaySchema = type({
+	date: calendarDate,
+	generatedAt: timestamp,
 	dailyActiveUsers: count,
 	weeklyActiveUsers: count,
 	monthlyActiveUsers: count,
-	byPlatform: z.array(platformSchema),
-	byVersion: z.array(versionSchema),
-	samplingObserved: z.boolean().optional(),
+	byPlatform: platformSchema.array(),
+	byVersion: versionSchema.array(),
+	'samplingObserved?': 'boolean',
 });
-const publicStatsSchema = z.object({
-	generatedAt: z.iso.datetime({ offset: true }),
-	days: z.array(publicDaySchema).min(1).max(MAX_PUBLIC_DAYS),
-});
-const dailyRollupSchema = z.object({
-	date: z.iso.date(),
-	generatedAt: z.iso.datetime({ offset: true }),
-	dailyActiveUsers: count,
-	weeklyActiveUsers: count,
-	monthlyActiveUsers: count,
-	byPlatform: z.array(platformSchema),
-	byVersion: z.array(versionSchema),
-	byCommand: z.array(z.object({ command: z.string(), users: count })),
-	samplingObserved: z.boolean().optional(),
-});
+const publicStatsSchema = type({
+	generatedAt: timestamp,
+	days: publicDaySchema.array().atLeastLength(1).atMostLength(MAX_PUBLIC_DAYS),
+}).onDeepUndeclaredKey('delete');
+const dailyRollupSchema = type({
+	'...': publicDaySchema,
+	byCommand: type({ command: 'string', users: count }).array(),
+}).onDeepUndeclaredKey('delete');
 
-export type PublicDailyRollup = z.infer<typeof publicDaySchema>;
-export type PublicStats = z.infer<typeof publicStatsSchema>;
+export type PublicDailyRollup = typeof publicDaySchema.infer;
+export type PublicStats = typeof publicStatsSchema.infer;
 
 export type RollupBindings = {
 	ANALYTICS: { query(request: AnalyticsSQLQuery): Promise<{ data: unknown[] }> };
@@ -54,12 +52,12 @@ export type RollupBindings = {
 	};
 };
 
-export type DailyRollup = z.infer<typeof dailyRollupSchema>;
+export type DailyRollup = typeof dailyRollupSchema.infer;
 
 type AnalyticsWindow = { start: string; end: string };
 
 export function parsePublicStats(stored: string, today = new Date().toISOString().slice(0, 10)) {
-	const snapshot = publicStatsSchema.parse(JSON.parse(stored));
+	const snapshot = publicStatsSchema.assert(JSON.parse(stored));
 	let previousDate = '';
 	for (const day of snapshot.days) {
 		if (day.date >= today || day.date <= previousDate) {
@@ -94,7 +92,7 @@ export async function writeRecentRollups(
 	latestDate: string,
 	now: Date,
 ): Promise<DailyRollup[]> {
-	if (!z.iso.date().safeParse(latestDate).success) {
+	if (!calendarDate.allows(latestDate)) {
 		throw new Error('The rollup date must be a completed UTC day');
 	}
 	const latestDateMs = Date.parse(`${latestDate}T00:00:00Z`);
@@ -108,7 +106,7 @@ async function writeRollups(
 	now: Date,
 ): Promise<DailyRollup[]> {
 	const today = now.toISOString().slice(0, 10);
-	if (dates.some((date) => !z.iso.date().safeParse(date).success || date >= today)) {
+	if (dates.some((date) => !calendarDate.allows(date) || date >= today)) {
 		throw new Error('The rollup date must be a completed UTC day');
 	}
 
@@ -142,13 +140,13 @@ async function publishPublicStats(
 		const updatedRollup = updatedByDate.get(date);
 		const storedRollup = storedRollups.get(key);
 		if (!updatedRollup && storedRollup == null) continue;
-		const rollup = updatedRollup ?? dailyRollupSchema.parse(JSON.parse(storedRollup ?? ''));
+		const rollup = updatedRollup ?? dailyRollupSchema.assert(JSON.parse(storedRollup ?? ''));
 		if (rollup.date !== date) throw new Error('Daily rollup archive date does not match its key');
 		days.push(toPublicDailyRollup(rollup));
 	}
 	const latestDay = days.at(-1);
 	if (latestDay) {
-		const snapshot = publicStatsSchema.parse({ generatedAt: latestDay.generatedAt, days });
+		const snapshot = publicStatsSchema.assert({ generatedAt: latestDay.generatedAt, days });
 		await rollups.put(PUBLIC_STATS_KEY, JSON.stringify(snapshot));
 	}
 }
@@ -220,10 +218,8 @@ async function distinctUsers(
 		query: `SELECT count(DISTINCT index1) AS users, approx_max(sampleInterval) AS maxSampleInterval FROM ${DATASET} WHERE timestamp >= $start AND timestamp < $end`,
 		params: { start, end },
 	});
-	const rows = z.array(countRowSchema).length(1).parse(result.data);
-	const row = rows[0];
-	if (!row) throw new Error('Analytics Engine returned no count row');
-	return { users: row.users, samplingObserved: row.maxSampleInterval > 1 };
+	const [row] = countRowsSchema.assert(result.data);
+	return { users: row.users, samplingObserved: (row.maxSampleInterval ?? 0) > 1 };
 }
 
 async function breakdown<Row>(
@@ -231,14 +227,14 @@ async function breakdown<Row>(
 	{ start, end }: AnalyticsWindow,
 	columns: string,
 	groupBy: string,
-	rowSchema: z.ZodType<Row>,
+	rowSchema: { assert(value: unknown): Row },
 ): Promise<{ rows: Row[]; samplingObserved: boolean }> {
 	const result = await analytics.query({
 		query: `SELECT ${columns}, count(DISTINCT index1) AS users, approx_max(sampleInterval) AS maxSampleInterval FROM ${DATASET} WHERE timestamp >= $start AND timestamp < $end GROUP BY ${groupBy} ORDER BY users DESC LIMIT ${MAX_BREAKDOWN_ROWS}`,
 		params: { start, end },
 	});
-	const samplingRows = z.array(samplingRowSchema).parse(result.data);
-	const rows = z.array(rowSchema).parse(result.data);
+	const samplingRows = result.data.map((row) => samplingRowSchema.assert(row));
+	const rows = result.data.map((row) => rowSchema.assert(row));
 	return { rows, samplingObserved: samplingRows.some((row) => row.maxSampleInterval > 1) };
 }
 
@@ -308,6 +304,26 @@ if (import.meta.vitest) {
 	});
 
 	describe('writeDailyRollup', () => {
+		it('publishes an empty window when there is no maximum sample interval', async () => {
+			const put = vi.fn(async () => {});
+			const rollup = await writeDailyRollup(
+				{
+					ANALYTICS: {
+						query: async ({ query }) => ({
+							data: query.includes('GROUP BY') ? [] : [{ users: '0', maxSampleInterval: null }],
+						}),
+					},
+					ROLLUPS: { get: async () => new Map(), put },
+				},
+				'2026-10-21',
+				new Date('2026-10-22T00:15:00Z'),
+			);
+
+			expect(rollup.dailyActiveUsers).toBe(0);
+			expect(rollup.samplingObserved).toBe(false);
+			expect(put).toHaveBeenCalledWith(PUBLIC_STATS_KEY, expect.any(String));
+		});
+
 		it('archives the daily rollup and publishes a sanitized 90-day snapshot from archives', async () => {
 			const values = new Map(
 				[...archives].filter(

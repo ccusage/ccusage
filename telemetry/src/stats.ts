@@ -177,6 +177,30 @@ if (import.meta.vitest) {
 			expect(response.headers.get('cache-control')).toBe('no-store');
 		});
 
+		it.each([
+			{ date: '2026-02-29' },
+			{ generatedAt: '2026-11-24' },
+			{ generatedAt: '2026-11-24T00:00:00' },
+			{ generatedAt: '2026-11-24T00:15Z' },
+			{ generatedAt: '2026-11-24T24:00:00Z' },
+			{ dailyActiveUsers: '3' },
+			{ dailyActiveUsers: -1 },
+			{ dailyActiveUsers: 1.5 },
+			{ dailyActiveUsers: Number.MAX_SAFE_INTEGER + 1 },
+		])('withholds a snapshot with an invalid day %o', async (fields) => {
+			const snapshot = { ...stored, days: [{ ...stored.days[0], ...fields }] };
+			const response = await app.request(
+				'/v1/stats',
+				{},
+				{
+					ROLLUPS: { get: async () => JSON.stringify(snapshot) },
+				},
+			);
+
+			expect(response.status).toBe(503);
+			expect(response.headers.get('cache-control')).toBe('no-store');
+		});
+
 		it('rejects a snapshot containing more than 90 days', async () => {
 			const days = Array.from({ length: 91 }, (_, index) => ({
 				date: new Date(Date.UTC(2026, 10, 24 - 90 + index)).toISOString().slice(0, 10),

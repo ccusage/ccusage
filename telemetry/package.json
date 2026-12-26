@@ -11,17 +11,16 @@
 		"test": "vitest run"
 	},
 	"devDependencies": {
+		"@ark/aot": "catalog:telemetry",
 		"@cloudflare/workers-types": "catalog:telemetry",
-		"@hono/zod-validator": "catalog:telemetry",
 		"@tanstack/charts": "catalog:telemetry",
 		"@types/node": "catalog:types",
 		"@void/svelte": "catalog:telemetry",
+		"arktype": "catalog:telemetry",
 		"hono": "catalog:telemetry",
-		"json-schema-to-ts": "catalog:telemetry",
 		"svelte": "catalog:telemetry",
 		"vite": "catalog:telemetry",
 		"vitest": "catalog:telemetry",
-		"void": "catalog:telemetry",
-		"zod": "catalog:telemetry"
+		"void": "catalog:telemetry"
 	}
 }

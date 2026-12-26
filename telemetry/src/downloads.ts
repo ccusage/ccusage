@@ -1,4 +1,6 @@
-import * as z from 'zod';
+import { type } from 'arktype';
+
+import { calendarDate, count, timestamp } from './schema.ts';
 
 export const PUBLIC_DOWNLOADS_KEY = 'public-downloads.json';
 
@@ -16,44 +18,41 @@ const CONDA_FORGE_PACKAGE = 'ccusage';
 const USER_AGENT = 'ccusage-telemetry (+https://github.com/ccusage/ccusage)';
 const FETCH_TIMEOUT_MS = 10_000;
 
-const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const timestamp = z.iso.datetime({ offset: true });
-
-const npmSchema = z.object({
+const npmSchema = type({
 	fetchedAt: timestamp,
-	package: z.string(),
-	start: z.iso.date(),
-	end: z.iso.date(),
-	days: z.array(z.object({ date: z.iso.date(), downloads: count })).max(366),
-	binaries: z.object({
-		start: z.iso.date(),
-		end: z.iso.date(),
-		packages: z.array(z.object({ package: z.string(), platform: z.string(), downloads: count })),
+	package: 'string',
+	start: calendarDate,
+	end: calendarDate,
+	days: type({ date: calendarDate, downloads: count }).array().atMostLength(366),
+	binaries: type({
+		start: calendarDate,
+		end: calendarDate,
+		packages: type({ package: 'string', platform: 'string', downloads: count }).array(),
 	}),
 });
-const homebrewSchema = z.object({
+const homebrewSchema = type({
 	fetchedAt: timestamp,
-	formula: z.string(),
+	formula: 'string',
 	installs30d: count,
 	installs90d: count,
 	installs365d: count,
 });
-const condaForgeSchema = z.object({
+const condaForgeSchema = type({
 	fetchedAt: timestamp,
-	package: z.string(),
+	package: 'string',
 	totalDownloads: count,
 });
-const publicDownloadsSchema = z.object({
+const publicDownloadsSchema = type({
 	generatedAt: timestamp,
-	npm: npmSchema.nullable(),
-	homebrew: homebrewSchema.nullable(),
-	condaForge: condaForgeSchema.nullable(),
-});
+	npm: npmSchema.or('null'),
+	homebrew: homebrewSchema.or('null'),
+	condaForge: condaForgeSchema.or('null'),
+}).onDeepUndeclaredKey('delete');
 
-export type NpmDownloads = z.infer<typeof npmSchema>;
-export type HomebrewDownloads = z.infer<typeof homebrewSchema>;
-export type CondaForgeDownloads = z.infer<typeof condaForgeSchema>;
-export type PublicDownloads = z.infer<typeof publicDownloadsSchema>;
+export type NpmDownloads = typeof npmSchema.infer;
+export type HomebrewDownloads = typeof homebrewSchema.infer;
+export type CondaForgeDownloads = typeof condaForgeSchema.infer;
+export type PublicDownloads = typeof publicDownloadsSchema.infer;
 
 type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
 type DownloadsStore = {
@@ -62,32 +61,32 @@ type DownloadsStore = {
 };
 type Source = Exclude<keyof PublicDownloads, 'generatedAt'>;
 
-const npmRangeSchema = z.object({
-	start: z.iso.date(),
-	end: z.iso.date(),
-	package: z.string(),
-	downloads: z.array(z.object({ day: z.iso.date(), downloads: count })),
-});
-const npmPointSchema = z.object({
-	start: z.iso.date(),
-	end: z.iso.date(),
-	package: z.string(),
+const npmRangeSchema = type({
+	start: calendarDate,
+	end: calendarDate,
+	package: 'string',
+	downloads: type({ day: calendarDate, downloads: count }).array(),
+}).onDeepUndeclaredKey('delete');
+const npmPointSchema = type({
+	start: calendarDate,
+	end: calendarDate,
+	package: 'string',
 	downloads: count,
-});
-const homebrewWindowSchema = z.record(z.string(), count);
-const homebrewFormulaSchema = z.object({
-	analytics: z.object({
-		install: z.object({
+}).onDeepUndeclaredKey('delete');
+const homebrewWindowSchema = type({ '[string]': count });
+const homebrewFormulaSchema = type({
+	analytics: type({
+		install: type({
 			'30d': homebrewWindowSchema,
 			'90d': homebrewWindowSchema,
 			'365d': homebrewWindowSchema,
 		}),
 	}),
-});
-const condaForgePackageSchema = z.object({ ndownloads: count });
+}).onDeepUndeclaredKey('delete');
+const condaForgePackageSchema = type({ ndownloads: count });
 
 export function parsePublicDownloads(stored: string): PublicDownloads {
-	return publicDownloadsSchema.parse(JSON.parse(stored));
+	return publicDownloadsSchema.assert(JSON.parse(stored));
 }
 
 export async function readPublicDownloads(store: Pick<DownloadsStore, 'get'>) {
@@ -125,7 +124,7 @@ export async function writePublicDownloads(
 		const result = results[index];
 		return result?.status === 'fulfilled' ? result.value : (stored?.[source] ?? null);
 	});
-	const snapshot = publicDownloadsSchema.parse({
+	const snapshot = publicDownloadsSchema.assert({
 		generatedAt: fetchedAt,
 		npm,
 		homebrew,
@@ -142,13 +141,17 @@ export async function writePublicDownloads(
 	return snapshot;
 }
 
-async function fetchJson<T>(fetcher: Fetcher, url: string, schema: z.ZodType<T>): Promise<T> {
+async function fetchJson<T>(
+	fetcher: Fetcher,
+	url: string,
+	schema: { assert(value: unknown): T },
+): Promise<T> {
 	const response = await fetcher(url, {
 		headers: { accept: 'application/json', 'user-agent': USER_AGENT },
 		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 	});
 	if (!response.ok) throw new Error(`${url} responded with ${response.status}`);
-	return schema.parse(await response.json());
+	return schema.assert(await response.json());
 }
 
 // NOTE(2026-11-29): The named periods end at npm's latest complete day. An explicit range ending yesterday reports days npm has not counted yet as zero downloads.
@@ -222,7 +225,7 @@ if (import.meta.vitest) {
 			end,
 			package: name,
 			downloads,
-		}) satisfies z.input<typeof npmPointSchema>;
+		}) satisfies typeof npmPointSchema.inferIn;
 	const responses = new Map<string, unknown>([
 		[
 			'https://api.npmjs.org/downloads/range/last-year/ccusage',
@@ -234,7 +237,7 @@ if (import.meta.vitest) {
 					{ day: '2026-11-27', downloads: 21423 },
 					{ day: '2026-11-28', downloads: 12875 },
 				],
-			} satisfies z.input<typeof npmRangeSchema>,
+			} satisfies typeof npmRangeSchema.inferIn,
 		],
 		[
 			'https://api.npmjs.org/downloads/point/last-month/@ccusage/ccusage-darwin-arm64',
@@ -270,11 +273,11 @@ if (import.meta.vitest) {
 						'365d': { ccusage: 14086 },
 					},
 				},
-			} satisfies z.input<typeof homebrewFormulaSchema>,
+			} satisfies typeof homebrewFormulaSchema.inferIn,
 		],
 		[
 			'https://api.anaconda.org/package/conda-forge/ccusage',
-			{ ndownloads: 15123 } satisfies z.input<typeof condaForgePackageSchema>,
+			{ ndownloads: 15123 } satisfies typeof condaForgePackageSchema.inferIn,
 		],
 	]);
 	const fetcher = vi.fn<Fetcher>(async (url) =>
