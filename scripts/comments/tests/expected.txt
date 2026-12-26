@@ -38,6 +38,11 @@ rust/src/lib.rs:23: rust-doc-scope: //! This is module documentation.
 rust/src/lib.rs:26: rust-doc-scope: #[doc = "Internal attribute documentation."]
 rust/src/lib.rs:33: rust-doc-scope: /// Unreachable public item.
 rust/src/lib.rs:36: rust-doc-scope: #[doc = "Unreachable public attribute documentation."]
+rust/src/lib.rs:55: rust-doc-scope: /// Nested implementation detail.
+rust/src/lib.rs:61: rust-doc-scope: /// Private trait method.
+rust/src/lib.rs:66: rust-doc-scope: #[doc = "Restricted type."]
+rust/src/lib.rs:72: rust-doc-scope: /// Private module method.
+rust/src/lib.rs:79: rust-doc-scope: /// Private implementation.
 rust/src/module.rs:1: rust-doc-scope: //! Module only.
 script.bb:3: note-format: ; Untracked provenance.
 script.bb:3: trailing-comment: ; Untracked provenance.
