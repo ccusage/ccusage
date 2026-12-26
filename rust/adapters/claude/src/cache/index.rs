@@ -13,7 +13,7 @@ use ccusage_core::{
     TimestampMs,
     bounded::read_bounded_bytes,
     cli::SessionLength,
-    state_file::{Replace, Writer, open_for_read},
+    state_file::{Replace, Writer, cache_wall_seconds, open_for_read},
 };
 use ccusage_effects::Handler;
 use ring::{
@@ -198,7 +198,7 @@ pub(crate) struct Builder {
 
 impl Builder {
     pub(crate) fn new(day: i64, now: TimestampMs) -> Option<Self> {
-        Self::at(day, now, now.as_millis().div_euclid(1000))
+        Self::at(day, now, cache_wall_seconds()?)
     }
 
     pub(crate) fn at(day: i64, now: TimestampMs, wall_seconds: i64) -> Option<Self> {
