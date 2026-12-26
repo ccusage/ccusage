@@ -161,6 +161,32 @@ struct CopilotUsageCandidate {
     call_key: Option<CallKey>,
 }
 
+// NOTE(2026-12-26, #2874): One trace and span can be exported under conflicting sessions. Keep the other labels for the later agreement check without retaining the duplicate rows.
+#[derive(Default)]
+struct ExportSessions(HashMap<CallKey, HashSet<String>>);
+
+impl ExportSessions {
+    fn record(&mut self, kept: &CopilotUsageCandidate, other: &CopilotUsageCandidate) {
+        if other.has_session
+            && (!kept.has_session || kept.session_id != other.session_id)
+            && let Some(key) = &kept.call_key
+        {
+            self.0
+                .entry(key.clone())
+                .or_default()
+                .insert(other.session_id.clone());
+        }
+    }
+
+    fn known<'a>(&'a self, call: &'a CopilotUsageCandidate) -> impl Iterator<Item = &'a str> {
+        let others = call.call_key.as_ref().and_then(|key| self.0.get(key));
+        call.has_session
+            .then_some(call.session_id.as_str())
+            .into_iter()
+            .chain(others.into_iter().flatten().map(String::as_str))
+    }
+}
+
 impl CopilotUsageCandidate {
     fn dedup_key(&self) -> String {
         self.call_key.as_ref().map_or_else(
@@ -263,10 +289,12 @@ pub(crate) fn reconcile_otel_calls(files: Vec<OtelFileCalls>) -> Vec<CopilotUsag
             }
         }
     }
+    let mut sessions = ExportSessions::default();
     let mut evidence = HashMap::<&CallKey, (Option<String>, Option<RequestId>, u64)>::new();
     for call in &calls {
         if let Some(key) = &call.call_key {
             let first = &calls[earliest[key]];
+            sessions.record(first, call);
             let (response_id, service_request_id, fallback_output_tokens) = evidence
                 .entry(key)
                 .or_insert_with(|| (None, None, first.fallback_output_tokens));
@@ -304,7 +332,7 @@ pub(crate) fn reconcile_otel_calls(files: Vec<OtelFileCalls>) -> Vec<CopilotUsag
             Some(call)
         })
         .collect::<Vec<_>>();
-    let sets = CandidateSets::new(&mut candidates);
+    let sets = CandidateSets::new(&mut candidates, &sessions);
     candidates
         .into_iter()
         .enumerate()
@@ -489,7 +517,7 @@ struct CandidateSets {
 }
 
 impl CandidateSets {
-    fn new(candidates: &mut [CopilotUsageCandidate]) -> Self {
+    fn new(candidates: &mut [CopilotUsageCandidate], sessions: &ExportSessions) -> Self {
         let mut best_source_by_trace = HashMap::new();
         let mut best_source_by_response = HashMap::new();
         for candidate in &*candidates {
@@ -505,7 +533,7 @@ impl CandidateSets {
         Self {
             best_source_by_trace,
             best_source_by_response,
-            repeated_chat_spans: repeated_chat_spans(candidates),
+            repeated_chat_spans: repeated_chat_spans(candidates, sessions),
         }
     }
 }
@@ -525,7 +553,10 @@ fn keep_best_source(
 }
 
 // NOTE(2026-10-10, #1858): Copilot CLI can re-export a chat span under new trace or span IDs with the original response ID and usage. VS Code reuses response IDs across a turn, so compare usage as well.
-fn repeated_chat_spans(candidates: &mut [CopilotUsageCandidate]) -> HashSet<usize> {
+fn repeated_chat_spans(
+    candidates: &mut [CopilotUsageCandidate],
+    sessions: &ExportSessions,
+) -> HashSet<usize> {
     let mut first = HashMap::new();
     let mut duplicates = HashMap::<usize, Vec<usize>>::new();
     for (index, candidate) in candidates.iter().enumerate() {
@@ -572,11 +603,13 @@ fn repeated_chat_spans(candidates: &mut [CopilotUsageCandidate]) -> HashSet<usiz
                         session
                     }
                 };
-            if needs_session && candidate.has_session {
-                session.merge(SessionHint {
-                    priority: SESSION_PRIORITY,
-                    id: Some(candidate.session_id.clone()),
-                });
+            if needs_session {
+                for id in sessions.known(candidate) {
+                    session.merge(SessionHint {
+                        priority: SESSION_PRIORITY,
+                        id: Some(id.to_owned()),
+                    });
+                }
             }
         }
         let mut transfer = None;
@@ -609,14 +642,13 @@ fn repeated_chat_spans(candidates: &mut [CopilotUsageCandidate]) -> HashSet<usiz
         }
         if let Some((owner, kept)) = transfer {
             // NOTE(2026-12-26, #2874): Fallback labels do not identify sessions. Treat a request as foreign only when known sessions disagree and no named copy confirms it locally.
-            let mut named = indices()
-                .filter(|&i| {
-                    candidates[i].service_request_id.is_some() && candidates[i].has_session
-                })
-                .peekable();
-            let foreign = candidates[kept].has_session
-                && named.peek().is_some()
-                && named.all(|i| candidates[i].session_id != candidates[kept].session_id);
+            let foreign = candidates[kept].has_session && {
+                let mut named = indices()
+                    .filter(|&i| candidates[i].service_request_id.is_some())
+                    .flat_map(|i| sessions.known(&candidates[i]))
+                    .peekable();
+                named.peek().is_some() && named.all(|id| id != candidates[kept].session_id)
+            };
             candidates[kept].service_request_id = match candidates[owner].service_request_id.take()
             {
                 Some(RequestId::Direct(id)) if foreign => Some(RequestId::OtherSession(id)),

@@ -3151,7 +3151,33 @@ fn a_fallback_label_does_not_contradict_the_only_known_session() {
 }
 
 #[test]
-fn a_fallback_label_remains_when_the_named_sessions_disagree() {
+fn confirming_credit_coverage_does_not_consume_a_receipt() {
+    let copy = chat_copy("copy", "2026-01-02T09:00:00Z", "session-a", None);
+    let y = chat_copy("y", "2026-01-02T09:01:00Z", "session-b", Some("y"));
+    let mut other = chat_copy("other", "2026-01-02T09:02:00Z", "session-c", None);
+    other["attributes"]["gen_ai.usage.input_tokens"] = json!(2);
+    let a_time = "2026-01-02T09:03:00.000Z";
+    for b_time in ["2026-01-02T09:02:00.000Z", "2026-01-02T09:04:00.000Z"] {
+        let fixture = fs_fixture!({
+            "home/.copilot/session-state/session-a/events.jsonl": usage_record(
+                "record-x", a_time, json!({"serviceRequestId": "x", "apiCallId": "shared", "inputTokens": 2}),
+            ),
+            "home/.copilot/session-state/session-b/events.jsonl": usage_record(
+                "record-y", b_time, json!({"serviceRequestId": "y", "apiCallId": "shared", "inputTokens": 1}),
+            ),
+            "home/.copilot/otel/otel.jsonl": [&copy, &y, &other].map(ToString::to_string).join("\n"),
+        });
+        let mut expected = [(a_time.to_string(), 2), (b_time.to_string(), 1)];
+        expected.sort();
+        assert_eq!(
+            usage_rows(&load_copilot_home(&fixture, &utc_args())),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_fallback_label_requires_agreement_across_all_exports() {
     let mut weak = chat_copy("weak", "2026-01-02T09:00:00Z", "unused", Some("request"));
     weak["traceId"] = json!("other-trace");
     weak["attributes"]
@@ -3160,14 +3186,18 @@ fn a_fallback_label_remains_when_the_named_sessions_disagree() {
         .remove("gen_ai.conversation.id");
     weak["attributes"]["github.copilot.interaction_id"] = json!("turn");
     let a = chat_copy("a", "2026-01-02T09:01:00Z", "session-a", Some("request"));
-    let b = chat_copy("b", "2026-01-02T09:02:00Z", "session-b", Some("request"));
-    for order in [[&weak, &a, &b], [&b, &a, &weak]] {
-        let fixture = fs_fixture!({
-            "home/.copilot/otel/otel.jsonl": order.map(ToString::to_string).join("\n"),
-        });
-        let entries = load_copilot_home(&fixture, &utc_args());
-        assert_eq!(entries.len(), 1);
-        assert_eq!(&*entries[0].session_id, "turn");
+    for span in ["a", "b"] {
+        for (session, expected) in [("session-a", "session-a"), ("session-b", "turn")] {
+            let b = chat_copy(span, "2026-01-02T09:02:00Z", session, Some("request"));
+            for order in [[&weak, &a, &b], [&b, &a, &weak]] {
+                let fixture = fs_fixture!({
+                    "home/.copilot/otel/otel.jsonl": order.map(ToString::to_string).join("\n"),
+                });
+                let entries = load_copilot_home(&fixture, &utc_args());
+                assert_eq!(entries.len(), 1);
+                assert_eq!(&*entries[0].session_id, expected);
+            }
+        }
     }
 }
 
@@ -3180,17 +3210,14 @@ fn a_local_named_copy_supplies_evidence_even_if_a_foreign_one_was_earlier() {
         "session-b",
         Some("request"),
     );
-    let local = chat_copy(
-        "local",
-        "2026-01-02T09:02:00Z",
-        "session-a",
-        Some("request"),
-    );
-    for order in [[&local, &foreign], [&foreign, &local]] {
-        for position in 0..=2 {
-            let mut lines = order.map(ToString::to_string).to_vec();
-            lines.insert(position, anonymous.to_string());
-            assert_local_credit_coverage(&lines);
+    for span in ["local", "foreign"] {
+        let local = chat_copy(span, "2026-01-02T09:02:00Z", "session-a", Some("request"));
+        for order in [[&local, &foreign], [&foreign, &local]] {
+            for position in 0..=2 {
+                let mut lines = order.map(ToString::to_string).to_vec();
+                lines.insert(position, anonymous.to_string());
+                assert_local_credit_coverage(&lines);
+            }
         }
     }
 }

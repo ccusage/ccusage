@@ -32,11 +32,11 @@ even within the same turn.
 
 Only local evidence can establish coverage for the session's credit watermark. If a receipt
 has already accounted for a named copy from another session, a separate local receipt can
-cover the anonymous export by response ID. This changes only credit coverage. Neither a
-copied request ID alone nor a local receipt with a different request ID can do both jobs. A row
-with neither ID is never matched, so a call with both a receipt and such a row counts twice. Receipt matching removes no other row; the
-shutdown reconciliation below still applies to OpenTelemetry rows of the shutdowns kept before the
-first receipt.
+cover the anonymous export by response ID. This changes only credit coverage. The local
+receipt remains available to replace one compatible row, and cannot remove a named call
+with a different request ID. A row with neither ID is never matched, so a call with both
+a receipt and such a row counts twice. The shutdown reconciliation below still applies to
+OpenTelemetry rows of the shutdowns kept before the first receipt.
 
 Session-state shutdown records are cumulative per canonical `(session, model)` pair, so
 resumed sessions emit one shutdown per resume. The adapter reports each snapshot as interval
@@ -60,8 +60,9 @@ exports twice, with the response ID and usage of one call, count once at the ear
 Distinct service request IDs identify separate calls even when the response ID, model and usage
 match. For equal timestamps, prefer a known session, then a named request, then the
 lexicographically earlier session label. A copy with only an interaction or response ID inherits
-the session when all explicit or trace-resolved sessions for that call agree. If they disagree
-or none is known, the copy keeps its fallback label. Any named export in the retained session
+the session when all explicit or trace-resolved sessions for that call agree. This includes
+copies with the same trace and span IDs. If the sessions disagree or none is known, the copy
+keeps its fallback label. Any named export in the retained session
 can confirm the request ID there, even if another session exported it earlier. A fallback label
 alone cannot establish a conflict.
 With several possible requests the copy contributes no extra usage and cannot change any

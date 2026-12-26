@@ -74,7 +74,7 @@ pub(super) fn recorded_otel_calls(
                             local && entry.call_ids.compatible_request(&record.call_ids)
                         }
                         Pass::CopiedRequest => entry.call_ids.has_indirect_request(),
-                        // NOTE(2026-12-26, #2874): A separate receipt can account for the anonymous local export. Require the named copy's own receipt first so a different request cannot remove its tokens.
+                        // NOTE(2026-12-26, #2874): Only the named copy's own receipt can remove its tokens. A separate local receipt can confirm credit coverage and still replace its own usage.
                         Pass::LocalCoverage => {
                             local && prior == Some(&false) && entry.call_ids.has_indirect_request()
                         }
@@ -92,6 +92,10 @@ pub(super) fn recorded_otel_calls(
                     )
                 });
             if let Some(index) = nearest {
+                if matches!(pass, Pass::LocalCoverage) {
+                    replaced.insert(index, true);
+                    continue;
+                }
                 let covers = !matches!(pass, Pass::CopiedRequest)
                     && otel_entries[index].session_id == record.session_id;
                 replaced.insert(index, covers);
