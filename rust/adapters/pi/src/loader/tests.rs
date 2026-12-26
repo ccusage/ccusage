@@ -874,11 +874,8 @@ fn a_shared_header_without_usage_does_not_identify_the_parent() {
     );
 }
 
-#[test]
-fn an_unmatched_unreported_suffix_keeps_the_parent_id_ambiguous() {
+fn assert_ambiguous_suffix(tail: &str) {
     let old = linked_usage_line("old", None, "2026-01-01T08:00:01Z", 50);
-    let tail =
-        zero_token_assistant_line("extra", "old", "2026-01-01T08:02:00Z", json!({"total": 0}));
     assert_resumed_parent(
         &old,
         &format!("{old}\n{tail}"),
@@ -890,6 +887,80 @@ fn an_unmatched_unreported_suffix_keeps_the_parent_id_ambiguous() {
             ("work", "b", 100),
         ],
     );
+}
+
+#[test]
+fn an_unmatched_unreported_suffix_keeps_the_parent_id_ambiguous() {
+    let tail =
+        zero_token_assistant_line("extra", "old", "2026-01-01T08:02:00Z", json!({"total": 0}));
+    assert_ambiguous_suffix(&tail);
+}
+
+#[test]
+fn rejected_usage_after_a_matched_prefix_keeps_the_parent_id_ambiguous() {
+    let line = linked_usage_line("extra", Some("old"), "2026-01-01T08:02:00Z", 51);
+    let mut bad: serde_json::Value = serde_json::from_str(&line).unwrap();
+    bad["message"]["usage"] = serde_json::Value::Null;
+    for rejected in [
+        bad.to_string(),
+        line.replace("\"usage\":", "\"usage\":{},\"usage\":"),
+        line.replace("08:02:00Z", "invalid"),
+        line.replace("\"input\":51", &format!("\"input\":{}", u64::MAX)),
+        line.replace("\"input\":51", "\"input\":51,\"input\":1"),
+        line[..line.len() - 1].to_owned(),
+    ] {
+        assert_ne!(line, rejected);
+        assert_ambiguous_suffix(&rejected);
+    }
+}
+
+#[test]
+fn resolving_an_ambiguous_id_must_not_invalidate_its_own_evidence() {
+    for parent in [None, Some("b")] {
+        let fixture = Fixture::new();
+        fixture.write_file(
+            "store/work/p.jsonl",
+            omp_session_line("p", "2026-01-01T06:00:00Z", parent),
+        );
+        write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+        let old = [
+            omp_user_line("start", None, "2026-01-01T07:01:00Z"),
+            zero_token_assistant_line("zero", "start", "2026-01-01T07:02:00Z", json!({"total":0})),
+        ]
+        .join("\n");
+        let history = omp_session_line("b", "2026-01-01T07:00:00Z", Some("p"));
+        let recent = linked_usage_line("one", Some("zero"), "2026-01-01T13:01:00Z", 80);
+        fixture.write_file("store/other/f/b.jsonl", format!("{history}\n{old}"));
+        fixture.write_file(
+            "store/work/p/b.jsonl",
+            format!("{history}\n{old}\n{recent}"),
+        );
+        fixture.write_file(
+            "store/work/a.jsonl",
+            [
+                omp_session_line("a", "2026-01-01T14:00:00Z", Some("b")),
+                old,
+                recent,
+                linked_usage_line("two", Some("one"), "2026-01-01T15:00:00Z", 120),
+            ]
+            .join("\n"),
+        );
+        for owner in ["work/p", "other/f"] {
+            write_task(&fixture, owner, &[100]);
+        }
+        for single_thread in [true, false] {
+            let shared = SharedArgs {
+                single_thread,
+                ..SharedArgs::default()
+            };
+            let entries = load_store(&shared, vec![fixture.path("store")]);
+            assert_eq!(
+                projects_sessions_and_inputs(&entries),
+                [("work", "a", 120), ("work", "b", 80), ("work", "task", 100)],
+                "{parent:?}, single_thread={single_thread}"
+            );
+        }
+    }
 }
 
 fn assert_resumed_parent(old: &str, copied: &str, expected: &[(&str, &str, u64)]) {
@@ -1029,16 +1100,15 @@ fn a_live_fork_can_need_several_generations_of_pruned_copy_owners() {
             &since_january_tenth(single_thread),
             vec![fixture.path("store")],
         );
-        let rows = projects_sessions_and_inputs(&entries);
-        assert!(
-            rows.iter().all(|(project, _, _)| *project == "work"),
-            "{rows:?}"
+        assert_eq!(
+            projects_sessions_and_inputs(&entries),
+            [
+                ("work", "p1", 5),
+                ("work", "p2", 5),
+                ("work", "p3", 5),
+                ("work", "p3", 100),
+            ]
         );
-        let resumed = rows
-            .into_iter()
-            .filter(|(_, _, input)| *input == 100)
-            .collect::<Vec<_>>();
-        assert_eq!(resumed, [("work", "p3", 100)]);
     }
 }
 
@@ -1152,6 +1222,46 @@ fn restoring_an_ancestor_reconsiders_its_ambiguous_parent_id() {
             [("work", "b", 100), ("work", "x", 300)]
         );
     }
+}
+
+#[test]
+fn an_inferred_fork_can_invalidate_the_copy_that_identified_another_parent() {
+    let fixture = Fixture::new();
+    write_owner(&fixture, "second/b", "b", 6, None);
+    write_owner(&fixture, "first/a", "a", 12, Some("second/b"));
+    write_owner(&fixture, "third/c", "c", 16, Some("first/a"));
+    let owner = [
+        omp_session_line("n", "2026-01-01T07:00:00Z", None),
+        linked_usage_line("owner", None, "2026-01-01T07:01:00Z", 10),
+    ]
+    .join("\n");
+    for dir in ["first/a", "third/c"] {
+        fixture.write_file(format!("store/{dir}/n.jsonl"), &owner);
+    }
+    fixture.write_file(
+        "store/second/b/n.jsonl",
+        omp_session_line("m", "2026-01-01T11:00:00Z", Some("n")),
+    );
+    for dir in ["first/a/n", "second/b/n"] {
+        write_task(&fixture, dir, &[100]);
+    }
+    fixture.write_file(
+        "store/work/next.jsonl",
+        [
+            omp_session_line("next", "2026-01-01T15:00:00Z", Some("task")),
+            linked_usage_line("0", None, "2026-01-01T08:00:01Z", 100),
+        ]
+        .join("\n"),
+    );
+    assert_tasks(
+        &fixture,
+        &[
+            ("first", "n", 10),
+            ("first", "task", 100),
+            ("second", "task", 100),
+            ("work", "next", 100),
+        ],
+    );
 }
 
 #[test]

@@ -237,15 +237,17 @@ impl PiReplayPlan {
             );
         }
 
+        let mut inferred = HashMap::<usize, PathBuf>::new();
         let (forks, artifacts) = loop {
-            let valid = |index| has_valid_lineage(index, &parent_by_child, &invalid_lineage);
+            let valid =
+                |index| lineage_conflict(index, &parent_by_child, &invalid_lineage).is_none();
             let forks = parent_by_child
                 .iter()
                 .filter_map(|(&child, &replay)| valid(child).then_some((child, replay)))
                 .collect::<Vec<_>>();
             let artifacts =
                 artifact_replays(&forks, &normalized_files, &files_by_path, loaded, valid);
-            if artifacts.is_empty() {
+            if artifacts.is_empty() && inferred.is_empty() {
                 break (forks, artifacts);
             }
             let needed_ids =
@@ -257,7 +259,7 @@ impl PiReplayPlan {
                 loaded,
                 &mut read_pruned,
             );
-            if ambiguous.is_empty() {
+            if ambiguous.is_empty() && inferred.is_empty() {
                 break (forks, artifacts);
             }
             // NOTE(2026-12-26, #2635): A copied directory repeats nested parent IDs. Only a verified full replay can stop a file from making its ID ambiguous. Resolving one owner can expose copies another level down.
@@ -279,27 +281,50 @@ impl PiReplayPlan {
                     .copied()
                     .filter(|i| !copies.contains(i)),
             );
+            // NOTE(2026-12-26, #2635): A new fork can change which nested artifacts form a cycle. Withdraw an inference if its supporting copies no longer establish a unique parent.
+            let previous = inferred.len();
+            inferred.retain(|child, reference| {
+                if resolve_session_id(reference, &originals)
+                    == Some(parent_by_child[child].parent_index)
+                {
+                    return true;
+                }
+                parent_by_child.remove(child);
+                false
+            });
+            if inferred.len() != previous {
+                continue;
+            }
             let before = ambiguous.len();
             ambiguous.retain(|&(child, fork_timestamp, ref reference)| {
                 let Some(parent_index) = resolve_session_id(reference, &originals) else {
                     return true;
                 };
-                if child == parent_index {
-                    invalid_lineage.insert(child);
-                } else {
-                    parent_by_child.insert(
-                        child,
-                        ParentReplay {
-                            parent_index,
-                            fork_timestamp,
-                        },
-                    );
-                }
+                inferred.insert(child, reference.clone());
+                parent_by_child.insert(
+                    child,
+                    ParentReplay {
+                        parent_index,
+                        fork_timestamp,
+                    },
+                );
                 false
             });
             // NOTE(2026-12-26, #2635): Restoring an ancestor can expose another ambiguous parent after we collect the needed IDs. Recompute them before concluding that no more copies can be resolved.
             if !restored && ambiguous.len() == before {
                 break (forks, artifacts);
+            }
+            // NOTE(2026-12-26, #2635): Several inferred links can close a cycle together. Remove its members as a group so independent descendants keep their verified parents regardless of file order.
+            let circular = inferred
+                .keys()
+                .copied()
+                .filter(|&child| {
+                    lineage_conflict(child, &parent_by_child, &invalid_lineage) == Some(child)
+                })
+                .collect::<Vec<_>>();
+            for child in circular {
+                inferred.remove(&child);
+                parent_by_child.remove(&child);
             }
         };
 
@@ -564,23 +589,20 @@ fn load_pruned_replays(
     gained_history
 }
 
-fn has_valid_lineage(
+fn lineage_conflict(
     child_index: usize,
     parent_by_child: &HashMap<usize, ParentReplay>,
     invalid_lineage: &HashSet<usize>,
-) -> bool {
+) -> Option<usize> {
     let mut visited = HashSet::new();
     let mut current = child_index;
     while let Some(replay) = parent_by_child.get(&current) {
-        if invalid_lineage.contains(&current) {
-            return false;
-        }
-        if !visited.insert(current) {
-            return false;
+        if invalid_lineage.contains(&current) || !visited.insert(current) {
+            return Some(current);
         }
         current = replay.parent_index;
     }
-    !invalid_lineage.contains(&current)
+    invalid_lineage.contains(&current).then_some(current)
 }
 
 fn resolve_parent_index(

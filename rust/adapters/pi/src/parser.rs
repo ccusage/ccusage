@@ -524,6 +524,7 @@ impl std::ops::Deref for PiLoadedEntry {
 pub(crate) struct PiSessionData {
     pub(crate) header: Option<PiSessionHeader>,
     usage: Vec<PiUsageRecord>,
+    usage_complete: bool,
     inherited_usage: usize,
     entry_links: PiEntryLinks,
     pub(crate) entries: Vec<PiLoadedEntry>,
@@ -570,7 +571,9 @@ impl PiSessionData {
                 .iter()
                 .filter(|usage| usage.reported)
                 .count(),
-            complete: child.has_replay_history() && copied == child.usage.len(),
+            complete: child.usage_complete
+                && child.has_replay_history()
+                && copied == child.usage.len(),
         })
     }
 }
@@ -615,6 +618,7 @@ pub(crate) fn read_session_header(
     Ok(PiSessionData {
         header: header.flatten(),
         usage: Vec::new(),
+        usage_complete: false,
         inherited_usage: 0,
         entry_links: PiEntryLinks::Absent,
         entries: Vec::new(),
@@ -645,6 +649,7 @@ fn read_session_file_data_with_context(
     let prefilter = LinePrefilter::any(&[br#""usage""#, br#""assistant""#]);
     let mut entries = Vec::new();
     let mut usage_records = Vec::new();
+    let mut usage_complete = true;
 
     jsonl::read_file(path, diagnostics, |line, diagnostics| {
         // NOTE(2026-12-03, #2629): omp writes a fixed-width title line before the session header, so the header is not line 0. Skip leading title lines to find it, and keep the title slot out of the entry links.
@@ -684,6 +689,7 @@ fn read_session_file_data_with_context(
         let Some(mut record) =
             line.record::<PiRecord<'_>>(path, diagnostics, Some(is_pi_usage_envelope))
         else {
+            usage_complete = false;
             return;
         };
         let number = line.number();
@@ -691,16 +697,15 @@ fn read_session_file_data_with_context(
         let Some(call) = pi_call_usage(&record) else {
             return;
         };
+        let mut reject_usage = |detail: &'static str| {
+            usage_complete = false;
+            diagnostics.record(Skip::record(path, number, SkipKind::InvalidData, detail));
+        };
         let carrier = call.carrier;
         let usage_value = match call.usage {
             UsageKey::Once(raw) => serde_json::from_str::<PiUsageField>(raw.get()).map(Some),
             UsageKey::Repeated => {
-                diagnostics.record(Skip::record(
-                    path,
-                    number,
-                    SkipKind::InvalidData,
-                    "pi usage appears more than once",
-                ));
+                reject_usage("pi usage appears more than once");
                 return;
             }
             UsageKey::Absent => Ok(None),
@@ -708,21 +713,11 @@ fn read_session_file_data_with_context(
         let usage_value = match usage_value {
             Ok(Some(PiUsageField::Object(usage))) => usage,
             Ok(Some(PiUsageField::Malformed)) => {
-                diagnostics.record(Skip::record(
-                    path,
-                    number,
-                    SkipKind::InvalidData,
-                    "pi usage is not an object",
-                ));
+                reject_usage("pi usage is not an object");
                 return;
             }
             Err(_) => {
-                diagnostics.record(Skip::record(
-                    path,
-                    number,
-                    SkipKind::InvalidData,
-                    "pi usage fields do not decode",
-                ));
+                reject_usage("pi usage fields do not decode");
                 return;
             }
             // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` also gives an assistant message without `usage` zero usage when it loads a session, so a fork copies it as a zero-token record. Reading the original as the same zero record keeps the copied history aligned.
@@ -747,12 +742,7 @@ fn read_session_file_data_with_context(
         let Some(counted_tokens) =
             ccusage_core::checked_total_usage_tokens(usage, additional.report_remainder)
         else {
-            diagnostics.record(Skip::record(
-                path,
-                number,
-                SkipKind::InvalidData,
-                "Pi token counts exceed the u64 range",
-            ));
+            reject_usage("Pi token counts exceed the u64 range");
             return;
         };
         let parsed_timestamp = timestamp_text
@@ -787,6 +777,7 @@ fn read_session_file_data_with_context(
         let cost = priced.cost;
         let reported = counted_tokens > 0 || cost > 0.0;
         let Some((timestamp_text, timestamp)) = timestamp_text.zip(parsed_timestamp) else {
+            usage_complete = false;
             if reported {
                 diagnostics.record(Skip::record(
                     path,
@@ -891,6 +882,7 @@ fn read_session_file_data_with_context(
         header,
         entry_links: entry_links(links),
         usage: usage_records,
+        usage_complete,
         inherited_usage,
         entries,
     })

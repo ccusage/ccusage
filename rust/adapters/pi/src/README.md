@@ -111,8 +111,11 @@ When forks nest, the loader compares every matching original and skips the
 longest verified prefix. Later calls stay with the fork. When a nested fork
 identifies its parent by ID, a copy can be set aside only if it contains
 usage records and every one matches. This includes zero-token calls that
-add no rows to the report. The loader retains usage when the copy
-relationships form a cycle or when unrelated projects only share an ID.
+add no rows to the report. A rejected usage record leaves the ID ambiguous
+even if all the readable records match. The loader discards inferred links
+that close a parent cycle and checks that the remaining links still have
+the copies that established them. Unrelated projects can share an ID
+without losing usage.
 
 With `--since`, the loader initially reads only the header of a session last
 changed more than a day before the since date. That keeps the lineage valid
