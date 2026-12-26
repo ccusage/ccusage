@@ -124,6 +124,12 @@ cache reads before applying this subtraction.
 
 ## Replacing state files
 
+[State writers](src/state_file.rs) hold a sidecar lock for one target.
+The caller supplies only replacement bytes. Settings reserve the `.lock`
+suffix and Claude statusline caches reserve `.writer`, including ASCII
+case variants. All writers must use the same locking convention for a
+given target.
+
 Verus checks the order of writes, renames and cleanup in the production
 [publication protocol](../ccusage-effects/src/lib.rs). Given a fresh
 sibling file, it proves that success publishes exactly the

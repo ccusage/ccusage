@@ -39,11 +39,6 @@ let prices = |Lookup(name): Lookup<'_>| (name == "example").then_some(12);
 assert_eq!(price(&prices, "example"), Some(12));
 ```
 
-In this workspace the CLI has separate handlers for
-[catalogue requests](../ccusage-core/src/pricing/fetch.rs) and
-[reserved telemetry pings](../ccusage/src/telemetry/sender.rs).
-The [core crate](../ccusage-core/README.md) supplies the readers, files and child processes.
-
 Use a protocol when several operations must happen in order.
 
 | Driver                | Handler obligations                                                                 | Driver guarantees                                                                            |
@@ -51,6 +46,28 @@ Use a protocol when several operations must happen in order.
 | `bounded::read`       | Fill a prefix up to the cap or the end of one frame.                                | Retain a complete frame within the limit. Clear the buffer on rejection or error.            |
 | `publication::commit` | Stage privately and replace atomically. Leave the destination unchanged on failure. | Publish only after a full write. Attempt cleanup on failure and preserve the original error. |
 | `pipe::deliver`       | Close input even if writing fails. Reap the child when asked to wait.               | Always wait after the write returns. Prefer the child's error if both operations fail.       |
+
+## How ccusage uses it
+
+- [Configuration](../ccusage-config/src/config/discovery.rs) takes one
+  explicit path or a search list. The selected path carries its origin,
+  so the statusline can distinguish a discovery failure from a bad `--config`.
+- A [catalogue request](../ccusage-core/src/pricing/fetch.rs) borrows its
+  loader. [Cache publication](../ccusage/src/http/accepted.rs) uses the
+  same bytes that the loader accepted and checks the ETag before writing.
+- The [report writer](../ccusage-core/src/output/json.rs) accepts prepared
+  JSON. Preparation applies the cost policy and selects stdout or jq.
+- A [state writer](../ccusage-core/src/state_file.rs) owns the locked
+  path. A replacement supplies bytes and cannot redirect the write.
+- [Reservation](../ccusage/src/telemetry/reservation.rs) gives the launcher
+  a ping only after saving the day. The [sender](../ccusage/src/telemetry/sender.rs)
+  validates the claim before passing an approved ping to HTTP.
+
+Some operations need only an owned value. Each background reader consumes a
+[slot](../../adapters/common/src/parallel/readers.rs). Opening a
+[log](../ccusage-core/src/state_file.rs) returns a handle that must pass
+inspection before the reader can access the bytes. Neither needs another
+handler trait.
 
 ## Guarantees and limits
 
