@@ -379,29 +379,43 @@ fn alternate_prefix<T: Clone + Ord + std::hash::Hash>(
                     .collect(),
             );
         }
-        if let Some(previous) = parents.get(node) {
-            if failed.contains_key(node)
-                && let Some(blockers) = prefix_blockers(roots, &parents, previous.clone(), |dir| {
-                    path.iter()
-                        .find(|step| repeats(dir, step.dir))
-                        .map(|step| step.dir)
-                })
-            {
+        let Some(previous) = parents.get(node) else {
+            continue;
+        };
+        if let Some(prior) = failed.get(node) {
+            // NOTE(2026-12-26, #2800): A branch can hide an unavoidable return to the junction itself. Check that first, then keep only blockers shared by both routes so unrelated branch choices drop out.
+            let blocked = |suffix| {
+                prefix_blockers(roots, &parents, previous.clone(), suffix, &failed, repeats)
+            };
+            let shared = path
+                .iter()
+                .map(|step| step.dir)
+                .filter(|&dir| dir == node || prior.contains(dir))
+                .collect::<Vec<_>>();
+            let blockers = blocked(std::slice::from_ref(&node)).or_else(|| {
+                if shared.len() == 1 {
+                    return None;
+                }
+                blocked(&shared)
+            });
+            if let Some(blockers) = blockers {
                 path.last_mut()?.blockers = blockers;
                 continue;
             }
-            pending.extend(previous.iter().map(|&dir| (dir, depth + 1)));
         }
+        pending.extend(previous.iter().map(|&dir| (dir, depth + 1)));
     }
     None
 }
 
-// NOTE(2026-12-26, #2800): Different entrances can be blocked by different parts of the same suffix. Before searching a junction again, check whether any path to a root avoids the whole suffix, even allowing repeats inside that path.
+// NOTE(2026-12-26, #2800): An apparent way around a blocked entrance can itself contain a cycle. A previous failure rules it out only while all the directories needed for that failure are still present.
 fn prefix_blockers<'a, T: Ord + std::hash::Hash>(
     roots: &BTreeSet<T>,
     parents: &HashMap<&'a T, Vec<&'a T>>,
     mut pending: Vec<&'a T>,
-    blocker: impl Fn(&T) -> Option<&'a T>,
+    shared: &[&'a T],
+    failed: &HashMap<&'a T, HashSet<&'a T>>,
+    repeats: &impl Fn(&T, &T) -> bool,
 ) -> Option<HashSet<&'a T>> {
     let mut seen = HashSet::new();
     let mut blockers = HashSet::new();
@@ -409,7 +423,11 @@ fn prefix_blockers<'a, T: Ord + std::hash::Hash>(
         if !seen.insert(dir) {
             continue;
         }
-        if let Some(prior) = blocker(dir) {
+        if let Some(prior) = failed.get(dir)
+            && prior.iter().all(|blocker| shared.contains(blocker))
+        {
+            blockers.extend(prior.iter().copied());
+        } else if let Some(&prior) = shared.iter().find(|&&ancestor| repeats(dir, ancestor)) {
             blockers.insert(prior);
         } else if roots.contains(dir) {
             return None;

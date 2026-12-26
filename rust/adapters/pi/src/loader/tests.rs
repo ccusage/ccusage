@@ -938,6 +938,8 @@ fn converging_links_do_not_revisit_each_combination_of_return_paths() {
 
 #[test]
 fn a_return_to_shared_directories_needs_a_route_around_each_conflict() {
+    use std::collections::{BTreeMap, BTreeSet};
+
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     enum Dir {
         Start,
@@ -947,75 +949,99 @@ fn a_return_to_shared_directories_needs_a_route_around_each_conflict() {
         Junction(usize),
         Branch(usize, bool),
         Shortcut(usize, bool),
-        Penultimate,
+        Return,
         End,
+        Loop,
+        Exit,
     }
-    use Dir::{Branch, Bypass, End, Gate, Junction, Other, Penultimate, Shortcut, Start};
+    use Dir::{Branch, Bypass, End, Exit, Gate, Junction, Loop, Other, Return, Shortcut, Start};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Layout {
+        OneGate,
+        TwoGates,
+        CyclicBypass,
+        EarlyReturn,
+    }
+    use Layout::{CyclicBypass, EarlyReturn, OneGate, TwoGates};
 
     let levels = 12;
-    for (two_gates, bypass) in [(false, false), (false, true), (true, false), (true, true)] {
-        let comparisons = std::cell::Cell::new(0);
-        let mut visited = std::collections::BTreeSet::new();
-        store::walk_routes(
-            std::iter::once((Start, Start)),
-            |(a, b), (x, y)| {
-                comparisons.set(comparisons.get() + 1);
-                a == x || b == y
-            },
-            |&pair, next| {
-                assert!(visited.insert(pair));
-                match pair {
-                    (Start, Start) => {
-                        next.insert((Gate, Gate));
-                        if two_gates {
-                            next.insert((Other, Other));
-                        }
-                        if bypass {
-                            next.insert((Bypass, Bypass));
-                        }
-                    }
-                    (Bypass, Bypass) => {
-                        next.insert((Junction(0), Junction(0)));
-                    }
-                    (Gate, Gate) | (Other, Other) => {
-                        next.insert((Junction(0), Junction(0)));
-                        if two_gates && pair == (Gate, Gate) {
-                            return;
-                        }
-                        for i in 0..levels {
-                            for side in [false, true] {
-                                next.insert((Branch(i, side), Shortcut(i, side)));
-                            }
-                        }
-                    }
-                    (Junction(i), _) if i == levels => {
-                        if two_gates {
-                            next.insert((Other, Penultimate));
-                        } else {
-                            next.insert((Gate, End));
-                        }
-                    }
-                    (Other, Penultimate) => {
-                        next.insert((Gate, End));
-                    }
-                    (Junction(i), _) => {
-                        for side in [false, true] {
-                            next.insert((Branch(i, side), Branch(i, side)));
-                        }
-                    }
-                    (Branch(i, _), Shortcut(..)) => {
-                        let i = if two_gates { 0 } else { i };
-                        next.insert((Junction(i), Junction(i)));
-                    }
-                    (Branch(i, _), _) => {
-                        next.insert((Junction(i + 1), Junction(i + 1)));
-                    }
-                    _ => {}
+    let same = |dir| (dir, dir);
+    let first = same(Junction(0));
+    let last = same(Junction(levels));
+    let turn = (Other, Return);
+    let target = (Gate, End);
+    for layout in [OneGate, TwoGates, EarlyReturn, CyclicBypass] {
+        let mut edges = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut link = |from, to| {
+            edges.entry(from).or_default().insert(to);
+        };
+        link(same(Start), same(Gate));
+        link(same(Bypass), first);
+        let entry = if layout == EarlyReturn { turn } else { first };
+        link(same(Gate), entry);
+        if layout != OneGate {
+            link(same(Start), same(Other));
+            link(same(Other), entry);
+        }
+        match layout {
+            OneGate => link(last, target),
+            EarlyReturn => {
+                link(turn, first);
+                link(last, target);
+            }
+            TwoGates | CyclicBypass => {
+                link(last, turn);
+                link(turn, target);
+            }
+        }
+        if layout == CyclicBypass {
+            link(same(Start), same(Loop));
+            link(same(Loop), (Loop, Exit));
+            link(same(Other), (Loop, Exit));
+            link((Loop, Exit), first);
+        }
+        for i in 0..levels {
+            for side in [false, true] {
+                let branch = Branch(i, side);
+                link(same(Junction(i)), same(branch));
+                link(same(branch), same(Junction(i + 1)));
+                let shortcut = (branch, Shortcut(i, side));
+                if layout == OneGate {
+                    link(same(Gate), shortcut);
+                    link(shortcut, same(Junction(i)));
+                } else {
+                    link(same(Other), shortcut);
+                    link(shortcut, entry);
                 }
-            },
-        );
-        assert_eq!(visited.contains(&(Gate, End)), bypass);
-        assert!(comparisons.get() < 4 * visited.len() * visited.len());
+            }
+        }
+        for bypass in [false, true] {
+            let comparisons = std::cell::Cell::new(0);
+            let mut visited = BTreeSet::new();
+            store::walk_routes(
+                std::iter::once(same(Start)),
+                |(a, b), (x, y)| {
+                    comparisons.set(comparisons.get() + 1);
+                    a == x || b == y
+                },
+                |&pair, next| {
+                    assert!(visited.insert(pair));
+                    if bypass && pair == same(Start) {
+                        next.insert(same(Bypass));
+                    }
+                    if let Some(children) = edges.get(&pair) {
+                        next.extend(children);
+                    }
+                },
+            );
+            assert_eq!(visited.contains(&target), bypass, "{layout:?}");
+            assert!(
+                comparisons.get() < 4 * visited.len() * visited.len(),
+                "{layout:?} with bypass {bypass} took {} comparisons",
+                comparisons.get()
+            );
+        }
     }
 }
 
