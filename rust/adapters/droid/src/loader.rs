@@ -7,9 +7,7 @@ use super::{
     parser::{DroidEntry, load_settings_file, price_droid},
     paths::discover_settings_files,
 };
-use ccusage_adapter_common::{
-    dedupe::dedupe_last_wins, source::LoadContext, units::read_units_flat,
-};
+use ccusage_adapter_common::{Split, dedupe::dedupe_last_wins, map_parallel, source::LoadContext};
 
 use crate::{LoadedEntry, Result, date_at};
 
@@ -18,12 +16,16 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     let tz = cx.window.timezone();
     let mut files = discover_settings_files(cx.diagnostics)?;
     files.sort();
-    let mut parsed = read_units_flat(
-        &files,
-        cx.shared.single_thread,
-        cx.diagnostics,
-        load_settings_file,
-    );
+    // NOTE(2026-12-26): A small settings file can lead to a much larger JSONL sidecar.
+    let mut parsed = map_parallel(&files, cx.shared.single_thread, Split::ByCount, |path| {
+        load_settings_file(path).unwrap_or_else(|error| {
+            error.record(path, cx.diagnostics);
+            None
+        })
+    })
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     parsed.sort_by_key(|entry| entry.timestamp);
     Ok(dedupe_last_wins(parsed, |entry| entry.session_id.clone())
         .into_iter()
