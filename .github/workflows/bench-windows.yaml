@@ -116,7 +116,20 @@ jobs:
               Skip-DefenderBenchmark "$command is unavailable on this runner."
             }
           }
-          $status = Get-MpComputerStatus
+          function Read-DefenderSetting([scriptblock] $query) {
+            try {
+              & $query
+            } catch {
+              $unavailable = 0x800106BA, 0x8004100E, 0x80041010
+              if ($_.Exception.NativeErrorCode -in 'InvalidNamespace', 'InvalidClass', 'NotSupported' -or
+                  $_.Exception.HResult -in $unavailable -or
+                  ($_.FullyQualifiedErrorId -match '\b0x([0-9a-f]{8})\b' -and [Convert]::ToInt32($Matches[1], 16) -in $unavailable)) {
+                Skip-DefenderBenchmark 'The Defender service or its management provider is unavailable.'
+              }
+              throw
+            }
+          }
+          $status = Read-DefenderSetting { Get-MpComputerStatus }
           if ($status.RealTimeProtectionEnabled -ne $false -or $status.OnAccessProtectionEnabled -ne $false) {
             Skip-DefenderBenchmark 'First-scan samples require a runner with protection inactive during setup.'
           }
@@ -151,9 +164,12 @@ jobs:
           }
           $processSamples = @('base.exe', 'candidate.exe', (Join-Path $temp 'base.exe'), (Join-Path $temp 'candidate.exe'))
           $relevantExtensions = @('jsonl', 'json', 'exe')
-          function Test-BenchExclusionPath([string] $exclusion) {
+          function ConvertTo-BenchPathPattern([string] $exclusion) {
             $path = [Environment]::ExpandEnvironmentVariables($exclusion).Trim().Replace('/', '\').TrimEnd('\')
-            $pattern = [regex]::Escape($path).Replace('\*', '.*').Replace('\?', '[^\\]')
+            return [regex]::Escape($path).Replace('\*', '[^\\]*').Replace('\?', '[^\\]')
+          }
+          function Test-BenchExclusionPath([string] $exclusion) {
+            $pattern = ConvertTo-BenchPathPattern $exclusion
             $match = [regex]::new("^$pattern(?:\\|$)", [Text.RegularExpressions.RegexOptions]::IgnoreCase)
             foreach ($candidate in $relevantPaths) {
               if ($match.IsMatch($candidate)) { return $true }
@@ -161,9 +177,9 @@ jobs:
             return $false
           }
           function Test-BenchExclusionProcess([string] $exclusion) {
-            $expanded = ([Environment]::ExpandEnvironmentVariables($exclusion)).Trim() -replace '/', '\'
+            $pattern = ConvertTo-BenchPathPattern $exclusion
             foreach ($sample in $processSamples) {
-              if ($sample -like $expanded) { return $true }
+              if ($sample.Replace('/', '\') -match "^$pattern$") { return $true }
             }
             return $false
           }
@@ -176,7 +192,7 @@ jobs:
             return $false
           }
           function Get-CoveringExclusions {
-            $preference = Get-MpPreference
+            $preference = Read-DefenderSetting { Get-MpPreference }
             [pscustomobject]@{
               paths = @($preference.ExclusionPath | Where-Object { $_ -and (Test-BenchExclusionPath $_) })
               processes = @($preference.ExclusionProcess | Where-Object { $_ -and (Test-BenchExclusionProcess $_) })
@@ -200,7 +216,7 @@ jobs:
             Copy-BenchFixture 'defender-many-files-since' (Join-Path $temp 'many-files')
             Copy-BenchFixture 'defender-many-files-since-single-thread' (Join-Path $temp 'many-files')
             Copy-BenchFixture 'defender-large-transcripts-since' (Join-Path $temp 'mixed')
-            $status = Get-MpComputerStatus
+            $status = Read-DefenderSetting { Get-MpComputerStatus }
             if ($status.RealTimeProtectionEnabled -ne $false -or $status.OnAccessProtectionEnabled -ne $false) {
               Skip-DefenderBenchmark 'Protection changed during fixture staging.'
             }
@@ -216,7 +232,7 @@ jobs:
             Set-MpPreference -DisableRealtimeMonitoring $false
             Start-Sleep -Seconds 5
             $left = Get-CoveringExclusions
-            $status = Get-MpComputerStatus
+            $status = Read-DefenderSetting { Get-MpComputerStatus }
             $defender = [pscustomobject]@{
               removed_exclusions = $removed
               exclusions_covering_bench = $left
