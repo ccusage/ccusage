@@ -219,14 +219,19 @@ fn model_breakdown_json_includes_stored_cost_only_when_present() {
 
 #[test]
 fn ordered_sections_hide_costs_without_losing_notes_or_changing_order() {
-    let mut report = ReportJson::Sections(vec![
+    let report = ReportJson::sections(vec![
         ("weekly", json!([{"cost": 2, "totalTokens": 5}])),
         ("daily", json!([{"modelBreakdowns": [{"costUSD": 2}]}])),
         ("totalCost", json!(2)),
         ("totals", json!({"totalCost": 2, "totalTokens": 5})),
         ("notes", json!(["costPerHour"])),
     ]);
-    report.strip_costs();
+    let args = SharedArgs {
+        json: true,
+        no_cost: true,
+        ..SharedArgs::default()
+    };
+    let report = json_output(&args).unwrap().prepare(report);
     assert_eq!(
         serde_json::to_string(&report).unwrap(),
         r#"{"weekly":[{"totalTokens":5}],"daily":[{"modelBreakdowns":[{}]}],"totals":{"totalTokens":5},"notes":["costPerHour"]}"#
@@ -274,8 +279,12 @@ fn strip_cost_json_removes_cost_fields_recursively() {
         }
     });
 
-    let mut report = ReportJson::Single(value);
-    report.strip_costs();
+    let args = SharedArgs {
+        jq: Some(".".into()),
+        no_cost: true,
+        ..SharedArgs::default()
+    };
+    let report = json_output(&args).unwrap().prepare(value);
 
     assert_eq!(
         serde_json::to_value(report).unwrap(),

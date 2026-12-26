@@ -118,6 +118,7 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::compact
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::append
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} route
+    verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} prepare
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} emit
     verify ${../rust/crates/ccusage-core/src/pricing/access.rs} ModelsDev::request
     verify ${../rust/crates/ccusage/src/http/policy.rs} valid_tag 2
