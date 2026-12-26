@@ -29,8 +29,9 @@ Live pricing bypasses it too. Display mode uses costs from the transcript.
 checks every archived file on an open handle, rereads the remaining files
 and falls back to a full scan if dates or message IDs could overlap. The
 cache key covers the ordered roots, executable, cost mode, price overrides,
-local day and time zone transitions since 1970. Earlier usage bypasses reuse.
-The [expiry rule](src/cache/policy.rs) also rejects clock rollback.
+model aliases, local day and time zone transitions since 1970. Earlier
+usage bypasses reuse. The [expiry rule](src/cache/policy.rs) also rejects
+clock rollback.
 
 A private temporary file holds totals, model names, breakdowns, salted
 file and ID digests and a checksum. The limit is 8 MiB. Like the statusline

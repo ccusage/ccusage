@@ -70,6 +70,7 @@ impl Cache {
                 shared.mode,
                 shared.offline,
                 &shared.pricing_overrides,
+                Environment::current().var("CCUSAGE_MODEL_ALIASES").ok(),
                 shared.timezone.as_ref().map(|tz| tz.name()),
                 today.to_string(),
             ))

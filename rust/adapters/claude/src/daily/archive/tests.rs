@@ -134,6 +134,93 @@ fn same_midnight_with_different_zone_rules_and_either_clock_direction_miss() {
 }
 
 #[test]
+fn changing_model_aliases_invalidates_the_stored_breakdowns() {
+    setup(|fixture, shared, cache| {
+        Environment::with_vars([
+            (
+                "CLAUDE_CONFIG_DIR",
+                Some(fixture.root().as_os_str().to_owned()),
+            ),
+            ("CCUSAGE_MODEL_ALIASES", Some("small=renamed".into())),
+        ])
+        .run(|| assert!(replay(shared, cache).is_none()));
+    });
+}
+
+#[test]
+fn a_new_price_override_invalidates_calculated_costs_in_both_modes() {
+    ccusage_test_support::install_pricing_snapshots();
+    for mode in [CostMode::Auto, CostMode::Calculate] {
+        setup(|fixture, shared, _| {
+            fixture.write_file(
+                "projects/secret-project/old.jsonl",
+                CLOSED.replace("\"costUSD\":1.25,", ""),
+            );
+            let mut shared = SharedArgs {
+                mode,
+                ..shared.clone()
+            };
+            let price = |rate| PricingOverride {
+                input_cost_per_token: Some(rate),
+                output_cost_per_token: Some(0.5),
+                ..PricingOverride::default()
+            };
+            shared.pricing_overrides.insert("small".into(), price(1.0));
+            let context = UsageLoadContext::new(&shared);
+            let cache = Cache::new(&shared, &context, fixture.path("rates.bin")).unwrap();
+            let builder = Builder::at(cache.day, shared.clock.now().into(), i64::MAX).unwrap();
+            let diagnostics = Diagnostics::new("claude");
+            cache
+                .capture(&shared, &context, &diagnostics, builder)
+                .unwrap();
+            assert_eq!(replay(&shared, &cache).unwrap()[0].total_cost, 15.5);
+            drop(context);
+            shared.pricing_overrides.insert("small".into(), price(2.0));
+            assert!(replay(&shared, &cache).is_none());
+            let fresh = super::super::load_daily_entries(&shared, None, &diagnostics).unwrap();
+            assert_eq!(fresh.summaries(false, None)[0].total_cost, 28.5);
+        });
+    }
+}
+
+#[test]
+fn reordering_roots_invalidates_the_saved_days() {
+    setup(|fixture, shared, cache| {
+        let other = fixture.create_dir_all("other");
+        let keys = [
+            [other.as_path(), fixture.root()],
+            [fixture.root(), other.as_path()],
+        ]
+        .map(|pair| {
+            let names = format!("{},{}", pair[0].display(), pair[1].display());
+            Environment::with_var("CLAUDE_CONFIG_DIR", names).run(|| {
+                let context = UsageLoadContext::new(shared);
+                Cache::new(shared, &context, cache.path.clone())
+                    .unwrap()
+                    .key
+            })
+        });
+        assert_ne!(keys[0], keys[1]);
+        assert!(!keys.contains(&cache.key));
+    });
+}
+
+#[test]
+fn reads_do_not_extend_the_five_minute_lifetime() {
+    setup(|_, _, cache| {
+        let bytes = fs::read(&cache.path).unwrap();
+        let observed = u64::from_le_bytes(bytes[40..48].try_into().unwrap());
+        for at in [observed - 1, observed + 300_000] {
+            assert!(index::read(&cache.path, cache.day, at).is_none());
+        }
+        assert_eq!(
+            index::read(&cache.path, cache.day, observed + 299_999).unwrap(),
+            bytes
+        );
+    });
+}
+
+#[test]
 fn damaged_daily_totals_are_never_used() {
     setup(|_, shared, cache| {
         let mut bytes = fs::read(&cache.path).unwrap();
