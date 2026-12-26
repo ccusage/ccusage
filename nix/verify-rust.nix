@@ -46,16 +46,22 @@ runCommand "verify-rust"
     ${lib.optionalString stdenv.hostPlatform.isLinux "autoPatchelf ."}
     ${lib.optionalString stdenv.hostPlatform.isDarwin "export DYLD_FALLBACK_LIBRARY_PATH=${rust}/lib"}
     export VERUS_Z3_PATH="$PWD/z3"
-    verify() {
-      ./rust_verify --sysroot ${rust} --edition=2024 --crate-type=lib --crate-name ccusage \
-        --verify-root --verify-function "$2" --output-json "$1" > result.json
-      jq -er --arg target "ccusage::$2" --argjson expected "''${3:-1}" '
+    check_proofs() {
+      local expected="$1"
+      shift
+      jq -er --argjson expected "$expected" --args '
+        $ARGS.positional[] as $target |
         if (."verification-results" | .verified == $expected and .errors == 0 and ."encountered-error" == false and ."encountered-vir-error" == false)
            and (."func-details" | has($target))
         then "Verified \($target)"
         else error("Expected \($expected) obligations for \($target)")
         end
-      ' result.json
+      ' "$@" < result.json
+    }
+    verify() {
+      ./rust_verify --sysroot ${rust} --edition=2024 --crate-type=lib --crate-name ccusage \
+        --verify-root --verify-function "$2" --output-json "$1" > result.json
+      check_proofs "''${3:-1}" "ccusage::$2"
     }
     verify ${../rust/adapters/claude/src/blocks/projection/counts.rs} classify_limit
     verify ${../rust/adapters/claude/src/blocks/projection/counts.rs} project_tokens
@@ -86,17 +92,18 @@ runCommand "verify-rust"
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::merge
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::resolve
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} merge_laws
-    verify ${../rust/crates/ccusage-effects/src/bounded.rs} read
+    ./rust_verify --sysroot ${rust} --edition=2024 --crate-type=lib --crate-name ccusage_effects \
+      --cfg 'feature="alloc"' --output-json ${../rust/crates/ccusage-effects/src/lib.rs} > result.json
+    jq -e '."verification-results"."is-verifying-entire-crate"' result.json > /dev/null
+    check_proofs 6 ccusage_effects::Step::into_parts ccusage_effects::bounded::read \
+      ccusage_effects::pipe::deliver_once ccusage_effects::pipe::deliver \
+      ccusage_effects::publication::publish_once ccusage_effects::publication::commit
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::scan
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::compact
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::append
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} route
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} emit
-    verify ${../rust/crates/ccusage-effects/src/pipe.rs} deliver_once
-    verify ${../rust/crates/ccusage-effects/src/pipe.rs} deliver
     verify ${../rust/crates/ccusage-core/src/pricing/access.rs} ModelsDev::request
-    verify ${../rust/crates/ccusage-effects/src/publication.rs} publish_once
-    verify ${../rust/crates/ccusage-effects/src/publication.rs} commit
     verify ${../rust/crates/ccusage/src/http/policy.rs} valid_tag 2
     verify ${../rust/crates/ccusage/src/http/policy.rs} response
     verify ${../rust/crates/ccusage/src/http/policy.rs} cache_change

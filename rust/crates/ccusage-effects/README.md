@@ -1,9 +1,20 @@
 # ccusage-effects
 
-A private Rust library for synchronous I/O. It uses `no_std` and has no
-dependencies. The default `alloc` feature adds bounded reads into a
-caller-owned `Vec<u8>`. Use `default-features = false` when the caller has
-no allocator.
+A private Rust library for synchronous I/O. The [entire crate](src/lib.rs)
+uses `no_std` and has no Cargo dependencies. The default `alloc` feature
+adds bounded reads into a caller-owned `Vec<u8>`. Use
+`default-features = false` when the caller has no allocator.
+
+## Inspiration
+
+The idea came from [rewriting ccusage in Blood](https://github.com/ccusage/ccusage/pull/2786).
+A [report declares `needs { Prices }`](https://github.com/ccusage/ccusage/blob/63a3dd78fe6de286aece4ffe71d5d8548b708f1b/blood/report.blood#L358)
+and the caller [supplies a price service](https://github.com/ccusage/ccusage/blob/63a3dd78fe6de286aece4ffe71d5d8548b708f1b/blood/pricing.blood#L282-L312).
+The same report can use an offline catalogue or fixed rates in a test.
+
+In Rust, the caller passes a handler for a specific request. A private
+constructor controls who can issue that request. Rust checks the types
+and borrows at this boundary. It does not track every effect of a function.
 
 ## Choosing an interface
 
@@ -35,7 +46,7 @@ The [core crate](../ccusage-core/README.md) supplies the readers, files and chil
 
 Use a protocol when several operations must happen in order.
 
-| Driver                | Handler obligations                                                                 | Driver behavior                                                                              |
+| Driver                | Handler obligations                                                                 | Driver guarantees                                                                            |
 | --------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `bounded::read`       | Fill a prefix up to the cap or the end of one frame.                                | Retain a complete frame within the limit. Clear the buffer on rejection or error.            |
 | `publication::commit` | Stage privately and replace atomically. Leave the destination unchanged on failure. | Publish only after a full write. Attempt cleanup on failure and preserve the original error. |
@@ -43,20 +54,48 @@ Use a protocol when several operations must happen in order.
 
 ## Guarantees and limits
 
-Calling a stage or pipe method requires a `Permit` for the specific handler
-type. Only the driver can construct it. Implementers must supply a fresh
-handle, keep its underlying operations private and consume each permit
-without storing or exposing it.
+Only the drivers create a `Step`. Each step holds an exclusive borrow of
+one handler and the arguments for one operation. While the step is intact,
+callers cannot change the borrowed handler or pass a write step to
+`publish`. Calling `into_parts` consumes the step and gives the handler
+access to those arguments. This reader uses the default `alloc` feature.
+
+```rust
+use ccusage_effects::{Step, bounded::{Prefix, Source, read}};
+use std::io::{self, Read};
+
+struct Body<'a>(&'a [u8]);
+
+impl Source for Body<'_> {
+    type Error = io::Error;
+
+    fn read_prefix(step: Step<'_, Self, Prefix<'_>>) -> io::Result<()> {
+        let (body, Prefix { cap, bytes }) = step.into_parts();
+        body.0.by_ref().take(cap).read_to_end(bytes)?;
+        Ok(())
+    }
+}
+
+let mut bytes = Vec::new();
+assert!(read(&mut Body(b"abc"), 3, &mut bytes).unwrap());
+assert_eq!(bytes, b"abc");
+assert!(!read(&mut Body(b"abcd"), 3, &mut bytes).unwrap());
+assert!(bytes.is_empty());
+```
 
 The driver takes ownership of a stage or pipe. Safe Rust prevents reusing
 the same non-copyable value after moving it. A private constructor can
 restrict who gets one. The caller must avoid granting multiple handles to
 the same resource if that would violate the protocol.
 
-Verus checks driver control flow and outcomes against the handler contracts.
-The implementer is responsible for those contracts, including predictable
-behavior on errors. The proofs do not cover panics, process termination,
-the OS or the network. A handler may perform arbitrary I/O. Consuming a
+Verus checks how the step unpacks and how the drivers order operations
+and propagate errors under the handler contracts. For example, if both
+closing the input and waiting fail, the driver returns the wait error.
+Integration tests check that the public entry points run those drivers.
+
+Handlers are trusted to meet their contracts once they receive the
+borrow and arguments. They can perform arbitrary I/O. The proofs do not
+cover panics, process termination, the OS or the network. Consuming a
 request does not imply exactly-once delivery.
 
 ## Testing
@@ -71,6 +110,13 @@ cargo test --locked -p ccusage-effects --no-default-features
 The examples exercise successful calls and invalid uses. Integration tests
 supply handlers that fail after partial progress. Run
 `nix build .#verify-rust` from the repository root to check the production drivers.
+
+To build the file on its own, run this in the crate directory. Omit
+`--cfg 'feature="alloc"'` to leave out the reader.
+
+```sh
+rustc --edition=2024 --crate-name ccusage_effects --crate-type=lib --cfg 'feature="alloc"' src/lib.rs
+```
 
 ## Build layer
 

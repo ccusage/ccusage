@@ -1,4 +1,7 @@
-use ccusage_effects::publication::{Permit, Staging, commit};
+use ccusage_effects::{
+    Step,
+    publication::{Discard, Publish, Staging, Write, commit},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Failure {
@@ -16,28 +19,31 @@ struct Stage<'a> {
 impl Staging for Stage<'_> {
     type Error = Failure;
 
-    fn write(&mut self, _: Permit<Self>, bytes: &[u8]) -> Result<(), Failure> {
-        if self.failure == Some(Failure::Write) {
-            self.pending.extend(bytes.iter().take(1));
+    fn write(step: Step<'_, Self, Write<'_>>) -> Result<(), Failure> {
+        let (stage, Write(bytes)) = step.into_parts();
+        if stage.failure == Some(Failure::Write) {
+            stage.pending.extend(bytes.iter().take(1));
             return Err(Failure::Write);
         }
-        self.pending.extend_from_slice(bytes);
+        stage.pending.extend_from_slice(bytes);
         Ok(())
     }
 
-    fn publish(&mut self, _: Permit<Self>) -> Result<(), Failure> {
-        assert_ne!(self.failure, Some(Failure::Write));
-        if self.failure == Some(Failure::Publish) {
+    fn publish(step: Step<'_, Self, Publish>) -> Result<(), Failure> {
+        let (stage, Publish) = step.into_parts();
+        assert_ne!(stage.failure, Some(Failure::Write));
+        if stage.failure == Some(Failure::Publish) {
             return Err(Failure::Publish);
         }
-        *self.visible = std::mem::take(&mut self.pending);
+        *stage.visible = std::mem::take(&mut stage.pending);
         Ok(())
     }
 
-    fn discard(&mut self, _: Permit<Self>) {
-        assert!(!*self.discarded);
-        *self.discarded = true;
-        self.pending.clear();
+    fn discard(step: Step<'_, Self, Discard>) {
+        let (stage, Discard) = step.into_parts();
+        assert!(!*stage.discarded);
+        *stage.discarded = true;
+        stage.pending.clear();
     }
 }
 
@@ -60,7 +66,10 @@ fn publication_exposes_only_complete_writes_and_preserves_the_first_error() {
 
 #[cfg(feature = "alloc")]
 mod bounded {
-    use ccusage_effects::bounded::{Source, read};
+    use ccusage_effects::{
+        Step,
+        bounded::{Prefix, Source, read},
+    };
 
     struct Input<'a> {
         remaining: &'a [u8],
@@ -70,15 +79,16 @@ mod bounded {
     impl Source for Input<'_> {
         type Error = &'static str;
 
-        fn read_prefix(&mut self, cap: u64, bytes: &mut Vec<u8>) -> Result<(), Self::Error> {
+        fn read_prefix(step: Step<'_, Self, Prefix<'_>>) -> Result<(), Self::Error> {
+            let (input, Prefix { cap, bytes }) = step.into_parts();
             assert!(bytes.is_empty());
             let count = usize::try_from(cap)
                 .unwrap_or(usize::MAX)
-                .min(self.remaining.len());
-            let (frame, rest) = self.remaining.split_at(count);
+                .min(input.remaining.len());
+            let (frame, rest) = input.remaining.split_at(count);
             bytes.extend_from_slice(frame);
-            self.remaining = rest;
-            if self.fail {
+            input.remaining = rest;
+            if input.fail {
                 Err("interrupted")
             } else {
                 Ok(())
@@ -110,5 +120,50 @@ mod bounded {
         source.fail = true;
         assert_eq!(read(&mut source, 20, &mut bytes), Err("interrupted"));
         assert!(bytes.is_empty());
+    }
+}
+
+mod pipe {
+    use ccusage_effects::{
+        Step,
+        pipe::{Close, Pipe, Wait, deliver},
+    };
+
+    struct Stub<'a> {
+        write: Result<(), &'static str>,
+        wait: Result<(), &'static str>,
+        calls: &'a mut Vec<&'static str>,
+    }
+
+    impl Pipe for Stub<'_> {
+        type Error = &'static str;
+
+        fn write_and_close(step: Step<'_, Self, Close>) -> Result<(), Self::Error> {
+            let (pipe, Close) = step.into_parts();
+            pipe.calls.push("close");
+            pipe.write
+        }
+
+        fn wait(step: Step<'_, Self, Wait>) -> Result<(), Self::Error> {
+            let (pipe, Wait) = step.into_parts();
+            pipe.calls.push("wait");
+            pipe.wait
+        }
+    }
+
+    #[test]
+    fn every_delivery_closes_then_waits_and_reports_filter_failure_first() {
+        for write in [Ok(()), Err("write")] {
+            for wait in [Ok(()), Err("wait")] {
+                let mut calls = Vec::new();
+                let pipe = Stub {
+                    write,
+                    wait,
+                    calls: &mut calls,
+                };
+                assert_eq!(deliver(pipe), wait.and(write));
+                assert_eq!(calls, ["close", "wait"]);
+            }
+        }
     }
 }

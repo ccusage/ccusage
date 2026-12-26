@@ -5,7 +5,10 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use ccusage_effects::publication::{Permit, Staging, commit};
+use ccusage_effects::{
+    Step,
+    publication::{self, Discard, Publish, Staging, commit},
+};
 
 /// Publishes complete bytes with a same-directory rename. The caller owns any
 /// serialization between writers and decides how to handle a failed publication.
@@ -62,16 +65,19 @@ impl<'a> StagedFile<'a> {
 impl<W: Write> Staging for StagedFile<'_, W> {
     type Error = io::Error;
 
-    fn write(&mut self, _: Permit<Self>, bytes: &[u8]) -> io::Result<()> {
-        self.file.write_all(bytes)
+    fn write(step: Step<'_, Self, publication::Write<'_>>) -> io::Result<()> {
+        let (stage, publication::Write(bytes)) = step.into_parts();
+        stage.file.write_all(bytes)
     }
 
-    fn publish(&mut self, _: Permit<Self>) -> io::Result<()> {
-        fs::rename(&self.temporary, self.target)
+    fn publish(step: Step<'_, Self, Publish>) -> io::Result<()> {
+        let (stage, Publish) = step.into_parts();
+        fs::rename(&stage.temporary, stage.target)
     }
 
-    fn discard(&mut self, _: Permit<Self>) {
-        let _ = fs::remove_file(&self.temporary);
+    fn discard(step: Step<'_, Self, Discard>) {
+        let (stage, Discard) = step.into_parts();
+        let _ = fs::remove_file(&stage.temporary);
     }
 }
 

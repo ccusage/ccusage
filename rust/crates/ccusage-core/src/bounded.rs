@@ -1,14 +1,18 @@
 use std::io::{self, BufRead, Read};
 
-use ccusage_effects::bounded;
+use ccusage_effects::{
+    Step,
+    bounded::{self, Prefix},
+};
 
 struct Body<R>(R);
 
 impl<R: Read> bounded::Source for Body<R> {
     type Error = io::Error;
 
-    fn read_prefix(&mut self, cap: u64, bytes: &mut Vec<u8>) -> io::Result<()> {
-        self.0.by_ref().take(cap).read_to_end(bytes)?;
+    fn read_prefix(step: Step<'_, Self, Prefix<'_>>) -> io::Result<()> {
+        let (body, Prefix { cap, bytes }) = step.into_parts();
+        body.0.by_ref().take(cap).read_to_end(bytes)?;
         Ok(())
     }
 }
@@ -18,8 +22,9 @@ struct Line<R>(R);
 impl<R: BufRead> bounded::Source for Line<R> {
     type Error = io::Error;
 
-    fn read_prefix(&mut self, cap: u64, bytes: &mut Vec<u8>) -> io::Result<()> {
-        self.0.by_ref().take(cap).read_until(b'\n', bytes)?;
+    fn read_prefix(step: Step<'_, Self, Prefix<'_>>) -> io::Result<()> {
+        let (line, Prefix { cap, bytes }) = step.into_parts();
+        line.0.by_ref().take(cap).read_until(b'\n', bytes)?;
         Ok(())
     }
 }
