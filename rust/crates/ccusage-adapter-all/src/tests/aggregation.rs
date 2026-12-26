@@ -91,6 +91,60 @@ fn loads_agent_rows_concurrently() {
 }
 
 #[test]
+fn reuses_workers_for_additional_stores_and_restores_source_order() {
+    let workers = std::sync::Mutex::new(std::collections::HashSet::new());
+    let specs = (0..48)
+        .rev()
+        .map(|index| AgentLoadSpec {
+            index,
+            agent: "pi",
+            progress_agent: crate::progress::UsageLoadAgent("Pi"),
+            load: Box::new(|| {
+                workers.lock().unwrap().insert(thread::current().id());
+                Ok(test_agent_rows("pi"))
+            }),
+        })
+        .collect();
+    let mut progress = crate::progress::UsageLoadProgress::new(false);
+
+    let rows = load_agent_rows_parallel(specs, &mut progress).unwrap();
+
+    assert!(workers.into_inner().unwrap().len() <= 4);
+    assert!(rows.iter().map(|row| row.index).eq(0..48));
+}
+
+#[test]
+fn drains_queued_sources_before_returning_the_first_error_in_registry_order() {
+    let calls = AtomicUsize::new(0);
+    let specs = (0..12)
+        .rev()
+        .map(|index| AgentLoadSpec {
+            index,
+            agent: "pi",
+            progress_agent: crate::progress::UsageLoadAgent("Pi"),
+            load: Box::new({
+                let calls = &calls;
+                move || {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    match index {
+                        0 => Err(crate::cli_error("first store")),
+                        11 => Err(crate::cli_error("last store")),
+                        _ => Ok(test_agent_rows("pi")),
+                    }
+                }
+            }),
+        })
+        .collect();
+    let mut progress = crate::progress::UsageLoadProgress::new(false);
+
+    let Err(error) = load_agent_rows_parallel(specs, &mut progress) else {
+        panic!("expected a store error");
+    };
+    assert_eq!(error.to_string(), "first store");
+    assert_eq!(calls.into_inner(), 12);
+}
+
+#[test]
 fn aggregates_daily_agent_rows_by_period() {
     let rows = aggregate_periods(
         vec![
