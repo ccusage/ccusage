@@ -273,6 +273,40 @@ fn native_resource_refreshes_cached_usage_after_a_new_revert_rollout() {
     process.finish();
 }
 
+#[cfg(unix)]
+#[test]
+fn native_resource_refreshes_replaced_rollouts_with_unchanged_size_and_mtime() {
+    use ccusage_test_support::{instant, set_modified};
+
+    let fixture = Fixture::new();
+    let timestamp = "2000-01-01T12:00:00Z";
+    let contents = |input| rollout(THREAD_UUID, timestamp, &[usage(timestamp, input, 100)]);
+    let path = fixture.write_file(
+        format!("codex/sessions/rollout-2000-01-01T12-00-00-{THREAD_UUID}.jsonl"),
+        contents(100),
+    );
+    let replacement = fixture.write_file("replacement", contents(200));
+    for file in [&path, &replacement] {
+        set_modified(file, instant(timestamp));
+    }
+    let before = fs::metadata(&path).unwrap();
+    let mut process = McpProcess::start(&fixture, &["--no-cost"]);
+    assert_eq!(
+        process.read_resource_line(1, THREAD_UUID),
+        "Codex | Session: 200 tokens | Today: 0 tokens",
+    );
+    fs::rename(replacement, &path).unwrap();
+    let after = fs::metadata(&path).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    process.read_resource_line_until(
+        2,
+        THREAD_UUID,
+        "Codex | Session: 300 tokens | Today: 0 tokens",
+    );
+    process.finish();
+}
+
 #[test]
 fn native_resource_refreshes_cached_cost_after_the_configured_tier_changes() {
     let timestamp = "2000-01-01T12:00:00Z";
@@ -364,9 +398,30 @@ fn profile_report_includes_the_native_usage_worker_after_input_closes() {
         process.read_resource_line(1, THREAD_UUID),
         "Codex | Session: 600 tokens | Today: 300 tokens"
     );
+    assert_eq!(
+        process.read_resource_line(2, OTHER_THREAD_UUID),
+        "Codex | Session: 450 tokens | Today: 300 tokens"
+    );
     process.finish();
 
     let report: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    let rollouts = ccusage_test_support::read_fixture_dir(&fixture.path("codex/sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension() == Some(OsStr::new("jsonl")))
+        .count() as u64;
+    let metadata = report["counters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "io.metadata.path")
+        .and_then(|entry| entry["total"].as_u64())
+        .unwrap_or_default();
+    // NOTE(2026-12-26, #2645): Both sessions need fingerprints but share a single date filter. Polling for the worker can trigger extra refreshes.
+    assert!(
+        metadata >= 3 * rollouts,
+        "{metadata} path lookups for {rollouts} rollouts"
+    );
     let names = |key: &str| {
         report[key]
             .as_array()

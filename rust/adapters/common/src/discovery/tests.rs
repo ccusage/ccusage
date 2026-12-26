@@ -33,6 +33,23 @@ fn reads_every_discovered_file_once() {
 }
 
 #[test]
+fn serial_discovery_runs_both_readers_on_the_calling_thread() {
+    let caller = std::thread::current().id();
+    let paths = super::read_discovered_paths(
+        true,
+        |emit| emit(PathBuf::from("usage.jsonl")),
+        |_| std::thread::current().id(),
+    );
+    assert_eq!(paths[0].1, caller);
+    let files = super::read_discovered_files(
+        true,
+        &mut |emit| emit(0, PathBuf::from("rollout.jsonl")),
+        |_| std::thread::current().id(),
+    );
+    assert_eq!(files[0].1, caller);
+}
+
+#[test]
 fn reads_discovered_work_before_discovery_returns() {
     let (started, observed) = std::sync::mpsc::sync_channel(1);
     let results = super::read_discovered_files(

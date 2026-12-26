@@ -67,8 +67,8 @@ pub(super) fn load_entries_with_native_sessions_with_diagnostics(
 
 #[derive(Default)]
 struct EntryCollector {
-    claimed_ids: HashSet<String>,
-    message_sessions: HashSet<String>,
+    claimed_ids: HashSet<Box<str>>,
+    message_sessions: HashSet<Arc<str>>,
     messages: Vec<LinkedEntry>,
     compactions: Vec<LinkedEntry>,
     aggregates: Vec<LoadedEntry>,
@@ -76,16 +76,20 @@ struct EntryCollector {
 
 impl EntryCollector {
     fn claim(&mut self, entry: &LoadedEntry) -> bool {
-        entry_id(entry).is_none_or(|id| self.claimed_ids.insert(id.to_string()))
+        entry_id(entry).is_none_or(|id| self.claimed_ids.insert(id.into()))
     }
 
     fn has_claimed(&self, id: &str) -> bool {
         self.claimed_ids.contains(id)
     }
 
-    fn push_message(&mut self, linked: LinkedEntry) {
-        self.message_sessions
-            .insert(linked.0.session_id.to_string());
+    fn push_message(&mut self, mut linked: LinkedEntry) {
+        let session = &mut linked.0.session_id;
+        if let Some(existing) = self.message_sessions.get(session.as_ref()) {
+            *session = Arc::clone(existing);
+        } else {
+            self.message_sessions.insert(Arc::clone(session));
+        }
         if self.claim(&linked.0) {
             self.messages.push(linked);
         }
@@ -107,7 +111,7 @@ impl EntryCollector {
             if self.message_sessions.contains(entry.session_id.as_ref()) || !self.claim(&entry) {
                 continue;
             }
-            aggregate_sessions.insert(entry.session_id.to_string());
+            aggregate_sessions.insert(Arc::clone(&entry.session_id));
             entries.push((entry, None));
         }
         for linked in std::mem::take(&mut self.compactions) {
@@ -288,14 +292,9 @@ fn pushdown_condition(window: DateWindow) -> Option<String> {
     ))
 }
 
-fn bind_window(
-    statement: &mut sqlite::Statement<'_>,
-    window: DateWindow,
-) -> std::result::Result<(), UnitError> {
+fn bind_window(statement: &mut sqlite::Statement<'_>, window: DateWindow) -> sqlite::Result<()> {
     for (index, bound) in [window.start, window.end].into_iter().flatten().enumerate() {
-        statement
-            .bind((index + 1, bound))
-            .map_err(sqlite_setup_failure)?;
+        statement.bind((index + 1, bound))?;
     }
     Ok(())
 }

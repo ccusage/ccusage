@@ -194,6 +194,8 @@ fn isolated_agents_env(
         "GROK_HOME",
         "ZCODE_HOME",
         "ANTIGRAVITY_DATA_DIR",
+        "ORCA_USER_DATA_PATH",
+        "T3CODE_HOME",
         "CLINE_DATA_DIR",
         "DSH_HOME",
         "APPDATA",
@@ -236,6 +238,7 @@ fn assert_daily_family_and_session_sections_match_standalone(shared: &SharedArgs
             &section_rows.sections,
             command_kind,
             false,
+            None,
         ))
         .unwrap();
 

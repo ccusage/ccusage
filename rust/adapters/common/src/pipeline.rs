@@ -1,9 +1,9 @@
 use ccusage_core::{
     Diagnostics, LoadedEntry, ReportWindow, Result, UsageSummary,
     cli::{AgentCommandArgs, AgentReportKind},
-    parse_ts_timestamp, print_json_or_jq,
+    json_output, parse_ts_timestamp,
     progress::UsageLoadAgent,
-    sort_report_rows, wants_json,
+    sort_report_rows,
 };
 
 use crate::{
@@ -20,12 +20,8 @@ pub mod parity;
 pub(crate) fn run_focused(source: &dyn EntrySource, args: AgentCommandArgs) -> Result<()> {
     let rows = focused_rows(source, &args)?;
     let shared = &args.shared;
-    if wants_json(shared) {
-        return print_json_or_jq(
-            source.report_json(&rows, args.kind),
-            shared.jq.as_deref(),
-            shared.no_cost,
-        );
+    if let Some(json) = json_output(shared) {
+        return json.print(source.report_json(&rows, args.kind));
     }
     source.print_table(&rows, args.kind, shared)
 }

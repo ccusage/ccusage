@@ -5,6 +5,7 @@ use std::{
 
 use crate::{
     LoadedEntry, ModelBreakdown, Result, TimestampMs, TokenCounts, UsageSummary,
+    accounting::add_optional_count,
     cli::{AgentReportKind, DayLabel, SortOrder, WeekDay},
     cli_error,
     fast::{FxHashMap, FxHashSet},
@@ -79,9 +80,7 @@ impl UsageAccumulator {
         if let Some(credits) = entry.credits {
             *self.credits.get_or_insert(0.0) += credits;
         }
-        if let Some(message_count) = entry.message_count {
-            *self.message_count.get_or_insert(0) += message_count;
-        }
+        self.message_count = add_optional_count(self.message_count, entry.message_count);
         if let Some(model) = &entry.model {
             let model = crate::model_aliases::resolve_model_name(model);
             let index = if let Some(index) = self.breakdown_indexes.get(model.as_ref()) {
@@ -257,9 +256,7 @@ fn aggregate_summaries(rows: &[&UsageSummary]) -> UsageSummary {
         if let Some(credits) = row.credits {
             *summary.credits.get_or_insert(0.0) += credits;
         }
-        if let Some(message_count) = row.message_count {
-            *summary.message_count.get_or_insert(0) += message_count;
-        }
+        summary.message_count = add_optional_count(summary.message_count, row.message_count);
         for model in &row.models_used {
             if seen_models.insert(model.clone()) {
                 summary.models_used.push(model.clone());

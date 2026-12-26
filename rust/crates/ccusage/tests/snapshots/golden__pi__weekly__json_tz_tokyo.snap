@@ -8,10 +8,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 2235,
     "cacheReadTokens": 44449,
-    "inputTokens": 15567,
-    "outputTokens": 3596,
-    "totalCost": 9.113834350000001,
-    "totalTokens": 66597,
+    "inputTokens": 14787,
+    "outputTokens": 3518,
+    "totalCost": 9.123834350000001,
+    "totalTokens": 65739,
     "unpricedModels": [
       "[pi] pi-mystery-1",
       "[pi] pi-mystery-2"
@@ -21,7 +21,7 @@ exit: 0
     {
       "cacheCreationTokens": 1134,
       "cacheReadTokens": 443,
-      "inputTokens": 5412,
+      "inputTokens": 4412,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 127,
@@ -37,9 +37,9 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.12725,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201,
+          "outputTokens": 101,
           "storedCost": 0.125
         },
         {
@@ -57,33 +57,33 @@ exit: 0
         "[pi] pi-mystery-2",
         "[pi] gpt-5"
       ],
-      "outputTokens": 542,
+      "outputTokens": 442,
       "totalCost": 3.37725,
-      "totalTokens": 7531,
+      "totalTokens": 6431,
       "week": "2025-12-22"
     },
     {
       "cacheCreationTokens": 1101,
       "cacheReadTokens": 44006,
-      "inputTokens": 10155,
+      "inputTokens": 10375,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 601,
           "cacheReadTokens": 21006,
-          "cost": 4.0301668500000005,
-          "inputTokens": 2790,
+          "cost": 4.03416685,
+          "inputTokens": 2860,
           "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 1216,
-          "storedCost": 4.03
+          "outputTokens": 1223,
+          "storedCost": 4.034
         },
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 1000,
-          "cost": 1.1067500000000001,
-          "inputTokens": 2370,
+          "cost": 1.10975,
+          "inputTokens": 2430,
           "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 640,
-          "storedCost": 1.1
+          "outputTokens": 646,
+          "storedCost": 1.103
         },
         {
           "cacheCreationTokens": 0,
@@ -120,9 +120,9 @@ exit: 0
         "[pi] gpt-5",
         "[pi] pi-mystery-1"
       ],
-      "outputTokens": 3054,
-      "totalCost": 5.736584350000001,
-      "totalTokens": 59066,
+      "outputTokens": 3076,
+      "totalCost": 5.746584350000001,
+      "totalTokens": 59308,
       "week": "2025-12-29"
     }
   ]

@@ -16,6 +16,10 @@ serde_json.workspace = true
 simdutf8.workspace = true
 sqlite = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+ring.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 ccusage-test-support.workspace = true
 zstd.workspace = true

@@ -30,7 +30,7 @@ exit: 0
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 1300,
-      "costUSD": 0.09794125,
+      "costUSD": 0.09794125000000001,
       "date": "2025-12-30",
       "inputTokens": 20396,
       "models": {

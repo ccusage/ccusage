@@ -37,9 +37,11 @@ pub(super) const READ_POLICY: ReadPolicy = ReadPolicy {
     ..ReadPolicy::PLAIN
 };
 
-pub(crate) fn has_usage(path: &Path) -> bool {
+pub(crate) fn has_usage(path: &Path, projects_root: Option<&Path>) -> bool {
+    let (path_session_id, _) = crate::extract_session_parts(path, projects_root);
     jsonl::read(path, None, READ_POLICY, |line, _, _| {
-        if admit(line.json()).is_ok() {
+        if admit(line.json()).is_ok_and(|admitted| !admitted.record.is_fork_copy(&path_session_id))
+        {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -237,11 +239,79 @@ pub(crate) fn read_usage_file<E>(
     )
 }
 
-pub(crate) struct ClaimEntry {
-    key: DedupKey,
-    usage: TokenUsageRaw,
+pub(crate) struct UsageRecord<T> {
+    pub(crate) key: DedupKey,
+    pub(crate) usage: TokenUsageRaw,
     is_sidechain: bool,
     records_cost: bool,
+    pub(crate) details: T,
+}
+
+pub(crate) type ClaimEntry = UsageRecord<()>;
+
+pub(crate) struct BlockDetails {
+    pub(crate) cost: f64,
+    pub(crate) model: Option<Arc<str>>,
+    pub(crate) usage_limit_reset_time: Option<TimestampMs>,
+    pub(crate) date: crate::cli::IsoDate,
+    pub(crate) in_session: bool,
+}
+
+pub(crate) type BlockEntry = UsageRecord<BlockDetails>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum BlockView<'a> {
+    Report,
+    Session(&'a str),
+    Window,
+}
+
+pub(crate) fn read_block_file(
+    path: &Path,
+    projects_root: Option<&Path>,
+    tz: &JiffTimeZone,
+    pricing: PriceTable<'_>,
+    diagnostics: &Diagnostics,
+    view: BlockView<'_>,
+) -> Vec<BlockEntry> {
+    let hook_session = match view {
+        BlockView::Session(id) => Some(id),
+        BlockView::Window | BlockView::Report => None,
+    };
+    let path_matches =
+        hook_session.is_some_and(|id| crate::extract_session_parts(path, projects_root).0 == id);
+    let mut models = DisplayModels::default();
+    read_usage_file(
+        path,
+        projects_root,
+        tz,
+        pricing,
+        diagnostics,
+        |parsed, line| {
+            let details = BlockDetails {
+                cost: parsed.cost,
+                model: if matches!(view, BlockView::Report) {
+                    models.intern(parsed.raw_model.as_deref(), &parsed.usage)
+                } else {
+                    None
+                },
+                usage_limit_reset_time: crate::load::usage_limit_reset_time_from_line_bytes(
+                    line,
+                    parsed.is_api_error_message,
+                ),
+                date: parsed.date,
+                in_session: path_matches
+                    || hook_session.is_some_and(|id| parsed.key.session_id.as_ref() == id),
+            };
+            UsageRecord {
+                key: parsed.key,
+                usage: parsed.usage,
+                is_sidechain: parsed.is_sidechain,
+                records_cost: parsed.cost_usd.is_some(),
+                details,
+            }
+        },
+    )
 }
 
 impl ClaimEntry {
@@ -256,11 +326,12 @@ impl ClaimEntry {
             usage: *entry.usage(),
             is_sidechain: entry.is_sidechain(),
             records_cost: entry.records_cost(),
+            details: (),
         }
     }
 }
 
-impl DedupEntry for ClaimEntry {
+impl<T> DedupEntry for UsageRecord<T> {
     fn timestamp(&self) -> TimestampMs {
         self.key.timestamp
     }
@@ -314,6 +385,7 @@ pub(crate) fn read_claim_entries(
                 usage: record.message.usage.usage,
                 is_sidechain,
                 records_cost: record.cost_usd.is_some(),
+                details: (),
             });
             for (index, advisor) in advisors.usages.into_iter().enumerate() {
                 entries.push(ClaimEntry {
@@ -321,6 +393,7 @@ pub(crate) fn read_claim_entries(
                     usage: advisor.usage,
                     is_sidechain,
                     records_cost: false,
+                    details: (),
                 });
             }
         },
@@ -337,6 +410,7 @@ pub(crate) fn find_mirror_sessions(
     let (path_session, _) = crate::extract_session_parts(path, projects_root);
     let _ = jsonl::read(path, Some(diagnostics), READ_POLICY, |line, _, _| {
         match admit(line.json()) {
+            Ok(admitted) if admitted.record.is_fork_copy(&path_session) => {}
             Ok(admitted) if admitted.record.is_sidechain != Some(true) => {
                 let session = admitted
                     .record
@@ -415,6 +489,9 @@ fn read_dedup_records<E>(
                 return ControlFlow::Continue(());
             }
         };
+        if data.is_fork_copy(&path_session_id) {
+            return ControlFlow::Continue(());
+        }
         for _ in 0..advisors.malformed {
             diagnostics.record(ccusage_core::Skip::record(
                 path,

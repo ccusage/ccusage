@@ -8,9 +8,39 @@ use ccusage_core::cli::{Command, PricingOverride};
 use ccusage_test_support::{Environment, fs_fixture};
 
 use super::block::{BlockAnchor, statusline_block_anchor, statusline_block_shared};
-use super::cache::process_is_alive;
+use super::cache::{StatuslineCache, cached_statusline_output, process_is_alive};
 use super::context::statusline_context_color;
 use super::*;
+
+#[test]
+fn session_cost_recognizes_both_path_and_recorded_ids_after_deduplication() {
+    let fixture = fs_fixture!({
+        "projects/p/hook.jsonl": [
+            r#"{"timestamp":"2026-02-01T01:00:00Z","sessionId":"nested","requestId":"r1","costUSD":1,"message":{"id":"m1","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-01T01:00:00Z","sessionId":"nested","requestId":"r1","costUSD":1,"message":{"id":"m1","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ].join("\n"),
+        "projects/p/other.jsonl": [
+            r#"{"timestamp":"2026-02-01T02:00:00Z","sessionId":"hook","requestId":"r2","costUSD":2,"message":{"id":"m2","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-01T03:00:00Z","sessionId":"unrelated","requestId":"r3","costUSD":4,"message":{"id":"m3","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ].join("\n"),
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let shared = SharedArgs {
+            mode: ccusage_core::cli::CostMode::Display,
+            offline: true,
+            ..SharedArgs::default()
+        };
+        let entries = read_block_entries(
+            &shared,
+            None,
+            BlockView::Session("hook"),
+            &Diagnostics::new("claude"),
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(calculate_session_cost(&entries), 3.0);
+    });
+}
 
 #[test]
 fn transcript_context_uses_the_latest_usage_with_escaped_json_keys() {
@@ -25,7 +55,7 @@ fn transcript_context_uses_the_latest_usage_with_escaped_json_keys() {
     );
 
     let context =
-        calculate_context_tokens_from_transcript(&transcript, None, true, &SharedArgs::default())
+        calculate_context_tokens_from_transcript(&transcript, None, &SharedArgs::default())
             .unwrap();
 
     assert_eq!(context.total_input_tokens, 23);
@@ -113,7 +143,7 @@ fn statusline_invocation_passes_config_pricing_overrides_to_cost_loading() {
             }),
             effort: None,
         };
-        let output = render_statusline(&hook, &args, &shared, &Diagnostics::new("claude")).unwrap();
+        let output = render_statusline(&hook, &args, &shared, &Diagnostics::new("claude"));
         assert!(output.contains("💰 $0.40 session"), "{output}");
     })
 }
@@ -132,7 +162,6 @@ fn calculates_context_tokens_from_latest_assistant_transcript_line() {
     let context = calculate_context_tokens_from_transcript(
         &fixture.path("transcript.jsonl"),
         None,
-        true,
         &SharedArgs::default(),
     )
     .unwrap();
@@ -148,7 +177,10 @@ fn uses_model_context_limit_for_transcript_context_tokens() {
         "transcript.jsonl": r#"{"type":"assistant","message":{"usage":{"input_tokens":1000}}}"#,
     });
 
-    let mut shared = SharedArgs::default();
+    let mut shared = SharedArgs {
+        offline: true,
+        ..SharedArgs::default()
+    };
     shared.pricing_overrides.insert(
         "test-model-context-limit".to_string(),
         PricingOverride {
@@ -160,7 +192,6 @@ fn uses_model_context_limit_for_transcript_context_tokens() {
     let context = calculate_context_tokens_from_transcript(
         &fixture.path("transcript.jsonl"),
         Some("test-model-context-limit"),
-        true,
         &shared,
     )
     .unwrap();
@@ -176,11 +207,13 @@ fn pricing_92_rate_only_override_keeps_the_statusline_context_limit() {
         "transcript.jsonl": r#"{"type":"assistant","message":{"usage":{"input_tokens":1000}}}"#,
     });
     let model = "claude-opus-4-8";
-    let mut shared = SharedArgs::default();
+    let mut shared = SharedArgs {
+        offline: true,
+        ..SharedArgs::default()
+    };
     let base = calculate_context_tokens_from_transcript(
         &fixture.path("transcript.jsonl"),
         Some(model),
-        true,
         &shared,
     )
     .unwrap();
@@ -195,7 +228,6 @@ fn pricing_92_rate_only_override_keeps_the_statusline_context_limit() {
     let overridden = calculate_context_tokens_from_transcript(
         &fixture.path("transcript.jsonl"),
         Some(model),
-        true,
         &shared,
     )
     .unwrap();
@@ -295,6 +327,52 @@ fn bounds_statusline_block_load_behind_the_session_window() {
 }
 
 #[test]
+fn windowed_costs_keep_today_but_replay_earlier_copies_before_anchoring() {
+    use ccusage_test_support::{instant, set_modified};
+
+    let fixture = fs_fixture!({
+        "projects/p/archive.jsonl": r#"{"timestamp":"2026-01-01T12:00:00Z","sessionId":"archive","costUSD":64,"message":{"id":"old","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        "projects/p/first.jsonl": r#"{"timestamp":"2026-02-01T18:00:00Z","sessionId":"first","requestId":"copy","costUSD":16,"message":{"id":"shared","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        "projects/p/live.jsonl": [
+            r#"{"timestamp":"invalid","sessionId":"live","message":{"id":"bad","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-02T23:00:00Z","sessionId":"live","costUSD":1,"message":{"id":"a","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-02T23:00:00Z","sessionId":"live","costUSD":2,"message":{"id":"b","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-03T00:00:00Z","sessionId":"live","requestId":"copy","costUSD":4,"message":{"id":"shared","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            r#"{"timestamp":"2026-02-03T00:30:00Z","sessionId":"live","costUSD":8,"message":{"id":"last","usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ].join("\n"),
+    });
+    for (name, written) in [
+        ("archive", "2026-01-01T12:00:00Z"),
+        ("first", "2026-02-01T18:00:00Z"),
+        ("live", "2026-02-03T00:30:00Z"),
+    ] {
+        set_modified(
+            &fixture.path(format!("projects/p/{name}.jsonl")),
+            instant(written),
+        );
+    }
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let args = StatuslineArgs {
+            timezone: Some("UTC".parse().unwrap()),
+            mode: ccusage_core::cli::CostMode::Display,
+            offline: true,
+            ..StatuslineArgs::default()
+        };
+        let now = TimestampMs::from_millis(instant("2026-02-03T01:00:00Z").millis());
+        let shared = statusline_shared(&args);
+        let today = statusline_today_shared(&args, &shared, now);
+        let diagnostics = Diagnostics::new("claude");
+        let (cost, block) = windowed_costs(&args, &shared, &today, now, &diagnostics).unwrap();
+        assert_eq!(cost, 4.0 + 8.0);
+        assert_eq!(block.unwrap().cost_usd, 1.0 + 2.0 + 8.0);
+        assert_eq!(
+            diagnostics.skipped(ccusage_core::SkipKind::InvalidTimestamp),
+            1
+        );
+    });
+}
+
+#[test]
 fn anchors_statusline_blocks_after_the_latest_long_pause() {
     const HOUR: i64 = 60 * 60 * 1000;
     let now = TimestampMs::from_millis(1_779_380_820_000);
@@ -302,31 +380,35 @@ fn anchors_statusline_blocks_after_the_latest_long_pause() {
     let session = 5 * HOUR;
 
     assert_eq!(
-        statusline_block_anchor(&[], now, session),
+        statusline_block_anchor([].into_iter(), now, session),
         BlockAnchor::NoActiveBlock
     );
     assert_eq!(
-        statusline_block_anchor(&[at(30), at(6)], now, session),
+        statusline_block_anchor([at(30), at(6)].into_iter(), now, session),
         BlockAnchor::NoActiveBlock
     );
     assert_eq!(
-        statusline_block_anchor(&[at(40), at(30), at(20), at(18), at(1)], now, session),
+        statusline_block_anchor(
+            [at(40), at(30), at(20), at(18), at(1)].into_iter(),
+            now,
+            session
+        ),
         BlockAnchor::From(at(1))
     );
     assert_eq!(
         statusline_block_anchor(
-            &[at(30), at(20), at(16), at(12), at(8), at(4)],
+            [at(30), at(20), at(16), at(12), at(8), at(4)].into_iter(),
             now,
             session
         ),
         BlockAnchor::From(at(20))
     );
     assert_eq!(
-        statusline_block_anchor(&[at(9), at(4), at(1)], now, session),
+        statusline_block_anchor([at(9), at(4), at(1)].into_iter(), now, session),
         BlockAnchor::NeedsMoreHistory
     );
     assert_eq!(
-        statusline_block_anchor(&[at(1), at(-8)], now, session),
+        statusline_block_anchor([at(1), at(-8)].into_iter(), now, session),
         BlockAnchor::NeedsFullHistory
     );
 }
@@ -338,13 +420,14 @@ fn reuses_statusline_cache_while_fresh_and_transcript_unchanged() {
         last_output: "cached status".to_string(),
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
-        transcript_mtime: 123,
+        transcript_mtime: Some(123),
+        transcript_mtime_subms_nanos: Some(0),
         is_updating: false,
         pid: None,
     };
 
     assert_eq!(
-        cached_statusline_output(&cache, 123, 10_500, 1),
+        cached_statusline_output(&cache, Some((123, 0)), 10_500, 1),
         Some("cached status")
     );
 }
@@ -356,12 +439,16 @@ fn invalidates_statusline_cache_when_transcript_changes() {
         last_output: "cached status".to_string(),
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
-        transcript_mtime: 123,
+        transcript_mtime: Some(123),
+        transcript_mtime_subms_nanos: Some(0),
         is_updating: false,
         pid: None,
     };
 
-    assert_eq!(cached_statusline_output(&cache, 456, 10_500, 1), None);
+    assert_eq!(
+        cached_statusline_output(&cache, Some((456, 0)), 10_500, 1),
+        None
+    );
 }
 
 #[test]
@@ -371,13 +458,14 @@ fn returns_stale_statusline_cache_while_live_process_is_updating() {
         last_output: "stale status".to_string(),
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
-        transcript_mtime: 123,
+        transcript_mtime: Some(123),
+        transcript_mtime_subms_nanos: Some(0),
         is_updating: true,
         pid: Some(std::process::id()),
     };
 
     assert_eq!(
-        cached_statusline_output(&cache, 456, 20_000, 1),
+        cached_statusline_output(&cache, Some((456, 0)), 20_000, 1),
         Some("stale status")
     );
 }

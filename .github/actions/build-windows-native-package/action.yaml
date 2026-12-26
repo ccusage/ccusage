@@ -38,9 +38,9 @@ runs:
         path: |
           ~/.cargo/registry
           rust/target
-        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.lock', 'rust/**/Cargo.toml') }}
+        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
         restore-keys: |
-          cargo-${{ runner.os }}-${{ runner.arch }}-
+          cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
 
     - name: Configure telemetry for official release
       if: inputs.telemetry-enabled == 'true'

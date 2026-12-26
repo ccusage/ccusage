@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use super::balance::count_requests;
 use crate::TimestampMs;
 use crate::parser::{CallIdKind, CallIds, CopilotUsageEntry, CopilotUsageRecordEntry};
 
@@ -82,7 +83,26 @@ pub(super) fn deduplicate_usage_records(
 pub(super) struct SessionStateReconciliation {
     pub(super) entries: Vec<CopilotUsageEntry>,
     pub(super) otel_after: HashMap<(String, String), OtelCutoff>,
-    pub(super) attributed_nano_aiu: HashMap<(String, i64), u64>,
+    pub(super) attributed_nano_aiu: ModelCredits,
+}
+
+#[derive(Default)]
+pub(super) struct ModelCredits(HashMap<(String, i64), u64>);
+
+impl ModelCredits {
+    fn record(&mut self, entry: &CopilotUsageEntry) {
+        let attributed = self
+            .0
+            .entry((entry.session_id.clone(), entry.timestamp.as_millis()))
+            .or_default();
+        *attributed = attributed.saturating_add(entry.nano_aiu.unwrap_or_default());
+    }
+
+    pub(super) fn take(&mut self, session: &str, timestamp: TimestampMs) -> u64 {
+        self.0
+            .remove(&(session.to_owned(), timestamp.as_millis()))
+            .unwrap_or_default()
+    }
 }
 
 pub(super) struct OtelCutoff {
@@ -120,24 +140,18 @@ fn otel_replacement_start(
     }
     let mut start = None;
     let mut counted_calls = 0;
-    let mut otel_calls = 0_u64;
     let mut reported_calls = 0_u64;
     let mut previous_requests = 0;
     for (position, index) in sorted.iter().enumerate() {
         let entry = &entries[*index];
-        let calls_through_shutdown = calls.partition_point(|call| *call <= entry.timestamp);
-        let interval_calls = calls_through_shutdown - counted_calls;
-        counted_calls = calls_through_shutdown;
-        if start.is_none() && interval_calls > 0 {
-            start = Some(position);
-        }
-        if start.is_some() {
-            otel_calls += interval_calls as u64;
-            reported_calls += entry.request_count.saturating_sub(previous_requests);
+        counted_calls = calls.partition_point(|call| *call <= entry.timestamp);
+        if counted_calls > 0 {
+            start.get_or_insert(position);
+            reported_calls = count_requests(reported_calls, previous_requests, entry.request_count);
         }
         previous_requests = entry.request_count;
     }
-    start.filter(|_| otel_calls > reported_calls)
+    start.filter(|_| counted_calls as u64 > reported_calls)
 }
 
 pub(super) fn reconcile_session_state_entries(
@@ -156,7 +170,7 @@ pub(super) fn reconcile_session_state_entries(
     }
     let mut interval_indices = Vec::new();
     let mut otel_after = HashMap::new();
-    let mut attributed_nano_aiu = HashMap::<(String, i64), u64>::new();
+    let mut attributed_nano_aiu = ModelCredits::default();
     let mut keys = grouped.keys().cloned().collect::<Vec<_>>();
     keys.sort();
     for key in keys {
@@ -191,9 +205,7 @@ pub(super) fn reconcile_session_state_entries(
                 |baseline| subtract_usage(current, baseline),
             );
             previous = Some(current);
-            *attributed_nano_aiu
-                .entry((current.session_id.clone(), current.timestamp.as_millis()))
-                .or_default() += reconciled.nano_aiu.unwrap_or_default();
+            attributed_nano_aiu.record(&reconciled);
             if latest_visible.is_none_or(|latest_pos| position > latest_pos)
                 || otel_start.is_some_and(|start| position >= start)
                 || since_millis.is_some_and(|start| current.timestamp.as_millis() < start)

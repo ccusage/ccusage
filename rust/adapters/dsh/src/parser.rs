@@ -163,7 +163,7 @@ pub(super) fn read_session_file(
     let prefilter = LinePrefilter::any(&EVENT_MARKERS);
     let policy = if is_compressed(path) {
         ReadPolicy {
-            compressed: true,
+            source: jsonl::ReadSource::Zstd,
             keep_interrupted_tail: |kind| kind != io::ErrorKind::UnexpectedEof,
             interrupted: compressed_interruption,
             ..ReadPolicy::PLAIN
@@ -323,28 +323,21 @@ impl SessionFold {
         let Some((usage, provider, model)) = usage else {
             return;
         };
-        let input_tokens = usage.input_tokens.unwrap_or_default();
-        // NOTE(2026-11-21, #2168): DeepSeek Harness defines totalTokens as the exact sum of output and aggregate prompt tokens in docs/subsystems/llm-streaming.md. The output is recoverable when uncached input is present.
-        let output_tokens = usage.output_tokens.unwrap_or_else(|| {
-            usage.input_tokens.map_or(0, |_| {
-                usage.total_tokens.saturating_sub(
-                    input_tokens
-                        .saturating_add(usage.cache_read_tokens)
-                        .saturating_add(usage.cache_write_tokens),
-                )
-            })
-        });
-        let raw_usage = TokenUsageRaw {
-            input_tokens,
-            output_tokens,
+        let mut raw_usage = TokenUsageRaw {
+            input_tokens: usage.input_tokens.unwrap_or_default(),
+            output_tokens: usage.output_tokens.unwrap_or_default(),
             cache_creation_input_tokens: usage.cache_write_tokens,
             cache_read_input_tokens: usage.cache_read_tokens,
             speed: None,
             cache_creation: None,
         };
-        let report_remainder =
+        let mut report_remainder =
             ccusage_core::AdditionalTokens::from_total(raw_usage, 0, usage.total_tokens)
                 .report_remainder;
+        // NOTE(2026-11-21, #2168): DeepSeek Harness defines totalTokens as the exact sum of output and aggregate prompt tokens in docs/subsystems/llm-streaming.md. The output is recoverable when uncached input is present.
+        if usage.output_tokens.is_none() && usage.input_tokens.is_some() {
+            raw_usage.output_tokens = std::mem::take(&mut report_remainder);
+        }
         if crate::total_usage_tokens(raw_usage).saturating_add(report_remainder) == 0 {
             return;
         }

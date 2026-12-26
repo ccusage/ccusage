@@ -73,9 +73,7 @@ pub(super) fn normalize_antigravity_model(raw: &str) -> Option<String> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(model) = gemini_flash_effort_variant(&lower) {
-        return Some(model);
-    }
+    let lower = gemini_flash_effort_variant(&lower).unwrap_or(lower);
     let base = lower
         .find('(')
         .map_or(lower.as_str(), |index| lower[..index].trim());
@@ -160,10 +158,7 @@ pub(super) fn price_antigravity(
     } else {
         MatchKind::Fuzzy
     };
-    // NOTE(2026-11-20, #2236): The resolver treats `-thinking` as price-neutral only for the families in `FAMILY_PRICE_NEUTRAL_SUFFIX_WORDS` (`ccusage-core`). A `gpt-…` or passed-through id keeps the suffix, so its base id needs a fallback. The stripped base is therefore tried only after every candidate that names the full id.
-    let thinking_base = model
-        .strip_suffix("-thinking")
-        .into_iter()
+    let fallback_bases = fallback_base_ids(model)
         .flat_map(|base| model_candidates(base, provider))
         .map(|name| (name, MatchKind::Fallback));
     let candidates: Vec<_> = model_candidates(model, provider)
@@ -173,7 +168,7 @@ pub(super) fn price_antigravity(
             let extra = (exact && alias != name).then_some((alias, MatchKind::Exact));
             std::iter::once((name, kind)).chain(extra)
         })
-        .chain(thinking_base)
+        .chain(fallback_bases)
         .collect();
     let candidates: Vec<_> = logged_model
         .map(|name| (name, MatchKind::Exact))
@@ -202,11 +197,30 @@ pub(super) fn price_antigravity(
     )
 }
 
-const GEMINI_FLASH_EFFORT_FAMILIES: [&str; 3] =
-    ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"];
+fn fallback_base_ids(model: &str) -> impl Iterator<Item = &str> {
+    // NOTE(2026-11-20, #2236): The resolver treats `-thinking` as price-neutral only for the families in `FAMILY_PRICE_NEUTRAL_SUFFIX_WORDS` (`ccusage-core`). A `gpt-…` or passed-through id keeps the suffix, so its base id needs a fallback.
+    let thinking = model.strip_suffix("-thinking");
+    // NOTE(2026-12-14, #2680): Antigravity logs exactly `gemini-4-hydrogen-tiered-high` and `gemini-4-hydrogen-tiered-xhigh`, and no provider or catalogue prices a `tiered` id. The base model's rate is only an estimate, so it covers just these two ids; any other tiered id, including one ending in a price-neutral word such as `latest`, reports missing pricing.
+    let tiered = matches!(
+        model,
+        "gemini-4-hydrogen-tiered-high" | "gemini-4-hydrogen-tiered-xhigh"
+    )
+    .then_some("gemini-4-hydrogen");
+    thinking.into_iter().chain(tiered)
+}
+
+const GEMINI_FLASH_EFFORT_FAMILIES: [&str; 4] = [
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+];
 const GEMINI_FLASH_EFFORTS: [&str; 3] = ["high", "medium", "low"];
 
 fn gemini_flash_pricing_alias(model: &str) -> Option<&'static str> {
+    if model == "gemini-3.5-flash-extra-low" {
+        return Some("gemini-3.5-flash");
+    }
     let (family, effort) = model.rsplit_once('-')?;
     if !GEMINI_FLASH_EFFORTS.contains(&effort) {
         return None;
@@ -222,7 +236,7 @@ fn gemini_flash_effort_variant(display_name: &str) -> Option<String> {
     if base.contains('-') {
         return None;
     }
-    let variant = format!("{}-{effort}", base.replace(' ', "-"));
+    let variant = format!("{base}-{effort}").replace(' ', "-");
     gemini_flash_pricing_alias(&variant)
         .is_some()
         .then_some(variant)

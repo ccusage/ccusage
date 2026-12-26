@@ -1,4 +1,4 @@
-use ccusage_adapter_common::{jsonl, units::UnitError};
+use ccusage_adapter_common::{jsonl, sqlite::TextColumn, units::UnitError};
 
 use super::{
     COLUMN_READ_FAILED, DatabaseLoadContext, DateWindow, EntryCollector, TableSchema, bind_window,
@@ -12,7 +12,7 @@ use crate::{
 struct MessageRecord {
     id: String,
     session_id: String,
-    data: String,
+    data: TextColumn,
 }
 
 pub(super) fn load_message_rows(
@@ -46,7 +46,7 @@ pub(super) fn load_message_rows(
             Ok(Some(MessageRecord {
                 id: statement.read(0)?,
                 session_id: statement.read(1)?,
-                data: statement.read(2)?,
+                data: TextColumn::read(statement, 2)?.ok_or(super::UnreadableRow)?,
             }))
         },
         |row,
@@ -56,6 +56,7 @@ pub(super) fn load_message_rows(
              data,
          },
          statement| {
+            let data = data.text();
             if !window.admits_payload(data.as_bytes()) {
                 return;
             }
@@ -102,6 +103,6 @@ fn prepare_message_query(
         None => select.to_string(),
     };
     let mut statement = connection.prepare(sql).map_err(sqlite_setup_failure)?;
-    bind_window(&mut statement, window)?;
+    bind_window(&mut statement, window).map_err(sqlite_setup_failure)?;
     Ok(statement)
 }

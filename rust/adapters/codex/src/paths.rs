@@ -1,12 +1,11 @@
 use std::{
-    fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
 };
 
 use ccusage_adapter_common::{
     roots::{self, RootsEnv},
+    timestamps::file_mtime,
     visit_files_matching,
 };
 use ccusage_core::Diagnostics;
@@ -162,7 +161,10 @@ impl CodexFileEligibility {
     }
 
     pub(super) fn contains_file(self, dir: &Path, file: &Path) -> bool {
-        self.contains(codex_file_date(dir, file), file_modified_millis(file))
+        self.contains(
+            codex_file_date(dir, file),
+            file_mtime(file).map(|time| time.as_millis()),
+        )
     }
 
     fn contains(self, start_date: Option<Date>, modified_millis: Option<i64>) -> bool {
@@ -182,18 +184,6 @@ fn utc_path_date(millis: i64) -> Option<Date> {
     let timestamp = jiff::Timestamp::from_millisecond(millis).ok()?;
     let zoned = timestamp.to_zoned_datetime(JiffTimeZone::get("UTC").ok()?);
     Date::new(zoned.year(), zoned.month(), zoned.day()).ok()
-}
-
-fn file_modified_millis(path: &Path) -> Option<i64> {
-    fs::metadata(path)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_millis()
-        .try_into()
-        .ok()
 }
 
 fn codex_file_date(sessions_dir: &Path, file: &Path) -> Option<Date> {
@@ -378,7 +368,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn records_a_session_subdirectory_it_cannot_list() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::{fs, os::unix::fs::PermissionsExt};
 
         let fixture = Fixture::new();
         let kept = fixture.write_file("codex/sessions/2026/01/01/kept.jsonl", "");

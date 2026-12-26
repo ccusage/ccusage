@@ -21,7 +21,10 @@ mod base {
 static GLOBAL_ALLOCATOR: StatsAlloc<base::Allocator> = StatsAlloc::new(base::ALLOCATOR);
 
 pub(crate) fn start() {
-    if let Some(report) = Environment::current().var_os("CCUSAGE_PROFILE") {
+    if let Some(report) = Environment::current()
+        .var_os("CCUSAGE_PROFILE")
+        .filter(|path| !path.is_empty())
+    {
         ccusage_core::profiler::start(
             report.into(),
             Some(AllocationSource {

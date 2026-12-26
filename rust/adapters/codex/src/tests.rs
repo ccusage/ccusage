@@ -282,6 +282,98 @@ fn reports_non_cached_codex_input_separately_from_cached_input() {
 }
 
 #[test]
+fn charges_only_writes_that_fit_after_cache_reads() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = PricingMap::default();
+    pricing.load_json(
+        r#"{"cache-probe":{
+            "input_cost_per_token": 1,
+            "output_cost_per_token": 0,
+            "cache_read_input_token_cost": 0.25,
+            "cache_creation_input_token_cost": 0.5
+        }}"#,
+    );
+    let line = token_count_line(
+        "2026-01-02T00:00:00Z",
+        "cache-probe",
+        json!({
+            "input_tokens": 100,
+            "cached_input_tokens": 90,
+            "cache_write_input_tokens": 20
+        }),
+    );
+    let report = rollout_report(
+        &[line],
+        AgentReportKind::Daily,
+        &pricing,
+        CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+    );
+    let row = &report["daily"][0];
+    assert_eq!(row["inputTokens"], 0);
+    assert_eq!(row["cacheReadTokens"], 90);
+    assert_eq!(row["cacheCreationTokens"], 10);
+    assert_eq!(row["costUSD"], 27.5);
+    assert_eq!(report["totals"]["costUSD"], 27.5);
+}
+
+#[test]
+fn limits_short_cache_charges_to_the_input_left_after_long_requests() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = PricingMap::default();
+    pricing.load_json(
+        r#"{"cache-probe":{
+            "input_cost_per_token": 1,
+            "output_cost_per_token": 0,
+            "cache_read_input_token_cost": 0.25,
+            "cache_creation_input_token_cost": 0.5
+        }}"#,
+    );
+    let usage = CodexModelUsage::from_buckets(
+        CodexUsageBucket {
+            input_tokens: 100,
+            cached_input_tokens: 90,
+            cache_creation_tokens: u64::MAX,
+            long_context_input_tokens: 80,
+            long_context_cached_input_tokens: 80,
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let cost = calculate_codex_model_cost(
+        "cache-probe",
+        &usage,
+        Some(&pricing),
+        CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+    );
+    assert!((cost - (90.0 * 0.25 + 10.0 * 0.5)).abs() < f64::EPSILON);
+}
+
+#[test]
+fn prices_output_overflow_at_the_original_timestamp() {
+    ccusage_test_support::install_pricing_snapshots();
+    let pricing = PricingMap::load_embedded();
+    let request = |time| usage_line(time, "deepseek-v4-flash", 0, 0, u64::MAX, 0);
+    let before = request("2026-08-16T15:59:59.000Z");
+    let after = request("2026-08-16T16:00:00.000Z");
+    let cost = |lines: &[String]| {
+        rollout_report(
+            lines,
+            AgentReportKind::Daily,
+            &pricing,
+            CodexSpeedPolicy::Auto,
+        )["totals"]["costUSD"]
+            .as_f64()
+            .unwrap()
+    };
+    let expected = 2.0 * cost(std::slice::from_ref(&before)) + cost(std::slice::from_ref(&after));
+    let actual = cost(&[before.clone(), before, after]);
+    assert!(
+        (actual - expected).abs() <= expected * f64::EPSILON,
+        "{actual} vs {expected}"
+    );
+}
+
+#[test]
 fn prices_mixed_deepseek_timestamps_in_model_totals() {
     ccusage_test_support::install_pricing_snapshots();
     let mut pricing = PricingMap::default();
@@ -854,7 +946,13 @@ fn applies_documented_gpt_6_fast_multipliers() {
         )
     };
 
-    for model in ["gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"] {
+    for model in [
+        "gpt-6-sol",
+        "gpt-6.1-sol",
+        "gpt-6-luna",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+    ] {
         let standard = calculate_codex_model_cost(
             model,
             &usage,
@@ -869,6 +967,71 @@ fn applies_documented_gpt_6_fast_multipliers() {
         );
 
         assert!(standard > 0.0, "{model} has embedded pricing");
+        assert!((fast - (standard * 2.0)).abs() < 1e-9, "{model}");
+    }
+}
+
+#[test]
+fn applies_documented_gpt_6_2_and_6_3_fast_multipliers_to_long_context_usage() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = PricingMap::default();
+    let entry = |input: f64, output: f64, cache_read: f64| {
+        json!({
+            "input_cost_per_token": input,
+            "output_cost_per_token": output,
+            "cache_read_input_token_cost": cache_read,
+            "input_cost_per_token_above_200k_tokens": input * 2.0,
+            "output_cost_per_token_above_200k_tokens": output * 1.5,
+            "cache_read_input_token_cost_above_200k_tokens": cache_read * 2.0,
+        })
+    };
+    let loaded = pricing.load_json(
+        &json!({
+            "gpt-6.2-sol": entry(2e-6, 10e-6, 0.1e-6),
+            "gpt-6.2-astra": entry(8e-6, 40e-6, 0.4e-6),
+            "gpt-6.3-astra": entry(8e-6, 40e-6, 0.4e-6),
+        })
+        .to_string(),
+    );
+    assert_eq!(loaded, 3);
+    let usage = CodexModelUsage {
+        total_tokens: 1_100_000,
+        ..CodexModelUsage::from_buckets(
+            crate::CodexUsageBucket {
+                input_tokens: 1_000_000,
+                cached_input_tokens: 500_000,
+                output_tokens: 100_000,
+                long_context_input_tokens: 1_000_000,
+                long_context_cached_input_tokens: 500_000,
+                long_context_output_tokens: 100_000,
+                ..Default::default()
+            },
+            Default::default(),
+        )
+    };
+
+    for (model, expected_standard) in [
+        ("gpt-6.2-sol", 3.6),
+        ("gpt-6.2-astra", 14.4),
+        ("gpt-6.3-astra", 14.4),
+    ] {
+        let standard = calculate_codex_model_cost(
+            model,
+            &usage,
+            Some(&pricing),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+        );
+        let fast = calculate_codex_model_cost(
+            model,
+            &usage,
+            Some(&pricing),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Fast),
+        );
+
+        assert!(
+            (standard - expected_standard).abs() < 1e-9,
+            "{model}: {standard}"
+        );
         assert!((fast - (standard * 2.0)).abs() < 1e-9, "{model}");
     }
 }

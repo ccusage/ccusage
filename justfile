@@ -70,7 +70,8 @@ generate-benchmark-fixtures root:
     root="$1"
     generator=apps/ccusage/scripts/generate-large-fixture.ts
     "$generator" --output-dir "$root/large" --codex-output-dir "$root/large-codex" \
-        --grok-output-dir "$root/large-grok" --opencode-output-dir "$root/opencode" --opencode-size-mib 256
+        --grok-output-dir "$root/large-grok" --opencode-output-dir "$root/opencode" --opencode-size-mib 256 \
+        --opencode-forks-output-dir "$root/opencode-forks"
     "$generator" --output-dir "$root/many-files" --claude-shape many-small-files
     "$generator" --output-dir "$root/proxy" --claude-shape requestless-proxy --size-mib 1024
     "$generator" --output-dir "$root/small" --size-mib 4
@@ -96,6 +97,7 @@ comments:
 # Run every flake check (treefmt, oxlint, clippy, schema drift, gitleaks)
 check: check-pricing-data check-clippy-config check-workspace-dependency-inheritance check-unsafe-code
     nix flake check
+    nix build --no-link .#verify-rust
 
 check-clippy-config:
     scripts/check-clippy-config.nu rust

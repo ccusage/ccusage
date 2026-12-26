@@ -170,7 +170,7 @@ exit: 0
     "credits": 8.2,
     "inputTokens": 5651,
     "outputTokens": 1567,
-    "totalCost": 0.032025500000000005,
+    "totalCost": 0.0320255,
     "totalTokens": 34063,
     "unpricedModels": [
       "codebuff-mystery-1"

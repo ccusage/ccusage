@@ -1,10 +1,13 @@
 use crate::cli::{SharedArgs, environment::Environment};
 
+mod accounting;
+pub mod bounded;
 pub mod cost;
 pub mod date_utils;
 pub mod diagnostics;
 mod error;
 pub mod fast;
+pub mod input;
 pub mod model_aliases;
 pub mod output;
 pub mod parallel;
@@ -12,7 +15,9 @@ pub mod pricing;
 pub mod profiler;
 pub mod progress;
 pub mod project_names;
+mod publication;
 pub mod sort;
+pub mod state_file;
 pub mod summary;
 pub mod types;
 pub mod window;
@@ -24,22 +29,23 @@ pub mod cli {
     pub use ccusage_cli::*;
 }
 
+pub use accounting::split_tokens_at;
 pub use cost::{stored_cost_for_mode, sum_costs};
 pub use date_utils::*;
 pub use diagnostics::{Diagnostics, Skip, SkipKind};
 pub use error::{CliError, Context, Result, cli_error};
 pub use output::{
     UsageTableOptions, agent_summary_json, attach_estimated_models, attach_unpriced_models,
-    first_column, format_currency, format_models_multiline, format_number, json_float,
+    first_column, format_currency, format_models_multiline, format_number, json_float, json_output,
     json_value_u64, non_empty_json_string, print_estimated_pricing_notes_for_models,
-    print_json_or_jq, print_missing_pricing_warnings_for_models, print_usage_table,
-    print_usage_table_with_options, sanitize_terminal_text, should_use_compact_layout,
-    summary_period, totals_json, wants_json,
+    print_missing_pricing_warnings_for_models, print_usage_table, print_usage_table_with_options,
+    sanitize_terminal_text, should_use_compact_layout, summary_period, totals_json,
 };
 pub use pricing::{Pricing, PricingMap};
 pub(crate) use project_names::parse_project_aliases;
 pub(crate) use project_names::short_model_name;
 pub use project_names::{format_breakdown_model_label, format_project_name};
+pub use publication::write_atomically;
 pub use summary::{SessionAccumulator, sort_report_rows, summarize_by_key_target, week_start};
 pub use types::*;
 pub use window::ReportWindow;

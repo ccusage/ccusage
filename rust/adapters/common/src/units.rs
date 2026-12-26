@@ -1,6 +1,5 @@
 use std::{
-    fmt,
-    fs::{self, File},
+    fmt, fs,
     io::{self, Read},
     path::{Path, PathBuf},
     time::SystemTime,
@@ -52,8 +51,7 @@ impl FileStamp {
     // NOTE(2026-11-20, #2252): A writer pausing between writes and a crash leave the same unchanged file. Only a change since the open shows that the writer is still active.
     #[cold]
     pub(crate) fn completion(self, path: &Path) -> Completion {
-        ccusage_core::profiler::count("io.metadata.path", 1);
-        if fs::metadata(path).is_ok_and(|now| Self::of(&now) != self) {
+        if ccusage_core::profiler::metadata(path).is_ok_and(|now| Self::of(&now) != self) {
             Completion::Changing
         } else {
             Completion::Unknown
@@ -110,13 +108,15 @@ impl UnitError {
         let state = match self.fault {
             Fault::Unwritten => UNWRITTEN,
             Fault::Incomplete(Completion::Changing) => "incomplete, read as still being written",
-            Fault::Incomplete(Completion::Unknown) | Fault::Skip(_) => match fs::metadata(unit) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    "removed after discovery, read as absent"
+            Fault::Incomplete(Completion::Unknown) | Fault::Skip(_) => {
+                match ccusage_core::profiler::metadata(unit) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        "removed after discovery, read as absent"
+                    }
+                    Ok(metadata) if metadata.is_file() && metadata.len() == 0 => UNWRITTEN,
+                    _ => return diagnostics.record(Skip::unit(unit, self.kind(), self.detail)),
                 }
-                Ok(metadata) if metadata.is_file() && metadata.len() == 0 => UNWRITTEN,
-                _ => return diagnostics.record(Skip::unit(unit, self.kind(), self.detail)),
-            },
+            }
         };
         diagnostics.debug_note(
             unit,
@@ -189,10 +189,8 @@ pub fn read_filtered_json<T: DeserializeOwned>(
 }
 
 fn read_document(path: &Path) -> io::Result<(Vec<u8>, FileStamp)> {
-    ccusage_core::profiler::count("io.open", 1);
-    let mut file = File::open(path)?;
-    ccusage_core::profiler::count("io.metadata.handle", 1);
-    let metadata = file.metadata()?;
+    let mut file = ccusage_core::profiler::open_file(path)?;
+    let metadata = ccusage_core::profiler::file_metadata(&file)?;
     let opened = FileStamp::of(&metadata);
     let mut content = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
     // NOTE(2026-12-04, #2643): `read_to_end` leaves the bytes it read before an error in `content`. Counting before the error propagates keeps those bytes in the profile.

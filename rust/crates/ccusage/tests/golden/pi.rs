@@ -48,6 +48,45 @@ fn linked(id: &str, parent: &str, timestamp: &str, model: &str, usage: &str) -> 
     )
 }
 
+fn model_usage(timestamp: &str, purpose: &str, model: &str, usage: &str) -> String {
+    format!(
+        r#"{{"type":"model_usage","timestamp":"{timestamp}","purpose":"{purpose}","model":"{model}","usage":{{{usage}}}}}"#
+    )
+}
+
+fn linked_model_usage(id: &str, parent: &str, timestamp: &str, model: &str, usage: &str) -> String {
+    format!(
+        r#"{{"type":"model_usage","id":"{id}","parentId":{parent},"timestamp":"{timestamp}","purpose":"title","model":"{model}","usage":{{{usage}}}}}"#
+    )
+}
+
+fn entry_link(link: Option<(&str, &str)>) -> String {
+    link.map_or_else(String::new, |(id, parent)| {
+        format!(r#""id":"{id}","parentId":"{parent}","#)
+    })
+}
+
+fn usage_entry(link: Option<(&str, &str)>, timestamp: &str, model: &str, usage: &str) -> String {
+    let link = entry_link(link);
+    format!(
+        r#"{{"type":"usage",{link}"timestamp":"{timestamp}","kind":"cache_warm","provider":"anthropic","model":"{model}","usage":{{{usage}}}}}"#
+    )
+}
+
+fn tool_result(link: Option<(&str, &str)>, timestamp: &str, usage: &str) -> String {
+    let link = entry_link(link);
+    format!(
+        r#"{{"type":"message",{link}"timestamp":"{timestamp}","message":{{"role":"toolResult","toolCallId":"call-1","toolName":"advisor","content":[],"isError":false,"usage":{{{usage}}}}}}}"#
+    )
+}
+
+fn compaction(link: Option<(&str, &str)>, timestamp: &str, usage: &str) -> String {
+    let link = entry_link(link);
+    format!(
+        r#"{{"type":"compaction",{link}"timestamp":"{timestamp}","summary":"compacted","tokensBefore":7777,"usage":{{{usage}}}}}"#
+    )
+}
+
 pub(crate) fn seed(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
     let write = |relative: &str, lines: &[String]| {
         let path = root.join(relative);
@@ -135,6 +174,67 @@ pub(crate) fn seed_store_with_sessions_project(root: &Path) -> Vec<(&'static str
     vec![("PI_AGENT_DIR", vec![root.join("pi-empty").into_os_string()])]
 }
 
+pub(crate) const SIDE_USAGE_CONFIG: &str = "side-usage/ccusage.json";
+
+pub(crate) fn seed_side_usage(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
+    let session = |store: &str, id: &str| {
+        let path = root.join(format!("side-usage/{store}/project/{id}.jsonl"));
+        std::fs::create_dir_all(path.parent().expect("fixture file has a parent"))
+            .expect("create Pi fixture session directory");
+        let lines = [
+            header(id, Some("2025-12-30T00:00:00.000Z"), None),
+            message(
+                "2025-12-30T10:00:00.000Z",
+                SONNET,
+                &with_cost(&tokens(1000, 100, 0, 0), "0.5"),
+            ),
+            model_usage(
+                "2025-12-30T10:00:05.000Z",
+                "title",
+                HAIKU,
+                &with_cost(&tokens(200, 20, 0, 0), "0.25"),
+            ),
+            usage_entry(
+                None,
+                "2025-12-30T10:00:06.000Z",
+                GPT5,
+                &with_cost(&tokens(300, 30, 0, 0), "0.125"),
+            ),
+            tool_result(
+                None,
+                "2025-12-30T10:00:07.000Z",
+                &with_cost(&tokens(400, 40, 0, 0), "0.0625"),
+            ),
+            tool_result(
+                None,
+                "2025-12-30T10:00:07.000Z",
+                &with_cost(&tokens(400, 40, 0, 0), "0.0625"),
+            ),
+            compaction(
+                None,
+                "2025-12-30T10:00:07.000Z",
+                &with_cost(&tokens(400, 40, 0, 0), "0.0625"),
+            ),
+        ];
+        std::fs::write(path, lines.join("\n")).expect("write Pi fixture session");
+    };
+    session("pi", "pi-session");
+    session("omp", "omp-session");
+    let config = root.join(SIDE_USAGE_CONFIG);
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{"pi":{{"stores":[{{"name":"omp","path":{}}}]}}}}"#,
+            json_path(&root.join("side-usage/omp"))
+        ),
+    )
+    .expect("write Pi fixture config");
+    vec![(
+        "PI_AGENT_DIR",
+        vec![root.join("side-usage/pi").into_os_string()],
+    )]
+}
+
 fn seed_main_sessions(root: &Path, write: &impl Fn(&str, &[String])) {
     let main_file = format!("{ALPHA}/2025-12-30T09-59-00-000Z_sess-alpha-main.jsonl");
     let a1 = linked(
@@ -186,6 +286,31 @@ fn seed_main_sessions(root: &Path, write: &impl Fn(&str, &[String])) {
                 "2026-01-02T09:00:00.000Z",
                 GPT5,
                 &with_cost(&tokens(800, 300, 6000, 0), "0.5"),
+            )
+            .replacen(r#""message":"#, r#""usage":1,"usage":2,"message":"#, 1),
+            linked_model_usage(
+                "m1",
+                r#""a5""#,
+                "2026-01-02T09:00:05.000Z",
+                HAIKU,
+                &with_cost(&tokens(70, 7, 0, 0), "0.004"),
+            ),
+            usage_entry(
+                Some(("w1", "m1")),
+                "2026-01-02T09:00:06.000Z",
+                OPUS,
+                &with_cost(&tokens(60, 6, 0, 0), "0.003"),
+            )
+            .replacen(r#""kind":"#, r#""message":{"usage":1,"usage":2},"kind":"#, 1),
+            tool_result(
+                Some(("t1", "w1")),
+                "2026-01-02T09:00:07.000Z",
+                &with_cost(&tokens(50, 5, 0, 0), "0.002"),
+            ),
+            compaction(
+                Some(("c2", "t1")),
+                "2026-01-02T09:00:08.000Z",
+                &with_cost(&tokens(40, 4, 0, 0), "0.001"),
             ),
         ],
     );
@@ -331,8 +456,14 @@ fn seed_main_sessions(root: &Path, write: &impl Fn(&str, &[String])) {
         &format!("{BETA}/2025-12-30T20-00-00-000Z_sess-beta-shared.jsonl"),
         &[
             shared_header(),
-            shared.clone(),
-            message(
+            shared.replacen(
+                r#"{"type":"message","#,
+                r#"{"type":"message","id":"b1","parentId":null,"#,
+                1,
+            ),
+            linked(
+                "b2",
+                r#""b1""#,
                 "2025-12-30T20:10:00.000Z",
                 OPUS,
                 &with_cost(&tokens(150, 60, 0, 0), "0.2"),
@@ -435,7 +566,11 @@ fn seed_active_branch_and_partial_tree_replays(
             tree("t-a", "null", "12:10", 100),
             tree("t-x", r#""t-a""#, "12:20", 200),
             tree("t-y", r#""t-a""#, "12:30", 300),
-            tree("t-z", r#""t-y""#, "12:40", 400),
+            format!(
+                r#"{{"type":"model_usage","id":"t-z-usage","parentId":"t-y","timestamp":"2025-12-27T12:40:00.000Z","purpose":"discarded-turn","model":"{UNPRICED}","usage":{{{}}}}}"#,
+                tokens(400, 10, 20, 3)
+            ),
+            r#"{"type":"branch_summary","id":"t-z-marker","parentId":"t-y","timestamp":"2025-12-27T13:30:00.000Z","fromId":"t-y","summary":"","details":{"kind":"discarded-entry-branch","discardedEntryId":"t-z"}}"#.to_string(),
         ],
     );
     write(
@@ -446,10 +581,10 @@ fn seed_active_branch_and_partial_tree_replays(
                 Some("2025-12-27T13:00:00.000Z"),
                 Some(&relative("lab-tree-root")),
             ),
-            tree("copy-a", "null", "12:10", 100),
-            tree("copy-y", r#""copy-a""#, "12:30", 300),
-            tree("copy-z", r#""copy-y""#, "12:40", 400),
-            tree("child-only", r#""copy-z""#, "13:10", 500),
+            tree("t-a", "null", "12:10", 100),
+            tree("t-y", r#""t-a""#, "12:30", 300),
+            tree("t-z", r#""t-y""#, "12:40", 400),
+            tree("child-only", r#""t-z""#, "13:10", 500),
         ],
     );
 
@@ -554,13 +689,20 @@ fn seed_fork_lab(root: &Path, write: &impl Fn(&str, &[String])) {
         &tokens(200, 20, 30, 4),
     );
     let p3 = message("2025-12-27T05:00:00.000Z", UNPRICED, &tokens(50, 5, 6, 1));
+    let with_id = |line: &str, id: &str, parent: &str| {
+        line.replacen(
+            r#"{"type":"message","#,
+            &format!(r#"{{"type":"message","id":"{id}","parentId":{parent},"#),
+            1,
+        )
+    };
     write(
         &lab("lab-root"),
         &[
             header("lab-root", day_start, None),
-            p1.clone(),
-            p2.clone(),
-            p3.clone(),
+            with_id(&p1, "00000001", "null"),
+            with_id(&p2, "00000002", r#""00000001""#),
+            with_id(&p3, "00000003", r#""00000002""#),
         ],
     );
 
@@ -573,10 +715,10 @@ fn seed_fork_lab(root: &Path, write: &impl Fn(&str, &[String])) {
                 Some("2025-12-27T04:00:00.000Z"),
                 Some(&relative("lab-root")),
             ),
-            p1.clone(),
-            p2.clone(),
-            p3.clone(),
-            child_own.clone(),
+            with_id(&p1, "00000002", "null"),
+            with_id(&p2, "00000003", r#""00000002""#),
+            with_id(&p3, "00000004", r#""00000003""#),
+            with_id(&child_own, "00000005", r#""00000004""#),
         ],
     );
     write(
@@ -720,11 +862,18 @@ fn seed_named_store(root: &Path, write: &impl Fn(&str, &[String])) {
         SONNET,
         &with_cost(&tokens(1000, 100, 500, 50), "0.5"),
     );
+    let title = model_usage(
+        "2025-12-30T11:00:05.000Z",
+        "title",
+        HAIKU,
+        &with_cost(&tokens(80, 8, 0, 0), "0.006"),
+    );
     write(
         &store("omp-root"),
         &[
             header("omp-root", Some("2025-12-30T00:00:00.000Z"), None),
             copied.clone(),
+            title.clone(),
             message("2025-12-31T18:00:00.000Z", GPT5, &tokens(200, 20, 0, 0)),
             message("2026-01-01T08:00:00.000Z", UNPRICED, &tokens(30, 3, 0, 0)),
             message(
@@ -743,7 +892,14 @@ fn seed_named_store(root: &Path, write: &impl Fn(&str, &[String])) {
                 Some(r#""omp-root.jsonl""#),
             ),
             copied,
+            title,
             message("2025-12-31T12:30:00.000Z", HAIKU, &tokens(60, 6, 0, 0)),
+            model_usage(
+                "2025-12-31T12:30:05.000Z",
+                "judgment",
+                GPT5,
+                &tokens(90, 9, 0, 0),
+            ),
         ],
     );
     write(
@@ -808,6 +964,41 @@ pub(crate) fn extra_cases(root: &Path) -> Vec<Case> {
             "daily",
             "json_named_store",
             &["daily", "--offline", "--json", "--config", &config],
+        ),
+        Case::new(
+            "weekly",
+            "json_named_store",
+            &["weekly", "--offline", "--json", "--config", &config],
+        ),
+        Case::new(
+            "monthly",
+            "json_named_store",
+            &["monthly", "--offline", "--json", "--config", &config],
+        ),
+        Case::new(
+            "session",
+            "json_named_store",
+            &["session", "--offline", "--json", "--config", &config],
+        ),
+        Case::new(
+            "daily",
+            "table_named_store",
+            &["daily", "--offline", "--config", &config],
+        ),
+        Case::new(
+            "weekly",
+            "table_named_store",
+            &["weekly", "--offline", "--config", &config],
+        ),
+        Case::new(
+            "monthly",
+            "table_named_store",
+            &["monthly", "--offline", "--config", &config],
+        ),
+        Case::new(
+            "session",
+            "table_named_store",
+            &["session", "--offline", "--config", &config],
         ),
         Case::new(
             "session",

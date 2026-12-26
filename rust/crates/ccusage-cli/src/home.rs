@@ -18,6 +18,40 @@ pub fn home_dir_in(environment: &Environment) -> Option<PathBuf> {
     )
 }
 
+/// The home directory Node's `os.homedir()` returns: `USERPROFILE` on
+/// Windows, even when a shell such as MSYS sets a different `HOME`, and
+/// [`home_dir_in`] elsewhere or when `USERPROFILE` is unset.
+pub fn node_home_dir_in(environment: &Environment) -> Option<PathBuf> {
+    node_home_dir_from_env(
+        cfg!(windows),
+        environment.var_os("USERPROFILE"),
+        home_dir_in(environment),
+    )
+}
+
+/// `$XDG_CONFIG_HOME`, or `~/.config` when it is unset or empty.
+pub fn config_home_in(environment: &Environment) -> Option<PathBuf> {
+    non_empty_path(environment.var_os("XDG_CONFIG_HOME"))
+        .or_else(|| home_dir_in(environment).map(|home| home.join(".config")))
+}
+
+/// Per-user application config directories of every platform: macOS
+/// `~/Library/Application Support`, the XDG config home, and Windows roaming
+/// `AppData`. Callers probe all of them, so most will not exist.
+pub fn app_config_dirs_in(environment: &Environment) -> Vec<PathBuf> {
+    let home = home_dir_in(environment);
+    let roaming_app_data = non_empty_path(environment.var_os("APPDATA")).or_else(|| {
+        non_empty_path(environment.var_os("USERPROFILE"))
+            .or_else(|| home.clone())
+            .map(|profile| profile.join("AppData/Roaming"))
+    });
+    home.map(|home| home.join("Library/Application Support"))
+        .into_iter()
+        .chain(config_home_in(environment))
+        .chain(roaming_app_data)
+        .collect()
+}
+
 pub fn path_identity(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
@@ -165,6 +199,17 @@ fn home_dir_from_env(
     Some(PathBuf::from(drive))
 }
 
+fn node_home_dir_from_env(
+    windows: bool,
+    user_profile: Option<OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    windows
+        .then(|| non_empty_path(user_profile))
+        .flatten()
+        .or(home)
+}
+
 fn non_empty_path(path: Option<OsString>) -> Option<PathBuf> {
     let path = path?;
     (!path.is_empty()).then(|| PathBuf::from(path))
@@ -234,6 +279,50 @@ mod tests {
             Some(OsString::from("\\Users\\runner")),
         );
         assert_eq!(path, Some(PathBuf::from("C:\\Users\\runner")));
+    }
+
+    #[test]
+    fn node_home_prefers_user_profile_over_home_on_windows() {
+        let path = node_home_dir_from_env(
+            true,
+            Some(OsString::from("C:\\Users\\runner")),
+            Some(PathBuf::from("D:\\msys\\home\\runner")),
+        );
+        assert_eq!(path, Some(PathBuf::from("C:\\Users\\runner")));
+    }
+
+    #[test]
+    fn node_home_falls_back_to_home_on_windows_without_user_profile() {
+        for user_profile in [None, Some(OsString::new())] {
+            let path = node_home_dir_from_env(
+                true,
+                user_profile,
+                Some(PathBuf::from("D:\\msys\\home\\runner")),
+            );
+            assert_eq!(path, Some(PathBuf::from("D:\\msys\\home\\runner")));
+        }
+    }
+
+    #[test]
+    fn node_home_keeps_home_outside_windows() {
+        let path = node_home_dir_from_env(
+            false,
+            Some(OsString::from("C:\\Users\\runner")),
+            Some(PathBuf::from("/home/user")),
+        );
+        assert_eq!(path, Some(PathBuf::from("/home/user")));
+    }
+
+    #[test]
+    fn keeps_a_tilde_followed_by_a_backslash_literal() {
+        assert_eq!(
+            parse_paths(
+                OsStr::new(r"~\archive"),
+                Some(','),
+                Some(Path::new("/home/user"))
+            ),
+            Some(vec![PathBuf::from(r"~\archive")])
+        );
     }
 
     fn dirs(resolved: ClaudeConfigDirs) -> Vec<PathBuf> {

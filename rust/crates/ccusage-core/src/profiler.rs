@@ -2,6 +2,12 @@
 #[cfg(feature = "profiling")]
 mod enabled;
 
+use std::{
+    fs::{self, File, Metadata},
+    io,
+    path::Path,
+};
+
 #[cfg(feature = "profiling")]
 pub use enabled::{AllocationSource, AllocationTotals, finish, start};
 
@@ -41,6 +47,24 @@ pub fn is_recording() -> bool {
     #[cfg(not(feature = "profiling"))]
     let recording = false;
     recording
+}
+
+#[inline]
+pub fn open_file(path: &Path) -> io::Result<File> {
+    count("io.open", 1);
+    File::open(path)
+}
+
+#[inline]
+pub fn metadata(path: &Path) -> io::Result<Metadata> {
+    count("io.metadata.path", 1);
+    fs::metadata(path)
+}
+
+#[inline]
+pub fn file_metadata(file: &File) -> io::Result<Metadata> {
+    count("io.metadata.handle", 1);
+    file.metadata()
 }
 
 pub(crate) struct FlushOnExit;

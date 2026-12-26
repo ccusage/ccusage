@@ -206,7 +206,7 @@ exit: 0
     "cacheReadTokens": 155413,
     "inputTokens": 306499,
     "outputTokens": 2515,
-    "totalCost": 0.8230483900000002,
+    "totalCost": 0.8230483900000001,
     "totalTokens": 465376,
     "unpricedModels": [
       "gemini-mystery-1",

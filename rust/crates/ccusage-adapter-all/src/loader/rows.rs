@@ -8,7 +8,10 @@ use std::{
 use ccusage_adapter_common::{rows::SourceRow, source::LoadKind};
 use ccusage_core::parallel::spawn_scoped_worker;
 
-use super::{BaseRows, RunSource, plan::load_specs};
+use super::{
+    BaseRows, RunSource,
+    plan::{load_serial, load_specs},
+};
 use crate::{
     Diagnostics, PricingMap, Result, Skip, SkipKind,
     cli::SharedArgs,
@@ -69,8 +72,11 @@ fn load_base_rows<R>(
                 crate::progress::usage_load_output_is_tty(),
             ),
     );
-    let specs = load_specs(load_kind, sources, pricing);
-    let loaded = load_agent_rows_parallel(specs, &mut progress)?;
+    let loaded = if shared.single_thread {
+        load_serial(load_kind, sources, pricing, &mut progress)?
+    } else {
+        load_agent_rows_parallel(load_specs(load_kind, sources, pricing), &mut progress)?
+    };
     let mut detected_agents = Vec::new();
     let mut rows = Vec::new();
     let mut diagnostics = Vec::with_capacity(loaded.len());

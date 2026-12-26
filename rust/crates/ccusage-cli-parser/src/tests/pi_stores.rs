@@ -43,7 +43,15 @@ fn assert_invalid_discovered_stores_allow(args: &[&str]) {
     });
     ccusage_test_support::Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
         let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
-        let config = ccusage_config::ConfigContext::from_args(&args);
+        let config = ccusage_config::ConfigContext::from_args_in_project(&args, fixture.root());
+        let unified =
+            ccusage_config::ConfigContext::from_args_in_project(&["daily".into()], fixture.root());
+        assert!(
+            unified
+                .config_error()
+                .unwrap()
+                .contains("pi.stores name 'codex'")
+        );
         let parsed = parse_from_with_config(
             std::iter::once(std::ffi::OsString::from("ccusage"))
                 .chain(args.iter().map(std::ffi::OsString::from)),
