@@ -2875,6 +2875,26 @@ fn a_compaction_copy_with_zeroed_counters_counts_no_advisor_usage_without_its_or
 }
 
 #[test]
+fn copied_advisors_stay_unbilled_when_a_message_count_is_out_of_range_or_repeated() {
+    for fields in [
+        r#""input_tokens":18446744073709551616"#,
+        r#""output_tokens":1e30"#,
+        r#""cache_creation":{"ephemeral_1h_input_tokens":4,"ephemeral_5m_input_tokens":7,"ephemeral_5m_input_tokens":1}"#,
+    ] {
+        let fixture = Fixture::new();
+        fixture.write_file(
+            "projects/p/session-continued.jsonl",
+            format!(
+                r#"{{"timestamp":"2026-01-01T00:00:00Z","sessionId":"session-continued","message":{{"model":"claude-sonnet-4-20250514","usage":{{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{{"type":"message",{fields}}},{{"type":"advisor_message","model":"claude-opus-5","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+            ),
+        );
+        for (report, input, output) in input_and_output_tokens_per_report(&fixture) {
+            assert_eq!((input, output), (0, 0), "{report} {fields}");
+        }
+    }
+}
+
+#[test]
 fn a_compaction_copy_beside_its_original_counts_the_advisor_usage_once() {
     let fixture = Fixture::new();
     fixture.write_file("projects/p/a-continued.jsonl", ADVISOR_COMPACTION_COPY);

@@ -569,6 +569,26 @@ fn rejects_duplicate_known_usage_fields_but_keeps_unknown_duplicates() {
 }
 
 #[test]
+fn duplicate_guarded_usage_members_are_malformed_even_when_null() {
+    for (key, value) in [
+        ("cache_creation_input_tokens", "0"),
+        ("cache_read_input_tokens", "0"),
+        ("speed", r#""fast""#),
+    ] {
+        for (first, second) in [("null", value), (value, "null"), ("null", "null")] {
+            let line = format!(
+                r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":1,"output_tokens":2,"{key}":{first},"{key}":{second}}}}}}}"#
+            );
+            assert_eq!(
+                super::daily::parse_usage_line(&JsonText::new(line.as_bytes())).err(),
+                Some(super::Rejection::Malformed),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn rejects_duplicate_members_before_typed_deserialization() {
     assert!(super::daily::parse_usage_line(&JsonText::new(
         br#"{"type":"assistant","timestamp":"2026-09-12T04:38:42.296Z","sessionId":"session-a","message":{"id":"msg_1","model":"first","model":"second","usage":{"input_tokens":2,"output_tokens":289,"iterations":[{"type":"message","model":null,"input_tokens":2,"output_tokens":289}]}}}"#
