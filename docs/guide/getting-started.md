@@ -38,7 +38,8 @@ bunx -p https://pkg.pr.new/ccusage@<pr-number-or-commit-sha> ccusage --offline
 This will show your daily usage report for all detected supported coding CLIs by default.
 
 ::: tip Runtime
-[bunx](https://bun.com/docs/pm/bunx) caches the downloaded package, so repeated runs are faster after the first launch.
+For frequent runs, try [`bunx --bun ccusage daily`](https://bun.com/docs/pm/bunx) to start the native CLI without launching Node.js. Bun can reuse a local or cached copy. Use `bunx --bun ccusage@latest daily` to request the registry’s `latest` tag.
+Put `--bun` before `ccusage` so Bun handles the flag. This also works for [statusline hooks](./statusline.md#setup).
 :::
 
 Use a data source namespace when you want the same report focused on one source:
