@@ -7,6 +7,9 @@ extend-ignore-re = [
 	"(?m)^.*<!--\\s*spellchecker:disable-line\\s*-->\\n.*$",
 ]
 
+[default.extend-identifiers]
+WRONLY = "WRONLY"
+
 [default.extend-words]
 color = "color"
 edn = "edn"

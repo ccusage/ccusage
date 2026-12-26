@@ -4,6 +4,7 @@ use ccusage_cli::PricingOverride;
 
 use crate::fast::FxHashSet;
 
+mod access;
 mod builtin_pricing;
 mod cache;
 use cache::{CachedHit, Candidate, HitKind, Name, NameCache, Pass, RequestCache, RequestHit};
@@ -14,9 +15,9 @@ use embedded::build_time_pricing_json;
 use embedded::embedded_pricing_table;
 pub use embedded::{EmbeddedSnapshots, set_embedded_snapshots};
 mod fetch;
+pub use access::CatalogueRequest;
 pub use fetch::{JsonFetcher, set_json_fetcher};
 pub(crate) use fetch::{PricingRefreshFailures, pricing_refresh_failures};
-use fetch::{fetch_pricing_json, models_dev_pricing, record_litellm_refresh_failure};
 mod keys;
 use keys::{
     alternate_spellings, dash_pricing_key_separators, is_pricing_key_separator, last_segment,
@@ -29,6 +30,7 @@ use models_dev::embedded_models_dev_pricing;
 mod overrides;
 use overrides::Overrides;
 mod rates;
+pub(crate) use rates::rate_or;
 use rates::{CacheDefaults, PricingSchedule, ScheduledRates, Successor, rates};
 pub use rates::{
     DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS, LongContext, LongContextMode, LongContextRates, Pricing,
@@ -63,7 +65,7 @@ pub struct PricingMap {
     override_shadows: OnceLock<FxHashSet<usize>>,
     models_dev: Option<Arc<PricingRows>>,
     live_models_dev: OnceLock<Option<Arc<PricingRows>>>,
-    enable_models_dev_fallback: bool,
+    models_dev_source: Option<fetch::Secondary>,
     find_cache: OnceLock<NameCache>,
     requests: OnceLock<RequestCache>,
 }
@@ -75,7 +77,7 @@ impl Default for PricingMap {
             overrides: Arc::default(),
             models_dev: None,
             live_models_dev: OnceLock::new(),
-            enable_models_dev_fallback: false,
+            models_dev_source: None,
             find_cache: OnceLock::new(),
             requests: OnceLock::new(),
             override_shadows: OnceLock::new(),
@@ -83,10 +85,13 @@ impl Default for PricingMap {
     }
 }
 
-fn base_pricing(offline: bool) -> &'static OnceLock<PricingMap> {
+fn base_pricing(offline: bool, log: bool) -> &'static PricingMap {
     static ONLINE: OnceLock<PricingMap> = OnceLock::new();
     static OFFLINE: OnceLock<PricingMap> = OnceLock::new();
-    if offline { &OFFLINE } else { &ONLINE }
+    match access::refresh_access(offline) {
+        None => OFFLINE.get_or_init(PricingMap::load_embedded),
+        Some(refresh) => ONLINE.get_or_init(|| refresh.load(log)),
+    }
 }
 
 impl PricingMap {
@@ -129,25 +134,7 @@ impl PricingMap {
     where
         I: IntoIterator<Item = (&'a String, &'a PricingOverride)>,
     {
-        base_pricing(offline)
-            .get_or_init(|| Self::load_base(offline, log))
-            .with_user_overrides(overrides)
-    }
-
-    fn load_base(offline: bool, log: bool) -> Self {
-        let mut map = Self::load_embedded();
-        if !offline
-            && let Some(failure) = crate::progress::track_status(
-                log && crate::progress::usage_load_output_is_tty(),
-                "Refreshing model pricing from LiteLLM...",
-                || map.refresh_litellm(fetch_pricing_json),
-            )
-        {
-            record_litellm_refresh_failure(failure);
-        }
-
-        map.enable_models_dev_fallback = !offline;
-        map
+        base_pricing(offline, log).with_user_overrides(overrides)
     }
 
     /// Shares the base prices with a report that supplies its own user overrides.
@@ -161,7 +148,7 @@ impl PricingMap {
             overrides: Arc::clone(&self.overrides),
             models_dev: self.models_dev.clone(),
             live_models_dev: self.live_models_dev.clone(),
-            enable_models_dev_fallback: self.enable_models_dev_fallback,
+            models_dev_source: self.models_dev_source,
             find_cache: OnceLock::new(),
             requests: OnceLock::new(),
             override_shadows: OnceLock::new(),

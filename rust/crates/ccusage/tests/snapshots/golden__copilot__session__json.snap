@@ -1,6 +1,5 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
-assertion_line: 330
 description: COLUMNS=200 ccusage copilot session --offline --json
 ---
 exit: 0
@@ -191,9 +190,9 @@ exit: 0
       "cacheCreationTokens": 100,
       "cacheReadTokens": 200,
       "firstActivity": "2025-12-30T14:00:00.000Z",
-      "inputTokens": 2800,
+      "inputTokens": 3300,
       "lastActivity": "2026-01-02T13:00:00.000Z",
-      "messageCount": 5,
+      "messageCount": 6,
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 100,
@@ -202,6 +201,14 @@ exit: 0
           "inputTokens": 1900,
           "modelName": "claude-sonnet-4-20250514",
           "outputTokens": 300
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.001425,
+          "inputTokens": 500,
+          "modelName": "gpt-5",
+          "outputTokens": 80
         },
         {
           "cacheCreationTokens": 0,
@@ -223,14 +230,15 @@ exit: 0
       ],
       "modelsUsed": [
         "claude-sonnet-4-20250514",
+        "gpt-5",
         "claude-haiku-4-5-20251001",
         "copilot-mystery-1"
       ],
-      "outputTokens": 400,
+      "outputTokens": 480,
       "projectPath": "GitHub Copilot CLI",
       "sessionId": "conv-vscode",
-      "totalCost": 0.011510000000000001,
-      "totalTokens": 4087
+      "totalCost": 0.012935,
+      "totalTokens": 4667
     },
     {
       "cacheCreationTokens": 0,
@@ -266,32 +274,6 @@ exit: 0
       "sessionId": "session-beta",
       "totalCost": 0.00784,
       "totalTokens": 3979
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "firstActivity": "2025-12-31T18:00:00.500Z",
-      "inputTokens": 500,
-      "lastActivity": "2025-12-31T18:00:00.500Z",
-      "messageCount": 1,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.001425,
-          "inputTokens": 500,
-          "modelName": "gpt-5",
-          "outputTokens": 80
-        }
-      ],
-      "modelsUsed": [
-        "gpt-5"
-      ],
-      "outputTokens": 80,
-      "projectPath": "GitHub Copilot CLI",
-      "sessionId": "resp-2",
-      "totalCost": 0.001425,
-      "totalTokens": 580
     },
     {
       "cacheCreationTokens": 0,

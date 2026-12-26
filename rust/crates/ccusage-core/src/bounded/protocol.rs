@@ -1,0 +1,59 @@
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) trait Source {
+    type Error;
+
+    #[cfg(verus_keep_ghost)]
+    verus! {
+        uninterp spec fn consumed(&self) -> nat;
+        uninterp spec fn frame(&self) -> Seq<u8>;
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires old(bytes)@.len() == 0, cap > 0,
+        ensures
+            result.is_ok() ==> final(self).consumed() == old(self).consumed() + final(bytes)@.len(),
+            result.is_ok() ==> final(bytes)@ == if old(self).frame().len() > cap {
+                old(self).frame().take(cap as int)
+            } else {
+                old(self).frame()
+            },
+    ))]
+    fn read_prefix(&mut self, cap: u64, bytes: &mut Vec<u8>) -> Result<(), Self::Error>;
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        match result {
+            Ok(true) => final(bytes)@ == old(source).frame() && final(bytes)@.len() <= limit
+                && final(source).consumed() == old(source).consumed() + final(bytes)@.len(),
+            Ok(false) => final(bytes)@.len() == 0 && if limit == u64::MAX {
+                final(source).consumed() == old(source).consumed()
+            } else {
+                old(source).frame().len() > limit
+                    && final(source).consumed() == old(source).consumed() + limit + 1
+            },
+            Err(_) => final(bytes)@.len() == 0,
+        },
+))]
+pub(crate) fn read<S: Source>(
+    source: &mut S,
+    limit: u64,
+    bytes: &mut Vec<u8>,
+) -> Result<bool, S::Error> {
+    bytes.clear();
+    let Some(cap) = limit.checked_add(1) else {
+        return Ok(false);
+    };
+    if let Err(error) = source.read_prefix(cap, bytes) {
+        bytes.clear();
+        return Err(error);
+    }
+    if bytes.len() as u64 > limit {
+        bytes.clear();
+        return Ok(false);
+    }
+    Ok(true)
+}

@@ -81,6 +81,12 @@ report usage, so such a record also adds no advisor entries, though its malforme
 advisor iterations are still diagnosed; while the original transcript remains, its
 advisor entries are counted once.
 
+Run `nix build --no-link .#verify-rust` from the repository root to check
+[the split](usage_wire/cache_split.rs) for every pair of counts. The one-hour
+share cannot exceed the declared total, and the five-minute share accounts
+for the rest. Fixture tests cover which fields supply those counts and what
+happens when the total is absent.
+
 All reports parse direct assistant records first, then AgentProgress records under
 `data.message.message`. Duplicate selection prefers main-thread usage, then the
 larger token total, then the speed tier (Fast, Standard, unspecified, in that order)

@@ -1,6 +1,11 @@
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Write};
 
-use ccusage_core::{Result, cli::CodexStatuslineArgs, cli_error, sanitize_terminal_text};
+use ccusage_core::{
+    Result,
+    bounded::{Frame, read_bounded_line},
+    cli::CodexStatuslineArgs,
+    cli_error, sanitize_terminal_text,
+};
 use serde_json::{Value, json};
 
 const RESOURCE_URI: &str = "ui://ccusage/codex-statusline";
@@ -13,17 +18,10 @@ pub(super) fn serve(args: CodexStatuslineArgs) -> Result<()> {
     let mut line = Vec::new();
     let mut reader = None;
     loop {
-        line.clear();
-        if input
-            .by_ref()
-            .take(MAX_MESSAGE_BYTES + 1)
-            .read_until(b'\n', &mut line)?
-            == 0
-        {
-            return Ok(());
-        }
-        if line.len() as u64 > MAX_MESSAGE_BYTES {
-            return Err(cli_error("MCP message exceeds 1 MiB"));
+        match read_bounded_line(&mut input, MAX_MESSAGE_BYTES, &mut line)? {
+            Frame::End => return Ok(()),
+            Frame::TooLarge => return Err(cli_error("MCP message exceeds 1 MiB")),
+            Frame::Complete => {}
         }
         let reply = match ccusage_adapter_common::json::parse::<Value>(&line) {
             Ok(request) => dispatch(&request, &args, &mut reader),

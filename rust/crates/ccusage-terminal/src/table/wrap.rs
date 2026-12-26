@@ -1,4 +1,4 @@
-use crate::width::{ansi_continuation, truncate_to_width, visible_width};
+use crate::width::{ansi_continuation, cell_words, truncate_to_width, visible_width};
 
 pub(super) fn expand_multiline_row(
     row: &[String],
@@ -29,6 +29,10 @@ pub(super) fn expand_multiline_row(
         .collect()
 }
 
+pub(super) fn wrap_label_lines(text: &str, width: usize) -> Vec<String> {
+    crate::width::wrap_word_lines(text, width)
+}
+
 fn wrap_cell_lines(cell: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return vec![String::new()];
@@ -45,19 +49,7 @@ fn wrap_cell_lines(cell: &str, width: usize) -> Vec<String> {
 }
 
 fn wrap_cell_line(line: &str, width: usize) -> Vec<String> {
-    let mut remaining = line.split_whitespace();
-    let mut words = Vec::new();
-    while let Some(word) = remaining.next() {
-        if is_list_marker(word) {
-            words.push(
-                remaining
-                    .next()
-                    .map_or_else(|| word.to_string(), |next| format!("{word} {next}")),
-            );
-        } else {
-            words.push(word.to_string());
-        }
-    }
+    let words = cell_words(line);
     if words.len() <= 1 {
         return vec![truncate_to_width(line, width)];
     }
@@ -109,10 +101,6 @@ fn wrap_cell_line(line: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
-fn is_list_marker(word: &str) -> bool {
-    visible_width(word) == 1 && word.contains('-')
-}
-
 pub(super) fn compact_first_cell(cells: &mut [String]) {
     if let Some(first) = cells.first_mut()
         && let Some(compact) = compact_date_cell(first)
@@ -121,15 +109,18 @@ pub(super) fn compact_first_cell(cells: &mut [String]) {
     }
 }
 
-pub(super) fn compact_date_cell(value: &str) -> Option<String> {
+pub(super) fn is_iso_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() == 10
+    bytes.len() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && bytes[..4].iter().all(u8::is_ascii_digit)
         && bytes[5..7].iter().all(u8::is_ascii_digit)
         && bytes[8..10].iter().all(u8::is_ascii_digit)
-    {
+}
+
+pub(super) fn compact_date_cell(value: &str) -> Option<String> {
+    if is_iso_date(value) {
         Some(format!("{}\n{}", &value[..4], &value[5..]))
     } else {
         None

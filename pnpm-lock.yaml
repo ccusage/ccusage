@@ -168,8 +168,8 @@ catalogs:
       specifier: ^1.1.3
       version: 1.1.3
     cf:
-      specifier: 1.2.0
-      version: 1.2.0
+      specifier: 1.3.0
+      version: 1.3.0
     vitepress:
       specifier: 2.0.0-alpha.21
       version: 2.0.0-alpha.21
@@ -187,14 +187,14 @@ catalogs:
       specifier: ^0.9.2
       version: 0.9.2
     '@tanstack/charts':
-      specifier: ^1.5.1
-      version: 1.5.1
+      specifier: ^1.6.1
+      version: 1.6.1
     '@void/svelte':
       specifier: 1.11.0
       version: 1.11.0
     hono:
-      specifier: ^4.13.27
-      version: 4.13.27
+      specifier: ^4.13.28
+      version: 4.13.28
     json-schema-to-ts:
       specifier: ^3.1.1
       version: 3.1.1
@@ -263,7 +263,7 @@ importers:
         version: 19.3.4
       cf:
         specifier: catalog:docs
-        version: 1.2.0(@types/node@26.6.12)
+        version: 1.3.0(@types/node@26.6.12)
       vitepress:
         specifier: catalog:docs
         version: 2.0.0-alpha.21(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(postcss@8.5.35)(tsx@4.23.15)(yaml@2.9.1)
@@ -293,10 +293,10 @@ importers:
         version: 5.20261217.1
       '@hono/zod-validator':
         specifier: catalog:telemetry
-        version: 0.9.2(hono@4.13.27)(zod@4.6.7)
+        version: 0.9.2(hono@4.13.28)(zod@4.6.7)
       '@tanstack/charts':
         specifier: catalog:telemetry
-        version: 1.5.1(svelte@5.63.0)(vue@3.5.46)
+        version: 1.6.1(svelte@5.63.0)(vue@3.5.46)
       '@types/node':
         specifier: catalog:types
         version: 26.6.12
@@ -305,7 +305,7 @@ importers:
         version: 1.11.0(svelte@5.63.0)(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.11.0(@types/node@26.6.12)(arktype@2.2.10)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.46)(workerd@1.20261207.1)(zod@4.6.7))
       hono:
         specifier: catalog:telemetry
-        version: 4.13.27
+        version: 4.13.28
       json-schema-to-ts:
         specifier: catalog:telemetry
         version: 3.1.1
@@ -1513,8 +1513,8 @@ packages:
       svelte: ^5.46.4
       vite: ^8.0.0-beta.7 || ^8.0.0
 
-  '@tanstack/charts@1.5.1':
-    resolution: {integrity: sha512-FN0g+KXA6M59lo0jkSY7fj9Z3C7Mes5MgmeSCyhDyhomg2hayFY7sagIYCRip4zZFawDh4imi+5ETzryKbtc4Q==}
+  '@tanstack/charts@1.6.1':
+    resolution: {integrity: sha512-2D0M/GRbNBhJRW/Xxd5ns1xNcoMQK4zzmD6DCDWV7HM8wLIaynpCjBZpQsZd/w5wWNzdbrND2M/Usz2DWOMFyw==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/platform-browser': '>=19'
@@ -1923,8 +1923,8 @@ packages:
     engines: {node: ^22.23.0 || ^24.22.0 || ^26.12.0}
     hasBin: true
 
-  cf@1.2.0:
-    resolution: {integrity: sha512-9/FlEmSS5seV1udpDOh5kqBEZaHpqfRWFFbIGTB/jVpExG5EkvrMHS8kgzooarF//NBndvDmuZISMM5CFmm3iQ==}
+  cf@1.3.0:
+    resolution: {integrity: sha512-rY1iTrwsIwTEo2nH1JnOWjlU9+qp1Q/i+7RnfCComYIrRAhuDn4Dbjk8unkejfWyfzfZkVRiy9mWmJyTGhTbfg==}
     engines: {node: '>=22.19.0'}
     hasBin: true
 
@@ -2368,8 +2368,8 @@ packages:
   hast-util-whitespace@3.0.0:
     resolution: {integrity: sha512-88JUN06ipLwsnv+dVn+OIYOvAuvBMy/Qoi6O7mQHxdPXpjy+Cd6xRkWwux7DKO+4sYILtLBRIKgsdpS2gQc7qw==}
 
-  hono@4.13.27:
-    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
+  hono@4.13.28:
+    resolution: {integrity: sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==}
     engines: {node: '>=16.9.0'}
 
   hookable@5.5.3:
@@ -3722,9 +3722,9 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@hono/zod-validator@0.9.2(hono@4.13.27)(zod@4.6.7)':
+  '@hono/zod-validator@0.9.2(hono@4.13.28)(zod@4.6.7)':
     dependencies:
-      hono: 4.13.27
+      hono: 4.13.28
       zod: 4.6.7
 
   '@iconify-json/logos@1.2.21':
@@ -4069,7 +4069,7 @@ snapshots:
       vite: 8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
       vitefu: 1.1.4(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
-  '@tanstack/charts@1.5.1(svelte@5.63.0)(vue@3.5.46)':
+  '@tanstack/charts@1.6.1(svelte@5.63.0)(vue@3.5.46)':
     dependencies:
       '@types/d3-force': 3.0.10
       '@types/d3-geo': 3.1.1
@@ -4417,7 +4417,7 @@ snapshots:
       - kerberos
       - utf-8-validate
 
-  cf@1.2.0(@types/node@26.6.12):
+  cf@1.3.0(@types/node@26.6.12):
     dependencies:
       '@cloudflare/build-output-utils': 1.0.0
       '@cloudflare/config': 1.0.0
@@ -4809,7 +4809,7 @@ snapshots:
     dependencies:
       '@types/hast': 3.0.5
 
-  hono@4.13.27: {}
+  hono@4.13.28: {}
 
   hookable@5.5.3: {}
 
@@ -5744,7 +5744,7 @@ snapshots:
       drizzle-zod: 0.8.3(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261217.1)(better-sqlite3@13.2.0)(kysely@0.29.9)(mysql2@3.26.0(@types/node@26.6.12))(pg@8.23.1))(zod@4.6.7)
       email-validator: 2.0.4
       gray-matter: 4.0.3
-      hono: 4.13.27
+      hono: 4.13.28
       ignore: 7.0.17
       jiti: 2.7.0
       jsonc-parser: 3.3.1

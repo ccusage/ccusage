@@ -34,7 +34,7 @@
   (let [help (fn [& command]
                (:out (system/run-checked (into [bin] (concat command ["--help"])) {}
                                   (str/join " " (concat [bin] command ["--help"])))))
-        report? #(not= "statusline" %)
+        report? #{"daily" "weekly" "monthly" "session" "blocks"}
         commands (vec (mapcat (fn [command]
                                 (if-let [reports (seq (help-commands (help command)))]
                                   (for [report reports :when (report? report)] (str command " " report))
@@ -127,22 +127,22 @@
 
 (def test-clock-var "CCUSAGE_TEST_NOW")
 
-(def test-clock-features ["ccusage/test-clock" "ccusage-core/test-clock"])
+; NOTE(2026-12-25): With -p ccusage, ccusage/test-clock selects the self dev-dependency. Use test-clock directly so the release binary reads the fixture clock.
+(def clock-targets [["ccusage" "test-clock"] ["ccusage-core" "ccusage-core/test-clock"]])
 
 (defn declares-test-clock? [cargo-toml]
   (boolean (and cargo-toml (re-find #"(?m)^test-clock\s*=" cargo-toml))))
 
 (defn clock-features
   [repo commit]
-  (or (some (fn [feature]
-              (let [package (first (str/split feature #"/"))
-                    manifest (system/run-process ["git" "show" (str commit ":rust/crates/" package "/Cargo.toml")] {:dir repo})]
+  (or (some (fn [[package feature]]
+              (let [manifest (system/run-process ["git" "show" (str commit ":rust/crates/" package "/Cargo.toml")] {:dir repo})]
                 (when (and (zero? (:exit manifest)) (declares-test-clock? (:out manifest)))
                   [feature])))
-            test-clock-features)
+            clock-targets)
       []))
 
-(defn pins-clock? [variant] (boolean (some (set test-clock-features) (:features variant))))
+(defn pins-clock? [variant] (boolean (some (set (:features variant)) (map second clock-targets))))
 
 (defn golden-env
   [manifest pinned-clock?]
@@ -266,14 +266,13 @@
 
 (defn diff-help-text []
   (str "Usage: diff-refs.bb [options] <base> <head>\n\n"
-       "Builds each git ref in release mode (or takes an existing binary path), runs the shared report\n"
-       "commands listed in the head binary's help with both binaries under the same arguments and\n"
-       "environment, and compares stdout, stderr, and exit code byte for byte. Without --real, both\n"
-       "binaries read the golden matrix seeds of this checkout, exported by `cargo test`, at the\n"
-       "golden clock: refs are built with the dev-only test-clock feature when they\n"
-       "declare it, and when either side cannot honor the clock (an older ref or a binary path)\n"
-       "both run under the wall clock instead, with a notice. Variants\n"
-       "cover JSON, tables, breakdowns, date windows, cost modes, and timezones. Agent-specific\n"
+       "Builds each git ref in release mode or takes an existing binary path. Runs the daily, weekly,\n"
+       "monthly, session and blocks reports listed in the head binary's help with the same arguments\n"
+       "and environment. Compares stdout, stderr and exit code byte for byte. Without --real, both\n"
+       "binaries read the golden fixtures exported by `cargo test`. Refs that declare the test-clock\n"
+       "feature use it to pin the time. If either side cannot use the fixture clock (an older ref\n"
+       "or a binary path), both run under the wall clock and the tool prints a notice. Variants\n"
+       "cover JSON, tables, breakdowns, date windows, cost modes and timezones. Agent-specific\n"
        "options, including statusline, are covered by the golden tests. Each command runs\n"
        "twice per binary, then three more times per binary when the results disagree: a command\n"
        "whose base output is not reproducible is reported as unstable instead of different. Exits 0\n"
@@ -315,7 +314,7 @@
                 unpinned (remove pins-clock? variants)
                 _ (when (and manifest (contains? (get manifest "env") test-clock-var) (seq unpinned))
                     (system/write-progress (str (str/join ", " (map :label unpinned))
-                                         " cannot honor " test-clock-var " (an existing binary, or a ref built without "
+                                         " cannot use " test-clock-var " (an existing binary, or a ref built without "
                                          "a test-clock feature), so both binaries run under the wall clock;"
                                          " clock-relative reports are compared at the current time")))
                 env (if real (real-env) (golden-env manifest (empty? unpinned)))

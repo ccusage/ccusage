@@ -2,6 +2,7 @@ use crate::{
     cli::CostMode,
     pricing::{
         BillingRoute, LongContextMode, LongContextRates, Pricing, PricingHandle, PricingMap,
+        rate_or,
     },
     types::Speed,
 };
@@ -107,7 +108,7 @@ fn price_entry_with<'a>(
     };
     match resolve(map, &entry) {
         Some((model, rates)) => EntryPrice {
-            cost: cost_at_speed(usage, &rates_for(entry.granularity, rates)),
+            cost: resolved_charge(usage, entry.granularity, rates),
             matched: Some(model),
             missing_pricing: false,
             estimated: rates.estimated,
@@ -129,7 +130,9 @@ pub fn price_resolved_usage(
 ) -> (f64, Option<String>) {
     match rates {
         Some(handle) => (
-            handle.with_rates_at(Some(timestamp), |rates| cost_at_speed(usage, rates)),
+            handle.with_rates_at(Some(timestamp), |rates| {
+                resolved_charge(usage, UsageGranularity::Request, *rates)
+            }),
             None,
         ),
         None => {
@@ -141,14 +144,14 @@ pub fn price_resolved_usage(
 }
 
 // NOTE(2026-11-20, #2365): Vendors choose the long-context tier per request. An aggregate entry records no per-request split, so it is priced at the base tier as the closest estimate.
-fn rates_for(granularity: UsageGranularity, mut rates: Pricing) -> Pricing {
-    if granularity == UsageGranularity::Aggregate {
+pub(crate) const fn resolved_charge(
+    usage: crate::TokenUsageRaw,
+    granularity: UsageGranularity,
+    mut rates: Pricing,
+) -> f64 {
+    if matches!(granularity, UsageGranularity::Aggregate) {
         rates.long_context = None;
     }
-    rates
-}
-
-fn cost_at_speed(usage: crate::TokenUsageRaw, rates: &Pricing) -> f64 {
     let fast = matches!(usage.speed, Some(Speed::Fast));
     let multiplier = if fast { rates.fast_multiplier } else { 1.0 };
     calculate_cost_from_pricing(usage, &rates.at_speed(fast)) * multiplier
@@ -163,7 +166,10 @@ pub fn stored_cost_for_mode(cost_usd: Option<f64>, mode: CostMode) -> Option<f64
     cost_usd.filter(|_| mode == CostMode::Auto)
 }
 
-fn calculate_cost_from_pricing(usage: crate::TokenUsageRaw, pricing: &Pricing) -> f64 {
+pub(crate) const fn calculate_cost_from_pricing(
+    usage: crate::TokenUsageRaw,
+    pricing: &Pricing,
+) -> f64 {
     let (cache_create_5m_tokens, cache_create_1h_tokens) =
         if let Some(breakdown) = usage.cache_creation {
             (
@@ -176,32 +182,31 @@ fn calculate_cost_from_pricing(usage: crate::TokenUsageRaw, pricing: &Pricing) -
     let cache_create_1h_cost = pricing.one_hour_cache_creation_rate();
     let cache_create = pricing.cache_creation_rate();
     let cache_read = pricing.cache_read_rate_at(pricing.input);
-    if let Some(context) = pricing
-        .long_context
-        .filter(|context| context.mode == LongContextMode::WholeRequest)
+    if let Some(context) = pricing.long_context
+        && matches!(context.mode, LongContextMode::WholeRequest)
     {
-        let context_tokens = usage
-            .input_tokens
-            .saturating_add(usage.cache_read_input_tokens)
-            .saturating_add(cache_create_5m_tokens)
-            .saturating_add(cache_create_1h_tokens);
-        let rates = if context_tokens > context.threshold {
+        let rates = if crate::accounting::exceeds_context_threshold(
+            usage.input_tokens,
+            usage.cache_read_input_tokens,
+            cache_create_5m_tokens,
+            cache_create_1h_tokens,
+            context.threshold,
+        ) {
             pricing.whole_request_rates(context)
         } else {
-            LongContextRates::default()
+            LongContextRates::EMPTY
         };
-        return usage.input_tokens as f64 * rates.input.unwrap_or(pricing.input)
-            + usage.output_tokens as f64 * rates.output.unwrap_or(pricing.output)
-            + cache_create_5m_tokens as f64 * rates.cache_create.unwrap_or(cache_create)
-            + cache_create_1h_tokens as f64
-                * rates.cache_create_1h.unwrap_or(cache_create_1h_cost)
-            + usage.cache_read_input_tokens as f64 * rates.cache_read.unwrap_or(cache_read);
+        return usage.input_tokens as f64 * rate_or(rates.input, pricing.input)
+            + usage.output_tokens as f64 * rate_or(rates.output, pricing.output)
+            + cache_create_5m_tokens as f64 * rate_or(rates.cache_create, cache_create)
+            + cache_create_1h_tokens as f64 * rate_or(rates.cache_create_1h, cache_create_1h_cost)
+            + usage.cache_read_input_tokens as f64 * rate_or(rates.cache_read, cache_read);
     }
 
-    let rates = pricing
-        .long_context
-        .map(|context| context.rates)
-        .unwrap_or_default();
+    let rates = match pricing.long_context {
+        Some(context) => context.rates,
+        None => LongContextRates::EMPTY,
+    };
     let cache_create_1h_cost_above_200k = pricing.one_hour_cache_creation_rate_above_200k();
     let threshold = pricing.long_context_split_threshold();
     tiered_cost(usage.input_tokens, pricing.input, rates.input, threshold)
@@ -226,14 +231,15 @@ fn calculate_cost_from_pricing(usage: crate::TokenUsageRaw, pricing: &Pricing) -
         )
 }
 
-pub fn tiered_cost(tokens: u64, base: f64, above: Option<f64>, threshold: u64) -> f64 {
+pub const fn tiered_cost(tokens: u64, base: f64, above: Option<f64>, threshold: u64) -> f64 {
     if tokens == 0 {
         return 0.0;
     }
-    if let Some(above) = above
-        && tokens > threshold
-    {
-        return (threshold as f64 * base) + ((tokens - threshold) as f64 * above);
+    if let Some(above) = above {
+        let (regular, excess) = crate::split_tokens_at(tokens, threshold);
+        if excess > 0 {
+            return regular as f64 * base + excess as f64 * above;
+        }
     }
     tokens as f64 * base
 }

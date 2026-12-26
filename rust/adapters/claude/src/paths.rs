@@ -12,15 +12,20 @@ use serde::Deserialize;
 use memchr::memmem::Finder;
 
 use crate::{
-    Diagnostics, MILLIS_PER_DAY, Result, TimestampMs,
+    Diagnostics, ReportWindow, Result, TimestampMs,
     cli::{SharedArgs, home},
-    cli_error, date_range_bounds_ms,
+    cli_error,
     fast::{FxHashMap, FxHashSet, LinePrefilter},
-    parse_ts_timestamp, resolve_tz,
+    parse_ts_timestamp,
     usage_wire::Text,
 };
-use ccusage_adapter_common::{read_discovered_paths, visit_usage_files as visit_usage_files_in};
-use ccusage_core::parallel::spawn_scoped_worker;
+use ccusage_adapter_common::{
+    plan_reads, read_discovered_paths, visit_usage_files as visit_usage_files_in,
+};
+use ccusage_core::{PruneBefore, profiler::CountedRead};
+
+mod probe;
+use probe::{ProbeWindow, probe_window};
 
 pub(crate) fn claude_paths() -> Result<Vec<PathBuf>> {
     let (env_value, dirs) = match home::claude_config_dirs() {
@@ -118,7 +123,6 @@ pub(crate) fn usage_file_order(left: &Path, right: &Path) -> std::cmp::Ordering 
     left.as_os_str().cmp(right.as_os_str())
 }
 
-const MTIME_PRUNE_MARGIN_MS: i64 = MILLIS_PER_DAY;
 const TAIL_PROBE_BYTES: u64 = 16 * 1024;
 const PROBE_READ_LIMIT: u64 = 1024 * 1024;
 const HEAD_PROBE_BYTES: u64 = 64 * 1024;
@@ -148,12 +152,8 @@ pub(super) fn read_usage_files_since<T: Send>(
     )
 }
 
-fn prune_threshold(shared: &SharedArgs, now: TimestampMs) -> Option<i64> {
-    let timezone = resolve_tz(shared.timezone.as_ref());
-    let (since, _) = date_range_bounds_ms(shared.since, None, &timezone);
-    since
-        .filter(|since| *since <= now.as_millis())
-        .map(|since| since.saturating_sub(MTIME_PRUNE_MARGIN_MS))
+fn prune_threshold(shared: &SharedArgs, now: TimestampMs) -> Option<PruneBefore> {
+    ReportWindow::from_shared(shared).prune_before(now)
 }
 
 pub(super) fn select_usage_files(
@@ -165,23 +165,33 @@ pub(super) fn select_usage_files(
     if threshold.is_none() {
         return (files, Vec::new());
     }
-    let mut files = files.into_iter();
-    let selected = read_files_since(
-        shared.single_thread,
-        threshold,
-        roots,
-        |visit| files.by_ref().for_each(visit),
-        |_| (),
-    );
+    let selected = read_remaining_since(files, roots, shared.single_thread, threshold, |_| ());
     (
         selected.kept.into_iter().map(|(file, ())| file).collect(),
         selected.pruned,
     )
 }
 
+pub(super) fn read_remaining_since<T: Send>(
+    remaining: Vec<PathBuf>,
+    roots: &[PathBuf],
+    single_thread: bool,
+    threshold: Option<PruneBefore>,
+    read: impl Fn(&PathBuf) -> T + Sync,
+) -> SinceFiles<T> {
+    let mut files = remaining.into_iter();
+    read_files_since(
+        single_thread,
+        threshold,
+        roots,
+        |visit| files.by_ref().for_each(visit),
+        read,
+    )
+}
+
 fn read_files_since<T: Send>(
     single_thread: bool,
-    threshold: Option<i64>,
+    threshold: Option<PruneBefore>,
     projects_roots: &[PathBuf],
     discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
     read: impl Fn(&PathBuf) -> T + Sync,
@@ -200,7 +210,10 @@ fn read_files_since<T: Send>(
             single_thread,
             |visit| {
                 files(&mut |file| {
-                    let (live, recorded_session) = probe.file(&file, projects_roots);
+                    let (live, recorded_session) = ccusage_core::profile!(
+                        "claude.stale_probe",
+                        probe.file(&file, projects_roots)
+                    );
                     if live {
                         visit(file.clone());
                     }
@@ -220,26 +233,29 @@ fn read_files_since<T: Send>(
         };
     }
 
-    let mut sessions = SessionGroups::default();
-    let groups = discovered
-        .into_iter()
-        .map(|(file, live, recorded_session)| {
-            let recorded_session =
-                recorded_session.unwrap_or_else(|| first_recorded_session_id(&file));
-            let group = sessions.file(&file, recorded_session.as_deref(), projects_roots);
-            (file, live, group)
-        })
-        .collect::<Vec<_>>();
-    let live_groups = groups
-        .iter()
-        .filter(|(_, live, _)| *live)
-        .map(|&(_, _, group)| sessions.root(group))
-        .collect::<FxHashSet<_>>();
-    let (mut revived, pruned) = groups
-        .into_iter()
-        .filter(|(_, live, _)| !live)
-        .map(|(file, _, group)| (file, group))
-        .partition::<Vec<_>, _>(|(_, group)| live_groups.contains(&sessions.root(*group)));
+    let (mut revived, pruned) = {
+        let _span = ccusage_core::profiler::span("claude.session_groups");
+        let mut sessions = SessionGroups::default();
+        let groups = discovered
+            .into_iter()
+            .map(|(file, live, recorded_session)| {
+                let recorded_session =
+                    recorded_session.unwrap_or_else(|| first_recorded_session_id(&file));
+                let group = sessions.file(&file, recorded_session.as_deref(), projects_roots);
+                (file, live, group)
+            })
+            .collect::<Vec<_>>();
+        let live_groups = groups
+            .iter()
+            .filter(|(_, live, _)| *live)
+            .map(|&(_, _, group)| sessions.root(group))
+            .collect::<FxHashSet<_>>();
+        groups
+            .into_iter()
+            .filter(|(_, live, _)| !live)
+            .map(|(file, _, group)| (file, group))
+            .partition::<Vec<_>, _>(|(_, group)| live_groups.contains(&sessions.root(*group)))
+    };
     kept.extend(read_discovered_paths(
         single_thread,
         |visit| revived.drain(..).for_each(|(file, _)| visit(file)),
@@ -257,12 +273,12 @@ fn walk_beside<R>(
     mut discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
     consume: impl FnOnce(&mut dyn FnMut(&mut dyn FnMut(PathBuf))) -> R,
 ) -> R {
-    if single_thread {
+    let Some(walker) = plan_reads(single_thread, 1, None) else {
         return consume(&mut discover);
-    }
+    };
     thread::scope(|scope| {
         let (sender, batches) = mpsc::sync_channel::<Vec<PathBuf>>(WALK_BACKLOG / WALK_BATCH);
-        spawn_scoped_worker(scope, move || {
+        walker.spawn(scope, move || {
             let mut batch = Vec::with_capacity(WALK_BATCH);
             discover(&mut |file| {
                 batch.push(file);
@@ -322,7 +338,7 @@ impl SessionGroups {
 }
 
 struct StaleProbe {
-    threshold: i64,
+    threshold: PruneBefore,
     session_marker: LinePrefilter,
     timestamp_key: Finder<'static>,
     escape: Finder<'static>,
@@ -332,7 +348,7 @@ struct StaleProbe {
 }
 
 impl StaleProbe {
-    fn new(threshold: i64) -> Self {
+    fn new(threshold: PruneBefore) -> Self {
         Self {
             threshold,
             session_marker: session_marker(),
@@ -346,17 +362,16 @@ impl StaleProbe {
 
     // NOTE(2026-11-21, #2431): On a recent `--since` most files are stale, and each stale file is opened for its tail anyway. Taking the mtime from the open handle saves a path lookup per stale file, and session grouping's first recorded session is read from the same handle rather than from a second open.
     fn file(&mut self, path: &Path, projects_roots: &[PathBuf]) -> (bool, Option<Option<String>>) {
-        let Ok(file) = File::open(path) else {
+        let Ok(file) = ccusage_core::profiler::open_file(path) else {
             return (true, None);
         };
-        let Some((modified, len)) = file
-            .metadata()
+        let Some((modified, len)) = ccusage_core::profiler::file_metadata(&file)
             .ok()
             .and_then(|metadata| Some((modified_millis(&metadata)?, metadata.len())))
         else {
             return (true, None);
         };
-        if modified >= self.threshold {
+        if !self.threshold.is_stale(modified) {
             return (true, None);
         }
         let in_one_window = len <= TAIL_PROBE_BYTES + 1;
@@ -389,14 +404,14 @@ impl StaleProbe {
         let mut end = len;
         let mut window = TAIL_PROBE_BYTES + 1;
         loop {
-            let start = end.saturating_sub(window);
-            let from = self.read_aligned_tail(file, start, end)?;
+            let mut probe = probe_window(end, window, TAIL_PROBE_BYTES / 2);
+            let from = self.read_aligned_tail(file, &mut probe)?;
             match self.judge_records(from, path_session) {
                 Records::Reach => return Some(true),
                 Records::Older => return Some(false),
                 Records::Absent => {}
             }
-            end -= (self.tail.len() - from) as u64;
+            end = probe.preceding_end(from);
             if end == 0 {
                 return Some(false);
             }
@@ -405,28 +420,22 @@ impl StaleProbe {
     }
 
     // NOTE(2026-12-24, #2801): An older whole line cannot rule out usage in a record crossing the window edge. Include that one record and exclude earlier complete lines.
-    fn read_aligned_tail(&mut self, file: &File, start: u64, end: u64) -> Option<usize> {
-        let mut offset = start.saturating_sub(TAIL_PROBE_BYTES / 2);
-        self.tail.resize(usize::try_from(end - offset).ok()?, 0);
-        read_exact_at(file, &mut self.tail, offset).ok()?;
+    fn read_aligned_tail(&mut self, file: &File, probe: &mut ProbeWindow) -> Option<usize> {
+        self.tail.resize(probe.len, 0);
+        read_exact_at(file, &mut self.tail, probe.offset).ok()?;
         loop {
-            let prefix = start - offset;
-            if let Some(newline) = memchr::memrchr(b'\n', &self.tail[..prefix as usize]) {
+            if let Some(newline) = memchr::memrchr(b'\n', &self.tail[..probe.prefix]) {
                 return Some(newline + 1);
             }
-            if offset == 0 {
-                return (end <= PROBE_READ_LIMIT || self.tail.contains(&b'\n')).then_some(0);
+            if probe.offset == 0 {
+                return (probe.len as u64 <= PROBE_READ_LIMIT || self.tail.contains(&b'\n'))
+                    .then_some(0);
             }
-            let available = PROBE_READ_LIMIT + 1 - self.tail.len() as u64;
-            let extra = offset.min(prefix * 2).min(available);
-            if extra == 0 {
-                return None;
-            }
-            offset -= extra;
-            let len = self.tail.len();
-            self.tail.resize(len + extra as usize, 0);
-            self.tail.copy_within(..len, extra as usize);
-            read_exact_at(file, &mut self.tail[..extra as usize], offset).ok()?;
+            let len = probe.len;
+            let extra = probe.extend(PROBE_READ_LIMIT + 1)?;
+            self.tail.resize(probe.len, 0);
+            self.tail.copy_within(..len, extra);
+            read_exact_at(file, &mut self.tail[..extra], probe.offset).ok()?;
         }
     }
 
@@ -446,9 +455,9 @@ impl StaleProbe {
         let mut judge = |line: &[u8]| {
             // NOTE(2026-12-24, #2786): A progress entry has its own timestamp and may be a fork copy. Use the report reader's decision when it recognizes the entry.
             let timestamp = record_timestamp(line);
-            older |= timestamp.is_some_and(|at| at < *threshold);
+            older |= timestamp.is_some_and(|at| threshold.is_stale(at));
             crate::daily::usage_reaches(line, *threshold, path_session)
-                .unwrap_or_else(|| timestamp.is_some_and(|at| at >= *threshold))
+                .unwrap_or_else(|| timestamp.is_some_and(|at| !threshold.is_stale(at)))
         };
         escaped_lines.clear();
         for at in escape.find_iter(window) {
@@ -473,7 +482,7 @@ impl StaleProbe {
             }
             match spelled_value(&window[key + timestamp_key.needle().len()..]) {
                 SpelledValue::NotKey => {}
-                SpelledValue::At(timestamp) if timestamp < *threshold => {
+                SpelledValue::At(timestamp) if threshold.is_stale(timestamp) => {
                     if older_lines.last().is_none_or(|&(_, end)| end < key) {
                         older_lines.push(line_around(window, key));
                     }
@@ -549,13 +558,29 @@ enum Records {
 
 #[cfg(unix)]
 fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
+    struct ReadAt<'a> {
+        file: &'a File,
+        offset: u64,
+    }
+
+    impl io::Read for ReadAt<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = std::os::unix::fs::FileExt::read_at(self.file, buffer, self.offset)?;
+            self.offset += read as u64;
+            Ok(read)
+        }
+    }
+
+    io::Read::read_exact(
+        &mut CountedRead::new("io.read.plain_bytes", ReadAt { file, offset }),
+        buffer,
+    )
 }
 
 #[cfg(not(unix))]
 fn read_exact_at(mut file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
     io::Seek::seek(&mut file, io::SeekFrom::Start(offset))?;
-    io::Read::read_exact(&mut file, buffer)
+    io::Read::read_exact(&mut CountedRead::new("io.read.plain_bytes", file), buffer)
 }
 
 fn record_timestamp(line: &[u8]) -> Option<i64> {
@@ -577,7 +602,10 @@ fn session_marker() -> LinePrefilter {
 }
 
 fn first_recorded_session_id(path: &Path) -> Option<String> {
-    recorded_session_id_in(&session_marker(), &File::open(path).ok()?)
+    recorded_session_id_in(
+        &session_marker(),
+        &ccusage_core::profiler::open_file(path).ok()?,
+    )
 }
 
 // NOTE(2026-11-21, #2431): Grouping needs the first recorded session only when some file is live, and a file without one would be read to its end. Read a bounded head here; past that, leave it to the lazy `first_recorded_session_id`.
@@ -586,7 +614,10 @@ fn head_recorded_session_id(
     file: &File,
     len: u64,
 ) -> Option<Option<String>> {
-    let mut lines = BufReader::new(io::Read::take(file, HEAD_PROBE_BYTES));
+    let mut lines = BufReader::new(CountedRead::new(
+        "io.read.plain_bytes",
+        io::Read::take(file, HEAD_PROBE_BYTES),
+    ));
     let mut line = Vec::new();
     while lines.read_until(b'\n', &mut line).ok()? > 0 {
         if let Some(session_id) = recorded_session_id(marker, &line) {
@@ -598,7 +629,7 @@ fn head_recorded_session_id(
 }
 
 fn recorded_session_id_in(marker: &LinePrefilter, file: &File) -> Option<String> {
-    let mut lines = BufReader::new(file);
+    let mut lines = BufReader::new(CountedRead::new("io.read.plain_bytes", file));
     let mut line = Vec::new();
     while lines.read_until(b'\n', &mut line).ok()? > 0 {
         if let Some(session_id) = recorded_session_id(marker, &line) {
