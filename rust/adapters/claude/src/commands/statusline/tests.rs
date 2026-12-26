@@ -560,3 +560,28 @@ fn parses_statusline_hook_with_and_without_effort() {
     );
     assert!(without_effort.effort.is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn history_keys_distinguish_non_utf8_config_homes() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let hook: StatuslineHook = serde_json::from_str(
+        r#"{"session_id":"session","transcript_path":"/log","model":{"display_name":"Model","id":"model"}}"#,
+    ).unwrap();
+    let args = StatuslineArgs::default();
+    let shared = statusline_shared(&args);
+    let today = statusline_today_shared(&args, &shared, shared.clock.now().into());
+    let key = |last| {
+        Environment::with_vars([
+            ("HOME", Some(OsString::from("/home/test"))),
+            ("CLAUDE_CONFIG_DIR", None),
+            (
+                "XDG_CONFIG_HOME",
+                Some(OsString::from_vec(vec![b'/', last])),
+            ),
+        ])
+        .run(|| history::key(&hook, &args, &today).unwrap())
+    };
+    assert_ne!(key(0xfe), key(0xff));
+}

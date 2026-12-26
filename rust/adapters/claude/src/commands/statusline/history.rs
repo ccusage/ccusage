@@ -74,7 +74,7 @@ pub(super) fn key(
     let roots = ccusage_core::cli::home::claude_config_dirs()
         .into_dirs()
         .into_iter()
-        .map(std::path::absolute)
+        .map(|dir| std::path::absolute(dir).map(|path| path.into_os_string().into_encoded_bytes()))
         .collect::<std::io::Result<Vec<_>>>()
         .ok()?;
     let input = serde_json::to_vec(&(
