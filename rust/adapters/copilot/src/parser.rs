@@ -49,7 +49,21 @@ impl fmt::Display for CallKey {
 #[derive(Debug, Clone, Default)]
 pub(super) struct CallIds {
     response_id: Option<String>,
-    service_request_id: Option<String>,
+    service_request_id: Option<RequestId>,
+}
+
+#[derive(Debug, Clone)]
+enum RequestId {
+    Direct(String),
+    OtherSession(String),
+}
+
+impl RequestId {
+    fn value(&self) -> &str {
+        match self {
+            Self::Direct(id) | Self::OtherSession(id) => id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,12 +73,27 @@ pub(super) enum CallIdKind {
 }
 
 impl CallIds {
+    pub(super) fn has_indirect_request(&self) -> bool {
+        matches!(self.service_request_id, Some(RequestId::OtherSession(_)))
+    }
+
+    pub(super) fn same_response(&self, other: &Self) -> bool {
+        self.response_id.is_some() && self.response_id == other.response_id
+    }
+
+    pub(super) fn compatible_request(&self, other: &Self) -> bool {
+        match (&self.service_request_id, &other.service_request_id) {
+            (Some(left), Some(right)) => left.value() == right.value(),
+            _ => true,
+        }
+    }
+
     pub(super) fn iter(&self) -> impl Iterator<Item = (CallIdKind, &str)> {
         [
             (CallIdKind::Response, self.response_id.as_deref()),
             (
                 CallIdKind::ServiceRequest,
-                self.service_request_id.as_deref(),
+                self.service_request_id.as_ref().map(RequestId::value),
             ),
         ]
         .into_iter()

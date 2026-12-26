@@ -1,10 +1,10 @@
 use std::io::{self, BufRead, Read};
 
-mod protocol;
+use ccusage_effects::bounded;
 
 struct Body<R>(R);
 
-impl<R: Read> protocol::Source for Body<R> {
+impl<R: Read> bounded::Source for Body<R> {
     type Error = io::Error;
 
     fn read_prefix(&mut self, cap: u64, bytes: &mut Vec<u8>) -> io::Result<()> {
@@ -15,7 +15,7 @@ impl<R: Read> protocol::Source for Body<R> {
 
 struct Line<R>(R);
 
-impl<R: BufRead> protocol::Source for Line<R> {
+impl<R: BufRead> bounded::Source for Line<R> {
     type Error = io::Error;
 
     fn read_prefix(&mut self, cap: u64, bytes: &mut Vec<u8>) -> io::Result<()> {
@@ -27,7 +27,7 @@ impl<R: BufRead> protocol::Source for Line<R> {
 /// Returns `None` when the body exceeds the limit or the extra probe byte cannot be reserved.
 pub fn read_bounded_bytes(reader: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    Ok(protocol::read(&mut Body(reader), limit, &mut bytes)?.then_some(bytes))
+    Ok(bounded::read(&mut Body(reader), limit, &mut bytes)?.then_some(bytes))
 }
 
 pub fn read_bounded_string(reader: impl Read, limit: u64) -> io::Result<Option<String>> {
@@ -51,7 +51,7 @@ pub fn read_bounded_line(
     limit: u64,
     bytes: &mut Vec<u8>,
 ) -> io::Result<Frame> {
-    if !protocol::read(&mut Line(reader), limit, bytes)? {
+    if !bounded::read(&mut Line(reader), limit, bytes)? {
         Ok(Frame::TooLarge)
     } else if bytes.is_empty() {
         Ok(Frame::End)

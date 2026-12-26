@@ -22,7 +22,14 @@ impl ReportTimezone {
     };
 
     pub fn system_zone() -> TimeZone {
-        TimeZone::system()
+        crate::zoneinfo::local().unwrap_or_else(TimeZone::system)
+    }
+
+    pub fn local() -> Self {
+        Self {
+            name: Cow::Borrowed("local"),
+            zone: Self::system_zone(),
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -40,13 +47,13 @@ impl std::str::FromStr for ReportTimezone {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "UTC" => Ok(Self::UTC),
-            "local" => Ok(Self {
-                name: Cow::Borrowed("local"),
-                zone: Self::system_zone(),
-            }),
+            "local" => Ok(Self::local()),
             name => Ok(Self {
                 name: Cow::Owned(name.to_owned()),
-                zone: TimeZone::get(name)?,
+                zone: match crate::zoneinfo::location(name) {
+                    Some(zone) => zone,
+                    None => TimeZone::get(name)?,
+                },
             }),
         }
     }
@@ -407,8 +414,8 @@ pub enum ColorChoice {
     Never,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
-#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum CostMode {
     #[default]
@@ -476,7 +483,7 @@ pub enum CostSource {
     Both,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, serde::Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PricingOverride {

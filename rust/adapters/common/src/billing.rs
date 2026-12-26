@@ -131,6 +131,14 @@ mod tests {
             billing_route(Some("XAI")),
             Some(BillingRoute::Direct("xai"))
         );
+        assert_eq!(
+            billing_route(Some("openai")),
+            Some(BillingRoute::Direct("openai"))
+        );
+        assert_eq!(
+            billing_route(Some("OpenAI")),
+            Some(BillingRoute::Direct("openai"))
+        );
     }
 
     #[test]
@@ -141,7 +149,6 @@ mod tests {
             "github-copilot",
             "fireworks_ai",
             "alibaba",
-            "openai",
         ] {
             assert_eq!(
                 billing_route(Some(provider)),

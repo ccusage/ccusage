@@ -21,6 +21,7 @@ ccusage-cli-parser.workspace = true
 ccusage-cli.workspace = true
 ccusage-config.workspace = true
 ccusage-core.workspace = true
+ccusage-effects.workspace = true
 ccusage-pricing-snapshots.workspace = true
 ccusage-telemetry.workspace = true
 jiff.workspace = true

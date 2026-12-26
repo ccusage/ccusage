@@ -48,7 +48,115 @@ pub fn collect_files_with_extension(
     );
 }
 
-pub fn collect_files_matching(
+pub fn collect_files_by_root(
+    dirs: &[PathBuf],
+    matches: &dyn Fn(&Path, &Path) -> bool,
+    diagnostics: &Diagnostics,
+) -> Vec<Vec<PathBuf>> {
+    let mut groups = vec![Vec::new(); dirs.len()];
+    let _ = visit_roots(
+        dirs,
+        &|index, path| matches(&dirs[index], path),
+        &mut |index, path| {
+            groups[index].push(path);
+            ControlFlow::Continue(())
+        },
+        CANONICAL,
+        None,
+        diagnostics,
+    );
+    groups
+}
+
+pub fn collect_files_in_roots(
+    dirs: &[PathBuf],
+    matches: &dyn Fn(&Path, &Path) -> bool,
+    diagnostics: &Diagnostics,
+) -> Vec<PathBuf> {
+    collect_files_by_root(dirs, matches, diagnostics)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// For a fixed layout, only equivalent directory views may share a traversal.
+pub enum DirectoryMatch {
+    Skip,
+    ByDepth,
+    ByName,
+}
+
+pub fn collect_layout_files(
+    dirs: &[PathBuf],
+    directory: &dyn Fn(usize, &Path) -> DirectoryMatch,
+    matches: &dyn Fn(usize, &Path) -> bool,
+    diagnostics: &Diagnostics,
+) -> Vec<Vec<PathBuf>> {
+    use std::cell::RefCell;
+
+    use ccusage_core::fast::FxHashMap;
+
+    let chains = RefCell::new(FxHashMap::default());
+    let view = |index: usize, path: &Path, identity: &Path| {
+        let relative = path.strip_prefix(&dirs[index]).ok()?;
+        let depth = relative.components().count();
+        let key = match directory(index, relative) {
+            DirectoryMatch::Skip => return None,
+            DirectoryMatch::ByDepth => identity.to_path_buf(),
+            DirectoryMatch::ByName => path.to_path_buf(),
+        };
+        // NOTE(2026-12-24, #2798): A child can point back to an ancestor on only one route. Share a walk only when both routes would reject the same back edges.
+        let mut ancestors = Vec::with_capacity(depth);
+        for parent in path.ancestors().skip(1).take(depth) {
+            let ancestor = if path == identity {
+                parent.to_path_buf()
+            } else {
+                path_identity(parent)
+            };
+            if ancestor == identity {
+                return None;
+            }
+            ancestors.push(ancestor);
+        }
+        let mut chains = chains.borrow_mut();
+        let next = chains.len();
+        let chain = *chains.entry(ancestors).or_insert(next);
+        Some((chain, key))
+    };
+    let mut files = vec![Vec::new(); dirs.len()];
+    let _ = visit_roots(
+        dirs,
+        matches,
+        &mut |i, path| {
+            files[i].push(path);
+            ControlFlow::Continue(())
+        },
+        &view,
+        None,
+        diagnostics,
+    );
+    files
+}
+
+pub struct FileCandidate {
+    pub root: usize,
+    pub path: PathBuf,
+    pub identity: PathBuf,
+    pub is_symlink: bool,
+}
+
+/// Visit each matching path with its root index and canonical identity, ordinary
+/// paths first. Use this when selecting versions must precede deduplication.
+pub fn visit_file_candidates(
+    dirs: &[impl AsRef<Path>],
+    matches: &dyn Fn(usize, &Path) -> bool,
+    visit: &mut dyn FnMut(FileCandidate) -> ControlFlow<()>,
+    diagnostics: &Diagnostics,
+) -> ControlFlow<()> {
+    walk_candidates(dirs, matches, visit, CANONICAL, None, diagnostics)
+}
+
+fn collect_files_matching(
     dir: &Path,
     matches: &dyn Fn(&Path) -> bool,
     files: &mut Vec<PathBuf>,
@@ -65,14 +173,20 @@ pub fn collect_files_matching(
     );
 }
 
-pub fn visit_usage_files(dir: &Path, visit: &mut dyn FnMut(PathBuf), diagnostics: &Diagnostics) {
-    let _ = visit_files_matching(
-        dir,
-        &|path| path.extension().is_some_and(|ext| ext == "jsonl"),
-        &mut |path| {
+pub fn visit_usage_files(
+    dirs: &[PathBuf],
+    visit: &mut dyn FnMut(PathBuf),
+    diagnostics: &Diagnostics,
+) {
+    let _ = visit_roots(
+        dirs,
+        &|_, path| path.extension().is_some_and(|ext| ext == "jsonl"),
+        &mut |_, path| {
             visit(path);
             ControlFlow::Continue(())
         },
+        CANONICAL,
+        None,
         diagnostics,
     );
 }
@@ -114,10 +228,10 @@ fn visit_roots(
     walk_candidates(
         dirs,
         matches,
-        &mut |index, path, identity| {
+        &mut |file| {
             // NOTE(2026-12-24, #2800): A loose file alias can point to an excluded target. Reserve the identity before filtering so the alias cannot reintroduce its usage.
-            if files.insert(identity) && !excluded.is_some_and(|skip| skip(&path)) {
-                visit(index, path)?;
+            if files.insert(file.identity) && !excluded.is_some_and(|skip| skip(&file.path)) {
+                visit(file.root, file.path)?;
             }
             ControlFlow::Continue(())
         },
@@ -130,7 +244,7 @@ fn visit_roots(
 fn walk_candidates(
     dirs: &[impl AsRef<Path>],
     matches: &dyn Fn(usize, &Path) -> bool,
-    visit: &mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
+    visit: &mut dyn FnMut(FileCandidate) -> ControlFlow<()>,
     view: &DirectoryView<'_>,
     links: Option<LinkPolicy<'_>>,
     diagnostics: &Diagnostics,
@@ -171,7 +285,7 @@ fn walk_candidates(
         while walk.directories.is_empty()
             && let Some((index, dir)) = roots.next()
         {
-            walk.visit_root(index, dir)?;
+            walk.visit_root(index, dir);
         }
         match take_next(&mut walk.directories, &mut walk.links) {
             Some(Work::Ordinary(directory)) => walk.visit_directory(directory)?,
@@ -187,7 +301,12 @@ fn walk_candidates(
         }
     }
     for (index, path, identity) in aliases {
-        (walk.visit)(index, path, identity)?;
+        (walk.visit)(FileCandidate {
+            root: index,
+            path,
+            identity,
+            is_symlink: true,
+        })?;
     }
     ControlFlow::Continue(())
 }
@@ -200,7 +319,7 @@ struct Directory {
 
 struct FileWalk<'a, 'p> {
     matches: &'a dyn Fn(usize, &Path) -> bool,
-    visit: &'a mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
+    visit: &'a mut dyn FnMut(FileCandidate) -> ControlFlow<()>,
     diagnostics: &'a Diagnostics,
     view: &'a DirectoryView<'a>,
     directory_keys: FxHashSet<(usize, usize, PathBuf)>,
@@ -230,10 +349,10 @@ impl FileWalk<'_, '_> {
         });
     }
 
-    fn visit_root(&mut self, index: usize, dir: &Path) -> ControlFlow<()> {
+    fn visit_root(&mut self, index: usize, dir: &Path) {
         let root = path_identity(dir);
         if self.is_excluded(&root) {
-            return ControlFlow::Continue(());
+            return;
         }
         if root != dir
             && let Some(policy) = &mut self.policy
@@ -241,7 +360,6 @@ impl FileWalk<'_, '_> {
             (policy.record)(dir, &root);
         }
         self.enter(index, dir, root);
-        ControlFlow::Continue(())
     }
 
     fn visit_directory(&mut self, mut directory: Directory) -> ControlFlow<()> {
@@ -264,7 +382,12 @@ impl FileWalk<'_, '_> {
                     self.enter(index, &path, identity);
                     break;
                 }
-                (self.visit)(index, path, identity)?;
+                (self.visit)(FileCandidate {
+                    root: index,
+                    path,
+                    identity,
+                    is_symlink: false,
+                })?;
             }
         }
         ControlFlow::Continue(())
@@ -314,7 +437,12 @@ impl FileWalk<'_, '_> {
             self.enter(index, &path, identity);
             ControlFlow::Continue(())
         } else {
-            (self.visit)(index, path, identity)
+            (self.visit)(FileCandidate {
+                root: index,
+                path,
+                identity,
+                is_symlink: true,
+            })
         }
     }
 

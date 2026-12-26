@@ -29,7 +29,7 @@ fn split_files_before_since(files: Vec<PathBuf>, shared: &SharedArgs, now: Times
         assert!(split.kept.iter().all(|(file, read)| file == read));
         Split {
             kept: in_input_order(split.kept.into_iter().map(|(file, _)| file).collect()),
-            pruned: in_input_order(split.pruned),
+            pruned: in_input_order(super::paths_only(split.pruned)),
         }
     };
     let split = split_at(super::ProbeSite::Walker);
@@ -88,6 +88,29 @@ fn fixture_files(root: &Path) -> Vec<PathBuf> {
         set_modified(file, instant(written));
     }
     vec![fresh, margin, old]
+}
+
+#[cfg(unix)]
+#[test]
+fn project_filters_do_not_reassign_an_ordinary_transcript_to_an_alias() {
+    let fixture = fs_fixture!({
+        "projects/original/s.jsonl": "{}",
+    });
+    std::os::unix::fs::symlink(
+        fixture.path("projects/original"),
+        fixture.path("projects/alias"),
+    )
+    .unwrap();
+    let scan = |project| {
+        super::usage_files(
+            &[fixture.root().to_path_buf()],
+            project,
+            &crate::Diagnostics::new("claude"),
+        )
+    };
+    assert_eq!(scan(None), [fixture.path("projects/original/s.jsonl")]);
+    assert_eq!(scan(Some("original")), scan(None));
+    assert!(scan(Some("alias")).is_empty());
 }
 
 #[cfg(unix)]
@@ -775,7 +798,10 @@ fn reused_reader_probe_picks_up_a_later_threshold() {
     };
 
     let pruned = split("20260920");
-    assert_eq!(pruned.pruned, std::slice::from_ref(&file));
+    assert_eq!(
+        super::paths_only(pruned.pruned),
+        std::slice::from_ref(&file)
+    );
     let kept = split("20260902");
     assert_eq!(kept.kept, [(file.clone(), file)]);
 }
@@ -955,6 +981,9 @@ fn keeps_whole_records_at_the_start_of_the_first_and_expanded_reads() {
 fn a_recent_progress_copy_does_not_revive_an_old_fork() {
     let fixture = fs_fixture!({ "projects/p/.keep": "" });
     let path = fixture.path("projects/p/child.jsonl");
+    let now = TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis());
+    let threshold = super::prune_threshold(&shared_since(Some("20260920")), now).unwrap();
+    let wider = super::prune_threshold(&shared_since(Some("20260918")), now).unwrap();
     let inner = r#"{"timestamp":"2026-09-21T12:00:00Z","message":{"id":"m","usage":{"input_tokens":1,"output_tokens":2}}}"#;
     for (session, effective_id) in [(r#""sessionId":"explicit","#, "explicit"), ("", "child")] {
         for parent in ["other", effective_id] {
@@ -962,8 +991,22 @@ fn a_recent_progress_copy_does_not_revive_an_old_fork() {
                 r#"{{{session}"forkedFrom":{{"sessionId":"{parent}"}},"timestamp":"2026-09-01T12:00:00Z","data":{{"message":{inner}}}}}"#
             );
             std::fs::write(&path, line).unwrap();
-            let split = stale_since_split(vec![path.clone()]);
-            assert_eq!(!split.kept.is_empty(), parent == effective_id, "{session}");
+            set_modified(&path, instant("2026-09-01T12:00:00Z"));
+            for site in [super::ProbeSite::Walker, super::ProbeSite::Readers] {
+                let split = super::read_files_since_at(
+                    site,
+                    true,
+                    Some(threshold),
+                    &[fixture.path("projects")],
+                    |visit| visit(path.clone()),
+                    |_| (),
+                );
+                assert_eq!(!split.kept.is_empty(), parent == effective_id, "{session}");
+                if parent != effective_id {
+                    assert_eq!(split.pruned.len(), 1);
+                    assert!(wider.is_stale(split.pruned[0].1), "{session}");
+                }
+            }
         }
     }
 }
@@ -1135,5 +1178,106 @@ fn parallel_probes_split_a_large_scan_like_the_serial_walk() {
         kept,
         sorted(serial.kept.into_iter().map(|(file, _)| file).collect())
     );
-    assert_eq!(sorted(parallel.pruned), sorted(serial.pruned));
+    assert_eq!(
+        sorted(super::paths_only(parallel.pruned)),
+        sorted(super::paths_only(serial.pruned))
+    );
+}
+
+#[test]
+fn widening_only_skips_probes_while_the_mtime_and_all_possible_records_are_stale() {
+    let fixture = fs_fixture!({
+        "projects/p/archived.jsonl": record_at("2026-09-01T12:00:00Z"),
+        "projects/p/restored.jsonl": format!("{}\n{}\n",
+            record_at("2026-09-16T00:00:00Z"),
+            record_at("2026-09-01T12:00:00Z")
+        ),
+        "projects/p/escaped.jsonl": r#"{"\u0074imestamp":"2026-09-16T00:00:00Z"}"#,
+        "projects/p/progress.jsonl": r#"{"timestamp":"2026-09-01T12:00:00Z","data":{"message":{"\u0074imestamp":"2026-09-16T00:00:00Z","message":{"id":"m","usage":{"input_tokens":1,"output_tokens":2}}}}}"#,
+        "projects/p/nested.jsonl": r#"{"timestamp":"2026-09-01T12:00:00Z","entry":{"timestamp":"2026-09-16T00:00:00Z"}}"#,
+    });
+    let now = TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis());
+    let since = |day| super::prune_threshold(&shared_since(Some(day)), now).unwrap();
+    let wider = since("20260917");
+    for (name, mtime, revive) in [
+        ("archived", "2026-09-16T00:00:00Z", true),
+        ("restored", "2026-09-01T12:00:00Z", true),
+        ("escaped", "2026-09-01T12:00:00Z", true),
+        ("progress", "2026-09-01T12:00:00Z", true),
+        ("nested", "2026-09-01T12:00:00Z", false),
+    ] {
+        let path = fixture.path(format!("projects/p/{name}.jsonl"));
+        set_modified(&path, instant(mtime));
+        for site in [super::ProbeSite::Walker, super::ProbeSite::Readers] {
+            let split = super::read_files_since_at(
+                site,
+                true,
+                Some(since("20260920")),
+                &[],
+                |visit| visit(path.clone()),
+                |_| (),
+            );
+            assert_eq!(split.pruned.len(), 1);
+            assert!(since("20260918").is_stale(split.pruned[0].1));
+            assert!(!wider.is_stale(split.pruned[0].1));
+            let mut pending = split.pruned;
+            set_modified(&path, instant("2026-09-24T00:00:00Z"));
+            let skipped = super::widen(&mut pending, &[], true, Some(since("20260918")), |_| ());
+            assert!(skipped.is_empty(), "{name}");
+            assert_eq!(pending.len(), 1, "{name}");
+            set_modified(&path, instant(mtime));
+            let next = super::widen(&mut pending, &[], true, Some(wider), |_| ());
+            assert_eq!(!next.is_empty(), revive, "{name}");
+        }
+    }
+}
+
+#[test]
+fn widening_reconsiders_only_whole_sessions_within_reach() {
+    let fixture = fs_fixture!({
+        "projects/p/live.jsonl": record_at("2026-09-21T12:00:00Z"),
+        "projects/p/parent.jsonl": record_at("2026-09-01T12:00:00Z"),
+        "projects/p/parent/subagents/agent-x.jsonl": record_at("2026-09-16T12:00:00Z"),
+        "projects/p/archive.jsonl": record_at("2026-09-02T12:00:00Z"),
+    });
+    let paths = ["live", "parent", "parent/subagents/agent-x", "archive"]
+        .map(|name| fixture.path(format!("projects/p/{name}.jsonl")));
+    for path in &paths {
+        set_modified(path, instant("2026-09-01T12:00:00Z"));
+    }
+    let roots = [fixture.path("projects")];
+    let now = TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis());
+    let since = |day| super::prune_threshold(&shared_since(Some(day)), now);
+    for site in [super::ProbeSite::Walker, super::ProbeSite::Readers] {
+        for (files, live) in [(&paths[..], 1), (&paths[1..], 0)] {
+            let split = super::read_files_since_at(
+                site,
+                true,
+                since("20260920"),
+                &roots,
+                |visit| files.iter().cloned().for_each(visit),
+                |_| (),
+            );
+            assert_eq!(split.kept.len(), live);
+            let mut pending = split.pruned;
+            assert_eq!(pending.len(), 3);
+            assert!(super::widen(&mut pending, &roots, true, since("20260918"), |_| ()).is_empty());
+            let mut revived: Vec<_> =
+                super::widen(&mut pending, &roots, true, since("20260917"), |_| ())
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .collect();
+            let mut expected = paths[1..3].to_vec();
+            expected.sort();
+            revived.sort();
+            assert_eq!(revived, expected);
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].0, paths[3]);
+            assert_eq!(
+                super::widen(&mut pending, &roots, true, None, |_| ()).len(),
+                1
+            );
+            assert!(pending.is_empty());
+        }
+    }
 }

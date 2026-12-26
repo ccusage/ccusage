@@ -4,6 +4,7 @@ pub mod home;
 mod limits;
 mod options;
 mod types;
+mod zoneinfo;
 
 pub use agents::{
     AGENTS, AgentCommandKind, AgentId, AgentSpec, BUILT_IN_AGENT_NAMES, BlocksOption,

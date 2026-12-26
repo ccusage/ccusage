@@ -1,11 +1,11 @@
-use std::{
-    collections::HashSet,
-    path::{Component, Path, PathBuf},
-};
+use std::path::{Component, Path, PathBuf};
 
 use ccusage_core::cli::environment::Environment;
 
-use ccusage_adapter_common::roots::{self, RootsEnv};
+use ccusage_adapter_common::{
+    DirectoryMatch, collect_layout_files,
+    roots::{self, RootsEnv},
+};
 
 use crate::Result;
 use ccusage_core::Diagnostics;
@@ -30,45 +30,38 @@ pub(super) struct SourceFile {
 
 pub(super) fn discover_files(diagnostics: &Diagnostics) -> Result<Vec<SourceFile>> {
     let roots = data_roots()?;
-    let mut files = Vec::new();
-    let mut seen = HashSet::new();
-
-    for root in roots {
-        let mut candidates = Vec::new();
-        for relative_root in ["tasks", "data/tasks", "data/sessions", "sessions"] {
-            let matches = |path: &Path| {
-                path.file_name().is_some_and(|name| {
-                    name == "ui_messages.json"
-                        || name
-                            .to_str()
-                            .is_some_and(|name| name.ends_with(".messages.json"))
-                })
-            };
-            let dir = root.join(relative_root);
-            ccusage_adapter_common::collect_files_matching(
-                &dir,
-                &matches,
-                &mut candidates,
-                diagnostics,
-            );
-        }
-        candidates.sort();
-
-        for path in candidates {
-            let Some((kind, session_id)) = classify_file(&root, &path) else {
-                continue;
-            };
-            let identity = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if seen.insert(identity) {
-                files.push(SourceFile {
-                    path,
-                    kind,
-                    session_id,
-                });
-            }
+    let mut dirs = Vec::new();
+    let mut bases = Vec::new();
+    for root in &roots {
+        for layout in ["data/sessions", "data/tasks", "sessions", "tasks"] {
+            dirs.push(root.join(layout));
+            bases.push(root);
         }
     }
-
+    let groups = collect_layout_files(
+        &dirs,
+        &|i, relative| match relative.components().count() {
+            0 => DirectoryMatch::ByDepth,
+            1 if dirs[i].ends_with("sessions") => DirectoryMatch::ByName,
+            1 => DirectoryMatch::ByDepth,
+            _ => DirectoryMatch::Skip,
+        },
+        &|i, path| classify_file(bases[i], path).is_some(),
+        diagnostics,
+    );
+    let mut files = Vec::new();
+    for (root, paths) in bases.into_iter().zip(groups) {
+        for path in paths {
+            let Some((kind, session_id)) = classify_file(root, &path) else {
+                continue;
+            };
+            files.push(SourceFile {
+                path,
+                kind,
+                session_id,
+            });
+        }
+    }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(files)
 }
@@ -169,6 +162,50 @@ mod tests {
             assert_eq!(files[0].session_id, "healthy");
             assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::Unreadable), 1);
         })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_alias_must_match_the_message_filename_before_deduplication() {
+        let fixture = fs_fixture!({
+            "sessions/backup/s.messages.json": "{}",
+        });
+        std::os::unix::fs::symlink(fixture.path("sessions/backup"), fixture.path("sessions/s"))
+            .unwrap();
+        Environment::with_var(CLINE_DATA_DIR_ENV, fixture.root()).run(|| {
+            let files = discover_files(&Diagnostics::new("cline")).unwrap();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].path, fixture.path("sessions/s/s.messages.json"));
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn original_task_owns_its_session_across_roots_and_layouts() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = fs_fixture!({
+            "owner/tasks/real/ui_messages.json": "[]",
+            "owner/tasks/copy/ui_messages.json": "[]",
+        });
+        let owner = fixture.path("owner");
+        let linked = fixture.path("linked");
+        let original = owner.join("tasks/real/ui_messages.json");
+        let tasks = fixture.create_dir_all("linked/tasks");
+        symlink(owner.join("tasks/real"), tasks.join("alias")).unwrap();
+        let cli = fixture.create_dir_all("owner/data/sessions/alias");
+        symlink(&original, cli.join("alias.messages.json")).unwrap();
+        for roots in [[&linked, &owner], [&owner, &linked]] {
+            let configured = format!("{},{}", roots[0].display(), roots[1].display());
+            Environment::with_var(CLINE_DATA_DIR_ENV, configured).run(|| {
+                let files = discover_files(&Diagnostics::new("cline")).unwrap();
+                assert_eq!(files.len(), 2);
+                assert_eq!(files[0].session_id, "copy");
+                assert_eq!(files[1].path, original);
+                assert_eq!(files[1].kind, SourceKind::Extension);
+                assert_eq!(files[1].session_id, "real");
+            });
+        }
     }
 
     #[test]

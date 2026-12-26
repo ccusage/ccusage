@@ -120,6 +120,7 @@ dependencies = [
  "ccusage-cli-parser",
  "ccusage-config",
  "ccusage-core",
+ "ccusage-effects",
  "ccusage-environment",
  "ccusage-pricing-snapshots",
  "ccusage-telemetry",
@@ -209,6 +210,7 @@ dependencies = [
  "insta",
  "jiff",
  "memchr",
+ "ring",
  "rustc-hash",
  "rustix",
  "serde",
@@ -457,6 +459,7 @@ name = "ccusage-cli"
 version = "0.0.0"
 dependencies = [
  "ccusage-environment",
+ "ccusage-test-support",
  "jiff",
  "schemars",
  "serde",
@@ -494,6 +497,7 @@ name = "ccusage-core"
 version = "0.0.0"
 dependencies = [
  "ccusage-cli",
+ "ccusage-effects",
  "ccusage-pricing-snapshots",
  "ccusage-terminal",
  "ccusage-test-support",
@@ -509,6 +513,10 @@ dependencies = [
  "stats_alloc",
  "windows-sys 0.101.0",
 ]
+
+[[package]]
+name = "ccusage-effects"
+version = "0.0.0"
 
 [[package]]
 name = "ccusage-environment"

@@ -1,5 +1,7 @@
 use std::sync::OnceLock;
 
+use ccusage_effects::{Effect, Handler};
+
 use super::{
     CatalogueRequest, PricingMap,
     access::{ModelsDev, Refresh},
@@ -15,7 +17,7 @@ fn fetch_catalogue(
             "no HTTP client installed for pricing refresh",
         ));
     };
-    fetch(request, load)
+    fetch.handle(FetchCatalogue { request, load })
 }
 
 impl Refresh {
@@ -161,11 +163,22 @@ where
     }
 }
 
-pub type JsonFetcher = fn(&CatalogueRequest, &mut dyn FnMut(&str) -> bool) -> std::io::Result<()>;
+/// A catalogue selected by an online report, with the callback that
+/// validates a response before the HTTP cache may publish it.
+pub struct FetchCatalogue<'a> {
+    pub request: &'a CatalogueRequest,
+    pub load: &'a mut dyn FnMut(&str) -> bool,
+}
 
-static JSON_FETCHER: OnceLock<JsonFetcher> = OnceLock::new();
+impl Effect for FetchCatalogue<'_> {
+    type Output = std::io::Result<()>;
+}
+
+pub type JsonFetcher = dyn for<'a> Handler<FetchCatalogue<'a>> + Sync;
+
+static JSON_FETCHER: OnceLock<&'static JsonFetcher> = OnceLock::new();
 
 /// Installs the HTTP client used to refresh pricing. Without it, only the embedded snapshots are available.
-pub fn set_json_fetcher(fetcher: JsonFetcher) {
+pub fn set_json_fetcher(fetcher: &'static JsonFetcher) {
     let _ = JSON_FETCHER.set(fetcher);
 }

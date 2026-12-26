@@ -13,7 +13,8 @@ use crate::{
 };
 
 mod delivery;
-use delivery::{Destination, Pipe};
+use ccusage_effects::pipe::{self, Pipe};
+use delivery::Destination;
 
 /// Keeps the requested filter and cost visibility together until emission.
 pub struct JsonOutput<'a> {
@@ -155,7 +156,7 @@ impl delivery::Report for ReportJson {
             .stdout(std::process::Stdio::inherit())
             .spawn()
             .map_err(|error| cli_error(format!("failed to run jq: {error}")))?;
-        delivery::deliver(&mut Jq { child, value: self })
+        pipe::deliver(Jq { child, value: self })
     }
 }
 
@@ -167,7 +168,7 @@ struct Jq<'a> {
 impl Pipe for Jq<'_> {
     type Error = crate::CliError;
 
-    fn write_and_close(&mut self) -> Result<()> {
+    fn write_and_close(&mut self, _: pipe::Permit<Self>) -> Result<()> {
         let stdin = self
             .child
             .stdin
@@ -180,7 +181,7 @@ impl Pipe for Jq<'_> {
         Ok(())
     }
 
-    fn wait(&mut self) -> Result<()> {
+    fn wait(&mut self, _: pipe::Permit<Self>) -> Result<()> {
         let status = self.child.wait()?;
         if !status.success() {
             return Err(cli_error("jq failed"));

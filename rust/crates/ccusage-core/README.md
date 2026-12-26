@@ -43,9 +43,10 @@ under the callbacks’ contracts. Given the cost visibility and filter options,
 the verified code calls the redaction callback exactly when requested. It
 runs before the stdout or jq callback. The jq callback receives the original
 filter.
-Once a child exists, the input callback runs before the wait callback, even
-when writing fails. Both must succeed. CLI tests cover JSON serialization,
-the keys redacted, pipe closure and the behavior of an actual jq process.
+The [pipe protocol](../ccusage-effects/src/pipe.rs) asks the handler to
+write and close the child's input before waiting, even when writing fails.
+Both operations must succeed. CLI tests cover JSON serialization, the keys
+redacted, pipe closure and the behavior of an actual jq process.
 
 ## Checking timestamp arithmetic
 
@@ -118,7 +119,7 @@ cache reads before applying this subtraction.
 ## Replacing state files
 
 Verus checks the order of writes, renames and cleanup in the production
-[publication protocol](src/publication/protocol.rs). Given a fresh
+[publication protocol](../ccusage-effects/src/publication.rs). Given a fresh
 sibling file, it proves that success publishes exactly the
 requested bytes. On a write or rename error the old destination remains
 visible and the caller attempts to remove the temporary file.
@@ -132,7 +133,7 @@ about power loss or whether the OS can remove an abandoned file.
 ## Bounded input
 
 Pricing responses, local HTTP cache files and Codex MCP messages use the
-[same read protocol](src/bounded/protocol.rs). Verus checks that successful
+[same read protocol](../ccusage-effects/src/bounded.rs). Verus checks that successful
 reads return a complete frame within the limit. Overflow consumes one extra
 byte and clears the buffer. An unrepresentable probe is rejected before
 reading. An I/O error also clears the buffer. The proof assumes the Rust

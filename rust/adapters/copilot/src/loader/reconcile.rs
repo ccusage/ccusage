@@ -25,7 +25,25 @@ pub(super) fn recorded_otel_calls(
     records.sort_by_key(|record| (record.timestamp, record.dedup_key.as_str()));
     let mut matched = vec![false; records.len()];
     let mut replaced = HashMap::new();
-    for kind in [CallIdKind::ServiceRequest, CallIdKind::Response] {
+    // NOTE(2026-12-26, #2874): A copied request ID is only a hint about a local anonymous span. Reserve corroborated pairs before a nearer span on the same turn can take the receipt.
+    enum Pass {
+        Request,
+        CopiedRequest,
+        LocalResponse,
+        LocalCoverage,
+        Response,
+    }
+    for pass in [
+        Pass::Request,
+        Pass::CopiedRequest,
+        Pass::LocalResponse,
+        Pass::LocalCoverage,
+        Pass::Response,
+    ] {
+        let kind = match pass {
+            Pass::Request | Pass::CopiedRequest => CallIdKind::ServiceRequest,
+            Pass::LocalResponse | Pass::LocalCoverage | Pass::Response => CallIdKind::Response,
+        };
         for (position, record) in records.iter().enumerate() {
             if matched[position] {
                 continue;
@@ -38,14 +56,49 @@ pub(super) fn recorded_otel_calls(
                 .flatten()
                 .copied()
                 .filter(|index| {
-                    otel_entries[*index].model == record.model && !replaced.contains_key(index)
+                    let entry = &otel_entries[*index];
+                    if entry.model != record.model {
+                        return false;
+                    }
+                    let local = entry.session_id == record.session_id;
+                    let prior = replaced.get(index);
+                    if prior.is_some() && !matches!(pass, Pass::LocalCoverage) {
+                        return false;
+                    }
+                    match pass {
+                        Pass::Request => {
+                            !entry.call_ids.has_indirect_request()
+                                || (local && entry.call_ids.same_response(&record.call_ids))
+                        }
+                        Pass::LocalResponse => {
+                            local && entry.call_ids.compatible_request(&record.call_ids)
+                        }
+                        Pass::CopiedRequest => entry.call_ids.has_indirect_request(),
+                        // NOTE(2026-12-26, #2874): Only the named copy's own receipt can remove its tokens. A separate local receipt can confirm credit coverage and still replace its own usage.
+                        Pass::LocalCoverage => {
+                            local && prior == Some(&false) && entry.call_ids.has_indirect_request()
+                        }
+                        Pass::Response => entry.call_ids.compatible_request(&record.call_ids),
+                    }
                 })
                 .min_by_key(|index| {
-                    let row = otel_entries[*index].timestamp.as_millis();
-                    (row.abs_diff(record.timestamp.as_millis()), row, *index)
+                    let entry = &otel_entries[*index];
+                    let row = entry.timestamp.as_millis();
+                    (
+                        matches!(pass, Pass::Request) && entry.call_ids.has_indirect_request(),
+                        row.abs_diff(record.timestamp.as_millis()),
+                        row,
+                        *index,
+                    )
                 });
             if let Some(index) = nearest {
-                replaced.insert(index, otel_entries[index].session_id == record.session_id);
+                if matches!(pass, Pass::LocalCoverage) {
+                    replaced.insert(index, true);
+                    continue;
+                }
+                let covers = !matches!(pass, Pass::CopiedRequest)
+                    && otel_entries[index].session_id == record.session_id;
+                replaced.insert(index, covers);
                 matched[position] = true;
             }
         }

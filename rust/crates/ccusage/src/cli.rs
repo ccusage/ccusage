@@ -3,7 +3,9 @@ mod sources;
 
 use std::{env, ffi::OsString, ops::ControlFlow, process::ExitCode};
 
-use ccusage_cli::{AgentCommand, AgentCommandArgs, Command, ReportClock, ReportTimezone, WeekDay};
+use ccusage_cli::{
+    AgentCommand, AgentCommandArgs, Command, ReportClock, ReportTimezone, SharedArgs, WeekDay,
+};
 use ccusage_cli_parser::{parse_cli, parse_report_args_with_config};
 use ccusage_config::ConfigContext;
 
@@ -23,7 +25,7 @@ pub(crate) fn parse() -> Result<Option<Command>, ExitCode> {
         ccusage_core::errln!("{message}");
         ExitCode::from(2)
     })?;
-    resolve_report_clock(&mut command, clock).map_err(usage_error)?;
+    resolve_report_time(&mut command, clock).map_err(usage_error)?;
     if ccusage_core::log_level() != Some(0) {
         for warning in config.warnings() {
             ccusage_core::errln!("WARN {warning}");
@@ -40,7 +42,7 @@ pub(crate) fn parse() -> Result<Option<Command>, ExitCode> {
     Ok(Some(command))
 }
 
-fn resolve_report_clock(command: &mut Command, clock: ReportClock) -> Result<(), String> {
+fn resolve_report_time(command: &mut Command, clock: ReportClock) -> Result<(), String> {
     let now = ReportClock::Fixed(clock.now());
     if let Command::Statusline(args) = command {
         args.clock = now;
@@ -49,9 +51,19 @@ fn resolve_report_clock(command: &mut Command, clock: ReportClock) -> Result<(),
     {
         args.shared.clock = clock;
     } else if let Some(shared) = command.shared_mut() {
-        shared.clock = now;
+        set_report_time(shared, now, None);
     }
     last_window::resolve(command)
+}
+
+fn set_report_time(shared: &mut SharedArgs, clock: ReportClock, known: Option<&ReportTimezone>) {
+    shared.clock = clock;
+    shared.timezone.get_or_insert_with(|| {
+        known
+            .filter(|zone| zone.name() == "local")
+            .cloned()
+            .unwrap_or_else(ReportTimezone::local)
+    });
 }
 
 fn try_parse_report_with(
@@ -62,7 +74,7 @@ fn try_parse_report_with(
     clock: ReportClock,
 ) -> Result<AgentCommandArgs, String> {
     let mut report = parse_report_args_with_config(args, config, start_of_week, known_timezone)?;
-    report.shared.clock = clock;
+    set_report_time(&mut report.shared, clock, known_timezone);
     if let Some(period) = report.period() {
         last_window::resolve_shared(&mut report.shared, period)?;
     }

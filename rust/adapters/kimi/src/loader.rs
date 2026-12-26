@@ -240,9 +240,10 @@ mod tests {
         let diagnostics = Diagnostics::new("kimi");
 
         let entries = super::super::parser::read_wire_file(
-            &crate::paths::WireFile::from_paths(vec![
-                fixture.path("sessions/group/session-a/wire.jsonl"),
-            ])
+            &crate::paths::WireFile::from_paths(
+                &fixture.path("sessions"),
+                vec![fixture.path("sessions/group/session-a/wire.jsonl")],
+            )
             .remove(0),
             &diagnostics,
         )
