@@ -41,3 +41,48 @@ pub mod public_module {
     /// Reachable public item.
     pub fn visible() {}
 }
+
+pub trait Channel {
+    /// The channel's error.
+    type Error;
+    #[doc = "Maximum frame size."]
+    const LIMIT: usize;
+    /// Write the message.
+    #[must_use]
+    fn write(&self) -> bool;
+    /// Flush pending bytes.
+    fn flush(&self) {
+        /// Nested implementation detail.
+        fn local() {}
+    }
+}
+
+trait Hidden {
+    /// Private trait method.
+    fn hidden();
+}
+
+pub(crate) trait Internal {
+    #[doc = "Restricted type."]
+    type Error;
+}
+
+mod private {
+    pub trait Hidden {
+        /// Private module method.
+        fn hidden();
+    }
+}
+
+struct Adapter;
+impl Adapter {
+    /// Private implementation.
+    fn inner() {}
+}
+
+fn declare_local_trait() {
+    pub trait Local {
+        /// Visible only inside the function.
+        fn local();
+    }
+}
