@@ -148,5 +148,6 @@ runCommand "verify-rust"
     verify ${../rust/adapters/pi/src/loader/parent.rs} ParentMatch::include
     verify_module ${../rust/crates/ccusage-terminal/src/table/budget.rs} 13 expansion_limit required_width distribute_spare_width
     verify_module ${../rust/adapters/pi/src/parser/omp_fill.rs} 17 reported_total_tokens omp_fills_total replay_total_tokens replay_effective_total fork_copy_matches_original complete_null_and_explicit_zero_stay_unfilled
+    verify_module ${../rust/adapters/pi/src/parser/provider_pricing.rs} 12 use_recorded_cost pricing_decision provider_candidate_action lemma_foreign_provider_decision_stays_foreign_or_recorded lemma_calculate_mode_always_routes_provider lemma_auto_mode_precedence lemma_routed_model_always_emits_single_exact_candidate lemma_unrouted_preserves_inferred_pricing
     touch "$out"
   ''

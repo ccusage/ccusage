@@ -139,6 +139,13 @@ mod tests {
             billing_route(Some("OpenAI")),
             Some(BillingRoute::Direct("openai"))
         );
+        for provider in ["openai-codex", "openai_codex", "OpenAI-Codex"] {
+            assert_eq!(
+                billing_route(Some(provider)),
+                Some(BillingRoute::Direct("openai")),
+                "{provider}"
+            );
+        }
     }
 
     #[test]

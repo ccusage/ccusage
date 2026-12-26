@@ -961,7 +961,11 @@ impl PricingMap {
         winner.map(|(_, found)| found)
     }
 
-    pub(super) fn has_user_override(&self, model: &str) -> bool {
+    pub fn has_user_overrides(&self) -> bool {
+        !self.overrides.is_empty()
+    }
+
+    pub fn has_user_override(&self, model: &str) -> bool {
         self.overrides
             .label_id(model, &Candidate::default())
             .is_some()

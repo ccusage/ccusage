@@ -1,7 +1,7 @@
 use ccusage_core::cost::PriceTable;
 use ccusage_core::{
-    cost::{EntryPricing, UsageGranularity, price_entry},
-    pricing::AgentModel,
+    cost::{EntryPricing, UsageGranularity, price_entry, price_entry_on_route},
+    pricing::{AgentModel, BillingRoute, MatchKind},
 };
 use std::{
     borrow::Cow,
@@ -21,15 +21,24 @@ use serde_json::{Value, value::RawValue};
 use crate::{
     LoadedEntry, TokenUsageRaw, cli::CostMode, date_at, fast::LinePrefilter, stored_cost_for_mode,
 };
-use ccusage_adapter_common::{json, jsonl, units::UnitError};
+use ccusage_adapter_common::{
+    billing::{billing_route, host_provider},
+    json, jsonl,
+    units::UnitError,
+};
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 
 mod omp_fill;
+mod provider_pricing;
 mod replay;
 
 use omp_fill::{
     OmpTokenCounts, RecordedTotalTokens, omp_fills_total, replay_effective_total,
     replay_total_tokens, reported_total_tokens,
+};
+use provider_pricing::{
+    PiCostMode, PiPricingDecision, PiProviderRoute, ProviderCandidateAction, pricing_decision,
+    provider_candidate_action, use_recorded_cost,
 };
 use replay::{copied_by_entry_id, copied_by_position, entry_links, replay_billed_cost_bits};
 
@@ -43,6 +52,8 @@ struct PiLine<'a> {
     id: Option<String>,
     #[serde(borrow)]
     message: Option<WithUsage<'a, PiMessage>>,
+    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+    provider: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
 }
@@ -155,6 +166,8 @@ fn discarded_turn_replacements(links: &[PiEntryLink]) -> HashMap<&str, &str> {
 struct PiMessage {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     role: Option<String>,
+    #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+    provider: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
 }
@@ -948,28 +961,88 @@ fn read_session_file_data_with_context(
         let override_candidate = identity
             .as_ref()
             .and_then(|model| model.overriding_candidate(pricing.as_map()));
-        let candidates: Vec<_> = override_candidate
-            .into_iter()
-            .chain(identity.iter().flat_map(AgentModel::candidates))
-            .collect();
-        let has_override = override_candidate.is_some();
-        let price = |stored_cost| {
-            price_entry(
-                EntryPricing {
-                    granularity: UsageGranularity::Request,
-                    usage,
-                    reasoning_tokens: 0,
-                    reported_model: identity.as_ref().map(AgentModel::display),
-                    candidates: &candidates,
-                    stored_cost,
-                    timestamp: parsed_timestamp,
-                },
-                pricing,
+        let mut route_state: Option<PiRouteState> = None;
+        let has_provider_override = override_candidate.is_none()
+            && pricing
+                .as_map()
+                .filter(|map| map.has_user_overrides())
+                .is_some_and(|map| {
+                    route_state
+                        .get_or_insert_with(|| PiRouteState::resolve(call.provider, raw_model))
+                        .provider_model
+                        .as_deref()
+                        .is_some_and(|model| map.has_user_override(model))
+                });
+        let has_override = override_candidate.is_some() || has_provider_override;
+        let source_cost = source_cost_for_mode(display_cost, mode, has_override);
+        let needs_route_pricing = |recorded_cost: Option<f64>| {
+            !use_recorded_cost(
+                pi_cost_mode(mode),
+                is_valid_recorded_cost(recorded_cost),
+                has_override,
             )
         };
-        let source_cost = source_cost_for_mode(display_cost, mode, has_override);
-        let priced = price(source_cost);
-        let cost = priced.cost;
+        let mut price = |recorded_cost: Option<f64>| {
+            let valid_recorded = is_valid_recorded_cost(recorded_cost);
+            if !needs_route_pricing(recorded_cost) {
+                let priced = price_entry(
+                    EntryPricing {
+                        granularity: UsageGranularity::Request,
+                        usage,
+                        reasoning_tokens: 0,
+                        reported_model: identity.as_ref().map(AgentModel::display),
+                        candidates: &[],
+                        stored_cost: recorded_cost,
+                        timestamp: parsed_timestamp,
+                    },
+                    pricing,
+                );
+                return (priced.cost, priced.missing_pricing, priced.estimated);
+            }
+            let PiRouteState {
+                route,
+                provider_route,
+                provider_model,
+            } = route_state.get_or_insert_with(|| PiRouteState::resolve(call.provider, raw_model));
+            let decision = pricing_decision(
+                pi_cost_mode(mode),
+                valid_recorded,
+                has_override,
+                *provider_route,
+            );
+            let mut candidates = Vec::with_capacity(4);
+            if let Some(candidate) = override_candidate {
+                candidates.push(candidate);
+            }
+            if let Some(model) = identity.as_ref() {
+                let [display, raw] = model.candidates();
+                candidates.push(display);
+                if let Some(qualified) = provider_model.as_deref() {
+                    candidates.push((qualified, MatchKind::Exact));
+                }
+                candidates.push(raw);
+            }
+            let entry_pricing = EntryPricing {
+                granularity: UsageGranularity::Request,
+                usage,
+                reasoning_tokens: 0,
+                reported_model: identity.as_ref().map(AgentModel::display),
+                candidates: &candidates,
+                stored_cost: None,
+                timestamp: parsed_timestamp,
+            };
+            let priced = match (decision, *route) {
+                (
+                    PiPricingDecision::CalculateDirect
+                    | PiPricingDecision::CalculateHost
+                    | PiPricingDecision::CalculateForeign,
+                    Some(route),
+                ) => price_entry_on_route(entry_pricing, route, pricing),
+                _ => price_entry(entry_pricing, pricing),
+            };
+            (priced.cost, priced.missing_pricing, priced.estimated)
+        };
+        let (cost, missing_pricing, estimated_pricing) = price(display_cost);
         let reported = counted_tokens > 0 || cost > 0.0;
         let Some((timestamp_text, timestamp)) = timestamp_text.zip(parsed_timestamp) else {
             usage_complete = false;
@@ -983,7 +1056,6 @@ fn read_session_file_data_with_context(
             }
             return;
         };
-        let estimated_pricing = priced.estimated;
         let extra_total_tokens = additional.report_remainder;
         if header.is_some() {
             let (replay_total, effective_total_tokens) = if omp_fills_total(
@@ -1025,9 +1097,7 @@ fn read_session_file_data_with_context(
                 .omp_fills_usage
                 .then(|| omp_filled_cost_total(usage_value.cost.as_ref(), complete_for_omp))
             {
-                Some(filled) if filled != display_cost => {
-                    price(source_cost_for_mode(filled, mode, has_override)).cost
-                }
+                Some(filled) if filled != display_cost => price(filled).0,
                 _ => cost,
             };
             usage_records.push(PiUsageRecord {
@@ -1052,8 +1122,7 @@ fn read_session_file_data_with_context(
         if !reported {
             return;
         }
-        let missing_pricing_model = priced
-            .missing_pricing
+        let missing_pricing_model = missing_pricing
             .then(|| {
                 raw_model.map(|model| crate::model_aliases::resolve_model_name(model).into_owned())
             })
@@ -1176,6 +1245,7 @@ fn usage_carrier(record_type: Option<&str>, role: Option<&str>) -> Option<UsageC
 
 struct PiCall<'a> {
     carrier: UsageCarrier,
+    provider: Option<&'a str>,
     model: Option<&'a str>,
     usage: UsageKey<'a>,
     omp_fills_usage: bool,
@@ -1191,6 +1261,7 @@ fn pi_call_usage<'a>(record: &'a PiRecord<'a>) -> Option<PiCall<'a>> {
         let message = record.message.as_ref()?;
         Some(PiCall {
             carrier,
+            provider: message.provider.as_deref(),
             model: message.model.as_deref(),
             usage: message.usage,
             omp_fills_usage: carrier == UsageCarrier::Assistant,
@@ -1198,6 +1269,7 @@ fn pi_call_usage<'a>(record: &'a PiRecord<'a>) -> Option<PiCall<'a>> {
     } else {
         Some(PiCall {
             carrier,
+            provider: record.provider.as_deref(),
             model: record.model.as_deref(),
             usage: record.usage,
             omp_fills_usage: false,
@@ -1271,15 +1343,109 @@ fn extract_project_for_store(path: &Path, store_root: &Path) -> String {
         )
 }
 
+const fn pi_cost_mode(mode: CostMode) -> PiCostMode {
+    match mode {
+        CostMode::Display => PiCostMode::Display,
+        CostMode::Auto => PiCostMode::Auto,
+        CostMode::Calculate => PiCostMode::Calculate,
+    }
+}
+
+fn is_valid_recorded_cost(cost: Option<f64>) -> bool {
+    cost.is_some_and(|cost| cost.is_finite() && cost >= 0.0)
+}
+
+struct PiRouteState {
+    route: Option<BillingRoute>,
+    provider_route: PiProviderRoute,
+    provider_model: Option<String>,
+}
+
+impl PiRouteState {
+    fn resolve(provider: Option<&str>, raw_model: Option<&str>) -> Self {
+        let route = billing_route(provider);
+        let provider_route = classify_provider_route(route);
+        let provider_model = provider_qualified_model(provider, raw_model, route, provider_route);
+        Self {
+            route,
+            provider_route,
+            provider_model,
+        }
+    }
+}
+
+const fn classify_provider_route(route: Option<BillingRoute>) -> PiProviderRoute {
+    match route {
+        None => PiProviderRoute::Unrouted,
+        Some(BillingRoute::Direct(_)) => PiProviderRoute::DirectVendor,
+        Some(BillingRoute::Host(_)) => PiProviderRoute::FollowingHost,
+        Some(BillingRoute::Foreign) => PiProviderRoute::ForeignHost,
+    }
+}
+
+fn same_provider_spelling(left: &str, right: &str) -> bool {
+    left.len() == right.len()
+        && left.bytes().zip(right.bytes()).all(|(left, right)| {
+            left.eq_ignore_ascii_case(&right)
+                || matches!((left, right), (b'-', b'_') | (b'_', b'-'))
+        })
+}
+
+fn provider_qualified_model(
+    provider: Option<&str>,
+    raw_model: Option<&str>,
+    route: Option<BillingRoute>,
+    provider_route: PiProviderRoute,
+) -> Option<String> {
+    let raw_provider = provider?.trim();
+    let prefix: Cow<'static, str> = match route? {
+        BillingRoute::Direct(vendor) => {
+            Cow::Borrowed(if raw_provider.eq_ignore_ascii_case("gemini") {
+                "gemini"
+            } else {
+                vendor
+            })
+        }
+        BillingRoute::Host(_) | BillingRoute::Foreign => host_provider(raw_provider)
+            .map(Cow::Borrowed)
+            .unwrap_or_else(|| Cow::Owned(raw_provider.to_ascii_lowercase().replace('-', "_"))),
+    };
+    let existing_suffix = raw_model.and_then(|model| {
+        let (segment, rest) = model.split_once('/')?;
+        ((same_provider_spelling(segment, prefix.as_ref())
+            || same_provider_spelling(segment, raw_provider))
+            && !rest.is_empty())
+        .then_some(rest)
+    });
+    match provider_candidate_action(
+        raw_model.is_some(),
+        provider_route,
+        existing_suffix.is_some(),
+    ) {
+        ProviderCandidateAction::None => None,
+        ProviderCandidateAction::CanonicalizeExistingPrefix => {
+            Some(format!("{prefix}/{}", existing_suffix?))
+        }
+        ProviderCandidateAction::PrependPrefix => Some(format!("{prefix}/{}", raw_model?)),
+    }
+}
+
 fn source_cost_for_mode(
     display_cost: Option<f64>,
     mode: CostMode,
     has_override: bool,
 ) -> Option<f64> {
-    match mode {
-        CostMode::Auto if has_override => None,
-        CostMode::Auto => display_cost.filter(|cost| cost.is_finite() && *cost >= 0.0),
-        CostMode::Calculate | CostMode::Display => display_cost,
+    if use_recorded_cost(
+        pi_cost_mode(mode),
+        is_valid_recorded_cost(display_cost),
+        has_override,
+    ) {
+        display_cost
+    } else {
+        match mode {
+            CostMode::Auto => None,
+            CostMode::Calculate | CostMode::Display => display_cost,
+        }
     }
 }
 

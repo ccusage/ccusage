@@ -902,6 +902,7 @@ const CLAUDE_SONNET_5_5_CACHE_READS: PricingSchedule = date_step(
 pub(super) static HOSTS_FOLLOWING_VENDOR_PRICES: &[(&str, &str)] = &[("vertex-ai", "google")];
 
 // NOTE(2026-11-21, #2228): `zai-coding-plan` is models.dev's ID for Z.ai's own GLM Coding Plan (https://models.dev/providers/zai-coding-plan, https://docs.z.ai/devpack/overview). It names Z.ai itself, not a host in front of it.
+// NOTE(2026-12-26, #2888): `openai-codex` is OpenAI's own Codex OAuth/API provider ID recorded by pi, openclaw, and hermes. It names OpenAI itself, so OpenAI's dated schedules apply.
 pub(super) static DIRECT_BILLING_PROVIDERS: &[(&str, &str)] = &[
     ("deepseek", "deepseek"),
     ("deepseek-official", "deepseek"),
@@ -909,6 +910,7 @@ pub(super) static DIRECT_BILLING_PROVIDERS: &[(&str, &str)] = &[
     ("xai", "xai"),
     ("anthropic", "anthropic"),
     ("openai", "openai"),
+    ("openai-codex", "openai"),
     ("google", "google"),
     ("gemini", "google"),
     ("zai-coding-plan", "zai"),
