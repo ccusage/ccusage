@@ -186,7 +186,7 @@ fn aggregate_discovered(
     discover: &mut DiscoverFiles<'_>,
 ) -> Result<(BTreeMap<String, CodexGroup>, bool)> {
     let diagnostics = reader.diagnostics;
-    let seen = CodexDedupe::new(usize::MAX, pricing);
+    let seen = CodexDedupe::new(usize::MAX, pricing).for_report(shared);
     let eligibility = match selection_pool {
         Some(_) => None,
         None => paths::CodexFileEligibility::from_shared(shared),

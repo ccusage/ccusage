@@ -3299,3 +3299,47 @@ fn the_parallel_fold_counts_each_request_once_in_its_own_period_and_tier() {
         }
     }
 }
+
+#[test]
+fn an_earlier_file_can_own_a_response_outside_the_requested_window() {
+    let shared = SharedArgs {
+        since: Some("20261101".parse().unwrap()),
+        until: Some("20261101".parse().unwrap()),
+        timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+        ..SharedArgs::default()
+    };
+    for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+        let seen = CodexDedupe::new(4, None).for_report(&shared);
+        for index in order {
+            let timestamp = if index % 2 == 0 {
+                "2026-11-02T08:00:00Z"
+            } else {
+                "2026-11-01T08:00:00Z"
+            };
+            let input = [300, 300, 100, 200][index];
+            let event = CodexTokenUsageEvent {
+                session_id: format!("session-{index}"),
+                response_id: (index < 2).then(|| "shared".into()),
+                record_response_id: None,
+                timestamp: parse_ts_timestamp(timestamp).unwrap(),
+                last_activity: timestamp.into(),
+                model: "gpt-5.2".into(),
+                input_tokens: input,
+                cached_input_tokens: 0,
+                cache_creation_tokens: 0,
+                output_tokens: 0,
+                reasoning_output_tokens: 0,
+                total_tokens: input,
+                is_fallback_model: false,
+                service_tier: None,
+            };
+            let mut provenance = CodexEventProvenance::new(index, None);
+            seen.record(&event, &mut provenance).unwrap();
+        }
+        let groups = seen
+            .fold(&shared, AgentReportKind::Daily, WeekDay::Monday)
+            .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups["2026-11-01"].input_tokens, 200);
+    }
+}
