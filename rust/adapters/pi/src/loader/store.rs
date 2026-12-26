@@ -274,51 +274,90 @@ pub(super) fn walk_routes<T: Clone + Ord + std::hash::Hash>(
     repeats: impl Fn(&T, &T) -> bool,
     mut expand: impl FnMut(&T, &mut BTreeSet<T>),
 ) {
-    struct Frame<T> {
-        route: T,
-        required_depth: usize,
-        expires: Vec<T>,
+    let roots = roots.collect::<BTreeSet<_>>();
+    let mut expanded = HashSet::new();
+    let mut parents = HashMap::<T, Vec<T>>::new();
+    let mut pending = roots
+        .iter()
+        .cloned()
+        .map(|route| (route, 0))
+        .collect::<Vec<_>>();
+    let mut path = Vec::new();
+    let mut blocked = BTreeSet::new();
+    loop {
+        while let Some((route, depth)) = pending.pop() {
+            if expanded.contains(&route) {
+                continue;
+            }
+            path.truncate(depth);
+            if path.iter().any(|dir| repeats(&route, dir)) {
+                blocked.insert(route);
+                continue;
+            }
+            let mut next = BTreeSet::new();
+            expand(&route, &mut next);
+            // NOTE(2026-12-26, #2800): A second path to an expanded pair can avoid a cycle farther down. Keep every incoming edge, but inspect the directory contents only once.
+            for child in next {
+                parents
+                    .entry(child.clone())
+                    .or_default()
+                    .push(route.clone());
+                pending.push((child, depth + 1));
+            }
+            expanded.insert(route.clone());
+            path.push(route);
+        }
+        blocked.retain(|route| !expanded.contains(route));
+        let Some((route, prefix)) = blocked.iter().find_map(|route| {
+            alternate_prefix(route, &roots, &parents, &repeats).map(|path| (route.clone(), path))
+        }) else {
+            return;
+        };
+        path = prefix;
+        pending.push((route, path.len()));
     }
+}
 
-    let mut pending = roots.map(|root| (root, 0)).collect::<Vec<_>>();
-    let mut completed = HashMap::new();
-    let mut ancestors = Vec::<Frame<T>>::new();
-    while let Some((route, depth)) = pending.pop() {
-        while ancestors.len() > depth
-            && let Some(frame) = ancestors.pop()
-        {
-            for key in frame.expires {
-                completed.remove(&key);
-            }
-            if frame.required_depth != 0 {
-                ancestors[frame.required_depth - 1]
-                    .expires
-                    .push(frame.route.clone());
-            }
-            completed.insert(frame.route, frame.required_depth);
-        }
-        // NOTE(2026-12-26, #2800): A path cut short by a cycle can be reused while the blocking ancestor is still on the stack. Propagate the deepest such dependency through shared paths so leaving that ancestor restores every affected route.
-        let required = ancestors
-            .iter()
-            .rposition(|frame| repeats(&route, &frame.route))
-            .map(|index| index + 1)
-            .or_else(|| completed.get(&route).copied());
-        if let Some(required) = required {
-            if required != 0 {
-                for frame in &mut ancestors[required..] {
-                    frame.required_depth = frame.required_depth.max(required);
+fn alternate_prefix<'a, T: Clone + Ord + std::hash::Hash>(
+    target: &'a T,
+    roots: &BTreeSet<T>,
+    parents: &'a HashMap<T, Vec<T>>,
+    repeats: &impl Fn(&T, &T) -> bool,
+) -> Option<Vec<T>> {
+    // NOTE(2026-12-26, #2800): An exact repeat can be cut out of any route. A repeat on one side only may become legal through another prefix. Distinguish those blockers in the next search, except for the target every route must include.
+    let mut blockers = HashSet::<&T>::new();
+    loop {
+        let mut changed = false;
+        let mut seen = HashSet::new();
+        let mut pending = vec![(target, 0)];
+        let mut path = Vec::<&T>::new();
+        while let Some((node, depth)) = pending.pop() {
+            path.truncate(depth);
+            if let Some(&prior) = path.iter().find(|prior| repeats(node, prior)) {
+                if prior != target && prior != node {
+                    changed |= blockers.insert(prior);
                 }
+                continue;
             }
-            continue;
+            let context = path
+                .iter()
+                .copied()
+                .filter(|node| blockers.contains(*node))
+                .collect::<BTreeSet<_>>();
+            if !seen.insert((node, context)) {
+                continue;
+            }
+            path.push(node);
+            if roots.contains(node) {
+                return Some(path.into_iter().skip(1).rev().cloned().collect());
+            }
+            if let Some(previous) = parents.get(node) {
+                pending.extend(previous.iter().map(|dir| (dir, depth + 1)));
+            }
         }
-        let mut next = BTreeSet::new();
-        expand(&route, &mut next);
-        pending.extend(next.into_iter().map(|child| (child, depth + 1)));
-        ancestors.push(Frame {
-            route,
-            required_depth: 0,
-            expires: Vec::new(),
-        });
+        if !changed {
+            return None;
+        }
     }
 }
 

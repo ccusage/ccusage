@@ -895,6 +895,66 @@ fn converging_links_share_work_while_the_same_ancestor_blocks_a_cycle() {
     assert_eq!(visits, 3 * levels + 1);
 }
 
+#[test]
+fn converging_links_do_not_revisit_each_combination_of_return_paths() {
+    let levels = 16;
+    for offset in [0, 3 * levels + 1] {
+        let comparisons = std::cell::Cell::new(0);
+        let mut visited = std::collections::BTreeSet::new();
+        store::walk_routes(
+            std::iter::once((0, 0)),
+            |(a, b), (x, y)| {
+                comparisons.set(comparisons.get() + 1);
+                a == x || b == y
+            },
+            |&(copy, original), next| {
+                assert!(visited.insert((copy, original)));
+                if copy != original {
+                    return;
+                }
+                if copy == 3 * levels {
+                    for level in 0..levels {
+                        for branch in [3 * level + 1, 3 * level + 2] {
+                            next.insert((branch, branch + offset));
+                        }
+                    }
+                } else if copy % 3 == 0 {
+                    next.extend([(copy + 1, copy + 1), (copy + 2, copy + 2)]);
+                } else {
+                    let junction = (copy / 3 + 1) * 3;
+                    next.insert((junction, junction));
+                }
+            },
+        );
+        let expected = if offset == 0 {
+            3 * levels + 1
+        } else {
+            5 * levels + 1
+        };
+        assert_eq!(visited.len(), expected);
+        assert!(comparisons.get() < 4 * expected * expected);
+    }
+}
+
+#[test]
+fn a_shared_junction_keeps_the_only_prefix_that_avoids_both_cycles() {
+    let mut visited = std::collections::BTreeSet::new();
+    store::walk_routes(
+        [(0, 10), (1, 11)].into_iter(),
+        |(a, b), (x, y)| a == x || b == y,
+        |&pair, next| {
+            visited.insert(pair);
+            match pair {
+                (0, 10) | (1, 11) => next.extend([(2, 13)]),
+                (2, 13) => next.extend([(1, 12), (3, 10)]),
+                (3, 10) => next.extend([(1, 12)]),
+                _ => {}
+            }
+        },
+    );
+    assert!(visited.contains(&(1, 12)));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_directory_cycle_cannot_create_a_matching_artifact_path() {
