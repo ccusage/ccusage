@@ -874,6 +874,27 @@ fn a_shorter_route_to_a_pair_can_allow_a_back_edge_on_one_side() {
     }
 }
 
+#[test]
+fn converging_links_share_work_while_the_same_ancestor_blocks_a_cycle() {
+    let mut visits = 0;
+    let levels = 12;
+    store::walk_routes(
+        std::iter::once((0, 0)),
+        PartialEq::eq,
+        |&(depth, branch), next| {
+            visits += 1;
+            if depth == levels {
+                next.insert((0, 0));
+            } else if branch == 0 {
+                next.extend([(depth, 1), (depth, 2)]);
+            } else {
+                next.insert((depth + 1, 0));
+            }
+        },
+    );
+    assert_eq!(visits, 3 * levels + 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_directory_cycle_cannot_create_a_matching_artifact_path() {

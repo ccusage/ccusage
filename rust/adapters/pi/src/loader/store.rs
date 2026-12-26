@@ -269,30 +269,56 @@ impl<'a> ReplayPaths<'a> {
     }
 }
 
-fn walk_routes<T: Clone + Ord + std::hash::Hash>(
+pub(super) fn walk_routes<T: Clone + Ord + std::hash::Hash>(
     roots: impl Iterator<Item = T>,
     repeats: impl Fn(&T, &T) -> bool,
     mut expand: impl FnMut(&T, &mut BTreeSet<T>),
 ) {
+    struct Frame<T> {
+        route: T,
+        required_depth: usize,
+        expires: Vec<T>,
+    }
+
     let mut pending = roots.map(|root| (root, 0)).collect::<Vec<_>>();
-    let mut seen = HashSet::new();
-    let mut ancestors = Vec::new();
+    let mut completed = HashMap::new();
+    let mut ancestors = Vec::<Frame<T>>::new();
     while let Some((route, depth)) = pending.pop() {
-        ancestors.truncate(depth);
-        if let Some(index) = ancestors.iter().rposition(|prev| repeats(&route, prev)) {
-            // NOTE(2026-12-26, #2800): Only this route's ancestors block the back edge. Revisit the incomplete part of the walk if a different route enters it outside the cycle.
-            for incomplete in &ancestors[index + 1..] {
-                seen.remove(incomplete);
+        while ancestors.len() > depth
+            && let Some(frame) = ancestors.pop()
+        {
+            for key in frame.expires {
+                completed.remove(&key);
             }
-            continue;
+            if frame.required_depth != 0 {
+                ancestors[frame.required_depth - 1]
+                    .expires
+                    .push(frame.route.clone());
+            }
+            completed.insert(frame.route, frame.required_depth);
         }
-        if !seen.insert(route.clone()) {
+        // NOTE(2026-12-26, #2800): A path cut short by a cycle can be reused while the blocking ancestor is still on the stack. Propagate the deepest such dependency through shared paths so leaving that ancestor restores every affected route.
+        let required = ancestors
+            .iter()
+            .rposition(|frame| repeats(&route, &frame.route))
+            .map(|index| index + 1)
+            .or_else(|| completed.get(&route).copied());
+        if let Some(required) = required {
+            if required != 0 {
+                for frame in &mut ancestors[required..] {
+                    frame.required_depth = frame.required_depth.max(required);
+                }
+            }
             continue;
         }
         let mut next = BTreeSet::new();
         expand(&route, &mut next);
         pending.extend(next.into_iter().map(|child| (child, depth + 1)));
-        ancestors.push(route);
+        ancestors.push(Frame {
+            route,
+            required_depth: 0,
+            expires: Vec::new(),
+        });
     }
 }
 
