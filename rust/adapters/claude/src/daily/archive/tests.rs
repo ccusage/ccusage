@@ -26,7 +26,8 @@ fn setup(run: impl FnOnce(&Fixture, &SharedArgs, &Cache)) {
         let builder = Builder::at(cache.day, shared.clock.now().into(), i64::MAX).unwrap();
         let rows = cache
             .capture(&shared, &context, &Diagnostics::new("claude"), builder)
-            .unwrap();
+            .unwrap()
+            .rows;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].total_cost, 1.25);
         assert_eq!(rows[1].total_cost, 0.5);
@@ -244,4 +245,31 @@ fn a_future_day_or_malformed_live_record_cannot_be_replayed() {
             assert!(replay(shared, cache).is_none());
         });
     }
+}
+
+#[test]
+fn a_late_mirror_request_recovers_sessions_and_costs_from_one_current_scan() {
+    setup(|fixture, shared, cache| {
+        let rows = replay(shared, cache).unwrap();
+        let report = ReportDays { rows, source: None };
+        let diagnostics = Diagnostics::new("claude");
+        let plain = report.resolve(shared, &diagnostics, false).unwrap();
+        assert!(plain.detected);
+        assert!(plain.sessions.is_empty());
+        assert_eq!(plain.summaries[0].total_cost, 1.25);
+
+        let report = ReportDays {
+            rows: replay(shared, cache).unwrap(),
+            source: None,
+        };
+        fixture.write_file(
+            "projects/secret-project/old.jsonl",
+            CLOSED.replace("1.25", "4.00"),
+        );
+        let claimed = report.resolve(shared, &diagnostics, true).unwrap();
+        assert!(claimed.detected);
+        assert!(claimed.sessions.contains("secret-session"));
+        assert!(claimed.sessions.contains("live"));
+        assert_eq!(claimed.summaries[0].total_cost, 4.0);
+    });
 }

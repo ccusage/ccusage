@@ -43,6 +43,21 @@ fn only_explicit_unbounded_daily_reports_open_the_daily_cache() {
     assert_eq!(output["daily"][0]["totalCost"], 1.25);
 }
 
+#[cfg(unix)]
+#[test]
+fn unified_daily_uses_the_same_opt_in_and_preserves_output() {
+    let fixture = Fixture::new();
+    fixture.write_file("projects/a/one.jsonl",r#"{"timestamp":"2026-03-28T09:00:00Z","message":{"usage":{"input_tokens":2,"output_tokens":5}},"costUSD":1.25}"#);
+    let args = ["daily", "--offline", "--json"];
+    let reference = run_ccusage(&fixture, &args, None);
+    let dir = fixture.path("tmp/ccusage-semaphore");
+    assert!(!dir.exists());
+    let mut command = claude_command(&fixture);
+    command.env("CCUSAGE_CLAUDE_DAILY_CACHE", "1");
+    assert_eq!(run_command(command, &args, None), reference);
+    assert!(dir.is_dir());
+}
+
 #[test]
 fn calculate_mode_uses_primary_mythos_prices_from_the_embedded_snapshot() {
     for (model, expected) in [

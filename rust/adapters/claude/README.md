@@ -20,7 +20,9 @@ Statusline reads share caller-owned diagnostics and emit warnings once after ren
 ## Repeated daily reports
 
 On Unix, `CCUSAGE_CLAUDE_DAILY_CACHE=1 ccusage claude daily --offline`
-allows the adapter to save closed days for up to five minutes. Weekly and
+allows the adapter to save closed days for up to five minutes. Unified
+reports use the same file. An OpenCode mirror check needs current session
+IDs, so it gets a full scan even on a cache hit. Weekly and
 monthly reports can also reuse these daily totals when they use the same
 unfiltered reader. Project, instance, date and debug filters bypass the cache.
 Live pricing bypasses it too. Display mode uses costs from the transcript.

@@ -128,19 +128,39 @@ pub(crate) fn load_daily_summaries(
     group_by_project: bool,
 ) -> Result<Vec<UsageSummary>> {
     let diagnostics = Diagnostics::new("claude");
-    let rows = progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
-        #[cfg(unix)]
-        if project_filter.is_none()
-            && !group_by_project
-            && let Some(rows) = daily::archive::load(shared, &diagnostics)
-        {
-            return rows;
-        }
-        daily::load_daily_entries(shared, project_filter, &diagnostics)
-            .map(|daily| daily.summaries(group_by_project, None))
-    })?;
+    let report =
+        progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
+            read_daily_report(shared, project_filter, group_by_project, None, &diagnostics)
+        })?;
     diagnostics.emit(shared.debug);
-    Ok(rows)
+    Ok(report.rows)
+}
+
+pub(crate) struct ReportDays {
+    pub(crate) rows: Vec<UsageSummary>,
+    pub(crate) source: Option<daily::DailyEntries>,
+}
+
+fn read_daily_report(
+    shared: &SharedArgs,
+    project_filter: Option<&str>,
+    group_by_project: bool,
+    report_window: Option<&crate::ReportWindow>,
+    diagnostics: &Diagnostics,
+) -> Result<ReportDays> {
+    #[cfg(unix)]
+    if project_filter.is_none()
+        && report_window.is_none()
+        && !group_by_project
+        && let Some(report) = daily::archive::load(shared, diagnostics)
+    {
+        return report;
+    }
+    let daily = daily::load_daily_entries(shared, project_filter, diagnostics)?;
+    Ok(ReportDays {
+        rows: daily.summaries(group_by_project, report_window),
+        source: Some(daily),
+    })
 }
 
 pub(crate) type MainThreadSessions = HashSet<Arc<str>>;
@@ -179,17 +199,38 @@ pub(crate) fn load_daily_summaries_with_detection_progress(
     diagnostics: &Diagnostics,
     requested: impl FnOnce() -> bool,
 ) -> Result<DailySummaries> {
-    let load = || daily::load_daily_entries(shared, project_filter, diagnostics);
-    let daily = owner.run(progress::UsageLoadAgent("Claude"), shared.json, load)?;
-    Ok(DailySummaries {
-        summaries: daily.summaries(false, report_window),
-        detected: daily.detected,
-        sessions: if requested() {
-            daily.sessions()
-        } else {
-            MainThreadSessions::new()
-        },
-    })
+    let report = owner.run(progress::UsageLoadAgent("Claude"), shared.json, || {
+        read_daily_report(shared, project_filter, false, report_window, diagnostics)
+    })?;
+    report.resolve(shared, diagnostics, requested())
+}
+
+impl ReportDays {
+    pub(crate) fn resolve(
+        mut self,
+        shared: &SharedArgs,
+        diagnostics: &Diagnostics,
+        requested: bool,
+    ) -> Result<DailySummaries> {
+        // NOTE(2026-12-26): OpenCode can request mirror claims after Claude has read its files. Rebuild both results from the same scan because saved days contain no session IDs.
+        if requested && self.source.is_none() {
+            let current = daily::load_daily_entries(shared, None, diagnostics)?;
+            self.rows = current.summaries(false, None);
+            self.source = Some(current);
+        }
+        Ok(DailySummaries {
+            detected: self
+                .source
+                .as_ref()
+                .map_or(!self.rows.is_empty(), |daily| daily.detected),
+            sessions: self
+                .source
+                .filter(|_| requested)
+                .map(|daily| daily.sessions())
+                .unwrap_or_default(),
+            summaries: self.rows,
+        })
+    }
 }
 
 pub(super) fn load_windowed_entries(

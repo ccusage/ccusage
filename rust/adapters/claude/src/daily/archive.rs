@@ -15,6 +15,7 @@ use crate::{
         self,
         index::{self, Archive, Builder},
     },
+    load::ReportDays,
     paths::{claude_paths, containing_projects_root, projects_roots, visit_usage_files},
     read_discovered_paths,
 };
@@ -23,10 +24,7 @@ use super::{ClaudeEntry, finish_daily_files, read::read_daily_batch};
 
 mod wire;
 
-pub(crate) fn load(
-    shared: &SharedArgs,
-    diagnostics: &Diagnostics,
-) -> Option<Result<Vec<UsageSummary>>> {
+pub(crate) fn load(shared: &SharedArgs, diagnostics: &Diagnostics) -> Option<Result<ReportDays>> {
     if Environment::current()
         .var_os("CCUSAGE_CLAUDE_DAILY_CACHE")
         .as_deref()
@@ -45,7 +43,7 @@ pub(crate) fn load(
         cache::directory().ok()?.join("claude-days.bin"),
     )?;
     if let Some(rows) = cache.replay(shared, &context) {
-        return Some(Ok(rows));
+        return Some(Ok(ReportDays { rows, source: None }));
     }
     let builder = Builder::new(cache.day, shared.clock.now().into())?;
     Some(cache.capture(shared, &context, diagnostics, builder))
@@ -156,7 +154,7 @@ impl Cache {
         context: &UsageLoadContext<'_>,
         diagnostics: &Diagnostics,
         builder: Builder,
-    ) -> Result<Vec<UsageSummary>> {
+    ) -> Result<ReportDays> {
         let dirs = claude_paths()?;
         let roots = projects_roots(&dirs);
         let batches = read_discovered_paths(
@@ -187,7 +185,8 @@ impl Cache {
             .into_iter()
             .map(|(path, (rows, _))| (path, rows))
             .collect();
-        let rows = finish_daily_files(shared, files, || false).summaries(false, None);
+        let daily = finish_daily_files(shared, files, || false);
+        let rows = daily.summaries(false, None);
         if let Some((bytes, last)) = candidate {
             let end = rows.partition_point(|row| {
                 row.date
@@ -199,7 +198,10 @@ impl Cache {
                 index::publish(&self.path, &bytes);
             }
         }
-        Ok(rows)
+        Ok(ReportDays {
+            rows,
+            source: Some(daily),
+        })
     }
 }
 
