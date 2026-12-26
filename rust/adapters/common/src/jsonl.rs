@@ -239,7 +239,10 @@ pub fn read<B>(
     read_with_metadata(path, diagnostics, policy, visit).map(|(found, _)| found)
 }
 
-fn read_with_metadata<B>(
+/// Returns metadata from the original handle only after reaching EOF on
+/// the requested path. Callers must check for later changes and account
+/// for any records rejected by the visitor.
+pub fn read_with_metadata<B>(
     path: &Path,
     diagnostics: Option<&Diagnostics>,
     policy: ReadPolicy,

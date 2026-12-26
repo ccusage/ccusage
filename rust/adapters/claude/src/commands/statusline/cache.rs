@@ -166,6 +166,7 @@ impl<'a> CacheFile<'a> {
                 hook: self.hook,
                 version: self.version,
                 transcript_mtime: self.transcript_mtime,
+                as_of: None,
                 locks,
             })),
             Ok(None) => CacheAccess::Render(None),
@@ -346,18 +347,83 @@ pub(super) struct CacheUpdate<'a> {
     hook: &'a StatuslineHook,
     version: Option<TranscriptVersion>,
     transcript_mtime: Option<(i64, u32)>,
+    as_of: Option<u64>,
     locks: Locks,
 }
 
-impl CacheUpdate<'_> {
+impl<'a> CacheUpdate<'a> {
+    #[cfg(all(test, unix))]
+    pub(super) fn for_fixture(path: PathBuf, hook: &'a StatuslineHook) -> Option<Self> {
+        let metadata = fs::metadata(&hook.transcript_path).ok()?;
+        let cache = CacheFile {
+            path,
+            hook,
+            version: Some(TranscriptVersion::from(&metadata)),
+            transcript_mtime: transcript_mtime(&metadata),
+            previous: None,
+        };
+        match cache.begin_update(&Diagnostics::new("claude")) {
+            CacheAccess::Render(update) => update,
+            CacheAccess::Reuse(_) => None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn reuse_within<T>(
+        &mut self,
+        observed: u64,
+        interval: u64,
+        load: impl FnOnce(&Self) -> Option<T>,
+    ) -> Option<T> {
+        if !matches!(
+            decide(
+                true,
+                observed,
+                now_millis(),
+                CacheCheck::Interval(interval),
+                false,
+                false,
+                None
+            ),
+            CacheDecision::Reuse,
+        ) {
+            return None;
+        }
+        let value = load(self)?;
+        // NOTE(2026-12-26): Replays reread only the live files. Starting a new interval here could postpone the next full scan indefinitely.
+        self.as_of = Some(observed);
+        Some(value)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn tracks(&self, path: &Path, metadata: &fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        path == Path::new(&self.hook.transcript_path)
+            || self
+                .version
+                .is_some_and(|v| v.device == metadata.dev() && v.inode == metadata.ino())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn archive_path(&self) -> PathBuf {
+        self.locks
+            .writer
+            .path()
+            .with_file_name(".claude-history-v1.bin")
+    }
+
     pub(super) fn complete(
         mut self,
         statusline: String,
         history: Option<Box<History>>,
         diagnostics: &Diagnostics,
     ) {
-        let mut entry =
-            StatuslineCache::completed(self.hook, statusline, self.transcript_mtime, now_millis());
+        let mut entry = StatuslineCache::completed(
+            self.hook,
+            statusline,
+            self.transcript_mtime,
+            self.as_of.unwrap_or_else(now_millis),
+        );
         entry.version = self.version;
         entry.history = history;
         if let Err(error) = self.locks.publish(&entry) {
@@ -390,7 +456,7 @@ fn transcript_mtime(metadata: &fs::Metadata) -> Option<(i64, u32)> {
     Some((millis, subms_nanos))
 }
 
-fn now_millis() -> u64 {
+pub(super) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
