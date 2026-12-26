@@ -92,10 +92,43 @@ fn copilot_reports_count_distinct_requests_under_one_response() {
         "copilot/otel/a.jsonl": [span("copy", None, 0), span("first", Some("a"), 1)].join("\n"),
         "copilot/otel/b.jsonl": [span("second", Some("b"), 2), span("again", Some("a"), 3)].join("\n"),
     });
+    let tables = two_copilot_calls(&fixture);
+    insta::assert_snapshot!("distinct_requests", tables.join("\n"));
+
+    let fallback = |id: &str, request: Option<&str>, response: &str, second| {
+        let mut event: serde_json::Value =
+            serde_json::from_str(&span(id, request, second)).unwrap();
+        event["traceId"] = id.into();
+        let attrs = event["attributes"].as_object_mut().unwrap();
+        attrs.remove("gen_ai.conversation.id");
+        attrs.insert("gen_ai.response.id".into(), response.into());
+        if request.is_some() {
+            attrs.insert("github.copilot.interaction_id".into(), "interaction".into());
+        }
+        event.to_string()
+    };
+    let receipt = |id: &str| {
+        serde_json::json!({
+            "type": "session.usage_record", "id": id, "timestamp": "2026-01-02T09:02:00Z",
+            "data": {"usage": {
+                "serviceRequestId": id, "model": "gpt-4o", "inputTokens": 100, "outputTokens": 10
+            }}
+        })
+        .to_string()
+    };
+    let copies = fs_fixture!({
+        "copilot/session-state/chat/events.jsonl": [receipt("a"), receipt("b")].join("\n"),
+        "copilot/otel/a.jsonl": [fallback("copy", None, "first", 0), fallback("second", Some("b"), "second", 3)].join("\n"),
+        "copilot/otel/b.jsonl": [fallback("first", Some("a"), "first", 1), fallback("again", None, "second", 2)].join("\n"),
+    });
+    assert_eq!(two_copilot_calls(&copies), tables);
+}
+
+fn two_copilot_calls(fixture: &Fixture) -> Vec<String> {
     let mut tables = Vec::new();
     for mode in ["daily", "weekly", "monthly", "session"] {
-        let focused = run_cli(&fixture, ["copilot", mode, "--json"]);
-        let unified = run_cli(&fixture, [mode, "--json"]);
+        let focused = run_cli(fixture, ["copilot", mode, "--json"]);
+        let unified = run_cli(fixture, [mode, "--json"]);
         for (json, key, is_focused) in [
             (
                 &focused,
@@ -128,11 +161,11 @@ fn copilot_reports_count_distinct_requests_under_one_response() {
         }
         tables.push(format!(
             "Copilot {mode}\n{}",
-            run_cli(&fixture, ["copilot", mode])
+            run_cli(fixture, ["copilot", mode])
         ));
-        tables.push(format!("Unified {mode}\n{}", run_cli(&fixture, [mode])));
+        tables.push(format!("Unified {mode}\n{}", run_cli(fixture, [mode])));
     }
-    insta::assert_snapshot!("distinct_requests", tables.join("\n"));
+    tables
 }
 
 #[test]
