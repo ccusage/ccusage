@@ -370,7 +370,10 @@ impl OpenCodeUsage {
             UsageKind::Message => (Some(timestamp), UsageGranularity::Request),
             UsageKind::Aggregate => (None, UsageGranularity::Aggregate),
         };
-        let candidates = open_code_model_candidates(&model, &provider);
+        let candidates = pricing
+            .map_for_entry(recorded_cost)
+            .map(|_| open_code_model_candidates(&model, &provider))
+            .unwrap_or_default();
         let candidates: Vec<_> = candidates
             .iter()
             .map(|(name, kind)| (name.as_str(), *kind))

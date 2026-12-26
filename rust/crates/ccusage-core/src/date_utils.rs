@@ -2,10 +2,11 @@ use ccusage_cli::{DateBound, IsoDate, ReportTimezone, parse_digits};
 
 use jiff::{Timestamp as JiffTimestamp, tz::TimeZone as JiffTimeZone};
 
-const MILLIS_PER_SECOND: i64 = 1_000;
-pub const MILLIS_PER_MINUTE: i64 = 60 * MILLIS_PER_SECOND;
-pub const MILLIS_PER_HOUR: i64 = 60 * MILLIS_PER_MINUTE;
-pub const MILLIS_PER_DAY: i64 = 24 * MILLIS_PER_HOUR;
+mod time_math;
+pub(crate) use time_math::pruning_cutoff;
+pub use time_math::{
+    MILLIS_PER_DAY, MILLIS_PER_HOUR, MILLIS_PER_MINUTE, MILLIS_PER_SECOND, PruneBefore,
+};
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TimestampMs(i64);
@@ -24,7 +25,7 @@ pub struct UtcParts {
 impl TimestampMs {
     pub const UNIX_EPOCH: Self = Self(0);
 
-    pub fn from_millis(millis: i64) -> Self {
+    pub const fn from_millis(millis: i64) -> Self {
         Self(millis)
     }
 
@@ -38,7 +39,7 @@ impl TimestampMs {
         seconds.checked_mul(MILLIS_PER_SECOND).map(Self)
     }
 
-    pub fn as_millis(self) -> i64 {
+    pub const fn as_millis(self) -> i64 {
         self.0
     }
 
@@ -54,24 +55,21 @@ impl TimestampMs {
         self.0.saturating_sub(earlier.0)
     }
 
-    pub fn floor_to_hour(self) -> Self {
-        Self(self.0.div_euclid(MILLIS_PER_HOUR) * MILLIS_PER_HOUR)
+    pub const fn floor_to_hour(self) -> Self {
+        Self(time_math::hour_start(self.0))
     }
 
     pub fn utc_parts(self) -> UtcParts {
-        let seconds = self.0.div_euclid(MILLIS_PER_SECOND);
-        let millisecond = self.0.rem_euclid(MILLIS_PER_SECOND) as u32;
-        let days = seconds.div_euclid(86_400);
-        let second_of_day = seconds.rem_euclid(86_400);
-        let (year, month, day) = IsoDate::from_epoch_days(days).parts();
+        let time = time_math::day_time(self.0);
+        let (year, month, day) = IsoDate::from_epoch_days(time.days).parts();
         UtcParts {
             year,
             month,
             day,
-            hour: (second_of_day / 3_600) as u32,
-            minute: ((second_of_day % 3_600) / 60) as u32,
-            second: (second_of_day % 60) as u32,
-            millisecond,
+            hour: time.hour,
+            minute: time.minute,
+            second: time.second,
+            millisecond: time.millisecond,
         }
     }
 }
@@ -107,35 +105,29 @@ pub fn parse_ts_timestamp(value: &str) -> Option<TimestampMs> {
     let hour = parse_digits(&bytes[11..13])?;
     let minute = parse_digits(&bytes[14..16])?;
     let second = parse_digits(&bytes[17..19])?;
-    if hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
     let timezone_offset = parse_timezone_offset(&bytes[timezone_start..])?;
     let date = IsoDate::from_ymd(year, month, day)?;
-    let timestamp = date
-        .days_since_epoch()
-        .checked_mul(MILLIS_PER_DAY)?
-        .checked_add(i64::from(hour) * MILLIS_PER_HOUR)?
-        .checked_add(i64::from(minute) * MILLIS_PER_MINUTE)?
-        .checked_add(i64::from(second) * MILLIS_PER_SECOND)?
-        .checked_add(i64::from(millis))?;
-    TimestampMs::from_millis(timestamp).checked_sub_millis(timezone_offset * MILLIS_PER_MINUTE)
+    time_math::utc_millis(
+        i32::try_from(date.days_since_epoch()).ok()?,
+        hour,
+        minute,
+        second,
+        millis,
+        timezone_offset,
+    )
+    .map(TimestampMs::from_millis)
 }
 
-fn parse_timezone_offset(bytes: &[u8]) -> Option<i64> {
+fn parse_timezone_offset(bytes: &[u8]) -> Option<i32> {
     if bytes == b"Z" {
         return Some(0);
     }
     if bytes.len() != 6 || !matches!(bytes[0], b'+' | b'-') || bytes[3] != b':' {
         return None;
     }
-    let hours = parse_digits(&bytes[1..3])?;
-    let minutes = parse_digits(&bytes[4..6])?;
-    if hours > 23 || minutes > 59 {
-        return None;
-    }
-    let offset = i64::from(hours * 60 + minutes);
-    Some(if bytes[0] == b'+' { offset } else { -offset })
+    let hours = u8::try_from(parse_digits(&bytes[1..3])?).ok()?;
+    let minutes = u8::try_from(parse_digits(&bytes[4..6])?).ok()?;
+    time_math::offset_minutes(bytes[0] == b'-', hours, minutes)
 }
 
 pub fn date_range_bounds_ms(
@@ -192,6 +184,67 @@ mod tests {
     use super::{MILLIS_PER_HOUR, TimestampMs, date_range_bounds_ms, resolve_tz};
 
     const JAN_2_UTC: i64 = 1_767_312_000_000;
+
+    #[test]
+    fn flooring_never_moves_a_timestamp_forward_or_wraps_at_the_epoch_limits() {
+        for millis in [
+            i64::MIN,
+            i64::MIN + 1,
+            i64::MIN + MILLIS_PER_HOUR,
+            -3_600_001,
+            -3_600_000,
+            -1,
+            0,
+            3_599_999,
+            3_600_000,
+            i64::MAX,
+        ] {
+            let start = TimestampMs::from_millis(millis).floor_to_hour();
+            let hour = i128::from(MILLIS_PER_HOUR);
+            let full = i128::from(millis).div_euclid(hour) * hour;
+            assert_eq!(
+                i128::from(start.as_millis()),
+                full.max(i128::from(i64::MIN))
+            );
+            assert_eq!(start.floor_to_hour(), start);
+        }
+    }
+
+    #[test]
+    fn offset_conversion_matches_the_clock_across_midnight() {
+        for timestamp in [
+            "1969-12-31T23:59:59.999Z",
+            "1970-01-01T05:45:00+05:45",
+            "1969-12-31T17:30:00-06:30",
+            "2000-02-29T00:00:00.123+23:59",
+            "2026-12-31T23:59:59.999-23:59",
+        ] {
+            let expected: jiff::Timestamp = timestamp.parse().unwrap();
+            assert_eq!(
+                super::format_rfc3339_millis(expected.into()),
+                format!("{expected:.3}"),
+                "{timestamp}"
+            );
+            assert_eq!(
+                super::parse_ts_timestamp(timestamp),
+                Some(expected.into()),
+                "{timestamp}"
+            );
+        }
+        for timestamp in [
+            "2026-02-29T00:00:00Z",
+            "1970-01-01T24:00:00Z",
+            "1970-01-01T00:60:00Z",
+            "1970-01-01T00:00:60Z",
+            "1970-01-01T00:00:00-00:60",
+            "1970-01-01T00:00:00+24:00",
+        ] {
+            assert!(
+                super::parse_ts_timestamp(timestamp).is_none(),
+                "{timestamp}"
+            );
+        }
+    }
 
     #[test]
     fn accepts_only_millis_that_name_a_representable_instant() {

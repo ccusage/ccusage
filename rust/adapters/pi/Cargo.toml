@@ -9,7 +9,7 @@ ccusage-adapter-common.workspace = true
 ccusage-core.workspace = true
 jiff.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
 ccusage-adapter-common = { workspace = true, features = ["testing"] }

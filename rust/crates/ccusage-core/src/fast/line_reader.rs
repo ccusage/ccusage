@@ -2,12 +2,13 @@ use std::io::{self, Read};
 
 use memchr::memchr;
 
+mod cursor;
+use cursor::{Cursor, Step};
+
 pub struct LineReader<R> {
     reader: R,
     buffer: Vec<u8>,
-    start: usize,
-    scanned: usize,
-    end: usize,
+    cursor: Cursor,
     eof: bool,
 }
 
@@ -19,9 +20,7 @@ impl<R: Read> LineReader<R> {
         Self {
             reader,
             buffer,
-            start: 0,
-            scanned: 0,
-            end: 0,
+            cursor: Cursor::default(),
             eof: false,
         }
     }
@@ -33,48 +32,45 @@ impl<R: Read> LineReader<R> {
     /// Includes the trailing newline unless the final line is unterminated.
     /// After a read error, [`Self::rest`] holds the bytes after the last returned line.
     pub fn next_line(&mut self) -> io::Result<Option<&[u8]>> {
-        let line_end = loop {
-            if let Some(newline) = memchr(b'\n', &self.buffer[self.scanned..self.end]) {
-                break self.scanned + newline + 1;
+        loop {
+            let newline = memchr(b'\n', &self.buffer[self.cursor.scanned..self.cursor.end]);
+            match self.cursor.scan(newline, self.eof) {
+                Step::Line(start, end) => return Ok(Some(&self.buffer[start..end])),
+                Step::Done => return Ok(None),
+                Step::Fill => self.fill()?,
             }
-            self.scanned = self.end;
-            if self.eof {
-                if self.start == self.end {
-                    return Ok(None);
-                }
-                break self.end;
-            }
-            self.fill()?;
-        };
-        let line = &self.buffer[self.start..line_end];
-        self.start = line_end;
-        self.scanned = line_end;
-        Ok(Some(line))
+        }
     }
 
     /// Bytes received after the last line [`Self::next_line`] returned.
     pub fn rest(&self) -> &[u8] {
-        &self.buffer[self.start..self.end]
+        &self.buffer[self.cursor.start..self.cursor.end]
     }
 
     fn fill(&mut self) -> io::Result<()> {
-        if self.start > 0 {
-            self.buffer.copy_within(self.start..self.end, 0);
-            self.end -= self.start;
-            self.scanned -= self.start;
-            self.start = 0;
+        if self.cursor.start > 0 {
+            self.buffer
+                .copy_within(self.cursor.start..self.cursor.end, 0);
+            self.cursor.compact();
         }
-        if self.end == self.buffer.len() {
-            self.buffer.resize(self.buffer.len() * 2, 0);
+        if self.cursor.end == self.buffer.len() {
+            let size = self.buffer.len();
+            let next = size.checked_mul(2).ok_or(io::ErrorKind::OutOfMemory)?;
+            self.buffer
+                .try_reserve_exact(size)
+                .map_err(|_| io::ErrorKind::OutOfMemory)?;
+            self.buffer.resize(next, 0);
         }
         loop {
-            match self.reader.read(&mut self.buffer[self.end..]) {
+            match self.reader.read(&mut self.buffer[self.cursor.end..]) {
                 Ok(0) => {
                     self.eof = true;
                     return Ok(());
                 }
                 Ok(read) => {
-                    self.end += read;
+                    if !self.cursor.append(read, self.buffer.len()) {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
                     return Ok(());
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}

@@ -188,8 +188,7 @@ pub fn print_usage_table_with_options(
         shared.offline,
     );
     if compact {
-        ccusage_terminal::errln!("\nRunning in Compact Mode");
-        ccusage_terminal::errln!("Expand terminal width to see cache metrics and total tokens");
+        ccusage_terminal::errln!("\n{}", table.compact_hint());
     }
     Ok(())
 }

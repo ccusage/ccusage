@@ -131,9 +131,124 @@ pub fn truncate_to_width(value: &str, width: usize) -> String {
     output
 }
 
+fn push_unbroken(
+    value: &str,
+    width: usize,
+    line: &mut String,
+    used: &mut usize,
+    lines: &mut Vec<String>,
+) {
+    let mut at = 0;
+    while at < value.len() {
+        if value.as_bytes()[at] == 0x1b {
+            let next = skip_ansi_escape(value.as_bytes(), at);
+            line.push_str(&value[at..next]);
+            at = next;
+            continue;
+        }
+        let Some(ch) = value[at..].chars().next() else {
+            break;
+        };
+        let (glyph, columns) = match char_display_width(ch) {
+            w if w > width => ('…', 1),
+            w => (ch, w),
+        };
+        if *used + columns > width {
+            lines.push(ensure_ansi_reset(line.as_str()));
+            *line = ansi_continuation(line.as_str());
+            *used = 0;
+        }
+        line.push(glyph);
+        *used += columns;
+        at += ch.len_utf8();
+    }
+}
+
+pub(crate) fn wrap_unbroken(value: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![String::new()];
+    }
+    let mut lines = Vec::new();
+    for value in value.lines() {
+        let mut line = String::new();
+        let mut used = 0;
+        push_unbroken(value, width, &mut line, &mut used, &mut lines);
+        lines.push(ensure_ansi_reset(&line));
+    }
+    lines
+}
+
+pub(crate) fn cell_words(line: &str) -> Vec<String> {
+    let mut remaining = line.split_whitespace();
+    let mut words = Vec::new();
+    while let Some(word) = remaining.next() {
+        if visible_width(word) == 1 && word.contains('-') {
+            words.push(
+                remaining
+                    .next()
+                    .map_or_else(|| word.to_string(), |next| format!("{word} {next}")),
+            );
+        } else {
+            words.push(word.to_string());
+        }
+    }
+    words
+}
+
+pub(crate) fn wrap_word_lines(value: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![String::new()];
+    }
+    let mut lines = Vec::new();
+    for value in value.lines() {
+        if visible_width(value) <= width {
+            lines.push(ensure_ansi_reset(value));
+            continue;
+        }
+        let words = cell_words(value);
+        if words.is_empty() {
+            lines.extend(wrap_unbroken(value, width));
+            continue;
+        }
+        let mut line = String::new();
+        let mut used = 0;
+        for (index, word) in words.iter().enumerate() {
+            let word_width = visible_width(word);
+            if index > 0 && used + 1 + word_width > width {
+                lines.push(ensure_ansi_reset(&line));
+                line = ansi_continuation(&line);
+                used = 0;
+            } else if index > 0 {
+                line.push(' ');
+                used += 1;
+            }
+            push_unbroken(word, width, &mut line, &mut used, &mut lines);
+        }
+        lines.push(ensure_ansi_reset(&line));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_width_does_not_emit_a_digit() {
+        assert_eq!(wrap_unbroken("123", 0), [""]);
+    }
+
+    #[test]
+    fn numbers_wider_than_the_terminal_keep_every_digit_and_reset_color() {
+        assert_eq!(
+            wrap_unbroken("\x1b[33m123,456,789\x1b[0m", 4),
+            [
+                "\x1b[33m123,\x1b[0m",
+                "\x1b[33m456,\x1b[0m",
+                "\x1b[33m789\x1b[0m"
+            ]
+        );
+    }
 
     #[test]
     fn visible_width_handles_combining_marks_and_cjk() {

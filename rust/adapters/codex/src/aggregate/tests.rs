@@ -403,15 +403,54 @@ fn saturates_usage_totals_across_distinct_requests() {
         usage.tier_usage[crate::CodexServiceTier::Fast].cached_input_tokens,
         2
     );
-    assert_eq!(
-        usage
-            .timestamped_usage
-            .values()
-            .next()
-            .unwrap()
-            .usage
-            .input_tokens,
-        u64::MAX
+    let timestamp = parse_ts_timestamp("2026-09-01T08:00:00Z").unwrap();
+    let batches = &usage.price_batches[&Some(timestamp)];
+    assert_eq!(batches.len(), 2);
+    for batch in batches {
+        assert_eq!(batch.usage.input_tokens, u64::MAX);
+        assert_eq!(batch.usage.output_tokens, u64::MAX);
+        assert_eq!(
+            batch.tier_usage[CodexServiceTier::Fast].cached_input_tokens,
+            1
+        );
+    }
+}
+
+#[test]
+fn flat_prices_keep_copy_and_service_tiers_across_multiple_full_batches() {
+    use CodexServiceTier::{Fast, Flex};
+
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = PricingMap::default();
+    pricing.load_json(
+        r#"{"gpt-test":{
+            "input_cost_per_token":1, "output_cost_per_token":1,
+            "provider_specific_entry":{"fast":2,"flex":0.5}
+        }}"#,
+    );
+    let input = |input_tokens| CodexUsageBucket {
+        input_tokens,
+        ..Default::default()
+    };
+    let mut copies = ConfiguredTiers::from(Some(Fast));
+    copies.merge(Some(Flex).into());
+    let mut usage = crate::CodexModelUsage::default();
+    usage.add_usage(input(u64::MAX - 1), None, Some(copies), None);
+    usage.add_usage(input(1), None, Some(copies), None);
+    assert!(usage.price_batches.is_empty());
+    usage.add_usage(input(u64::MAX), Some(Flex), None, None);
+    usage.add_usage(input(u64::MAX), None, Some(copies), None);
+
+    let cost = crate::report::calculate_codex_model_cost(
+        "gpt-test",
+        &usage,
+        Some(&pricing),
+        CodexSpeedPolicy::Auto,
+    );
+    let expected = u64::MAX as f64 * (2.0 + 0.5 + 2.0);
+    assert!(
+        (cost - expected).abs() <= expected * f64::EPSILON,
+        "{cost} vs {expected}"
     );
 }
 
@@ -640,8 +679,8 @@ fn stores_timestamped_usage_only_for_time_dependent_models() {
     );
     let models = &groups["2026-08-17"].models;
 
-    assert!(models["gpt-5"].timestamped_usage.is_empty());
-    assert_eq!(models["deepseek-v4-flash"].timestamped_usage.len(), 1);
+    assert!(models["gpt-5"].price_batches.is_empty());
+    assert_eq!(models["deepseek-v4-flash"].price_batches.len(), 1);
 }
 
 #[test]
@@ -1539,6 +1578,101 @@ fn fork_token_count_line(timestamp: &str, last: u64, total: u64) -> String {
 }
 
 #[test]
+fn uses_the_parent_usage_already_counted_when_a_rollout_moves_during_discovery() {
+    ccusage_test_support::install_pricing_snapshots();
+    for compressed in [false, true] {
+        for bounded in [false, true] {
+            assert_parent_usage_reused(compressed, bounded, false);
+        }
+    }
+}
+
+#[test]
+fn selected_rollouts_reuse_parent_usage_when_the_parent_moves() {
+    ccusage_test_support::install_pricing_snapshots();
+    assert_parent_usage_reused(true, true, true);
+}
+
+fn assert_parent_usage_reused(compressed: bool, bounded: bool, selected: bool) {
+    let parent = [
+        session_meta_line("2026-05-12T08:00:00Z", "parent", None),
+        fork_token_count_line("2026-05-12T08:01:00Z", 1_000, 1_000),
+    ]
+    .join("\n");
+    let fixture = fs_fixture!({});
+    let path = if compressed {
+        let path = fixture.path("parent.jsonl.zst");
+        std::fs::write(
+            &path,
+            zstd::stream::encode_all(parent.as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        path
+    } else {
+        fixture.write_file("parent.jsonl", parent)
+    };
+    let children = [("child", 100), ("sibling", 200)];
+    for (id, tokens) in children {
+        fixture.write_file(
+            format!("{id}.jsonl"),
+            [
+                session_meta_line("2026-05-12T08:03:00Z", id, Some("parent")),
+                fork_token_count_line("2026-05-12T08:03:00Z", 1_000, 1_000),
+                fork_token_count_line("2026-05-12T08:04:00Z", tokens, 1_000 + tokens),
+            ]
+            .join("\n"),
+        );
+    }
+    let day = bounded.then(|| "20260512".parse().unwrap());
+    let diagnostics = Diagnostics::new("codex");
+    let source = directory_source(fixture.root());
+    let pool = [paths::CodexUsageFileGroup {
+        source: source.clone(),
+        files: vec![
+            path.clone(),
+            fixture.path("child.jsonl"),
+            fixture.path("sibling.jsonl"),
+        ],
+    }];
+    let (groups, _) = aggregate_discovered(
+        RolloutSources {
+            sources: &[&source],
+            selection_pool: selected.then_some(&pool),
+        },
+        &SharedArgs {
+            single_thread: true,
+            since: day,
+            until: day,
+            timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+            ..SharedArgs::default()
+        },
+        AgentReportKind::Session,
+        WeekDay::Monday,
+        None,
+        parser::RolloutReader {
+            diagnostics: &diagnostics,
+            cache: None,
+        },
+        &mut |emit| {
+            emit(0, path.clone());
+            std::fs::rename(&path, fixture.path("moved")).unwrap();
+            for (id, _) in children {
+                emit(0, fixture.path(format!("{id}.jsonl")));
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(groups["parent"].input_tokens, 1_000);
+    for (id, expected) in children {
+        assert_eq!(
+            groups[id].input_tokens, expected,
+            "{id} compressed={compressed} bounded={bounded}"
+        );
+    }
+    assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::Unreadable), 0);
+}
+
+#[test]
 fn skips_replayed_history_of_forks_read_during_the_pass() {
     ccusage_test_support::install_pricing_snapshots();
     let parent = [
@@ -2161,7 +2295,28 @@ fn matches_recordless_copies_to_recorded_requests_in_either_file_order() {
     let sibling = recorded_requests(None, &[Some("resp_b1"), Some("resp_b2")]);
     let copy = recorded_requests(None, &[None, None]);
     let partial = recorded_requests(None, &[Some("resp_a2")]);
+    let repeated = recorded_requests(None, &[Some("resp_a2"), Some("resp_a2")]);
+    let snapshot_copy = format!("{partial}\n{partial}");
+    let single = recorded_requests(None, &[None]);
+    let mixed_repeat = recorded_requests(None, &[Some("resp_a2"), None, Some("resp_a2")]);
     let scenarios = [
+        (
+            "same ID and cumulative snapshot",
+            vec![&snapshot_copy, &single],
+            1,
+        ),
+        ("same ID but cumulative usage advanced", vec![&repeated], 2),
+        ("advancing snapshot and copy", vec![&repeated, &single], 2),
+        (
+            "copy before advancing snapshot",
+            vec![&single, &repeated],
+            2,
+        ),
+        (
+            "three advancing snapshots and two copies",
+            vec![&mixed_repeat, &copy],
+            3,
+        ),
         ("recorded first", vec![&original, &copy], 2),
         ("recordless first", vec![&copy, &original], 2),
         ("siblings, then copy", vec![&original, &sibling, &copy], 4),

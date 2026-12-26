@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use serde::Deserialize;
+use smallvec::SmallVec;
 
 mod bucket;
 mod wire;
@@ -120,7 +121,7 @@ impl CodexTokenUsageEvent {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CodexTimestampedUsage {
+pub(crate) struct CodexPriceBatch {
     pub(crate) usage: CodexUsageBucket,
     pub(crate) tier_usage: TierBuckets,
     pub(crate) configured_copy_usage: BTreeMap<ConfiguredTiers, CodexUsageBucket>,
@@ -134,7 +135,7 @@ pub struct CodexModelUsage {
     pub(crate) configured_copy_usage: BTreeMap<ConfiguredTiers, CodexUsageBucket>,
     pub(crate) reasoning_output_tokens: u64,
     pub total_tokens: u64,
-    pub(crate) timestamped_usage: BTreeMap<i64, CodexTimestampedUsage>,
+    pub(crate) price_batches: BTreeMap<Option<crate::TimestampMs>, SmallVec<[CodexPriceBatch; 1]>>,
     pub(crate) is_fallback: bool,
 }
 
@@ -147,10 +148,45 @@ impl CodexModelUsage {
         }
     }
 
-    pub(crate) fn add_usage(&mut self, usage: CodexUsageBucket, tier: Option<CodexServiceTier>) {
+    pub(crate) fn add_usage(
+        &mut self,
+        usage: CodexUsageBucket,
+        tier: Option<CodexServiceTier>,
+        copies: Option<ConfiguredTiers>,
+        timestamp: Option<crate::TimestampMs>,
+    ) {
+        if timestamp.is_some() || !self.price_batches.is_empty() || !self.usage.can_add(&usage) {
+            let batches = self.price_batches.entry(timestamp).or_default();
+            if timestamp.is_none() && batches.is_empty() {
+                batches.push(CodexPriceBatch {
+                    usage: self.usage,
+                    tier_usage: self.tier_usage,
+                    configured_copy_usage: self.configured_copy_usage.clone(),
+                });
+            }
+            if batches
+                .last()
+                .is_none_or(|batch| !batch.usage.can_add(&usage))
+            {
+                batches.push(CodexPriceBatch::default());
+            }
+            let batch = batches
+                .last_mut()
+                .expect("a batch is ready for this request");
+            batch.usage += usage;
+            if let Some(tier) = tier {
+                batch.tier_usage[tier] += usage;
+            }
+            if let Some(tiers) = copies {
+                *batch.configured_copy_usage.entry(tiers).or_default() += usage;
+            }
+        }
         self.usage += usage;
         if let Some(tier) = tier {
             self.tier_usage[tier] += usage;
+        }
+        if let Some(tiers) = copies {
+            *self.configured_copy_usage.entry(tiers).or_default() += usage;
         }
     }
 }

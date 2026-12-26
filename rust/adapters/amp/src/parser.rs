@@ -1,9 +1,13 @@
 use ccusage_core::cost::PriceTable;
 use ccusage_core::{
     cost::{EntryPricing, UsageGranularity, price_entry},
+    fast::FxHashMap,
     pricing::MatchKind,
 };
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{Arc, LazyLock},
+};
 
 use ccusage_adapter_common::{
     jsonl,
@@ -23,14 +27,39 @@ struct AmpThread {
     id: Option<String>,
     #[serde(default, deserialize_with = "jsonl::lenient_vec")]
     messages: Vec<AmpMessage>,
-    #[serde(default, deserialize_with = "jsonl::lenient_object")]
-    usage_ledger: Option<AmpUsageLedger>,
+    #[serde(rename = "usageLedger", default, deserialize_with = "ledger_events")]
+    ledger_events: Option<Vec<AmpLedgerEvent>>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct AmpUsageLedger {
-    #[serde(default, deserialize_with = "jsonl::lenient_array")]
-    events: Option<Vec<AmpLedgerEvent>>,
+fn ledger_events<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<AmpLedgerEvent>>, D::Error> {
+    jsonl::lenient_array_field(deserializer, "events")
+}
+
+// NOTE(2026-12-21): The array reader has already consumed the entire record. A wrong type can be discarded here without leaving the JSON stream between fields.
+fn usage_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Object<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a usage object")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    Ok(deserializer
+        .deserialize_map(Object(std::marker::PhantomData))
+        .ok())
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -42,7 +71,7 @@ struct AmpLedgerEvent {
     timestamp: Option<String>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     model: Option<String>,
-    #[serde(default, deserialize_with = "jsonl::lenient_object")]
+    #[serde(default, deserialize_with = "usage_object")]
     tokens: Option<AmpLedgerTokens>,
     #[serde(default, deserialize_with = "jsonl::lenient_i64")]
     to_message_id: Option<i64>,
@@ -65,7 +94,7 @@ struct AmpLedgerTokens {
 struct AmpMessage {
     #[serde(rename = "role", default, deserialize_with = "is_assistant_role")]
     from_assistant: bool,
-    #[serde(default, deserialize_with = "jsonl::lenient_object")]
+    #[serde(default, deserialize_with = "usage_object")]
     usage: Option<AmpMessageUsage>,
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     timestamp: Option<String>,
@@ -110,10 +139,10 @@ impl AmpMessageId {
         }
     }
 
-    fn to_text(&self) -> String {
+    fn into_text(self) -> String {
         match self {
             Self::Number(number) => number.to_string(),
-            Self::Text(text) => text.clone(),
+            Self::Text(text) => text,
         }
     }
 }
@@ -202,23 +231,20 @@ fn parse_thread(
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> std::result::Result<Vec<LoadedEntry>, UnitError> {
-    let messages = &thread.messages;
+    let messages = thread.messages;
     // NOTE(2026-05-25, #1145): Newer Amp threads store usage on assistant messages without a `usageLedger`. Older ledgers and their corresponding message usage describe the same calls.
-    let ledger_events = thread
-        .usage_ledger
-        .as_ref()
-        .and_then(|ledger| ledger.events.as_ref());
+    let ledger_events = thread.ledger_events;
     let Some(thread_id) = thread.id else {
         let counts_usage = match ledger_events {
             Some(events) => {
-                let cache_tokens = cache_tokens_by_message_id(messages);
+                let cache_tokens = cache_tokens_by_message_id(messages, &events);
                 events
                     .iter()
                     .any(|event| ledger_event_usage(event, &cache_tokens).is_some())
             }
             None => messages
-                .iter()
-                .any(|message| message_usage(message).is_some()),
+                .into_iter()
+                .any(|mut message| message_usage(&mut message).is_some()),
         };
         if counts_usage {
             return Err(UnitError::new(
@@ -229,8 +255,9 @@ fn parse_thread(
         return Ok(Vec::new());
     };
 
+    let thread_id = Arc::from(thread_id);
     if let Some(events) = ledger_events {
-        let cache_tokens = cache_tokens_by_message_id(messages);
+        let cache_tokens = cache_tokens_by_message_id(messages, &events);
         return Ok(parse_ledger_events(
             events,
             &cache_tokens,
@@ -246,7 +273,7 @@ fn parse_thread(
 
 fn ledger_event_usage(
     event: &AmpLedgerEvent,
-    cache_tokens: &HashMap<i64, (u64, u64)>,
+    cache_tokens: &FxHashMap<i64, (u64, u64)>,
 ) -> Option<(TokenUsageRaw, AdditionalTokens)> {
     let tokens = event.tokens.as_ref()?;
     let (cache_creation, cache_read) = event
@@ -265,12 +292,12 @@ fn ledger_event_usage(
 }
 
 fn message_usage(
-    message: &AmpMessage,
-) -> Option<(&AmpMessageUsage, TokenUsageRaw, AdditionalTokens)> {
+    message: &mut AmpMessage,
+) -> Option<(AmpMessageUsage, TokenUsageRaw, AdditionalTokens)> {
     if !message.from_assistant {
         return None;
     }
-    let record = message.usage.as_ref()?;
+    let record = message.usage.take()?;
     let usage = TokenUsageRaw {
         input_tokens: record.input_tokens,
         output_tokens: record.output_tokens,
@@ -284,19 +311,19 @@ fn message_usage(
 }
 
 fn parse_ledger_events(
-    events: &[AmpLedgerEvent],
-    cache_tokens: &HashMap<i64, (u64, u64)>,
-    thread_id: &str,
+    events: Vec<AmpLedgerEvent>,
+    cache_tokens: &FxHashMap<i64, (u64, u64)>,
+    thread_id: &Arc<str>,
     unit: &ThreadUnit<'_>,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> Vec<LoadedEntry> {
-    let mut entries = Vec::new();
-    for (index, event) in events.iter().enumerate() {
-        let Some((usage, additional)) = ledger_event_usage(event, cache_tokens) else {
+    let mut entries = Vec::with_capacity(events.len());
+    for (index, event) in events.into_iter().enumerate() {
+        let Some((usage, additional)) = ledger_event_usage(&event, cache_tokens) else {
             continue;
         };
-        let Some(model) = event.model.clone() else {
+        let Some(model) = event.model else {
             unit.missing_model(index);
             continue;
         };
@@ -314,7 +341,7 @@ fn parse_ledger_events(
                 additional,
                 model,
                 timestamp,
-                id: event.id.clone(),
+                id: event.id,
                 credits: event.credits,
             },
             thread_id,
@@ -326,18 +353,18 @@ fn parse_ledger_events(
 }
 
 fn parse_message_usage(
-    messages: &[AmpMessage],
-    thread_id: &str,
+    messages: Vec<AmpMessage>,
+    thread_id: &Arc<str>,
     unit: &ThreadUnit<'_>,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> Vec<LoadedEntry> {
     let mut entries = Vec::new();
-    for (index, message) in messages.iter().enumerate() {
-        let Some((record, usage, additional)) = message_usage(message) else {
+    for (index, mut message) in messages.into_iter().enumerate() {
+        let Some((record, usage, additional)) = message_usage(&mut message) else {
             continue;
         };
-        let Some(model) = record.model.clone().or_else(|| message.model.clone()) else {
+        let Some(model) = record.model.or(message.model) else {
             unit.missing_model(index);
             continue;
         };
@@ -361,7 +388,7 @@ fn parse_message_usage(
                 additional,
                 model,
                 timestamp,
-                id: message.message_id.as_ref().map(AmpMessageId::to_text),
+                id: message.message_id.map(AmpMessageId::into_text),
                 credits: record.credits,
             },
             thread_id,
@@ -372,9 +399,12 @@ fn parse_message_usage(
     entries
 }
 
+static PROJECT: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("amp"));
+static PROJECT_PATH: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Amp"));
+
 fn amp_entry(
     record: AmpUsage,
-    thread_id: &str,
+    thread_id: &Arc<str>,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> LoadedEntry {
@@ -402,9 +432,9 @@ fn amp_entry(
     LoadedEntry {
         date: date_at(record.timestamp, tz),
         timestamp: record.timestamp,
-        project: Arc::from("amp"),
-        session_id: Arc::from(thread_id),
-        project_path: Arc::from("Amp"),
+        project: Arc::clone(&PROJECT),
+        session_id: Arc::clone(thread_id),
+        project_path: Arc::clone(&PROJECT_PATH),
         cost,
         extra_total_tokens: record.additional.total(),
         credits: record.credits,
@@ -421,22 +451,31 @@ fn amp_entry(
     }
 }
 
-fn cache_tokens_by_message_id(messages: &[AmpMessage]) -> HashMap<i64, (u64, u64)> {
-    messages
-        .iter()
+fn cache_tokens_by_message_id(
+    messages: Vec<AmpMessage>,
+    events: &[AmpLedgerEvent],
+) -> FxHashMap<i64, (u64, u64)> {
+    if messages.is_empty() || !events.iter().any(|event| event.to_message_id.is_some()) {
+        return FxHashMap::default();
+    }
+    let mut cache =
+        FxHashMap::with_capacity_and_hasher(messages.len().min(events.len()), Default::default());
+    for message in messages
+        .into_iter()
         .filter(|message| message.from_assistant)
-        .filter_map(|message| {
-            let id = message.message_id.as_ref()?.number()?;
-            let usage = message.usage.as_ref();
-            Some((
-                id,
-                (
-                    usage.map_or(0, |usage| usage.cache_creation_input_tokens),
-                    usage.map_or(0, |usage| usage.cache_read_input_tokens),
-                ),
-            ))
-        })
-        .collect()
+    {
+        let Some(id) = message.message_id.as_ref().and_then(AmpMessageId::number) else {
+            continue;
+        };
+        let tokens = message.usage.map_or((0, 0), |usage| {
+            (
+                usage.cache_creation_input_tokens,
+                usage.cache_read_input_tokens,
+            )
+        });
+        cache.insert(id, tokens);
+    }
+    cache
 }
 
 #[cfg(test)]
@@ -812,6 +851,38 @@ mod tests {
     }
 
     #[test]
+    fn discarded_ledger_values_still_validate_the_whole_document() {
+        let diagnostics = Diagnostics::new("amp");
+        for ledger in [
+            r#"{"other":1e999,"events":[]}"#,
+            r#"["\uDEAD"]"#,
+            r#"{"events":{"unknown":"\uD800"}}"#,
+        ] {
+            let input = MESSAGES_THREAD.replacen('{', &format!(r#"{{"usageLedger":{ledger},"#), 1);
+            assert!(parse(input.as_bytes(), &diagnostics).is_err(), "{ledger}");
+        }
+    }
+
+    #[test]
+    fn only_a_final_array_in_the_ledger_suppresses_message_usage() {
+        let diagnostics = Diagnostics::new("amp");
+        for (ledger, count) in [
+            ("null", 2),
+            ("false", 2),
+            ("[]", 2),
+            (r#"{"events":null}"#, 2),
+            (r#"{"events":[], "events":{}}"#, 2),
+            (r#"{"events":false, "events":[]}"#, 0),
+            (r#"{"events":[null,1,{"tokens":"invalid"}]}"#, 0),
+            (r#"{"other":[1,2], "events":[], "more":true}"#, 0),
+        ] {
+            let input = MESSAGES_THREAD.replacen('{', &format!(r#"{{"usageLedger":{ledger},"#), 1);
+            let entries = parse(input.as_bytes(), &diagnostics).unwrap();
+            assert_eq!(entries.len(), count, "{ledger}");
+        }
+    }
+
+    #[test]
     fn empty_usage_ledger_falls_back_to_message_usage() {
         let fixture = fs_fixture!({
             "thread.json": r#"{
@@ -843,6 +914,27 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].usage.input_tokens, 10);
         assert_eq!(entries[0].usage.output_tokens, 178);
+    }
+
+    #[test]
+    fn nested_token_maps_keep_the_last_field_and_ignore_non_objects() {
+        let entries = parse(
+            br#"{"id":"T","messages":[
+                {"role":"assistant","messageId":1,"usage":{"cacheReadInputTokens":3}},
+                {"role":"assistant","messageId":1,"usage":false},
+                {"role":"assistant","messageId":2,"usage":{"cacheReadInputTokens":1,"cacheReadInputTokens":7}}
+            ],"usageLedger":{"events":[
+                {"timestamp":"2026-01-31T10:00:00Z","model":"gpt-5","tokens":[8,4,12]},
+                {"timestamp":"2026-01-31T10:00:00Z","model":"gpt-5","tokens":{"input":3,"input":11},"toMessageId":1},
+                {"timestamp":"2026-01-31T10:00:00Z","model":"gpt-5","tokens":{"input":5,"output":null},"toMessageId":2}
+            ]}}"#,
+            &Diagnostics::new("amp"),
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].usage.input_tokens, 11);
+        assert_eq!(entries[0].usage.cache_read_input_tokens, 0);
+        assert_eq!(entries[1].usage.cache_read_input_tokens, 7);
     }
 
     #[test]

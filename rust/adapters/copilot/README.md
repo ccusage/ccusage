@@ -44,8 +44,10 @@ shutdowns report, counted with `requests.count` from the first shutdown interval
 OpenTelemetry rows, those rows replace the intervals from there on. The comparison covers every
 shutdown, so it does not depend on `--since` or `--until`. Other OpenTelemetry records remain
 available. OpenTelemetry identities are reconciled across all OpenTelemetry files at once, so the
-result does not depend on how rows are split between files. A row without a model or session takes them from
-the other records of its trace in any OpenTelemetry file. A row whose key built from its trace
+result does not depend on how rows are split between files. A row can inherit a missing model
+from its trace. A session or conversation ID takes precedence over an interaction ID, which takes
+precedence over a response ID. A row inherits a stronger ID only when the highest-priority records
+in that trace agree, even across files. A row whose key built from its trace
 and span IDs (or trace ID and turn index) was already seen counts once, and chat spans the CLI
 exports twice, with the response ID and usage of one call, count once at the earliest timestamp;
 keys that fall back to the row's line or time are file-local and never match across files. Copilot counts cache reads and writes in session-state `inputTokens` and in OpenTelemetry
@@ -77,6 +79,14 @@ residuals unresolved. A residual that persists across later snapshots becomes a 
 `unknown` entry at the first snapshot where it persists. The credit reconciliation uses the full
 ledger before applying date filters. It requires a checkpoint and complete shutdown credit
 totals.
+
+Model credit deltas are grouped by session and millisecond. Two different shutdowns can
+share that key, so the first consumes the combined attribution and the next cannot deduct
+it again. The loader tests cover this grouping, receipt matching and date filtering.
+Run `nix build --no-link .#verify-rust` from the repository root to check the
+[integer rules](src/loader/balance.rs) for counting calls after a reset, subtracting model
+and receipt credits, and emitting only the increase in a persistent gap. Each step
+uses the supplied counters. The proofs do not establish that the export is complete.
 
 ## Build layer
 

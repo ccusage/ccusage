@@ -42,18 +42,16 @@ pub(super) fn row_to_entry(
     pricing: PriceTable<'_>,
     pricing_overrides: &BTreeMap<String, PricingOverride>,
 ) -> std::result::Result<Option<(String, LoadedEntry)>, RowRejection> {
-    let cache_read = row.cache_read_input_tokens.min(row.input_tokens);
-    let cache_creation = row
-        .cache_creation_input_tokens
-        .min(row.input_tokens.saturating_sub(cache_read));
+    let split = ccusage_core::input::split_input(
+        row.input_tokens,
+        row.cache_read_input_tokens,
+        row.cache_creation_input_tokens,
+    );
     let usage = TokenUsageRaw {
-        input_tokens: row
-            .input_tokens
-            .saturating_sub(cache_read)
-            .saturating_sub(cache_creation),
+        input_tokens: split.ordinary,
         output_tokens: row.output_tokens,
-        cache_creation_input_tokens: cache_creation,
-        cache_read_input_tokens: cache_read,
+        cache_creation_input_tokens: split.write,
+        cache_read_input_tokens: split.read,
         speed: None,
         cache_creation: None,
     };

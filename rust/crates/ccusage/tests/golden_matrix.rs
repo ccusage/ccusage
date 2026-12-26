@@ -124,6 +124,114 @@ agent_matrix! {
 }
 
 #[test]
+fn a_failing_filter_makes_the_report_fail() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let seeded = golden::claude::seed(root);
+    for (filter, diagnostic) in [(r#"error("fixture")"#, "fixture"), (".[", "error")] {
+        let command = support::hermetic_command_with_tools(root, &["jq"]);
+        let output = golden::configure_command(command, &seeded, golden::WIDE_COLUMNS)
+            .args(["claude", "daily", "--offline", "--jq", filter])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(diagnostic), "{error}");
+        assert!(error.contains("jq failed"), "{error}");
+    }
+}
+
+#[test]
+fn cost_visibility_precedes_json_and_jq_across_reports() {
+    use serde_json::{Value, json};
+
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let seeded = golden::seed_all(AGENTS, root);
+    let run = |args: &[&str], options: &[&str]| -> Value {
+        let command = support::hermetic_command_with_tools(root, &["jq"]);
+        let output = golden::configure_command(command, &seeded, golden::WIDE_COLUMNS)
+            .args(args)
+            .arg("--offline")
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {options:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let check = |args: &[&str]| {
+        let visible = run(args, &["--json"]);
+        let hidden = run(args, &["--json", "--no-cost"]);
+        let filtered = run(
+            args,
+            &[
+                "--no-cost",
+                "--jq",
+                r#"{report: ., fields: keys_unsorted, prices: [paths(numbers) | .[-1] | strings | select(test("cost"; "i"))]}"#,
+            ],
+        );
+        let cost = if args[0] == "codex" {
+            "costUSD"
+        } else {
+            "totalCost"
+        };
+        assert!(visible["totals"][cost].is_number(), "{args:?}");
+        assert!(hidden["totals"].get(cost).is_none(), "{args:?}");
+        assert!(
+            visible["totals"]["totalTokens"].as_u64().unwrap() > 0,
+            "{args:?}"
+        );
+        assert_eq!(
+            hidden["totals"]["totalTokens"], visible["totals"]["totalTokens"],
+            "{args:?}"
+        );
+        assert_eq!(filtered["prices"], json!([]), "{args:?}");
+        assert_eq!(filtered["report"], hidden, "{args:?}");
+        filtered["fields"].clone()
+    };
+    for kind in ["daily", "weekly", "monthly", "session"] {
+        check(&[kind]);
+        for agent in AGENTS {
+            check(&[agent.agent, kind]);
+        }
+    }
+    let fields = check(&["weekly", "--sections", "weekly,session,daily,monthly"]);
+    assert_eq!(
+        fields,
+        json!(["weekly", "daily", "monthly", "session", "totals"])
+    );
+}
+
+#[test]
+fn antigravity_default_roots_report_orca_and_t3code_conversations() {
+    let fixture = Fixture::new();
+    let seeded = golden::antigravity::seed_default_roots(fixture.root());
+    for kind in ["daily", "weekly", "monthly", "session"] {
+        let case = Case::new(kind, "", &["antigravity", kind, "--offline", "--json"]);
+        let output = run_case(fixture.root(), &seeded, &case);
+        assert_eq!(output.exit, "0", "{kind}: {}", output.stderr);
+        let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        assert_eq!(report["totals"]["inputTokens"], 1300, "{kind}");
+        assert_eq!(report["totals"]["outputTokens"], 250, "{kind}");
+    }
+    golden::assert_case(
+        "antigravity",
+        fixture.root(),
+        &seeded,
+        &Case::new(
+            "daily",
+            "table_default_roots",
+            &["antigravity", "daily", "--offline"],
+        ),
+    );
+}
+
+#[test]
 fn codebuff_fixture_keeps_distinct_messages_at_the_same_instant() {
     let fixture = Fixture::new();
     let seeded = golden::codebuff::seed(fixture.root());
@@ -244,9 +352,17 @@ fn focused_week_start_controls_buckets_and_last_together() {
                 report["totals"]["totalTokens"], expected["totals"]["totalTokens"],
                 "{agent}"
             );
-            assert_eq!(
-                report["totals"]["totalCost"], expected["totals"]["totalCost"],
-                "{agent}"
+            let cost = |report: &serde_json::Value| {
+                let totals = &report["totals"];
+                totals["totalCost"]
+                    .as_f64()
+                    .or_else(|| totals["costUSD"].as_f64())
+                    .unwrap()
+            };
+            let (weekly_cost, daily_cost) = (cost(&report), cost(&expected));
+            assert!(
+                (weekly_cost - daily_cost).abs() <= 1e-9 * daily_cost.abs().max(1.0),
+                "{agent}: weekly {weekly_cost} vs daily {daily_cost}"
             );
         }
     }
@@ -414,6 +530,104 @@ fn pi_tied_fork_keeps_the_first_path_in_both_read_modes() {
 }
 
 #[test]
+fn pi_fork_of_fork_counts_copies_once_when_an_older_ancestor_is_missing() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let seeded = golden::pi::seed_fork_of_fork_with_missing_root(root);
+    for threads in [&[][..], &["--single-thread"][..]] {
+        let report = |kind: &'static str| {
+            let mut case = Case::new(kind, "", &["pi", kind, "--offline", "--json"]);
+            case.args
+                .extend(threads.iter().map(|arg| (*arg).to_string()));
+            let output = run_case(root, &seeded, &case);
+            assert_eq!(output.exit, "0", "{kind} {threads:?}: {}", output.stderr);
+            serde_json::from_str::<serde_json::Value>(&output.stdout).unwrap()
+        };
+        for kind in ["daily", "weekly", "monthly", "session"] {
+            assert_eq!(
+                report(kind)["totals"]["inputTokens"],
+                1500,
+                "{kind} {threads:?}"
+            );
+        }
+        let session = report("session");
+        let mut sessions = session["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["sessionId"].as_str().unwrap().to_string(),
+                    row["inputTokens"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        sessions.sort();
+        assert_eq!(
+            sessions,
+            [("chain".to_string(), 300), ("fork".to_string(), 1200)],
+            "{threads:?}"
+        );
+    }
+}
+
+#[test]
+fn pi_side_calls_count_in_every_report_and_store() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let seeded = golden::pi::seed_side_usage(root);
+    let config = root.join(golden::pi::SIDE_USAGE_CONFIG);
+    let config = config.to_string_lossy();
+    let pi_totals = (2530, 1.0);
+    let pi_and_omp_totals = (5060, 2.0);
+    for kind in ["daily", "weekly", "monthly", "session"] {
+        for (args, breakdown_store, (total_tokens, total_cost)) in [
+            (vec!["pi", kind], "pi", pi_totals),
+            (vec![kind, "--config", &config], "omp", pi_and_omp_totals),
+        ] {
+            let mut case = Case::new(kind, "", &args);
+            case.args
+                .extend(["--offline", "--json", "--mode", "display"].map(str::to_string));
+            let output = run_case(root, &seeded, &case);
+            assert_eq!(output.exit, "0", "{args:?}: {}", output.stderr);
+            let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+            let totals = &report["totals"];
+            let context = format!("{args:?}");
+            assert_eq!(totals["totalTokens"], total_tokens, "{context}");
+            assert_eq!(totals["totalCost"], total_cost, "{context}");
+            let rows = report[kind].as_array().or(report["sessions"].as_array());
+            let breakdowns = rows
+                .unwrap()
+                .iter()
+                .flat_map(|row| row["modelBreakdowns"].as_array().unwrap())
+                .collect::<Vec<_>>();
+            for (model, input, output, cost) in [
+                ("claude-haiku-4-5-20251001", 200, 20, 0.25),
+                ("gpt-5", 300, 30, 0.125),
+            ] {
+                let model = format!("[{breakdown_store}] {model}");
+                let matched = breakdowns
+                    .iter()
+                    .filter(|breakdown| breakdown["modelName"] == model.as_str())
+                    .map(|breakdown| {
+                        (
+                            breakdown["inputTokens"].clone(),
+                            breakdown["outputTokens"].clone(),
+                            breakdown["cost"].clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    matched,
+                    [(input.into(), output.into(), cost.into())],
+                    "{context} {model}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn codex_daily_and_session_count_fork_requests_and_archived_copies_alike() {
     let fixture = Fixture::new();
     let root = fixture.root();
@@ -461,6 +675,66 @@ fn codex_daily_and_session_count_fork_requests_and_archived_copies_alike() {
                 "{context}"
             );
         }
+    }
+}
+
+#[test]
+fn antigravity_estimates_gemini_4_hydrogen_tiered_ids_at_the_base_rate() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let seeded = golden::antigravity::seed_hydrogen_tiered(root);
+    for (kind, rows) in [
+        ("daily", "daily"),
+        ("weekly", "weekly"),
+        ("monthly", "monthly"),
+        ("session", "sessions"),
+    ] {
+        let case = Case::new(kind, "", &["antigravity", kind, "--offline", "--json"]);
+        let output = run_case(root, &seeded, &case);
+        assert_eq!(output.exit, "0", "{kind}: {}", output.stderr);
+        assert!(
+            !output.stderr.contains("Missing pricing"),
+            "{kind}: {}",
+            output.stderr
+        );
+        let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        let rows = report[rows].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{kind}");
+        let breakdowns = rows[0]["modelBreakdowns"].as_array().unwrap();
+        let mut models: Vec<_> = breakdowns
+            .iter()
+            .map(|breakdown| {
+                assert!(
+                    breakdown.get("missingPricing").is_none(),
+                    "{kind}: {breakdown}"
+                );
+                assert!(
+                    (breakdown["cost"].as_f64().unwrap() - 0.003).abs() < 1e-12,
+                    "{kind}: {breakdown}"
+                );
+                assert_eq!(breakdown["estimatedPricing"], true, "{kind}: {breakdown}");
+                breakdown["modelName"].as_str().unwrap()
+            })
+            .collect();
+        models.sort_unstable();
+        assert_eq!(
+            models,
+            [
+                "gemini-4-hydrogen-tiered-high",
+                "gemini-4-hydrogen-tiered-xhigh"
+            ],
+            "{kind}"
+        );
+        golden::assert_case(
+            "antigravity",
+            root,
+            &seeded,
+            &Case::new(
+                kind,
+                "hydrogen_tiered_table",
+                &["antigravity", kind, "--offline"],
+            ),
+        );
     }
 }
 

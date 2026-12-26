@@ -36,7 +36,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 13225,
       "cacheReadTokens": 295292,
-      "inputTokens": 129543,
+      "inputTokens": 128543,
       "metadata": {
         "agents": [
           "amp",
@@ -154,9 +154,9 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201
+          "outputTokens": 101
         },
         {
           "cacheCreationTokens": 1000,
@@ -511,15 +511,15 @@ exit: 0
         "qwen3-coder-plus",
         "unknown"
       ],
-      "outputTokens": 30114,
+      "outputTokens": 30014,
       "period": "2025-12",
-      "totalTokens": 470837
+      "totalTokens": 469737
     },
     {
       "agent": "all",
       "cacheCreationTokens": 4540,
       "cacheReadTokens": 1011008,
-      "inputTokens": 1131553,
+      "inputTokens": 1131773,
       "metadata": {
         "agents": [
           "amp",
@@ -652,9 +652,9 @@ exit: 0
         {
           "cacheCreationTokens": 200,
           "cacheReadTokens": 7000,
-          "inputTokens": 940,
+          "inputTokens": 1010,
           "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 410
+          "outputTokens": 417
         },
         {
           "cacheCreationTokens": 0,
@@ -679,6 +679,13 @@ exit: 0
         },
         {
           "cacheCreationTokens": 0,
+          "cacheReadTokens": 1000,
+          "inputTokens": 2160,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 556
+        },
+        {
+          "cacheCreationTokens": 0,
           "cacheReadTokens": 3000,
           "inputTokens": 1350,
           "modelName": "[pi] claude-sonnet-4-20250514",
@@ -690,13 +697,6 @@ exit: 0
           "inputTokens": 20500,
           "modelName": "deepseek-flash",
           "outputTokens": 1050
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 1000,
-          "inputTokens": 2100,
-          "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 550
         },
         {
           "cacheCreationTokens": 60,
@@ -1122,9 +1122,9 @@ exit: 0
         "unknown",
         "zcode-mystery-1"
       ],
-      "outputTokens": 23771,
+      "outputTokens": 23793,
       "period": "2026-01",
-      "totalTokens": 2177683
+      "totalTokens": 2177925
     },
     {
       "agent": "all",
@@ -1156,9 +1156,9 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1262107,
-    "outputTokens": 54392,
-    "totalTokens": 2652038,
+    "inputTokens": 1261327,
+    "outputTokens": 54314,
+    "totalTokens": 2651180,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",

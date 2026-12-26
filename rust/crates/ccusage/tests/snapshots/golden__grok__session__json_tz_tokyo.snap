@@ -214,7 +214,7 @@ exit: 0
     "cacheReadTokens": 53400,
     "inputTokens": 207415,
     "outputTokens": 3435,
-    "totalCost": 0.623259,
+    "totalCost": 0.6232589999999999,
     "totalTokens": 265100,
     "unpricedModels": [
       "grok-mystery-1",

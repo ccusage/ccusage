@@ -567,10 +567,7 @@ fn reads_the_session_header_after_a_leading_title_line() {
         data.header.unwrap().parent_session,
         ParentSession::Path(PathBuf::from("parent"))
     );
-    assert!(matches!(
-        data.replay_usage_path,
-        PiReplayUsagePath::Active(_)
-    ));
+    assert!(matches!(data.entry_links, PiEntryLinks::Linked(_)));
     assert_eq!(data.entries.len(), 1);
 }
 
@@ -720,4 +717,388 @@ fn a_raw_id_override_beats_a_configured_alias_for_a_labeled_model() {
     )
     .unwrap();
     assert_eq!(entries[0].cost, 5.0);
+}
+
+#[test]
+fn counts_omp_model_usage_entries_with_their_own_model_and_cost() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"model_usage","id":"m1","parentId":null,"timestamp":"2026-01-02T00:00:00.000Z","purpose":"title","role":"tiny","api":"openai-responses","provider":"openai","model":"test-model","usage":{"input":1000,"output":2000,"cacheRead":0,"cacheWrite":0,"totalTokens":3000,"cost":{"total":0.5}},"stopReason":"stop"}"#,
+            r#"{"type":"model_usage","id":"m2","parentId":"m1","timestamp":"2026-01-02T00:01:00.000Z","purpose":"judgment","api":"openai-responses","provider":"openai","model":"test-model","usage":{"input":1000,"output":2000,"totalTokens":3000},"stopReason":"stop"}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let pricing = pricing_for_cost_tests();
+    let calculated = 0.018000000000000002;
+    let costs = |mode, table| {
+        read_session_file_for_store(
+            &file,
+            &fixture.path("sessions"),
+            &jiff::tz::TimeZone::UTC,
+            mode,
+            table,
+            "omp",
+        )
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry.model.clone(),
+                entry.usage.input_tokens,
+                entry.usage.output_tokens,
+                entry.cost,
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    let model = || Some("[omp] test-model".to_string());
+
+    assert_eq!(
+        costs(CostMode::Display, PriceTable::Display),
+        [(model(), 1000, 2000, 0.5), (model(), 1000, 2000, 0.0)]
+    );
+    assert_eq!(
+        costs(CostMode::Auto, PriceTable::Auto(&pricing)),
+        [
+            (model(), 1000, 2000, 0.5),
+            (model(), 1000, 2000, calculated)
+        ]
+    );
+    assert_eq!(
+        costs(CostMode::Calculate, PriceTable::Calculate(&pricing)),
+        [
+            (model(), 1000, 2000, calculated),
+            (model(), 1000, 2000, calculated)
+        ]
+    );
+}
+
+#[test]
+fn counts_pi_usage_entries_tool_results_and_summaries() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","id":"a1","parentId":null,"timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","provider":"openai","model":"main-model","usage":{"input":1,"output":1,"cost":{"total":0.1}}}}"#,
+            r#"{"type":"usage","id":"w1","parentId":"a1","timestamp":"2026-01-02T00:00:01.000Z","kind":"cache_warm","provider":"openai","model":"side-model","usage":{"input":2,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":3,"cost":{"total":0.2}}}"#,
+            r#"{"type":"message","id":"t1","parentId":"w1","timestamp":"2026-01-02T00:00:02.000Z","message":{"role":"toolResult","toolCallId":"call-1","toolName":"advisor","content":[],"isError":false,"usage":{"input":3,"output":1,"cost":{"total":0.3}}}}"#,
+            r#"{"type":"compaction","id":"c1","parentId":"t1","timestamp":"2026-01-02T00:00:03.000Z","summary":"s","firstKeptEntryId":"t1","tokensBefore":10,"usage":{"input":4,"output":1,"cost":{"total":0.4}}}"#,
+            r#"{"type":"branch_summary","id":"b1","parentId":"c1","timestamp":"2026-01-02T00:00:04.000Z","fromId":"c1","summary":"s","usage":{"input":5,"output":1,"cost":{"total":0.5}}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+
+    let entries = read_session_file(
+        &file,
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+    )
+    .unwrap();
+
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| (entry.model.as_deref(), entry.usage.input_tokens, entry.cost))
+            .collect::<Vec<_>>(),
+        [
+            (Some("[pi] main-model"), 1, 0.1),
+            (Some("[pi] side-model"), 2, 0.2),
+            (None, 3, 0.3),
+            (None, 4, 0.4),
+            (None, 5, 0.5),
+        ]
+    );
+}
+
+#[test]
+fn diagnoses_malformed_pi_usage_carriers() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:00.000Z","model":"side-model","usage":"SECRET_CANARY"}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"toolResult","usage":"SECRET_CANARY"}}"#,
+            r#"{"type":"compaction","timestamp":"2026-01-02T00:00:00.000Z","usage":"SECRET_CANARY"}"#,
+            r#"{"type":"branch_summary","timestamp":"2026-01-02T00:00:00.000Z","usage":"SECRET_CANARY"}"#,
+            r#"{"type":"custom","timestamp":"2026-01-02T00:00:00.000Z","usage":"SECRET_CANARY"}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let diagnostics = Diagnostics::new("pi");
+
+    read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "pi",
+        &diagnostics,
+    )
+    .unwrap();
+
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 4);
+}
+
+#[test]
+fn ignores_usage_on_records_pi_does_not_count() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"custom","timestamp":"2026-01-02T00:00:00.000Z","model":"test-model","usage":{"input":1000,"output":2000}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"user","model":"test-model","usage":{"input":1000,"output":2000}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","model":"test-model","usage":{"input":1000,"output":2000},"message":{"role":"assistant","model":"test-model","usage":{"input":7,"output":3}}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+
+    let entries = read_session_file(
+        &file,
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+    )
+    .unwrap();
+
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [7]
+    );
+}
+
+#[test]
+fn keeps_zero_token_usage_with_a_positive_recorded_cost() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"usage","id":"w1","parentId":null,"timestamp":"2026-01-02T00:00:00.000Z","kind":"extension","provider":"openai","model":"side-model","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"total":0.25}}}"#,
+            r#"{"type":"usage","id":"w2","parentId":"w1","timestamp":"2026-01-02T00:00:01.000Z","kind":"extension","provider":"openai","model":"side-model","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"total":0}}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let pricing = pricing_for_cost_tests();
+
+    for (mode, costs) in [
+        (CostMode::Display, vec![0.25]),
+        (CostMode::Auto, vec![0.25]),
+        (CostMode::Calculate, vec![]),
+    ] {
+        let entries = read_session_file(
+            &file,
+            &jiff::tz::TimeZone::UTC,
+            mode,
+            PriceTable::for_map(mode, &pricing),
+        )
+        .unwrap();
+
+        assert_eq!(
+            entries.iter().map(|entry| entry.cost).collect::<Vec<_>>(),
+            costs,
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn prices_tokens_in_auto_when_the_cost_object_has_no_total() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","model":"test-model","usage":{"input":1000,"output":2000,"cost":{"cacheRead":0}}}}"#,
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let pricing = pricing_for_cost_tests();
+
+    let auto = read_session_file(
+        &file,
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Auto,
+        PriceTable::Auto(&pricing),
+    )
+    .unwrap();
+    assert!(
+        (auto[0].cost - 0.018).abs() < 1e-12,
+        "cost={}",
+        auto[0].cost
+    );
+    assert_eq!(auto[0].recorded_cost, None);
+
+    let display = read_session_file(
+        &file,
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+    )
+    .unwrap();
+    assert_eq!(display[0].cost, 0.0);
+    assert_eq!(display[0].recorded_cost, None);
+}
+
+#[test]
+fn ignores_an_outer_usage_field_on_an_assistant_message() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","usage":"unrelated","message":{"role":"assistant","model":"test-model","usage":{"input":7,"output":3}}}"#,
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let diagnostics = Diagnostics::new("pi");
+
+    let entries = read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "pi",
+        &diagnostics,
+    )
+    .unwrap()
+    .entries;
+
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [7]
+    );
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 0);
+}
+
+#[test]
+fn ignores_a_malformed_usage_object_on_the_carrier_pi_does_not_read() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","usage":{"input":1,"input":2},"message":{"role":"assistant","model":"test-model","usage":{"input":7,"output":3}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:01.000Z","usage":{"input":1e400},"message":{"role":"assistant","model":"test-model","usage":{"input":8,"output":3}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:02.000Z","model":"side-model","usage":{"input":9,"output":3},"message":{"usage":{"input":1,"input":2}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:03.000Z","model":"side-model","usage":{"input":10,"output":3},"message":{"usage":{"input":1e400}}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let diagnostics = Diagnostics::new("pi");
+
+    let entries = read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "pi",
+        &diagnostics,
+    )
+    .unwrap()
+    .entries;
+
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [7, 8, 9, 10]
+    );
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 0);
+    assert_eq!(diagnostics.skipped(SkipKind::UndecodedUsage), 0);
+}
+
+#[test]
+fn diagnoses_a_malformed_usage_object_on_the_carrier_pi_reads() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","model":"test-model","usage":{"input":1,"input":2}}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:01.000Z","message":{"role":"assistant","model":"test-model","usage":{"input":1e400}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:02.000Z","model":"side-model","usage":{"input":1,"input":2}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:03.000Z","model":"side-model","usage":{"input":1e400}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let diagnostics = Diagnostics::new("pi");
+
+    let entries = read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "pi",
+        &diagnostics,
+    )
+    .unwrap()
+    .entries;
+
+    assert!(entries.is_empty());
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 4);
+}
+
+#[test]
+fn ignores_a_repeated_usage_key_on_the_carrier_pi_does_not_read() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","usage":1,"usage":2,"message":{"role":"assistant","model":"test-model","usage":{"input":7,"output":3}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:01.000Z","model":"side-model","usage":{"input":9,"output":3},"message":{"usage":1,"usage":2}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let diagnostics = Diagnostics::new("pi");
+
+    let entries = read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "pi",
+        &diagnostics,
+    )
+    .unwrap()
+    .entries;
+
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [7, 9]
+    );
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 0);
+    assert_eq!(diagnostics.skipped(SkipKind::UndecodedUsage), 0);
+}
+
+#[test]
+fn diagnoses_a_repeated_usage_key_on_the_carrier_pi_reads_and_keeps_following_lines() {
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"assistant","model":"test-model","usage":{"input":1},"usage":{"input":2}}}"#,
+            r#"{"type":"usage","timestamp":"2026-01-02T00:00:01.000Z","model":"side-model","usage":{"input":1},"usage":{"input":2}}"#,
+            r#"{"type":"message","timestamp":"2026-01-02T00:00:02.000Z","message":{"role":"assistant","model":"test-model","usage":{"input":7,"output":3}}}"#,
+        ]
+        .join("\n"),
+    });
+    let file = fixture.path("sessions/project-a/agent_session-a.jsonl");
+    let diagnostics = Diagnostics::new("pi");
+
+    let entries = read_session_file_data_for_store_with_diagnostics(
+        &file,
+        &fixture.path("sessions"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Display,
+        PriceTable::Display,
+        "pi",
+        &diagnostics,
+    )
+    .unwrap()
+    .entries;
+
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [7]
+    );
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 2);
+    assert_eq!(diagnostics.skipped(SkipKind::UndecodedUsage), 0);
 }

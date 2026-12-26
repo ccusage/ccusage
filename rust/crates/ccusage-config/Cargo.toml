@@ -11,9 +11,11 @@ required-features = ["schema"]
 
 [features]
 schema = ["ccusage-cli/schema", "dep:ccusage-terminal", "dep:schemars"]
+test-environment = []
 
 [dependencies]
 ccusage-cli.workspace = true
+ccusage-core.workspace = true
 ccusage-terminal = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 serde.workspace = true

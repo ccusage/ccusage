@@ -8,7 +8,7 @@ use std::{
     ffi::CStr,
     fmt,
     fs::File,
-    io::{self, Read},
+    io,
     mem::{self, ManuallyDrop},
     ops::Range,
     ptr::{self, NonNull},
@@ -167,7 +167,7 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn of(file: &File) -> io::Result<Self> {
+    fn of(file: &impl super::FileRead) -> io::Result<Self> {
         let metadata = file.metadata()?;
         Ok(Self {
             len: metadata.len(),
@@ -185,7 +185,7 @@ struct Layout {
     decoded: u64,
 }
 
-impl Drop for Direct {
+impl<R> Drop for Direct<R> {
     fn drop(&mut self) {
         // SAFETY: `drop` runs once, and nothing reads `self.context` after this.
         let context = unsafe { ManuallyDrop::take(&mut self.context) };
@@ -198,9 +198,9 @@ impl Drop for Direct {
     }
 }
 
-pub(crate) struct Direct {
+pub(crate) struct Direct<R> {
     context: ManuallyDrop<Context>,
-    file: File,
+    file: R,
     stamp: Stamp,
     input: Vec<u8>,
     input_start: usize,
@@ -221,8 +221,8 @@ pub(crate) struct Direct {
     pub(crate) grows: usize,
 }
 
-impl Direct {
-    pub(crate) fn new(file: File, capacity: usize) -> io::Result<Self> {
+impl<R: super::FileRead> Direct<R> {
+    pub(crate) fn new(file: R, capacity: usize) -> io::Result<Self> {
         // NOTE(2026-11-21, #2406): ZSTD_decompressBegin resets the context before every frame. Each worker therefore keeps one instead of allocating a fresh 96 KB context per file.
         let context = match CONTEXT.try_with(RefCell::take).ok().flatten() {
             Some(context) => context,
@@ -258,8 +258,8 @@ impl Direct {
         })
     }
 
-    pub(crate) fn file(&self) -> &File {
-        &self.file
+    pub(crate) fn replay_file(&mut self) -> io::Result<File> {
+        self.file.replay_file()
     }
 
     pub(crate) fn unchanged(&self) -> io::Result<bool> {

@@ -60,7 +60,10 @@ pub fn price_entry_for_provider<'a>(
     provider: Option<&str>,
     pricing: PriceTable<'_>,
 ) -> EntryPrice<'a> {
-    match billing_route(provider) {
+    match pricing
+        .map_for_entry(entry.stored_cost)
+        .and_then(|_| billing_route(provider))
+    {
         Some(route) => price_entry_on_route(entry, route, pricing),
         None => price_entry(entry, pricing),
     }
