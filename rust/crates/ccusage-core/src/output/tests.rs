@@ -195,7 +195,7 @@ fn model_breakdown_json_includes_stored_cost_only_when_present() {
 
 #[test]
 fn ordered_sections_hide_costs_without_losing_notes_or_changing_order() {
-    let report = ReportJson::Sections(vec![
+    let report = ReportJson::sections(vec![
         ("weekly", json!([{"cost": 2, "totalTokens": 5}])),
         ("daily", json!([{"modelBreakdowns": [{"costUSD": 2}]}])),
         ("totalCost", json!(2)),

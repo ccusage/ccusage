@@ -43,7 +43,7 @@ pub(crate) fn sections_report_json(
     if let Some(note) = note {
         fields.push(("notes", json!([note])));
     }
-    ReportJson::Sections(fields)
+    ReportJson::sections(fields)
 }
 
 fn row_json(row: &ReportRow, include_agents: bool) -> Value {

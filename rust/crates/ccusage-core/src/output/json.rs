@@ -93,20 +93,34 @@ pub fn attach_unpriced_models(totals: &mut Value, models: Vec<String>) {
 }
 
 /// A single JSON value or sections in the order requested by the user.
-/// Only the report prepared with the output's cost policy can be serialized.
+/// Callers can supply values but cannot recover them through this type.
+/// Serialization requires a report prepared with the output's cost policy.
 ///
 /// ```compile_fail,E0277
 /// use ccusage_core::output::ReportJson;
 /// fn bypass(report: &ReportJson) { let _ = serde_json::to_string(report); }
 /// ```
-pub enum ReportJson {
+///
+/// ```compile_fail,E0616
+/// use ccusage_core::output::ReportJson;
+/// fn unpack(report: ReportJson) { let _ = report.0; }
+/// ```
+pub struct ReportJson(Contents);
+
+enum Contents {
     Single(Value),
     Sections(Vec<(&'static str, Value)>),
 }
 
+impl ReportJson {
+    pub fn sections(fields: Vec<(&'static str, Value)>) -> Self {
+        Self(Contents::Sections(fields))
+    }
+}
+
 impl From<Value> for ReportJson {
     fn from(value: Value) -> Self {
-        Self::Single(value)
+        Self(Contents::Single(value))
     }
 }
 
@@ -119,9 +133,9 @@ impl Effect for PreparedJson<'_> {
 
 impl Serialize for PreparedJson<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        match self.report() {
-            ReportJson::Single(value) => value.serialize(serializer),
-            ReportJson::Sections(fields) => {
+        match &self.report().0 {
+            Contents::Single(value) => value.serialize(serializer),
+            Contents::Sections(fields) => {
                 let mut map = serializer.serialize_map(Some(fields.len()))?;
                 for (key, value) in fields {
                     map.serialize_entry(key, value)?;
@@ -155,9 +169,9 @@ impl delivery::Report for ReportJson {
     type Error = crate::CliError;
 
     fn redact(&mut self) {
-        match self {
-            Self::Single(value) => strip_cost_json(value),
-            Self::Sections(fields) => {
+        match &mut self.0 {
+            Contents::Single(value) => strip_cost_json(value),
+            Contents::Sections(fields) => {
                 fields.retain_mut(|(key, value)| keep_report_field(key, value))
             }
         }
