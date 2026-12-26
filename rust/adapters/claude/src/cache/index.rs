@@ -7,7 +7,6 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use ccusage_core::{
@@ -199,8 +198,7 @@ pub(crate) struct Builder {
 
 impl Builder {
     pub(crate) fn new(day: i64, now: TimestampMs) -> Option<Self> {
-        let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-        Self::at(day, now, i64::try_from(seconds).ok()?)
+        Self::at(day, now, now.as_millis().div_euclid(1000))
     }
 
     pub(crate) fn at(day: i64, now: TimestampMs, wall_seconds: i64) -> Option<Self> {

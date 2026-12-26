@@ -2873,11 +2873,16 @@ fn agent_sdk_fork_copies_render_every_report_table() {
     );
     fixture.write_file("projects/p/session-parent.jsonl", AGENT_SDK_PARENT_LINE);
     for report in ["daily", "weekly", "monthly", "session", "blocks"] {
-        let mut command = claude_command(&fixture);
-        command.env("COLUMNS", "200");
-        let table = run_command(
-            command,
-            &[
+        let render = |enabled: bool, json: bool| {
+            let mut command = claude_command(&fixture);
+            command.env("COLUMNS", "200");
+            if matches!(report, "daily" | "weekly" | "monthly") {
+                command.env("CCUSAGE_TEST_NOW", "2099-05-20T12:00:00Z");
+            }
+            if enabled {
+                command.env("CCUSAGE_CLAUDE_DAILY_CACHE", "1");
+            }
+            command.args([
                 "claude",
                 report,
                 "--offline",
@@ -2885,10 +2890,24 @@ fn agent_sdk_fork_copies_render_every_report_table() {
                 "calculate",
                 "--timezone",
                 "UTC",
-            ],
-            None,
-        );
+            ]);
+            if json {
+                command.arg("--json");
+            }
+            run_command(command, &[], None)
+        };
+        let table = render(false, false);
         insta::assert_snapshot!(format!("agent_sdk_fork_copies_{report}_table"), table);
+        #[cfg(unix)]
+        if matches!(report, "daily" | "weekly" | "monthly") {
+            let reference = render(false, true);
+            assert_eq!(render(true, true), reference);
+            let path = fixture.path("tmp/ccusage-semaphore/claude-days.bin");
+            let saved = std::fs::read(&path).unwrap();
+            assert_eq!(render(true, false), table);
+            assert_eq!(render(true, true), reference);
+            assert_eq!(std::fs::read(&path).unwrap(), saved);
+        }
     }
 }
 
