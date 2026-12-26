@@ -1,0 +1,3824 @@
+----
+import {
+  "moonbitlang/core/string",
+  "moonbitlang/core/json",
+}
+----
+
+///|
+fn main {
+  let args = arguments().iter().collect()
+  let tool = if args.is_empty() { "" } else { args.remove(0) }
+  let code = execute(tool, args) catch {
+    e => {
+      stderr(e.to_string())
+      2
+    }
+  }
+  exit_code(code)
+}
+
+///|
+fn execute(tool : String, args : Array[String]) -> Int32 raise {
+  guard ["compare-pr-performance", "bench-history", "diff-refs"].contains(tool) else {
+    fail("Expected compare-pr-performance, bench-history or diff-refs")
+  }
+  let opts = parse_options(tool, args)
+  if has(opts, "help") {
+    stdout(usage(tool))
+    return 0
+  }
+  match tool {
+    "diff-refs" => diff(opts)
+    "bench-history" => history(opts)
+    _ => compare_pr(opts)
+  }
+}
+
+///|
+struct Options {
+  values : Map[String, String]
+  refs : Array[String]
+  runs : Int32
+  warmup : Int32
+  threshold : Double
+  wall_threshold : Double
+}
+
+///|
+fn opt(opts : Options, key : String) -> String {
+  opts.values.get(key).unwrap_or("")
+}
+
+///|
+fn has(opts : Options, key : String) -> Bool {
+  opts.values.contains(key)
+}
+
+///|
+struct Variant {
+  label : String
+  bin : String
+  commit : String
+  feature : String
+}
+
+///|
+struct Stats {
+  bytes : Int64
+  files : Int32
+}
+
+///|
+struct Sample {
+  wall : Double
+  cpu : Double
+  rss : Double
+  instructions : Double?
+}
+
+///|
+struct Measurement {
+  command : String
+  samples : Array[Array[Sample]]
+  label : String
+  fork : Bool
+}
+
+///|
+struct Shape {
+  label : String
+  description : String
+  stats : Stats?
+}
+
+///|
+struct Context {
+  claude : Stats
+  codex : Stats
+  grok : Stats?
+  shapes : Array[Shape]
+  base_size : Int64?
+  head_size : Int64?
+}
+
+///|
+extern "js" fn arguments() -> FixedArray[String] =
+  #| () => process.argv.slice(2)
+
+///|
+extern "js" fn exit_code(code : Int32) -> Unit =
+  #| code => { process.exitCode = code }
+
+///|
+fn flags(tool : String) -> Array[(String, String, String)] {
+  let list = []
+
+  if tool == "compare-pr-performance" {
+    list.push(("base-bin", "FILE", "Base ccusage binary"))
+    list.push(("head-bin", "FILE", "PR ccusage binary"))
+    list.push(("base-sha", "SHA", "Base commit"))
+    list.push(("head-sha", "SHA", "PR commit for the comment marker"))
+    list.push(("many-files-fixture-dir", "DIR", "Many small Claude files"))
+    list.push(
+      ("proxy-fixture-dir", "DIR", "Claude gateway logs without request IDs"),
+    )
+    list.push(("small-fixture-dir", "DIR", "Small Claude fixture"))
+    list.push(("opencode-fixture-dir", "DIR", "Large OpenCode database"))
+    list.push(("opencode-forks-fixture-dir", "DIR", "OpenCode fork variants"))
+  } else {
+    list.push(("cache-dir", "DIR", "Build and fixture cache"))
+    list.push(
+      (
+        "real",
+        "",
+        if tool == "diff-refs" {
+          "Compare local logs instead of fixtures"
+        } else {
+          "Also measure local logs"
+        },
+      ),
+    )
+  }
+  if tool == "diff-refs" {
+    list.push(
+      (
+        "fixture", "DIR", "Reuse a golden fixture or export one into an empty directory",
+      ),
+    )
+    list.push(("allow-stderr-diff", "", "Compare stdout and exit code only"))
+    list.push(("since", "YYYYMMDD", "Start of the fixture window"))
+    list.push(("until", "YYYYMMDD", "End of the fixture window"))
+    list.push(("jobs", "N", "Concurrent comparisons (default 1)"))
+    list.push(("output-dir", "DIR", "Save differences under DIR/comparison-*"))
+  } else {
+    list.push(("fixture-dir", "DIR", "Claude fixture"))
+    list.push(("codex-fixture-dir", "DIR", "Codex fixture"))
+    list.push(("grok-fixture-dir", "DIR", "Optional Grok fixture"))
+    list.push(("output", "FILE", "Write Markdown to this file"))
+    list.push(("runs", "N", "Interleaved rounds, at least 3"))
+    list.push(("warmup", "N", "Warmup rounds"))
+    list.push(("threshold", "RATIO", "CPU and RSS threshold (default 0.10)"))
+    list.push(("wall-threshold", "RATIO", "Wall time threshold (default 0.08)"))
+  }
+  if tool == "bench-history" {
+    list.push(("size-mib", "N", "Size of each generated fixture in MiB"))
+    list.push(("commands", "LIST", "Comma-separated report commands"))
+  }
+  list.push(("help", "", "Show help"))
+
+  list
+}
+
+///|
+fn usage(tool : String) -> String {
+  let refs = match tool {
+    "bench-history" => " <ref|binary>..."
+    "diff-refs" => " <base> <head>"
+    _ => ""
+  }
+  let lines = ["Usage: \{tool} [options]\{refs}", ""]
+  for flag in flags(tool) {
+    let (key, value, description) = flag
+    lines.push("  --\{key} \{value}\t\{description}")
+  }
+  lines.join("\n") + "\n"
+}
+
+///|
+fn parse_options(tool : String, args : Array[String]) -> Options raise {
+  let spec = Map([])
+  for entry in flags(tool) {
+    spec[entry.0] = entry.1
+  }
+  let values = Map([])
+  let refs = []
+  let mut positional = false
+  let mut i = 0
+  while i < args.length() {
+    let arg = if args[i] == "-h" { "--help" } else { args[i] }
+    i += 1
+    if positional || !arg.has_prefix("-") {
+      refs.push(arg)
+      continue
+    }
+    if arg == "--" {
+      positional = true
+      continue
+    }
+    guard arg.strip_prefix("--") is Some(name) else {
+      fail("Unknown option \{arg}")
+    }
+    let (key, inline) = match name.to_owned().split_once("=") {
+      Some((key, value)) => (key.to_owned(), Some(value.to_owned()))
+      None => (name.to_owned(), None)
+    }
+    guard spec.get(key) is Some(kind) else { fail("Unknown option --\{key}") }
+    if kind == "" {
+      guard inline is None else { fail("--\{key} takes no value") }
+      values[key] = "true"
+    } else if inline is Some(value) {
+      values[key] = value
+    } else {
+      guard i < args.length() && !args[i].has_prefix("--") else {
+        fail("--\{key} needs a value")
+      }
+      values[key] = args[i]
+      i += 1
+    }
+  }
+  let hist = tool == "bench-history"
+  fn count(key : String, fallback : Int32, minimum : Int32) -> Int32 raise {
+    guard values.get(key) is Some(raw) else { return fallback }
+    let n = @string.parse_int(raw)
+    guard n >= minimum else { fail("--\{key} must be at least \{minimum}") }
+    n
+  }
+  fn ratio(key : String, fallback : Double) -> Double raise {
+    guard values.get(key) is Some(raw) else { return fallback }
+    let x = @string.parse_double(raw)
+    guard x > 0.0 && x < 1.0 else { fail("--\{key} must be between 0 and 1") }
+    x
+  }
+  if !values.contains("help") {
+    match tool {
+      "diff-refs" => {
+        guard refs.length() == 2 else {
+          fail("Expected exactly two refs or binaries")
+        }
+        if values.contains("fixture") && values.contains("real") {
+          fail("--real and --fixture are mutually exclusive")
+        }
+        values["jobs"] = count("jobs", 1, 1).to_string()
+      }
+      "bench-history" => {
+        guard !refs.is_empty() else {
+          fail("Expected at least one ref or binary")
+        }
+        let seen = Map([])
+        for name in refs {
+          let key = if history_is_file(name) {
+            canonical_path(name)
+          } else {
+            name
+          }
+          if seen.contains(key) {
+            fail("Duplicate ref: \{name}")
+          }
+          seen[key] = true
+        }
+        let custom = values.contains("fixture-dir")
+        if custom != values.contains("codex-fixture-dir") ||
+          (!custom && values.contains("grok-fixture-dir")) {
+          fail("Pass --fixture-dir and --codex-fixture-dir together")
+        }
+        ignore(count("size-mib", 1, 1))
+      }
+      _ => {
+        guard refs.is_empty() else { fail("Unexpected positional argument") }
+        for key in ["base-bin", "head-bin", "fixture-dir", "codex-fixture-dir"] {
+          if values.get(key).unwrap_or("") == "" {
+            fail("--\{key} is required")
+          }
+        }
+      }
+    }
+  }
+  {
+    values,
+    refs,
+    runs: count("runs", if hist { 5 } else { 11 }, 3),
+    warmup: count("warmup", if hist { 1 } else { 2 }, 0),
+    threshold: ratio("threshold", 0.1),
+    wall_threshold: ratio("wall-threshold", 0.08),
+  }
+}
+
+///|
+fn compare_pr(opts : Options) -> Int32 raise {
+  let home = temp_dir("ccusage-perf-home.")
+  defer remove_tree(home)
+  let base = absolute(opt(opts, "base-bin"))
+  let head = absolute(opt(opts, "head-bin"))
+  let variants : Array[Variant] = [
+    { label: "base", bin: base, commit: "", feature: "", },
+    { label: "PR", bin: head, commit: "", feature: "", },
+  ]
+  let claude = absolute(opt(opts, "fixture-dir"))
+  let codex = absolute(opt(opts, "codex-fixture-dir"))
+  let grok = if has(opts, "grok-fixture-dir") {
+    absolute(opt(opts, "grok-fixture-dir"))
+  } else {
+    ""
+  }
+  let env = fixture_env(claude, codex, grok, home)
+  let (logs, times) = inventory(claude)
+  let shapes : Array[Shape] = [{ label: "main", description: "", stats: None, }]
+  let cases : Array[Case] = since_commands(times).map(command => {
+    label: "main",
+    command,
+    env,
+    forks: None,
+  })
+  for
+    fixture in [
+      (
+        "many-files",
+        "many small files",
+        "Claude logs spread as many small files over many project directories, so discovery dominates",
+        ["claude daily"],
+      ),
+      (
+        "proxy",
+        "requestless proxy",
+        "Claude logs written through a gateway that drops request IDs",
+        ["claude daily"],
+      ),
+      (
+        "small",
+        "tiny",
+        "a few MiB of Claude logs to expose fixed startup costs",
+        ["daily"],
+      ),
+      (
+        "opencode",
+        "large OpenCode database",
+        "a WAL-mode OpenCode database with long message payloads",
+        ["opencode daily", "opencode daily --single-thread"],
+      ),
+    ] {
+    let (key, label, description, commands) = fixture
+    guard opts.values.get(key + "-fixture-dir") is Some(path) else { continue }
+    let dir = absolute(path)
+    shapes.push({ label, description, stats: Some(stats(dir)), })
+    let vars = if key == "opencode" {
+      opencode_env(dir, home)
+    } else {
+      fixture_env(dir, "", "", home)
+    }
+    for command in commands {
+      cases.push({ label, command, env: vars, forks: None, })
+    }
+  }
+  if opts.values.get("opencode-forks-fixture-dir") is Some(root) {
+    let forks = fork_cases(absolute(root), home)
+    for variant in variants {
+      verify_forks(variant, forks)
+    }
+    cases.append(forks)
+  }
+  let context : Context = {
+    claude: logs,
+    codex: stats(codex),
+    grok: if grok == "" {
+      None
+    } else {
+      Some(stats(grok))
+    },
+    shapes,
+    base_size: Some(file_bytes(base)),
+    head_size: Some(file_bytes(head)),
+  }
+  let results = []
+  for command in default_commands() {
+    results.push(measure(variants, command, env, true, opts, "PR vs base"))
+  }
+  let targeted = []
+  for item in cases {
+    let row = measure(
+      variants,
+      item.command,
+      item.env,
+      true,
+      opts,
+      "PR vs base / " + item.label,
+    )
+    targeted.push({ ..row, label: item.label, fork: item.forks is Some(_), })
+  }
+  write_report(opts, render_report(opts, context, results, targeted))
+  if github_actions() {
+    let warning = regression_warning(opts, results, targeted)
+    if warning != "" {
+      println("::warning title=ccusage performance::" + warning)
+    }
+  }
+  0
+}
+
+///|
+struct Case {
+  label : String
+  command : String
+  env : Array[String]
+  forks : Int32?
+}
+
+///|
+extern "js" fn utc_day(ms : Double) -> String =
+  #| ms => new Date(ms).toISOString().slice(0,10).replaceAll("-","")
+
+///|
+fn since_commands(times : Array[Double]) -> Array[String] raise {
+  guard !times.is_empty() else { fail("No Claude transcripts in the fixture") }
+  times.sort()
+  let n = times.length()
+  [
+    "claude daily --since " + utc_day(times[n / 2]),
+    "claude daily --since " + utc_day(times[19 * (n - 1) / 20]),
+    "codex session",
+  ]
+}
+
+///|
+fn opencode_env(dir : String, home : String) -> Array[String] {
+  [..fixture_env("", "", "", home), "OPENCODE_DATA_DIR=\{dir}"]
+}
+
+///|
+fn fork_cases(root : String, home : String) -> Array[Case] {
+  let cases = []
+  for n in [0, 10, 50, 100, 200] {
+    for mode in ["before", "indexed", "through"] {
+      if n == 0 && mode == "through" {
+        continue
+      }
+      cases.push({
+        label: "\{n} forks, \{mode}",
+        command: "opencode daily",
+        env: opencode_env("\{root}/\{mode}-\{n}", home),
+        forks: Some(n),
+      })
+    }
+  }
+  cases
+}
+
+///|
+fn verify_forks(variant : Variant, cases : Array[Case]) -> Unit raise {
+  let reports : Map[Int32, String] = Map([])
+  for item in cases {
+    guard item.forks is Some(n) else { continue }
+    let result = @json.parse(
+      checked(command_argv(variant.bin, item.command, item.env, true)),
+    )
+    let expected = 16 * (60000 - n)
+    guard result is { "totals": { "totalTokens": Number(count, ..), .. }, .. } &&
+      count == expected.to_double() else {
+      fail("\{variant.label} / \{item.label}: expected \{expected} tokens")
+    }
+    let serialized = result.stringify()
+    if reports.get(n) is Some(previous) && previous != serialized {
+      fail(
+        "\{variant.label} / \{item.label}: inconsistent OpenCode fork reports",
+      )
+    }
+    reports[n] = serialized
+  }
+}
+
+///|
+fn render_report(
+  opts : Options,
+  context : Context,
+  results : Array[Measurement],
+  targeted : Array[Measurement],
+) -> String raise {
+  let overall = overall_verdict(opts, results, targeted)
+  let out : Array[String] = []
+  if opt(opts, "head-sha") != "" {
+    out.push("<!-- ccusage-perf-comment:" + opt(opts, "head-sha") + " -->")
+  }
+  out.push("## ccusage performance comparison")
+  out.push("")
+  if opt(opts, "head-sha") != "" {
+    let pr = "PR: `" +
+      format_sha(opt(opts, "head-sha")) +
+      "`" +
+      (if opt(opts, "base-sha") != "" {
+        " merged onto Base: `" + format_sha(opt(opts, "base-sha")) + "`"
+      } else {
+        ""
+      })
+    out.push(pr)
+    out.push("")
+  }
+  out.push(overall.text)
+  out.push("")
+  out.push(fixture_line(context))
+  out.push("")
+  out.push(method_line(opts))
+  out.push("")
+  out.push(
+    comparison_table(results, opts.threshold, opts.wall_threshold, false),
+  )
+  out.push("")
+  let shapes : Array[Measurement] = []
+  let forks : Array[Measurement] = []
+  for item in targeted {
+    if item.fork {
+      forks.push(item)
+    } else {
+      shapes.push(item)
+    }
+  }
+  if shapes.length() > 0 {
+    out.push("### Targeted shapes")
+    out.push("")
+    out.push(
+      "Commands and fixtures that reach code paths the table above does not:",
+    )
+    out.push("")
+    for line in shape_lines(context.shapes) {
+      out.push(line)
+    }
+    out.push("")
+    out.push(
+      comparison_table(shapes, opts.threshold, opts.wall_threshold, true),
+    )
+    out.push("")
+  }
+  if forks.length() > 0 {
+    out.push("<details>")
+    out.push("<summary>OpenCode fork lookups on 60,000 messages</summary>")
+    out.push("")
+    out.push(
+      "Each fork copies one message. `before` finds the preceding parent message without a sequence index. `indexed` adds an index on (session_id, seq). `through` names the last copy directly without that index.",
+    )
+    out.push(
+      "Before timing, each build must count 16 tokens per unique message and return the same report for all variants at a given fork count.",
+    )
+    out.push("")
+    out.push(comparison_table(forks, opts.threshold, opts.wall_threshold, true))
+    out.push("")
+    out.push("</details>")
+    out.push("")
+  }
+  out.push("### Binary size")
+  out.push("")
+  let rows : Array[Array[String]] = []
+  rows.push([
+    "release binary",
+    match context.base_size {
+      Some(bytes) => format_size(bytes)
+      None => "-"
+    },
+    match context.head_size {
+      Some(bytes) => format_size(bytes)
+      None => "-"
+    },
+    size_delta(context.base_size, context.head_size),
+  ])
+  out.push(table(["Artifact", "Base", "PR", "Delta"], rows))
+  out.push("")
+  out.join("\n")
+}
+
+///|
+fn format_sha(sha : String) -> String {
+  if sha.length() <= 12 {
+    sha
+  } else {
+    sha.unsafe_substring(start=0, end=12)
+  }
+}
+
+///|
+fn size_delta(base : Int64?, head : Int64?) -> String {
+  match (base, head) {
+    (Some(a), Some(b)) => {
+      let delta = b - a
+      (if delta >= 0L { "+" } else { "-" }) + format_size(delta.abs())
+    }
+    _ => "-"
+  }
+}
+
+///|
+fn fixture_line(context : Context) -> String {
+  let text = "Fixture: generated Claude logs (" +
+    format_data_size(context.claude.bytes) +
+    " on disk, " +
+    context.claude.files.to_string() +
+    " files)"
+  let grok = match context.grok {
+    Some(stats) =>
+      ", and Grok logs (" +
+      format_data_size(stats.bytes) +
+      " on disk, " +
+      stats.files.to_string() +
+      " files)"
+    None => ""
+  }
+  text +
+  (if context.grok is Some(_) { ", Codex logs (" } else { " and Codex logs (" }) +
+  format_data_size(context.codex.bytes) +
+  " on disk, " +
+  context.codex.files.to_string() +
+  " files, mostly zstd-compressed)" +
+  grok +
+  " shaped like current real logs; every value is synthetic."
+}
+
+///|
+fn method_line(opts : Options) -> String {
+  "Base and PR are built from source the same way on this runner and run `--offline --json` in " +
+  opts.runs.to_string() +
+  " interleaved rounds after " +
+  opts.warmup.to_string() +
+  " warmup rounds; each round runs both binaries once in alternating order. Wall time, CPU time, and peak RSS come from the shell's `time` and GNU `time` around each run; instruction counts come from one extra hyperfine pass. Cells show median (min–max). Ratios are PR/base per round, so below 1.00 is better. A command is flagged when the median CPU-time or peak-RSS ratio moves past " +
+  percent(opts.threshold).to_string() +
+  "% and at least four in five rounds agree; the same holds when the median wall-time ratio moves past " +
+  percent(opts.wall_threshold).to_string() +
+  "%."
+}
+
+///|
+fn shape_lines(shapes : Array[Shape]) -> Array[String] {
+  let lines : Array[String] = []
+  for shape in shapes {
+    match shape.stats {
+      Some(stats) =>
+        lines.push(
+          "- **" +
+          shape.label +
+          "** (" +
+          format_data_size(stats.bytes) +
+          " on disk, " +
+          stats.files.to_string() +
+          " files): " +
+          shape.description +
+          ".",
+        )
+      None =>
+        lines.push(
+          "- **" +
+          shape.label +
+          "**: the fixture above. Each file's mtime is its last record, so `--since` the day of the median mtime skips about half of the Claude files and `--since` the 95th-percentile day skips nearly all of them by mtime alone, and one Codex rollout in eight is a fork of the one before it.",
+        )
+    }
+  }
+  lines
+}
+
+///|
+fn result_row(
+  result : Measurement,
+  threshold : Double,
+  wall_threshold : Double,
+  include_fixture : Bool,
+  include_instructions : Bool,
+) -> Array[String] raise {
+  let row : Array[String] = []
+  if include_fixture {
+    row.push(result.label)
+  }
+  row.push("`" + result.command + "`")
+  let base = variant_summary(result.samples, 0)
+  let head = variant_summary(result.samples, 1)
+  let comparison = compare_samples(
+    result.samples,
+    0,
+    1,
+    threshold,
+    wall_threshold,
+  )
+  row.push(format_duration(base.cpu.median))
+  row.push(format_duration(head.cpu.median))
+  row.push(format_spread(comparison.cpu.summary, false))
+  row.push(format_spread(base.wall, true))
+  row.push(format_spread(head.wall, true))
+  row.push(format_spread(comparison.wall.summary, false))
+  row.push(format_memory_size(base.rss.median))
+  row.push(format_memory_size(head.rss.median))
+  row.push(format_spread(comparison.rss.summary, false))
+  if include_instructions {
+    row.push(
+      match comparison.instructions {
+        Some(count) => format_ratio(count.median)
+        None => "-"
+      },
+    )
+  }
+  row.push(comparison_verdict(comparison))
+  row
+}
+
+///|
+fn has_instruction_comparison(result : Measurement) -> Bool {
+  if result.samples.length() < 2 {
+    return false
+  }
+  let base = result.samples[0]
+  let head = result.samples[result.samples.length() - 1]
+  if base.length() == 0 || base.length() != head.length() {
+    return false
+  }
+  for index in 0..<base.length() {
+    if base[index].instructions is None || head[index].instructions is None {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn comparison_table(
+  results : Array[Measurement],
+  threshold : Double,
+  wall_threshold : Double,
+  fixture : Bool,
+) -> String raise {
+  let mut instructions = true
+  for result in results {
+    if !has_instruction_comparison(result) {
+      instructions = false
+    }
+  }
+  let rows : Array[Array[String]] = []
+  for result in results {
+    rows.push(
+      result_row(
+        result,
+        threshold,
+        wall_threshold,
+        fixture && result.label != "",
+        instructions,
+      ),
+    )
+  }
+  let headers : Array[String] = []
+  if fixture {
+    headers.push("Fixture")
+  }
+  for
+    header in [
+      "Command", "CPU base", "CPU PR", "CPU ratio", "Wall base", "Wall PR", "Wall ratio",
+      "RSS base", "RSS PR", "RSS ratio",
+    ] {
+    headers.push(header)
+  }
+  if instructions {
+    headers.push("Instructions ratio")
+  }
+  headers.push("Verdict")
+  table(headers, rows)
+}
+
+///|
+fn regression_warning(
+  opts : Options,
+  results : Array[Measurement],
+  targeted : Array[Measurement],
+) -> String raise {
+  let overall = overall_verdict(opts, results, targeted)
+  if overall.regression {
+    overall.text.replace(old="*", new="")
+  } else {
+    ""
+  }
+}
+
+///|
+fn history(opts : Options) -> Int32 raise {
+  let repo = checked(["git", "rev-parse", "--show-toplevel"]).trim().to_owned()
+  let configured_cache = opt(opts, "cache-dir")
+  let cache = if configured_cache == "" {
+    history_join(repo, "rust/target/bench-history")
+  } else {
+    absolute(configured_cache)
+  }
+  mkdir(cache)
+  let variants = resolve_variants(opts, false)
+  let configured_claude = opt(opts, "fixture-dir")
+  let configured_codex = opt(opts, "codex-fixture-dir")
+  let configured_grok = opt(opts, "grok-fixture-dir")
+  let custom_claude = if configured_claude == "" {
+    ""
+  } else {
+    absolute(configured_claude)
+  }
+  let custom_codex = if configured_codex == "" {
+    ""
+  } else {
+    absolute(configured_codex)
+  }
+  let custom_grok = if configured_grok == "" {
+    ""
+  } else {
+    absolute(configured_grok)
+  }
+  let (layout, compatibility_note, compatibility_warning, real_warning) = history_codex_layout(
+    repo, variants, custom_codex,
+  )
+  let (claude, codex, grok) = if custom_claude != "" {
+    (custom_claude, custom_codex, custom_grok)
+  } else {
+    history_ensure_fixture(repo, cache, opt(opts, "size-mib"), layout)
+  }
+  let commands = history_commands(opts)
+  let home = temp_dir("ccusage-perf-home.")
+  defer remove_tree(home)
+  let env = fixture_env(claude, codex, grok, home)
+  let claude_stats = stats(claude)
+  let codex_stats = stats(codex)
+  let grok_stats = if grok == "" { None } else { Some(stats(grok)) }
+  let grok_summary = match grok_stats {
+    Some(value) =>
+      "; Grok " +
+      format_data_size(value.bytes) +
+      ", " +
+      value.files.to_string() +
+      " files"
+    None => ""
+  }
+  let title = "Synthetic fixture (Claude " +
+    format_data_size(claude_stats.bytes) +
+    ", " +
+    claude_stats.files.to_string() +
+    " files; Codex " +
+    format_data_size(codex_stats.bytes) +
+    ", " +
+    codex_stats.files.to_string() +
+    " files" +
+    grok_summary +
+    ")"
+  let text = "# ccusage performance history\n\n" +
+    (if compatibility_warning != "" {
+      compatibility_warning + "\n\n"
+    } else {
+      ""
+    }) +
+    (if compatibility_note != "" { compatibility_note + "\n\n" } else { "" }) +
+    opts.runs.to_string() +
+    " interleaved rounds after " +
+    opts.warmup.to_string() +
+    " warmup rounds; cells show median (min–max); ratios are this ref / previous ref per round.\n\n" +
+    history_section(title, variants, env, true, commands, opts)
+  let full = if has(opts, "real") {
+    let local_env : Array[String] = [
+      "LOG_LEVEL=0", "COLUMNS=200", "NO_COLOR=1", "TZ=UTC",
+    ]
+    text +
+    real_warning +
+    history_section("Local logs", variants, local_env, false, commands, opts)
+  } else {
+    text
+  }
+  write_report(opts, full)
+  0
+}
+
+///|
+fn history_table(
+  result : Measurement,
+  variants : Array[Variant],
+  opts : Options,
+) -> String raise {
+  let comparisons : Array[Comparison] = []
+  let mut counters = variants.length() > 1
+  for index in 1..<variants.length() {
+    let pair = compare_samples(
+      result.samples,
+      index - 1,
+      index,
+      opts.threshold,
+      opts.wall_threshold,
+    )
+    if pair.instructions is None {
+      counters = false
+    }
+    comparisons.push(pair)
+  }
+  let headers : Array[String] = [
+    "Ref", "Commit", "CPU", "Wall", "Peak RSS", "Wall vs prev", "CPU vs prev", "RSS vs prev",
+  ]
+  if counters {
+    headers.push("Instructions vs prev")
+  }
+  headers.push("Verdict")
+  let rows : Array[Array[String]] = []
+  for index in 0..<variants.length() {
+    let variant = variants[index]
+    let summary = variant_summary(result.samples, index)
+    let row : Array[String] = [
+      variant.label,
+      if variant.commit == "" {
+        "-"
+      } else {
+        "`" + format_sha(variant.commit) + "`"
+      },
+      format_spread(summary.cpu, true),
+      format_spread(summary.wall, true),
+      format_memory_size(summary.rss.median),
+    ]
+    if index == 0 {
+      while row.length() < headers.length() {
+        row.push("-")
+      }
+    } else {
+      let pair = comparisons[index - 1]
+      row.push(format_spread(pair.wall.summary, false))
+      row.push(format_spread(pair.cpu.summary, false))
+      row.push(format_spread(pair.rss.summary, false))
+      if counters {
+        row.push(
+          match pair.instructions {
+            Some(count) => format_ratio(count.median)
+            None => "-"
+          },
+        )
+      }
+      row.push(comparison_verdict(pair))
+    }
+    rows.push(row)
+  }
+  "### `" + result.command + " --offline --json`\n\n" + table(headers, rows)
+}
+
+///|
+extern "js" fn history_file_sha256(path : String) -> String =
+  #| (path) => {
+  #|   const fs = process.getBuiltinModule("fs");
+  #|   const crypto = process.getBuiltinModule("crypto");
+  #|   return crypto.createHash("sha256").update(fs.readFileSync(path)).digest("hex");
+  #| }
+
+///|
+extern "js" fn history_is_file(path : String) -> Bool =
+  #| (path) => {
+  #|   const fs = process.getBuiltinModule("fs");
+  #|   try { return fs.statSync(path).isFile(); } catch { return false; }
+  #| }
+
+///|
+extern "js" fn history_copy_executable(
+  source : String,
+  target : String,
+) -> Unit =
+  #| (source, target) => {
+  #|   const fs = process.getBuiltinModule("fs");
+  #|   fs.copyFileSync(source, target);
+  #|   fs.chmodSync(target, fs.statSync(source).mode);
+  #| }
+
+///|
+extern "js" fn history_rename(source : String, target : String) -> Unit =
+  #| (source, target) => process.getBuiltinModule("fs").renameSync(source, target)
+
+///|
+extern "js" fn history_lock_acquire(path : String) -> Int32 =
+  #| path => {
+  #|   const fs = process.getBuiltinModule("fs");
+  #|   const fd = fs.openSync(path, "a");
+  #|   const result = process.getBuiltinModule("child_process").spawnSync("flock", ["-w", "600", "3"], {
+  #|     stdio: ["ignore", "ignore", "inherit", fd],
+  #|   });
+  #|   if (result.status === 0) return fd;
+  #|   fs.closeSync(fd);
+  #|   if (result.error) throw result.error;
+  #|   if (result.status !== 1) throw new Error("Cannot lock " + path);
+  #|   return -1;
+  #| }
+
+///|
+extern "js" fn history_lock_release(fd : Int32) -> Unit =
+  #| fd => process.getBuiltinModule("fs").closeSync(fd)
+
+///|
+extern "js" fn history_join(left : String, right : String) -> String =
+  #| (left, right) => process.getBuiltinModule("path").join(left, right)
+
+///|
+extern "js" fn history_parent(path : String) -> String? =
+  #| path => process.getBuiltinModule("path").dirname(path)
+
+///|
+fn history_resolve_commit(repo : String, reference : String) -> String raise {
+  checked([
+    "git",
+    "-C",
+    repo,
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    reference + "^{commit}",
+  ])
+  .trim()
+  .to_owned()
+}
+
+///|
+fn history_optional_git_show(
+  repo : String,
+  commit : String,
+  path : String,
+) -> String {
+  let result = run(["git", "-C", repo, "show", commit + ":" + path])
+  if result.code == 0 {
+    result.out
+  } else {
+    ""
+  }
+}
+
+///|
+fn history_declares_test_clock(text : String) -> Bool {
+  for line in text.split("\n") {
+    let line = line.trim()
+    match line.split_once("=") {
+      Some((key, _)) => if key.trim().to_owned() == "test-clock" { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+///|
+fn history_clock_feature(repo : String, commit : String) -> String {
+  if history_declares_test_clock(
+      history_optional_git_show(repo, commit, "rust/crates/ccusage/Cargo.toml"),
+    ) {
+    return "test-clock"
+  }
+  if history_declares_test_clock(
+      history_optional_git_show(
+        repo, commit, "rust/crates/ccusage-core/Cargo.toml",
+      ),
+    ) {
+    return "ccusage-core/test-clock"
+  }
+  ""
+}
+
+///|
+fn history_build_key(commit : String, feature : String) -> String {
+  if feature == "" {
+    return commit
+  }
+  commit + "+" + feature.replace(old="/", new="-")
+}
+
+///|
+fn history_is_archived_rollout(path : String) -> Bool {
+  path.has_prefix("archived_sessions/") &&
+  (path.has_suffix(".jsonl") || path.has_suffix(".jsonl.zst"))
+}
+
+///|
+fn history_is_compressed_rollout(path : String) -> Bool {
+  (path.has_prefix("archived_sessions/") || path.has_prefix("sessions/")) &&
+  path.has_suffix(".jsonl.zst")
+}
+
+///|
+fn history_reads_input_class(
+  repo : String,
+  variant : Variant,
+  commit : String,
+) -> Bool {
+  if variant.commit == "" {
+    return false
+  }
+  run(["git", "-C", repo, "merge-base", "--is-ancestor", commit, variant.commit]).code ==
+  0
+}
+
+///|
+fn history_codex_layout(
+  repo : String,
+  variants : Array[Variant],
+  custom_dir : String,
+) -> (String, String, String, String) raise {
+  let archived_commit = "a9b12c43ac608d308bb4a2c5f5673dc6b9e530c1"
+  let zstd_commit = "44a3aa84e84cbc1afa40dab3f2849e03e9a9b054"
+  let archived_skipped : Array[String] = []
+  let zstd_skipped : Array[String] = []
+  for variant in variants {
+    if !history_reads_input_class(repo, variant, archived_commit) {
+      archived_skipped.push(variant.label)
+    }
+    if !history_reads_input_class(repo, variant, zstd_commit) {
+      zstd_skipped.push(variant.label)
+    }
+  }
+  if archived_skipped.is_empty() && zstd_skipped.is_empty() {
+    return ("current", "", "", "")
+  }
+  let reasons : Array[String] = []
+  if !archived_skipped.is_empty() {
+    reasons.push(
+      archived_skipped.join(", ") +
+      " cannot read archived sessions (added in #1230)",
+    )
+  }
+  if !zstd_skipped.is_empty() {
+    reasons.push(
+      zstd_skipped.join(", ") +
+      " cannot read zstd-compressed rollouts (added in #1890)",
+    )
+  }
+  let details = reasons.join("; ")
+  let real_warning = "⚠️ **Warning:** in local logs, " +
+    details +
+    ", so Codex and unified rows across those changes compare different input.\n\n"
+  if custom_dir == "" {
+    return (
+      "legacy",
+      "Note: " +
+      details +
+      ". The Codex fixture therefore uses the legacy layout: every rollout uncompressed under `sessions/`, which every ref reads in full.",
+      "",
+      real_warning,
+    )
+  }
+  let mut archived_present = false
+  let mut zstd_present = false
+  let entries = fs_result("files", custom_dir)
+  for i = 1; i < entries.length(); i = i + 3 {
+    let path = entries[i]
+    if history_is_archived_rollout(path) {
+      archived_present = true
+    }
+    if history_is_compressed_rollout(path) {
+      zstd_present = true
+    }
+  }
+  let custom_details : Array[String] = []
+  if archived_present && !archived_skipped.is_empty() {
+    custom_details.push(
+      archived_skipped.join(", ") +
+      " cannot read archived sessions (added in #1230)",
+    )
+  }
+  if zstd_present && !zstd_skipped.is_empty() {
+    custom_details.push(
+      zstd_skipped.join(", ") +
+      " cannot read zstd-compressed rollouts (added in #1890)",
+    )
+  }
+  let warning = if custom_details.is_empty() {
+    ""
+  } else {
+    "⚠️ **Warning:** the custom Codex fixture contains input some refs skip: " +
+    custom_details.join("; ") +
+    ". Those refs read less input, so their Codex and unified rows are not comparable. Omit both fixture options to get a fixture every ref reads."
+  }
+  ("custom", "", warning, real_warning)
+}
+
+///|
+fn history_fixture_paths(
+  cache : String,
+  size_mib : String,
+  layout : String,
+  hash : String,
+) -> (String, String, String) {
+  let size_key = if size_mib == "" { "profiled" } else { size_mib }
+  let root = history_join(
+    history_join(cache, "fixture"),
+    size_key + "-" + layout + "-" + hash[:12].to_owned(),
+  )
+  (
+    history_join(root, "claude"),
+    history_join(root, "codex"),
+    history_join(root, "grok"),
+  )
+}
+
+///|
+fn history_ensure_fixture(
+  repo : String,
+  cache : String,
+  size_mib : String,
+  layout : String,
+) -> (String, String, String) raise {
+  let generator = history_join(
+    repo, "apps/ccusage/scripts/generate-large-fixture.ts",
+  )
+  let hash = history_file_sha256(generator)[:12].to_owned()
+  let (claude, codex, grok) = history_fixture_paths(
+    cache, size_mib, layout, hash,
+  )
+  let fixture_root = history_parent(claude).unwrap_or(".")
+  let done = history_join(fixture_root, ".complete")
+  let lock = fixture_root + ".moonbit.lock"
+  mkdir(history_parent(fixture_root).unwrap_or("."))
+  let fd = history_lock_acquire(lock)
+  guard fd >= 0 else {
+    fail("Timed out waiting for fixture cache lock: " + lock)
+  }
+  defer history_lock_release(fd)
+  if !exists(done) {
+    if exists(fixture_root) {
+      remove_tree(fixture_root)
+    }
+    progress(
+      "generating " +
+      (if size_mib == "" { "real-sized" } else { size_mib + " MiB" }) +
+      " fixtures in " +
+      fixture_root,
+    )
+    let argv : Array[String] = [
+      generator, "--output-dir", claude, "--codex-output-dir", codex, "--grok-output-dir",
+      grok, "--codex-layout", layout,
+    ]
+    if size_mib != "" {
+      argv.push("--size-mib")
+      argv.push(size_mib)
+      argv.push("--codex-size-mib")
+      argv.push(size_mib)
+      argv.push("--grok-size-mib")
+      argv.push(size_mib)
+    }
+    ignore(checked(argv))
+    write_text(done, "")
+  }
+  (claude, codex, grok)
+}
+
+///|
+fn history_build_cached_variant(
+  repo : String,
+  cache : String,
+  worktree : String,
+  commit : String,
+  feature : String,
+) -> String raise {
+  let key = history_build_key(commit, feature)
+  let bin = history_join(
+    history_join(cache, "bin"),
+    history_join(key, "ccusage"),
+  )
+  if history_is_file(bin) {
+    return bin
+  }
+  let lock = history_join(cache, "moonbit-build.lock")
+  let fd = history_lock_acquire(lock)
+  guard fd >= 0 else { fail("Timed out waiting for build cache lock: " + lock) }
+  defer history_lock_release(fd)
+  if history_is_file(bin) {
+    return bin
+  }
+  if !exists(worktree) {
+    ignore(
+      checked([
+        "git", "-C", repo, "worktree", "add", "--detach", "--quiet", worktree, commit,
+      ]),
+    )
+  }
+  ignore(
+    checked(["git", "-C", worktree, "checkout", "--detach", "--quiet", commit]),
+  )
+  progress("building " + key)
+  let argv : Array[String] = [
+    "env",
+    "CARGO_TARGET_DIR=" + history_join(cache, "target"),
+    "cargo",
+    "build",
+    "--manifest-path",
+    history_join(worktree, "rust/Cargo.toml"),
+    "--release",
+    "-p",
+    "ccusage",
+    "--bin",
+    "ccusage",
+  ]
+  if feature != "" {
+    argv.push("--features")
+    argv.push(feature)
+  }
+  ignore(checked(argv))
+  mkdir(history_parent(bin).unwrap_or(cache))
+  let partial = bin + ".partial"
+  history_copy_executable(
+    history_join(history_join(cache, "target"), "release/ccusage"),
+    partial,
+  )
+  history_rename(partial, bin)
+  bin
+}
+
+///|
+fn resolve_variants(opts : Options, pin_clock : Bool) -> Array[Variant] raise {
+  let repo = checked(["git", "rev-parse", "--show-toplevel"]).trim().to_owned()
+  let configured_cache = opt(opts, "cache-dir")
+  let cache = if configured_cache == "" {
+    history_join(repo, "rust/target/bench-history")
+  } else {
+    absolute(configured_cache)
+  }
+  mkdir(cache)
+  let scratch = temp_dir("ccusage-bench-src.")
+  let worktree = history_join(scratch, "src")
+  defer {
+    if exists(worktree) {
+      let _ = run(["git", "-C", repo, "worktree", "remove", "--force", worktree])
+    }
+    remove_tree(scratch)
+  }
+  let variants : Array[Variant] = []
+  for reference in opts.refs {
+    if history_is_file(reference) {
+      variants.push({
+        label: reference,
+        bin: absolute(reference),
+        commit: "",
+        feature: "",
+      })
+      continue
+    }
+    let commit = history_resolve_commit(repo, reference)
+    let feature = if pin_clock {
+      history_clock_feature(repo, commit)
+    } else {
+      ""
+    }
+    let bin = history_build_cached_variant(
+      repo, cache, worktree, commit, feature,
+    )
+    variants.push({ label: reference, bin, commit, feature, })
+  }
+  variants
+}
+
+///|
+fn history_commands(opts : Options) -> Array[String] {
+  let configured = opt(opts, "commands")
+  if configured == "" {
+    return default_commands()
+  }
+  configured.split(",").map(fn(command) { command.trim().to_owned() }).collect()
+}
+
+///|
+fn history_section(
+  title : String,
+  variants : Array[Variant],
+  env : Array[String],
+  clean : Bool,
+  commands : Array[String],
+  opts : Options,
+) -> String raise {
+  let sections : Array[String] = []
+  for command in commands {
+    let result = measure(variants, command, env, clean, opts, title)
+    sections.push(history_table(result, variants, opts))
+  }
+  "## " + title + "\n\n" + sections.join("\n\n") + "\n\n"
+}
+
+///|
+fn command_argv(
+  bin : String,
+  command : String,
+  env : Array[String],
+  clean : Bool,
+) -> Array[String] {
+  let argv = if clean { ["env", "-i"] } else { ["env"] }
+  argv.append(env)
+  argv.push(bin)
+  for word in command.split(" ") {
+    if !word.is_empty() {
+      argv.push(word.to_owned())
+    }
+  }
+  argv.append(["--offline", "--json"])
+  argv
+}
+
+///|
+fn rotated_index(
+  n : Int32,
+  offset : Int32,
+  position : Int32,
+) -> Int32 where {
+  proof_require: 0 < n,
+  proof_require: 0 <= offset && offset < n,
+  proof_require: 0 <= position && position < n,
+  proof_ensure: result => 0 <= result && result < n,
+  proof_ensure: result => {
+    (result < offset && position == n - offset + result) ||
+    (result >= offset && position == result - offset)
+  },
+} {
+  let split = n - offset
+  if position < split {
+    position + offset
+  } else {
+    position - split
+  }
+}
+
+///|
+fn round_order(variants : Int32, round : Int32) -> Array[Int32] {
+  let order = []
+  let offset = round % variants
+  for position in 0..<variants {
+    order.push(rotated_index(variants, offset, position))
+  }
+  order
+}
+
+// NOTE(2026-11-21, #2449): Hyperfine skewed parallel OpenCode timings. Use Bash for wall and CPU, with six digits to avoid rounding 0.9998 seconds to 0.:00.
+
+///|
+fn timed(argv : Array[String], dir : String, title : String) -> Sample raise {
+  let shell =
+    #|TIMEFORMAT='%6R %6U %6S'; dir=$1; shift
+    #|{ time command time -f %M -o "$dir/rss" "$@" >/dev/null 2>"$dir/errors"; } 2>"$dir/times"
+  let p = run(["env", "LC_ALL=C", "bash", "-c", shell, "timed", dir, ..argv])
+  guard p.code == 0 else {
+    let errors = if exists("\{dir}/errors") {
+      read_text("\{dir}/errors")
+    } else {
+      p.err
+    }
+    fail("\{title} failed (\{p.code}): \{errors}")
+  }
+  let fields = read_text("\{dir}/times").trim().split(" ").collect()
+  guard fields.length() == 3 else { fail("Invalid timing data for \{title}") }
+  let wall = @string.parse_double(fields[0])
+  let cpu = @string.parse_double(fields[1]) + @string.parse_double(fields[2])
+  let rss = @string.parse_double(read_text("\{dir}/rss").trim())
+  {
+    wall: wall * 1000.0,
+    cpu: cpu * 1000.0,
+    rss: rss * 1024.0,
+    instructions: None,
+  }
+}
+
+///|
+fn counters(text : String, variants : Array[Variant]) -> Array[Double?] raise {
+  guard @json.parse(text)
+    is { "schema_version": 2, "results": Array(results), .. } else {
+    fail("Expected hyperfine JSON schema version 2")
+  }
+  let counts = []
+  for variant in variants {
+    let mut found = false
+    let mut count = None
+    for result in results {
+      guard result is { "name": String(name), .. } else {
+        fail("Missing hyperfine command name")
+      }
+      if name != variant.label {
+        continue
+      }
+      if found {
+        fail("Duplicate hyperfine result for \{name}")
+      }
+      found = true
+      if result
+        is {
+          "measurements": [
+            { "instructions": { "value": Number(n, ..), .. }, .. },
+            ..,
+          ],
+          ..
+        } {
+        count = Some(n)
+      }
+    }
+    if !found {
+      fail("Missing hyperfine result for \{variant.label}")
+    }
+    counts.push(count)
+  }
+  counts
+}
+
+///|
+fn measure(
+  variants : Array[Variant],
+  command : String,
+  env : Array[String],
+  clean : Bool,
+  opts : Options,
+  title : String,
+) -> Measurement raise {
+  let dir = temp_dir("ccusage-perf.")
+  defer remove_tree(dir)
+  progress("\{title} / \{command} started")
+  let commands = variants.map(v => command_argv(v.bin, command, env, clean))
+  let samples = Array::makei(variants.length(), _ => [])
+  for rounds in [opts.warmup, opts.runs] {
+    for round in 0..<rounds {
+      for index in round_order(variants.length(), round) {
+        let sample = timed(
+          commands[index],
+          dir,
+          "\{title} / \{variants[index].label} / \{command}",
+        )
+        samples[index].push(sample)
+      }
+    }
+  }
+  let path = "\{dir}/hyperfine.json"
+  let argv = [
+    "hyperfine", "--shell", "none", "--runs", "1", "--metrics", "all", "--export-json",
+    path, "--style", "none", "--output", "pipe",
+  ]
+  for variant in variants {
+    argv.append(["--command-name", variant.label])
+  }
+  for args in commands {
+    argv.push(args.map(arg => @json.to_json(arg).stringify()).join(" "))
+  }
+  ignore(checked(argv))
+  let counts = counters(read_text(path), variants)
+  let measured = Array::makei(variants.length(), i => {
+    samples[i][opts.warmup:].map(s => { ..s, instructions: counts[i], })
+  })
+  progress("\{title} / \{command} done")
+  { command, samples: measured, label: "", fork: false, }
+}
+
+///|
+struct Summary {
+  median : Double
+  min : Double
+  max : Double
+}
+
+///|
+#derive(Eq, Debug)
+enum Verdict {
+  Regression
+  Improvement
+  Unchanged
+}
+
+///|
+struct Metric {
+  summary : Summary
+  verdict : Verdict
+}
+
+///|
+struct Comparison {
+  wall : Metric
+  cpu : Metric
+  rss : Metric
+  instructions : Summary?
+}
+
+///|
+struct VariantSummary {
+  wall : Summary
+  cpu : Summary
+  rss : Summary
+}
+
+///|
+struct Overall {
+  regression : Bool
+  text : String
+}
+
+///|
+extern "js" fn fixed(value : Double, places : Int32) -> String =
+  #| (value, places) => value.toFixed(places)
+
+///|
+fn lower_median_index(
+  n : Int32,
+) -> Int32 where {
+  proof_require: n > 0,
+  proof_ensure: result => 0 <= result && result <= n / 2 && n / 2 < n,
+  proof_ensure: result => result + n / 2 == n - 1 && n / 2 - result <= 1,
+} {
+  (n - 1) / 2
+}
+
+///|
+fn summarize(values : Array[Double]) -> Summary raise {
+  guard values.length() > 0 else { fail("Cannot summarize zero measurements") }
+  let sorted = values.copy()
+  sorted.sort()
+  let n = sorted.length()
+  let lower = lower_median_index(n)
+  let upper = n / 2
+  let median = if lower == upper {
+    sorted[lower]
+  } else {
+    (sorted[lower] + sorted[upper]) / 2.0
+  }
+  { median, min: sorted[0], max: sorted[n - 1], }
+}
+
+///|
+fn required_agreement(
+  n : Int32,
+) -> Int32 where {
+  proof_require: 0 < n,
+  proof_ensure: result => result > 0 && result <= n,
+  proof_ensure: result => result * 5 >= n * 4 && (result - 1) * 5 < n * 4,
+} {
+  n - n / 5
+}
+
+///|
+fn significant_change(
+  n : Int32,
+  votes : Int32,
+  past_threshold : Bool,
+) -> Bool where {
+  proof_require: n > 0,
+  proof_require: 0 <= votes && votes <= n,
+  proof_ensure: result => result == (past_threshold && 5 * votes >= 4 * n),
+} {
+  past_threshold && votes >= required_agreement(n)
+}
+
+///|
+fn classify_ratios(ratios : Array[Double], threshold : Double) -> Metric raise {
+  let summary = summarize(ratios)
+  let n = ratios.length()
+  let above = ratios.iter().filter(x => x > 1.0).count()
+  let below = ratios.iter().filter(x => x < 1.0).count()
+  let verdict = match summary.median {
+    median if significant_change(n, above, median > 1.0 + threshold) =>
+      Regression
+    median if significant_change(n, below, median < 1.0 - threshold) =>
+      Improvement
+    _ => Unchanged
+  }
+  { summary, verdict, }
+}
+
+///|
+fn compare_samples(
+  samples : Array[Array[Sample]],
+  reference : Int32,
+  variant : Int32,
+  threshold : Double,
+  wall_threshold : Double,
+) -> Comparison raise {
+  guard reference < samples.length() && variant < samples.length() else {
+    fail("Comparison variant index is out of range")
+  }
+  let base_samples = samples[reference]
+  let head_samples = samples[variant]
+  guard base_samples.length() > 0 &&
+    base_samples.length() == head_samples.length() else {
+    fail("Comparison requires matching, non-empty sample rounds")
+  }
+  let wall : Array[Double] = []
+  let cpu : Array[Double] = []
+  let rss : Array[Double] = []
+  let instructions : Array[Double] = []
+  let mut has_instructions = true
+  for index in 0..<base_samples.length() {
+    let base = base_samples[index]
+    let head = head_samples[index]
+    for sample in [base, head] {
+      guard sample.wall > 0.0 && sample.cpu > 0.0 && sample.rss > 0.0 else {
+        fail("Comparison measurements must be positive")
+      }
+    }
+    wall.push(head.wall / base.wall)
+    cpu.push(head.cpu / base.cpu)
+    rss.push(head.rss / base.rss)
+    match (base.instructions, head.instructions) {
+      (Some(a), Some(b)) if a > 0.0 => instructions.push(b / a)
+      _ => has_instructions = false
+    }
+  }
+  {
+    wall: classify_ratios(wall, wall_threshold),
+    cpu: classify_ratios(cpu, threshold),
+    rss: classify_ratios(rss, threshold),
+    instructions: if has_instructions {
+      Some(summarize(instructions))
+    } else {
+      None
+    },
+  }
+}
+
+///|
+fn variant_summary(
+  samples : Array[Array[Sample]],
+  variant : Int32,
+) -> VariantSummary raise {
+  guard variant < samples.length() && samples[variant].length() > 0 else {
+    fail("Cannot summarize zero measurements")
+  }
+  let wall : Array[Double] = []
+  let cpu : Array[Double] = []
+  let rss : Array[Double] = []
+  for sample in samples[variant] {
+    wall.push(sample.wall)
+    cpu.push(sample.cpu)
+    rss.push(sample.rss)
+  }
+  { wall: summarize(wall), cpu: summarize(cpu), rss: summarize(rss), }
+}
+
+///|
+fn format_duration(milliseconds : Double) -> String {
+  if milliseconds >= 1000.0 {
+    fixed(milliseconds / 1000.0, 2) + "s"
+  } else {
+    fixed(milliseconds, 0) + "ms"
+  }
+}
+
+///|
+fn format_ratio(value : Double) -> String {
+  fixed(value, 2)
+}
+
+///|
+fn format_size(bytes : Int64) -> String {
+  fixed(bytes.to_double() / 1024.0, 2) + " KiB"
+}
+
+///|
+fn format_data_size(bytes : Int64) -> String {
+  if bytes >= 1073741824L {
+    fixed(bytes.to_double() / 1073741824.0, 2) + " GiB"
+  } else {
+    fixed(bytes.to_double() / 1048576.0, 2) + " MiB"
+  }
+}
+
+///|
+fn format_memory_size(bytes : Double) -> String {
+  if bytes >= 1073741824.0 {
+    fixed(bytes / 1073741824.0, 2) + " GiB"
+  } else if bytes >= 1048576.0 {
+    fixed(bytes / 1048576.0, 0) + " MiB"
+  } else {
+    fixed(bytes / 1024.0, 0) + " KiB"
+  }
+}
+
+///|
+fn format_spread(summary : Summary, duration : Bool) -> String {
+  let formatter = if duration { format_duration } else { format_ratio }
+  formatter(summary.median) +
+  " (" +
+  formatter(summary.min) +
+  "–" +
+  formatter(summary.max) +
+  ")"
+}
+
+///|
+fn escaped_cell(value : String) -> String {
+  value.replace(old="|", new="\\|").replace(old="\n", new="<br>")
+}
+
+///|
+fn table(headers : Array[String], rows : Array[Array[String]]) -> String {
+  let header_cells = headers.map(escaped_cell).join(" | ")
+  let separators = headers.map(fn(_) { "---" }).join(" | ")
+  let lines = ["| " + header_cells + " |", "| " + separators + " |"]
+  for row in rows {
+    lines.push("| " + row.map(escaped_cell).join(" | ") + " |")
+  }
+  lines.join("\n")
+}
+
+///|
+fn comparison_labels(comparison : Comparison) -> Array[String] {
+  let labels : Array[String] = []
+  match comparison.wall.verdict {
+    Regression => labels.push("slower")
+    Improvement => labels.push("faster")
+    Unchanged => ()
+  }
+  match comparison.cpu.verdict {
+    Regression => labels.push("more CPU")
+    Improvement => labels.push("less CPU")
+    Unchanged => ()
+  }
+  match comparison.rss.verdict {
+    Regression => labels.push("more memory")
+    Improvement => labels.push("less memory")
+    Unchanged => ()
+  }
+  labels
+}
+
+///|
+fn comparison_verdict(comparison : Comparison) -> String {
+  let labels = comparison_labels(comparison)
+  if labels.length() == 0 {
+    return "unchanged"
+  }
+  (if metric_regressed(comparison) { "⚠️ " } else { "✅ " }) +
+  labels.join(", ")
+}
+
+///|
+fn metric_regressed(comparison : Comparison) -> Bool {
+  comparison.wall.verdict == Regression ||
+  comparison.cpu.verdict == Regression ||
+  comparison.rss.verdict == Regression
+}
+
+///|
+fn metric_improved(comparison : Comparison) -> Bool {
+  comparison.wall.verdict == Improvement ||
+  comparison.cpu.verdict == Improvement ||
+  comparison.rss.verdict == Improvement
+}
+
+///|
+fn percent(ratio : Double) -> Int32 {
+  (ratio * 100.0 + 0.5).to_int()
+}
+
+///|
+fn result_name(result : Measurement) -> String {
+  if result.label == "" {
+    return "`" + result.command + "`"
+  }
+  "`" + result.command + "` on " + result.label
+}
+
+///|
+fn result_description(result : Measurement, comparison : Comparison) -> String {
+  result_name(result) + " (" + comparison_labels(comparison).join(", ") + ")"
+}
+
+///|
+fn overall_verdict(
+  opts : Options,
+  results : Array[Measurement],
+  targeted : Array[Measurement],
+) -> Overall raise {
+  let all : Array[Measurement] = []
+  for result in results {
+    all.push(result)
+  }
+  for result in targeted {
+    all.push(result)
+  }
+  let regressions : Array[String] = []
+  let improvements : Array[String] = []
+  for result in all {
+    let comparison = compare_samples(
+      result.samples,
+      0,
+      1,
+      opts.threshold,
+      opts.wall_threshold,
+    )
+    if metric_regressed(comparison) {
+      regressions.push(result_description(result, comparison))
+    }
+    if metric_improved(comparison) {
+      improvements.push(result_description(result, comparison))
+    }
+  }
+  let wall = percent(opts.wall_threshold)
+  let cpu = percent(opts.threshold)
+  if regressions.length() > 0 {
+    return {
+      regression: true,
+      text: "**Verdict: ⚠️ possible regression** in " +
+      regressions.join(", ") +
+      "; wall time above +" +
+      wall.to_string() +
+      "% or CPU time or peak RSS above +" +
+      cpu.to_string() +
+      "%, consistent across rounds.",
+    }
+  }
+  if improvements.length() > 0 {
+    return {
+      regression: false,
+      text: "**Verdict: ✅ improved** in " +
+      improvements.join(", ") +
+      "; nothing regressed beyond the thresholds.",
+    }
+  }
+  {
+    regression: false,
+    text: "**Verdict: no significant change** (no command moved consistently beyond ±" +
+    wall.to_string() +
+    "% wall time or ±" +
+    cpu.to_string() +
+    "% CPU time and peak RSS).",
+  }
+}
+
+///|
+fn diff(opts : Options) -> Int32 raise {
+  let real = has(opts, "real")
+  if has(opts, "fixture") && real {
+    fail("--real and --fixture are mutually exclusive")
+  }
+  if opts.refs.length() != 2 {
+    fail("Pass exactly two git refs or ccusage binary paths: <base> <head>")
+  }
+  let fixture_dir = if real {
+    ""
+  } else if opt(opts, "fixture") != "" {
+    absolute(opt(opts, "fixture"))
+  } else {
+    temp_dir("ccusage-diff-fixture.")
+  }
+  let own_fixture = !real && opt(opts, "fixture") == ""
+  defer (if own_fixture { remove_tree(fixture_dir) })
+  let manifest = if real {
+    @json.Json::null()
+  } else {
+    diff_fixture(
+      checked(["git", "rev-parse", "--show-toplevel"]).trim().to_owned(),
+      fixture_dir,
+    )
+  }
+  let variants = resolve_variants(opts, true)
+  if variants.length() != 2 {
+    fail("diff-refs expected one base and one head binary")
+  }
+  let base = variants[0].bin
+  let head = variants[1].bin
+  let pin = variants[0].feature != "" && variants[1].feature != ""
+  if !real &&
+    !pin &&
+    diff_string(
+      diff_manifest_field(
+        diff_manifest_field(manifest, "env").unwrap_or(@json.Json::null()),
+        "CCUSAGE_TEST_NOW",
+      ),
+    ) !=
+    "" {
+    progress(
+      "one or both binaries cannot use CCUSAGE_TEST_NOW, so comparison runs under the wall clock",
+    )
+  }
+  let env = diff_environment(manifest, real, pin)
+  let cwd = if real {
+    ""
+  } else {
+    diff_string(diff_manifest_field(manifest, "cwd"))
+  }
+  let (since, until) = diff_dates(real, manifest, opts)
+  let cases = diff_command_plan(diff_report_commands(head), since, until, real)
+  if cases.is_empty() {
+    fail("No report commands found")
+  }
+  progress(
+    "comparing " +
+    cases.length().to_string() +
+    " commands: base " +
+    base +
+    ", head " +
+    head +
+    (if real {
+      " (real local logs)"
+    } else {
+      " (golden fixture " + fixture_dir + ")"
+    }),
+  )
+  let output_dir = diff_output_dir(opt(opts, "output-dir"))
+  let counts : Map[DiffStatus, Int32] = Map([])
+  counts[Identical] = 0
+  counts[Different] = 0
+  counts[Unstable] = 0
+  counts[Failed] = 0
+  let jobs = @string.parse_int(opt(opts, "jobs"))
+  let allow_stderr = has(opts, "allow-stderr-diff")
+  let mut start = 0
+  while start < cases.length() {
+    let end = diff_chunk_end(start, cases.length(), jobs)
+    let states : Array[DiffState] = []
+    for i in start..<end {
+      let case_ = cases[i]
+      states.push({ case_, base: [], head: [], })
+    }
+    let verdicts = diff_compare_chunk(
+      states,
+      base,
+      head,
+      env,
+      !real,
+      cwd,
+      output_dir,
+      allow_stderr,
+    )
+    for verdict in verdicts {
+      counts[verdict.status] = counts.get(verdict.status).unwrap_or(0) + 1
+    }
+    start = end
+  }
+  println("")
+  println("| Commands run | Identical | Different | Unstable | Failed |")
+  println("| --- | --- | --- | --- | --- |")
+  println(
+    "| " +
+    cases.length().to_string() +
+    " | " +
+    counts[Identical].to_string() +
+    " | " +
+    counts[Different].to_string() +
+    " | " +
+    counts[Unstable].to_string() +
+    " | " +
+    counts[Failed].to_string() +
+    " |",
+  )
+  if counts[Identical] == cases.length() {
+    remove_tree(output_dir)
+  } else {
+    println("\nSaved outputs: " + output_dir)
+  }
+  diff_exit_code(counts[Different], counts[Unstable], counts[Failed])
+}
+
+///|
+fn diff_chunk_end(
+  start : Int32,
+  total : Int32,
+  jobs : Int32,
+) -> Int32 where {
+  proof_require: 0 <= start && start < total,
+  proof_require: jobs > 0,
+  proof_ensure: result => start < result && result <= total,
+  proof_ensure: result => {
+    result - start <= jobs && (result == total || result - start == jobs)
+  },
+} {
+  if jobs < total - start {
+    start + jobs
+  } else {
+    total
+  }
+}
+
+///|
+fn diff_exit_code(
+  different : Int32,
+  unstable : Int32,
+  failed : Int32,
+) -> Int32 where {
+  proof_require: different >= 0 && unstable >= 0 && failed >= 0,
+  proof_ensure: result => {
+    (result == 0) == (different == 0 && unstable == 0 && failed == 0)
+  },
+  proof_ensure: result => {
+    (result == 1) == (different > 0 && unstable == 0 && failed == 0)
+  },
+  proof_ensure: result => (result == 2) == (unstable > 0 || failed > 0),
+} {
+  if unstable > 0 || failed > 0 {
+    2
+  } else if different > 0 {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+struct DiffRaw {
+  code : Int32
+  stdout : String
+  stderr : String
+  error : String
+}
+
+///|
+struct DiffCase {
+  id : String
+  args : Array[String]
+  json : Bool
+}
+
+///|
+struct DiffRun {
+  label : String
+  code : Int32
+  out_path : String
+  err_path : String
+  error : String
+}
+
+///|
+#derive(Eq, Hash, Debug)
+enum DiffStatus {
+  Identical
+  Different
+  Unstable
+  Failed
+}
+
+///|
+struct DiffVerdict {
+  status : DiffStatus
+  streams : Array[String]
+  base_index : Int32
+  head_index : Int32
+}
+
+///|
+struct DiffState {
+  case_ : DiffCase
+  base : Array[DiffRun]
+  head : Array[DiffRun]
+}
+
+///|
+struct DiffVariant {
+  name : String
+  args : Array[String]
+  window : Bool
+  timezone : String
+}
+
+///|
+struct DiffRequest {
+  prefix : String
+  case_index : Int32
+  side : String
+  number : Int32
+}
+
+///|
+extern "js" fn diff_is_directory(path : String) -> Bool =
+  #| path => {
+  #|   try { return process.getBuiltinModule("fs").statSync(path).isDirectory(); }
+  #|   catch (_) { return false; }
+  #| }
+
+///|
+extern "js" fn diff_utc_dates() -> FixedArray[String] =
+  #| () => {
+  #|   const today = new Date();
+  #|   today.setUTCHours(0, 0, 0, 0);
+  #|   const format = d => d.toISOString().slice(0, 10).replaceAll("-", "");
+  #|   return [
+  #|     format(new Date(today.getTime() - 30 * 86400000)),
+  #|     format(new Date(today.getTime() - 86400000)),
+  #|   ];
+  #| }
+
+///|
+fn diff_raw(
+  program : String,
+  args : Array[String],
+  env : Array[String],
+  clean : Bool,
+  cwd : String,
+) -> DiffRaw raise {
+  let text = diff_spawn(
+    program,
+    FixedArray::from_array(args),
+    FixedArray::from_array(env),
+    clean,
+    cwd,
+  )
+  let parsed = @json.parse(text) catch {
+    _ => fail("invalid child process response")
+  }
+  diff_raw_from_json(parsed)
+}
+
+///|
+fn diff_raw_from_json(value : @json.Json) -> DiffRaw {
+  match value {
+    @json.Json::Object(fields) => {
+      let code = match fields.get("code") {
+        Some(@json.Json::Number(number, ..)) => number.to_int()
+        _ => 255
+      }
+      let stdout = match fields.get("stdout") {
+        Some(@json.Json::String(text)) => text
+        _ => ""
+      }
+      let stderr = match fields.get("stderr") {
+        Some(@json.Json::String(text)) => text
+        _ => ""
+      }
+      let error = match fields.get("error") {
+        Some(@json.Json::String(text)) => text
+        _ => ""
+      }
+      { code, stdout, stderr, error, }
+    }
+    _ =>
+      {
+        code: 255,
+        stdout: "",
+        stderr: "",
+        error: "invalid child process response",
+      }
+  }
+}
+
+///|
+fn diff_spawn_requests(
+  requests : Array[DiffRequest],
+  states : Array[DiffState],
+  base : String,
+  head : String,
+  env : Array[String],
+  clean : Bool,
+  cwd : String,
+) -> Array[DiffRaw] raise {
+  let jobs : Array[@json.Json] = []
+  for request in requests {
+    let case_ = states[request.case_index].case_
+    let job : Map[String, @json.Json] = Map([])
+    job["prefix"] = @json.Json::string(request.prefix)
+    job["bin"] = @json.Json::string(
+      if request.side == "head" {
+        head
+      } else {
+        base
+      },
+    )
+    job["args"] = @json.Json::array(
+      case_.args.map(fn(arg) { @json.Json::string(arg) }),
+    )
+    job["env"] = @json.Json::array(
+      env.map(fn(pair) { @json.Json::string(pair) }),
+    )
+    job["clean"] = @json.Json::boolean(clean)
+    job["cwd"] = @json.Json::string(cwd)
+    jobs.push(@json.Json::object(job))
+  }
+  let response = diff_spawn_batch(@json.Json::array(jobs).stringify())
+  let parsed = @json.parse(response) catch {
+    _ => fail("invalid parallel child process response")
+  }
+  match parsed {
+    @json.Json::Array(results) => {
+      if results.length() != requests.length() {
+        fail("parallel child process response count did not match requests")
+      }
+      results.map(diff_raw_from_json)
+    }
+    @json.Json::Object(fields) => {
+      let message = match fields.get("error") {
+        Some(@json.Json::String(text)) => text
+        _ => "parallel child process runner failed"
+      }
+      requests.map(fn(_) {
+        { code: 255, stdout: "", stderr: "", error: message, }
+      })
+    }
+    _ => fail("invalid parallel child process response")
+  }
+}
+
+///|
+fn diff_run_checked(
+  program : String,
+  args : Array[String],
+  env : Array[String],
+  clean : Bool,
+  cwd : String,
+) -> String raise {
+  let output = diff_raw(program, args, env, clean, cwd)
+  if output.error != "" {
+    fail("could not run \{program}: \{output.error}")
+  }
+  if output.code != 0 {
+    fail("\{program} exited \{output.code}: \{output.stderr}")
+  }
+  output.stdout
+}
+
+///|
+fn diff_path(parent : String, child : String) -> String {
+  if parent == "" {
+    child
+  } else if parent.has_suffix("/") {
+    parent + child
+  } else {
+    parent + "/" + child
+  }
+}
+
+///|
+fn diff_help_commands(text : String) -> Array[String] {
+  let commands : Array[String] = []
+  let mut in_commands = false
+  for line in text.split("\n") {
+    let value = line.trim()
+    if !in_commands {
+      if value == "COMMANDS:" {
+        in_commands = true
+      }
+    } else {
+      if value == "" {
+        break
+      }
+      let fields = value.split(" ").collect()
+      if fields.length() > 0 && fields[0] != "" {
+        commands.push(fields[0].to_owned())
+      }
+    }
+  }
+  commands
+}
+
+///|
+fn diff_is_report(name : String) -> Bool {
+  name == "daily" ||
+  name == "weekly" ||
+  name == "monthly" ||
+  name == "session" ||
+  name == "blocks"
+}
+
+///|
+fn diff_report_commands(binary : String) -> Array[String] raise {
+  let root = diff_run_checked(binary, ["--help"], [], false, "")
+  let commands : Array[String] = []
+  for command in diff_help_commands(root) {
+    let sub = diff_run_checked(binary, [command, "--help"], [], false, "")
+    let reports = diff_help_commands(sub)
+    if reports.is_empty() {
+      if diff_is_report(command) {
+        commands.push(command)
+      }
+    } else {
+      for report in reports {
+        if diff_is_report(report) {
+          commands.push(command + " " + report)
+        }
+      }
+    }
+  }
+  if commands.is_empty() {
+    fail("\{binary} --help lists no report commands")
+  }
+  commands
+}
+
+///|
+fn diff_output_variants() -> Array[DiffVariant] {
+  [
+    { name: "json", args: ["--json"], window: false, timezone: "UTC", },
+    { name: "table", args: [], window: false, timezone: "UTC", },
+    {
+      name: "json-breakdown",
+      args: ["--json", "--breakdown"],
+      window: false,
+      timezone: "UTC",
+    },
+    { name: "json-window", args: ["--json"], window: true, timezone: "UTC", },
+    {
+      name: "json-mode-calculate",
+      args: ["--json", "--mode", "calculate"],
+      window: false,
+      timezone: "UTC",
+    },
+    {
+      name: "json-mode-display",
+      args: ["--json", "--mode", "display"],
+      window: false,
+      timezone: "UTC",
+    },
+    {
+      name: "json-tz-tokyo",
+      args: ["--json"],
+      window: false,
+      timezone: "Asia/Tokyo",
+    },
+  ]
+}
+
+///|
+fn diff_command_plan(
+  commands : Array[String],
+  since : String,
+  until : String,
+  real : Bool,
+) -> Array[DiffCase] {
+  let result : Array[DiffCase] = []
+  for command in commands {
+    let words = command.split(" ").collect()
+    for variant in diff_output_variants() {
+      let args : Array[String] = []
+      for word in words {
+        args.push(word.to_owned())
+      }
+      args.push("--offline")
+      args.push("--timezone")
+      args.push(variant.timezone)
+      for arg in variant.args {
+        args.push(arg)
+      }
+      if real {
+        if variant.window {
+          args.push("--since")
+          args.push(since)
+        }
+        args.push("--until")
+        args.push(until)
+      } else if variant.window {
+        args.push("--since")
+        args.push(since)
+        args.push("--until")
+        args.push(until)
+      }
+      result.push({
+        id: command.replace(old=" ", new="-") + "--" + variant.name,
+        args,
+        json: variant.args.contains("--json"),
+      })
+    }
+  }
+  result
+}
+
+///|
+extern "js" fn diff_date(value : String) -> Bool =
+  #| value => {
+  #|   if (!/^\d{8}$/.test(value)) return false;
+  #|   const date = value.slice(0, 4) + "-" + value.slice(4, 6) + "-" + value.slice(6);
+  #|   const parsed = new Date(date);
+  #|   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+  #| }
+
+///|
+fn diff_manifest_field(value : @json.Json, name : String) -> @json.Json? {
+  match value {
+    @json.Json::Object(fields) => fields.get(name)
+    _ => None
+  }
+}
+
+///|
+fn diff_string(value : @json.Json?) -> String {
+  match value {
+    Some(@json.Json::String(text)) => text
+    _ => ""
+  }
+}
+
+///|
+fn manifest_errors(manifest : @json.Json) -> Array[String] {
+  let errors = []
+  let cwd = diff_string(diff_manifest_field(manifest, "cwd"))
+  if cwd == "" || !diff_is_directory(cwd) {
+    errors.push("cwd must name an existing directory")
+  }
+  let env = match diff_manifest_field(manifest, "env") {
+    Some(Object(values)) => values
+    _ => Map([])
+  }
+  if env.is_empty() {
+    errors.push("env must be a non-empty object")
+  }
+  for key, value in env {
+    if !(value is String(_)) {
+      errors.push("env.\{key} must be a string")
+    }
+  }
+  let window = diff_manifest_field(manifest, "window").unwrap_or(
+    @json.Json::null(),
+  )
+  for field in ["since", "until"] {
+    if !diff_date(diff_string(diff_manifest_field(window, field))) {
+      errors.push("window.\{field} must be a valid YYYYMMDD date")
+    }
+  }
+  let seeded = match diff_manifest_field(manifest, "seeded") {
+    Some(Array(values)) => values
+    _ => []
+  }
+  if seeded.is_empty() {
+    errors.push("seeded must list store variables")
+  }
+  for i, value in seeded {
+    guard value is String(name) && name != "" else {
+      errors.push("seeded[\{i}] must be a variable name")
+      continue
+    }
+    let stores = diff_string(env.get(name))
+    if !stores.split(",").any(path => exists(path.trim().to_owned())) {
+      errors.push("env.\{name} must name an existing store")
+    }
+  }
+  errors
+}
+
+///|
+fn diff_manifest(dir : String) -> @json.Json raise {
+  let file = diff_path(dir, "golden-env.json")
+  if !exists(file) {
+    fail("\{dir} is not a golden fixture: golden-env.json is missing")
+  }
+  let parsed = @json.parse(read_text(file)) catch {
+    _ => fail("golden-env.json is not valid JSON")
+  }
+  let errors = manifest_errors(parsed)
+  if !errors.is_empty() {
+    fail(
+      "\{dir} is not a usable golden fixture: \{errors.join("; ")}. Pass an empty --fixture directory to export a fresh one.",
+    )
+  }
+  parsed
+}
+
+///|
+fn diff_fixture(repo : String, dir : String) -> @json.Json raise {
+  if !exists(dir) || diff_directory_empty(dir) {
+    mkdir(dir)
+    progress("exporting golden fixture to " + dir)
+    let _ = diff_run_checked(
+      "cargo",
+      [
+        "test",
+        "--manifest-path",
+        diff_path(repo, "rust/Cargo.toml"),
+        "--package",
+        "ccusage",
+        "--test",
+        "golden_matrix",
+        "--",
+        "--ignored",
+        "--exact",
+        "export_golden_fixture",
+      ],
+      ["CCUSAGE_GOLDEN_FIXTURE_DIR=" + dir],
+      false,
+      repo,
+    )
+  }
+  diff_manifest(dir)
+}
+
+///|
+fn diff_environment(
+  manifest : @json.Json,
+  real : Bool,
+  pin_clock : Bool,
+) -> Array[String] {
+  let result : Array[String] = []
+  if !real {
+    match diff_manifest_field(manifest, "env") {
+      Some(@json.Json::Object(values)) =>
+        for (key, value) in values {
+          if key == "LOG_LEVEL" ||
+            key == "COLUMNS" ||
+            key == "TZ" ||
+            key == "NO_COLOR" {
+            continue
+          }
+          if !pin_clock && key == "CCUSAGE_TEST_NOW" {
+            continue
+          }
+          match value {
+            @json.Json::String(text) => result.push(key + "=" + text)
+            _ => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  result.push("COLUMNS=200")
+  result.push("NO_COLOR=1")
+  result.push("TZ=UTC")
+  result
+}
+
+///|
+fn diff_bytes_equal(left : String, right : String) -> Bool raise {
+  let result = run(["cmp", "-s", left, right])
+  match result.code {
+    0 => true
+    1 => false
+    _ => fail("Cannot compare " + left + " and " + right + ": " + result.err)
+  }
+}
+
+///|
+fn diff_first_difference(
+  reference : DiffRun,
+  runs : Array[DiffRun],
+  allow_stderr : Bool,
+) -> (Int32, Array[String])? raise {
+  for index, run in runs {
+    let streams : Array[String] = []
+    if reference.code != run.code {
+      streams.push("exit")
+    }
+    if !diff_bytes_equal(reference.out_path, run.out_path) {
+      streams.push("stdout")
+    }
+    if !allow_stderr && !diff_bytes_equal(reference.err_path, run.err_path) {
+      streams.push("stderr")
+    }
+    if !streams.is_empty() {
+      return Some((index, streams))
+    }
+  }
+  None
+}
+
+///|
+fn diff_classify(
+  base : Array[DiffRun],
+  head : Array[DiffRun],
+  allow_stderr : Bool,
+) -> DiffVerdict raise {
+  let reference = base[0]
+  let prior : Array[DiffRun] = []
+  for i = 1; i < base.length(); i = i + 1 {
+    prior.push(base[i])
+  }
+  match diff_first_difference(reference, prior, allow_stderr) {
+    Some((index, streams)) =>
+      return {
+        status: Unstable,
+        streams,
+        base_index: 0,
+        head_index: index + 1,
+      }
+    None => ()
+  }
+  match diff_first_difference(reference, head, allow_stderr) {
+    Some((index, streams)) =>
+      return { status: Different, streams, base_index: 0, head_index: index, }
+    None => ()
+  }
+  if reference.code == 0 {
+    { status: Identical, streams: [], base_index: 0, head_index: 0, }
+  } else {
+    { status: Failed, streams: ["exit"], base_index: 0, head_index: 0, }
+  }
+}
+
+///|
+fn diff_run_batch(
+  states : Array[DiffState],
+  indices : Array[Int32],
+  side : String,
+  number : Int32,
+  base : String,
+  head : String,
+  env : Array[String],
+  clean : Bool,
+  cwd : String,
+  output_dir : String,
+) -> Unit raise {
+  let requests : Array[DiffRequest] = []
+  for case_index in indices {
+    let directory = diff_path(output_dir, states[case_index].case_.id)
+    mkdir(directory)
+    let prefix = diff_path(directory, side + "-" + number.to_string())
+    requests.push({ case_index, side, number, prefix, })
+  }
+  if requests.is_empty() {
+    return
+  }
+  let results = diff_spawn_requests(
+    requests, states, base, head, env, clean, cwd,
+  )
+  for index in 0..<requests.length() {
+    let request = requests[index]
+    let raw = results[index]
+    let run : DiffRun = {
+      label: request.side + " run " + request.number.to_string(),
+      code: raw.code,
+      out_path: request.prefix + ".stdout",
+      err_path: request.prefix + ".stderr",
+      error: raw.error,
+    }
+    if request.side == "head" {
+      states[request.case_index].head.push(run)
+    } else {
+      states[request.case_index].base.push(run)
+    }
+  }
+}
+
+///|
+fn diff_state_error(state : DiffState) -> String {
+  for run in state.base {
+    if run.error != "" {
+      return run.error
+    }
+  }
+  for run in state.head {
+    if run.error != "" {
+      return run.error
+    }
+  }
+  ""
+}
+
+///|
+fn diff_classify_state(
+  state : DiffState,
+  allow_stderr : Bool,
+) -> DiffVerdict raise {
+  if diff_state_error(state) != "" {
+    return { status: Failed, streams: [], base_index: 0, head_index: 0, }
+  }
+  diff_classify(state.base, state.head, allow_stderr)
+}
+
+///|
+fn diff_compare_chunk(
+  states : Array[DiffState],
+  base : String,
+  head : String,
+  env : Array[String],
+  clean : Bool,
+  cwd : String,
+  output_dir : String,
+  allow_stderr : Bool,
+) -> Array[DiffVerdict] raise {
+  let indices : Array[Int32] = []
+  for i in 0..<states.length() {
+    indices.push(i)
+  }
+  for round in 1..<3 {
+    diff_run_batch(
+      states, indices, "base", round, base, head, env, clean, cwd, output_dir,
+    )
+    diff_run_batch(
+      states, indices, "head", round, base, head, env, clean, cwd, output_dir,
+    )
+  }
+  let confirm : Array[Int32] = []
+  for i in indices {
+    let status = diff_classify_state(states[i], allow_stderr).status
+    if status == Unstable || status == Different {
+      confirm.push(i)
+    }
+  }
+  for round in 3..<6 {
+    if confirm.is_empty() {
+      break
+    }
+    diff_run_batch(
+      states, confirm, "base", round, base, head, env, clean, cwd, output_dir,
+    )
+    diff_run_batch(
+      states, confirm, "head", round, base, head, env, clean, cwd, output_dir,
+    )
+  }
+  let verdicts : Array[DiffVerdict] = []
+  for state in states {
+    let verdict = diff_classify_state(state, allow_stderr)
+    if verdict.status == Identical {
+      remove_tree(diff_path(output_dir, state.case_.id))
+    }
+    diff_print(state, verdict)
+    verdicts.push(verdict)
+  }
+  verdicts
+}
+
+///|
+fn diff_dates(
+  real : Bool,
+  manifest : @json.Json,
+  opts : Options,
+) -> (String, String) {
+  if !real {
+    let window = match diff_manifest_field(manifest, "window") {
+      Some(value) => value
+      None => @json.Json::null()
+    }
+    let since = if opt(opts, "since") != "" {
+      opt(opts, "since")
+    } else {
+      diff_string(diff_manifest_field(window, "since"))
+    }
+    let until = if opt(opts, "until") != "" {
+      opt(opts, "until")
+    } else {
+      diff_string(diff_manifest_field(window, "until"))
+    }
+    return (since, until)
+  }
+  let dates = diff_utc_dates()
+  (dates[0], dates[1])
+}
+
+///|
+fn diff_output_dir(configured : String) -> String raise {
+  if configured == "" {
+    return temp_dir("ccusage-diff-refs.")
+  }
+  let root = absolute(configured)
+  mkdir(root)
+  temp_dir(diff_path(root, "comparison-"))
+}
+
+///|
+fn diff_preview(left : String, right : String, json : Bool) -> String {
+  let script =
+    #|if [[ $3 == json ]] &&
+    #|   jq -S . "$1" > "$1.sorted.json" &&
+    #|   jq -S . "$2" > "$2.sorted.json" &&
+    #|   ! cmp -s "$1.sorted.json" "$2.sorted.json"; then
+    #|  set -- "$1.sorted.json" "$2.sorted.json"
+    #|fi
+    #|diff -u -- "$1" "$2" | head -c 65536 | head -n 40
+    #|set -- "${PIPESTATUS[@]}"
+    #|[[ ($1 == 0 || $1 == 1 || $1 == 141) && ($2 == 0 || $2 == 141) && $3 == 0 ]]
+  let result = run([
+    "bash",
+    "-c",
+    script,
+    "diff-preview",
+    left,
+    right,
+    if json {
+      "json"
+    } else {
+      "raw"
+    },
+  ])
+  if result.code == 0 {
+    result.out.trim_end().to_owned()
+  } else {
+    "Preview unavailable: " + result.err
+  }
+}
+
+///|
+fn diff_print(state : DiffState, verdict : DiffVerdict) -> Unit {
+  let tag = match verdict.status {
+    Identical => "PASS    "
+    Different => "FAIL    "
+    Unstable => "UNSTABLE"
+    Failed => "ERROR   "
+  }
+  println(tag + " " + state.case_.args.join(" "))
+  let error = diff_state_error(state)
+  if error != "" {
+    println("  comparison could not run (\{error})")
+  }
+  if verdict.streams.is_empty() {
+    return
+  }
+  let unstable = verdict.status == Unstable
+  let left = state.base[verdict.base_index]
+  let right = if unstable {
+    state.base[verdict.head_index]
+  } else {
+    state.head[verdict.head_index]
+  }
+  for stream in verdict.streams {
+    if stream == "exit" {
+      println(
+        "  exit code: \{left.label}=\{left.code}, \{right.label}=\{right.code}",
+      )
+    } else {
+      let a = if stream == "stdout" { left.out_path } else { left.err_path }
+      let b = if stream == "stdout" { right.out_path } else { right.err_path }
+      println("  \{stream} differs:\n    \{a}\n    \{b}")
+      println("  Preview (up to 40 lines or 64 KiB):")
+      println(diff_preview(a, b, state.case_.json && stream == "stdout"))
+    }
+  }
+}
+
+///|
+extern "js" fn diff_spawn(
+  program : String,
+  args : FixedArray[String],
+  env : FixedArray[String],
+  clean : Bool,
+  cwd : String,
+) -> String =
+  #| (program, args, env, clean, cwd) => {
+  #|   const cp = process.getBuiltinModule("child_process");
+  #|   const inherited = { ...process.env };
+  #|   const childEnv = clean ? {} : inherited;
+  #|   if (!clean) {
+  #|     delete childEnv.LOG_LEVEL;
+  #|     delete childEnv.CCUSAGE_TEST_NOW;
+  #|   }
+  #|   for (const pair of env) {
+  #|     const i = pair.indexOf("=");
+  #|     if (i >= 0) childEnv[pair.slice(0, i)] = pair.slice(i + 1);
+  #|   }
+  #|   const result = cp.spawnSync(program, args, {
+  #|     cwd: cwd || undefined,
+  #|     env: childEnv,
+  #|     encoding: null,
+  #|     maxBuffer: 128 * 1024 * 1024,
+  #|   });
+  #|   return JSON.stringify({
+  #|     code: result.status === null ? 255 : result.status,
+  #|     stdout: Buffer.from(result.stdout || []).toString("utf8"),
+  #|     stderr: Buffer.from(result.stderr || []).toString("utf8"),
+  #|     error: result.error ? result.error.message : "",
+  #|   });
+  #| }
+
+///|
+extern "js" fn diff_spawn_batch(payload : String) -> String =
+  #| (payload) => {
+  #|   const cp = process.getBuiltinModule("child_process");
+  #|   const script = String.raw`
+  #|     const { spawn } = process.getBuiltinModule("child_process");
+  #|     const fs = process.getBuiltinModule("fs");
+  #|     const jobs = JSON.parse(fs.readFileSync(0, "utf8"));
+  #|     function run(job) {
+  #|       return new Promise((resolve) => {
+  #|         const inherited = { ...process.env };
+  #|         const childEnv = job.clean ? {} : inherited;
+  #|         if (!job.clean) {
+  #|           delete childEnv.LOG_LEVEL;
+  #|           delete childEnv.CCUSAGE_TEST_NOW;
+  #|         }
+  #|         for (const pair of job.env) {
+  #|           const i = pair.indexOf("=");
+  #|           if (i >= 0) childEnv[pair.slice(0, i)] = pair.slice(i + 1);
+  #|         }
+  #|         let child;
+  #|         let error = "";
+  #|         const descriptors = [];
+  #|         try {
+  #|           for (const suffix of [".stdout", ".stderr"]) {
+  #|             descriptors.push(fs.openSync(job.prefix + suffix, "wx", 0o600));
+  #|           }
+  #|           child = spawn(job.bin, job.args, {
+  #|             cwd: job.cwd || undefined, env: childEnv,
+  #|             stdio: ["ignore", ...descriptors],
+  #|           });
+  #|         } catch (e) {
+  #|           resolve({ code: 255, error: e.message });
+  #|           return;
+  #|         } finally {
+  #|           for (const fd of descriptors) fs.closeSync(fd);
+  #|         }
+  #|         child.on("error", e => { error = e.message; });
+  #|         child.on("close", code => resolve({
+  #|           code: code === null ? 255 : code,
+  #|           error,
+  #|         }));
+  #|       });
+  #|     }
+  #|     Promise.all(jobs.map(run)).then(results => {
+  #|       process.stdout.write(JSON.stringify(results));
+  #|     }).catch(error => {
+  #|       process.stdout.write(JSON.stringify({ error: error.message }));
+  #|     });
+  #|   `;
+  #|   const result = cp.spawnSync(process.execPath, ["-e", script], {
+  #|     input: payload,
+  #|     encoding: "utf8", maxBuffer: 256 * 1024 * 1024,
+  #|   });
+  #|   if (result.error) return JSON.stringify({ error: result.error.message });
+  #|   if (result.status !== 0) return JSON.stringify({ error: result.stderr || "batch runner failed" });
+  #|   return result.stdout || "[]";
+  #| }
+
+///|
+extern "js" fn diff_directory_empty(path : String) -> Bool =
+  #| (path) => {
+  #|   const fs = process.getBuiltinModule("fs");
+  #|   try { return fs.readdirSync(path).length === 0; }
+  #|   catch (error) { if (error.code === "ENOENT") return true; throw error; }
+  #| }
+
+///|
+struct Output {
+  code : Int32
+  out : String
+  err : String
+}
+
+///|
+extern "js" fn spawn(argv : FixedArray[String]) -> FixedArray[String] =
+  #| ([file, ...args]) => {
+  #|   const p = process.getBuiltinModule("child_process").spawnSync(file, args, {
+  #|     encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore","pipe","pipe"]
+  #|   });
+  #|   return [String(p.status ?? 127), p.stdout ?? "", p.error?.message ?? p.stderr ?? ""];
+  #| }
+
+///|
+fn run(argv : Array[String]) -> Output {
+  let parts = spawn(FixedArray::makei(argv.length(), i => argv[i]))
+  let code = @string.parse_int(parts[0]) catch { _ => 127 }
+  { code, out: parts[1], err: parts[2], }
+}
+
+///|
+fn checked(argv : Array[String]) -> String raise {
+  let p = run(argv)
+  guard p.code == 0 else { fail("\{argv[0]} failed (\{p.code}): \{p.err}") }
+  p.out
+}
+
+///|
+extern "js" fn canonical_path(path : String) -> String =
+  #| path => process.getBuiltinModule("fs").realpathSync(path)
+
+///|
+extern "js" fn absolute(path : String) -> String =
+  #| path => process.getBuiltinModule("path").resolve(path.replace(/^~(?=\/|$)/,process.getBuiltinModule("os").homedir()))
+
+///|
+extern "js" fn exists(path : String) -> Bool =
+  #| path => process.getBuiltinModule("fs").existsSync(path)
+
+///|
+extern "js" fn remove_tree(path : String) -> Unit =
+  #| path => process.getBuiltinModule("fs").rmSync(path,{recursive:true,force:true})
+
+///|
+extern "js" fn fs_call(
+  op : String,
+  path : String,
+  text : String,
+) -> FixedArray[String] =
+  #| (op, path, text) => {
+  #|   const fs = process.getBuiltinModule("fs");
+  #|   try {
+  #|     switch (op) {
+  #|       case "temp": return [fs.mkdtempSync(process.getBuiltinModule("path").resolve(process.getBuiltinModule("os").tmpdir(), path))];
+  #|       case "read": return [fs.readFileSync(path,"utf8")];
+  #|       case "write": fs.writeFileSync(path,text); return [""];
+  #|       case "mkdir": fs.mkdirSync(path,{recursive:true}); return [""];
+  #|       case "size": return [String(fs.statSync(path).size)];
+  #|       case "files": {
+  #|         const results = [""], todo = [path];
+  #|         while(todo.length){
+  #|           for(const entry of fs.readdirSync(todo.pop(),{withFileTypes:true})){
+  #|             const file = process.getBuiltinModule("path").join(entry.parentPath,entry.name);
+  #|             if(entry.isDirectory()) todo.push(file);
+  #|             if(entry.isFile()){
+  #|               const info = fs.statSync(file);
+  #|               results.push(process.getBuiltinModule("path").relative(path,file), String(info.size), String(info.mtimeMs));
+  #|             }
+  #|           }
+  #|         }
+  #|         return results;
+  #|       }
+  #|     }
+  #|   } catch(e) {return ["",e.message]}
+  #| }
+
+///|
+fn fs_result(
+  op : String,
+  path : String,
+  text~ : String = "",
+) -> Array[String] raise {
+  let result = fs_call(op, path, text)
+  if result.length() == 2 {
+    fail(result[1])
+  }
+  result.iter().collect()
+}
+
+///|
+fn temp_dir(prefix : String) -> String raise {
+  fs_result("temp", prefix)[0]
+}
+
+///|
+fn mkdir(path : String) -> Unit raise {
+  ignore(fs_result("mkdir", path))
+}
+
+///|
+fn read_text(path : String) -> String raise {
+  fs_result("read", path)[0]
+}
+
+///|
+fn write_text(path : String, text : String) -> Unit raise {
+  ignore(fs_result("write", path, text~))
+}
+
+///|
+fn file_bytes(path : String) -> Int64 raise {
+  @string.parse_int64(fs_result("size", path)[0])
+}
+
+///|
+fn inventory(path : String) -> (Stats, Array[Double]) raise {
+  let entries = fs_result("files", path)
+  let mut bytes = 0L
+  let times = []
+  for i = 1; i < entries.length(); i = i + 3 {
+    bytes += @string.parse_int64(entries[i + 1])
+    if entries[i].has_suffix(".jsonl") {
+      times.push(@string.parse_double(entries[i + 2]))
+    }
+  }
+  ({ bytes, files: entries.length() / 3, }, times)
+}
+
+///|
+fn stats(path : String) -> Stats raise {
+  inventory(path).0
+}
+
+///|
+extern "js" fn stdout(text : String) -> Unit =
+  #| text => process.stdout.write(text)
+
+///|
+extern "js" fn stderr(text : String) -> Unit =
+  #| text => process.stderr.write(text + "\n")
+
+///|
+extern "js" fn github_actions() -> Bool =
+  #| () => "GITHUB_ACTIONS" in process.env
+
+///|
+fn progress(text : String) -> Unit {
+  stderr("[ccusage-perf] \{text}")
+}
+
+///|
+fn write_report(opts : Options, text : String) -> Unit raise {
+  if has(opts, "output") {
+    write_text(absolute(opt(opts, "output")), text)
+  } else {
+    stdout(text)
+  }
+}
+
+///|
+fn fixture_env(
+  claude : String,
+  codex : String,
+  grok : String,
+  home : String,
+) -> Array[String] {
+  let env = [
+    "HOME=\{home}",
+    "COLUMNS=200",
+    "LOG_LEVEL=0",
+    "NO_COLOR=1",
+    "TZ=UTC",
+  ]
+  if claude != "" {
+    env.push("CLAUDE_CONFIG_DIR=\{claude}")
+  }
+  if codex != "" {
+    env.push("CODEX_HOME=\{codex}")
+  }
+  if grok != "" {
+    env.push("GROK_HOME=\{grok}")
+  }
+  env
+}
+
+///|
+fn default_commands() -> Array[String] {
+  ["claude daily", "claude session", "codex daily", "daily"]
+}
+
+///|
+fn rejects(tool : String, args : Array[String]) -> Bool {
+  try {
+    ignore(parse_options(tool, args))
+    false
+  } catch {
+    _ => true
+  }
+}
+
+///|
+test "PR defaults and measurement limits" {
+  let tool = "compare-pr-performance"
+  let args = [
+    "--base-bin", "base", "--head-bin", "head", "--fixture-dir", "logs", "--codex-fixture-dir",
+    "codex",
+  ]
+  let opts = parse_options(tool, args)
+  assert_eq(opts.runs, 11)
+  assert_eq(opts.warmup, 2)
+  assert_eq(opts.threshold, 0.1)
+  assert_eq(opts.wall_threshold, 0.08)
+  assert_true(rejects(tool, []))
+  for
+    invalid in [
+      ["--runs", "2"],
+      ["--wall-threshold", "0"],
+      ["--threshold", "1"],
+      ["--warmup", "-1"],
+    ] {
+    assert_true(rejects(tool, args + invalid))
+  }
+}
+
+///|
+test "history accepts flags between unique refs and requires paired fixture paths" {
+  let opts = parse_options("bench-history", ["main", "--real", "HEAD"])
+  assert_eq(opts.refs, ["main", "HEAD"])
+  assert_eq(opts.runs, 5)
+  assert_eq(opts.warmup, 1)
+  for
+    args in [
+      ["main", "main"],
+      ["--fixture-dir", "a", "main"],
+      ["--grok-fixture-dir", "g", "main"],
+      ["--runs", "1", "main"],
+    ] {
+    assert_true(rejects("bench-history", args))
+  }
+}
+
+///|
+test "fixture commands isolate the environment and preserve spaces" {
+  let env = fixture_env("a b", "c", "g", "tmp")
+  let argv = command_argv("/bin/a b", "claude daily", env, true)
+  assert_eq(argv[0:2].iter().collect(), ["env", "-i"])
+  assert_true(argv.contains("CLAUDE_CONFIG_DIR=a b"))
+  assert_true(argv.contains("GROK_HOME=g"))
+  assert_eq(argv[argv.length() - 5:].iter().collect(), [
+    "/bin/a b", "claude", "daily", "--offline", "--json",
+  ])
+}
+
+///|
+test "history adds an instruction column only when counters exist" {
+  let opts = parse_options("bench-history", ["base", "head"])
+  let variants : Array[Variant] = opts.refs.map(label => {
+    label,
+    bin: label,
+    commit: "",
+    feature: "",
+  })
+  for instructions in [None, Some(42.0)] {
+    let sample : Sample = { wall: 100.0, cpu: 10.0, rss: 4096.0, instructions, }
+    let group = [sample, sample, sample]
+    let item : Measurement = {
+      command: "daily",
+      samples: [group, group],
+      label: "",
+      fork: false,
+    }
+    assert_eq(
+      history_table(item, variants, opts).contains("Instructions vs prev"),
+      instructions is Some(_),
+    )
+  }
+}
+
+///|
+test "cache locks exclude another process" {
+  let root = temp_dir("moon-cache.")
+  defer remove_tree(root)
+  let path = history_join(root, "build.lock")
+  let fd = history_lock_acquire(path)
+  assert_true(fd >= 0)
+  let probe = ["flock", "-n", path, "true"]
+  let blocked = run(probe)
+  history_lock_release(fd)
+  assert_eq(blocked.code, 1)
+  assert_eq(run(probe).code, 0)
+}
+
+///|
+test "history ref builds are isolated by the requested clock feature" {
+  assert_eq(history_build_key("abc", ""), "abc")
+  assert_eq(history_build_key("abc", "test-clock"), "abc+test-clock")
+  assert_eq(
+    history_build_key("abc", "ccusage-core/test-clock"),
+    "abc+ccusage-core-test-clock",
+  )
+  assert_true(history_declares_test_clock("[features]\ntest-clock = []\n"))
+  assert_true(
+    !history_declares_test_clock("[features]\ntest-clock-extra = []\n"),
+  )
+}
+
+///|
+test "Codex fixture selection detects the input layouts old refs skip" {
+  let variant : Variant = { label: "v1", bin: "/v1", commit: "", feature: "", }
+  let fixture = temp_dir("moon-history-codex.")
+  defer remove_tree(fixture)
+  let archived = history_join(fixture, "archived_sessions/2026/04.jsonl")
+  let current = history_join(fixture, "sessions/2026/05.jsonl.zst")
+  mkdir(history_parent(archived).unwrap_or(fixture))
+  mkdir(history_parent(current).unwrap_or(fixture))
+  write_text(archived, "")
+  write_text(current, "")
+  let (layout, _, warning, _) = history_codex_layout(
+    "/repo",
+    [variant],
+    fixture,
+  )
+  assert_eq(layout, "custom")
+  assert_true(warning.contains("cannot read archived sessions"))
+  assert_true(warning.contains("cannot read zstd-compressed rollouts"))
+  assert_true(history_is_archived_rollout("archived_sessions/2026/04.jsonl"))
+  assert_true(history_is_compressed_rollout("sessions/2026/04.jsonl.zst"))
+  assert_true(!history_is_compressed_rollout("sessions/2026/04.jsonl"))
+}
+
+///|
+test "performance statistics use median and preserve range" {
+  let even = summarize([9.0, 1.0, 2.0, 4.0])
+  assert_eq(even.median, 3.0)
+  assert_eq(even.min, 1.0)
+  assert_eq(even.max, 9.0)
+  let odd = summarize([9.0, 1.0, 2.0, 4.0, 7.0])
+  assert_eq(odd.median, 4.0)
+}
+
+///|
+test "performance verdict requires threshold and consensus" {
+  assert_eq(classify_ratios([1.2, 1.2, 1.2, 1.2, 0.9], 0.1).verdict, Regression)
+  assert_eq(
+    classify_ratios([0.7, 0.7, 0.7, 0.7, 0.7], 0.1).verdict,
+    Improvement,
+  )
+  assert_eq(
+    classify_ratios([1.3, 1.3, 1.3, 0.9, 0.9, 0.9, 0.9], 0.1).verdict,
+    Unchanged,
+  )
+  assert_eq(
+    classify_ratios(
+      [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0],
+      0.1,
+    ).verdict,
+    Unchanged,
+  )
+}
+
+///|
+test "performance comparisons pair rounds and use the separate wall threshold" {
+  let base : Array[Sample] = [
+    { wall: 100.0, cpu: 100.0, rss: 1024.0, instructions: None, },
+    { wall: 200.0, cpu: 200.0, rss: 1024.0, instructions: None, },
+    { wall: 300.0, cpu: 300.0, rss: 1024.0, instructions: None, },
+  ]
+  let head : Array[Sample] = [
+    { wall: 109.0, cpu: 109.0, rss: 1024.0, instructions: None, },
+    { wall: 327.0, cpu: 327.0, rss: 1024.0, instructions: None, },
+    { wall: 218.0, cpu: 218.0, rss: 1024.0, instructions: None, },
+  ]
+  let sample_groups = [base, head]
+  let result = compare_samples(sample_groups, 0, 1, 0.1, 0.08)
+  assert_eq(result.wall.summary.median, 1.09)
+  assert_eq(result.wall.verdict, Unchanged)
+  let reordered : Array[Sample] = [
+    { wall: 109.0, cpu: 109.0, rss: 1024.0, instructions: None, },
+    { wall: 218.0, cpu: 218.0, rss: 1024.0, instructions: None, },
+    { wall: 327.0, cpu: 327.0, rss: 1024.0, instructions: None, },
+  ]
+  let changed = compare_samples([base, reordered], 0, 1, 0.1, 0.08)
+  assert_eq(changed.wall.verdict, Regression)
+  assert_true(changed.instructions is None)
+}
+
+///|
+test "performance report formatting keeps displayed units stable" {
+  assert_eq(format_duration(1000.0), "1.00s")
+  assert_eq(format_duration(999.0), "999ms")
+  assert_eq(format_size(1536L), "1.50 KiB")
+  assert_eq(
+    format_spread({ median: 1.0, min: 0.9, max: 1.2, }, false),
+    "1.00 (0.90–1.20)",
+  )
+  assert_eq(escaped_cell("a|b\nc"), "a\\|b<br>c")
+}
+
+///|
+test "measurement rounds rotate starting variant" {
+  assert_eq(round_order(2, 0), [0, 1])
+  assert_eq(round_order(2, 1), [1, 0])
+  assert_eq(round_order(3, 2), [2, 0, 1])
+}
+
+///|
+test "OpenCode fork validation checks token totals and report equivalence" {
+  let root = temp_dir("moon-fork-validation.")
+  defer remove_tree(root)
+  let home = root + "/home"
+  mkdir(home)
+  let binary = root + "/ccusage"
+  write_text(
+    binary, "#!/bin/sh\nprintf '%s\\n' '{\"totals\":{\"totalTokens\":956800,\"inputTokens\":1}}'\n",
+  )
+  ignore(run(["chmod", "+x", binary]))
+  let variant : Variant = {
+    label: "base",
+    bin: binary,
+    commit: "",
+    feature: "",
+  }
+  let cases : Array[Case] = [
+    {
+      label: "before",
+      command: "opencode daily",
+      env: ["HOME=" + home, "OPENCODE_DATA_DIR=" + root + "/before-200"],
+      forks: Some(200),
+    },
+    {
+      label: "indexed",
+      command: "opencode daily",
+      env: ["HOME=" + home, "OPENCODE_DATA_DIR=" + root + "/indexed-200"],
+      forks: Some(200),
+    },
+    {
+      label: "through",
+      command: "opencode daily",
+      env: ["HOME=" + home, "OPENCODE_DATA_DIR=" + root + "/through-200"],
+      forks: Some(200),
+    },
+  ]
+  verify_forks(variant, cases)
+  let mismatch = root + "/different-report"
+  write_text(
+    mismatch,
+    "#!/bin/sh\ncase $OPENCODE_DATA_DIR in */before-200) exec \"\{binary}\";; esac\nprintf '%s\\n' '{\"totals\":{\"totalTokens\":956800,\"inputTokens\":2}}'\n",
+  )
+  ignore(run(["chmod", "+x", mismatch]))
+  let inconsistent = try {
+    verify_forks({ ..variant, bin: mismatch, }, cases)
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(inconsistent)
+  let bad_total = root + "/bad-total"
+  write_text(
+    bad_total, "#!/bin/sh\nprintf '%s\\n' '{\"totals\":{\"totalTokens\":0}}'\n",
+  )
+  ignore(run(["chmod", "+x", bad_total]))
+  let invalid = try {
+    verify_forks({ ..variant, bin: bad_total, }, cases)
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(invalid)
+}
+
+///|
+test "performance comment contains marker, targeted fork data and binary sizes" {
+  let base : Array[Sample] = [
+    { wall: 100.0, cpu: 90.0, rss: 1048576.0, instructions: Some(100.0), },
+    { wall: 100.0, cpu: 90.0, rss: 1048576.0, instructions: Some(100.0), },
+    { wall: 100.0, cpu: 90.0, rss: 1048576.0, instructions: Some(100.0), },
+  ]
+  let head : Array[Sample] = [
+    { wall: 120.0, cpu: 110.0, rss: 2097152.0, instructions: Some(120.0), },
+    { wall: 121.0, cpu: 111.0, rss: 2097152.0, instructions: Some(121.0), },
+    { wall: 119.0, cpu: 109.0, rss: 2097152.0, instructions: Some(119.0), },
+  ]
+  let options : Options = {
+    values: Map([
+      ("head-sha", "2222222222222222222222222222222222222222"),
+      ("base-sha", "1111111111111111111111111111111111111111"),
+    ]),
+    refs: [],
+    runs: 3,
+    warmup: 0,
+    threshold: 0.1,
+    wall_threshold: 0.08,
+  }
+  let result : Measurement = {
+    command: "daily",
+    samples: [base, head],
+    label: "",
+    fork: false,
+  }
+  let shape : Measurement = {
+    ..result,
+    command: "claude daily",
+    label: "tiny",
+    fork: false,
+  }
+  let fork : Measurement = {
+    ..result,
+    command: "opencode daily",
+    label: "200 forks, through",
+    fork: true,
+  }
+  let context : Context = {
+    claude: { bytes: 1048576L, files: 1, },
+    codex: { bytes: 524288L, files: 2, },
+    grok: None,
+    shapes: [{ label: "main", description: "main fixture", stats: None, }],
+    base_size: Some(1048576L),
+    head_size: Some(2097152L),
+  }
+  let text = render_report(options, context, [result], [shape, fork])
+  assert_true(text.has_prefix("<!-- ccusage-perf-comment:222222222222"))
+  assert_true(text.contains("### Targeted shapes"))
+  assert_true(text.contains("200 forks, through"))
+  assert_true(text.contains("OpenCode fork lookups on 60,000 messages"))
+  assert_true(
+    text.contains(
+      "| release binary | 1024.00 KiB | 2048.00 KiB | +1024.00 KiB |",
+    ),
+  )
+  assert_eq(size_delta(Some(2048L), Some(1024L)), "-1.00 KiB")
+  assert_true(
+    regression_warning(options, [result], []).contains("possible regression"),
+  )
+}
+
+///|
+test "zero candidate timings cannot count as an improvement" {
+  let base : Sample = { wall: 10.0, cpu: 2.0, rss: 1024.0, instructions: None, }
+  let invalid = { ..base, cpu: 0.0, }
+  let rejected = try {
+    ignore(compare_samples([[base], [invalid]], 0, 1, 0.1, 0.08))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(rejected)
+}
+
+///|
+test "instruction counters match labels even when results arrive out of order" {
+  let variants : Array[Variant] = ["base", "head"].map(label => {
+    label,
+    bin: label,
+    commit: "",
+    feature: "",
+  })
+  let json =
+    #|{"schema_version":2,"results":[{"name":"head","measurements":[{}]},{"name":"base","measurements":[{"instructions":{"value":42}}]}]}
+  let values = counters(json, variants)
+  assert_eq(values, [Some(42.0), None])
+}
+
+///|
+test "failed commands propagate their stderr" {
+  let dir = temp_dir("moon-timing.")
+  defer remove_tree(dir)
+  let failed = try {
+    ignore(timed(["bash", "-c", "echo sentinel >&2; exit 7"], dir, "timing"))
+    false
+  } catch {
+    e => e.to_string().contains("sentinel")
+  }
+  assert_true(failed)
+}
+
+///|
+fn diff_test_run(
+  root : String,
+  label : String,
+  code : Int32,
+  stdout : String,
+  stderr : String,
+) -> DiffRun raise {
+  let out_path = diff_path(root, label + ".stdout")
+  let err_path = diff_path(root, label + ".stderr")
+  write_text(out_path, stdout)
+  write_text(err_path, stderr)
+  { label, code, out_path, err_path, error: "", }
+}
+
+///|
+test "diff-refs: classification accepts matching reports" {
+  let root = temp_dir("diff-test.")
+  defer remove_tree(root)
+  let a = diff_test_run(root, "base", 0, "report", "")
+  let b = diff_test_run(root, "head", 0, "report", "")
+  assert_eq(diff_classify([a, a], [b, b], false).status, Identical)
+}
+
+///|
+test "diff-refs: classification detects an unstable reference" {
+  let root = temp_dir("diff-test.")
+  defer remove_tree(root)
+  let a = diff_test_run(root, "base-1", 0, "first", "")
+  let b = diff_test_run(root, "base-2", 0, "second", "")
+  let h = diff_test_run(root, "head", 0, "second", "")
+  let verdict = diff_classify([a, b], [h, h], false)
+  assert_eq(verdict.status, Unstable)
+  assert_eq(verdict.base_index, 0)
+  assert_eq(verdict.head_index, 1)
+  assert_eq(verdict.streams, ["stdout"])
+}
+
+///|
+test "diff-refs: classification detects output changes" {
+  let root = temp_dir("diff-test.")
+  defer remove_tree(root)
+  let a = diff_test_run(root, "base", 0, "one", "")
+  let b = diff_test_run(root, "head", 0, "two", "")
+  let verdict = diff_classify([a, a], [b, b], false)
+  assert_eq(verdict.status, Different)
+  assert_eq(verdict.streams, ["stdout"])
+}
+
+///|
+test "diff-refs: classification can ignore stderr" {
+  let root = temp_dir("diff-test.")
+  defer remove_tree(root)
+  let a = diff_test_run(root, "base", 0, "same", "")
+  let b = diff_test_run(root, "head", 0, "same", "noise")
+  assert_eq(diff_classify([a, a], [b, b], true).status, Identical)
+  assert_eq(diff_classify([a, a], [b, b], false).streams, ["stderr"])
+}
+
+///|
+test "diff-refs: classification reports matching command failures" {
+  let root = temp_dir("diff-test.")
+  defer remove_tree(root)
+  let a = diff_test_run(root, "base", 3, "", "failed")
+  let b = diff_test_run(root, "head", 3, "", "failed")
+  let verdict = diff_classify([a, a], [b, b], false)
+  assert_eq(verdict.status, Failed)
+  assert_eq(verdict.streams, ["exit"])
+}
+
+///|
+test "diff-refs: command plan covers report output variants" {
+  let cases = diff_command_plan(["claude daily"], "20260101", "20260131", false)
+  assert_eq(cases.length(), 7)
+  assert_eq(cases[1].args, ["claude", "daily", "--offline", "--timezone", "UTC"])
+  assert_eq(cases[3].args, [
+    "claude", "daily", "--offline", "--timezone", "UTC", "--json", "--since", "20260101",
+    "--until", "20260131",
+  ])
+  assert_eq(cases[6].args.contains("Asia/Tokyo"), true)
+}
+
+///|
+test "diff-refs: real diff plans only end-date windows" {
+  let cases = diff_command_plan(["claude daily"], "20260101", "20260131", true)
+  let window = cases[3].args
+  assert_eq(window[window.length() - 4:], [
+    "--since", "20260101", "--until", "20260131",
+  ])
+  let real = cases[0].args
+  assert_eq(real[real.length() - 2:], ["--until", "20260131"])
+}
+
+///|
+test "diff-refs: date validation rejects malformed bounds" {
+  assert_eq(diff_date("20260101"), true)
+  assert_eq(diff_date("20260231"), false)
+  assert_true(diff_date("20240229"))
+  assert_true(!diff_date("20230229"))
+  assert_eq(diff_date("2026-01-01"), false)
+  assert_eq(diff_date("2026010x"), false)
+  assert_eq(diff_date(""), false)
+}
+
+///|
+test "diff-refs: help command parser stops after the command section" {
+  let commands = diff_help_commands(
+    "USAGE\nCOMMANDS:\n  daily  Show usage\n  telemetry  Manage\n\nOPTIONS:\n  --json",
+  )
+  assert_eq(commands, ["daily", "telemetry"])
+}
+
+///|
+test "diff-refs: report command names are restricted to usage reports" {
+  assert_eq(diff_is_report("daily"), true)
+  assert_eq(diff_is_report("weekly"), true)
+  assert_eq(diff_is_report("telemetry"), false)
+  assert_eq(diff_is_report("statusline"), false)
+}
+
+///|
+test "diff-refs: child process results preserve exit code and both streams" {
+  let raw = diff_raw(
+    "/bin/sh",
+    ["-c", "printf output; printf warning >&2; exit 3"],
+    [],
+    true,
+    "",
+  )
+  assert_eq(raw.code, 3)
+  assert_eq(raw.stdout, "output")
+  assert_eq(raw.stderr, "warning")
+  assert_eq(raw.error, "")
+}
+
+///|
+test "diff-refs: clean child environments retain explicit fixture values" {
+  let raw = diff_raw(
+    "/bin/sh",
+    ["-c", "printf %s \"$CCUSAGE_TEST_NOW:$TZ\""],
+    ["CCUSAGE_TEST_NOW=20260101", "TZ=UTC"],
+    true,
+    "",
+  )
+  assert_eq(raw.stdout, "20260101:UTC")
+}
+
+///|
+test "diff-refs: golden runs pin the clock only if both builds support it" {
+  let manifest = @json.parse(
+    "{\"env\":{\"CCUSAGE_TEST_NOW\":\"20260101\",\"LOG_LEVEL\":\"4\"}}",
+  )
+  assert_true(
+    diff_environment(manifest, false, true).contains(
+      "CCUSAGE_TEST_NOW=20260101",
+    ),
+  )
+  assert_true(
+    !diff_environment(manifest, false, false).contains(
+      "CCUSAGE_TEST_NOW=20260101",
+    ),
+  )
+  assert_true(!diff_environment(manifest, false, true).contains("LOG_LEVEL=4"))
+}
+
+///|
+test "diff-refs: repeated comparisons keep prior evidence" {
+  let root = temp_dir("moon-output.")
+  defer remove_tree(root)
+  let first = diff_output_dir(root)
+  write_text(diff_path(first, "saved"), "evidence")
+  let second = diff_output_dir(root)
+  assert_true(first != second)
+  assert_eq(read_text(diff_path(first, "saved")), "evidence")
+}
+
+///|
+test "history rejects aliases for the same binary" {
+  let root = temp_dir("moon-refs.")
+  defer remove_tree(root)
+  write_text(root + "/binary", "")
+  assert_true(rejects("bench-history", [root + "/binary", root + "/./binary"]))
+}
+
+///|
+test "diff-refs: report all stale fixture fields and stores" {
+  let json =
+    #|{"env":{"OTHER":42},"window":{"since":"20260231"},"seeded":["A","B"]}
+  let errors = manifest_errors(@json.parse(json)).join("\n")
+  for
+    field in [
+      "cwd", "env.OTHER", "window.since", "window.until", "env.A", "env.B",
+    ] {
+    assert_true(errors.contains(field))
+  }
+}
+
+///|
+test "diff-refs: batch children capture both streams directly to files" {
+  let root = temp_dir("diff-capture.")
+  defer remove_tree(root)
+  let script =
+    #|const fs = require("node:fs");
+    #|if (![1, 2].every(fd => fs.fstatSync(fd).isFile())) process.exit(1);
+    #|fs.writeSync(1, "output");
+    #|fs.writeSync(2, "warning");
+  let state : DiffState = {
+    case_: { id: "report", args: ["-e", script], json: false, },
+    base: [],
+    head: [],
+  }
+  diff_run_batch([state], [0], "base", 1, "node", "node", [], false, root, root)
+  let capture = state.base[0]
+  assert_eq(capture.error, "")
+  assert_eq(capture.code, 0)
+  assert_eq(read_text(capture.out_path), "output")
+  assert_eq(read_text(capture.err_path), "warning")
+}
+
+///|
+test "diff-refs: the last batch respects the remaining case count" {
+  assert_eq(diff_chunk_end(4, 14, 3), 7)
+  assert_eq(diff_chunk_end(12, 14, 3), 14)
+  assert_eq(diff_chunk_end(2147483646, 2147483647, 2), 2147483647)
+}
+
+///|
+test "diff-refs: inconclusive results take precedence over differences" {
+  assert_eq(diff_exit_code(0, 0, 0), 0)
+  assert_eq(diff_exit_code(1, 0, 0), 1)
+  assert_eq(diff_exit_code(1, 1, 0), 2)
+  assert_eq(diff_exit_code(1, 0, 1), 2)
+}
+
+///|
+test "diff-refs: preview limits long lines and many lines without altering captures" {
+  let root = temp_dir("diff-preview.")
+  defer remove_tree(root)
+  let left = diff_path(root, "base")
+  let right = diff_path(root, "head")
+  write_text(left, "")
+  let long = Array::make(100000, "x").join("")
+  write_text(right, long)
+  let preview = diff_preview(left, right, false)
+  assert_true(preview.contains("+xxx"))
+  assert_true(preview.length() <= 65536)
+  assert_eq(read_text(right), long)
+  write_text(right, Array::make(100, "row\n").join(""))
+  assert_eq(diff_preview(left, right, false).split("\n").count(), 40)
+}
+
+///|
+test "diff-refs: JSON preview falls back to raw captures for formatting changes" {
+  let root = temp_dir("diff-json.")
+  defer remove_tree(root)
+  let left = diff_path(root, "base")
+  let right = diff_path(root, "head")
+  write_text(left, "[1]")
+  write_text(right, "[ 1 ]")
+  assert_true(diff_preview(left, right, true).contains("+[ 1 ]"))
+  write_text(right, "[2]")
+  assert_true(diff_preview(left, right, true).contains("+  2"))
+}

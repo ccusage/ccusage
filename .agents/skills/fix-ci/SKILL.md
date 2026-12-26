@@ -16,8 +16,7 @@ description: Diagnoses and fixes failing GitHub Actions checks with gh. Use when
    | `preflight`, or `Run nix flake check`        | `just check`                             |
    | the `ccusage-tests` flake check (Rust tests) | `just rust::test`                        |
    | `JS tests and typecheck`                     | `just test-node`, `just typecheck`       |
-   | `Babashka performance harness test`          | `just ccusage::test-performance-harness` |
-   | `Babashka diff-refs test`                    | `just ccusage::test-diff-refs`           |
+   | the `benchmark-tests` flake check            | `just ccusage::test-performance-harness` |
 
    Start with the narrowest command that reproduces the failure — a single `cargo test`
    filter — before the recipe above.

@@ -16,6 +16,11 @@
       url = "github:nix-community/bun2nix/0456acb1b7394fc14c414b056aa889df5124943a";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    moonbit = {
+      url = "github:moonbit-community/moonbit-overlay/8051e7c533c37c3d7742885cbca01a3ecffff4d2";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
     crane.url = "github:ipetkov/crane";
     flake-parts.url = "github:hercules-ci/flake-parts";
     agent-skills = {

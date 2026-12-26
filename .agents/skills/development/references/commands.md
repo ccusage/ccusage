@@ -11,9 +11,13 @@ Use `ccusage` with agent subcommands, such as `ccusage codex daily`, in code,
 tests, and examples.
 
 Choose Rust for production binaries and CPU- or memory-intensive tooling,
-Nushell for small orchestration, Babashka for automation with a reusable data
-model, substantial transformations, reporting, or its own tests, and TypeScript
-for JavaScript APIs or work that benefits from the npm ecosystem.
+Nushell for small orchestration, MoonBit for benchmark and report comparison
+scripts, and TypeScript for JavaScript APIs or work that benefits from the npm
+ecosystem.
+
+Run the benchmark harness on x86_64 Linux (CI) or Apple Silicon macOS.
+The `benchmark-proof` flake check uses the pinned MoonBit compiler
+on these hosts. Linux ARM64 builds of ccusage run separately.
 
 ## Adding A Dependency Or Tool
 

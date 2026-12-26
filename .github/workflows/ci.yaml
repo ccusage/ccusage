@@ -159,10 +159,6 @@ jobs:
               nix run --inputs-from . nixpkgs#just -- install
               nix run --inputs-from . nixpkgs#just -- test-node
               nix run --inputs-from . nixpkgs#just -- typecheck
-          - name: Babashka performance harness test
-            run: nix run --inputs-from . nixpkgs#just -- ccusage::test-performance-harness
-          - name: Babashka diff-refs test
-            run: nix run --inputs-from . nixpkgs#just -- ccusage::test-diff-refs
       - name: Root test dependency layers for the sticky disk
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
@@ -433,7 +429,7 @@ jobs:
       - name: Compare performance
         run: |
           fixtures="$RUNNER_TEMP/ccusage-fixtures"
-          apps/ccusage/scripts/compare-pr-performance.bb \
+          apps/ccusage/scripts/compare-pr-performance \
             --base-bin "$RUNNER_TEMP/ccusage-base/bin/ccusage" \
             --base-sha "$BASE_SHA" \
             --head-bin "$RUNNER_TEMP/ccusage-head/bin/ccusage" \

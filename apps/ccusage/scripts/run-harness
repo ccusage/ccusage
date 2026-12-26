@@ -1,0 +1,11 @@
+#!/usr/bin/env nix
+#! nix shell --inputs-from ../../.. moonbit nixpkgs#nodejs nixpkgs#bash nixpkgs#coreutils nixpkgs#flock nixpkgs#time nixpkgs#hyperfine nixpkgs#git nixpkgs#jq nixpkgs#diffutils --command bash
+set -eu
+script="$(dirname "$0")/benchmark.mbtx"
+tool="${0##*/}"
+if [[ "$tool" == run-harness ]]; then
+  moon fmt --check "$script"
+  moon check --target js --deny-warn "$script"
+  exec moon test --target js "$script" "$@"
+fi
+exec moon run --target js "$script" -- "$tool" "$@"

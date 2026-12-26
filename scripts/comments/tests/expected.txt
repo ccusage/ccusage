@@ -21,6 +21,12 @@ config.yaml:5: note-format: # trailing
 config.yaml:5: trailing-comment: # trailing
 config.yaml:7: note-format: # v1.2.3
 config.yaml:7: trailing-comment: # v1.2.3
+example.mbtx:4: note-format: // Trailing.
+example.mbtx:4: trailing-comment: // Trailing.
+example.mbtx:6: note-format: // Visible.
+example.mbtx:6: trailing-comment: // Visible.
+example.mbtx:7: note-format: // Nested.
+example.mbtx:7: trailing-comment: // Nested.
 justfile:1: note-format: # Unattached prose.
 justfile:7: note-format: # Internal recipe note.
 nix-shebang-other.ts:2: note-format: /*
@@ -45,13 +51,13 @@ rust/src/lib.rs:72: rust-doc-scope: /// Private module method.
 rust/src/lib.rs:79: rust-doc-scope: /// Private implementation.
 rust/src/lib.rs:85: rust-doc-scope: /// Visible only inside the function.
 rust/src/module.rs:1: rust-doc-scope: //! Module only.
-script.bb:3: note-format: ; Untracked provenance.
-script.bb:3: trailing-comment: ; Untracked provenance.
 script.js:5: trailing-comment: // NOTE(2026-11-19): The wire means foo. Preserve it.
 script.js:6: note-format: /** Ordinary prose. */
 script.jsx:1: note-format: /* HACK */
 script.jsx:1: trailing-comment: /* HACK */
 script.jsx:1: work-marker: /* HACK */
+script.mbtx:4: note-format: // Untracked provenance.
+script.mbtx:4: trailing-comment: // Untracked provenance.
 script.nu:8: note-format: # XXX
 script.nu:8: trailing-comment: # XXX
 script.nu:8: work-marker: # XXX

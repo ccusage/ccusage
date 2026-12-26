@@ -8,6 +8,7 @@ in
       config,
       pkgs,
       craneLib,
+      system,
       testArtifacts,
       ...
     }:
@@ -148,9 +149,55 @@ in
     in
     {
       checks = {
-        clj-kondo = mkRepoCheck "clj-kondo-check" [ pkgs.clj-kondo pkgs.fd ] ''
-          fd --hidden --exclude .git --type file --extension clj --extension cljc --extension bb --exec-batch clj-kondo --lint
-        '';
+        benchmark-tests = lib.mkIf (inputs.moonbit.packages ? ${system}) (
+          pkgs.runCommand "benchmark-tests"
+            {
+              nativeBuildInputs = [
+                inputs.moonbit.packages.${system}.default
+                pkgs.nodejs
+                pkgs.bash
+                pkgs.flock
+                pkgs.time
+                pkgs.jq
+                pkgs.diffutils
+              ];
+            }
+            ''
+              export HOME="$TMPDIR"
+              cp ${../apps/ccusage/scripts/benchmark.mbtx} benchmark.mbtx
+              cp ${../apps/ccusage/scripts/run-harness} run-harness
+              bash run-harness
+              touch "$out"
+            ''
+        );
+        benchmark-proof = lib.mkIf (inputs.moonbit.packages ? ${system}) (
+          pkgs.runCommand "benchmark-proof"
+            {
+              nativeBuildInputs = [
+                inputs.moonbit.packages.${system}.default
+                pkgs.z3
+                pkgs.jq
+              ];
+            }
+            ''
+              export HOME="$TMPDIR"
+              echo 'name = "ccusage/benchmark"' > moon.mod
+              echo 'proof_enabled = true' > moon.pkg
+              # NOTE(2026-12-26): moon prove requires a package and rejects JS externs. Extract the contracted functions from the script.
+              awk '
+                /^fn / { body = $0; next }
+                body { body = body ORS $0 }
+                /^}$/ {
+                  if (body ~ /proof_ensure:/) print body
+                  body = ""
+                }
+              ' ${../apps/ccusage/scripts/benchmark.mbtx} > benchmark.mbt
+              moon prove
+              report=_build/verif/benchmark.proof.json
+              jq -e '.result == "success" and .summary.valid >= 6' "$report"
+              cp "$report" "$out"
+            ''
+        );
         ccusage-package = config.packages.ccusage;
         ccusage-tests = config.packages.ccusage-tests;
         clippy-config = mkRepoCheck "clippy-config-check" [ pkgs.nushell ] ''

@@ -40,7 +40,7 @@ def language [file: string]: nothing -> string {
         'nu' => 'nu'
         'toml' => 'toml'
         'yaml' | 'yml' => 'yaml'
-        'bb' | 'clj' | 'cljs' | 'cljc' => 'clojure'
+        'mbtx' => 'moonbit'
         'jsonc' => 'json'
         $ext if $ext in $shell_extensions => 'bash'
         $ext if $ext in $script_extensions => 'script'
@@ -183,6 +183,7 @@ def header-lines [lines: list<string>, comments: list<record>]: nothing -> list<
 def directive [text: string, language: string]: nothing -> bool {
     if $text =~ '^#!(?:\s|/)' { return true }
     match $language {
+        'moonbit' => ($text == '///|')
         'bash' | 'just' => ($text =~ '^#\s*shellcheck\s+[a-z_]+=')
         'yaml' => ($text =~ '^#\s*yaml-language-server:\s*\$schema=')
         'script' => {
@@ -206,7 +207,7 @@ def violations [
     lines: list<string>
     raw: list<record>
 ]: nothing -> list<record> {
-    let comments = if $lang in ['nu' 'toml' 'just' 'clojure' 'config'] {
+    let comments = if $lang in ['nu' 'toml' 'just' 'moonbit' 'config'] {
         lexical-comments $lines $lang | insert language $lang
     } else {
         let embedded = $raw | where {|item| $item.ruleId | str ends-with '-script' } | each {|item|
@@ -276,7 +277,7 @@ export def scan-comments [files: list<string>, --include-fixtures]: nothing -> l
             and $file != 'pnpm-lock.yaml')
     } | each {|file| {file: $file, language: (language $file)} } | where language != ''
     let structural = $sources | where {|source|
-        $source.language not-in ['nu' 'toml' 'just' 'clojure' 'config']
+        $source.language not-in ['nu' 'toml' 'just' 'moonbit' 'config']
     } | get file | chunks 128 | each {|batch| syntax $batch } | flatten | group-by file
     $sources | each {|source|
         violations $source.file $source.language (open --raw $source.file | lines) ($structural | get -o $source.file | default [])

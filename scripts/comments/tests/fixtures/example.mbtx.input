@@ -1,0 +1,7 @@
+let url = $|https://example.org
+let raw = #|// data
+  #|"quoted // text"
+let marker = "#|" // Trailing.
+let url = "\{errors.join("https://example.org")}"
+let marker = "\{errors.join("#|")}" // Visible.
+let nested = "\{items.map(fn(x) { "\{x.join("//")}" })}" // Nested.

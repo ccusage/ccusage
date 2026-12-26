@@ -9,7 +9,7 @@ description: Applies the ccusage comment rule when writing, reviewing, or deleti
   from the code and would otherwise undo by mistake.
 - Use `// NOTE(YYYY-MM-DD[, <agent CLI> <version>][, #<issue or PR>]): <fact>. <why>.`
   with the language's line-comment prefix (`#` for Nushell, shell, Nix, TOML,
-  YAML and just, `;` for Babashka). Date the fact when it was found or verified.
+  YAML and just). Date the fact when it was found or verified.
   Name the agent CLI and version used to verify any claim about its log format.
   Include the issue or PR when one exists. The source must be clear.
 - Allow `// SAFETY:` immediately above a Rust unsafe block. Allow `///` on
