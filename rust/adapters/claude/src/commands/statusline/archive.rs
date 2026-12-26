@@ -68,7 +68,12 @@ impl Archive<'_> {
         Some(end)
     }
 
-    fn disjoint<'a>(
+    fn shares_message(&self, rows: &[BlockEntry]) -> bool {
+        rows.iter()
+            .any(|row| row.message_id().is_some_and(|id| self.might_contain(id)))
+    }
+
+    fn separate_blocks<'a>(
         &self,
         rows: impl Iterator<Item = &'a BlockEntry>,
         end: i64,
@@ -80,7 +85,7 @@ impl Archive<'_> {
         let mut first_recent = now;
         for row in rows {
             let at = row.key.timestamp;
-            if at > now || row.message_id().is_some_and(|id| self.might_contain(id)) {
+            if at > now {
                 return false;
             }
             if at.as_millis() <= self.latest {
@@ -148,7 +153,7 @@ impl Archive<'_> {
             );
             let metadata = metadata?;
             // NOTE(2026-12-26): The windowed report fixes today's total before widening the block search. A backdated file may only join a later pass, so leave that decision to the ordinary reader.
-            if !scope.admitted(&metadata) {
+            if !scope.admitted(&metadata) || self.shares_message(&rows) {
                 return None;
             }
             Some(rows)
@@ -161,7 +166,7 @@ impl Archive<'_> {
             .zip(batches)
             .map(|(file, batch)| Some((file, batch?)))
             .collect::<Option<Vec<_>>>()?;
-        if !self.disjoint(loaded.iter().flat_map(|(_, rows)| rows), end, now) {
+        if !self.separate_blocks(loaded.iter().flat_map(|(_, rows)| rows), end, now) {
             return None;
         }
         Some(dedupe_files(loaded).0)
@@ -296,7 +301,9 @@ fn narrow(
         Batch::Live(rows) => Some(rows),
         Batch::Archived(_) => None,
     });
-    if !archive.disjoint(live.flatten(), end, now) {
+    if live.clone().any(|rows| archive.shares_message(rows))
+        || !archive.separate_blocks(live.flatten(), end, now)
+    {
         return;
     }
     batches.retain(|(_, batch)| matches!(batch, Batch::Live(_)));
