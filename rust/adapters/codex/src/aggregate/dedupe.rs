@@ -151,18 +151,22 @@ impl CodexLineage {
         if self.parents.is_empty() {
             return vec![0; sessions.len()];
         }
-        let participants = sessions
+        let mut participants = FxHashSet::default();
+        let parents = sessions
             .iter()
-            .chain(related)
-            .filter_map(|session| self.threads.get(session))
-            .collect::<FxHashSet<_>>();
-        let parent = |session: &StringId| {
-            self.threads
-                .get(session)
-                .and_then(|thread| self.parents.get(thread))
-        };
+            .map(|session| {
+                let thread = self.threads.get(session)?;
+                participants.insert(thread);
+                self.parents.get(thread)
+            })
+            .collect::<Vec<_>>();
+        participants.extend(
+            related
+                .iter()
+                .filter_map(|session| self.threads.get(session)),
+        );
         let depths = fold_parents(
-            sessions.iter().filter_map(parent),
+            parents.iter().copied().flatten(),
             |thread| self.parents.get(thread),
             |thread, depth| depth.unwrap_or(0) + usize::from(participants.contains(thread)),
             |cycle| {
@@ -172,9 +176,9 @@ impl CodexLineage {
                     .count()
             },
         );
-        sessions
-            .iter()
-            .map(|session| parent(session).map_or(0, |thread| depths[thread]))
+        parents
+            .into_iter()
+            .map(|parent| parent.map_or(0, |thread| depths[thread]))
             .collect()
     }
 
@@ -183,6 +187,16 @@ impl CodexLineage {
         attributions: Vec<CodexAttribution>,
         related: &[StringId],
     ) -> Vec<CodexAttribution> {
+        if self.parents.is_empty() {
+            return attributions
+                .into_iter()
+                .reduce(|mut first, next| {
+                    first.merge(next);
+                    first
+                })
+                .into_iter()
+                .collect();
+        }
         let sessions = attributions
             .iter()
             .map(|attribution| attribution.session)
@@ -208,6 +222,7 @@ struct CodexDedupeMap {
     responses: FxHashMap<CompactString, CodexResponseUsage>,
     recorded: FxHashMap<CodexUsageKey, SmallVec<[CodexRecordedUsage; 1]>>,
     other_sessions: FxHashMap<CodexUsageKey, Vec<CodexAttribution>>,
+    copy_indexes: FxHashMap<CodexUsageKey, FxHashMap<StringId, usize>>,
 }
 
 impl CodexDedupeMap {
@@ -218,16 +233,29 @@ impl CodexDedupeMap {
         };
         if existing.session == attribution.session {
             existing.merge(attribution);
+            return;
+        }
+        let sessions = self.other_sessions.entry(key).or_default();
+        // NOTE(2026-12-26): Mirrors usually add one copy. Bound the linear scan without allocating a separate table for every mirrored event.
+        let position = if sessions.len() < 8 {
+            sessions
+                .iter()
+                .position(|item| item.session == attribution.session)
+                .unwrap_or(sessions.len())
         } else {
-            let sessions = self.other_sessions.entry(key).or_default();
-            if let Some(session) = sessions
-                .iter_mut()
-                .find(|session| session.session == attribution.session)
-            {
-                session.merge(attribution);
-            } else {
-                sessions.push(attribution);
-            }
+            let index = self.copy_indexes.entry(key).or_insert_with(|| {
+                sessions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| (item.session, i))
+                    .collect()
+            });
+            *index.entry(attribution.session).or_insert(sessions.len())
+        };
+        if let Some(copy) = sessions.get_mut(position) {
+            copy.merge(attribution);
+        } else {
+            sessions.push(attribution);
         }
     }
 
@@ -240,7 +268,9 @@ impl CodexDedupeMap {
             responses,
             mut recorded,
             mut other_sessions,
+            copy_indexes,
         } = self;
+        drop(copy_indexes);
         let mut pairing_sessions = FxHashMap::<CodexUsageKey, Vec<StringId>>::default();
         // NOTE(2026-11-20, #2366): A recordless occurrence can only be a copy of a named request at the same fork depth. A fork's own request that shares a signature with an ancestor's recorded request is a separate request.
         for (&signature, requests) in &mut recorded {
