@@ -58,7 +58,7 @@ fn load_entries_for_context(
         // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
         files.retain(|file| !is_subagent_artifact_transcript(file));
         let loaded = read_typed_units(&files, shared.single_thread, cx.diagnostics, |file| {
-            // NOTE(2026-12-26, #2531, #2635): A stale session's header keeps the lineage of live descendants intact. Defer its records until a live artifact needs them to verify a copy.
+            // NOTE(2026-12-26, #2635): A stale session's header keeps the lineage of live descendants intact. Defer its records until a live artifact needs them to verify a copy.
             if stale(file) {
                 return parser::read_session_header(file, cx.diagnostics).map(|data| (data, true));
             }
