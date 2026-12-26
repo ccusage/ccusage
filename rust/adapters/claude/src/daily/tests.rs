@@ -283,7 +283,7 @@ fn out_of_range_iteration_counters_keep_the_parent_usage() {
         .iter()
         .map(|entry| entry.usage.input_tokens)
         .collect::<Vec<_>>();
-    assert_eq!(input_tokens, [10, 20, 0]);
+    assert_eq!(input_tokens, [10, 20, 3, 0]);
     assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 2);
 }
 
@@ -308,6 +308,14 @@ fn counts_advisor_usage_unless_zeroed_counters_contradict_the_message_iterations
         ),
         (
             r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            500,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1},{"type":"message","input_tokens":4}]"#,
+            0,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":1,"ephemeral_1h_input_tokens":7}},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
             500,
         ),
         (
@@ -360,6 +368,345 @@ fn malformed_advisors_preserve_parent_and_valid_sibling_usage() {
         [10, 3]
     );
     assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
+}
+
+#[test]
+fn out_of_range_advisor_duplicate_keeps_valid_siblings_direct_and_progress() {
+    let record = r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":10,"output_tokens":1,"iterations":[{"type":"advisor_message","model":"bad","input_tokens":1e400,"input_tokens":3,"output_tokens":2},{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":9}]}}}"#;
+    for line in [
+        record.to_owned(),
+        format!(r#"{{"data":{{"message":{record}}}}}"#),
+    ] {
+        let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+        let result = lookup.usages(line.as_bytes()).unwrap();
+        assert_eq!(result.malformed, 1, "{line}");
+        assert_eq!(result.usages.len(), 1, "{line}");
+        assert_eq!(result.usages[0].model, "good", "{line}");
+        assert_eq!(result.usages[0].usage.input_tokens, 8, "{line}");
+
+        let fixture = fs_fixture!({"projects/project-a/session-a.jsonl": line});
+        let path = fixture.path("projects/project-a/session-a.jsonl");
+        let diagnostics = Diagnostics::new("claude");
+        let loaded = super::read_daily_usage_file_with_diagnostics(
+            &path,
+            crate::paths::fixture_projects_root(&path).as_deref(),
+            &JiffTimeZone::UTC,
+            PriceTable::Display,
+            &diagnostics,
+        );
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|entry| entry.usage.input_tokens)
+                .collect::<Vec<_>>(),
+            [10, 8]
+        );
+        assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
+    }
+}
+
+#[test]
+fn malformed_message_fields_preserve_advisors_unless_usage_was_copied() {
+    for (parent, fields, advisors) in [
+        (0, r#""input_tokens":-1e400"#, 1),
+        (0, r#""model":-1e400,"output_tokens":4"#, 0),
+        (0, r#""input_tokens":-1e400,"input_tokens":4"#, 1),
+        (0, r#""cache_read_input_tokens":"\ud800""#, 1),
+        (0, r#""model":1e400"#, 1),
+        (0, r#""model":1e400,"input_tokens":0"#, 1),
+        (0, r#""model":1e400,"input_tokens":4"#, 0),
+        (0, r#""input_tokens":18446744073709551616"#, 0),
+        (0, r#""output_tokens":1e30"#, 0),
+        (0, r#""output_tokens":1.8446744073709551616e19"#, 0),
+        (0, r#""output_tokens":184467440737095516150.1e-1"#, 0),
+        (0, r#""model":1e400,"cache_read_input_tokens":1e30"#, 0),
+        (
+            0,
+            r#""cache_creation_input_tokens":1e30,"cache_creation_input_tokens":0"#,
+            1,
+        ),
+        (7, r#""input_tokens":18446744073709551616"#, 1),
+        (0, r#""input_tokens":1e400"#, 0),
+        (0, r#""input_tokens":1e400,"input_tokens":0"#, 1),
+        (7, r#""input_tokens":1e400"#, 1),
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":{parent},"output_tokens":0,"iterations":[{{"type":"message",{fields}}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert_eq!(result.malformed, 1, "{line}");
+            assert_eq!(result.usages.len(), advisors, "{line}");
+        }
+    }
+}
+
+#[test]
+fn ambiguous_or_non_integer_message_counts_do_not_suppress_advisors() {
+    for fields in [
+        r#""input_tokens":-1e30"#,
+        r#""cache_creation":{"ephemeral_1h_input_tokens":6,"ephemeral_5m_input_tokens":null}"#,
+        r#""input_tokens":18446744073709551615.0"#,
+        r#""input_tokens":184467440737095516150.0e-1"#,
+        r#""output_tokens":1844674407370955161500.000E-02"#,
+        r#""output_tokens":1.8446744073709551615e19"#,
+        r#""output_tokens":1.25"#,
+        r#""cache_read_input_tokens":1.0"#,
+        r#""cache_creation_input_tokens":"18446744073709551616""#,
+        r#""cache_creation":{"ephemeral_1h_input_tokens":7,"ephemeral_\u0031h_input_tokens":1}"#,
+        r#""cache_creation":{"ephemeral_5m_input_tokens":1e30},"cache_creation":{}"#,
+        r#""cache_creation":{"ephemeral_5m_input_tokens":1.25}"#,
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{{"type":"message",{fields}}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert_eq!(result.malformed, 0, "{line}");
+            assert_eq!(result.usages.len(), 1, "{line}");
+        }
+    }
+}
+
+#[test]
+fn rejected_raw_fields_do_not_admit_missing_json_values() {
+    for field in ["type", "cache_creation", "input_tokens", "model"] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":7,"output_tokens":2,"iterations":[{{"{field}":}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            assert!(
+                super::parse_usage_line(&JsonText::new(line.as_bytes())).is_err(),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ignored_advisor_metadata_does_not_change_a_charge() {
+    let record = r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":7,"output_tokens":2,"iterations":[{"type":"advisor_message","model":"good","metadata":{"$serde_json::private::RawValue":"8"},"input_tokens":8,"output_tokens":1}]}}}"#;
+    for line in [
+        record.to_owned(),
+        format!(r#"{{"data":{{"message":{record}}}}}"#),
+    ] {
+        let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+        let result = lookup.usages(line.as_bytes()).unwrap();
+        assert_eq!(result.malformed, 0, "{line}");
+        assert_eq!(result.usages.len(), 1, "{line}");
+        assert_eq!(result.usages[0].usage.input_tokens, 8);
+    }
+}
+
+#[test]
+fn object_fields_cannot_supply_a_model_or_signal_a_compaction_copy() {
+    for impostor in [
+        r#"{"type":"advisor_message","model":{"$serde_json::private::RawValue":"\"other\""},"input_tokens":9,"output_tokens":1}"#,
+        r#"{"type":"message","input_tokens":{"$serde_json::private::RawValue":"8"}}"#,
+        r#"{"type":"message","output_tokens":{"$serde_json::private::RawValue":"1e400"}}"#,
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":0,"output_tokens":0,"iterations":[{impostor},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup
+                .usages(line.as_bytes())
+                .unwrap_or_else(|err| panic!("{err:?} for {line}"));
+            assert_eq!(result.usages.len(), 1, "{line}");
+            assert_eq!(result.usages[0].model, "good");
+            assert_eq!(result.usages[0].usage.input_tokens, 8);
+        }
+    }
+}
+
+#[test]
+fn object_fields_do_not_hide_a_separate_positive_counter() {
+    for impostor in [
+        r#"{"type":"message","model":{"$serde_json::private::RawValue":"8"},"output_tokens":2}"#,
+        r#"{"type":"message","input_tokens":{"$serde_json::private::RawValue":"8"},"output_tokens":2}"#,
+        r#"{"type":"message","cache_creation":{"$serde_json::private::RawValue":"8"},"output_tokens":2}"#,
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":0,"output_tokens":0,"iterations":[{impostor},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert!(result.usages.is_empty(), "{line}");
+        }
+    }
+}
+
+#[test]
+fn duplicate_message_fields_do_not_hide_other_signs_of_compaction() {
+    for fields in [
+        r#""input_tokens":0,"input_tokens":0,"output_tokens":4"#,
+        r#""output_tokens":4,"input_tokens":1e400,"input_tokens":0"#,
+        r#""output_tokens":4,"cache_creation":null,"cache_creation":null"#,
+        r#""input_tokens":0,"input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":3}"#,
+        r#""model":"a","model":"b","cache_read_input_tokens":2"#,
+        r#""cache_creation":{"ephemeral_5m_input_tokens":6,"ephemeral_1h_input_tokens":7,"ephemeral_1h_input_tokens":1}"#,
+        r#""cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":6}"#,
+        r#""cache_creation":{"ephemeral_1h_input_tokens":18446744073709551616}"#,
+        r#""cache_creation":{"ephemeral_5m_input_tokens":1e400}"#,
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}},{{"type":"message",{fields}}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert!(result.usages.is_empty(), "{line}");
+        }
+    }
+}
+
+#[test]
+fn out_of_range_advisor_cache_fields_do_not_discard_the_parent_or_siblings() {
+    for split in [
+        r#"{"ephemeral_1h_input_tokens":1e400}"#,
+        r#"{"ephemeral_5m_input_tokens":1e400}"#,
+        r#"{"ephemeral_1h_input_tokens":3,"ephemeral_1h_input_tokens":1e400}"#,
+        "1e400",
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":7,"output_tokens":0,"iterations":[{{"type":"advisor_message","model":"bad","input_tokens":5,"output_tokens":2,"cache_creation":{split}}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let text = JsonText::new(line.as_bytes());
+            let (entry, lookup) = super::parse_usage_line(&text).unwrap();
+            assert_eq!(entry.message.usage.usage.input_tokens, 7);
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert_eq!(result.malformed, 1, "{line}");
+            assert_eq!(result.usages.len(), 1, "{line}");
+            assert_eq!(result.usages[0].model, "good");
+        }
+    }
+}
+
+#[test]
+fn duplicate_message_fields_do_not_suppress_independent_advisors() {
+    for field in [
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation",
+        "type",
+    ] {
+        let (a, b) = match field {
+            "type" => (r#""other""#, r#""message""#),
+            "cache_creation" => ("null", r#"{"ephemeral_1h_input_tokens":5}"#),
+            _ => ("0", "5"),
+        };
+        for (left, right) in [(a, b), (b, a)] {
+            let prefix = if field == "type" {
+                r#""input_tokens":5"#
+            } else {
+                r#""type":"message""#
+            };
+            let record = format!(
+                r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":0,"output_tokens":0,"iterations":[{{{prefix},"{field}":{left},"{field}":{right}}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":9}}]}}}}}}"#
+            );
+            for line in [
+                record.clone(),
+                format!(r#"{{"data":{{"message":{record}}}}}"#),
+            ] {
+                let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+                let result = lookup.usages(line.as_bytes()).unwrap();
+                assert_eq!(result.usages.len(), 1, "{line}");
+                assert_eq!(result.usages[0].usage.input_tokens, 8);
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_advisor_identity_preserves_valid_siblings() {
+    for (fields, malformed) in [
+        (r#""type":"advisor_message","type":"other","model":"m""#, 1),
+        (r#""type":"other","type":"advisor_message","model":"m""#, 1),
+        (
+            r#""type":"advisor_message","model":null,"mo\u0064el":"m""#,
+            1,
+        ),
+        (r#""type":"advisor_message","model":"m","model":null"#, 1),
+        (r#""type":"advisor_message","model":{}"#, 1),
+        (r#""model":1,"type":"advisor_message""#, 1),
+        (r#""type":"advisor_message","model":false"#, 1),
+        (r#""type":"advisor_message","model":["m"]"#, 1),
+        (r#""type":"advisor_message","model":null"#, 0),
+        (r#""type":"message","model":{}"#, 0),
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":10,"output_tokens":1,"iterations":[{{{fields},"input_tokens":77,"output_tokens":55}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":9}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert_eq!(result.malformed, malformed, "{line}");
+            assert_eq!(result.usages.len(), 1);
+            assert_eq!(result.usages[0].model, "good");
+        }
+    }
+}
+
+#[test]
+fn duplicate_advisor_counts_reject_only_the_malformed_iterations() {
+    let record = r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":10,"output_tokens":1,"iterations":[{"type":"advisor_message","model":"bad-input","input_tokens":1,"input\u005ftokens":3,"output_tokens":2},{"type":"advisor_message","model":"bad-cache","input_tokens":4,"output_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":7,"ephemeral_1h_input_tokens":8}},{"type":"advisor_message","model":"bad-null","input_tokens":6,"output_tokens":7,"speed":null,"speed":"fast"},{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":9,"extra":null,"extra":1}]}}}"#;
+    for line in [
+        record.to_owned(),
+        format!(r#"{{"data":{{"message":{record}}}}}"#),
+    ] {
+        let json = ccusage_adapter_common::json::JsonText::new(line.as_bytes());
+        let (_, lookup) = super::parse_usage_line(&json).unwrap();
+        assert_eq!(lookup.usages(line.as_bytes()).unwrap().malformed, 3);
+        let fixture = fs_fixture!({"projects/project-a/session-a.jsonl": line});
+        let path = fixture.path("projects/project-a/session-a.jsonl");
+        let diagnostics = Diagnostics::new("claude");
+        let loaded = super::read_daily_usage_file_with_diagnostics(
+            &path,
+            crate::paths::fixture_projects_root(&path).as_deref(),
+            &JiffTimeZone::UTC,
+            PriceTable::Display,
+            &diagnostics,
+        );
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|entry| entry.usage.input_tokens)
+                .collect::<Vec<_>>(),
+            [10, 8]
+        );
+        assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
+    }
 }
 
 #[test]

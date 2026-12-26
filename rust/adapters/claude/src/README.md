@@ -87,11 +87,22 @@ report usage, so such a record also adds no advisor entries, though its malforme
 advisor iterations are still diagnosed; while the original transcript remains, its
 advisor entries are counted once.
 
+A positive message counter above the unsigned 64-bit limit is evidence of a
+copy but cannot be billed. An ambiguous counter supplies no evidence. A
+separate, unambiguous counter can still identify a copy, including the
+other cache duration when one duration is repeated. Pricing still requires
+an unambiguous split and falls back to the parent breakdown otherwise.
+
 Run `nix build --no-link .#verify-rust` from the repository root to check
 [the split](usage_wire/cache_split.rs) for every pair of counts. The one-hour
 share cannot exceed the declared total, and the five-minute share accounts
 for the rest. Fixture tests cover which fields supply those counts and what
 happens when the total is absent.
+
+Verus also checks [how each iteration field is recorded](usage_wire/iterations/field.rs).
+The first occurrence stores its value. Every later occurrence leaves the field
+marked as repeated, even if the values agree. Tests cover escaped keys, independent
+counters and malformed advisors in both direct and progress records.
 
 All reports parse direct assistant records first, then AgentProgress records under
 `data.message.message`. Duplicate selection prefers main-thread usage, then the

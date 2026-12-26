@@ -2088,9 +2088,9 @@
 	},
 	"TEE/qwen3.8-27b-uncensored-fp8": {
 		"cost": {
-			"cache_read": 0.03,
-			"input": 0.06,
-			"output": 1.5
+			"cache_read": 0.05,
+			"input": 0.1,
+			"output": 2
 		},
 		"limit": {
 			"context": 262144
@@ -40867,6 +40867,17 @@
 		},
 		"limit": {
 			"context": 1048576
+		},
+		"provider": "nano-gpt"
+	},
+	"uncensoredlabs/muse-glimmer-1.5-abliterated": {
+		"cost": {
+			"cache_read": 0.004,
+			"input": 0.04,
+			"output": 0.16
+		},
+		"limit": {
+			"context": 262144
 		},
 		"provider": "nano-gpt"
 	},
