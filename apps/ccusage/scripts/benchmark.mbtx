@@ -257,10 +257,15 @@ fn parse_options(tool : String, args : Array[String]) -> Options raise {
         }
         let seen = Map([])
         for name in refs {
-          if seen.contains(name) {
+          let key = if history_is_file(name) {
+            canonical_path(name)
+          } else {
+            name
+          }
+          if seen.contains(key) {
             fail("Duplicate ref: \{name}")
           }
-          seen[name] = true
+          seen[key] = true
         }
         let custom = values.contains("fixture-dir")
         if custom != values.contains("codex-fixture-dir") ||
@@ -582,7 +587,7 @@ fn size_delta(base : Int64?, head : Int64?) -> String {
   match (base, head) {
     (Some(a), Some(b)) => {
       let delta = b - a
-      (if delta >= 0L { "+" } else { "" }) + format_size(delta.abs())
+      (if delta >= 0L { "+" } else { "-" }) + format_size(delta.abs())
     }
     _ => "-"
   }
@@ -1394,10 +1399,34 @@ fn command_argv(
 }
 
 ///|
+fn rotated_index(
+  n : Int32,
+  offset : Int32,
+  position : Int32,
+) -> Int32 where {
+  proof_require: 0 < n,
+  proof_require: 0 <= offset && offset < n,
+  proof_require: 0 <= position && position < n,
+  proof_ensure: result => 0 <= result && result < n,
+  proof_ensure: result => {
+    (result < offset && position == n - offset + result) ||
+    (result >= offset && position == result - offset)
+  },
+} {
+  let split = n - offset
+  if position < split {
+    position + offset
+  } else {
+    position - split
+  }
+}
+
+///|
 fn round_order(variants : Int32, round : Int32) -> Array[Int32] {
   let order = []
+  let offset = round % variants
   for position in 0..<variants {
-    order.push((position + round) % variants)
+    order.push(rotated_index(variants, offset, position))
   }
   order
 }
@@ -2342,9 +2371,13 @@ fn diff_command_plan(
 }
 
 ///|
-fn diff_date(value : String) -> Bool {
-  value.length() == 8 && value.to_array().all(fn(c) { c >= '0' && c <= '9' })
-}
+extern "js" fn diff_date(value : String) -> Bool =
+  #| value => {
+  #|   if (!/^\d{8}$/.test(value)) return false;
+  #|   const date = value.slice(0, 4) + "-" + value.slice(4, 6) + "-" + value.slice(6);
+  #|   const parsed = new Date(date);
+  #|   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+  #| }
 
 ///|
 fn diff_manifest_field(value : @json.Json, name : String) -> @json.Json? {
@@ -2363,59 +2396,50 @@ fn diff_string(value : @json.Json?) -> String {
 }
 
 ///|
-fn diff_manifest_usable(manifest : @json.Json) -> Bool {
+fn manifest_errors(manifest : @json.Json) -> Array[String] {
+  let errors = []
   let cwd = diff_string(diff_manifest_field(manifest, "cwd"))
   if cwd == "" || !diff_is_directory(cwd) {
-    return false
+    errors.push("cwd must name an existing directory")
   }
   let env = match diff_manifest_field(manifest, "env") {
-    Some(@json.Json::Object(values)) => values
-    _ => return false
+    Some(Object(values)) => values
+    _ => Map([])
   }
   if env.is_empty() {
-    return false
+    errors.push("env must be a non-empty object")
   }
-  for value in env.values() {
-    match value {
-      @json.Json::String(_) => ()
-      _ => return false
+  for key, value in env {
+    if !(value is String(_)) {
+      errors.push("env.\{key} must be a string")
     }
   }
-  let window = match diff_manifest_field(manifest, "window") {
-    Some(value) => value
-    None => return false
-  }
-  if !diff_date(diff_string(diff_manifest_field(window, "since"))) ||
-    !diff_date(diff_string(diff_manifest_field(window, "until"))) {
-    return false
+  let window = diff_manifest_field(manifest, "window").unwrap_or(
+    @json.Json::null(),
+  )
+  for field in ["since", "until"] {
+    if !diff_date(diff_string(diff_manifest_field(window, field))) {
+      errors.push("window.\{field} must be a valid YYYYMMDD date")
+    }
   }
   let seeded = match diff_manifest_field(manifest, "seeded") {
-    Some(@json.Json::Array(values)) => values
-    _ => return false
+    Some(Array(values)) => values
+    _ => []
   }
   if seeded.is_empty() {
-    return false
+    errors.push("seeded must list store variables")
   }
-  for value in seeded {
-    let name = match value {
-      @json.Json::String(text) => text
-      _ => return false
+  for i, value in seeded {
+    guard value is String(name) && name != "" else {
+      errors.push("seeded[\{i}] must be a variable name")
+      continue
     }
     let stores = diff_string(env.get(name))
-    if stores == "" {
-      return false
-    }
-    let mut found = false
-    for store in stores.split(",") {
-      if exists(store.trim().to_owned()) {
-        found = true
-      }
-    }
-    if !found {
-      return false
+    if !stores.split(",").any(path => exists(path.trim().to_owned())) {
+      errors.push("env.\{name} must name an existing store")
     }
   }
-  true
+  errors
 }
 
 ///|
@@ -2427,9 +2451,10 @@ fn diff_manifest(dir : String) -> @json.Json raise {
   let parsed = @json.parse(read_text(file)) catch {
     _ => fail("golden-env.json is not valid JSON")
   }
-  if !diff_manifest_usable(parsed) {
+  let errors = manifest_errors(parsed)
+  if !errors.is_empty() {
     fail(
-      "\{dir} is not a usable golden fixture. Pass an empty --fixture directory to export a fresh one.",
+      "\{dir} is not a usable golden fixture: \{errors.join("; ")}. Pass an empty --fixture directory to export a fresh one.",
     )
   }
   parsed
@@ -2948,6 +2973,10 @@ fn checked(argv : Array[String]) -> String raise {
 }
 
 ///|
+extern "js" fn canonical_path(path : String) -> String =
+  #| path => process.getBuiltinModule("fs").realpathSync(path)
+
+///|
 extern "js" fn absolute(path : String) -> String =
   #| path => process.getBuiltinModule("path").resolve(path.replace(/^~(?=\/|$)/,process.getBuiltinModule("os").homedir()))
 
@@ -3440,7 +3469,12 @@ test "performance comment contains marker, targeted fork data and binary sizes" 
   assert_true(text.contains("### Targeted shapes"))
   assert_true(text.contains("200 forks, through"))
   assert_true(text.contains("OpenCode fork lookups on 60,000 messages"))
-  assert_true(text.contains("### Binary size"))
+  assert_true(
+    text.contains(
+      "| release binary | 1024.00 KiB | 2048.00 KiB | +1024.00 KiB |",
+    ),
+  )
+  assert_eq(size_delta(Some(2048L), Some(1024L)), "-1.00 KiB")
   assert_true(
     regression_warning(options, [result], []).contains("possible regression"),
   )
@@ -3567,7 +3601,9 @@ test "diff-refs: real diff plans only end-date windows" {
 ///|
 test "diff-refs: date validation rejects malformed bounds" {
   assert_eq(diff_date("20260101"), true)
-  assert_eq(diff_date("20260231"), true)
+  assert_eq(diff_date("20260231"), false)
+  assert_true(diff_date("20240229"))
+  assert_true(!diff_date("20230229"))
   assert_eq(diff_date("2026-01-01"), false)
   assert_eq(diff_date("2026010x"), false)
   assert_eq(diff_date(""), false)
@@ -3643,4 +3679,25 @@ test "diff-refs: repeated comparisons keep prior evidence" {
   let second = diff_output_dir(root)
   assert_true(first != second)
   assert_eq(read_text(diff_path(first, "saved")), "evidence")
+}
+
+///|
+test "history rejects aliases for the same binary" {
+  let root = temp_dir("moon-refs.")
+  defer remove_tree(root)
+  write_text(root + "/binary", "")
+  assert_true(rejects("bench-history", [root + "/binary", root + "/./binary"]))
+}
+
+///|
+test "diff-refs: report all stale fixture fields and stores" {
+  let json =
+    #|{"env":{"OTHER":42},"window":{"since":"20260231"},"seeded":["A","B"]}
+  let errors = manifest_errors(@json.parse(json)).join("\n")
+  for
+    field in [
+      "cwd", "env.OTHER", "window.since", "window.until", "env.A", "env.B",
+    ] {
+    assert_true(errors.contains(field))
+  }
 }
