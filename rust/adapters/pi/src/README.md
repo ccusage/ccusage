@@ -107,9 +107,10 @@ not hold; an ID the file already holds is that file's own call.
 omp also copies the parent's artifact directory when forking a session. For a
 resolved fork, the loader pairs transcripts at the same relative path in the
 two directories when their parsed headers agree and include a session ID.
-The matching prefix stays with the original project. The fork keeps any new
-calls after the first difference. An ID shared by unrelated projects does
-not establish a copy.
+When forks nest, the loader compares every matching original and skips the
+longest verified prefix. Later calls stay with the fork. The loader retains
+usage when the copy relationships form a cycle or when unrelated projects
+only share an ID.
 
 With `--since`, the loader initially reads only the header of a session last
 changed more than a day before the since date. That keeps the lineage valid

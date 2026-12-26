@@ -742,6 +742,70 @@ fn keeps_distinct_subagent_sessions_that_share_a_file_name_and_usage() {
 
 const ARTIFACT_FORK: &str = "store/--elsewhere--/2026-01-01T12-00-00-000Z_fork";
 
+fn write_owner(fixture: &Fixture, file: &str, id: &str, hour: u8, parent: Option<&str>) {
+    let parent = parent.map(|name| fixture.path(format!("store/{name}.jsonl")));
+    fixture.write_file(
+        format!("store/{file}.jsonl"),
+        session_line(
+            id,
+            &format!("2026-01-01T{hour:02}:00:00Z"),
+            parent.as_deref(),
+        ),
+    );
+}
+
+fn write_task(fixture: &Fixture, owner: &str, inputs: &[u64]) {
+    let mut lines = vec![session_line("task", "2026-01-01T08:00:00Z", None)];
+    for (index, &input) in inputs.iter().enumerate() {
+        let parent = index.checked_sub(1).map(|id| id.to_string());
+        lines.push(linked_usage_line(
+            &index.to_string(),
+            parent.as_deref(),
+            "2026-01-01T08:00:01Z",
+            input,
+        ));
+    }
+    fixture.write_file(format!("store/{owner}/task.jsonl"), lines.join("\n"));
+}
+
+fn assert_tasks(fixture: &Fixture, expected: &[(&str, &str, u64)]) {
+    for single_thread in [true, false] {
+        let shared = SharedArgs {
+            single_thread,
+            ..SharedArgs::default()
+        };
+        let entries = load_store(&shared, vec![fixture.path("store")]);
+        assert_eq!(projects_sessions_and_inputs(&entries), expected);
+    }
+}
+
+#[test]
+fn a_nested_artifact_can_replay_more_than_the_nearest_fork_copied() {
+    let fixture = Fixture::new();
+    write_owner(&fixture, "work/p", "p", 6, None);
+    write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+    for root in ["work/p", "other/f"] {
+        write_owner(&fixture, &format!("{root}/b"), "b", 7, None);
+        write_owner(&fixture, &format!("{root}/a"), "a", 9, Some("work/p/b"));
+        write_task(&fixture, &format!("{root}/b"), &[100]);
+        write_task(&fixture, &format!("{root}/a"), &[100, 200]);
+    }
+    assert_tasks(&fixture, &[("work", "task", 100), ("work", "task", 200)]);
+}
+
+#[test]
+fn nested_artifact_cycles_cannot_erase_both_projects() {
+    let fixture = Fixture::new();
+    write_owner(&fixture, "second/b", "b", 6, None);
+    write_owner(&fixture, "first/a", "a", 9, Some("second/b"));
+    write_owner(&fixture, "first/a/n", "n1", 7, None);
+    write_owner(&fixture, "second/b/n", "n2", 12, Some("first/a/n"));
+    for owner in ["first/a/n", "second/b/n"] {
+        write_task(&fixture, owner, &[100]);
+    }
+    assert_tasks(&fixture, &[("first", "task", 100), ("second", "task", 100)]);
+}
+
 #[test]
 fn an_unrelated_nested_session_with_the_same_header_and_usage_still_counts() {
     let fixture = Fixture::new();

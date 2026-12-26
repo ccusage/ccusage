@@ -292,11 +292,11 @@ fn artifact_replays(
     files_by_path: &HashMap<PathBuf, usize>,
     loaded: &[Option<parser::PiSessionData>],
     valid: impl Fn(usize) -> bool,
-) -> HashMap<usize, ParentReplay> {
-    let mut artifacts = HashMap::new();
+) -> Vec<(usize, ParentReplay)> {
     if forks.is_empty() {
-        return artifacts;
+        return Vec::new();
     }
+    let mut artifacts = HashMap::<usize, Vec<ParentReplay>>::new();
     // NOTE(2026-12-26, omp 19.4.1, #2635): A fork copies its owner's whole artifact directory. A matching session ID alone does not establish that two projects share a transcript.
     let directories = forks
         .iter()
@@ -304,7 +304,12 @@ fn artifact_replays(
         .collect::<HashMap<_, _>>();
     let header = |index: usize| loaded[index].as_ref()?.header.as_ref();
     for (copy, file) in files.iter().enumerate() {
-        let Some(session) = header(copy).filter(|header| header.session_id.is_some()) else {
+        let Some(session) = header(copy).filter(|header| {
+            header
+                .session_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty())
+        }) else {
             continue;
         };
         for dir in file.ancestors().skip(1) {
@@ -326,45 +331,79 @@ fn artifact_replays(
                 && valid(index)
                 && valid(copy)
             {
-                artifacts.insert(
-                    copy,
-                    ParentReplay {
-                        parent_index: index,
-                        fork_timestamp: fork.fork_timestamp,
-                    },
-                );
-                break;
+                artifacts.entry(copy).or_default().push(ParentReplay {
+                    parent_index: index,
+                    fork_timestamp: fork.fork_timestamp,
+                });
             }
         }
     }
-    artifacts
+    order_artifact_replays(files.len(), forks, artifacts)
+}
+
+fn order_artifact_replays(
+    file_count: usize,
+    forks: &[(usize, ParentReplay)],
+    mut artifacts: HashMap<usize, Vec<ParentReplay>>,
+) -> Vec<(usize, ParentReplay)> {
+    if artifacts.is_empty() {
+        return Vec::new();
+    }
+    // NOTE(2026-12-26, #2635): Nested owners can point to each other's artifacts even when the session parents are acyclic. Only suppress a copy once every route to its originals reaches a root.
+    let mut pending = vec![0_usize; file_count];
+    let mut children = HashMap::<usize, Vec<usize>>::new();
+    for &(child, replay) in forks {
+        pending[child] += 1;
+        children.entry(replay.parent_index).or_default().push(child);
+    }
+    for (&copy, originals) in &artifacts {
+        pending[copy] += originals.len();
+        for original in originals {
+            children
+                .entry(original.parent_index)
+                .or_default()
+                .push(copy);
+        }
+    }
+    let mut ready = children
+        .keys()
+        .copied()
+        .filter(|&index| pending[index] == 0)
+        .collect::<Vec<_>>();
+    let mut ordered = Vec::with_capacity(artifacts.len());
+    while let Some(parent) = ready.pop() {
+        if let Some(originals) = artifacts.remove(&parent) {
+            ordered.extend(originals.into_iter().map(|original| (parent, original)));
+        }
+        for child in children.remove(&parent).unwrap_or_default() {
+            pending[child] -= 1;
+            if pending[child] == 0 {
+                ready.push(child);
+            }
+        }
+    }
+    ordered
 }
 
 fn load_pruned_originals(
-    artifacts: &HashMap<usize, ParentReplay>,
+    artifacts: &[(usize, ParentReplay)],
     loaded: &mut [Option<parser::PiSessionData>],
     mut read_pruned: impl FnMut(usize) -> Option<parser::PiSessionData>,
 ) {
     // NOTE(2026-12-26, #2635): A restored original can have an old file time while a fresh copy still exposes its usage. Read only the originals needed to verify live copies.
-    for &copy in artifacts.keys() {
+    for &(copy, original) in artifacts.iter().rev() {
         if loaded[copy]
             .as_ref()
             .is_none_or(|data| data.entries.is_empty())
         {
             continue;
         }
-        let mut index = copy;
-        while let Some(original) = artifacts.get(&index) {
-            index = original.parent_index;
-            let Some(data) = read_pruned(index) else {
-                break;
-            };
-            if loaded[index]
+        let index = original.parent_index;
+        if let Some(data) = read_pruned(index)
+            && loaded[index]
                 .as_ref()
-                .is_none_or(|previous| previous.header != data.header)
-            {
-                break;
-            }
+                .is_some_and(|previous| previous.header == data.header)
+        {
             loaded[index] = Some(data);
         }
     }
