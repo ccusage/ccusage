@@ -37,8 +37,8 @@ use omp_fill::{
     replay_total_tokens, reported_total_tokens,
 };
 use provider_pricing::{
-    PiCostMode, PiPricingDecision, PiProviderRoute, pricing_decision,
-    should_add_provider_candidate, use_recorded_cost,
+    PiCostMode, PiPricingDecision, PiProviderRoute, ProviderCandidateAction, pricing_decision,
+    provider_candidate_action, use_recorded_cost,
 };
 use replay::{copied_by_entry_id, copied_by_position, entry_links, replay_billed_cost_bits};
 
@@ -961,7 +961,19 @@ fn read_session_file_data_with_context(
         let override_candidate = identity
             .as_ref()
             .and_then(|model| model.overriding_candidate(pricing.as_map()));
-        let has_override = override_candidate.is_some();
+        let mut route_state: Option<PiRouteState> = None;
+        let has_provider_override = override_candidate.is_none()
+            && pricing
+                .as_map()
+                .filter(|map| map.has_user_overrides())
+                .is_some_and(|map| {
+                    route_state
+                        .get_or_insert_with(|| PiRouteState::resolve(call.provider, raw_model))
+                        .provider_model
+                        .as_deref()
+                        .is_some_and(|model| map.has_user_override(model))
+                });
+        let has_override = override_candidate.is_some() || has_provider_override;
         let source_cost = source_cost_for_mode(display_cost, mode, has_override);
         let needs_route_pricing = |recorded_cost: Option<f64>| {
             !use_recorded_cost(
@@ -970,7 +982,6 @@ fn read_session_file_data_with_context(
                 has_override,
             )
         };
-        let mut route_state: Option<(Option<BillingRoute>, PiProviderRoute, Option<String>)> = None;
         let mut price = |recorded_cost: Option<f64>| {
             let valid_recorded = is_valid_recorded_cost(recorded_cost);
             if !needs_route_pricing(recorded_cost) {
@@ -988,13 +999,11 @@ fn read_session_file_data_with_context(
                 );
                 return (priced.cost, priced.missing_pricing, priced.estimated);
             }
-            let (route, provider_route, provider_model) = route_state.get_or_insert_with(|| {
-                let route = billing_route(call.provider);
-                let provider_route = classify_provider_route(route);
-                let provider_model =
-                    provider_qualified_model(call.provider, raw_model, route, provider_route);
-                (route, provider_route, provider_model)
-            });
+            let PiRouteState {
+                route,
+                provider_route,
+                provider_model,
+            } = route_state.get_or_insert_with(|| PiRouteState::resolve(call.provider, raw_model));
             let decision = pricing_decision(
                 pi_cost_mode(mode),
                 valid_recorded,
@@ -1346,6 +1355,25 @@ fn is_valid_recorded_cost(cost: Option<f64>) -> bool {
     cost.is_some_and(|cost| cost.is_finite() && cost >= 0.0)
 }
 
+struct PiRouteState {
+    route: Option<BillingRoute>,
+    provider_route: PiProviderRoute,
+    provider_model: Option<String>,
+}
+
+impl PiRouteState {
+    fn resolve(provider: Option<&str>, raw_model: Option<&str>) -> Self {
+        let route = billing_route(provider);
+        let provider_route = classify_provider_route(route);
+        let provider_model = provider_qualified_model(provider, raw_model, route, provider_route);
+        Self {
+            route,
+            provider_route,
+            provider_model,
+        }
+    }
+}
+
 const fn classify_provider_route(route: Option<BillingRoute>) -> PiProviderRoute {
     match route {
         None => PiProviderRoute::Unrouted,
@@ -1382,16 +1410,24 @@ fn provider_qualified_model(
             .map(Cow::Borrowed)
             .unwrap_or_else(|| Cow::Owned(raw_provider.to_ascii_lowercase().replace('-', "_"))),
     };
-    let already_prefixed = raw_model
-        .and_then(|model| model.split_once('/'))
-        .is_some_and(|(segment, _)| {
-            same_provider_spelling(segment, prefix.as_ref())
-                || same_provider_spelling(segment, raw_provider)
-        });
-    if !should_add_provider_candidate(raw_model.is_some(), provider_route, already_prefixed) {
-        return None;
+    let existing_suffix = raw_model.and_then(|model| {
+        let (segment, rest) = model.split_once('/')?;
+        ((same_provider_spelling(segment, prefix.as_ref())
+            || same_provider_spelling(segment, raw_provider))
+            && !rest.is_empty())
+        .then_some(rest)
+    });
+    match provider_candidate_action(
+        raw_model.is_some(),
+        provider_route,
+        existing_suffix.is_some(),
+    ) {
+        ProviderCandidateAction::None => None,
+        ProviderCandidateAction::CanonicalizeExistingPrefix => {
+            Some(format!("{prefix}/{}", existing_suffix?))
+        }
+        ProviderCandidateAction::PrependPrefix => Some(format!("{prefix}/{}", raw_model?)),
     }
-    Some(format!("{prefix}/{}", raw_model?))
 }
 
 fn source_cost_for_mode(

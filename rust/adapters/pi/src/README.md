@@ -39,21 +39,23 @@ pi's totals.
 
 Cost rules: `--mode display` uses the `usage.cost.total` value from the session.
 In the default `auto` mode, an explicit `pricingOverrides` entry for the
-prefixed or bare model name recalculates cost from tokens, even when the session
-contains a display cost of zero. Without an override, Auto keeps a valid stored
-cost and calculates from tokens only when that cost is missing or invalid. When
-pricing from tokens (in `--mode calculate`, with an override, or when no valid
-stored cost is recorded), the entry's recorded `provider` (`message.provider` on
-message records, top-level `provider` on `usage` and `model_usage` records)
-selects the billing route and adds a provider-qualified `Exact` lookup candidate
-when the model ID is not already prefixed with that provider: direct vendor IDs
-(including `openai-codex` for OpenAI) keep the vendor's dated price schedules,
-host aliases such as `google-vertex` normalize to their catalogue host
-(`vertex_ai`) and follow the host's listing, and third-party hosts such as
-`openrouter` or `boundless` stay flat at the host or catalogue rate instead of
-inheriting a vendor's dated schedule. Missing or `"unknown"` providers preserve
-unrouted lookup. The cost-mode precedence, route-preservation, and
-candidate-prefix guards are checked with Verus in
+prefixed (`[store] model`), bare, or provider-qualified model name recalculates
+cost from tokens, even when the session contains a recorded cost (with
+`[store] model`, then bare, then provider-qualified override precedence). Without
+an override, Auto keeps a valid stored cost and calculates from tokens only when
+that cost is missing or invalid. When pricing from tokens (in
+`--mode calculate`, with an override, or when no valid stored cost is recorded),
+the entry's recorded `provider` (`message.provider` on message records,
+top-level `provider` on `usage` and `model_usage` records) selects the billing
+route and emits a canonical provider-qualified `Exact` lookup candidate without
+doubling an existing provider prefix: direct vendor IDs (including
+`openai-codex` for OpenAI) keep the vendor's dated price schedules, host aliases
+such as `google-vertex` normalize to their catalogue host (`vertex_ai`) and
+follow the host's listing, and third-party hosts such as `openrouter` or
+`boundless` stay flat at the host or catalogue rate instead of inheriting a
+vendor's dated schedule. Missing or `"unknown"` providers preserve unrouted
+lookup. The cost-mode precedence, route-category dispatch, and
+provider-candidate action decision functions are checked with Verus in
 `src/parser/provider_pricing.rs`.
 
 The default store is named `pi` and follows the same parsing and pricing rules

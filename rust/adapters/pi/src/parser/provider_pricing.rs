@@ -28,6 +28,14 @@ pub(crate) enum PiPricingDecision {
     CalculateForeign,
 }
 
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum ProviderCandidateAction {
+    None,
+    PrependPrefix,
+    CanonicalizeExistingPrefix,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
 
@@ -61,23 +69,18 @@ spec fn spec_pricing_decision(
     }
 }
 
-spec fn spec_should_add_provider_candidate(
+spec fn spec_provider_candidate_action(
     has_model: bool,
     provider_route: PiProviderRoute,
     model_already_prefixed: bool,
-) -> bool {
-    has_model
-        && !matches!(provider_route, PiProviderRoute::Unrouted)
-        && !model_already_prefixed
-}
-
-spec fn spec_allows_direct_vendor_schedule(decision: PiPricingDecision) -> bool {
-    matches!(
-        decision,
-        PiPricingDecision::CalculateUnrouted
-            | PiPricingDecision::CalculateDirect
-            | PiPricingDecision::CalculateHost
-    )
+) -> ProviderCandidateAction {
+    if !has_model || matches!(provider_route, PiProviderRoute::Unrouted) {
+        ProviderCandidateAction::None
+    } else if model_already_prefixed {
+        ProviderCandidateAction::CanonicalizeExistingPrefix
+    } else {
+        ProviderCandidateAction::PrependPrefix
+    }
 }
 
 }
@@ -124,37 +127,49 @@ pub(crate) const fn pricing_decision(
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(add =>
+#[cfg_attr(verus_keep_ghost, verus_spec(action =>
     ensures
-        add == spec_should_add_provider_candidate(
+        action == spec_provider_candidate_action(
             has_model,
             provider_route,
             model_already_prefixed,
         ),
 ))]
-pub(crate) const fn should_add_provider_candidate(
+pub(crate) const fn provider_candidate_action(
     has_model: bool,
     provider_route: PiProviderRoute,
     model_already_prefixed: bool,
-) -> bool {
-    has_model && !matches!(provider_route, PiProviderRoute::Unrouted) && !model_already_prefixed
+) -> ProviderCandidateAction {
+    if !has_model || matches!(provider_route, PiProviderRoute::Unrouted) {
+        ProviderCandidateAction::None
+    } else if model_already_prefixed {
+        ProviderCandidateAction::CanonicalizeExistingPrefix
+    } else {
+        ProviderCandidateAction::PrependPrefix
+    }
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
-proof fn lemma_foreign_provider_never_uses_direct_schedule(
+proof fn lemma_foreign_provider_decision_stays_foreign_or_recorded(
     mode: PiCostMode,
     has_valid_recorded_cost: bool,
     has_user_override: bool,
 )
     ensures
-        !spec_allows_direct_vendor_schedule(spec_pricing_decision(
+        spec_pricing_decision(
             mode,
             has_valid_recorded_cost,
             has_user_override,
             PiProviderRoute::ForeignHost,
-        )),
+        ) == PiPricingDecision::UseRecorded
+            || spec_pricing_decision(
+                mode,
+                has_valid_recorded_cost,
+                has_user_override,
+                PiProviderRoute::ForeignHost,
+            ) == PiPricingDecision::CalculateForeign,
 {
 }
 
@@ -229,22 +244,24 @@ proof fn lemma_auto_mode_precedence(
 {
 }
 
-proof fn lemma_provider_candidate_guard(
+proof fn lemma_routed_model_always_emits_single_exact_candidate(
     has_model: bool,
     provider_route: PiProviderRoute,
     model_already_prefixed: bool,
 )
     ensures
-        spec_should_add_provider_candidate(has_model, provider_route, model_already_prefixed)
-            ==> (has_model
-                && provider_route != PiProviderRoute::Unrouted
-                && !model_already_prefixed),
-        (!has_model || provider_route == PiProviderRoute::Unrouted || model_already_prefixed)
-            ==> !spec_should_add_provider_candidate(
-                has_model,
-                provider_route,
-                model_already_prefixed,
-            ),
+        (has_model && provider_route != PiProviderRoute::Unrouted)
+            ==> spec_provider_candidate_action(has_model, provider_route, model_already_prefixed)
+                != ProviderCandidateAction::None,
+        (has_model && provider_route != PiProviderRoute::Unrouted && model_already_prefixed)
+            ==> spec_provider_candidate_action(has_model, provider_route, model_already_prefixed)
+                == ProviderCandidateAction::CanonicalizeExistingPrefix,
+        (has_model && provider_route != PiProviderRoute::Unrouted && !model_already_prefixed)
+            ==> spec_provider_candidate_action(has_model, provider_route, model_already_prefixed)
+                == ProviderCandidateAction::PrependPrefix,
+        (!has_model || provider_route == PiProviderRoute::Unrouted)
+            ==> spec_provider_candidate_action(has_model, provider_route, model_already_prefixed)
+                == ProviderCandidateAction::None,
 {
 }
 
