@@ -1392,3 +1392,51 @@ fn a_multiplier_only_override_keeps_the_scheduled_tier() {
     assert_eq!(overridden.long_context, scheduled.long_context);
     assert_eq!(overridden.fast_multiplier, 2.0);
 }
+
+#[test]
+fn a_labeled_model_with_a_multiplier_override_keeps_the_price_of_its_day() {
+    crate::test_support::install_pricing_snapshots();
+    let _aliases =
+        crate::model_aliases::set_model_aliases_for_tests([("house-model", "gpt-5.6-luna")]);
+    let patch = ccusage_cli::PricingOverride {
+        fast_multiplier: Some(2.0),
+        ..Default::default()
+    };
+    let (before, after) = ([1.0, 6.0, 0.1], [0.2, 1.2, 0.02]);
+    for raw in ["gpt-reserve", "house-model"] {
+        let key = raw.to_string();
+        let pricing = PricingMap::load_embedded().with_user_overrides([(&key, &patch)]);
+        let model = super::super::AgentModel::new("openclaw", raw);
+        for (route, instant, expected) in [
+            (
+                BillingRoute::Direct("openai"),
+                "2026-07-29T23:59:59.999Z",
+                before,
+            ),
+            (
+                BillingRoute::Direct("openai"),
+                "2026-07-30T00:00:00Z",
+                after,
+            ),
+            (BillingRoute::Foreign, "2026-07-29T23:59:59.999Z", after),
+            (BillingRoute::Foreign, "2026-07-30T00:00:00Z", after),
+        ] {
+            let (_, rates) = pricing
+                .resolve_on_route_at(
+                    Some(model.display()),
+                    &model.candidates(),
+                    route,
+                    Some(timestamp(instant)),
+                )
+                .unwrap();
+            let actual = [rates.input, rates.output, rates.cache_read.unwrap()];
+            for (actual, expected) in actual.into_iter().zip(expected) {
+                assert!(
+                    (actual * 1e6 - expected).abs() < 1e-9,
+                    "{raw} {route:?} {instant}: {rates:?}"
+                );
+            }
+            assert_eq!(rates.fast_multiplier, 2.0, "{raw} {route:?} {instant}");
+        }
+    }
+}
