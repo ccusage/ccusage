@@ -1,11 +1,18 @@
 name: Check telemetry rollup
 
 on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/telemetry-health.yaml]
   schedule:
     - cron: '23 2 * * *'
   workflow_dispatch:
 
 permissions: {}
+
+concurrency:
+  group: telemetry-health-${{ github.ref }}
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -15,9 +22,75 @@ jobs:
   check:
     runs-on: ubuntu-slim
     timeout-minutes: 2
+    outputs:
+      count: ${{ steps.rollup.outputs.count }}
+      day: ${{ steps.rollup.outputs.day }}
     steps:
       - name: Check the latest completed UTC day
+        id: rollup
         run: |
           telemetry_day=$(date -u -d yesterday +%F)
           curl --fail --silent --show-error --max-time 30 https://telemetry.ccusage.com/v1/stats \
-            | jq --exit-status --arg expected "$telemetry_day" '.days[-1].date == $expected'
+            | jq --exit-status --raw-output --slurp --arg expected "$telemetry_day" '
+                select(length == 1) | .[0].days[-1] | select(.date == $expected)
+                | .monthlyActiveUsers | numbers
+                | select(. >= 0 and . <= 9007199254740991 and . == floor)
+                | "count=\(floor)", "day=\($expected)"
+              ' >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: check
+    if: github.repository == 'ccusage/ccusage' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions:
+      contents: write
+    steps:
+      - name: Render the active environments badge
+        env:
+          COUNT: ${{ needs.check.outputs.count }}
+          DAY: ${{ needs.check.outputs.day }}
+        run: |
+          [[ "$DAY" == "$(date -u -d yesterday +%F)" && "$COUNT" =~ ^[0-9]+$ ]]
+          value=$(jq -nr --arg count "$COUNT" '$count | gsub("(?<=[0-9])(?=([0-9]{3})+$)"; ",")')
+          right=$((14 + 7 * ${#value}))
+          width=$((163 + right))
+          cat > active-30d.svg <<SVG
+          <svg xmlns="http://www.w3.org/2000/svg" width="$width" height="20" role="img" aria-label="Active environments (30d): $value">
+            <title>$value active environments in the 30 days ending $DAY UTC</title>
+            <clipPath id="badge"><rect width="$width" height="20" rx="3"/></clipPath>
+            <linearGradient id="shine" x2="0" y2="100%">
+              <stop stop-color="#fff" stop-opacity=".12"/>
+              <stop offset="1" stop-opacity=".08"/>
+            </linearGradient>
+            <g clip-path="url(#badge)">
+              <rect width="163" height="20" fill="#555"/>
+              <rect x="163" width="$right" height="20" fill="#a65d0b"/>
+              <rect width="$width" height="20" fill="url(#shine)"/>
+            </g>
+            <g fill="#fff" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11" text-anchor="middle" text-rendering="geometricPrecision">
+              <text x="81.5" y="14" textLength="147" lengthAdjust="spacingAndGlyphs">active environments (30d)</text>
+              <text x="$((163 + right / 2))" y="14">$value</text>
+            </g>
+          </svg>
+          SVG
+      - name: Publish the SVG on the badges branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --initial-branch=badges
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git config credential.helper '!gh auth git-credential'
+          existing=$(git ls-remote origin refs/heads/badges)
+          if [[ -n "$existing" ]]; then
+            git fetch --depth=1 origin refs/heads/badges
+            git reset --mixed FETCH_HEAD
+          fi
+          git add active-30d.svg
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(telemetry): refresh the 30-day activity badge"
+          git push origin HEAD:refs/heads/badges

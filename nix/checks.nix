@@ -178,6 +178,7 @@ in
               nu .github/scripts/check-links.test.nu
               nu .github/scripts/profile-instructions.test.nu
               nu .github/scripts/binary-size.test.nu
+              nu .github/scripts/telemetry-health.test.nu
               nu .github/scripts/workflow-shell.test.nu
               nu .github/scripts/install.test.nu
             '';
