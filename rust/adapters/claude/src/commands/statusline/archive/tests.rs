@@ -397,58 +397,100 @@ fn a_new_transcript_is_read_at_the_next_refresh() {
     });
 }
 
+fn first_pass(scan: &Scan<'_>, names: &[&str]) -> Vec<(PathBuf, Batch)> {
+    let before = ReportWindow::from_shared(&scan.today)
+        .bounds_ms()
+        .0
+        .unwrap();
+    let builder = Builder::at(before, scan.now, i64::MAX).unwrap();
+    let context = UsageLoadContext::new(&scan.shared);
+    let root = scan.fixture.path("projects");
+    let session = &scan.hook.session_id;
+    let mut batches = vec![];
+    for name in names {
+        let file = scan.fixture.path(format!("projects/p/{name}.jsonl"));
+        let (rows, meta) = read_block_file(
+            &file,
+            Some(&root),
+            context.window().timezone(),
+            context.table(),
+            &Diagnostics::new("claude"),
+            BlockView::Session(session),
+        );
+        let archived = builder.record(&file, Some(&root), &meta.unwrap(), &rows);
+        batches.push((file, Batch::new(rows, archived)));
+    }
+    narrow(
+        &builder,
+        &mut batches,
+        Scope::Session(session),
+        scan.now,
+        &scan.update.archive_path().unwrap(),
+    );
+    batches
+}
+
 #[test]
-fn the_first_pass_drops_only_history_that_cannot_influence_a_total() {
-    for session in ["live", "recorded"] {
+fn resuming_a_session_keeps_its_charges_without_rescanning_unrelated_history() {
+    for session in ["live", "archive", "recorded"] {
         scan(session, |scan| {
-            let before = ReportWindow::from_shared(&scan.today)
-                .bounds_ms()
-                .0
-                .unwrap();
-            let builder = Builder::at(before, scan.now, i64::MAX).unwrap();
-            let context = UsageLoadContext::new(&scan.shared);
-            let root = scan.fixture.path("projects");
-            let mut batches = vec![];
-            for name in ["archive", "live"] {
-                let file = scan.fixture.path(format!("projects/p/{name}.jsonl"));
-                let (rows, meta) = read_block_file(
-                    &file,
-                    Some(&root),
-                    context.window().timezone(),
-                    context.table(),
-                    &Diagnostics::new("claude"),
-                    BlockView::Session(session),
-                );
-                let archived = builder.record(&file, Some(&root), &meta.unwrap(), &rows);
-                batches.push((file, Batch::new(rows, archived)));
-            }
-            assert!(matches!(batches[0].1, Batch::Archived(_)));
-            assert!(matches!(batches[1].1, Batch::Live(_)));
-            let original = fs::read(scan.update.archive_path().unwrap()).unwrap();
-            narrow(
-                &builder,
-                &mut batches,
-                Scope::Session(session),
-                scan.now,
-                &scan.update.archive_path().unwrap(),
+            let other = OLD
+                .replace("recorded", "other")
+                .replace("archived-id", "independent");
+            scan.fixture.write_file("projects/p/other.jsonl", other);
+            let files = first_pass(&scan, &["archive", "live", "other"]);
+            let count = if session == "live" { 1 } else { 2 };
+            assert_eq!(files.len(), count);
+            assert!(
+                files
+                    .iter()
+                    .all(|(_, batch)| matches!(batch, Batch::Live(_)))
             );
-            if session == "live" {
-                assert_eq!(batches.len(), 1);
-                assert!(matches!(batches[0].1, Batch::Live(_)));
-            } else {
-                assert_eq!(batches.len(), 2);
-                assert_eq!(
-                    fs::read(scan.update.archive_path().unwrap()).unwrap(),
-                    original
-                );
-            }
-            let entries = dedupe_files(into_files(batches)).0;
-            assert_eq!(
-                calculate_session_cost(&entries),
-                if session == "live" { 2.0 } else { 1.0 }
-            );
+            let entries = dedupe_files(into_files(files)).0;
+            let expected = if session == "live" { 2.0 } else { 1.0 };
+            assert_eq!(calculate_session_cost(&entries), expected);
+            let refreshed = scan.replay().unwrap();
+            assert_eq!(refreshed.len(), count);
+            assert_eq!(calculate_session_cost(&refreshed), expected);
+            let history = scan.compare();
+            assert_eq!(history.today, "$2.00");
+            assert_eq!(history.block.unwrap().cost, "$2.00");
         });
     }
+}
+
+#[test]
+fn a_subagent_with_no_usage_cannot_veto_an_index_for_its_parent() {
+    scan("live", |scan| {
+        let path = "projects/p/live/subagents/agent-empty.jsonl";
+        scan.fixture.write_file(path, r#"{"type":"summary"}"#);
+        let files = first_pass(&scan, &["archive", "live", "live/subagents/agent-empty"]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(calculate_session_cost(&scan.replay().unwrap()), 2.0);
+
+        let charge = OLD.replace("archived-id", "added").replace("shared", "new");
+        scan.fixture.write_file(path, charge);
+        assert_eq!(calculate_session_cost(&scan.replay().unwrap()), 3.0);
+        scan.compare();
+    });
+}
+
+#[test]
+fn duplicate_requests_keep_the_first_scan_and_previous_index_intact() {
+    scan("live", |scan| {
+        let path = scan.update.archive_path().unwrap();
+        let original = fs::read(&path).unwrap();
+        let copy = LIVE
+            .replace("fresh", "archived-id")
+            .replace("last", "shared");
+        scan.fixture
+            .write_file("projects/p/live.jsonl", format!("{LIVE}\n{copy}"));
+        let files = first_pass(&scan, &["archive", "live"]);
+        assert_eq!(files.len(), 2);
+        assert_eq!(fs::read(path).unwrap(), original);
+        let entries = dedupe_files(into_files(files)).0;
+        assert_eq!(calculate_session_cost(&entries), 2.0);
+    });
 }
 
 #[test]

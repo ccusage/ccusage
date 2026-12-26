@@ -125,7 +125,9 @@ On Unix, a cached statusline can skip unrelated historical transcripts
 when the active transcript changes. The first scan follows the usual
 session or time window rules. Later refreshes still discover files, check
 metadata on open handles and read the active transcript, including its
-earlier turns.
+earlier turns. When calculating a session cost from logs, the CLI also
+keeps older files that match the session by path or recorded ID in the
+scan. Resuming a session can still reuse the index for unrelated files.
 
 Each set of Claude roots has a private, checksummed index of at most 8 MiB.
 It holds timestamps, a random salt and digests of file identities and
