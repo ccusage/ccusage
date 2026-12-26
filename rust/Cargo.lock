@@ -120,6 +120,7 @@ dependencies = [
  "ccusage-cli-parser",
  "ccusage-config",
  "ccusage-core",
+ "ccusage-effects",
  "ccusage-environment",
  "ccusage-pricing-snapshots",
  "ccusage-telemetry",

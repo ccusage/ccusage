@@ -16,7 +16,7 @@ use embedded::embedded_pricing_table;
 pub use embedded::{EmbeddedSnapshots, set_embedded_snapshots};
 mod fetch;
 pub use access::CatalogueRequest;
-pub use fetch::{JsonFetcher, set_json_fetcher};
+pub use fetch::{FetchCatalogue, JsonFetcher, set_json_fetcher};
 pub(crate) use fetch::{PricingRefreshFailures, pricing_refresh_failures};
 mod keys;
 use keys::{
