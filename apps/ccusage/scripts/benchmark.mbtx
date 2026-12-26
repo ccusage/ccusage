@@ -966,35 +966,23 @@ extern "js" fn history_rename(source : String, target : String) -> Unit =
   #| (source, target) => process.getBuiltinModule("fs").renameSync(source, target)
 
 ///|
-extern "js" fn history_lock_acquire(path : String) -> Bool =
-  #| (path) => {
+extern "js" fn history_lock_acquire(path : String) -> Int32 =
+  #| path => {
   #|   const fs = process.getBuiltinModule("fs");
-  #|   const atomics = new Int32Array(new SharedArrayBuffer(4));
-  #|   const end = Date.now() + 600000;
-  #|   for (;;) {
-  #|     try { const fd = fs.openSync(path, "wx"); fs.writeSync(fd, String(process.pid)); fs.closeSync(fd); return true; }
-  #|     catch (error) {
-  #|       if (!error || error.code !== "EEXIST") throw error;
-  #|       try {
-  #|         const pid = Number(fs.readFileSync(path, "utf8"));
-  #|         if (Number.isInteger(pid) && pid > 0) {
-  #|           try { process.kill(pid, 0); } catch (probe) {
-  #|             if (probe && probe.code === "ESRCH") { fs.unlinkSync(path); continue; }
-  #|           }
-  #|         }
-  #|       } catch {}
-  #|       if (Date.now() >= end) return false;
-  #|       Atomics.wait(atomics, 0, 0, 25);
-  #|     }
-  #|   }
+  #|   const fd = fs.openSync(path, "a");
+  #|   const result = process.getBuiltinModule("child_process").spawnSync("flock", ["-w", "600", "3"], {
+  #|     stdio: ["ignore", "ignore", "inherit", fd],
+  #|   });
+  #|   if (result.status === 0) return fd;
+  #|   fs.closeSync(fd);
+  #|   if (result.error) throw result.error;
+  #|   if (result.status !== 1) throw new Error("Cannot lock " + path);
+  #|   return -1;
   #| }
 
 ///|
-extern "js" fn history_lock_release(path : String) -> Unit =
-  #| (path) => {
-  #|   const fs = process.getBuiltinModule("fs");
-  #|   try { fs.unlinkSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
-  #| }
+extern "js" fn history_lock_release(fd : Int32) -> Unit =
+  #| fd => process.getBuiltinModule("fs").closeSync(fd)
 
 ///|
 extern "js" fn history_join(left : String, right : String) -> String =
@@ -1215,10 +1203,11 @@ fn history_ensure_fixture(
   let done = history_join(fixture_root, ".complete")
   let lock = fixture_root + ".moonbit.lock"
   mkdir(history_parent(fixture_root).unwrap_or("."))
-  guard history_lock_acquire(lock) else {
+  let fd = history_lock_acquire(lock)
+  guard fd >= 0 else {
     fail("Timed out waiting for fixture cache lock: " + lock)
   }
-  defer history_lock_release(lock)
+  defer history_lock_release(fd)
   if !exists(done) {
     if exists(fixture_root) {
       remove_tree(fixture_root)
@@ -1264,10 +1253,9 @@ fn history_build_cached_variant(
     return bin
   }
   let lock = history_join(cache, "moonbit-build.lock")
-  guard history_lock_acquire(lock) else {
-    fail("Timed out waiting for build cache lock: " + lock)
-  }
-  defer history_lock_release(lock)
+  let fd = history_lock_acquire(lock)
+  guard fd >= 0 else { fail("Timed out waiting for build cache lock: " + lock) }
+  defer history_lock_release(fd)
   if history_is_file(bin) {
     return bin
   }
@@ -3239,13 +3227,13 @@ test "cache locks exclude another process" {
   let root = temp_dir("moon-cache.")
   defer remove_tree(root)
   let path = history_join(root, "build.lock")
-  assert_true(history_lock_acquire(path))
-  defer history_lock_release(path)
-  let result = run([
-    "node", "-e", "try { require('node:fs').openSync(process.argv[1], 'wx') } catch (e) { console.log(e.code) }",
-    path,
-  ])
-  assert_eq(result.out.trim().to_owned(), "EEXIST")
+  let fd = history_lock_acquire(path)
+  assert_true(fd >= 0)
+  let probe = ["flock", "-n", path, "true"]
+  let blocked = run(probe)
+  history_lock_release(fd)
+  assert_eq(blocked.code, 1)
+  assert_eq(run(probe).code, 0)
 }
 
 ///|
