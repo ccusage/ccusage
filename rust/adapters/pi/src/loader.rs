@@ -245,7 +245,20 @@ impl PiReplayPlan {
                 .collect::<Vec<_>>();
             let artifacts =
                 artifact_replays(&forks, &normalized_files, &files_by_path, loaded, valid);
-            load_pruned_originals(&artifacts, &parent_by_child, loaded, &mut read_pruned);
+            let needed_ids = ambiguous
+                .iter()
+                .filter_map(|(child, _, reference)| {
+                    let data = loaded[*child].as_ref()?;
+                    (!data.entries.is_empty()).then_some(reference.to_str()?)
+                })
+                .collect::<HashSet<_>>();
+            load_pruned_replays(
+                &artifacts,
+                &parent_by_child,
+                &needed_ids,
+                loaded,
+                &mut read_pruned,
+            );
             if ambiguous.is_empty() || artifacts.is_empty() {
                 break (forks, artifacts);
             }
@@ -437,15 +450,34 @@ fn order_artifact_replays(
     ordered
 }
 
-fn load_pruned_originals(
+fn load_pruned_replays(
     artifacts: &[(usize, ParentReplay)],
     parent_by_child: &HashMap<usize, ParentReplay>,
+    needed_ids: &HashSet<&str>,
     loaded: &mut [Option<parser::PiSessionData>],
     mut read_pruned: impl FnMut(usize) -> Option<parser::PiSessionData>,
 ) {
+    let mut restore = |index: usize, slot: &mut Option<parser::PiSessionData>| {
+        if let Some(data) = read_pruned(index)
+            && slot
+                .as_ref()
+                .is_some_and(|previous| previous.header == data.header)
+        {
+            *slot = Some(data);
+        }
+    };
     // NOTE(2026-12-26, #2635): A fresh copy can expose calls from a restored original with an old file time. A restored /tan transcript also needs its session parent to exclude the calls it inherited.
     let mut visited = HashSet::new();
     for &(copy, original) in artifacts.iter().rev() {
+        if !needed_ids.is_empty()
+            && loaded[copy]
+                .as_ref()
+                .and_then(|data| data.header.as_ref())
+                .and_then(|header| header.session_id.as_deref())
+                .is_some_and(|id| needed_ids.contains(id))
+        {
+            restore(copy, &mut loaded[copy]);
+        }
         if loaded[copy]
             .as_ref()
             .is_none_or(|data| data.entries.is_empty())
@@ -454,13 +486,7 @@ fn load_pruned_originals(
         }
         let mut index = original.parent_index;
         while visited.insert(index) {
-            if let Some(data) = read_pruned(index)
-                && loaded[index]
-                    .as_ref()
-                    .is_some_and(|previous| previous.header == data.header)
-            {
-                loaded[index] = Some(data);
-            }
+            restore(index, &mut loaded[index]);
             let Some(parent) = parent_by_child.get(&index) else {
                 break;
             };

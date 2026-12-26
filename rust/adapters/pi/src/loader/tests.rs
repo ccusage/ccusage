@@ -827,6 +827,58 @@ fn copied_artifacts_only_disambiguate_their_own_parent_id() {
     );
 }
 
+fn since_january_tenth(single_thread: bool) -> SharedArgs {
+    SharedArgs {
+        single_thread,
+        since: Some("20990110".parse().unwrap()),
+        timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+        clock: ccusage_core::cli::ReportClock::Fixed(
+            ccusage_test_support::instant("2099-12-31T00:00:00Z").into(),
+        ),
+        ..SharedArgs::default()
+    }
+}
+
+#[test]
+fn an_older_copy_does_not_make_a_resumed_parent_ambiguous() {
+    let fixture = Fixture::new();
+    write_owner(&fixture, "work/p", "p", 6, None);
+    write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+    let header = omp_session_line("b", "2026-01-01T07:00:00Z", None);
+    let old = linked_usage_line("old", None, "2026-01-01T08:00:01Z", 50);
+    let recent = linked_usage_line("one", Some("old"), "2099-01-11T08:00:01Z", 100);
+    let copy = fixture.write_file("store/other/f/b.jsonl", format!("{header}\n{old}"));
+    let original = fixture.write_file("store/work/p/b.jsonl", format!("{header}\n{old}\n{recent}"));
+    let child = fixture.write_file(
+        "store/work/p/a.jsonl",
+        [
+            omp_session_line("a", "2099-01-11T09:00:00Z", Some("b")),
+            old,
+            recent,
+            linked_usage_line("two", Some("one"), "2099-01-11T10:00:01Z", 200),
+        ]
+        .join("\n"),
+    );
+    ccusage_test_support::set_modified(
+        &copy,
+        ccusage_test_support::instant("2026-01-01T12:00:00Z"),
+    );
+    for file in [&original, &child] {
+        ccusage_test_support::set_modified(
+            file,
+            ccusage_test_support::instant("2099-01-11T12:00:00Z"),
+        );
+    }
+    for single_thread in [true, false] {
+        let shared = since_january_tenth(single_thread);
+        let entries = load_store(&shared, vec![fixture.path("store")]);
+        assert_eq!(
+            projects_sessions_and_inputs(&entries),
+            [("work", "a", 200), ("work", "b", 50), ("work", "b", 100),]
+        );
+    }
+}
+
 #[test]
 fn nested_artifact_cycles_cannot_erase_both_projects() {
     let fixture = Fixture::new();
@@ -951,15 +1003,7 @@ fn assert_restored_project(pruned: &[&str]) {
         }
     }
     for single_thread in [true, false] {
-        let shared = SharedArgs {
-            single_thread,
-            since: Some("20990110".parse().unwrap()),
-            timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
-            clock: ccusage_core::cli::ReportClock::Fixed(
-                ccusage_test_support::instant("2099-12-31T00:00:00Z").into(),
-            ),
-            ..SharedArgs::default()
-        };
+        let shared = since_january_tenth(single_thread);
         let entries = load_store(&shared, vec![store.clone()]);
         assert_eq!(
             projects_sessions_and_inputs(&entries),
