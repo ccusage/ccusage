@@ -79,3 +79,10 @@ impl Adapter {
     /// Private implementation.
     fn inner() {}
 }
+
+fn declare_local_trait() {
+    pub trait Local {
+        /// Visible only inside the function.
+        fn local();
+    }
+}

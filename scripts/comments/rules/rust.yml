@@ -40,6 +40,10 @@ rule:
               kind: declaration_list
               inside:
                 kind: trait_item
+                not:
+                  inside:
+                    kind: block
+                    stopBy: end
                 has:
                   kind: visibility_modifier
                   regex: '^pub$'
