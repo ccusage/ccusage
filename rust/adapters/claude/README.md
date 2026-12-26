@@ -90,8 +90,10 @@ at its end time. Older entries without history refresh once.
 
 The CLI checks the transcript path, file length and modification time at
 the precision reported by the filesystem. On Unix it also checks the device,
-inode and change time. On Windows it checks the creation time. Changes in other
-transcripts can take until the next refresh to appear.
+inode and change time. On Windows it checks the creation time. A rewrite that
+preserves every checked field can leave the rendered totals unchanged until
+the next refresh. Changes in other transcripts can also take until then to
+appear.
 
 Verus checks that a session name is non-empty and contains no path separator,
 colon or ASCII control character before the CLI appends the file extension.
@@ -135,7 +137,8 @@ still use `--refresh-interval`. Use `--no-cache` to bypass all cache files.
 `--debug` and a zero refresh interval bypass the index.
 
 A file qualifies only after a complete read, at least a minute after its
-last change. Every refresh checks the path, project root, device, inode,
+last change. All its usage must precede both local midnight and the start of
+the last five hours. Every refresh checks the path, project root, device, inode,
 length, modification time and change time again. On a filesystem that
 preserves all these fields across a rewrite, the change can remain hidden
 until the index expires and the next refresh runs. A possible overlap with

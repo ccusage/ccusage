@@ -28,13 +28,22 @@ struct Scan<'a> {
 
 impl Scan<'_> {
     fn seed(&self) {
-        let roots = projects_roots(&claude_paths().unwrap());
         let before = ReportWindow::from_shared(&self.today)
             .bounds_ms()
             .0
             .unwrap();
         let mut builder = Builder::new(before, self.now).unwrap();
         builder.accept_files_before(i64::MAX);
+        assert!(self.record_history(&builder));
+        index::publish(
+            &self.update.archive_path().unwrap(),
+            &builder.finish().unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn record_history(&self, builder: &Builder) -> bool {
+        let roots = projects_roots(&claude_paths().unwrap());
         let context = UsageLoadContext::new(&self.shared);
         let path = self.fixture.path("projects/p/archive.jsonl");
         let root = containing_projects_root(&path, &roots);
@@ -46,12 +55,7 @@ impl Scan<'_> {
             &Diagnostics::new("claude"),
             BlockView::Window,
         );
-        builder.record(&path, root, &meta.unwrap(), &rows);
-        index::publish(
-            &self.update.archive_path().unwrap(),
-            &builder.finish().unwrap(),
-        )
-        .unwrap();
+        builder.record(&path, root, &meta.unwrap(), &rows)
     }
 
     fn replay(&self) -> Option<Vec<BlockEntry>> {
@@ -519,6 +523,20 @@ fn distinct_config_roots_do_not_displace_one_another_indexes() {
         name.unwrap()
     };
     assert_ne!(name(), name());
+}
+
+#[test]
+fn a_recently_written_transcript_stays_live_even_when_its_usage_is_old() {
+    scan("live", |scan| {
+        let start = ReportWindow::from_shared(&scan.today)
+            .bounds_ms()
+            .0
+            .unwrap();
+        let mut builder = Builder::new(start, scan.now).unwrap();
+        assert!(!scan.record_history(&builder));
+        builder.accept_files_before(i64::MAX);
+        assert!(scan.record_history(&builder));
+    });
 }
 
 #[test]
