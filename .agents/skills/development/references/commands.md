@@ -15,6 +15,10 @@ Nushell for small orchestration, MoonBit for benchmark and report comparison
 scripts, and TypeScript for JavaScript APIs or work that benefits from the npm
 ecosystem.
 
+Run the benchmark harness on x86_64 Linux (CI) or Apple Silicon macOS.
+The `benchmark-proof` flake check uses the pinned MoonBit compiler
+on these hosts. Linux ARM64 builds of ccusage run separately.
+
 ## Adding A Dependency Or Tool
 
 Runtime libraries for bundled packages go in `devDependencies` unless the user
