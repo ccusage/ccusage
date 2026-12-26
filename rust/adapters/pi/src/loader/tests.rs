@@ -880,6 +880,49 @@ fn an_older_copy_does_not_make_a_resumed_parent_ambiguous() {
 }
 
 #[test]
+fn a_pruned_original_keeps_zero_token_replay_signatures_when_omp_fills_the_cost() {
+    let fixture = Fixture::new();
+    let parent = fixture.write_file(
+        "store/work/p.jsonl",
+        session_line("p", "2099-01-11T06:00:00Z", None),
+    );
+    fixture.write_file(
+        "store/other/f.jsonl",
+        session_line("f", "2099-01-11T12:00:00Z", Some(&parent)),
+    );
+    let task = |cost| {
+        [
+            omp_session_line("task", "2099-01-11T07:00:00Z", None),
+            omp_user_line("s1", None, "2099-01-11T07:00:01Z"),
+            zero_token_assistant_line("s2", "s1", "2099-01-11T08:00:00Z", cost),
+        ]
+        .join("\n")
+    };
+    let original = fixture.write_file("store/work/p/task.jsonl", task(json!({"input": 0.15})));
+    let copy = fixture.write_file(
+        "store/other/f/task.jsonl",
+        task(json!({"input": 0.15, "total": 0.15})),
+    );
+    let fresh = ccusage_test_support::instant("2099-01-12T15:00:00Z");
+    let stale = ccusage_test_support::instant("2098-12-01T01:00:00Z");
+    ccusage_test_support::set_modified(&copy, fresh);
+    for single_thread in [true, false] {
+        let shared = SharedArgs {
+            mode: CostMode::Display,
+            ..since_january_tenth(single_thread)
+        };
+        for modified in [fresh, stale] {
+            ccusage_test_support::set_modified(&original, modified);
+            let entries = load_store(&shared, vec![fixture.path("store")]);
+            assert!(
+                entries.is_empty(),
+                "{modified:?}, single_thread={single_thread}"
+            );
+        }
+    }
+}
+
+#[test]
 fn restoring_an_ancestor_reconsiders_its_ambiguous_parent_id() {
     let fixture = Fixture::new();
     let p = fixture.write_file(

@@ -458,16 +458,16 @@ fn load_pruned_replays(
     loaded: &mut [Option<parser::PiSessionData>],
     mut read_pruned: impl FnMut(usize) -> Option<parser::PiSessionData>,
 ) -> bool {
-    let mut restored = false;
+    let mut gained_entries = false;
     let mut restore = |index: usize, slot: &mut Option<parser::PiSessionData>| {
         if let Some(previous) = slot.as_mut()
             && previous.entries.is_empty()
             && let Some(data) = read_pruned(index)
             && previous.header == data.header
-            && !data.entries.is_empty()
         {
+            // NOTE(2026-12-26, #2635): A zero-token call can match a copy whose cost omp filled even when the original has no reportable entries. Keep those signatures, but only new entries can expose another parent to restore.
+            gained_entries |= !data.entries.is_empty();
             *previous = data;
-            restored = true;
         }
     };
     // NOTE(2026-12-26, #2635): A fresh copy can expose calls from a restored original with an old file time. A restored /tan transcript also needs its session parent to exclude the calls it inherited.
@@ -503,7 +503,7 @@ fn load_pruned_replays(
             index = parent.parent_index;
         }
     }
-    restored
+    gained_entries
 }
 
 fn has_valid_lineage(
