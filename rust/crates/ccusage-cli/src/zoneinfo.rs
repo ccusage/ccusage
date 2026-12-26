@@ -1,5 +1,7 @@
 use crate::environment::Environment;
 use jiff::tz::TimeZone;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::path::Path;
 
 pub(crate) fn local() -> Option<TimeZone> {
     if let Some(tz) = Environment::current().var_os("TZ") {
@@ -10,13 +12,19 @@ pub(crate) fn local() -> Option<TimeZone> {
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let target = std::fs::read_link("/etc/localtime").ok()?;
-        location(system_location(target.to_str()?)?)
+        system_zone(Path::new("/etc/localtime"))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         None
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn system_zone(path: &Path) -> Option<TimeZone> {
+    let target = std::fs::read_link(path).ok()?;
+    let name = system_location(target.to_str()?)?;
+    read_zone(name, path)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -29,10 +37,14 @@ fn system_location(target: &str) -> Option<&str> {
 // NOTE(2026-12-26): Jiff 1.1.1 indexes zoneinfo on first lookup. Reading one TZif file avoids a directory walk on every statusline cache hit.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn location(name: &str) -> Option<TimeZone> {
+    read_zone(name, &Path::new("/usr/share/zoneinfo").join(name))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn read_zone(name: &str, path: &Path) -> Option<TimeZone> {
     if !is_location(name) || Environment::current().var_os("TZDIR").is_some() {
         return None;
     }
-    let path = std::path::Path::new("/usr/share/zoneinfo").join(name);
     let bytes = std::fs::read(path).ok()?;
     TimeZone::tzif(name, &bytes).ok()
 }
@@ -63,6 +75,37 @@ fn is_location(name: &str) -> bool {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_localtime_links_follow_the_directory_containing_the_link() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = ccusage_test_support::Fixture::new();
+        let etc = fixture.create_dir_all("private/etc");
+        symlink(&etc, fixture.path("etc")).unwrap();
+        let zones = fixture.create_dir_all("private/usr/share/zoneinfo/Etc");
+        let mut utc = b"TZif".to_vec();
+        utc.resize(36, 0);
+        utc.extend_from_slice(&1_u32.to_be_bytes());
+        utc.extend_from_slice(&4_u32.to_be_bytes());
+        utc.extend_from_slice(b"\0\0\0\0\0\0UTC\0");
+        std::fs::write(zones.join("GMT+9"), utc).unwrap();
+        let file = fixture.path("etc/localtime");
+        symlink("../usr/share/zoneinfo/Etc/GMT+9", &file).unwrap();
+
+        let zone = Environment::with_vars([("TZDIR", None)])
+            .run(|| system_zone(&file))
+            .unwrap();
+        assert_eq!(
+            zone.to_offset(jiff::Timestamp::UNIX_EPOCH),
+            jiff::tz::Offset::UTC
+        );
+        assert!(
+            Environment::with_var("TZDIR", &zones)
+                .run(|| system_zone(&file))
+                .is_none()
+        );
+    }
 
     #[test]
     fn only_localtime_links_into_the_default_database_use_the_shortcut() {
