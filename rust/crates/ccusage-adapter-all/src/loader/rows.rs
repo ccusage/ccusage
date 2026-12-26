@@ -1,7 +1,8 @@
 use std::{
     collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, PoisonError, mpsc},
     thread,
 };
 
@@ -137,23 +138,29 @@ pub(crate) fn load_agent_rows_parallel(
         progress.start(spec.progress_agent);
     }
 
+    // NOTE(2026-12-26): Claude and OpenCode exchange session claims. A fourth worker lets other sources make progress while those two and Codex read files.
+    const SOURCE_LIMIT: usize = 4;
+    let count = specs.len();
+    let jobs = &Mutex::new(specs.into_iter());
     thread::scope(|scope| {
         let (sender, receiver) = mpsc::channel();
-        let mut handles = Vec::with_capacity(specs.len());
-        for spec in specs {
+        for _ in 0..count.min(SOURCE_LIMIT) {
             let sender = sender.clone();
-            handles.push((
-                spec.index,
-                spec.progress_agent,
-                spawn_scoped_worker(scope, move || {
-                    let result = (spec.load)();
+            spawn_scoped_worker(scope, move || {
+                loop {
+                    let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).next();
+                    let Some(spec) = job else {
+                        break;
+                    };
+                    let result = catch_unwind(AssertUnwindSafe(spec.load))
+                        .unwrap_or_else(|_| Err(crate::cli_error("agent loader panicked")));
                     let _ = sender.send((spec.index, spec.agent, spec.progress_agent, result));
-                }),
-            ));
+                }
+            });
         }
         drop(sender);
 
-        let mut loaded = Vec::with_capacity(handles.len());
+        let mut loaded = Vec::with_capacity(count);
         let mut errors = Vec::new();
         for (index, agent, progress_agent, result) in receiver {
             match result {
@@ -169,13 +176,6 @@ pub(crate) fn load_agent_rows_parallel(
                     progress.fail(progress_agent);
                     errors.push((index, error));
                 }
-            }
-        }
-
-        for (index, progress_agent, handle) in handles {
-            if handle.join().is_err() {
-                progress.fail(progress_agent);
-                errors.push((index, crate::cli_error("agent loader panicked")));
             }
         }
 
