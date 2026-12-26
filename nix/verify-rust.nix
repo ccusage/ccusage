@@ -101,7 +101,6 @@ runCommand "verify-rust"
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::merge
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::resolve
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} merge_laws
-    verify ${../rust/adapters/pi/src/loader/parent.rs} ParentMatch::include
     verify ${../rust/crates/ccusage-effects/src/bounded.rs} read
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::scan
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::compact
@@ -137,6 +136,7 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} claim
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} valid_id 2
     verify ${../rust/adapters/codex/src/parser/cache/limits.rs} fits_count
+    verify ${../rust/adapters/pi/src/loader/parent.rs} ParentMatch::include
     verify_module ${../rust/crates/ccusage-terminal/src/table/budget.rs} 13 expansion_limit required_width distribute_spare_width
     touch "$out"
   ''
