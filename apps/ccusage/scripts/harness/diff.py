@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import tempfile
 from collections import Counter
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from pathlib import Path
 from .cli import HarnessError, Options
 from .common import absolute, checked, progress
 from .history import resolve_variants
+from .models import Variant
 
 REPORTS = {"daily", "weekly", "monthly", "session", "blocks"}
 FORMATS = {
@@ -29,8 +31,11 @@ FORMATS = {
 }
 
 
-def commands(binary):
-    def menu(*args):
+type Case = tuple[str, list[str]]
+
+
+def commands(binary: str) -> Iterator[list[str]]:
+    def menu(*args: str) -> list[str]:
         text = checked([binary, *args, "--help"]).decode()
         section = text.partition("COMMANDS:")[2].strip().split("\n\n")[0]
         return [line.split()[0] for line in section.splitlines() if line.strip()]
@@ -44,7 +49,7 @@ def commands(binary):
                 yield [name, report]
 
 
-def plan(binary, since, until, real):
+def plan(binary: str, since: str, until: str, real: bool) -> Iterator[Case]:
     for command in commands(binary):
         for name, flags in FORMATS.items():
             zone = "Asia/Tokyo" if name == "json-tz-tokyo" else "UTC"
@@ -56,7 +61,7 @@ def plan(binary, since, until, real):
             yield "-".join(command) + "--" + name, args
 
 
-def golden(root):
+def golden(root: Path):
     root.mkdir(parents=True, exist_ok=True)
     if not any(root.iterdir()):
         repo = checked(["git", "rev-parse", "--show-toplevel"]).decode().strip()
@@ -103,7 +108,7 @@ def golden(root):
     return data
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Run:
     name: str
     exit: int
@@ -111,7 +116,9 @@ class Run:
     stderr: bytes
 
 
-def classify(base, head, ignore_errors):
+def classify(
+    base: list[Run], head: list[Run], ignore_errors: bool
+) -> tuple[str, Run | None, list[str]]:
     ref = base[0]
     fields = ("exit", "stdout") if ignore_errors else ("exit", "stdout", "stderr")
     for status, runs in [("UNSTABLE", base[1:]), ("FAIL", head)]:
@@ -122,7 +129,7 @@ def classify(base, head, ignore_errors):
     return ("ERROR", head[0], ["exit"]) if ref.exit else ("PASS", None, [])
 
 
-def unified(left, right, is_json):
+def unified(left: Path, right: Path, is_json: bool) -> list[str]:
     paths = [left, right]
     if is_json:
         sorted_docs = [
@@ -145,14 +152,21 @@ def unified(left, right, is_json):
     )
 
 
-def compare(case, variants, env, cwd, output, ignore_errors):
+def compare(
+    case: Case,
+    variants: list[Variant],
+    env: dict[str, str],
+    cwd: str | None,
+    output: Path,
+    ignore_errors: bool,
+) -> tuple[str, str]:
     name, args = case
     directory = output / name
     base, head = [], []
 
-    def capture(index, number):
+    def capture(index: int, number: int) -> Run:
         p = subprocess.run(
-            [variants[index]["bin"], *args],
+            [variants[index].binary, *args],
             cwd=cwd,
             env=env,
             input=b"",
@@ -176,7 +190,7 @@ def compare(case, variants, env, cwd, output, ignore_errors):
                 break
         status, other, fields = classify(base, head, ignore_errors)
         lines = [f"{status:<8} {shlex.join(args)}"]
-        if fields:
+        if other is not None:
             directory.mkdir(mode=0o700)
             for run in base + head:
                 for key in ("stdout", "stderr"):
@@ -210,7 +224,7 @@ def diff(options: Options) -> int:
     else:
         context = tempfile.TemporaryDirectory(prefix="ccusage-golden.")
     with context as fixture:
-        if real:
+        if fixture is None:
             today = datetime.now(UTC).date()
             since, until = (
                 (today - timedelta(days=n)).strftime("%Y%m%d") for n in (30, 1)
@@ -223,7 +237,7 @@ def diff(options: Options) -> int:
                 options.get(k, data["window"][k]) for k in ("since", "until")
             )
         if (
-            (real or not all(v["feature"] for v in variants))
+            (real or not all(v.feature for v in variants))
             and env.pop("CCUSAGE_TEST_NOW", None)
             and not real
         ):
@@ -232,7 +246,7 @@ def diff(options: Options) -> int:
             )
         env.pop("LOG_LEVEL", None)
         env.update(TZ="UTC", COLUMNS="200", NO_COLOR="1")
-        cases = list(plan(variants[1]["bin"], since, until, real))
+        cases = list(plan(variants[1].binary, since, until, real))
         if not cases:
             raise HarnessError("No report commands found")
         output = (
@@ -245,7 +259,7 @@ def diff(options: Options) -> int:
         counts = Counter()
         with ThreadPoolExecutor(max_workers=int(options.get("jobs", "1"))) as pool:
 
-            def check(case):
+            def check(case: Case) -> tuple[str, str]:
                 return compare(
                     case, variants, env, cwd, output, options.has("allow-stderr-diff")
                 )

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from . import diff, history
 from .cli import HarnessError, parse
+from .models import Variant
 
 
 class DiffTests(unittest.TestCase):
@@ -139,7 +140,9 @@ if [ "$2" = --help ]; then exit 0; fi
     def compare(self, left, right, *flags, pinned=False):
         output = io.StringIO()
         variants = [
-            {"bin": self.binary(name, body), "feature": "test-clock" if pinned else ""}
+            Variant(
+                name, self.binary(name, body), feature="test-clock" if pinned else ""
+            )
             for name, body in [("base", left), ("head", right)]
         ]
         options = parse(

@@ -8,7 +8,7 @@ class HarnessError(Exception):
     pass
 
 
-@dataclass
+@dataclass(slots=True)
 class Options:
     tool: str
     values: dict[str, str] = field(default_factory=dict)
@@ -83,8 +83,16 @@ def parse(tool: str, args: list[str]) -> Options:
     )
     history = tool == "bench-history"
     for name, (kind, description) in specs[tool].items():
-        kw = {"metavar": kind} if kind else {"action": "store_const", "const": "true"}
-        parser.add_argument("--" + name, dest=name, help=description, **kw)
+        if kind:
+            parser.add_argument("--" + name, dest=name, help=description, metavar=kind)
+        else:
+            parser.add_argument(
+                "--" + name,
+                dest=name,
+                help=description,
+                action="store_const",
+                const="true",
+            )
     if tool != "compare-pr-performance":
         parser.add_argument("refs", nargs="+", metavar="REF")
     values = vars(parser.parse_intermixed_args(args))

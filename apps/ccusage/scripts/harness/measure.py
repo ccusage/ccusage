@@ -6,10 +6,12 @@ import json
 import shlex
 import subprocess
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from .cli import HarnessError, Options
 from .common import progress
+from .models import Measurement, Sample, Variant
 
 
 def measured_argv(binary: str, command: str) -> list[str]:
@@ -25,7 +27,7 @@ def env_argv(environment: dict[str, str], clean: bool, argv: list[str]) -> list[
     ]
 
 
-def timed(argv: list[str], label: str) -> dict:
+def timed(argv: list[str], label: str) -> Sample:
     with tempfile.TemporaryDirectory(prefix="ccusage-timed.") as directory:
         root = Path(directory)
         timing, errors, rss = (root / name for name in ("time", "stderr", "rss"))
@@ -59,15 +61,11 @@ def timed(argv: list[str], label: str) -> dict:
         if len(values) != 3 or not memory:
             raise HarnessError(f"{label} returned incomplete timing data")
         wall, user, system = map(float, values)
-        return {
-            "wall": wall * 1000,
-            "cpu": (user + system) * 1000,
-            "rss": int(memory[-1]) * 1024,
-        }
+        return Sample(wall * 1000, (user + system) * 1000, int(memory[-1]) * 1024)
 
 
 def instructions(
-    variants: list[dict],
+    variants: list[Variant],
     command: str,
     environment: dict[str, str],
     clean: bool,
@@ -91,11 +89,11 @@ def instructions(
             "pipe",
         ]
         for variant in variants:
-            argv += ["--command-name", variant["label"]]
+            argv += ["--command-name", variant.label]
         for variant in variants:
             argv.append(
                 shlex.join(
-                    env_argv(environment, clean, measured_argv(variant["bin"], command))
+                    env_argv(environment, clean, measured_argv(variant.binary, command))
                 )
             )
         result = subprocess.run(argv, capture_output=True, check=False)
@@ -113,11 +111,11 @@ def instructions(
         counts = []
         for variant in variants:
             matches = [
-                entry for entry in result_rows if entry.get("name") == variant["label"]
+                entry for entry in result_rows if entry.get("name") == variant.label
             ]
             if len(matches) != 1:
                 raise HarnessError(
-                    f"hyperfine reported {len(matches)} results named {variant['label']}, expected 1"
+                    f"hyperfine reported {len(matches)} results named {variant.label}, expected 1"
                 )
             measurements = matches[0].get("measurements") or []
             value = measurements[0].get("instructions") if measurements else None
@@ -128,19 +126,19 @@ def instructions(
 
 
 def run_measurement(
-    variants: list[dict],
+    variants: list[Variant],
     command: str,
     environment: dict[str, str],
     clean: bool,
     options: Options,
     title: str,
-) -> dict:
+) -> Measurement:
     label = f"{title} / {command}"
     progress(f"{label} started")
     commands = [
-        env_argv(environment, clean, measured_argv(v["bin"], command)) for v in variants
+        env_argv(environment, clean, measured_argv(v.binary, command)) for v in variants
     ]
-    samples = [[] for _ in variants]
+    samples: list[list[Sample]] = [[] for _ in variants]
     for rounds, measured in ((options.warmup, False), (options.runs, True)):
         for round_number in range(rounds):
             for position in range(len(variants)):
@@ -149,8 +147,11 @@ def run_measurement(
                 if measured:
                     samples[index].append(sample)
     counts = instructions(variants, command, environment, clean, label)
-    for group, count in zip(samples, counts):
-        for sample in group:
-            sample["instructions"] = count
     progress(f"{label} done")
-    return {"command": command, "samples": samples, "label": "", "fork": False}
+    return Measurement(
+        command,
+        [
+            [replace(sample, instructions=count) for sample in group]
+            for group, count in zip(samples, counts, strict=True)
+        ],
+    )

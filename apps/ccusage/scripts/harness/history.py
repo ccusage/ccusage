@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from .cli import HarnessError, Options
@@ -27,6 +28,7 @@ from .common import (
     verdict_labels,
 )
 from .measure import run_measurement
+from .models import Measurement, Variant
 
 
 def repository_root() -> Path:
@@ -139,7 +141,7 @@ def build_variant(
     return binary
 
 
-def resolve_variants(options: Options, pin_clock: bool = False) -> list[dict]:
+def resolve_variants(options: Options, pin_clock: bool = False) -> list[Variant]:
     repo = repository_root()
     cache = absolute(
         options.get("cache-dir") or str(repo / "rust/target/bench-history")
@@ -152,25 +154,13 @@ def resolve_variants(options: Options, pin_clock: bool = False) -> list[dict]:
     try:
         for ref in options.refs:
             if Path(ref).is_file():
-                variants.append(
-                    {
-                        "label": ref,
-                        "bin": str(absolute(ref)),
-                        "commit": "",
-                        "feature": "",
-                    }
-                )
+                variants.append(Variant(ref, str(absolute(ref))))
                 continue
             commit = resolve_commit(repo, ref)
             features = clock_feature(repo, commit) if pin_clock else []
             binary = build_variant(repo, cache, commit, features, worktree)
             variants.append(
-                {
-                    "label": ref,
-                    "bin": str(binary),
-                    "commit": commit,
-                    "feature": features[0] if features else "",
-                }
+                Variant(ref, str(binary), commit, features[0] if features else "")
             )
     finally:
         lock.close()
@@ -192,31 +182,39 @@ def resolve_variants(options: Options, pin_clock: bool = False) -> list[dict]:
     return variants
 
 
+@dataclass(frozen=True, slots=True)
+class InputClass:
+    name: str
+    pr: str
+    commit: str
+    pattern: re.Pattern[str]
+
+
 INPUT_CLASSES = [
-    {
-        "name": "archived sessions under archived_sessions/",
-        "pr": "#1230",
-        "commit": "a9b12c43ac608d308bb4a2c5f5673dc6b9e530c1",
-        "pattern": re.compile(r"archived_sessions/.+\.jsonl(?:\.zst)?$"),
-    },
-    {
-        "name": "zstd-compressed rollouts",
-        "pr": "#1890",
-        "commit": "44a3aa84e84cbc1afa40dab3f2849e03e9a9b054",
-        "pattern": re.compile(r"(?:archived_sessions|sessions)/.+\.jsonl\.zst$"),
-    },
+    InputClass(
+        "archived sessions under archived_sessions/",
+        "#1230",
+        "a9b12c43ac608d308bb4a2c5f5673dc6b9e530c1",
+        re.compile(r"archived_sessions/.+\.jsonl(?:\.zst)?$"),
+    ),
+    InputClass(
+        "zstd-compressed rollouts",
+        "#1890",
+        "44a3aa84e84cbc1afa40dab3f2849e03e9a9b054",
+        re.compile(r"(?:archived_sessions|sessions)/.+\.jsonl\.zst$"),
+    ),
 ]
 
 
 def compatibility(
-    repo: Path, variants: list[dict], fixture_codex: Path | None
+    repo: Path, variants: list[Variant], fixture_codex: Path | None
 ) -> tuple[str, str, str, str]:
-    skipped = []
+    skipped: list[tuple[InputClass, list[str]]] = []
     for input_class in INPUT_CLASSES:
         refs = []
         for variant in variants:
             if (
-                not variant["commit"]
+                not variant.commit
                 or subprocess.run(
                     [
                         "git",
@@ -224,21 +222,21 @@ def compatibility(
                         str(repo),
                         "merge-base",
                         "--is-ancestor",
-                        input_class["commit"],
-                        variant["commit"],
+                        input_class.commit,
+                        variant.commit,
                     ],
                     capture_output=True,
                     check=False,
                 ).returncode
             ):
-                refs.append(variant["label"])
+                refs.append(variant.label)
         if refs:
-            skipped.append(input_class | {"refs": refs})
+            skipped.append((input_class, refs))
 
-    def describe(items):
+    def describe(items: list[tuple[InputClass, list[str]]]) -> str:
         return "; ".join(
-            f"{', '.join(item['refs'])} cannot read {item['name']} (added in {item['pr']})"
-            for item in items
+            f"{', '.join(refs)} cannot read {item.name} (added in {item.pr})"
+            for item, refs in items
         )
 
     if not skipped:
@@ -258,9 +256,9 @@ def compatibility(
         if path.is_file()
     ]
     present = [
-        item
-        for item in skipped
-        if any(item["pattern"].fullmatch(path) for path in paths)
+        (item, refs)
+        for item, refs in skipped
+        if any(item.pattern.fullmatch(path) for path in paths)
     ]
     warning = ""
     if present:
@@ -314,12 +312,14 @@ def ensure_fixture(
     return root / "claude", root / "codex", root / "grok"
 
 
-def render_history(result: dict, variants: list[dict], options: Options) -> str:
+def render_history(
+    result: Measurement, variants: list[Variant], options: Options
+) -> str:
     comparisons = [
-        compare(result["samples"], index - 1, index, options)
+        compare(result.samples, index - 1, index, options)
         for index in range(1, len(variants))
     ]
-    counters = any(item["instructions"] is not None for item in comparisons)
+    counters = any(item.instructions is not None for item in comparisons)
     headers = [
         "Ref",
         "Commit",
@@ -335,30 +335,31 @@ def render_history(result: dict, variants: list[dict], options: Options) -> str:
     headers.append("Verdict")
     rows = []
     for index, variant in enumerate(variants):
-        summary = variant_summary(result["samples"], index)
+        summary = variant_summary(result.samples[index])
         row = [
-            variant["label"],
-            f"`{variant['commit'][:12]}`" if variant["commit"] else "-",
-            spread(summary["cpu"], True),
-            spread(summary["wall"], True),
-            memory_size(round(summary["rss"]["median"])),
+            variant.label,
+            f"`{variant.commit[:12]}`" if variant.commit else "-",
+            spread(summary.cpu, True),
+            spread(summary.wall, True),
+            memory_size(round(summary.rss.median)),
         ]
         if index == 0:
             row.extend(["-"] * (len(headers) - len(row)))
         else:
             pair = comparisons[index - 1]
             row.extend(
-                spread(pair[key]["summary"], False) for key in ("wall", "cpu", "rss")
+                spread(metric.summary, False)
+                for metric in (pair.wall, pair.cpu, pair.rss)
             )
             if counters:
-                counts = pair["instructions"]
-                row.append(f"{counts['median']:.2f}" if counts else "-")
+                counts = pair.instructions
+                row.append(f"{counts.median:.2f}" if counts else "-")
             labels, regressed = verdict_labels(pair)
             row.append(
                 ("⚠️ " if regressed else "✅ ") + ", ".join(labels) if labels else "-"
             )
         rows.append(row)
-    return f"### `{result['command']} --offline --json`\n\n" + table(headers, rows)
+    return f"### `{result.command} --offline --json`\n\n" + table(headers, rows)
 
 
 def run(options: Options) -> str:

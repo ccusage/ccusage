@@ -11,13 +11,14 @@ from unittest.mock import patch
 
 from . import common, history, measure, performance
 from .cli import HarnessError, Options, parse
+from .models import Measurement, Sample, Summary, Variant
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 TOOL = "compare-pr-performance"
 
 
 def sample(wall=100, cpu=100, rss=1024, instructions=None):
-    return {"wall": wall, "cpu": cpu, "rss": rss, "instructions": instructions}
+    return Sample(wall, cpu, rss, instructions)
 
 
 class PerformanceTests(unittest.TestCase):
@@ -33,9 +34,7 @@ class PerformanceTests(unittest.TestCase):
             "--codex-fixture-dir",
             str(self.root),
         ]
-        self.variants = [
-            {"label": name, "bin": name, "commit": ""} for name in ("base", "PR")
-        ]
+        self.variants = [Variant(name, name) for name in ("base", "PR")]
 
     def test_entrypoints_outside_repo(self):
         for tool in (TOOL, "bench-history", "diff-refs"):
@@ -99,9 +98,9 @@ class PerformanceTests(unittest.TestCase):
     def test_statistics(self):
         self.assertEqual(
             common.summarize([9, 1, 2, 4]),
-            {"median": 3, "min": 1, "max": 9, "samples": 4},
+            Summary(3, 1, 9, 4),
         )
-        self.assertEqual(common.summarize([9, 1, 2, 4, 7])["median"], 4)
+        self.assertEqual(common.summarize([9, 1, 2, 4, 7]).median, 4)
 
     def test_consensus(self):
         for ratios, expected in [
@@ -117,18 +116,18 @@ class PerformanceTests(unittest.TestCase):
             [sample(x) for x in group] for group in ([100, 200, 300], [109, 327, 218])
         ]
         result = common.compare(samples, 0, 1, Options(TOOL))
-        self.assertAlmostEqual(result["wall"]["summary"]["median"], 1.09)
-        self.assertEqual(result["wall"]["verdict"], "unchanged")
+        self.assertAlmostEqual(result.wall.summary.median, 1.09)
+        self.assertEqual(result.wall.verdict, "unchanged")
         samples[1] = [sample(x) for x in [109, 218, 327]]
         result = common.compare(samples, 0, 1, Options(TOOL))
-        self.assertEqual(result["wall"]["verdict"], "regression")
-        self.assertIsNone(result["instructions"])
+        self.assertEqual(result.wall.verdict, "regression")
+        self.assertIsNone(result.instructions)
         with self.assertRaises(HarnessError):
             common.compare([[], []], 0, 1, Options(TOOL))
 
     def test_fork_equivalence_and_skipped_work(self):
         shapes = {
-            n: {"forks": 200, "label": n, "env": {}}
+            n: performance.Shape(n, {}, forks=200)
             for n in ("before", "indexed", "through")
         }
 
@@ -170,8 +169,8 @@ class PerformanceTests(unittest.TestCase):
 
     def test_timing_and_failed_command(self):
         result = measure.timed(["bash", "-c", "echo ok"], "sample")
-        self.assertGreater(result["wall"], 0)
-        self.assertGreater(result["rss"], 0)
+        self.assertGreater(result.wall, 0)
+        self.assertGreater(result.rss, 0)
         with self.assertRaisesRegex(HarnessError, "broken"):
             measure.timed(["bash", "-c", "echo broken >&2; exit 3"], "sample")
 
@@ -198,14 +197,14 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(
             order, ["base", "PR", "base", "PR", "PR", "base", "base", "PR"]
         )
-        self.assertEqual([s["instructions"] for s in report["samples"][0]], [42] * 3)
+        self.assertEqual([s.instructions for s in report.samples[0]], [42] * 3)
 
     def test_report_and_github_warning(self):
         calls = []
 
         def run(variants, command, env, *args):
             calls.append((command, env.get("OPENCODE_DATA_DIR")))
-            return {"command": command, "samples": [[sample()] * 3, [sample(120)] * 3]}
+            return Measurement(command, [[sample()] * 3, [sample(120)] * 3])
 
         for index in range(3):
             path = self.root / f"{index}.jsonl"
@@ -219,7 +218,7 @@ class PerformanceTests(unittest.TestCase):
             "--output",
             str(self.root / "report"),
         ]
-        for option in {row["option"] for row in performance.fixtures()}:
+        for option in {row.option for row in performance.fixtures()}:
             args.extend(["--" + option, str(self.root)])
         stdout = io.StringIO()
         with (
@@ -248,10 +247,7 @@ class PerformanceTests(unittest.TestCase):
 
     def test_history_counters(self):
         for count in (None, 42):
-            result = {
-                "command": "daily",
-                "samples": [[sample(instructions=count)] * 3] * 2,
-            }
+            result = Measurement("daily", [[sample(instructions=count)] * 3] * 2)
             report = history.render_history(
                 result, self.variants, Options("bench-history")
             )

@@ -5,10 +5,19 @@ from __future__ import annotations
 import statistics
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from .cli import HarnessError, Options
+from .models import (
+    Comparison,
+    Measurement,
+    Metric,
+    Sample,
+    Summary,
+    VariantSummary,
+    Verdict,
+)
 
 
 def progress(message: str) -> None:
@@ -93,18 +102,13 @@ def sha(value: str) -> str:
     return value[:12]
 
 
-def summarize(values: list[float]) -> dict[str, float | int]:
+def summarize(values: Sequence[float]) -> Summary:
     if not values:
         raise HarnessError("Cannot summarize zero measurements")
-    return {
-        "median": statistics.median(values),
-        "min": min(values),
-        "max": max(values),
-        "samples": len(values),
-    }
+    return Summary(statistics.median(values), min(values), max(values), len(values))
 
 
-def classify(ratios: list[float], threshold: float) -> str:
+def classify(ratios: Sequence[float], threshold: float) -> Verdict:
     if not ratios:
         return "unchanged"
     median = statistics.median(ratios)
@@ -116,7 +120,9 @@ def classify(ratios: list[float], threshold: float) -> str:
     return "unchanged"
 
 
-def compare(samples: list[list[dict]], left: int, right: int, options: Options) -> dict:
+def compare(
+    samples: list[list[Sample]], left: int, right: int, options: Options
+) -> Comparison:
     if (
         left >= len(samples)
         or right >= len(samples)
@@ -124,39 +130,32 @@ def compare(samples: list[list[dict]], left: int, right: int, options: Options) 
         or len(samples[left]) != len(samples[right])
     ):
         raise HarnessError("Comparison requires matching, non-empty sample rounds")
-    result = {}
-    if any(row[k] <= 0 for row in samples[left] for k in ("wall", "cpu", "rss")):
+    if any(min(row.wall, row.cpu, row.rss) <= 0 for row in samples[left]):
         raise HarnessError("Comparison baseline measurements must be positive")
-    for key, threshold in (
-        ("wall", options.wall_threshold),
-        ("cpu", options.threshold),
-        ("rss", options.threshold),
-    ):
-        ratios = [b[key] / a[key] for a, b in zip(samples[left], samples[right])]
-        result[key] = {
-            "summary": summarize(ratios),
-            "verdict": classify(ratios, threshold),
-        }
+    pairs = list(zip(samples[left], samples[right], strict=True))
+
+    def metric(ratios: list[float], threshold: float) -> Metric:
+        return Metric(summarize(ratios), classify(ratios, threshold))
+
     counters = [
-        b["instructions"] / a["instructions"]
-        for a, b in zip(samples[left], samples[right])
-        if a.get("instructions") and b.get("instructions")
+        b.instructions / a.instructions
+        for a, b in pairs
+        if a.instructions and b.instructions
     ]
-    result["instructions"] = (
-        summarize(counters) if len(counters) == len(samples[left]) else None
+    return Comparison(
+        wall=metric([b.wall / a.wall for a, b in pairs], options.wall_threshold),
+        cpu=metric([b.cpu / a.cpu for a, b in pairs], options.threshold),
+        rss=metric([b.rss / a.rss for a, b in pairs], options.threshold),
+        instructions=summarize(counters) if len(counters) == len(pairs) else None,
     )
-    return result
 
 
-def variant_summary(samples: list[list[dict]], index: int) -> dict:
-    group = samples[index]
-    return {
-        key: summarize([row[key] for row in group]) for key in ("wall", "cpu", "rss")
-    } | {
-        "instructions": summarize([row["instructions"] for row in group])
-        if group and all(row.get("instructions") is not None for row in group)
-        else None
-    }
+def variant_summary(group: list[Sample]) -> VariantSummary:
+    return VariantSummary(
+        wall=summarize([row.wall for row in group]),
+        cpu=summarize([row.cpu for row in group]),
+        rss=summarize([row.rss for row in group]),
+    )
 
 
 def table(headers: Iterable[str], rows: Iterable[Iterable[str]]) -> str:
@@ -177,37 +176,37 @@ def duration(ms: float) -> str:
     return f"{ms / 1000:.2f}s" if ms >= 1000 else f"{ms:.0f}ms"
 
 
-def spread(summary: dict, as_duration: bool) -> str:
+def spread(summary: Summary, as_duration: bool) -> str:
     render = duration if as_duration else lambda value: f"{value:.2f}"
-    return f"{render(summary['median'])} ({render(summary['min'])}–{render(summary['max'])})"
+    return f"{render(summary.median)} ({render(summary.min)}–{render(summary.max)})"
 
 
-def verdict_labels(comparison):
+def verdict_labels(comparison: Comparison) -> tuple[list[str], bool]:
     labels = []
+    regressed = False
     for metric, worse, better in (
-        ("wall", "slower", "faster"),
-        ("cpu", "more CPU", "less CPU"),
-        ("rss", "more memory", "less memory"),
+        (comparison.wall, "slower", "faster"),
+        (comparison.cpu, "more CPU", "less CPU"),
+        (comparison.rss, "more memory", "less memory"),
     ):
-        verdict = comparison[metric]["verdict"]
+        verdict = metric.verdict
         if verdict == "regression":
+            regressed = True
             labels.append(worse)
         elif verdict == "improvement":
             labels.append(better)
-    return labels, any(
-        comparison[k]["verdict"] == "regression" for k in ("wall", "cpu", "rss")
-    )
+    return labels, regressed
 
 
-def report_warning(options: Options, results: list[dict]) -> tuple[bool, str]:
+def report_warning(options: Options, results: list[Measurement]) -> tuple[bool, str]:
     regressions = []
     improvements = []
     for result in results:
-        comparison = compare(result["samples"], 0, 1, options)
+        comparison = compare(result.samples, 0, 1, options)
         labels, regressed = verdict_labels(comparison)
         if labels:
-            suffix = f" on {result['label']}" if result.get("label") else ""
-            text = f"`{result['command']}`{suffix} ({', '.join(labels)})"
+            suffix = f" on {result.label}" if result.label else ""
+            text = f"`{result.command}`{suffix} ({', '.join(labels)})"
             (regressions if regressed else improvements).append(text)
     if regressions:
         return (
@@ -225,9 +224,9 @@ def report_warning(options: Options, results: list[dict]) -> tuple[bool, str]:
     )
 
 
-def report_table(results: list[dict], options: Options, fixture: bool) -> str:
+def report_table(results: list[Measurement], options: Options, fixture: bool) -> str:
     has_counters = bool(results) and all(
-        compare(item["samples"], 0, 1, options)["instructions"] is not None
+        compare(item.samples, 0, 1, options).instructions is not None
         for item in results
     )
     headers = (["Fixture"] if fixture else []) + [
@@ -248,24 +247,24 @@ def report_table(results: list[dict], options: Options, fixture: bool) -> str:
     rows = []
     for item in results:
         base, head = (
-            variant_summary(item["samples"], 0),
-            variant_summary(item["samples"], 1),
+            variant_summary(item.samples[0]),
+            variant_summary(item.samples[1]),
         )
-        comp = compare(item["samples"], 0, 1, options)
-        row = ([item.get("label", "")] if fixture else []) + [
-            f"`{item['command']}`",
-            duration(base["cpu"]["median"]),
-            duration(head["cpu"]["median"]),
-            spread(comp["cpu"]["summary"], False),
-            spread(base["wall"], True),
-            spread(head["wall"], True),
-            spread(comp["wall"]["summary"], False),
-            memory_size(round(base["rss"]["median"])),
-            memory_size(round(head["rss"]["median"])),
-            spread(comp["rss"]["summary"], False),
+        comp = compare(item.samples, 0, 1, options)
+        row = ([item.label] if fixture else []) + [
+            f"`{item.command}`",
+            duration(base.cpu.median),
+            duration(head.cpu.median),
+            spread(comp.cpu.summary, False),
+            spread(base.wall, True),
+            spread(head.wall, True),
+            spread(comp.wall.summary, False),
+            memory_size(round(base.rss.median)),
+            memory_size(round(head.rss.median)),
+            spread(comp.rss.summary, False),
         ]
-        if has_counters:
-            row.append(f"{comp['instructions']['median']:.2f}")
+        if has_counters and comp.instructions is not None:
+            row.append(f"{comp.instructions.median:.2f}")
         labels, regressed = verdict_labels(comp)
         row.append(
             ("⚠️ " if regressed else "✅ ") + ", ".join(labels)
