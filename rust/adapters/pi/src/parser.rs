@@ -689,7 +689,7 @@ fn read_session_file_data_with_context(
         let Some(mut record) =
             line.record::<PiRecord<'_>>(path, diagnostics, Some(is_pi_usage_envelope))
         else {
-            usage_complete = false;
+            usage_complete = usage_complete && rejected_non_usage(line);
             return;
         };
         let number = line.number();
@@ -973,6 +973,37 @@ fn pi_call_usage<'a>(record: &'a PiRecord<'a>) -> Option<PiCall<'a>> {
             usage: record.usage,
             omp_fills_usage: false,
         })
+    }
+}
+
+#[cold]
+fn rejected_non_usage(line: jsonl::Line<'_>) -> bool {
+    #[derive(Deserialize)]
+    struct Kind {
+        #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+        r#type: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Envelope {
+        message: Role,
+    }
+
+    #[derive(Deserialize)]
+    struct Role {
+        role: String,
+    }
+
+    // NOTE(2026-12-26, #2635): The prefilter also selects custom records containing the string "assistant". Only a unique type and, for messages, a unique role can rule out usage after decoding fails.
+    let Ok(kind) = line.decode::<Kind>() else {
+        return false;
+    };
+    let kind = kind.r#type.as_deref();
+    match kind {
+        None | Some("message") => line
+            .decode::<Envelope>()
+            .is_ok_and(|row| usage_carrier(kind, Some(row.message.role.trim())).is_none()),
+        Some(_) => usage_carrier(kind, None).is_none(),
     }
 }
 

@@ -907,10 +907,36 @@ fn rejected_usage_after_a_matched_prefix_keeps_the_parent_id_ambiguous() {
         line.replace("08:02:00Z", "invalid"),
         line.replace("\"input\":51", &format!("\"input\":{}", u64::MAX)),
         line.replace("\"input\":51", "\"input\":51,\"input\":1"),
+        r#"{"type":" message ","id":"extra","parentId":"old","message":{"role":" assistant ","model":"a","model":"b","usage":{}}}"#.to_owned(),
+        line.replace(
+            "\"type\":\"message\"",
+            "\"type\":\"message\",\"type\":\"custom\"",
+        ),
+        line.replace(
+            "\"role\":\"assistant\"",
+            "\"role\":\"assistant\",\"role\":\"user\"",
+        ),
         line[..line.len() - 1].to_owned(),
     ] {
         assert_ne!(line, rejected);
         assert_ambiguous_suffix(&rejected);
+    }
+}
+
+#[test]
+fn non_usage_records_matching_the_prefilter_do_not_hide_a_complete_copy() {
+    let old = linked_usage_line("old", None, "2026-01-01T08:00:01Z", 50);
+    for extra in [
+        r#"{"type":"custom","id":"extra","parentId":"old","message":"assistant"}"#,
+        r#"{"type":"message","id":"extra","parentId":"old","message":{"role":"user","model":"assistant","model":"usage"}}"#,
+        r#"{"type":"custom","id":"extra","parentId":"old","message":"usage"}"#,
+        r#"{"type":"custom","id":"extra","parentId":"old","message":"assistant","message":"usage"}"#,
+    ] {
+        assert_resumed_parent(
+            &old,
+            &format!("{old}\n{extra}"),
+            &[("work", "a", 200), ("work", "b", 50), ("work", "b", 100)],
+        );
     }
 }
 
