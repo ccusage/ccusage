@@ -500,10 +500,9 @@ impl StaleProbe {
             return Records::Older;
         }
         older_lines.sort_unstable_by_key(|(start, end)| end - start);
-        if older_lines
-            .iter()
-            .any(|&(start, end)| record_timestamp(&window[start..end]).is_some())
-        {
+        if older_lines.iter().any(|&(start, end)| {
+            record_timestamp(&window[start..end]).is_some_and(|at| threshold.is_stale(at))
+        }) {
             Records::Older
         } else {
             Records::Absent

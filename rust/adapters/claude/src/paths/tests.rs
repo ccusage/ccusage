@@ -775,6 +775,21 @@ fn keeps_restored_progress_usage_by_its_inner_time() {
 }
 
 #[test]
+fn a_stale_inner_message_cannot_hide_earlier_usage_by_key_order() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let path = fixture.path("projects/p/progress.jsonl");
+    let usage = record_at("2026-09-21T12:00:00Z");
+    let trailer = trailer_without_timestamps();
+    let timestamp = r#""timestamp":"2026-09-21T12:00:00Z""#;
+    let data = r#""data":{"message":{"timestamp":"2026-09-01T12:00:00Z","message":{"id":"old","usage":{"input_tokens":1,"output_tokens":2}}}}"#;
+    for fields in [format!("{timestamp},{data}"), format!("{data},{timestamp}")] {
+        std::fs::write(&path, format!("{usage}\n{trailer}\n{{{fields}}}\n")).unwrap();
+        let split = stale_since_split(vec![path.clone()]);
+        assert_eq!(split.kept, std::slice::from_ref(&path), "{fields}");
+    }
+}
+
+#[test]
 fn keeps_whole_records_at_the_start_of_the_first_and_expanded_reads() {
     let fixture = fs_fixture!({ "projects/p/.keep": "" });
     let old = record_at("2026-09-01T12:00:00Z");
