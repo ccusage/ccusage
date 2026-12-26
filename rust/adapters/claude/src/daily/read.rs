@@ -117,8 +117,18 @@ pub(super) fn read_daily_usage_file_with_diagnostics(
     pricing: PriceTable<'_>,
     diagnostics: &Diagnostics,
 ) -> Vec<ClaudeEntry> {
+    read_daily_batch(path, projects_root, tz, pricing, diagnostics).0
+}
+
+pub(super) fn read_daily_batch(
+    path: &Path,
+    projects_root: Option<&Path>,
+    tz: &JiffTimeZone,
+    pricing: PriceTable<'_>,
+    diagnostics: &Diagnostics,
+) -> (Vec<ClaudeEntry>, Option<std::fs::Metadata>) {
     let mut models = DisplayModels::default();
-    read_usage_file(
+    read_usage_batch(
         path,
         projects_root,
         tz,

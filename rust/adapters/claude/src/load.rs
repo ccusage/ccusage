@@ -128,12 +128,19 @@ pub(crate) fn load_daily_summaries(
     group_by_project: bool,
 ) -> Result<Vec<UsageSummary>> {
     let diagnostics = Diagnostics::new("claude");
-    let daily =
-        progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
-            daily::load_daily_entries(shared, project_filter, &diagnostics)
-        })?;
+    let rows = progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
+        #[cfg(unix)]
+        if project_filter.is_none()
+            && !group_by_project
+            && let Some(rows) = daily::archive::load(shared, &diagnostics)
+        {
+            return rows;
+        }
+        daily::load_daily_entries(shared, project_filter, &diagnostics)
+            .map(|daily| daily.summaries(group_by_project, None))
+    })?;
     diagnostics.emit(shared.debug);
-    Ok(daily.summaries(group_by_project, None))
+    Ok(rows)
 }
 
 pub(crate) type MainThreadSessions = HashSet<Arc<str>>;

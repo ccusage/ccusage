@@ -12,6 +12,37 @@ fn claude_command(fixture: &Fixture) -> std::process::Command {
     command
 }
 
+#[cfg(unix)]
+#[test]
+fn only_explicit_unbounded_daily_reports_open_the_daily_cache() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/a/one.jsonl",
+        r#"{"timestamp":"2026-03-28T09:00:00Z","message":{"usage":{"input_tokens":2,"output_tokens":5}},"costUSD":1.25}"#,
+    );
+    let dir = fixture.path("tmp/ccusage-semaphore");
+    let run = |enabled: Option<&str>, extra: &[&str]| {
+        let mut command = claude_command(&fixture);
+        if let Some(value) = enabled {
+            command.env("CCUSAGE_CLAUDE_DAILY_CACHE", value);
+        }
+        command.args(["claude", "daily", "--offline", "--json"]);
+        run_command(command, extra, None)
+    };
+    let reference = run(None, &[]);
+    for other in ["0", "", "true", "yes"] {
+        assert_eq!(run(Some(other), &[]), reference);
+    }
+    assert_eq!(run(Some("1"), &["--since", "20260328"]), reference);
+    assert!(!dir.exists());
+    let enabled = run(Some("1"), &[]);
+    assert_eq!(enabled, reference);
+    assert!(dir.is_dir());
+    let output: serde_json::Value = serde_json::from_str(&enabled).unwrap();
+    assert_eq!(output["daily"][0]["inputTokens"], 2);
+    assert_eq!(output["daily"][0]["totalCost"], 1.25);
+}
+
 #[test]
 fn calculate_mode_uses_primary_mythos_prices_from_the_embedded_snapshot() {
     for (model, expected) in [

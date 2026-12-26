@@ -17,6 +17,8 @@ use super::{
 };
 
 mod accumulate;
+#[cfg(unix)]
+pub(super) mod archive;
 mod read;
 mod record;
 mod response_chain;

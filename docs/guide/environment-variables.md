@@ -75,6 +75,20 @@ For directory variables, a blank override falls back to the default locations, a
 
 Specifies where ccusage should look for Claude Code data. See [Claude Code](/guide/claude/) for default paths, multiple-directory behavior, and Claude-specific examples.
 
+## CCUSAGE_CLAUDE_DAILY_CACHE
+
+On Unix, set this variable to `1` to speed up repeated [daily reports](/guide/daily-reports) over Claude Code transcripts. It is off by default.
+
+```sh
+CCUSAGE_CLAUDE_DAILY_CACHE=1 ccusage claude daily --offline
+```
+
+The first run reads the full history. For up to five minutes, later runs can reuse totals for completed days. They still check the files and read recent activity. Changes to an archived file, pricing settings, the report day or time zone rules force a fresh calculation. So do possible duplicates between old and new records.
+
+This applies to unfiltered daily totals, including those used by weekly and monthly reports. Use offline pricing or `--mode display`. A date range, a project filter, `--instances` or `--debug` bypasses reuse.
+
+The private file `ccusage-semaphore/claude-days.bin` in the system temporary directory can contain dates, model names, token counts, costs and salted digests of file and record identifiers. It contains no prompts or raw paths. The file is at most 8 MiB. Hits do not extend its lifetime. Expired data can remain on disk until replaced or removed. Leave the variable unset on filesystems where a write can go unnoticed by file metadata checks.
+
 ## CCUSAGE_INDEX_DIR
 
 On Unix, set this variable to an existing, private directory to speed up repeated [Codex reports](/guide/codex/) over compressed `.jsonl.zst` files. The index is off by default. Use an absolute path without symbolic links or `..` components. You must own the directory and only your account may write to it.
@@ -197,7 +211,7 @@ The data directory variables replace a source's default locations, except `ORCA_
 To see which environment variables are set:
 
 ```bash
-env | grep -E "CLAUDE|CODEX|OPENCODE|AMP|DROID|CODEBUFF|CLINE|HERMES|PI_AGENT|GOOSE|OPENCLAW|KILO|KIMI|QWEN|COPILOT|GEMINI|ANTIGRAVITY|ORCA_USER_DATA_PATH|T3CODE_HOME|GROK|ZCODE|DSH|CCUSAGE_INDEX_DIR|LOG_LEVEL"
+env | grep -E "CLAUDE|CODEX|OPENCODE|AMP|DROID|CODEBUFF|CLINE|HERMES|PI_AGENT|GOOSE|OPENCLAW|KILO|KIMI|QWEN|COPILOT|GEMINI|ANTIGRAVITY|ORCA_USER_DATA_PATH|T3CODE_HOME|GROK|ZCODE|DSH|CCUSAGE_CLAUDE_DAILY_CACHE|CCUSAGE_INDEX_DIR|LOG_LEVEL"
 ```
 
 ## Related Documentation

@@ -17,6 +17,26 @@ Existing lenient field conversions are unchanged.
 
 Statusline reads share caller-owned diagnostics and emit warnings once after rendering.
 
+## Repeated daily reports
+
+On Unix, `CCUSAGE_CLAUDE_DAILY_CACHE=1 ccusage claude daily --offline`
+allows the adapter to save closed days for up to five minutes. Weekly and
+monthly reports can also reuse these daily totals when they use the same
+unfiltered reader. Project, instance, date and debug filters bypass the cache.
+Live pricing bypasses it too. Display mode uses costs from the transcript.
+
+[The reader](src/daily/archive.rs) saves a prefix of complete days. It
+checks every archived file on an open handle, rereads the remaining files
+and falls back to a full scan if dates or message IDs could overlap. The
+cache key covers the ordered roots, executable, cost mode, price overrides,
+local day and time zone transitions since 1970. Earlier usage bypasses reuse.
+The [expiry rule](src/cache/policy.rs) also rejects clock rollback.
+
+A private temporary file holds totals, model names, breakdowns, salted
+file and ID digests and a checksum. The limit is 8 MiB. Like the statusline
+index, reuse relies on the filesystem reporting changes to file metadata.
+Leave the variable unset when that assumption is unsuitable.
+
 ## Date-filtered reports
 
 Restored files can have recent usage and an old modification time. The tail

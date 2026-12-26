@@ -24,7 +24,7 @@ use ring::{
 
 use crate::{dedupe::DedupEntry, paths::extract_session_parts};
 
-const MAX_BYTES: usize = 8 << 20;
+pub(crate) const MAX_BYTES: usize = 8 << 20;
 const MAGIC: &[u8; 8] = b"CCUARC02";
 type Salt = [u8; 16];
 type FileId = [u8; 32];
@@ -135,9 +135,22 @@ impl<'a> Archive<'a> {
     }
 
     pub(crate) fn unchanged(&self, path: &Path, root: Option<&Path>, metadata: &Metadata) -> bool {
+        self.position(path, root, metadata).is_some()
+    }
+
+    pub(crate) fn file_count(&self) -> usize {
+        self.files.len()
+    }
+
+    pub(crate) fn position(
+        &self,
+        path: &Path,
+        root: Option<&Path>,
+        metadata: &Metadata,
+    ) -> Option<usize> {
         self.files
             .binary_search(&file_id(&self.salt, path, root, metadata))
-            .is_ok()
+            .ok()
     }
 }
 
