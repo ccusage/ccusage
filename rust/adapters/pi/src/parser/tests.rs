@@ -1102,3 +1102,235 @@ fn diagnoses_a_repeated_usage_key_on_the_carrier_pi_reads_and_keeps_following_li
     assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 2);
     assert_eq!(diagnostics.skipped(SkipKind::UndecodedUsage), 0);
 }
+
+#[test]
+fn calculate_mode_routes_direct_and_foreign_providers_across_scheduled_cutoff() {
+    ccusage_test_support::install_pricing_snapshots();
+    let pricing = ccusage_core::PricingMap::load_embedded();
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","timestamp":"2026-07-29T12:00:00Z","message":{"role":"assistant","provider":"openai","model":"gpt-5.6-luna","usage":{"input":100000,"output":0,"cost":{"total":9.99}}}}"#,
+            r#"{"type":"message","timestamp":"2026-07-29T12:01:00Z","message":{"role":"assistant","provider":"openai-codex","model":"gpt-5.6-luna","usage":{"input":100000,"output":0,"cost":{"total":9.99}}}}"#,
+            r#"{"type":"message","timestamp":"2026-07-29T12:02:00Z","message":{"role":"assistant","provider":"openrouter","model":"gpt-5.6-luna","usage":{"input":100000,"output":0,"cost":{"total":9.99}}}}"#,
+            r#"{"type":"message","timestamp":"2026-07-29T12:03:00Z","message":{"role":"assistant","provider":"boundless","model":"gpt-5.6-luna","usage":{"input":100000,"output":0,"cost":{"total":9.99}}}}"#,
+            r#"{"type":"message","timestamp":"2026-07-29T12:04:00Z","message":{"role":"assistant","model":"gpt-5.6-luna","usage":{"input":100000,"output":0,"cost":{"total":9.99}}}}"#,
+            r#"{"type":"message","timestamp":"2026-07-31T12:00:00Z","message":{"role":"assistant","provider":"openai-codex","model":"gpt-5.6-luna","usage":{"input":100000,"output":0,"cost":{"total":9.99}}}}"#,
+            r#"{"type":"message","timestamp":"2026-10-06T12:00:00Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-5-5","usage":{"input":0,"output":0,"cacheRead":100000,"cost":{"total":9.99}}}}"#,
+            r#"{"type":"message","timestamp":"2026-10-06T12:01:00Z","message":{"role":"assistant","provider":"openrouter","model":"claude-sonnet-5-5","usage":{"input":0,"output":0,"cacheRead":100000,"cost":{"total":9.99}}}}"#,
+        ]
+        .join("\n"),
+    });
+    let entries = read_session_file(
+        &fixture.path("sessions/project-a/agent_session-a.jsonl"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Calculate,
+        PriceTable::Calculate(&pricing),
+    )
+    .unwrap();
+
+    assert_eq!(entries.len(), 8);
+    assert!(
+        (entries[0].cost - 0.1).abs() < 1e-12,
+        "openai direct before cutoff: {}",
+        entries[0].cost
+    );
+    assert!(
+        (entries[1].cost - 0.1).abs() < 1e-12,
+        "openai-codex direct before cutoff: {}",
+        entries[1].cost
+    );
+    assert!(
+        (entries[2].cost - 0.02).abs() < 1e-12,
+        "openrouter foreign stays flat: {}",
+        entries[2].cost
+    );
+    assert!(
+        (entries[3].cost - 0.02).abs() < 1e-12,
+        "boundless foreign stays flat: {}",
+        entries[3].cost
+    );
+    assert!(
+        (entries[4].cost - 0.1).abs() < 1e-12,
+        "missing provider keeps inferred schedule: {}",
+        entries[4].cost
+    );
+    assert!(
+        (entries[5].cost - 0.02).abs() < 1e-12,
+        "openai-codex direct after cutoff: {}",
+        entries[5].cost
+    );
+    assert!(
+        (entries[6].cost - 0.02).abs() < 1e-12,
+        "anthropic direct cacheRead before cutoff: {}",
+        entries[6].cost
+    );
+    assert!(
+        (entries[7].cost - 0.01).abs() < 1e-12,
+        "openrouter foreign cacheRead stays flat: {}",
+        entries[7].cost
+    );
+}
+
+#[test]
+fn top_level_provider_on_usage_and_model_usage_entries_controls_routing() {
+    ccusage_test_support::install_pricing_snapshots();
+    let pricing = ccusage_core::PricingMap::load_embedded();
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"usage","timestamp":"2026-07-29T12:00:00Z","provider":"openrouter","model":"gpt-5.6-luna","usage":{"input":100000,"output":0}}"#,
+            r#"{"type":"usage","timestamp":"2026-07-29T12:01:00Z","provider":"openai-codex","model":"gpt-5.6-luna","usage":{"input":100000,"output":0}}"#,
+            r#"{"type":"model_usage","timestamp":"2026-07-29T12:02:00Z","provider":"openrouter","model":"gpt-5.6-luna","usage":{"input":100000,"output":0}}"#,
+            r#"{"type":"model_usage","timestamp":"2026-07-29T12:03:00Z","provider":"openai","model":"gpt-5.6-luna","usage":{"input":100000,"output":0}}"#,
+        ]
+        .join("\n"),
+    });
+    let entries = read_session_file(
+        &fixture.path("sessions/project-a/agent_session-a.jsonl"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Calculate,
+        PriceTable::Calculate(&pricing),
+    )
+    .unwrap();
+
+    assert_eq!(entries.len(), 4);
+    assert!(
+        (entries[0].cost - 0.02).abs() < 1e-12,
+        "usage openrouter: {}",
+        entries[0].cost
+    );
+    assert!(
+        (entries[1].cost - 0.1).abs() < 1e-12,
+        "usage openai-codex: {}",
+        entries[1].cost
+    );
+    assert!(
+        (entries[2].cost - 0.02).abs() < 1e-12,
+        "model_usage openrouter: {}",
+        entries[2].cost
+    );
+    assert!(
+        (entries[3].cost - 0.1).abs() < 1e-12,
+        "model_usage openai: {}",
+        entries[3].cost
+    );
+}
+
+#[test]
+fn host_qualified_provider_candidate_matches_host_listing_without_double_prefixing() {
+    ccusage_test_support::install_pricing_snapshots();
+    let mut pricing = ccusage_core::PricingMap::default();
+    pricing.load_json(
+        r#"{
+            "gemini-3-flash-preview": {
+                "litellm_provider": "gemini",
+                "input_cost_per_token": 0.000001,
+                "output_cost_per_token": 0.000002
+            },
+            "vertex_ai/gemini-3-flash-preview": {
+                "litellm_provider": "vertex_ai-language-models",
+                "input_cost_per_token": 0.000005,
+                "output_cost_per_token": 0.000010
+            },
+            "deepseek/deepseek-v4-pro": {
+                "litellm_provider": "deepseek",
+                "input_cost_per_token": 0.000001,
+                "output_cost_per_token": 0.000002
+            },
+            "openrouter/deepseek/deepseek-v4-pro": {
+                "litellm_provider": "openrouter",
+                "input_cost_per_token": 0.000004,
+                "output_cost_per_token": 0.000008
+            }
+        }"#,
+    );
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","timestamp":"2026-12-01T00:00:00Z","message":{"role":"assistant","provider":"google-vertex","model":"gemini-3-flash-preview","usage":{"input":1000000,"output":0}}}"#,
+            r#"{"type":"message","timestamp":"2026-12-01T00:01:00Z","message":{"role":"assistant","provider":"google-vertex","model":"vertex_ai/gemini-3-flash-preview","usage":{"input":1000000,"output":0}}}"#,
+            r#"{"type":"message","timestamp":"2026-12-01T00:02:00Z","message":{"role":"assistant","provider":"openrouter","model":"deepseek/deepseek-v4-pro","usage":{"input":1000000,"output":0}}}"#,
+            r#"{"type":"message","timestamp":"2026-12-01T00:03:00Z","message":{"role":"assistant","provider":"openrouter","model":"openrouter/deepseek/deepseek-v4-pro","usage":{"input":1000000,"output":0}}}"#,
+        ]
+        .join("\n"),
+    });
+    let entries = read_session_file(
+        &fixture.path("sessions/project-a/agent_session-a.jsonl"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Calculate,
+        PriceTable::Calculate(&pricing),
+    )
+    .unwrap();
+
+    assert_eq!(entries.len(), 4);
+    assert!(
+        (entries[0].cost - 5.0).abs() < 1e-12,
+        "google-vertex -> vertex_ai: {}",
+        entries[0].cost
+    );
+    assert!(
+        (entries[1].cost - 5.0).abs() < 1e-12,
+        "already vertex_ai prefixed: {}",
+        entries[1].cost
+    );
+    assert!(
+        (entries[2].cost - 4.0).abs() < 1e-12,
+        "openrouter + owner/model: {}",
+        entries[2].cost
+    );
+    assert!(
+        (entries[3].cost - 4.0).abs() < 1e-12,
+        "already openrouter prefixed: {}",
+        entries[3].cost
+    );
+}
+
+#[test]
+fn auto_mode_keeps_recorded_cost_but_routes_missing_cost_and_honors_overrides_with_provider() {
+    ccusage_test_support::install_pricing_snapshots();
+    let embedded = ccusage_core::PricingMap::load_embedded();
+    let fixture = fs_fixture!({
+        "sessions/project-a/agent_session-a.jsonl": [
+            r#"{"type":"message","timestamp":"2026-07-29T12:00:00Z","message":{"role":"assistant","provider":"openrouter","model":"gpt-5.6-luna","usage":{"input":100000,"output":0,"cost":{"total":0.42}}}}"#,
+            r#"{"type":"message","timestamp":"2026-07-29T12:01:00Z","message":{"role":"assistant","provider":"openrouter","model":"gpt-5.6-luna","usage":{"input":100000,"output":0}}}"#,
+            r#"{"type":"message","timestamp":"2026-07-29T12:02:00Z","message":{"role":"assistant","provider":"unknown","model":"gpt-5.6-luna","usage":{"input":100000,"output":0}}}"#,
+        ]
+        .join("\n"),
+    });
+    let entries = read_session_file(
+        &fixture.path("sessions/project-a/agent_session-a.jsonl"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Auto,
+        PriceTable::Auto(&embedded),
+    )
+    .unwrap();
+
+    assert_eq!(entries.len(), 3);
+    assert!(
+        (entries[0].cost - 0.42).abs() < 1e-12,
+        "recorded cost wins in auto: {}",
+        entries[0].cost
+    );
+    assert!(
+        (entries[1].cost - 0.02).abs() < 1e-12,
+        "missing cost routes foreign in auto: {}",
+        entries[1].cost
+    );
+    assert!(
+        (entries[2].cost - 0.1).abs() < 1e-12,
+        "unknown provider keeps inferred route: {}",
+        entries[2].cost
+    );
+
+    let overridden = pricing_with_override("gpt-5.6-luna");
+    let override_entries = read_session_file(
+        &fixture.path("sessions/project-a/agent_session-a.jsonl"),
+        &jiff::tz::TimeZone::UTC,
+        CostMode::Auto,
+        PriceTable::Auto(&overridden),
+    )
+    .unwrap();
+    assert!(
+        (override_entries[0].cost - 100.0).abs() < 1e-9,
+        "user override wins over recorded cost and foreign route: {}",
+        override_entries[0].cost
+    );
+}

@@ -41,7 +41,20 @@ Cost rules: `--mode display` uses the `usage.cost.total` value from the session.
 In the default `auto` mode, an explicit `pricingOverrides` entry for the
 prefixed or bare model name recalculates cost from tokens, even when the session
 contains a display cost of zero. Without an override, Auto keeps a valid stored
-cost and calculates from tokens only when that cost is missing or invalid.
+cost and calculates from tokens only when that cost is missing or invalid. When
+pricing from tokens (in `--mode calculate`, with an override, or when no valid
+stored cost is recorded), the entry's recorded `provider` (`message.provider` on
+message records, top-level `provider` on `usage` and `model_usage` records)
+selects the billing route and adds a provider-qualified `Exact` lookup candidate
+when the model ID is not already prefixed with that provider: direct vendor IDs
+(including `openai-codex` for OpenAI) keep the vendor's dated price schedules,
+host aliases such as `google-vertex` normalize to their catalogue host
+(`vertex_ai`) and follow the host's listing, and third-party hosts such as
+`openrouter` or `boundless` stay flat at the host or catalogue rate instead of
+inheriting a vendor's dated schedule. Missing or `"unknown"` providers preserve
+unrouted lookup. The cost-mode precedence, route-preservation, and
+candidate-prefix guards are checked with Verus in
+`src/parser/provider_pricing.rs`.
 
 The default store is named `pi` and follows the same parsing and pricing rules
 as configured stores. `PI_AGENT_DIR`, `--pi-path`, `pi.defaults.piPath`, and
@@ -78,9 +91,9 @@ usage, a missing or null `totalTokens` becomes the component sum plus any
 `orchestration` input, cacheRead, and output tokens (the exact `u64` decision
 and fork-copy equivalence are checked with Verus in `src/parser/omp_fill.rs`),
 and a missing or null `cost.total` becomes the sum of the cost components. When
-all ten fields are already defined (including explicit `null`), omp returns
-without rewriting. Matching reads assistant messages on both sides the same way,
-while reports keep the recorded values.
+all ten fields are already defined (including explicit `null` or invalid values),
+omp returns without rewriting. Matching reads assistant messages on both sides
+the same way, while reports keep the recorded values.
 The loader removes only a leading prefix of copies, and only when the parent
 file was discovered in the same store. A `parentSession`
 value that matches no discovered file and holds no directory component resolves
