@@ -23,11 +23,12 @@ are ignored. For token reporting, a shutdown or checkpoint with a positive `usag
 same way, along with every later one, even without a receipt in its file: its watermarks say its
 totals include receipts that may be stored with the session they belong to. Each receipt is one
 entry at its own timestamp, outside the shutdown interval reconciliation below. A receipt replaces at
-most one OpenTelemetry row of the same model. Match direct service request IDs first. A request ID
-seen only in another session can also identify a call when the receipt and retained copy share
-both a session and a response ID. Next, match the nearest compatible response in the receipt's
-own session. Then try the remaining copied request IDs and finally compatible responses across
-sessions. Different known service request IDs rule out replacing a row even within the same turn.
+most one OpenTelemetry row of the same model. Match direct service request IDs first, then
+copied request IDs. A copied ID corroborated by the same session and response takes priority
+over a copied ID alone. Reserve all these pairs before matching on the response ID, which
+can cover several calls. Match the nearest compatible response in the receipt's own session
+before trying other sessions. Different known service request IDs rule out replacing a row
+even within the same turn.
 
 Only local evidence can establish coverage for the session's credit watermark. If a receipt
 has already accounted for a named copy from another session, a separate local receipt can

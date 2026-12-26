@@ -28,15 +28,15 @@ pub(super) fn recorded_otel_calls(
     // NOTE(2026-12-26, #2874): A copied request ID is only a hint about a local anonymous span. Reserve corroborated pairs before a nearer span on the same turn can take the receipt.
     enum Pass {
         Request,
-        LocalResponse,
         CopiedRequest,
+        LocalResponse,
         LocalCoverage,
         Response,
     }
     for pass in [
         Pass::Request,
-        Pass::LocalResponse,
         Pass::CopiedRequest,
+        Pass::LocalResponse,
         Pass::LocalCoverage,
         Pass::Response,
     ] {

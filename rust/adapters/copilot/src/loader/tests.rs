@@ -3001,6 +3001,49 @@ fn a_service_only_receipt_can_replace_a_copy_from_another_session() {
 }
 
 #[test]
+fn a_response_only_receipt_cannot_take_a_separately_receipted_copy() {
+    let mut copy = chat_copy("copy-b", "2026-01-02T09:00:01Z", "session-a", None);
+    let mut named = chat_copy("b", "2026-01-02T09:00:04Z", "session-b", Some("b"));
+    for span in [&mut copy, &mut named] {
+        span["attributes"]["gen_ai.usage.input_tokens"] = json!(2);
+    }
+    let response = usage_record(
+        "record-a",
+        "2026-01-02T09:00:02Z",
+        json!({"apiCallId": "shared"}),
+    );
+    for request in [None, Some("a")] {
+        let a = chat_copy("a", "2026-01-02T09:00:00Z", "session-a", request);
+        for b_time in ["2026-01-02T09:00:01.000Z", "2026-01-02T09:00:03.000Z"] {
+            let receipt_b = usage_record("record-b", b_time, json!({"serviceRequestId":"b"}));
+            let a_time = "2026-01-02T09:00:02.000Z";
+            for order in [[&a, &copy, &named], [&named, &copy, &a]] {
+                let fixture = fs_fixture!({
+                    "home/.copilot/session-state/session-a/events.jsonl": response.clone(),
+                    "home/.copilot/session-state/session-b/events.jsonl": receipt_b.clone(),
+                    "home/.copilot/otel/otel.jsonl": order.map(ToString::to_string).join("\n"),
+                });
+                assert_eq!(
+                    usage_rows(&load_copilot_home(&fixture, &utc_args())),
+                    [
+                        (b_time.min(a_time).to_string(), 100),
+                        (b_time.max(a_time).to_string(), 100),
+                    ]
+                );
+            }
+        }
+    }
+    let fixture = fs_fixture!({
+        "home/.copilot/session-state/session-a/events.jsonl": response,
+        "home/.copilot/otel/otel.jsonl": [copy.to_string(), named.to_string()].join("\n"),
+    });
+    assert_eq!(
+        usage_rows(&load_copilot_home(&fixture, &utc_args())),
+        [("2026-01-02T09:00:02.000Z".to_string(), 100)]
+    );
+}
+
+#[test]
 fn a_conflicting_receipt_cannot_remove_an_unreceipted_named_call() {
     let copy = chat_copy("copy", "2026-01-02T09:00:00Z", "session-a", None);
     let named = chat_copy("named", "2026-01-02T09:01:00Z", "session-b", Some("y"));
