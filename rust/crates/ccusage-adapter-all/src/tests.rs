@@ -95,6 +95,13 @@ fn claude_opencode_env(
     )
 }
 
+fn json_args() -> SharedArgs {
+    SharedArgs {
+        json: true,
+        ..SharedArgs::default()
+    }
+}
+
 fn fixture_shared(since: &str, until: &str) -> SharedArgs {
     SharedArgs {
         since: Some(since.parse().unwrap()),
@@ -234,12 +241,12 @@ fn assert_daily_family_and_session_sections_match_standalone(shared: &SharedArgs
             AgentReportKind::Weekly | AgentReportKind::Monthly => unreachable!(),
         };
         let section_rows = load_sections(&sections, shared, &NO_SOURCES, WeekDay::Monday).unwrap();
-        let report = serde_json::to_value(sections_report_json(
-            &section_rows.sections,
-            command_kind,
-            false,
-            None,
-        ))
+        let report = sections_report_json(&section_rows.sections, command_kind, false, None);
+        let report = serde_json::to_value(
+            ccusage_core::output::json_output(&json_args())
+                .unwrap()
+                .prepare(report),
+        )
         .unwrap();
 
         for section_kind in [

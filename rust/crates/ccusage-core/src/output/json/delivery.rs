@@ -30,7 +30,7 @@ pub(crate) enum Output {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) trait Report {
+pub(crate) trait Report: Sized {
     type Error;
 
     #[cfg(verus_keep_ghost)]
@@ -45,42 +45,68 @@ pub(crate) trait Report {
     fn redact(&mut self);
 
     #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-        requires !(old(self).output() is Delivered),
-        ensures final(self).output() == Output::Delivered(
-            old(self).output() == Output::Redacted, None, result.is_ok()),
+        requires !(old(request).report.output() is Delivered),
+        ensures final(request).report.output() == Output::Delivered(
+            old(request).report.output() == Output::Redacted, None, result.is_ok()),
     ))]
-    fn stdout(&mut self) -> Result<(), Self::Error>;
+    fn stdout(request: &mut Prepared<'_, Self>) -> Result<(), Self::Error>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-        requires !(old(self).output() is Delivered),
-        ensures final(self).output() == Output::Delivered(
-            old(self).output() == Output::Redacted, Some(filter@), result.is_ok()),
+        requires !(old(request).report.output() is Delivered),
+        ensures final(request).report.output() == Output::Delivered(
+            old(request).report.output() == Output::Redacted, Some(filter@), result.is_ok()),
     ))]
-    fn jq(&mut self, filter: &str) -> Result<(), Self::Error>;
+    fn jq(request: &mut Prepared<'_, Self>, filter: &str) -> Result<(), Self::Error>;
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub struct Prepared<'a, R> {
+    report: R,
+    destination: Destination<'a>,
+}
+
+impl<R> Prepared<'_, R> {
+    pub(crate) fn report(&self) -> &R {
+        &self.report
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(request =>
+    requires report.output() == Output::Original,
+    ensures
+        request.destination == destination,
+        request.report.output() == if no_cost { Output::Redacted } else { Output::Original },
+        !no_cost ==> request.report == report,
+))]
+pub(crate) fn prepare<R: Report>(
+    mut report: R,
+    no_cost: bool,
+    destination: Destination<'_>,
+) -> Prepared<'_, R> {
+    if no_cost {
+        report.redact();
+    }
+    Prepared {
+        report,
+        destination,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-    requires old(report).output() == Output::Original,
-    ensures final(report).output() == Output::Delivered(
-        no_cost,
-        match destination {
+    requires !(old(request).report.output() is Delivered),
+    ensures final(request).report.output() == Output::Delivered(
+        old(request).report.output() == Output::Redacted,
+        match old(request).destination {
             Destination::Stdout => None,
             Destination::Jq(query) => Some(query@),
         },
         result.is_ok(),
     ),
 ))]
-pub(crate) fn emit<R: Report>(
-    report: &mut R,
-    no_cost: bool,
-    destination: Destination<'_>,
-) -> Result<(), R::Error> {
-    if no_cost {
-        report.redact();
-    }
-    match destination {
-        Destination::Stdout => report.stdout(),
-        Destination::Jq(filter) => report.jq(filter),
+pub(crate) fn emit<R: Report>(request: &mut Prepared<'_, R>) -> Result<(), R::Error> {
+    match request.destination {
+        Destination::Stdout => R::stdout(request),
+        Destination::Jq(filter) => R::jq(request, filter),
     }
 }
 

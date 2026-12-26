@@ -35,8 +35,11 @@ functions, and the surrounding resolver and reporting code can perform I/O.
 
 [`json_output`](src/output/json.rs) returns a `JsonOutput` only when
 the caller requested JSON or a jq filter. It carries the filter and
-cost visibility together. With `--no-cost`, single reports and ordered
-sections remove scalar costs before writing to stdout or feeding jq. Cover new
+cost visibility together. A raw `ReportJson` cannot be serialized directly.
+Preparation applies the selected cost policy and binds the report to its
+destination. The terminal consumes this `PreparedJson` request. With
+`--no-cost`, single reports and ordered sections remove scalar costs
+before writing to stdout or feeding jq. Cover new
 cost fields with the actual serialized keys in the CLI tests.
 
 Verus checks the [output routing and call order](src/output/json/delivery.rs)
