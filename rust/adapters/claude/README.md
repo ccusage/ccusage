@@ -27,11 +27,12 @@ monthly reports can also reuse these daily totals when they use the same
 unfiltered reader. Project, instance, date and debug filters bypass the cache.
 Live pricing bypasses it too. Display mode uses costs from the transcript.
 
-[The reader](src/daily/archive.rs) saves a prefix of complete days. If an
-active session spans midnight, the reader keeps both days and all earlier
-overlapping sessions live. Subsequent runs check each archived file on an
-open handle and reread the live files. A new overlap in dates or message
-IDs forces a full scan.
+[The reader](src/daily/archive.rs) saves a prefix of complete days. If a live
+file spans midnight, the reader rereads both days and every file whose
+date range overlaps them. Each such file can extend the range further
+back, even across unrelated sessions. Subsequent runs check each archived
+file on an open handle, including stable files without usage. A new overlap
+with archived dates or message IDs forces a full scan.
 
 The cache key covers the ordered roots, executable, cost mode, price overrides,
 model aliases, local day and time zone transitions since 1970. Earlier

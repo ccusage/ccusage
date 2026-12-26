@@ -173,6 +173,11 @@ impl Cache {
                     context.table(),
                     diagnostics,
                 );
+                if entries.is_empty()
+                    && let Some(meta) = &metadata
+                {
+                    builder.record(file, root, meta, &entries, |_| false);
+                }
                 Batch { entries, metadata }
             },
         );

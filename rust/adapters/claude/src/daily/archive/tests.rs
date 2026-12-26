@@ -329,3 +329,58 @@ fn a_live_transcript_keeps_every_overlapping_day_live_but_not_the_entire_history
         assert!(replay(shared, &cache).is_none());
     });
 }
+
+#[test]
+fn a_stable_file_without_usage_is_skipped_only_while_unchanged() {
+    setup(|fixture, shared, _| {
+        let empty = "projects/secret-project/empty.jsonl";
+        fixture.write_file(
+            empty,
+            r#"{"type":"user","message":{"content":"irrelevant"}}"#,
+        );
+        let context = UsageLoadContext::new(shared);
+        let cache = Cache::new(shared, &context, fixture.path("empty.bin")).unwrap();
+        let builder = Builder::at(cache.day, shared.clock.now().into(), i64::MAX).unwrap();
+        cache
+            .capture(shared, &context, &Diagnostics::new("claude"), builder)
+            .unwrap();
+        let bytes = fs::read(&cache.path).unwrap();
+        let (archive, closed) = wire::decode(&cache.key, &bytes).unwrap();
+        assert_eq!(archive.file_count(), 2);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(replay(shared, &cache).unwrap().len(), 2);
+        fixture.write_file(
+            empty,
+            ACTIVE
+                .replace("today", "extra")
+                .replace("\"new\"", "\"more\""),
+        );
+        assert!(replay(shared, &cache).is_none());
+        let fresh =
+            super::super::load_daily_entries(shared, None, &Diagnostics::new("claude")).unwrap();
+        assert_eq!(fresh.summaries(false, None)[1].total_cost, 1.0);
+    });
+}
+
+#[test]
+fn a_message_shared_across_the_boundary_prevents_publication() {
+    setup(|fixture, shared, cache| {
+        fs::remove_file(&cache.path).unwrap();
+        fixture.write_file(
+            "projects/secret-project/live.jsonl",
+            ACTIVE.replace("today", "private-message"),
+        );
+        let context = UsageLoadContext::new(shared);
+        let builder = Builder::at(cache.day, shared.clock.now().into(), i64::MAX).unwrap();
+        let diagnostics = Diagnostics::new("claude");
+        let report = cache
+            .capture(shared, &context, &diagnostics, builder)
+            .unwrap();
+        assert!(!cache.path.exists());
+        let full = super::super::load_daily_entries(shared, None, &diagnostics).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&report.rows).unwrap(),
+            serde_json::to_vec(&full.summaries(false, None)).unwrap(),
+        );
+    });
+}
