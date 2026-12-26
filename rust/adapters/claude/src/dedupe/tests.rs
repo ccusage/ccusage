@@ -5,6 +5,8 @@ use ccusage_core::{TimestampMs, TokenUsageRaw};
 use super::{DedupEntry, DedupeIndexes, Request, merge_slots, push_deduped_entry};
 
 struct Entry {
+    message: Option<&'static str>,
+    timestamp: i64,
     session: Arc<str>,
     sidechain: bool,
     request: Request,
@@ -13,7 +15,7 @@ struct Entry {
 
 impl DedupEntry for Entry {
     fn timestamp(&self) -> TimestampMs {
-        TimestampMs::from_millis(0)
+        TimestampMs::from_millis(self.timestamp)
     }
 
     fn session_id(&self) -> &str {
@@ -25,7 +27,7 @@ impl DedupEntry for Entry {
     }
 
     fn message_id(&self) -> Option<&str> {
-        Some("msg")
+        self.message
     }
 
     fn request(&self) -> &Request {
@@ -47,6 +49,8 @@ impl DedupEntry for Entry {
 
 fn entry(session: &str, sidechain: bool, input_tokens: u64) -> Entry {
     Entry {
+        message: Some("msg"),
+        timestamp: 0,
         session: Arc::from(session),
         sidechain,
         request: Request::Missing(None),
@@ -163,4 +167,98 @@ fn fresh_slots_preserve_replay_order_across_repeated_keys_and_aliases() {
     }
     assert_eq!(routes[1024], (42, Some("copy".into())));
     assert_eq!(routes[1025], (1024, None));
+}
+
+fn block(session: &str, request: &str, input_tokens: u64, sidechain: bool) -> Entry {
+    Entry {
+        request: Request::Id(request.into()),
+        ..entry(session, sidechain, input_tokens)
+    }
+}
+
+#[test]
+fn repeated_blocks_keep_the_winner_and_its_later_copies() {
+    let batches = [
+        vec![
+            block("a", "first", 1, false),
+            block("a", "first", 50, false),
+            block("a", "first", 20, false),
+        ],
+        vec![
+            block("b", "first", 40, false),
+            block("b", "child", 60, true),
+            block("a", "second", 10, false),
+        ],
+    ];
+    let (rows, copies) = super::dedupe_ordered(batches, 6);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].usage.input_tokens, 50);
+    assert_eq!(rows[1].usage.input_tokens, 10);
+    assert_eq!(copies, [(0, Arc::from("b"))]);
+}
+
+#[test]
+fn a_parent_reclaims_a_folded_sidechain_before_a_copy_in_another_session() {
+    let sidechain = [block("a", "child", 10, true), block("a", "child", 50, true)];
+    let main = [
+        block("a", "parent", 20, false),
+        block("b", "parent", 15, false),
+    ];
+
+    let (rows, copies) = super::dedupe_ordered([sidechain, main], 4);
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].request_id(), Some("parent"));
+    assert_eq!(rows[0].usage.input_tokens, 20);
+    assert_eq!(copies, [(0, Arc::from("b"))]);
+}
+
+#[test]
+fn identical_requestless_blocks_keep_their_response_and_timestamp_routes() {
+    let block = |time, response, tokens| Entry {
+        timestamp: time,
+        request: Request::Missing(std::num::NonZeroU64::new(response)),
+        ..entry("a", false, tokens)
+    };
+    let batch = [
+        block(1, 11, 1),
+        block(1, 11, 2),
+        block(2, 12, 30),
+        block(2, 11, 4),
+        block(3, 12, 5),
+        block(1, 0, 6),
+        block(4, 0, 7),
+    ];
+    let (rows, copies) = super::dedupe_ordered([batch], 7);
+    assert!(copies.is_empty());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].usage.input_tokens, 30);
+    assert_eq!(rows[1].usage.input_tokens, 7);
+}
+
+#[test]
+fn a_message_hash_collision_promotes_both_ids_without_combining_them() {
+    use std::hash::BuildHasher;
+
+    let mut messages = super::FxHashMap::default();
+    let mut indexes = DedupeIndexes::default();
+    let mut rows = vec![entry("a", false, 12)];
+    let hash = messages.hasher().hash_one("another");
+    messages.insert(hash, super::Message::Single(0));
+    let other = |tokens| Entry {
+        message: Some("another"),
+        ..entry("a", false, tokens)
+    };
+
+    super::push_message(other(24), &mut messages, &mut indexes, &mut rows);
+    super::push_message(other(36), &mut messages, &mut indexes, &mut rows);
+
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].usage.input_tokens, 12);
+    assert_eq!(rows[1].usage.input_tokens, 36);
+
+    push_deduped_entry(entry("a", false, 48), &mut indexes, &mut rows);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].usage.input_tokens, 48);
+    assert_eq!(rows[1].usage.input_tokens, 36);
 }
