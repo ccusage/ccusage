@@ -21,6 +21,8 @@ config.yaml:5: note-format: # trailing
 config.yaml:5: trailing-comment: # trailing
 config.yaml:7: note-format: # v1.2.3
 config.yaml:7: trailing-comment: # v1.2.3
+example.mbtx:4: note-format: // Trailing.
+example.mbtx:4: trailing-comment: // Trailing.
 justfile:1: note-format: # Unattached prose.
 justfile:7: note-format: # Internal recipe note.
 nix-shebang-other.ts:2: note-format: /*

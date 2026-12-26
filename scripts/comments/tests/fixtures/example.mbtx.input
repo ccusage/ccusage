@@ -1,0 +1,4 @@
+let url = $|https://example.org
+let raw = #|// data
+  #|"quoted // text"
+let marker = "#|" // Trailing.
