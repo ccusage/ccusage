@@ -12,21 +12,17 @@ use ccusage_core::{
 use serde::Deserialize;
 
 use crate::{
-    ClaudeEntry,
     blocks::{calculate_burn_rate, format_remaining_time},
-    load_entries_since_with_diagnostics,
+    daily::{BlockEntry, BlockView},
+    load::read_block_entries,
 };
 
 mod block;
 mod cache;
 mod context;
 
-use block::{find_active_block, load_statusline_active_block};
-use cache::{
-    StatuslineCache, cached_statusline_output, mark_statusline_cache_updating, now_millis,
-    read_statusline_cache, release_statusline_cache, statusline_cache_path, transcript_mtime_ms,
-    write_statusline_cache,
-};
+use block::{find_active_block, windowed_costs};
+use cache::CacheAccess;
 use context::{calculate_context_tokens_from_transcript, format_statusline_context};
 
 pub fn run_statusline(args: StatuslineArgs) -> Result<()> {
@@ -39,55 +35,21 @@ pub fn run_statusline(args: StatuslineArgs) -> Result<()> {
     let hook: StatuslineHook =
         serde_json::from_str(stdin.trim()).context("Invalid input format")?;
     let shared = statusline_shared(&args);
-    let cache_enabled = args.cache;
-    let cache_path = statusline_cache_path(&hook.session_id);
-    let transcript_path = Path::new(&hook.transcript_path);
-    let current_mtime = transcript_mtime_ms(transcript_path).unwrap_or_default();
-    let initial_cache = if cache_enabled {
-        read_statusline_cache(&cache_path)
-    } else {
-        None
-    };
-
-    if let Some(cache) = initial_cache.as_ref()
-        && let Some(output) =
-            cached_statusline_output(cache, current_mtime, now_millis(), args.refresh_interval)
-    {
-        ccusage_core::outln!("{output}")?;
-        return Ok(());
-    }
-
-    if cache_enabled {
-        mark_statusline_cache_updating(&cache_path, &hook, current_mtime, initial_cache.as_ref());
-    }
-
     let diagnostics = Diagnostics::new("claude");
-    let statusline_result = render_statusline(&hook, &args, &shared, &diagnostics);
-    diagnostics.emit(args.debug);
-    match statusline_result {
-        Ok(statusline) => {
-            ccusage_core::outln!("{statusline}")?;
-            if cache_enabled {
-                write_statusline_cache(
-                    &cache_path,
-                    StatuslineCache::completed(&hook, statusline, current_mtime, now_millis()),
-                );
-            }
+    let update = match cache::access(&hook, &args, &diagnostics) {
+        CacheAccess::Reuse(output) => {
+            ccusage_core::outln!("{output}")?;
+            return Ok(());
         }
-        Err(error) => {
-            let fallback = initial_cache
-                .as_ref()
-                .map(|cache| cache.last_output.as_str())
-                .filter(|output| !output.is_empty())
-                .unwrap_or("❌ Error generating status");
-            let shown = ccusage_core::outln!("{fallback}");
-            if cache_enabled {
-                release_statusline_cache(&cache_path);
-            }
-            shown?;
-            return Err(error);
-        }
+        CacheAccess::Render(update) => update,
+    };
+    let statusline = render_statusline(&hook, &args, &shared, &diagnostics);
+    let shown = ccusage_core::outln!("{statusline}");
+    if let Some(update) = update {
+        update.complete(statusline, &diagnostics);
     }
+    diagnostics.emit(args.debug);
+    shown?;
     Ok(())
 }
 
@@ -124,16 +86,22 @@ fn render_statusline(
     args: &StatuslineArgs,
     shared: &SharedArgs,
     diagnostics: &Diagnostics,
-) -> Result<String> {
+) -> String {
     let now = shared.clock.now().into();
     let needs_history = matches!(args.cost_source, CostSource::Ccusage | CostSource::Both)
         || (args.cost_source == CostSource::Auto && hook.cost.is_none());
     let history = needs_history
-        .then(|| load_entries_since_with_diagnostics(shared, None, diagnostics).ok())
+        .then(|| {
+            read_block_entries(
+                shared,
+                None,
+                BlockView::Session(&hook.session_id),
+                diagnostics,
+            )
+            .ok()
+        })
         .flatten();
-    let ccusage_cost = history
-        .as_deref()
-        .map(|entries| calculate_session_cost(&hook.session_id, entries));
+    let ccusage_cost = history.as_deref().map(calculate_session_cost);
     let cc_cost = hook.cost.as_ref().map(|cost| cost.total_cost_usd);
     let session_cost = match args.cost_source {
         CostSource::Cc => cc_cost,
@@ -143,29 +111,22 @@ fn render_statusline(
     };
 
     let today_shared = statusline_today_shared(args, shared, now);
-    let today_cost = if let Some(entries) = history.as_ref() {
+    let (today_cost, active_block) = if let Some(entries) = history {
         let window = ReportWindow::from_shared(&today_shared);
         let (since, until) = window.bounds_ms();
-        sum_costs(
+        let today_cost = sum_costs(
             entries
                 .iter()
                 .filter(|entry| {
-                    let timestamp = entry.timestamp.as_millis();
+                    let timestamp = entry.key.timestamp.as_millis();
                     since.is_none_or(|since| timestamp >= since)
                         && until.is_none_or(|until| timestamp < until)
                 })
-                .map(|entry| entry.cost),
-        )
+                .map(|entry| entry.details.cost),
+        );
+        (today_cost, find_active_block(entries, now))
     } else {
-        load_entries_since_with_diagnostics(&today_shared, None, diagnostics)
-            .map(|entries| sum_costs(entries.iter().map(|entry| entry.cost)))
-            .unwrap_or(0.0)
-    };
-
-    let active_block = if let Some(entries) = history {
-        find_active_block(entries, now)
-    } else {
-        load_statusline_active_block(args, shared, now, diagnostics)
+        windowed_costs(args, shared, &today_shared, now, diagnostics).unwrap_or_default()
     };
     let (block_info, burn_rate_info) = if let Some(block) = active_block.as_ref() {
         let remaining = block.end_time.duration_since(now) / MILLIS_PER_MINUTE;
@@ -213,7 +174,6 @@ fn render_statusline(
             calculate_context_tokens_from_transcript(
                 Path::new(&hook.transcript_path),
                 hook.model.id.as_deref(),
-                shared.offline,
                 shared,
             )
             .map(|context| (context.total_input_tokens, context.context_window_size))
@@ -241,7 +201,7 @@ fn render_statusline(
     let model_label = resolve_model_label(&args.model_label_aliases, &hook.model.display_name);
     let model_segment = format_model_segment(model_label, hook.effort.as_ref());
 
-    Ok(format!(
+    format!(
         "🤖 {} | 💰 {} session / {} today / {}{} | 🧠 {}",
         model_segment,
         session_display,
@@ -249,7 +209,7 @@ fn render_statusline(
         block_info,
         burn_rate_info,
         context_info.unwrap_or_else(|| "N/A".to_string())
-    ))
+    )
 }
 
 fn statusline_today_shared(
@@ -260,25 +220,19 @@ fn statusline_today_shared(
     let today =
         ccusage_core::date_at(now, &ccusage_core::resolve_tz(args.timezone.as_ref())).into();
     SharedArgs {
-        clock: shared.clock,
         since: Some(today),
         until: Some(today),
-        offline: shared.offline,
-        pricing_overrides: shared.pricing_overrides.clone(),
         timezone: args.timezone.clone(),
-        ..SharedArgs::default()
+        ..shared.clone()
     }
 }
 
-fn calculate_session_cost(session_id: &str, entries: &[ClaudeEntry]) -> f64 {
+fn calculate_session_cost(entries: &[BlockEntry]) -> f64 {
     sum_costs(
         entries
             .iter()
-            .filter(|entry| {
-                entry.recorded_session_id.as_deref() == Some(session_id)
-                    || entry.session_id.as_ref() == session_id
-            })
-            .map(|entry| entry.cost),
+            .filter(|entry| entry.details.in_session)
+            .map(|entry| entry.details.cost),
     )
 }
 

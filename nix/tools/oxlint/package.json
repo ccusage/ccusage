@@ -3,7 +3,7 @@
 	"version": "1.94.0",
 	"private": true,
 	"dependencies": {
-		"oxlint": "1.98.0",
+		"oxlint": "1.99.0",
 		"tsrs": "7.1.0"
 	}
 }

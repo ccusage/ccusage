@@ -10,8 +10,12 @@ use serde::{
     },
 };
 
+#[cfg(test)]
+mod cache_model;
+mod cache_split;
 mod iterations;
 
+use cache_split::split_cache_creation;
 pub(crate) use iterations::cache_creation_split_reports_usage;
 use iterations::{Iterations, Lenient};
 
@@ -76,8 +80,9 @@ impl From<TokenUsageRawJson> for TokenUsageRaw {
             Some(total) => (
                 total,
                 split.map(|split| {
-                    let one_hour = split.ephemeral_1h_input_tokens.min(total);
-                    CacheCreationRaw::from_splits(total - one_hour, one_hour)
+                    let (five_minutes, one_hour) =
+                        split_cache_creation(total, split.ephemeral_1h_input_tokens);
+                    CacheCreationRaw::from_splits(five_minutes, one_hour)
                 }),
             ),
             // NOTE(2026-12-14): Without a total, message iterations summing past u64 leave no representable count. Both durations at u64::MAX make the 5m+1h total overflow, so the record is refused like a single split too large for u64.
@@ -289,6 +294,28 @@ impl<'de> Deserialize<'de> for UsageKey<'de> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_width_hour_count_cannot_inflate_the_declared_total() {
+        let usage = serde_json::from_str::<IteratedTokenUsage>(
+            r#"{
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 17,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 10,
+                    "ephemeral_1h_input_tokens": 18446744073709551615
+                }
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(usage.usage.cache_creation.unwrap().one_hour_tokens(), 17);
+        assert_eq!(
+            ccusage_core::checked_total_usage_tokens(usage.usage, 0),
+            Some(17)
+        );
+    }
 
     #[test]
     fn sums_message_iteration_breakdowns_instead_of_the_truncated_top_level() {

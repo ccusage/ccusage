@@ -3,6 +3,7 @@
 mod support;
 
 use std::{
+    ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, Write},
     process::{Child, ChildStdin, Stdio},
@@ -272,6 +273,40 @@ fn native_resource_refreshes_cached_usage_after_a_new_revert_rollout() {
     process.finish();
 }
 
+#[cfg(unix)]
+#[test]
+fn native_resource_refreshes_replaced_rollouts_with_unchanged_size_and_mtime() {
+    use ccusage_test_support::{instant, set_modified};
+
+    let fixture = Fixture::new();
+    let timestamp = "2000-01-01T12:00:00Z";
+    let contents = |input| rollout(THREAD_UUID, timestamp, &[usage(timestamp, input, 100)]);
+    let path = fixture.write_file(
+        format!("codex/sessions/rollout-2000-01-01T12-00-00-{THREAD_UUID}.jsonl"),
+        contents(100),
+    );
+    let replacement = fixture.write_file("replacement", contents(200));
+    for file in [&path, &replacement] {
+        set_modified(file, instant(timestamp));
+    }
+    let before = fs::metadata(&path).unwrap();
+    let mut process = McpProcess::start(&fixture, &["--no-cost"]);
+    assert_eq!(
+        process.read_resource_line(1, THREAD_UUID),
+        "Codex | Session: 200 tokens | Today: 0 tokens",
+    );
+    fs::rename(replacement, &path).unwrap();
+    let after = fs::metadata(&path).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    process.read_resource_line_until(
+        2,
+        THREAD_UUID,
+        "Codex | Session: 300 tokens | Today: 0 tokens",
+    );
+    process.finish();
+}
+
 #[test]
 fn native_resource_refreshes_cached_cost_after_the_configured_tier_changes() {
     let timestamp = "2000-01-01T12:00:00Z";
@@ -346,6 +381,67 @@ fn native_resource_prefixes_the_sanitized_model_and_reasoning_level() {
         "🤖 GPT-5\\ninjected (high) | Session: 600 tokens | Today: 300 tokens"
     );
     process.finish();
+}
+
+#[cfg(feature = "profiling")]
+#[test]
+fn profile_report_includes_the_native_usage_worker_after_input_closes() {
+    let fixture = native_usage_fixture();
+    let report = fixture.path("profile.json");
+    // NOTE(2026-12-05, #2645): A single thread keeps every rollout fold on the native usage worker instead of scoped readers that flush on their own. Without it the span would reach the report even if that worker were never joined.
+    let mut process = McpProcess::start_with_env(
+        &fixture,
+        &["--no-cost", "--single-thread"],
+        &[("CCUSAGE_PROFILE", report.as_os_str())],
+    );
+    assert_eq!(
+        process.read_resource_line(1, THREAD_UUID),
+        "Codex | Session: 600 tokens | Today: 300 tokens"
+    );
+    assert_eq!(
+        process.read_resource_line(2, OTHER_THREAD_UUID),
+        "Codex | Session: 450 tokens | Today: 300 tokens"
+    );
+    process.finish();
+
+    let report: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    let rollouts = ccusage_test_support::read_fixture_dir(&fixture.path("codex/sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension() == Some(OsStr::new("jsonl")))
+        .count() as u64;
+    let metadata = report["counters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "io.metadata.path")
+        .and_then(|entry| entry["total"].as_u64())
+        .unwrap_or_default();
+    // NOTE(2026-12-26, #2645): Both sessions need fingerprints but share a single date filter. Polling for the worker can trigger extra refreshes.
+    assert!(
+        metadata >= 3 * rollouts,
+        "{metadata} path lookups for {rollouts} rollouts"
+    );
+    let names = |key: &str| {
+        report[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        names("spans")
+            .iter()
+            .any(|name| name == "codex.fold_rollout"),
+        "{report}"
+    );
+    assert!(
+        names("counters")
+            .iter()
+            .any(|name| name == "io.read.plain_bytes"),
+        "{report}"
+    );
 }
 
 fn read_resource(id: u64, thread: Value) -> Value {
@@ -441,6 +537,15 @@ impl McpProcess {
     }
 
     fn start_with_stderr(fixture: &Fixture, args: &[&str], stderr: Stdio) -> Self {
+        Self::spawn(fixture, args, &[], stderr)
+    }
+
+    #[cfg(feature = "profiling")]
+    fn start_with_env(fixture: &Fixture, args: &[&str], env: &[(&str, &OsStr)]) -> Self {
+        Self::spawn(fixture, args, env, Stdio::null())
+    }
+
+    fn spawn(fixture: &Fixture, args: &[&str], env: &[(&str, &OsStr)], stderr: Stdio) -> Self {
         let mut child = support::hermetic_command(fixture.root())
             .args([
                 "codex",
@@ -452,6 +557,7 @@ impl McpProcess {
             ])
             .args(args)
             .env("CODEX_HOME", fixture.path("codex"))
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr)

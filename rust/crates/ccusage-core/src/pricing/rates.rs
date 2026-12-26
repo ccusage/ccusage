@@ -50,33 +50,37 @@ impl LongContext {
         Self {
             threshold: DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS,
             mode: LongContextMode::Marginal,
-            rates: LongContextRates {
-                input: None,
-                output: None,
-                cache_create: None,
-                cache_create_1h: None,
-                cache_read: None,
-            },
+            rates: LongContextRates::EMPTY,
         }
     }
 }
 
 impl LongContextRates {
-    fn cache_rate(self, explicit: Option<f64>, multiplier: f64, base: f64) -> Option<f64> {
-        explicit.or_else(|| self.input.map(|input| (input * multiplier).max(base)))
+    pub(crate) const EMPTY: Self = Self {
+        input: None,
+        output: None,
+        cache_create: None,
+        cache_create_1h: None,
+        cache_read: None,
+    };
+
+    const fn cache_rate(self, explicit: Option<f64>, multiplier: f64, base: f64) -> Option<f64> {
+        match (explicit, self.input) {
+            (None, Some(input)) => Some((input * multiplier).max(base)),
+            _ => explicit,
+        }
+    }
+
+    const fn has_rates(self) -> bool {
+        self.input.is_some()
+            || self.output.is_some()
+            || self.cache_create.is_some()
+            || self.cache_create_1h.is_some()
+            || self.cache_read.is_some()
     }
 
     pub(super) fn marginal(self) -> Option<LongContext> {
-        [
-            self.input,
-            self.output,
-            self.cache_create,
-            self.cache_create_1h,
-            self.cache_read,
-        ]
-        .iter()
-        .any(Option::is_some)
-        .then_some(LongContext {
+        self.has_rates().then_some(LongContext {
             rates: self,
             ..LongContext::empty_marginal()
         })
@@ -90,26 +94,36 @@ pub(super) struct CacheDefaults {
     pub(super) read_x: f64,
 }
 
+pub(crate) const fn rate_or(rate: Option<f64>, fallback: f64) -> f64 {
+    match rate {
+        Some(value) => value,
+        None => fallback,
+    }
+}
+
 impl Pricing {
-    pub fn long_context_split_threshold(self) -> u64 {
-        self.long_context
-            .map_or(DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS, |context| {
-                context.threshold
-            })
+    pub const fn long_context_split_threshold(self) -> u64 {
+        match self.long_context {
+            Some(context) => context.threshold,
+            None => DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS,
+        }
     }
 
-    pub fn cache_creation_rate(self) -> f64 {
-        self.cache_create
-            .unwrap_or(self.input * self.cache_defaults.write_x)
+    pub const fn cache_creation_rate(self) -> f64 {
+        rate_or(self.cache_create, self.input * self.cache_defaults.write_x)
     }
 
-    pub(crate) fn one_hour_cache_creation_rate(self) -> f64 {
-        self.cache_create_1h
-            .unwrap_or(self.input * self.cache_defaults.write_1h_x)
+    pub(crate) const fn one_hour_cache_creation_rate(self) -> f64 {
+        rate_or(
+            self.cache_create_1h,
+            self.input * self.cache_defaults.write_1h_x,
+        )
     }
 
-    pub(crate) fn one_hour_cache_creation_rate_above_200k(self) -> Option<f64> {
-        let rates = self.long_context?.rates;
+    pub(crate) const fn one_hour_cache_creation_rate_above_200k(self) -> Option<f64> {
+        let Some(LongContext { rates, .. }) = self.long_context else {
+            return None;
+        };
         rates.cache_rate(
             rates.cache_create_1h,
             self.cache_defaults.write_1h_x,
@@ -119,9 +133,9 @@ impl Pricing {
 
     // NOTE(2026-11-22, #2496): Gemini's published cached-input rate doubles with its long input rate (https://ai.google.dev/gemini-api/docs/pricing). Missing cache rates must follow the selected input tier even when cached tokens alone cross the cutoff.
     /// Returns the selected tier's rates, filling missing cache rates for whole-request tiers.
-    pub fn whole_request_rates(self, context: LongContext) -> LongContextRates {
+    pub const fn whole_request_rates(self, context: LongContext) -> LongContextRates {
         let rates = context.rates;
-        if context.mode != LongContextMode::WholeRequest {
+        if !matches!(context.mode, LongContextMode::WholeRequest) {
             return rates;
         }
         let defaults = self.cache_defaults;
@@ -145,9 +159,8 @@ impl Pricing {
         }
     }
 
-    pub fn cache_read_rate_at(self, input_rate: f64) -> f64 {
-        self.cache_read
-            .unwrap_or(input_rate * self.cache_defaults.read_x)
+    pub const fn cache_read_rate_at(self, input_rate: f64) -> f64 {
+        rate_or(self.cache_read, input_rate * self.cache_defaults.read_x)
     }
 
     pub(super) const fn empty() -> Self {
@@ -317,37 +330,36 @@ impl Pricing {
         self
     }
 
-    pub(crate) fn at_speed(mut self, fast: bool) -> Self {
+    pub(crate) const fn at_speed(mut self, fast: bool) -> Self {
         if fast && self.flat_long_context_in_fast_mode {
             self.long_context = self.explicit_long_context();
         }
         self
     }
 
-    fn explicit_long_context(&self) -> Option<LongContext> {
-        let explicit = self.explicit_fields;
-        let kept = |bit: u16, rate: Option<f64>| rate.filter(|_| explicit & bit != 0);
-        let one_hour = self.one_hour_cache_creation_rate();
-        self.long_context.and_then(|context| {
-            LongContextRates {
-                input: kept(OverrideFields::LONG_INPUT, context.rates.input),
-                output: kept(OverrideFields::LONG_OUTPUT, context.rates.output),
-                cache_create: kept(
-                    OverrideFields::LONG_CACHE_CREATE,
-                    context.rates.cache_create,
-                ),
-                cache_create_1h: None,
-                cache_read: kept(OverrideFields::LONG_CACHE_READ, context.rates.cache_read),
-            }
-            .marginal()
-            .map(|marginal| LongContext {
-                rates: LongContextRates {
-                    cache_create_1h: Some(one_hour),
-                    ..marginal.rates
-                },
-                ..context
-            })
-        })
+    const fn explicit_long_context(&self) -> Option<LongContext> {
+        let Some(mut context) = self.long_context else {
+            return None;
+        };
+        let rates = &mut context.rates;
+        if self.explicit_fields & OverrideFields::LONG_INPUT == 0 {
+            rates.input = None;
+        }
+        if self.explicit_fields & OverrideFields::LONG_OUTPUT == 0 {
+            rates.output = None;
+        }
+        if self.explicit_fields & OverrideFields::LONG_CACHE_CREATE == 0 {
+            rates.cache_create = None;
+        }
+        if self.explicit_fields & OverrideFields::LONG_CACHE_READ == 0 {
+            rates.cache_read = None;
+        }
+        rates.cache_create_1h = None;
+        if !rates.has_rates() {
+            return None;
+        }
+        rates.cache_create_1h = Some(self.one_hour_cache_creation_rate());
+        Some(context)
     }
 
     pub(super) fn explicit_long_rate_fields(&self) -> u16 {

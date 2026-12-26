@@ -52,6 +52,21 @@ project directory called `sessions`. `--pi-agent-dir` and
 first directory beneath the store root; files directly in the root have project
 `unknown`.
 
+Separate stores must have disjoint roots and transcripts. A link can expose
+the same file under two otherwise separate roots, so discovery checks the
+eligible transcripts before loading usage. Within a store, discovery counts
+one physical file once and keeps the other names for fork resolution.
+On Unix it compares the device and inode. On Windows it requests the volume
+serial number and full file ID. If those identifiers are unavailable, the
+resolved path still detects symbolic links but can miss hard links.
+
+For a relative `parentSession`, the loader checks the working directory and
+each discovered location of the child against the files in this store.
+It never opens a path supplied by the journal. Multiple names for one
+parent agree. Distinct matches keep the child's usage intact,
+even if the reference also matches a session ID. The Verus check on
+`ParentMatch::include` proves that further matches cannot undo ambiguity.
+
 Forked session files may replay the usage history of their parent. pi copies
 the path to any entry into a fork and omp copies the whole parent file; both
 keep the copied entry IDs. omp's short random IDs are unique only within one
@@ -104,12 +119,34 @@ taken for such a copy, and dropped, only when another file of the session holds
 an identified record with the same usage whose ID the record's own file does
 not hold; an ID the file already holds is that file's own call.
 
-With `--since`, a session file last changed more than a day before the since
-date has only its header read. That keeps the lineage valid, so a recent
-grandchild still drops the usage it replays from its recent parent.
+omp also copies the parent's artifact directory when forking a session. For a
+resolved fork, the loader pairs transcripts at the same relative path in the
+two directories when their parsed headers agree and include a session ID.
+When forks nest, the loader compares every matching original and skips the
+longest verified prefix. Later calls stay with the fork. When a nested fork
+identifies its parent by ID, a copy can be set aside only if it contains
+usage records and every one matches. This includes zero-token calls that
+add no rows to the report. A rejected usage record leaves the ID ambiguous
+even if all the readable records match. The loader discards inferred links
+that close a parent cycle and checks that the remaining links still have
+the copies that established them. Unrelated projects can share an ID
+without losing usage.
+
+With `--since`, the loader initially reads only the header of a session last
+changed more than a day before the since date. That keeps the lineage valid
+for newer forks. If a live artifact names a matching original in a pruned
+file, the loader reads that original and its session parents to verify the
+copied prefix and avoid counting inherited calls again. A live fork can
+also need an older copy to establish which file owns its parent's ID.
+This applies when only a nested transcript is live. The loader follows
+the headers of candidate files and their enclosing forks across as many
+generations as needed. Unrelated pruned histories stay unread.
 
 pi-subagents writes derived debug transcripts under `subagent-artifacts/`
 directories inside the sessions tree. Those transcripts duplicate calls already
 recorded in the primary session files, so the loader skips any `.jsonl` file
 with a `subagent-artifacts/` path segment. `run-*/` fresh-context child
 sessions are the primary record for those children and keep counting.
+An ordinary session or a session reached through a linked directory takes
+precedence over a debug alias. When the only routes to an external file
+are loose file links and one is a debug link, the loader skips that file.

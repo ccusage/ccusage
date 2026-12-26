@@ -183,6 +183,29 @@ fn skips_and_diagnoses_token_counts_that_exceed_the_u64_range() {
 }
 
 #[test]
+fn keeps_decoded_record_indices_and_uses_context_from_rejected_calls() {
+    let fixture = fs_fixture!({
+        "copilot.jsonl": [
+            r#"{"unrelated":true}"#,
+            r#"{"attributes":{}}"#,
+            r#"{"attributes":{"gen_ai.usage.input_tokens": "#,
+            r#"{"traceId":"trace","name":"chat test-model","type":"span","endTime":[1700000000,0],"attributes":{"gen_ai.usage.input_tokens":5}}"#,
+            r#"{"traceId":"trace","name":"chat test-model","type":"span","attributes":{"session.id":"session","gen_ai.request.model":"test-model","gen_ai.usage.input_tokens":1}}"#,
+        ]
+        .join("\n"),
+    });
+    let diagnostics = Diagnostics::new("copilot");
+    let entries = parse_otel_file(&fixture.path("copilot.jsonl"), &diagnostics).unwrap();
+
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].dedup_key, "span:session:1700000000000:1");
+    assert_eq!(entries[0].model, "test-model");
+    assert_eq!(entries[0].input_tokens, 5);
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 1);
+    assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), 1);
+}
+
+#[test]
 fn reports_malformed_usage_lines_and_keeps_the_next_record() {
     let fixture = fs_fixture!({
         "copilot.jsonl": [
@@ -1419,6 +1442,62 @@ fn reports_session_credits_missing_from_model_metrics() {
 }
 
 #[test]
+fn shutdowns_in_the_same_millisecond_consume_their_model_credits_once() {
+    let timestamp = "2026-01-02T10:20:00.000Z";
+    let fixture = fs_fixture!({
+        "home/.copilot/session-state/session-1/events.jsonl": [
+            checkpoint("checkpoint-1", "2026-01-02T10:00:00.000Z", 20),
+            shutdown("shutdown-1", timestamp, 40, Some(10)),
+            shutdown("shutdown-2", timestamp, 40, Some(20)),
+        ]
+        .join("\n"),
+    });
+
+    let entries = load_copilot_home(&fixture, &utc_args());
+    assert_eq!(
+        credit_rows(&entries),
+        [
+            ("2026-01-02".to_string(), "test-model".to_string(), 150, 10),
+            ("2026-01-02".to_string(), "test-model".to_string(), 0, 10),
+            ("2026-01-02".to_string(), "unknown".to_string(), 0, 20),
+        ]
+    );
+}
+
+#[test]
+fn large_model_credits_cannot_wrap_into_an_unattributed_charge() {
+    let large = 1_u64 << 63;
+    let shutdown = |id: &str, timestamp: &str, model: &str| {
+        json!({
+            "type": "session.shutdown",
+            "id": id,
+            "timestamp": timestamp,
+            "data": {
+                "totalNanoAiu": u64::MAX,
+                "modelMetrics": {(model): {
+                    "totalNanoAiu": large,
+                    "usage": {"inputTokens": 1}
+                }}
+            }
+        })
+        .to_string()
+    };
+    for second in ["2026-01-02T10:10:00.000Z", "2026-01-02T10:20:00.000Z"] {
+        let fixture = fs_fixture!({
+            "home/.copilot/session-state/session-1/events.jsonl": [
+                checkpoint("checkpoint-1", "2026-01-02T10:00:00.000Z", 1),
+                shutdown("shutdown-1", "2026-01-02T10:10:00.000Z", "model-a"),
+                shutdown("shutdown-2", second, "model-b"),
+            ]
+            .join("\n"),
+        });
+        let entries = load_copilot_home(&fixture, &utc_args());
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry.usage.input_tokens == 1));
+    }
+}
+
+#[test]
 fn reports_checkpoint_credits_of_sessions_without_a_shutdown() {
     let fixture = fs_fixture!({
         "home/.copilot/session-state/session-1/events.jsonl": [
@@ -1997,6 +2076,34 @@ fn keeps_shutdown_usage_from_before_the_otel_export_started() {
 }
 
 #[test]
+fn resetting_a_large_request_counter_cannot_make_otel_look_more_complete() {
+    let counts = [u64::MAX, 1, 2];
+    let fixture = fs_fixture!({
+        "home/.copilot/session-state/session-1/events.jsonl": counts
+            .into_iter().enumerate().map(|(index, count)| json!({
+                "type": "session.shutdown",
+                "id": format!("shutdown-{index}"),
+                "timestamp": format!("2026-01-02T1{index}:00:00.000Z"),
+                "data": {"modelMetrics": {"test-model": {
+                    "usage": {"inputTokens": 100},
+                    "requests": {"count": count}
+                }}}
+            }).to_string()).collect::<Vec<_>>().join("\n"),
+        "home/.copilot/otel/otel.jsonl":
+            otel_call("first", "2026-01-02T09:00:00.000Z"),
+    });
+
+    let entries = load_copilot_home(&fixture, &utc_args());
+    assert_eq!(
+        usage_rows(&entries),
+        [
+            ("2026-01-02T10:00:00.000Z".to_string(), 100),
+            ("2026-01-02T12:00:00.000Z".to_string(), 0),
+        ]
+    );
+}
+
+#[test]
 fn keeps_shutdown_intervals_when_otel_has_no_calls_they_miss() {
     let fixture = fs_fixture!({
         "home/.copilot/session-state/session-1/events.jsonl": [
@@ -2507,6 +2614,93 @@ fn keeps_the_earliest_copy_of_one_span_identity_in_one_file_or_several() {
     let earliest = [("2026-01-02T09:00:00.000Z".to_string(), 1)];
     assert_eq!(joined, earliest);
     assert_eq!(split, earliest);
+}
+
+fn call_with_session_fallback(key: &str) -> String {
+    let mut call: serde_json::Value =
+        serde_json::from_str(&otel_call("span-1", "2026-01-02T09:00:00.000Z")).unwrap();
+    let attrs = call["attributes"].as_object_mut().unwrap();
+    attrs.remove("gen_ai.conversation.id");
+    attrs.insert(key.into(), json!("fallback"));
+    attrs.insert("gen_ai.usage.input_tokens".into(), json!(100));
+    attrs.insert("gen_ai.usage.output_tokens".into(), json!(10));
+    call.to_string()
+}
+
+fn trace_session(id: &str) -> String {
+    json!({"traceId":"trace-1","attributes":{"copilot_chat.session_id":id}}).to_string()
+}
+
+#[test]
+fn a_session_from_the_trace_keeps_one_call_from_being_billed_twice() {
+    let context = trace_session("session-1");
+    let shutdown = shutdown_with_requests("shutdown", "2026-01-02T09:01:00.000Z", 1);
+    for key in ["gen_ai.response.id", "github.copilot.interaction_id"] {
+        let call = call_with_session_fallback(key);
+        for split in [false, true] {
+            let fixture = fs_fixture!({
+                "home/.copilot/session-state/session-1/events.jsonl": shutdown.clone(),
+            });
+            if split {
+                fixture.write_file("home/.copilot/otel/a.jsonl", &context);
+                fixture.write_file("home/.copilot/otel/b.jsonl", &call);
+            } else {
+                fixture.write_file("home/.copilot/otel/a.jsonl", format!("{call}\n{context}"));
+            }
+            let entries = load_copilot_home(&fixture, &utc_args());
+            assert_eq!(entries.len(), 1, "{key}, split = {split}");
+            let entry = &entries[0];
+            assert_eq!(&*entry.session_id, "session-1");
+            assert_eq!(entry.message_count, Some(1));
+            assert_eq!(entry.usage.input_tokens, 100);
+            assert_eq!(entry.usage.output_tokens, 10);
+        }
+    }
+}
+
+#[test]
+fn conflicting_trace_sessions_never_override_a_call_identifier() {
+    let a = trace_session("a");
+    let b = trace_session("b");
+    for key in ["gen_ai.response.id", "session.id"] {
+        for (first, second) in [(&a, &b), (&b, &a)] {
+            for split in [false, true] {
+                let fixture = fs_fixture!({
+                    "home/.copilot/otel/c.jsonl": first,
+                    "home/.copilot/otel/call.jsonl": call_with_session_fallback(key),
+                });
+                if split {
+                    fixture.write_file("home/.copilot/otel/a.jsonl", first);
+                    fixture.write_file("home/.copilot/otel/b.jsonl", second);
+                } else {
+                    fixture.write_file("home/.copilot/otel/a.jsonl", format!("{first}\n{second}"));
+                }
+                let entries = load_copilot_home(&fixture, &utc_args());
+                assert_eq!(entries.len(), 1);
+                assert_eq!(&*entries[0].session_id, "fallback");
+            }
+        }
+    }
+}
+
+#[test]
+fn conflicting_session_attributes_do_not_pick_a_shutdown_by_key_order() {
+    let shutdown = shutdown_with_requests("shutdown", "2026-01-02T09:01:00.000Z", 1);
+    for on_call in [false, true] {
+        let mut call: serde_json::Value =
+            serde_json::from_str(&call_with_session_fallback("gen_ai.response.id")).unwrap();
+        let mut context = json!({"traceId": "trace-1", "attributes": {}});
+        let row = if on_call { &mut call } else { &mut context };
+        row["attributes"]["gen_ai.conversation.id"] = json!("another-session");
+        row["attributes"]["session.id"] = json!("session-1");
+        let fixture = fs_fixture!({
+            "home/.copilot/session-state/session-1/events.jsonl": shutdown.clone(),
+            "home/.copilot/otel/events.jsonl": format!("{call}\n{context}"),
+        });
+        let entries = load_copilot_home(&fixture, &utc_args());
+        assert_eq!(entries.len(), 2, "on_call = {on_call}");
+        assert!(entries.iter().any(|row| &*row.session_id == "fallback"));
+    }
 }
 
 #[test]

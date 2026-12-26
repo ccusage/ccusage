@@ -106,3 +106,61 @@ fn merging_slots_leaves_a_forwarded_sidechain_out_of_the_sessions() {
 
     assert!(indexes.copies.is_empty());
 }
+
+#[test]
+fn bucket_promotion_preserves_distinct_aliases_and_insertion_order() {
+    let mut indexes = DedupeIndexes::default();
+    for (slot, alias) in [
+        (4, None),
+        (4, None),
+        (4, Some("a")),
+        (1, None),
+        (4, Some("a")),
+        (4, Some("b")),
+    ] {
+        indexes.insert(17, slot, alias);
+    }
+    indexes.insert(18, 2, Some("c"));
+    indexes.insert(18, 2, None);
+    let entries = |key| {
+        let mut seen = Vec::new();
+        indexes.buckets[&key].find_map(|slot, alias| {
+            seen.push((slot, alias.map(str::to_owned)));
+            None::<()>
+        });
+        seen
+    };
+    assert_eq!(
+        entries(17),
+        [
+            (4, None),
+            (4, Some("a".into())),
+            (1, None),
+            (4, Some("b".into()))
+        ]
+    );
+    assert_eq!(entries(18), [(2, Some("c".into())), (2, None)]);
+}
+
+#[test]
+fn fresh_slots_preserve_replay_order_across_repeated_keys_and_aliases() {
+    let mut indexes = DedupeIndexes::default();
+    for index in 0..1024 {
+        indexes.insert_new(17, index);
+        indexes.insert_new(17, index);
+    }
+    indexes.insert(17, 42, Some("copy"));
+    indexes.insert_new(17, 1024);
+    indexes.insert(17, 42, None);
+    let mut routes = Vec::new();
+    indexes.buckets[&17].find_map(|index, alias| {
+        routes.push((index, alias.map(str::to_owned)));
+        None::<()>
+    });
+    assert_eq!(routes.len(), 1026);
+    for (i, route) in routes.iter().take(1024).enumerate() {
+        assert_eq!(route, &(i, None));
+    }
+    assert_eq!(routes[1024], (42, Some("copy".into())));
+    assert_eq!(routes[1025], (1024, None));
+}

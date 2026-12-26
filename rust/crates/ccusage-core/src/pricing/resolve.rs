@@ -5,9 +5,8 @@ use crate::TimestampMs;
 use super::{
     CachedHit, Candidate, HitKind, Lookup, Name, NameCache, Pass, Pricing, PricingMap, PricingRows,
     PricingSchedule, RequestCache, RequestHit, Row, RowMatch, Scope, host_listing,
-    host_of_model_id, is_host_segment, keys::normalized_key_bytes, last_segment,
-    models_dev_pricing, names_pricing_key, normalized_pricing_key, pricing_key_matches,
-    same_host_spelling, schedule_for, unlabeled_model,
+    host_of_model_id, is_host_segment, keys::normalized_key_bytes, last_segment, names_pricing_key,
+    normalized_pricing_key, pricing_key_matches, same_host_spelling, schedule_for, unlabeled_model,
 };
 
 #[derive(Clone, Copy)]
@@ -199,12 +198,8 @@ impl PricingHandle {
 
 impl PricingMap {
     pub fn find(&self, model: &str) -> Option<Pricing> {
-        let (_, found, hit) = self.resolve_row_with(
-            Some(model),
-            &[(model, MatchKind::Fuzzy)],
-            Lookup::Pricing,
-            models_dev_pricing,
-        )?;
+        let (_, found, hit) =
+            self.resolve_row(Some(model), &[(model, MatchKind::Fuzzy)], Lookup::Pricing)?;
         Some(Pricing {
             estimated: hit.estimated(),
             ..found.row.rates()
@@ -217,12 +212,8 @@ impl PricingMap {
         reported_model: Option<&'a str>,
         candidates: &[(&'a str, MatchKind)],
     ) -> Option<Explanation<'a>> {
-        let (candidate, found, hit) = self.resolve_row_with(
-            reported_model,
-            candidates,
-            Lookup::Pricing,
-            models_dev_pricing,
-        )?;
+        let (candidate, found, hit) =
+            self.resolve_row(reported_model, candidates, Lookup::Pricing)?;
         Some(Explanation {
             candidate,
             step: hit.step()?,
@@ -237,12 +228,7 @@ impl PricingMap {
         candidates: &[(&'a str, MatchKind)],
         timestamp: Option<TimestampMs>,
     ) -> Option<(&'a str, Pricing)> {
-        let (model, found, hit) = self.resolve_row_with(
-            reported_model,
-            candidates,
-            Lookup::Pricing,
-            models_dev_pricing,
-        )?;
+        let (model, found, hit) = self.resolve_row(reported_model, candidates, Lookup::Pricing)?;
         let handle = PricingHandle::new(found.row, hit);
         Some((model, handle.with_rates_at(timestamp, |rates| *rates)))
     }
@@ -258,8 +244,7 @@ impl PricingMap {
             BillingRoute::Direct(_) => Lookup::DirectPricing,
             BillingRoute::Host(_) | BillingRoute::Foreign => Lookup::Pricing,
         };
-        let (model, found, hit) =
-            self.resolve_row_with(reported_model, candidates, lookup, models_dev_pricing)?;
+        let (model, found, hit) = self.resolve_row(reported_model, candidates, lookup)?;
         let handle = PricingHandle::on_route(
             found.row,
             route,
@@ -277,13 +262,8 @@ impl PricingMap {
     /// a group only when it bills the same row.
     pub fn pricing_identity<'a>(&self, logged: &'a str) -> PricedIdentity<'a> {
         let resolve = |model: &str| {
-            self.resolve_row_with(
-                Some(model),
-                &[(model, MatchKind::Fuzzy)],
-                Lookup::Pricing,
-                models_dev_pricing,
-            )
-            .map(|(_, found, hit)| (PricingHandle::new(found.row, hit), hit))
+            self.resolve_row(Some(model), &[(model, MatchKind::Fuzzy)], Lookup::Pricing)
+                .map(|(_, found, hit)| (PricingHandle::new(found.row, hit), hit))
         };
         let resolved = resolve(logged);
         let name = resolved
@@ -301,12 +281,8 @@ impl PricingMap {
     }
 
     pub fn find_handle(&self, model: &str) -> Option<PricingHandle> {
-        let (_, found, hit) = self.resolve_row_with(
-            Some(model),
-            &[(model, MatchKind::Fuzzy)],
-            Lookup::Pricing,
-            models_dev_pricing,
-        )?;
+        let (_, found, hit) =
+            self.resolve_row(Some(model), &[(model, MatchKind::Fuzzy)], Lookup::Pricing)?;
         Some(PricingHandle::new(found.row, hit))
     }
 
@@ -319,9 +295,9 @@ impl PricingMap {
 
     fn select_models_dev<'a>(
         &self,
-        live: impl FnOnce() -> Option<&'a Self>,
+        live: Option<impl FnOnce() -> Option<&'a Self>>,
     ) -> Option<&PricingRows> {
-        if self.enable_models_dev_fallback {
+        if let Some(live) = live {
             self.live_models_dev
                 .get_or_init(|| live().map(|source| Arc::clone(&source.rows)));
         }
@@ -359,16 +335,24 @@ impl PricingMap {
             })
     }
 
+    fn resolve_row<'a>(
+        &self,
+        reported: Option<&'a str>,
+        candidates: &[(&'a str, MatchKind)],
+        lookup: Lookup,
+    ) -> Option<(&'a str, RowMatch<'_>, CachedHit)> {
+        self.resolve_row_with(reported, candidates, lookup, self.models_dev_loader())
+    }
+
     pub(super) fn resolve_row_with<'a, 'live>(
         &self,
         reported: Option<&'a str>,
         candidates: &[(&'a str, MatchKind)],
         lookup: Lookup,
-        live: impl FnOnce() -> Option<&'live Self>,
+        live: Option<impl Fn() -> Option<&'live Self>>,
     ) -> Option<(&'a str, RowMatch<'_>, CachedHit)> {
         let search = || {
-            let live = std::cell::Cell::new(Some(live));
-            let models_dev = &|| live.take().and_then(|load| load());
+            let models_dev = &|| self.select_models_dev(live.as_ref());
             let hit = self.search_request(reported, candidates, lookup, models_dev)?;
             let free_on_paid_host = matches!(lookup, Lookup::Pricing)
                 && self.is_free_vendor_row(hit.row)
@@ -419,12 +403,12 @@ impl PricingMap {
     }
 
     #[inline(never)]
-    fn search_request<'live>(
-        &self,
+    fn search_request<'map>(
+        &'map self,
         reported: Option<&str>,
         candidates: &[(&str, MatchKind)],
         lookup: Lookup,
-        live: &dyn Fn() -> Option<&'live Self>,
+        models_dev: &dyn Fn() -> Option<&'map PricingRows>,
     ) -> Option<RequestHit> {
         let lookup = if matches!(lookup, Lookup::Pricing)
             && let Some(model) =
@@ -441,7 +425,6 @@ impl PricingMap {
         } else {
             lookup
         };
-        let models_dev = || self.select_models_dev(live);
         let cache = self.find_cache.get_or_init(NameCache::default);
         let matching = |name: &str, pass| {
             cache.get_or_init(name, lookup, pass, |slot| {
@@ -979,22 +962,19 @@ impl PricingMap {
     }
 
     pub fn context_limit(&self, model: &str) -> Option<u64> {
-        self.resolve_context_limit(model, MatchKind::Fuzzy, models_dev_pricing)
+        self.resolve_context_limit(model, MatchKind::Fuzzy, self.models_dev_loader())
     }
 
     pub(super) fn resolve_context_limit<'live>(
         &self,
         model: &str,
         kind: MatchKind,
-        live: impl FnOnce() -> Option<&'live Self>,
+        live: Option<impl Fn() -> Option<&'live Self>>,
     ) -> Option<u64> {
         let candidates = [(model, kind)];
-        let live = std::cell::Cell::new(Some(live));
         let limit = |lookup| {
-            self.resolve_row_with(Some(model), &candidates, lookup, || {
-                live.take().and_then(|load| load())
-            })
-            .and_then(|(_, found, _)| found.row.context_limit)
+            self.resolve_row_with(Some(model), &candidates, lookup, live.as_ref())
+                .and_then(|(_, found, _)| found.row.context_limit)
         };
         limit(Lookup::Pricing).or_else(|| limit(Lookup::Context))
     }

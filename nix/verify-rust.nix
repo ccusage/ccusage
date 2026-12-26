@@ -1,0 +1,122 @@
+{
+  autoPatchelfHook,
+  fetchurl,
+  jq,
+  lib,
+  runCommand,
+  rust-bin,
+  stdenv,
+  unzip,
+}:
+let
+  version = "0.2026.12.20.7c69201";
+  rust = rust-bin.stable."1.100.1".minimal;
+  releases = {
+    aarch64-darwin = {
+      target = "arm64-macos";
+      hash = "sha256-K00XNpyOjhnSBFXNqKwFdoXA8HNUg+qWT5n0x7pWYnw=";
+    };
+    aarch64-linux = {
+      target = "arm64-linux";
+      hash = "sha256-Vqfo4GXoa4+wUy9VQ8cpAGH4yGsHiNFd+LaosfIruKo=";
+    };
+    x86_64-linux = {
+      target = "x86-linux";
+      hash = "sha256-6trvF5I0Pnu4wiDWNBHSKNiYCF9aZrynnhV1TPRDs2U=";
+    };
+  };
+  inherit (releases.${stdenv.hostPlatform.system}) target hash;
+  archive = fetchurl {
+    url = "https://github.com/verus-lang/verus/releases/download/release/${version}/verus-${version}-${target}.zip";
+    inherit hash;
+  };
+in
+runCommand "verify-rust"
+  {
+    nativeBuildInputs = [
+      jq
+      unzip
+    ]
+    ++ lib.optionals stdenv.hostPlatform.isLinux [ autoPatchelfHook ];
+    buildInputs = [ rust ] ++ lib.optionals stdenv.hostPlatform.isLinux [ stdenv.cc.cc.lib ];
+  }
+  ''
+    unzip -q ${archive}
+    cd verus-${target}
+    ${lib.optionalString stdenv.hostPlatform.isLinux "autoPatchelf ."}
+    ${lib.optionalString stdenv.hostPlatform.isDarwin "export DYLD_FALLBACK_LIBRARY_PATH=${rust}/lib"}
+    export VERUS_Z3_PATH="$PWD/z3"
+    verify() {
+      ./rust_verify --sysroot ${rust} --edition=2024 --crate-type=lib --crate-name ccusage \
+        --verify-root --verify-function "$2" --output-json "$1" > result.json
+      jq -er --arg target "ccusage::$2" --argjson expected "''${3:-1}" '
+        if (."verification-results" | .verified == $expected and .errors == 0 and ."encountered-error" == false and ."encountered-vir-error" == false)
+           and (."func-details" | has($target))
+        then "Verified \($target)"
+        else error("Expected \($expected) obligations for \($target)")
+        end
+      ' result.json
+    }
+    verify ${../rust/adapters/claude/src/blocks/projection/counts.rs} classify_limit
+    verify ${../rust/adapters/claude/src/blocks/projection/counts.rs} project_tokens
+    verify ${../rust/adapters/claude/src/blocks/window.rs} block_window
+    verify ${../rust/adapters/claude/src/blocks/window.rs} gap_start
+    verify ${../rust/adapters/claude/src/commands/statusline/cache/decision.rs} decide
+    verify ${../rust/adapters/claude/src/commands/statusline/cache/session.rs} session_name 2
+    verify ${../rust/adapters/claude/src/commands/statusline/context/percentage.rs} rounded_percent
+    verify ${../rust/adapters/claude/src/paths/probe.rs} probe_window
+    verify ${../rust/adapters/claude/src/paths/probe.rs} ProbeWindow::extend
+    verify ${../rust/adapters/claude/src/paths/probe.rs} ProbeWindow::preceding_end
+    verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation
+    verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} record_occurrence
+    verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} paired_copies
+    verify ${../rust/adapters/common/src/file_cache/decision.rs} payload_size
+    verify ${../rust/adapters/common/src/jsonl/encoding.rs} primary_encoding
+    verify ${../rust/adapters/common/src/jsonl/encoding.rs} alternate_encoding
+    verify ${../rust/adapters/common/src/parallel/readers.rs} plan_reads
+    verify ${../rust/adapters/common/src/parallel/readers.rs} grouped_workers
+    verify ${../rust/adapters/common/src/sqlite/session.rs} open
+    verify ${../rust/adapters/common/src/sqlite/session.rs} count
+    verify ${../rust/adapters/common/src/walk/queue.rs} take_next
+    verify ${../rust/adapters/copilot/src/loader/balance.rs} claim_gap
+    verify ${../rust/adapters/copilot/src/loader/balance.rs} count_requests
+    verify ${../rust/adapters/copilot/src/loader/balance.rs} unexplained_credits
+    verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::merge
+    verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::resolve
+    verify ${../rust/adapters/copilot/src/parser/otel/session.rs} merge_laws
+    verify ${../rust/adapters/pi/src/loader/parent.rs} ParentMatch::include
+    verify ${../rust/crates/ccusage-core/src/bounded/protocol.rs} read
+    verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::scan
+    verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::compact
+    verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::append
+    verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} route
+    verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} emit
+    verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} deliver
+    verify ${../rust/crates/ccusage-core/src/pricing/access.rs} ModelsDev::request
+    verify ${../rust/crates/ccusage-core/src/publication/protocol.rs} commit
+    verify ${../rust/crates/ccusage/src/http/policy.rs} valid_tag 2
+    verify ${../rust/crates/ccusage/src/http/policy.rs} response
+    verify ${../rust/crates/ccusage/src/http/policy.rs} cache_change
+    verify ${../rust/crates/ccusage/src/telemetry/policy.rs} eligible
+    verify ${../rust/crates/ccusage/src/telemetry/policy.rs} plan
+    verify ${../rust/crates/ccusage-core/src/accounting.rs} add_optional_count
+    verify ${../rust/crates/ccusage-core/src/accounting.rs} report_token_total
+    verify ${../rust/crates/ccusage-core/src/accounting.rs} report_remainder
+    verify ${../rust/crates/ccusage-core/src/accounting.rs} exceeds_context_threshold
+    verify ${../rust/crates/ccusage-core/src/accounting.rs} split_tokens_at
+    verify ${../rust/crates/ccusage-core/src/date_utils/time_math.rs} pruning_cutoff
+    verify ${../rust/crates/ccusage-core/src/date_utils/time_math.rs} PruneBefore::is_stale
+    verify ${../rust/crates/ccusage-core/src/date_utils/time_math.rs} hour_start
+    verify ${../rust/crates/ccusage-core/src/date_utils/time_math.rs} day_time
+    verify ${../rust/crates/ccusage-core/src/date_utils/time_math.rs} offset_minutes
+    verify ${../rust/crates/ccusage-core/src/date_utils/time_math.rs} utc_millis
+    verify ${../rust/crates/ccusage-core/src/input.rs} non_cached_input_tokens
+    verify ${../rust/crates/ccusage-core/src/input.rs} split_context_input
+    verify ${../rust/crates/ccusage-core/src/input.rs} split_input
+    verify ${../rust/crates/ccusage-core/src/pricing/access.rs} refresh_access
+    verify ${../rust/crates/ccusage/src/telemetry/policy.rs} sender
+    verify ${../rust/crates/ccusage/src/telemetry/policy.rs} claim
+    verify ${../rust/crates/ccusage/src/telemetry/policy.rs} valid_id 2
+    verify ${../rust/adapters/codex/src/parser/cache/limits.rs} fits_count
+    touch "$out"
+  ''

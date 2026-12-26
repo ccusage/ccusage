@@ -684,7 +684,7 @@
 		},
 		"exactOnly": true,
 		"limit": {
-			"context": 770000
+			"context": 1048576
 		},
 		"provider": "wafer.ai"
 	},
@@ -997,14 +997,14 @@
 	},
 	"MiniMaxAI/MiniMax-M3": {
 		"cost": {
-			"cache_read": 0.12,
-			"input": 0.6,
-			"output": 2.4,
+			"cache_read": 0.048,
+			"input": 0.24,
+			"output": 0.96,
 			"tiers": [
 				{
-					"cache_read": 0.24,
-					"input": 1.2,
-					"output": 4.8,
+					"cache_read": 0.096,
+					"input": 0.48,
+					"output": 1.92,
 					"tier": {
 						"size": 512000,
 						"type": "context"
@@ -1059,7 +1059,7 @@
 		"limit": {
 			"context": 131072
 		},
-		"provider": "huggingface"
+		"provider": "nebius"
 	},
 	"PrimeIntellect/INTELLECT-4": {
 		"cost": {
@@ -2457,6 +2457,17 @@
 		},
 		"provider": "fireworks-ai"
 	},
+	"accounts/fireworks/models/glm-5p4": {
+		"cost": {
+			"cache_read": 0.26,
+			"input": 1.4,
+			"output": 4.4
+		},
+		"limit": {
+			"context": 1048573
+		},
+		"provider": "fireworks-ai"
+	},
 	"accounts/fireworks/models/hy4-flash": {
 		"cost": {
 			"cache_read": 0.003,
@@ -2465,6 +2476,17 @@
 		},
 		"limit": {
 			"context": 524288
+		},
+		"provider": "fireworks-ai"
+	},
+	"accounts/fireworks/models/hy4p1-flash": {
+		"cost": {
+			"cache_read": 0.003,
+			"input": 0.07,
+			"output": 0.281
+		},
+		"limit": {
+			"context": 524283
 		},
 		"provider": "fireworks-ai"
 	},
@@ -2608,7 +2630,7 @@
 			"output": 4.5
 		},
 		"limit": {
-			"context": 262144
+			"context": 1048573
 		},
 		"provider": "fireworks-ai"
 	},
@@ -3200,7 +3222,7 @@
 			"output": 2.25
 		},
 		"limit": {
-			"context": 262144
+			"context": 1048573
 		},
 		"provider": "fireworks-ai"
 	},
@@ -5536,14 +5558,14 @@
 	},
 	"arlen-1": {
 		"cost": {
-			"cache_read": 0.1875,
-			"input": 1.875,
-			"output": 6.25
+			"cache_read": 0.3,
+			"input": 3,
+			"output": 10
 		},
 		"limit": {
-			"context": 1000000
+			"context": 1048576
 		},
-		"provider": "venice"
+		"provider": "abliteration-ai"
 	},
 	"arnict/deepseek-v4.1-flash-1214-uncensored": {
 		"cost": {
@@ -10439,7 +10461,7 @@
 	},
 	"cloudflare/clef": {
 		"cost": {
-			"input": 0.192,
+			"input": 0.24,
 			"output": 0
 		},
 		"exactOnly": true,
@@ -12449,14 +12471,14 @@
 	},
 	"deepseek-ai/DeepSeek-V4-Pro": {
 		"cost": {
-			"cache_read": 0.1,
-			"input": 1.3,
-			"output": 2.6
+			"cache_read": 0.133,
+			"input": 1.6,
+			"output": 3.2
 		},
 		"limit": {
-			"context": 1048576
+			"context": 1000000
 		},
-		"provider": "deepinfra"
+		"provider": "chutes"
 	},
 	"deepseek-ai/DeepSeek-V4-Pro-0813": {
 		"cost": {
@@ -12948,15 +12970,15 @@
 	},
 	"deepseek-v4-1-flash-261214": {
 		"cost": {
-			"cache_read": 0.00298,
-			"input": 0.14922,
-			"output": 0.59686
+			"cache_read": 0.003,
+			"input": 0.15,
+			"output": 0.6
 		},
 		"exactOnly": true,
 		"limit": {
 			"context": 1048576
 		},
-		"provider": "volcengine"
+		"provider": "byteplus"
 	},
 	"deepseek-v4-1-flash-economy-261017": {
 		"cost": {
@@ -12972,15 +12994,15 @@
 	},
 	"deepseek-v4-1-flash-economy-261214": {
 		"cost": {
-			"cache_read": 0.00239,
-			"input": 0.11937,
-			"output": 0.47749
+			"cache_read": 0.002,
+			"input": 0.12,
+			"output": 0.48
 		},
 		"exactOnly": true,
 		"limit": {
 			"context": 1048576
 		},
-		"provider": "volcengine"
+		"provider": "byteplus"
 	},
 	"deepseek-v4-flash": {
 		"cost": {
@@ -13335,6 +13357,18 @@
 			"context": 1048576
 		},
 		"provider": "saygm"
+	},
+	"deepseek-v4.1-flash-1214-ultrafast": {
+		"cost": {
+			"cache_read": 0.0075,
+			"input": 0.375,
+			"output": 1.5
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "tokenharbor"
 	},
 	"deepseek-v4.1-flash-1214-uncensored": {
 		"cost": {
@@ -14994,6 +15028,28 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"entrim/deepseek-v4.1-flash-1214": {
+		"cost": {
+			"cache_read": 0.0045,
+			"input": 0.18,
+			"output": 0.54
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
+	"entrim/deepseek-v4.1-flash-latest": {
+		"cost": {
+			"cache_read": 0.0045,
+			"input": 0.18,
+			"output": 0.54
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
 	"entrim/glm-5.3": {
 		"cost": {
 			"cache_read": 0.135,
@@ -15875,6 +15931,18 @@
 			"context": 1048576
 		},
 		"provider": "llmgateway-providers"
+	},
+	"fortytwo/laser-blue": {
+		"cost": {
+			"cache_read": 0.004,
+			"input": 0.225,
+			"output": 0.9
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "fortytwo"
 	},
 	"fugu-max": {
 		"cost": {
@@ -17514,15 +17582,15 @@
 	},
 	"glm-5-4-261123": {
 		"cost": {
-			"cache_read": 0.29952,
-			"input": 1.19808,
-			"output": 4.19328
+			"cache_read": 0.26,
+			"input": 1.4,
+			"output": 4.4
 		},
 		"exactOnly": true,
 		"limit": {
 			"context": 1048576
 		},
-		"provider": "volcengine"
+		"provider": "byteplus"
 	},
 	"glm-5-turbo": {
 		"cost": {
@@ -17721,9 +17789,9 @@
 	},
 	"glm-5.2-tee": {
 		"cost": {
-			"cache_read": 0.25441,
-			"input": 1.3699,
-			"output": 4.3054
+			"cache_read": 0.26,
+			"input": 1.4,
+			"output": 4.4
 		},
 		"exactOnly": true,
 		"limit": {
@@ -17880,9 +17948,9 @@
 	},
 	"glm-5.3-flash-tee": {
 		"cost": {
-			"cache_read": 0.029355,
-			"input": 0.146775,
-			"output": 0.48925
+			"cache_read": 0.02935191,
+			"input": 0.14675955,
+			"output": 0.4891985
 		},
 		"exactOnly": true,
 		"limit": {
@@ -19791,9 +19859,9 @@
 	},
 	"google/gemma-4-26b-a4b-it:thinking": {
 		"cost": {
-			"cache_read": 0.0375,
-			"input": 0.075,
-			"output": 0.225
+			"cache_read": 0.028125,
+			"input": 0.05625,
+			"output": 0.16875
 		},
 		"limit": {
 			"context": 262144
@@ -21792,6 +21860,31 @@
 		},
 		"provider": "openai"
 	},
+	"gpt-6.3-astra-fast": {
+		"cost": {
+			"cache_read": 0.8,
+			"cache_write": 20,
+			"input": 16,
+			"output": 80,
+			"tiers": [
+				{
+					"cache_read": 1.6,
+					"cache_write": 40,
+					"input": 32,
+					"output": 120,
+					"tier": {
+						"size": 272000,
+						"type": "context"
+					}
+				}
+			]
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1050000
+		},
+		"provider": "tokenharbor"
+	},
 	"gpt-6.3-astra-healthcare": {
 		"cost": {
 			"cache_read": 0.4,
@@ -23454,6 +23547,17 @@
 		},
 		"provider": "kilo"
 	},
+	"inclusionai/ling-3.3-flash": {
+		"cost": {
+			"cache_read": 0.06,
+			"input": 0.3,
+			"output": 0.9
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "nano-gpt"
+	},
 	"infer/claude-fable-5-1:low-cost": {
 		"cost": {
 			"cache_read": 0.13,
@@ -23612,6 +23716,18 @@
 			"cache_read": 0.03,
 			"input": 0.3,
 			"output": 1.77
+		},
+		"limit": {
+			"context": 271999
+		},
+		"provider": "infer"
+	},
+	"infer/gpt-5.6-luna:low-cost": {
+		"cost": {
+			"cache_read": 0.01,
+			"cache_write": 0.08,
+			"input": 0.06,
+			"output": 0.27
 		},
 		"limit": {
 			"context": 271999
@@ -23907,9 +24023,9 @@
 	},
 	"inference.net/glm-5.3": {
 		"cost": {
-			"cache_read": 0.15,
-			"input": 0.9,
-			"output": 3
+			"cache_read": 0.085,
+			"input": 0.32,
+			"output": 2.8
 		},
 		"limit": {
 			"context": 1048576
@@ -23918,9 +24034,20 @@
 	},
 	"inference.net/glm-5.3-flash": {
 		"cost": {
-			"cache_read": 0.02,
-			"input": 0.09,
-			"output": 0.28
+			"cache_read": 0.026,
+			"input": 0.1,
+			"output": 0.4
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
+	"inference.net/glm-5.4": {
+		"cost": {
+			"cache_read": 0.21,
+			"input": 1.35,
+			"output": 4.2
 		},
 		"limit": {
 			"context": 1048576
@@ -25361,6 +25488,17 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"lyber/cyberseek-1214": {
+		"cost": {
+			"cache_read": 0.033,
+			"input": 0.33,
+			"output": 1.33
+		},
+		"limit": {
+			"context": 1040000
+		},
+		"provider": "nano-gpt"
+	},
 	"lyber/deepseek-v4.1-flash-1214-abliterated": {
 		"cost": {
 			"cache_read": 0.02,
@@ -25390,6 +25528,17 @@
 			"output": 3.33
 		},
 		"exactOnly": true,
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "nano-gpt"
+	},
+	"lyber/hy4.1-flash-abliterated": {
+		"cost": {
+			"cache_read": 0.002,
+			"input": 0.05,
+			"output": 0.2
+		},
 		"limit": {
 			"context": 1048576
 		},
@@ -26365,12 +26514,36 @@
 		},
 		"provider": "alibaba"
 	},
+	"mindlab/macaron-v1.1-venti-max": {
+		"cost": {
+			"cache_read": 0.2,
+			"cache_write": 0.2,
+			"input": 4,
+			"output": 20
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "alibaba"
+	},
 	"mindlab/macaron-v1.1-venti-pro": {
 		"cost": {
 			"cache_read": 0.1,
 			"cache_write": 0.1,
 			"input": 2,
 			"output": 10
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "alibaba"
+	},
+	"mindlab/macaron-v1.1-venti-ultra": {
+		"cost": {
+			"cache_read": 0.2,
+			"cache_write": 0.2,
+			"input": 4,
+			"output": 20
 		},
 		"limit": {
 			"context": 1048576
@@ -28291,9 +28464,9 @@
 	},
 	"moonshotai/Kimi-K3-TEE": {
 		"cost": {
-			"cache_read": 0.140045,
-			"input": 1.85,
-			"output": 9.5
+			"cache_read": 0.17411,
+			"input": 2.3,
+			"output": 12
 		},
 		"limit": {
 			"context": 1048576
@@ -28445,11 +28618,23 @@
 		},
 		"provider": "kilo"
 	},
+	"moonshotai/kimi-k3.2-flash": {
+		"cost": {
+			"cache_read": 0.006,
+			"cache_write": 0.3,
+			"input": 0.3,
+			"output": 1.2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "kilo"
+	},
 	"moonshotai/kimi-k3:tee": {
 		"cost": {
-			"cache_read": 0.140045,
-			"input": 1.85,
-			"output": 9.5
+			"cache_read": 0.17411,
+			"input": 2.3,
+			"output": 12
 		},
 		"limit": {
 			"context": 1048576
@@ -28552,6 +28737,17 @@
 			"cache_read": 0.036,
 			"input": 0.18,
 			"output": 0.6
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "morph"
+	},
+	"morph-glm54": {
+		"cost": {
+			"cache_read": 0.18,
+			"input": 1.4,
+			"output": 4.4
 		},
 		"limit": {
 			"context": 1048576
@@ -30070,17 +30266,6 @@
 		},
 		"provider": "crusoe"
 	},
-	"nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16": {
-		"cost": {
-			"cache_read": 0.012,
-			"input": 0.06,
-			"output": 0.24
-		},
-		"limit": {
-			"context": 262144
-		},
-		"provider": "huggingface"
-	},
 	"nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-FP8": {
 		"cost": {
 			"input": 0.06,
@@ -30631,6 +30816,17 @@
 			"cache_read": 0.05,
 			"input": 0.4,
 			"output": 1.2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "oathbreaker"
+	},
+	"oathbreaker-glm-5.4": {
+		"cost": {
+			"cache_read": 0.3,
+			"input": 3,
+			"output": 4
 		},
 		"limit": {
 			"context": 1048576
@@ -33808,9 +34004,9 @@
 	},
 	"orcarouter/Qwen3.8-27B-Uncensored-TEE": {
 		"cost": {
-			"cache_read": 0.03,
-			"input": 0.06,
-			"output": 1.5
+			"cache_read": 0.05,
+			"input": 0.1,
+			"output": 2
 		},
 		"limit": {
 			"context": 262144
@@ -33820,7 +34016,7 @@
 	"orion-plus-27.1": {
 		"cost": {
 			"cache_read": 0.003,
-			"input": 0.056,
+			"input": 0.055,
 			"output": 0.333
 		},
 		"exactOnly": true,
@@ -33832,8 +34028,8 @@
 	"orion-pro": {
 		"cost": {
 			"cache_read": 0.036,
-			"input": 0.148,
-			"output": 1.534
+			"input": 0.147,
+			"output": 1.532
 		},
 		"exactOnly": true,
 		"limit": {
@@ -35814,11 +36010,13 @@
 	},
 	"qwen/qwen3.5-plus-20260420": {
 		"cost": {
+			"cache_read": 0.03,
 			"cache_write": 0.375,
 			"input": 0.3,
 			"output": 1.8,
 			"tiers": [
 				{
+					"cache_read": 0.0375,
 					"cache_write": 0.46875,
 					"input": 0.375,
 					"output": 2.25,
@@ -35904,16 +36102,18 @@
 	},
 	"qwen/qwen3.6-flash": {
 		"cost": {
-			"cache_read": 0.05,
-			"input": 0.25,
-			"output": 1.5,
+			"cache_read": 0.01875,
+			"cache_write": 0.234375,
+			"input": 0.1875,
+			"output": 1.125,
 			"tiers": [
 				{
-					"cache_read": 0.2,
-					"input": 1,
-					"output": 4,
+					"cache_read": 0.075,
+					"cache_write": 0.9375,
+					"input": 0.75,
+					"output": 3,
 					"tier": {
-						"size": 262144,
+						"size": 256000,
 						"type": "context"
 					}
 				}
@@ -35922,7 +36122,7 @@
 		"limit": {
 			"context": 1000000
 		},
-		"provider": "impossibl"
+		"provider": "openrouter"
 	},
 	"qwen/qwen3.6-max-preview": {
 		"cost": {
@@ -35936,16 +36136,16 @@
 	},
 	"qwen/qwen3.6-plus": {
 		"cost": {
-			"cache_read": 0.1,
-			"cache_write": 0.625,
-			"input": 0.5,
-			"output": 3,
+			"cache_read": 0.0325,
+			"cache_write": 0.40625,
+			"input": 0.325,
+			"output": 1.95,
 			"tiers": [
 				{
-					"cache_read": 0.4,
-					"cache_write": 2.5,
-					"input": 2,
-					"output": 6,
+					"cache_read": 0.13,
+					"cache_write": 1.625,
+					"input": 1.3,
+					"output": 3.9,
 					"tier": {
 						"size": 256000,
 						"type": "context"
@@ -35956,7 +36156,7 @@
 		"limit": {
 			"context": 1000000
 		},
-		"provider": "zenmux"
+		"provider": "openrouter"
 	},
 	"qwen/qwen3.7-flash:thinking": {
 		"cost": {
@@ -36225,7 +36425,7 @@
 			"output": 0.175
 		},
 		"limit": {
-			"context": 1048576
+			"context": 262144
 		},
 		"provider": "kilo"
 	},
@@ -37182,9 +37382,9 @@
 	},
 	"qwen3.8-27b-tee": {
 		"cost": {
-			"cache_read": 0.019469472,
-			"input": 0.19469472,
-			"output": 1.4602104
+			"cache_read": 0.031724,
+			"input": 0.31724,
+			"output": 2.3793
 		},
 		"exactOnly": true,
 		"limit": {
@@ -37616,6 +37816,7 @@
 	},
 	"reka/reka-edge-2603": {
 		"cost": {
+			"cache_read": 0,
 			"input": 0.105,
 			"output": 0.105
 		},
@@ -37626,6 +37827,7 @@
 	},
 	"reka/reka-flash-3": {
 		"cost": {
+			"cache_read": 0,
 			"input": 0.105,
 			"output": 0.21
 		},
@@ -37886,6 +38088,16 @@
 	"s1-fast": {
 		"cost": {
 			"input": 0.032,
+			"output": 0
+		},
+		"limit": {
+			"context": 16192
+		},
+		"provider": "decisionmodels"
+	},
+	"s1-fast-tee": {
+		"cost": {
+			"input": 0.051,
 			"output": 0
 		},
 		"limit": {
@@ -39188,7 +39400,7 @@
 		"limit": {
 			"context": 4194304
 		},
-		"provider": "opencode-go"
+		"provider": "opencode"
 	},
 	"subq-savant-1.5": {
 		"cost": {
@@ -39199,7 +39411,7 @@
 		"limit": {
 			"context": 4194304
 		},
-		"provider": "opencode-go"
+		"provider": "opencode"
 	},
 	"subquadratic/subq-savant-1.4": {
 		"cost": {
@@ -39356,6 +39568,18 @@
 			"input": 3.75,
 			"output": 18.75
 		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "databricks"
+	},
+	"system.ai.gemini-helium": {
+		"cost": {
+			"cache_read": 0.09375,
+			"input": 1.875,
+			"output": 9.375
+		},
+		"exactOnly": true,
 		"limit": {
 			"context": 1048576
 		},
@@ -39637,15 +39861,14 @@
 	},
 	"tencent/hy3": {
 		"cost": {
-			"cache_read": 0.04,
-			"cache_write": 0.16,
-			"input": 0.16,
-			"output": 0.64
+			"cache_read": 0.035,
+			"input": 0.14,
+			"output": 0.58
 		},
 		"limit": {
 			"context": 262144
 		},
-		"provider": "crossmodel"
+		"provider": "kilo"
 	},
 	"tencent/hy3-paid": {
 		"cost": {
@@ -39683,15 +39906,14 @@
 	},
 	"tencent/hy4-flash": {
 		"cost": {
-			"cache_read": 0.0032,
-			"cache_write": 0.08,
-			"input": 0.08,
-			"output": 0.32
+			"cache_read": 0.003,
+			"input": 0.07,
+			"output": 0.281
 		},
 		"limit": {
-			"context": 1048576
+			"context": 1024000
 		},
-		"provider": "crossmodel"
+		"provider": "commandcode"
 	},
 	"tencent/hy4-preview": {
 		"cost": {
@@ -39706,14 +39928,15 @@
 	},
 	"tencent/hy4.1-flash": {
 		"cost": {
-			"cache_read": 0.003,
-			"input": 0.07,
-			"output": 0.281
+			"cache_read": 0.0032,
+			"cache_write": 0.08,
+			"input": 0.08,
+			"output": 0.32
 		},
 		"limit": {
-			"context": 1024000
+			"context": 1048576
 		},
-		"provider": "kilo"
+		"provider": "crossmodel"
 	},
 	"tencent/kimi-k2.6": {
 		"cost": {
@@ -39854,6 +40077,28 @@
 			"context": 8192
 		},
 		"provider": "openai"
+	},
+	"thaumic-ai/deepseek-v4.1-flash-1214": {
+		"cost": {
+			"cache_read": 0.003,
+			"input": 0.15,
+			"output": 0.6
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
+	"thaumic-ai/deepseek-v4.1-flash-latest": {
+		"cost": {
+			"cache_read": 0.003,
+			"input": 0.15,
+			"output": 0.6
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
 	},
 	"thedrummer/cydonia-24b-v4.1": {
 		"cost": {
@@ -40019,18 +40264,6 @@
 			"context": 262144
 		},
 		"provider": "thinkingmachines"
-	},
-	"thinkingmachines/Inkling-Small:thinking": {
-		"cost": {
-			"cache_read": 0.1,
-			"input": 0.45,
-			"output": 1.2
-		},
-		"exactOnly": true,
-		"limit": {
-			"context": 524288
-		},
-		"provider": "nano-gpt"
 	},
 	"thinkingmachines/inkling": {
 		"cost": {
@@ -40592,6 +40825,17 @@
 			"context": 1048576
 		},
 		"provider": "umans-ai"
+	},
+	"uncensoredlabs/mistral-5-nano-abliterated": {
+		"cost": {
+			"cache_read": 0.006,
+			"input": 0.06,
+			"output": 0.24
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "nano-gpt"
 	},
 	"universal-summarizer": {
 		"cost": {
@@ -43644,6 +43888,17 @@
 		},
 		"provider": "crossmodel"
 	},
+	"z-ai/glm-5.4-abliterated": {
+		"cost": {
+			"cache_read": 0.156,
+			"input": 1,
+			"output": 2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "nano-gpt"
+	},
 	"z-ai/glm-5.4:thinking": {
 		"cost": {
 			"cache_read": 0.26,
@@ -43857,9 +44112,9 @@
 	},
 	"zai-org/GLM-5.1-FP8": {
 		"cost": {
-			"cache_read": 0.182,
-			"input": 0.98,
-			"output": 3.08
+			"cache_read": 0.26,
+			"input": 1.4,
+			"output": 4.4
 		},
 		"limit": {
 			"context": 202752
@@ -43914,9 +44169,9 @@
 	},
 	"zai-org/GLM-5.2-TEE": {
 		"cost": {
-			"cache_read": 0.125,
-			"input": 1.25,
-			"output": 3.95
+			"cache_read": 0.135,
+			"input": 1.35,
+			"output": 4.25
 		},
 		"limit": {
 			"context": 1048576
@@ -44001,6 +44256,17 @@
 			"context": 262144
 		},
 		"provider": "thinkingmachines"
+	},
+	"zai-org/GLM-5.3-Prime": {
+		"cost": {
+			"cache_read": 0.374,
+			"input": 1.867,
+			"output": 5.867
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "chutes"
 	},
 	"zai-org/GLM-5.3-Uncensored": {
 		"cost": {
@@ -45176,9 +45442,9 @@
 	},
 	"~moonshotai/kimi-latest:tee": {
 		"cost": {
-			"cache_read": 0.140045,
-			"input": 1.85,
-			"output": 9.5
+			"cache_read": 0.17411,
+			"input": 2.3,
+			"output": 12
 		},
 		"exactOnly": true,
 		"limit": {

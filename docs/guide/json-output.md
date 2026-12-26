@@ -27,7 +27,7 @@ ccusage daily --json --no-cost
 ccusage blocks --json --no-cost
 ```
 
-This removes cost fields such as `totalCost`, `costUSD`, `storedCost`, and nested `cost` values while keeping token, model, date, block, burn-rate, and projection fields.
+This removes `totalCost`, `costUSD`, `storedCost`, `cost` and `burnRate.costPerHour` before the report reaches stdout or `jq`. Token rates and projected token counts remain visible. In a report from `ccusage claude daily --instances`, a project named `cost` still appears with its token counts.
 
 ## Unpriced Models
 
@@ -491,7 +491,7 @@ The samples below are real output from the test fixtures that pin ccusage's repo
 
 ### Session Reports
 
-`ccusage session --json` emits a `session` array. Each row is one session of one source: `agent` names the source and `period` holds the session ID. When present, `metadata.lastActivity` is an RFC 3339 timestamp. Some sources add more `metadata`, such as `projectPath`, `credits`, or `reasoningOutputTokens`.
+`ccusage session --json` emits a `session` array. Each row is one session of one source: `agent` names the source and `period` holds the session ID. When present, `metadata.lastActivity` is an RFC 3339 timestamp. Copilot and Hermes include `metadata.messageCount` when a count is available. A value of `0` means the source recorded zero messages. Other session fields can include `projectPath`, `credits`, or `reasoningOutputTokens`.
 
 ```json
 {
@@ -814,7 +814,7 @@ ccusage claude daily --instances --json | jq -r '.projects | to_entries | map({p
 ccusage claude daily --instances --json | jq '.projects | to_entries[] | {project: .key, usage: (.value[] | select(.date == "2026-05-16"))}'
 ```
 
-`ccusage <command> --jq '<filter>'` passes the report to `jq`; the `jq` executable must be on your PATH.
+`ccusage <command> --jq '<filter>'` passes the report to `jq`. The `jq` executable must be on your PATH. If `ccusage claude session --id` finds no matching session, the filter receives JSON `null`.
 
 ### Using with Python
 

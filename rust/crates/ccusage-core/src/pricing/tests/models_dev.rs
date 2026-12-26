@@ -1,6 +1,6 @@
 use super::{
     AtomicUsize, Lookup, MatchKind, Ordering, PricingMap, build_time_models_dev_json,
-    build_time_pricing_json, embedded_models_dev_pricing, fs_fixture, layered, online,
+    build_time_pricing_json, embedded_models_dev_pricing, fs_fixture, layered,
 };
 
 #[test]
@@ -18,25 +18,27 @@ fn live_catalogue_is_selected_once_after_authoritative_misses() {
         }"#,
     );
     live.mark_test_exact_only("sample-20260101");
-    let pricing = online(&pricing);
-    let attempts = AtomicUsize::new(0);
-    let fetch = || {
-        attempts.fetch_add(1, Ordering::Relaxed);
-        Some(&live)
-    };
+    static LIVE: std::sync::OnceLock<PricingMap> = std::sync::OnceLock::new();
+    static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+    LIVE.set(live).unwrap();
+    pricing.models_dev_source = Some(crate::pricing::fetch::Secondary::Fixture(|| {
+        ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+        LIVE.get()
+    }));
+    let pricing = pricing.with_user_overrides([]);
     assert_eq!(
         pricing
-            .with_live_layer("sample", super::super::Lookup::Pricing, fetch)
             .resolve_at(None, &[("sample", MatchKind::Exact)], None)
             .map(|(_, rates)| rates)
             .unwrap()
             .input,
         1.0
     );
-    assert_eq!(attempts.load(Ordering::Relaxed), 0);
-    let merged = pricing.with_live_layer("trigger", super::super::Lookup::Pricing, fetch);
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
+    assert!(pricing.find("trigger").is_none());
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
     assert_eq!(
-        merged
+        pricing
             .resolve_at(None, &[("sample-20260101", MatchKind::Exact)], None)
             .map(|(_, rates)| rates)
             .unwrap()
@@ -45,8 +47,8 @@ fn live_catalogue_is_selected_once_after_authoritative_misses() {
     );
     assert_eq!(pricing.find("sample-20260101").unwrap().input, 3.0);
     assert_eq!(pricing.find("other-model").unwrap().input, 5.0);
-    pricing.with_live_layer("trigger-again", super::super::Lookup::Pricing, fetch);
-    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    assert!(pricing.context_limit("trigger-again").is_none());
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
 }
 
 #[test]

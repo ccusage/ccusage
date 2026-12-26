@@ -61,15 +61,18 @@ pub(super) fn transcript(file: &std::path::Path) -> TranscriptId {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let Ok(stat) = file.metadata()
+        if let Ok(stat) = ccusage_core::profiler::metadata(file)
             && stat.ino() != 0
         {
             return TranscriptId::File(stat.dev(), stat.ino());
         }
     }
     #[cfg(windows)]
-    if let Ok(id) = file_id::get_high_res_file_id(file) {
-        return TranscriptId::File(id);
+    {
+        ccusage_core::profiler::count("io.open", 1);
+        if let Ok(id) = file_id::get_high_res_file_id(file) {
+            return TranscriptId::File(id);
+        }
     }
     TranscriptId::Path(ccusage_core::cli::home::path_identity(file))
 }

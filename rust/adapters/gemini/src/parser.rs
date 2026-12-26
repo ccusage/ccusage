@@ -582,9 +582,8 @@ fn value_u64(value: Option<&Value>) -> Option<u64> {
 }
 
 fn subtract_cached_overlap_tokens(tokens: GeminiTokens) -> (u64, u64) {
-    let cache_read = tokens.cached;
-    let cached_portion = tokens.input.min(cache_read);
-    (tokens.input.saturating_sub(cached_portion), cache_read)
+    let input = ccusage_core::input::non_cached_input_tokens(tokens.input, tokens.cached, 0);
+    (input, tokens.cached)
 }
 
 fn normalize_session_input(tokens: GeminiTokens) -> (u64, u64) {

@@ -141,6 +141,128 @@ pub(crate) fn seed_tied_fork(
     )]
 }
 
+pub(crate) fn seed_fork_of_fork_with_missing_root(
+    root: &Path,
+) -> Vec<(&'static str, Vec<OsString>)> {
+    let write = |relative: &str, lines: &[String]| {
+        let path = root.join("pi/sessions").join(relative);
+        std::fs::create_dir_all(path.parent().expect("fixture file has a parent"))
+            .expect("create Pi fixture session directory");
+        std::fs::write(path, lines.join("\n")).expect("write Pi fixture session");
+    };
+    let title = r#"{"type":"title","v":1,"title":"repro","updatedAt":"2026-01-01T10:00:00.000Z"}"#;
+    let user = |id: &str, parent: &str, timestamp: &str| {
+        format!(
+            r#"{{"type":"message","id":"{id}","parentId":{parent},"timestamp":"{timestamp}","message":{{"role":"user","content":"hello"}}}}"#
+        )
+    };
+    let fork = [
+        user("u1", "null", "2026-01-01T10:00:01.000Z"),
+        linked(
+            "a1",
+            r#""u1""#,
+            "2026-01-01T10:00:05.000Z",
+            SONNET,
+            &tokens(1000, 0, 0, 0),
+        ),
+        user("u2", r#""a1""#, "2026-01-01T11:00:01.000Z"),
+        linked(
+            "b1",
+            r#""u2""#,
+            "2026-01-01T11:00:05.000Z",
+            SONNET,
+            &tokens(200, 0, 0, 0),
+        ),
+    ];
+    let fork_header = header(
+        "fork",
+        Some("2026-01-01T11:00:00.000Z"),
+        Some(r#""archived-root""#),
+    );
+    write(
+        "--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        &[[title.to_string(), fork_header].as_slice(), &fork].concat(),
+    );
+    let chain_header = header("chain", Some("2026-01-01T12:00:00.000Z"), Some(r#""fork""#));
+    let chain_tail = [
+        user("u3", r#""b1""#, "2026-01-01T12:00:01.000Z"),
+        linked(
+            "c1",
+            r#""u3""#,
+            "2026-01-01T12:00:05.000Z",
+            SONNET,
+            &tokens(300, 0, 0, 0),
+        ),
+    ];
+    write(
+        "--other--/2026-01-01T12-00-00-000Z_chain.jsonl",
+        &[
+            [title.to_string(), chain_header].as_slice(),
+            &fork,
+            &chain_tail,
+        ]
+        .concat(),
+    );
+    vec![(
+        "PI_AGENT_DIR",
+        vec![root.join("pi/sessions").into_os_string()],
+    )]
+}
+
+pub(crate) fn seed_cross_project_fork_artifacts(root: &Path) -> Vec<(&'static str, Vec<OsString>)> {
+    let write = |relative: &str, lines: &[String]| {
+        let path = root.join("pi/sessions").join(relative);
+        std::fs::create_dir_all(path.parent().expect("fixture file has a parent"))
+            .expect("create Pi fixture session directory");
+        std::fs::write(path, lines.join("\n")).expect("write Pi fixture session");
+    };
+    let parent = "--work--/2025-12-30T10-00-00-000Z_parent";
+    let parent_call = message(
+        "2025-12-30T10:00:05.000Z",
+        SONNET,
+        &with_cost(&tokens(1000, 0, 0, 0), "0.003"),
+    );
+    write(
+        &format!("{parent}.jsonl"),
+        &[
+            header("parent", Some("2025-12-30T10:00:00.000Z"), None),
+            parent_call.clone(),
+        ],
+    );
+    let subagent = [
+        header(
+            "subagent",
+            Some("2025-12-30T10:01:00.000Z"),
+            Some(&json_path(
+                &root.join(format!("pi/sessions/{parent}.jsonl")),
+            )),
+        ),
+        message(
+            "2025-12-30T10:01:05.000Z",
+            SONNET,
+            &with_cost(&tokens(777, 0, 0, 0), "0.002"),
+        ),
+    ];
+    let fork = "--elsewhere--/2025-12-31T09-00-00-000Z_fork";
+    write(&format!("{parent}/0-Task.jsonl"), &subagent);
+    write(&format!("{fork}/0-Task.jsonl"), &subagent);
+    write(
+        &format!("{fork}.jsonl"),
+        &[
+            header(
+                "fork",
+                Some("2025-12-31T09:00:00.000Z"),
+                Some(r#""parent""#),
+            ),
+            parent_call,
+        ],
+    );
+    vec![(
+        "PI_AGENT_DIR",
+        vec![root.join("pi/sessions").into_os_string()],
+    )]
+}
+
 pub(crate) const STORE_WITH_SESSIONS_PROJECT: &str = "pi-store";
 pub(crate) const AGENT_DIR: &str = "pi-agent";
 

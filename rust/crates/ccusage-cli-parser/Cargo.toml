@@ -15,7 +15,7 @@ ccusage-cli.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-ccusage-config.workspace = true
+ccusage-config = { workspace = true, features = ["test-environment"] }
 ccusage-test-support.workspace = true
 insta.workspace = true
 serde_json.workspace = true

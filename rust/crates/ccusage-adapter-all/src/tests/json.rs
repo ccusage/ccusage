@@ -119,6 +119,7 @@ fn all_report_totals_list_unpriced_models_only_when_present() {
         ],
         AgentReportKind::Session,
         false,
+        None,
     );
     let sections = serde_json::to_value(&sections).unwrap();
     assert!(
@@ -141,6 +142,7 @@ fn all_report_totals_list_unpriced_models_only_when_present() {
         ],
         AgentReportKind::Session,
         false,
+        None,
     );
     let sections = serde_json::to_value(&sections).unwrap();
     assert_eq!(
@@ -328,7 +330,7 @@ fn renders_multi_section_json_with_command_totals() {
         (AgentReportKind::Session, session_rows.clone()),
     ];
 
-    let report = sections_report_json(&sections, AgentReportKind::Daily, false);
+    let report = sections_report_json(&sections, AgentReportKind::Daily, false, None);
     let value = serde_json::to_value(&report).unwrap();
 
     assert_eq!(
@@ -359,7 +361,7 @@ fn renders_multi_section_json_keys_in_invoked_section_order_with_totals_last() {
         (AgentReportKind::Session, Vec::new()),
     ];
 
-    let report = sections_report_json(&sections, AgentReportKind::Weekly, false);
+    let report = sections_report_json(&sections, AgentReportKind::Weekly, false, None);
     let serialized = serde_json::to_string(&report).unwrap();
 
     assert_eq!(

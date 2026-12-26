@@ -7,6 +7,9 @@ use std::{
 
 use ccusage_core::{Diagnostics, Skip, SkipKind, cli::home::path_identity, fast::FxHashSet};
 
+mod queue;
+use queue::{Work, take_next};
+
 /// Prefer ordinary files and directory routes before exclusions and loose file links.
 /// Record eligible links even when their targets have already been discovered.
 pub fn collect_files_with_links(
@@ -151,28 +154,51 @@ fn walk_candidates(
         view,
         visit,
         diagnostics,
-        directories: FxHashSet::default(),
+        directory_keys: FxHashSet::default(),
         policy: links,
+        directories: Vec::new(),
         links: VecDeque::new(),
         excluded_links: Vec::new(),
     };
     // NOTE(2026-12-24, #2786): An earlier root can link to a later root's log. Visit all ordinary paths first so the original name determines the session.
-    if let [dir] = dirs {
-        walk.visit_root(0, dir.as_ref())?;
+    let roots: Vec<(usize, &Path)> = if let [dir] = dirs {
+        vec![(0, dir.as_ref())]
     } else {
         let mut roots: Vec<_> = dirs
             .iter()
             .enumerate()
-            .map(|(i, dir)| (i, dir.as_ref()))
+            .map(|(index, dir)| (index, dir.as_ref()))
             .collect();
-        roots.sort_by_cached_key(|(_, path)| path.ancestors().filter(|p| p.is_symlink()).count());
-        for (index, dir) in roots {
+        roots.sort_by_cached_key(|(_, path)| {
+            path.ancestors()
+                .filter(|ancestor| {
+                    ccusage_core::profiler::count("io.metadata.path", 1);
+                    ancestor.is_symlink()
+                })
+                .count()
+        });
+        roots
+    };
+    let mut roots = roots.into_iter();
+    let mut aliases = Vec::new();
+    loop {
+        if walk.directories.is_empty()
+            && let Some((index, dir)) = roots.next()
+        {
             walk.visit_root(index, dir)?;
         }
-    }
-    let mut aliases = Vec::new();
-    while let Some((index, path)) = walk.links.pop_front().or_else(|| walk.excluded_links.pop()) {
-        walk.visit_symlink(index, path, &mut aliases)?;
+        match take_next(&mut walk.directories, &mut walk.links) {
+            Some(Work::Ordinary(directory)) => walk.visit_directory(directory)?,
+            Some(Work::Link((index, path))) => {
+                walk.visit_symlink(index, path, &mut aliases)?;
+            }
+            None => {
+                let Some((index, path)) = walk.excluded_links.pop() else {
+                    break;
+                };
+                walk.visit_symlink(index, path, &mut aliases)?;
+            }
+        }
     }
     for (index, path, identity) in aliases {
         (walk.visit)(index, path, identity)?;
@@ -180,13 +206,20 @@ fn walk_candidates(
     ControlFlow::Continue(())
 }
 
+struct Directory {
+    index: usize,
+    identity: PathBuf,
+    entries: std::vec::IntoIter<(PathBuf, fs::FileType)>,
+}
+
 struct FileWalk<'a, 'p> {
     matches: &'a dyn Fn(usize, &Path) -> bool,
     visit: &'a mut dyn FnMut(usize, PathBuf, PathBuf) -> ControlFlow<()>,
     diagnostics: &'a Diagnostics,
     view: &'a DirectoryView<'a>,
-    directories: FxHashSet<(usize, usize, PathBuf)>,
+    directory_keys: FxHashSet<(usize, usize, PathBuf)>,
     policy: Option<LinkPolicy<'p>>,
+    directories: Vec<Directory>,
     links: VecDeque<(usize, PathBuf)>,
     excluded_links: Vec<(usize, PathBuf)>,
 }
@@ -196,6 +229,21 @@ impl FileWalk<'_, '_> {
         self.policy.as_ref().is_some_and(|p| (p.excluded)(path))
     }
 
+    fn enter(&mut self, index: usize, dir: &Path, identity: PathBuf) {
+        // NOTE(2026-12-24, #2786): A nested directory can match a different root-relative layout. Break cycles per root and deduplicate accepted files across all roots.
+        let Some((level, key)) = (self.view)(index, dir, &identity) else {
+            return;
+        };
+        if !self.directory_keys.insert((index, level, key)) {
+            return;
+        }
+        self.directories.push(Directory {
+            index,
+            identity,
+            entries: dir_entries(dir, self.diagnostics).into_iter(),
+        });
+    }
+
     fn visit_root(&mut self, index: usize, dir: &Path) -> ControlFlow<()> {
         let root = path_identity(dir);
         if root != dir
@@ -203,18 +251,13 @@ impl FileWalk<'_, '_> {
         {
             (policy.record)(dir, &root);
         }
-        self.visit_directory(index, dir, root)
+        self.enter(index, dir, root);
+        ControlFlow::Continue(())
     }
 
-    fn visit_directory(&mut self, index: usize, dir: &Path, identity: PathBuf) -> ControlFlow<()> {
-        // NOTE(2026-12-24, #2786): A nested directory can match a different root-relative layout. Break cycles per root and deduplicate accepted files across all roots.
-        let Some((level, key)) = (self.view)(index, dir, &identity) else {
-            return ControlFlow::Continue(());
-        };
-        if !self.directories.insert((index, level, key)) {
-            return ControlFlow::Continue(());
-        }
-        for (path, file_type) in dir_entries(dir, self.diagnostics) {
+    fn visit_directory(&mut self, mut directory: Directory) -> ControlFlow<()> {
+        let index = directory.index;
+        while let Some((path, file_type)) = directory.entries.next() {
             if file_type.is_symlink() {
                 if self.is_excluded(&path) {
                     self.excluded_links.push((index, path));
@@ -224,8 +267,15 @@ impl FileWalk<'_, '_> {
             } else if self.is_candidate(index, &path, file_type)
                 && let Some(name) = path.file_name()
             {
-                let identity = identity.join(name);
-                self.visit_entry(index, path, file_type, identity)?;
+                let identity = directory.identity.join(name);
+                if file_type.is_dir() {
+                    if directory.entries.len() > 0 {
+                        self.directories.push(directory);
+                    }
+                    self.enter(index, &path, identity);
+                    break;
+                }
+                (self.visit)(index, path, identity)?;
             }
         }
         ControlFlow::Continue(())
@@ -237,7 +287,7 @@ impl FileWalk<'_, '_> {
         path: PathBuf,
         aliases: &mut Vec<(usize, PathBuf, PathBuf)>,
     ) -> ControlFlow<()> {
-        let Ok(metadata) = fs::metadata(&path) else {
+        let Ok(metadata) = ccusage_core::profiler::metadata(&path) else {
             self.diagnostics.record(Skip::unit(
                 &path,
                 SkipKind::Unreadable,
@@ -271,25 +321,16 @@ impl FileWalk<'_, '_> {
                 }
             }
         }
-        self.visit_entry(index, path, file_type, identity)
+        if file_type.is_dir() {
+            self.enter(index, &path, identity);
+            ControlFlow::Continue(())
+        } else {
+            (self.visit)(index, path, identity)
+        }
     }
 
     fn is_candidate(&self, index: usize, path: &Path, file_type: fs::FileType) -> bool {
         file_type.is_dir() || (file_type.is_file() && (self.matches)(index, path))
-    }
-
-    fn visit_entry(
-        &mut self,
-        index: usize,
-        path: PathBuf,
-        file_type: fs::FileType,
-        identity: PathBuf,
-    ) -> ControlFlow<()> {
-        if file_type.is_dir() {
-            self.visit_directory(index, &path, identity)
-        } else {
-            (self.visit)(index, path, identity)
-        }
     }
 }
 
@@ -302,6 +343,8 @@ pub fn any_file_matching(
 }
 
 pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::FileType)> {
+    let _span = ccusage_core::profiler::span("walk.dir_entries");
+    ccusage_core::profiler::count("io.read_dir", 1);
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
@@ -339,6 +382,7 @@ pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::F
             }
         })
         .collect();
+    ccusage_core::profiler::count("io.read_dir.entries", entries.len() as u64);
     entries.sort_unstable_by(|left, right| left.0.as_os_str().cmp(right.0.as_os_str()));
     entries
 }

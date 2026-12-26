@@ -37,7 +37,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
 
 pub struct Store {
     descriptor: EntryDescriptor,
-    files: loader::StoreFiles,
+    files: loader::store::StoreFiles,
     diagnostics: ccusage_core::Diagnostics,
 }
 
@@ -59,7 +59,7 @@ impl Store {
 
     fn discover(descriptor: EntryDescriptor, paths: Vec<std::path::PathBuf>) -> Self {
         let diagnostics = ccusage_core::Diagnostics::new(descriptor.id);
-        let files = loader::StoreFiles::discover(paths, &diagnostics);
+        let files = loader::store::StoreFiles::discover(paths, &diagnostics);
         Self {
             descriptor,
             files,

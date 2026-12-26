@@ -586,6 +586,950 @@ fn skips_zero_cost_tan_clone_copies_of_paid_parent_calls() {
     }
 }
 
+const ARTIFACT_PARENT: &str = "store/--work--/2026-01-01T10-00-00-000Z_parent";
+
+fn subagent_lines(id: &str, parent_session: &str) -> String {
+    let mut header = omp_session_value(id, "2026-01-01T10:01:00.000Z", None);
+    header["parentSession"] = json!(parent_session);
+    [
+        omp_title_line(),
+        header.to_string(),
+        omp_user_line("s1", None, "2026-01-01T10:01:01.000Z"),
+        linked_usage_line("s2", Some("s1"), "2026-01-01T10:01:05.000Z", 777),
+    ]
+    .join("\n")
+}
+
+fn write_omp_parent_with_artifacts(fixture: &Fixture) {
+    write_paid_omp_parent(fixture);
+    let parent_path = fixture.path(format!("{ARTIFACT_PARENT}.jsonl"));
+    fixture.write_file(
+        format!("{ARTIFACT_PARENT}/0-Task.jsonl"),
+        subagent_lines("subagent", &parent_path.to_string_lossy()),
+    );
+    fixture.write_file(
+        format!("{ARTIFACT_PARENT}/tan.jsonl"),
+        tan_clone_lines("tan", Some("a1"), ("2026-01-01T11:00:05.000Z", 200)),
+    );
+}
+
+fn write_omp_fork_with_copied_artifacts(fixture: &Fixture, fork_file: &str) {
+    fixture.write_file(
+        format!("{fork_file}.jsonl"),
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T12:00:00.000Z", Some("parent")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line_with_cost(
+                "a1",
+                Some("u1"),
+                "2026-01-01T10:00:05.000Z",
+                1000,
+                Some(0.5),
+            ),
+        ]
+        .join("\n"),
+    );
+    for name in ["0-Task.jsonl", "tan.jsonl"] {
+        let copied =
+            std::fs::read_to_string(fixture.path(format!("{ARTIFACT_PARENT}/{name}"))).unwrap();
+        fixture.write_file(format!("{fork_file}/{name}"), copied);
+    }
+}
+
+fn projects_sessions_and_inputs(entries: &[LoadedEntry]) -> Vec<(&str, &str, u64)> {
+    let mut rows = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.project.as_ref(),
+                entry.session_id.as_ref(),
+                entry.usage.input_tokens,
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    rows
+}
+
+#[test]
+fn counts_artifact_transcripts_copied_by_an_omp_fork_into_another_project_once() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_omp_parent_with_artifacts(&fixture);
+    write_omp_fork_with_copied_artifacts(
+        &fixture,
+        "store/--elsewhere--/2026-01-01T12-00-00-000Z_fork",
+    );
+
+    for mode in [CostMode::Display, CostMode::Auto, CostMode::Calculate] {
+        for single_thread in [true, false] {
+            let shared = SharedArgs {
+                mode,
+                single_thread,
+                ..SharedArgs::default()
+            };
+            let stores = [
+                ("pi", load_default(&shared, store.clone(), None)),
+                ("omp", load_store(&shared, vec![store.clone()])),
+            ];
+            for (store_name, entries) in stores {
+                assert_eq!(
+                    projects_sessions_and_inputs(&entries),
+                    [
+                        ("--work--", "0-Task", 777),
+                        ("--work--", "parent", 1000),
+                        ("--work--", "tan", 200),
+                    ],
+                    "store={store_name} mode={mode:?} single_thread={single_thread}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn counts_artifact_transcripts_copied_by_an_omp_fork_in_the_same_project_once() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_omp_parent_with_artifacts(&fixture);
+    write_omp_fork_with_copied_artifacts(&fixture, "store/--work--/2026-01-01T12-00-00-000Z_fork");
+
+    let entries = load_store(&SharedArgs::default(), vec![store]);
+
+    assert_eq!(
+        projects_sessions_and_inputs(&entries),
+        [
+            ("--work--", "0-Task", 777),
+            ("--work--", "parent", 1000),
+            ("--work--", "tan", 200),
+        ]
+    );
+}
+
+#[test]
+fn keeps_distinct_subagent_sessions_that_share_a_file_name_and_usage() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_omp_parent_with_artifacts(&fixture);
+    let other_parent = "store/--elsewhere--/2026-01-01T12-00-00-000Z_other";
+    fixture.write_file(
+        format!("{other_parent}.jsonl"),
+        [
+            omp_title_line(),
+            omp_session_line("other", "2026-01-01T12:00:00.000Z", None),
+        ]
+        .join("\n"),
+    );
+    let other_parent_path = fixture.path(format!("{other_parent}.jsonl"));
+    fixture.write_file(
+        format!("{other_parent}/0-Task.jsonl"),
+        subagent_lines("other-subagent", &other_parent_path.to_string_lossy()),
+    );
+
+    let entries = load_store(&SharedArgs::default(), vec![store]);
+
+    assert_eq!(
+        projects_sessions_and_inputs(&entries),
+        [
+            ("--elsewhere--", "0-Task", 777),
+            ("--work--", "0-Task", 777),
+            ("--work--", "parent", 1000),
+            ("--work--", "tan", 200),
+        ]
+    );
+}
+
+const ARTIFACT_FORK: &str = "store/--elsewhere--/2026-01-01T12-00-00-000Z_fork";
+
+fn write_owner(fixture: &Fixture, file: &str, id: &str, hour: u8, parent: Option<&str>) {
+    let parent = parent.map(|name| fixture.path(format!("store/{name}.jsonl")));
+    fixture.write_file(
+        format!("store/{file}.jsonl"),
+        session_line(
+            id,
+            &format!("2026-01-01T{hour:02}:00:00Z"),
+            parent.as_deref(),
+        ),
+    );
+}
+
+fn write_task(fixture: &Fixture, owner: &str, inputs: &[u64]) {
+    let mut lines = vec![session_line("task", "2026-01-01T08:00:00Z", None)];
+    for (index, &input) in inputs.iter().enumerate() {
+        let parent = index.checked_sub(1).map(|id| id.to_string());
+        lines.push(linked_usage_line(
+            &index.to_string(),
+            parent.as_deref(),
+            "2026-01-01T08:00:01Z",
+            input,
+        ));
+    }
+    fixture.write_file(format!("store/{owner}/task.jsonl"), lines.join("\n"));
+}
+
+fn assert_tasks(fixture: &Fixture, expected: &[(&str, &str, u64)]) {
+    for single_thread in [true, false] {
+        let shared = SharedArgs {
+            single_thread,
+            ..SharedArgs::default()
+        };
+        let entries = load_store(&shared, vec![fixture.path("store")]);
+        assert_eq!(projects_sessions_and_inputs(&entries), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_owners_and_artifacts_keep_the_fork_directory_relationship() {
+    for relative in [
+        "work/p.jsonl",
+        "other/f.jsonl",
+        "work/p",
+        "other/f",
+        "work/p/task.jsonl",
+        "other/f/task.jsonl",
+    ] {
+        for physical in ["elsewhere", "store/aaa"] {
+            let fixture = Fixture::new();
+            write_owner(&fixture, "work/p", "p", 6, None);
+            write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+            write_task(&fixture, "work/p", &[100]);
+            write_task(&fixture, "other/f", &[100, 200]);
+            let original = fixture.path(format!("store/{relative}"));
+            let target = fixture
+                .create_dir_all(physical)
+                .join(original.file_name().unwrap());
+            std::fs::rename(&original, &target).unwrap();
+            std::os::unix::fs::symlink(&target, &original).unwrap();
+            for single_thread in [true, false] {
+                let shared = SharedArgs {
+                    single_thread,
+                    ..SharedArgs::default()
+                };
+                let mut rows = load_store(&shared, vec![fixture.path("store")])
+                    .into_iter()
+                    .map(|row| row.usage.input_tokens)
+                    .collect::<Vec<_>>();
+                rows.sort_unstable();
+                assert_eq!(rows, [100, 200], "{relative}, {physical}, {single_thread}");
+            }
+        }
+    }
+}
+
+#[test]
+fn retained_hard_link_names_do_not_hide_an_artifact_owner() {
+    for relative in [
+        "work/p.jsonl",
+        "other/f.jsonl",
+        "work/p/task.jsonl",
+        "other/f/task.jsonl",
+    ] {
+        let fixture = Fixture::new();
+        write_owner(&fixture, "work/p", "p", 6, None);
+        write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+        write_task(&fixture, "work/p", &[100]);
+        write_task(&fixture, "other/f", &[100, 200]);
+        let primary = fixture.path(format!("store/{relative}"));
+        let link = fixture.create_dir_all("store/aaa").join("retained.jsonl");
+        std::fs::hard_link(&primary, link).unwrap();
+        let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+        let mut rows = entries
+            .iter()
+            .map(|row| row.usage.input_tokens)
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        assert_eq!(rows, [100, 200], "{relative}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_file_inside_a_linked_copy_directory_keeps_its_owner() {
+    use std::os::unix::fs::symlink;
+
+    for hard_link in [false, true] {
+        let fixture = Fixture::new();
+        write_owner(&fixture, "work/p", "p", 6, None);
+        write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+        write_task(&fixture, "work/p", &[100]);
+        write_task(&fixture, "other/f", &[100, 200]);
+        let directory = fixture.path("store/other/f");
+        let file = directory.join("task.jsonl");
+        let name = fixture.create_dir_all("store/aaa").join("early.jsonl");
+        if hard_link {
+            std::fs::hard_link(&file, &name).unwrap();
+        } else {
+            std::fs::rename(&file, &name).unwrap();
+            symlink(&name, &file).unwrap();
+        }
+        let target = fixture.path("store/linked");
+        std::fs::rename(&directory, &target).unwrap();
+        symlink(&target, &directory).unwrap();
+        let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+        let mut rows = entries
+            .iter()
+            .map(|row| row.usage.input_tokens)
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        assert_eq!(rows, [100, 200], "hard_link={hard_link}");
+    }
+}
+
+#[test]
+fn a_nested_artifact_can_replay_more_than_the_nearest_fork_copied() {
+    let fixture = Fixture::new();
+    write_owner(&fixture, "work/p", "p", 6, None);
+    write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+    for root in ["work/p", "other/f"] {
+        write_owner(&fixture, &format!("{root}/b"), "b", 7, None);
+        write_owner(&fixture, &format!("{root}/a"), "a", 9, Some("work/p/b"));
+        write_task(&fixture, &format!("{root}/b"), &[100]);
+        write_task(&fixture, &format!("{root}/a"), &[100, 200]);
+    }
+    assert_tasks(&fixture, &[("work", "task", 100), ("work", "task", 200)]);
+}
+
+#[test]
+fn copied_artifacts_only_disambiguate_their_own_parent_id() {
+    let fixture = Fixture::new();
+    write_owner(&fixture, "work/p", "p", 6, None);
+    write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+    let inherited = linked_usage_line("one", None, "2026-01-01T08:00:01Z", 100);
+    let parent = [
+        omp_session_line("b", "2026-01-01T07:00:00Z", None),
+        inherited.clone(),
+    ]
+    .join("\n");
+    let child = [
+        omp_session_line("a", "2026-01-01T09:00:00Z", Some("b")),
+        inherited,
+        linked_usage_line("two", Some("one"), "2026-01-01T10:00:01Z", 200),
+    ]
+    .join("\n");
+    for root in ["work/p", "other/f"] {
+        fixture.write_file(format!("store/{root}/b.jsonl"), &parent);
+        fixture.write_file(format!("store/{root}/a.jsonl"), &child);
+    }
+    assert_tasks(&fixture, &[("work", "a", 200), ("work", "b", 100)]);
+    fixture.write_file("store/third/b.jsonl", &parent);
+    assert_tasks(
+        &fixture,
+        &[
+            ("third", "b", 100),
+            ("work", "a", 100),
+            ("work", "a", 200),
+            ("work", "b", 100),
+        ],
+    );
+}
+
+fn since_january_tenth(single_thread: bool) -> SharedArgs {
+    SharedArgs {
+        single_thread,
+        since: Some("20990110".parse().unwrap()),
+        timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+        clock: ccusage_core::cli::ReportClock::Fixed(
+            ccusage_test_support::instant("2099-12-31T00:00:00Z").into(),
+        ),
+        ..SharedArgs::default()
+    }
+}
+
+#[test]
+fn an_older_copy_does_not_make_a_resumed_parent_ambiguous() {
+    let old = linked_usage_line("old", None, "2026-01-01T08:00:01Z", 50);
+    assert_resumed_parent(
+        &old,
+        &old,
+        &[("work", "a", 200), ("work", "b", 50), ("work", "b", 100)],
+    );
+}
+
+#[test]
+fn a_copy_of_only_unreported_usage_still_identifies_the_resumed_parent() {
+    let old = [
+        omp_user_line("root", None, "2026-01-01T08:00:00Z"),
+        zero_token_assistant_line(
+            "old",
+            "root",
+            "2026-01-01T08:00:01Z",
+            json!({"input": 0.15}),
+        ),
+    ]
+    .join("\n");
+    assert_resumed_parent(&old, &old, &[("work", "a", 200), ("work", "b", 100)]);
+}
+
+#[test]
+fn a_shared_header_without_usage_does_not_identify_the_parent() {
+    let old = omp_user_line("old", None, "2026-01-01T08:00:00Z");
+    assert_resumed_parent(
+        &old,
+        &old,
+        &[("work", "a", 100), ("work", "a", 200), ("work", "b", 100)],
+    );
+}
+
+fn assert_ambiguous_suffix(tail: &str) {
+    let old = linked_usage_line("old", None, "2026-01-01T08:00:01Z", 50);
+    assert_resumed_parent(
+        &old,
+        &format!("{old}\n{tail}"),
+        &[
+            ("work", "a", 50),
+            ("work", "a", 100),
+            ("work", "a", 200),
+            ("work", "b", 50),
+            ("work", "b", 100),
+        ],
+    );
+}
+
+#[test]
+fn an_unmatched_unreported_suffix_keeps_the_parent_id_ambiguous() {
+    let tail =
+        zero_token_assistant_line("extra", "old", "2026-01-01T08:02:00Z", json!({"total": 0}));
+    assert_ambiguous_suffix(&tail);
+}
+
+#[test]
+fn rejected_usage_after_a_matched_prefix_keeps_the_parent_id_ambiguous() {
+    let line = linked_usage_line("extra", Some("old"), "2026-01-01T08:02:00Z", 51);
+    let mut bad: serde_json::Value = serde_json::from_str(&line).unwrap();
+    bad["message"]["usage"] = serde_json::Value::Null;
+    for rejected in [
+        bad.to_string(),
+        line.replace("\"usage\":", "\"usage\":{},\"usage\":"),
+        line.replace("08:02:00Z", "invalid"),
+        line.replace("\"input\":51", &format!("\"input\":{}", u64::MAX)),
+        line.replace("\"input\":51", "\"input\":51,\"input\":1"),
+        r#"{"type":" message ","id":"extra","parentId":"old","message":{"role":" assistant ","model":"a","model":"b","usage":{}}}"#.to_owned(),
+        line.replace(
+            "\"type\":\"message\"",
+            "\"type\":\"message\",\"type\":\"custom\"",
+        ),
+        line.replace(
+            "\"role\":\"assistant\"",
+            "\"role\":\"assistant\",\"role\":\"user\"",
+        ),
+        line[..line.len() - 1].to_owned(),
+        r#"{"type":"message","id":"extra","parentId":"old","message":{"role":"assi"#.to_owned(),
+        "{\"type\":\"message\",\n".to_owned(),
+    ] {
+        assert_ne!(line, rejected);
+        assert_ambiguous_suffix(&rejected);
+    }
+}
+
+#[test]
+fn non_usage_records_matching_the_prefilter_do_not_hide_a_complete_copy() {
+    let old = linked_usage_line("old", None, "2026-01-01T08:00:01Z", 50);
+    for extra in [
+        r#"{"type":"custom","id":"extra","parentId":"old","message":"assistant"}"#,
+        r#"{"type":"message","id":"extra","parentId":"old","message":{"role":"user","model":"assistant","model":"usage"}}"#,
+        r#"{"type":"custom","id":"extra","parentId":"old","message":"usage"}"#,
+        r#"{"type":"custom","id":"extra","parentId":"old","message":"assistant","message":"usage"}"#,
+        r#"{"type":"custom","purpose":"one","purpose":"two"}"#,
+        r#"{"type":"model_usage","id":"extra","parentId":"old"}"#,
+        " \t\r\n ",
+    ] {
+        assert_resumed_parent(
+            &old,
+            &format!("{old}\n{extra}"),
+            &[("work", "a", 200), ("work", "b", 50), ("work", "b", 100)],
+        );
+    }
+}
+
+#[test]
+fn resolving_an_ambiguous_id_must_not_invalidate_its_own_evidence() {
+    for parent in [None, Some("b")] {
+        let fixture = Fixture::new();
+        fixture.write_file(
+            "store/work/p.jsonl",
+            omp_session_line("p", "2026-01-01T06:00:00Z", parent),
+        );
+        write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+        let old = [
+            omp_user_line("start", None, "2026-01-01T07:01:00Z"),
+            zero_token_assistant_line("zero", "start", "2026-01-01T07:02:00Z", json!({"total":0})),
+        ]
+        .join("\n");
+        let history = omp_session_line("b", "2026-01-01T07:00:00Z", Some("p"));
+        let recent = linked_usage_line("one", Some("zero"), "2026-01-01T13:01:00Z", 80);
+        fixture.write_file("store/other/f/b.jsonl", format!("{history}\n{old}"));
+        fixture.write_file(
+            "store/work/p/b.jsonl",
+            format!("{history}\n{old}\n{recent}"),
+        );
+        fixture.write_file(
+            "store/work/a.jsonl",
+            [
+                omp_session_line("a", "2026-01-01T14:00:00Z", Some("b")),
+                old,
+                recent,
+                linked_usage_line("two", Some("one"), "2026-01-01T15:00:00Z", 120),
+            ]
+            .join("\n"),
+        );
+        for owner in ["work/p", "other/f"] {
+            write_task(&fixture, owner, &[100]);
+        }
+        for single_thread in [true, false] {
+            let shared = SharedArgs {
+                single_thread,
+                ..SharedArgs::default()
+            };
+            let entries = load_store(&shared, vec![fixture.path("store")]);
+            assert_eq!(
+                projects_sessions_and_inputs(&entries),
+                [("work", "a", 120), ("work", "b", 80), ("work", "task", 100)],
+                "{parent:?}, single_thread={single_thread}"
+            );
+        }
+    }
+}
+
+fn assert_resumed_parent(old: &str, copied: &str, expected: &[(&str, &str, u64)]) {
+    let fixture = Fixture::new();
+    write_owner(&fixture, "work/p", "p", 6, None);
+    write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+    let header = omp_session_line("b", "2026-01-01T07:00:00Z", None);
+    let recent = linked_usage_line("one", Some("old"), "2099-01-11T08:00:01Z", 100);
+    let copy = fixture.write_file("store/other/f/b.jsonl", format!("{header}\n{copied}"));
+    let original = fixture.write_file("store/work/p/b.jsonl", format!("{header}\n{old}\n{recent}"));
+    let child = fixture.write_file(
+        "store/work/p/a.jsonl",
+        [
+            omp_session_line("a", "2099-01-11T09:00:00Z", Some("b")),
+            old.to_owned(),
+            recent,
+            linked_usage_line("two", Some("one"), "2099-01-11T10:00:01Z", 200),
+        ]
+        .join("\n"),
+    );
+    let fresh = ccusage_test_support::instant("2099-01-11T12:00:00Z");
+    let stale = ccusage_test_support::instant("2026-01-01T12:00:00Z");
+    ccusage_test_support::set_modified(&child, fresh);
+    ccusage_test_support::set_modified(&original, fresh);
+    for single_thread in [true, false] {
+        for mode in [CostMode::Display, CostMode::Auto] {
+            let shared = SharedArgs {
+                mode,
+                ..since_january_tenth(single_thread)
+            };
+            for modified in [fresh, stale] {
+                ccusage_test_support::set_modified(&copy, modified);
+                let entries = load_store(&shared, vec![fixture.path("store")]);
+                assert_eq!(
+                    projects_sessions_and_inputs(&entries),
+                    expected,
+                    "{mode:?}, {modified:?}, single_thread={single_thread}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pruned_original_keeps_zero_token_replay_signatures_when_omp_fills_the_cost() {
+    let fixture = Fixture::new();
+    let parent = fixture.write_file(
+        "store/work/p.jsonl",
+        session_line("p", "2099-01-11T06:00:00Z", None),
+    );
+    fixture.write_file(
+        "store/other/f.jsonl",
+        session_line("f", "2099-01-11T12:00:00Z", Some(&parent)),
+    );
+    let task = |cost| {
+        [
+            omp_session_line("task", "2099-01-11T07:00:00Z", None),
+            omp_user_line("s1", None, "2099-01-11T07:00:01Z"),
+            zero_token_assistant_line("s2", "s1", "2099-01-11T08:00:00Z", cost),
+        ]
+        .join("\n")
+    };
+    let original = fixture.write_file("store/work/p/task.jsonl", task(json!({"input": 0.15})));
+    let copy = fixture.write_file(
+        "store/other/f/task.jsonl",
+        task(json!({"input": 0.15, "total": 0.15})),
+    );
+    let fresh = ccusage_test_support::instant("2099-01-12T15:00:00Z");
+    let stale = ccusage_test_support::instant("2098-12-01T01:00:00Z");
+    ccusage_test_support::set_modified(&copy, fresh);
+    for single_thread in [true, false] {
+        let shared = SharedArgs {
+            mode: CostMode::Display,
+            ..since_january_tenth(single_thread)
+        };
+        for modified in [fresh, stale] {
+            ccusage_test_support::set_modified(&original, modified);
+            let entries = load_store(&shared, vec![fixture.path("store")]);
+            assert!(
+                entries.is_empty(),
+                "{modified:?}, single_thread={single_thread}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_live_fork_can_need_several_generations_of_pruned_copy_owners() {
+    let fixture = Fixture::new();
+    let fresh = ccusage_test_support::instant("2099-01-11T15:00:00Z");
+    let stale = ccusage_test_support::instant("2026-01-01T16:00:00Z");
+    let recent = linked_usage_line("new", Some("old"), "2099-01-11T08:00:01Z", 100);
+    for (project, modified) in [("work", fresh), ("cold", stale)] {
+        let write = |path: &str, body: &str, time| {
+            let path = fixture.write_file(format!("store/{project}/{path}.jsonl"), body);
+            ccusage_test_support::set_modified(&path, time);
+        };
+        let mut source = "p0".to_owned();
+        write(
+            &source,
+            &omp_session_line(&format!("{project}-0"), "2026-01-01T00:00:00Z", None),
+            stale,
+        );
+        let old = linked_usage_line("old", None, "2026-01-01T06:01:00Z", 5);
+        for level in 1..=3 {
+            let id = format!("{project}-{level}");
+            let owner = format!("f{level}");
+            let parent = format!("{project}-{}", level - 1);
+            let hour = level * 2;
+            let fork_time = format!("2026-01-01T{:02}:00:00Z", hour + 1);
+            write(
+                &owner,
+                &omp_session_line(&owner, &fork_time, Some(&parent)),
+                stale,
+            );
+            let header = omp_session_line(&id, &format!("2026-01-01T{hour:02}:00:00Z"), None);
+            let usage = linked_usage_line("old", None, &format!("2026-01-01T{hour:02}:01:00Z"), 5);
+            let history = format!("{header}\n{usage}");
+            write(&format!("{owner}/p{level}"), &history, stale);
+            source.push_str(&format!("/p{level}"));
+            if level == 3 {
+                write(&source, &format!("{history}\n{recent}"), modified);
+            } else {
+                write(&source, &history, stale);
+            }
+        }
+        let child = omp_session_line(
+            &format!("{project}-a"),
+            "2099-01-11T09:00:00Z",
+            Some(&format!("{project}-3")),
+        );
+        write("a", &format!("{child}\n{old}\n{recent}"), modified);
+    }
+
+    for single_thread in [true, false] {
+        let entries = load_store(
+            &since_january_tenth(single_thread),
+            vec![fixture.path("store")],
+        );
+        assert_eq!(
+            projects_sessions_and_inputs(&entries),
+            [
+                ("work", "p1", 5),
+                ("work", "p2", 5),
+                ("work", "p3", 5),
+                ("work", "p3", 100),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_pruned_fork_owner_can_identify_a_live_nested_copy() {
+    let fixture = Fixture::new();
+    let p = fixture.write_file(
+        "store/work/p.jsonl",
+        session_line("p", "2099-01-11T06:00:00Z", None),
+    );
+    fixture.write_file(
+        "store/other/f.jsonl",
+        session_line("f", "2099-01-11T12:00:00Z", Some(&p)),
+    );
+    let b = [
+        omp_session_line("b", "2099-01-11T07:00:00Z", None),
+        linked_usage_line("old", None, "2099-01-11T08:00:00Z", 50),
+    ]
+    .join("\n");
+    let original = fixture.write_file("store/work/p/b.jsonl", &b);
+    let copy = fixture.write_file("store/other/f/b.jsonl", &b);
+    let owner = fixture.write_file(
+        "store/third/a.jsonl",
+        [
+            omp_session_line("a", "2099-01-11T11:00:00Z", Some("b")),
+            linked_usage_line("old", None, "2099-01-11T08:00:00Z", 50),
+        ]
+        .join("\n"),
+    );
+    let task = [
+        omp_session_line("task", "2099-01-11T08:30:00Z", None),
+        linked_usage_line("one", None, "2099-01-11T09:00:00Z", 100),
+    ]
+    .join("\n");
+    let fresh = ccusage_test_support::instant("2099-01-11T15:00:00Z");
+    let stale = ccusage_test_support::instant("2026-01-01T00:00:00Z");
+    ccusage_test_support::set_modified(&original, fresh);
+    for dir in ["work/p/b", "third/a"] {
+        let nested = fixture.write_file(format!("store/{dir}/sub/task.jsonl"), &task);
+        ccusage_test_support::set_modified(&nested, fresh);
+    }
+    for single_thread in [true, false] {
+        let shared = since_january_tenth(single_thread);
+        for owner_time in [fresh, stale] {
+            ccusage_test_support::set_modified(&owner, owner_time);
+            for copy_time in [fresh, stale] {
+                ccusage_test_support::set_modified(&copy, copy_time);
+                let entries = load_store(&shared, vec![fixture.path("store")]);
+                assert_eq!(
+                    projects_sessions_and_inputs(&entries),
+                    [("work", "b", 50), ("work", "task", 100)],
+                    "{owner_time:?}, {copy_time:?}, single_thread={single_thread}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn restoring_an_ancestor_reconsiders_its_ambiguous_parent_id() {
+    let fixture = Fixture::new();
+    let p = fixture.write_file(
+        "store/work/p.jsonl",
+        session_line("p", "2099-01-11T06:00:00Z", None),
+    );
+    fixture.write_file(
+        "store/other/f.jsonl",
+        session_line("f", "2099-01-11T12:00:00Z", Some(&p)),
+    );
+    let call = linked_usage_line("one", None, "2099-01-11T08:00:01Z", 100);
+    let b = [
+        omp_session_line("b", "2099-01-11T07:00:00Z", None),
+        call.clone(),
+    ]
+    .join("\n");
+    let original = fixture.write_file("store/work/p/b.jsonl", &b);
+    let copy = fixture.write_file("store/other/f/b.jsonl", &b);
+    let a = fixture.write_file(
+        "store/work/a.jsonl",
+        [
+            omp_session_line("a", "2099-01-11T09:00:00Z", Some("b")),
+            call.clone(),
+        ]
+        .join("\n"),
+    );
+    let x = [
+        session_line("x", "2099-01-11T10:00:00Z", Some(&a)),
+        call,
+        linked_usage_line("two", Some("one"), "2099-01-11T11:00:01Z", 300),
+    ]
+    .join("\n");
+    let x_original = fixture.write_file("store/work/p/x.jsonl", &x);
+    let x_copy = fixture.write_file("store/other/f/x.jsonl", &x);
+    for file in [&copy, &a, &x_original] {
+        ccusage_test_support::set_modified(
+            file,
+            ccusage_test_support::instant("2026-01-01T12:00:00Z"),
+        );
+    }
+    for file in [&original, &x_copy] {
+        ccusage_test_support::set_modified(
+            file,
+            ccusage_test_support::instant("2099-01-11T12:00:00Z"),
+        );
+    }
+    for single_thread in [true, false] {
+        let shared = since_january_tenth(single_thread);
+        let entries = load_store(&shared, vec![fixture.path("store")]);
+        assert_eq!(
+            projects_sessions_and_inputs(&entries),
+            [("work", "b", 100), ("work", "x", 300)]
+        );
+    }
+}
+
+#[test]
+fn an_inferred_fork_can_invalidate_the_copy_that_identified_another_parent() {
+    let fixture = Fixture::new();
+    write_owner(&fixture, "second/b", "b", 6, None);
+    write_owner(&fixture, "first/a", "a", 12, Some("second/b"));
+    write_owner(&fixture, "third/c", "c", 16, Some("first/a"));
+    let owner = [
+        omp_session_line("n", "2026-01-01T07:00:00Z", None),
+        linked_usage_line("owner", None, "2026-01-01T07:01:00Z", 10),
+    ]
+    .join("\n");
+    for dir in ["first/a", "third/c"] {
+        fixture.write_file(format!("store/{dir}/n.jsonl"), &owner);
+    }
+    fixture.write_file(
+        "store/second/b/n.jsonl",
+        omp_session_line("m", "2026-01-01T11:00:00Z", Some("n")),
+    );
+    for dir in ["first/a/n", "second/b/n"] {
+        write_task(&fixture, dir, &[100]);
+    }
+    fixture.write_file(
+        "store/work/next.jsonl",
+        [
+            omp_session_line("next", "2026-01-01T15:00:00Z", Some("task")),
+            linked_usage_line("0", None, "2026-01-01T08:00:01Z", 100),
+        ]
+        .join("\n"),
+    );
+    assert_tasks(
+        &fixture,
+        &[
+            ("first", "n", 10),
+            ("first", "task", 100),
+            ("second", "task", 100),
+            ("work", "next", 100),
+        ],
+    );
+}
+
+#[test]
+fn nested_artifact_cycles_cannot_erase_both_projects() {
+    let fixture = Fixture::new();
+    write_owner(&fixture, "second/b", "b", 6, None);
+    write_owner(&fixture, "first/a", "a", 9, Some("second/b"));
+    write_owner(&fixture, "first/a/n", "n1", 7, None);
+    write_owner(&fixture, "second/b/n", "n2", 12, Some("first/a/n"));
+    for owner in ["first/a/n", "second/b/n"] {
+        write_task(&fixture, owner, &[100]);
+    }
+    assert_tasks(&fixture, &[("first", "task", 100), ("second", "task", 100)]);
+}
+
+#[test]
+fn an_unrelated_nested_session_with_the_same_header_and_usage_still_counts() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    let original = subagent_lines("same", "unknown");
+    let other = original.replace("\"s2\"", "\"other-entry\"");
+    fixture.write_file("store/--a--/run-1/session.jsonl", &original);
+    fixture.write_file("store/--b--/run-1/session.jsonl", &other);
+    for single_thread in [true, false] {
+        let shared = SharedArgs {
+            single_thread,
+            ..SharedArgs::default()
+        };
+        let entries = load_store(&shared, vec![store.clone()]);
+        assert_eq!(
+            projects_sessions_and_inputs(&entries),
+            [("--a--", "session", 777), ("--b--", "session", 777),]
+        );
+    }
+}
+
+#[test]
+fn an_independent_call_in_a_copied_artifact_keeps_its_journal_id() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_omp_parent_with_artifacts(&fixture);
+    write_omp_fork_with_copied_artifacts(&fixture, ARTIFACT_FORK);
+    let path = fixture.path(format!("{ARTIFACT_FORK}/0-Task.jsonl"));
+    let copied = std::fs::read_to_string(&path).unwrap();
+    let own = linked_usage_line("s3", Some("s2"), "2026-01-01T10:01:05.000Z", 777);
+    std::fs::write(path, format!("{copied}\n{own}")).unwrap();
+    for single_thread in [true, false] {
+        let shared = SharedArgs {
+            single_thread,
+            ..SharedArgs::default()
+        };
+        let entries = load_store(&shared, vec![store.clone()]);
+        assert_eq!(
+            projects_sessions_and_inputs(&entries),
+            [
+                ("--elsewhere--", "0-Task", 777),
+                ("--work--", "0-Task", 777),
+                ("--work--", "parent", 1000),
+                ("--work--", "tan", 200),
+            ]
+        );
+    }
+}
+
+#[test]
+fn copied_tan_with_a_relative_parent_keeps_only_the_divergent_suffix() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_omp_parent_with_artifacts(&fixture);
+    let tan = tan_clone_lines("tan", Some("a1"), ("2026-01-01T11:00:05.000Z", 200))
+        .replace("\"parent\"", "\"../2026-01-01T10-00-00-000Z_parent.jsonl\"");
+    fixture.write_file(format!("{ARTIFACT_PARENT}/tan.jsonl"), &tan);
+    write_omp_fork_with_copied_artifacts(&fixture, ARTIFACT_FORK);
+    let own = linked_usage_line("c1", Some("b1"), "2026-01-01T12:01:05.000Z", 333);
+    fixture.write_file(
+        format!("{ARTIFACT_FORK}/tan.jsonl"),
+        format!("{tan}\n{own}"),
+    );
+    for single_thread in [true, false] {
+        let shared = SharedArgs {
+            single_thread,
+            ..SharedArgs::default()
+        };
+        let entries = load_store(&shared, vec![store.clone()]);
+        assert_eq!(
+            projects_sessions_and_inputs(&entries),
+            [
+                ("--elsewhere--", "tan", 333),
+                ("--work--", "0-Task", 777),
+                ("--work--", "parent", 1000),
+                ("--work--", "tan", 200),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_newer_copy_does_not_move_a_restored_artifact_to_the_forks_project() {
+    assert_restored_project(&["/0-Task.jsonl"]);
+}
+
+#[test]
+fn a_restored_tan_artifact_still_suppresses_its_pruned_parents_calls() {
+    assert_restored_project(&[".jsonl", "/tan.jsonl"]);
+    assert_restored_project(&[".jsonl", "/0-Task.jsonl", "/tan.jsonl"]);
+}
+
+fn assert_restored_project(pruned: &[&str]) {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    write_omp_parent_with_artifacts(&fixture);
+    write_omp_fork_with_copied_artifacts(&fixture, ARTIFACT_FORK);
+    for owner in [ARTIFACT_PARENT, ARTIFACT_FORK] {
+        for suffix in [".jsonl", "/0-Task.jsonl", "/tan.jsonl"] {
+            let path = fixture.path(format!("{owner}{suffix}"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, text.replace("\"2026-01-01T", "\"2099-01-12T")).unwrap();
+            let modified = if owner == ARTIFACT_PARENT && pruned.contains(&suffix) {
+                "2098-12-01T01:00:00Z"
+            } else {
+                "2099-01-12T15:00:00Z"
+            };
+            ccusage_test_support::set_modified(&path, ccusage_test_support::instant(modified));
+        }
+    }
+    for single_thread in [true, false] {
+        let shared = since_january_tenth(single_thread);
+        let entries = load_store(&shared, vec![store.clone()]);
+        assert_eq!(
+            projects_sessions_and_inputs(&entries),
+            [
+                ("--work--", "0-Task", 777),
+                ("--work--", "parent", 1000),
+                ("--work--", "tan", 200),
+            ]
+        );
+    }
+}
+
 #[test]
 fn keeps_zero_cost_fork_copies_without_a_valid_tan_marker() {
     let fixture = Fixture::new();
@@ -1011,6 +1955,54 @@ fn fails_open_for_missing_malformed_and_unrelated_same_token_sessions() {
                 .filter(|entry| entry.session_id.as_ref() == "malformed-parent-grandchild")
                 .count(),
             1,
+            "single_thread={single_thread}"
+        );
+    }
+}
+
+#[test]
+fn suppresses_fork_of_fork_copies_when_an_older_ancestor_is_missing() {
+    // NOTE(2026-12-05, #2634): The root session is gone, so its fork cannot suppress what it replayed. The fork's own child still replays the fork in full, and matching it needs only the fork's records.
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("archived-root")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
+            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+            linked_usage_line("b1", Some("u2"), "2026-01-01T11:00:05.000Z", 200),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--other--/2026-01-01T12-00-00-000Z_chain.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("chain", "2026-01-01T12:00:00.000Z", Some("fork")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            linked_usage_line("a1", Some("u1"), "2026-01-01T10:00:05.000Z", 1000),
+            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+            linked_usage_line("b1", Some("u2"), "2026-01-01T11:00:05.000Z", 200),
+            omp_user_line("u3", Some("b1"), "2026-01-01T12:00:01.000Z"),
+            linked_usage_line("c1", Some("u3"), "2026-01-01T12:00:05.000Z", 300),
+        ]
+        .join("\n"),
+    );
+
+    for single_thread in [true, false] {
+        let shared = SharedArgs {
+            mode: CostMode::Display,
+            single_thread,
+            ..SharedArgs::default()
+        };
+        let entries = load_store(&shared, vec![store.clone()]);
+
+        assert_eq!(
+            sessions_and_inputs(&entries),
+            [("chain", 300), ("fork", 200), ("fork", 1000)],
             "single_thread={single_thread}"
         );
     }
@@ -1656,6 +2648,12 @@ fn configured_root_aliases_remain_available_for_absolute_fork_references() {
             paths::paths(None, Some(&agents)).unwrap(),
             paths::named_store_paths(&paths).unwrap(),
         ] {
+            let store = StoreFiles::discover(dirs.clone(), &Diagnostics::new("omp"));
+            assert_eq!(store.files.len(), 2);
+            assert!(
+                store.files.iter().all(|path| path.starts_with(&sessions)),
+                "{paths}"
+            );
             let entries = load_store(&SharedArgs::default(), dirs);
             let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
             assert_eq!(
@@ -1665,6 +2663,27 @@ fn configured_root_aliases_remain_available_for_absolute_fork_references() {
             );
         }
     }
+}
+
+#[test]
+fn a_working_directory_match_must_agree_with_each_child_location() {
+    let store = StoreFiles::discover(Vec::new(), &Diagnostics::new("pi"));
+    let parent = Path::new("parent.jsonl");
+    let child = Path::new("other/child.jsonl");
+    let other = store.replay_path(Path::new("other/parent.jsonl"));
+    let same = Path::new("child.jsonl");
+    let mut files = HashMap::from([(store.replay_path(parent), 0), (other.clone(), 1)]);
+    for routes in [[child, same], [same, child]] {
+        assert_eq!(
+            resolve_parent_index(&store, parent, routes.into_iter(), &files),
+            ParentMatch::Ambiguous
+        );
+    }
+    files.insert(other, 0);
+    assert_eq!(
+        resolve_parent_index(&store, parent, [child].into_iter(), &files),
+        ParentMatch::Unique(0)
+    );
 }
 
 #[cfg(unix)]

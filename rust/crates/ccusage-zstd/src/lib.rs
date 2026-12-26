@@ -27,32 +27,48 @@
 //! `zstd` crate's streaming decoder and continues after the lines already returned.
 
 use std::{
-    fs::File,
+    fs::{File, Metadata},
     io::{self, BufReader, Read, Seek, SeekFrom},
 };
 
-use ccusage_core::fast::LineReader;
+use ccusage_core::{fast::LineReader, profiler::CountedRead};
 
 mod direct;
 
 use direct::{Direct, Fault};
 
-type Replay = LineReader<zstd::stream::read::Decoder<'static, BufReader<File>>>;
+type Replay = LineReader<zstd::stream::read::Decoder<'static, BufReader<CountedRead<File>>>>;
+
+/// A file-backed input that can supply a fresh handle for decoder replay.
+pub trait FileRead: Read {
+    fn metadata(&self) -> io::Result<Metadata>;
+    fn replay_file(&mut self) -> io::Result<File>;
+}
+
+impl FileRead for File {
+    fn metadata(&self) -> io::Result<Metadata> {
+        File::metadata(self)
+    }
+
+    fn replay_file(&mut self) -> io::Result<File> {
+        self.try_clone()
+    }
+}
 
 /// Lines of a zstd-compressed file, decoded straight into the buffer they are sliced from.
-pub struct ZstdLines {
-    inner: Inner,
+pub struct ZstdLines<R = File> {
+    inner: Inner<R>,
     capacity: usize,
     failed: Option<(io::ErrorKind, String)>,
 }
 
-enum Inner {
-    Direct(Box<Direct>),
+enum Inner<R> {
+    Direct(Box<Direct<R>>),
     Replay(Box<Replay>),
 }
 
-impl ZstdLines {
-    pub fn new(file: File, capacity: usize) -> io::Result<Self> {
+impl<R: FileRead> ZstdLines<R> {
+    pub fn new(file: R, capacity: usize) -> io::Result<Self> {
         let capacity = capacity.max(1);
         Ok(Self {
             inner: Inner::Direct(Box::new(Direct::new(file, capacity)?)),
@@ -91,7 +107,7 @@ impl ZstdLines {
     }
 }
 
-fn read_line(inner: &mut Inner, capacity: usize) -> io::Result<Option<&[u8]>> {
+fn read_line<R: FileRead>(inner: &mut Inner<R>, capacity: usize) -> io::Result<Option<&[u8]>> {
     let line = match inner {
         Inner::Direct(direct) => match direct.next_line() {
             Ok(line) => Some(line),
@@ -106,7 +122,7 @@ fn read_line(inner: &mut Inner, capacity: usize) -> io::Result<Option<&[u8]>> {
     }
 }
 
-fn replay(inner: &mut Inner, capacity: usize) -> io::Result<&mut Replay> {
+fn replay<R: FileRead>(inner: &mut Inner<R>, capacity: usize) -> io::Result<&mut Replay> {
     if let Inner::Direct(direct) = inner {
         // NOTE(2026-11-20): The replay reads the same open file, so a rename cannot swap it, but an in-place rewrite of equal decoded length would let it resume at the right offset in different data. The length and modification time recorded at open rule that out.
         if !direct.unchanged()? {
@@ -115,10 +131,12 @@ fn replay(inner: &mut Inner, capacity: usize) -> io::Result<&mut Replay> {
             ));
         }
         let delivered = direct.delivered();
-        let mut file = direct.file().try_clone()?;
+        let mut file = direct.replay_file()?;
         file.seek(SeekFrom::Start(0))?;
-        let mut decoder =
-            zstd::stream::read::Decoder::with_buffer(BufReader::with_capacity(capacity, file))?;
+        let mut decoder = zstd::stream::read::Decoder::with_buffer(BufReader::with_capacity(
+            capacity,
+            CountedRead::new("io.read.zstd_bytes", file),
+        ))?;
         let skipped = io::copy(&mut (&mut decoder).take(delivered), &mut io::sink())?;
         if skipped != delivered {
             return Err(io::Error::new(

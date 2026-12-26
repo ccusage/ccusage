@@ -15,5 +15,8 @@ ccusage-core.workspace = true
 ccusage-pricing-snapshots.workspace = true
 jiff.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [lints]
 workspace = true

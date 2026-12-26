@@ -1,16 +1,9 @@
-use serde::{
-    Serialize,
-    ser::{SerializeMap, Serializer},
-};
 use serde_json::{Value, json};
 
 use super::totals;
 use crate::{
-    Result, attach_estimated_models, attach_unpriced_models,
-    cli::AgentReportKind,
-    json_float,
-    output::{strip_cost_json, write_json_or_jq},
-    types::ReportRow,
+    attach_estimated_models, attach_unpriced_models, cli::AgentReportKind, json_float,
+    output::ReportJson, types::ReportRow,
 };
 use ccusage_adapter_common::rows::RowUsage;
 
@@ -29,7 +22,8 @@ pub(crate) fn sections_report_json(
     sections: &[(AgentReportKind, Vec<ReportRow>)],
     command_kind: AgentReportKind,
     include_agents: bool,
-) -> OrderedJsonMap {
+    note: Option<&str>,
+) -> ReportJson {
     let mut fields = Vec::with_capacity(sections.len() + 1);
     for (kind, rows) in sections {
         fields.push((
@@ -46,50 +40,10 @@ pub(crate) fn sections_report_json(
         .find_map(|(kind, rows)| (*kind == command_kind).then_some(rows.as_slice()))
         .unwrap_or(&[]);
     fields.push(("totals", totals_json(command_rows)));
-    OrderedJsonMap { fields }
-}
-
-pub(crate) fn print_sections_report_json(
-    sections: &[(AgentReportKind, Vec<ReportRow>)],
-    command_kind: AgentReportKind,
-    include_agents: bool,
-    jq: Option<&str>,
-    no_cost: bool,
-    note: Option<&str>,
-) -> Result<()> {
-    let mut report = sections_report_json(sections, command_kind, include_agents);
     if let Some(note) = note {
-        report.fields.push(("notes", json!([note])));
+        fields.push(("notes", json!([note])));
     }
-    if no_cost {
-        report.strip_costs();
-    }
-    write_json_or_jq(&report, jq)
-}
-
-pub(crate) struct OrderedJsonMap {
-    fields: Vec<(&'static str, Value)>,
-}
-
-impl OrderedJsonMap {
-    fn strip_costs(&mut self) {
-        for (_, value) in &mut self.fields {
-            strip_cost_json(value);
-        }
-    }
-}
-
-impl Serialize for OrderedJsonMap {
-    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut map = serializer.serialize_map(Some(self.fields.len()))?;
-        for (key, value) in &self.fields {
-            map.serialize_entry(key, value)?;
-        }
-        map.end()
-    }
+    ReportJson::Sections(fields)
 }
 
 fn row_json(row: &ReportRow, include_agents: bool) -> Value {
