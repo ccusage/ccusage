@@ -96,6 +96,7 @@ runCommand "verify-rust"
     verify ${../rust/adapters/common/src/jsonl/encoding.rs} primary_encoding
     verify ${../rust/adapters/common/src/jsonl/encoding.rs} alternate_encoding
     verify ${../rust/adapters/common/src/parallel/readers.rs} plan_reads
+    verify ${../rust/adapters/common/src/parallel/readers.rs} ReadWorkers::take_slot
     verify ${../rust/adapters/common/src/parallel/readers.rs} grouped_workers
     verify ${../rust/adapters/common/src/sqlite/session.rs} open
     verify ${../rust/adapters/common/src/sqlite/session.rs} count

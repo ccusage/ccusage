@@ -1,5 +1,5 @@
 use ccusage_adapter_common::{
-    ReadWorkers, jsonl,
+    ReadSlot, ReadWorkers, jsonl,
     sqlite::{TextColumn, open_read_only, read_i64},
     units::UnitError,
 };
@@ -175,7 +175,7 @@ fn load_rows_in_parallel(
     if schema.declares("rowid") {
         return None;
     }
-    let (scan, lanes) = pin_snapshots(context.db_path, workers.count(), open)?;
+    let (scan, lanes) = pin_snapshots(context.db_path, workers, open)?;
     let ranges = rowid_ranges(&scan)?;
     let mut part_links = PartLinks::new(&scan);
     let diagnostics = context.diagnostics.for_table(schema.table.name());
@@ -183,10 +183,10 @@ fn load_rows_in_parallel(
     let result = thread::scope(|scope| {
         let width = lanes.len();
         let mut pending = VecDeque::with_capacity(width);
-        for (lane, db) in lanes.into_iter().take(ranges.len()).enumerate() {
+        for (lane, (slot, db)) in lanes.into_iter().take(ranges.len()).enumerate() {
             let jobs = ranges.iter().copied().skip(lane).step_by(width);
             let (send, results) = sync_channel(1);
-            workers.spawn(scope, move || {
+            slot.spawn(scope, move || {
                 let mut reader =
                     match RangeReader::new(&db, schema, window, !fork_copies.is_empty()) {
                         Ok(reader) => reader,
@@ -286,9 +286,9 @@ type OpenConnection<'a> =
 // NOTE(2026-11-21): The metadata scan and each worker read through their own connection and snapshot. A read transaction holds each snapshot, and equal data_version reads on a probe connection before and after taking them prove no other connection committed in between, so all of them match. The same file identity right before and after every open shows they opened one file, short of the path changing twice within one open call, which needs the opened descriptor to rule out. Otherwise the ordered scan reads everything.
 fn pin_snapshots(
     path: &Path,
-    workers: usize,
+    mut workers: ReadWorkers,
     open: &OpenConnection<'_>,
-) -> Option<(sqlite::Connection, Vec<sqlite::Connection>)> {
+) -> Option<(sqlite::Connection, Vec<(ReadSlot, sqlite::Connection)>)> {
     let identity = file_identity(path)?;
     let same_file = || file_identity(path).is_some_and(|current| current == identity);
     let open_same = || {
@@ -307,11 +307,11 @@ fn pin_snapshots(
         Some(connection)
     };
     let scan = pinned()?;
-    let mut lanes = Vec::with_capacity(workers);
-    for _ in 0..workers {
-        lanes.push(pinned()?);
+    let mut lanes = Vec::with_capacity(workers.count());
+    while let Some(slot) = workers.take_slot() {
+        lanes.push((slot, pinned()?));
     }
-    (data_version(&probe)? == version).then_some((scan, lanes))
+    (!lanes.is_empty() && data_version(&probe)? == version).then_some((scan, lanes))
 }
 
 #[cfg(unix)]

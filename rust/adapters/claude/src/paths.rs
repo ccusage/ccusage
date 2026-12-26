@@ -393,7 +393,8 @@ fn walk_beside<R>(
     mut discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
     consume: impl FnOnce(&mut dyn FnMut(&mut dyn FnMut(PathBuf))) -> R,
 ) -> R {
-    let Some(walker) = plan_reads(single_thread, 1, None) else {
+    let Some(walker) = plan_reads(single_thread, 1, None).and_then(|mut plan| plan.take_slot())
+    else {
         return consume(&mut discover);
     };
     thread::scope(|scope| {

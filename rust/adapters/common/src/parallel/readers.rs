@@ -2,9 +2,28 @@
 use vstd::prelude::*;
 
 /// Permission to start readers for a batch or a stream of discovered files.
-#[derive(Clone, Copy, Debug)]
+///
+/// ```compile_fail,E0382
+/// use ccusage_adapter_common::ReadWorkers;
+/// fn duplicate(plan: ReadWorkers) -> (ReadWorkers, ReadWorkers) { (plan, plan) }
+/// ```
+#[derive(Debug)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct ReadWorkers(usize);
+
+/// One background reader. Starting the thread consumes its slot.
+///
+/// ```compile_fail,E0382
+/// use ccusage_adapter_common::ReadSlot;
+/// fn reuse(slot: ReadSlot) {
+///     std::thread::scope(|scope| {
+///         slot.spawn(scope, || ());
+///         slot.spawn(scope, || ());
+///     });
+/// }
+/// ```
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub struct ReadSlot(());
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -14,8 +33,21 @@ verus! {
 }
 
 impl ReadWorkers {
-    pub const fn count(self) -> usize {
+    pub const fn count(&self) -> usize {
         self.0
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(slot =>
+        ensures
+            slot.is_some() == (old(self).width() > 0),
+            final(self).width() + (if slot.is_some() { 1int } else { 0int }) == old(self).width(),
+    ))]
+    pub const fn take_slot(&mut self) -> Option<ReadSlot> {
+        if self.0 == 0 {
+            return None;
+        }
+        self.0 -= 1;
+        Some(ReadSlot(()))
     }
 }
 
@@ -69,14 +101,26 @@ pub(crate) const fn grouped_workers(available: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReadWorkers, plan_reads};
+    use super::plan_reads;
+
+    #[test]
+    fn dropping_a_slot_does_not_replenish_the_plan() {
+        let mut readers = plan_reads(false, 4, Some(2)).unwrap();
+        for remaining in [1, 0] {
+            assert!(readers.take_slot().is_some());
+            assert_eq!(readers.count(), remaining);
+        }
+        assert!(readers.take_slot().is_none());
+        assert!(readers.take_slot().is_none());
+        assert_eq!(readers.count(), 0);
+    }
 
     #[test]
     fn only_parallel_streams_can_use_a_single_background_reader() {
         for available in [0, 1, 2, 8, usize::MAX] {
             for items in [None, Some(0), Some(1), Some(3), Some(usize::MAX)] {
                 assert!(plan_reads(true, available, items).is_none());
-                let count = plan_reads(false, available, items).map(ReadWorkers::count);
+                let count = plan_reads(false, available, items).map(|plan| plan.count());
                 let expected = match items {
                     None => (available > 0).then_some(available),
                     Some(len) => Some(len.min(available)).filter(|n| *n > 1),
