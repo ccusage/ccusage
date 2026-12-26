@@ -45,13 +45,28 @@ fn chunk_indexes_by_size<I>(
     path: fn(&I) -> &Path,
     chunk_count: usize,
 ) -> Vec<Vec<usize>> {
-    let sizes = items
-        .iter()
-        .map(|item| {
-            ccusage_core::profiler::metadata(path(item)).map_or(0, |metadata| metadata.len())
-        })
-        .collect();
-    balance_chunks(sizes, chunk_count.max(1))
+    let mut sizes = Vec::with_capacity(items.len());
+    let mut plain_bytes = Some(0_u64);
+    for item in items {
+        let path = path(item);
+        let len = ccusage_core::profiler::metadata(path).ok().map(|m| m.len());
+        plain_bytes = plain_bytes.and_then(|bytes| {
+            let ext = path.extension()?;
+            if ext == "json" || ext == "jsonl" {
+                Some(bytes.saturating_add(len?))
+            } else {
+                None
+            }
+        });
+        sizes.push(len.unwrap_or(1));
+    }
+    let count = plain_bytes.map_or(chunk_count, |bytes| {
+        readers::file_workers(chunk_count, sizes.len(), bytes)
+    });
+    if count <= 1 {
+        return vec![(0..items.len()).collect()];
+    }
+    balance_chunks(sizes, count)
 }
 
 fn balance_chunks(sizes: Vec<u64>, chunk_count: usize) -> Vec<Vec<usize>> {
@@ -109,6 +124,9 @@ where
         Split::BySize(path) => chunk_indexes_by_size(items, path, workers),
         Split::ByCount => chunk_by_count(items.len(), workers),
     };
+    if chunks.len() == 1 {
+        return items.iter().map(map).collect();
+    }
     let results = Mutex::new(Vec::with_capacity(items.len()));
     run_chunks(readers, chunks, &|chunk| {
         let done = chunk

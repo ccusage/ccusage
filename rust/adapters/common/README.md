@@ -13,12 +13,19 @@ scans. Serial reads skip the sizing callback. Streaming discovery starts
 readers as files arrive, up to the planned worker count. Even one reader
 can overlap discovery. A fixed batch needs at least two workers.
 
+For plain `.json` and `.jsonl` files, take the larger of one reader per
+16 files and one per 512 KiB, rounding up within the available slots.
+A small batch runs on the calling thread. If any length is unknown, or
+the batch includes other formats such as compressed logs or databases
+with a write-ahead log, keep the full reader budget. Use `Split::ByCount`
+for indirect reads such as Droid settings that lead to larger sidecars.
+
 Each thread started through a plan consumes a separate `ReadSlot`.
 Neither the plan nor its slots can be copied. Verus checks the initial
-worker count, the cap for grouped files and that issuing a slot consumes
-exactly one available worker. Tests check which thread runs callbacks. The policy
-applies within a source. Independent sources and the native statusline
-have their own scheduling.
+worker count, both file budgets and their caps, the cap for grouped files
+and that issuing a slot consumes exactly one available worker. Tests check
+which thread runs callbacks. The policy applies within a source.
+Independent sources and the native statusline have their own scheduling.
 
 ## Opening log files
 

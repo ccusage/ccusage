@@ -80,6 +80,34 @@ pub const fn plan_reads(
     }
 }
 
+// NOTE(2026-12-26): A reader per tiny log makes thread startup dominate mixed reports. Keep enough readers for both large files and large numbers of small files.
+#[cfg_attr(verus_keep_ghost, verus_spec(n =>
+    ensures
+        n <= limit && n <= files,
+        (n == 0) == (limit == 0 || files == 0),
+        n < limit && n < files ==> n * 16 >= files && n * 524_288 >= bytes,
+        n > 0 ==> (n - 1) * 16 < files || (n - 1) * 524_288 < bytes,
+))]
+pub(crate) const fn file_workers(limit: usize, files: usize, bytes: u64) -> usize {
+    let cap = if files < limit { files } else { limit };
+    if cap == 0 {
+        return 0;
+    }
+    let by_count = 1 + (files - 1) / 16;
+    let by_size = if bytes == 0 {
+        0
+    } else {
+        1 + (bytes - 1) / 524_288
+    };
+    if by_count >= cap || by_size >= cap as u64 {
+        cap
+    } else if by_size > by_count as u64 {
+        by_size as usize
+    } else {
+        by_count
+    }
+}
+
 // NOTE(2026-11-21, #2476): Codex parsing gets faster with every core on 2-, 4- and 12-core machines, but on a 32-vCPU box it stops at about 22 parsers, and 32 parsers only add 23-29% CPU. Above 16 cores use 16 parsers, or two thirds of the cores once that is more (25 cores and up), until the contention past that point is understood.
 #[cfg_attr(verus_keep_ghost, verus_spec(workers =>
     ensures
