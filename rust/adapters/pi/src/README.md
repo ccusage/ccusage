@@ -115,7 +115,8 @@ only share an ID.
 With `--since`, the loader initially reads only the header of a session last
 changed more than a day before the since date. That keeps the lineage valid
 for newer forks. If a live artifact names a matching original in a pruned
-file, the loader reads that original to verify the copied prefix.
+file, the loader reads that original and its session parents to verify the
+copied prefix and avoid counting inherited calls again.
 
 pi-subagents writes derived debug transcripts under `subagent-artifacts/`
 directories inside the sessions tree. Those transcripts duplicate calls already

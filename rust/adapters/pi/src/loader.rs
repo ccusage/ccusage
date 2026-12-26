@@ -58,7 +58,7 @@ fn load_entries_for_context(
         // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
         files.retain(|file| !is_subagent_artifact_transcript(file));
         let loaded = read_typed_units(&files, shared.single_thread, cx.diagnostics, |file| {
-            // NOTE(2026-11-23, #2531): A stale session's header keeps its forks' lineage valid, so a live grandchild still suppresses what it replays from its live parent. Only the header is read, and the records a child replays from that session predate the window.
+            // NOTE(2026-12-26, #2531, #2635): A stale session's header keeps the lineage of live descendants intact. Defer its records until a live artifact needs them to verify a copy.
             if stale(file) {
                 return parser::read_session_header(file, cx.diagnostics).map(|data| (data, true));
             }
@@ -256,7 +256,7 @@ impl PiReplayPlan {
             .filter_map(|(&child, &replay)| valid(child).then_some((child, replay)))
             .collect::<Vec<_>>();
         let artifacts = artifact_replays(&forks, &normalized_files, &files_by_path, loaded, valid);
-        load_pruned_originals(&artifacts, loaded, read_pruned);
+        load_pruned_originals(&artifacts, &parent_by_child, loaded, read_pruned);
 
         let mut skip_by_file = HashMap::<usize, usize>::new();
         for (child_index, replay) in forks.into_iter().chain(artifacts) {
@@ -387,10 +387,12 @@ fn order_artifact_replays(
 
 fn load_pruned_originals(
     artifacts: &[(usize, ParentReplay)],
+    parent_by_child: &HashMap<usize, ParentReplay>,
     loaded: &mut [Option<parser::PiSessionData>],
     mut read_pruned: impl FnMut(usize) -> Option<parser::PiSessionData>,
 ) {
-    // NOTE(2026-12-26, #2635): A restored original can have an old file time while a fresh copy still exposes its usage. Read only the originals needed to verify live copies.
+    // NOTE(2026-12-26, #2635): A fresh copy can expose calls from a restored original with an old file time. A restored /tan transcript also needs its session parent to exclude the calls it inherited.
+    let mut visited = HashSet::new();
     for &(copy, original) in artifacts.iter().rev() {
         if loaded[copy]
             .as_ref()
@@ -398,13 +400,25 @@ fn load_pruned_originals(
         {
             continue;
         }
-        let index = original.parent_index;
-        if let Some(data) = read_pruned(index)
-            && loaded[index]
+        let mut index = original.parent_index;
+        while visited.insert(index) {
+            if let Some(data) = read_pruned(index)
+                && loaded[index]
+                    .as_ref()
+                    .is_some_and(|previous| previous.header == data.header)
+            {
+                loaded[index] = Some(data);
+            }
+            let Some(parent) = parent_by_child.get(&index) else {
+                break;
+            };
+            if loaded[index]
                 .as_ref()
-                .is_some_and(|previous| previous.header == data.header)
-        {
-            loaded[index] = Some(data);
+                .is_none_or(|data| data.entries.is_empty())
+            {
+                break;
+            }
+            index = parent.parent_index;
         }
     }
 }

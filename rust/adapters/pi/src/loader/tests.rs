@@ -889,6 +889,16 @@ fn copied_tan_with_a_relative_parent_keeps_only_the_divergent_suffix() {
 
 #[test]
 fn a_newer_copy_does_not_move_a_restored_artifact_to_the_forks_project() {
+    assert_restored_project(&["/0-Task.jsonl"]);
+}
+
+#[test]
+fn a_restored_tan_artifact_still_suppresses_its_pruned_parents_calls() {
+    assert_restored_project(&[".jsonl", "/tan.jsonl"]);
+    assert_restored_project(&[".jsonl", "/0-Task.jsonl", "/tan.jsonl"]);
+}
+
+fn assert_restored_project(pruned: &[&str]) {
     let fixture = Fixture::new();
     let store = fixture.create_dir_all("store");
     write_omp_parent_with_artifacts(&fixture);
@@ -898,7 +908,7 @@ fn a_newer_copy_does_not_move_a_restored_artifact_to_the_forks_project() {
             let path = fixture.path(format!("{owner}{suffix}"));
             let text = std::fs::read_to_string(&path).unwrap();
             std::fs::write(&path, text.replace("\"2026-01-01T", "\"2099-01-12T")).unwrap();
-            let modified = if owner == ARTIFACT_PARENT && suffix == "/0-Task.jsonl" {
+            let modified = if owner == ARTIFACT_PARENT && pruned.contains(&suffix) {
                 "2098-12-01T01:00:00Z"
             } else {
                 "2099-01-12T15:00:00Z"
