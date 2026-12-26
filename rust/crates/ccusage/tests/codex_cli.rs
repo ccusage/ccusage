@@ -268,6 +268,57 @@ fn codex_reports_keep_the_original_of_a_known_fork_compaction() {
 }
 
 #[test]
+fn large_codex_reports_match_single_thread_totals_in_every_period() {
+    let fixture = Fixture::new();
+    let dates = [
+        "2026-01-06",
+        "2026-01-07",
+        "2026-01-13",
+        "2026-01-14",
+        "2026-02-03",
+        "2026-02-04",
+        "2026-02-10",
+        "2026-02-11",
+    ];
+    const CALLS_PER_DAY: u64 = 2_100;
+    for (index, date) in dates.iter().enumerate() {
+        let mut lines = String::new();
+        for second in 0..CALLS_PER_DAY {
+            let time = format!("{date}T12:{:02}:{:02}Z", second / 60, second % 60);
+            lines.push_str(&usage(&time, 20, 5));
+            lines.push('\n');
+        }
+        fixture.write_file(format!("codex/sessions/large-{index}.jsonl"), lines);
+    }
+
+    for (kind, field, days_per_row) in [
+        ("daily", "daily", 1),
+        ("weekly", "weekly", 2),
+        ("monthly", "monthly", 4),
+        ("session", "sessions", 1),
+    ] {
+        let parallel = run_cli(&fixture, &["codex", kind, "--json"]);
+        let serial = run_cli(&fixture, &["codex", kind, "--json", "--single-thread"]);
+        assert_eq!(parallel, serial, "{kind}");
+        let report: Value = serde_json::from_str(&parallel).unwrap();
+        let rows = report[field].as_array().unwrap();
+        assert_eq!(rows.len(), dates.len() / days_per_row, "{kind}");
+        assert_eq!(
+            report["totals"]["totalTokens"],
+            8 * CALLS_PER_DAY * 25,
+            "{kind}"
+        );
+        for row in rows {
+            assert_eq!(
+                row["totalTokens"],
+                days_per_row as u64 * CALLS_PER_DAY * 25,
+                "{kind}"
+            );
+        }
+    }
+}
+
+#[test]
 fn codex_reports_keep_compaction_attribution_consistent_across_date_bounds() {
     let fixture = fs_fixture!({
         "codex/sessions/2026/09/20/active.jsonl": compaction("2026-09-19T21:00:00Z"),
