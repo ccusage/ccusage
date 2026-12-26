@@ -17,6 +17,10 @@ retained. Focused loaders print the warnings after loading; unified reports retu
 source rows. Optional missing sources and deliberately suppressed records stay quiet. Existing
 lenient field conversions are unchanged.
 
+Codex service tier detection follows a linked `config.toml` when the
+target is a regular file. Missing, unreadable or non-regular settings
+supply no default tier. On Unix, a named pipe cannot stall this lookup.
+
 ## Native statusline cache
 
 The native statusline refreshes in the background. Reuse requires the same
