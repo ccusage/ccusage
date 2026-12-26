@@ -23,10 +23,12 @@ are ignored. For token reporting, a shutdown or checkpoint with a positive `usag
 same way, along with every later one, even without a receipt in its file: its watermarks say its
 totals include receipts that may be stored with the session they belong to. Each receipt is one
 entry at its own timestamp, outside the shutdown interval reconciliation below. A receipt replaces at
-most one OpenTelemetry row of the same model. Every receipt first takes the row whose
-`github.copilot.service_request_id` matches its `serviceRequestId`, since that ID names one request.
-VS Code reports one response ID on every call of a turn, so receipts still without a row then take,
-in time order, the nearest remaining row whose `gen_ai.response.id` matches their `apiCallId`. A row
+most one OpenTelemetry row of the same model. Match direct service request IDs first. Next, match
+the nearest compatible response in the receipt's own session. A request ID seen only in a copy
+from another session can still identify the exported call after that local pass. Finally try
+compatible responses across sessions. Only a local match can establish coverage for the session's
+credit watermark. A request ID borrowed from another session cannot establish coverage on its own.
+Different known service request IDs rule out a match even within the same turn. A row
 with neither ID is never matched, so a call with both a receipt and such a row counts twice. Receipt matching removes no other row; the
 shutdown reconciliation below still applies to OpenTelemetry rows of the shutdowns kept before the
 first receipt.
@@ -49,8 +51,16 @@ from its trace. A session or conversation ID takes precedence over an interactio
 precedence over a response ID. A row inherits a stronger ID only when the highest-priority records
 in that trace agree, even across files. A row whose key built from its trace
 and span IDs (or trace ID and turn index) was already seen counts once, and chat spans the CLI
-exports twice, with the response ID and usage of one call, count once at the earliest timestamp;
-keys that fall back to the row's line or time are file-local and never match across files. Copilot counts cache reads and writes in session-state `inputTokens` and in OpenTelemetry
+exports twice, with the response ID and usage of one call, count once at the earliest timestamp.
+Distinct service request IDs identify separate calls even when the response ID, model and usage
+match. For equal timestamps, prefer a known session, then a named request, then the
+lexicographically earlier session label. A copy with only an interaction or response ID can
+inherit the sole request's explicit or trace-resolved session. If neither has a known session,
+the copy keeps its fallback label. Any named export in the retained session can confirm the
+request ID there, even if another session exported it earlier.
+With several possible requests the copy contributes no extra usage and cannot change any
+request's timestamp or output count. Keys that fall back to the row's line or time are file-local
+and never match across files. Copilot counts cache reads and writes in session-state `inputTokens` and in OpenTelemetry
 `gen_ai.usage.input_tokens`, so the adapter reports the uncached remainder as input and keeps the
 cache buckets separate. Session-state reasoning tokens are already included in output tokens; OpenTelemetry
 reasoning is included when total usage metadata shows it is separate. Internal model suffixes such

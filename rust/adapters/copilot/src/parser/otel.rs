@@ -1,18 +1,20 @@
+mod export;
 mod session;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     path::Path,
 };
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{CallIds, CallKey, CopilotUsageEntry, copilot_model_names};
+use super::{CallIds, CallKey, CopilotUsageEntry, RequestId, copilot_model_names};
 use crate::{TimestampMs, TokenUsageRaw, fast::LinePrefilter};
 use ccusage_adapter_common::{jsonl, units::UnitError};
 use ccusage_core::AdditionalTokens;
 use ccusage_core::Diagnostics;
+use export::Export;
 use session::SessionHint;
 
 // NOTE(2026-05-19, #1023): Copilot OpenTelemetry exporters write timestamps as scalars or `[seconds, nanos]` arrays. Keep both representations readable.
@@ -104,29 +106,21 @@ impl OtelCall {
             .or_else(|| trace_context.and_then(|context| context.model.clone()))
             .unwrap_or_else(|| "unknown".to_string());
         let (model, logged_model) = copilot_model_names(logged_model);
+        let is_session =
+            |hint: &SessionHint| hint.priority == SESSION_PRIORITY && hint.id.is_some();
+        let has_session = is_session(&self.session)
+            || trace_context.is_some_and(|context| is_session(&context.session));
         let session_id = self
             .session
             .resolve(trace_context.map(|context| &context.session))
             .or_else(|| self.trace_id.clone())
             .unwrap_or_else(|| "unknown-session".to_string());
-        let dedup_key = self.call_key.as_ref().map_or_else(
-            || {
-                fallback_dedup_key(
-                    self.source,
-                    self.trace_id.as_deref(),
-                    &session_id,
-                    self.timestamp,
-                    self.turn,
-                    self.index,
-                )
-            },
-            ToString::to_string,
-        );
         CopilotUsageCandidate {
+            has_session,
             source: self.source,
             trace_id: self.trace_id,
             response_id: self.response_id,
-            service_request_id: self.service_request_id,
+            service_request_id: self.service_request_id.map(RequestId::Direct),
             model,
             logged_model,
             session_id,
@@ -138,17 +132,19 @@ impl OtelCall {
             reasoning_output_tokens: self.reasoning_output_tokens,
             extra_total_tokens: self.extra_total_tokens,
             fallback_output_tokens: self.fallback_output_tokens,
-            dedup_key,
+            index: self.index,
+            turn: self.turn,
             call_key: self.call_key,
         }
     }
 }
 
 struct CopilotUsageCandidate {
+    has_session: bool,
     source: CopilotUsageSource,
     trace_id: Option<String>,
     response_id: Option<String>,
-    service_request_id: Option<String>,
+    service_request_id: Option<RequestId>,
     model: String,
     logged_model: Option<String>,
     session_id: String,
@@ -160,11 +156,37 @@ struct CopilotUsageCandidate {
     reasoning_output_tokens: u64,
     extra_total_tokens: u64,
     fallback_output_tokens: u64,
-    dedup_key: String,
+    index: usize,
+    turn: Option<u64>,
     call_key: Option<CallKey>,
 }
 
 impl CopilotUsageCandidate {
+    fn dedup_key(&self) -> String {
+        self.call_key.as_ref().map_or_else(
+            || {
+                fallback_dedup_key(
+                    self.source,
+                    self.trace_id.as_deref(),
+                    &self.session_id,
+                    self.timestamp,
+                    self.turn,
+                    self.index,
+                )
+            },
+            ToString::to_string,
+        )
+    }
+
+    fn export_priority(&self) -> (bool, bool, &str, Option<&str>) {
+        (
+            !self.has_session,
+            self.service_request_id.is_none(),
+            &self.session_id,
+            self.trace_id.as_deref(),
+        )
+    }
+
     fn reported_counts(&self) -> [u64; 6] {
         [
             self.input_tokens,
@@ -234,12 +256,14 @@ pub(crate) fn reconcile_otel_calls(files: Vec<OtelFileCalls>) -> Vec<CopilotUsag
     for (index, call) in calls.iter().enumerate() {
         if let Some(key) = &call.call_key {
             let kept = earliest.entry(key).or_insert(index);
-            if call.timestamp < calls[*kept].timestamp {
+            if (call.timestamp, call.export_priority())
+                < (calls[*kept].timestamp, calls[*kept].export_priority())
+            {
                 *kept = index;
             }
         }
     }
-    let mut evidence = HashMap::<&CallKey, (Option<String>, Option<String>, u64)>::new();
+    let mut evidence = HashMap::<&CallKey, (Option<String>, Option<RequestId>, u64)>::new();
     for call in &calls {
         if let Some(key) = &call.call_key {
             let first = &calls[earliest[key]];
@@ -286,6 +310,7 @@ pub(crate) fn reconcile_otel_calls(files: Vec<OtelFileCalls>) -> Vec<CopilotUsag
         .enumerate()
         .filter(|(index, candidate)| should_emit_candidate(*index, candidate, &sets))
         .map(|(_, candidate)| CopilotUsageEntry {
+            dedup_key: candidate.dedup_key(),
             timestamp: candidate.timestamp,
             session_id: candidate.session_id,
             model: candidate.model,
@@ -303,7 +328,6 @@ pub(crate) fn reconcile_otel_calls(files: Vec<OtelFileCalls>) -> Vec<CopilotUsag
                 .max(candidate.fallback_output_tokens),
             request_count: 1,
             nano_aiu: None,
-            dedup_key: candidate.dedup_key,
             call_ids: CallIds {
                 response_id: candidate.response_id,
                 service_request_id: candidate.service_request_id,
@@ -502,8 +526,8 @@ fn keep_best_source(
 
 // NOTE(2026-10-10, #1858): Copilot CLI can re-export a chat span under new trace or span IDs with the original response ID and usage. VS Code reuses response IDs across a turn, so compare usage as well.
 fn repeated_chat_spans(candidates: &mut [CopilotUsageCandidate]) -> HashSet<usize> {
-    let mut kept = HashMap::<_, Vec<(usize, u64)>>::new();
-    let mut repeated = HashSet::new();
+    let mut first = HashMap::new();
+    let mut duplicates = HashMap::<usize, Vec<usize>>::new();
     for (index, candidate) in candidates.iter().enumerate() {
         if candidate.source != CopilotUsageSource::ChatSpan {
             continue;
@@ -516,36 +540,82 @@ fn repeated_chat_spans(candidates: &mut [CopilotUsageCandidate]) -> HashSet<usiz
             candidate.model.as_str(),
             candidate.reported_counts(),
         );
-        let copies = kept.entry(call).or_default();
-        // NOTE(2026-11-20, #2368): A service request ID names one request. Spans with different service request IDs are separate calls even when their response ID and usage match.
-        let same_request = copies.iter_mut().find(|(kept, _)| {
-            match (
-                candidates[*kept].service_request_id.as_deref(),
-                candidate.service_request_id.as_deref(),
-            ) {
-                (Some(kept), Some(current)) => kept == current,
-                _ => true,
-            }
-        });
-        let Some((earliest, fallback_output_tokens)) = same_request else {
-            copies.push((index, candidate.fallback_output_tokens));
-            continue;
-        };
-        *fallback_output_tokens = (*fallback_output_tokens).min(candidate.fallback_output_tokens);
-        if candidate.timestamp < candidates[*earliest].timestamp {
-            repeated.insert(*earliest);
-            *earliest = index;
-        } else {
-            repeated.insert(index);
+        let original = *first.entry(call).or_insert(index);
+        if original != index {
+            duplicates.entry(original).or_default().push(index);
         }
     }
-    let fallback_changes = kept
-        .into_values()
-        .flatten()
-        .filter(|(index, fallback)| candidates[*index].fallback_output_tokens != *fallback)
-        .collect::<Vec<_>>();
-    for (index, fallback) in fallback_changes {
-        candidates[index].fallback_output_tokens = fallback;
+    drop(first);
+
+    let mut repeated = HashSet::new();
+    let mut adjusted = Vec::new();
+    for (original, copies) in duplicates {
+        // NOTE(2026-11-20, #2368): Two service request IDs name separate calls even if the response and usage match. Resolve anonymous copies only after seeing all the IDs.
+        let indices = || std::iter::once(original).chain(copies.iter().copied());
+        let mut requests = HashMap::new();
+        for index in indices() {
+            let candidate = &candidates[index];
+            let export = Export {
+                index,
+                millis: candidate.timestamp.as_millis(),
+                fallback: candidate.fallback_output_tokens,
+            };
+            match requests.entry(candidate.service_request_id.as_ref().map(RequestId::value)) {
+                Entry::Vacant(slot) => {
+                    slot.insert(export);
+                }
+                Entry::Occupied(mut slot) => {
+                    let kept = slot.get_mut();
+                    let prefer =
+                        candidate.export_priority() < candidates[kept.index].export_priority();
+                    repeated.insert(kept.merge(export, prefer));
+                }
+            }
+        }
+        let mut transfer = None;
+        if requests.len() > 1
+            && let Some(anonymous) = requests.remove(&None)
+        {
+            let skipped = match (requests.len(), requests.values_mut().next()) {
+                (1, Some(only)) => {
+                    let owner = only.index;
+                    let prefer = candidates[anonymous.index].export_priority()
+                        < candidates[owner].export_priority();
+                    let skipped = only.merge(anonymous, prefer);
+                    if skipped == owner {
+                        transfer = Some((owner, only.index));
+                    }
+                    skipped
+                }
+                _ => anonymous.index,
+            };
+            repeated.insert(skipped);
+        }
+        for kept in requests.into_values() {
+            if candidates[kept.index].fallback_output_tokens != kept.fallback {
+                adjusted.push(kept);
+            }
+        }
+        if let Some((owner, kept)) = transfer {
+            // NOTE(2026-12-26, #2874): The earliest named copy can belong to another session. A later copy may still confirm the request ID in the retained session.
+            let foreign = candidates[kept].has_session
+                && !indices().any(|i| {
+                    candidates[i].service_request_id.is_some()
+                        && candidates[i].has_session
+                        && candidates[i].session_id == candidates[kept].session_id
+                });
+            if !candidates[kept].has_session && candidates[owner].has_session {
+                candidates[kept].session_id = std::mem::take(&mut candidates[owner].session_id);
+            }
+            candidates[kept].service_request_id = match candidates[owner].service_request_id.take()
+            {
+                Some(RequestId::Direct(id)) if foreign => Some(RequestId::OtherSession(id)),
+                request => request,
+            };
+        }
+    }
+    for kept in adjusted {
+        candidates[kept.index].fallback_output_tokens = kept.fallback;
     }
     repeated
 }
@@ -719,6 +789,8 @@ fn attr_number_first(attributes: &Map<String, Value>, keys: &[&str]) -> u64 {
         .unwrap_or_default()
 }
 
+const SESSION_PRIORITY: u8 = 3;
+
 fn explicit_session(attributes: &Map<String, Value>) -> Option<SessionHint> {
     [
         "gen_ai.conversation.id",
@@ -729,7 +801,7 @@ fn explicit_session(attributes: &Map<String, Value>) -> Option<SessionHint> {
     .into_iter()
     .filter_map(|key| attr_string(attributes, key))
     .map(|id| SessionHint {
-        priority: 3,
+        priority: SESSION_PRIORITY,
         id: Some(id),
     })
     .reduce(|mut hint, other| {

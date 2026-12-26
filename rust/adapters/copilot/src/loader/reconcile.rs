@@ -25,7 +25,23 @@ pub(super) fn recorded_otel_calls(
     records.sort_by_key(|record| (record.timestamp, record.dedup_key.as_str()));
     let mut matched = vec![false; records.len()];
     let mut replaced = HashMap::new();
-    for kind in [CallIdKind::ServiceRequest, CallIdKind::Response] {
+    // NOTE(2026-12-26, #2874): A request ID from another session can explain a duplicate. Match local receipts first so the copy cannot take their credit coverage.
+    enum Pass {
+        Request,
+        LocalResponse,
+        CopiedRequest,
+        Response,
+    }
+    for pass in [
+        Pass::Request,
+        Pass::LocalResponse,
+        Pass::CopiedRequest,
+        Pass::Response,
+    ] {
+        let kind = match pass {
+            Pass::Request | Pass::CopiedRequest => CallIdKind::ServiceRequest,
+            Pass::LocalResponse | Pass::Response => CallIdKind::Response,
+        };
         for (position, record) in records.iter().enumerate() {
             if matched[position] {
                 continue;
@@ -38,14 +54,29 @@ pub(super) fn recorded_otel_calls(
                 .flatten()
                 .copied()
                 .filter(|index| {
-                    otel_entries[*index].model == record.model && !replaced.contains_key(index)
+                    let entry = &otel_entries[*index];
+                    if entry.model != record.model || replaced.contains_key(index) {
+                        return false;
+                    }
+                    match pass {
+                        Pass::Request => !entry.call_ids.has_indirect_request(),
+                        Pass::LocalResponse => {
+                            entry.session_id == record.session_id
+                                && (entry.call_ids.has_indirect_request()
+                                    || entry.call_ids.compatible_request(&record.call_ids))
+                        }
+                        Pass::CopiedRequest => entry.call_ids.has_indirect_request(),
+                        Pass::Response => entry.call_ids.compatible_request(&record.call_ids),
+                    }
                 })
                 .min_by_key(|index| {
                     let row = otel_entries[*index].timestamp.as_millis();
                     (row.abs_diff(record.timestamp.as_millis()), row, *index)
                 });
             if let Some(index) = nearest {
-                replaced.insert(index, otel_entries[index].session_id == record.session_id);
+                let covers = !matches!(pass, Pass::CopiedRequest)
+                    && otel_entries[index].session_id == record.session_id;
+                replaced.insert(index, covers);
                 matched[position] = true;
             }
         }
