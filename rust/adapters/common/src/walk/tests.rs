@@ -4,6 +4,39 @@ use super::collect_files_matching;
 
 #[cfg(unix)]
 #[test]
+fn link_policy_keeps_directory_routes_and_records_discarded_file_aliases() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let primary = fixture.write_file("elsewhere/one.jsonl", "");
+    let debug = fixture.write_file("outside/two.jsonl", "");
+    let first = fixture.create_dir_all("first");
+    let second = fixture.create_dir_all("second");
+    let directory = second.join("project");
+    let ignored = second.join("debug");
+    symlink(primary.parent().unwrap(), &directory).unwrap();
+    symlink(debug.parent().unwrap(), &ignored).unwrap();
+    symlink(&primary, first.join("one.jsonl")).unwrap();
+    symlink(&debug, first.join("two.jsonl")).unwrap();
+
+    for roots in [[&first, &second], [&second, &first]] {
+        let mut routes = Vec::new();
+        let files = super::collect_files_with_links(
+            &roots.map(Clone::clone),
+            &|_, path| path.extension().is_some_and(|ext| ext == "jsonl"),
+            &|path| path.starts_with(&ignored),
+            &mut |link, target| routes.push((link.to_path_buf(), target.to_path_buf())),
+            &ccusage_core::Diagnostics::new("test"),
+        );
+        let owner = usize::from(roots[0] != &second);
+        assert_eq!(files, [(owner, directory.join("one.jsonl"))]);
+        assert!(routes.contains(&(first.join("one.jsonl"), primary.canonicalize().unwrap())));
+        assert!(routes.iter().all(|(link, _)| link != &ignored));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn ordinary_roots_take_precedence_over_directory_links_in_both_orders() {
     use std::os::unix::fs::symlink;
 

@@ -52,6 +52,21 @@ project directory called `sessions`. `--pi-agent-dir` and
 first directory beneath the store root; files directly in the root have project
 `unknown`.
 
+Separate stores must have disjoint roots and transcripts. A link can expose
+the same file under two otherwise separate roots, so discovery checks the
+eligible transcripts before loading usage. Within a store, discovery counts
+one physical file once and keeps the other names for fork resolution.
+On Unix it compares the device and inode. On Windows it requests the volume
+serial number and full file ID. If those identifiers are unavailable, the
+resolved path still detects symbolic links but can miss hard links.
+
+For a relative `parentSession`, the loader checks the working directory and
+each discovered location of the child against the files in this store.
+It never opens a path supplied by the journal. Multiple names for one
+parent agree. Distinct matches keep the child's usage intact,
+even if the reference also matches a session ID. The Verus check on
+`ParentMatch::include` proves that further matches cannot undo ambiguity.
+
 Forked session files may replay the usage history of their parent. pi copies
 the path to any entry into a fork and omp copies the whole parent file; both
 keep the copied entry IDs. omp's short random IDs are unique only within one
@@ -137,3 +152,6 @@ directories inside the sessions tree. Those transcripts duplicate calls already
 recorded in the primary session files, so the loader skips any `.jsonl` file
 with a `subagent-artifacts/` path segment. `run-*/` fresh-context child
 sessions are the primary record for those children and keep counting.
+An ordinary session or a session reached through a linked directory takes
+precedence over a debug alias. When the only routes to an external file
+are loose file links and one is a debug link, the loader skips that file.

@@ -35,7 +35,7 @@ fn load_default_with_diagnostics(
 fn load_store(shared: &SharedArgs, paths: Vec<PathBuf>) -> Vec<LoadedEntry> {
     ccusage_test_support::install_pricing_snapshots();
     ccusage_adapter_common::testing::load_entries(
-        &crate::NamedStore::new("omp", paths),
+        &crate::Store::named("omp", paths),
         shared,
         SourceOptions::default(),
         None,
@@ -776,6 +776,389 @@ fn assert_tasks(fixture: &Fixture, expected: &[(&str, &str, u64)]) {
         };
         let entries = load_store(&shared, vec![fixture.path("store")]);
         assert_eq!(projects_sessions_and_inputs(&entries), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_owners_and_artifacts_keep_the_fork_directory_relationship() {
+    for relative in [
+        "work/p.jsonl",
+        "other/f.jsonl",
+        "work/p",
+        "other/f",
+        "work/p/task.jsonl",
+        "other/f/task.jsonl",
+    ] {
+        for physical in ["elsewhere", "store/aaa"] {
+            let fixture = Fixture::new();
+            write_owner(&fixture, "work/p", "p", 6, None);
+            write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+            write_task(&fixture, "work/p", &[100]);
+            write_task(&fixture, "other/f", &[100, 200]);
+            let original = fixture.path(format!("store/{relative}"));
+            let target = fixture
+                .create_dir_all(physical)
+                .join(original.file_name().unwrap());
+            std::fs::rename(&original, &target).unwrap();
+            std::os::unix::fs::symlink(&target, &original).unwrap();
+            for single_thread in [true, false] {
+                let shared = SharedArgs {
+                    single_thread,
+                    ..SharedArgs::default()
+                };
+                let mut rows = load_store(&shared, vec![fixture.path("store")])
+                    .into_iter()
+                    .map(|row| row.usage.input_tokens)
+                    .collect::<Vec<_>>();
+                rows.sort_unstable();
+                assert_eq!(rows, [100, 200], "{relative}, {physical}, {single_thread}");
+            }
+        }
+    }
+}
+
+#[test]
+fn retained_hard_link_names_do_not_hide_an_artifact_owner() {
+    for relative in [
+        "work/p.jsonl",
+        "other/f.jsonl",
+        "work/p/task.jsonl",
+        "other/f/task.jsonl",
+    ] {
+        let fixture = Fixture::new();
+        write_owner(&fixture, "work/p", "p", 6, None);
+        write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+        write_task(&fixture, "work/p", &[100]);
+        write_task(&fixture, "other/f", &[100, 200]);
+        let primary = fixture.path(format!("store/{relative}"));
+        let link = fixture.create_dir_all("store/aaa").join("retained.jsonl");
+        std::fs::hard_link(&primary, link).unwrap();
+        let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+        let mut rows = entries
+            .iter()
+            .map(|row| row.usage.input_tokens)
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        assert_eq!(rows, [100, 200], "{relative}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shorter_route_to_a_pair_can_allow_a_back_edge_on_one_side() {
+    use std::os::unix::fs::symlink;
+
+    for (via, direct) in [("z", "a"), ("a", "z")] {
+        for (cyclic, ordinary) in [("work/p", "other/f"), ("other/f", "work/p")] {
+            let fixture = Fixture::new();
+            write_owner(&fixture, "work/p", "p", 6, None);
+            write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+            write_task(&fixture, &format!("{cyclic}/{via}"), &[100]);
+            write_task(&fixture, &format!("{ordinary}/{direct}/back"), &[100]);
+            for owner in [cyclic, ordinary] {
+                let first = fixture.create_dir_all(format!("store/{owner}/{via}"));
+                let second = fixture.create_dir_all(format!("store/{owner}/{direct}"));
+                symlink(&second, first.join("k")).unwrap();
+                if owner == cyclic {
+                    symlink(&first, second.join("back")).unwrap();
+                }
+            }
+            let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+            let total = entries
+                .iter()
+                .map(|entry| entry.usage.input_tokens)
+                .sum::<u64>();
+            assert_eq!(total, 100, "{cyclic} via {via}");
+        }
+    }
+}
+
+#[test]
+fn converging_links_share_work_while_the_same_ancestor_blocks_a_cycle() {
+    let mut visits = 0;
+    let levels = 12;
+    store::walk_routes(
+        std::iter::once((0, 0)),
+        PartialEq::eq,
+        |&(depth, branch), next| {
+            visits += 1;
+            if depth == levels {
+                next.insert((0, 0));
+            } else if branch == 0 {
+                next.extend([(depth, 1), (depth, 2)]);
+            } else {
+                next.insert((depth + 1, 0));
+            }
+        },
+    );
+    assert_eq!(visits, 3 * levels + 1);
+}
+
+#[test]
+fn converging_links_do_not_revisit_each_combination_of_return_paths() {
+    let levels = 16;
+    for offset in [0, 3 * levels + 1] {
+        let comparisons = std::cell::Cell::new(0);
+        let mut visited = std::collections::BTreeSet::new();
+        store::walk_routes(
+            std::iter::once((0, 0)),
+            |(a, b), (x, y)| {
+                comparisons.set(comparisons.get() + 1);
+                a == x || b == y
+            },
+            |&(copy, original), next| {
+                assert!(visited.insert((copy, original)));
+                if copy != original {
+                    return;
+                }
+                if copy == 3 * levels {
+                    for level in 0..levels {
+                        for branch in [3 * level + 1, 3 * level + 2] {
+                            next.insert((branch, branch + offset));
+                        }
+                    }
+                } else if copy % 3 == 0 {
+                    next.extend([(copy + 1, copy + 1), (copy + 2, copy + 2)]);
+                } else {
+                    let junction = (copy / 3 + 1) * 3;
+                    next.insert((junction, junction));
+                }
+            },
+        );
+        let expected = if offset == 0 {
+            3 * levels + 1
+        } else {
+            5 * levels + 1
+        };
+        assert_eq!(visited.len(), expected);
+        assert!(comparisons.get() < 4 * expected * expected);
+    }
+}
+
+#[test]
+fn a_return_to_shared_directories_needs_a_route_around_each_conflict() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum Dir {
+        Start,
+        Bypass,
+        Other,
+        Gate,
+        Junction(usize),
+        Branch(usize, bool),
+        Shortcut(usize, bool),
+        Return,
+        End,
+        Loop,
+        Exit,
+    }
+    use Dir::{Branch, Bypass, End, Exit, Gate, Junction, Loop, Other, Return, Shortcut, Start};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Layout {
+        OneGate,
+        TwoGates,
+        CyclicBypass,
+        EarlyReturn,
+    }
+    use Layout::{CyclicBypass, EarlyReturn, OneGate, TwoGates};
+
+    let levels = 12;
+    let same = |dir| (dir, dir);
+    let first = same(Junction(0));
+    let last = same(Junction(levels));
+    let turn = (Other, Return);
+    let target = (Gate, End);
+    for layout in [OneGate, TwoGates, EarlyReturn, CyclicBypass] {
+        let mut edges = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut link = |from, to| {
+            edges.entry(from).or_default().insert(to);
+        };
+        link(same(Start), same(Gate));
+        link(same(Bypass), first);
+        let entry = if layout == EarlyReturn { turn } else { first };
+        link(same(Gate), entry);
+        if layout != OneGate {
+            link(same(Start), same(Other));
+            link(same(Other), entry);
+        }
+        match layout {
+            OneGate => link(last, target),
+            EarlyReturn => {
+                link(turn, first);
+                link(last, target);
+            }
+            TwoGates | CyclicBypass => {
+                link(last, turn);
+                link(turn, target);
+            }
+        }
+        if layout == CyclicBypass {
+            link(same(Start), same(Loop));
+            link(same(Loop), (Loop, Exit));
+            link(same(Other), (Loop, Exit));
+            link((Loop, Exit), first);
+        }
+        for i in 0..levels {
+            for side in [false, true] {
+                let branch = Branch(i, side);
+                link(same(Junction(i)), same(branch));
+                link(same(branch), same(Junction(i + 1)));
+                let shortcut = (branch, Shortcut(i, side));
+                if layout == OneGate {
+                    link(same(Gate), shortcut);
+                    link(shortcut, same(Junction(i)));
+                } else {
+                    link(same(Other), shortcut);
+                    link(shortcut, entry);
+                }
+            }
+        }
+        for bypass in [false, true] {
+            let comparisons = std::cell::Cell::new(0);
+            let mut visited = BTreeSet::new();
+            store::walk_routes(
+                std::iter::once(same(Start)),
+                |(a, b), (x, y)| {
+                    comparisons.set(comparisons.get() + 1);
+                    a == x || b == y
+                },
+                |&pair, next| {
+                    assert!(visited.insert(pair));
+                    if bypass && pair == same(Start) {
+                        next.insert(same(Bypass));
+                    }
+                    if let Some(children) = edges.get(&pair) {
+                        next.extend(children);
+                    }
+                },
+            );
+            assert_eq!(visited.contains(&target), bypass, "{layout:?}");
+            assert!(
+                comparisons.get() < 4 * visited.len() * visited.len(),
+                "{layout:?} with bypass {bypass} took {} comparisons",
+                comparisons.get()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_shared_junction_keeps_the_only_prefix_that_avoids_both_cycles() {
+    let mut visited = std::collections::BTreeSet::new();
+    store::walk_routes(
+        [(0, 10), (1, 11)].into_iter(),
+        |(a, b), (x, y)| a == x || b == y,
+        |&pair, next| {
+            visited.insert(pair);
+            match pair {
+                (0, 10) | (1, 11) => next.extend([(2, 13)]),
+                (2, 13) => next.extend([(1, 12), (3, 10)]),
+                (3, 10) => next.extend([(1, 12)]),
+                _ => {}
+            }
+        },
+    );
+    assert!(visited.contains(&(1, 12)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_cycle_cannot_create_a_matching_artifact_path() {
+    for (cyclic, ordinary) in [("work/p", "other/f"), ("other/f", "work/p")] {
+        let fixture = Fixture::new();
+        write_owner(&fixture, "work/p", "p", 6, None);
+        write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+        write_task(&fixture, cyclic, &[100]);
+        write_task(&fixture, &format!("{ordinary}/step/back"), &[100]);
+        let dir = fixture.path(format!("store/{cyclic}"));
+        let middle = fixture.create_dir_all("middle");
+        std::os::unix::fs::symlink(&middle, dir.join("step")).unwrap();
+        std::os::unix::fs::symlink(&dir, middle.join("back")).unwrap();
+        let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+        let total = entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .sum::<u64>();
+        assert_eq!(total, 200, "cycle under {cyclic}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_directory_links_preserve_the_relative_artifact_path() {
+    use std::os::unix::fs::symlink;
+
+    for copied in [100, 102] {
+        let fixture = Fixture::new();
+        write_owner(&fixture, "work/p", "p", 6, None);
+        write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+        write_task(&fixture, "work/p/step/next", &[100]);
+        write_task(&fixture, "other/f/step/next", &[copied, 200]);
+        for (owner, alias) in [("other/f", "aaa"), ("work/p", "bbb")] {
+            let dir = fixture.path(format!("store/{owner}"));
+            let outside = fixture.create_dir_all(alias);
+            for (from, target) in [
+                (dir.join("step/next"), "inner"),
+                (dir.join("step"), "middle"),
+                (dir, "outer"),
+            ] {
+                let to = outside.join(target);
+                std::fs::rename(&from, &to).unwrap();
+                symlink(&to, &from).unwrap();
+            }
+            symlink(
+                outside.join("outer"),
+                fixture.path(format!("store/{alias}")),
+            )
+            .unwrap();
+        }
+        let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+        let mut rows = entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        if copied == 100 {
+            assert_eq!(rows, [100, 200]);
+        } else {
+            assert_eq!(rows, [100, 102, 200]);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_file_inside_a_linked_copy_directory_keeps_its_owner() {
+    use std::os::unix::fs::symlink;
+
+    for hard_link in [false, true] {
+        let fixture = Fixture::new();
+        write_owner(&fixture, "work/p", "p", 6, None);
+        write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+        write_task(&fixture, "work/p", &[100]);
+        write_task(&fixture, "other/f", &[100, 200]);
+        let directory = fixture.path("store/other/f");
+        let file = directory.join("task.jsonl");
+        let name = fixture.create_dir_all("store/aaa").join("early.jsonl");
+        if hard_link {
+            std::fs::hard_link(&file, &name).unwrap();
+        } else {
+            std::fs::rename(&file, &name).unwrap();
+            symlink(&name, &file).unwrap();
+        }
+        let target = fixture.path("store/linked");
+        std::fs::rename(&directory, &target).unwrap();
+        symlink(&target, &directory).unwrap();
+        let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+        let mut rows = entries
+            .iter()
+            .map(|row| row.usage.input_tokens)
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        assert_eq!(rows, [100, 200], "hard_link={hard_link}");
     }
 }
 
@@ -2463,6 +2846,566 @@ fn skips_subagent_artifact_transcripts_but_keeps_fresh_context_child_sessions() 
             "single_thread={single_thread}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_charges_a_linked_transcript_to_its_ordinary_root_once() {
+    use std::os::unix::fs::symlink;
+
+    let shared = SharedArgs::default();
+    for directory in [false, true] {
+        let fixture = Fixture::new();
+        let log = fixture.write_file(
+            "primary/project-a/session.jsonl",
+            usage_line("2026-01-02T10:00:00.000Z", 100, 1, 0, 0),
+        );
+        let primary = fixture.path("primary");
+        let other = fixture.create_dir_all("other");
+        if directory {
+            symlink(log.parent().unwrap(), other.join("project-b")).unwrap();
+        } else {
+            symlink(&log, other.join("alias.jsonl")).unwrap();
+        }
+        for roots in [[&primary, &other], [&other, &primary]] {
+            let list = format!("{},{}", roots[0].display(), roots[1].display());
+            for entries in [
+                load_default(&shared, list.into(), None),
+                load_store(&shared, roots.map(Clone::clone).into()),
+            ] {
+                assert_eq!(entries.len(), 1, "roots={roots:?}, directory={directory}");
+                assert_eq!(entries[0].usage.input_tokens, 100);
+                assert_eq!(&*entries[0].project, "project-a");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn configured_root_aliases_remain_available_for_absolute_fork_references() {
+    let fixture = Fixture::new();
+    let agent = fixture.create_dir_all("real");
+    let sessions = fixture.create_dir_all("real/sessions");
+    let alias = fixture.path("alias");
+    std::os::unix::fs::symlink(&agent, &alias).unwrap();
+    let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+    fixture.write_file(
+        "real/sessions/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "real/sessions/child.jsonl",
+        [
+            session_line(
+                "child",
+                "2026-01-03T00:00:00.000Z",
+                Some(&alias.join("sessions/parent.jsonl")),
+            ),
+            replay,
+            usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+        ]
+        .join("\n"),
+    );
+
+    let linked = alias.join("sessions");
+    for roots in [
+        vec![&sessions, &linked],
+        vec![&linked, &sessions],
+        vec![&sessions],
+    ] {
+        let paths = roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let agents = roots
+            .iter()
+            .map(|root| root.parent().unwrap().display().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        for dirs in [
+            paths::paths(Some(&paths), None).unwrap(),
+            paths::paths(None, Some(&agents)).unwrap(),
+            paths::named_store_paths(&paths).unwrap(),
+        ] {
+            let store = StoreFiles::discover(dirs.clone(), &Diagnostics::new("omp"));
+            assert_eq!(store.files.len(), 2);
+            assert!(
+                store.files.iter().all(|path| path.starts_with(&sessions)),
+                "{paths}"
+            );
+            let entries = load_store(&SharedArgs::default(), dirs);
+            let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
+            assert_eq!(
+                input,
+                if roots.len() == 2 { 300 } else { 400 },
+                "paths={paths}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_working_directory_match_must_agree_with_each_child_location() {
+    let store = StoreFiles::discover(Vec::new(), &Diagnostics::new("pi"));
+    let parent = Path::new("parent.jsonl");
+    let child = Path::new("other/child.jsonl");
+    let other = store.replay_path(Path::new("other/parent.jsonl"));
+    let same = Path::new("child.jsonl");
+    let mut paths = ReplayPaths::new(&store);
+    paths.by_path = HashMap::from([(store.replay_path(parent), 0), (other.clone(), 1)]);
+    for routes in [[child, same], [same, child]] {
+        assert_eq!(
+            paths.resolve_parent(parent, routes.into_iter()),
+            ParentMatch::Ambiguous
+        );
+    }
+    paths.by_path.insert(other, 0);
+    assert_eq!(
+        paths.resolve_parent(parent, [child].into_iter()),
+        ParentMatch::Unique(0)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_fork_parents_use_all_discovered_child_locations() {
+    for hard_link in [true, false] {
+        let fixture = Fixture::new();
+        let left = fixture.create_dir_all("left");
+        let right = fixture.create_dir_all("right");
+        let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+        let parent = [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n");
+        fixture.write_file("left/parent.jsonl", &parent);
+        let child = [
+            session_line(
+                "child",
+                "2026-01-03T00:00:00.000Z",
+                Some(Path::new("parent.jsonl")),
+            ),
+            replay,
+            usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+        ]
+        .join("\n");
+        if hard_link {
+            let file = fixture.write_file("left/child.jsonl", &child);
+            std::fs::hard_link(file, right.join("child.jsonl")).unwrap();
+        } else {
+            let file = fixture.write_file("right/child.jsonl", &child);
+            std::os::unix::fs::symlink(file, left.join("child.jsonl")).unwrap();
+        }
+        for ambiguous in [false, true] {
+            if ambiguous {
+                fixture.write_file(
+                    "right/parent.jsonl",
+                    [
+                        session_line("other", "2026-01-01T00:00:00.000Z", None),
+                        usage_line("2026-01-02T09:00:00.000Z", 75, 8, 0, 0),
+                    ]
+                    .join("\n"),
+                );
+            }
+            for roots in [[&left, &right], [&right, &left]] {
+                let entries = load_store(&SharedArgs::default(), roots.map(Clone::clone).into());
+                let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
+                assert_eq!(
+                    input,
+                    if ambiguous { 475 } else { 300 },
+                    "roots={roots:?}, hard_link={hard_link}, ambiguous={ambiguous}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_back_to_the_child_directory_cannot_supply_a_relative_parent() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let dir = fixture.create_dir_all("store/work");
+    let middle = fixture.create_dir_all("other");
+    symlink(&middle, dir.join("next")).unwrap();
+    symlink(&dir, middle.join("back")).unwrap();
+    let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+    fixture.write_file(
+        "store/work/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/work/child.jsonl",
+        [
+            session_line(
+                "child",
+                "2026-01-03T00:00:00.000Z",
+                Some(Path::new("../../parent.jsonl")),
+            ),
+            replay,
+        ]
+        .join("\n"),
+    );
+    let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+    assert_eq!(entries.len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_parents_can_reach_either_side_of_nested_directory_links() {
+    use std::os::unix::fs::symlink;
+
+    for (owner, other) in [("a", "b"), ("b", "a")] {
+        let fixture = Fixture::new();
+        let root = fixture.create_dir_all("sessions");
+        let first = fixture.create_dir_all("external/first");
+        let second = fixture.create_dir_all("external/second");
+        for dir in ["a", "b"] {
+            let dir = fixture.create_dir_all(format!("sessions/{dir}"));
+            symlink(&first, dir.join("link")).unwrap();
+        }
+        symlink(&second, first.join("next")).unwrap();
+        symlink(&first, second.join("back")).unwrap();
+        let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+        fixture.write_file(
+            format!("sessions/{owner}/parent.jsonl"),
+            [
+                session_line("parent", "2026-01-01T00:00:00.000Z", None),
+                replay.clone(),
+            ]
+            .join("\n"),
+        );
+        fixture.write_file(
+            "external/second/child.jsonl",
+            [
+                session_line(
+                    "child",
+                    "2026-01-03T00:00:00.000Z",
+                    Some(Path::new("../../parent.jsonl")),
+                ),
+                replay,
+                usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+            ]
+            .join("\n"),
+        );
+        let total = || {
+            load_store(&SharedArgs::default(), vec![root.clone()])
+                .iter()
+                .map(|entry| entry.usage.input_tokens)
+                .sum::<u64>()
+        };
+        assert_eq!(total(), 300, "sole parent in {owner}");
+        fixture.write_file(
+            format!("sessions/{other}/parent.jsonl"),
+            [
+                session_line("other", "2026-01-01T00:00:00.000Z", None),
+                usage_line("2026-01-02T09:00:00.000Z", 75, 8, 0, 0),
+            ]
+            .join("\n"),
+        );
+        assert_eq!(total(), 475, "conflicting parent in {other}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn replay_resolves_nested_directory_aliases_under_an_unvisited_spelling() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("sessions");
+    let direct = fixture.create_dir_all("sessions/real");
+    let nested = fixture.create_dir_all("external");
+    symlink(&direct, root.join("alias")).unwrap();
+    symlink(&nested, direct.join("next")).unwrap();
+    symlink(&root, direct.join("back")).unwrap();
+    let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+    fixture.write_file(
+        "external/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n"),
+    );
+    for reference in [
+        "alias/next/parent.jsonl",
+        "alias/back/alias/next/parent.jsonl",
+    ] {
+        fixture.write_file(
+            "sessions/child.jsonl",
+            [
+                session_line(
+                    "child",
+                    "2026-01-03T00:00:00.000Z",
+                    Some(&root.join(reference)),
+                ),
+                replay.clone(),
+                usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+            ]
+            .join("\n"),
+        );
+        let entries = load_store(&SharedArgs::default(), vec![root.clone()]);
+        let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
+        assert_eq!(input, 300, "reference={reference:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_links_keep_the_ordinary_roots_project_in_both_orders() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("ordinary");
+    let file = fixture.write_file(
+        "ordinary/original/session.jsonl",
+        usage_line("2026-01-01T10:00:00Z", 100, 10, 0, 0),
+    );
+    let alias = fixture
+        .create_dir_all("external/alias")
+        .join("session.jsonl");
+    std::fs::hard_link(&file, &alias).unwrap();
+    let linked = fixture.path("linked");
+    symlink(fixture.path("external"), &linked).unwrap();
+    for roots in [[&linked, &root], [&root, &linked]] {
+        let entries = load_store(&SharedArgs::default(), roots.map(Clone::clone).into());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(&*entries[0].project, "original");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_linked_parents_keep_one_owner_and_all_replay_paths() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let left = fixture.create_dir_all("left");
+    let right = fixture.create_dir_all("right");
+    let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+    let parent = fixture.write_file(
+        "left/project-a/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n"),
+    );
+    let alias = fixture.create_dir_all("right/project-b").join("copy.jsonl");
+    std::fs::hard_link(&parent, &alias).unwrap();
+    let via_link = left.join("linked.jsonl");
+    symlink(&alias, &via_link).unwrap();
+    for (reference, expected) in [
+        (parent, 300),
+        (alias, 300),
+        (via_link, 300),
+        (PathBuf::from("parent"), 300),
+        (PathBuf::from("unknown"), 400),
+    ] {
+        fixture.write_file(
+            "right/child.jsonl",
+            [
+                session_line("child", "2026-01-03T00:00:00.000Z", Some(&reference)),
+                replay.clone(),
+                usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+            ]
+            .join("\n"),
+        );
+        for roots in [[&left, &right], [&right, &left]] {
+            let entries = load_store(&SharedArgs::default(), roots.map(Clone::clone).into());
+            let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
+            assert_eq!(input, expected, "roots={roots:?}, reference={reference:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn replay_matches_the_parent_when_discovery_keeps_a_different_route() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("sessions");
+    let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+    let parent = fixture.write_file(
+        "external/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n"),
+    );
+    let alias = root.join("a.jsonl");
+    symlink(&parent, &alias).unwrap();
+    symlink("external", fixture.path("public")).unwrap();
+    symlink("../public/parent.jsonl", root.join("other.jsonl")).unwrap();
+    symlink(fixture.path("external"), root.join("z-run")).unwrap();
+    symlink(fixture.path("external"), root.join("zz")).unwrap();
+
+    for (reference, expected) in [
+        (alias, 300),
+        (parent, 300),
+        (fixture.path("public/parent.jsonl"), 300),
+        (PathBuf::from("../a.jsonl"), 300),
+        (PathBuf::from("../zz/parent.jsonl"), 300),
+        (PathBuf::from("../unknown.jsonl"), 400),
+    ] {
+        fixture.write_file(
+            "external/child.jsonl",
+            [
+                session_line("child", "2026-01-03T00:00:00.000Z", Some(&reference)),
+                replay.clone(),
+                usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+            ]
+            .join("\n"),
+        );
+        let shared = SharedArgs::default();
+        for entries in [
+            load_default(&shared, root.clone(), None),
+            load_store(&shared, vec![root.clone()]),
+        ] {
+            let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
+            assert_eq!(input, expected, "reference={reference:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_store_root_cannot_expose_a_debug_directory() {
+    for suffix in ["", "nested"] {
+        let fixture = Fixture::new();
+        let debug = fixture.create_dir_all("external/subagent-artifacts");
+        let alias = fixture.path("store");
+        std::os::unix::fs::symlink(&debug, &alias).unwrap();
+        fixture.write_file(
+            Path::new("external/subagent-artifacts")
+                .join(suffix)
+                .join("debug.jsonl"),
+            usage_line("2026-01-02T10:00:00.000Z", 400, 1, 0, 0),
+        );
+        let shared = SharedArgs::default();
+        let root = alias.join(suffix);
+        assert!(load_default(&shared, root.clone(), None).is_empty());
+        assert!(load_store(&shared, vec![root.clone()]).is_empty());
+        fixture.write_file(
+            "primary/usage.jsonl",
+            usage_line("2026-01-02T11:00:00.000Z", 100, 1, 0, 0),
+        );
+        let primary = fixture.path("primary-link");
+        std::os::unix::fs::symlink(fixture.path("primary"), &primary).unwrap();
+        for dirs in [[&root, &primary], [&primary, &root]] {
+            let entries = load_store(&shared, dirs.map(Clone::clone).into());
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].usage.input_tokens, 100);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_session_directory_takes_precedence_over_debug_aliases() {
+    use std::os::unix::fs::symlink;
+
+    for directory in [true, false] {
+        for name in ["run-abc", "z-run"] {
+            let fixture = Fixture::new();
+            fixture.write_file(
+                "external/primary/session.jsonl",
+                usage_line("2026-01-02T10:00:00.000Z", 100, 1, 0, 0),
+            );
+            let project = fixture.create_dir_all("sessions/project");
+            let primary = fixture.path("external/primary");
+            symlink(&primary, project.join(name)).unwrap();
+            let ignored = project.join("subagent-artifacts");
+            if directory {
+                symlink(&primary, ignored).unwrap();
+            } else {
+                std::fs::create_dir(&ignored).unwrap();
+                symlink(primary.join("session.jsonl"), ignored.join("copy.jsonl")).unwrap();
+            }
+            let shared = SharedArgs::default();
+            for entries in [
+                load_default(&shared, fixture.path("sessions"), None),
+                load_store(&shared, vec![fixture.path("sessions")]),
+            ] {
+                assert_eq!(entries.len(), 1, "directory={directory}, route={name}");
+                assert_eq!(entries[0].usage.input_tokens, 100);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ignored_links_own_debug_transcripts_before_other_links_in_either_order() {
+    use std::os::unix::fs::symlink;
+
+    for directory in [true, false] {
+        for name in ["a", "z"] {
+            let fixture = Fixture::new();
+            let debug = "external/debug.jsonl";
+            fixture.write_file(debug, usage_line("2026-01-02T10:00:00.000Z", 400, 1, 0, 0));
+            fixture.write_file(
+                "sessions/project/primary.jsonl",
+                usage_line("2026-01-03T10:00:00.000Z", 100, 1, 0, 0),
+            );
+            let link = format!("sessions/project/{name}.jsonl");
+            symlink(fixture.path(debug), fixture.path(&link)).unwrap();
+            let ignored = fixture.path("sessions/project/subagent-artifacts");
+            if directory {
+                symlink(fixture.path("external"), ignored).unwrap();
+            } else {
+                std::fs::create_dir(&ignored).unwrap();
+                symlink(fixture.path(debug), ignored.join("debug.jsonl")).unwrap();
+                symlink(
+                    fixture.path("sessions/project/primary.jsonl"),
+                    ignored.join("copy.jsonl"),
+                )
+                .unwrap();
+            }
+            let shared = SharedArgs::default();
+            for entries in [
+                load_default(&shared, fixture.path("sessions"), None),
+                load_store(&shared, vec![fixture.path("sessions")]),
+            ] {
+                assert_eq!(entries.len(), 1, "directory={directory}, alias={name}");
+                assert_eq!(entries[0].usage.input_tokens, 100);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_outside_the_artifacts_directory_cannot_reintroduce_debug_usage() {
+    let fixture = Fixture::new();
+    let debug = "sessions/project/subagent-artifacts/debug.jsonl";
+    fixture.write_file(
+        debug,
+        usage_line("2026-01-02T10:00:00.000Z", 100, 10, 20, 3),
+    );
+    std::os::unix::fs::symlink(
+        fixture.path(debug),
+        fixture.path("sessions/project/alias.jsonl"),
+    )
+    .unwrap();
+    let shared = SharedArgs::default();
+    assert!(load_default(&shared, fixture.path("sessions"), None).is_empty());
+    assert!(load_store(&shared, vec![fixture.path("sessions")]).is_empty());
 }
 
 #[test]

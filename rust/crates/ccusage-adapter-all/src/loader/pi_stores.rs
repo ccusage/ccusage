@@ -3,56 +3,92 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ccusage_adapter_common::source::SourceOptions;
+use ccusage_adapter_common::{Split, map_parallel, source::SourceOptions};
+use ccusage_cli::home::path_identity;
+use ccusage_core::fast::FxHashMap;
 
-use super::ResolvedNamedPiStore;
 use crate::{Result, adapter::pi, cli::NamedPiStore};
 
-pub(super) fn resolve_named_pi_store_paths(
-    stores: &[NamedPiStore],
-    default_pi: SourceOptions<'_>,
-) -> Result<Vec<ResolvedNamedPiStore>> {
-    let mut owners = BTreeMap::<PathBuf, String>::new();
-    for path in pi::default_paths(default_pi.pi_path, default_pi.pi_agent_dir)? {
-        owners.insert(path_key(&path), "default pi store".to_string());
+fn check_overlap(label: &str, conflicts: BTreeSet<&str>) -> Result<()> {
+    if !conflicts.is_empty() {
+        let others = conflicts.into_iter().collect::<Vec<_>>().join(", ");
+        return Err(crate::cli_error(format!(
+            "Invalid ccusage config: {label} paths overlap {others}"
+        )));
     }
-
-    let mut resolved = Vec::with_capacity(stores.len());
-    for store in stores {
-        let mut paths = Vec::new();
-        let mut collision_owners = BTreeSet::new();
-        for path in pi::named_store_paths(&store.path)? {
-            let key = path_key(&path);
-            if let Some(owner) = owners
-                .iter()
-                .find(|(owned, _)| paths_overlap(&key, owned))
-                .map(|(_, owner)| owner.clone())
-            {
-                collision_owners.insert(owner);
-                continue;
-            }
-            owners.insert(key, format!("pi.stores name '{}'", store.name));
-            paths.push(path);
-        }
-
-        if !collision_owners.is_empty() {
-            return Err(crate::cli_error(format!(
-                "Invalid ccusage config: pi.stores name '{}' paths overlap {}",
-                store.name,
-                collision_owners.into_iter().collect::<Vec<_>>().join(", ")
-            )));
-        }
-
-        resolved.push(ResolvedNamedPiStore {
-            name: store.name.clone(),
-            paths,
-        });
-    }
-    Ok(resolved)
+    Ok(())
 }
 
-fn path_key(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+pub(super) fn resolve_pi_stores(
+    stores: &[NamedPiStore],
+    default_pi: SourceOptions<'_>,
+    single_thread: bool,
+) -> Result<Vec<pi::Store>> {
+    if stores.is_empty() {
+        return Ok(Vec::new());
+    }
+    struct StoreSpec<'a> {
+        name: Option<&'a str>,
+        label: String,
+        paths: Vec<PathBuf>,
+    }
+
+    let mut specs = vec![StoreSpec {
+        name: None,
+        label: "default pi store".into(),
+        paths: pi::default_paths(default_pi.pi_path, default_pi.pi_agent_dir)?,
+    }];
+    for store in stores {
+        specs.push(StoreSpec {
+            name: Some(&store.name),
+            label: format!("pi.stores name '{}'", store.name),
+            paths: pi::named_store_paths(&store.path)?,
+        });
+    }
+
+    let mut owners = BTreeMap::<PathBuf, &str>::new();
+    for spec in &specs {
+        let mut conflicts = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        for path in &spec.paths {
+            let key = path_identity(path);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if spec.name.is_some()
+                && let Some((_, &label)) =
+                    owners.iter().find(|(owned, _)| paths_overlap(&key, owned))
+            {
+                conflicts.insert(label);
+            } else {
+                owners.insert(key, &spec.label);
+            }
+        }
+        check_overlap(&spec.label, conflicts)?;
+    }
+
+    let discovered = map_parallel(&specs, single_thread, Split::ByCount, |spec| {
+        match spec.name {
+            None => pi::Store::primary(spec.paths.clone()),
+            Some(name) => pi::Store::named(
+                Box::leak(name.to_owned().into_boxed_str()),
+                spec.paths.clone(),
+            ),
+        }
+    });
+
+    let mut seen = FxHashMap::default();
+    for (spec, source) in specs.iter().zip(&discovered) {
+        let mut conflicts = BTreeSet::new();
+        for id in source.transcript_ids() {
+            let owner = *seen.entry(id).or_insert(spec.label.as_str());
+            if owner != spec.label {
+                conflicts.insert(owner);
+            }
+        }
+        check_overlap(&spec.label, conflicts)?;
+    }
+    Ok(discovered)
 }
 
 fn paths_overlap(left: &Path, right: &Path) -> bool {
