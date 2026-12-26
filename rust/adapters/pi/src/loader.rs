@@ -3,7 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ccusage_adapter_common::{source::LoadContext, units::read_typed_units};
+use ccusage_adapter_common::{fold_parents, source::LoadContext, units::read_typed_units};
+use ccusage_core::fast::FxHashMap;
 
 use crate::{LoadedEntry, Result};
 
@@ -227,8 +228,8 @@ impl PiReplayPlan {
 
         let mut inferred = HashMap::<usize, PathBuf>::new();
         let (forks, artifacts) = loop {
-            let valid =
-                |index| lineage_conflict(index, &parent_by_child, &invalid_lineage).is_none();
+            let lineages = resolve_lineages(&parent_by_child, &invalid_lineage);
+            let valid = |index| matches!(lineages.get(&index), None | Some(Lineage::Valid));
             let forks = parent_by_child
                 .iter()
                 .filter_map(|(&child, &replay)| valid(child).then_some((child, replay)))
@@ -303,16 +304,15 @@ impl PiReplayPlan {
                 break (forks, artifacts);
             }
             // NOTE(2026-12-26, #2635): Several inferred links can close a cycle together. Remove its members as a group so independent descendants keep their verified parents regardless of file order.
-            let circular = inferred
-                .keys()
-                .copied()
-                .filter(|&child| {
-                    lineage_conflict(child, &parent_by_child, &invalid_lineage) == Some(child)
-                })
-                .collect::<Vec<_>>();
-            for child in circular {
-                inferred.remove(&child);
-                parent_by_child.remove(&child);
+            if !inferred.is_empty() {
+                let updated = resolve_lineages(&parent_by_child, &invalid_lineage);
+                inferred.retain(|child, _| {
+                    if updated.get(child) == Some(&Lineage::Cycle) {
+                        parent_by_child.remove(child);
+                        return false;
+                    }
+                    true
+                });
             }
         };
 
@@ -560,20 +560,36 @@ fn load_pruned_replays(
     gained_history
 }
 
-fn lineage_conflict(
-    child_index: usize,
-    parent_by_child: &HashMap<usize, ParentReplay>,
-    invalid_lineage: &HashSet<usize>,
-) -> Option<usize> {
-    let mut visited = HashSet::new();
-    let mut current = child_index;
-    while let Some(replay) = parent_by_child.get(&current) {
-        if invalid_lineage.contains(&current) || !visited.insert(current) {
-            return Some(current);
-        }
-        current = replay.parent_index;
-    }
-    invalid_lineage.contains(&current).then_some(current)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Lineage {
+    Valid,
+    Invalid,
+    Cycle,
+}
+
+fn resolve_lineages(
+    parents: &HashMap<usize, ParentReplay>,
+    invalid: &HashSet<usize>,
+) -> FxHashMap<usize, Lineage> {
+    fold_parents(
+        parents.keys().chain(invalid).copied(),
+        |index| {
+            if invalid.contains(&index) {
+                None
+            } else {
+                parents.get(&index).map(|replay| replay.parent_index)
+            }
+        },
+        |index, parent| {
+            if invalid.contains(&index) || matches!(parent, Some(Lineage::Invalid | Lineage::Cycle))
+            {
+                Lineage::Invalid
+            } else {
+                Lineage::Valid
+            }
+        },
+        |_| Lineage::Cycle,
+    )
 }
 
 fn resolve_session_id(

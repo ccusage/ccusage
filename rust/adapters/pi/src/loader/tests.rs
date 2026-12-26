@@ -6,6 +6,37 @@ use ccusage_test_support::Fixture;
 use serde_json::json;
 use std::path::Path;
 
+#[test]
+fn only_cycle_members_lose_their_inferred_parent() {
+    let mut links = HashMap::new();
+    for (child, parent_index) in [(0, 1), (1, 2), (2, 1), (3, 3), (4, 5), (7, 8)] {
+        links.insert(
+            child,
+            ParentReplay {
+                parent_index,
+                fork_timestamp: crate::TimestampMs::UNIX_EPOCH,
+            },
+        );
+    }
+    let invalid = HashSet::from([5, 6]);
+    let states = resolve_lineages(&links, &invalid);
+    assert_eq!(states[&0], Lineage::Invalid);
+    assert_eq!(states[&1], Lineage::Cycle);
+    assert_eq!(states[&2], Lineage::Cycle);
+    assert_eq!(states[&3], Lineage::Cycle);
+    assert_eq!(states[&4], Lineage::Invalid);
+    assert_eq!(states[&5], Lineage::Invalid);
+    assert_eq!(states[&6], Lineage::Invalid);
+    assert_eq!(states[&7], Lineage::Valid);
+    assert_eq!(states[&8], Lineage::Valid);
+
+    links.remove(&1);
+    let refreshed = resolve_lineages(&links, &invalid);
+    assert_eq!(refreshed[&0], Lineage::Valid);
+    assert_eq!(refreshed[&2], Lineage::Valid);
+    assert_eq!(refreshed[&3], Lineage::Cycle);
+}
+
 fn load_default(
     shared: &SharedArgs,
     path: PathBuf,

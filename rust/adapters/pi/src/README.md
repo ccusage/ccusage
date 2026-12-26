@@ -82,6 +82,11 @@ parent agree. Distinct matches keep the child's usage intact,
 even if the reference also matches a session ID. The Verus check on
 `ParentMatch::include` proves that further matches cannot undo ambiguity.
 
+The loader resolves each shared parent chain once per set of links. A
+cycle prevents replay suppression along the entire chain, but only
+inferred links on the cycle itself are removed. Rechecking the remaining
+links lets descendants keep a parent that is still valid.
+
 Forked session files may replay the usage history of their parent. pi copies
 the path to any entry into a fork and omp copies the whole parent file; both
 keep the copied entry IDs. omp's short random IDs are unique only within one
