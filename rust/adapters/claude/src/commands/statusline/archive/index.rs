@@ -242,7 +242,7 @@ impl Builder {
         let mut previous = session.as_str();
         // NOTE(2026-12-26): Every cross-file merge needs a matching message ID. Include discarded and advisor rows before deduplication, plus both ways of identifying a session.
         for entry in rows {
-            if ids.len() + 2 > MAX_BYTES / size_of::<Tag>() {
+            if entry.details.in_session || ids.len() + 2 > MAX_BYTES / size_of::<Tag>() {
                 return false;
             }
             let recorded = entry.session_id();
