@@ -143,7 +143,18 @@ fn statusline_invocation_passes_config_pricing_overrides_to_cost_loading() {
             }),
             effort: None,
         };
-        let output = render_statusline(&hook, &args, &shared, &Diagnostics::new("claude"));
+        let now = shared.clock.now().into();
+        let today = statusline_today_shared(&args, &shared, now);
+        let history = load_history(
+            &hook,
+            &args,
+            &today,
+            &shared,
+            &Diagnostics::new("claude"),
+            now,
+            None,
+        );
+        let output = render_statusline(&hook, &args, &shared, &history, now);
         assert!(output.contains("💰 $0.40 session"), "{output}");
     })
 }
@@ -416,10 +427,12 @@ fn anchors_statusline_blocks_after_the_latest_long_pause() {
 #[test]
 fn reuses_statusline_cache_while_fresh_and_transcript_unchanged() {
     let cache = StatuslineCache {
+        history: None,
         date: "2026-01-01T00:00:00.000Z".to_string(),
         last_output: "cached status".to_string(),
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
+        version: None,
         transcript_mtime: Some(123),
         transcript_mtime_subms_nanos: Some(0),
         is_updating: false,
@@ -435,10 +448,12 @@ fn reuses_statusline_cache_while_fresh_and_transcript_unchanged() {
 #[test]
 fn invalidates_statusline_cache_when_transcript_changes() {
     let cache = StatuslineCache {
+        history: None,
         date: "2026-01-01T00:00:00.000Z".to_string(),
         last_output: "cached status".to_string(),
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
+        version: None,
         transcript_mtime: Some(123),
         transcript_mtime_subms_nanos: Some(0),
         is_updating: false,
@@ -454,10 +469,12 @@ fn invalidates_statusline_cache_when_transcript_changes() {
 #[test]
 fn returns_stale_statusline_cache_while_live_process_is_updating() {
     let cache = StatuslineCache {
+        history: None,
         date: "2026-01-01T00:00:00.000Z".to_string(),
         last_output: "stale status".to_string(),
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
+        version: None,
         transcript_mtime: Some(123),
         transcript_mtime_subms_nanos: Some(0),
         is_updating: true,

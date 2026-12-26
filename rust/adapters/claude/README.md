@@ -60,16 +60,23 @@ and a recorded PID can trigger `CheckOwner`. This Rust `const fn` cannot
 read the clock or probe a process itself.
 
 [Adapter tests](src/commands/statusline/tests.rs) cover the caller's process
-checks. On `CheckOwner`, the caller reuses the output if the updater is alive.
+checks. On `CheckOwner`, a live updater permits reuse of compatible history.
 [CLI tests](../../crates/ccusage/tests/claude_cli.rs) cover cache file access.
 With `--no-cache`, the command skips the cache file but can still read the
 transcript to render the statusline.
 
-The cache compares transcript modification times at the precision reported
-by the filesystem. If two writes have identical timestamps, the old output
-can remain visible until the refresh interval expires. Older entries with only
-a millisecond timestamp refresh once. The cached output keeps its original
-timestamp until the new output is ready.
+The cache stores the session and daily costs, active block and any context
+read from the transcript. Each invocation renders the current hook's model,
+effort, cost and context, and calculates the remaining block time again.
+A change to the session, data roots, local day, cost mode, offline setting,
+pricing overrides or required history invalidates the entry. A block expires
+at its end time. Older entries without history refresh once.
+
+The CLI checks the transcript path, file length and modification time at
+the precision reported by the filesystem. On Unix it also checks the device,
+inode and change time. On Windows it checks the creation time. A rewrite
+that preserves every checked field, or a change in another transcript, may
+stay invisible until the refresh interval expires.
 
 Verus checks that a session name is non-empty and contains no path separator,
 colon or ASCII control character before the CLI appends the file extension.
@@ -87,7 +94,7 @@ A successful refresh can repair that entry. If the new entry is too large,
 the CLI still renders the statusline and leaves the file untouched.
 
 A separate writer lock survives replacement of the cache entry. On Unix a
-contending reader can reuse the last output for the same transcript. If a
+contending reader can reuse compatible history for the same transcript. If a
 Windows lock prevents reading that entry, the CLI renders without waiting.
 The writer checks for changes under the lock and publishes a complete
 entry by renaming a sibling file. Interrupting a refresh leaves the previous
