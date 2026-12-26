@@ -937,20 +937,23 @@ fn converging_links_do_not_revisit_each_combination_of_return_paths() {
 }
 
 #[test]
-fn a_return_to_a_shared_directory_needs_a_route_around_it() {
+fn a_return_to_shared_directories_needs_a_route_around_each_conflict() {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     enum Dir {
         Start,
+        Bypass,
+        Other,
         Gate,
         Junction(usize),
         Branch(usize, bool),
         Shortcut(usize, bool),
+        Penultimate,
         End,
     }
-    use Dir::{Branch, End, Gate, Junction, Shortcut, Start};
+    use Dir::{Branch, Bypass, End, Gate, Junction, Other, Penultimate, Shortcut, Start};
 
     let levels = 12;
-    for bypass in [false, true] {
+    for (two_gates, bypass) in [(false, false), (false, true), (true, false), (true, true)] {
         let comparisons = std::cell::Cell::new(0);
         let mut visited = std::collections::BTreeSet::new();
         store::walk_routes(
@@ -964,12 +967,21 @@ fn a_return_to_a_shared_directory_needs_a_route_around_it() {
                 match pair {
                     (Start, Start) => {
                         next.insert((Gate, Gate));
+                        if two_gates {
+                            next.insert((Other, Other));
+                        }
                         if bypass {
-                            next.insert((Junction(0), Junction(0)));
+                            next.insert((Bypass, Bypass));
                         }
                     }
-                    (Gate, Gate) => {
+                    (Bypass, Bypass) => {
                         next.insert((Junction(0), Junction(0)));
+                    }
+                    (Gate, Gate) | (Other, Other) => {
+                        next.insert((Junction(0), Junction(0)));
+                        if two_gates && pair == (Gate, Gate) {
+                            return;
+                        }
                         for i in 0..levels {
                             for side in [false, true] {
                                 next.insert((Branch(i, side), Shortcut(i, side)));
@@ -977,6 +989,13 @@ fn a_return_to_a_shared_directory_needs_a_route_around_it() {
                         }
                     }
                     (Junction(i), _) if i == levels => {
+                        if two_gates {
+                            next.insert((Other, Penultimate));
+                        } else {
+                            next.insert((Gate, End));
+                        }
+                    }
+                    (Other, Penultimate) => {
                         next.insert((Gate, End));
                     }
                     (Junction(i), _) => {
@@ -985,6 +1004,7 @@ fn a_return_to_a_shared_directory_needs_a_route_around_it() {
                         }
                     }
                     (Branch(i, _), Shortcut(..)) => {
+                        let i = if two_gates { 0 } else { i };
                         next.insert((Junction(i), Junction(i)));
                     }
                     (Branch(i, _), _) => {

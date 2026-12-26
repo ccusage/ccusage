@@ -380,10 +380,44 @@ fn alternate_prefix<T: Clone + Ord + std::hash::Hash>(
             );
         }
         if let Some(previous) = parents.get(node) {
+            if failed.contains_key(node)
+                && let Some(blockers) = prefix_blockers(roots, &parents, previous.clone(), |dir| {
+                    path.iter()
+                        .find(|step| repeats(dir, step.dir))
+                        .map(|step| step.dir)
+                })
+            {
+                path.last_mut()?.blockers = blockers;
+                continue;
+            }
             pending.extend(previous.iter().map(|&dir| (dir, depth + 1)));
         }
     }
     None
+}
+
+// NOTE(2026-12-26, #2800): Different entrances can be blocked by different parts of the same suffix. Before searching a junction again, check whether any path to a root avoids the whole suffix, even allowing repeats inside that path.
+fn prefix_blockers<'a, T: Ord + std::hash::Hash>(
+    roots: &BTreeSet<T>,
+    parents: &HashMap<&'a T, Vec<&'a T>>,
+    mut pending: Vec<&'a T>,
+    blocker: impl Fn(&T) -> Option<&'a T>,
+) -> Option<HashSet<&'a T>> {
+    let mut seen = HashSet::new();
+    let mut blockers = HashSet::new();
+    while let Some(dir) = pending.pop() {
+        if !seen.insert(dir) {
+            continue;
+        }
+        if let Some(prior) = blocker(dir) {
+            blockers.insert(prior);
+        } else if roots.contains(dir) {
+            return None;
+        } else if let Some(previous) = parents.get(dir) {
+            pending.extend(previous);
+        }
+    }
+    Some(blockers)
 }
 
 fn normalize_path(path: &Path) -> PathBuf {
