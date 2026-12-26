@@ -149,11 +149,6 @@ in
             ''
               nu --no-config-file scripts/check-workspace-dependency-inheritance.nu rust
             '';
-        performance-scripts = mkRepoCheck "performance-script-check" [ pkgs.ruff pkgs.ty ] ''
-          ruff check --select E4,E7,E9,F,I apps/ccusage/scripts/{harness,run-harness}
-          ruff format --check apps/ccusage/scripts/{harness,run-harness}
-          ty check --python ${pkgs.python3}/bin/python3 apps/ccusage/scripts/{harness,run-harness}
-        '';
         comments = mkRepoCheck "comment-check" [ pkgs.nushell pkgs.ast-grep pkgs.just ] ''
           nu --no-config-file scripts/comments/check.nu --source-tree
         '';

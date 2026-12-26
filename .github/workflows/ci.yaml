@@ -159,7 +159,7 @@ jobs:
               nix run --inputs-from . nixpkgs#just -- install
               nix run --inputs-from . nixpkgs#just -- test-node
               nix run --inputs-from . nixpkgs#just -- typecheck
-          - name: Python performance and diff tests
+          - name: MoonBit performance and diff tests
             run: nix run --inputs-from . nixpkgs#just -- ccusage::test-performance-harness
       - name: Root test dependency layers for the sticky disk
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

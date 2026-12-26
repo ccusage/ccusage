@@ -15,7 +15,7 @@ test-performance-harness:
 
 # Run focused tests for the diff-refs output comparison.
 test-diff-refs:
-    scripts/run-harness harness.test_diff
+    scripts/run-harness diff_wbtest.mbt
 
 # Pipe every sample payload in test/ through `ccusage statusline --offline`.
 test-statusline:

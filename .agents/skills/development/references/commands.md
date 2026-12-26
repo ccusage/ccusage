@@ -11,7 +11,7 @@ Use `ccusage` with agent subcommands, such as `ccusage codex daily`, in code,
 tests, and examples.
 
 Choose Rust for production binaries and CPU- or memory-intensive tooling,
-Nushell for small orchestration, Python for benchmark and report comparison
+Nushell for small orchestration, MoonBit for benchmark and report comparison
 scripts, and TypeScript for JavaScript APIs or work that benefits from the npm
 ecosystem.
 

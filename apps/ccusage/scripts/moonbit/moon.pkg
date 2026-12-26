@@ -1,0 +1,6 @@
+import {
+  "moonbitlang/core/string",
+  "moonbitlang/core/json",
+}
+
+pkgtype(kind: "executable")

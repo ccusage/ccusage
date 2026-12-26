@@ -2,16 +2,17 @@ const quote_patterns = {
     nu: "r#+'|'|\"|`|#|[^r'\"`#\\\\]+|\\\\.|."
     toml: "'''|\"\"\"|'|\"|#|[^'\"#\\\\]+|\\\\.|."
     just: "'''|\"\"\"|'|\"|`|#|[^'\"`#\\\\]+|\\\\.|."
-    python: "'''|\"\"\"|'|\"|#|[^'\"#\\\\]+|\\\\.|."
+    moonbit: '"|\x27|//|[^"/\x27\\]+|\\.|.'
     config: '#|[^#]+'
 }
 
 export def lexical-comments [lines: list<string>, language: string]: nothing -> list<record> {
     let pattern = '(?<token>' + ($quote_patterns | get $language) + ')'
-    let marker = '#'
+    let marker = if $language == 'moonbit' { '//' } else { '#' }
     mut quote = ''
     mut comments = []
     for row in ($lines | enumerate) {
+        if $language == 'moonbit' and $row.item =~ '^\s*(?:#|\$)\|' { continue }
         mut column = 0
         mut skip_until = 0
         for token in ($row.item | parse --regex $pattern | get token) {

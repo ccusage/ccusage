@@ -1,0 +1,4 @@
+///|
+// NOTE(2026-11-19): The reader preserves case. Avoid rewriting identifiers.
+  #| "https://example.org"
+println("// quoted") // Untracked provenance.

@@ -44,14 +44,14 @@ script.js:6: note-format: /** Ordinary prose. */
 script.jsx:1: note-format: /* HACK */
 script.jsx:1: trailing-comment: /* HACK */
 script.jsx:1: work-marker: /* HACK */
+script.mbt:4: note-format: // Untracked provenance.
+script.mbt:4: trailing-comment: // Untracked provenance.
 script.nu:8: note-format: # XXX
 script.nu:8: trailing-comment: # XXX
 script.nu:8: work-marker: # XXX
 script.nu:13: note-format: # outside
 script.nu:13: trailing-comment: # outside
 script.nu:14: note-format: # Not help.
-script.py:3: note-format: # Untracked provenance.
-script.py:3: trailing-comment: # Untracked provenance.
 script.sh:9: note-format: # HACK
 script.sh:9: trailing-comment: # HACK
 script.sh:9: work-marker: # HACK
