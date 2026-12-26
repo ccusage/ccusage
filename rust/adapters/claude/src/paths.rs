@@ -803,7 +803,7 @@ fn recorded_session_id(marker: &LinePrefilter, line: &[u8]) -> Option<String> {
         .session_id
 }
 
-fn modified_millis(metadata: &fs::Metadata) -> Option<i64> {
+pub(super) fn modified_millis(metadata: &fs::Metadata) -> Option<i64> {
     metadata
         .modified()
         .ok()?

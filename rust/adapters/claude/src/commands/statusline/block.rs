@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    fs::Metadata,
+    path::{Path, PathBuf},
+};
 
 use ccusage_adapter_common::source::UsageLoadContext;
 use ccusage_core::{
@@ -19,38 +22,40 @@ use crate::{
 
 const STATUSLINE_BLOCK_LOOKBACK_DAYS: [i64; 3] = [1, 7, 30];
 
+type Observation<'a> = dyn Fn(&Path, Option<&Path>, &Metadata, &[BlockEntry]) + Sync + 'a;
+
 pub(super) fn windowed_costs(
     args: &StatuslineArgs,
     shared: &SharedArgs,
     today: &SharedArgs,
     now: TimestampMs,
     diagnostics: &Diagnostics,
+    observe: Option<&Observation<'_>>,
 ) -> Result<(f64, Option<SessionBlock>)> {
     let paths = claude_paths()?;
     let roots = projects_roots(&paths);
     let context = UsageLoadContext::new(shared);
     let read = |file: &PathBuf| {
-        read_block_file(
+        let root = containing_projects_root(file, &roots);
+        let (rows, metadata) = read_block_file(
             file,
-            containing_projects_root(file, &roots),
+            root,
             context.window().timezone(),
             context.table(),
             diagnostics,
             BlockView::Window,
-        )
-        .0
+        );
+        if let (Some(observe), Some(metadata)) = (observe, metadata) {
+            observe(file, root, &metadata, &rows);
+        }
+        rows
     };
     let initial = read_usage_files_since(&paths, None, diagnostics, today, now, read);
     let mut files = initial.kept;
     let mut remaining = initial.pruned;
     let mut entries = deduplicated(&mut files);
     let window = ReportWindow::from_shared(today);
-    let today_cost = sum_costs(
-        entries
-            .iter()
-            .filter(|entry| window.contains_entry_date(entry.details.date))
-            .map(|entry| entry.details.cost),
-    );
+    let today_cost = day_cost(&entries, &window);
     let session_ms = ccusage_core::cli::SessionLength::DEFAULT.as_millis();
     for days in STATUSLINE_BLOCK_LOOKBACK_DAYS {
         let wider = statusline_block_shared(args, shared, now, days);
@@ -105,6 +110,15 @@ fn deduplicated(files: &mut [(PathBuf, Vec<BlockEntry>)]) -> Vec<&BlockEntry> {
     files.sort_by(|(left, _), (right, _)| usage_file_order(left, right));
     let count = files.iter().map(|(_, records)| records.len()).sum();
     dedupe_ordered(files.iter().map(|(_, records)| records), count).0
+}
+
+pub(super) fn day_cost(entries: &[&BlockEntry], window: &ReportWindow) -> f64 {
+    sum_costs(
+        entries
+            .iter()
+            .filter(|entry| window.contains_entry_date(entry.details.date))
+            .map(|entry| entry.details.cost),
+    )
 }
 
 pub(super) fn find_active_block(

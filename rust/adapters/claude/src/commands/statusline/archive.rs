@@ -1,27 +1,54 @@
 use ccusage_adapter_common::{Split, map_parallel, source::UsageLoadContext};
 use ccusage_core::{
-    Diagnostics, ReportWindow, TimestampMs,
-    cli::{SessionLength, SharedArgs},
+    Diagnostics, PruneBefore, ReportWindow, TimestampMs,
+    cli::{SessionLength, SharedArgs, StatuslineArgs},
+    state_file::LogFile,
 };
 
 use crate::{
     daily::{BlockEntry, BlockView, read_block_file},
     dedupe::{DedupEntry, dedupe_files},
     load::load_entries_with_mode,
-    paths::{claude_paths, containing_projects_root, projects_roots, visit_usage_files},
+    paths::{
+        claude_paths, containing_projects_root, modified_millis, projects_roots, visit_usage_files,
+    },
 };
 
-use super::cache::CacheUpdate;
+use super::{Usage, block, cache::CacheUpdate};
 use index::{Archive, Builder};
 
 mod index;
 mod policy;
 
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    Session(&'a str),
+    Window(Option<PruneBefore>),
+}
+
+impl Scope<'_> {
+    fn admitted(self, metadata: &std::fs::Metadata) -> bool {
+        match self {
+            Self::Window(Some(cutoff)) => {
+                modified_millis(metadata).is_some_and(|at| !cutoff.is_stale(at))
+            }
+            Self::Session(_) | Self::Window(None) => true,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum Read {
+    Skip,
+    Live,
+    Rescan,
+}
+
 impl Archive<'_> {
     fn replay(
         &self,
         update: &CacheUpdate<'_>,
-        session: &str,
+        scope: Scope<'_>,
         shared: &SharedArgs,
         now: TimestampMs,
     ) -> Option<Vec<BlockEntry>> {
@@ -31,7 +58,9 @@ impl Archive<'_> {
             SessionLength::DEFAULT.as_millis(),
             now.as_millis(),
         )?;
-        if self.might_contain(session) {
+        if let Scope::Session(session) = scope
+            && self.might_contain(session)
+        {
             return None;
         }
         let diagnostics = Diagnostics::new("claude");
@@ -39,16 +68,26 @@ impl Archive<'_> {
         let roots = projects_roots(&dirs);
         let mut files = Vec::new();
         visit_usage_files(&dirs, None, &mut |path| files.push(path), &diagnostics);
-        let skip = map_parallel(&files, shared.single_thread, Split::ByCount, |path| {
-            self.unchanged(update, path, containing_projects_root(path, &roots))
+        let plan = map_parallel(&files, shared.single_thread, Split::ByCount, |path| {
+            let Ok((_, metadata)) = LogFile::open(path).and_then(LogFile::inspect) else {
+                return Read::Rescan;
+            };
+            let root = containing_projects_root(path, &roots);
+            if !update.tracks(path, &metadata) && self.unchanged(path, root, &metadata) {
+                Read::Skip
+            } else if scope.admitted(&metadata) {
+                Read::Live
+            } else {
+                Read::Rescan
+            }
         });
-        if !diagnostics.is_empty() || !skip.contains(&true) {
+        if !diagnostics.is_empty() || plan.contains(&Read::Rescan) || !plan.contains(&Read::Skip) {
             return None;
         }
         let live: Vec<_> = files
             .into_iter()
-            .zip(skip)
-            .filter_map(|(file, skip)| (!skip).then_some(file))
+            .zip(plan)
+            .filter_map(|(file, read)| (read == Read::Live).then_some(file))
             .collect();
         let context = UsageLoadContext::new(shared);
         let batches = map_parallel(&live, shared.single_thread, Split::ByCount, |path| {
@@ -59,9 +98,14 @@ impl Archive<'_> {
                 context.window().timezone(),
                 context.table(),
                 &diagnostics,
-                BlockView::Session(session),
+                match scope {
+                    Scope::Session(session) => BlockView::Session(session),
+                    Scope::Window(_) => BlockView::Window,
+                },
             );
-            if metadata.is_none()
+            let metadata = metadata?;
+            // NOTE(2026-12-26): The windowed report fixes today's total before widening the block search. A backdated file may only join a later pass, so leave that decision to the ordinary reader.
+            if !scope.admitted(&metadata)
                 || rows.iter().any(|entry| {
                     entry.key.timestamp > now
                         || (entry.key.timestamp.as_millis() > self.latest
@@ -85,53 +129,81 @@ impl Archive<'_> {
     }
 }
 
-pub(super) fn session(
+pub(super) fn refresh(
     update: &mut CacheUpdate<'_>,
-    interval: u64,
-    session: &str,
+    session: Option<&str>,
+    args: &StatuslineArgs,
     shared: &SharedArgs,
     today: &SharedArgs,
     now: TimestampMs,
     diagnostics: &Diagnostics,
-) -> Option<Vec<BlockEntry>> {
+) -> Option<Usage> {
     let path = update.archive_path();
-    let before = ReportWindow::from_shared(today).bounds_ms().0?;
+    let window = ReportWindow::from_shared(today);
+    let before = window.bounds_ms().0?;
+    let scope = match session {
+        Some(id) => Scope::Session(id),
+        None => Scope::Window(window.prune_before(now)),
+    };
     if let Some(bytes) = index::read(&path)
         && let Some(archive) = Archive::decode(&bytes)
         && archive.day == before
-        && let Some(rows) = update.reuse_within(archive.observed, interval, |update| {
-            archive.replay(update, session, shared, now)
+        && let Some(rows) = update.reuse_within(archive.observed, args.refresh_interval, |update| {
+            archive.replay(update, scope, shared, now)
         })
     {
-        return Some(rows);
+        return Some(match scope {
+            Scope::Session(_) => Usage::Session(rows),
+            Scope::Window(_) => {
+                let entries = rows.iter().collect::<Vec<_>>();
+                let day = block::day_cost(&entries, &window);
+                Usage::Window((day, block::find_active_block(rows, now)))
+            }
+        });
     }
     let builder = Builder::new(before)?;
-    let loaded = load_entries_with_mode(
-        shared,
-        None,
-        false,
-        diagnostics,
-        shared.mode,
-        |file, root, tz, pricing, diagnostics| {
-            let (rows, metadata) = read_block_file(
-                file,
-                root,
-                tz,
-                pricing,
+    let usage = match scope {
+        Scope::Session(session) => {
+            let loaded = load_entries_with_mode(
+                shared,
+                None,
+                false,
                 diagnostics,
-                BlockView::Session(session),
-            );
-            if let Some(meta) = metadata {
-                builder.record(file, root, &meta, &rows);
-            }
-            rows
-        },
-    )
-    .ok()?;
+                shared.mode,
+                |file, root, tz, pricing, diagnostics| {
+                    let (rows, metadata) = read_block_file(
+                        file,
+                        root,
+                        tz,
+                        pricing,
+                        diagnostics,
+                        BlockView::Session(session),
+                    );
+                    if let Some(meta) = metadata {
+                        builder.record(file, root, &meta, &rows);
+                    }
+                    rows
+                },
+            )
+            .ok()?;
+            Usage::Session(loaded.entries)
+        }
+        Scope::Window(_) => Usage::Window(
+            block::windowed_costs(
+                args,
+                shared,
+                today,
+                now,
+                diagnostics,
+                Some(&|file, root, meta, rows| builder.record(file, root, meta, rows)),
+            )
+            .ok()?,
+        ),
+    };
     if diagnostics.is_empty() {
         let _ = builder.publish(&path);
     }
-    Some(loaded.entries)
+    Some(usage)
 }
 
 #[cfg(test)]

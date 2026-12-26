@@ -8,7 +8,7 @@ use std::{
 
 use ccusage_core::{
     bounded::read_bounded_bytes,
-    state_file::{LogFile, Replace, Writer, open_for_read},
+    state_file::{Replace, Writer, open_for_read},
 };
 use ccusage_effects::Handler;
 use ring::{
@@ -16,7 +16,6 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 
-use super::CacheUpdate;
 use crate::{daily::BlockEntry, dedupe::DedupEntry, paths::extract_session_parts};
 
 const MAX_BYTES: usize = 8 << 20;
@@ -109,20 +108,10 @@ impl<'a> Archive<'a> {
         self.ids.binary_search(&tag(&self.salt, id)).is_ok()
     }
 
-    pub(super) fn unchanged(
-        &self,
-        update: &CacheUpdate<'_>,
-        path: &Path,
-        root: Option<&Path>,
-    ) -> bool {
-        let Ok((_, metadata)) = LogFile::open(path).and_then(LogFile::inspect) else {
-            return false;
-        };
-        !update.tracks(path, &metadata)
-            && self
-                .files
-                .binary_search(&file_id(&self.salt, path, root, &metadata))
-                .is_ok()
+    pub(super) fn unchanged(&self, path: &Path, root: Option<&Path>, metadata: &Metadata) -> bool {
+        self.files
+            .binary_search(&file_id(&self.salt, path, root, metadata))
+            .is_ok()
     }
 }
 

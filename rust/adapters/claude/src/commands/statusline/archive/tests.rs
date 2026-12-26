@@ -53,7 +53,16 @@ impl Scan<'_> {
     fn replay(&self) -> Option<Vec<BlockEntry>> {
         let bytes = fs::read(self.update.archive_path()).unwrap();
         let archive = Archive::decode(&bytes)?;
-        archive.replay(&self.update, &self.hook.session_id, &self.shared, self.now)
+        archive.replay(
+            &self.update,
+            if self.args.cost_source == ccusage_core::cli::CostSource::Cc {
+                Scope::Window(ReportWindow::from_shared(&self.today).prune_before(self.now))
+            } else {
+                Scope::Session(&self.hook.session_id)
+            },
+            &self.shared,
+            self.now,
+        )
     }
 
     fn compare(&mut self) -> super::super::History {
@@ -281,5 +290,96 @@ fn the_transcript_and_its_aliases_are_never_skipped() {
         for file in [&path, &link] {
             assert!(scan.update.tracks(file, &fs::metadata(file).unwrap()));
         }
+    });
+}
+
+#[test]
+fn hook_cost_still_counts_the_midnight_block_and_today_separately() {
+    scan("recorded", |mut scan| {
+        scan.args.cost_source = ccusage_core::cli::CostSource::Cc;
+        scan.now = time("2026-02-03T02:00:00Z");
+        let earlier = LIVE
+            .replace("02-03T08", "02-02T23")
+            .replace("fresh", "midnight")
+            .replace("last", "prior");
+        let recent = LIVE.replace("T08", "T01");
+        scan.fixture
+            .write_file("projects/p/live.jsonl", format!("{earlier}\n{recent}"));
+        assert_eq!(scan.replay().unwrap().len(), 2);
+        let history = scan.compare();
+        assert_eq!(history.session, None);
+        assert_eq!(history.today, "$2.00");
+        assert_eq!(history.block.unwrap().cost, "$4.00");
+    });
+}
+
+#[test]
+fn backdated_live_files_keep_the_initial_window_and_widening_rules() {
+    scan("live", |mut scan| {
+        scan.args.cost_source = ccusage_core::cli::CostSource::Cc;
+        let live = scan.fixture.path("projects/p/live.jsonl");
+        ccusage_test_support::set_modified(&live, instant("2025-12-01T01:00:00Z"));
+        assert!(scan.replay().is_none());
+        assert_eq!(scan.compare().today, "$2.00");
+    });
+}
+
+#[test]
+fn hook_cost_cannot_hide_the_earlier_winner_of_an_identical_request() {
+    scan("live", |mut scan| {
+        scan.args.cost_source = ccusage_core::cli::CostSource::Cc;
+        let copy = LIVE
+            .replace("fresh", "archived-id")
+            .replace("last", "shared");
+        scan.fixture
+            .write_file("projects/p/live.jsonl", format!("{LIVE}\n{copy}"));
+        assert!(scan.replay().is_none());
+        let history = scan.compare();
+        assert_eq!(history.today, "$2.00");
+        assert_eq!(history.block.unwrap().cost, "$2.00");
+    });
+}
+
+#[test]
+fn a_changed_day_rejects_an_otherwise_reusable_index() {
+    scan("live", |mut scan| {
+        scan.args.cost_source = ccusage_core::cli::CostSource::Cc;
+        scan.now = time("2026-01-01T10:00:00Z");
+        scan.today = statusline_today_shared(&scan.args, &scan.shared, scan.now);
+        scan.fixture.write_file("projects/p/live.jsonl", "");
+        assert!(scan.replay().unwrap().is_empty());
+        let history = scan.compare();
+        assert_eq!(history.today, "$1.00");
+        assert!(history.block.is_none());
+    });
+}
+
+#[test]
+fn a_previously_archived_row_can_be_in_the_active_block_after_clock_rollback() {
+    scan("live", |mut scan| {
+        scan.args.cost_source = ccusage_core::cli::CostSource::Cc;
+        scan.now = time("2026-01-01T02:00:00Z");
+        scan.today = statusline_today_shared(&scan.args, &scan.shared, scan.now);
+        scan.fixture.write_file("projects/p/live.jsonl", "");
+        assert!(scan.replay().is_none());
+        let history = scan.compare();
+        assert_eq!(history.today, "$1.00");
+        assert_eq!(history.block.unwrap().cost, "$1.00");
+    });
+}
+
+#[test]
+fn a_new_transcript_is_read_at_the_next_refresh() {
+    scan("live", |mut scan| {
+        scan.args.cost_source = ccusage_core::cli::CostSource::Cc;
+        let added = LIVE
+            .replace("live", "other")
+            .replace("fresh", "extra")
+            .replace("last", "another");
+        scan.fixture.write_file("projects/p/other.jsonl", added);
+        assert_eq!(scan.replay().unwrap().len(), 2);
+        assert_eq!(scan.compare().today, "$4.00");
+        fs::remove_file(scan.fixture.path("projects/p/other.jsonl")).unwrap();
+        assert_eq!(scan.compare().today, "$2.00");
     });
 }
