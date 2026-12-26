@@ -19859,9 +19859,9 @@
 	},
 	"google/gemma-4-26b-a4b-it:thinking": {
 		"cost": {
-			"cache_read": 0.0375,
-			"input": 0.075,
-			"output": 0.225
+			"cache_read": 0.028125,
+			"input": 0.05625,
+			"output": 0.16875
 		},
 		"limit": {
 			"context": 262144
