@@ -1075,6 +1075,20 @@ fn a_recorded_provider_decides_whether_a_vendors_price_change_applies() {
         ("openrouter", "gpt-5.6-luna", "2026-07-30T00:00:00Z", 0.02),
         ("azure", "gpt-5.6-luna", "2026-07-29T23:59:59.999Z", 0.02),
         ("azure", "gpt-5.6-luna", "2026-07-30T00:00:00Z", 0.02),
+        ("openai", "gpt-5.6-luna", "2026-07-29T23:59:59.999Z", 0.1),
+        ("openai", "gpt-5.6-luna", "2026-07-30T00:00:00Z", 0.02),
+        ("openai", "gpt-reserve", "2026-07-29T23:59:59.999Z", 0.1),
+        ("openai", "gpt-reserve", "2026-07-30T00:00:00Z", 0.02),
+        ("openai", "gpt-5.6-terra", "2026-07-29T23:59:59.999Z", 0.25),
+        ("openai", "gpt-5.6-terra", "2026-07-30T00:00:00Z", 0.2),
+        ("openai", "gpt-5.6-sol", "2026-08-20T23:59:59.999Z", 0.5),
+        ("openai", "gpt-5.6-sol", "2026-08-21T00:00:00Z", 0.4),
+        ("openai", "gpt-5.6-sol", "2026-11-30T23:59:59.999Z", 0.4),
+        ("openai", "gpt-5.6-sol", "2026-12-01T00:00:00Z", 0.5),
+        ("openai", "gpt-5.6", "2026-08-20T23:59:59.999Z", 0.5),
+        ("openai", "gpt-5.6", "2026-08-21T00:00:00Z", 0.4),
+        ("openai", "gpt-5.6", "2026-11-30T23:59:59.999Z", 0.4),
+        ("openai", "gpt-5.6", "2026-12-01T00:00:00Z", 0.5),
     ] {
         let route = super::super::direct_billing_vendor(provider)
             .map_or(BillingRoute::Foreign, BillingRoute::Direct);
@@ -1090,6 +1104,50 @@ fn a_recorded_provider_decides_whether_a_vendors_price_change_applies() {
             (rates.cache_read.unwrap() * 1e6 - cache_read).abs() < 1e-9,
             "{provider}/{model} at {instant}: {rates:?}"
         );
+    }
+}
+
+#[test]
+fn a_direct_route_never_applies_another_vendors_price_change() {
+    crate::test_support::install_pricing_snapshots();
+    let pricing = PricingMap::load_embedded();
+    for (vendor, model, before, after, cache_read) in [
+        (
+            "anthropic",
+            "gpt-5.6-luna",
+            "2026-07-29T23:59:59.999Z",
+            "2026-07-30T00:00:00Z",
+            0.02,
+        ),
+        (
+            "anthropic",
+            "gpt-reserve",
+            "2026-07-29T23:59:59.999Z",
+            "2026-07-30T00:00:00Z",
+            0.02,
+        ),
+        (
+            "openai",
+            "claude-sonnet-5-5",
+            "2026-10-06T23:59:59.999Z",
+            "2026-10-07T00:00:00Z",
+            0.1,
+        ),
+    ] {
+        for instant in [before, after] {
+            let (_, rates) = pricing
+                .resolve_on_route_at(
+                    Some(model),
+                    &[(model, MatchKind::Fuzzy)],
+                    BillingRoute::Direct(vendor),
+                    Some(timestamp(instant)),
+                )
+                .unwrap();
+            assert!(
+                (rates.cache_read.unwrap() * 1e6 - cache_read).abs() < 1e-9,
+                "{model} billed by {vendor} at {instant}: {rates:?}"
+            );
+        }
     }
 }
 

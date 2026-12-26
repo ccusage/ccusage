@@ -896,7 +896,7 @@ const CLAUDE_SONNET_5_5_CACHE_READS: PricingSchedule = date_step(
     CLAUDE_SONNET_5_5,
 );
 
-// NOTE(2026-11-21, #2455): A schedule is a vendor's own price list, so on a recorded billing route it applies only to usage that vendor billed itself. These provider IDs name a vendor's own API: DeepSeek's, xAI's and Anthropic's LiteLLM provider IDs (https://docs.litellm.ai/docs/providers/deepseek, https://docs.litellm.ai/docs/providers/xai, https://docs.litellm.ai/docs/providers/anthropic) and DeepSeek Harness's `deepseek-official` and `deepseek-account` routes. Any other provider ID bills at its own flat rate.
+// NOTE(2026-11-21, #2455): A schedule is a vendor's own price list, so on a recorded billing route it applies only to usage that vendor billed itself. These provider IDs name a vendor's own API: DeepSeek's, xAI's, Anthropic's and OpenAI's LiteLLM provider IDs (https://docs.litellm.ai/docs/providers/deepseek, https://docs.litellm.ai/docs/providers/xai, https://docs.litellm.ai/docs/providers/anthropic, https://docs.litellm.ai/docs/providers/openai) and DeepSeek Harness's `deepseek-official` and `deepseek-account` routes. Any other provider ID bills at its own flat rate.
 // NOTE(2026-11-21, #2226): Google's Gemini Developer API is recorded as `google` (models.dev, https://models.dev/providers/google) or `gemini` (https://docs.litellm.ai/docs/providers/gemini), and Google bills its dated price changes itself. Vertex AI is not one of them: it is a separate host, routed through `HOSTS_FOLLOWING_VENDOR_PRICES` instead.
 // NOTE(2026-11-21, #2226): Vertex AI lists the same dated Gemini price changes as Google's own API at https://cloud.google.com/vertex-ai/generative-ai/pricing. Vertex usage bills Vertex's own listing when the catalogue has one; when it falls back to Google's row, Google's schedule applies so the estimate never bills below Google's rate at the time.
 pub(super) static HOSTS_FOLLOWING_VENDOR_PRICES: &[(&str, &str)] = &[("vertex-ai", "google")];
@@ -908,6 +908,7 @@ pub(super) static DIRECT_BILLING_PROVIDERS: &[(&str, &str)] = &[
     ("deepseek-account", "deepseek"),
     ("xai", "xai"),
     ("anthropic", "anthropic"),
+    ("openai", "openai"),
     ("google", "google"),
     ("gemini", "google"),
     ("zai-coding-plan", "zai"),
