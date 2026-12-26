@@ -142,6 +142,30 @@
         "type": "github"
       }
     },
+    "moonbit": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798188351,
+        "narHash": "sha256-NKFsGJczGNB+CaFdLmiPrQoHVHnrjla0IZWMkmCf2gU=",
+        "owner": "moonbit-community",
+        "repo": "moonbit-overlay",
+        "rev": "8051e7c533c37c3d7742885cbca01a3ecffff4d2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "moonbit-community",
+        "repo": "moonbit-overlay",
+        "rev": "8051e7c533c37c3d7742885cbca01a3ecffff4d2",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1796090349,
@@ -216,6 +240,7 @@
         "flake-parts": "flake-parts_2",
         "litellm": "litellm",
         "models-dev": "models-dev",
+        "moonbit": "moonbit",
         "nixpkgs": "nixpkgs",
         "repo-hooks": "repo-hooks",
         "rust-overlay": "rust-overlay",

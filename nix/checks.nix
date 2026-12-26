@@ -8,6 +8,7 @@ in
       config,
       pkgs,
       craneLib,
+      system,
       testArtifacts,
       ...
     }:
@@ -135,6 +136,27 @@ in
     in
     {
       checks = {
+        benchmark-proof = lib.mkIf (inputs.moonbit.packages ? ${system}) (
+          pkgs.runCommand "benchmark-proof"
+            {
+              nativeBuildInputs = [
+                inputs.moonbit.packages.${system}.default
+                pkgs.z3
+                pkgs.jq
+              ];
+            }
+            ''
+              export HOME="$TMPDIR"
+              echo 'name = "ccusage/benchmark"' > moon.mod
+              echo 'proof_enabled = true' > moon.pkg
+              # NOTE(2026-12-26): moon prove requires a package and rejects JS externs. Extract the contracted functions from the script.
+              sed -n -E '/^fn (rotated_index|required_agreement)\(/,/^}$/p' ${../apps/ccusage/scripts/benchmark.mbtx} > benchmark.mbt
+              moon prove
+              report=_build/verif/benchmark.proof.json
+              jq -e '.result == "success" and .summary.valid >= 2' "$report"
+              cp "$report" "$out"
+            ''
+        );
         ccusage-package = config.packages.ccusage;
         ccusage-tests = config.packages.ccusage-tests;
         clippy-config = mkRepoCheck "clippy-config-check" [ pkgs.nushell ] ''

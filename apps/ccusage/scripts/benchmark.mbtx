@@ -1607,9 +1607,20 @@ fn summarize(values : Array[Double]) -> Summary raise {
 }
 
 ///|
+fn required_agreement(
+  n : Int32,
+) -> Int32 where {
+  proof_require: 0 < n,
+  proof_ensure: result => result > 0 && result <= n,
+  proof_ensure: result => result * 5 >= n * 4 && (result - 1) * 5 < n * 4,
+} {
+  n - n / 5
+}
+
+///|
 fn classify_ratios(ratios : Array[Double], threshold : Double) -> Metric raise {
   let summary = summarize(ratios)
-  let required = ratios.length() - ratios.length() / 5
+  let required = required_agreement(ratios.length())
   let above = ratios.iter().filter(x => x > 1.0).count()
   let below = ratios.iter().filter(x => x < 1.0).count()
   let verdict = match summary.median {
