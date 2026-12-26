@@ -11,12 +11,19 @@ pub(crate) fn local() -> Option<TimeZone> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let target = std::fs::read_link("/etc/localtime").ok()?;
-        location(target.to_str()?.rsplit_once("zoneinfo/")?.1)
+        location(system_location(target.to_str()?)?)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         None
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn system_location(target: &str) -> Option<&str> {
+    target
+        .strip_prefix("/usr/share/zoneinfo/")
+        .or_else(|| target.strip_prefix("../usr/share/zoneinfo/"))
 }
 
 // NOTE(2026-12-26): Jiff 1.1.1 indexes zoneinfo on first lookup. Reading one TZif file avoids a directory walk on every statusline cache hit.
@@ -56,6 +63,25 @@ fn is_location(name: &str) -> bool {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_localtime_links_into_the_default_database_use_the_shortcut() {
+        for target in [
+            "/usr/share/zoneinfo/Europe/London",
+            "../usr/share/zoneinfo/Europe/London",
+        ] {
+            assert_eq!(system_location(target), Some("Europe/London"));
+        }
+        for target in [
+            "/var/db/timezone/zoneinfo/Europe/London",
+            "/nix/store/tzdata/share/zoneinfo/Europe/London",
+            "../custom/zoneinfo/Europe/London",
+            "usr/share/zoneinfo/Europe/London",
+            "/tmp/notzoneinfo/Europe/London",
+        ] {
+            assert_eq!(system_location(target), None, "{target}");
+        }
+    }
 
     #[test]
     fn only_zone_locations_can_select_a_file() {
