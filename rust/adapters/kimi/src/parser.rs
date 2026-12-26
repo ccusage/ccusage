@@ -500,12 +500,18 @@ mod tests {
             "second/config.json": r#"{"model":"other-root"}"#,
             "second/sessions/group/old/wire.jsonl": legacy,
         });
-        let files = WireFile::from_paths(vec![
-            fixture.path("first/sessions/group/modern/wire.jsonl"),
-            fixture.path("first/sessions/group/old-a/wire.jsonl"),
-            fixture.path("first/sessions/group/old-b/wire.jsonl"),
-            fixture.path("second/sessions/group/old/wire.jsonl"),
-        ]);
+        let mut files = WireFile::from_paths(
+            &fixture.path("first/sessions"),
+            vec![
+                fixture.path("first/sessions/group/modern/wire.jsonl"),
+                fixture.path("first/sessions/group/old-a/wire.jsonl"),
+                fixture.path("first/sessions/group/old-b/wire.jsonl"),
+            ],
+        );
+        files.extend(WireFile::from_paths(
+            &fixture.path("second/sessions"),
+            vec![fixture.path("second/sessions/group/old/wire.jsonl")],
+        ));
         let diagnostics = Diagnostics::new("kimi");
         assert_eq!(
             read_wire_file(&files[0], &diagnostics).unwrap()[0].model,
@@ -538,8 +544,11 @@ mod tests {
         });
         let diagnostics = Diagnostics::new("kimi");
         let events = read_wire_file(
-            &WireFile::from_paths(vec![fixture.path("sessions/group/session/wire.jsonl")])
-                .remove(0),
+            &WireFile::from_paths(
+                &fixture.path("sessions"),
+                vec![fixture.path("sessions/group/session/wire.jsonl")],
+            )
+            .remove(0),
             &diagnostics,
         )
         .unwrap();
@@ -561,8 +570,11 @@ mod tests {
         });
         let diagnostics = Diagnostics::new("kimi");
         let events = read_wire_file(
-            &WireFile::from_paths(vec![fixture.path("sessions/group/session/wire.jsonl")])
-                .remove(0),
+            &WireFile::from_paths(
+                &fixture.path("sessions"),
+                vec![fixture.path("sessions/group/session/wire.jsonl")],
+            )
+            .remove(0),
             &diagnostics,
         )
         .unwrap();
@@ -580,7 +592,7 @@ mod tests {
         let old_path = fixture.path("sessions/group/session-a/wire.jsonl");
         let new_path = fixture.path("sessions/ws/session-b/agents/agent-1/wire.jsonl");
 
-        let files = WireFile::from_paths(vec![old_path, new_path]);
+        let files = WireFile::from_paths(&fixture.path("sessions"), vec![old_path, new_path]);
         let old_root = files[0].config.root.clone().unwrap();
         let new_root = files[1].config.root.clone().unwrap();
 
@@ -611,7 +623,7 @@ mod tests {
 
         let entry = wire_line_to_entry(
             &line,
-            &WireFile::from_paths(vec![file]).remove(0),
+            &WireFile::from_paths(&fixture.path("sessions"), vec![file]).remove(0),
             1,
             &Diagnostics::new("kimi"),
         )
@@ -628,7 +640,9 @@ mod tests {
     fn prices_the_logged_wire_id_before_stripping_its_prefix() {
         ccusage_test_support::install_pricing_snapshots();
         let path = std::path::PathBuf::from("project/session/wire.jsonl");
-        let file = WireFile::from_paths(vec![path]).pop().unwrap();
+        let file = WireFile::from_paths(std::path::Path::new(""), vec![path])
+            .pop()
+            .unwrap();
         let line = serde_json::from_str(
             r#"{"time":1794909600000,"usageScope":"turn","model":"kimi-code/test-model",
                 "usage":{"inputOther":100}}"#,

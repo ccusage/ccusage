@@ -78,19 +78,8 @@ pub(crate) fn visit_usage_files(
             visit(file);
         }
     };
-    for projects_dir in &roots {
-        if let Some(project_filter) =
-            project_filter.filter(|filter| is_project_path_segment(filter))
-        {
-            visit_usage_files_in(
-                &projects_dir.join(project_filter),
-                &mut filtered_visit,
-                diagnostics,
-            );
-        } else {
-            visit_usage_files_in(projects_dir, &mut filtered_visit, diagnostics);
-        }
-    }
+    // NOTE(2026-12-24, #2798): A project can link to another project's transcript. Establish ownership before filtering so project totals agree with the unfiltered report.
+    visit_usage_files_in(&roots, &mut filtered_visit, diagnostics);
 }
 
 pub(crate) fn projects_roots(config_dirs: &[PathBuf]) -> Vec<PathBuf> {

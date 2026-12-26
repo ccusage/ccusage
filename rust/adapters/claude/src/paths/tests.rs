@@ -92,6 +92,29 @@ fn fixture_files(root: &Path) -> Vec<PathBuf> {
 
 #[cfg(unix)]
 #[test]
+fn project_filters_do_not_reassign_an_ordinary_transcript_to_an_alias() {
+    let fixture = fs_fixture!({
+        "projects/original/s.jsonl": "{}",
+    });
+    std::os::unix::fs::symlink(
+        fixture.path("projects/original"),
+        fixture.path("projects/alias"),
+    )
+    .unwrap();
+    let scan = |project| {
+        super::usage_files(
+            &[fixture.root().to_path_buf()],
+            project,
+            &crate::Diagnostics::new("claude"),
+        )
+    };
+    assert_eq!(scan(None), [fixture.path("projects/original/s.jsonl")]);
+    assert_eq!(scan(Some("original")), scan(None));
+    assert!(scan(Some("alias")).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
 fn an_unreadable_project_directory_is_reported_and_the_rest_still_found() {
     use std::{fs, os::unix::fs::PermissionsExt};
 

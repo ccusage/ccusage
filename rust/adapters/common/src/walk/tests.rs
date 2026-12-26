@@ -2,6 +2,48 @@ use ccusage_test_support::Fixture;
 
 use super::collect_files_matching;
 
+#[cfg(unix)]
+#[test]
+fn ordinary_roots_take_precedence_over_directory_links_in_both_orders() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let file = fixture.write_file("b/sessions/p/usage.jsonl", "");
+    let real = fixture.path("b/sessions");
+    let alias = fixture.create_dir_all("a").join("sessions");
+    symlink(&real, &alias).unwrap();
+    let collect = |dirs: &[std::path::PathBuf]| {
+        super::collect_files_in_roots(dirs, &|_, _| true, &ccusage_core::Diagnostics::new("test"))
+    };
+    let parent_alias = fixture.path("linked");
+    symlink(fixture.path("b"), &parent_alias).unwrap();
+    for route in [alias.clone(), parent_alias.join("sessions")] {
+        for dirs in [[route.clone(), real.clone()], [real.clone(), route]] {
+            assert_eq!(collect(&dirs), std::slice::from_ref(&file));
+        }
+    }
+    let equally_linked = parent_alias.join("sessions");
+    for dirs in [[&alias, &equally_linked], [&equally_linked, &alias]] {
+        assert_eq!(
+            collect(&dirs.map(Clone::clone)),
+            [dirs[0].join("p/usage.jsonl")]
+        );
+    }
+    let nested = fixture.path("via");
+    symlink(fixture.path("a"), &nested).unwrap();
+    let twice_linked = nested.join("sessions");
+    for dirs in [[&twice_linked, &alias], [&alias, &twice_linked]] {
+        assert_eq!(
+            collect(&dirs.map(Clone::clone)),
+            [alias.join("p/usage.jsonl")]
+        );
+    }
+    assert_eq!(
+        collect(std::slice::from_ref(&alias)),
+        [alias.join("p/usage.jsonl")]
+    );
+}
+
 #[test]
 fn discovery_is_sorted_and_stops_at_the_first_match() {
     let fixture = Fixture::new();
@@ -44,6 +86,29 @@ fn directory_entries_and_recursive_collection_have_path_order() {
         files,
         ["a.jsonl", "b/a.jsonl", "b/z.jsonl", "z.jsonl"].map(|name| fixture.path(name))
     );
+}
+
+#[test]
+fn skipping_the_first_layout_does_not_skip_later_roots() {
+    let fixture = Fixture::new();
+    let roots = [
+        fixture.create_dir_all("first"),
+        fixture.create_dir_all("second"),
+    ];
+    let file = fixture.write_file("second/usage.jsonl", "");
+    let groups = super::collect_layout_files(
+        &roots,
+        &|index, _| {
+            if index == 0 {
+                super::DirectoryMatch::Skip
+            } else {
+                super::DirectoryMatch::ByDepth
+            }
+        },
+        &|_, _| true,
+        &ccusage_core::Diagnostics::new("test"),
+    );
+    assert_eq!(groups, [Vec::new(), vec![file]]);
 }
 
 #[cfg(unix)]
@@ -91,7 +156,7 @@ fn discovery_reads_multiple_links_to_the_same_target_once() {
     let diagnostics = ccusage_core::Diagnostics::new("test");
     let reads = crate::read_discovered_paths(
         true,
-        |visit| super::visit_usage_files(&root, visit, &diagnostics),
+        |visit| super::visit_usage_files(std::slice::from_ref(&root), visit, &diagnostics),
         |path| std::fs::read_to_string(path).unwrap(),
     );
 
@@ -114,6 +179,125 @@ fn discovery_prefers_the_original_path_over_its_aliases() {
     super::collect_files_with_extension(&root, "jsonl", &mut files, &diagnostics);
 
     assert_eq!(files, [target, linked]);
+}
+
+#[cfg(unix)]
+#[test]
+fn ordinary_files_win_across_roots_without_collapsing_separate_copies() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let first = fixture.create_dir_all("first");
+    let second = fixture.create_dir_all("second");
+    let target = fixture.write_file("second/dir/report.jsonl", "same");
+    let copy = fixture.write_file("first/copy.jsonl", "same");
+    let external = fixture.write_file("outside.jsonl", "same");
+    symlink(&target, first.join("alias.jsonl")).unwrap();
+    symlink(second.join("dir"), first.join("linked")).unwrap();
+    symlink(&first, second.join("dir/loop")).unwrap();
+    symlink(&external, first.join("other.jsonl")).unwrap();
+    symlink(&external, second.join("other.jsonl")).unwrap();
+
+    let diagnostics = ccusage_core::Diagnostics::new("test");
+    for (roots, expected) in [
+        ([&first, &second], [&copy, &target]),
+        ([&second, &first], [&target, &copy]),
+    ] {
+        let groups = super::collect_files_by_root(
+            &roots.map(Clone::clone),
+            &|_, file| file.extension().is_some_and(|ext| ext == "jsonl"),
+            &diagnostics,
+        );
+        assert_eq!(
+            groups[0],
+            [expected[0].clone(), roots[0].join("other.jsonl")]
+        );
+        assert_eq!(groups[1].as_slice(), std::slice::from_ref(expected[1]));
+    }
+    assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::Unreadable), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn sibling_aliases_share_one_walk_but_other_layout_depths_can_match() {
+    use std::{cell::Cell, os::unix::fs::symlink};
+
+    let fixture = Fixture::new();
+    let file = fixture.write_file("sessions/backup/project/s/wire.jsonl", "");
+    let root = fixture.path("sessions");
+    let project = root.join("backup/project");
+    for link in ["a", "b", "c"] {
+        symlink(&project, root.join(link)).unwrap();
+    }
+    symlink(&root, root.join("cycle")).unwrap();
+    let candidates = Cell::new(0);
+    let files = super::collect_layout_files(
+        std::slice::from_ref(&root),
+        &|_, dir| match dir.components().count() {
+            0..=4 => super::DirectoryMatch::ByDepth,
+            _ => super::DirectoryMatch::Skip,
+        },
+        &|_, path| {
+            candidates.set(candidates.get() + 1);
+            path.strip_prefix(&root).unwrap().components().count() == 3
+        },
+        &ccusage_core::Diagnostics::new("test"),
+    );
+    assert_eq!(files[0], [root.join("a/s/wire.jsonl")]);
+    assert_eq!(
+        files[0][0].canonicalize().unwrap(),
+        file.canonicalize().unwrap()
+    );
+    assert_eq!(candidates.get(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_back_edge_for_one_parent_can_be_a_valid_session_for_another() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("sessions");
+    let first = fixture.create_dir_all("first/x");
+    let second = fixture.create_dir_all("second/u");
+    let shared = fixture.create_dir_all("shared");
+    fixture.write_file("first/wire.jsonl", "");
+    symlink(fixture.path("first"), root.join("a")).unwrap();
+    symlink(&shared, first.join("y")).unwrap();
+    symlink(&shared, second.join("v")).unwrap();
+    symlink(fixture.path("first"), shared.join("back")).unwrap();
+
+    let sessions = || {
+        super::collect_layout_files(
+            std::slice::from_ref(&root),
+            &|_, dir| match dir.components().count() {
+                0..=4 => super::DirectoryMatch::ByDepth,
+                _ => super::DirectoryMatch::Skip,
+            },
+            &|_, path| {
+                matches!(
+                    path.strip_prefix(&root).unwrap().components().count(),
+                    3 | 5
+                )
+            },
+            &ccusage_core::Diagnostics::new("test"),
+        )
+    };
+    assert!(sessions()[0].is_empty());
+    symlink(fixture.path("second"), root.join("b")).unwrap();
+    assert_eq!(sessions()[0], [root.join("b/u/v/back/wire.jsonl")]);
+}
+
+#[test]
+fn a_path_unmatched_by_the_outer_root_can_match_a_nested_root() {
+    let fixture = Fixture::new();
+    let target = fixture.write_file("one/two/chats/session.jsonl", "");
+    let files = super::collect_files_in_roots(
+        &[fixture.path("one"), fixture.path("one/two")],
+        &|root, file| file.starts_with(root.join("chats")),
+        &ccusage_core::Diagnostics::new("test"),
+    );
+    assert_eq!(files, [target]);
 }
 
 #[cfg(unix)]
