@@ -33,7 +33,7 @@ impl Scan<'_> {
             .bounds_ms()
             .0
             .unwrap();
-        let mut builder = Builder::new(before).unwrap();
+        let mut builder = Builder::new(before, self.now).unwrap();
         builder.accept_files_before(i64::MAX);
         let context = UsageLoadContext::new(&self.shared);
         let path = self.fixture.path("projects/p/archive.jsonl");
@@ -47,11 +47,15 @@ impl Scan<'_> {
             BlockView::Window,
         );
         builder.record(&path, root, &meta.unwrap(), &rows);
-        index::publish(&self.update.archive_path(), &builder.finish().unwrap()).unwrap();
+        index::publish(
+            &self.update.archive_path().unwrap(),
+            &builder.finish().unwrap(),
+        )
+        .unwrap();
     }
 
     fn replay(&self) -> Option<Vec<BlockEntry>> {
-        let bytes = fs::read(self.update.archive_path()).unwrap();
+        let bytes = fs::read(self.update.archive_path().unwrap()).unwrap();
         let archive = Archive::decode(&bytes)?;
         archive.replay(
             &self.update,
@@ -65,7 +69,7 @@ impl Scan<'_> {
         )
     }
 
-    fn compare(&mut self) -> super::super::History {
+    fn compare(&self) -> super::super::History {
         let render = |update| {
             load_history(
                 self.hook,
@@ -78,7 +82,7 @@ impl Scan<'_> {
             )
         };
         let full = render(None);
-        let refreshed = render(Some(&mut self.update));
+        let refreshed = render(Some(&self.update));
         assert_eq!(refreshed, full);
         refreshed
     }
@@ -125,8 +129,8 @@ fn scan(session: &str, run: impl FnOnce(Scan<'_>)) {
 
 #[test]
 fn rereads_the_active_transcript_and_recomputes_the_three_totals() {
-    scan("live", |mut scan| {
-        let path = scan.update.archive_path();
+    scan("live", |scan| {
+        let path = scan.update.archive_path().unwrap();
         let bytes = fs::read(&path).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
         for id in ["projects/p", "recorded", "archived-id"] {
@@ -150,7 +154,7 @@ fn rereads_the_active_transcript_and_recomputes_the_three_totals() {
 #[test]
 fn either_session_identity_requires_old_usage() {
     for session in ["archive", "recorded"] {
-        scan(session, |mut scan| {
+        scan(session, |scan| {
             assert!(scan.replay().is_none());
             assert_eq!(scan.compare().session.as_deref(), Some("$1.00"));
         });
@@ -159,7 +163,7 @@ fn either_session_identity_requires_old_usage() {
 
 #[test]
 fn an_earlier_request_copy_can_still_own_a_newly_appended_message() {
-    scan("live", |mut scan| {
+    scan("live", |scan| {
         let copy = LIVE
             .replace("fresh", "archived-id")
             .replace("last", "shared");
@@ -172,7 +176,7 @@ fn an_earlier_request_copy_can_still_own_a_newly_appended_message() {
 
 #[test]
 fn restoring_the_same_mtime_and_size_cannot_hide_a_replacement() {
-    scan("live", |mut scan| {
+    scan("live", |scan| {
         let path = scan.fixture.path("projects/p/archive.jsonl");
         let previous = fs::metadata(&path).unwrap();
         let changed = OLD.replace("2026-01-01T01", "2026-02-03T09");
@@ -195,7 +199,7 @@ fn an_ambiguous_gap_a_future_row_or_a_diagnostic_requires_the_regular_scan() {
         LIVE.replace("T08", "T11"),
         LIVE.replace("2026-02-03T08:30:00Z", "bad"),
     ] {
-        scan("live", |mut scan| {
+        scan("live", |scan| {
             scan.fixture.write_file("projects/p/live.jsonl", changed);
             assert!(scan.replay().is_none());
             scan.compare();
@@ -205,8 +209,8 @@ fn an_ambiguous_gap_a_future_row_or_a_diagnostic_requires_the_regular_scan() {
 
 #[test]
 fn corrupt_or_truncated_bytes_never_authorize_skipping_a_read() {
-    scan("live", |mut scan| {
-        let path = scan.update.archive_path();
+    scan("live", |scan| {
+        let path = scan.update.archive_path().unwrap();
         let mut bytes = fs::read(&path).unwrap();
         for n in 0..bytes.len() {
             assert!(Archive::decode(&bytes[..n]).is_none());
@@ -223,7 +227,7 @@ fn corrupt_or_truncated_bytes_never_authorize_skipping_a_read() {
 
 #[test]
 fn resuming_after_a_long_gap_keeps_the_whole_session_and_only_todays_block() {
-    scan("live", |mut scan| {
+    scan("live", |scan| {
         let earlier = LIVE
             .replace("2026-02-03", "2025-12-01")
             .replace("fresh", "before");
@@ -239,7 +243,7 @@ fn resuming_after_a_long_gap_keeps_the_whole_session_and_only_todays_block() {
 
 #[test]
 fn unrecorded_requests_and_derived_advisor_ids_can_force_a_full_scan() {
-    scan("live", |mut scan| {
+    scan("live", |scan| {
         let advisor = OLD.replace(
             r#""input_tokens":1,"output_tokens":1"#,
             r#""input_tokens":1,"output_tokens":1,"iterations":[{"type":"message","input_tokens":1,"output_tokens":1},{"type":"advisor_message","model":"advisor","input_tokens":10,"output_tokens":2}]"#,
@@ -258,26 +262,29 @@ fn unrecorded_requests_and_derived_advisor_ids_can_force_a_full_scan() {
 }
 
 #[test]
-fn replays_keep_the_original_deadline_and_never_run_before_the_observation() {
-    scan("live", |mut scan| {
-        let observed = super::super::cache::now_millis() - 10_000;
-        for (when, interval) in [(observed, 0), (observed, 1), (u64::MAX, 60)] {
-            assert_eq!(
-                scan.update
-                    .reuse_within(when, interval, |_| panic!("expired index")),
-                None::<()>,
-            );
+fn a_revalidated_index_keeps_its_deadline_but_the_new_totals_get_their_own() {
+    scan("live", |scan| {
+        let before = ReportWindow::from_shared(&scan.today)
+            .bounds_ms()
+            .0
+            .unwrap();
+        let path = scan.update.archive_path().unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let observed = u64::from_le_bytes(bytes[40..48].try_into().unwrap());
+        for age in [0, 1_001, 299_999] {
+            assert_eq!(index::read(&path, before, observed + age).unwrap(), bytes);
         }
-        assert!(
-            scan.update
-                .reuse_within(observed, 60, |_| Some(()))
-                .is_some()
-        );
+        for at in [observed - 1, observed + 300_000, u64::MAX] {
+            assert!(index::read(&path, before, at).is_none());
+        }
+        assert!(index::read(&path, before - 1, observed).is_none());
+        let start = super::super::cache::now_millis();
         scan.update
             .complete("rendered".to_owned(), None, &Diagnostics::new("claude"));
         let entry = fs::read(scan.fixture.path("tmp/session.lock")).unwrap();
         let entry: super::super::cache::StatuslineCache = serde_json::from_slice(&entry).unwrap();
-        assert_eq!(entry.last_update_time, observed);
+        assert!(entry.last_update_time >= start);
+        assert_eq!(fs::read(path).unwrap(), bytes);
     });
 }
 
@@ -392,7 +399,7 @@ fn the_first_pass_drops_only_history_that_cannot_influence_a_total() {
                 .bounds_ms()
                 .0
                 .unwrap();
-            let mut builder = Builder::new(before).unwrap();
+            let mut builder = Builder::new(before, scan.now).unwrap();
             builder.accept_files_before(i64::MAX);
             let context = UsageLoadContext::new(&scan.shared);
             let root = scan.fixture.path("projects");
@@ -412,20 +419,23 @@ fn the_first_pass_drops_only_history_that_cannot_influence_a_total() {
             }
             assert!(matches!(batches[0].1, Batch::Archived(_)));
             assert!(matches!(batches[1].1, Batch::Live(_)));
-            let original = fs::read(scan.update.archive_path()).unwrap();
+            let original = fs::read(scan.update.archive_path().unwrap()).unwrap();
             narrow(
                 &builder,
                 &mut batches,
                 Scope::Session(session),
                 scan.now,
-                &scan.update.archive_path(),
+                &scan.update.archive_path().unwrap(),
             );
             if session == "live" {
                 assert_eq!(batches.len(), 1);
                 assert!(matches!(batches[0].1, Batch::Live(_)));
             } else {
                 assert_eq!(batches.len(), 2);
-                assert_eq!(fs::read(scan.update.archive_path()).unwrap(), original);
+                assert_eq!(
+                    fs::read(scan.update.archive_path().unwrap()).unwrap(),
+                    original
+                );
             }
             let entries = dedupe_files(into_files(batches)).0;
             assert_eq!(
@@ -441,7 +451,7 @@ fn a_partial_window_does_not_replace_a_complete_index() {
     scan("live", |scan| {
         let old = scan.fixture.path("projects/p/archive.jsonl");
         ccusage_test_support::set_modified(&old, instant("2026-01-01T01:00:00Z"));
-        let path = scan.update.archive_path();
+        let path = scan.update.archive_path().unwrap();
         let initial = fs::read(&path).unwrap();
         let before = ReportWindow::from_shared(&scan.today)
             .bounds_ms()
@@ -449,10 +459,11 @@ fn a_partial_window_does_not_replace_a_complete_index() {
             .unwrap();
         let diagnostics = Diagnostics::new("claude");
         for include_gap in [true, false] {
-            let mut builder = Builder::new(before).unwrap();
+            let mut builder = Builder::new(before, scan.now).unwrap();
             builder.accept_files_before(i64::MAX);
             let capture = Capture {
                 builder,
+                path: &path,
                 diagnostics: &diagnostics,
                 update: &scan.update,
                 scope: Scope::Window(ReportWindow::from_shared(&scan.today).prune_before(scan.now)),
@@ -489,6 +500,57 @@ fn a_partial_window_does_not_replace_a_complete_index() {
                 full_block.map(super::super::history::Block::from)
             );
             assert_eq!(fs::read(&path).unwrap() == initial, include_gap);
+        }
+    });
+}
+
+#[test]
+fn distinct_config_roots_do_not_displace_one_another_indexes() {
+    let name = || {
+        let mut name = None;
+        scan("live", |scan| {
+            name = scan
+                .update
+                .archive_path()
+                .unwrap()
+                .file_name()
+                .map(ToOwned::to_owned);
+        });
+        name.unwrap()
+    };
+    assert_ne!(name(), name());
+}
+
+#[test]
+fn a_late_evening_transcript_stays_live_across_midnight() {
+    scan("live", |scan| {
+        let before = time("2026-02-03T00:00:00Z").as_millis();
+        let mut builder = Builder::new(before, time("2026-02-03T00:30:00Z")).unwrap();
+        builder.accept_files_before(i64::MAX);
+        let context = UsageLoadContext::new(&scan.shared);
+        let root = scan.fixture.path("projects");
+        let diagnostics = Diagnostics::new("claude");
+        for (name, timestamp, expected) in [
+            ("older", "2026-02-02T19:29:59Z", true),
+            ("boundary", "2026-02-02T19:30:00Z", false),
+            ("evening", "2026-02-02T23:30:00Z", false),
+        ] {
+            let file = scan.fixture.write_file(
+                format!("projects/p/{name}.jsonl"),
+                OLD.replace("2026-01-01T01:00:00Z", timestamp),
+            );
+            let (rows, metadata) = read_block_file(
+                &file,
+                Some(&root),
+                context.window().timezone(),
+                context.table(),
+                &diagnostics,
+                BlockView::Window,
+            );
+            assert_eq!(
+                builder.record(&file, Some(&root), &metadata.unwrap(), &rows),
+                expected
+            );
         }
     });
 }

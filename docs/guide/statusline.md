@@ -202,6 +202,8 @@ With `--cache`, ccusage can reuse the totals it calculated from local logs. Each
 
 A change to the tracked transcript, data roots, local day, pricing overrides or required cost calculation can invalidate the history before the refresh interval ends. Changes in other sessions can take until the next refresh to appear. Use `--no-cache` to recalculate from disk.
 
+On Unix, ccusage also keeps an index of older transcripts for up to five minutes. It checks file metadata on every refresh, rereads the active transcript and recalculates costs. The index stores no prices or message text. If your filesystem can change a file without updating its identity, size or timestamps, use `--no-cache` to pick up those changes immediately.
+
 ### Beta Notice
 
 ⚠️ This feature is currently in **beta**. More customization options and features are coming soon:

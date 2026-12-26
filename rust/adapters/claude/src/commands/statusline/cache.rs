@@ -166,7 +166,6 @@ impl<'a> CacheFile<'a> {
                 hook: self.hook,
                 version: self.version,
                 transcript_mtime: self.transcript_mtime,
-                as_of: None,
                 locks,
             })),
             Ok(None) => CacheAccess::Render(None),
@@ -347,7 +346,6 @@ pub(super) struct CacheUpdate<'a> {
     hook: &'a StatuslineHook,
     version: Option<TranscriptVersion>,
     transcript_mtime: Option<(i64, u32)>,
-    as_of: Option<u64>,
     locks: Locks,
 }
 
@@ -369,33 +367,6 @@ impl<'a> CacheUpdate<'a> {
     }
 
     #[cfg(unix)]
-    pub(super) fn reuse_within<T>(
-        &mut self,
-        observed: u64,
-        interval: u64,
-        load: impl FnOnce(&Self) -> Option<T>,
-    ) -> Option<T> {
-        if !matches!(
-            decide(
-                true,
-                observed,
-                now_millis(),
-                CacheCheck::Interval(interval),
-                false,
-                false,
-                None
-            ),
-            CacheDecision::Reuse,
-        ) {
-            return None;
-        }
-        let value = load(self)?;
-        // NOTE(2026-12-26): Replays reread only the live files. Starting a new interval here could postpone the next full scan indefinitely.
-        self.as_of = Some(observed);
-        Some(value)
-    }
-
-    #[cfg(unix)]
     pub(super) fn tracks(&self, path: &Path, metadata: &fs::Metadata) -> bool {
         use std::os::unix::fs::MetadataExt;
         path == Path::new(&self.hook.transcript_path)
@@ -405,11 +376,16 @@ impl<'a> CacheUpdate<'a> {
     }
 
     #[cfg(unix)]
-    pub(super) fn archive_path(&self) -> PathBuf {
-        self.locks
-            .writer
-            .path()
-            .with_file_name(".claude-history-v1.bin")
+    pub(super) fn archive_path(&self) -> Option<PathBuf> {
+        let roots = serde_json::to_vec(&super::history::roots()?).ok()?;
+        let digest = ring::digest::digest(&ring::digest::SHA256, &roots);
+        let scope = u128::from_le_bytes(digest.as_ref()[..16].try_into().ok()?);
+        Some(
+            self.locks
+                .writer
+                .path()
+                .with_file_name(format!(".claude-history-{scope:032x}.bin")),
+        )
     }
 
     pub(super) fn complete(
@@ -418,12 +394,8 @@ impl<'a> CacheUpdate<'a> {
         history: Option<Box<History>>,
         diagnostics: &Diagnostics,
     ) {
-        let mut entry = StatuslineCache::completed(
-            self.hook,
-            statusline,
-            self.transcript_mtime,
-            self.as_of.unwrap_or_else(now_millis),
-        );
+        let mut entry =
+            StatuslineCache::completed(self.hook, statusline, self.transcript_mtime, now_millis());
         entry.version = self.version;
         entry.history = history;
         if let Err(error) = self.locks.publish(&entry) {

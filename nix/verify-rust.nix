@@ -82,6 +82,7 @@ runCommand "verify-rust"
     verify ${../rust/adapters/claude/src/blocks/window.rs} block_window
     verify ${../rust/adapters/claude/src/blocks/window.rs} gap_start
     verify ${../rust/adapters/claude/src/commands/statusline/archive/policy.rs} archive_end
+    verify ${../rust/adapters/claude/src/commands/statusline/archive/policy.rs} fresh
     verify ${../rust/adapters/claude/src/commands/statusline/cache/decision.rs} decide
     verify ${../rust/adapters/claude/src/commands/statusline/cache/session.rs} session_name 2
     verify ${../rust/adapters/claude/src/commands/statusline/context/percentage.rs} rounded_percent

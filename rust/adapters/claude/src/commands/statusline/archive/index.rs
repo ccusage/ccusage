@@ -1,5 +1,6 @@
 use std::{
     fs::Metadata,
+    io::Read,
     os::unix::fs::MetadataExt,
     path::Path,
     sync::{
@@ -10,19 +11,21 @@ use std::{
 };
 
 use ccusage_core::{
+    TimestampMs,
     bounded::read_bounded_bytes,
+    cli::SessionLength,
     state_file::{Replace, Writer, open_for_read},
 };
 use ccusage_effects::Handler;
 use ring::{
-    digest::{Context, SHA256, digest},
+    digest::{Context, Digest, SHA256},
     rand::{SecureRandom, SystemRandom},
 };
 
 use crate::{daily::BlockEntry, dedupe::DedupEntry, paths::extract_session_parts};
 
 const MAX_BYTES: usize = 8 << 20;
-const MAGIC: &[u8; 8] = b"CCUARC01";
+const MAGIC: &[u8; 8] = b"CCUARC02";
 type Salt = [u8; 16];
 type FileId = [u8; 32];
 // NOTE(2026-12-26): A short ID can only force a full scan. Skipping a read requires the full digest of the path and file metadata.
@@ -68,13 +71,30 @@ pub(super) struct Archive<'a> {
     salt: Salt,
     pub(super) latest: i64,
     pub(super) day: i64,
-    pub(super) observed: u64,
     files: &'a [FileId],
     ids: &'a [Tag],
 }
 
-pub(super) fn read(path: &Path) -> Option<Vec<u8>> {
-    read_bounded_bytes(open_for_read(path).ok()?, MAX_BYTES as u64).ok()?
+pub(super) fn read(path: &Path, day: i64, now: u64) -> Option<Vec<u8>> {
+    let mut file = open_for_read(path).ok()?;
+    let mut header = [0u8; HEADER];
+    file.read_exact(&mut header).ok()?;
+    let observed = u64::from_le_bytes(header[40..48].try_into().ok()?);
+    let saved = i64::from_le_bytes(header[32..40].try_into().ok()?);
+    if !header.starts_with(MAGIC) || !super::policy::fresh(saved, day, observed, now) {
+        return None;
+    }
+    read_bounded_bytes(header.as_slice().chain(file), MAX_BYTES as u64).ok()?
+}
+
+fn checksum(bytes: &[u8]) -> Option<Digest> {
+    // NOTE(2026-12-26): A new binary can recognize usage that the old parser ignored. Bind the index to the executable that classified the files.
+    let exe = std::env::current_exe().ok()?;
+    let metadata = std::fs::metadata(&exe).ok()?;
+    let mut hash = Context::new(&SHA256);
+    hash.update(&file_id(&Salt::default(), &exe, None, &metadata));
+    hash.update(bytes);
+    Some(hash.finish())
 }
 
 impl<'a> Archive<'a> {
@@ -82,14 +102,13 @@ impl<'a> Archive<'a> {
         if bytes.len() > MAX_BYTES || bytes.len() < HEADER + CHECKSUM {
             return None;
         }
-        let (body, checksum) = bytes.split_at(bytes.len() - CHECKSUM);
-        if !body.starts_with(MAGIC) || digest(&SHA256, body).as_ref() != checksum {
+        let (body, expected) = bytes.split_at(bytes.len() - CHECKSUM);
+        if !body.starts_with(MAGIC) || checksum(body)?.as_ref() != expected {
             return None;
         }
         let salt = body[8..24].try_into().ok()?;
         let latest = i64::from_le_bytes(body[24..32].try_into().ok()?);
         let day = i64::from_le_bytes(body[32..40].try_into().ok()?);
-        let observed = u64::from_le_bytes(body[40..48].try_into().ok()?);
         let n = usize::try_from(u32::from_le_bytes(body[48..HEADER].try_into().ok()?)).ok()?;
         let (files, ids) = body[HEADER..].split_at_checked(n.checked_mul(size_of::<FileId>())?)?;
         let (files, _) = files.as_chunks::<32>();
@@ -101,7 +120,6 @@ impl<'a> Archive<'a> {
             salt,
             latest,
             day,
-            observed,
             files,
             ids,
         })
@@ -147,13 +165,14 @@ impl Entries {
         out.extend_from_slice(&n.to_le_bytes());
         out.extend_from_slice(self.files.as_flattened());
         out.extend_from_slice(self.ids.as_flattened());
-        out.extend_from_slice(digest(&SHA256, &out).as_ref());
+        out.extend_from_slice(checksum(&out)?.as_ref());
         Some(out)
     }
 }
 
 pub(super) struct Builder {
     salt: Salt,
+    day: i64,
     before: i64,
     stable_before: i64,
     data: Mutex<Option<Entries>>,
@@ -161,14 +180,19 @@ pub(super) struct Builder {
 }
 
 impl Builder {
-    pub(super) fn new(before: i64) -> Option<Self> {
+    pub(super) fn new(day: i64, now: TimestampMs) -> Option<Self> {
         let mut salt = Salt::default();
         SystemRandom::new().fill(&mut salt).ok()?;
         let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
         // NOTE(2026-12-26): Some filesystems round change times to whole seconds. A second edit in the same tick could preserve every checked field.
-        let stable_before = i64::try_from(seconds).ok()?.checked_sub(2)?;
+        let stable_before = i64::try_from(seconds).ok()?.checked_sub(60)?;
+        let before = day.min(
+            now.as_millis()
+                .saturating_sub(SessionLength::DEFAULT.as_millis()),
+        );
         Some(Self {
             salt,
+            day,
             before,
             stable_before,
             full: AtomicBool::new(false),
@@ -253,11 +277,7 @@ impl Builder {
     }
 
     pub(super) fn finish(&self) -> Option<Vec<u8>> {
-        self.data
-            .lock()
-            .ok()?
-            .take()?
-            .encode(&self.salt, self.before)
+        self.data.lock().ok()?.take()?.encode(&self.salt, self.day)
     }
 }
 

@@ -144,7 +144,7 @@ impl Archive<'_> {
 }
 
 pub(super) fn refresh(
-    update: &mut CacheUpdate<'_>,
+    update: &CacheUpdate<'_>,
     session: Option<&str>,
     args: &StatuslineArgs,
     shared: &SharedArgs,
@@ -152,19 +152,16 @@ pub(super) fn refresh(
     now: TimestampMs,
     diagnostics: &Diagnostics,
 ) -> Option<Usage> {
-    let path = update.archive_path();
+    let path = update.archive_path()?;
     let window = ReportWindow::from_shared(today);
     let before = window.bounds_ms().0?;
     let scope = match session {
         Some(id) => Scope::Session(id),
         None => Scope::Window(window.prune_before(now)),
     };
-    if let Some(bytes) = index::read(&path)
+    if let Some(bytes) = index::read(&path, before, super::cache::now_millis())
         && let Some(archive) = Archive::decode(&bytes)
-        && archive.day == before
-        && let Some(rows) = update.reuse_within(archive.observed, args.refresh_interval, |update| {
-            archive.replay(update, scope, shared, now)
-        })
+        && let Some(rows) = archive.replay(update, scope, shared, now)
     {
         return Some(match scope {
             Scope::Session(_) => Usage::Session(rows),
@@ -176,7 +173,8 @@ pub(super) fn refresh(
         });
     }
     let capture = Capture {
-        builder: Builder::new(before)?,
+        builder: Builder::new(before, now)?,
+        path: &path,
         diagnostics,
         update,
         scope,
@@ -218,6 +216,7 @@ pub(super) fn refresh(
 
 struct Capture<'a> {
     builder: Builder,
+    path: &'a Path,
     diagnostics: &'a Diagnostics,
     update: &'a CacheUpdate<'a>,
     scope: Scope<'a>,
@@ -237,13 +236,7 @@ impl Observation for Capture<'_> {
 
     fn complete(&self, files: &mut Vec<(PathBuf, Batch)>) {
         if self.diagnostics.is_empty() {
-            narrow(
-                &self.builder,
-                files,
-                self.scope,
-                self.now,
-                &self.update.archive_path(),
-            );
+            narrow(&self.builder, files, self.scope, self.now, self.path);
         }
     }
 }
