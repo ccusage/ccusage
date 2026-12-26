@@ -181,11 +181,15 @@ pub(super) struct Builder {
 
 impl Builder {
     pub(super) fn new(day: i64, now: TimestampMs) -> Option<Self> {
+        let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        Self::at(day, now, i64::try_from(seconds).ok()?)
+    }
+
+    pub(super) fn at(day: i64, now: TimestampMs, wall_seconds: i64) -> Option<Self> {
         let mut salt = Salt::default();
         SystemRandom::new().fill(&mut salt).ok()?;
-        let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
         // NOTE(2026-12-26): Some filesystems round change times to whole seconds. A second edit in the same tick could preserve every checked field.
-        let stable_before = i64::try_from(seconds).ok()?.checked_sub(60)?;
+        let stable_before = wall_seconds.checked_sub(60)?;
         let before = day.min(
             now.as_millis()
                 .saturating_sub(SessionLength::DEFAULT.as_millis()),
@@ -202,11 +206,6 @@ impl Builder {
                 ids: Vec::new(),
             })),
         })
-    }
-
-    #[cfg(test)]
-    pub(super) fn accept_files_before(&mut self, cutoff: i64) {
-        self.stable_before = cutoff;
     }
 
     pub(super) fn record(

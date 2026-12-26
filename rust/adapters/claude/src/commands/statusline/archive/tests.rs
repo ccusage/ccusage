@@ -1,4 +1,7 @@
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+};
 
 use ccusage_core::cli::CostMode;
 use ccusage_test_support::{Environment, Fixture, fs_fixture, instant};
@@ -32,8 +35,7 @@ impl Scan<'_> {
             .bounds_ms()
             .0
             .unwrap();
-        let mut builder = Builder::new(before, self.now).unwrap();
-        builder.accept_files_before(i64::MAX);
+        let builder = Builder::at(before, self.now, i64::MAX).unwrap();
         assert!(self.record_history(&builder));
         index::publish(
             &self.update.archive_path().unwrap(),
@@ -403,8 +405,7 @@ fn the_first_pass_drops_only_history_that_cannot_influence_a_total() {
                 .bounds_ms()
                 .0
                 .unwrap();
-            let mut builder = Builder::new(before, scan.now).unwrap();
-            builder.accept_files_before(i64::MAX);
+            let builder = Builder::at(before, scan.now, i64::MAX).unwrap();
             let context = UsageLoadContext::new(&scan.shared);
             let root = scan.fixture.path("projects");
             let mut batches = vec![];
@@ -463,8 +464,7 @@ fn a_partial_window_does_not_replace_a_complete_index() {
             .unwrap();
         let diagnostics = Diagnostics::new("claude");
         for include_gap in [true, false] {
-            let mut builder = Builder::new(before, scan.now).unwrap();
-            builder.accept_files_before(i64::MAX);
+            let builder = Builder::at(before, scan.now, i64::MAX).unwrap();
             let capture = Capture {
                 builder,
                 path: &path,
@@ -532,10 +532,13 @@ fn a_recently_written_transcript_stays_live_even_when_its_usage_is_old() {
             .bounds_ms()
             .0
             .unwrap();
-        let mut builder = Builder::new(start, scan.now).unwrap();
-        assert!(!scan.record_history(&builder));
-        builder.accept_files_before(i64::MAX);
-        assert!(scan.record_history(&builder));
+        let changed = fs::metadata(scan.fixture.path("projects/p/archive.jsonl"))
+            .unwrap()
+            .ctime();
+        let at = |seconds| Builder::at(start, scan.now, changed + seconds).unwrap();
+        assert!(!scan.record_history(&at(59)));
+        assert!(!scan.record_history(&at(60)));
+        assert!(scan.record_history(&at(61)));
     });
 }
 
@@ -543,8 +546,7 @@ fn a_recently_written_transcript_stays_live_even_when_its_usage_is_old() {
 fn a_late_evening_transcript_stays_live_across_midnight() {
     scan("live", |scan| {
         let before = time("2026-02-03T00:00:00Z").as_millis();
-        let mut builder = Builder::new(before, time("2026-02-03T00:30:00Z")).unwrap();
-        builder.accept_files_before(i64::MAX);
+        let builder = Builder::at(before, time("2026-02-03T00:30:00Z"), i64::MAX).unwrap();
         let context = UsageLoadContext::new(&scan.shared);
         let root = scan.fixture.path("projects");
         let diagnostics = Diagnostics::new("claude");
