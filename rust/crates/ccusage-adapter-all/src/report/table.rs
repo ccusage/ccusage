@@ -89,8 +89,7 @@ pub(crate) fn print_table(
     );
     print_estimated_pricing_notes_for_models(totals.estimated_models.iter().map(String::as_str));
     if compact {
-        ccusage_core::errln!("\nRunning in Compact Mode");
-        ccusage_core::errln!("Expand terminal width to see cache metrics and total tokens");
+        ccusage_core::errln!("\n{}", table.compact_hint());
     }
     Ok(())
 }

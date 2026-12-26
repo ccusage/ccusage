@@ -38,6 +38,7 @@ in
       actionlint = pkgs.callPackage ./actionlint.nix { };
       oxlint = pkgs.callPackage ../nix/tools/oxlint { inherit bunCli; };
       publint = pkgs.callPackage ../nix/tools/publint { inherit bunCli; };
+      verify-rust = pkgs.callPackage ./verify-rust.nix { };
     in
     {
       apps = {
@@ -53,6 +54,8 @@ in
 
       packages = {
         default = ccusage;
+        verify-codex-input = verify-rust;
+        inherit verify-rust;
         inherit
           actionlint
           blacksmith

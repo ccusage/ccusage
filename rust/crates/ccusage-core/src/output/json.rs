@@ -3,7 +3,7 @@ use std::{
     io::{BufWriter, Write},
 };
 
-use serde::Serialize;
+use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Value, json};
 
 use crate::{
@@ -12,8 +12,20 @@ use crate::{
     cli_error,
 };
 
-pub fn wants_json(shared: &SharedArgs) -> bool {
-    shared.json || shared.jq.is_some()
+mod delivery;
+use delivery::{Destination, Pipe};
+
+/// Keeps the requested filter and cost visibility together until emission.
+pub struct JsonOutput<'a> {
+    destination: Destination<'a>,
+    no_cost: bool,
+}
+
+pub fn json_output(shared: &SharedArgs) -> Option<JsonOutput<'_>> {
+    Some(JsonOutput {
+        destination: delivery::route(shared.json, shared.jq.as_deref())?,
+        no_cost: shared.no_cost,
+    })
 }
 
 pub fn totals_json(rows: &[UsageSummary]) -> Value {
@@ -76,38 +88,104 @@ pub fn attach_unpriced_models(totals: &mut Value, models: Vec<String>) {
     }
 }
 
-pub fn print_json_or_jq(mut value: Value, jq: Option<&str>, no_cost: bool) -> Result<()> {
-    if no_cost {
-        strip_cost_json(&mut value);
-    }
-    write_json_or_jq(&value, jq)
+/// A single JSON value or sections in the order requested by the user.
+pub enum ReportJson {
+    Single(Value),
+    Sections(Vec<(&'static str, Value)>),
 }
 
-pub fn write_json_or_jq(value: &impl Serialize, jq: Option<&str>) -> Result<()> {
-    if let Some(filter) = jq {
-        let mut child = std::process::Command::new("jq")
+impl From<Value> for ReportJson {
+    fn from(value: Value) -> Self {
+        Self::Single(value)
+    }
+}
+
+impl ReportJson {
+    pub(super) fn strip_costs(&mut self) {
+        match self {
+            Self::Single(value) => strip_cost_json(value),
+            Self::Sections(fields) => {
+                fields.retain_mut(|(key, value)| keep_report_field(key, value))
+            }
+        }
+    }
+}
+
+impl Serialize for ReportJson {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Single(value) => value.serialize(serializer),
+            Self::Sections(fields) => {
+                let mut map = serializer.serialize_map(Some(fields.len()))?;
+                for (key, value) in fields {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+impl JsonOutput<'_> {
+    pub fn print(self, report: impl Into<ReportJson>) -> Result<()> {
+        delivery::emit(&mut report.into(), self.no_cost, self.destination)
+    }
+}
+
+impl delivery::Report for ReportJson {
+    type Error = crate::CliError;
+
+    fn redact(&mut self) {
+        self.strip_costs();
+    }
+
+    fn stdout(&mut self) -> Result<()> {
+        let mut stdout = BufWriter::new(ccusage_terminal::stdout());
+        serde_json::to_writer_pretty(&mut stdout, self)?;
+        stdout.write_all(b"\n")?;
+        stdout.flush()?;
+        Ok(())
+    }
+
+    fn jq(&mut self, filter: &str) -> Result<()> {
+        let child = std::process::Command::new("jq")
             .arg(filter)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::inherit())
             .spawn()
             .map_err(|error| cli_error(format!("failed to run jq: {error}")))?;
-        if let Some(stdin) = child.stdin.take() {
-            let mut stdin = BufWriter::new(stdin);
-            serde_json::to_writer(&mut stdin, value)?;
-            stdin.write_all(b"\n")?;
-            stdin.flush()?;
-        }
-        let status = child.wait()?;
+        delivery::deliver(&mut Jq { child, value: self })
+    }
+}
+
+struct Jq<'a> {
+    child: std::process::Child,
+    value: &'a ReportJson,
+}
+
+impl Pipe for Jq<'_> {
+    type Error = crate::CliError;
+
+    fn write_and_close(&mut self) -> Result<()> {
+        let stdin = self
+            .child
+            .stdin
+            .take()
+            .ok_or_else(|| cli_error("jq stdin is unavailable"))?;
+        let mut stdin = BufWriter::new(stdin);
+        serde_json::to_writer(&mut stdin, self.value)?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    fn wait(&mut self) -> Result<()> {
+        let status = self.child.wait()?;
         if !status.success() {
             return Err(cli_error("jq failed"));
         }
-    } else {
-        let mut stdout = BufWriter::new(ccusage_terminal::stdout());
-        serde_json::to_writer_pretty(&mut stdout, value)?;
-        stdout.write_all(b"\n")?;
-        stdout.flush()?;
+        Ok(())
     }
-    Ok(())
 }
 
 pub fn json_float(value: f64) -> Value {
@@ -122,17 +200,20 @@ pub fn json_float(value: f64) -> Value {
     }
 }
 
-pub fn strip_cost_json(value: &mut Value) {
+fn keep_report_field(key: &str, value: &mut Value) -> bool {
+    if value.is_array() || value.is_object() {
+        strip_cost_json(value);
+        return true;
+    }
+    !matches!(
+        key,
+        "totalCost" | "costUSD" | "cost" | "storedCost" | "costPerHour"
+    )
+}
+
+fn strip_cost_json(value: &mut Value) {
     match value {
-        Value::Object(map) => {
-            map.remove("totalCost");
-            map.remove("costUSD");
-            map.remove("cost");
-            map.remove("storedCost");
-            for (_, child) in map.iter_mut() {
-                strip_cost_json(child);
-            }
-        }
+        Value::Object(map) => map.retain(|key, child| keep_report_field(key, child)),
         Value::Array(values) => {
             for child in values {
                 strip_cost_json(child);

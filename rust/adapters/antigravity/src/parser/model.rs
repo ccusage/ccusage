@@ -73,9 +73,7 @@ pub(super) fn normalize_antigravity_model(raw: &str) -> Option<String> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(model) = gemini_flash_effort_variant(&lower) {
-        return Some(model);
-    }
+    let lower = gemini_flash_effort_variant(&lower).unwrap_or(lower);
     let base = lower
         .find('(')
         .map_or(lower.as_str(), |index| lower[..index].trim());
@@ -211,11 +209,18 @@ fn fallback_base_ids(model: &str) -> impl Iterator<Item = &str> {
     thinking.into_iter().chain(tiered)
 }
 
-const GEMINI_FLASH_EFFORT_FAMILIES: [&str; 3] =
-    ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"];
+const GEMINI_FLASH_EFFORT_FAMILIES: [&str; 4] = [
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+];
 const GEMINI_FLASH_EFFORTS: [&str; 3] = ["high", "medium", "low"];
 
 fn gemini_flash_pricing_alias(model: &str) -> Option<&'static str> {
+    if model == "gemini-3.5-flash-extra-low" {
+        return Some("gemini-3.5-flash");
+    }
     let (family, effort) = model.rsplit_once('-')?;
     if !GEMINI_FLASH_EFFORTS.contains(&effort) {
         return None;
@@ -231,7 +236,7 @@ fn gemini_flash_effort_variant(display_name: &str) -> Option<String> {
     if base.contains('-') {
         return None;
     }
-    let variant = format!("{}-{effort}", base.replace(' ', "-"));
+    let variant = format!("{base}-{effort}").replace(' ', "-");
     gemini_flash_pricing_alias(&variant)
         .is_some()
         .then_some(variant)

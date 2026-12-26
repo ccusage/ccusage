@@ -1,10 +1,63 @@
 use std::sync::OnceLock;
 
-use super::{PricingMap, embedded_models_dev_pricing};
+use super::{
+    CatalogueRequest, PricingMap,
+    access::{ModelsDev, Refresh},
+    embedded_models_dev_pricing,
+};
 
-const LITELLM_PRICING_URL: &str =
-    "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
-const MODELS_DEV_API_URL: &str = "https://models.dev/api.json";
+fn fetch_catalogue(
+    request: &CatalogueRequest,
+    load: &mut dyn FnMut(&str) -> bool,
+) -> std::io::Result<()> {
+    let Some(fetch) = JSON_FETCHER.get() else {
+        return Err(std::io::Error::other(
+            "no HTTP client installed for pricing refresh",
+        ));
+    };
+    fetch(request, load)
+}
+
+impl Refresh {
+    pub(super) fn load(self, log: bool) -> PricingMap {
+        let mut map = PricingMap::load_embedded();
+        if let Some(failure) = crate::progress::track_status(
+            log && crate::progress::usage_load_output_is_tty(),
+            "Refreshing model pricing from LiteLLM...",
+            || map.refresh_litellm(|load| fetch_catalogue(&self.litellm, load)),
+        ) {
+            let _ = LITELLM_REFRESH_FAILURE.set(failure);
+        }
+        map.models_dev_source = Some(Secondary::Online(self.models_dev));
+        map
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Secondary {
+    Online(ModelsDev),
+    #[cfg(test)]
+    Fixture(fn() -> Option<&'static PricingMap>),
+}
+
+impl PricingMap {
+    pub(super) fn models_dev_loader(
+        &self,
+    ) -> Option<impl Fn() -> Option<&'static PricingMap> + use<>> {
+        self.models_dev_source.map(|source| {
+            move || match source {
+                Secondary::Online(access) => {
+                    load_models_dev_pricing_once(&MODELS_DEV_PRICING, |load| {
+                        fetch_catalogue(&access.request(), load)
+                    })
+                    .ok()
+                }
+                #[cfg(test)]
+                Secondary::Fixture(load) => load(),
+            }
+        })
+    }
+}
 
 impl PricingMap {
     pub(super) fn refresh_litellm<F>(&mut self, fetch_json: F) -> Option<String>
@@ -57,10 +110,6 @@ pub(crate) struct PricingRefreshFailures<'a> {
 static LITELLM_REFRESH_FAILURE: OnceLock<String> = OnceLock::new();
 static MODELS_DEV_PRICING: OnceLock<Result<PricingMap, String>> = OnceLock::new();
 
-pub(super) fn record_litellm_refresh_failure(reason: String) {
-    let _ = LITELLM_REFRESH_FAILURE.set(reason);
-}
-
 pub(crate) fn pricing_refresh_failures() -> PricingRefreshFailures<'static> {
     PricingRefreshFailures {
         litellm: LITELLM_REFRESH_FAILURE.get().map(String::as_str),
@@ -69,10 +118,6 @@ pub(crate) fn pricing_refresh_failures() -> PricingRefreshFailures<'static> {
             .and_then(|loaded| loaded.as_ref().err())
             .map(String::as_str),
     }
-}
-
-pub(super) fn models_dev_pricing() -> Option<&'static PricingMap> {
-    load_models_dev_pricing_once(&MODELS_DEV_PRICING, fetch_models_dev_json).ok()
 }
 
 pub(super) fn load_models_dev_pricing_once<F>(
@@ -116,28 +161,11 @@ where
     }
 }
 
-pub(super) fn fetch_pricing_json(load: &mut dyn FnMut(&str) -> bool) -> std::io::Result<()> {
-    fetch_json_url(LITELLM_PRICING_URL, load)
-}
-
-fn fetch_models_dev_json(load: &mut dyn FnMut(&str) -> bool) -> std::io::Result<()> {
-    fetch_json_url(MODELS_DEV_API_URL, load)
-}
-
-pub type JsonFetcher = fn(&str, &mut dyn FnMut(&str) -> bool) -> std::io::Result<()>;
+pub type JsonFetcher = fn(&CatalogueRequest, &mut dyn FnMut(&str) -> bool) -> std::io::Result<()>;
 
 static JSON_FETCHER: OnceLock<JsonFetcher> = OnceLock::new();
 
 /// Installs the HTTP client used to refresh pricing. Without it, only the embedded snapshots are available.
 pub fn set_json_fetcher(fetcher: JsonFetcher) {
     let _ = JSON_FETCHER.set(fetcher);
-}
-
-fn fetch_json_url(url: &str, load: &mut dyn FnMut(&str) -> bool) -> std::io::Result<()> {
-    let Some(fetch) = JSON_FETCHER.get() else {
-        return Err(std::io::Error::other(
-            "no HTTP client installed for pricing refresh",
-        ));
-    };
-    fetch(url, load)
 }

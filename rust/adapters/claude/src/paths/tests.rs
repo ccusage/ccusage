@@ -1,4 +1,5 @@
-use crate::{MILLIS_PER_DAY, TimestampMs, cli::SharedArgs};
+use crate::{TimestampMs, cli::SharedArgs};
+use ccusage_core::MILLIS_PER_DAY;
 use ccusage_test_support::{fs_fixture, instant, read_fixture_dir, set_modified};
 use std::path::{Path, PathBuf};
 
@@ -646,6 +647,15 @@ fn judges_a_stale_transcript_by_its_latest_record_before_a_tail_without_timestam
     }
 }
 
+fn stale_probe() -> super::StaleProbe {
+    let threshold = super::prune_threshold(
+        &shared_since(Some("20260920")),
+        TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
+    )
+    .unwrap();
+    super::StaleProbe::new(threshold)
+}
+
 #[test]
 fn keeps_the_probe_buffer_bounded_on_a_large_undated_file() {
     let fixture = fs_fixture!({
@@ -653,7 +663,7 @@ fn keeps_the_probe_buffer_bounded_on_a_large_undated_file() {
     });
     let undated = fixture.path("projects/p/undated.jsonl");
     set_modified(&undated, instant("2026-09-01T12:00:00Z"));
-    let mut probe = super::StaleProbe::new(instant("2026-09-19T00:00:00Z").millis());
+    let mut probe = stale_probe();
 
     let (live, _) = probe.file(&undated);
 
@@ -680,7 +690,7 @@ fn revives_a_stale_transcript_whose_recorded_session_follows_a_head_longer_than_
     let agent = fixture.path("projects/p/agent-1.jsonl");
     set_modified(&live, instant("2026-09-21T12:00:00Z"));
     set_modified(&agent, instant("2026-09-01T12:00:00Z"));
-    let mut probe = super::StaleProbe::new(instant("2026-09-19T00:00:00Z").millis());
+    let mut probe = stale_probe();
     assert_eq!(probe.file(&agent), (false, None));
 
     let split = split_files_before_since(

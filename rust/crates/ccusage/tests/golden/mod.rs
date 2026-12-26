@@ -236,7 +236,14 @@ pub(crate) fn hermetic_command(
     seeded: &[(&'static str, Vec<OsString>)],
     columns: u16,
 ) -> Command {
-    let mut command = crate::support::hermetic_command(root);
+    configure_command(crate::support::hermetic_command(root), seeded, columns)
+}
+
+pub(crate) fn configure_command(
+    mut command: Command,
+    seeded: &[(&'static str, Vec<OsString>)],
+    columns: u16,
+) -> Command {
     command
         .env("CCUSAGE_TEST_NOW", FIXED_NOW)
         .env("COLUMNS", columns.to_string())

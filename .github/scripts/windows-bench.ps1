@@ -7,10 +7,17 @@ param(
 	[Parameter(Mandatory)] [string] $CodexDir,
 	[Parameter(Mandatory)] [string] $OutDir,
 	[ValidateRange(1, [int]::MaxValue)] [int] $Runs = 10,
-	[switch] $FreshCopy
+	[switch] $FreshCopy,
+	[string] $StagedDir,
+	[string] $SameOutputAs
 )
 
 $ErrorActionPreference = 'Stop'
+if ($FreshCopy) {
+	if (-not $StagedDir) { throw "$Name`: -FreshCopy requires -StagedDir" }
+	$status = Get-MpComputerStatus
+	if (-not ($status.RealTimeProtectionEnabled -and $status.OnAccessProtectionEnabled)) { throw "$Name`: Defender real-time and on-access protection must both be on" }
+}
 if (-not ('BenchRun' -as [type])) {
 	Add-Type -TypeDefinition @'
 using System;
@@ -63,7 +70,7 @@ public static class BenchRun {
 
 $metrics = [ordered]@{ wall_ms = 1; user_ms = 2; kernel_ms = 3; peak_working_set_mib = 4; peak_commit_mib = 5 }
 $binaries = [ordered]@{ base = $Base; candidate = $Candidate }
-# NOTE(2026-12-04): A fresh copy hands Defender files it has not scanned yet, but the OS file cache may still hold their data. `fresh-copy` times the first scan rather than a cold disk.
+# NOTE(2026-12-04): The OS file cache may still hold staged data. The first sample can also include scanning the executable.
 $phases = if ($FreshCopy) { @('fresh-copy', 'rerun') } else { @('warm') }
 $samples = @{}
 foreach ($label in $binaries.Keys) {
@@ -75,17 +82,24 @@ $env:CCUSAGE_TELEMETRY_DISABLED = '1'
 $emptyHome = Join-Path $env:RUNNER_TEMP 'bench-home'
 New-Item -ItemType Directory -Force $emptyHome | Out-Null
 foreach ($variable in 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME') { Set-Item "env:$variable" $emptyHome }
-$expected = $null
+$expected = if ($SameOutputAs) {
+	(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $OutDir "$SameOutputAs-output.json")).Hash
+}
+$saved = $false
 
 function Invoke-Ccusage([string] $binary, [string] $output) {
 	$sample = [BenchRun]::Run($binary, $Arguments, $output)
 	if ($sample[0] -ne 0) { throw "$Name`: $binary exited with $($sample[0])" }
-	$hash = (Get-FileHash -Algorithm SHA256 $output).Hash
-	if ($null -eq $script:expected) {
-		$script:expected = $hash
-		Copy-Item $output (Join-Path $OutDir "$Name-output.json")
+	$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $output).Hash
+	if ($null -eq $script:expected) { $script:expected = $hash }
+	if ($hash -ne $script:expected) {
+		$reference = if ($SameOutputAs) { $SameOutputAs } else { $Name }
+		throw "$Name`: $binary printed a different report from $reference"
 	}
-	if ($hash -ne $script:expected) { throw "$Name`: $binary printed a different report" }
+	if (-not $script:saved) {
+		Copy-Item -LiteralPath $output -Destination (Join-Path $OutDir "$Name-output.json")
+		$script:saved = $true
+	}
 	, $sample
 }
 
@@ -95,33 +109,27 @@ if (-not $FreshCopy) {
 }
 $labels = @($binaries.Keys)
 if ($FreshCopy) {
-	# NOTE(2026-12-04): Defender scans a file when it is written, so copies made under real-time protection reach the benchmark already scanned. All copies are made with protection off, and the first scan happens inside a timed run.
-	Set-MpPreference -DisableRealtimeMonitoring $true
-	for ($i = 0; $i -lt $Runs; $i++) {
-		foreach ($label in $labels) {
-			$copy = Join-Path $env:RUNNER_TEMP "$Name-$label-$i"
-			Copy-Item -Recurse -Path $ClaudeDir -Destination $copy
-			Get-ChildItem -Recurse -File $copy | ForEach-Object { $_.CreationTime = $_.LastWriteTime }
+	# NOTE(2026-12-25): The workflow stages fresh copies while protection is inactive, before enabling it. This script requires those copies and leaves Defender settings untouched.
+	foreach ($label in $labels) {
+		for ($i = 0; $i -lt $Runs; $i++) {
+			$copy = Join-Path $StagedDir "$label-$i"
+			if (-not (Test-Path -LiteralPath $copy -PathType Container)) { throw "$Name`: missing staged copy $copy" }
 		}
 	}
-	Set-MpPreference -DisableRealtimeMonitoring $false
-	Start-Sleep -Seconds 5
-	$status = Get-MpComputerStatus
-	if (-not ($status.RealTimeProtectionEnabled -and $status.OnAccessProtectionEnabled)) { throw "$Name`: Defender protection did not come back on" }
 }
 for ($i = 0; $i -lt $Runs; $i++) {
 	$order = if ($i % 2 -eq 0) { $labels } else { $labels[($labels.Count - 1)..0] }
 	foreach ($label in $order) {
 		$copy = $null
 		if ($FreshCopy) {
-			$copy = Join-Path $env:RUNNER_TEMP "$Name-$label-$i"
+			$copy = Join-Path $StagedDir "$label-$i"
 			$env:CLAUDE_CONFIG_DIR = $copy
 		}
 		foreach ($phase in $phases) {
 			$output = Join-Path $env:RUNNER_TEMP "$Name-$label-$i-$phase.json"
 			$samples["$label-$phase"].Add((Invoke-Ccusage $binaries[$label] $output))
 		}
-		if ($copy) { Remove-Item -Recurse -Force $copy }
+		if ($copy) { Remove-Item -LiteralPath $copy -Recurse -Force }
 	}
 }
 

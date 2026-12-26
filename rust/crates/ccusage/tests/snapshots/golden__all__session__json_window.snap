@@ -350,7 +350,8 @@ exit: 0
       "cacheReadTokens": 800,
       "inputTokens": 1300,
       "metadata": {
-        "lastActivity": "2026-01-01T12:00:00.000Z"
+        "lastActivity": "2026-01-01T12:00:00.000Z",
+        "messageCount": 4
       },
       "modelBreakdowns": [
         {
@@ -396,6 +397,9 @@ exit: 0
       "cacheCreationTokens": 0,
       "cacheReadTokens": 2500,
       "inputTokens": 700,
+      "metadata": {
+        "messageCount": 8
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -805,7 +809,8 @@ exit: 0
       "cacheReadTokens": 1200,
       "inputTokens": 850,
       "metadata": {
-        "lastActivity": "2026-01-01T15:31:00.000Z"
+        "lastActivity": "2026-01-01T15:31:00.000Z",
+        "messageCount": 3
       },
       "modelBreakdowns": [
         {
@@ -955,6 +960,9 @@ exit: 0
       "cacheCreationTokens": 50,
       "cacheReadTokens": 3000,
       "inputTokens": 600,
+      "metadata": {
+        "messageCount": 4
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 50,
@@ -1363,7 +1371,8 @@ exit: 0
       "cacheReadTokens": 800,
       "inputTokens": 2400,
       "metadata": {
-        "lastActivity": "2025-12-31T23:30:00.000Z"
+        "lastActivity": "2025-12-31T23:30:00.000Z",
+        "messageCount": 4
       },
       "modelBreakdowns": [
         {
@@ -1609,6 +1618,9 @@ exit: 0
       "cacheCreationTokens": 200,
       "cacheReadTokens": 7000,
       "inputTokens": 900,
+      "metadata": {
+        "messageCount": 5
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 200,
@@ -2046,6 +2058,9 @@ exit: 0
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
       "inputTokens": 400,
+      "metadata": {
+        "messageCount": 2
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -2063,6 +2078,52 @@ exit: 0
       "period": "b-twin",
       "totalCost": 0.0024000000000000002,
       "totalTokens": 480
+    },
+    {
+      "agent": "copilot",
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "inputTokens": 1400,
+      "metadata": {
+        "lastActivity": "2026-01-01T10:00:00.000Z",
+        "messageCount": 3
+      },
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.001425,
+          "inputTokens": 500,
+          "modelName": "gpt-5",
+          "outputTokens": 80
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0005,
+          "inputTokens": 300,
+          "modelName": "claude-haiku-4-5-20251001",
+          "outputTokens": 40
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 600,
+          "missingPricing": true,
+          "modelName": "copilot-mystery-1",
+          "outputTokens": 60
+        }
+      ],
+      "modelsUsed": [
+        "gpt-5",
+        "claude-haiku-4-5-20251001",
+        "copilot-mystery-1"
+      ],
+      "outputTokens": 180,
+      "period": "conv-vscode",
+      "totalCost": 0.001925,
+      "totalTokens": 1580
     },
     {
       "agent": "kimi",
@@ -2200,32 +2261,6 @@ exit: 0
       "totalTokens": 300
     },
     {
-      "agent": "copilot",
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "inputTokens": 500,
-      "metadata": {
-        "lastActivity": "2025-12-31T18:00:00.500Z"
-      },
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.001425,
-          "inputTokens": 500,
-          "modelName": "gpt-5",
-          "outputTokens": 80
-        }
-      ],
-      "modelsUsed": [
-        "gpt-5"
-      ],
-      "outputTokens": 80,
-      "period": "resp-2",
-      "totalCost": 0.001425,
-      "totalTokens": 580
-    },
-    {
       "agent": "droid",
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
@@ -2329,7 +2364,8 @@ exit: 0
       "cacheReadTokens": 100,
       "inputTokens": 560,
       "metadata": {
-        "lastActivity": "2026-01-01T11:00:00.000Z"
+        "lastActivity": "2026-01-01T11:00:00.000Z",
+        "messageCount": 3
       },
       "modelBreakdowns": [
         {
@@ -2517,6 +2553,9 @@ exit: 0
       "cacheCreationTokens": 20,
       "cacheReadTokens": 500,
       "inputTokens": 250,
+      "metadata": {
+        "messageCount": 3
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 20,
@@ -2534,42 +2573,6 @@ exit: 0
       "period": "b-morning",
       "totalCost": 0.000525,
       "totalTokens": 810
-    },
-    {
-      "agent": "copilot",
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "inputTokens": 900,
-      "metadata": {
-        "lastActivity": "2026-01-01T10:00:00.000Z"
-      },
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0005,
-          "inputTokens": 300,
-          "modelName": "claude-haiku-4-5-20251001",
-          "outputTokens": 40
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 600,
-          "missingPricing": true,
-          "modelName": "copilot-mystery-1",
-          "outputTokens": 60
-        }
-      ],
-      "modelsUsed": [
-        "claude-haiku-4-5-20251001",
-        "copilot-mystery-1"
-      ],
-      "outputTokens": 100,
-      "period": "conv-vscode",
-      "totalCost": 0.0005,
-      "totalTokens": 1000
     },
     {
       "agent": "opencode",
@@ -2638,6 +2641,9 @@ exit: 0
       "cacheCreationTokens": 0,
       "cacheReadTokens": 45,
       "inputTokens": 120,
+      "metadata": {
+        "messageCount": 3
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -2996,6 +3002,9 @@ exit: 0
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
       "inputTokens": 300,
+      "metadata": {
+        "messageCount": 2
+      },
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
@@ -3096,7 +3105,8 @@ exit: 0
       "cacheReadTokens": 0,
       "inputTokens": 40,
       "metadata": {
-        "lastActivity": "2025-12-31T12:00:00.000Z"
+        "lastActivity": "2025-12-31T12:00:00.000Z",
+        "messageCount": 1
       },
       "modelBreakdowns": [
         {

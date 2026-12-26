@@ -124,6 +124,90 @@ agent_matrix! {
 }
 
 #[test]
+fn a_failing_filter_makes_the_report_fail() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let seeded = golden::claude::seed(root);
+    for (filter, diagnostic) in [(r#"error("fixture")"#, "fixture"), (".[", "error")] {
+        let command = support::hermetic_command_with_tools(root, &["jq"]);
+        let output = golden::configure_command(command, &seeded, golden::WIDE_COLUMNS)
+            .args(["claude", "daily", "--offline", "--jq", filter])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(diagnostic), "{error}");
+        assert!(error.contains("jq failed"), "{error}");
+    }
+}
+
+#[test]
+fn cost_visibility_precedes_json_and_jq_across_reports() {
+    use serde_json::{Value, json};
+
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let seeded = golden::seed_all(AGENTS, root);
+    let run = |args: &[&str], options: &[&str]| -> Value {
+        let command = support::hermetic_command_with_tools(root, &["jq"]);
+        let output = golden::configure_command(command, &seeded, golden::WIDE_COLUMNS)
+            .args(args)
+            .arg("--offline")
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {options:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let check = |args: &[&str]| {
+        let visible = run(args, &["--json"]);
+        let hidden = run(args, &["--json", "--no-cost"]);
+        let filtered = run(
+            args,
+            &[
+                "--no-cost",
+                "--jq",
+                r#"{report: ., fields: keys_unsorted, prices: [paths(numbers) | .[-1] | strings | select(test("cost"; "i"))]}"#,
+            ],
+        );
+        let cost = if args[0] == "codex" {
+            "costUSD"
+        } else {
+            "totalCost"
+        };
+        assert!(visible["totals"][cost].is_number(), "{args:?}");
+        assert!(hidden["totals"].get(cost).is_none(), "{args:?}");
+        assert!(
+            visible["totals"]["totalTokens"].as_u64().unwrap() > 0,
+            "{args:?}"
+        );
+        assert_eq!(
+            hidden["totals"]["totalTokens"], visible["totals"]["totalTokens"],
+            "{args:?}"
+        );
+        assert_eq!(filtered["prices"], json!([]), "{args:?}");
+        assert_eq!(filtered["report"], hidden, "{args:?}");
+        filtered["fields"].clone()
+    };
+    for kind in ["daily", "weekly", "monthly", "session"] {
+        check(&[kind]);
+        for agent in AGENTS {
+            check(&[agent.agent, kind]);
+        }
+    }
+    let fields = check(&["weekly", "--sections", "weekly,session,daily,monthly"]);
+    assert_eq!(
+        fields,
+        json!(["weekly", "daily", "monthly", "session", "totals"])
+    );
+}
+
+#[test]
 fn antigravity_default_roots_report_orca_and_t3code_conversations() {
     let fixture = Fixture::new();
     let seeded = golden::antigravity::seed_default_roots(fixture.root());
