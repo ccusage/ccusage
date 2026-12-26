@@ -35,7 +35,6 @@ use timestamp::{codex_session_timestamp, codex_usage_timestamp, file_modified_ti
 use usage::{codex_token_count_usage, malformed_token_count_field, normalize_codex_raw_usage};
 
 static TYPE_KEY_FINDER: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(br#""type""#));
-static KEY_END_FINDER: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(br#"":"#));
 static ESCAPED_USAGE_MARKERS: LazyLock<LinePrefilter> = LazyLock::new(|| {
     LinePrefilter::any(&[
         br#""type""#,
@@ -721,11 +720,15 @@ fn verbatim_line_usage_kind(line: &[u8]) -> Option<CodexLineKind> {
 }
 
 fn has_headless_usage_field(line: &[u8]) -> bool {
-    KEY_END_FINDER.find_iter(line).any(|end| {
+    memchr::memchr_iter(b':', line).any(|colon| {
+        let mut end = colon;
+        while end > 0 && matches!(line[end - 1], b' ' | b'\t' | b'\n' | b'\r') {
+            end -= 1;
+        }
         let key = &line[..end];
-        key.ends_with(br#""usage"#)
-            || key.ends_with(br#""input_tokens"#)
-            || key.ends_with(br#""prompt_tokens"#)
+        key.ends_with(br#""usage""#)
+            || key.ends_with(br#""input_tokens""#)
+            || key.ends_with(br#""prompt_tokens""#)
     })
 }
 
