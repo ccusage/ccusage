@@ -10,6 +10,7 @@ sqlite = ["dep:sqlite"]
 
 [dependencies]
 ccusage-core.workspace = true
+ccusage-json-array.workspace = true
 ccusage-zstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
