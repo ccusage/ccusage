@@ -67,7 +67,9 @@ transcript to render the statusline.
 
 The cache stores the session and daily costs, active block and any context
 read from the transcript. Each invocation renders the current hook's model,
-effort, cost and context, and calculates the remaining block time again.
+effort and cost, and calculates the remaining block time again. It prefers
+the hook's `context_window` and falls back to the transcript context when
+the hook omits it.
 A change to the session, data roots, local day, cost mode, offline setting,
 pricing overrides or required history invalidates the entry. A block expires
 at its end time. Older entries without history refresh once.
