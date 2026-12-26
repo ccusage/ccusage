@@ -50,7 +50,7 @@ pub fn run_statusline(mut args: StatuslineArgs) -> Result<()> {
         .flatten();
     let (history, update) = match cache::access(&hook, &args, &diagnostics, key, now) {
         CacheAccess::Reuse(history) => (history, None),
-        CacheAccess::Render(mut update) => {
+        CacheAccess::Render(update) => {
             let mut history = load_history(
                 &hook,
                 &args,
@@ -58,7 +58,7 @@ pub fn run_statusline(mut args: StatuslineArgs) -> Result<()> {
                 &shared,
                 &diagnostics,
                 now,
-                update.as_mut(),
+                update.as_ref(),
             );
             history.key = key;
             (Box::new(history), update)
@@ -114,7 +114,7 @@ fn load_history(
     shared: &SharedArgs,
     diagnostics: &Diagnostics,
     now: TimestampMs,
-    update: Option<&mut cache::CacheUpdate<'_>>,
+    update: Option<&cache::CacheUpdate<'_>>,
 ) -> History {
     let session = history::needs_session(hook, args).then_some(hook.session_id.as_str());
     #[cfg(unix)]

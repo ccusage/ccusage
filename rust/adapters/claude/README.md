@@ -90,9 +90,10 @@ at its end time. Older entries without history refresh once.
 
 The CLI checks the transcript path, file length and modification time at
 the precision reported by the filesystem. On Unix it also checks the device,
-inode and change time. On Windows it checks the creation time. A rewrite
-that preserves every checked field, or a change in another transcript, may
-stay invisible until the refresh interval expires.
+inode and change time. On Windows it checks the creation time. A rewrite that
+preserves every checked field can leave the rendered totals unchanged until
+the next refresh. Changes in other transcripts can also take until then to
+appear.
 
 Verus checks that a session name is non-empty and contains no path separator,
 colon or ASCII control character before the CLI appends the file extension.
@@ -126,27 +127,35 @@ session or time window rules. Later refreshes still discover files, check
 metadata on open handles and read the active transcript, including its
 earlier turns.
 
-One private, checksummed index of at most 8 MiB in the statusline cache
-directory holds timestamps, a random salt and digests of file identities
-and deduplication keys. It stores no paths, message text, raw IDs or prices.
-A match on a short key can only trigger a full scan. An index expires with
-the original refresh interval or a change of local day. Replaying it does
-not restart the interval. Use `--no-cache` to bypass all cache files.
+Each set of Claude roots has a private, checksummed index of at most 8 MiB.
+It holds timestamps, a random salt and digests of file identities and
+deduplication keys. It stores no paths, message text, raw IDs or prices.
+A match on a short key can only trigger a full scan. The index expires
+after five minutes, at a change of local day or when the executable
+changes. Refreshes never extend the index's deadline. The rendered totals
+still use `--refresh-interval`. Use `--no-cache` to bypass all cache files.
 `--debug` and a zero refresh interval bypass the index.
 
-A file qualifies only after a complete read, with matching path, project
-root, device, inode, length, modification time and change time. This relies
-on the filesystem reporting changes to these metadata fields. A possible
-overlap with the session, a message or the active block requires the
-ordinary scan. An unreadable or damaged index is a cache miss.
+A file qualifies only after a complete read, at least a minute after its
+last change. All its usage must precede both local midnight and the start of
+the last five hours. Every refresh checks the path, project root, device, inode,
+length, modification time and change time again. On a filesystem that
+preserves all these fields across a rewrite, the index can reuse the old
+file identity until it expires. A possible overlap with the session, a
+message or the active block requires the ordinary scan.
+An unreadable or damaged index is a cache miss.
 
 When the hook supplies the session cost, the CLI calculates today's cost
 before widening the block search. Only files read in full can enter the
 index, so warming it never forces a wider scan. Any remaining file that
 might be pruned from that first window triggers the ordinary search.
+The ordinary search also prunes by modification time and timestamps
+near the end of a file, even with `--no-cache`. A recent entry inserted
+before an old tail can be missed if the modification time stays old.
 
 Verus checks the [time bound](src/commands/statusline/archive/policy.rs)
-on the latest possible end of an archived block. [Tests](src/commands/statusline/archive/tests.rs)
+on the latest possible end of an archived block and the index age check.
+[Tests](src/commands/statusline/archive/tests.rs)
 compare the resulting session, day and block totals with a full scan and
 exercise file replacement, duplicate requests and cache expiry.
 

@@ -27,6 +27,13 @@ pub(crate) const fn archive_end(latest: i64, day: i64, duration: i64, now: i64) 
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok <==> (saved_day == day && observed <= now && now < observed + 300_000),
+))]
+pub(crate) const fn fresh(saved_day: i64, day: i64, observed: u64, now: u64) -> bool {
+    saved_day == day && observed <= now && now - observed < 300_000
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
