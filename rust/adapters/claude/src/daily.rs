@@ -77,7 +77,7 @@ pub(super) fn load_daily_entries(
             shared.clock.now().into(),
             read,
         );
-        pruned = since_files.pruned;
+        pruned = crate::paths::paths_only(since_files.pruned);
         since_files.kept
     } else {
         read_discovered_paths(

@@ -65,6 +65,7 @@ runCommand "verify-rust"
     verify ${../rust/adapters/claude/src/commands/statusline/cache/session.rs} session_name 2
     verify ${../rust/adapters/claude/src/commands/statusline/context/percentage.rs} rounded_percent
     verify ${../rust/adapters/claude/src/paths/probe.rs} probe_window
+    verify ${../rust/adapters/claude/src/paths/probe.rs} combined_bound
     verify ${../rust/adapters/claude/src/paths/probe.rs} ProbeWindow::extend
     verify ${../rust/adapters/claude/src/paths/probe.rs} ProbeWindow::preceding_end
     verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation

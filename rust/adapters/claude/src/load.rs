@@ -350,7 +350,7 @@ pub(super) fn load_entries_with_mode<E: dedupe::DedupEntry + Send>(
                 split.kept.len() + split.pruned.len()
             ),
         );
-        pruned = split.pruned;
+        pruned = crate::paths::paths_only(split.pruned);
         debug_log(
             shared,
             format!(

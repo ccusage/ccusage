@@ -3,7 +3,7 @@ use ccusage_adapter_common::{
     json::JsonText,
     jsonl::{self, Interruption, ReadPolicy},
 };
-use ccusage_core::{Diagnostics, PruneBefore, SkipKind};
+use ccusage_core::{Diagnostics, SkipKind};
 use std::{
     ops::ControlFlow,
     path::Path,
@@ -52,15 +52,15 @@ pub(crate) fn has_usage(path: &Path, projects_root: Option<&Path>) -> bool {
 
 pub(crate) fn usage_reaches(
     line: &[u8],
-    threshold: PruneBefore,
+    reaches: impl FnOnce(i64) -> bool,
     path_session: &dyn Fn() -> String,
 ) -> Option<bool> {
     let json = JsonText::new(line);
     let entry = admit(&json).ok()?;
-    Some(
-        !threshold.is_stale(entry.timestamp.as_millis())
-            && !entry.record.is_fork_copy(&path_session()),
-    )
+    if entry.record.is_fork_copy(&path_session()) {
+        return Some(false);
+    }
+    Some(reaches(entry.timestamp.as_millis()))
 }
 
 pub(super) enum Refusal {

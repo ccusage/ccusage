@@ -68,3 +68,13 @@ impl ProbeWindow {
         self.offset + from as u64
     }
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        result >= first,
+        result >= second,
+        result == first || result == second,
+))]
+pub(crate) const fn combined_bound(first: i64, second: i64) -> i64 {
+    if first >= second { first } else { second }
+}
