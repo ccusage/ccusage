@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 ccusage-adapter-common.workspace = true
 ccusage-core.workspace = true
+ccusage-effects.workspace = true
 jiff.workspace = true
 memchr.workspace = true
 ring.workspace = true

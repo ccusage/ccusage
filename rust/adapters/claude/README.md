@@ -112,9 +112,10 @@ the CLI still renders the statusline and leaves the file untouched.
 A separate writer lock survives replacement of the cache entry. On Unix a
 contending reader can reuse compatible history for the same transcript. If a
 Windows lock prevents reading that entry, the CLI renders without waiting.
-The writer checks for changes under the lock and publishes a complete
-entry by renaming a sibling file. Interrupting a refresh leaves the previous
-file intact. Older versions can still race during upgrades. If the
+The writer checks for changes under the lock. The lock fixes the path
+for publication, so a replacement only needs the bytes for that entry.
+Renaming a complete sibling file keeps the previous entry intact if a
+refresh is interrupted. Older versions can still race during upgrades. If the
 cache cannot be written, `--debug` reports the failure and rendering continues.
 
 ## Build layer

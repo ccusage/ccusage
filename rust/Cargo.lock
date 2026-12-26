@@ -206,6 +206,7 @@ dependencies = [
  "ccusage-cli-parser",
  "ccusage-config",
  "ccusage-core",
+ "ccusage-effects",
  "ccusage-test-support",
  "insta",
  "jiff",

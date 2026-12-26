@@ -11,6 +11,8 @@ eligibility before opening the state file. With the lock held, it chooses
 whether to skip, preview, notify or grant a single-use send permit. Only
 the last case can advance the recorded UTC day. If the clock moves
 backwards, the previous day stays reserved until a later day arrives.
+The lock also selects the state file. A save takes the held writer and
+the new state, so it cannot publish to a different path.
 
 A detached sender needs both a dedicated argument and the parent marker.
 It accepts at most 256 bytes, checks the installation ID and command

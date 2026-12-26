@@ -5,8 +5,9 @@ use std::{
 };
 
 use ccusage_adapter_common::units::decode_json;
-use ccusage_core::state_file::{open_existing_for_lock, open_for_lock, open_for_read};
-use ccusage_core::{Diagnostics, TimestampMs, format_rfc3339_millis, write_atomically};
+use ccusage_core::state_file::{LockedReader, Replace, Writer, open_for_read};
+use ccusage_core::{Diagnostics, TimestampMs, format_rfc3339_millis};
+use ccusage_effects::Handler;
 use serde::{Deserialize, Serialize};
 
 use super::{History, StatuslineArgs, StatuslineHook};
@@ -162,7 +163,6 @@ impl<'a> CacheFile<'a> {
     fn begin_update(mut self, diagnostics: &Diagnostics) -> CacheAccess<'a> {
         match self.lock_if_unchanged() {
             Ok(Some(locks)) => CacheAccess::Render(Some(CacheUpdate {
-                path: self.path,
                 hook: self.hook,
                 version: self.version,
                 transcript_mtime: self.transcript_mtime,
@@ -180,20 +180,13 @@ impl<'a> CacheFile<'a> {
     }
 
     fn lock_if_unchanged(&self) -> io::Result<Option<Locks>> {
-        let writer = self.path.with_extension("writer");
-        let writer = open_for_lock(&writer)?;
-        writer.try_lock()?;
+        let writer = Writer::try_cache(&self.path)?;
         let mut locks = Locks {
             writer,
             legacy: None,
         };
-        let current = match open_existing_for_lock(&self.path) {
+        let current = match locks.writer.try_lock_current() {
             Ok(mut file) => {
-                // NOTE(2026-12-25, #2839): An exclusive Windows lock stops readers from reusing the last output during a render. A shared lock still excludes legacy writers.
-                #[cfg(windows)]
-                file.try_lock_shared()?;
-                #[cfg(not(windows))]
-                file.try_lock()?;
                 let current = read_cache_file(&mut file)?;
                 locks.legacy = Some(file);
                 current
@@ -213,7 +206,7 @@ fn read_cache_path(path: &Path) -> io::Result<Option<StatuslineCache>> {
     }
 }
 
-fn read_cache_file(file: &mut fs::File) -> io::Result<Option<StatuslineCache>> {
+fn read_cache_file(file: &mut impl io::Read) -> io::Result<Option<StatuslineCache>> {
     let bytes = ccusage_core::bounded::read_bounded_bytes(file, MAX_CACHE_BYTES as u64)?;
     Ok(bytes.and_then(|data| decode_json::<StatuslineCache>(&data).ok()))
 }
@@ -345,21 +338,11 @@ fn cache_error(diagnostics: &Diagnostics, path: &Path, error: io::Error) {
 }
 
 struct Locks {
-    writer: fs::File,
-    legacy: Option<fs::File>,
-}
-
-impl Drop for Locks {
-    fn drop(&mut self) {
-        if let Some(file) = &self.legacy {
-            let _ = file.unlock();
-        }
-        let _ = self.writer.unlock();
-    }
+    legacy: Option<LockedReader>,
+    writer: Writer,
 }
 
 pub(super) struct CacheUpdate<'a> {
-    path: PathBuf,
     hook: &'a StatuslineHook,
     version: Option<TranscriptVersion>,
     transcript_mtime: Option<(i64, u32)>,
@@ -377,14 +360,14 @@ impl CacheUpdate<'_> {
             StatuslineCache::completed(self.hook, statusline, self.transcript_mtime, now_millis());
         entry.version = self.version;
         entry.history = history;
-        if let Err(error) = self.locks.publish(&self.path, &entry) {
-            cache_error(diagnostics, &self.path, error);
+        if let Err(error) = self.locks.publish(&entry) {
+            cache_error(diagnostics, self.locks.writer.path(), error);
         }
     }
 }
 
 impl Locks {
-    fn publish(&mut self, path: &Path, entry: &StatuslineCache) -> io::Result<()> {
+    fn publish(&mut self, entry: &StatuslineCache) -> io::Result<()> {
         let bytes = serde_json::to_vec(entry)?;
         if bytes.len() > MAX_CACHE_BYTES {
             return Err(io::Error::new(
@@ -395,7 +378,7 @@ impl Locks {
         // NOTE(2026-12-25, #2839): Windows filesystems without POSIX rename semantics cannot replace an open target. The separate writer lock still serializes publishers.
         #[cfg(windows)]
         drop(self.legacy.take());
-        write_atomically(path, &bytes)
+        self.writer.handle(Replace(&bytes))
     }
 }
 
@@ -525,6 +508,22 @@ mod tests {
     }
 
     #[test]
+    fn a_writer_cannot_be_redirected_to_a_different_cache() {
+        let fixture = Fixture::new();
+        let path = fixture.path("first.lock");
+        let other = fixture.write_file("second.lock", "keep");
+        let hook = hook();
+        let mut locks = read_cache(&path, &hook)
+            .lock_if_unchanged()
+            .unwrap()
+            .unwrap();
+        let fresh = StatuslineCache::completed(&hook, "fresh".to_owned(), None, 1200);
+        locks.publish(&fresh).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"keep");
+        assert_eq!(read_cache(&path, &hook).previous.unwrap(), fresh);
+    }
+
+    #[test]
     fn the_writer_lock_outlives_replacement_of_the_legacy_target() {
         let fixture = Fixture::new();
         let path = fixture.path("session.lock");
@@ -537,7 +536,7 @@ mod tests {
             .unwrap();
         assert!(locks.legacy.is_some());
         let fresh = StatuslineCache::completed(&hook, "fresh".to_owned(), Some((20, 200)), 1200);
-        locks.publish(&path, &fresh).unwrap();
+        locks.publish(&fresh).unwrap();
         assert_eq!(locks.legacy.is_none(), cfg!(windows));
         let writer = fs::File::options()
             .read(true)
@@ -665,7 +664,7 @@ mod tests {
             .unwrap();
         let entry =
             StatuslineCache::completed(&hook, "x".repeat(MAX_CACHE_BYTES), Some((20, 200)), 1000);
-        let error = locks.publish(&path, &entry).unwrap_err();
+        let error = locks.publish(&entry).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!path.exists());
     }
@@ -678,7 +677,8 @@ mod tests {
             let path = fixture.path("pipe");
             ccusage_test_support::make_fifo(&path);
             assert!(super::read_cache_path(&path).is_err());
-            assert!(ccusage_core::state_file::open_existing_for_lock(&path).is_err());
+            let writer = ccusage_core::state_file::Writer::try_cache(&path).unwrap();
+            assert!(writer.try_lock_current().is_err());
         });
     }
 
