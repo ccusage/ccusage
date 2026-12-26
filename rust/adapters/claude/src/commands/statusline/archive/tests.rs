@@ -199,9 +199,8 @@ fn restoring_the_same_mtime_and_size_cannot_hide_a_replacement() {
 }
 
 #[test]
-fn an_ambiguous_gap_a_future_row_or_a_diagnostic_requires_the_regular_scan() {
+fn a_future_row_or_a_diagnostic_requires_the_regular_scan() {
     for changed in [
-        LIVE.replace("2026-02-03T08", "2026-01-01T06"),
         LIVE.replace("T08", "T11"),
         LIVE.replace("2026-02-03T08:30:00Z", "bad"),
     ] {
@@ -211,6 +210,52 @@ fn an_ambiguous_gap_a_future_row_or_a_diagnostic_requires_the_regular_scan() {
             scan.compare();
         });
     }
+}
+
+#[test]
+fn a_session_with_only_expired_turns_keeps_its_cost() {
+    scan("live", |scan| {
+        let earlier = LIVE.replace("2026-02-03T08", "2026-01-01T06");
+        scan.fixture.write_file("projects/p/live.jsonl", earlier);
+        assert_eq!(scan.replay().unwrap().len(), 1);
+        let rendered = scan.compare();
+        assert_eq!(rendered.session.as_deref(), Some("$2.00"));
+        assert_eq!(rendered.today, "$0.00");
+        assert!(rendered.block.is_none());
+    });
+}
+
+#[test]
+fn an_expired_overlap_is_safe_only_if_all_live_files_leave_a_gap() {
+    scan("live", |scan| {
+        let yesterday = OLD.replace("2026-01-01T01:00", "2026-02-02T23:30");
+        scan.fixture
+            .write_file("projects/p/archive.jsonl", yesterday);
+        scan.seed();
+        let earlier = LIVE
+            .replace("08:30", "02:15")
+            .replace("fresh", "earlier")
+            .replace("last", "first");
+        scan.fixture
+            .write_file("projects/p/live.jsonl", format!("{earlier}\n{LIVE}"));
+        let files = first_pass(&scan, &["live", "archive"]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(scan.replay().unwrap().len(), 2);
+        let rendered = scan.compare();
+        assert_eq!(rendered.session.as_deref(), Some("$4.00"));
+        assert_eq!(rendered.today, "$4.00");
+        assert_eq!(rendered.block.unwrap().cost, "$2.00");
+
+        let bridge = LIVE
+            .replace("08:30", "06:30")
+            .replace("fresh", "bridge")
+            .replace("last", "middle");
+        scan.fixture.write_file("projects/p/other.jsonl", bridge);
+        assert!(scan.replay().is_none());
+        let rendered = scan.compare();
+        assert_eq!(rendered.today, "$6.00");
+        assert_eq!(rendered.block.unwrap().cost, "$4.00");
+    });
 }
 
 #[test]

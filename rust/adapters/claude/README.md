@@ -145,6 +145,9 @@ length, modification time and change time again. On a filesystem that
 preserves all these fields across a rewrite, the index can reuse the old
 file identity until it expires. A possible overlap with the session, a
 message or the active block requires the ordinary scan.
+An earlier turn can share an expired block with an archived file when
+there is a gap of more than five hours before the first possible start of
+the active block. The check includes turns from every live transcript.
 An unreadable or damaged index is a cache miss.
 
 When the hook supplies the session cost, the CLI calculates today's cost
