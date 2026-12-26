@@ -33,6 +33,8 @@ pub struct SessionMetadata {
     )]
     pub credits: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_path: Option<String>,
@@ -146,6 +148,7 @@ fn summary_metadata(summary: &UsageSummary, include_project_path: bool) -> Optio
     summary.session_id.as_ref()?;
     let metadata = SessionMetadata {
         credits: summary.credits,
+        message_count: summary.message_count,
         last_activity: summary.last_activity.clone().map(Some),
         project_path: summary
             .project_path
@@ -154,6 +157,7 @@ fn summary_metadata(summary: &UsageSummary, include_project_path: bool) -> Optio
         reasoning_output_tokens: None,
     };
     (metadata.credits.is_some()
+        || metadata.message_count.is_some()
         || metadata.last_activity.is_some()
         || metadata.project_path.is_some())
     .then_some(metadata)
@@ -225,6 +229,38 @@ mod tests {
         summaries[0].credits = Some(3.0);
         let rows = summary_rows("test", summaries, true);
         assert!(rows[0].metadata.is_none());
+    }
+
+    #[test]
+    fn session_metadata_preserves_only_recorded_message_counts() {
+        let mut hermes_entry = entry("hermes-session", "2026-01-01T00:00:00Z", 10);
+        hermes_entry.message_count = Some(42);
+        let mut hermes_summaries = summarize_entries(
+            &[hermes_entry],
+            SummaryKind::Session,
+            SessionShape::WithActivity,
+            SessionScope::Source,
+        )
+        .unwrap();
+        hermes_summaries[0].last_activity = None;
+        hermes_summaries[0].project_path = None;
+        let hermes_rows = summary_rows("hermes", hermes_summaries, false);
+        let hermes_metadata = hermes_rows[0].metadata.as_ref().unwrap();
+        assert_eq!(hermes_metadata.message_count, Some(42));
+        let hermes_json = serde_json::to_value(hermes_metadata).unwrap();
+        assert_eq!(hermes_json["messageCount"], 42);
+
+        let other_summaries = summarize_entries(
+            &[entry("other-session", "2026-01-01T00:00:00Z", 10)],
+            SummaryKind::Session,
+            SessionShape::WithActivity,
+            SessionScope::Source,
+        )
+        .unwrap();
+        let other_rows = summary_rows("pi", other_summaries, true);
+        let other_metadata = other_rows[0].metadata.as_ref().unwrap();
+        let other_json = serde_json::to_value(other_metadata).unwrap();
+        assert!(other_json.get("messageCount").is_none());
     }
 
     #[test]

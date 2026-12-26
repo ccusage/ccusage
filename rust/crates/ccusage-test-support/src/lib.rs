@@ -97,6 +97,34 @@ pub fn read_fixture_dir(dir: &Path) -> std::io::Result<fs::ReadDir> {
     fs::read_dir(dir)
 }
 
+#[cfg(unix)]
+pub fn make_fifo(path: &Path) {
+    use rustix::fs::Mode;
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create FIFO fixture directory");
+    }
+    rustix::fs::mkfifoat(rustix::fs::CWD, path, Mode::RUSR | Mode::WUSR)
+        .expect("create FIFO fixture");
+}
+
+#[cfg(unix)]
+pub fn without_fifo_peer(check: impl FnOnce() + Send + 'static) {
+    let (finished, result) = std::sync::mpsc::channel();
+    let worker = ccusage_core::parallel::spawn_worker(move || {
+        check();
+        let _ = finished.send(());
+    });
+    assert_ne!(
+        result.recv_timeout(Duration::from_secs(5)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "opening a FIFO blocked waiting for a peer"
+    );
+    if let Err(error) = worker.join() {
+        std::panic::resume_unwind(error);
+    }
+}
+
 pub struct Fixture {
     dir: TempDir,
 }

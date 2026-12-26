@@ -371,6 +371,41 @@ fn malformed_advisors_preserve_parent_and_valid_sibling_usage() {
 }
 
 #[test]
+fn out_of_range_advisor_duplicate_keeps_valid_siblings_direct_and_progress() {
+    let record = r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":10,"output_tokens":1,"iterations":[{"type":"advisor_message","model":"bad","input_tokens":1e400,"input_tokens":3,"output_tokens":2},{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":9}]}}}"#;
+    for line in [
+        record.to_owned(),
+        format!(r#"{{"data":{{"message":{record}}}}}"#),
+    ] {
+        let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+        let result = lookup.usages(line.as_bytes()).unwrap();
+        assert_eq!(result.malformed, 1, "{line}");
+        assert_eq!(result.usages.len(), 1, "{line}");
+        assert_eq!(result.usages[0].model, "good", "{line}");
+        assert_eq!(result.usages[0].usage.input_tokens, 8, "{line}");
+
+        let fixture = fs_fixture!({"projects/project-a/session-a.jsonl": line});
+        let path = fixture.path("projects/project-a/session-a.jsonl");
+        let diagnostics = Diagnostics::new("claude");
+        let loaded = super::read_daily_usage_file_with_diagnostics(
+            &path,
+            crate::paths::fixture_projects_root(&path).as_deref(),
+            &JiffTimeZone::UTC,
+            PriceTable::Display,
+            &diagnostics,
+        );
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|entry| entry.usage.input_tokens)
+                .collect::<Vec<_>>(),
+            [10, 8]
+        );
+        assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
+    }
+}
+
+#[test]
 fn duplicate_message_fields_do_not_suppress_independent_advisors() {
     for field in [
         "input_tokens",

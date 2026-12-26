@@ -33,20 +33,8 @@ struct CodexUsageKey {
 
 const _: () = assert!(size_of::<CodexUsageKey>() == 64);
 
-#[derive(Default)]
-struct CodexFileOccurrences {
-    total: u32,
-    recordless: u32,
-}
-
-impl CodexFileOccurrences {
-    fn add(&mut self, recorded: bool) -> (u32, u32) {
-        let occurrence = self.recordless;
-        self.total += 1;
-        self.recordless += u32::from(!recorded);
-        (occurrence, self.total)
-    }
-}
+mod occurrences;
+use occurrences::{CodexFileOccurrences, paired_copies, record_occurrence};
 
 pub(super) struct CodexEventProvenance {
     file_index: u32,
@@ -305,8 +293,7 @@ impl CodexDedupeMap {
                     .max()
                     .unwrap_or_default();
                 let named = u32::try_from(named).unwrap_or(u32::MAX);
-                let unmatched = max_in_rollout.saturating_sub(named);
-                let paired = recordless_count.saturating_sub(unmatched);
+                let paired = paired_copies(named, recordless_count, max_in_rollout);
                 let copy = |attribution: &CodexAttribution| {
                     depth_of.get(&attribution.session) == Some(&depth)
                 };
@@ -455,7 +442,10 @@ impl<'a> CodexDedupe<'a> {
             let shard = self.shard(&key)?;
             let recorded = event.record_response_id.is_some();
             let (occurrence, rollout_count) =
-                provenance.occurrences.entry(key).or_default().add(recorded);
+                record_occurrence(provenance.occurrences.entry(key).or_default(), recorded)
+                    .ok_or_else(|| {
+                        crate::cli_error("too many identical Codex usage events in one rollout")
+                    })?;
             attribution.rollout_count = rollout_count;
             if !recorded {
                 key.occurrence = occurrence;

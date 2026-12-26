@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use ccusage_test_support::Fixture;
 
-use super::{Split, chunk_file_indexes_by_size, map_parallel, worker_count};
+use super::{Split, chunk_indexes_by_size, map_parallel, worker_count};
 
 #[test]
 fn balances_file_chunks_by_size() {
@@ -22,7 +22,7 @@ fn balances_file_chunks_by_size() {
     .map(|name| fixture.path(name))
     .collect::<Vec<_>>();
 
-    let chunks = chunk_file_indexes_by_size(&files, 2);
+    let chunks = chunk_indexes_by_size(&files, PathBuf::as_path, 2);
     assert_eq!(chunks.len(), 2);
     let mut indexes = chunks.iter().flatten().copied().collect::<Vec<_>>();
     indexes.sort_unstable();
@@ -67,7 +67,10 @@ fn treats_a_zero_chunk_count_as_one_chunk() {
     let fixture = Fixture::new();
     let files = vec![fixture.write_file("only.txt", "body")];
 
-    assert_eq!(chunk_file_indexes_by_size(&files, 0), vec![vec![0]]);
+    assert_eq!(
+        chunk_indexes_by_size(&files, PathBuf::as_path, 0),
+        vec![vec![0]]
+    );
 }
 
 #[test]
@@ -88,6 +91,21 @@ fn count_split_keeps_item_order() {
             "single_thread={single_thread}"
         );
     }
+}
+
+#[test]
+fn serial_and_trivial_reads_do_not_probe_sizes_or_spawn_workers() {
+    use super::ReadWorkers;
+    assert!(ReadWorkers::for_items(true, || panic!("sizing a serial read")).is_none());
+    for count in [0, 1] {
+        assert!(ReadWorkers::for_items(false, || count).is_none());
+    }
+    let caller = std::thread::current().id();
+    let items = [0, 1, 2];
+    let ids = map_parallel(&items, true, Split::ByCount, |_| {
+        std::thread::current().id()
+    });
+    assert_eq!(ids, [caller; 3]);
 }
 
 #[test]

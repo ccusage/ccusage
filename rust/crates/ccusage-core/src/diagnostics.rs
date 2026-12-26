@@ -335,6 +335,13 @@ impl Diagnostics {
         self.state().skipped_stale
     }
 
+    pub fn is_empty(&self) -> bool {
+        let state = self.state();
+        !state.skipped_stale
+            && state.notes.is_empty()
+            && state.tallies.iter().all(|tally| tally.units.is_empty())
+    }
+
     pub fn skipped(&self, kind: SkipKind) -> u64 {
         self.state().tallies[kind as usize].skips()
     }

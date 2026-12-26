@@ -249,7 +249,18 @@ pub(crate) enum IterationRole {
 
 impl IterationRole {
     pub(crate) fn decode(raw: &str) -> serde_json::Result<Self> {
-        let Lenient(it) = serde_json::from_str::<Lenient<Iteration<serde_json::Value>>>(raw)?;
+        let Lenient(it) = match serde_json::from_str::<Lenient<Iteration<serde_json::Value>>>(raw) {
+            Ok(iteration) => iteration,
+            Err(error) => {
+                // NOTE(2026-12-26, #2795): A counter such as 1e400 can be skipped but cannot become a JSON number. The first pass can still identify the malformed advisor without losing its siblings.
+                let Lenient(marker) = serde_json::from_str::<Lenient<Iteration>>(raw)?;
+                return if marker.advisor {
+                    Ok(Self::MalformedAdvisor)
+                } else {
+                    Err(error)
+                };
+            }
+        };
         if it.repeated {
             return Ok(if it.advisor {
                 Self::MalformedAdvisor

@@ -20,11 +20,11 @@ mod links;
 pub(super) use links::{parse_block_links, parse_line_links};
 
 #[derive(Debug)]
-pub(super) struct ClaudeEntry {
+pub(super) struct ClaudeEntry<P = Arc<str>> {
     pub(super) key: DedupKey,
     pub(super) is_sidechain: bool,
     pub(super) date: IsoDate,
-    pub(super) project: Arc<str>,
+    pub(super) project: P,
     pub(super) usage: TokenUsageRaw,
     pub(super) cost: f64,
     pub(super) model: Option<Arc<str>>,
@@ -59,7 +59,7 @@ impl RecordedCost {
     }
 }
 
-impl DedupEntry for ClaudeEntry {
+impl<P> DedupEntry for ClaudeEntry<P> {
     fn timestamp(&self) -> TimestampMs {
         self.key.timestamp
     }

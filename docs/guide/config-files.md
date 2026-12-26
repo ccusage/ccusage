@@ -91,6 +91,8 @@ ccusage searches for configuration files in these locations, in order:
 
 The user config lives in the same Claude Code directories ccusage reads usage logs from: `$XDG_CONFIG_HOME/claude/ccusage.json` (`~/.config/claude/ccusage.json` when `XDG_CONFIG_HOME` is unset or empty), then `~/.claude/ccusage.json`. If `CLAUDE_CONFIG_DIR` is set, ccusage looks for `ccusage.json` in each of its comma-separated directories instead, in the order they are listed. An entry of `~` or starting with `~/` is resolved against your home directory (`~user` and `~\` are not expanded), and an entry pointing at an existing `projects/` directory is read as its parent.
 
+Both discovered files and files selected with `--config` must be regular files of at most 1 MiB. A symbolic link to a regular file is supported. An oversized file or a named pipe stops configuration loading and the error names the path.
+
 ccusage tries the paths in order. It warns and continues if a discovered file contains malformed JSON or the top-level value is anything other than an object. ccusage loads a single configuration file. A valid local project config takes precedence over your user config.
 
 For a discovered JSON object, recoverable field errors produce a warning naming the file and JSON path. The valid settings in that file still apply. An unreadable file stops discovery. Invalid date bounds, invalid `pi.stores`, and an invalid effective `timezone` are errors for reports that use them. Statusline can recover from errors in discovered configuration and still render. With `--config`, malformed JSON and invalid settings are errors.

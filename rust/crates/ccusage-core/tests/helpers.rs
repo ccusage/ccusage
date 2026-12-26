@@ -17,6 +17,23 @@ fn calculates_tiered_cost() {
 }
 
 #[test]
+fn tier_boundaries_partition_tokens_before_rounding_to_currency() {
+    for (tokens, limit, expected) in [
+        (0, 0, (0, 0)),
+        (12, 0, (0, 12)),
+        (12, 12, (12, 0)),
+        (12, 13, (12, 0)),
+        (u64::MAX, u64::MAX - 1, (u64::MAX - 1, 1)),
+    ] {
+        assert_eq!(ccusage_core::split_tokens_at(tokens, limit), expected);
+    }
+    assert_eq!(tiered_cost(0, f64::INFINITY, Some(1.0), 0), 0.0);
+    assert_eq!(tiered_cost(12, 1.0, Some(f64::INFINITY), 12), 12.0);
+    assert_eq!(tiered_cost(13, 1.0, Some(5.0), 12), 17.0);
+    assert_eq!(tiered_cost(13, 1.0, None, 12), 13.0);
+}
+
+#[test]
 fn formats_windows_user_project_paths() {
     let aliases = HashMap::new();
 

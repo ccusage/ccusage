@@ -184,3 +184,53 @@ fn discovery_reports_failed_roots_without_losing_healthy_roots() {
     assert_eq!(files, [healthy]);
     assert_eq!(diagnostics.skipped(SkipKind::Unreadable), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn deferred_links_yield_to_ordinary_entries_inside_each_linked_tree() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("root");
+    let real = fixture.write_file("root/b/ordinary.jsonl", "");
+    let subtree = fixture.create_dir_all("external");
+    fixture.write_file("external/z.jsonl", "");
+    symlink(
+        fixture.write_file("through-first.jsonl", ""),
+        subtree.join("a.jsonl"),
+    )
+    .unwrap();
+    symlink(&subtree, root.join("a")).unwrap();
+    symlink(fixture.write_file("last.jsonl", ""), root.join("c.jsonl")).unwrap();
+    symlink(&root, subtree.join("back")).unwrap();
+    let mut files = Vec::new();
+    let diagnostics = ccusage_core::Diagnostics::new("test");
+    super::collect_files_with_extension(&root, "jsonl", &mut files, &diagnostics);
+    assert_eq!(
+        files,
+        [
+            real,
+            root.join("a/z.jsonl"),
+            root.join("c.jsonl"),
+            root.join("a/a.jsonl")
+        ]
+    );
+}
+
+#[test]
+fn descending_into_the_first_child_preserves_every_ancestor_sibling() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.root().to_path_buf();
+    let mut expected = Vec::new();
+    for _ in 0..40 {
+        let path = directory.join("z.jsonl");
+        std::fs::write(&path, "").unwrap();
+        expected.push(path);
+        directory.push("a");
+        std::fs::create_dir(&directory).unwrap();
+    }
+    expected.reverse();
+    let mut files = Vec::new();
+    let diagnostics = ccusage_core::Diagnostics::new("test");
+    super::collect_files_with_extension(fixture.root(), "jsonl", &mut files, &diagnostics);
+    assert_eq!(files, expected);
+}
