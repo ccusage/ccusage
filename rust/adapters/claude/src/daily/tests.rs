@@ -408,6 +408,10 @@ fn out_of_range_advisor_duplicate_keeps_valid_siblings_direct_and_progress() {
 #[test]
 fn malformed_message_fields_preserve_advisors_unless_usage_was_copied() {
     for (parent, fields, advisors) in [
+        (0, r#""input_tokens":-1e400"#, 1),
+        (0, r#""model":-1e400,"output_tokens":4"#, 0),
+        (0, r#""input_tokens":-1e400,"input_tokens":4"#, 1),
+        (0, r#""cache_read_input_tokens":"\ud800""#, 1),
         (0, r#""model":1e400"#, 1),
         (0, r#""model":1e400,"input_tokens":0"#, 1),
         (0, r#""model":1e400,"input_tokens":4"#, 0),

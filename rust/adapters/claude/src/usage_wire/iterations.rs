@@ -359,6 +359,7 @@ fn raw_field<'de, A: MapAccess<'de>>(map: &mut A, invalid: &mut bool) -> &'de Ra
 #[derive(Default)]
 pub(crate) struct AdvisorFields<'a> {
     fields: Vec<(Text<'a>, &'a RawValue)>,
+    invalid_scalar: bool,
     pub(crate) invalid_raw: bool,
 }
 
@@ -368,16 +369,34 @@ impl<'a, 'de: 'a> Deserialize<'de> for AdvisorFields<'a> {
     }
 }
 
+// NOTE(2026-12-26, #2795): A raw token preserves the decimal digits but can hide a decoding error. Check each scalar even when a duplicate makes it unusable as evidence of a copy.
+impl LenientValue<'_> for () {}
+
 impl<'a, 'de: 'a> LenientValue<'de> for AdvisorFields<'a> {
     fn from_map<A: MapAccess<'de>>(mut map: A) -> Result<Self, A::Error> {
         let mut row = Self::default();
         while let Some(key) = map.next_key::<Text<'a>>()? {
             let name = serde::de::value::StrDeserializer::<A::Error>::new(&key.0);
-            if matches!(IterationKey::deserialize(name)?, IterationKey::Other) {
+            let field = IterationKey::deserialize(name)?;
+            if matches!(field, IterationKey::Other) {
                 map.next_value::<IgnoredAny>()?;
                 continue;
             }
             let value = raw_field(&mut map, &mut row.invalid_raw);
+            row.invalid_scalar |= match field {
+                IterationKey::Model => Lenient::<()>::deserialize(value).is_err(),
+                IterationKey::InputTokens
+                | IterationKey::OutputTokens
+                | IterationKey::CacheCreationInputTokens
+                | IterationKey::CacheReadInputTokens => {
+                    oversized(value) || Lenient::<()>::deserialize(value).is_err()
+                }
+                IterationKey::CacheCreation
+                | IterationKey::Type
+                | IterationKey::Iterations
+                | IterationKey::Speed
+                | IterationKey::Other => false,
+            };
             row.fields.push((key, value));
         }
         Ok(row)
@@ -405,7 +424,7 @@ impl IterationRole {
     pub(crate) fn decode(row: &AdvisorFields<'_>) -> serde_json::Result<Self> {
         let Lenient(it) = Lenient::<Iteration<'_>>::deserialize(row.replay())?;
         let message_has_usage = it.message_has_usage();
-        if row.invalid_raw || row.fields.iter().any(|(_, raw)| oversized(raw)) {
+        if row.invalid_raw || row.invalid_scalar {
             return Ok(Self::Malformed { message_has_usage });
         }
         if it.advisor
