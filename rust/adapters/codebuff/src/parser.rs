@@ -5,7 +5,7 @@ use ccusage_core::{
 };
 use std::path::Path;
 
-use ccusage_adapter_common::units::{UnitError, read_json};
+use ccusage_adapter_common::units::{ArrayRoot, UnitError, read_selected_array};
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 use serde_json::Value;
 
@@ -46,17 +46,16 @@ pub(super) fn load_chat_file(
     path: &Path,
     diagnostics: &Diagnostics,
 ) -> std::result::Result<Vec<CodebuffEntry>, UnitError> {
-    let messages = read_json::<Vec<Value>>(path)?;
+    let messages = read_selected_array(path, ArrayRoot::Required, |row| {
+        row.as_object().is_some_and(is_assistant_message)
+    })?;
     let context = derive_context(path);
     let chat_timestamp = parse_codebuff_chat_id_timestamp(&context.chat_id);
     let mut entries = Vec::new();
-    for (ordinal, message) in messages.iter().enumerate() {
+    for (ordinal, message) in messages {
         let Some(message) = message.as_object() else {
             continue;
         };
-        if !is_assistant_message(message) {
-            continue;
-        }
         let usage = extract_assistant_usage(message);
         if !has_signal(&usage) {
             continue;
@@ -448,6 +447,39 @@ fn pick_u64(record: &serde_json::Map<String, Value>, keys: &[&str]) -> u64 {
 
 fn pick_nested_u64(record: &serde_json::Map<String, Value>, key: &str, keys: &[&str]) -> u64 {
     object_field(record, key).map_or(0, |nested| pick_u64(nested, keys))
+}
+
+#[cfg(test)]
+mod chat_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_keys_use_the_unfiltered_position() {
+        let fixture = ccusage_test_support::Fixture::new();
+        let path = fixture.write_file("chats/no-date/messages.json", r#"[
+            {"variant":"user","role":"assistant","credits":1},
+            null,
+            {"role":"user","ro\u006ce":" assistant ","credits":1,"timestamp":"2026-11-17T10:00:00Z"},
+            {"variant":"agent","credits":1}
+        ]"#);
+        let diagnostics = Diagnostics::new("codebuff");
+        let entries = load_chat_file(&path, &diagnostics).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].dedup_key.ends_with(":2:0:0:0:0:0"));
+        assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), 1);
+    }
+
+    #[test]
+    fn invalid_tail_does_not_publish_row_diagnostics() {
+        let fixture = ccusage_test_support::Fixture::new();
+        let path = fixture.write_file(
+            "chats/no-date/messages.json",
+            r#"[{"role":"assistant","credits":1}, {"text":"\uDC00"}]"#,
+        );
+        let diagnostics = Diagnostics::new("codebuff");
+        assert!(load_chat_file(&path, &diagnostics).is_err());
+        assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), 0);
+    }
 }
 
 #[cfg(test)]

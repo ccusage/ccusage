@@ -266,6 +266,7 @@ name = "ccusage-adapter-common"
 version = "0.0.0"
 dependencies = [
  "ccusage-core",
+ "ccusage-json-array",
  "ccusage-test-support",
  "ccusage-zstd",
  "ring",
@@ -523,6 +524,15 @@ version = "0.0.0"
 [[package]]
 name = "ccusage-environment"
 version = "0.0.0"
+
+[[package]]
+name = "ccusage-json-array"
+version = "0.0.0"
+dependencies = [
+ "ccusage-terminal",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "ccusage-pricing-snapshots"
