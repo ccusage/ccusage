@@ -12,8 +12,8 @@ use ccusage_telemetry::Ping;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ENDPOINT, Eligible, Permit, State, StateLock, env_disabled, env_var, load_state, payload,
-    policy, save_state, state_path, truthy, unix_seconds,
+    ENDPOINT, Eligible, State, StateLock, env_disabled, env_var, load_state, payload, policy,
+    reservation::ReservedPing, save_state, state_path, truthy, unix_seconds,
 };
 
 const SENDER_VAR: &str = "CCUSAGE_TELEMETRY_SENDER";
@@ -135,25 +135,29 @@ fn claim_ping(
     })
 }
 
+pub(super) struct Launcher;
+
 // NOTE(2026-11-25): A sender thread dies when the command exits, and statusline exits within milliseconds. A detached process lets the request finish without delaying any command.
-pub(super) fn spawn(_permit: Permit, request: Request) -> io::Result<()> {
-    let body = serde_json::to_vec(&request)?;
-    let mut command = std::process::Command::new(env::current_exe()?);
-    command
-        .arg(SENDER_FLAG)
-        .env(SENDER_VAR, "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    detach(&mut command);
-    let mut child = command.spawn()?;
-    let written = child
-        .stdin
-        .take()
-        .ok_or_else(|| io::Error::other("sender stdin is unavailable"))
-        .and_then(|mut stdin| stdin.write_all(&body));
-    ccusage_core::parallel::spawn_worker(move || child.wait());
-    written
+impl Handler<ReservedPing> for Launcher {
+    fn handle(&self, ping: ReservedPing) -> io::Result<()> {
+        let body = ping.into_body()?;
+        let mut command = std::process::Command::new(env::current_exe()?);
+        command
+            .arg(SENDER_FLAG)
+            .env(SENDER_VAR, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        detach(&mut command);
+        let mut child = command.spawn()?;
+        let written = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("sender stdin is unavailable"))
+            .and_then(|mut stdin| stdin.write_all(&body));
+        ccusage_core::parallel::spawn_worker(move || child.wait());
+        written
+    }
 }
 
 #[cfg(unix)]

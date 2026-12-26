@@ -14,6 +14,10 @@ backwards, the previous day stays reserved until a later day arrives.
 The lock also selects the state file. A save takes the held writer and
 the new state, so it cannot publish to a different path.
 
+A successful save binds the permit and the exact sender request into a
+`ReservedPing`. The launcher consumes it after the reservation lock is
+released. A failed launch leaves that day's reservation in place.
+
 A detached sender needs both a dedicated argument and the parent marker.
 It accepts at most 256 bytes, checks the installation ID and command
 against the CLI definitions and rechecks opt-outs. Under the lock it
