@@ -275,8 +275,7 @@ pub(super) fn walk_routes<T: Clone + Ord + std::hash::Hash>(
     mut expand: impl FnMut(&T, &mut BTreeSet<T>),
 ) {
     let roots = roots.collect::<BTreeSet<_>>();
-    let mut expanded = HashSet::new();
-    let mut parents = HashMap::<T, Vec<T>>::new();
+    let mut expanded = HashMap::new();
     let mut pending = roots
         .iter()
         .cloned()
@@ -286,7 +285,7 @@ pub(super) fn walk_routes<T: Clone + Ord + std::hash::Hash>(
     let mut blocked = BTreeSet::new();
     loop {
         while let Some((route, depth)) = pending.pop() {
-            if expanded.contains(&route) {
+            if expanded.contains_key(&route) {
                 continue;
             }
             path.truncate(depth);
@@ -296,20 +295,13 @@ pub(super) fn walk_routes<T: Clone + Ord + std::hash::Hash>(
             }
             let mut next = BTreeSet::new();
             expand(&route, &mut next);
-            // NOTE(2026-12-26, #2800): A second path to an expanded pair can avoid a cycle farther down. Keep every incoming edge, but inspect the directory contents only once.
-            for child in next {
-                parents
-                    .entry(child.clone())
-                    .or_default()
-                    .push(route.clone());
-                pending.push((child, depth + 1));
-            }
-            expanded.insert(route.clone());
+            pending.extend(next.iter().cloned().map(|child| (child, depth + 1)));
+            expanded.insert(route.clone(), next);
             path.push(route);
         }
-        blocked.retain(|route| !expanded.contains(route));
+        blocked.retain(|route| !expanded.contains_key(route));
         let Some((route, prefix)) = blocked.iter().find_map(|route| {
-            alternate_prefix(route, &roots, &parents, &repeats).map(|path| (route.clone(), path))
+            alternate_prefix(route, &roots, &expanded, &repeats).map(|path| (route.clone(), path))
         }) else {
             return;
         };
@@ -318,47 +310,80 @@ pub(super) fn walk_routes<T: Clone + Ord + std::hash::Hash>(
     }
 }
 
-fn alternate_prefix<'a, T: Clone + Ord + std::hash::Hash>(
-    target: &'a T,
+fn alternate_prefix<T: Clone + Ord + std::hash::Hash>(
+    target: &T,
     roots: &BTreeSet<T>,
-    parents: &'a HashMap<T, Vec<T>>,
+    expanded: &HashMap<T, BTreeSet<T>>,
     repeats: &impl Fn(&T, &T) -> bool,
 ) -> Option<Vec<T>> {
-    // NOTE(2026-12-26, #2800): An exact repeat can be cut out of any route. A repeat on one side only may become legal through another prefix. Distinguish those blockers in the next search, except for the target every route must include.
-    let mut blockers = HashSet::<&T>::new();
-    loop {
-        let mut changed = false;
-        let mut seen = HashSet::new();
-        let mut pending = vec![(target, 0)];
-        let mut path = Vec::<&T>::new();
-        while let Some((node, depth)) = pending.pop() {
-            path.truncate(depth);
-            if let Some(&prior) = path.iter().find(|prior| repeats(node, prior)) {
-                if prior != target && prior != node {
-                    changed |= blockers.insert(prior);
-                }
-                continue;
-            }
-            let context = path
-                .iter()
-                .copied()
-                .filter(|node| blockers.contains(*node))
-                .collect::<BTreeSet<_>>();
-            if !seen.insert((node, context)) {
-                continue;
-            }
-            path.push(node);
-            if roots.contains(node) {
-                return Some(path.into_iter().skip(1).rev().cloned().collect());
-            }
-            if let Some(previous) = parents.get(node) {
-                pending.extend(previous.iter().map(|dir| (dir, depth + 1)));
-            }
+    // NOTE(2026-12-26, #2800): Every prefix must avoid the destination on both sides. A shared directory that fails this test can rule out an entire tree of otherwise distinct paths.
+    let mut parents = HashMap::<&T, Vec<&T>>::new();
+    let mut seen = HashSet::new();
+    let mut pending = roots.iter().collect::<Vec<_>>();
+    while let Some(node) = pending.pop() {
+        if !seen.insert(node) || repeats(node, target) {
+            continue;
         }
-        if !changed {
-            return None;
+        if let Some(children) = expanded.get(node) {
+            for child in children {
+                parents.entry(child).or_default().push(node);
+                pending.push(child);
+            }
         }
     }
+
+    let mut pending = vec![(target, 0)];
+    // NOTE(2026-12-26, #2800): A failed prefix stays impossible while all the ancestors that blocked it are still present. Keep only the latest failure per directory instead of storing every combination of ancestors.
+    struct Step<'a, T> {
+        dir: &'a T,
+        blockers: HashSet<&'a T>,
+    }
+
+    let mut path = Vec::<Step<'_, T>>::new();
+    let mut failed = HashMap::<&T, HashSet<&T>>::new();
+    while let Some((node, depth)) = pending.pop() {
+        while path.len() > depth {
+            let Step { dir, mut blockers } = path.pop()?;
+            blockers.remove(dir);
+            if let Some(parent) = path.last_mut() {
+                parent.blockers.extend(blockers.iter().copied());
+            }
+            failed.insert(dir, blockers);
+        }
+        if let Some(prior) = path
+            .iter()
+            .find(|step| repeats(node, step.dir))
+            .map(|step| step.dir)
+        {
+            path.last_mut()?.blockers.insert(prior);
+            continue;
+        }
+        if let Some(blockers) = failed.get(node)
+            && blockers
+                .iter()
+                .all(|dir| path.iter().any(|step| step.dir == *dir))
+        {
+            path.last_mut()?.blockers.extend(blockers.iter().copied());
+            continue;
+        }
+        path.push(Step {
+            dir: node,
+            blockers: HashSet::new(),
+        });
+        if roots.contains(node) {
+            return Some(
+                path.into_iter()
+                    .skip(1)
+                    .rev()
+                    .map(|step| step.dir.clone())
+                    .collect(),
+            );
+        }
+        if let Some(previous) = parents.get(node) {
+            pending.extend(previous.iter().map(|&dir| (dir, depth + 1)));
+        }
+    }
+    None
 }
 
 fn normalize_path(path: &Path) -> PathBuf {

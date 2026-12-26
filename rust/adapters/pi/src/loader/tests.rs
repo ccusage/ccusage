@@ -937,6 +937,69 @@ fn converging_links_do_not_revisit_each_combination_of_return_paths() {
 }
 
 #[test]
+fn a_return_to_a_shared_directory_needs_a_route_around_it() {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum Dir {
+        Start,
+        Gate,
+        Junction(usize),
+        Branch(usize, bool),
+        Shortcut(usize, bool),
+        End,
+    }
+    use Dir::{Branch, End, Gate, Junction, Shortcut, Start};
+
+    let levels = 12;
+    for bypass in [false, true] {
+        let comparisons = std::cell::Cell::new(0);
+        let mut visited = std::collections::BTreeSet::new();
+        store::walk_routes(
+            std::iter::once((Start, Start)),
+            |(a, b), (x, y)| {
+                comparisons.set(comparisons.get() + 1);
+                a == x || b == y
+            },
+            |&pair, next| {
+                assert!(visited.insert(pair));
+                match pair {
+                    (Start, Start) => {
+                        next.insert((Gate, Gate));
+                        if bypass {
+                            next.insert((Junction(0), Junction(0)));
+                        }
+                    }
+                    (Gate, Gate) => {
+                        next.insert((Junction(0), Junction(0)));
+                        for i in 0..levels {
+                            for side in [false, true] {
+                                next.insert((Branch(i, side), Shortcut(i, side)));
+                            }
+                        }
+                    }
+                    (Junction(i), _) if i == levels => {
+                        next.insert((Gate, End));
+                    }
+                    (Junction(i), _) => {
+                        for side in [false, true] {
+                            next.insert((Branch(i, side), Branch(i, side)));
+                        }
+                    }
+                    (Branch(i, _), Shortcut(..)) => {
+                        next.insert((Junction(i), Junction(i)));
+                    }
+                    (Branch(i, _), _) => {
+                        next.insert((Junction(i + 1), Junction(i + 1)));
+                    }
+                    _ => {}
+                }
+            },
+        );
+        assert_eq!(visited.contains(&(Gate, End)), bypass);
+        assert!(comparisons.get() < 4 * visited.len() * visited.len());
+    }
+}
+
+#[test]
 fn a_shared_junction_keeps_the_only_prefix_that_avoids_both_cycles() {
     let mut visited = std::collections::BTreeSet::new();
     store::walk_routes(
