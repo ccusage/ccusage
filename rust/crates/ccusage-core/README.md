@@ -14,8 +14,9 @@ online reports. Verus checks that rule. The same decision selects the
 process cache. Only a `Refresh` can initialize the online map.
 It supplies the LiteLLM request and a separate permit for a models.dev
 lookup after a miss. Verus checks which catalogue each can select.
-The HTTP client takes a borrowed `CatalogueRequest`. The request constructor
-is private and the two compiled URLs are tested with an in-memory client.
+The HTTP client receives a `FetchCatalogue` with a private request and
+loader. It can read the selected URL and offer a response to that loader.
+It cannot replace the loader while forwarding the request.
 The first models.dev attempt is cached, including failure. Embedded and
 offline maps carry no permission to make the deferred request. Applying
 user overrides preserves that choice. Display mode and automatic mode with

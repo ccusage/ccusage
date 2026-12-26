@@ -22,9 +22,18 @@ const CACHE_FILE_MAX_BYTES: u64 = PRICING_FETCH_MAX_BYTES + CACHE_ETAG_MAX_BYTES
 pub(crate) struct Catalogues;
 
 impl Handler<FetchCatalogue<'_>> for Catalogues {
-    fn handle(&self, fetch: FetchCatalogue<'_>) -> io::Result<()> {
+    fn handle(&self, mut fetch: FetchCatalogue<'_>) -> io::Result<()> {
         let cache_dir = default_cache_dir();
-        fetch_json_with_cache_dir(fetch.request.url(), cache_dir.as_deref(), fetch.load)
+        let agent = http_agent(
+            Duration::from_secs(PRICING_FETCH_TIMEOUT_SECONDS),
+            tls::pricing_config()?,
+        );
+        fetch_json_with_cache_dir_with_agent(
+            fetch.request().url(),
+            cache_dir.as_deref(),
+            |body| fetch.load(body),
+            &agent,
+        )
     }
 }
 
@@ -73,22 +82,10 @@ fn cache_dir_under(xdg_cache_home: Option<PathBuf>, home: Option<PathBuf>) -> Op
         .map(|base| base.join("ccusage").join("http-cache"))
 }
 
-fn fetch_json_with_cache_dir(
-    url: &str,
-    cache_dir: Option<&Path>,
-    load: &mut dyn FnMut(&str) -> bool,
-) -> io::Result<()> {
-    let agent = http_agent(
-        Duration::from_secs(PRICING_FETCH_TIMEOUT_SECONDS),
-        tls::pricing_config()?,
-    );
-    fetch_json_with_cache_dir_with_agent(url, cache_dir, load, &agent)
-}
-
 fn fetch_json_with_cache_dir_with_agent(
     url: &str,
     cache_dir: Option<&Path>,
-    load: &mut dyn FnMut(&str) -> bool,
+    mut load: impl FnMut(&str) -> bool,
     agent: &ureq::Agent,
 ) -> io::Result<()> {
     let cache = cache_dir.map(|dir| CacheEntry::for_url(dir, url));
@@ -317,7 +314,7 @@ mod tests {
             fetch_json_with_cache_dir_with_agent(
                 url,
                 Some(dir),
-                &mut |body| {
+                |body| {
                     bodies.push(body.to_string());
                     accept
                 },

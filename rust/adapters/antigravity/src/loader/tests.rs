@@ -1171,8 +1171,8 @@ fn prices_pro_agent_routing_name_as_the_mapped_pro_model_online() {
     ccusage_test_support::install_pricing_snapshots();
     use ccusage_core::pricing::{FetchCatalogue, set_json_fetcher};
 
-    set_json_fetcher(&|FetchCatalogue { request, load }: FetchCatalogue<'_>| {
-        let url = request.url();
+    set_json_fetcher(&|mut fetch: FetchCatalogue<'_>| {
+        let url = fetch.request().url();
         let live = if url.ends_with("/model_prices_and_context_window.json") {
             r#"{
                     "gemini-pro": {"input_cost_per_token": 0.0000005, "output_cost_per_token": 0.0000015},
@@ -1181,7 +1181,7 @@ fn prices_pro_agent_routing_name_as_the_mapped_pro_model_online() {
         } else {
             return Err(std::io::Error::other("no models.dev fixture"));
         };
-        assert!(load(live), "{url}");
+        assert!(fetch.load(live), "{url}");
         Ok(())
     });
     let pricing = PricingMap::load_with_overrides(false, false, []);

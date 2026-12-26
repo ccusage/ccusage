@@ -11,8 +11,8 @@ fn only_online_reports_can_refresh_or_reuse_live_catalogues() {
     static MODELS_DEV: AtomicUsize = AtomicUsize::new(0);
 
     ccusage_test_support::install_pricing_snapshots();
-    set_json_fetcher(&|FetchCatalogue { request, load }: FetchCatalogue<'_>| {
-        let body = match request.url() {
+    set_json_fetcher(&|mut fetch: FetchCatalogue<'_>| {
+        let body = match fetch.request().url() {
             "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json" =>
             {
                 LITELLM.fetch_add(1, Ordering::Relaxed);
@@ -26,7 +26,7 @@ fn only_online_reports_can_refresh_or_reuse_live_catalogues() {
             }
             _ => panic!("unexpected pricing source"),
         };
-        assert!(load(body));
+        assert!(fetch.load(body));
         Ok(())
     });
     let attempts = || {
