@@ -297,7 +297,7 @@ fn oversized(raw: &RawValue) -> bool {
         std::cmp::Ordering::Less => false,
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Equal => mantissa
-            .trim_end_matches('0')
+            .trim_end_matches(['0', '.'])
             .bytes()
             .filter(u8::is_ascii_digit)
             .skip(leading)

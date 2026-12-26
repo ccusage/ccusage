@@ -418,6 +418,7 @@ fn malformed_message_fields_preserve_advisors_unless_usage_was_copied() {
         (0, r#""input_tokens":18446744073709551616"#, 0),
         (0, r#""output_tokens":1e30"#, 0),
         (0, r#""output_tokens":1.8446744073709551616e19"#, 0),
+        (0, r#""output_tokens":184467440737095516150.1e-1"#, 0),
         (0, r#""model":1e400,"cache_read_input_tokens":1e30"#, 0),
         (
             0,
@@ -450,6 +451,8 @@ fn ambiguous_or_non_integer_message_counts_do_not_suppress_advisors() {
         r#""input_tokens":-1e30"#,
         r#""cache_creation":{"ephemeral_1h_input_tokens":6,"ephemeral_5m_input_tokens":null}"#,
         r#""input_tokens":18446744073709551615.0"#,
+        r#""input_tokens":184467440737095516150.0e-1"#,
+        r#""output_tokens":1844674407370955161500.000E-02"#,
         r#""output_tokens":1.8446744073709551615e19"#,
         r#""output_tokens":1.25"#,
         r#""cache_read_input_tokens":1.0"#,
@@ -467,6 +470,7 @@ fn ambiguous_or_non_integer_message_counts_do_not_suppress_advisors() {
         ] {
             let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
             let result = lookup.usages(line.as_bytes()).unwrap();
+            assert_eq!(result.malformed, 0, "{line}");
             assert_eq!(result.usages.len(), 1, "{line}");
         }
     }
