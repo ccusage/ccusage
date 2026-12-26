@@ -1,6 +1,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ccusage_core::{PricingMap, pricing::set_json_fetcher};
+use ccusage_core::{
+    PricingMap,
+    pricing::{FetchCatalogue, set_json_fetcher},
+};
 
 #[test]
 fn only_online_reports_can_refresh_or_reuse_live_catalogues() {
@@ -8,7 +11,7 @@ fn only_online_reports_can_refresh_or_reuse_live_catalogues() {
     static MODELS_DEV: AtomicUsize = AtomicUsize::new(0);
 
     ccusage_test_support::install_pricing_snapshots();
-    set_json_fetcher(|request, load| {
+    set_json_fetcher(&|FetchCatalogue { request, load }: FetchCatalogue<'_>| {
         let body = match request.url() {
             "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json" =>
             {
