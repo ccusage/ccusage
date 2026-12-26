@@ -72,12 +72,15 @@ the two apart, so those copies stay counted. Only parent
 records at or before the child fork timestamp count as originals. Matching
 covers every usage record, including zero-token records the report leaves out,
 because a `/tan` clone that zeroes the cost of such a record leaves it in only
-one of the two reports. omp completes the usage of assistant messages when it writes a fork: a message
-without `usage` gets zero usage, a missing or null `totalTokens` becomes the
-component sum plus any `orchestration` input, cacheRead, and output tokens
-(checked with Verus in `src/parser/omp_fill.rs`), and a missing or null
-`cost.total` becomes the sum of the cost components. Matching reads assistant
-messages on both sides the same way, while reports keep the recorded values.
+one of the two reports. omp completes the usage of assistant messages when it writes a fork: when any
+of the ten usage or cost fields is missing, a message without `usage` gets zero
+usage, a missing or null `totalTokens` becomes the component sum plus any
+`orchestration` input, cacheRead, and output tokens (the exact `u64` decision
+and fork-copy equivalence are checked with Verus in `src/parser/omp_fill.rs`),
+and a missing or null `cost.total` becomes the sum of the cost components. When
+all ten fields are already defined (including explicit `null`), omp returns
+without rewriting. Matching reads assistant messages on both sides the same way,
+while reports keep the recorded values.
 The loader removes only a leading prefix of copies, and only when the parent
 file was discovered in the same store. A `parentSession`
 value that matches no discovered file and holds no directory component resolves

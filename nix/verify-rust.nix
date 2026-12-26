@@ -137,6 +137,6 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} valid_id 2
     verify ${../rust/adapters/codex/src/parser/cache/limits.rs} fits_count
     verify_module ${../rust/crates/ccusage-terminal/src/table/budget.rs} 13 expansion_limit required_width distribute_spare_width
-    verify_module ${../rust/adapters/pi/src/parser/omp_fill.rs} 16 reported_total_tokens omp_filled_total_tokens replay_total_tokens replay_effective_total fork_copy_matches_original
+    verify_module ${../rust/adapters/pi/src/parser/omp_fill.rs} 17 reported_total_tokens omp_fills_total replay_total_tokens replay_effective_total fork_copy_matches_original complete_null_and_explicit_zero_stay_unfilled
     touch "$out"
   ''
