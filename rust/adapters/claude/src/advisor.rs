@@ -3,40 +3,40 @@ use std::sync::LazyLock;
 use ccusage_adapter_common::json::JsonText;
 use ccusage_core::{TokenUsageRaw, fast::LinePrefilter};
 use serde::Deserialize;
-use serde_json::value::RawValue;
 
 use super::usage_wire::{
-    GuardedUsage, IteratedTokenUsage, IterationRole, Rejection, deserialize_borrowed_usage_line,
+    AdvisorFields, GuardedUsage, IteratedTokenUsage, IterationRole, Rejection,
+    deserialize_borrowed_usage_line,
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct UsageIterationsEnvelope<'a> {
     #[serde(borrow, default)]
     message: Option<UsageIterationsMessage<'a>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct ProgressIterationsEnvelope<'a> {
     #[serde(borrow)]
     data: ProgressIterationsData<'a>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct ProgressIterationsData<'a> {
     #[serde(borrow)]
     message: UsageIterationsEnvelope<'a>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct UsageIterationsMessage<'a> {
     #[serde(borrow, default)]
     usage: Option<UsageIterations<'a>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct UsageIterations<'a> {
     #[serde(borrow, default)]
-    iterations: Vec<&'a RawValue>,
+    iterations: Vec<AdvisorFields<'a>>,
 }
 
 pub(crate) struct AdvisorUsage {
@@ -61,7 +61,7 @@ pub(crate) fn advisor_usages_from_line(
     }
     let text = JsonText::new(line);
     let envelope = deserialize_borrowed_usage_line::<UsageIterationsEnvelope<'_>>(&text)?;
-    advisor_usages_from_envelope(envelope, parent)
+    advisor_usages_from_envelope(envelope, parent, &text)
 }
 
 #[cold]
@@ -71,12 +71,13 @@ fn advisor_usages_from_progress_line(
 ) -> std::result::Result<AdvisorUsages, Rejection> {
     let text = JsonText::new(line);
     let envelope = deserialize_borrowed_usage_line::<ProgressIterationsEnvelope<'_>>(&text)?;
-    advisor_usages_from_envelope(envelope.data.message, parent)
+    advisor_usages_from_envelope(envelope.data.message, parent, &text)
 }
 
 fn advisor_usages_from_envelope(
     envelope: UsageIterationsEnvelope<'_>,
     parent: ParentUsage,
+    text: &JsonText<'_>,
 ) -> std::result::Result<AdvisorUsages, Rejection> {
     let iterations = envelope
         .message
@@ -86,8 +87,11 @@ fn advisor_usages_from_envelope(
     let mut advisors = AdvisorUsages::default();
     // NOTE(2026-12-14, Claude Code 2.1.321, #2672): The auto-compact copy keeps the original's iterations, advisor ones included, beside zeroed top-level counters. A real response never reports zero top-level counters beside `message` iterations that report usage, so such a copy counts no advisor usage either; its advisor iterations are still validated.
     let mut compaction_copy = false;
-    for raw in iterations {
-        let model = match IterationRole::decode(raw.get()).map_err(|_| Rejection::Malformed)? {
+    if iterations.iter().any(|row| row.invalid_raw) {
+        deserialize_borrowed_usage_line::<serde::de::IgnoredAny>(text)?;
+    }
+    for fields in iterations {
+        let model = match IterationRole::decode(&fields).map_err(|_| Rejection::Malformed)? {
             IterationRole::MessageWithUsage => {
                 compaction_copy |= matches!(parent, ParentUsage::Zeroed);
                 continue;
@@ -102,7 +106,7 @@ fn advisor_usages_from_envelope(
             IterationRole::Other => continue,
         };
         // NOTE(2026-12-24, #2786): A JSON value keeps only the last duplicate member. Decode counters from the original object so duplicate fields cannot change a charge.
-        let Ok(GuardedUsage { usage, has_null }) = serde_json::from_str(raw.get()) else {
+        let Ok(GuardedUsage { usage, has_null }) = fields.usage() else {
             advisors.malformed += 1;
             continue;
         };

@@ -431,6 +431,85 @@ fn malformed_message_fields_preserve_advisors_unless_usage_was_copied() {
 }
 
 #[test]
+fn rejected_raw_fields_do_not_admit_missing_json_values() {
+    for field in ["type", "cache_creation", "input_tokens", "model"] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":7,"output_tokens":2,"iterations":[{{"{field}":}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            assert!(
+                super::parse_usage_line(&JsonText::new(line.as_bytes())).is_err(),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ignored_advisor_metadata_does_not_change_a_charge() {
+    let record = r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":7,"output_tokens":2,"iterations":[{"type":"advisor_message","model":"good","metadata":{"$serde_json::private::RawValue":"8"},"input_tokens":8,"output_tokens":1}]}}}"#;
+    for line in [
+        record.to_owned(),
+        format!(r#"{{"data":{{"message":{record}}}}}"#),
+    ] {
+        let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+        let result = lookup.usages(line.as_bytes()).unwrap();
+        assert_eq!(result.malformed, 0, "{line}");
+        assert_eq!(result.usages.len(), 1, "{line}");
+        assert_eq!(result.usages[0].usage.input_tokens, 8);
+    }
+}
+
+#[test]
+fn object_fields_cannot_supply_a_model_or_signal_a_compaction_copy() {
+    for impostor in [
+        r#"{"type":"advisor_message","model":{"$serde_json::private::RawValue":"\"other\""},"input_tokens":9,"output_tokens":1}"#,
+        r#"{"type":"message","input_tokens":{"$serde_json::private::RawValue":"8"}}"#,
+        r#"{"type":"message","output_tokens":{"$serde_json::private::RawValue":"1e400"}}"#,
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":0,"output_tokens":0,"iterations":[{impostor},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup
+                .usages(line.as_bytes())
+                .unwrap_or_else(|err| panic!("{err:?} for {line}"));
+            assert_eq!(result.usages.len(), 1, "{line}");
+            assert_eq!(result.usages[0].model, "good");
+            assert_eq!(result.usages[0].usage.input_tokens, 8);
+        }
+    }
+}
+
+#[test]
+fn object_fields_do_not_hide_a_separate_positive_counter() {
+    for impostor in [
+        r#"{"type":"message","model":{"$serde_json::private::RawValue":"8"},"output_tokens":2}"#,
+        r#"{"type":"message","input_tokens":{"$serde_json::private::RawValue":"8"},"output_tokens":2}"#,
+        r#"{"type":"message","cache_creation":{"$serde_json::private::RawValue":"8"},"output_tokens":2}"#,
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":0,"output_tokens":0,"iterations":[{impostor},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert!(result.usages.is_empty(), "{line}");
+        }
+    }
+}
+
+#[test]
 fn duplicate_message_fields_do_not_hide_other_signs_of_compaction() {
     for fields in [
         r#""input_tokens":0,"input_tokens":0,"output_tokens":4"#,

@@ -13,7 +13,7 @@ mod cache_split;
 mod iterations;
 
 use cache_split::split_cache_creation;
-pub(crate) use iterations::IterationRole;
+pub(crate) use iterations::{AdvisorFields, IterationRole};
 use iterations::{Iterations, Lenient};
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -52,11 +52,13 @@ struct TokenUsageRawJson {
 pub(crate) struct IteratedTokenUsage {
     pub(crate) usage: TokenUsageRaw,
     pub(crate) has_advisor_iteration: bool,
+    pub(crate) invalid_raw: bool,
 }
 
 impl From<TokenUsageRawJson> for IteratedTokenUsage {
     fn from(json: TokenUsageRawJson) -> Self {
         Self {
+            invalid_raw: json.iterations.0.invalid_raw,
             has_advisor_iteration: json.iterations.0.has_advisor_message,
             usage: json.into(),
         }
