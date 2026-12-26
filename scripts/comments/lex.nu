@@ -2,7 +2,7 @@ const quote_patterns = {
     nu: "r#+'|'|\"|`|#|[^r'\"`#\\\\]+|\\\\.|."
     toml: "'''|\"\"\"|'|\"|#|[^'\"#\\\\]+|\\\\.|."
     just: "'''|\"\"\"|'|\"|`|#|[^'\"`#\\\\]+|\\\\.|."
-    moonbit: '"|\x27|//|[#$]\||[^"/\x27\\#$]+|\\.|.'
+    moonbit: '"|\x27|//|[#$]\||[^"/\x27\\#{}$]+|\\.|.'
     config: '#|[^#]+'
 }
 
@@ -10,6 +10,7 @@ export def lexical-comments [lines: list<string>, language: string]: nothing -> 
     let pattern = '(?<token>' + ($quote_patterns | get $language) + ')'
     let marker = if $language == 'moonbit' { '//' } else { '#' }
     mut quote = ''
+    mut braces = []
     mut comments = []
     for row in ($lines | enumerate) {
         mut column = 0
@@ -20,10 +21,18 @@ export def lexical-comments [lines: list<string>, language: string]: nothing -> 
             $column = $column + $width
             if $start < $skip_until { continue }
             if $quote != '' {
-                if $token == $quote or ($token == "'" and ($quote | str starts-with "'#") and ($row.item | str substring $start.. | str starts-with $quote)) {
+                if $language == 'moonbit' and $quote == '"' and $token == '\{' {
+                    $braces = $braces | append 'interpolation'
+                    $quote = ''
+                } else if $token == $quote or ($token == "'" and ($quote | str starts-with "'#") and ($row.item | str substring $start.. | str starts-with $quote)) {
                     $skip_until = $start + ($quote | str length)
                     $quote = ''
                 }
+            } else if $language == 'moonbit' and $token == '{' and ($braces | is-not-empty) {
+                $braces = $braces | append 'block'
+            } else if $language == 'moonbit' and $token == '}' and ($braces | is-not-empty) {
+                if ($braces | last) == 'interpolation' { $quote = '"' }
+                $braces = $braces | drop 1
             } else if $language == 'moonbit' and $token in ['#|' '$|'] {
                 break
             } else if $token == $marker {
