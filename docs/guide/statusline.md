@@ -103,6 +103,8 @@ The `claude x` option requires the native version of Claude Code (not the npm ve
 
 Claude Code starts the command on each refresh. Place [`--bun`](https://bun.com/docs/pm/bunx) before `ccusage` to run the launcher in Bun and avoid starting Node.js each time. The native binary still reads the hook data from stdin.
 
+Bun can reuse a local or cached copy of `ccusage`. To [choose the version](./installation.md#direct-execution-npx-bunx) for your hook, use `ccusage@latest` for the registry’s `latest` tag or pin an exact version.
+
 By default, statusline uses **offline mode** with cached pricing data for optimal performance.
 
 #### Online Mode (Optional)
