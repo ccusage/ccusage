@@ -363,6 +363,17 @@ jobs:
           }
           Invoke-Ccusage @('--version') | Out-Host
           if ($LASTEXITCODE -ne 0) { throw '--version failed' }
+          if ($env:RUNNER_KIND -eq 'bun') {
+            $hook = @{
+              session_id = 'preview-e2e-session'
+              transcript_path = Join-Path $env:CLAUDE_CONFIG_DIR 'projects/preview-e2e-project/preview-e2e-session/chat.jsonl'
+              model = @{ id = 'claude-opus-4-6'; display_name = 'Opus' }
+              cost = @{ total_cost_usd = 12.34 }
+            } | ConvertTo-Json -Compress
+            $line = $hook | bun x --bun --package $url ccusage statusline --offline --no-cache --cost-source cc
+            if ($LASTEXITCODE -ne 0) { throw 'Bun statusline failed' }
+            if ("$line" -notlike '*$12.34*') { throw 'Bun statusline lost the session cost from stdin' }
+          }
           foreach ($cmd in 'daily', 'monthly', 'session') {
             foreach ($mode in @(@('--offline'), @())) {
               $label = "$cmd $($mode -join ' ')".Trim()
