@@ -150,8 +150,8 @@ fn codex_breakdown_rows(
             usage.usage.cache_creation_tokens,
         );
         let mut row = vec![
-            color(shared, format_breakdown_model_label(model), Color::Grey),
             String::new(),
+            color(shared, format_breakdown_model_label(model), Color::Grey),
             color(shared, format_number(input_tokens), Color::Grey),
             color(
                 shared,

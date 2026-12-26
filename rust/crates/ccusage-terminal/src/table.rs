@@ -9,6 +9,7 @@ use crate::{
 const MAX_MODELS_CONTENT_WIDTH: usize = 25;
 const MIN_VALUE_WIDTH: usize = 10;
 
+mod budget;
 mod layout;
 mod wrap;
 

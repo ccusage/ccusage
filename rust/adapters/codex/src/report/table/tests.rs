@@ -227,11 +227,12 @@ fn breakdown_rows_render_one_sub_row_per_model_with_matching_totals() {
     );
 
     assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|row| row[0].contains("└─")));
-    assert!(rows[0][0].contains("gpt-5.3-codex") || rows[1][0].contains("gpt-5.3-codex"));
-    assert!(rows[0][0].contains("gpt-5-mini") || rows[1][0].contains("gpt-5-mini"));
+    assert!(rows.iter().all(|row| row[0].is_empty()));
+    assert!(rows.iter().all(|row| row[1].contains("└─")));
+    assert!(rows[0][1].contains("gpt-5.3-codex") || rows[1][1].contains("gpt-5.3-codex"));
+    assert!(rows[0][1].contains("gpt-5-mini") || rows[1][1].contains("gpt-5-mini"));
     for (model, usage) in &group.models {
-        let rendered = rows.iter().find(|row| row[0].contains(model)).unwrap();
+        let rendered = rows.iter().find(|row| row[1].contains(model)).unwrap();
         assert_eq!(rendered[7], format_number(usage.total_tokens));
     }
 
