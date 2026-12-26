@@ -12,8 +12,8 @@ use crate::{
     daily::{BlockEntry, BlockView, read_block_file},
     dedupe::dedupe_ordered,
     paths::{
-        claude_paths, containing_projects_root, projects_roots, read_remaining_since,
-        read_usage_files_since, usage_file_order,
+        claude_paths, containing_projects_root, projects_roots, read_usage_files_since,
+        usage_file_order, widen,
     },
 };
 
@@ -54,19 +54,16 @@ pub(super) fn windowed_costs(
     for days in STATUSLINE_BLOCK_LOOKBACK_DAYS {
         let wider = statusline_block_shared(args, shared, now, days);
         let window = ReportWindow::from_shared(&wider);
-        if !remaining.is_empty() {
-            let next = read_remaining_since(
-                remaining,
-                &roots,
-                shared.single_thread,
-                window.prune_before(now),
-                read,
-            );
-            remaining = next.pruned;
-            if !next.kept.is_empty() {
-                files.extend(next.kept);
-                entries = deduplicated(&mut files);
-            }
+        let next = widen(
+            &mut remaining,
+            &roots,
+            shared.single_thread,
+            window.prune_before(now),
+            read,
+        );
+        if !next.is_empty() {
+            files.extend(next);
+            entries = deduplicated(&mut files);
         }
         let mut ordered = entries
             .iter()
@@ -89,8 +86,13 @@ pub(super) fn windowed_costs(
         }
     }
     if !remaining.is_empty() {
-        files
-            .extend(read_remaining_since(remaining, &roots, shared.single_thread, None, read).kept);
+        files.extend(widen(
+            &mut remaining,
+            &roots,
+            shared.single_thread,
+            None,
+            read,
+        ));
         entries = deduplicated(&mut files);
     }
     entries.sort_by_key(|entry| entry.key.timestamp);

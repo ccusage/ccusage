@@ -15,7 +15,7 @@ use crate::{
     Diagnostics, ReportWindow, Result, TimestampMs,
     cli::{SharedArgs, home},
     cli_error,
-    fast::{FxHashMap, FxHashSet, LinePrefilter},
+    fast::{FxHashMap, LinePrefilter},
     parse_ts_timestamp,
     usage_wire::Text,
 };
@@ -25,7 +25,7 @@ use ccusage_adapter_common::{
 use ccusage_core::{PruneBefore, profiler::CountedRead};
 
 mod probe;
-use probe::{ProbeWindow, probe_window};
+use probe::{ProbeWindow, combined_bound, probe_window};
 
 pub(crate) fn claude_paths() -> Result<Vec<PathBuf>> {
     let (env_value, dirs) = match home::claude_config_dirs() {
@@ -132,7 +132,11 @@ const WALK_BATCH: usize = 64;
 
 pub(super) struct SinceFiles<T> {
     pub(super) kept: Vec<(PathBuf, T)>,
-    pub(super) pruned: Vec<PathBuf>,
+    pub(super) pruned: Vec<(PathBuf, i64)>,
+}
+
+pub(super) fn paths_only(pruned: Vec<(PathBuf, i64)>) -> Vec<PathBuf> {
+    pruned.into_iter().map(|(path, _)| path).collect()
 }
 
 // NOTE(2026-09-25, #1794): Claude Code appends session JSONL, and a transcript can record a session ID different from its directory. Keep related transcripts together when pruning by mtime so a replay still has its parent.
@@ -169,11 +173,32 @@ pub(super) fn select_usage_files(
     let selected = read_remaining_since(files, roots, shared.single_thread, threshold, |_| ());
     (
         selected.kept.into_iter().map(|(file, ())| file).collect(),
-        selected.pruned,
+        paths_only(selected.pruned),
     )
 }
 
-pub(super) fn read_remaining_since<T: Send>(
+pub(super) fn widen<T: Send>(
+    pending: &mut Vec<(PathBuf, i64)>,
+    roots: &[PathBuf],
+    single_thread: bool,
+    threshold: Option<PruneBefore>,
+    read: impl Fn(&PathBuf) -> T + Sync,
+) -> Vec<(PathBuf, T)> {
+    let paths = pending
+        .extract_if(.., |(_, bound)| {
+            threshold.is_none_or(|cutoff| !cutoff.is_stale(*bound))
+        })
+        .map(|(file, _)| file)
+        .collect::<Vec<_>>();
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let next = read_remaining_since(paths, roots, single_thread, threshold, read);
+    pending.extend(next.pruned);
+    next.kept
+}
+
+fn read_remaining_since<T: Send>(
     remaining: Vec<PathBuf>,
     roots: &[PathBuf],
     single_thread: bool,
@@ -247,11 +272,17 @@ fn read_files_since_at<T: Send>(
         }
     };
     if kept.is_empty() || kept.len() == discovered.len() {
+        // NOTE(2026-12-26): When every file is stale we have not resolved session links. Reconsider all files together if the window can reach any of them.
+        let latest = discovered
+            .iter()
+            .filter_map(|(_, bound, _)| *bound)
+            .max()
+            .unwrap_or(i64::MIN);
         return SinceFiles {
             kept,
             pruned: discovered
                 .into_iter()
-                .filter_map(|(file, live, _)| (!live).then_some(file))
+                .filter_map(|(file, bound, _)| bound.map(|_| (file, latest)))
                 .collect(),
         };
     }
@@ -261,36 +292,40 @@ fn read_files_since_at<T: Send>(
         let mut sessions = SessionGroups::default();
         let groups = discovered
             .into_iter()
-            .map(|(file, live, recorded_session)| {
+            .map(|(file, bound, recorded_session)| {
                 let recorded_session =
                     recorded_session.unwrap_or_else(|| first_recorded_session_id(&file));
                 let group = sessions.file(&file, recorded_session.as_deref(), projects_roots);
-                (file, live, group)
+                (file, bound, group)
             })
             .collect::<Vec<_>>();
-        let live_groups = groups
-            .iter()
-            .filter(|(_, live, _)| *live)
-            .map(|&(_, _, group)| sessions.root(group))
-            .collect::<FxHashSet<_>>();
-        groups
-            .into_iter()
-            .filter(|(_, live, _)| !live)
-            .map(|(file, _, group)| (file, group))
-            .partition::<Vec<_>, _>(|(_, group)| live_groups.contains(&sessions.root(*group)))
+        // NOTE(2026-12-26): A newly admitted file can revive the whole session. Give all linked paths the latest bound in their group.
+        let mut bounds = vec![Some(i64::MIN); sessions.parents.len()];
+        for (_, bound, group) in &groups {
+            let latest = &mut bounds[sessions.root(*group)];
+            *latest = latest.zip(*bound).map(|(a, b)| combined_bound(a, b));
+        }
+        let mut revived = Vec::new();
+        let mut pruned = Vec::new();
+        for (file, bound, group) in groups {
+            if bound.is_some() {
+                match bounds[sessions.root(group)] {
+                    Some(limit) => pruned.push((file, limit)),
+                    None => revived.push(file),
+                }
+            }
+        }
+        (revived, pruned)
     };
     kept.extend(read_discovered_paths(
         single_thread,
-        |visit| revived.drain(..).for_each(|(file, _)| visit(file)),
+        |visit| revived.drain(..).for_each(visit),
         read,
     ));
-    SinceFiles {
-        kept,
-        pruned: pruned.into_iter().map(|(file, _)| file).collect(),
-    }
+    SinceFiles { kept, pruned }
 }
 
-type Discovered = (PathBuf, bool, Option<Option<String>>);
+type Discovered = (PathBuf, Option<i64>, Option<Option<String>>);
 
 fn probe_in_readers<T: Send>(
     single_thread: bool,
@@ -303,25 +338,25 @@ fn probe_in_readers<T: Send>(
         static PROBE: std::cell::RefCell<Option<StaleProbe>> = const { std::cell::RefCell::new(None) };
     }
     let probed = read_discovered_paths(single_thread, discover, |file| {
-        let (live, recorded_session) = PROBE.with_borrow_mut(|probe| {
+        let (bound, recorded_session) = PROBE.with_borrow_mut(|probe| {
             let probe = probe.get_or_insert_with(|| StaleProbe::new(threshold));
             probe.threshold = threshold;
-            let judged =
+            let (live, session) =
                 ccusage_core::profile!("claude.stale_probe", probe.file(file, projects_roots));
             probe.release_grown_buffers();
-            judged
+            ((!live).then_some(probe.upper_bound), session)
         });
-        (live, recorded_session, live.then(|| read(file)))
+        (bound, recorded_session, bound.is_none().then(|| read(file)))
     });
     let mut kept = Vec::new();
     // NOTE(2026-12-04, #2487): Collecting a mapped `vec::IntoIter` into smaller items reuses its allocation. Splitting in a loop instead held a second list of every discovered file at the peak.
     let discovered = probed
         .into_iter()
-        .map(|(file, (live, recorded_session, loaded))| {
+        .map(|(file, (bound, recorded_session, loaded))| {
             if let Some(loaded) = loaded {
                 kept.push((file.clone(), loaded));
             }
-            (file, live, recorded_session)
+            (file, bound, recorded_session)
         })
         .collect();
     (kept, discovered)
@@ -349,7 +384,7 @@ fn probe_beside_walk<T: Send>(
                     if live {
                         visit(file.clone());
                     }
-                    discovered.push((file, live, recorded_session));
+                    discovered.push((file, (!live).then_some(probe.upper_bound), recorded_session));
                 });
             },
             read,
@@ -429,6 +464,7 @@ impl SessionGroups {
 }
 
 struct StaleProbe {
+    upper_bound: i64,
     threshold: PruneBefore,
     session_marker: LinePrefilter,
     timestamp_key: Finder<'static>,
@@ -442,6 +478,7 @@ impl StaleProbe {
     fn new(threshold: PruneBefore) -> Self {
         Self {
             threshold,
+            upper_bound: i64::MIN,
             session_marker: session_marker(),
             timestamp_key: Finder::new(br#""timestamp""#),
             escape: Finder::new(br"\u00"),
@@ -480,6 +517,7 @@ impl StaleProbe {
         if !self.threshold.is_stale(modified) {
             return (true, None);
         }
+        self.upper_bound = modified;
         let in_one_window = len <= TAIL_PROBE_BYTES + 1;
         let recorded_session = if in_one_window {
             None
@@ -549,6 +587,7 @@ impl StaleProbe {
     fn judge_records(&mut self, from: usize, path_session: &dyn Fn() -> String) -> Records {
         let Self {
             threshold,
+            upper_bound,
             timestamp_key,
             escape,
             tail,
@@ -561,9 +600,13 @@ impl StaleProbe {
         let mut judge = |line: &[u8]| {
             // NOTE(2026-12-24, #2786): A progress entry has its own timestamp and may be a fork copy. Use the report reader's decision when it recognizes the entry.
             let timestamp = record_timestamp(line);
-            older |= timestamp.is_some_and(|at| threshold.is_stale(at));
-            crate::daily::usage_reaches(line, *threshold, path_session)
-                .unwrap_or_else(|| timestamp.is_some_and(|at| !threshold.is_stale(at)))
+            let mut reaches = |at: i64| {
+                *upper_bound = combined_bound(*upper_bound, at);
+                !threshold.is_stale(at)
+            };
+            let outer = timestamp.map(&mut reaches);
+            older |= outer == Some(false);
+            crate::daily::usage_reaches(line, reaches, path_session).unwrap_or(outer == Some(true))
         };
         escaped_lines.clear();
         for at in escape.find_iter(window) {
@@ -579,6 +622,7 @@ impl StaleProbe {
             }
         }
         older_lines.clear();
+        let mut latest_spelled = i64::MIN;
         let mut escaped = escaped_lines.iter().peekable();
         let mut parsed_through = 0;
         for key in timestamp_key.find_iter(window) {
@@ -589,6 +633,7 @@ impl StaleProbe {
             match spelled_value(&window[key + timestamp_key.needle().len()..]) {
                 SpelledValue::NotKey => {}
                 SpelledValue::At(timestamp) if threshold.is_stale(timestamp) => {
+                    latest_spelled = combined_bound(latest_spelled, timestamp);
                     if older_lines.last().is_none_or(|&(_, end)| end < key) {
                         older_lines.push(line_around(window, key));
                     }
@@ -602,6 +647,8 @@ impl StaleProbe {
                 }
             }
         }
+        // NOTE(2026-12-26): A nested timestamp can overstate this bound. Only a full probe can readmit a file.
+        *upper_bound = combined_bound(*upper_bound, latest_spelled);
         if older {
             return Records::Older;
         }

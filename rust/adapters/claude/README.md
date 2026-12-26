@@ -30,6 +30,14 @@ plus a delimiter byte. For a valid line boundary, the next window ends where
 the inspected records begin and a non-empty window makes progress. Tests
 cover the file reads, newline search and usage decisions.
 
+Within a single statusline invocation, widening the time range can bring
+an older transcript back into scope. Keep the latest possible timestamp
+for each linked session, including file modification times. A session
+whose bound is strictly before the new cutoff stays out. Otherwise the
+reader probes its files again. The final unbounded scan admits everything
+still pending. Verus checks that combining two bounds yields their maximum.
+The tests exercise session links and both probe locations.
+
 ## Block projections
 
 [Block windows](src/blocks/window.rs) round the first entry down to
