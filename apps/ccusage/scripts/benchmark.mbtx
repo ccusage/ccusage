@@ -2811,33 +2811,39 @@ fn diff_output_dir(configured : String) -> String raise {
 }
 
 ///|
-fn show_diff(left : String, right : String, json : Bool) -> Unit raise {
-  let mut paths = [left, right]
-  if json {
-    let a = run(["jq", "-S", ".", left])
-    let b = run(["jq", "-S", ".", right])
-    if a.code == 0 && b.code == 0 && a.out != b.out {
-      paths = [left + ".sorted.json", right + ".sorted.json"]
-      write_text(paths[0], a.out)
-      write_text(paths[1], b.out)
-    }
-  }
-  let result = run(["diff", "-u", ..paths])
-  if result.code > 1 {
-    fail(result.err)
-  }
-  let lines = result.out.trim_end().split("\n").collect()
-  for i, line in lines {
-    if i == 40 {
-      println("... (\{lines.length()-40} more lines)")
-      break
-    }
-    println(line)
+fn diff_preview(left : String, right : String, json : Bool) -> String {
+  let script =
+    #|if [[ $3 == json ]] &&
+    #|   jq -S . "$1" > "$1.sorted.json" &&
+    #|   jq -S . "$2" > "$2.sorted.json" &&
+    #|   ! cmp -s "$1.sorted.json" "$2.sorted.json"; then
+    #|  set -- "$1.sorted.json" "$2.sorted.json"
+    #|fi
+    #|diff -u -- "$1" "$2" | head -c 65536 | head -n 40
+    #|set -- "${PIPESTATUS[@]}"
+    #|[[ ($1 == 0 || $1 == 1 || $1 == 141) && ($2 == 0 || $2 == 141) && $3 == 0 ]]
+  let result = run([
+    "bash",
+    "-c",
+    script,
+    "diff-preview",
+    left,
+    right,
+    if json {
+      "json"
+    } else {
+      "raw"
+    },
+  ])
+  if result.code == 0 {
+    result.out.trim_end().to_owned()
+  } else {
+    "Preview unavailable: " + result.err
   }
 }
 
 ///|
-fn diff_print(state : DiffState, verdict : DiffVerdict) -> Unit raise {
+fn diff_print(state : DiffState, verdict : DiffVerdict) -> Unit {
   let tag = match verdict.status {
     Identical => "PASS    "
     Different => "FAIL    "
@@ -2868,7 +2874,8 @@ fn diff_print(state : DiffState, verdict : DiffVerdict) -> Unit raise {
       let a = if stream == "stdout" { left.out_path } else { left.err_path }
       let b = if stream == "stdout" { right.out_path } else { right.err_path }
       println("  \{stream} differs:\n    \{a}\n    \{b}")
-      show_diff(a, b, state.case_.json && stream == "stdout")
+      println("  Preview (up to 40 lines or 64 KiB):")
+      println(diff_preview(a, b, state.case_.json && stream == "stdout"))
     }
   }
 }
@@ -3784,4 +3791,34 @@ test "diff-refs: inconclusive results take precedence over differences" {
   assert_eq(diff_exit_code(1, 0, 0), 1)
   assert_eq(diff_exit_code(1, 1, 0), 2)
   assert_eq(diff_exit_code(1, 0, 1), 2)
+}
+
+///|
+test "diff-refs: preview limits long lines and many lines without altering captures" {
+  let root = temp_dir("diff-preview.")
+  defer remove_tree(root)
+  let left = diff_path(root, "base")
+  let right = diff_path(root, "head")
+  write_text(left, "")
+  let long = Array::make(100000, "x").join("")
+  write_text(right, long)
+  let preview = diff_preview(left, right, false)
+  assert_true(preview.contains("+xxx"))
+  assert_true(preview.length() <= 65536)
+  assert_eq(read_text(right), long)
+  write_text(right, Array::make(100, "row\n").join(""))
+  assert_eq(diff_preview(left, right, false).split("\n").count(), 40)
+}
+
+///|
+test "diff-refs: JSON preview falls back to raw captures for formatting changes" {
+  let root = temp_dir("diff-json.")
+  defer remove_tree(root)
+  let left = diff_path(root, "base")
+  let right = diff_path(root, "head")
+  write_text(left, "[1]")
+  write_text(right, "[ 1 ]")
+  assert_true(diff_preview(left, right, true).contains("+[ 1 ]"))
+  write_text(right, "[2]")
+  assert_true(diff_preview(left, right, true).contains("+  2"))
 }
