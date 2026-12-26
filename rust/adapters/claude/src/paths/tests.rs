@@ -958,6 +958,9 @@ fn keeps_whole_records_at_the_start_of_the_first_and_expanded_reads() {
 fn a_recent_progress_copy_does_not_revive_an_old_fork() {
     let fixture = fs_fixture!({ "projects/p/.keep": "" });
     let path = fixture.path("projects/p/child.jsonl");
+    let now = TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis());
+    let threshold = super::prune_threshold(&shared_since(Some("20260920")), now).unwrap();
+    let wider = super::prune_threshold(&shared_since(Some("20260918")), now).unwrap();
     let inner = r#"{"timestamp":"2026-09-21T12:00:00Z","message":{"id":"m","usage":{"input_tokens":1,"output_tokens":2}}}"#;
     for (session, effective_id) in [(r#""sessionId":"explicit","#, "explicit"), ("", "child")] {
         for parent in ["other", effective_id] {
@@ -965,8 +968,22 @@ fn a_recent_progress_copy_does_not_revive_an_old_fork() {
                 r#"{{{session}"forkedFrom":{{"sessionId":"{parent}"}},"timestamp":"2026-09-01T12:00:00Z","data":{{"message":{inner}}}}}"#
             );
             std::fs::write(&path, line).unwrap();
-            let split = stale_since_split(vec![path.clone()]);
-            assert_eq!(!split.kept.is_empty(), parent == effective_id, "{session}");
+            set_modified(&path, instant("2026-09-01T12:00:00Z"));
+            for site in [super::ProbeSite::Walker, super::ProbeSite::Readers] {
+                let split = super::read_files_since_at(
+                    site,
+                    true,
+                    Some(threshold),
+                    &[fixture.path("projects")],
+                    |visit| visit(path.clone()),
+                    |_| (),
+                );
+                assert_eq!(!split.kept.is_empty(), parent == effective_id, "{session}");
+                if parent != effective_id {
+                    assert_eq!(split.pruned.len(), 1);
+                    assert!(wider.is_stale(split.pruned[0].1), "{session}");
+                }
+            }
         }
     }
 }
@@ -1180,14 +1197,14 @@ fn widening_only_skips_probes_while_the_mtime_and_all_possible_records_are_stale
             assert_eq!(split.pruned.len(), 1);
             assert!(since("20260918").is_stale(split.pruned[0].1));
             assert!(!wider.is_stale(split.pruned[0].1));
-            let next = super::read_remaining_since(
-                super::paths_only(split.pruned),
-                &[],
-                true,
-                Some(wider),
-                |_| (),
-            );
-            assert_eq!(!next.kept.is_empty(), revive, "{name}");
+            let mut pending = split.pruned;
+            set_modified(&path, instant("2026-09-24T00:00:00Z"));
+            let skipped = super::widen(&mut pending, &[], true, Some(since("20260918")), |_| ());
+            assert!(skipped.is_empty(), "{name}");
+            assert_eq!(pending.len(), 1, "{name}");
+            set_modified(&path, instant(mtime));
+            let next = super::widen(&mut pending, &[], true, Some(wider), |_| ());
+            assert_eq!(!next.is_empty(), revive, "{name}");
         }
     }
 }

@@ -57,7 +57,10 @@ pub(crate) fn usage_reaches(
 ) -> Option<bool> {
     let json = JsonText::new(line);
     let entry = admit(&json).ok()?;
-    Some(reaches(entry.timestamp.as_millis()) && !entry.record.is_fork_copy(&path_session()))
+    if entry.record.is_fork_copy(&path_session()) {
+        return Some(false);
+    }
+    Some(reaches(entry.timestamp.as_millis()))
 }
 
 pub(super) enum Refusal {
