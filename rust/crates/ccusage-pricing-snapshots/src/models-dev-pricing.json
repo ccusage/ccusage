@@ -28473,6 +28473,17 @@
 		},
 		"provider": "chutes"
 	},
+	"moonshotai/Kimi-K3.1-Pro-TEE": {
+		"cost": {
+			"cache_read": 0.2,
+			"input": 2,
+			"output": 10
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "chutes"
+	},
 	"moonshotai/Kimi-K3.1-Pro:peft:262144": {
 		"cost": {
 			"cache_read": 0.8,
@@ -39666,6 +39677,17 @@
 			"context": 131000
 		},
 		"provider": "siliconflow"
+	},
+	"tencent/Hy4.1-Flash-TEE": {
+		"cost": {
+			"cache_read": 0.015,
+			"input": 0.15,
+			"output": 0.6
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "chutes"
 	},
 	"tencent/deepseek-v4-pro": {
 		"cost": {
