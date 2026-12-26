@@ -936,6 +936,48 @@ fn sidechain_line(
 }
 
 #[test]
+fn bounded_reports_keep_restored_progress_entries() {
+    let fixture = Fixture::new();
+    let old = "2026-09-01T12:00:00Z";
+    let inner = usage_line("2026-09-11T12:00:00Z", "session-a", "m", "r", 1.5);
+    let file = fixture.write_file(
+        "projects/project-a/session-a.jsonl",
+        format!(
+            r#"{{"sessionId":"session-a","timestamp":"{old}","type":"progress","data":{{"message":{inner}}}}}"#
+        ),
+    );
+    for report in ["daily", "weekly", "monthly", "session"] {
+        for format in [Some("--json"), None] {
+            set_modified(&file, instant(old));
+            let mut args = vec![
+                "claude",
+                report,
+                "--since",
+                "20260910",
+                "--timezone",
+                "UTC",
+                "--offline",
+            ];
+            args.extend(format);
+            let output = assert_output_ignores_mtimes(
+                || claude_command(&fixture),
+                std::slice::from_ref(&file),
+                instant(NOW),
+                &args,
+                None,
+            );
+            if format.is_some() {
+                let json: serde_json::Value = serde_json::from_str(&output).unwrap();
+                assert_eq!(json["totals"]["totalTokens"], 12, "{output}");
+                assert_eq!(json["totals"]["totalCost"], 1.5, "{output}");
+            } else {
+                assert!(output.contains("$1.50"), "{output}");
+            }
+        }
+    }
+}
+
+#[test]
 fn bounded_reports_dedupe_sidechain_replays_of_parents_in_stale_files() {
     let fixture = Fixture::new();
     let parent = fixture.write_file(

@@ -17,6 +17,19 @@ Existing lenient field conversions are unchanged.
 
 Statusline reads share caller-owned diagnostics and emit warnings once after rendering.
 
+## Date-filtered reports
+
+Restored files can have recent usage and an old modification time. The tail
+probe checks progress messages at their own timestamp and includes the record
+that crosses the start of each window. If that boundary cannot be resolved
+within the read budget, the report reader keeps the file.
+
+Verus checks the [window arithmetic](src/paths/probe.rs). Extending the buffer
+preserves both the original boundary and the end of the read, up to 1 MiB
+plus a delimiter byte. For a valid line boundary, the next window ends where
+the inspected records begin and a non-empty window makes progress. Tests
+cover the file reads, newline search and usage decisions.
+
 ## Block projections
 
 [Block windows](src/blocks/window.rs) round the first entry down to
