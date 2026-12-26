@@ -2732,6 +2732,33 @@ fn a_re_export_inherits_its_trace_model_from_another_file() {
 }
 
 #[test]
+fn a_duplicate_span_keeps_the_earliest_exports_own_ids_for_receipt_matching() {
+    for (attribute, receipt_key) in [
+        ("github.copilot.service_request_id", "serviceRequestId"),
+        ("gen_ai.response.id", "apiCallId"),
+    ] {
+        let early = otel_call_with("span", "2026-01-02T09:00:00.000Z", (attribute, "original"));
+        let late = otel_call_with("span", "2026-01-02T09:01:00.000Z", (attribute, "other"));
+        for (first, second) in [(&late, &early), (&early, &late)] {
+            let fixture = fs_fixture!({
+                "home/.copilot/otel/a.jsonl": first.clone(),
+                "home/.copilot/otel/b.jsonl": second.clone(),
+                "home/.copilot/session-state/session-1/events.jsonl": usage_record(
+                    "record",
+                    "2026-01-02T09:02:00.000Z",
+                    json!({ (receipt_key): "original" }),
+                ),
+            });
+            assert_eq!(
+                usage_rows(&load_copilot_home(&fixture, &utc_args())),
+                [("2026-01-02T09:02:00.000Z".to_string(), 100)],
+                "{attribute}, first={first}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_kept_span_copy_takes_the_request_ids_of_a_later_copy() {
     let unattributed = otel_call("span-1", "2026-01-02T09:00:00.000Z");
     let attributed = otel_call_with(
