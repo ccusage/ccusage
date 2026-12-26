@@ -1,4 +1,7 @@
-use super::ColumnKind;
+use super::{
+    ColumnKind,
+    budget::{distribute_spare_width, expansion_limit, required_width},
+};
 
 const MIN_WRAP_COLUMN_WIDTH: usize = 8;
 const MAX_FALLBACK_TEXT_WIDTH: usize = 12;
@@ -94,10 +97,13 @@ pub(super) fn fit_widths_to_terminal(
             }
         }
     }
-    let mut expansion_limits = widths;
-    if compact_dates && let Some(first) = expansion_limits.first_mut() {
-        *first = first_column_min;
-    }
+    let expansion_limits = widths
+        .into_iter()
+        .enumerate()
+        .map(|(index, natural_width)| {
+            expansion_limit(index == 0, natural_width, first_column_min, compact_dates)
+        })
+        .collect::<Vec<_>>();
     let spare = terminal_width.saturating_sub(cli_table_required_width(&content_minimums));
     distribute_spare_width(&mut content_minimums, &expansion_limits, spare);
     content_minimums
@@ -111,24 +117,6 @@ fn preferred_wrap_column(kind: Option<ColumnKind>, has_model_column: bool) -> bo
     }
 }
 
-fn distribute_spare_width(widths: &mut [usize], natural_widths: &[usize], mut spare: usize) {
-    if widths.is_empty() {
-        return;
-    }
-    let mut start = 0;
-    while spare > 0 {
-        let Some(index) = (0..widths.len())
-            .map(|offset| (start + offset) % widths.len())
-            .find(|index| widths[*index] < natural_widths[*index])
-        else {
-            break;
-        };
-        widths[index] += 1;
-        spare -= 1;
-        start = (index + 1) % widths.len();
-    }
-}
-
 pub(super) fn cli_table_required_width(widths: &[usize]) -> usize {
-    widths.iter().sum::<usize>() + widths.len() + 1
+    required_width(widths)
 }
