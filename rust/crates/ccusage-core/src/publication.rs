@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use ccusage_effects::publication::{Staging, commit};
+use ccusage_effects::publication::{Permit, Staging, commit};
 
 /// Publishes complete bytes with a same-directory rename. The caller owns any
 /// serialization between writers and decides how to handle a failed publication.
@@ -27,7 +27,7 @@ fn publish(path: &Path, bytes: &[u8], next: &AtomicU64) -> io::Result<()> {
             next.fetch_add(1, Ordering::Relaxed)
         ));
         match StagedFile::create(path, path.with_file_name(name)) {
-            Ok(mut stage) => return commit(&mut stage, bytes),
+            Ok(stage) => return commit(stage, bytes),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
@@ -35,10 +35,10 @@ fn publish(path: &Path, bytes: &[u8], next: &AtomicU64) -> io::Result<()> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-struct StagedFile<'a> {
+struct StagedFile<'a, W = fs::File> {
     target: &'a Path,
     temporary: PathBuf,
-    file: fs::File,
+    file: W,
 }
 
 impl<'a> StagedFile<'a> {
@@ -59,18 +59,18 @@ impl<'a> StagedFile<'a> {
     }
 }
 
-impl Staging for StagedFile<'_> {
+impl<W: Write> Staging for StagedFile<'_, W> {
     type Error = io::Error;
 
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn write(&mut self, _: Permit<Self>, bytes: &[u8]) -> io::Result<()> {
         self.file.write_all(bytes)
     }
 
-    fn publish(&mut self) -> io::Result<()> {
+    fn publish(&mut self, _: Permit<Self>) -> io::Result<()> {
         fs::rename(&self.temporary, self.target)
     }
 
-    fn discard(&mut self) {
+    fn discard(&mut self, _: Permit<Self>) {
         let _ = fs::remove_file(&self.temporary);
     }
 }
@@ -80,22 +80,16 @@ mod tests {
     use super::*;
     use ccusage_test_support::{Fixture, read_fixture_dir};
 
-    struct PartialWrite<'a>(StagedFile<'a>);
+    struct PartialWrite(Option<fs::File>);
 
-    impl Staging for PartialWrite<'_> {
-        type Error = io::Error;
-
-        fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-            self.0.write(&bytes[..1])?;
-            Err(io::ErrorKind::StorageFull.into())
+    impl Write for PartialWrite {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let mut file = self.0.take().ok_or(io::ErrorKind::StorageFull)?;
+            file.write(&bytes[..bytes.len().min(1)])
         }
 
-        fn publish(&mut self) -> io::Result<()> {
-            self.0.publish()
-        }
-
-        fn discard(&mut self) {
-            self.0.discard();
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
         }
     }
 
@@ -104,9 +98,13 @@ mod tests {
         let dir = Fixture::new();
         let target = dir.write_file("state", "old");
         let temp = dir.path("pending");
-        let mut stage = PartialWrite(StagedFile::create(&target, temp.clone()).unwrap());
-        let failure = commit(&mut stage, b"complete").unwrap_err();
-        drop(stage);
+        let stage = StagedFile::create(&target, temp.clone()).unwrap();
+        let stage = StagedFile {
+            file: PartialWrite(Some(stage.file)),
+            target: stage.target,
+            temporary: stage.temporary,
+        };
+        let failure = commit(stage, b"complete").unwrap_err();
         assert_eq!(failure.kind(), io::ErrorKind::StorageFull);
         assert_eq!(fs::read(&target).unwrap(), b"old");
         assert!(!temp.exists());

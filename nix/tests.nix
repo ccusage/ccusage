@@ -36,6 +36,9 @@ in
         testArgs
         // {
           cargoExtraArgs = "--workspace";
+          postCheck = ''
+            cargo test --locked --offline --package ccusage-effects --no-default-features
+          '';
         }
       );
       checks.ccusage-profiler-tests = craneLib.cargoTest (
