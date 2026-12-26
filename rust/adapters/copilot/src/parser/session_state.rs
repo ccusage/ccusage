@@ -388,7 +388,7 @@ fn usage_record(
     });
     let call_ids = CallIds {
         response_id: record.api_call_id,
-        service_request_id: record.service_request_id,
+        service_request_id: record.service_request_id.map(super::RequestId::Direct),
     };
     Some(UsageRecordCall {
         timestamp,
