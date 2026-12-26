@@ -136,6 +136,27 @@ in
     in
     {
       checks = {
+        benchmark-tests = lib.mkIf (inputs.moonbit.packages ? ${system}) (
+          pkgs.runCommand "benchmark-tests"
+            {
+              nativeBuildInputs = [
+                inputs.moonbit.packages.${system}.default
+                pkgs.nodejs
+                pkgs.bash
+                pkgs.flock
+                pkgs.time
+                pkgs.jq
+                pkgs.diffutils
+              ];
+            }
+            ''
+              export HOME="$TMPDIR"
+              cp ${../apps/ccusage/scripts/benchmark.mbtx} benchmark.mbtx
+              cp ${../apps/ccusage/scripts/run-harness} run-harness
+              bash run-harness
+              touch "$out"
+            ''
+        );
         benchmark-proof = lib.mkIf (inputs.moonbit.packages ? ${system}) (
           pkgs.runCommand "benchmark-proof"
             {

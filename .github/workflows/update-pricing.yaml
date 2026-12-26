@@ -61,7 +61,6 @@ jobs:
           nix profile install --inputs-from . .#pnpm nixpkgs#nodejs nixpkgs#bun
           nix run --inputs-from . nixpkgs#just -- install
           nix run --inputs-from . nixpkgs#just -- test-node
-          nix run --inputs-from . nixpkgs#just -- ccusage::test-performance-harness
       - uses: ./.github/actions/commit-and-push-main
         if: steps.update.outputs.changed == 'true'
         with:
