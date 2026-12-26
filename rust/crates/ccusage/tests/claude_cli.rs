@@ -49,13 +49,35 @@ fn unified_daily_uses_the_same_opt_in_and_preserves_output() {
     let fixture = Fixture::new();
     fixture.write_file("projects/a/one.jsonl",r#"{"timestamp":"2026-03-28T09:00:00Z","message":{"usage":{"input_tokens":2,"output_tokens":5}},"costUSD":1.25}"#);
     let args = ["daily", "--offline", "--json"];
-    let reference = run_ccusage(&fixture, &args, None);
-    let dir = fixture.path("tmp/ccusage-semaphore");
-    assert!(!dir.exists());
-    let mut command = claude_command(&fixture);
-    command.env("CCUSAGE_CLAUDE_DAILY_CACHE", "1");
-    assert_eq!(run_command(command, &args, None), reference);
-    assert!(dir.is_dir());
+    let run = |name: &str, enabled: bool| {
+        let mut command = claude_command(&fixture);
+        command.env("CCUSAGE_TEST_NOW", "2099-05-20T12:00:00Z");
+        if enabled {
+            command.env("CCUSAGE_CLAUDE_DAILY_CACHE", "1");
+        }
+        if cfg!(feature = "profiling") {
+            command.env("CCUSAGE_PROFILE", fixture.path(name));
+        }
+        run_command(command, &args, None)
+    };
+    let reference = run("baseline.json", false);
+    let cache = fixture.path("tmp/ccusage-semaphore/claude-days.bin");
+    assert!(!cache.exists());
+    assert_eq!(run("cold.json", true), reference);
+    let saved = std::fs::read(&cache).unwrap();
+    assert_eq!(run("warm.json", true), reference);
+    assert_eq!(std::fs::read(&cache).unwrap(), saved);
+
+    #[cfg(feature = "profiling")]
+    {
+        let reads_transcript = |name: &str| {
+            std::fs::read_to_string(fixture.path(name))
+                .unwrap()
+                .contains("claude.read_file")
+        };
+        assert!(reads_transcript("cold.json"));
+        assert!(!reads_transcript("warm.json"));
+    }
 }
 
 #[test]
