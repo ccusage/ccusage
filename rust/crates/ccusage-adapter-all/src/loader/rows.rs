@@ -27,6 +27,7 @@ pub(super) fn load_day_rows(
     sources: &[RunSource<'_>],
     pricing: &BTreeMap<&'static str, Arc<PricingMap>>,
 ) -> Result<BaseRows<DayRow>> {
+    let _span = ccusage_core::profiler::span("all.load_day_rows");
     load_base_rows(
         LoadKind::Day,
         shared,
@@ -51,6 +52,7 @@ pub(super) fn load_session_rows(
     sources: &[RunSource<'_>],
     pricing: &BTreeMap<&'static str, Arc<PricingMap>>,
 ) -> Result<BaseRows<SourceRow>> {
+    let _span = ccusage_core::profiler::span("all.load_session_rows");
     load_base_rows(LoadKind::Session, shared, sources, pricing, |row, _| {
         Some(row)
     })
@@ -102,6 +104,7 @@ fn load_base_rows<R>(
 }
 
 pub(super) fn finish_sessions(rows: Vec<SourceRow>, shared: &SharedArgs) -> Vec<ReportRow> {
+    let _span = ccusage_core::profiler::span("all.finish_sessions");
     let mut rows = rows.into_iter().map(ReportRow::Source).collect::<Vec<_>>();
     ccusage_core::sort::stable_by(&mut rows, |a, b| {
         let cost_order = match crate::cli::session_cost_ordering(shared) {
@@ -120,6 +123,7 @@ pub(super) fn finish_days(
     bucket: Bucket,
     shared: &SharedArgs,
 ) -> Vec<ReportRow> {
+    let _span = ccusage_core::profiler::span("all.finish_days");
     let mut aggregated = aggregate_rows(rows, bucket);
     sort_rows(&mut aggregated, &shared.order.unwrap_or_default());
     aggregated

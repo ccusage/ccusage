@@ -1,6 +1,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Condvar, Mutex, PoisonError},
+    thread::JoinHandle,
 };
 
 use ccusage_adapter_common::source::ReportPricing;
@@ -54,13 +55,14 @@ impl State {
 
 pub(super) struct NativeUsageReader {
     state: Arc<(Mutex<State>, Condvar)>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl NativeUsageReader {
     pub(super) fn new(args: CodexStatuslineArgs) -> Self {
         let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let worker = Arc::clone(&state);
-        ccusage_core::parallel::spawn_worker(move || {
+        let handle = ccusage_core::parallel::spawn_worker(move || {
             let pricing = ReportPricing::for_load(&args.shared, None);
             let mut cached = None;
             let mut last_warnings = Vec::new();
@@ -90,7 +92,10 @@ impl NativeUsageReader {
                 state.publish(thread_id, output);
             }
         });
-        Self { state }
+        Self {
+            state,
+            worker: Some(handle),
+        }
     }
 
     pub(super) fn read(&self, thread_id: &str) -> String {
@@ -109,6 +114,12 @@ impl Drop for NativeUsageReader {
             .unwrap_or_else(PoisonError::into_inner)
             .stopped = true;
         self.state.1.notify_one();
+        // NOTE(2026-12-05, #2645): Profiling waits for the worker to merge its spans and counters before the report is written, which can hold MCP shutdown until an in-flight refresh ends. Runs that are not recording a profile still exit without waiting, so a slow refresh never delays their shutdown.
+        if ccusage_core::profiler::is_recording()
+            && let Some(worker) = self.worker.take()
+        {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -495,6 +506,7 @@ mod tests {
         let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let reader = NativeUsageReader {
             state: Arc::clone(&state),
+            worker: None,
         };
         let poisoned = Arc::clone(&state);
         let result = ccusage_core::parallel::spawn_worker(move || {

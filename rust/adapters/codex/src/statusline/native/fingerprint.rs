@@ -1,5 +1,5 @@
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -37,7 +37,7 @@ impl RolloutStamp {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
 
-        let metadata = fs::metadata(path)?;
+        let metadata = ccusage_core::profiler::metadata(path)?;
         Ok(Self {
             path: path.to_owned(),
             tier,

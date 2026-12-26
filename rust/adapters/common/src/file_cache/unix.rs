@@ -6,6 +6,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use ccusage_core::profiler::{self, CountedRead};
 use ring::digest::{Context, Digest, SHA256};
 use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, renameat, unlinkat};
 
@@ -51,15 +52,22 @@ fn owned(meta: &Metadata, forbidden: u32) -> bool {
 
 fn directory(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
     let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
+    profiler::count("io.open", 1);
     openat(parent, name, flags, Mode::empty())
         .ok()
         .map(File::from)
+}
+
+fn symlink_metadata(path: &Path) -> Option<Metadata> {
+    profiler::count("io.metadata.path", 1);
+    path.symlink_metadata().ok()
 }
 
 impl FileCache {
     pub(super) fn open(root: &Path) -> Option<Self> {
         let mut components = root.components();
         (components.next()? == Component::RootDir).then_some(())?;
+        profiler::count("io.open", 1);
         let mut parent = File::from(
             open(
                 "/",
@@ -74,13 +82,13 @@ impl FileCache {
             };
             parent = directory(&parent, name)?;
         }
-        owned(&parent.metadata().ok()?, 0o022).then_some(())?;
+        owned(&profiler::file_metadata(&parent).ok()?, 0o022).then_some(())?;
         match mkdirat(&parent, DIRECTORY, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
             Ok(()) | Err(rustix::io::Errno::EXIST) => {}
             Err(_) => return None,
         }
         let dir = directory(&parent, DIRECTORY.as_ref())?;
-        owned(&dir.metadata().ok()?, 0o077).then_some(Self(dir))
+        owned(&profiler::file_metadata(&dir).ok()?, 0o077).then_some(Self(dir))
     }
 
     /// Capture the source before parsing. Include parser options in the schema.
@@ -88,7 +96,7 @@ impl FileCache {
         use std::fmt::Write;
 
         let path = std::path::absolute(path).ok()?;
-        let snapshot = path.symlink_metadata().ok()?;
+        let snapshot = symlink_metadata(&path)?;
         if !snapshot.is_file() || snapshot.len() > MAX_SOURCE || schema.is_empty() {
             return None;
         }
@@ -123,8 +131,8 @@ impl Entry<'_> {
             )
         };
         for meta in [
-            source.file.metadata().ok()?,
-            self.path.symlink_metadata().ok()?,
+            profiler::file_metadata(&source.file).ok()?,
+            symlink_metadata(&self.path)?,
         ] {
             if !meta.is_file() || identity(&meta) != identity(&self.snapshot) {
                 return None;
@@ -136,7 +144,8 @@ impl Entry<'_> {
     fn content_digest(&self, source: &mut Source) -> Option<Digest> {
         self.unchanged(source)?;
         source.rewind().ok()?;
-        let mut reader = source.by_ref().take(self.snapshot.len());
+        let mut reader = CountedRead::new("io.read.cache_verify_bytes", source.by_ref())
+            .take(self.snapshot.len());
         let mut buffer = [0; 32768];
         while reader.limit() != 0 {
             let read = reader.read(&mut buffer).ok()?;
@@ -160,18 +169,21 @@ impl Entry<'_> {
     }
 
     pub fn load(&self, source: &mut Source) -> Option<Vec<u8>> {
+        profiler::count("io.metadata.path", 1);
         let stat = rustix::fs::statat(&self.cache.0, self.name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
             .ok()?;
         if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile {
             return None;
         }
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let mut file =
+        profiler::count("io.open", 1);
+        let file =
             File::from(openat(&self.cache.0, self.name.as_str(), flags, Mode::empty()).ok()?);
-        let meta = file.metadata().ok()?;
+        let meta = profiler::file_metadata(&file).ok()?;
         if !meta.is_file() || !owned(&meta, 0o077) || meta.nlink() != 1 {
             return None;
         }
+        let mut file = CountedRead::new("io.read.cache_bytes", file);
         let mut header = [0; HEADER];
         file.read_exact(&mut header).ok()?;
         let len = u64::from_le_bytes(header[..8].try_into().ok()?);
@@ -217,6 +229,7 @@ impl Entry<'_> {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        profiler::count("io.open", 1);
         let Ok(fd) = openat(dir, tmp.as_str(), flags, Mode::RUSR | Mode::WUSR) else {
             return;
         };
@@ -234,13 +247,14 @@ impl Entry<'_> {
 }
 
 pub fn open_source(path: &Path) -> Option<Source> {
-    let meta = path.symlink_metadata().ok()?;
+    let meta = symlink_metadata(path)?;
     if !meta.is_file() {
         return None;
     }
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    profiler::count("io.open", 1);
     let file = File::from(open(path, flags, Mode::empty()).ok()?);
-    let actual = file.metadata().ok()?;
+    let actual = profiler::file_metadata(&file).ok()?;
     if !actual.is_file() || (actual.dev(), actual.ino()) != (meta.dev(), meta.ino()) {
         return None;
     }

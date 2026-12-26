@@ -724,6 +724,51 @@ fn reports_ambiguous_codex_session_uuid() {
     )));
 }
 
+#[cfg(all(unix, feature = "profiling"))]
+#[test]
+fn profiling_distinguishes_index_verification_from_decoding_a_rollout() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let fixture = Fixture::new();
+    let path = fixture.write_file(format!("codex/sessions/{SESSION_FILE}.jsonl.zst"), "");
+    let line = usage("2026-09-19T23:22:40.000Z", 100, 50);
+    let frame = zstd::stream::encode_all(line.as_bytes(), 1).unwrap();
+    fs::write(path, &frame).unwrap();
+    let root = fixture.create_dir_all("index").canonicalize().unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |name| {
+        let profile = fixture.path(name);
+        let output = codex_command(support::hermetic_command(fixture.root()), &fixture)
+            .env("CCUSAGE_INDEX_DIR", &root)
+            .env("CCUSAGE_PROFILE", &profile)
+            .args(["codex", "daily", "--json", "--single-thread"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&fs::read(profile).unwrap()).unwrap();
+        let counters = report["counters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["name"].as_str().unwrap().to_owned(),
+                    item["total"].as_u64().unwrap(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (output.stdout, counters)
+    };
+
+    let (first, cold) = run("cold.json");
+    let (second, warm) = run("warm.json");
+    assert_eq!(first, second);
+    assert_eq!(cold["io.read.zstd_bytes"], frame.len() as u64);
+    assert_eq!(warm["io.read.cache_verify_bytes"], frame.len() as u64);
+    assert!(warm["io.read.cache_bytes"] > 0);
+    assert!(!warm.contains_key("io.read.zstd_bytes"));
+}
+
 #[cfg(unix)]
 #[test]
 fn an_indexed_rollout_uses_the_current_price_table() {

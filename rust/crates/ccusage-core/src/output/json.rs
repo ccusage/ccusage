@@ -128,6 +128,7 @@ impl Serialize for ReportJson {
 
 impl JsonOutput<'_> {
     pub fn print(self, report: impl Into<ReportJson>) -> Result<()> {
+        let _span = crate::profiler::span("output.json");
         delivery::emit(&mut report.into(), self.no_cost, self.destination)
     }
 }

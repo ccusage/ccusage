@@ -188,6 +188,7 @@ fn sidechain_entry_replay_dedupe_hash(message_id: &str, session_id: &str) -> u64
 pub(super) fn dedupe_files<E: DedupEntry>(
     mut files: Vec<(PathBuf, Vec<E>)>,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
+    let _span = ccusage_core::profiler::span("claude.dedupe");
     files.sort_by(|(left, _), (right, _)| usage_file_order(left, right));
     let entry_count = files.iter().map(|(_, entries)| entries.len()).sum();
     dedupe_ordered(files.into_iter().map(|(_, rows)| rows), entry_count)

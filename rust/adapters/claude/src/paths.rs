@@ -22,7 +22,7 @@ use crate::{
 use ccusage_adapter_common::{
     plan_reads, read_discovered_paths, visit_usage_files as visit_usage_files_in,
 };
-use ccusage_core::PruneBefore;
+use ccusage_core::{PruneBefore, profiler::CountedRead};
 
 pub(crate) fn claude_paths() -> Result<Vec<PathBuf>> {
     let (env_value, dirs) = match home::claude_config_dirs() {
@@ -207,7 +207,8 @@ fn read_files_since<T: Send>(
             single_thread,
             |visit| {
                 files(&mut |file| {
-                    let (live, recorded_session) = probe.file(&file);
+                    let (live, recorded_session) =
+                        ccusage_core::profile!("claude.stale_probe", probe.file(&file));
                     if live {
                         visit(file.clone());
                     }
@@ -227,26 +228,29 @@ fn read_files_since<T: Send>(
         };
     }
 
-    let mut sessions = SessionGroups::default();
-    let groups = discovered
-        .into_iter()
-        .map(|(file, live, recorded_session)| {
-            let recorded_session =
-                recorded_session.unwrap_or_else(|| first_recorded_session_id(&file));
-            let group = sessions.file(&file, recorded_session.as_deref(), projects_roots);
-            (file, live, group)
-        })
-        .collect::<Vec<_>>();
-    let live_groups = groups
-        .iter()
-        .filter(|(_, live, _)| *live)
-        .map(|&(_, _, group)| sessions.root(group))
-        .collect::<FxHashSet<_>>();
-    let (mut revived, pruned) = groups
-        .into_iter()
-        .filter(|(_, live, _)| !live)
-        .map(|(file, _, group)| (file, group))
-        .partition::<Vec<_>, _>(|(_, group)| live_groups.contains(&sessions.root(*group)));
+    let (mut revived, pruned) = {
+        let _span = ccusage_core::profiler::span("claude.session_groups");
+        let mut sessions = SessionGroups::default();
+        let groups = discovered
+            .into_iter()
+            .map(|(file, live, recorded_session)| {
+                let recorded_session =
+                    recorded_session.unwrap_or_else(|| first_recorded_session_id(&file));
+                let group = sessions.file(&file, recorded_session.as_deref(), projects_roots);
+                (file, live, group)
+            })
+            .collect::<Vec<_>>();
+        let live_groups = groups
+            .iter()
+            .filter(|(_, live, _)| *live)
+            .map(|&(_, _, group)| sessions.root(group))
+            .collect::<FxHashSet<_>>();
+        groups
+            .into_iter()
+            .filter(|(_, live, _)| !live)
+            .map(|(file, _, group)| (file, group))
+            .partition::<Vec<_>, _>(|(_, group)| live_groups.contains(&sessions.root(*group)))
+    };
     kept.extend(read_discovered_paths(
         single_thread,
         |visit| revived.drain(..).for_each(|(file, _)| visit(file)),
@@ -355,11 +359,10 @@ impl StaleProbe {
 
     // NOTE(2026-11-21, #2431): On a recent `--since` most files are stale, and each stale file is opened for its tail anyway. Taking the mtime from the open handle saves a path lookup per stale file, and session grouping's first recorded session is read from the same handle rather than from a second open.
     fn file(&mut self, path: &Path) -> (bool, Option<Option<String>>) {
-        let Ok(file) = File::open(path) else {
+        let Ok(file) = ccusage_core::profiler::open_file(path) else {
             return (true, None);
         };
-        let Some((modified, len)) = file
-            .metadata()
+        let Some((modified, len)) = ccusage_core::profiler::file_metadata(&file)
             .ok()
             .and_then(|metadata| Some((modified_millis(&metadata)?, metadata.len())))
         else {
@@ -539,13 +542,29 @@ enum Records {
 
 #[cfg(unix)]
 fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
+    struct ReadAt<'a> {
+        file: &'a File,
+        offset: u64,
+    }
+
+    impl io::Read for ReadAt<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = std::os::unix::fs::FileExt::read_at(self.file, buffer, self.offset)?;
+            self.offset += read as u64;
+            Ok(read)
+        }
+    }
+
+    io::Read::read_exact(
+        &mut CountedRead::new("io.read.plain_bytes", ReadAt { file, offset }),
+        buffer,
+    )
 }
 
 #[cfg(not(unix))]
 fn read_exact_at(mut file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
     io::Seek::seek(&mut file, io::SeekFrom::Start(offset))?;
-    io::Read::read_exact(&mut file, buffer)
+    io::Read::read_exact(&mut CountedRead::new("io.read.plain_bytes", file), buffer)
 }
 
 fn record_timestamp(line: &[u8]) -> Option<i64> {
@@ -567,7 +586,10 @@ fn session_marker() -> LinePrefilter {
 }
 
 fn first_recorded_session_id(path: &Path) -> Option<String> {
-    recorded_session_id_in(&session_marker(), &File::open(path).ok()?)
+    recorded_session_id_in(
+        &session_marker(),
+        &ccusage_core::profiler::open_file(path).ok()?,
+    )
 }
 
 // NOTE(2026-11-21, #2431): Grouping needs the first recorded session only when some file is live, and a file without one would be read to its end. Read a bounded head here; past that, leave it to the lazy `first_recorded_session_id`.
@@ -576,7 +598,10 @@ fn head_recorded_session_id(
     file: &File,
     len: u64,
 ) -> Option<Option<String>> {
-    let mut lines = BufReader::new(io::Read::take(file, HEAD_PROBE_BYTES));
+    let mut lines = BufReader::new(CountedRead::new(
+        "io.read.plain_bytes",
+        io::Read::take(file, HEAD_PROBE_BYTES),
+    ));
     let mut line = Vec::new();
     while lines.read_until(b'\n', &mut line).ok()? > 0 {
         if let Some(session_id) = recorded_session_id(marker, &line) {
@@ -588,7 +613,7 @@ fn head_recorded_session_id(
 }
 
 fn recorded_session_id_in(marker: &LinePrefilter, file: &File) -> Option<String> {
-    let mut lines = BufReader::new(file);
+    let mut lines = BufReader::new(CountedRead::new("io.read.plain_bytes", file));
     let mut line = Vec::new();
     while lines.read_until(b'\n', &mut line).ok()? > 0 {
         if let Some(session_id) = recorded_session_id(marker, &line) {

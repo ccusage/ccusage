@@ -12,6 +12,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use ccusage_core::{
     Diagnostics, Skip, SkipKind,
     fast::{LinePrefilter, LineReader, newline_offsets},
+    profiler::CountedRead,
 };
 
 use ccusage_zstd::{FileRead, ZstdLines};
@@ -47,7 +48,7 @@ enum Input<R> {
 }
 
 enum Lines<R> {
-    Plain(LineReader<R>),
+    Plain(LineReader<CountedRead<R>>),
     Zstd(ZstdLines<R>),
 }
 
@@ -136,6 +137,7 @@ fn open_input<R: FileRead>(
     capacity: usize,
     codec: Encoding,
 ) -> io::Result<(Input<R>, FileStamp)> {
+    ccusage_core::profiler::count("io.metadata.handle", 1);
     let stamp = FileStamp::of(&file.metadata()?);
     let input = match codec {
         Encoding::Zstd => Input::Zstd(ZstdLines::new(file, capacity)?),
@@ -160,7 +162,7 @@ fn open<'a>(
         ReadSource::MigratingJsonl => jsonl_encoding(path),
         ReadSource::Plain | ReadSource::Zstd => None,
     };
-    let (file, codec, opened) = match File::open(path) {
+    let (file, codec, opened) = match ccusage_core::profiler::open_file(path) {
         Ok(file) => (
             file,
             primary_encoding(policy.source, name),
@@ -176,7 +178,7 @@ fn open<'a>(
                 Encoding::Plain => path.with_extension(""),
                 Encoding::Zstd => path.with_added_extension("zst"),
             };
-            match File::open(&alternate) {
+            match ccusage_core::profiler::open_file(&alternate) {
                 Ok(file) => (file, other, Cow::Owned(alternate)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     return Err(failed(path, error));
@@ -363,7 +365,10 @@ fn line_reader<R: FileRead>(capacity: usize, input: Input<R>) -> Lines<R> {
     let mut buffer = LINE_BUFFER.take();
     // NOTE(2026-11-21, #2406): A long line grows the buffer, and the next file keeps that allocation. Each file still starts with the policy's read size, so a short probe reads only that much.
     buffer.resize(capacity, 0);
-    Lines::Plain(LineReader::with_buffer(buffer, file))
+    Lines::Plain(LineReader::with_buffer(
+        buffer,
+        CountedRead::new("io.read.plain_bytes", file),
+    ))
 }
 
 #[inline(never)]
@@ -382,8 +387,8 @@ pub fn read_last<B>(
     path: &Path,
     mut visit: impl FnMut(ReverseLine<'_>) -> ControlFlow<B>,
 ) -> io::Result<Option<B>> {
-    let mut file = File::open(path)?;
-    let mut offset = file.metadata()?.len();
+    let mut file = ccusage_core::profiler::open_file(path)?;
+    let mut offset = ccusage_core::profiler::file_metadata(&file)?.len();
     let mut line_end = offset;
     let mut chunk = [0; DEFAULT_BUFFER_SIZE];
     let mut spanning = Vec::new();
@@ -432,7 +437,7 @@ pub fn read_last<B>(
 
 fn read_range(file: &mut File, start: u64, buffer: &mut [u8]) -> io::Result<()> {
     file.seek(SeekFrom::Start(start))?;
-    file.read_exact(buffer)
+    CountedRead::new("io.read.plain_bytes", file).read_exact(buffer)
 }
 
 pub struct ReverseLine<'a> {
@@ -459,7 +464,8 @@ impl<'a> ReverseLine<'a> {
         let mut number = 1;
         while remaining > 0 {
             let size = remaining.min(buffer.len() as u64) as usize;
-            self.file.read_exact(&mut buffer[..size])?;
+            CountedRead::new("io.read.plain_bytes", &mut *self.file)
+                .read_exact(&mut buffer[..size])?;
             number += newline_offsets(&buffer[..size]).count() as u64;
             remaining -= size as u64;
         }

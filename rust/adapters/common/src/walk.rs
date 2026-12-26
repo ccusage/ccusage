@@ -123,7 +123,7 @@ impl FileWalk<'_> {
     }
 
     fn visit_symlink(&mut self, path: PathBuf) -> ControlFlow<()> {
-        let Ok(metadata) = fs::metadata(&path) else {
+        let Ok(metadata) = ccusage_core::profiler::metadata(&path) else {
             self.diagnostics.record(Skip::unit(
                 &path,
                 SkipKind::Unreadable,
@@ -175,6 +175,8 @@ pub fn any_file_matching(
 }
 
 pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::FileType)> {
+    let _span = ccusage_core::profiler::span("walk.dir_entries");
+    ccusage_core::profiler::count("io.read_dir", 1);
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
@@ -212,6 +214,7 @@ pub fn dir_entries(dir: &Path, diagnostics: &Diagnostics) -> Vec<(PathBuf, fs::F
             }
         })
         .collect();
+    ccusage_core::profiler::count("io.read_dir.entries", entries.len() as u64);
     entries.sort_unstable_by(|left, right| left.0.as_os_str().cmp(right.0.as_os_str()));
     entries
 }

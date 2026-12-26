@@ -12,6 +12,7 @@ pub mod model_aliases;
 pub mod output;
 pub mod parallel;
 pub mod pricing;
+pub mod profiler;
 pub mod progress;
 pub mod project_names;
 mod publication;

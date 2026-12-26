@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, Metadata},
+    fs::Metadata,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -9,7 +9,13 @@ use ccusage_core::{MILLIS_PER_SECOND, PruneBefore, TimestampMs};
 const SECONDS_BELOW: i64 = 10_000_000_000;
 
 pub fn file_mtime(path: &Path) -> Option<TimestampMs> {
-    epoch_millis(fs::metadata(path).ok()?.modified().ok()?).map(TimestampMs::from_millis)
+    epoch_millis(
+        ccusage_core::profiler::metadata(path)
+            .ok()?
+            .modified()
+            .ok()?,
+    )
+    .map(TimestampMs::from_millis)
 }
 
 fn epoch_millis(time: SystemTime) -> Option<i64> {
@@ -18,7 +24,7 @@ fn epoch_millis(time: SystemTime) -> Option<i64> {
 
 // NOTE(2026-11-23, #2531): On Unix every write, copy, restore or touch resets a file's ctime, while mtime follows writes alone; elsewhere creation time stands in for ctime. The later of the two therefore comes after every record a log holds, even when a restore kept an older mtime.
 pub(crate) fn changed_before(path: &Path, cutoff: PruneBefore) -> bool {
-    fs::metadata(path)
+    ccusage_core::profiler::metadata(path)
         .ok()
         .as_ref()
         .and_then(changed_millis)
