@@ -411,6 +411,16 @@ fn malformed_message_fields_preserve_advisors_unless_usage_was_copied() {
         (0, r#""model":1e400"#, 1),
         (0, r#""model":1e400,"input_tokens":0"#, 1),
         (0, r#""model":1e400,"input_tokens":4"#, 0),
+        (0, r#""input_tokens":18446744073709551616"#, 0),
+        (0, r#""output_tokens":1e30"#, 0),
+        (0, r#""output_tokens":1.8446744073709551616e19"#, 0),
+        (0, r#""model":1e400,"cache_read_input_tokens":1e30"#, 0),
+        (
+            0,
+            r#""cache_creation_input_tokens":1e30,"cache_creation_input_tokens":0"#,
+            1,
+        ),
+        (7, r#""input_tokens":18446744073709551616"#, 1),
         (0, r#""input_tokens":1e400"#, 0),
         (0, r#""input_tokens":1e400,"input_tokens":0"#, 1),
         (7, r#""input_tokens":1e400"#, 1),
@@ -426,6 +436,34 @@ fn malformed_message_fields_preserve_advisors_unless_usage_was_copied() {
             let result = lookup.usages(line.as_bytes()).unwrap();
             assert_eq!(result.malformed, 1, "{line}");
             assert_eq!(result.usages.len(), advisors, "{line}");
+        }
+    }
+}
+
+#[test]
+fn ambiguous_or_non_integer_message_counts_do_not_suppress_advisors() {
+    for fields in [
+        r#""input_tokens":-1e30"#,
+        r#""cache_creation":{"ephemeral_1h_input_tokens":6,"ephemeral_5m_input_tokens":null}"#,
+        r#""input_tokens":18446744073709551615.0"#,
+        r#""output_tokens":1.8446744073709551615e19"#,
+        r#""output_tokens":1.25"#,
+        r#""cache_read_input_tokens":1.0"#,
+        r#""cache_creation_input_tokens":"18446744073709551616""#,
+        r#""cache_creation":{"ephemeral_1h_input_tokens":7,"ephemeral_\u0031h_input_tokens":1}"#,
+        r#""cache_creation":{"ephemeral_5m_input_tokens":1e30},"cache_creation":{}"#,
+        r#""cache_creation":{"ephemeral_5m_input_tokens":1.25}"#,
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{{"type":"message",{fields}}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert_eq!(result.usages.len(), 1, "{line}");
         }
     }
 }
@@ -517,6 +555,10 @@ fn duplicate_message_fields_do_not_hide_other_signs_of_compaction() {
         r#""output_tokens":4,"cache_creation":null,"cache_creation":null"#,
         r#""input_tokens":0,"input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":3}"#,
         r#""model":"a","model":"b","cache_read_input_tokens":2"#,
+        r#""cache_creation":{"ephemeral_5m_input_tokens":6,"ephemeral_1h_input_tokens":7,"ephemeral_1h_input_tokens":1}"#,
+        r#""cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":6}"#,
+        r#""cache_creation":{"ephemeral_1h_input_tokens":18446744073709551616}"#,
+        r#""cache_creation":{"ephemeral_5m_input_tokens":1e400}"#,
     ] {
         let record = format!(
             r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}},{{"type":"message",{fields}}}]}}}}}}"#

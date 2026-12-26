@@ -87,6 +87,12 @@ report usage, so such a record also adds no advisor entries, though its malforme
 advisor iterations are still diagnosed; while the original transcript remains, its
 advisor entries are counted once.
 
+A positive message counter above the unsigned 64-bit limit is evidence of a
+copy but cannot be billed. An ambiguous counter supplies no evidence. A
+separate, unambiguous counter can still identify a copy, including the
+other cache duration when one duration is repeated. Pricing still requires
+an unambiguous split and falls back to the parent breakdown otherwise.
+
 Run `nix build --no-link .#verify-rust` from the repository root to check
 [the split](usage_wire/cache_split.rs) for every pair of counts. The one-hour
 share cannot exceed the declared total, and the five-minute share accounts
