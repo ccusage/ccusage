@@ -1226,33 +1226,35 @@ fn widening_reconsiders_only_whole_sessions_within_reach() {
     let now = TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis());
     let since = |day| super::prune_threshold(&shared_since(Some(day)), now);
     for site in [super::ProbeSite::Walker, super::ProbeSite::Readers] {
-        let split = super::read_files_since_at(
-            site,
-            true,
-            since("20260920"),
-            &roots,
-            |visit| paths.iter().cloned().for_each(visit),
-            |_| (),
-        );
-        assert_eq!(split.kept.len(), 1);
-        let mut pending = split.pruned;
-        assert_eq!(pending.len(), 3);
-        assert!(super::widen(&mut pending, &roots, true, since("20260918"), |_| ()).is_empty());
-        let mut revived: Vec<_> =
-            super::widen(&mut pending, &roots, true, since("20260917"), |_| ())
-                .into_iter()
-                .map(|(path, _)| path)
-                .collect();
-        let mut expected = paths[1..3].to_vec();
-        expected.sort();
-        revived.sort();
-        assert_eq!(revived, expected);
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].0, paths[3]);
-        assert_eq!(
-            super::widen(&mut pending, &roots, true, None, |_| ()).len(),
-            1
-        );
-        assert!(pending.is_empty());
+        for (files, live) in [(&paths[..], 1), (&paths[1..], 0)] {
+            let split = super::read_files_since_at(
+                site,
+                true,
+                since("20260920"),
+                &roots,
+                |visit| files.iter().cloned().for_each(visit),
+                |_| (),
+            );
+            assert_eq!(split.kept.len(), live);
+            let mut pending = split.pruned;
+            assert_eq!(pending.len(), 3);
+            assert!(super::widen(&mut pending, &roots, true, since("20260918"), |_| ()).is_empty());
+            let mut revived: Vec<_> =
+                super::widen(&mut pending, &roots, true, since("20260917"), |_| ())
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .collect();
+            let mut expected = paths[1..3].to_vec();
+            expected.sort();
+            revived.sort();
+            assert_eq!(revived, expected);
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].0, paths[3]);
+            assert_eq!(
+                super::widen(&mut pending, &roots, true, None, |_| ()).len(),
+                1
+            );
+            assert!(pending.is_empty());
+        }
     }
 }

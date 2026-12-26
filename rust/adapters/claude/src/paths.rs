@@ -271,18 +271,23 @@ fn read_files_since_at<T: Send>(
             probe_in_readers(single_thread, threshold, projects_roots, discover, &read)
         }
     };
-    if kept.is_empty() || kept.len() == discovered.len() {
+    if kept.len() == discovered.len() {
+        return SinceFiles {
+            kept,
+            pruned: Vec::new(),
+        };
+    }
+    if kept.is_empty() {
         // NOTE(2026-12-26): When every file is stale we have not resolved session links. Reconsider all files together if the window can reach any of them.
         let latest = discovered
             .iter()
             .filter_map(|(_, bound, _)| *bound)
-            .max()
-            .unwrap_or(i64::MIN);
+            .fold(i64::MIN, combined_bound);
         return SinceFiles {
             kept,
             pruned: discovered
                 .into_iter()
-                .filter_map(|(file, bound, _)| bound.map(|_| (file, latest)))
+                .map(|(file, _, _)| (file, latest))
                 .collect(),
         };
     }
