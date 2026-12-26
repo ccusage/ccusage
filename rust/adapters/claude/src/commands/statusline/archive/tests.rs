@@ -341,12 +341,27 @@ fn hook_cost_cannot_hide_the_earlier_winner_of_an_identical_request() {
 }
 
 #[test]
-fn older_files_cannot_reenter_the_index_when_a_new_day_moves_the_bounds() {
+fn a_changed_day_rejects_an_otherwise_reusable_index() {
+    scan("live", |mut scan| {
+        scan.args.cost_source = ccusage_core::cli::CostSource::Cc;
+        scan.now = time("2026-01-01T10:00:00Z");
+        scan.today = statusline_today_shared(&scan.args, &scan.shared, scan.now);
+        scan.fixture.write_file("projects/p/live.jsonl", "");
+        assert!(scan.replay().unwrap().is_empty());
+        let history = scan.compare();
+        assert_eq!(history.today, "$1.00");
+        assert!(history.block.is_none());
+    });
+}
+
+#[test]
+fn a_previously_archived_row_can_be_in_the_active_block_after_clock_rollback() {
     scan("live", |mut scan| {
         scan.args.cost_source = ccusage_core::cli::CostSource::Cc;
         scan.now = time("2026-01-01T02:00:00Z");
         scan.today = statusline_today_shared(&scan.args, &scan.shared, scan.now);
         scan.fixture.write_file("projects/p/live.jsonl", "");
+        assert!(scan.replay().is_none());
         let history = scan.compare();
         assert_eq!(history.today, "$1.00");
         assert_eq!(history.block.unwrap().cost, "$1.00");
