@@ -2,7 +2,10 @@ use std::{
     fs::Metadata,
     os::unix::fs::MetadataExt,
     path::Path,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -153,7 +156,8 @@ pub(super) struct Builder {
     salt: Salt,
     before: i64,
     stable_before: i64,
-    data: Mutex<Entries>,
+    data: Mutex<Option<Entries>>,
+    full: AtomicBool,
 }
 
 impl Builder {
@@ -167,11 +171,12 @@ impl Builder {
             salt,
             before,
             stable_before,
-            data: Mutex::new(Entries {
+            full: AtomicBool::new(false),
+            data: Mutex::new(Some(Entries {
                 latest: i64::MIN,
                 files: Vec::new(),
                 ids: Vec::new(),
-            }),
+            })),
         })
     }
 
@@ -186,9 +191,12 @@ impl Builder {
         root: Option<&Path>,
         metadata: &Metadata,
         rows: &[BlockEntry],
-    ) {
-        if metadata.ctime() >= self.stable_before || rows.len() > MAX_BYTES / size_of::<Tag>() {
-            return;
+    ) -> bool {
+        if self.full.load(Ordering::Relaxed)
+            || metadata.ctime() >= self.stable_before
+            || rows.len() > MAX_BYTES / size_of::<Tag>()
+        {
+            return false;
         }
         let latest = rows
             .iter()
@@ -196,14 +204,14 @@ impl Builder {
             .max()
             .unwrap_or(i64::MIN);
         if latest >= self.before {
-            return;
+            return false;
         }
         let file = file_id(&self.salt, path, root, metadata);
         let Ok(current) = ccusage_core::profiler::metadata(path) else {
-            return;
+            return false;
         };
         if file_id(&self.salt, path, root, &current) != file {
-            return;
+            return false;
         }
         let mut ids = Vec::with_capacity(rows.len() + 1);
         let (session, _) = extract_session_parts(path, root);
@@ -212,7 +220,7 @@ impl Builder {
         // NOTE(2026-12-26): Every cross-file merge needs a matching message ID. Include discarded and advisor rows before deduplication, plus both ways of identifying a session.
         for entry in rows {
             if ids.len() + 2 > MAX_BYTES / size_of::<Tag>() {
-                return;
+                return false;
             }
             let recorded = entry.session_id();
             if recorded != previous {
@@ -224,7 +232,10 @@ impl Builder {
             }
         }
         let Ok(mut archive) = self.data.lock() else {
-            return;
+            return false;
+        };
+        let Some(archive) = archive.as_mut() else {
+            return false;
         };
         let bytes = HEADER
             + CHECKSUM
@@ -234,16 +245,23 @@ impl Builder {
             archive.latest = archive.latest.max(latest);
             archive.files.push(file);
             archive.ids.extend(ids);
+            true
+        } else {
+            self.full.store(true, Ordering::Relaxed);
+            false
         }
     }
 
-    pub(super) fn publish(self, path: &Path) -> Option<()> {
-        let bytes = self
-            .data
-            .into_inner()
+    pub(super) fn finish(&self) -> Option<Vec<u8>> {
+        self.data
+            .lock()
             .ok()?
-            .encode(&self.salt, self.before)?;
-        let writer = Writer::try_cache(path).ok()?;
-        writer.handle(Replace(&bytes)).ok()
+            .take()?
+            .encode(&self.salt, self.before)
     }
+}
+
+pub(super) fn publish(path: &Path, bytes: &[u8]) -> Option<()> {
+    let writer = Writer::try_cache(path).ok()?;
+    writer.handle(Replace(bytes)).ok()
 }
