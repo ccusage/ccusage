@@ -109,8 +109,9 @@ resolved fork, the loader pairs transcripts at the same relative path in the
 two directories when their parsed headers agree and include a session ID.
 When forks nest, the loader compares every matching original and skips the
 longest verified prefix. Later calls stay with the fork. When a nested fork
-identifies its parent by ID, only fully replayed copies can be set aside to
-identify a unique original. The loader retains usage when the copy
+identifies its parent by ID, a copy can be set aside only if it contains
+usage records and every one matches. This includes zero-token calls that
+add no rows to the report. The loader retains usage when the copy
 relationships form a cycle or when unrelated projects only share an ID.
 
 With `--since`, the loader initially reads only the header of a session last

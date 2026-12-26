@@ -249,7 +249,7 @@ impl PiReplayPlan {
                 .iter()
                 .filter_map(|(child, _, reference)| {
                     let data = loaded[*child].as_ref()?;
-                    (!data.entries.is_empty()).then_some(reference.to_str()?)
+                    data.has_replay_history().then_some(reference.to_str()?)
                 })
                 .collect::<HashSet<_>>();
             let restored = load_pruned_replays(
@@ -268,10 +268,10 @@ impl PiReplayPlan {
                 .filter_map(|&(copy, replay)| {
                     let child = loaded[copy].as_ref()?;
                     let parent = loaded[replay.parent_index].as_ref()?;
-                    (!child.entries.is_empty()
-                        && parent.matching_replay_prefix(child, replay.fork_timestamp)
-                            == Some(child.entries.len()))
-                    .then_some(copy)
+                    parent
+                        .matching_replay_prefix(child, replay.fork_timestamp)?
+                        .complete
+                        .then_some(copy)
                 })
                 .collect::<HashSet<_>>();
             let originals = index_session_ids(
@@ -319,9 +319,9 @@ impl PiReplayPlan {
             let Some(matched) = parent.matching_replay_prefix(child, replay.fork_timestamp) else {
                 continue;
             };
-            if matched > 0 {
+            if matched.reported > 0 {
                 let skip = skip_by_file.entry(child_index).or_default();
-                *skip = (*skip).max(matched);
+                *skip = (*skip).max(matched.reported);
             }
         }
 
@@ -458,16 +458,16 @@ fn load_pruned_replays(
     loaded: &mut [Option<parser::PiSessionData>],
     mut read_pruned: impl FnMut(usize) -> Option<parser::PiSessionData>,
 ) -> bool {
-    let mut gained_entries = false;
+    let mut gained_history = false;
     let mut restore = |index: usize, slot: &mut Option<parser::PiSessionData>| {
         if let Some(previous) = slot.as_mut()
-            && previous.entries.is_empty()
+            && !previous.has_replay_history()
             && let Some(data) = read_pruned(index)
             && previous.header == data.header
+            && data.has_replay_history()
         {
-            // NOTE(2026-12-26, #2635): A zero-token call can match a copy whose cost omp filled even when the original has no reportable entries. Keep those signatures, but only new entries can expose another parent to restore.
-            gained_entries |= !data.entries.is_empty();
             *previous = data;
+            gained_history = true;
         }
     };
     // NOTE(2026-12-26, #2635): A fresh copy can expose calls from a restored original with an old file time. A restored /tan transcript also needs its session parent to exclude the calls it inherited.
@@ -484,7 +484,7 @@ fn load_pruned_replays(
         }
         if loaded[copy]
             .as_ref()
-            .is_none_or(|data| data.entries.is_empty())
+            .is_none_or(|data| !data.has_replay_history())
         {
             continue;
         }
@@ -496,14 +496,14 @@ fn load_pruned_replays(
             };
             if loaded[index]
                 .as_ref()
-                .is_none_or(|data| data.entries.is_empty())
+                .is_none_or(|data| !data.has_replay_history())
             {
                 break;
             }
             index = parent.parent_index;
         }
     }
-    gained_entries
+    gained_history
 }
 
 fn has_valid_lineage(

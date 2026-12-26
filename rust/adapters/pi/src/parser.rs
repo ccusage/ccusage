@@ -529,12 +529,21 @@ pub(crate) struct PiSessionData {
     pub(crate) entries: Vec<PiLoadedEntry>,
 }
 
+pub(crate) struct ReplayPrefix {
+    pub(crate) reported: usize,
+    pub(crate) complete: bool,
+}
+
 impl PiSessionData {
+    pub(crate) fn has_replay_history(&self) -> bool {
+        !self.usage.is_empty()
+    }
+
     pub(crate) fn matching_replay_prefix(
         &self,
         child: &Self,
         fork_timestamp: crate::TimestampMs,
-    ) -> Option<usize> {
+    ) -> Option<ReplayPrefix> {
         let copied = match (&self.entry_links, &child.entry_links) {
             (PiEntryLinks::Invalid, _) | (_, PiEntryLinks::Invalid) => return None,
             // NOTE(2026-12-14, pi 1.8.0, #2728): pi `createBranchedSession` copies the path to any entry into a fork and keeps the copied entry IDs. Matching by ID finds those copies however the parent branched afterwards, and never takes a new child entry for an uncopied parent entry that has the same usage.
@@ -556,12 +565,13 @@ impl PiSessionData {
             &self.usage,
             fork_timestamp,
         );
-        Some(
-            child.usage[..copied]
+        Some(ReplayPrefix {
+            reported: child.usage[..copied]
                 .iter()
                 .filter(|usage| usage.reported)
                 .count(),
-        )
+            complete: child.has_replay_history() && copied == child.usage.len(),
+        })
     }
 }
 
