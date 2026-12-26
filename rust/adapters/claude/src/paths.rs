@@ -500,15 +500,15 @@ impl StaleProbe {
 
     // NOTE(2026-11-21, #2431): On a recent `--since` most files are stale, and each stale file is opened for its tail anyway. Taking the mtime from the open handle saves a path lookup per stale file, and session grouping's first recorded session is read from the same handle rather than from a second open.
     fn file(&mut self, path: &Path, projects_roots: &[PathBuf]) -> (bool, Option<Option<String>>) {
-        let Ok(file) = ccusage_core::profiler::open_file(path) else {
-            return (true, None);
-        };
-        let Some((modified, len)) = ccusage_core::profiler::file_metadata(&file)
-            .ok()
-            .and_then(|metadata| Some((modified_millis(&metadata)?, metadata.len())))
+        let Ok((file, metadata)) =
+            ccusage_core::state_file::LogFile::open(path).and_then(|file| file.inspect())
         else {
             return (true, None);
         };
+        let Some(modified) = modified_millis(&metadata) else {
+            return (true, None);
+        };
+        let len = metadata.len();
         if !self.threshold.is_stale(modified) {
             return (true, None);
         }
@@ -749,10 +749,11 @@ fn session_marker() -> LinePrefilter {
 }
 
 fn first_recorded_session_id(path: &Path) -> Option<String> {
-    recorded_session_id_in(
-        &session_marker(),
-        &ccusage_core::profiler::open_file(path).ok()?,
-    )
+    let (file, _) = ccusage_core::state_file::LogFile::open(path)
+        .ok()?
+        .inspect()
+        .ok()?;
+    recorded_session_id_in(&session_marker(), &file)
 }
 
 // NOTE(2026-11-21, #2431): Grouping needs the first recorded session only when some file is live, and a file without one would be read to its end. Read a bounded head here; past that, leave it to the lazy `first_recorded_session_id`.

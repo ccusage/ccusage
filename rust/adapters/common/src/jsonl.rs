@@ -13,6 +13,7 @@ use ccusage_core::{
     Diagnostics, Skip, SkipKind,
     fast::{LinePrefilter, LineReader, newline_offsets},
     profiler::CountedRead,
+    state_file::LogFile,
 };
 
 use ccusage_zstd::{FileRead, ZstdLines};
@@ -132,18 +133,11 @@ pub fn jsonl_encoding(path: &Path) -> Option<Encoding> {
     }
 }
 
-fn open_input<R: FileRead>(
-    file: R,
-    capacity: usize,
-    codec: Encoding,
-) -> io::Result<(Input<R>, FileStamp)> {
-    ccusage_core::profiler::count("io.metadata.handle", 1);
-    let stamp = FileStamp::of(&file.metadata()?);
-    let input = match codec {
-        Encoding::Zstd => Input::Zstd(ZstdLines::new(file, capacity)?),
-        Encoding::Plain => Input::Plain(file),
-    };
-    Ok((input, stamp))
+fn open_input<R: FileRead>(file: R, capacity: usize, codec: Encoding) -> io::Result<Input<R>> {
+    match codec {
+        Encoding::Zstd => ZstdLines::new(file, capacity).map(Input::Zstd),
+        Encoding::Plain => Ok(Input::Plain(file)),
+    }
 }
 
 #[inline(never)]
@@ -162,7 +156,7 @@ fn open<'a>(
         ReadSource::MigratingJsonl => jsonl_encoding(path),
         ReadSource::Plain | ReadSource::Zstd => None,
     };
-    let (file, codec, opened) = match ccusage_core::profiler::open_file(path) {
+    let (file, codec, opened) = match LogFile::open(path) {
         Ok(file) => (
             file,
             primary_encoding(policy.source, name),
@@ -178,7 +172,7 @@ fn open<'a>(
                 Encoding::Plain => path.with_extension(""),
                 Encoding::Zstd => path.with_added_extension("zst"),
             };
-            match ccusage_core::profiler::open_file(&alternate) {
+            match LogFile::open(&alternate) {
                 Ok(file) => (file, other, Cow::Owned(alternate)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     return Err(failed(path, error));
@@ -187,8 +181,9 @@ fn open<'a>(
             }
         }
     };
-    let (input, stamp) =
-        open_input(file, policy.capacity, codec).map_err(|error| failed(&opened, error))?;
+    let (file, metadata) = file.inspect().map_err(|error| failed(&opened, error))?;
+    let stamp = FileStamp::of(&metadata);
+    let input = open_input(file, policy.capacity, codec).map_err(|error| failed(&opened, error))?;
     Ok((
         input,
         Opened {
@@ -253,12 +248,15 @@ pub fn read_opened<B>(
     visit: impl FnMut(Line<'_>, &Path, Option<&Diagnostics>) -> ControlFlow<B>,
 ) -> Result<(Option<B>, bool), UnitError> {
     let codec = primary_encoding(policy.source, jsonl_encoding(path));
-    let (input, stamp) = open_input(file, policy.capacity, codec).map_err(|error| {
+    let failed = |error: io::Error| {
         if let (Some(detail), Some(diagnostics)) = (policy.open_failure, diagnostics) {
             UnitError::new(SkipKind::Unreadable, detail).record(path, diagnostics);
         }
         UnitError::from(error)
-    })?;
+    };
+    ccusage_core::profiler::count("io.metadata.handle", 1);
+    let stamp = FileStamp::of(&file.metadata().map_err(failed)?);
+    let input = open_input(file, policy.capacity, codec).map_err(failed)?;
     let opened = Opened {
         path: Cow::Borrowed(path),
         stamp,
@@ -387,8 +385,8 @@ pub fn read_last<B>(
     path: &Path,
     mut visit: impl FnMut(ReverseLine<'_>) -> ControlFlow<B>,
 ) -> io::Result<Option<B>> {
-    let mut file = ccusage_core::profiler::open_file(path)?;
-    let mut offset = ccusage_core::profiler::file_metadata(&file)?.len();
+    let (mut file, metadata) = LogFile::open(path)?.inspect()?;
+    let mut offset = metadata.len();
     let mut line_end = offset;
     let mut chunk = [0; DEFAULT_BUFFER_SIZE];
     let mut spanning = Vec::new();
@@ -746,6 +744,46 @@ mod tests {
         .unwrap();
         assert_eq!(lines, [1]);
         assert_eq!(result, (None, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_replaced_with_a_fifo_cannot_block_a_reader() {
+        use std::os::unix::fs::symlink;
+
+        ccusage_test_support::without_fifo_peer(|| {
+            let fixture = Fixture::new();
+            let path = fixture.write_file("a.jsonl", "1\n");
+            let linked = fixture.path("linked.jsonl");
+            symlink(&path, &linked).unwrap();
+            let first = |file: &Path| {
+                read(file, None, ReadPolicy::PLAIN, |line, _, _| {
+                    ControlFlow::Break(line.decode::<u32>().unwrap())
+                })
+            };
+            assert_eq!(first(&linked).unwrap(), Some(1));
+            std::fs::remove_file(&path).unwrap();
+            ccusage_test_support::make_fifo(&path);
+            for file in [&path, &linked] {
+                assert!(first(file).is_err());
+                assert!(super::read_last(file, |_| ControlFlow::Break(())).is_err());
+                assert!(crate::units::read_json::<u32>(file).is_err());
+            }
+
+            let sibling = fixture.write_file("b.jsonl", "2\n");
+            let compressed = sibling.with_added_extension("zst");
+            ccusage_test_support::make_fifo(&compressed);
+            let migrating = ReadPolicy {
+                source: super::ReadSource::MigratingJsonl,
+                ..ReadPolicy::PLAIN
+            };
+            assert!(
+                read(&compressed, None, migrating, |_, _, _| ControlFlow::Break(
+                    ()
+                ))
+                .is_err()
+            );
+        });
     }
 
     #[test]

@@ -20,7 +20,12 @@ exactly one available worker. Tests check which thread runs callbacks. The polic
 applies within a source. Independent sources and the native statusline
 have their own scheduling.
 
-## Opening JSONL files
+## Opening log files
+
+The JSON, JSONL and reverse readers check the opened handle before
+reading. On Unix the open is non-blocking so a FIFO substituted after
+discovery cannot stall a worker. A link to a regular source is still
+valid. The same metadata supplies the read stamp or the initial length.
 
 An adapter selects a fixed decoder or opts into `MigratingJsonl`.
 Only Codex uses the latter. If opening a discovered rollout returns
