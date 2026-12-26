@@ -102,6 +102,11 @@ fn format_model_segment(model_label: &str, effort: Option<&HookEffort>) -> Strin
     }
 }
 
+enum Usage {
+    Session(Vec<BlockEntry>),
+    Window((f64, Option<crate::blocks::SessionBlock>)),
+}
+
 fn load_history(
     hook: &StatuslineHook,
     args: &StatuslineArgs,
@@ -111,55 +116,52 @@ fn load_history(
     now: TimestampMs,
     update: Option<&mut cache::CacheUpdate<'_>>,
 ) -> History {
+    let session = history::needs_session(hook, args).then_some(hook.session_id.as_str());
+    #[cfg(unix)]
+    let cached = update
+        .filter(|_| !args.debug && args.refresh_interval != 0)
+        .and_then(|update| {
+            archive::refresh(update, session, args, shared, today, now, diagnostics)
+        });
     #[cfg(not(unix))]
-    let _ = update;
-    let history = history::needs_session(hook, args)
-        .then(|| {
-            #[cfg(unix)]
-            if !args.debug
-                && args.refresh_interval != 0
-                && let Some(update) = update
-                && let Some(entries) = archive::session(
-                    update,
-                    args.refresh_interval,
-                    &hook.session_id,
-                    shared,
-                    today,
-                    now,
-                    diagnostics,
+    let cached = {
+        let _ = update;
+        None::<Usage>
+    };
+    let usage = cached.unwrap_or_else(|| {
+        session
+            .and_then(|id| {
+                read_block_entries(shared, None, BlockView::Session(id), diagnostics).ok()
+            })
+            .map(Usage::Session)
+            .unwrap_or_else(|| {
+                Usage::Window(
+                    windowed_costs(args, shared, today, now, diagnostics, None).unwrap_or_default(),
                 )
-            {
-                return Some(entries);
-            }
-            read_block_entries(
-                shared,
-                None,
-                BlockView::Session(&hook.session_id),
-                diagnostics,
+            })
+    });
+    let (ccusage_cost, today_cost, active_block) = match usage {
+        Usage::Session(entries) => {
+            let window = ReportWindow::from_shared(today);
+            let (since, until) = window.bounds_ms();
+            let today_cost = sum_costs(
+                entries
+                    .iter()
+                    .filter(|entry| {
+                        let timestamp = entry.key.timestamp.as_millis();
+                        since.is_none_or(|since| timestamp >= since)
+                            && until.is_none_or(|until| timestamp < until)
+                    })
+                    .map(|entry| entry.details.cost),
+            );
+            let session_cost = format_currency(calculate_session_cost(&entries));
+            (
+                Some(session_cost),
+                today_cost,
+                find_active_block(entries, now),
             )
-            .ok()
-        })
-        .flatten();
-    let ccusage_cost = history
-        .as_deref()
-        .map(calculate_session_cost)
-        .map(format_currency);
-    let (today_cost, active_block) = if let Some(entries) = history {
-        let window = ReportWindow::from_shared(today);
-        let (since, until) = window.bounds_ms();
-        let today_cost = sum_costs(
-            entries
-                .iter()
-                .filter(|entry| {
-                    let timestamp = entry.key.timestamp.as_millis();
-                    since.is_none_or(|since| timestamp >= since)
-                        && until.is_none_or(|until| timestamp < until)
-                })
-                .map(|entry| entry.details.cost),
-        );
-        (today_cost, find_active_block(entries, now))
-    } else {
-        windowed_costs(args, shared, today, now, diagnostics).unwrap_or_default()
+        }
+        Usage::Window((today_cost, block)) => (None, today_cost, block),
     };
     let context = if hook.context_window.is_none() {
         calculate_context_tokens_from_transcript(

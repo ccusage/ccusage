@@ -120,10 +120,11 @@ cache cannot be written, `--debug` reports the failure and rendering continues.
 
 ### Refreshing a changed transcript
 
-On Unix, a cached statusline that calculates the session cost locally can
-skip unrelated historical transcripts on a refresh. The first scan still
-reads the history. Later refreshes still discover files, check opened file
-metadata and read the active transcript, including its earlier turns.
+On Unix, a cached statusline can skip unrelated historical transcripts
+when the active transcript changes. The first scan follows the usual
+session or time window rules. Later refreshes still discover files, check
+metadata on open handles and read the active transcript, including its
+earlier turns.
 
 One private, checksummed index of at most 8 MiB in the statusline cache
 directory holds timestamps, a random salt and digests of file identities
@@ -138,6 +139,11 @@ root, device, inode, length, modification time and change time. This relies
 on the filesystem reporting changes to these metadata fields. A possible
 overlap with the session, a message or the active block requires the
 ordinary scan. An unreadable or damaged index is a cache miss.
+
+When the hook supplies the session cost, the CLI calculates today's cost
+before widening the block search. Only files read in full can enter the
+index, so warming it never forces a wider scan. Any remaining file that
+might be pruned from that first window triggers the ordinary search.
 
 Verus checks the [time bound](src/commands/statusline/archive/policy.rs)
 on the latest possible end of an archived block. [Tests](src/commands/statusline/archive/tests.rs)

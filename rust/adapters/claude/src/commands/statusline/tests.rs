@@ -375,7 +375,8 @@ fn windowed_costs_keep_today_but_replay_earlier_copies_before_anchoring() {
         let shared = statusline_shared(&args);
         let today = statusline_today_shared(&args, &shared, now);
         let diagnostics = Diagnostics::new("claude");
-        let (cost, block) = windowed_costs(&args, &shared, &today, now, &diagnostics).unwrap();
+        let (cost, block) =
+            windowed_costs(&args, &shared, &today, now, &diagnostics, None).unwrap();
         assert_eq!(cost, 4.0 + 8.0);
         assert_eq!(block.unwrap().cost_usd, 1.0 + 2.0 + 8.0);
         assert_eq!(
