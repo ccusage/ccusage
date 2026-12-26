@@ -9,10 +9,11 @@ use ccusage_cli::environment::Environment;
 use ccusage_core::pricing::FetchCatalogue;
 use ccusage_effects::Handler;
 
+mod accepted;
 mod policy;
 mod tls;
 
-use policy::{Change, Origin, Response, cache_change, response as plan_response, valid_tag};
+use policy::{Origin, Response, response as plan_response, valid_tag};
 
 const PRICING_FETCH_TIMEOUT_SECONDS: u64 = 10;
 const PRICING_FETCH_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -147,15 +148,10 @@ fn fetch_json_with_cache_dir_with_agent(
             Response::Reject(code) => return Err(io::Error::other(format!("HTTP {code}"))),
         };
 
-        let accepted = load(&body);
-        if let Some(cache) = cache.as_ref() {
-            match cache_change(origin, accepted) {
-                Change::Publish(tag) => cache.write(tag, &body),
-                Change::Invalidate if cache.invalidate().is_err() => continue,
-                Change::Invalidate | Change::Keep => {}
-            }
+        match accepted::offer(cache.as_ref(), origin, &body, &mut load) {
+            Ok(()) => return Ok(()),
+            Err(accepted::RetryWithoutValidator) => continue,
         }
-        return Ok(());
     }
 }
 
@@ -215,18 +211,6 @@ impl CacheEntry {
             etag: etag.to_string(),
             body: body.to_string(),
         })
-    }
-
-    fn write(&self, etag: &str, body: &str) {
-        if !valid_tag(etag.as_bytes(), CACHE_ETAG_MAX_BYTES) {
-            return;
-        }
-        if let Some(parent) = self.path.parent()
-            && fs::create_dir_all(parent).is_err()
-        {
-            return;
-        }
-        let _ = ccusage_core::write_atomically(&self.path, format!("{etag}\n{body}").as_bytes());
     }
 
     fn invalidate(&self) -> io::Result<()> {
@@ -462,6 +446,38 @@ mod tests {
         "HTTP/1.1 304 Not Modified\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
     }
 
+    #[test]
+    fn only_the_accepted_download_replaces_the_cached_pair() {
+        let fixture = Fixture::new();
+        let dir = fixture.path("http-cache");
+        let (url, server) = serve_responses(vec![
+            ok_response("\"first\"", FRESH_BODY),
+            ok_response("\"second\"", CACHED_BODY),
+            ok_response("*", CACHED_BODY),
+            not_modified_response(),
+        ]);
+        let entry = CacheEntry::for_url(&dir, &url);
+        for (accept, expected) in [
+            (true, FRESH_BODY),
+            (false, CACHED_BODY),
+            (true, CACHED_BODY),
+            (true, FRESH_BODY),
+        ] {
+            let (result, bodies) = fetch(&url, &dir, accept);
+            result.unwrap();
+            assert_eq!(bodies, [expected]);
+            let cached = entry.read().unwrap();
+            assert_eq!(cached.etag, "\"first\"");
+            assert_eq!(cached.body, FRESH_BODY);
+        }
+        let requests = server.join().unwrap().unwrap();
+        assert!(
+            requests[3]
+                .to_ascii_lowercase()
+                .contains("if-none-match: \"first\"")
+        );
+    }
+
     fn unique_test_dir(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "ccusage-http-cache-test-{label}-{}",
@@ -476,7 +492,7 @@ mod tests {
         let entry = CacheEntry::for_url(&dir, "https://example.com/pricing.json");
 
         assert!(entry.read().is_none());
-        entry.write("\"abc123\"", "{}");
+        entry.seed("\"abc123\"", "{}");
         let cached = entry.read().expect("cache entry after write");
         assert_eq!(cached.etag, "\"abc123\"");
         assert_eq!(cached.body, "{}");
@@ -490,7 +506,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let entry = CacheEntry::for_url(&dir, "https://example.com/pricing.json");
 
-        entry.write("\"ok\"", "{}");
+        entry.seed("\"ok\"", "{}");
         fs::write(&entry.path, "   \nbody").expect("overwrite cache");
         assert!(entry.read().is_none(), "blank etag must not revalidate");
         fs::write(&entry.path, "etag\rwith-cr\nbody").expect("overwrite cache");
@@ -510,7 +526,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let entry = CacheEntry::for_url(&dir, "https://example.com/pricing.json");
 
-        entry.write("\"tag\"", "small body");
+        entry.seed("\"tag\"", "small body");
         let body = "x".repeat((PRICING_FETCH_MAX_BYTES + 1) as usize);
         fs::write(&entry.path, format!("\"tag\"\n{body}")).expect("overwrite cache");
 
@@ -542,7 +558,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &path).unwrap();
         let entry = CacheEntry { path };
         assert!(entry.read().is_none());
-        entry.write("\"new\"", "fresh");
+        entry.seed("\"new\"", "fresh");
         assert_eq!(fs::read_to_string(&target).unwrap(), "\"old\"\nold");
         let fresh = entry.read().unwrap();
         assert_eq!(fresh.etag, "\"new\"");
@@ -567,7 +583,7 @@ mod tests {
                 let dir = dir.clone();
                 let url = url.to_string();
                 ccusage_core::parallel::spawn_worker(move || {
-                    CacheEntry::for_url(&dir, &url).write(&etag, &body)
+                    CacheEntry::for_url(&dir, &url).seed(&etag, &body)
                 })
             })
             .collect();
@@ -673,7 +689,7 @@ mod tests {
             reply("etag: W/\"cached\""),
         ]);
         let entry = CacheEntry::for_url(&dir, &url);
-        entry.write("\"cached\"", CACHED_BODY);
+        entry.seed("\"cached\"", CACHED_BODY);
         for _ in 0..2 {
             let (result, bodies) = fetch(&url, &dir, true);
             assert!(result.is_err());
@@ -725,7 +741,7 @@ mod tests {
                 fs::create_dir(&entry.path).unwrap();
             });
             let entry = CacheEntry::for_url(&dir, &url);
-            entry.write("\"stale\"", CACHED_BODY);
+            entry.seed("\"stale\"", CACHED_BODY);
             let (result, bodies) = fetch(&url, &dir, !revalidate);
             assert_eq!(result.is_ok(), fresh);
             assert_eq!(bodies, expected);
@@ -743,7 +759,7 @@ mod tests {
         let dir = fixture.path("http-cache");
         let (url, server) = serve_responses(vec![not_modified_response()]);
         let entry = CacheEntry::for_url(&dir, &url);
-        entry.write("\"cached\"", CACHED_BODY);
+        entry.seed("\"cached\"", CACHED_BODY);
 
         let (result, bodies) = fetch(&url, &dir, true);
         let requests = server
@@ -768,7 +784,7 @@ mod tests {
             ok_response("\"fresh\"", FRESH_BODY),
         ]);
         let entry = CacheEntry::for_url(&dir, &url);
-        entry.write("\"stale\"", CACHED_BODY);
+        entry.seed("\"stale\"", CACHED_BODY);
 
         let (rejected, rejected_bodies) = fetch(&url, &dir, false);
         assert!(
@@ -835,7 +851,7 @@ mod tests {
         let dir = fixture.path("http-cache");
         let (url, server) = close_after_request();
         let entry = CacheEntry::for_url(&dir, &url);
-        entry.write("\"cached\"", CACHED_BODY);
+        entry.seed("\"cached\"", CACHED_BODY);
 
         let (result, bodies) = fetch(&url, &dir, true);
         assert!(
@@ -863,7 +879,7 @@ mod tests {
         );
         let (url, server) = serve_responses(vec![response]);
         let entry = CacheEntry::for_url(&dir, &url);
-        entry.write("\"cached\"", CACHED_BODY);
+        entry.seed("\"cached\"", CACHED_BODY);
 
         let (result, bodies) = fetch(&url, &dir, true);
         assert!(
