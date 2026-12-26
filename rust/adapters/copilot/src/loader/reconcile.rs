@@ -25,22 +25,24 @@ pub(super) fn recorded_otel_calls(
     records.sort_by_key(|record| (record.timestamp, record.dedup_key.as_str()));
     let mut matched = vec![false; records.len()];
     let mut replaced = HashMap::new();
-    // NOTE(2026-12-26, #2874): A request ID from another session can explain a duplicate. Match local receipts first so the copy cannot take their credit coverage.
+    // NOTE(2026-12-26, #2874): A copied request ID is only a hint about a local anonymous span. Reserve corroborated pairs before a nearer span on the same turn can take the receipt.
     enum Pass {
         Request,
         LocalResponse,
         CopiedRequest,
+        LocalCoverage,
         Response,
     }
     for pass in [
         Pass::Request,
         Pass::LocalResponse,
         Pass::CopiedRequest,
+        Pass::LocalCoverage,
         Pass::Response,
     ] {
         let kind = match pass {
             Pass::Request | Pass::CopiedRequest => CallIdKind::ServiceRequest,
-            Pass::LocalResponse | Pass::Response => CallIdKind::Response,
+            Pass::LocalResponse | Pass::LocalCoverage | Pass::Response => CallIdKind::Response,
         };
         for (position, record) in records.iter().enumerate() {
             if matched[position] {
@@ -55,23 +57,39 @@ pub(super) fn recorded_otel_calls(
                 .copied()
                 .filter(|index| {
                     let entry = &otel_entries[*index];
-                    if entry.model != record.model || replaced.contains_key(index) {
+                    if entry.model != record.model {
+                        return false;
+                    }
+                    let local = entry.session_id == record.session_id;
+                    let prior = replaced.get(index);
+                    if prior.is_some() && !matches!(pass, Pass::LocalCoverage) {
                         return false;
                     }
                     match pass {
-                        Pass::Request => !entry.call_ids.has_indirect_request(),
+                        Pass::Request => {
+                            !entry.call_ids.has_indirect_request()
+                                || (local && entry.call_ids.same_response(&record.call_ids))
+                        }
                         Pass::LocalResponse => {
-                            entry.session_id == record.session_id
-                                && (entry.call_ids.has_indirect_request()
-                                    || entry.call_ids.compatible_request(&record.call_ids))
+                            local && entry.call_ids.compatible_request(&record.call_ids)
                         }
                         Pass::CopiedRequest => entry.call_ids.has_indirect_request(),
+                        // NOTE(2026-12-26, #2874): A separate receipt can account for the anonymous local export. Require the named copy's own receipt first so a different request cannot remove its tokens.
+                        Pass::LocalCoverage => {
+                            local && prior == Some(&false) && entry.call_ids.has_indirect_request()
+                        }
                         Pass::Response => entry.call_ids.compatible_request(&record.call_ids),
                     }
                 })
                 .min_by_key(|index| {
-                    let row = otel_entries[*index].timestamp.as_millis();
-                    (row.abs_diff(record.timestamp.as_millis()), row, *index)
+                    let entry = &otel_entries[*index];
+                    let row = entry.timestamp.as_millis();
+                    (
+                        matches!(pass, Pass::Request) && entry.call_ids.has_indirect_request(),
+                        row.abs_diff(record.timestamp.as_millis()),
+                        row,
+                        *index,
+                    )
                 });
             if let Some(index) = nearest {
                 let covers = !matches!(pass, Pass::CopiedRequest)

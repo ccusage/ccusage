@@ -77,6 +77,10 @@ impl CallIds {
         matches!(self.service_request_id, Some(RequestId::OtherSession(_)))
     }
 
+    pub(super) fn same_response(&self, other: &Self) -> bool {
+        self.response_id.is_some() && self.response_id == other.response_id
+    }
+
     pub(super) fn compatible_request(&self, other: &Self) -> bool {
         match (&self.service_request_id, &other.service_request_id) {
             (Some(left), Some(right)) => left.value() == right.value(),

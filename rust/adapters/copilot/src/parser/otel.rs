@@ -552,6 +552,7 @@ fn repeated_chat_spans(candidates: &mut [CopilotUsageCandidate]) -> HashSet<usiz
     for (original, copies) in duplicates {
         // NOTE(2026-11-20, #2368): Two service request IDs name separate calls even if the response and usage match. Resolve anonymous copies only after seeing all the IDs.
         let indices = || std::iter::once(original).chain(copies.iter().copied());
+        let needs_session = indices().any(|i| !candidates[i].has_session);
         let mut requests = HashMap::new();
         for index in indices() {
             let candidate = &candidates[index];
@@ -560,24 +561,31 @@ fn repeated_chat_spans(candidates: &mut [CopilotUsageCandidate]) -> HashSet<usiz
                 millis: candidate.timestamp.as_millis(),
                 fallback: candidate.fallback_output_tokens,
             };
-            match requests.entry(candidate.service_request_id.as_ref().map(RequestId::value)) {
-                Entry::Vacant(slot) => {
-                    slot.insert(export);
-                }
-                Entry::Occupied(mut slot) => {
-                    let kept = slot.get_mut();
-                    let prefer =
-                        candidate.export_priority() < candidates[kept.index].export_priority();
-                    repeated.insert(kept.merge(export, prefer));
-                }
+            let session =
+                match requests.entry(candidate.service_request_id.as_ref().map(RequestId::value)) {
+                    Entry::Vacant(slot) => &mut slot.insert((export, SessionHint::default())).1,
+                    Entry::Occupied(slot) => {
+                        let (kept, session) = slot.into_mut();
+                        let prefer =
+                            candidate.export_priority() < candidates[kept.index].export_priority();
+                        repeated.insert(kept.merge(export, prefer));
+                        session
+                    }
+                };
+            if needs_session && candidate.has_session {
+                session.merge(SessionHint {
+                    priority: SESSION_PRIORITY,
+                    id: Some(candidate.session_id.clone()),
+                });
             }
         }
         let mut transfer = None;
         if requests.len() > 1
-            && let Some(anonymous) = requests.remove(&None)
+            && let Some((anonymous, hint)) = requests.remove(&None)
         {
             let skipped = match (requests.len(), requests.values_mut().next()) {
-                (1, Some(only)) => {
+                (1, Some((only, session))) => {
+                    session.merge(hint);
                     let owner = only.index;
                     let prefer = candidates[anonymous.index].export_priority()
                         < candidates[owner].export_priority();
@@ -591,22 +599,24 @@ fn repeated_chat_spans(candidates: &mut [CopilotUsageCandidate]) -> HashSet<usiz
             };
             repeated.insert(skipped);
         }
-        for kept in requests.into_values() {
-            if candidates[kept.index].fallback_output_tokens != kept.fallback {
-                adjusted.push(kept);
+        for (kept, session) in requests.into_values() {
+            let entry = &candidates[kept.index];
+            if entry.fallback_output_tokens != kept.fallback
+                || (!entry.has_session && session.id.is_some())
+            {
+                adjusted.push((kept, session.id));
             }
         }
         if let Some((owner, kept)) = transfer {
-            // NOTE(2026-12-26, #2874): The earliest named copy can belong to another session. A later copy may still confirm the request ID in the retained session.
+            // NOTE(2026-12-26, #2874): Fallback labels do not identify sessions. Treat a request as foreign only when known sessions disagree and no named copy confirms it locally.
+            let mut named = indices()
+                .filter(|&i| {
+                    candidates[i].service_request_id.is_some() && candidates[i].has_session
+                })
+                .peekable();
             let foreign = candidates[kept].has_session
-                && !indices().any(|i| {
-                    candidates[i].service_request_id.is_some()
-                        && candidates[i].has_session
-                        && candidates[i].session_id == candidates[kept].session_id
-                });
-            if !candidates[kept].has_session && candidates[owner].has_session {
-                candidates[kept].session_id = std::mem::take(&mut candidates[owner].session_id);
-            }
+                && named.peek().is_some()
+                && named.all(|i| candidates[i].session_id != candidates[kept].session_id);
             candidates[kept].service_request_id = match candidates[owner].service_request_id.take()
             {
                 Some(RequestId::Direct(id)) if foreign => Some(RequestId::OtherSession(id)),
@@ -614,8 +624,15 @@ fn repeated_chat_spans(candidates: &mut [CopilotUsageCandidate]) -> HashSet<usiz
             };
         }
     }
-    for kept in adjusted {
-        candidates[kept.index].fallback_output_tokens = kept.fallback;
+    for (kept, session) in adjusted {
+        let entry = &mut candidates[kept.index];
+        entry.fallback_output_tokens = kept.fallback;
+        if !entry.has_session
+            && let Some(id) = session
+        {
+            entry.session_id = id;
+            entry.has_session = true;
+        }
     }
     repeated
 }

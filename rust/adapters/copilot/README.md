@@ -23,12 +23,16 @@ are ignored. For token reporting, a shutdown or checkpoint with a positive `usag
 same way, along with every later one, even without a receipt in its file: its watermarks say its
 totals include receipts that may be stored with the session they belong to. Each receipt is one
 entry at its own timestamp, outside the shutdown interval reconciliation below. A receipt replaces at
-most one OpenTelemetry row of the same model. Match direct service request IDs first. Next, match
-the nearest compatible response in the receipt's own session. A request ID seen only in a copy
-from another session can still identify the exported call after that local pass. Finally try
-compatible responses across sessions. Only a local match can establish coverage for the session's
-credit watermark. A request ID borrowed from another session cannot establish coverage on its own.
-Different known service request IDs rule out a match even within the same turn. A row
+most one OpenTelemetry row of the same model. Match direct service request IDs first. A request ID
+seen only in another session can also identify a call when the receipt and retained copy share
+both a session and a response ID. Next, match the nearest compatible response in the receipt's
+own session. Then try the remaining copied request IDs and finally compatible responses across
+sessions. Different known service request IDs rule out replacing a row even within the same turn.
+
+Only local evidence can establish coverage for the session's credit watermark. If a receipt
+has already accounted for a named copy from another session, a separate local receipt can
+cover the anonymous export by response ID. This changes only credit coverage. Neither a
+copied request ID alone nor a local receipt with a different request ID can do both jobs. A row
 with neither ID is never matched, so a call with both a receipt and such a row counts twice. Receipt matching removes no other row; the
 shutdown reconciliation below still applies to OpenTelemetry rows of the shutdowns kept before the
 first receipt.
@@ -54,10 +58,11 @@ and span IDs (or trace ID and turn index) was already seen counts once, and chat
 exports twice, with the response ID and usage of one call, count once at the earliest timestamp.
 Distinct service request IDs identify separate calls even when the response ID, model and usage
 match. For equal timestamps, prefer a known session, then a named request, then the
-lexicographically earlier session label. A copy with only an interaction or response ID can
-inherit the sole request's explicit or trace-resolved session. If neither has a known session,
-the copy keeps its fallback label. Any named export in the retained session can confirm the
-request ID there, even if another session exported it earlier.
+lexicographically earlier session label. A copy with only an interaction or response ID inherits
+the session when all explicit or trace-resolved sessions for that call agree. If they disagree
+or none is known, the copy keeps its fallback label. Any named export in the retained session
+can confirm the request ID there, even if another session exported it earlier. A fallback label
+alone cannot establish a conflict.
 With several possible requests the copy contributes no extra usage and cannot change any
 request's timestamp or output count. Keys that fall back to the row's line or time are file-local
 and never match across files. Copilot counts cache reads and writes in session-state `inputTokens` and in OpenTelemetry
