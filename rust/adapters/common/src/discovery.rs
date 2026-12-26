@@ -106,7 +106,7 @@ type ConsumeFiles<'a> = dyn Fn(&mut dyn Iterator<Item = DiscoveredFile>) + Sync 
 
 #[inline(never)]
 fn read_discovered_in_parallel(
-    readers: ReadWorkers,
+    mut readers: ReadWorkers,
     workload: ReadWorkload,
     discover: &mut DiscoverFiles<'_>,
     consume: &ConsumeFiles<'_>,
@@ -122,17 +122,15 @@ fn read_discovered_in_parallel(
             queue,
             producer: true,
         };
-        let mut started = 0;
         index_discovered(discover, &mut |file| {
-            if started < workers {
-                readers.spawn(scope, || {
+            if let Some(slot) = readers.take_slot() {
+                slot.spawn(scope, || {
                     let _worker = QueueLifetime {
                         queue,
                         producer: false,
                     };
                     consume(&mut std::iter::from_fn(|| queue.pop()));
                 });
-                started += 1;
             }
             queue.push(file);
         });

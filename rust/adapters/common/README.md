@@ -13,8 +13,10 @@ scans. Serial reads skip the sizing callback. Streaming discovery starts
 readers as files arrive, up to the planned worker count. Even one reader
 can overlap discovery. A fixed batch needs at least two workers.
 
-Verus checks the permission and worker counts, including the cap for
-grouped files. Tests check which thread runs callbacks. The policy
+Each thread started through a plan consumes a separate `ReadSlot`.
+Neither the plan nor its slots can be copied. Verus checks the initial
+worker count, the cap for grouped files and that issuing a slot consumes
+exactly one available worker. Tests check which thread runs callbacks. The policy
 applies within a source. Independent sources and the native statusline
 have their own scheduling.
 

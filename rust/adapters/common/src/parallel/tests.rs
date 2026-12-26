@@ -5,6 +5,20 @@ use ccusage_test_support::Fixture;
 use super::{Split, chunk_indexes_by_size, map_parallel, worker_count};
 
 #[test]
+fn excess_chunks_run_inline_without_losing_work() {
+    let plan = super::plan_reads(false, 1, None).unwrap();
+    let caller = std::thread::current().id();
+    let done = std::sync::Mutex::new(Vec::new());
+    super::run_chunks(plan, vec![vec![0], vec![1], vec![2]], &|chunk| {
+        let inline = std::thread::current().id() == caller;
+        done.lock().unwrap().push((chunk[0], inline));
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_unstable();
+    assert_eq!(done, [(0, false), (1, true), (2, true)]);
+}
+
+#[test]
 fn balances_file_chunks_by_size() {
     let fixture = ccusage_test_support::fs_fixture!({
         "large-a.jsonl": "x".repeat(100),
