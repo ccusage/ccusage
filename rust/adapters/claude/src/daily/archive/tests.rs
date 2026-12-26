@@ -384,3 +384,27 @@ fn a_message_shared_across_the_boundary_prevents_publication() {
         );
     });
 }
+
+#[test]
+fn a_live_file_covering_the_first_day_leaves_no_prefix_to_publish() {
+    setup(|fixture, shared, _| {
+        let previous = ACTIVE
+            .replace("03-29", "03-28")
+            .replace("today", "crossing")
+            .replace("\"new\"", "\"earlier\"");
+        fixture.write_file(
+            "projects/secret-project/live.jsonl",
+            format!("{ACTIVE}\n{previous}"),
+        );
+        let context = UsageLoadContext::new(shared);
+        let cache = Cache::new(shared, &context, fixture.path("all-live.bin")).unwrap();
+        let builder = Builder::at(cache.day, shared.clock.now().into(), i64::MAX).unwrap();
+        let report = cache
+            .capture(shared, &context, &Diagnostics::new("claude"), builder)
+            .unwrap();
+        assert_eq!(report.rows.len(), 2);
+        assert_eq!(report.rows[0].total_cost, 1.75);
+        assert_eq!(report.rows[1].total_cost, 0.5);
+        assert!(!cache.path.exists());
+    });
+}
