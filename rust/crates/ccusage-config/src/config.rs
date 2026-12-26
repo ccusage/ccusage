@@ -1,13 +1,17 @@
 use std::{cell::RefCell, collections::BTreeMap, io, path::PathBuf};
 
 use ccusage_cli::{ContextThresholds, NamedPiStore};
+use ccusage_effects::Handler;
 
 mod apply;
 mod discovery;
 mod pi_stores;
 mod pricing;
 
-use discovery::{detect_config_command, load_config_value, scan_config_path};
+use discovery::{
+    ConfigFiles, ConfigRequest, Origin, detect_config_command, discover_config_paths,
+    scan_config_path,
+};
 
 struct ConfigCommand {
     raw: String,
@@ -22,20 +26,24 @@ pub struct ConfigContext {
     error: Option<String>,
     layers: BTreeMap<String, crate::layers::Layer>,
     warnings: RefCell<Vec<String>>,
-    config_origin: Option<(PathBuf, bool)>,
+    config_origin: Option<Origin>,
 }
 
 impl ConfigContext {
     pub fn from_args(args: &[String]) -> Self {
-        Self::from_args_in(args, std::env::current_dir)
+        Self::from_args_in(args, std::env::current_dir, &ConfigFiles)
     }
 
     #[cfg(any(test, feature = "test-environment"))]
     pub fn from_args_in_project(args: &[String], project: &std::path::Path) -> Self {
-        Self::from_args_in(args, || Ok(project.to_owned()))
+        Self::from_args_in(args, || Ok(project.to_owned()), &ConfigFiles)
     }
 
-    fn from_args_in(args: &[String], current_dir: impl FnOnce() -> io::Result<PathBuf>) -> Self {
+    fn from_args_in(
+        args: &[String],
+        current_dir: impl FnOnce() -> io::Result<PathBuf>,
+        files: &impl Handler<ConfigRequest>,
+    ) -> Self {
         let command = detect_config_command(args);
         if args
             .iter()
@@ -50,22 +58,25 @@ impl ConfigContext {
         {
             return Self::empty(command);
         }
-        let explicit_path = scan_config_path(args);
-        let (file, error, warnings) = load_config_value(explicit_path.as_deref(), current_dir);
+        let request = match scan_config_path(args) {
+            Some(path) => ConfigRequest::Explicit(path),
+            None => ConfigRequest::Discover(discover_config_paths(current_dir().ok().as_deref())),
+        };
+        let (selected, warnings) = files.handle(request);
         let mut context = Self::empty(command);
-        context.error = error;
         context.warnings = RefCell::new(warnings);
-        if explicit_path.is_none()
-            && context.command.report == "statusline"
-            && let Some(error) = context.error.take()
-        {
-            context.warnings.get_mut().push(error);
-        }
-        if let Some(file) = file {
-            context.pi_stores = file.pi_stores;
-            context.pi_stores_error = file.pi_stores_error;
-            context.layers = file.layers;
-            context.config_origin = Some((file.path, explicit_path.is_some()));
+        match selected {
+            Ok(Some((origin, file))) => {
+                context.pi_stores = file.pi_stores;
+                context.pi_stores_error = file.pi_stores_error;
+                context.layers = file.layers;
+                context.config_origin = Some(origin);
+            }
+            Ok(None) => {}
+            Err((Origin::Discovered(_), message)) if context.command.report == "statusline" => {
+                context.warnings.get_mut().push(message);
+            }
+            Err((_, message)) => context.error = Some(message),
         }
         context
     }
@@ -149,11 +160,11 @@ impl ConfigContext {
                     let Some((_, path, _)) = invalid else {
                         return Err(config_error(error));
                     };
-                    let Some((file, strict)) = &self.config_origin else {
+                    let Some(origin) = &self.config_origin else {
                         return Err(error);
                     };
-                    let message = format!("{}: {path}.{field}: {error}", file.display());
-                    if *strict {
+                    let message = format!("{}: {path}.{field}: {error}", origin.path().display());
+                    if matches!(origin, Origin::Explicit(_)) {
                         return Err(config_error(message));
                     }
                     self.warnings
@@ -165,7 +176,7 @@ impl ConfigContext {
     }
 
     fn warn_discovered_statusline_field(&self, path: &str, field: &str, message: &str) -> bool {
-        let Some((file, false)) = &self.config_origin else {
+        let Some(Origin::Discovered(file)) = &self.config_origin else {
             return false;
         };
         self.warnings.borrow_mut().push(format!(

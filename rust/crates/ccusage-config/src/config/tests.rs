@@ -5,19 +5,17 @@ fn malformed_discovered_files_warn_and_continue_discovery() {
             "first.json": raw,
             "second.json": r#"{"defaults":{"offline":true,"json":true}}"#,
         });
-        let (file, error, warnings) = load_config_paths(
-            false,
-            vec![fixture.path("first.json"), fixture.path("second.json")],
-        );
-        assert!(error.is_none(), "{raw}: {error:?}");
-        let file = file.unwrap();
-        assert_eq!(file.path, fixture.path("second.json"));
+        let (selected, warnings) = ConfigFiles.handle(ConfigRequest::Discover(vec![
+            fixture.path("first.json"),
+            fixture.path("second.json"),
+        ]));
+        let (origin, file) = selected.unwrap().unwrap();
+        assert_eq!(origin, Origin::Discovered(fixture.path("second.json")));
         assert_eq!(file.layers["defaults"].shared.offline, Some(true));
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("first.json"));
-        let (file, error, _) = load_config_paths(true, vec![fixture.path("first.json")]);
-        assert!(file.is_none());
-        assert!(error.is_some());
+        let (selected, _) = ConfigFiles.handle(ConfigRequest::Explicit(fixture.path("first.json")));
+        assert!(matches!(selected, Err((Origin::Explicit(_), _))));
     }
 }
 
@@ -123,9 +121,9 @@ fn invalid_discovered_block_limits_drop_only_the_field() {
     ] {
         let raw = json!({"commands": {"blocks": {field: value, "active": true, "json": true}}});
         let fixture = fs_fixture!({"selected.json": raw.to_string()});
-        let (file, error, warnings) = load_config_paths(false, vec![fixture.path("selected.json")]);
-        assert!(error.is_none(), "{error:?}");
-        let file = file.unwrap();
+        let (selected, warnings) =
+            ConfigFiles.handle(ConfigRequest::Discover(vec![fixture.path("selected.json")]));
+        let (_, file) = selected.unwrap().unwrap();
         let options = &file.layers["commands.blocks"];
         assert_eq!(options.blocks.active, Some(true));
         assert_eq!(options.shared.json, Some(true));
@@ -151,9 +149,11 @@ fn invalid_explicit_block_limits_are_errors() {
     ] {
         let raw = json!({"commands": {"blocks": {field: value, "json": true}}});
         let fixture = fs_fixture!({"selected.json": raw.to_string()});
-        let (file, error, _) = load_config_paths(true, vec![fixture.path("selected.json")]);
-        assert!(file.is_none());
-        assert!(error.unwrap().contains(&format!("commands.blocks.{field}")));
+        let (selected, _) =
+            ConfigFiles.handle(ConfigRequest::Explicit(fixture.path("selected.json")));
+        let (origin, error) = selected.err().unwrap();
+        assert_eq!(origin, Origin::Explicit(fixture.path("selected.json")));
+        assert!(error.contains(&format!("commands.blocks.{field}")));
     }
 }
 
@@ -193,7 +193,7 @@ fn discovered_context_thresholds_drop_the_invalid_override() {
         None,
         "statusline",
     );
-    config.config_origin = Some((PathBuf::from("selected.json"), false));
+    config.config_origin = Some(Origin::Discovered(PathBuf::from("selected.json")));
     assert!(config.config_error().is_none());
     let mut args = StatuslineArgs::default();
     config.apply_statusline_args(&mut args);
@@ -216,7 +216,7 @@ fn discovered_threshold_does_not_invalidate_a_cli_flag() {
         None,
         "statusline",
     );
-    config.config_origin = Some((PathBuf::from("selected.json"), false));
+    config.config_origin = Some(Origin::Discovered(PathBuf::from("selected.json")));
     assert_eq!(
         config.context_thresholds(Some(60), None).unwrap(),
         ContextThresholds::new(60, 80).unwrap()
@@ -230,7 +230,8 @@ fn numeric_zero_token_limit_reports_the_positive_limit_requirement() {
     let fixture = fs_fixture!({
         "selected.json": r#"{"commands":{"blocks":{"tokenLimit":0}}}"#
     });
-    let (_, _, warnings) = load_config_paths(false, vec![fixture.path("selected.json")]);
+    let (_, warnings) =
+        ConfigFiles.handle(ConfigRequest::Discover(vec![fixture.path("selected.json")]));
     assert!(warnings[0].contains("Expected max or a positive whole number"));
 }
 
@@ -254,9 +255,13 @@ fn explicit_unordered_context_thresholds_are_errors() {
 fn unreadable_discovered_config_does_not_select_another_file() {
     let fixture = fs_fixture!({"lower.json": r#"{"defaults":{"json":true}}"#});
     let selected = fixture.create_dir_all("selected.json");
-    let (file, error, _) = load_config_paths(false, vec![selected, fixture.path("lower.json")]);
-    assert!(file.is_none());
-    assert!(error.unwrap().contains("selected.json"));
+    let (selection, _) = ConfigFiles.handle(ConfigRequest::Discover(vec![
+        selected,
+        fixture.path("lower.json"),
+    ]));
+    let (origin, error) = selection.err().unwrap();
+    assert_eq!(origin, Origin::Discovered(fixture.path("selected.json")));
+    assert!(error.contains("selected.json"));
 }
 
 #[test]
@@ -270,34 +275,31 @@ fn config_size_limit_accepts_the_limit_and_rejects_the_next_byte() {
         "fallback.json": r#"{"defaults":{"json":true}}"#,
     });
 
-    let (file, error, warnings) = load_config_paths(true, vec![fixture.path("exact.json")]);
-    assert!(error.is_none(), "{error:?}");
+    let (selected, warnings) =
+        ConfigFiles.handle(ConfigRequest::Explicit(fixture.path("exact.json")));
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(file.unwrap().path, fixture.path("exact.json"));
-
-    let (file, error, warnings) = load_config_paths(
-        false,
-        vec![
-            fixture.path("oversized.json"),
-            fixture.path("fallback.json"),
-        ],
+    assert_eq!(
+        selected.unwrap().unwrap().0,
+        Origin::Explicit(fixture.path("exact.json"))
     );
-    assert!(file.is_none());
+
+    let (selected, warnings) = ConfigFiles.handle(ConfigRequest::Discover(vec![
+        fixture.path("oversized.json"),
+        fixture.path("fallback.json"),
+    ]));
     assert!(warnings.is_empty(), "{warnings:?}");
-    let error = error.unwrap();
+    let (origin, error) = selected.err().unwrap();
+    assert_eq!(origin, Origin::Discovered(fixture.path("oversized.json")));
     assert!(error.contains("oversized.json"), "{error}");
     assert!(
         error.contains(&format!("config file exceeds {MAX_CONFIG_BYTES} bytes")),
         "{error}"
     );
 
-    let (file, error, _) = load_config_paths(true, vec![fixture.path("oversized.json")]);
-    assert!(file.is_none());
-    assert!(
-        error
-            .unwrap()
-            .contains(&format!("config file exceeds {MAX_CONFIG_BYTES} bytes"))
-    );
+    let (selected, _) = ConfigFiles.handle(ConfigRequest::Explicit(fixture.path("oversized.json")));
+    let (origin, error) = selected.err().unwrap();
+    assert_eq!(origin, Origin::Explicit(fixture.path("oversized.json")));
+    assert!(error.contains(&format!("config file exceeds {MAX_CONFIG_BYTES} bytes")));
 }
 
 #[test]
@@ -372,11 +374,15 @@ fn config_loader_follows_symlinks() {
     let link = fixture.path("link.json");
     symlink(fixture.path("target.json"), &link).unwrap();
 
-    for explicit in [false, true] {
-        let (file, error, warnings) = load_config_paths(explicit, vec![link.clone()]);
-        assert!(error.is_none(), "{error:?}");
+    for request in [
+        ConfigRequest::Discover(vec![link.clone()]),
+        ConfigRequest::Explicit(link.clone()),
+    ] {
+        let (selected, warnings) = ConfigFiles.handle(request);
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(file.unwrap().layers["defaults"].shared.json, Some(true));
+        let (origin, file) = selected.unwrap().unwrap();
+        assert_eq!(origin.path(), link);
+        assert_eq!(file.layers["defaults"].shared.json, Some(true));
     }
 }
 
@@ -384,10 +390,8 @@ fn config_loader_follows_symlinks() {
 fn explicit_config_rejects_non_regular_paths() {
     let fixture = fs_fixture!({});
     let path = fixture.create_dir_all("config.json");
-    let (file, error, _) = load_config_paths(true, vec![path]);
-
-    assert!(file.is_none());
-    assert!(error.unwrap().contains("config.json"));
+    let (selected, _) = ConfigFiles.handle(ConfigRequest::Explicit(path));
+    assert!(selected.err().unwrap().1.contains("config.json"));
 }
 
 #[test]
@@ -424,12 +428,11 @@ fn discovered_config_retains_valid_fields_without_falling_through() {
         "selected.json": r#"{"defaults":{"json":true,"timezone":"Asia/Tokyo","mode":"Calculate","pricingOverrides":{"sample":{"inputCostPerToken":0.1,"outputCostPerToken":"bad"}}},"commands":{"weekly":{"startOfWeek":"Sunday"}}}"#,
         "lower.json": r#"{"defaults":{"json":false,"timezone":"UTC"}}"#,
     });
-    let (file, error, warnings) = load_config_paths(
-        false,
-        vec![fixture.path("selected.json"), fixture.path("lower.json")],
-    );
-    assert!(error.is_none(), "{error:?}");
-    let file = file.unwrap();
+    let (selected, warnings) = ConfigFiles.handle(ConfigRequest::Discover(vec![
+        fixture.path("selected.json"),
+        fixture.path("lower.json"),
+    ]));
+    let (_, file) = selected.unwrap().unwrap();
     assert_eq!(file.layers["defaults"].shared.json, Some(true));
     assert_eq!(
         file.layers["defaults"].shared.timezone.as_deref(),
@@ -464,9 +467,10 @@ fn discovered_invalid_pi_stores_keep_the_selected_file() {
         r#"{"pi":{"stores":[{"name":"custom"}]}}"#,
     ] {
         let fixture = fs_fixture!({"selected.json": raw});
-        let (file, error, _) = load_config_paths(false, vec![fixture.path("selected.json")]);
-        assert!(file.unwrap().pi_stores_error.is_some(), "{raw}");
-        assert!(error.is_none(), "{raw}");
+        let (selected, _) =
+            ConfigFiles.handle(ConfigRequest::Discover(vec![fixture.path("selected.json")]));
+        let (_, file) = selected.unwrap().unwrap();
+        assert!(file.pi_stores_error.is_some(), "{raw}");
     }
 }
 
@@ -640,7 +644,7 @@ use super::{
         apply_config_to_blocks_args, apply_config_to_shared, apply_config_to_statusline_args,
         apply_config_to_weekly_args,
     },
-    discovery::{MAX_CONFIG_BYTES, load_config_paths},
+    discovery::MAX_CONFIG_BYTES,
     pi_stores::{
         parse_named_pi_stores, reserved_named_pi_store_names, validate_named_pi_store_name,
     },
@@ -776,7 +780,7 @@ fn applies_schema_backed_report_specific_options() {
         None,
         "statusline",
     );
-    config.config_origin = Some((PathBuf::from("config.json"), true));
+    config.config_origin = Some(Origin::Explicit(PathBuf::from("config.json")));
     let mut statusline = StatuslineArgs::default();
     apply_config_to_statusline_args(&mut statusline, &config);
 
@@ -1483,6 +1487,63 @@ fn fixture_config(fixture: &Fixture, args: &[String]) -> ConfigContext {
 }
 
 #[test]
+fn commands_without_settings_never_request_a_configuration() {
+    for args in [
+        vec!["daily", "--help"],
+        vec!["--version"],
+        vec!["telemetry", "status"],
+    ] {
+        let args = args.into_iter().map(String::from).collect::<Vec<_>>();
+        ConfigContext::from_args_in(&args, || panic!("unexpected project lookup"), &|_| {
+            panic!("unexpected configuration request")
+        });
+    }
+}
+
+#[test]
+fn explicit_and_discovered_failures_have_distinct_statusline_policies() {
+    let path = PathBuf::from("bad.json");
+    let explicit = ConfigContext::from_args_in(
+        &["statusline".into(), "--config".into(), "bad.json".into()],
+        || panic!("unexpected project lookup"),
+        &|request| {
+            let ConfigRequest::Explicit(file) = request else {
+                panic!("expected --config")
+            };
+            assert_eq!(file, path);
+            (
+                Err((Origin::Explicit(file), "unreadable".to_owned())),
+                vec![],
+            )
+        },
+    );
+    assert_eq!(explicit.error.as_deref(), Some("unreadable"));
+    assert!(explicit.warnings().is_empty());
+    let discovered = ConfigContext::from_args_in(
+        &["statusline".into()],
+        || Ok(PathBuf::from("project")),
+        &|request| {
+            let ConfigRequest::Discover(paths) = request else {
+                panic!("expected discovery")
+            };
+            assert_eq!(
+                paths.first(),
+                Some(&PathBuf::from("project/.ccusage/ccusage.json"))
+            );
+            (
+                Err((
+                    Origin::Discovered(paths[0].clone()),
+                    "unreadable".to_owned(),
+                )),
+                vec![],
+            )
+        },
+    );
+    assert!(discovered.error.is_none());
+    assert_eq!(discovered.warnings(), ["unreadable"]);
+}
+
+#[test]
 fn project_config_shadows_the_user_file_but_never_an_explicit_path() {
     let fixture = fs_fixture!({
         ".ccusage/ccusage.json": r#"{"defaults":{"timezone":"Europe/London"}}"#,
@@ -1491,14 +1552,26 @@ fn project_config_shadows_the_user_file_but_never_an_explicit_path() {
     Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
         let discovered = fixture_config(&fixture, &["daily".into()]);
         assert_eq!(discovered.timezone(), Some("Europe/London"));
+        assert_eq!(
+            discovered.for_dependency("claude").config_origin,
+            Some(Origin::Discovered(fixture.path(".ccusage/ccusage.json")))
+        );
 
         let args = [
             "daily".into(),
             "--config".into(),
             fixture.path("ccusage.json").display().to_string(),
         ];
-        let explicit = ConfigContext::from_args_in(&args, || panic!("unexpected project lookup"));
+        let explicit = ConfigContext::from_args_in(
+            &args,
+            || panic!("unexpected project lookup"),
+            &ConfigFiles,
+        );
         assert_eq!(explicit.timezone(), Some("Asia/Tokyo"));
+        assert_eq!(
+            explicit.for_dependency("claude").config_origin,
+            Some(Origin::Explicit(fixture.path("ccusage.json")))
+        );
     });
 }
 

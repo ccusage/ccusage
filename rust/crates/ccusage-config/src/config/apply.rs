@@ -3,7 +3,7 @@ use ccusage_cli::{
     SharedArgs, StatuslineArgs, WeeklyArgs,
 };
 
-use super::{ConfigContext, pricing::merge_pricing_overrides};
+use super::{ConfigContext, Origin, pricing::merge_pricing_overrides};
 use crate::config_schema::SharedOptions;
 
 pub(super) fn apply_config_to_shared(shared: &mut SharedArgs, config: &ConfigContext) {
@@ -162,7 +162,7 @@ impl ccusage_cli::CliConfig for ConfigContext {
     }
 
     fn timezone_config_field(&self) -> Option<String> {
-        let (file, _) = self.config_origin.as_ref()?;
+        let file = self.config_origin.as_ref()?.path();
         let (path, _) = self.timezone_setting()?;
         Some(format!("{}: {path}.timezone", file.display()))
     }
@@ -200,7 +200,7 @@ impl ccusage_cli::CliConfig for ConfigContext {
         until_flag: bool,
         message: &str,
     ) -> bool {
-        let Some((file, false)) = &self.config_origin else {
+        let Some(Origin::Discovered(file)) = &self.config_origin else {
             return false;
         };
         let paths = self.option_paths();
