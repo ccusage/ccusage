@@ -150,10 +150,17 @@ in
               echo 'name = "ccusage/benchmark"' > moon.mod
               echo 'proof_enabled = true' > moon.pkg
               # NOTE(2026-12-26): moon prove requires a package and rejects JS externs. Extract the contracted functions from the script.
-              sed -n -E '/^fn (rotated_index|required_agreement)\(/,/^}$/p' ${../apps/ccusage/scripts/benchmark.mbtx} > benchmark.mbt
+              awk '
+                /^fn / { body = $0; next }
+                body { body = body ORS $0 }
+                /^}$/ {
+                  if (body ~ /proof_ensure:/) print body
+                  body = ""
+                }
+              ' ${../apps/ccusage/scripts/benchmark.mbtx} > benchmark.mbt
               moon prove
               report=_build/verif/benchmark.proof.json
-              jq -e '.result == "success" and .summary.valid >= 2' "$report"
+              jq -e '.result == "success" and .summary.valid >= 6' "$report"
               cp "$report" "$out"
             ''
         );

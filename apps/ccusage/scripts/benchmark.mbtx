@@ -1581,15 +1581,28 @@ extern "js" fn fixed(value : Double, places : Int32) -> String =
   #| (value, places) => value.toFixed(places)
 
 ///|
+fn lower_median_index(
+  n : Int32,
+) -> Int32 where {
+  proof_require: n > 0,
+  proof_ensure: result => 0 <= result && result <= n / 2 && n / 2 < n,
+  proof_ensure: result => result + n / 2 == n - 1 && n / 2 - result <= 1,
+} {
+  (n - 1) / 2
+}
+
+///|
 fn summarize(values : Array[Double]) -> Summary raise {
   guard values.length() > 0 else { fail("Cannot summarize zero measurements") }
   let sorted = values.copy()
   sorted.sort()
   let n = sorted.length()
-  let median = if n % 2 == 1 {
-    sorted[n / 2]
+  let lower = lower_median_index(n)
+  let upper = n / 2
+  let median = if lower == upper {
+    sorted[lower]
   } else {
-    (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+    (sorted[lower] + sorted[upper]) / 2.0
   }
   { median, min: sorted[0], max: sorted[n - 1], }
 }
@@ -1606,14 +1619,29 @@ fn required_agreement(
 }
 
 ///|
+fn significant_change(
+  n : Int32,
+  votes : Int32,
+  past_threshold : Bool,
+) -> Bool where {
+  proof_require: n > 0,
+  proof_require: 0 <= votes && votes <= n,
+  proof_ensure: result => result == (past_threshold && 5 * votes >= 4 * n),
+} {
+  past_threshold && votes >= required_agreement(n)
+}
+
+///|
 fn classify_ratios(ratios : Array[Double], threshold : Double) -> Metric raise {
   let summary = summarize(ratios)
-  let required = required_agreement(ratios.length())
+  let n = ratios.length()
   let above = ratios.iter().filter(x => x > 1.0).count()
   let below = ratios.iter().filter(x => x < 1.0).count()
   let verdict = match summary.median {
-    median if median > 1.0 + threshold && above >= required => Regression
-    median if median < 1.0 - threshold && below >= required => Improvement
+    median if significant_change(n, above, median > 1.0 + threshold) =>
+      Regression
+    median if significant_change(n, below, median < 1.0 - threshold) =>
+      Improvement
     _ => Unchanged
   }
   { summary, verdict, }
@@ -1959,11 +1987,7 @@ fn diff(opts : Options) -> Int32 raise {
   let allow_stderr = has(opts, "allow-stderr-diff")
   let mut start = 0
   while start < cases.length() {
-    let end = if start + jobs < cases.length() {
-      start + jobs
-    } else {
-      cases.length()
-    }
+    let end = diff_chunk_end(start, cases.length(), jobs)
     let states : Array[DiffState] = []
     for i in start..<end {
       let case_ = cases[i]
@@ -2005,13 +2029,51 @@ fn diff(opts : Options) -> Int32 raise {
   } else {
     println("\nSaved outputs: " + output_dir)
   }
-  if counts[Unstable] > 0 || counts[Failed] > 0 {
-    return 2
+  diff_exit_code(counts[Different], counts[Unstable], counts[Failed])
+}
+
+///|
+fn diff_chunk_end(
+  start : Int32,
+  total : Int32,
+  jobs : Int32,
+) -> Int32 where {
+  proof_require: 0 <= start && start < total,
+  proof_require: jobs > 0,
+  proof_ensure: result => start < result && result <= total,
+  proof_ensure: result => {
+    result - start <= jobs && (result == total || result - start == jobs)
+  },
+} {
+  if jobs < total - start {
+    start + jobs
+  } else {
+    total
   }
-  if counts[Different] > 0 {
-    return 1
+}
+
+///|
+fn diff_exit_code(
+  different : Int32,
+  unstable : Int32,
+  failed : Int32,
+) -> Int32 where {
+  proof_require: different >= 0 && unstable >= 0 && failed >= 0,
+  proof_ensure: result => {
+    (result == 0) == (different == 0 && unstable == 0 && failed == 0)
+  },
+  proof_ensure: result => {
+    (result == 1) == (different > 0 && unstable == 0 && failed == 0)
+  },
+  proof_ensure: result => (result == 2) == (unstable > 0 || failed > 0),
+} {
+  if unstable > 0 || failed > 0 {
+    2
+  } else if different > 0 {
+    1
+  } else {
+    0
   }
-  0
 }
 
 ///|
@@ -3707,4 +3769,19 @@ test "diff-refs: batch children capture both streams directly to files" {
   assert_eq(capture.code, 0)
   assert_eq(read_text(capture.out_path), "output")
   assert_eq(read_text(capture.err_path), "warning")
+}
+
+///|
+test "diff-refs: the last batch respects the remaining case count" {
+  assert_eq(diff_chunk_end(4, 14, 3), 7)
+  assert_eq(diff_chunk_end(12, 14, 3), 14)
+  assert_eq(diff_chunk_end(2147483646, 2147483647, 2), 2147483647)
+}
+
+///|
+test "diff-refs: inconclusive results take precedence over differences" {
+  assert_eq(diff_exit_code(0, 0, 0), 0)
+  assert_eq(diff_exit_code(1, 0, 0), 1)
+  assert_eq(diff_exit_code(1, 1, 0), 2)
+  assert_eq(diff_exit_code(1, 0, 1), 2)
 }
