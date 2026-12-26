@@ -784,6 +784,7 @@ fn statusline_cache_follows_the_report_day_when_the_process_zone_changes() {
         .join("\n"),
     );
     let hook = statusline_hook("s", &transcript);
+    let other = usage_line("2026-09-12T11:59:00Z", "other", "d", "req-d", 8.0);
     for (tz, flag, total) in [
         ("UTC", None, "$6.00 today"),
         ("Europe/London", None, "$7.00 today"),
@@ -793,7 +794,8 @@ fn statusline_cache_follows_the_report_day_when_the_process_zone_changes() {
         ("EST5EDT,M3.2.0/2,M11.1.0/2", None, "$4.00 today"),
         ("", None, "$6.00 today"),
     ] {
-        for _ in 0..2 {
+        for extra in ["", other.as_str()] {
+            fixture.write_file("projects/p/other.jsonl", extra);
             let mut command = claude_command_at_now(&fixture);
             command
                 .env("TZ", tz)
