@@ -245,7 +245,11 @@ impl PiReplayPlan {
                 .collect::<Vec<_>>();
             let artifacts =
                 artifact_replays(&forks, &normalized_files, &files_by_path, loaded, valid);
-            let needed_ids = needed_parent_ids(&ambiguous, &normalized_files, loaded);
+            if artifacts.is_empty() {
+                break (forks, artifacts);
+            }
+            let needed_ids =
+                needed_parent_ids(&ambiguous, &parent_by_child, &normalized_files, loaded);
             let restored = load_pruned_replays(
                 &artifacts,
                 &parent_by_child,
@@ -253,7 +257,7 @@ impl PiReplayPlan {
                 loaded,
                 &mut read_pruned,
             );
-            if ambiguous.is_empty() || artifacts.is_empty() {
+            if ambiguous.is_empty() {
                 break (forks, artifacts);
             }
             // NOTE(2026-12-26, #2635): A copied directory repeats nested parent IDs. Only a verified full replay can stop a file from making its ID ambiguous. Resolving one owner can expose copies another level down.
@@ -447,38 +451,60 @@ fn order_artifact_replays(
 
 fn needed_parent_ids<'a>(
     ambiguous: &'a [(usize, crate::TimestampMs, PathBuf)],
+    parent_by_child: &HashMap<usize, ParentReplay>,
     files: &[PathBuf],
     loaded: &[Option<parser::PiSessionData>],
 ) -> HashSet<&'a str> {
     let mut needed = HashSet::new();
-    let mut directories = HashMap::new();
-    for (child, _, reference) in ambiguous {
-        let Some(id) = reference.to_str() else {
-            continue;
-        };
-        if loaded[*child]
-            .as_ref()
-            .is_some_and(parser::PiSessionData::has_replay_history)
+    if ambiguous.is_empty() {
+        return needed;
+    }
+    let references = ambiguous
+        .iter()
+        .filter_map(|(child, _, reference)| Some((*child, reference.to_str()?)))
+        .collect::<HashMap<_, _>>();
+    let directories = references
+        .keys()
+        .chain(parent_by_child.keys())
+        .map(|&index| (files[index].with_extension(""), index))
+        .collect::<HashMap<_, _>>();
+    let mut candidates = references
+        .values()
+        .map(|&id| (id, Vec::new()))
+        .collect::<HashMap<_, _>>();
+    let mut pending = Vec::new();
+    for (index, data) in loaded.iter().enumerate() {
+        let Some(data) = data else { continue };
+        if data.has_replay_history() {
+            pending.push(index);
+        }
+        if let Some(id) = data.header.as_ref().and_then(|h| h.session_id.as_deref())
+            && let Some(matches) = candidates.get_mut(id)
         {
-            needed.insert(id);
-        } else {
-            directories.insert(files[*child].with_extension(""), id);
+            matches.push(index);
         }
     }
-    // NOTE(2026-12-26, #2635): A fork's own transcript can be stale while its artifact directory contains recent calls. Those copies also need the owner's parent resolved.
-    if !directories.is_empty() {
-        for (file, data) in files.iter().zip(loaded) {
-            if data
-                .as_ref()
-                .is_some_and(parser::PiSessionData::has_replay_history)
-            {
-                needed.extend(
-                    file.ancestors()
-                        .skip(1)
-                        .filter_map(|dir| directories.get(dir).copied()),
-                );
-            }
+    // NOTE(2026-12-26, #2635): A live fork can depend on a stale copy whose enclosing fork also names an ambiguous parent. Follow those header dependencies before deciding which old transcripts need reading.
+    let mut visited = vec![false; files.len()];
+    while let Some(index) = pending.pop() {
+        if std::mem::replace(&mut visited[index], true) {
+            continue;
         }
+        if let Some(parent) = parent_by_child.get(&index) {
+            pending.push(parent.parent_index);
+        }
+        if let Some(&id) = references.get(&index)
+            && let Some(matches) = candidates.remove(id)
+        {
+            needed.insert(id);
+            pending.extend(matches);
+        }
+        pending.extend(
+            files[index]
+                .ancestors()
+                .skip(1)
+                .filter_map(|dir| directories.get(dir).copied()),
+        );
     }
     needed
 }

@@ -977,6 +977,72 @@ fn a_pruned_original_keeps_zero_token_replay_signatures_when_omp_fills_the_cost(
 }
 
 #[test]
+fn a_live_fork_can_need_several_generations_of_pruned_copy_owners() {
+    let fixture = Fixture::new();
+    let fresh = ccusage_test_support::instant("2099-01-11T15:00:00Z");
+    let stale = ccusage_test_support::instant("2026-01-01T16:00:00Z");
+    let recent = linked_usage_line("new", Some("old"), "2099-01-11T08:00:01Z", 100);
+    for (project, modified) in [("work", fresh), ("cold", stale)] {
+        let write = |path: &str, body: &str, time| {
+            let path = fixture.write_file(format!("store/{project}/{path}.jsonl"), body);
+            ccusage_test_support::set_modified(&path, time);
+        };
+        let mut source = "p0".to_owned();
+        write(
+            &source,
+            &omp_session_line(&format!("{project}-0"), "2026-01-01T00:00:00Z", None),
+            stale,
+        );
+        let old = linked_usage_line("old", None, "2026-01-01T06:01:00Z", 5);
+        for level in 1..=3 {
+            let id = format!("{project}-{level}");
+            let owner = format!("f{level}");
+            let parent = format!("{project}-{}", level - 1);
+            let hour = level * 2;
+            let fork_time = format!("2026-01-01T{:02}:00:00Z", hour + 1);
+            write(
+                &owner,
+                &omp_session_line(&owner, &fork_time, Some(&parent)),
+                stale,
+            );
+            let header = omp_session_line(&id, &format!("2026-01-01T{hour:02}:00:00Z"), None);
+            let usage = linked_usage_line("old", None, &format!("2026-01-01T{hour:02}:01:00Z"), 5);
+            let history = format!("{header}\n{usage}");
+            write(&format!("{owner}/p{level}"), &history, stale);
+            source.push_str(&format!("/p{level}"));
+            if level == 3 {
+                write(&source, &format!("{history}\n{recent}"), modified);
+            } else {
+                write(&source, &history, stale);
+            }
+        }
+        let child = omp_session_line(
+            &format!("{project}-a"),
+            "2099-01-11T09:00:00Z",
+            Some(&format!("{project}-3")),
+        );
+        write("a", &format!("{child}\n{old}\n{recent}"), modified);
+    }
+
+    for single_thread in [true, false] {
+        let entries = load_store(
+            &since_january_tenth(single_thread),
+            vec![fixture.path("store")],
+        );
+        let rows = projects_sessions_and_inputs(&entries);
+        assert!(
+            rows.iter().all(|(project, _, _)| *project == "work"),
+            "{rows:?}"
+        );
+        let resumed = rows
+            .into_iter()
+            .filter(|(_, _, input)| *input == 100)
+            .collect::<Vec<_>>();
+        assert_eq!(resumed, [("work", "p3", 100)]);
+    }
+}
+
+#[test]
 fn a_pruned_fork_owner_can_identify_a_live_nested_copy() {
     let fixture = Fixture::new();
     let p = fixture.write_file(
