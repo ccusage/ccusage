@@ -125,6 +125,7 @@ pub(crate) fn usage_file_order(left: &Path, right: &Path) -> std::cmp::Ordering 
 
 const TAIL_PROBE_BYTES: u64 = 16 * 1024;
 const PROBE_READ_LIMIT: u64 = 1024 * 1024;
+const RETAINED_PROBE_BYTES: usize = 64 * 1024;
 const HEAD_PROBE_BYTES: u64 = 64 * 1024;
 const WALK_BACKLOG: usize = 1024;
 const WALK_BATCH: usize = 64;
@@ -189,7 +190,42 @@ pub(super) fn read_remaining_since<T: Send>(
     )
 }
 
+#[derive(Clone, Copy)]
+enum ProbeSite {
+    Walker,
+    Readers,
+}
+
+impl ProbeSite {
+    // NOTE(2026-12-26, #2646): A Windows real-time scanner can delay each first open. Probing on the walker serializes those waits across all readers.
+    const fn for_run(single_thread: bool) -> Self {
+        if cfg!(windows) && !single_thread {
+            Self::Readers
+        } else {
+            Self::Walker
+        }
+    }
+}
+
 fn read_files_since<T: Send>(
+    single_thread: bool,
+    threshold: Option<PruneBefore>,
+    projects_roots: &[PathBuf],
+    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    read: impl Fn(&PathBuf) -> T + Sync,
+) -> SinceFiles<T> {
+    read_files_since_at(
+        ProbeSite::for_run(single_thread),
+        single_thread,
+        threshold,
+        projects_roots,
+        discover,
+        read,
+    )
+}
+
+fn read_files_since_at<T: Send>(
+    site: ProbeSite,
     single_thread: bool,
     threshold: Option<PruneBefore>,
     projects_roots: &[PathBuf],
@@ -202,27 +238,14 @@ fn read_files_since<T: Send>(
             pruned: Vec::new(),
         };
     };
-    // NOTE(2026-11-20, #2355): Stat'ing and probing from the parallel readers contends in the kernel. The walker checks each mtime and probes stale files before queuing; live files' session probes run serially after parsing.
-    let mut discovered = Vec::new();
-    let mut probe = StaleProbe::new(threshold);
-    let mut kept = walk_beside(single_thread, discover, |files| {
-        read_discovered_paths(
-            single_thread,
-            |visit| {
-                files(&mut |file| {
-                    let (live, recorded_session) = ccusage_core::profile!(
-                        "claude.stale_probe",
-                        probe.file(&file, projects_roots)
-                    );
-                    if live {
-                        visit(file.clone());
-                    }
-                    discovered.push((file, live, recorded_session));
-                });
-            },
-            &read,
-        )
-    });
+    let (mut kept, discovered) = match site {
+        ProbeSite::Walker => {
+            probe_beside_walk(single_thread, threshold, projects_roots, discover, &read)
+        }
+        ProbeSite::Readers => {
+            probe_in_readers(single_thread, threshold, projects_roots, discover, &read)
+        }
+    };
     if kept.is_empty() || kept.len() == discovered.len() {
         return SinceFiles {
             kept,
@@ -265,6 +288,74 @@ fn read_files_since<T: Send>(
         kept,
         pruned: pruned.into_iter().map(|(file, _)| file).collect(),
     }
+}
+
+type Discovered = (PathBuf, bool, Option<Option<String>>);
+
+fn probe_in_readers<T: Send>(
+    single_thread: bool,
+    threshold: PruneBefore,
+    projects_roots: &[PathBuf],
+    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    read: &(impl Fn(&PathBuf) -> T + Sync),
+) -> (Vec<(PathBuf, T)>, Vec<Discovered>) {
+    thread_local! {
+        static PROBE: std::cell::RefCell<Option<StaleProbe>> = const { std::cell::RefCell::new(None) };
+    }
+    let probed = read_discovered_paths(single_thread, discover, |file| {
+        let (live, recorded_session) = PROBE.with_borrow_mut(|probe| {
+            let probe = probe.get_or_insert_with(|| StaleProbe::new(threshold));
+            probe.threshold = threshold;
+            let judged =
+                ccusage_core::profile!("claude.stale_probe", probe.file(file, projects_roots));
+            probe.release_grown_buffers();
+            judged
+        });
+        (live, recorded_session, live.then(|| read(file)))
+    });
+    let mut kept = Vec::new();
+    // NOTE(2026-12-04, #2487): Collecting a mapped `vec::IntoIter` into smaller items reuses its allocation. Splitting in a loop instead held a second list of every discovered file at the peak.
+    let discovered = probed
+        .into_iter()
+        .map(|(file, (live, recorded_session, loaded))| {
+            if let Some(loaded) = loaded {
+                kept.push((file.clone(), loaded));
+            }
+            (file, live, recorded_session)
+        })
+        .collect();
+    (kept, discovered)
+}
+
+// NOTE(2026-11-20, #2355): Stat'ing and probing from the parallel readers contends in the kernel. The walker checks each mtime and probes stale files before queuing; live files' session probes run serially after parsing.
+fn probe_beside_walk<T: Send>(
+    single_thread: bool,
+    threshold: PruneBefore,
+    projects_roots: &[PathBuf],
+    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
+    read: &(impl Fn(&PathBuf) -> T + Sync),
+) -> (Vec<(PathBuf, T)>, Vec<Discovered>) {
+    let mut discovered = Vec::new();
+    let mut probe = StaleProbe::new(threshold);
+    let kept = walk_beside(single_thread, discover, |files| {
+        read_discovered_paths(
+            single_thread,
+            |visit| {
+                files(&mut |file| {
+                    let (live, recorded_session) = ccusage_core::profile!(
+                        "claude.stale_probe",
+                        probe.file(&file, projects_roots)
+                    );
+                    if live {
+                        visit(file.clone());
+                    }
+                    discovered.push((file, live, recorded_session));
+                });
+            },
+            read,
+        )
+    });
+    (kept, discovered)
 }
 
 // NOTE(2026-11-21): Directory reads and stale-file probes are both blocking syscalls on one thread. Walking on its own thread overlaps them. Paths cross in batches because one wake-up per path cost macOS more than the overlap saved.
@@ -357,6 +448,21 @@ impl StaleProbe {
             tail: Vec::new(),
             escaped_lines: Vec::new(),
             older_lines: Vec::new(),
+        }
+    }
+
+    // NOTE(2026-12-26, #2646): Reader threads reuse probes across files. One large undated tail can leave both the bytes and the line offsets allocated on every reader.
+    fn release_grown_buffers(&mut self) {
+        if self.tail.capacity() > RETAINED_PROBE_BYTES {
+            self.tail.clear();
+            self.tail.shrink_to(RETAINED_PROBE_BYTES);
+        }
+        let line_limit = RETAINED_PROBE_BYTES / std::mem::size_of::<(usize, usize)>();
+        for lines in [&mut self.escaped_lines, &mut self.older_lines] {
+            if lines.capacity() > line_limit {
+                lines.clear();
+                lines.shrink_to(line_limit);
+            }
         }
     }
 
