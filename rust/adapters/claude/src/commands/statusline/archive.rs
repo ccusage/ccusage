@@ -99,7 +99,7 @@ impl Archive<'_> {
                 first_recent = first_recent.min(hour);
             }
         }
-        // NOTE(2026-12-26): A gap across all live files separates the active block even if a resumed session once shared an expired block with archived turns.
+        // NOTE(2026-12-26, #2920): A turn in another file can bridge a gap in the resumed session. Only a gap across all live files isolates the active block.
         past_archive || starts_fresh_block(last_expired, first_recent, duration)
     }
 
