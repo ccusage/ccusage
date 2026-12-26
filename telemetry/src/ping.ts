@@ -1,34 +1,18 @@
-import { zValidator } from '@hono/zod-validator';
+import { fromJsonSchema, type } from 'arktype';
 import { Hono } from 'hono';
-import type { FromSchema } from 'json-schema-to-ts';
+import { validator } from 'hono/validator';
 import type { CloudEnv } from 'void';
 import { defineHandler } from 'void';
-import * as z from 'zod';
-import type { JSONSchema } from 'zod/v4/core';
 
 import { pingJsonSchema } from './v1/ping-schema.gen.ts';
 
-const MAX_BODY_BYTES = 1024;
-
-export const headerSchema = z.object({
-	'content-type': z.string().startsWith('application/json'),
-	'content-length': z.coerce.number().int().nonnegative().max(MAX_BODY_BYTES),
+const headerSchema = type({
+	'content-type': /^application\/json/,
+	'content-length': 'string.integer.parse |> 0 <= number <= 1024',
 });
 
-export type Ping = FromSchema<typeof pingJsonSchema>;
-
-type Mutable<T> = T extends readonly (infer Item)[]
-	? Mutable<Item>[]
-	: T extends object
-		? { -readonly [Key in keyof T]: Mutable<T[Key]> }
-		: T;
-
-// NOTE(2026-11-22): Zod's JSON Schema input requires mutable arrays, while generated `as const` schemas are readonly. `fromJSONSchema` returns an untyped schema, so this restores its output type from the same generated schema.
-const mutablePingJsonSchema: JSONSchema.JSONSchema = pingJsonSchema as unknown as Mutable<
-	typeof pingJsonSchema
->;
-
-export const pingSchema = z.fromJSONSchema(mutablePingJsonSchema) as z.ZodType<Ping>;
+const pingSchema = fromJsonSchema(pingJsonSchema).onUndeclaredKey('delete');
+export type Ping = typeof pingSchema.infer;
 
 export function recordPing(pings: AnalyticsEngineDataset, ping: Ping): void {
 	pings.writeDataPoint({
@@ -38,7 +22,9 @@ export function recordPing(pings: AnalyticsEngineDataset, ping: Ping): void {
 }
 
 export const postPing = defineHandler(
-	zValidator('header', headerSchema),
+	validator('header', (headers, c) =>
+		headerSchema(headers) instanceof type.errors ? c.body(null, 400) : headers,
+	),
 	defineHandler.withValidator({ body: pingSchema })((c, { body }) => {
 		recordPing(c.env.PINGS, body);
 		return c.body(null, 204);
