@@ -54,6 +54,7 @@ fn unified_daily_uses_the_same_opt_in_and_preserves_output() {
     let run = |name: &str, enabled: bool| {
         let mut command = claude_command(&fixture);
         command.env("CCUSAGE_TEST_NOW", "2099-05-20T12:00:00Z");
+        command.env("CCUSAGE_TEST_CACHE_SECONDS", "4102444800");
         if enabled {
             command.env("CCUSAGE_CLAUDE_DAILY_CACHE", "1");
         }
