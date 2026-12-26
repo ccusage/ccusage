@@ -1,11 +1,11 @@
 use std::{
-    borrow::Cow,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
+    ffi::OsString,
     ops::Range,
     path::{Component, Path, PathBuf},
 };
 
-use super::{is_subagent_artifact_transcript, paths};
+use super::{ParentMatch, is_subagent_artifact_transcript, paths};
 
 pub(crate) struct StoreFiles {
     pub(super) files: Vec<PathBuf>,
@@ -95,6 +95,7 @@ pub(super) struct ReplayPaths<'a> {
     files: Vec<PathBuf>,
     pub(super) by_path: HashMap<PathBuf, usize>,
     aliases: HashMap<PathBuf, Vec<&'a Path>>,
+    entries: HashMap<PathBuf, BTreeSet<OsString>>,
 }
 
 impl<'a> ReplayPaths<'a> {
@@ -115,68 +116,163 @@ impl<'a> ReplayPaths<'a> {
                 aliases.entry(target).or_default().push(name);
             }
         }
+        let mut entries = HashMap::<PathBuf, BTreeSet<OsString>>::new();
+        for path in files.iter().chain(store.routes.keys()) {
+            for entry in path.ancestors() {
+                let (Some(dir), Some(name)) = (entry.parent(), entry.file_name()) else {
+                    break;
+                };
+                if !entries
+                    .entry(dir.to_owned())
+                    .or_default()
+                    .insert(name.to_owned())
+                {
+                    break;
+                }
+            }
+        }
         Self {
             store,
             files,
             by_path,
             aliases,
+            entries,
         }
     }
 
-    pub(super) fn lookup(&self, path: &Path) -> Option<usize> {
+    fn lookup(&self, path: &Path) -> Option<usize> {
         self.by_path.get(&self.store.replay_path(path)).copied()
     }
 
-    // NOTE(2026-12-26, #2800): Both a fork's artifact and its enclosing directory can be links. Expand the directory prefixes of each discovered file name without feeding the results back into a cycle.
-    pub(super) fn names(&self, index: usize) -> impl Iterator<Item = Cow<'_, Path>> {
-        let path = self.files[index].as_path();
-        let discovered = self.store.files[index].as_path();
-        let original = (path != discovered).then(|| Cow::Owned(normalize_path(discovered)));
-        std::iter::once(path)
-            .chain(self.aliases.get(path).into_iter().flatten().copied())
-            .flat_map(|name| {
-                let parents = name
-                    .ancestors()
-                    .skip(1)
-                    .take_while(|_| !self.aliases.is_empty())
-                    .filter_map(|dir| Some((self.aliases.get(dir)?, name.strip_prefix(dir).ok()?)))
-                    .flat_map(|(dirs, suffix)| {
-                        dirs.iter().map(move |alias| Cow::Owned(alias.join(suffix)))
-                    });
-                std::iter::once(Cow::Borrowed(name)).chain(parents)
-            })
-            .chain(original)
+    fn spellings<'p>(&'p self, path: &'p Path) -> impl Iterator<Item = &'p Path> {
+        std::iter::once(path).chain(self.aliases.get(path).into_iter().flatten().copied())
     }
 
-    pub(super) fn owner_directories<T: Copy>(
+    pub(super) fn names(&self, index: usize) -> impl Iterator<Item = &Path> {
+        self.spellings(&self.files[index])
+    }
+
+    fn parents<'p>(&'p self, path: &'p Path) -> impl Iterator<Item = PathBuf> + 'p {
+        self.spellings(path)
+            .map(|name| self.store.replay_path(name.parent().unwrap_or(name)))
+    }
+
+    pub(super) fn resolve_parent(
         &self,
-        owners: impl Iterator<Item = (usize, T)>,
-    ) -> HashMap<PathBuf, T> {
-        let mut dirs = HashMap::new();
-        for (index, value) in owners {
-            for name in self.names(index) {
-                if name.extension().is_some_and(|ext| ext == "jsonl") {
-                    dirs.insert(name.with_extension(""), value);
+        reference: &Path,
+        children: impl Iterator<Item = impl AsRef<Path>>,
+    ) -> ParentMatch {
+        let mut found = self
+            .lookup(reference)
+            .map_or(ParentMatch::Missing, ParentMatch::Unique);
+        if reference.is_absolute() {
+            return found;
+        }
+        let mut suffix = PathBuf::new();
+        let mut levels = 0;
+        for part in reference.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => levels += usize::from(!suffix.pop()),
+                Component::Normal(_) | Component::Prefix(_) | Component::RootDir => {
+                    suffix.push(part)
                 }
             }
         }
-        dirs
+        let mut pending = children
+            .filter_map(|child| Some((self.store.replay_path(child.as_ref().parent()?), 0)))
+            .collect::<Vec<_>>();
+        // NOTE(2026-12-26, #2800): Two links to the same directory can have different parents. Follow each parent step through those names without using a cycle as an extra level.
+        let mut ancestors = Vec::new();
+        while let Some((dir, depth)) = pending.pop() {
+            ancestors.truncate(depth);
+            if ancestors.contains(&dir) {
+                continue;
+            }
+            if depth == levels || dir.parent().is_none() {
+                if let Some(index) = self.lookup(&dir.join(&suffix)) {
+                    found = found.include(index);
+                    if found == ParentMatch::Ambiguous {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let parents = self.parents(&dir).collect::<HashSet<_>>();
+            pending.extend(parents.into_iter().map(|parent| (parent, depth + 1)));
+            ancestors.push(dir);
+        }
+        found
     }
 
-    pub(super) fn visit_owners<T: Copy>(
+    pub(super) fn artifact_dirs(&self, index: usize) -> impl Iterator<Item = PathBuf> {
+        self.names(index)
+            .filter(|name| name.extension().is_some_and(|ext| ext == "jsonl"))
+            .map(|name| self.store.replay_path(&name.with_extension("")))
+            .filter(|dir| self.entries.contains_key(dir))
+    }
+
+    // NOTE(2026-12-26, #2800): A loop on just one side can invent a matching relative path even when the pair of directories is new. Check both ancestor chains before pairing the next level.
+    pub(super) fn visit_pairs(
         &self,
-        index: usize,
-        dirs: &HashMap<PathBuf, T>,
-        mut visit: impl FnMut(T, &Path),
+        child: usize,
+        parent: usize,
+        mut visit: impl FnMut(usize, usize),
     ) {
-        for name in self.names(index) {
-            for dir in name.ancestors().skip(1) {
-                if let Some(&owner) = dirs.get(dir)
-                    && let Ok(relative) = name.strip_prefix(dir)
-                {
-                    visit(owner, relative);
+        let mut pending = Vec::new();
+        for dir in self.artifact_dirs(child) {
+            for original in self.artifact_dirs(parent) {
+                pending.push((dir.clone(), original, 0));
+            }
+        }
+        pending.sort_unstable();
+        let mut seen = HashSet::new();
+        let mut ancestors = Vec::<(PathBuf, PathBuf)>::new();
+        while let Some((copy, original, depth)) = pending.pop() {
+            ancestors.truncate(depth);
+            if copy == original
+                || ancestors
+                    .iter()
+                    .any(|(left, right)| *left == copy || *right == original)
+                || !seen.insert((copy.clone(), original.clone()))
+            {
+                continue;
+            }
+            let (Some(left), Some(right)) = (self.entries.get(&copy), self.entries.get(&original))
+            else {
+                continue;
+            };
+            for name in left.intersection(right) {
+                let a = self.store.replay_path(&copy.join(name));
+                let b = self.store.replay_path(&original.join(name));
+                match (self.by_path.get(&a), self.by_path.get(&b)) {
+                    (Some(&i), Some(&j)) if i != j => visit(i, j),
+                    (None, None) => pending.push((a, b, depth + 1)),
+                    _ => {}
                 }
             }
+            ancestors.push((copy, original));
+        }
+    }
+
+    pub(super) fn visit_owners(
+        &self,
+        index: usize,
+        owners: &HashMap<PathBuf, Vec<usize>>,
+        seen: &mut HashSet<PathBuf>,
+        mut visit: impl FnMut(usize),
+    ) {
+        let mut pending = self.parents(&self.files[index]).collect::<Vec<_>>();
+        while let Some(dir) = pending.pop() {
+            if !seen.insert(dir.clone()) {
+                continue;
+            }
+            if let Some(indices) = owners.get(&dir) {
+                for &owner in indices {
+                    visit(owner);
+                }
+            }
+            pending.extend(self.parents(&dir));
         }
     }
 }

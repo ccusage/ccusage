@@ -246,6 +246,9 @@ impl FileWalk<'_, '_> {
 
     fn visit_root(&mut self, index: usize, dir: &Path) -> ControlFlow<()> {
         let root = path_identity(dir);
+        if self.is_excluded(&root) {
+            return ControlFlow::Continue(());
+        }
         if root != dir
             && let Some(policy) = &mut self.policy
         {

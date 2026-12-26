@@ -846,6 +846,71 @@ fn retained_hard_link_names_do_not_hide_an_artifact_owner() {
 
 #[cfg(unix)]
 #[test]
+fn a_directory_cycle_cannot_create_a_matching_artifact_path() {
+    for (cyclic, ordinary) in [("work/p", "other/f"), ("other/f", "work/p")] {
+        let fixture = Fixture::new();
+        write_owner(&fixture, "work/p", "p", 6, None);
+        write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+        write_task(&fixture, cyclic, &[100]);
+        write_task(&fixture, &format!("{ordinary}/step/back"), &[100]);
+        let dir = fixture.path(format!("store/{cyclic}"));
+        let middle = fixture.create_dir_all("middle");
+        std::os::unix::fs::symlink(&middle, dir.join("step")).unwrap();
+        std::os::unix::fs::symlink(&dir, middle.join("back")).unwrap();
+        let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+        let total = entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .sum::<u64>();
+        assert_eq!(total, 200, "cycle under {cyclic}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_directory_links_preserve_the_relative_artifact_path() {
+    use std::os::unix::fs::symlink;
+
+    for copied in [100, 102] {
+        let fixture = Fixture::new();
+        write_owner(&fixture, "work/p", "p", 6, None);
+        write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+        write_task(&fixture, "work/p/step/next", &[100]);
+        write_task(&fixture, "other/f/step/next", &[copied, 200]);
+        for (owner, alias) in [("other/f", "aaa"), ("work/p", "bbb")] {
+            let dir = fixture.path(format!("store/{owner}"));
+            let outside = fixture.create_dir_all(alias);
+            for (from, target) in [
+                (dir.join("step/next"), "inner"),
+                (dir.join("step"), "middle"),
+                (dir, "outer"),
+            ] {
+                let to = outside.join(target);
+                std::fs::rename(&from, &to).unwrap();
+                symlink(&to, &from).unwrap();
+            }
+            symlink(
+                outside.join("outer"),
+                fixture.path(format!("store/{alias}")),
+            )
+            .unwrap();
+        }
+        let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+        let mut rows = entries
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        if copied == 100 {
+            assert_eq!(rows, [100, 200]);
+        } else {
+            assert_eq!(rows, [100, 102, 200]);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_linked_file_inside_a_linked_copy_directory_keeps_its_owner() {
     use std::os::unix::fs::symlink;
 
@@ -2672,16 +2737,17 @@ fn a_working_directory_match_must_agree_with_each_child_location() {
     let child = Path::new("other/child.jsonl");
     let other = store.replay_path(Path::new("other/parent.jsonl"));
     let same = Path::new("child.jsonl");
-    let mut files = HashMap::from([(store.replay_path(parent), 0), (other.clone(), 1)]);
+    let mut paths = ReplayPaths::new(&store);
+    paths.by_path = HashMap::from([(store.replay_path(parent), 0), (other.clone(), 1)]);
     for routes in [[child, same], [same, child]] {
         assert_eq!(
-            resolve_parent_index(&store, parent, routes.into_iter(), &files),
+            paths.resolve_parent(parent, routes.into_iter()),
             ParentMatch::Ambiguous
         );
     }
-    files.insert(other, 0);
+    paths.by_path.insert(other, 0);
     assert_eq!(
-        resolve_parent_index(&store, parent, [child].into_iter(), &files),
+        paths.resolve_parent(parent, [child].into_iter()),
         ParentMatch::Unique(0)
     );
 }
@@ -2738,6 +2804,98 @@ fn relative_fork_parents_use_all_discovered_child_locations() {
                 );
             }
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_back_to_the_child_directory_cannot_supply_a_relative_parent() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let dir = fixture.create_dir_all("store/work");
+    let middle = fixture.create_dir_all("other");
+    symlink(&middle, dir.join("next")).unwrap();
+    symlink(&dir, middle.join("back")).unwrap();
+    let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+    fixture.write_file(
+        "store/work/parent.jsonl",
+        [
+            session_line("parent", "2026-01-01T00:00:00.000Z", None),
+            replay.clone(),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/work/child.jsonl",
+        [
+            session_line(
+                "child",
+                "2026-01-03T00:00:00.000Z",
+                Some(Path::new("../../parent.jsonl")),
+            ),
+            replay,
+        ]
+        .join("\n"),
+    );
+    let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+    assert_eq!(entries.len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_parents_can_reach_either_side_of_nested_directory_links() {
+    use std::os::unix::fs::symlink;
+
+    for (owner, other) in [("a", "b"), ("b", "a")] {
+        let fixture = Fixture::new();
+        let root = fixture.create_dir_all("sessions");
+        let first = fixture.create_dir_all("external/first");
+        let second = fixture.create_dir_all("external/second");
+        for dir in ["a", "b"] {
+            let dir = fixture.create_dir_all(format!("sessions/{dir}"));
+            symlink(&first, dir.join("link")).unwrap();
+        }
+        symlink(&second, first.join("next")).unwrap();
+        symlink(&first, second.join("back")).unwrap();
+        let replay = usage_line("2026-01-02T10:00:00.000Z", 100, 10, 0, 0);
+        fixture.write_file(
+            format!("sessions/{owner}/parent.jsonl"),
+            [
+                session_line("parent", "2026-01-01T00:00:00.000Z", None),
+                replay.clone(),
+            ]
+            .join("\n"),
+        );
+        fixture.write_file(
+            "external/second/child.jsonl",
+            [
+                session_line(
+                    "child",
+                    "2026-01-03T00:00:00.000Z",
+                    Some(Path::new("../../parent.jsonl")),
+                ),
+                replay,
+                usage_line("2026-01-04T00:00:00.000Z", 200, 10, 0, 0),
+            ]
+            .join("\n"),
+        );
+        let total = || {
+            load_store(&SharedArgs::default(), vec![root.clone()])
+                .iter()
+                .map(|entry| entry.usage.input_tokens)
+                .sum::<u64>()
+        };
+        assert_eq!(total(), 300, "sole parent in {owner}");
+        fixture.write_file(
+            format!("sessions/{other}/parent.jsonl"),
+            [
+                session_line("other", "2026-01-01T00:00:00.000Z", None),
+                usage_line("2026-01-02T09:00:00.000Z", 75, 8, 0, 0),
+            ]
+            .join("\n"),
+        );
+        assert_eq!(total(), 475, "conflicting parent in {other}");
     }
 }
 
@@ -2878,6 +3036,27 @@ fn replay_matches_the_parent_when_discovery_keeps_a_different_route() {
             let input: u64 = entries.iter().map(|entry| entry.usage.input_tokens).sum();
             assert_eq!(input, expected, "reference={reference:?}");
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_store_root_cannot_expose_a_debug_directory() {
+    for suffix in ["", "nested"] {
+        let fixture = Fixture::new();
+        let debug = fixture.create_dir_all("external/subagent-artifacts");
+        let alias = fixture.path("store");
+        std::os::unix::fs::symlink(&debug, &alias).unwrap();
+        fixture.write_file(
+            Path::new("external/subagent-artifacts")
+                .join(suffix)
+                .join("debug.jsonl"),
+            usage_line("2026-01-02T10:00:00.000Z", 400, 1, 0, 0),
+        );
+        let shared = SharedArgs::default();
+        let root = alias.join(suffix);
+        assert!(load_default(&shared, root.clone(), None).is_empty());
+        assert!(load_store(&shared, vec![root]).is_empty());
     }
 }
 

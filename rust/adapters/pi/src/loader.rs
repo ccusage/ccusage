@@ -198,12 +198,7 @@ impl PiReplayPlan {
                 continue;
             };
             // NOTE(2026-12-05, #2634): An unresolvable parent only costs this child its own replay suppression. Its descendants can still recognize records inherited from this child.
-            let parent_index = match resolve_parent_index(
-                store,
-                parent_ref,
-                paths.names(child_index),
-                &paths.by_path,
-            ) {
+            let parent_index = match paths.resolve_parent(parent_ref, paths.names(child_index)) {
                 ParentMatch::Unique(index) => index,
                 ParentMatch::Ambiguous => continue,
                 ParentMatch::Missing => {
@@ -378,39 +373,28 @@ fn artifact_replays(
     }
     let mut artifacts = HashMap::<usize, Vec<ParentReplay>>::new();
     // NOTE(2026-12-26, omp 19.4.1, #2635): A fork copies its owner's whole artifact directory. A matching session ID alone does not establish that two projects share a transcript.
-    let directories = paths.owner_directories(forks.iter().copied());
     let header = |index: usize| loaded[index].as_ref()?.header.as_ref();
-    for copy in 0..loaded.len() {
-        let Some(session) = header(copy).filter(|header| {
-            header
-                .session_id
-                .as_deref()
-                .is_some_and(|id| !id.is_empty())
-        }) else {
-            continue;
-        };
-        paths.visit_owners(copy, &directories, |fork, relative| {
-            for name in paths.names(fork.parent_index) {
-                let original = name.with_extension("").join(relative);
-                let Some(index) = paths.lookup(&original) else {
-                    continue;
+    for &(child, fork) in forks {
+        paths.visit_pairs(child, fork.parent_index, |copy, index| {
+            if let Some(session) = header(copy)
+                && session
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty())
+                && header(index) == Some(session)
+                && session
+                    .timestamp
+                    .is_some_and(|time| time <= fork.fork_timestamp)
+                && valid(index)
+                && valid(copy)
+            {
+                let origins = artifacts.entry(copy).or_default();
+                let edge = ParentReplay {
+                    parent_index: index,
+                    fork_timestamp: fork.fork_timestamp,
                 };
-                if index != copy
-                    && header(index) == Some(session)
-                    && session
-                        .timestamp
-                        .is_some_and(|time| time <= fork.fork_timestamp)
-                    && valid(index)
-                    && valid(copy)
-                {
-                    let origins = artifacts.entry(copy).or_default();
-                    let edge = ParentReplay {
-                        parent_index: index,
-                        fork_timestamp: fork.fork_timestamp,
-                    };
-                    if !origins.contains(&edge) {
-                        origins.push(edge);
-                    }
+                if !origins.contains(&edge) {
+                    origins.push(edge);
                 }
             }
         });
@@ -476,12 +460,13 @@ fn needed_parent_ids<'a>(
         .iter()
         .filter_map(|(child, _, reference)| Some((*child, reference.to_str()?)))
         .collect::<HashMap<_, _>>();
-    let directories = paths.owner_directories(
-        references
-            .keys()
-            .chain(parent_by_child.keys())
-            .map(|&index| (index, index)),
-    );
+    let mut directories = HashMap::<PathBuf, Vec<usize>>::new();
+    for &index in references.keys().chain(parent_by_child.keys()) {
+        for dir in paths.artifact_dirs(index) {
+            directories.entry(dir).or_default().push(index);
+        }
+    }
+    let mut seen_dirs = HashSet::new();
     let mut candidates = references
         .values()
         .map(|&id| (id, Vec::new()))
@@ -513,7 +498,9 @@ fn needed_parent_ids<'a>(
             needed.insert(id);
             pending.extend(matches);
         }
-        paths.visit_owners(index, &directories, |owner, _| pending.push(owner));
+        paths.visit_owners(index, &directories, &mut seen_dirs, |owner| {
+            pending.push(owner)
+        });
     }
     needed
 }
@@ -587,31 +574,6 @@ fn lineage_conflict(
         current = replay.parent_index;
     }
     invalid_lineage.contains(&current).then_some(current)
-}
-
-fn resolve_parent_index(
-    store: &StoreFiles,
-    parent_path: &Path,
-    child_paths: impl Iterator<Item = impl AsRef<Path>>,
-    files_by_path: &HashMap<PathBuf, usize>,
-) -> ParentMatch {
-    let mut found = ParentMatch::Missing;
-    if let Some(&index) = files_by_path.get(&store.replay_path(parent_path)) {
-        found = found.include(index);
-    }
-    if parent_path.is_absolute() {
-        return found;
-    }
-    for name in child_paths {
-        let Some(dir) = name.as_ref().parent() else {
-            continue;
-        };
-        let path = store.replay_path(&dir.join(parent_path));
-        if let Some(&index) = files_by_path.get(&path) {
-            found = found.include(index);
-        }
-    }
-    found
 }
 
 fn resolve_session_id(
