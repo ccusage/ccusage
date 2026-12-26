@@ -83,11 +83,13 @@ On Unix, set this variable to `1` to speed up repeated [daily reports](/guide/da
 CCUSAGE_CLAUDE_DAILY_CACHE=1 ccusage claude daily --offline
 ```
 
-The first run reads the full history. For up to five minutes, later runs can reuse totals for completed days. They still check the files and read recent activity. Changes to an archived file, model aliases, pricing settings, the report day or time zone rules force a fresh calculation. So do possible duplicates between old and new records.
+The first run reads the full history. For up to five minutes, later runs can reuse totals for completed days. They still check the files and read recent activity. Changes to the ccusage executable, an archived file, model aliases, pricing settings, the report day or time zone rules force a fresh calculation. So do possible duplicates between old and new records.
 
 This applies to Claude Code in both `ccusage daily` and `ccusage claude daily`, including the daily totals used by weekly and monthly reports. If OpenCode needs Claude session IDs to exclude mirrored usage, ccusage reads the transcripts again. Use offline pricing or `--mode display`. A date range, a project filter, `--instances` or `--debug` bypasses reuse.
 
 The private file `ccusage-semaphore/claude-days.bin` in the system temporary directory can contain dates, model names, token counts, costs and salted digests of file and record identifiers. It contains no prompts or raw paths. The file is at most 8 MiB. Hits do not extend its lifetime. Expired data can remain on disk until replaced or removed. Leave the variable unset on filesystems where a write can go unnoticed by file metadata checks.
+
+If another user owns `ccusage-semaphore` or other users can write to it, look for `claude-days.bin` under `ccusage-semaphore-<uid>` instead. The fallback directory must belong to you and allow no group or other access. If it has broader permissions, ccusage skips caching. Check ownership before restoring mode `0700` on your own directory.
 
 ## CCUSAGE_INDEX_DIR
 
