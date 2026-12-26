@@ -28,6 +28,22 @@ impl LogFile {
     }
 }
 
+/// File age is independent of a caller's report date.
+#[cfg(unix)]
+pub fn cache_wall_seconds() -> Option<i64> {
+    #[cfg(feature = "test-environment")]
+    if let Some(seconds) =
+        crate::cli::environment::Environment::current().var_os("CCUSAGE_TEST_CACHE_SECONDS")
+    {
+        return seconds.to_str()?.parse().ok();
+    }
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    i64::try_from(seconds).ok()
+}
+
 /// Cache files and locks must not follow a final symlink.
 pub fn open_for_read(path: &Path) -> io::Result<File> {
     open(path, Access::Cache)
