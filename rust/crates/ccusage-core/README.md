@@ -43,10 +43,10 @@ under the callbacks’ contracts. Given the cost visibility and filter options,
 the verified code calls the redaction callback exactly when requested. It
 runs before the stdout or jq callback. The jq callback receives the original
 filter.
-Once a child exists, the [pipe protocol](../ccusage-effects/src/pipe.rs)
-closes its input before waiting, even when writing fails. Both operations
-must succeed. CLI tests cover JSON serialization,
-the keys redacted, pipe closure and the behavior of an actual jq process.
+The [pipe protocol](../ccusage-effects/src/pipe.rs) asks the handler to
+write and close the child's input before waiting, even when writing fails.
+Both operations must succeed. CLI tests cover JSON serialization, the keys
+redacted, pipe closure and the behavior of an actual jq process.
 
 ## Checking timestamp arithmetic
 
