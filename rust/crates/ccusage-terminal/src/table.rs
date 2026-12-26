@@ -7,6 +7,7 @@ use crate::{
 };
 
 const MAX_MODELS_CONTENT_WIDTH: usize = 25;
+const MIN_VALUE_WIDTH: usize = 10;
 
 mod layout;
 mod wrap;
@@ -93,13 +94,7 @@ impl SimpleTable {
         self.push_row(row, Some(first_align));
     }
 
-    fn push_row(&mut self, mut cells: Vec<String>, first_align: Option<Align>) {
-        if self
-            .date_compaction_width
-            .is_some_and(|width| self.terminal_width <= width)
-        {
-            compact_first_cell(&mut cells);
-        }
+    fn push_row(&mut self, cells: Vec<String>, first_align: Option<Align>) {
         self.rows.push(Some(TableRow { cells, first_align }));
     }
 
@@ -119,8 +114,19 @@ impl SimpleTable {
         Ok(())
     }
 
+    pub fn compact_hint(&self) -> String {
+        wrap::wrap_label_lines(
+            "Running in Compact Mode\nExpand terminal width to see cache metrics and total tokens",
+            self.terminal_width,
+        )
+        .join("\n")
+    }
+
     fn render_lines(&self) -> Vec<String> {
         let widths = self.column_widths();
+        if cli_table_required_width(&widths) > self.terminal_width {
+            return self.render_stacked();
+        }
         let mut lines = Vec::new();
         lines.push(border('┌', '┬', '┐', &widths));
         for header_row in expand_multiline_row(&self.headers, self.headers.len(), &widths) {
@@ -157,11 +163,94 @@ impl SimpleTable {
         lines
     }
 
+    fn render_stacked(&self) -> Vec<String> {
+        let width = self.terminal_width;
+        let labels = self
+            .headers
+            .iter()
+            .map(|header| header.replace('\n', " "))
+            .collect::<Vec<_>>();
+        let label_width = labels
+            .iter()
+            .map(|s| visible_width(s))
+            .max()
+            .unwrap_or_default();
+        let value_width = width.saturating_sub(label_width + 2);
+        let mut lines = Vec::new();
+        for (row_index, row) in self.rows.iter().enumerate() {
+            let Some(row) = row else {
+                continue;
+            };
+            let after_separator = row_index > 0 && self.rows[row_index - 1].is_none();
+            if !lines.is_empty() {
+                lines.push("─".repeat(width));
+            }
+            for (index, (label, cell)) in labels.iter().zip(&row.cells).enumerate() {
+                let compact = if index == 0
+                    && (self.force_compact_date() || (self.compact_dates && width < 10))
+                {
+                    wrap::compact_date_cell(cell)
+                } else {
+                    None
+                };
+                let keep_together =
+                    self.columns.get(index) == Some(&ColumnKind::Numeric) || compact.is_some();
+                let cell = compact.as_deref().unwrap_or(cell);
+                let cell_width = visible_width_max_line(cell);
+                if cell_width == 0 {
+                    continue;
+                }
+                let align = cell_alignment(&self.columns, index, row.first_align);
+                let heading = index == 0 && after_separator;
+                let on_own_line = heading
+                    || value_width < MIN_VALUE_WIDTH
+                    || (keep_together && cell_width > value_width);
+                if on_own_line && !heading {
+                    lines.extend(
+                        wrap::wrap_label_lines(label, width)
+                            .into_iter()
+                            .map(|line| color(self.style, &line, Color::Blue)),
+                    );
+                }
+                let label = color(self.style, label, Color::Blue);
+                let available = if on_own_line { width } else { value_width };
+                let values = if keep_together {
+                    crate::width::wrap_unbroken(cell, available)
+                } else {
+                    crate::width::wrap_word_lines(cell, available)
+                };
+                for (line, value) in values.into_iter().enumerate() {
+                    let prefix = if on_own_line {
+                        String::new()
+                    } else {
+                        let header = if line == 0 { &label[..] } else { "" };
+                        format!("{}  ", pad_cell(header, label_width, Align::Left))
+                    };
+                    lines.push(
+                        format!("{prefix}{}", pad_cell(&value, available, align))
+                            .trim_end()
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        lines
+    }
+
     fn column_widths(&self) -> Vec<usize> {
         let model_column = self
             .columns
             .iter()
             .position(|role| *role == ColumnKind::Models);
+        let heading_width = |index: usize| {
+            self.headers
+                .get(index)
+                .into_iter()
+                .flat_map(|label| label.split_whitespace())
+                .map(visible_width)
+                .max()
+                .unwrap_or_default()
+        };
         let numeric_content_widths = self
             .columns
             .iter()
@@ -177,6 +266,7 @@ impl SimpleTable {
                     .map(|cell| visible_width_max_line(cell))
                     .max()
                     .unwrap_or_default()
+                    .max(heading_width(index))
             })
             .collect::<Vec<_>>();
         let text_content_widths = self
@@ -187,13 +277,25 @@ impl SimpleTable {
                 if *role == ColumnKind::Numeric {
                     return 0;
                 }
-                self.rows
+                let minimum = self
+                    .rows
                     .iter()
                     .flatten()
                     .filter_map(|row| row.cells.get(index))
-                    .map(|cell| visible_width_max_line(cell))
+                    .map(|cell| {
+                        if index == 0 && self.compact_dates && wrap::is_iso_date(cell) {
+                            5
+                        } else {
+                            visible_width_max_line(cell)
+                        }
+                    })
                     .max()
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                if *role == ColumnKind::Primary {
+                    minimum.max(heading_width(index))
+                } else {
+                    minimum
+                }
             })
             .collect::<Vec<_>>();
         let content_widths = self
@@ -210,9 +312,14 @@ impl SimpleTable {
             })
             .collect::<Vec<_>>();
         let mut content_widths = content_widths;
+        let force_date = self.force_compact_date();
         for row in self.rows.iter().flatten() {
             for (index, cell) in row.cells.iter().enumerate() {
-                let cell_width = visible_width_max_line(cell);
+                let cell_width = if index == 0 && force_date && wrap::is_iso_date(cell) {
+                    5
+                } else {
+                    visible_width_max_line(cell)
+                };
                 let cell_width = if model_column == Some(index) {
                     cell_width.min(MAX_MODELS_CONTENT_WIDTH)
                 } else {
@@ -238,9 +345,8 @@ impl SimpleTable {
                 }
             })
             .collect::<Vec<_>>();
-        let total_required = cli_table_required_width(&widths);
-        let first_column_min = if self.compact_dates && total_required <= self.terminal_width {
-            12
+        let first_column_min = if self.columns.first() == Some(&ColumnKind::Primary) {
+            heading_width(0).saturating_add(2).max(10)
         } else {
             10
         };
@@ -258,21 +364,27 @@ impl SimpleTable {
         )
     }
 
+    fn force_compact_date(&self) -> bool {
+        self.date_compaction_width
+            .is_some_and(|limit| self.terminal_width <= limit)
+    }
+
     fn compact_date_row(&self, row: &[String], widths: &[usize]) -> Vec<String> {
-        if !self.compact_dates
-            || widths
-                .first()
-                .copied()
-                .unwrap_or_default()
-                .saturating_sub(2)
-                >= 10
-        {
-            return row.to_vec();
-        }
         let mut row = row.to_vec();
-        compact_first_cell(&mut row);
+        if self.force_compact_date()
+            || (self.compact_dates && widths.first().copied().unwrap_or_default() < 12)
+        {
+            compact_first_cell(&mut row);
+        }
         row
     }
+}
+
+fn cell_alignment(columns: &[ColumnKind], index: usize, first: Option<Align>) -> Align {
+    first
+        .filter(|_| index == 0)
+        .or_else(|| columns.get(index).copied().map(ColumnKind::alignment))
+        .unwrap_or(Align::Left)
 }
 
 fn table_line(
@@ -284,10 +396,7 @@ fn table_line(
     let mut line = String::from("│");
     for (index, width) in widths.iter().enumerate() {
         let cell = cells.get(index).map(String::as_str).unwrap_or("");
-        let align = first_align
-            .filter(|_| index == 0)
-            .or_else(|| columns.get(index).copied().map(ColumnKind::alignment))
-            .unwrap_or(Align::Left);
+        let align = cell_alignment(columns, index, first_align);
         line.push(' ');
         line.push_str(&pad_cell(cell, width.saturating_sub(2), align));
         line.push(' ');

@@ -5,27 +5,40 @@
 
 (def default-commands ["claude daily" "claude session" "codex daily" "daily"])
 
+(def opencode-forks
+  (for [n [0 10 50 100 200]
+        mode ["before" "indexed" "through"]
+        :when (or (pos? n) (not= mode "through"))
+        :let [subdir (str mode "-" n)]]
+    {:fixture (keyword subdir) :option :opencode-forks-fixture-dir :subdir subdir
+     :env-var "OPENCODE_DATA_DIR" :forks n :label (str n " forks, " mode)}))
+
 (def shape-fixtures
-  [{:fixture :many-files :option :many-files-fixture-dir :label "many small files"
-    :desc "Claude logs spread as many small files over many project directories, so discovery dominates"}
-   {:fixture :proxy :option :proxy-fixture-dir :label "requestless proxy"
-    :desc "Claude logs written through a gateway that drops `requestId`, so responses are deduplicated along `uuid`/`parentUuid` chains"}
-   {:fixture :small :option :small-fixture-dir :label "tiny"
-    :desc "a few MiB of Claude logs, so fixed startup cost such as building the pricing map dominates"}
-   {:fixture :opencode :option :opencode-fixture-dir :label "large OpenCode database" :env-var "OPENCODE_DATA_DIR"
-    :desc "a WAL-mode `opencode.db` whose `session_message` payloads, up to 48 KiB, hold long content before their token counts, so reading payloads dominates"}])
+  (into
+   [{:fixture :many-files :option :many-files-fixture-dir :label "many small files"
+     :desc "Claude logs spread as many small files over many project directories, so discovery dominates"}
+    {:fixture :proxy :option :proxy-fixture-dir :label "requestless proxy"
+     :desc "Claude logs written through a gateway that drops `requestId`, so responses are deduplicated along `uuid`/`parentUuid` chains"}
+    {:fixture :small :option :small-fixture-dir :label "tiny"
+     :desc "a few MiB of Claude logs, so fixed startup cost such as building the pricing map dominates"}
+    {:fixture :opencode :option :opencode-fixture-dir :label "large OpenCode database" :env-var "OPENCODE_DATA_DIR"
+     :desc "a WAL-mode `opencode.db` whose `session_message` payloads, up to 48 KiB, hold long content before their token counts, so reading payloads dominates"}]
+   opencode-forks))
 
 (def median-mtime "{median-mtime}")
 (def recent-mtime "{recent-mtime}")
 
 (def shape-commands
-  [{:fixture :large :command (str "claude daily --since " median-mtime)}
-   {:fixture :large :command (str "claude daily --since " recent-mtime)}
-   {:fixture :large :command "codex session"}
-   {:fixture :many-files :command "claude daily"}
-   {:fixture :proxy :command "claude daily"}
-   {:fixture :small :command "daily"}
-   {:fixture :opencode :command "opencode daily"}])
+  (into
+   [{:fixture :large :command (str "claude daily --since " median-mtime)}
+    {:fixture :large :command (str "claude daily --since " recent-mtime)}
+    {:fixture :large :command "codex session"}
+    {:fixture :many-files :command "claude daily"}
+    {:fixture :proxy :command "claude daily"}
+    {:fixture :small :command "daily"}
+    {:fixture :opencode :command "opencode daily"}
+    {:fixture :opencode :command "opencode daily --single-thread"}]
+   (for [{:keys [fixture]} opencode-forks] {:fixture fixture :command "opencode daily"})))
 
 (def cli-spec
   {:base-bin {:ref "FILE" :desc "Base ccusage binary, built from the PR's base commit"}
@@ -39,6 +52,7 @@
    :proxy-fixture-dir {:ref "DIR" :desc "Claude fixture generated with --claude-shape requestless-proxy; optional"}
    :small-fixture-dir {:ref "DIR" :desc "Claude fixture of a few MiB; optional"}
    :opencode-fixture-dir {:ref "DIR" :desc "OpenCode fixture (OPENCODE_DATA_DIR) generated with --opencode-output-dir; optional"}
+   :opencode-forks-fixture-dir {:ref "DIR" :desc "OpenCode fork variants generated with --opencode-forks-output-dir; optional"}
    :output {:ref "FILE"}
    :runs {:coerce :long :default 11 :ref "N" :desc "Interleaved measured rounds; at least 3"}
    :warmup {:coerce :long :default 2 :ref "N" :desc "Interleaved warmup rounds"}

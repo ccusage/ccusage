@@ -13,7 +13,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: x-ryoppippi/setup-nix@530b9f415152e0e6e14c74602db237ae8fd01503 # v0.0.10
+    - uses: x-ryoppippi/setup-nix@4307512a7a89ac90f1268b1a4f3e138df1b1a29b # v0.0.11
       with:
         cache: auto
         cache-scope: ${{ inputs.cache-scope }}
@@ -22,3 +22,4 @@ runs:
         extra-conf: |
           keep-derivations = true
           keep-outputs = true
+          accept-flake-config = true

@@ -38,7 +38,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 7274,
       "cacheReadTokens": 120106,
-      "inputTokens": 80000,
+      "inputTokens": 79000,
       "metadata": {
         "agents": [
           "amp",
@@ -116,9 +116,9 @@ exit: 0
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
           "cost": 0.12725,
-          "inputTokens": 2010,
+          "inputTokens": 1010,
           "modelName": "[pi] gpt-5",
-          "outputTokens": 201,
+          "outputTokens": 101,
           "storedCost": 0.125
         },
         {
@@ -409,16 +409,16 @@ exit: 0
         "qwen3-coder-plus",
         "unknown"
       ],
-      "outputTokens": 15244,
+      "outputTokens": 15144,
       "period": "2025-12",
       "totalCost": 9.750657760000001,
-      "totalTokens": 223294
+      "totalTokens": 222194
     },
     {
       "agent": "all",
       "cacheCreationTokens": 10491,
       "cacheReadTokens": 1186194,
-      "inputTokens": 1181096,
+      "inputTokens": 1181316,
       "metadata": {
         "agents": [
           "amp",
@@ -445,6 +445,15 @@ exit: 0
       },
       "modelBreakdowns": [
         {
+          "cacheCreationTokens": 601,
+          "cacheReadTokens": 21006,
+          "cost": 4.03416685,
+          "inputTokens": 2860,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 1223,
+          "storedCost": 4.034
+        },
+        {
           "cacheCreationTokens": 1650,
           "cacheReadTokens": 58200,
           "cost": 4.0326025,
@@ -452,15 +461,6 @@ exit: 0
           "modelName": "claude-haiku-4-5-20251001",
           "outputTokens": 4288,
           "storedCost": 4.0
-        },
-        {
-          "cacheCreationTokens": 601,
-          "cacheReadTokens": 21006,
-          "cost": 4.0301668500000005,
-          "inputTokens": 2790,
-          "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 1216,
-          "storedCost": 4.03
         },
         {
           "cacheCreationTokens": 200,
@@ -683,6 +683,15 @@ exit: 0
         },
         {
           "cacheCreationTokens": 0,
+          "cacheReadTokens": 1000,
+          "cost": 0.009749999999999998,
+          "inputTokens": 2160,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 556,
+          "storedCost": 0.003
+        },
+        {
+          "cacheCreationTokens": 0,
           "cacheReadTokens": 3000,
           "cost": 0.007427999999999999,
           "inputTokens": 20500,
@@ -697,15 +706,6 @@ exit: 0
           "missingPricing": true,
           "modelName": "GLM-5.3",
           "outputTokens": 620
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 1000,
-          "cost": 0.006749999999999999,
-          "inputTokens": 2100,
-          "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 550,
-          "storedCost": 0.0
         },
         {
           "cacheCreationTokens": 60,
@@ -1176,10 +1176,10 @@ exit: 0
         "unknown",
         "zcode-mystery-1"
       ],
-      "outputTokens": 38641,
+      "outputTokens": 38663,
       "period": "2026-01",
-      "totalCost": 18.236879114999997,
-      "totalTokens": 2425226
+      "totalCost": 18.246879115,
+      "totalTokens": 2425468
     },
     {
       "agent": "all",
@@ -1213,10 +1213,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1262107,
-    "outputTokens": 54392,
-    "totalCost": 27.990890625,
-    "totalTokens": 2652038,
+    "inputTokens": 1261327,
+    "outputTokens": 54314,
+    "totalCost": 28.000890625,
+    "totalTokens": 2651180,
     "unpricedModels": [
       "GLM-5.3",
       "[openclaw] openclaw-mystery-1",

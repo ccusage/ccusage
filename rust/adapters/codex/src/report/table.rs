@@ -1,10 +1,10 @@
 use crate::{
     CodexGroup, Color, ColumnKind, PricingMap, SimpleTable, cli::SharedArgs, color,
     format_breakdown_model_label, format_currency, format_models_multiline, format_number,
-    sanitize_terminal_text, speed::CodexSpeedPolicy,
+    sanitize_terminal_text, speed::CodexSpeedPolicy, sum_costs,
 };
 
-use super::{calculate_codex_model_cost, calculate_group_cost, non_cached_input_tokens};
+use super::{calculate_codex_model_cost, non_cached_input_tokens};
 
 pub(super) fn codex_table_columns(
     first_column: &'static str,
@@ -42,16 +42,14 @@ pub(super) fn codex_table_columns(
 pub(super) fn codex_table_row(
     label: &str,
     group: &CodexGroup,
-    pricing: Option<&PricingMap>,
-    speed: CodexSpeedPolicy,
     no_cost: bool,
+    cost: f64,
 ) -> (Vec<String>, u64, f64) {
     let input_tokens = non_cached_input_tokens(
         group.input_tokens,
         group.cached_input_tokens,
         group.cache_creation_tokens,
     );
-    let cost = calculate_group_cost(group, pricing, speed);
     let models = format_models_multiline(&group.models.keys().cloned().collect::<Vec<_>>());
     let mut row = vec![
         sanitize_terminal_text(label),
@@ -78,7 +76,7 @@ pub(super) struct CodexTableTotals {
     output_tokens: u64,
     reasoning_output_tokens: u64,
     total_tokens: u64,
-    cost: f64,
+    costs: Vec<f64>,
 }
 
 impl CodexTableTotals {
@@ -95,7 +93,7 @@ impl CodexTableTotals {
             .reasoning_output_tokens
             .saturating_add(group.reasoning_output_tokens);
         self.total_tokens = self.total_tokens.saturating_add(group.total_tokens);
-        self.cost += cost;
+        self.costs.push(cost);
     }
 }
 
@@ -212,7 +210,11 @@ pub(super) fn codex_table_total_row(
             Color::Yellow,
         ),
         color(shared, format_number(totals.total_tokens), Color::Yellow),
-        color(shared, format_currency(totals.cost), Color::Yellow),
+        color(
+            shared,
+            format_currency(sum_costs(totals.costs.iter().copied())),
+            Color::Yellow,
+        ),
     ];
     if no_cost {
         row.pop();

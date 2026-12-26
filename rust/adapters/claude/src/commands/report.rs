@@ -1,16 +1,12 @@
-use std::sync::Arc;
-
 use ccusage_core::{
     DEFAULT_RECENT_DAYS, MILLIS_PER_DAY, ReportWindow, Result, SessionAccumulator, TimestampMs,
     UsageSummary,
     cli::{
-        BlocksArgs, ClaudeReport, DailyArgs, SessionArgs, SharedArgs, SortOrder,
-        session_cost_ordering,
+        AgentReportKind, BlocksArgs, ClaudeReport, DailyArgs, SessionArgs, SharedArgs, SortOrder,
     },
-    fast::FxHashMap,
-    print_json_or_jq, print_usage_table, sort_summaries,
+    json_output, print_usage_table, sort_report_rows,
     summary::{Bucket, summarize_bucket, summarize_by_day},
-    totals_json, wants_json,
+    summary_period, totals_json,
 };
 use serde_json::json;
 
@@ -19,7 +15,9 @@ use crate::{
         block_json, filter_blocks_by_date, identify_session_blocks, print_active_block_detail,
         print_blocks_table, sort_blocks,
     },
-    load_daily_summaries, load_entries, load_entries_since,
+    daily::session::load_session_rows,
+    load::load_block_entries,
+    load_daily_summaries, load_entries_since,
 };
 
 mod json;
@@ -41,23 +39,27 @@ pub fn run_report(report: ClaudeReport, project: Option<&str>) -> Result<()> {
 fn run_daily(args: DailyArgs, project: Option<&str>) -> Result<()> {
     let shared = args.shared.clone();
     let mut rows = load_daily_summaries(&shared, project, args.instances || project.is_some())?;
-    sort_summaries(&mut rows, &shared.order.unwrap_or_default(), &|row| {
-        row.date.as_deref().unwrap_or_default()
-    });
+    sort_report_rows(
+        &mut rows,
+        AgentReportKind::Daily,
+        shared.order,
+        |row| row.date.as_deref().unwrap_or_default(),
+        |row| row.total_cost,
+    );
 
-    if wants_json(&shared) {
+    if let Some(json) = json_output(&shared) {
         if args.instances && rows.iter().any(|row| row.project.is_some()) {
             let output = json!({
                 "projects": group_project_output(&rows),
                 "totals": totals_json(&rows),
             });
-            print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+            json.print(output)?;
         } else {
             let output = json!({
                 "daily": rows.iter().map(summary_json).collect::<Vec<_>>(),
                 "totals": totals_json(&rows),
             });
-            print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+            json.print(output)?;
         }
         return Ok(());
     }
@@ -74,26 +76,38 @@ fn run_daily(args: DailyArgs, project: Option<&str>) -> Result<()> {
 }
 
 fn run_bucket(shared: SharedArgs, bucket: Bucket, project: Option<&str>) -> Result<()> {
-    let entries = load_entries_since(&shared, project)?
-        .into_iter()
-        .map(|entry| entry.entry)
-        .collect::<Vec<_>>();
-    let mut daily = summarize_by_day(&entries)?;
-    sort_summaries(&mut daily, &shared.order.unwrap_or_default(), &|row| {
-        row.date.as_deref().unwrap_or_default()
-    });
-
-    let mut buckets = summarize_bucket(&daily, bucket);
-    sort_summaries(
-        &mut buckets,
-        &shared.order.unwrap_or_default(),
-        &|row| match bucket {
-            Bucket::Monthly => row.month.as_deref().unwrap_or_default(),
-            Bucket::Weekly(_) => row.week.as_deref().unwrap_or_default(),
-        },
+    // NOTE(2026-12-25): The compact reader skips scan statistics. Keep the full loader so --debug reports file and deduplication counts.
+    let mut daily = if shared.debug {
+        let entries = load_entries_since(&shared, project)?
+            .into_iter()
+            .map(|entry| entry.entry)
+            .collect::<Vec<_>>();
+        summarize_by_day(&entries)?
+    } else {
+        load_daily_summaries(&shared, project, false)?
+    };
+    sort_report_rows(
+        &mut daily,
+        AgentReportKind::Daily,
+        shared.order,
+        |row| row.date.as_deref().unwrap_or_default(),
+        |row| row.total_cost,
     );
 
-    if wants_json(&shared) {
+    let mut buckets = summarize_bucket(&daily, bucket);
+    let (kind, period): (_, fn(&UsageSummary) -> &str) = match bucket {
+        Bucket::Monthly => (AgentReportKind::Monthly, |row| {
+            row.month.as_deref().unwrap_or_default()
+        }),
+        Bucket::Weekly(_) => (AgentReportKind::Weekly, |row| {
+            row.week.as_deref().unwrap_or_default()
+        }),
+    };
+    sort_report_rows(&mut buckets, kind, shared.order, period, |row| {
+        row.total_cost
+    });
+
+    if let Some(json) = json_output(&shared) {
         let key = match bucket {
             Bucket::Monthly => "monthly",
             Bucket::Weekly(_) => "weekly",
@@ -102,7 +116,7 @@ fn run_bucket(shared: SharedArgs, bucket: Bucket, project: Option<&str>) -> Resu
             key: buckets.iter().map(summary_json).collect::<Vec<_>>(),
             "totals": totals_json(&buckets),
         });
-        print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+        json.print(output)?;
         return Ok(());
     }
 
@@ -127,17 +141,20 @@ fn run_session(args: SessionArgs, project: Option<&str>) -> Result<()> {
             || row.cache_creation_tokens > 0
             || row.cache_read_tokens > 0
     });
-    ccusage_core::sort::stable_by(&mut rows, |a, b| match session_cost_ordering(&shared) {
-        SortOrder::Asc => a.total_cost.total_cmp(&b.total_cost),
-        SortOrder::Desc => b.total_cost.total_cmp(&a.total_cost),
-    });
+    sort_report_rows(
+        &mut rows,
+        AgentReportKind::Session,
+        shared.order,
+        summary_period,
+        |row| row.total_cost,
+    );
 
-    if wants_json(&shared) {
+    if let Some(json) = json_output(&shared) {
         let output = json!({
             "sessions": rows.iter().map(session_summary_json).collect::<Vec<_>>(),
             "totals": totals_json(&rows),
         });
-        print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+        json.print(output)?;
         return Ok(());
     }
 
@@ -152,43 +169,17 @@ fn run_session(args: SessionArgs, project: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn load_session_rows(shared: &SharedArgs, project: Option<&str>) -> Result<Vec<UsageSummary>> {
-    let entries = load_entries_since(shared, project)?;
-    let mut grouped = Vec::<SessionAccumulator>::new();
-    let mut group_indexes = FxHashMap::<(Arc<str>, Arc<str>), usize>::default();
-    for entry in &entries {
-        let key = (
-            Arc::clone(&entry.project_path),
-            Arc::clone(&entry.session_id),
-        );
-        let index = *group_indexes.entry(key).or_insert_with(|| {
-            let index = grouped.len();
-            grouped.push(SessionAccumulator::default());
-            index
-        });
-        grouped[index].add_entry(entry);
-    }
-
-    let mut rows = Vec::with_capacity(grouped.len());
-    for group in grouped {
-        rows.push(group.into_summary()?);
-    }
-    Ok(rows)
-}
-
 fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
-    let entries = load_entries_since(shared, None)?;
-    let mut session_entries = entries
-        .into_iter()
-        .filter(|entry| {
-            entry.recorded_session_id.as_deref() == Some(id) || entry.session_id.as_ref() == id
-        })
-        .collect::<Vec<_>>();
+    let mut entries = load_entries_since(shared, None)?;
+    entries.retain(|entry| {
+        entry.recorded_session_id.as_deref() == Some(id) || entry.session_id.as_ref() == id
+    });
+    let mut session_entries = entries.iter().collect::<Vec<_>>();
     session_entries.sort_by_key(|entry| entry.timestamp);
 
     if session_entries.is_empty() {
-        if wants_json(shared) {
-            ccusage_core::outln!("null")?;
+        if let Some(json) = json_output(shared) {
+            json.print(serde_json::Value::Null)?;
         } else {
             ccusage_core::errln!("No session found with ID: {id}");
         }
@@ -196,13 +187,13 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
     }
 
     let mut session = SessionAccumulator::default();
-    for entry in &session_entries {
+    for &entry in &session_entries {
         session.add_entry(entry);
     }
     let mut summary = session.into_summary()?;
     summary.session_id = Some(id.to_string());
 
-    if wants_json(shared) {
+    if let Some(json) = json_output(shared) {
         if shared.requested_order() == Some(SortOrder::Desc) {
             // NOTE(2026-11-21): The entries are already sorted ascending. Flipping each equal-timestamp run back keeps ties in the order a stable descending sort gives.
             session_entries.reverse();
@@ -227,7 +218,7 @@ fn run_session_id(id: &str, shared: &SharedArgs) -> Result<()> {
                 "costUSD": entry.recorded_cost.unwrap_or(0.0),
             })).collect::<Vec<_>>(),
         });
-        print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+        json.print(output)?;
         return Ok(());
     }
 
@@ -245,8 +236,8 @@ fn run_blocks(args: BlocksArgs, project: Option<&str>) -> Result<()> {
     let session_duration = args.session_length;
     let shared = args.shared.clone();
     let now = shared.clock.now().into();
-    let entries = load_entries(&shared, project)?;
-    let mut blocks = identify_session_blocks(entries, session_duration, now);
+    let entries = load_block_entries(&shared, project)?;
+    let mut blocks = identify_session_blocks(&entries, session_duration, now)?;
     let window = ReportWindow::from_shared(&shared);
     filter_blocks_by_date(&mut blocks, &window);
     sort_blocks(&mut blocks, &shared.order.unwrap_or_default());
@@ -273,11 +264,11 @@ fn run_blocks(args: BlocksArgs, project: Option<&str>) -> Result<()> {
         .token_limit
         .unwrap_or(ccusage_core::cli::TokenLimit::Max)
         .resolve(max_tokens);
-    if wants_json(&shared) {
+    if let Some(json) = json_output(&shared) {
         let output = json!({
             "blocks": blocks.iter().map(|block| block_json(block, args.token_limit.and(token_limit), now)).collect::<Vec<_>>(),
         });
-        print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost)?;
+        json.print(output)?;
         return Ok(());
     }
 

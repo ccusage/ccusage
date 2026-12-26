@@ -51,9 +51,12 @@ fn table_rows_and_totals_render_cache_creation_tokens() {
     let (row, input_tokens, cost) = codex_table_row(
         "2026-08-20",
         &group,
-        Some(&PricingMap::default()),
-        CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         false,
+        crate::report::calculate_group_cost(
+            &group,
+            Some(&PricingMap::default()),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+        ),
     );
     let mut totals = CodexTableTotals::default();
     totals.add(&group, input_tokens, cost);
@@ -80,17 +83,23 @@ fn daily_rows_leave_date_compaction_to_the_table() {
     let (row, _, _) = codex_table_row(
         "2026-08-20",
         &group,
-        Some(&PricingMap::default()),
-        CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         false,
+        crate::report::calculate_group_cost(
+            &group,
+            Some(&PricingMap::default()),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+        ),
     );
     let (no_cost_headers, no_cost_columns) = codex_table_columns("Date", true);
     let (no_cost_row, _, _) = codex_table_row(
         "2026-08-20",
         &group,
-        Some(&PricingMap::default()),
-        CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         true,
+        crate::report::calculate_group_cost(
+            &group,
+            Some(&PricingMap::default()),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+        ),
     );
 
     assert_eq!(headers[5], "Cache Create");
@@ -120,16 +129,22 @@ fn no_cost_daily_columns_match_detail_and_total_rows() {
     let (first_row, first_input, first_cost) = codex_table_row(
         "2026-08-20",
         &group,
-        Some(&PricingMap::default()),
-        CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         true,
+        crate::report::calculate_group_cost(
+            &group,
+            Some(&PricingMap::default()),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+        ),
     );
     let (second_row, second_input, second_cost) = codex_table_row(
         "2026-08-21",
         &group,
-        Some(&PricingMap::default()),
-        CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         true,
+        crate::report::calculate_group_cost(
+            &group,
+            Some(&PricingMap::default()),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+        ),
     );
     let mut totals = CodexTableTotals::default();
     totals.add(&group, first_input, first_cost);
@@ -234,9 +249,12 @@ fn breakdown_rows_render_one_sub_row_per_model_with_matching_totals() {
     let (row, group_input, _) = codex_table_row(
         "2026-08-20",
         &group,
-        Some(&PricingMap::default()),
-        CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         false,
+        crate::report::calculate_group_cost(
+            &group,
+            Some(&PricingMap::default()),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+        ),
     );
     assert_eq!(input, group_input);
     assert_eq!(row[2], format_number(group_input));
@@ -255,9 +273,12 @@ fn table_pushes_no_extra_rows_without_breakdown_flag() {
     let (row, _, _) = codex_table_row(
         "2026-08-20",
         &group,
-        Some(&PricingMap::default()),
-        CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
         false,
+        crate::report::calculate_group_cost(
+            &group,
+            Some(&PricingMap::default()),
+            CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
+        ),
     );
 
     assert!(!shared.breakdown);

@@ -1,35 +1,10 @@
 ---
 source: crates/ccusage/tests/cline_cli.rs
+assertion_line: 18
 expression: report
 ---
 {
   "sessions": [
-    {
-      "cacheCreationTokens": 20,
-      "cacheReadTokens": 45,
-      "firstActivity": "2026-11-01T00:01:00.000Z",
-      "inputTokens": 155,
-      "lastActivity": "2026-11-01T00:01:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 20,
-          "cacheReadTokens": 45,
-          "cost": 0.0002,
-          "inputTokens": 155,
-          "modelName": "claude-sonnet-4-20250514",
-          "outputTokens": 31,
-          "storedCost": 0.0002
-        }
-      ],
-      "modelsUsed": [
-        "claude-sonnet-4-20250514"
-      ],
-      "outputTokens": 31,
-      "projectPath": "Cline",
-      "sessionId": "cli:session-a",
-      "totalCost": 0.0002,
-      "totalTokens": 251
-    },
     {
       "cacheCreationTokens": 10,
       "cacheReadTokens": 5,
@@ -55,6 +30,32 @@ expression: report
       "sessionId": "task:session-a",
       "totalCost": 0.001,
       "totalTokens": 135
+    },
+    {
+      "cacheCreationTokens": 20,
+      "cacheReadTokens": 45,
+      "firstActivity": "2026-11-01T00:01:00.000Z",
+      "inputTokens": 155,
+      "lastActivity": "2026-11-01T00:01:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 20,
+          "cacheReadTokens": 45,
+          "cost": 0.0002,
+          "inputTokens": 155,
+          "modelName": "claude-sonnet-4-20250514",
+          "outputTokens": 31,
+          "storedCost": 0.0002
+        }
+      ],
+      "modelsUsed": [
+        "claude-sonnet-4-20250514"
+      ],
+      "outputTokens": 31,
+      "projectPath": "Cline",
+      "sessionId": "cli:session-a",
+      "totalCost": 0.0002,
+      "totalTokens": 251
     }
   ],
   "totals": {

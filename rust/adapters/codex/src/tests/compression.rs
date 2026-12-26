@@ -457,6 +457,7 @@ fn compressed_rollouts_match_plain_json_reports_for_every_report_mode() {
             Some(&pricing),
             CodexSpeedPolicy::Forced(CodexServiceTier::Standard),
             CostMode::Calculate,
+            None,
         )
     };
 

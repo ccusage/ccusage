@@ -5,7 +5,8 @@ use std::{
 
 use crate::{
     LoadedEntry, ModelBreakdown, Result, TimestampMs, TokenCounts, UsageSummary,
-    cli::{DayLabel, SortOrder, WeekDay},
+    accounting::add_optional_count,
+    cli::{AgentReportKind, DayLabel, SortOrder, WeekDay},
     cli_error,
     fast::{FxHashMap, FxHashSet},
     format_rfc3339_millis,
@@ -79,9 +80,7 @@ impl UsageAccumulator {
         if let Some(credits) = entry.credits {
             *self.credits.get_or_insert(0.0) += credits;
         }
-        if let Some(message_count) = entry.message_count {
-            *self.message_count.get_or_insert(0) += message_count;
-        }
+        self.message_count = add_optional_count(self.message_count, entry.message_count);
         if let Some(model) = &entry.model {
             let model = crate::model_aliases::resolve_model_name(model);
             let index = if let Some(index) = self.breakdown_indexes.get(model.as_ref()) {
@@ -257,9 +256,7 @@ fn aggregate_summaries(rows: &[&UsageSummary]) -> UsageSummary {
         if let Some(credits) = row.credits {
             *summary.credits.get_or_insert(0.0) += credits;
         }
-        if let Some(message_count) = row.message_count {
-            *summary.message_count.get_or_insert(0) += message_count;
-        }
+        summary.message_count = add_optional_count(summary.message_count, row.message_count);
         for model in &row.models_used {
             if seen_models.insert(model.clone()) {
                 summary.models_used.push(model.clone());
@@ -284,15 +281,25 @@ fn aggregate_summaries(rows: &[&UsageSummary]) -> UsageSummary {
     summary
 }
 
-pub fn sort_summaries(
-    rows: &mut [UsageSummary],
-    order: &SortOrder,
-    date_fn: &dyn Fn(&UsageSummary) -> &str,
+pub fn sort_report_rows<T>(
+    rows: &mut [T],
+    kind: AgentReportKind,
+    requested: Option<SortOrder>,
+    key: impl Fn(&T) -> &str,
+    cost: impl Fn(&T) -> f64,
 ) {
-    rows.sort_by(|a, b| match order {
-        SortOrder::Asc => date_fn(a).cmp(date_fn(b)),
-        SortOrder::Desc => date_fn(b).cmp(date_fn(a)),
-    });
+    let order = SortOrder::for_report(kind, requested);
+    let directed = |ordering: std::cmp::Ordering| match order {
+        SortOrder::Asc => ordering,
+        SortOrder::Desc => ordering.reverse(),
+    };
+    if kind == AgentReportKind::Session {
+        crate::sort::stable_by(rows, |a, b| {
+            directed(cost(a).total_cmp(&cost(b))).then_with(|| key(a).cmp(key(b)))
+        });
+    } else {
+        rows.sort_by(|a, b| directed(key(a).cmp(key(b))));
+    }
 }
 
 pub fn week_start(date: &str, start: WeekDay) -> Option<String> {

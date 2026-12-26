@@ -1,6 +1,6 @@
 use super::{
     AtomicUsize, Lookup, MatchKind, Ordering, PricingMap, build_time_models_dev_json,
-    build_time_pricing_json, embedded_models_dev_pricing, fs_fixture, layered, online,
+    build_time_pricing_json, embedded_models_dev_pricing, fs_fixture, layered,
 };
 
 #[test]
@@ -18,25 +18,27 @@ fn live_catalogue_is_selected_once_after_authoritative_misses() {
         }"#,
     );
     live.mark_test_exact_only("sample-20260101");
-    let pricing = online(&pricing);
-    let attempts = AtomicUsize::new(0);
-    let fetch = || {
-        attempts.fetch_add(1, Ordering::Relaxed);
-        Some(&live)
-    };
+    static LIVE: std::sync::OnceLock<PricingMap> = std::sync::OnceLock::new();
+    static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+    LIVE.set(live).unwrap();
+    pricing.models_dev_source = Some(crate::pricing::fetch::Secondary::Fixture(|| {
+        ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+        LIVE.get()
+    }));
+    let pricing = pricing.with_user_overrides([]);
     assert_eq!(
         pricing
-            .with_live_layer("sample", super::super::Lookup::Pricing, fetch)
             .resolve_at(None, &[("sample", MatchKind::Exact)], None)
             .map(|(_, rates)| rates)
             .unwrap()
             .input,
         1.0
     );
-    assert_eq!(attempts.load(Ordering::Relaxed), 0);
-    let merged = pricing.with_live_layer("trigger", super::super::Lookup::Pricing, fetch);
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
+    assert!(pricing.find("trigger").is_none());
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
     assert_eq!(
-        merged
+        pricing
             .resolve_at(None, &[("sample-20260101", MatchKind::Exact)], None)
             .map(|(_, rates)| rates)
             .unwrap()
@@ -45,8 +47,8 @@ fn live_catalogue_is_selected_once_after_authoritative_misses() {
     );
     assert_eq!(pricing.find("sample-20260101").unwrap().input, 3.0);
     assert_eq!(pricing.find("other-model").unwrap().input, 5.0);
-    pricing.with_live_layer("trigger-again", super::super::Lookup::Pricing, fetch);
-    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    assert!(pricing.context_limit("trigger-again").is_none());
+    assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -206,8 +208,48 @@ fn accepts_a_fetched_models_dev_body_only_when_it_prices_a_model() {
             Ok(())
         });
         assert_eq!(accepted, Some(expected), "{body}");
-        assert_eq!(pricing.is_some(), expected, "{body}");
+        assert_eq!(pricing.is_ok(), expected, "{body}");
     }
+}
+
+#[test]
+fn reports_why_models_dev_pricing_did_not_load() {
+    crate::test_support::install_pricing_snapshots();
+    let fetch_failure = super::super::fetch::load_models_dev_pricing(|_| {
+        Err(std::io::Error::other(
+            "invalid peer certificate: UnknownIssuer",
+        ))
+    });
+    let parse_failure = super::super::fetch::load_models_dev_pricing(|load| {
+        load("{}");
+        Ok(())
+    });
+
+    assert_eq!(
+        fetch_failure.err().as_deref(),
+        Some("models.dev: invalid peer certificate: UnknownIssuer")
+    );
+    assert_eq!(
+        parse_failure.err().as_deref(),
+        Some("models.dev: response listed no usable pricing")
+    );
+}
+
+#[test]
+fn keeps_why_the_models_dev_attempt_failed_for_the_missing_pricing_warning() {
+    let cell = std::sync::OnceLock::new();
+
+    let failed = super::super::fetch::load_models_dev_pricing_once(&cell, |_| {
+        Err(std::io::Error::other("connection refused"))
+    });
+
+    assert_eq!(failed.err(), Some("models.dev: connection refused"));
+    assert_eq!(
+        cell.get()
+            .and_then(|loaded| loaded.as_ref().err())
+            .map(String::as_str),
+        Some("models.dev: connection refused")
+    );
 }
 
 #[test]
@@ -306,8 +348,8 @@ fn tries_models_dev_pricing_once_per_process() {
         Ok(())
     });
 
-    assert!(failed.is_none());
-    assert!(later.is_none());
+    assert_eq!(failed.err(), Some("models.dev: temporary failure"));
+    assert_eq!(later.err(), Some("models.dev: temporary failure"));
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
 }
 
@@ -354,7 +396,7 @@ fn keeps_the_models_dev_pricing_its_one_attempt_loaded() {
         super::super::fetch::load_models_dev_pricing_once(&cell, |_| {
             Err(std::io::Error::other("must not fetch again"))
         })
-        .is_some()
+        .is_ok()
     );
 }
 

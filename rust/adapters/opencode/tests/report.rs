@@ -40,7 +40,7 @@ fn builds_opencode_daily_json_report() {
     let report = ccusage_adapter_opencode::report_json(
         &[entry],
         AgentReportKind::Daily,
-        &SortOrder::Asc,
+        Some(SortOrder::Asc),
         WeekDay::Monday,
     )
     .unwrap();

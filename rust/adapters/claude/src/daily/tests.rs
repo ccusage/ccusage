@@ -165,7 +165,10 @@ fn counts_usage_written_with_json_whitespace() {
         assert_eq!(loaded.len(), 1, "{key}{colon}");
         assert_eq!(loaded[0].usage.input_tokens, 100, "{key}{colon}");
         assert_eq!(loaded[0].usage.output_tokens, 2, "{key}{colon}");
-        assert!(super::has_usage(&path), "{key}{colon}");
+        assert!(
+            super::has_usage(&path, crate::paths::fixture_projects_root(&path).as_deref()),
+            "{key}{colon}"
+        );
     }
 }
 
@@ -179,7 +182,10 @@ fn counts_wrapped_usage_written_with_json_whitespace() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].usage.input_tokens, 100);
     assert_eq!(loaded[0].usage.output_tokens, 2);
-    assert!(super::has_usage(&path));
+    assert!(super::has_usage(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref()
+    ));
 }
 
 #[test]
@@ -197,7 +203,10 @@ fn usage_prefilter_reads_a_marker_across_the_buffer_boundary() {
     });
     let path = fixture.path("projects/project-a/session-a.jsonl");
     let loaded = read_daily_usage_file(&path, &JiffTimeZone::UTC, CostMode::Display, None);
-    assert!(super::has_usage(&path));
+    assert!(super::has_usage(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref()
+    ));
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].usage.input_tokens, 40);
 }
@@ -218,7 +227,10 @@ fn detection_and_reports_keep_parent_usage_with_a_null_advisor() {
     );
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].usage.input_tokens, 10);
-    assert!(super::has_usage(&path));
+    assert!(super::has_usage(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref()
+    ));
     assert!(diagnostics.warnings(&SharedArgs::default()).is_empty());
 }
 
@@ -249,6 +261,84 @@ fn guards_only_the_advisor_iterations_it_reads() {
 }
 
 #[test]
+fn out_of_range_iteration_counters_keep_the_parent_usage() {
+    let fixture = fs_fixture!({
+        "projects/project-a/session-a.jsonl": [
+            r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":10,"output_tokens":1,"iterations":[{"type":"message","input_tokens":1e400}]}}}"#,
+            r#"{"timestamp":"2026-01-02T10:00:01Z","message":{"usage":{"input_tokens":20,"output_tokens":1,"iterations":[{"type":"message","output_tokens":1e400},{"type":"advisor_message","model":"advisor-model","input_tokens":3,"output_tokens":1}]}}}"#,
+            r#"{"timestamp":"2026-01-02T10:00:02Z","message":{"usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","cache_read_input_tokens":1e400},{"type":"advisor_message","model":"advisor-model","input_tokens":5,"output_tokens":1}]}}}"#,
+        ]
+        .join("\n"),
+    });
+    let path = fixture.path("projects/project-a/session-a.jsonl");
+    let diagnostics = Diagnostics::new("claude");
+    let loaded = super::read_daily_usage_file_with_diagnostics(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref(),
+        &JiffTimeZone::UTC,
+        PriceTable::Display,
+        &diagnostics,
+    );
+    let input_tokens = loaded
+        .iter()
+        .map(|entry| entry.usage.input_tokens)
+        .collect::<Vec<_>>();
+    assert_eq!(input_tokens, [10, 20, 0]);
+    assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 2);
+}
+
+#[test]
+fn counts_advisor_usage_unless_zeroed_counters_contradict_the_message_iterations() {
+    for (usage, input_tokens) in [
+        (
+            r#""input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"iterations":[{"type":"message","input_tokens":4},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            0,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_1h_input_tokens":7}},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            0,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","input_tokens":0,"output_tokens":0},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            500,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":7,"ephemeral_1h_input_tokens":null}},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            500,
+        ),
+        (
+            r#""input_tokens":0,"output_tokens":0,"iterations":[{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            500,
+        ),
+        (
+            r#""input_tokens":4,"output_tokens":0,"iterations":[{"type":"message","input_tokens":4},{"type":"advisor_message","model":"m","input_tokens":500,"output_tokens":1}]"#,
+            504,
+        ),
+    ] {
+        let message = format!(r#"{{"model":"parent","usage":{{{usage}}}}}"#);
+        for line in [
+            format!(r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{message}}}"#),
+            format!(
+                r#"{{"data":{{"message":{{"timestamp":"2026-01-02T10:00:00Z","message":{message}}}}}}}"#
+            ),
+        ] {
+            let fixture = fs_fixture!({ "projects/project-a/session-a.jsonl": line.clone() });
+            let path = fixture.path("projects/project-a/session-a.jsonl");
+            let loaded = read_daily_usage_file(&path, &JiffTimeZone::UTC, CostMode::Display, None);
+
+            assert_eq!(
+                loaded
+                    .iter()
+                    .map(|entry| entry.usage.input_tokens)
+                    .sum::<u64>(),
+                input_tokens,
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn malformed_advisors_preserve_parent_and_valid_sibling_usage() {
     let fixture = fs_fixture!({
         "projects/project-a/session-a.jsonl": r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":10,"output_tokens":1,"iterations":[{"type":"advisor_message","model":"bad","input_tokens":"x"},{"type":"advisor_message","model":"good","input_tokens":3,"output_tokens":2}]}}}"#,
@@ -268,6 +358,30 @@ fn malformed_advisors_preserve_parent_and_valid_sibling_usage() {
             .map(|entry| entry.usage.input_tokens)
             .collect::<Vec<_>>(),
         [10, 3]
+    );
+    assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
+}
+
+#[test]
+fn a_compaction_copy_diagnoses_malformed_advisors_but_counts_no_advisor_usage() {
+    let fixture = fs_fixture!({
+        "projects/project-a/session-a.jsonl": r#"{"timestamp":"2026-01-02T10:00:00Z","message":{"usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","input_tokens":4},{"type":"advisor_message","model":"bad","input_tokens":"x"},{"type":"advisor_message","model":"good","input_tokens":3,"output_tokens":2}]}}}"#,
+    });
+    let path = fixture.path("projects/project-a/session-a.jsonl");
+    let diagnostics = Diagnostics::new("claude");
+    let loaded = super::read_daily_usage_file_with_diagnostics(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref(),
+        &JiffTimeZone::UTC,
+        PriceTable::Display,
+        &diagnostics,
+    );
+    assert_eq!(
+        loaded
+            .iter()
+            .map(|entry| entry.usage.input_tokens)
+            .collect::<Vec<_>>(),
+        [0]
     );
     assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
 }
@@ -316,7 +430,10 @@ fn irrelevant_outer_advisor_fields_do_not_reject_progress_usage() {
         );
         assert_eq!(loaded.len(), 1, "{message}");
         assert_eq!(loaded[0].usage.input_tokens, 10);
-        assert!(super::has_usage(&path));
+        assert!(super::has_usage(
+            &path,
+            crate::paths::fixture_projects_root(&path).as_deref()
+        ));
         assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 0);
     }
 }
@@ -338,7 +455,10 @@ fn records_a_malformed_advisor_iteration_as_invalid_data() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].usage.input_tokens, 10);
     assert_eq!(loaded[0].usage.output_tokens, 1);
-    assert!(super::has_usage(&path));
+    assert!(super::has_usage(
+        &path,
+        crate::paths::fixture_projects_root(&path).as_deref()
+    ));
     assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
 }
 
@@ -895,15 +1015,19 @@ fn daily_advisor_gate_preserves_the_previous_extraction() {
         ] {
             let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
             let reference = format!(r#"{{"message":{message}}}"#);
-            let previous = crate::advisor::advisor_usages_from_line(reference.as_bytes()).unwrap();
+            let previous = crate::advisor::advisor_usages_from_line(
+                reference.as_bytes(),
+                crate::advisor::ParentUsage::Reported,
+            )
+            .unwrap();
             let actual = lookup.usages(line.as_bytes()).unwrap();
             match lookup {
-                crate::advisor::AdvisorLookup::AskLine => {
+                crate::advisor::AdvisorLookup::AskLine(_) => {
                     retained += 1;
                     assert_eq!(actual.usages.len(), previous.usages.len(), "{line}");
                     assert_eq!(actual.malformed, previous.malformed, "{line}");
                 }
-                crate::advisor::AdvisorLookup::AskProgress => {
+                crate::advisor::AdvisorLookup::AskProgress(_) => {
                     retained += 1;
                     assert_eq!(actual.usages.len(), previous.usages.len(), "{line}");
                     assert_eq!(actual.malformed, previous.malformed, "{line}");
@@ -1168,4 +1292,60 @@ fn daily_loaded_entry_at(
     entry.key.session_id = Arc::from(session_id);
     entry.key.timestamp = timestamp;
     entry
+}
+
+const FORK_COPY_LINE: &str = r#"{"timestamp":"2026-01-01T00:00:00.000Z","sessionId":"session-fork","forkedFrom":{"sessionId":"session-parent"},"message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#;
+const FORK_COPY_PATH_SESSION_LINE: &str = r#"{"timestamp":"2026-01-01T00:00:00.000Z","forkedFrom":{"sessionId":"session-parent"},"message":{"id":"msg_parent","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":10}}}"#;
+const FORK_OWN_LINE: &str = r#"{"timestamp":"2026-01-01T00:00:01.000Z","sessionId":"session-fork","message":{"id":"msg_fork","model":"claude-sonnet-4-20250514","usage":{"input_tokens":20,"output_tokens":4}}}"#;
+
+#[test]
+fn detection_ignores_fork_copies_like_the_reader() {
+    for (lines, usable) in [
+        (vec![FORK_COPY_LINE], false),
+        (vec![FORK_COPY_PATH_SESSION_LINE], false),
+        (vec![FORK_COPY_LINE, FORK_OWN_LINE], true),
+    ] {
+        let fixture = fs_fixture!({
+            "projects/project-a/session-fork.jsonl": lines.join("\n"),
+        });
+        let path = fixture.path("projects/project-a/session-fork.jsonl");
+        let loaded = read_daily_usage_file(&path, &JiffTimeZone::UTC, CostMode::Display, None);
+        assert_eq!(!loaded.is_empty(), usable, "{lines:?}");
+        assert_eq!(
+            super::has_usage(&path, crate::paths::fixture_projects_root(&path).as_deref()),
+            usable,
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn since_detection_ignores_pruned_fork_copy_only_transcripts() {
+    for (lines, detected) in [
+        (vec![FORK_COPY_LINE], false),
+        (vec![FORK_COPY_PATH_SESSION_LINE], false),
+        (vec![FORK_COPY_LINE, FORK_OWN_LINE], true),
+    ] {
+        let fixture = fs_fixture!({
+            "projects/project-a/session-fork.jsonl": lines.join("\n"),
+        });
+        std::fs::File::options()
+            .write(true)
+            .open(fixture.path("projects/project-a/session-fork.jsonl"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(978_307_200))
+            .unwrap();
+        Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+            let shared = SharedArgs {
+                mode: CostMode::Display,
+                since: Some("20260201".parse().unwrap()),
+                timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+                single_thread: true,
+                ..SharedArgs::default()
+            };
+            let daily = load_daily(&shared, &Diagnostics::new("claude"));
+            assert!(daily.summaries.is_empty(), "{lines:?}");
+            assert_eq!(daily.detected, detected, "{lines:?}");
+        })
+    }
 }

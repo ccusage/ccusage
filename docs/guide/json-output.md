@@ -27,7 +27,7 @@ ccusage daily --json --no-cost
 ccusage blocks --json --no-cost
 ```
 
-This removes cost fields such as `totalCost`, `costUSD`, `storedCost`, and nested `cost` values while keeping token, model, date, block, burn-rate, and projection fields.
+This removes `totalCost`, `costUSD`, `storedCost`, `cost` and `burnRate.costPerHour` before the report reaches stdout or `jq`. Token rates and projected token counts remain visible. In a report from `ccusage claude daily --instances`, a project named `cost` still appears with its token counts.
 
 ## Unpriced Models
 
@@ -81,6 +81,8 @@ Update ccusage, or run without `--offline`, once the pricing source lists the mo
 ## Estimated Prices
 
 Some vendors list a model at $0 for their own free tier. When that model runs through a paid host that publishes no price of its own, such as `kyma/glm-4.7-flash`, the vendor's free tier says nothing about what the host charges. ccusage prices that usage from the closest paid listing of the same model and marks the result as an estimate. If no paid listing exists, the model is reported as [unpriced](#unpriced-models) rather than free. A provider counts as a paid host only when ccusage's pricing data shows that it charges, such as OpenRouter, Novita, Kyma, or a cloud host like Bedrock. The vendor's free tier used directly, a host's own $0 listing, a local runtime such as Ollama, and a provider that the pricing data doesn't know all still bill $0 without an estimate.
+
+[Antigravity](/guide/antigravity/#what-gets-calculated) also logs a few model IDs that no pricing data lists but that name a priced base model: `gemini-4-hydrogen-tiered-high`, `gemini-4-hydrogen-tiered-xhigh`, and a `-thinking` ID from a family that does not already bill thinking at the base rate. ccusage prices that usage at the base model's rate only after every listing for the full ID has missed, and marks the result as an estimate. Any other `tiered` ID reports missing pricing unless the catalog lists it. Other agents can still reach a base rate through a regular price-neutral match, such as `claude-sonnet-5-5-thinking`, which is not an estimate; only Antigravity builds these estimated fallbacks.
 
 - `totals.estimatedModels` lists the estimated model names, sorted and deduplicated. The key is present only when at least one entry used an estimate, so `.totals.estimatedModels // []` is safe in `jq`.
 - Each estimated entry in a summary row's `modelBreakdowns` carries `"estimatedPricing": true`. Focused `codex` reports set it on the entry in each period's `models` map instead.
@@ -489,7 +491,7 @@ The samples below are real output from the test fixtures that pin ccusage's repo
 
 ### Session Reports
 
-`ccusage session --json` emits a `session` array. Each row is one session of one source: `agent` names the source and `period` holds the session ID. When present, `metadata.lastActivity` is an RFC 3339 timestamp. Some sources add more `metadata`, such as `projectPath`, `credits`, or `reasoningOutputTokens`.
+`ccusage session --json` emits a `session` array. Each row is one session of one source: `agent` names the source and `period` holds the session ID. When present, `metadata.lastActivity` is an RFC 3339 timestamp. Copilot and Hermes include `metadata.messageCount` when a count is available. A value of `0` means the source recorded zero messages. Other session fields can include `projectPath`, `credits`, or `reasoningOutputTokens`.
 
 ```json
 {
@@ -812,7 +814,7 @@ ccusage claude daily --instances --json | jq -r '.projects | to_entries | map({p
 ccusage claude daily --instances --json | jq '.projects | to_entries[] | {project: .key, usage: (.value[] | select(.date == "2026-05-16"))}'
 ```
 
-`ccusage <command> --jq '<filter>'` passes the report to `jq`; the `jq` executable must be on your PATH.
+`ccusage <command> --jq '<filter>'` passes the report to `jq`. The `jq` executable must be on your PATH. If `ccusage claude session --id` finds no matching session, the filter receives JSON `null`.
 
 ### Using with Python
 

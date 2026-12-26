@@ -19,7 +19,7 @@ def main []: nothing -> nothing {
         [
             $"#!($nu.current-exe)"
             'def --wrapped main [...args: string] {'
-            '    if "shell" in $args and $env.TEST_FAIL_GENERATION == "true" { exit 73 }'
+            '    if "run" in $args and $env.TEST_FAIL_GENERATION == "true" { exit 73 }'
             '    if "build" in $args { print $env.TEST_SNAPSHOT_OUTPUT; return }'
             '    print "fixture nix diagnostic"'
             '}'

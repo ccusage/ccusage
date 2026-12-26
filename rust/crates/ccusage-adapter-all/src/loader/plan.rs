@@ -11,7 +11,7 @@ use crate::{
     adapter::{claude, opencode, pi},
     cli::{AgentReportKind, SharedArgs, SourceArgs},
     sources::SOURCES,
-    types::{AgentLoadSpec, AgentRows},
+    types::{AgentLoadSpec, AgentRows, LoadedAgentRows},
 };
 
 pub(super) fn run_sources<'a>(
@@ -51,12 +51,7 @@ pub(super) fn load_specs<'a>(
     sources: &'a [RunSource<'a>],
     pricing: &'a BTreeMap<&'static str, Arc<PricingMap>>,
 ) -> Vec<AgentLoadSpec<'a>> {
-    let runs =
-        |wanted: fn(&RunSourceKind) -> bool| sources.iter().any(|source| wanted(&source.source));
-    // NOTE(2026-11-01, #2007): OpenCode's claude-agent provider records the same main-thread turns that Claude Code writes to its transcript. Cross-source claims keep matching turns from being counted twice.
-    let (mut claims_tx, mut claims_rx) = if runs(|kind| matches!(kind, RunSourceKind::Claude))
-        && runs(|kind| matches!(kind, RunSourceKind::OpenCode))
-    {
+    let (mut claims_tx, mut claims_rx) = if linked_sources(sources).is_some() {
         let (sender, receiver) = claims::channel();
         (Some(sender), Some(receiver))
     } else {
@@ -68,13 +63,25 @@ pub(super) fn load_specs<'a>(
         let request = source.request(load_kind, pricing.get(id).map(Arc::as_ref));
         let load: Box<dyn FnOnce() -> Result<AgentRows> + Send + '_> = match &source.source {
             RunSourceKind::Claude => match claims_tx.take() {
-                Some(sender) => Box::new(move || claude::SOURCE.load_with_claims(&request, sender)),
+                Some(sender) => Box::new(move || {
+                    let (rows, counted) =
+                        claude::SOURCE.load_with_claims(&request, || sender.requested())?;
+                    sender.publish(counted);
+                    Ok(rows)
+                }),
                 None => Box::new(move || claude::SOURCE.load_rows(&request)),
             },
             RunSourceKind::OpenCode => match claims_rx.take() {
-                Some(receiver) => {
-                    Box::new(move || opencode::SOURCE.load_with_claims(&request, receiver))
-                }
+                Some(receiver) => Box::new(move || {
+                    let ((), rows) = opencode::SOURCE.load_with_claims(&request, |sessions| {
+                        let counted = match sessions {
+                            Some(sessions) => receiver.receive(sessions)?,
+                            None => claims::ClaudeCounted::nothing(),
+                        };
+                        Ok(((), counted))
+                    })?;
+                    Ok(rows)
+                }),
                 None => Box::new(move || opencode::SOURCE.load_rows(&request)),
             },
             RunSourceKind::BuiltIn(_) | RunSourceKind::Named(_) => {
@@ -89,6 +96,71 @@ pub(super) fn load_specs<'a>(
         });
     }
     specs
+}
+
+// NOTE(2026-11-01, #2007): OpenCode's claude-agent provider records the same main-thread turns that Claude Code writes to its transcript. Cross-source claims keep matching turns from being counted twice.
+fn linked_sources(sources: &[RunSource<'_>]) -> Option<(usize, usize)> {
+    let claude = sources
+        .iter()
+        .position(|s| matches!(s.source, RunSourceKind::Claude))?;
+    let opencode = sources
+        .iter()
+        .position(|s| matches!(s.source, RunSourceKind::OpenCode))?;
+    Some((claude, opencode))
+}
+
+pub(super) fn load_serial(
+    kind: LoadKind,
+    sources: &[RunSource<'_>],
+    pricing: &BTreeMap<&'static str, Arc<PricingMap>>,
+    progress: &mut crate::progress::UsageLoadProgress,
+) -> Result<Vec<LoadedAgentRows>> {
+    let request = |index: usize| {
+        let source = &sources[index];
+        source.request(kind, pricing.get(source.source().id()).map(Arc::as_ref))
+    };
+    let label = |index: usize| crate::progress::UsageLoadAgent(sources[index].source().label());
+    let loaded = |index: usize, agent_rows| LoadedAgentRows {
+        index,
+        agent: sources[index].source().id(),
+        agent_rows,
+    };
+    let mut rows = Vec::with_capacity(sources.len());
+    let linked = linked_sources(sources);
+    for (index, source) in sources.iter().enumerate() {
+        if let Some((claude, opencode)) = linked {
+            if index == opencode {
+                continue;
+            }
+            if index == claude {
+                // NOTE(2026-12-24, #2786): The parallel loaders each wait for the other. Resolve the claims inline to avoid deadlocking a single reader.
+                progress.start(label(opencode));
+                let (native, mirrors) = opencode::SOURCE
+                    .load_with_claims(&request(opencode), |mut wanted| {
+                        progress.start(label(claude));
+                        let result = claude::SOURCE
+                            .load_with_claims(&request(claude), || wanted.take())
+                            .inspect_err(|_| progress.fail(label(claude)))?;
+                        progress.succeed(label(claude));
+                        Ok(result)
+                    })
+                    .inspect_err(|_| progress.fail(label(opencode)))?;
+                progress.succeed(label(opencode));
+                rows.push(loaded(claude, native));
+                rows.push(loaded(opencode, mirrors));
+                continue;
+            }
+        }
+        progress.start(label(index));
+        let result = source
+            .source()
+            .load_rows(&request(index))
+            .inspect_err(|_| progress.fail(label(index)))?;
+        progress.succeed(label(index));
+        rows.push(loaded(index, result));
+    }
+    rows.sort_by_key(|row| row.index);
+    Ok(rows)
 }
 
 pub(super) fn needs_daily_family(kinds: &[AgentReportKind]) -> bool {

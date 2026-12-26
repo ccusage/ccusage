@@ -128,7 +128,11 @@ pub(crate) fn short_model_name(model: &str) -> String {
         .or_else(|| model.strip_prefix("claude-"))
         .unwrap_or(model);
     let parts = model.split('-').collect::<Vec<_>>();
-    if parts.len() >= 3 && parts.last().is_some_and(|part| part.len() == 8) {
+    if parts.len() >= 3
+        && parts
+            .last()
+            .is_some_and(|part| part.len() == 8 && part.chars().all(|ch| ch.is_ascii_digit()))
+    {
         return parts[..parts.len() - 1].join("-");
     }
     model.to_string()
@@ -141,6 +145,20 @@ pub fn format_breakdown_model_label(model: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortens_model_names_with_numeric_date_suffix() {
+        assert_eq!(short_model_name("claude-sonnet-4-20250514"), "sonnet-4");
+        assert_eq!(
+            short_model_name("anthropic/claude-sonnet-4-20250514"),
+            "sonnet-4"
+        );
+    }
+
+    #[test]
+    fn keeps_model_names_with_non_numeric_eight_character_suffix() {
+        assert_eq!(short_model_name("gemini-4-hydrogen"), "gemini-4-hydrogen");
+    }
 
     #[test]
     fn formats_users_project_paths_without_dropping_project_name() {

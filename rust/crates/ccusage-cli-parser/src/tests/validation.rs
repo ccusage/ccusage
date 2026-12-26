@@ -102,11 +102,12 @@ fn statusline_merges_config_thresholds_before_validation() {
             if explicit {
                 args.extend(["--config", &path]);
             }
-            let config = ConfigContext::from_args(
+            let config = ConfigContext::from_args_in_project(
                 &args[1..]
                     .iter()
                     .map(|arg| arg.to_string())
                     .collect::<Vec<_>>(),
+                fixture.root(),
             );
             let Command::Statusline(statusline) = parse_with_config(&args, &config) else {
                 panic!("expected statusline");

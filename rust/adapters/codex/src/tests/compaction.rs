@@ -219,6 +219,7 @@ fn all_report_modes_keep_the_first_compaction_copy_in_serial_and_parallel() {
                 Some(&pricing),
                 CodexSpeedPolicy::Auto,
                 CostMode::Auto,
+                None,
             )
         });
         assert_eq!(reports[0]["totals"]["totalTokens"], 320);

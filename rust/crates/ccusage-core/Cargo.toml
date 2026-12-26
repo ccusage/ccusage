@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
+profiling = []
 resolver-trace = []
 test-environment = ["ccusage-cli/test-environment"]
 
@@ -24,6 +25,12 @@ ccusage-pricing-snapshots.workspace = true
 ccusage-test-support.workspace = true
 insta.workspace = true
 stats_alloc.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [lints]
 workspace = true

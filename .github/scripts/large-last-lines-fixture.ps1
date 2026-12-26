@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-# NOTE(2026-12-04): Tool results and pasted images make a transcript's last line hundreds of KiB long. A stale probe grows its buffers to read such a line whole, so these sizes straddle the 64 KiB retained buffer and stay under the 1 MiB probe limit.
+# NOTE(2026-12-04): Tool results and pasted images make a transcript's last line hundreds of KiB long. A stale probe grows its buffers to read such a line whole, so these sizes stay under the 1 MiB probe limit while forcing that growth.
 $lastLineBytes = @(96KB, 384KB, 900KB)
 $written = [datetime]::new(2026, 6, 15, 12, 0, 0, [DateTimeKind]::Utc)
 $project = Join-Path $OutDir 'projects\large-last-lines'

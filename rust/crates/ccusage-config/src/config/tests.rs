@@ -43,7 +43,7 @@ fn keeps_named_pi_store_errors_gated_to_commands_that_read_them() {
                     .map(|arg| arg.to_string())
                     .collect::<Vec<_>>();
                 assert!(
-                    ConfigContext::from_args(&args).config_error().is_none(),
+                    fixture_config(&fixture, &args).config_error().is_none(),
                     "{command:?}"
                 );
             }
@@ -58,7 +58,7 @@ fn keeps_named_pi_store_errors_gated_to_commands_that_read_them() {
                     .map(|arg| arg.to_string())
                     .collect::<Vec<_>>();
                 assert!(
-                    ConfigContext::from_args(&args).config_error().is_some(),
+                    fixture_config(&fixture, &args).config_error().is_some(),
                     "{command:?}"
                 );
             }
@@ -84,7 +84,7 @@ fn discovered_date_errors_only_affect_commands_reading_the_layer() {
                 .iter()
                 .map(|arg| arg.to_string())
                 .collect::<Vec<_>>();
-            let context = ConfigContext::from_args(&args);
+            let context = fixture_config(&fixture, &args);
             assert!(
                 context.config_error().is_none(),
                 "{command:?}: {:?}",
@@ -99,7 +99,7 @@ fn discovered_date_errors_only_affect_commands_reading_the_layer() {
                 .iter()
                 .map(|arg| arg.to_string())
                 .collect::<Vec<_>>();
-            let context = ConfigContext::from_args(&args);
+            let context = fixture_config(&fixture, &args);
             assert!(
                 context
                     .config_error()
@@ -258,6 +258,138 @@ fn unreadable_discovered_config_does_not_select_another_file() {
     assert!(file.is_none());
     assert!(error.unwrap().contains("selected.json"));
 }
+
+#[test]
+fn config_size_limit_accepts_the_limit_and_rejects_the_next_byte() {
+    let size = MAX_CONFIG_BYTES as usize;
+    let exact_limit = format!("{{}}{}", " ".repeat(size - 2));
+    let over_limit = format!("{{}}{}", " ".repeat(size - 1));
+    let fixture = fs_fixture!({
+        "exact.json": exact_limit,
+        "oversized.json": over_limit,
+        "fallback.json": r#"{"defaults":{"json":true}}"#,
+    });
+
+    let (file, error, warnings) = load_config_paths(true, vec![fixture.path("exact.json")]);
+    assert!(error.is_none(), "{error:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(file.unwrap().path, fixture.path("exact.json"));
+
+    let (file, error, warnings) = load_config_paths(
+        false,
+        vec![
+            fixture.path("oversized.json"),
+            fixture.path("fallback.json"),
+        ],
+    );
+    assert!(file.is_none());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let error = error.unwrap();
+    assert!(error.contains("oversized.json"), "{error}");
+    assert!(
+        error.contains(&format!("config file exceeds {MAX_CONFIG_BYTES} bytes")),
+        "{error}"
+    );
+
+    let (file, error, _) = load_config_paths(true, vec![fixture.path("oversized.json")]);
+    assert!(file.is_none());
+    assert!(
+        error
+            .unwrap()
+            .contains(&format!("config file exceeds {MAX_CONFIG_BYTES} bytes"))
+    );
+}
+
+#[test]
+fn only_discovered_statusline_configs_can_recover_from_an_oversized_file() {
+    let oversized = format!("{{}}{}", " ".repeat(MAX_CONFIG_BYTES as usize - 1));
+    let fixture = fs_fixture!({"ccusage.json": oversized});
+    ccusage_test_support::Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let discovered = fixture_config(&fixture, &["statusline".into()]);
+        let warnings = discovered.warnings();
+        assert!(discovered.config_error().is_none());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("config file exceeds"), "{warnings:?}");
+
+        let explicit = fixture_config(
+            &fixture,
+            &[
+                "statusline".into(),
+                "--config".into(),
+                fixture.path("ccusage.json").display().to_string(),
+            ],
+        );
+        assert!(explicit.config_error().is_some());
+        assert!(
+            fixture_config(&fixture, &["daily".into()])
+                .config_error()
+                .is_some()
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn config_loader_rejects_pipes_even_during_automatic_discovery() {
+    ccusage_test_support::without_fifo_peer(|| {
+        let fixture = fs_fixture!({});
+        let path = fixture.path("ccusage.json");
+        ccusage_test_support::make_fifo(&path);
+        ccusage_test_support::Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(
+            || {
+                let statusline = fixture_config(&fixture, &["statusline".into()]);
+                let warnings = statusline.warnings();
+                assert!(statusline.config_error().is_none());
+                assert_eq!(warnings.len(), 1, "{warnings:?}");
+                assert!(
+                    warnings[0].contains("expected a regular file"),
+                    "{warnings:?}"
+                );
+                for args in [
+                    vec!["daily".into()],
+                    vec![
+                        "statusline".into(),
+                        "--config".into(),
+                        path.display().to_string(),
+                    ],
+                ] {
+                    let config = fixture_config(&fixture, &args);
+                    let error = config.config_error().expect("the FIFO must be rejected");
+                    assert!(error.contains("ccusage.json"), "{error}");
+                    assert!(error.contains("expected a regular file"), "{error}");
+                }
+            },
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn config_loader_follows_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = fs_fixture!({"target.json": r#"{"defaults":{"json":true}}"#});
+    let link = fixture.path("link.json");
+    symlink(fixture.path("target.json"), &link).unwrap();
+
+    for explicit in [false, true] {
+        let (file, error, warnings) = load_config_paths(explicit, vec![link.clone()]);
+        assert!(error.is_none(), "{error:?}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(file.unwrap().layers["defaults"].shared.json, Some(true));
+    }
+}
+
+#[test]
+fn explicit_config_rejects_non_regular_paths() {
+    let fixture = fs_fixture!({});
+    let path = fixture.create_dir_all("config.json");
+    let (file, error, _) = load_config_paths(true, vec![path]);
+
+    assert!(file.is_none());
+    assert!(error.unwrap().contains("config.json"));
+}
+
 #[test]
 fn token_limits_accept_numbers_and_strings() {
     for raw in [
@@ -345,12 +477,12 @@ fn discovered_default_date_errors_are_fatal_except_for_statusline() {
             fs_fixture!({"ccusage.json": json!({"defaults": {field: "nope"}}).to_string()});
         ccusage_test_support::Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
             assert!(
-                ConfigContext::from_args(&["daily".into()])
+                fixture_config(&fixture, &["daily".into()])
                     .config_error()
                     .is_some()
             );
             assert!(
-                ConfigContext::from_args(&["statusline".into()])
+                fixture_config(&fixture, &["statusline".into()])
                     .config_error()
                     .is_none()
             );
@@ -508,19 +640,19 @@ use super::{
         apply_config_to_blocks_args, apply_config_to_shared, apply_config_to_statusline_args,
         apply_config_to_weekly_args,
     },
-    discovery::load_config_paths,
+    discovery::{MAX_CONFIG_BYTES, load_config_paths},
     pi_stores::{
         parse_named_pi_stores, reserved_named_pi_store_names, validate_named_pi_store_name,
     },
     pricing::merge_pricing_overrides,
     *,
 };
-use crate::config_schema::{ConfigPricingOverride, NAMED_PI_STORE_NAME_PATTERN};
+use crate::config_schema::NAMED_PI_STORE_NAME_PATTERN;
 use ccusage_cli::{
-    BlocksArgs, CliConfig, CodexSpeed, ColorChoice, CostMode, SharedArgs, SortOrder,
-    StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs,
+    BlocksArgs, CliConfig, CodexSpeed, ColorChoice, CostMode, PricingOverride, SharedArgs,
+    SortOrder, StatuslineArgs, VisualBurnRate, WeekDay, WeeklyArgs,
 };
-use ccusage_test_support::{Environment, fs_fixture};
+use ccusage_test_support::{Environment, Fixture, fs_fixture};
 use std::collections::BTreeSet;
 
 #[test]
@@ -1030,19 +1162,19 @@ fn source_view_rejects_invalid_source_date_bounds() {
 
 #[test]
 fn one_hour_cache_rates_survive_parsing_and_partial_config_merges() {
-    let parent: ConfigPricingOverride = serde_json::from_str(
+    let parent: PricingOverride = serde_json::from_str(
         r#"{"inputCostPerToken":0.000001,"cacheCreationInputTokenCostAbove1hr":0.000007}"#,
     )
     .unwrap();
-    let mut current = BTreeMap::from([("model".to_string(), parent.into())]);
-    let child: ConfigPricingOverride =
+    let mut current = BTreeMap::from([("model".to_string(), parent)]);
+    let child: PricingOverride =
         serde_json::from_str(r#"{"outputCostPerToken":0.000002}"#).unwrap();
     merge_pricing_overrides(&mut current, BTreeMap::from([("model".to_string(), child)]));
     assert_eq!(
         current["model"].cache_creation_input_token_cost_above_1hr,
         Some(7e-6)
     );
-    let child: ConfigPricingOverride =
+    let child: PricingOverride =
         serde_json::from_str(r#"{"cacheCreationInputTokenCostAbove1hr":0}"#).unwrap();
     merge_pricing_overrides(&mut current, BTreeMap::from([("model".to_string(), child)]));
     assert_eq!(
@@ -1054,9 +1186,6 @@ fn one_hour_cache_rates_survive_parsing_and_partial_config_merges() {
 
 #[test]
 fn merge_pricing_overrides_field_level_preserves_parent_fields() {
-    use crate::config_schema::ConfigPricingOverride;
-    use ccusage_cli::PricingOverride;
-
     let mut current = BTreeMap::new();
     current.insert(
         "[pi] gpt-5.4".to_string(),
@@ -1072,7 +1201,7 @@ fn merge_pricing_overrides_field_level_preserves_parent_fields() {
     let mut incoming = BTreeMap::new();
     incoming.insert(
         "[pi] gpt-5.4".to_string(),
-        ConfigPricingOverride {
+        PricingOverride {
             max_input_tokens: Some(1_000_000),
             ..Default::default()
         },
@@ -1090,9 +1219,6 @@ fn merge_pricing_overrides_field_level_preserves_parent_fields() {
 
 #[test]
 fn merge_pricing_overrides_child_overrides_parent_field() {
-    use crate::config_schema::ConfigPricingOverride;
-    use ccusage_cli::PricingOverride;
-
     let mut current = BTreeMap::new();
     current.insert(
         "model-a".to_string(),
@@ -1109,7 +1235,7 @@ fn merge_pricing_overrides_child_overrides_parent_field() {
     let mut incoming = BTreeMap::new();
     incoming.insert(
         "model-a".to_string(),
-        ConfigPricingOverride {
+        PricingOverride {
             input_cost_per_token: Some(2e-6),
             fast_multiplier: Some(3.0),
             flex_multiplier: Some(0.5),
@@ -1132,7 +1258,7 @@ fn merge_pricing_overrides_preserves_flex_multiplier_for_new_models() {
     let mut current = BTreeMap::new();
     let incoming = BTreeMap::from([(
         "new-model".to_string(),
-        ConfigPricingOverride {
+        PricingOverride {
             input_cost_per_token: Some(1e-6),
             flex_multiplier: Some(0.5),
             ..Default::default()
@@ -1352,8 +1478,32 @@ fn normalizes_valid_config_date_bounds() {
     );
 }
 
-fn user_config_timezone() -> Option<String> {
-    let config = ConfigContext::from_args(&["daily".to_string()]);
+fn fixture_config(fixture: &Fixture, args: &[String]) -> ConfigContext {
+    ConfigContext::from_args_in_project(args, fixture.root())
+}
+
+#[test]
+fn project_config_shadows_the_user_file_but_never_an_explicit_path() {
+    let fixture = fs_fixture!({
+        ".ccusage/ccusage.json": r#"{"defaults":{"timezone":"Europe/London"}}"#,
+        "ccusage.json": r#"{"defaults":{"timezone":"Asia/Tokyo"}}"#,
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let discovered = fixture_config(&fixture, &["daily".into()]);
+        assert_eq!(discovered.timezone(), Some("Europe/London"));
+
+        let args = [
+            "daily".into(),
+            "--config".into(),
+            fixture.path("ccusage.json").display().to_string(),
+        ];
+        let explicit = ConfigContext::from_args_in(&args, || panic!("unexpected project lookup"));
+        assert_eq!(explicit.timezone(), Some("Asia/Tokyo"));
+    });
+}
+
+fn user_config_timezone(fixture: &Fixture) -> Option<String> {
+    let config = fixture_config(fixture, &["daily".to_string()]);
     config.timezone().map(str::to_owned)
 }
 
@@ -1368,7 +1518,10 @@ fn loads_the_user_config_from_xdg_config_home() {
         ("XDG_CONFIG_HOME", Some(fixture.path("xdg").into())),
     ])
     .run(|| {
-        assert_eq!(user_config_timezone().as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            user_config_timezone(&fixture).as_deref(),
+            Some("Asia/Tokyo")
+        );
     })
 }
 
@@ -1383,7 +1536,10 @@ fn loads_the_user_config_from_a_tilde_claude_config_dir_entry() {
         ("CLAUDE_CONFIG_DIR", Some("~/claude-a, ~/claude-b".into())),
     ])
     .run(|| {
-        assert_eq!(user_config_timezone().as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            user_config_timezone(&fixture).as_deref(),
+            Some("Asia/Tokyo")
+        );
     })
 }
 
@@ -1398,7 +1554,10 @@ fn loads_the_user_config_beside_a_projects_claude_config_dir_entry() {
         Some(fixture.path("archive/projects").into()),
     )])
     .run(|| {
-        assert_eq!(user_config_timezone().as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(
+            user_config_timezone(&fixture).as_deref(),
+            Some("Asia/Tokyo")
+        );
     })
 }
 

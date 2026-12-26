@@ -1,9 +1,9 @@
 use ccusage_core::{
     Diagnostics, LoadedEntry, ReportWindow, Result, UsageSummary,
     cli::{AgentCommandArgs, AgentReportKind},
-    parse_ts_timestamp, print_json_or_jq,
+    json_output, parse_ts_timestamp,
     progress::UsageLoadAgent,
-    sort_summaries, wants_json,
+    sort_report_rows,
 };
 
 use crate::{
@@ -20,12 +20,8 @@ pub mod parity;
 pub(crate) fn run_focused(source: &dyn EntrySource, args: AgentCommandArgs) -> Result<()> {
     let rows = focused_rows(source, &args)?;
     let shared = &args.shared;
-    if wants_json(shared) {
-        return print_json_or_jq(
-            source.report_json(&rows, args.kind),
-            shared.jq.as_deref(),
-            shared.no_cost,
-        );
+    if let Some(json) = json_output(shared) {
+        return json.print(source.report_json(&rows, args.kind));
     }
     source.print_table(&rows, args.kind, shared)
 }
@@ -52,9 +48,13 @@ fn focused_rows(source: &dyn EntrySource, args: &AgentCommandArgs) -> Result<Vec
             crate::source::SummaryKind::for_report(kind, args.start_of_week),
         )
     })?;
-    sort_summaries(&mut rows, &shared.order.unwrap_or_default(), &|row| {
-        source.sort_key(row)
-    });
+    sort_report_rows(
+        &mut rows,
+        args.kind,
+        shared.order,
+        |row| source.sort_key(row),
+        |row| row.total_cost,
+    );
     Ok(rows)
 }
 

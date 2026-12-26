@@ -67,7 +67,7 @@ ccusage daily --json --no-cost
 ccusage daily --json --breakdown
 ```
 
-`--no-cost` removes cost columns from table output and removes cost fields such as `totalCost`, `costUSD`, and `cost` from JSON output.
+`--no-cost` removes cost columns from tables and cost fields from [JSON reports](./json-output.md), including hourly rates in active blocks. A `--jq` filter receives the report with these fields already removed.
 
 ### Cost Calculation Mode
 
@@ -96,7 +96,7 @@ ccusage daily --order asc
 ccusage daily --order desc
 ```
 
-Unified session reports are the exception: without an order option they list the most expensive session first. See [Session Usage](/guide/session-reports#sorting).
+Session reports are the exception: they sort by cost, and without an order option they list the most expensive session first. See [Session Usage](/guide/session-reports#sorting).
 
 ### Offline Mode
 

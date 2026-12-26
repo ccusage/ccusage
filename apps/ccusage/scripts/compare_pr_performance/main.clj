@@ -31,18 +31,20 @@
                           {:label "PR" :bin (system/expand (:head-bin options))}]
                 env (system/fixture-env fixture-dir codex-fixture-dir grok-fixture-dir (str empty-home))
                 shapes (into {:large {:fixture :large :label "main" :env env :claude-dir fixture-dir}}
-                             (keep (fn [{:keys [fixture option] :as shape}]
-                                     (when-let [dir (some-> (get options option) system/expand)]
-                                       [fixture (assoc shape :env (system/shape-env shape dir (str empty-home)) :claude-dir dir
-                                                       :stats (system/summarize-directory dir))])))
+                             (keep (fn [{:keys [fixture option subdir] :as shape}]
+                                     (when-let [root (some-> (get options option) system/expand)]
+                                       (let [dir (if subdir (system/path root subdir) root)]
+                                         [fixture (assoc shape :env (system/shape-env shape dir (str empty-home)) :claude-dir dir
+                                                         :stats (system/summarize-directory dir))]))))
                              data/shape-fixtures)
+                _ (benchmark/verify-fork-reports! variants (vals shapes))
                 results (mapv #(compare-command variants % env options) data/default-commands)
                 shape-results (vec (for [{:keys [fixture command]} data/shape-commands
                                          :let [shape (get shapes fixture)]
                                          :when shape]
                                      (assoc (compare-command variants (system/resolve-command command (:claude-dir shape)) (:env shape)
                                                              (assoc options :fixture-label (:label shape)))
-                                            :fixture-label (:label shape))))
+                                            :fixture-label (:label shape) :forks (:forks shape))))
                 context (assoc options :fixture-stats (system/summarize-directory fixture-dir)
                                :codex-fixture-stats (system/summarize-directory codex-fixture-dir)
                                :grok-fixture-stats (some-> grok-fixture-dir system/summarize-directory)

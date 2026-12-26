@@ -1,5 +1,6 @@
 ---
 source: crates/ccusage/tests/copilot_cli.rs
+assertion_line: 31
 expression: "format!(\"Monthly JSON\\n{}\\nSession JSON\\n{}\",\nrun_cli(&fixture, [\"copilot\", \"monthly\", \"--json\"]),\nrun_cli(&fixture, [\"copilot\", \"session\", \"--json\"]),)"
 ---
 Monthly JSON
@@ -77,6 +78,43 @@ Session JSON
 {
   "sessions": [
     {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "firstActivity": "2026-02-03T02:00:00.000Z",
+      "inputTokens": 40,
+      "lastActivity": "2026-02-04T01:00:00.000Z",
+      "messageCount": 2,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.08,
+          "inputTokens": 0,
+          "modelName": "unknown",
+          "outputTokens": 0,
+          "storedCost": 0.08
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.03,
+          "inputTokens": 40,
+          "modelName": "gpt-5.4",
+          "outputTokens": 10,
+          "storedCost": 0.03
+        }
+      ],
+      "modelsUsed": [
+        "gpt-5.4",
+        "unknown"
+      ],
+      "outputTokens": 10,
+      "projectPath": "GitHub Copilot CLI",
+      "sessionId": "session-credits",
+      "totalCost": 0.11,
+      "totalTokens": 50
+    },
+    {
       "cacheCreationTokens": 30,
       "cacheReadTokens": 20,
       "firstActivity": "2026-01-02T01:20:00.000Z",
@@ -152,43 +190,6 @@ Session JSON
       "sessionId": "session-c",
       "totalCost": 0.0001375,
       "totalTokens": 15
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "firstActivity": "2026-02-03T02:00:00.000Z",
-      "inputTokens": 40,
-      "lastActivity": "2026-02-04T01:00:00.000Z",
-      "messageCount": 2,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.08,
-          "inputTokens": 0,
-          "modelName": "unknown",
-          "outputTokens": 0,
-          "storedCost": 0.08
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.03,
-          "inputTokens": 40,
-          "modelName": "gpt-5.4",
-          "outputTokens": 10,
-          "storedCost": 0.03
-        }
-      ],
-      "modelsUsed": [
-        "gpt-5.4",
-        "unknown"
-      ],
-      "outputTokens": 10,
-      "projectPath": "GitHub Copilot CLI",
-      "sessionId": "session-credits",
-      "totalCost": 0.11,
-      "totalTokens": 50
     }
   ],
   "totals": {

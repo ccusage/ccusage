@@ -1,5 +1,6 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage kimi session --offline --json --mode calculate
 ---
 exit: 0
@@ -123,28 +124,6 @@ exit: 0
       "totalTokens": 5650
     },
     {
-      "cacheCreationTokens": 20,
-      "cacheReadTokens": 1000,
-      "inputTokens": 650,
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 20,
-          "cacheReadTokens": 1000,
-          "cost": 0.000955,
-          "inputTokens": 650,
-          "modelName": "kimi-for-coding",
-          "outputTokens": 150
-        }
-      ],
-      "modelsUsed": [
-        "kimi-for-coding"
-      ],
-      "outputTokens": 150,
-      "sessionId": "session-old-3",
-      "totalCost": 0.000955,
-      "totalTokens": 1820
-    },
-    {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
       "inputTokens": 500,
@@ -165,6 +144,28 @@ exit: 0
       "sessionId": "z",
       "totalCost": 0.0016250000000000001,
       "totalTokens": 600
+    },
+    {
+      "cacheCreationTokens": 20,
+      "cacheReadTokens": 1000,
+      "inputTokens": 650,
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 20,
+          "cacheReadTokens": 1000,
+          "cost": 0.000955,
+          "inputTokens": 650,
+          "modelName": "kimi-for-coding",
+          "outputTokens": 150
+        }
+      ],
+      "modelsUsed": [
+        "kimi-for-coding"
+      ],
+      "outputTokens": 150,
+      "sessionId": "session-old-3",
+      "totalCost": 0.000955,
+      "totalTokens": 1820
     }
   ],
   "totals": {

@@ -1,98 +1,12 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage cline session --offline --json --mode calculate
 ---
 exit: 0
 --- stdout ---
 {
   "sessions": [
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 3400,
-      "firstActivity": "2025-12-30T22:00:00.000Z",
-      "inputTokens": 2200,
-      "lastActivity": "2026-01-02T11:05:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 2400,
-          "cost": 0.0073,
-          "inputTokens": 1600,
-          "modelName": "gpt-5",
-          "outputTokens": 500
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 1000,
-          "cost": 0.0009,
-          "inputTokens": 100,
-          "modelName": "claude-sonnet-4-20250514",
-          "outputTokens": 20
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.00039999999999999996,
-          "inputTokens": 500,
-          "modelName": "devstral-medium-latest",
-          "outputTokens": 100
-        }
-      ],
-      "modelsUsed": [
-        "gpt-5",
-        "devstral-medium-latest",
-        "claude-sonnet-4-20250514"
-      ],
-      "outputTokens": 620,
-      "projectPath": "Cline",
-      "sessionId": "cli:cli-beta",
-      "totalCost": 0.0086,
-      "totalTokens": 6220
-    },
-    {
-      "cacheCreationTokens": 500,
-      "cacheReadTokens": 6000,
-      "firstActivity": "2025-12-31T16:00:00.000Z",
-      "inputTokens": 2350,
-      "lastActivity": "2026-01-01T00:20:00.123Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 500,
-          "cacheReadTokens": 3000,
-          "cost": 0.016275,
-          "inputTokens": 1500,
-          "modelName": "claude-sonnet-4-20250514",
-          "outputTokens": 600
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 3000,
-          "cost": 0.0013999999999999998,
-          "inputTokens": 600,
-          "modelName": "claude-haiku-4-5-20251001",
-          "outputTokens": 100
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 250,
-          "missingPricing": true,
-          "modelName": "cline-mystery-1",
-          "outputTokens": 50
-        }
-      ],
-      "modelsUsed": [
-        "claude-sonnet-4-20250514",
-        "claude-haiku-4-5-20251001",
-        "cline-mystery-1"
-      ],
-      "outputTokens": 750,
-      "projectPath": "Cline",
-      "sessionId": "cli:task-alpha",
-      "totalCost": 0.017675,
-      "totalTokens": 9600
-    },
     {
       "cacheCreationTokens": 550,
       "cacheReadTokens": 22100,
@@ -165,6 +79,93 @@ exit: 0
       "totalTokens": 28765
     },
     {
+      "cacheCreationTokens": 500,
+      "cacheReadTokens": 6000,
+      "firstActivity": "2025-12-31T16:00:00.000Z",
+      "inputTokens": 2350,
+      "lastActivity": "2026-01-01T00:20:00.123Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 500,
+          "cacheReadTokens": 3000,
+          "cost": 0.016275,
+          "inputTokens": 1500,
+          "modelName": "claude-sonnet-4-20250514",
+          "outputTokens": 600
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 3000,
+          "cost": 0.0013999999999999998,
+          "inputTokens": 600,
+          "modelName": "claude-haiku-4-5-20251001",
+          "outputTokens": 100
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 250,
+          "missingPricing": true,
+          "modelName": "cline-mystery-1",
+          "outputTokens": 50
+        }
+      ],
+      "modelsUsed": [
+        "claude-sonnet-4-20250514",
+        "claude-haiku-4-5-20251001",
+        "cline-mystery-1"
+      ],
+      "outputTokens": 750,
+      "projectPath": "Cline",
+      "sessionId": "cli:task-alpha",
+      "totalCost": 0.017675,
+      "totalTokens": 9600
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 3400,
+      "firstActivity": "2025-12-30T22:00:00.000Z",
+      "inputTokens": 2200,
+      "lastActivity": "2026-01-02T11:05:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 2400,
+          "cost": 0.0073,
+          "inputTokens": 1600,
+          "modelName": "gpt-5",
+          "outputTokens": 500
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 1000,
+          "cost": 0.0009,
+          "inputTokens": 100,
+          "modelName": "claude-sonnet-4-20250514",
+          "outputTokens": 20
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.00039999999999999996,
+          "inputTokens": 500,
+          "modelName": "devstral-medium-latest",
+          "outputTokens": 100
+        }
+      ],
+      "modelsUsed": [
+        "gpt-5",
+        "devstral-medium-latest",
+        "claude-sonnet-4-20250514"
+      ],
+      "outputTokens": 620,
+      "projectPath": "Cline",
+      "sessionId": "cli:cli-beta",
+      "totalCost": 0.0086,
+      "totalTokens": 6220
+    },
+    {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 0,
       "firstActivity": "2025-12-27T22:00:00.000Z",
@@ -195,7 +196,7 @@ exit: 0
     "cacheReadTokens": 31500,
     "inputTokens": 9450,
     "outputTokens": 2735,
-    "totalCost": 0.102125,
+    "totalCost": 0.10212500000000001,
     "totalTokens": 44735,
     "unpricedModels": [
       "cline-mystery-1"

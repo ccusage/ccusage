@@ -6,7 +6,7 @@ use ../../scripts/copy-models-dev-snapshots.nu [snapshot-paths build-snapshots]
 
 def main [] {
     run-update nix flake update models-dev
-    run-update nix shell --inputs-from . nixpkgs#just --command just gen-models-dev-pricing
+    run-update nix run --inputs-from . nixpkgs#just -- gen-models-dev-pricing
 
     let output = build-snapshots
     let snapshots = snapshot-paths ($output | str trim)

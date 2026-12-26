@@ -724,6 +724,158 @@ fn reports_ambiguous_codex_session_uuid() {
     )));
 }
 
+#[cfg(all(unix, feature = "profiling"))]
+#[test]
+fn profiling_distinguishes_index_verification_from_decoding_a_rollout() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let fixture = Fixture::new();
+    let path = fixture.write_file(format!("codex/sessions/{SESSION_FILE}.jsonl.zst"), "");
+    let line = usage("2026-09-19T23:22:40.000Z", 100, 50);
+    let frame = zstd::stream::encode_all(line.as_bytes(), 1).unwrap();
+    fs::write(path, &frame).unwrap();
+    let root = fixture.create_dir_all("index").canonicalize().unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |name| {
+        let profile = fixture.path(name);
+        let output = codex_command(support::hermetic_command(fixture.root()), &fixture)
+            .env("CCUSAGE_INDEX_DIR", &root)
+            .env("CCUSAGE_PROFILE", &profile)
+            .args(["codex", "daily", "--json", "--single-thread"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&fs::read(profile).unwrap()).unwrap();
+        let counters = report["counters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["name"].as_str().unwrap().to_owned(),
+                    item["total"].as_u64().unwrap(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (output.stdout, counters)
+    };
+
+    let (first, cold) = run("cold.json");
+    let (second, warm) = run("warm.json");
+    assert_eq!(first, second);
+    assert_eq!(cold["io.read.zstd_bytes"], frame.len() as u64);
+    assert_eq!(warm["io.read.cache_verify_bytes"], frame.len() as u64);
+    assert!(warm["io.read.cache_bytes"] > 0);
+    assert!(!warm.contains_key("io.read.zstd_bytes"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_indexed_rollout_uses_the_current_price_table() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let path = fixture.write_file(format!("codex/sessions/{SESSION_FILE}.jsonl.zst"), "");
+    let line = usage("2026-09-19T23:22:40.000Z", 100, 50);
+    std::fs::write(path, zstd::stream::encode_all(line.as_bytes(), 1).unwrap()).unwrap();
+    let root = fixture.create_dir_all("index").canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (price, expected) in [(0.01, 1.95), (0.02, 2.85)] {
+        let config = fixture.write_file(
+            "rates.json",
+            json!({
+                "codex": {"commands": {"daily": {"pricingOverrides": {"gpt-5": {
+                    "inputCostPerToken": price,
+                    "outputCostPerToken": 0.02,
+                    "cacheReadInputTokenCost": 0.005
+                }}}}}
+            })
+            .to_string(),
+        );
+        let output = codex_command(support::hermetic_command(fixture.root()), &fixture)
+            .env("CCUSAGE_INDEX_DIR", &root)
+            .args([
+                "codex",
+                "daily",
+                "--json",
+                "--mode",
+                "calculate",
+                "--config",
+            ])
+            .arg(config)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["totals"]["totalTokens"], 150);
+        let cost = report["totals"]["costUSD"].as_f64().unwrap();
+        assert!((cost - expected).abs() < 1e-12, "{cost}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn indexed_archives_follow_rewrites_appends_and_removals() {
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let fixture = codex_fixture();
+    let root = fixture.create_dir_all("index").canonicalize().unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = fixture.write_file(
+        format!("codex/archived_sessions/2026/09/21/{SESSION_FILE}-archive.jsonl.zst"),
+        "",
+    );
+    let frame = |timestamp, input| {
+        let body = format!("{}\n", usage(timestamp, input, 25));
+        zstd::stream::encode_all(body.as_bytes(), 3).unwrap()
+    };
+    let report = |indexed: bool| {
+        let mut cmd = codex_command(support::hermetic_command(fixture.root()), &fixture);
+        if indexed {
+            cmd.env("CCUSAGE_INDEX_DIR", &root);
+        }
+        let output = cmd.args(["codex", "daily", "--json"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    let compare = |total| {
+        let expected = report(false);
+        let summary: Value = serde_json::from_slice(&expected).unwrap();
+        assert_eq!(summary["totals"]["totalTokens"], total);
+        assert_eq!(report(true), expected);
+    };
+    let timestamp = "2026-09-21T08:00:00.000Z";
+    fs::write(&path, frame(timestamp, 300)).unwrap();
+    compare(1475);
+    let entries = || {
+        let mut dirs = ccusage_test_support::read_fixture_dir(&root).unwrap();
+        let dir = dirs.next().unwrap().unwrap().path();
+        assert!(dirs.next().is_none());
+        ccusage_test_support::read_fixture_dir(&dir)
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .collect::<Vec<_>>()
+    };
+    let stored = entries();
+    assert_eq!(stored.len(), 1);
+    let original = fs::metadata(&stored[0]).unwrap().ino();
+    compare(1475);
+    assert_eq!(fs::metadata(&stored[0]).unwrap().ino(), original);
+
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, frame(timestamp, 400)).unwrap();
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    file.set_modified(modified).unwrap();
+    compare(1575);
+    file.write_all(&frame("2026-09-21T09:00:00.000Z", 50))
+        .unwrap();
+    compare(1650);
+    fs::remove_file(&path).unwrap();
+    compare(1150);
+}
+
 #[test]
 fn reports_compressed_codex_rollouts_alongside_plain_ones() {
     let fixture = codex_fixture();
@@ -1294,6 +1446,42 @@ fn codex_command(mut command: std::process::Command, fixture: &Fixture) -> std::
         .env("LOG_LEVEL", "0")
         .env("COLUMNS", "240");
     command
+}
+
+#[test]
+fn saturated_codex_reports_charge_each_request_at_its_own_rate() {
+    let fixture = Fixture::new();
+    for (file, read, write) in [(SESSION_UUID, u64::MAX, 0), (OTHER_UUID, 0, u64::MAX)] {
+        fixture.write_file(
+            format!("codex/sessions/rollout-2026-09-19T23-22-40-{file}.jsonl"),
+            json!({
+                "timestamp": "2026-09-19T23:22:40Z",
+                "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "model": "gpt-5.5",
+                    "last_token_usage": {
+                        "input_tokens": u64::MAX,
+                        "cached_input_tokens": read,
+                        "cache_write_input_tokens": write
+                    }
+                }}
+            })
+            .to_string(),
+        );
+    }
+    let report = |kind| {
+        serde_json::from_str::<Value>(&run_cli(&fixture, &["codex", kind, "--json"])).unwrap()
+    };
+    let sessions = report("session");
+    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 2);
+    let expected = u64::MAX as f64 * (1e-6 + 10e-6);
+    let separate = sessions["totals"]["costUSD"].as_f64().unwrap();
+    assert!((separate - expected).abs() <= expected * f64::EPSILON);
+    for kind in ["daily", "weekly", "monthly"] {
+        let totals = &report(kind)["totals"];
+        assert_eq!(totals["totalTokens"], u64::MAX);
+        assert_eq!(totals["costUSD"], sessions["totals"]["costUSD"], "{kind}");
+    }
 }
 
 #[test]

@@ -1388,7 +1388,7 @@ exit: 0
       "agent": "all",
       "cacheCreationTokens": 1650,
       "cacheReadTokens": 528580,
-      "inputTokens": 126738,
+      "inputTokens": 126958,
       "metadata": {
         "agents": [
           "amp",
@@ -1453,6 +1453,22 @@ exit: 0
           "inputTokens": 70,
           "modelName": "unknown",
           "outputTokens": 30
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.004,
+          "inputTokens": 110,
+          "modelName": "[pi] claude-haiku-4-5-20251001",
+          "outputTokens": 17
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.003,
+          "inputTokens": 2060,
+          "modelName": "[pi] claude-opus-4-20250514",
+          "outputTokens": 506
         },
         {
           "cacheCreationTokens": 990,
@@ -1657,22 +1673,6 @@ exit: 0
         {
           "cacheCreationTokens": 0,
           "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 40,
-          "modelName": "[pi] claude-haiku-4-5-20251001",
-          "outputTokens": 10
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 2000,
-          "modelName": "[pi] claude-opus-4-20250514",
-          "outputTokens": 500
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
           "cost": -1.25,
           "inputTokens": 750,
           "modelName": "[pi] claude-sonnet-4-20250514",
@@ -1714,10 +1714,10 @@ exit: 0
         "openai/gpt-5",
         "unknown"
       ],
-      "outputTokens": 8978,
+      "outputTokens": 9000,
       "period": "2026-01-02",
-      "totalCost": 1.2309999999999999,
-      "totalTokens": 668978
+      "totalCost": 1.241,
+      "totalTokens": 669220
     },
     {
       "agent": "all",
@@ -1751,10 +1751,10 @@ exit: 0
   "totals": {
     "cacheCreationTokens": 17765,
     "cacheReadTokens": 1308300,
-    "inputTokens": 1261107,
-    "outputTokens": 54292,
-    "totalCost": 23.3433,
-    "totalTokens": 2650938
+    "inputTokens": 1261327,
+    "outputTokens": 54314,
+    "totalCost": 23.353299999999997,
+    "totalTokens": 2651180
   }
 }
 

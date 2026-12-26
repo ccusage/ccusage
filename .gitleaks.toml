@@ -3,7 +3,8 @@ useDefault = true
 
 [allowlist]
 description = "Global allowlist"
-paths = ['''pnpm-lock\.yaml$''']
+# NOTE(2026-12-20, #2743): The TLS fixture key signs only for a test CA that nothing trusts outside the HTTPS fetch tests. Allowlist it so the gitleaks secret scanner does not flag the local HTTPS fetch fixture.
+paths = ['''pnpm-lock\.yaml$''', '''^rust/crates/ccusage/tests/fixtures/tls/server-key\.pem$''']
 regexTarget = "match"
 # NOTE(2026-07-10, #1419): Star History sealed tokens are public chart identifiers with read-only access. Allowlist the token published with the chart.
 regexes = [

@@ -30,6 +30,8 @@ Both `PI_AGENT_DIR` and `--pi-path` can be one sessions directory or a comma-sep
 
 To point at a pi agent directory such as `~/.pi/agent` instead, use `--pi-agent-dir` (or `pi.defaults.piAgentDir` in the config file). It also accepts a comma-separated list, and ccusage reads each directory's `sessions` store. When `--pi-path` and `--pi-agent-dir` are both set, ccusage reads both; either one replaces `PI_AGENT_DIR` and the default path.
 
+Besides assistant replies, ccusage counts the usage pi records elsewhere in a session, as pi's own session totals do: `usage` entries for side calls such as cache warming and extension calls, nested model work that a tool reports on its result, and compaction and branch summaries. Tool results and summaries name no model, so their tokens and recorded cost appear in report totals without a model breakdown row, and `--mode calculate` cannot price them.
+
 Tools built on the pi session format can also be declared as named stores in the config file for unified reports:
 
 ```json
@@ -46,7 +48,7 @@ Tools built on the pi session format can also be declared as named stores in the
 }
 ```
 
-Named stores are loaded in addition to the default `pi` agent when running `ccusage daily`, `ccusage monthly`, `ccusage weekly`, or `ccusage session`. The example above appears as agent `omp` in unified report metadata and prefixes model labels with `[omp]` followed by a space. A named store path can also be a comma-separated list of sessions directories; missing paths are treated as empty, while paths that overlap the default `pi` store or another named store — including one path nested inside another — are rejected to avoid double-counting. It does not add a `ccusage omp` command; use `ccusage pi ...` for the default pi-agent store.
+Named stores are loaded in addition to the default `pi` agent when running `ccusage daily`, `ccusage monthly`, `ccusage weekly`, or `ccusage session`. The example above appears as agent `omp` in unified report metadata and prefixes model labels with `[omp]` followed by a space. A named store path can also be a comma-separated list of sessions directories; missing paths are treated as empty, while paths that overlap the default `pi` store or another named store — including one path nested inside another — are rejected to avoid double-counting. It does not add a `ccusage omp` command; use `ccusage pi ...` for the default pi-agent store. Model calls outside the conversation, such as title generation and judges, count too in every store when they are recorded as `model_usage` entries, as omp does.
 
 For custom Pi models, add a [`pricingOverrides` entry](/guide/config-files#pricing-overrides) keyed by the model label, such as `[pi] my-custom-model` or `[omp] my-custom-model` for a named store. In the default `auto` mode, an explicit override calculates cost from tokens even when Pi recorded a zero cost. Use `--mode display` to show Pi's recorded cost instead.
 
@@ -124,7 +126,7 @@ npx ccusage@latest pi daily
 ┌────────────┬─────────────────────────┬───────────┬───────────┬───────────────┬─────────────┬───────────────┬─────────────┐
 │ Date       │ Models                  │     Input │    Output │  Cache Create │  Cache Read │  Total Tokens │  Cost (USD) │
 ├────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤
-│ 2025-12-27 │ - [pi] gpt-5            │     5,412 │       542 │         1,134 │         443 │         7,531 │       $3.38 │
+│ 2025-12-27 │ - [pi] gpt-5            │     4,412 │       442 │         1,134 │         443 │         6,431 │       $3.38 │
 │            │ - [pi] pi-mystery-1     │           │           │               │             │               │             │
 │            │ - [pi] pi-mystery-2     │           │           │               │             │               │             │
 ├────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤
@@ -134,18 +136,18 @@ npx ccusage@latest pi daily
 │ 2025-12-31 │ - [pi] claude-haiku-4-5 │     2,550 │       956 │           501 │      19,006 │        23,013 │       $4.02 │
 │            │ - [pi] claude-sonnet-4  │           │           │               │             │               │             │
 ├────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤
-│ 2026-01-01 │ - [pi] claude-haiku-4-5 │     1,915 │     1,185 │           200 │      11,000 │        14,550 │       $0.05 │
+│ 2026-01-01 │ - [pi] claude-haiku-4-5 │     1,915 │       685 │           200 │      11,000 │        14,550 │       $0.04 │
 │            │ - [pi] claude-opus-4    │           │           │               │             │               │             │
 │            │ - [pi] claude-sonnet-4  │           │           │               │             │               │             │
 │            │ - [pi] gpt-5            │           │           │               │             │               │             │
 │            │ - [pi] pi-mystery-1     │           │           │               │             │               │             │
 ├────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤
-│ 2026-01-02 │ - [pi] claude-haiku-4-5 │     3,620 │       963 │             0 │       6,000 │        10,583 │       $0.50 │
+│ 2026-01-02 │ - [pi] claude-haiku-4-5 │     3,840 │       985 │             0 │       6,000 │        10,825 │       $0.51 │
 │            │ - [pi] claude-opus-4    │           │           │               │             │               │             │
 │            │ - [pi] claude-sonnet-4  │           │           │               │             │               │             │
 │            │ - [pi] gpt-5            │           │           │               │             │               │             │
 ├────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤
-│ Total      │                         │    15,567 │     4,096 │         2,235 │      44,449 │        66,597 │       $9.12 │
+│ Total      │                         │    14,787 │     3,518 │         2,235 │      44,449 │        65,739 │       $9.12 │
 └────────────┴─────────────────────────┴───────────┴───────────┴───────────────┴─────────────┴───────────────┴─────────────┘
 ```
 
@@ -196,10 +198,10 @@ This excerpt keeps one row; `totals` covers the complete report. Model names car
 	"totals": {
 		"cacheCreationTokens": 2235,
 		"cacheReadTokens": 44449,
-		"inputTokens": 15567,
-		"outputTokens": 4096,
-		"totalCost": 9.11883435,
-		"totalTokens": 66597,
+		"inputTokens": 14787,
+		"outputTokens": 3518,
+		"totalCost": 9.123834350000001,
+		"totalTokens": 65739,
 		"unpricedModels": ["[pi] pi-mystery-1", "[pi] pi-mystery-2"]
 	}
 }
@@ -250,20 +252,20 @@ npx ccusage@latest pi monthly
 ┌──────────┬─────────────────────────┬───────────┬───────────┬───────────────┬─────────────┬───────────────┬─────────────┐
 │ Month    │ Models                  │     Input │    Output │  Cache Create │  Cache Read │  Total Tokens │  Cost (USD) │
 ├──────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤
-│ 2025-12  │ - [pi] claude-haiku-4-5 │    10,032 │     1,948 │         2,035 │      27,449 │        41,464 │       $8.57 │
+│ 2025-12  │ - [pi] claude-haiku-4-5 │     9,032 │     1,848 │         2,035 │      27,449 │        40,364 │       $8.57 │
 │          │ - [pi] claude-opus-4    │           │           │               │             │               │             │
 │          │ - [pi] claude-sonnet-4  │           │           │               │             │               │             │
 │          │ - [pi] gpt-5            │           │           │               │             │               │             │
 │          │ - [pi] pi-mystery-1     │           │           │               │             │               │             │
 │          │ - [pi] pi-mystery-2     │           │           │               │             │               │             │
 ├──────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤
-│ 2026-01  │ - [pi] claude-haiku-4-5 │     5,535 │     2,148 │           200 │      17,000 │        25,133 │       $0.55 │
+│ 2026-01  │ - [pi] claude-haiku-4-5 │     5,755 │     1,670 │           200 │      17,000 │        25,375 │       $0.56 │
 │          │ - [pi] claude-opus-4    │           │           │               │             │               │             │
 │          │ - [pi] claude-sonnet-4  │           │           │               │             │               │             │
 │          │ - [pi] gpt-5            │           │           │               │             │               │             │
 │          │ - [pi] pi-mystery-1     │           │           │               │             │               │             │
 ├──────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┤
-│ Total    │                         │    15,567 │     4,096 │         2,235 │      44,449 │        66,597 │       $9.12 │
+│ Total    │                         │    14,787 │     3,518 │         2,235 │      44,449 │        65,739 │       $9.12 │
 └──────────┴─────────────────────────┴───────────┴───────────┴───────────────┴─────────────┴───────────────┴─────────────┘
 ```
 
@@ -312,7 +314,7 @@ npx ccusage@latest pi session
 | `--breakdown`    | `-b`  | Show per-model token breakdown                                                                |
 | `--pi-path`      |       | Custom path, or comma-separated paths, to pi-agent sessions directories                       |
 | `--pi-agent-dir` |       | Custom path, or comma-separated paths, to pi agent directories whose `sessions` store is read |
-| `--order`        |       | Sort order: `asc` or `desc`                                                                   |
+| `--order`        |       | Sort by cost: `desc` (default) or `asc`                                                       |
 
 ### Example Output
 
@@ -322,12 +324,12 @@ This excerpt keeps two project sessions with the same ID and the Total row; the 
 ┌────────────────────────┬─────────────────────────┬───────────┬───────────┬───────────────┬─────────────┬───────────────┬─────────────┬───────────────┐
 │ Session                │ Models                  │     Input │    Output │  Cache Create │  Cache Read │  Total Tokens │  Cost (USD) │ Last Activity │
 ├────────────────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤
-│ sess-beta-shared       │ - [pi] claude-sonnet-4  │       400 │        80 │            50 │       2,000 │         2,530 │       $0.01 │ 2025-12-30    │
-├────────────────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤
 │ sess-beta-shared       │ - [pi] claude-opus-4    │       550 │       140 │            50 │       2,000 │         2,740 │       $0.21 │ 2025-12-30    │
 │                        │ - [pi] claude-sonnet-4  │           │           │               │             │               │             │               │
 ├────────────────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤
-│ Total                  │                         │    15,567 │     4,096 │         2,235 │      44,449 │        66,597 │       $9.12 │               │
+│ sess-beta-shared       │ - [pi] claude-sonnet-4  │       400 │        80 │            50 │       2,000 │         2,530 │       $0.01 │ 2025-12-30    │
+├────────────────────────┼─────────────────────────┼───────────┼───────────┼───────────────┼─────────────┼───────────────┼─────────────┼───────────────┤
+│ Total                  │                         │    14,787 │     3,518 │         2,235 │      44,449 │        65,739 │       $9.12 │               │
 └────────────────────────┴─────────────────────────┴───────────┴───────────┴───────────────┴─────────────┴───────────────┴─────────────┴───────────────┘
 ```
 
@@ -348,30 +350,6 @@ This excerpt keeps those two project sessions; `totals` covers the complete repo
 ```json
 {
 	"sessions": [
-		{
-			"cacheCreationTokens": 50,
-			"cacheReadTokens": 2000,
-			"firstActivity": "2025-12-30T08:10:00.000Z",
-			"inputTokens": 400,
-			"lastActivity": "2025-12-30T08:10:00.000Z",
-			"modelBreakdowns": [
-				{
-					"cacheCreationTokens": 50,
-					"cacheReadTokens": 2000,
-					"cost": 0.01,
-					"inputTokens": 400,
-					"modelName": "[pi] claude-sonnet-4-20250514",
-					"outputTokens": 80,
-					"storedCost": 0.01
-				}
-			],
-			"modelsUsed": ["[pi] claude-sonnet-4-20250514"],
-			"outputTokens": 80,
-			"projectPath": "--Users-dev-alpha--",
-			"sessionId": "sess-beta-shared",
-			"totalCost": 0.01,
-			"totalTokens": 2530
-		},
 		{
 			"cacheCreationTokens": 50,
 			"cacheReadTokens": 2000,
@@ -404,15 +382,39 @@ This excerpt keeps those two project sessions; `totals` covers the complete repo
 			"sessionId": "sess-beta-shared",
 			"totalCost": 0.21000000000000002,
 			"totalTokens": 2740
+		},
+		{
+			"cacheCreationTokens": 50,
+			"cacheReadTokens": 2000,
+			"firstActivity": "2025-12-30T08:10:00.000Z",
+			"inputTokens": 400,
+			"lastActivity": "2025-12-30T08:10:00.000Z",
+			"modelBreakdowns": [
+				{
+					"cacheCreationTokens": 50,
+					"cacheReadTokens": 2000,
+					"cost": 0.01,
+					"inputTokens": 400,
+					"modelName": "[pi] claude-sonnet-4-20250514",
+					"outputTokens": 80,
+					"storedCost": 0.01
+				}
+			],
+			"modelsUsed": ["[pi] claude-sonnet-4-20250514"],
+			"outputTokens": 80,
+			"projectPath": "--Users-dev-alpha--",
+			"sessionId": "sess-beta-shared",
+			"totalCost": 0.01,
+			"totalTokens": 2530
 		}
 	],
 	"totals": {
 		"cacheCreationTokens": 2235,
 		"cacheReadTokens": 44449,
-		"inputTokens": 15567,
-		"outputTokens": 4096,
-		"totalCost": 9.11883435,
-		"totalTokens": 66597,
+		"inputTokens": 14787,
+		"outputTokens": 3518,
+		"totalCost": 9.12383435,
+		"totalTokens": 65739,
 		"unpricedModels": ["[pi] pi-mystery-1", "[pi] pi-mystery-2"]
 	}
 }

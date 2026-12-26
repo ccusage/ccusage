@@ -1,5 +1,5 @@
 #!/usr/bin/env nix
-#! nix shell --inputs-from .. nixpkgs#nushell --command nu
+#! nix shell --inputs-from .. nixpkgs#nushell --command nu --no-config-file
 
 def dependency-tables [manifest: record]: nothing -> list<record> {
     let sections = ['dependencies' 'dev-dependencies' 'build-dependencies']

@@ -62,6 +62,10 @@ impl SessionLength {
     pub const fn as_millis(self) -> i64 {
         self.0
     }
+
+    pub fn as_hours(self) -> f64 {
+        self.0 as f64 / 3_600_000.0
+    }
 }
 
 impl FromStr for SessionLength {

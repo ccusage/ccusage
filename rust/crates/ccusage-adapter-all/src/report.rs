@@ -5,9 +5,7 @@ use super::types::ReportRow;
 mod json;
 mod table;
 
-#[cfg(test)]
-pub(super) use json::sections_report_json;
-pub(super) use json::{print_sections_report_json, report_json_with_agents};
+pub(super) use json::{report_json_with_agents, sections_report_json};
 pub(super) use table::print_table;
 #[cfg(test)]
 pub(super) use table::{all_report_title, all_table_columns, all_table_row, source_table_row};

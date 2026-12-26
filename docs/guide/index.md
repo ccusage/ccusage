@@ -90,7 +90,7 @@ ccusage reads from local coding CLI data directories:
 | Qwen             | `qwen`        | `${QWEN_DATA_DIR:-~/.qwen}`                                                                               |
 | Copilot CLI      | `copilot`     | `${COPILOT_HOME:-~/.copilot}/session-state/*/events.jsonl`, `${COPILOT_HOME:-~/.copilot}/otel/**/*.jsonl` |
 | Gemini CLI       | `gemini`      | `${GEMINI_DATA_DIR:-~/.gemini/tmp}`                                                                       |
-| Antigravity      | `antigravity` | `${ANTIGRAVITY_DATA_DIR:-~/.gemini/antigravity*}` or `~/.config/antigravity`                              |
+| Antigravity      | `antigravity` | `ANTIGRAVITY_DATA_DIR` or the [Antigravity, Orca, and T3 Code roots](/guide/antigravity/#data-source)     |
 | Grok Build CLI   | `grok`        | `${GROK_HOME:-~/.grok}`                                                                                   |
 | ZCode            | `zcode`       | `${ZCODE_HOME:-~/.zcode}`                                                                                 |
 | DeepSeek Harness | `dsh`         | `${DSH_HOME:-~/.dsh}`                                                                                     |

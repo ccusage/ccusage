@@ -1,5 +1,6 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage openclaw session --offline --json
 ---
 exit: 0
@@ -98,58 +99,6 @@ exit: 0
       "totalTokens": 11620
     },
     {
-      "cacheCreationTokens": 1000,
-      "cacheReadTokens": 10000,
-      "firstActivity": "2025-12-31T15:00:00.000Z",
-      "inputTokens": 2400,
-      "lastActivity": "2026-01-01T12:00:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 1000,
-          "cacheReadTokens": 10000,
-          "cost": 0.1109,
-          "inputTokens": 2400,
-          "modelName": "[openclaw] claude-haiku-4-5-20251001",
-          "outputTokens": 600,
-          "storedCost": 0.11
-        }
-      ],
-      "modelsUsed": [
-        "[openclaw] claude-haiku-4-5-20251001"
-      ],
-      "outputTokens": 600,
-      "projectPath": "OpenClaw",
-      "sessionId": "delta",
-      "totalCost": 0.1109,
-      "totalTokens": 14000
-    },
-    {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "firstActivity": "2026-01-02T08:00:00.000Z",
-      "inputTokens": 60,
-      "lastActivity": "2026-01-02T08:00:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0,
-          "inputTokens": 60,
-          "missingPricing": true,
-          "modelName": "[openclaw] unknown",
-          "outputTokens": 40
-        }
-      ],
-      "modelsUsed": [
-        "[openclaw] unknown"
-      ],
-      "outputTokens": 40,
-      "projectPath": "OpenClaw",
-      "sessionId": "epsilon",
-      "totalCost": 0.0,
-      "totalTokens": 100
-    },
-    {
       "cacheCreationTokens": 300,
       "cacheReadTokens": 4000,
       "firstActivity": "2025-12-27T23:00:00.000Z",
@@ -186,29 +135,30 @@ exit: 0
       "totalTokens": 5650
     },
     {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "firstActivity": "2026-01-01T03:00:00.000Z",
-      "inputTokens": 13,
-      "lastActivity": "2026-01-01T03:00:00.000Z",
+      "cacheCreationTokens": 1000,
+      "cacheReadTokens": 10000,
+      "firstActivity": "2025-12-31T15:00:00.000Z",
+      "inputTokens": 2400,
+      "lastActivity": "2026-01-01T12:00:00.000Z",
       "modelBreakdowns": [
         {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.000056250000000000005,
-          "inputTokens": 13,
-          "modelName": "[openclaw] gpt-5",
-          "outputTokens": 4
+          "cacheCreationTokens": 1000,
+          "cacheReadTokens": 10000,
+          "cost": 0.1109,
+          "inputTokens": 2400,
+          "modelName": "[openclaw] claude-haiku-4-5-20251001",
+          "outputTokens": 600,
+          "storedCost": 0.11
         }
       ],
       "modelsUsed": [
-        "[openclaw] gpt-5"
+        "[openclaw] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 4,
+      "outputTokens": 600,
       "projectPath": "OpenClaw",
-      "sessionId": "gateway",
-      "totalCost": 0.000056250000000000005,
-      "totalTokens": 17
+      "sessionId": "delta",
+      "totalCost": 0.1109,
+      "totalTokens": 14000
     },
     {
       "cacheCreationTokens": 0,
@@ -235,6 +185,57 @@ exit: 0
       "sessionId": "zeta",
       "totalCost": 0.0333125,
       "totalTokens": 5600
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "firstActivity": "2026-01-01T03:00:00.000Z",
+      "inputTokens": 13,
+      "lastActivity": "2026-01-01T03:00:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.000056250000000000005,
+          "inputTokens": 13,
+          "modelName": "[openclaw] gpt-5",
+          "outputTokens": 4
+        }
+      ],
+      "modelsUsed": [
+        "[openclaw] gpt-5"
+      ],
+      "outputTokens": 4,
+      "projectPath": "OpenClaw",
+      "sessionId": "gateway",
+      "totalCost": 0.000056250000000000005,
+      "totalTokens": 17
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "firstActivity": "2026-01-02T08:00:00.000Z",
+      "inputTokens": 60,
+      "lastActivity": "2026-01-02T08:00:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0,
+          "inputTokens": 60,
+          "missingPricing": true,
+          "modelName": "[openclaw] unknown",
+          "outputTokens": 40
+        }
+      ],
+      "modelsUsed": [
+        "[openclaw] unknown"
+      ],
+      "outputTokens": 40,
+      "projectPath": "OpenClaw",
+      "sessionId": "epsilon",
+      "totalCost": 0.0,
+      "totalTokens": 100
     }
   ],
   "totals": {
@@ -242,7 +243,7 @@ exit: 0
     "cacheReadTokens": 40500,
     "inputTokens": 9124,
     "outputTokens": 2531,
-    "totalCost": 1.8223187500000002,
+    "totalCost": 1.82231875,
     "totalTokens": 54700,
     "unpricedModels": [
       "[openclaw] openclaw-mystery-1",

@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
-use ccusage_cli::{SessionLength, TokenLimit};
+use ccusage_cli::{
+    CodexSpeed, CostMode, CostSource, PricingOverride, SessionLength, SortOrder, TokenLimit,
+    VisualBurnRate, WeekDay,
+};
 use serde::{Deserialize, Deserializer};
 
 #[cfg(any(feature = "schema", test))]
@@ -52,13 +55,13 @@ pub(crate) struct SharedOptions {
     /// Output in JSON format.
     pub(crate) json: Option<bool>,
     /// Cost calculation mode.
-    pub(crate) mode: Option<ConfigCostMode>,
+    pub(crate) mode: Option<CostMode>,
     /// Show pricing mismatch information for debugging.
     pub(crate) debug: Option<bool>,
     /// Number of sample discrepancies to show in debug output.
     pub(crate) debug_samples: Option<usize>,
     /// Sort order.
-    pub(crate) order: Option<ConfigSortOrder>,
+    pub(crate) order: Option<SortOrder>,
     /// Show per-model cost breakdown.
     pub(crate) breakdown: Option<bool>,
     /// Use cached pricing data where supported.
@@ -80,7 +83,7 @@ pub(crate) struct SharedOptions {
     /// Hide cost information in table and JSON output.
     pub(crate) no_cost: Option<bool>,
     /// Runtime pricing overrides keyed by raw model name.
-    pub(crate) pricing_overrides: Option<BTreeMap<String, ConfigPricingOverride>>,
+    pub(crate) pricing_overrides: Option<BTreeMap<String, PricingOverride>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -105,7 +108,7 @@ pub(crate) struct ClaudeOptions {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WeeklySpecificOptions {
     /// First day of week for weekly grouping.
-    pub(crate) start_of_week: Option<ConfigWeekDay>,
+    pub(crate) start_of_week: Option<WeekDay>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -174,9 +177,9 @@ pub(crate) struct StatuslineSpecificOptions {
     /// Disable cached pricing data where supported.
     pub(crate) no_offline: Option<bool>,
     /// Visual burn-rate display mode.
-    pub(crate) visual_burn_rate: Option<ConfigVisualBurnRate>,
+    pub(crate) visual_burn_rate: Option<VisualBurnRate>,
     /// Source for statusline cost calculation.
-    pub(crate) cost_source: Option<ConfigCostSource>,
+    pub(crate) cost_source: Option<CostSource>,
     /// Enable statusline cache.
     pub(crate) cache: Option<bool>,
     /// Disable statusline cache.
@@ -196,7 +199,7 @@ pub(crate) struct StatuslineSpecificOptions {
     /// Map model identifiers to short display labels.
     pub(crate) model_label_aliases: Option<HashMap<String, String>>,
     /// Runtime pricing overrides keyed by raw model name.
-    pub(crate) pricing_overrides: Option<BTreeMap<String, ConfigPricingOverride>>,
+    pub(crate) pricing_overrides: Option<BTreeMap<String, PricingOverride>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -204,7 +207,7 @@ pub(crate) struct StatuslineSpecificOptions {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CodexOptions {
     /// Codex speed normalization strategy.
-    pub(crate) speed: Option<ConfigCodexSpeed>,
+    pub(crate) speed: Option<CodexSpeed>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -223,84 +226,6 @@ pub(crate) struct PiOptions {
 pub(crate) struct OpenClawOptions {
     /// Path or comma-separated paths to OpenClaw data directories.
     pub(crate) open_claw_path: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[cfg_attr(any(feature = "schema", test), derive(schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum ConfigCostMode {
-    Auto,
-    Calculate,
-    Display,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[cfg_attr(any(feature = "schema", test), derive(schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum ConfigSortOrder {
-    Desc,
-    Asc,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[cfg_attr(any(feature = "schema", test), derive(schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum ConfigWeekDay {
-    Sunday,
-    Monday,
-    Tuesday,
-    Wednesday,
-    Thursday,
-    Friday,
-    Saturday,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[cfg_attr(any(feature = "schema", test), derive(schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum ConfigCodexSpeed {
-    Auto,
-    Standard,
-    Fast,
-    Flex,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[cfg_attr(any(feature = "schema", test), derive(schemars::JsonSchema))]
-#[serde(rename_all = "kebab-case")]
-pub enum ConfigVisualBurnRate {
-    Off,
-    Emoji,
-    Text,
-    EmojiText,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[cfg_attr(any(feature = "schema", test), derive(schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum ConfigCostSource {
-    Auto,
-    Ccusage,
-    Cc,
-    Both,
-}
-
-#[derive(Debug, Default, Deserialize, Clone)]
-#[cfg_attr(any(feature = "schema", test), derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigPricingOverride {
-    pub(crate) input_cost_per_token: Option<f64>,
-    pub(crate) output_cost_per_token: Option<f64>,
-    pub(crate) cache_creation_input_token_cost: Option<f64>,
-    pub(crate) cache_creation_input_token_cost_above_1hr: Option<f64>,
-    pub(crate) cache_read_input_token_cost: Option<f64>,
-    pub(crate) input_cost_per_token_above_200k_tokens: Option<f64>,
-    pub(crate) output_cost_per_token_above_200k_tokens: Option<f64>,
-    pub(crate) cache_creation_input_token_cost_above_200k_tokens: Option<f64>,
-    pub(crate) cache_read_input_token_cost_above_200k_tokens: Option<f64>,
-    pub(crate) max_input_tokens: Option<u64>,
-    pub(crate) fast_multiplier: Option<f64>,
-    pub(crate) flex_multiplier: Option<f64>,
 }
 
 #[cfg(test)]

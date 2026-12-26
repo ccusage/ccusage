@@ -351,6 +351,67 @@ fn applies_model_aliases_to_model_breakdowns() {
     assert_eq!(row.model_breakdowns[0].cost, 0.05);
 }
 
+#[test]
+fn day_and_session_message_counts_saturate_without_losing_explicit_zero() {
+    let entry = |message_count| {
+        loaded_entry(LoadedEntryFixture {
+            date: "2026-01-02",
+            timestamp: 1_767_316_800_000,
+            session_id: "same-session",
+            project_path: "/workspace",
+            model: Some("gpt-5"),
+            input_tokens: 2,
+            output_tokens: 3,
+            cache_creation_tokens: 5,
+            cache_read_tokens: 7,
+            extra_total_tokens: 11,
+            cost: 0.25,
+            credits: None,
+            message_count,
+            version: None,
+            missing_pricing_model: None,
+        })
+    };
+    for (first, second, expected) in [
+        (None, None, None),
+        (None, Some(0), Some(0)),
+        (Some(5), None, Some(5)),
+        (Some(u64::MAX - 1), Some(1), Some(u64::MAX)),
+        (Some(u64::MAX), Some(1), Some(u64::MAX)),
+    ] {
+        let entries = [entry(first), entry(second)];
+        let days = summarize_by_day(&entries).unwrap();
+        let mut session = SessionAccumulator::default();
+        for item in &entries {
+            session.add_entry(item);
+        }
+        for row in [&days[0], &session.into_summary().unwrap()] {
+            assert_eq!(row.message_count, expected);
+            assert_eq!(row.total_tokens(), 56);
+            assert_eq!(row.model_breakdowns[0].total_tokens(), 56);
+        }
+    }
+}
+
+#[test]
+fn month_and_week_message_counts_saturate_across_days() {
+    let day = |date, count| UsageSummary {
+        message_count: Some(count),
+        ..summary_row(SummaryFixture {
+            date: Some(date),
+            model: "gpt-5",
+            cost: 0.25,
+            input_tokens: 1,
+        })
+    };
+    let days = [day("2026-01-06", u64::MAX), day("2026-01-07", 1)];
+    for bucket in [Bucket::Monthly, Bucket::Weekly(WeekDay::Monday)] {
+        let rows = summarize_bucket(&days, bucket);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].message_count, Some(u64::MAX));
+    }
+}
+
 struct LoadedEntryFixture {
     date: &'static str,
     timestamp: i64,
@@ -443,4 +504,25 @@ fn summary_row(fixture: SummaryFixture) -> UsageSummary {
         project: None,
         versions: None,
     }
+}
+
+#[test]
+fn report_rows_rank_sessions_by_cost_and_periods_by_key() {
+    let rows = [("b", 1.0), ("a", 1.0), ("c", 3.0), ("d", 0.5)];
+    let sorted = |kind, requested| {
+        let mut rows = rows;
+        sort_report_rows(&mut rows, kind, requested, |row| row.0, |row| row.1);
+        rows.map(|row| row.0)
+    };
+
+    assert_eq!(sorted(AgentReportKind::Session, None), ["c", "a", "b", "d"]);
+    assert_eq!(
+        sorted(AgentReportKind::Session, Some(SortOrder::Asc)),
+        ["d", "a", "b", "c"]
+    );
+    assert_eq!(sorted(AgentReportKind::Daily, None), ["a", "b", "c", "d"]);
+    assert_eq!(
+        sorted(AgentReportKind::Daily, Some(SortOrder::Desc)),
+        ["d", "c", "b", "a"]
+    );
 }

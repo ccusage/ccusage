@@ -1,46 +1,12 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage openclaw session --offline --json --since 20251231 --until 20260101
 ---
 exit: 0
 --- stdout ---
 {
   "sessions": [
-    {
-      "cacheCreationTokens": 200,
-      "cacheReadTokens": 9500,
-      "firstActivity": "2025-12-31T15:30:00.000Z",
-      "inputTokens": 1600,
-      "lastActivity": "2026-01-01T09:00:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 2500,
-          "cost": 0.03,
-          "inputTokens": 700,
-          "modelName": "[openclaw] gpt-5",
-          "outputTokens": 150,
-          "storedCost": 0.03
-        },
-        {
-          "cacheCreationTokens": 200,
-          "cacheReadTokens": 7000,
-          "cost": 0.00385,
-          "inputTokens": 900,
-          "modelName": "[openclaw] claude-haiku-4-5-20251001",
-          "outputTokens": 400
-        }
-      ],
-      "modelsUsed": [
-        "[openclaw] gpt-5",
-        "[openclaw] claude-haiku-4-5-20251001"
-      ],
-      "outputTokens": 550,
-      "projectPath": "OpenClaw",
-      "sessionId": "alpha",
-      "totalCost": 0.03385,
-      "totalTokens": 12195
-    },
     {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 3000,
@@ -104,29 +70,39 @@ exit: 0
       "totalTokens": 14000
     },
     {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "firstActivity": "2026-01-01T03:00:00.000Z",
-      "inputTokens": 13,
-      "lastActivity": "2026-01-01T03:00:00.000Z",
+      "cacheCreationTokens": 200,
+      "cacheReadTokens": 9500,
+      "firstActivity": "2025-12-31T15:30:00.000Z",
+      "inputTokens": 1600,
+      "lastActivity": "2026-01-01T09:00:00.000Z",
       "modelBreakdowns": [
         {
           "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.000056250000000000005,
-          "inputTokens": 13,
+          "cacheReadTokens": 2500,
+          "cost": 0.03,
+          "inputTokens": 700,
           "modelName": "[openclaw] gpt-5",
-          "outputTokens": 4
+          "outputTokens": 150,
+          "storedCost": 0.03
+        },
+        {
+          "cacheCreationTokens": 200,
+          "cacheReadTokens": 7000,
+          "cost": 0.00385,
+          "inputTokens": 900,
+          "modelName": "[openclaw] claude-haiku-4-5-20251001",
+          "outputTokens": 400
         }
       ],
       "modelsUsed": [
-        "[openclaw] gpt-5"
+        "[openclaw] gpt-5",
+        "[openclaw] claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 4,
+      "outputTokens": 550,
       "projectPath": "OpenClaw",
-      "sessionId": "gateway",
-      "totalCost": 0.000056250000000000005,
-      "totalTokens": 17
+      "sessionId": "alpha",
+      "totalCost": 0.03385,
+      "totalTokens": 12195
     },
     {
       "cacheCreationTokens": 0,
@@ -153,6 +129,31 @@ exit: 0
       "sessionId": "zeta",
       "totalCost": 0.0333125,
       "totalTokens": 5600
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "firstActivity": "2026-01-01T03:00:00.000Z",
+      "inputTokens": 13,
+      "lastActivity": "2026-01-01T03:00:00.000Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.000056250000000000005,
+          "inputTokens": 13,
+          "modelName": "[openclaw] gpt-5",
+          "outputTokens": 4
+        }
+      ],
+      "modelsUsed": [
+        "[openclaw] gpt-5"
+      ],
+      "outputTokens": 4,
+      "projectPath": "OpenClaw",
+      "sessionId": "gateway",
+      "totalCost": 0.000056250000000000005,
+      "totalTokens": 17
     }
   ],
   "totals": {
@@ -160,7 +161,7 @@ exit: 0
     "cacheReadTokens": 26500,
     "inputTokens": 6153,
     "outputTokens": 1734,
-    "totalCost": 0.38231875,
+    "totalCost": 0.38231875000000004,
     "totalTokens": 35932,
     "unpricedModels": [
       "[openclaw] openclaw-mystery-1"

@@ -1,5 +1,6 @@
 ---
 source: crates/ccusage/tests/golden/mod.rs
+assertion_line: 330
 description: COLUMNS=200 ccusage zcode session --offline --json
 ---
 exit: 0
@@ -79,6 +80,40 @@ exit: 0
       "totalTokens": 5870
     },
     {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 0,
+      "firstActivity": "2025-12-27T23:00:00.000Z",
+      "inputTokens": 400,
+      "lastActivity": "2026-01-01T23:59:59.999Z",
+      "modelBreakdowns": [
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.004125,
+          "inputTokens": 150,
+          "modelName": "claude-opus-4-20250514",
+          "outputTokens": 25
+        },
+        {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 0,
+          "cost": 0.0007125,
+          "inputTokens": 250,
+          "modelName": "gpt-5",
+          "outputTokens": 40
+        }
+      ],
+      "modelsUsed": [
+        "claude-opus-4-20250514",
+        "gpt-5"
+      ],
+      "outputTokens": 65,
+      "projectPath": "/work/project-alpha",
+      "sessionId": "s-minimal",
+      "totalCost": 0.0048375,
+      "totalTokens": 465
+    },
+    {
       "cacheCreationTokens": 440,
       "cacheReadTokens": 960,
       "firstActivity": "1970-01-21T10:53:13.200Z",
@@ -132,31 +167,6 @@ exit: 0
       "totalTokens": 5713
     },
     {
-      "cacheCreationTokens": 200,
-      "cacheReadTokens": 100,
-      "firstActivity": "2026-01-01T14:00:00.000Z",
-      "inputTokens": 500,
-      "lastActivity": "2026-01-01T14:00:00.000Z",
-      "modelBreakdowns": [
-        {
-          "cacheCreationTokens": 200,
-          "cacheReadTokens": 100,
-          "cost": 0.00131,
-          "inputTokens": 500,
-          "modelName": "claude-haiku-4-5-20251001",
-          "outputTokens": 120
-        }
-      ],
-      "modelsUsed": [
-        "claude-haiku-4-5-20251001"
-      ],
-      "outputTokens": 120,
-      "projectPath": "ZCode",
-      "sessionId": "s-blank-dir",
-      "totalCost": 0.00131,
-      "totalTokens": 920
-    },
-    {
       "cacheCreationTokens": 0,
       "cacheReadTokens": 300,
       "firstActivity": "2025-12-30T20:00:00.000Z",
@@ -191,38 +201,29 @@ exit: 0
       "totalTokens": 1470
     },
     {
-      "cacheCreationTokens": 0,
-      "cacheReadTokens": 0,
-      "firstActivity": "2025-12-27T23:00:00.000Z",
-      "inputTokens": 400,
-      "lastActivity": "2026-01-01T23:59:59.999Z",
+      "cacheCreationTokens": 200,
+      "cacheReadTokens": 100,
+      "firstActivity": "2026-01-01T14:00:00.000Z",
+      "inputTokens": 500,
+      "lastActivity": "2026-01-01T14:00:00.000Z",
       "modelBreakdowns": [
         {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.004125,
-          "inputTokens": 150,
-          "modelName": "claude-opus-4-20250514",
-          "outputTokens": 25
-        },
-        {
-          "cacheCreationTokens": 0,
-          "cacheReadTokens": 0,
-          "cost": 0.0007125,
-          "inputTokens": 250,
-          "modelName": "gpt-5",
-          "outputTokens": 40
+          "cacheCreationTokens": 200,
+          "cacheReadTokens": 100,
+          "cost": 0.00131,
+          "inputTokens": 500,
+          "modelName": "claude-haiku-4-5-20251001",
+          "outputTokens": 120
         }
       ],
       "modelsUsed": [
-        "claude-opus-4-20250514",
-        "gpt-5"
+        "claude-haiku-4-5-20251001"
       ],
-      "outputTokens": 65,
-      "projectPath": "/work/project-alpha",
-      "sessionId": "s-minimal",
-      "totalCost": 0.0048375,
-      "totalTokens": 465
+      "outputTokens": 120,
+      "projectPath": "ZCode",
+      "sessionId": "s-blank-dir",
+      "totalCost": 0.00131,
+      "totalTokens": 920
     },
     {
       "cacheCreationTokens": 50,
@@ -255,7 +256,7 @@ exit: 0
     "cacheReadTokens": 2360,
     "inputTokens": 8831,
     "outputTokens": 2412,
-    "totalCost": 0.030720249999999994,
+    "totalCost": 0.03072025,
     "totalTokens": 15038,
     "unpricedModels": [
       "GLM-5.3",

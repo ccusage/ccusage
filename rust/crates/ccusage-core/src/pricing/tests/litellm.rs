@@ -46,6 +46,37 @@ fn accepts_a_fetched_litellm_body_only_when_it_prices_a_model() {
 }
 
 #[test]
+fn reports_why_a_litellm_refresh_failed() {
+    crate::test_support::install_pricing_snapshots();
+    let litellm =
+        r#"{"gpt-fetched":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002}}"#;
+
+    let fetch_failure = PricingMap::default().refresh_litellm(|_| {
+        Err(std::io::Error::other(
+            "invalid peer certificate: UnknownIssuer",
+        ))
+    });
+    let parse_failure = PricingMap::default().refresh_litellm(|load| {
+        load("{}");
+        Ok(())
+    });
+    let refreshed = PricingMap::default().refresh_litellm(|load| {
+        load(litellm);
+        Ok(())
+    });
+
+    assert_eq!(
+        fetch_failure.as_deref(),
+        Some("LiteLLM: invalid peer certificate: UnknownIssuer")
+    );
+    assert_eq!(
+        parse_failure.as_deref(),
+        Some("LiteLLM: response listed no usable pricing")
+    );
+    assert_eq!(refreshed, None);
+}
+
+#[test]
 fn glm_cache_patch_keeps_an_explicitly_published_cache_write_rate() {
     crate::test_support::install_pricing_snapshots();
     let mut pricing = PricingMap::default();

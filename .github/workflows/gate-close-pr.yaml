@@ -14,7 +14,7 @@ defaults:
 
 jobs:
   close:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-slim
     permissions:
       contents: read
       issues: write

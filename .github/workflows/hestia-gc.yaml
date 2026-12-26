@@ -21,6 +21,6 @@ jobs:
     permissions:
       actions: write
       contents: read
-    uses: x-ryoppippi/setup-nix/.github/workflows/gc.yaml@530b9f415152e0e6e14c74602db237ae8fd01503 # v0.0.10
+    uses: x-ryoppippi/setup-nix/.github/workflows/gc.yaml@4307512a7a89ac90f1268b1a4f3e138df1b1a29b # v0.0.11
     with:
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}

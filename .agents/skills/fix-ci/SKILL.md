@@ -11,13 +11,13 @@ description: Diagnoses and fixes failing GitHub Actions checks with gh. Use when
 2. Reproduce locally. CI runs almost everything through Nix, so the failing step maps onto a
    `just` recipe:
 
-   | CI job / step                                  | Local                                    |
-   | ---------------------------------------------- | ---------------------------------------- |
-   | `preflight`, or `Run nix flake check`          | `just check`                             |
-   | `Run Rust tests` (`nix build .#ccusage-tests`) | `just rust::test`                        |
-   | `JS test`                                      | `just test-node`                         |
-   | `Babashka performance harness test`            | `just ccusage::test-performance-harness` |
-   | `Babashka diff-refs test`                      | `just ccusage::test-diff-refs`           |
+   | CI job / step                                | Local                                    |
+   | -------------------------------------------- | ---------------------------------------- |
+   | `preflight`, or `Run nix flake check`        | `just check`                             |
+   | the `ccusage-tests` flake check (Rust tests) | `just rust::test`                        |
+   | `JS tests and typecheck`                     | `just test-node`, `just typecheck`       |
+   | `Babashka performance harness test`          | `just ccusage::test-performance-harness` |
+   | `Babashka diff-refs test`                    | `just ccusage::test-diff-refs`           |
 
    Start with the narrowest command that reproduces the failure — a single `cargo test`
    filter — before the recipe above.

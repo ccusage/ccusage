@@ -2,9 +2,9 @@
 /*
 #! nix shell --inputs-from ../../.. nixpkgs#nodejs -c node
 */
-import { mkdir, readdir, stat, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { zstdCompressSync } from 'node:zlib';
 
 const MIB = 1024 * 1024;
@@ -177,6 +177,7 @@ type Options = {
 	codexOutputDir?: string;
 	grokOutputDir?: string;
 	opencodeOutputDir?: string;
+	opencodeForksOutputDir?: string;
 	sizeMib: number;
 	codexSizeMib: number;
 	grokSizeMib: number;
@@ -225,6 +226,7 @@ function parseArguments(args: readonly string[]): Options {
 				'--codex-size-mib',
 				'--grok-size-mib',
 				'--opencode-output-dir',
+				'--opencode-forks-output-dir',
 				'--opencode-size-mib',
 				'--codex-layout',
 				'--claude-shape',
@@ -265,6 +267,7 @@ function parseArguments(args: readonly string[]): Options {
 		),
 		grokSizeMib: parseSizeMib(values.get('--grok-size-mib'), '--grok-size-mib', SIZE_PROFILES.grok),
 		opencodeOutputDir: values.get('--opencode-output-dir'),
+		opencodeForksOutputDir: values.get('--opencode-forks-output-dir'),
 		opencodeSizeMib: parsePositiveInteger(
 			values.get('--opencode-size-mib') ?? String(OPENCODE_DEFAULT_SIZE_MIB),
 			'--opencode-size-mib',
@@ -1534,19 +1537,21 @@ function openCodeAssistant(random: Random, createdMs: number, contentBytes: numb
 	};
 }
 
+function createOpenCodeMessages(db: DatabaseSync): StatementSync {
+	db.exec(`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
+		seq INTEGER NOT NULL DEFAULT 0, time_created INTEGER NOT NULL, data TEXT NOT NULL)`);
+	return db.prepare(
+		'INSERT INTO session_message (id, session_id, type, seq, time_created, data) VALUES (?, ?, ?, ?, ?, ?)',
+	);
+}
+
 async function generateOpenCodeFixture(outputDir: string, sizeMib: number): Promise<FixtureResult> {
 	const targetBytes = sizeMib * MIB;
 	const random = new Random(23);
 	const dbPath = join(outputDir, 'opencode.db');
 	const db = new DatabaseSync(dbPath);
-	db.exec(`PRAGMA journal_mode = WAL;
-		PRAGMA synchronous = OFF;
-		CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
-			seq INTEGER NOT NULL DEFAULT 0, time_created INTEGER NOT NULL, data TEXT NOT NULL);
-		BEGIN;`);
-	const insert = db.prepare(
-		'INSERT INTO session_message (id, session_id, type, seq, time_created, data) VALUES (?, ?, ?, ?, ?, ?)',
-	);
+	db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF; BEGIN;');
+	const insert = createOpenCodeMessages(db);
 	let totalBytes = 0;
 	let lineCount = 0;
 	let sessionId = '';
@@ -1591,6 +1596,64 @@ async function generateOpenCodeFixture(outputDir: string, sizeMib: number): Prom
 	return { fileCount: 1, lineCount, totalBytes, diskBytes: (await stat(dbPath)).size };
 }
 
+async function generateOpenCodeForks(root: string): Promise<void> {
+	const children = 200;
+	const parentRows = 60_000 - children * 2;
+	const lastCopy = (child: number): number => parentRows - child - 2;
+	const created = FIXTURE_START_MS;
+	const data = JSON.stringify({
+		model: OPENCODE_MODELS[0],
+		time: { created },
+		tokens: { input: 11, output: 4, reasoning: 0, cache: { read: 1, write: 0 }, total: 16 },
+		role: 'assistant',
+		cost: 0.123,
+	});
+	const seed = join(root, 'before-0', 'opencode.db');
+	await mkdir(dirname(seed));
+	const base = new DatabaseSync(seed);
+	try {
+		base.exec(`BEGIN;
+			CREATE TABLE session_v2 (id TEXT PRIMARY KEY, fork_session_id TEXT, fork_boundary TEXT);`);
+		const insert = createOpenCodeMessages(base);
+		for (let i = 0; i < parentRows; i += 1) {
+			insert.run(`p-${i}`, 'parent', 'assistant', i * 5, created, data);
+		}
+		for (let i = 0; i < children; i += 1) {
+			const copied = lastCopy(i) * 5;
+			insert.run(`c${i}-0`, `child${i}`, 'assistant', copied, created, data);
+			insert.run(`c${i}-1`, `child${i}`, 'assistant', copied + 1, created, data);
+		}
+		base.exec('COMMIT');
+	} finally {
+		base.close();
+	}
+
+	for (const count of [0, 10, 50, 100, children]) {
+		for (const kind of count === 0 ? ['indexed'] : ['before', 'indexed', 'through']) {
+			const dir = join(root, `${kind}-${count}`);
+			await mkdir(dir);
+			const file = join(dir, 'opencode.db');
+			await copyFile(seed, file);
+			const db = new DatabaseSync(file);
+			try {
+				db.exec('BEGIN');
+				if (kind === 'indexed') {
+					db.exec('CREATE INDEX by_sequence ON session_message (session_id, seq)');
+				}
+				const fork = db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?)');
+				const type = kind === 'through' ? 'through' : 'before';
+				for (let i = 0; i < count; i += 1) {
+					const messageID = `p-${lastCopy(i) + (type === 'through' ? 0 : 1)}`;
+					fork.run(`child${i}`, 'parent', JSON.stringify({ type, messageID }));
+				}
+				db.exec('COMMIT');
+			} finally {
+				db.close();
+			}
+		}
+	}
+}
+
 function printResult(name: string, outputDir: string, result: FixtureResult): void {
 	console.log(`Generated ${name} fixture ${outputDir}`);
 	console.log(`Files: ${result.fileCount}`);
@@ -1619,6 +1682,13 @@ async function main(): Promise<void> {
 	if (opencodeOutputDir !== undefined) {
 		await createEmptyDirectory(opencodeOutputDir, '--opencode-output-dir');
 	}
+	const forks =
+		options.opencodeForksOutputDir === undefined
+			? undefined
+			: resolve(options.opencodeForksOutputDir);
+	if (forks !== undefined) {
+		await createEmptyDirectory(forks, '--opencode-forks-output-dir');
+	}
 
 	const claudeResult = await generateFixture(outputDir, options.sizeMib, 'claude', options);
 	printResult('Claude', outputDir, claudeResult);
@@ -1644,6 +1714,10 @@ async function main(): Promise<void> {
 			options.opencodeSizeMib,
 		);
 		printResult('OpenCode', opencodeOutputDir, opencodeResult);
+	}
+	if (forks !== undefined) {
+		await generateOpenCodeForks(forks);
+		console.log(`Generated OpenCode fork fixtures in ${forks}`);
 	}
 }
 

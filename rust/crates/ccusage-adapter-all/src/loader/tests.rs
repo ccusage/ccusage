@@ -112,6 +112,49 @@ fn sources_start_loading_in_registry_order() {
 }
 
 #[test]
+fn single_thread_loads_all_sources_on_the_calling_thread() {
+    use std::{sync::Mutex, thread};
+
+    static LOADS: Mutex<Vec<(&str, thread::ThreadId)>> = Mutex::new(Vec::new());
+    struct Probe(&'static str);
+    impl UsageSource for Probe {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+
+        fn label(&self) -> &'static str {
+            self.0
+        }
+
+        fn load_rows(&self, _: &LoadRequest<'_>) -> Result<AgentRows> {
+            LOADS.lock().unwrap().push((self.0, thread::current().id()));
+            Ok(AgentRows {
+                detected: true,
+                rows: Vec::new(),
+                diagnostics: Diagnostics::new(self.0),
+            })
+        }
+    }
+    let shared = SharedArgs {
+        single_thread: true,
+        ..SharedArgs::default()
+    };
+    let sources = [&Probe("first"), &Probe("second")].map(|source| RunSource {
+        source: RunSourceKind::BuiltIn(source),
+        shared: &shared,
+        options: SourceOptions::default(),
+    });
+    let pricing = BTreeMap::new();
+    load_day_rows(&shared, &sources, &pricing).unwrap();
+    load_session_rows(&shared, &sources, &pricing).unwrap();
+    let caller = thread::current().id();
+    assert_eq!(
+        *LOADS.lock().unwrap(),
+        [("first", caller), ("second", caller)].repeat(2)
+    );
+}
+
+#[test]
 fn invalid_daily_periods_cannot_become_report_buckets() {
     for period in ["invalid", "2026-02-30", "2026-01", "2026-01-02T00:00:00Z"] {
         for bucket in [Bucket::Day, Bucket::Month, Bucket::Week(WeekDay::Monday)] {
@@ -351,6 +394,8 @@ fn isolated_source_environment_with_pi_agent_dir(
         ("GROK_HOME", None),
         ("ZCODE_HOME", None),
         ("ANTIGRAVITY_DATA_DIR", None),
+        ("ORCA_USER_DATA_PATH", None),
+        ("T3CODE_HOME", None),
         ("CLINE_DATA_DIR", None),
         ("DSH_HOME", None),
         ("APPDATA", None),
