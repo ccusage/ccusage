@@ -150,7 +150,7 @@ fn flags(tool : String) -> Array[(String, String, String)] {
     list.push(("since", "YYYYMMDD", "Start of the fixture window"))
     list.push(("until", "YYYYMMDD", "End of the fixture window"))
     list.push(("jobs", "N", "Concurrent comparisons (default 1)"))
-    list.push(("output-dir", "DIR", "Keep outputs for differing commands here"))
+    list.push(("output-dir", "DIR", "Save differences under DIR/comparison-*"))
   } else {
     list.push(("fixture-dir", "DIR", "Claude fixture"))
     list.push(("codex-fixture-dir", "DIR", "Codex fixture"))
@@ -2033,8 +2033,6 @@ struct DiffCase {
 struct DiffRun {
   label : String
   code : Int32
-  stdout : String
-  stderr : String
   out_path : String
   err_path : String
   error : String
@@ -2074,6 +2072,7 @@ struct DiffVariant {
 
 ///|
 struct DiffRequest {
+  prefix : String
   case_index : Int32
   side : String
   number : Int32
@@ -2165,6 +2164,7 @@ fn diff_spawn_requests(
   for request in requests {
     let case_ = states[request.case_index].case_
     let job : Map[String, @json.Json] = Map([])
+    job["prefix"] = @json.Json::string(request.prefix)
     job["bin"] = @json.Json::string(
       if request.side == "head" {
         head
@@ -2522,8 +2522,13 @@ fn diff_environment(
 }
 
 ///|
-fn diff_bytes_equal(left : String, right : String) -> Bool {
-  left == right
+fn diff_bytes_equal(left : String, right : String) -> Bool raise {
+  let result = run(["cmp", "-s", left, right])
+  match result.code {
+    0 => true
+    1 => false
+    _ => fail("Cannot compare " + left + " and " + right + ": " + result.err)
+  }
 }
 
 ///|
@@ -2531,16 +2536,16 @@ fn diff_first_difference(
   reference : DiffRun,
   runs : Array[DiffRun],
   allow_stderr : Bool,
-) -> (Int32, Array[String])? {
+) -> (Int32, Array[String])? raise {
   for index, run in runs {
     let streams : Array[String] = []
     if reference.code != run.code {
       streams.push("exit")
     }
-    if !diff_bytes_equal(reference.stdout, run.stdout) {
+    if !diff_bytes_equal(reference.out_path, run.out_path) {
       streams.push("stdout")
     }
-    if !allow_stderr && !diff_bytes_equal(reference.stderr, run.stderr) {
+    if !allow_stderr && !diff_bytes_equal(reference.err_path, run.err_path) {
       streams.push("stderr")
     }
     if !streams.is_empty() {
@@ -2555,7 +2560,7 @@ fn diff_classify(
   base : Array[DiffRun],
   head : Array[DiffRun],
   allow_stderr : Bool,
-) -> DiffVerdict {
+) -> DiffVerdict raise {
   let reference = base[0]
   let prior : Array[DiffRun] = []
   for i = 1; i < base.length(); i = i + 1 {
@@ -2584,33 +2589,6 @@ fn diff_classify(
 }
 
 ///|
-fn diff_run(
-  raw : DiffRaw,
-  case_ : DiffCase,
-  output_dir : String,
-  side : String,
-  number : Int32,
-) -> DiffRun {
-  let directory = diff_path(output_dir, case_.id)
-  let prefix = side + "-" + number.to_string()
-  {
-    label: side + " run " + number.to_string(),
-    code: raw.code,
-    stdout: raw.stdout,
-    stderr: raw.stderr,
-    out_path: diff_path(directory, prefix + ".stdout"),
-    err_path: diff_path(directory, prefix + ".stderr"),
-    error: raw.error,
-  }
-}
-
-///|
-fn diff_save_run(run : DiffRun) -> Unit {
-  diff_write_raw(run.out_path, run.stdout)
-  diff_write_raw(run.err_path, run.stderr)
-}
-
-///|
 fn diff_run_batch(
   states : Array[DiffState],
   indices : Array[Int32],
@@ -2625,7 +2603,10 @@ fn diff_run_batch(
 ) -> Unit raise {
   let requests : Array[DiffRequest] = []
   for case_index in indices {
-    requests.push({ case_index, side, number, })
+    let directory = diff_path(output_dir, states[case_index].case_.id)
+    mkdir(directory)
+    let prefix = diff_path(directory, side + "-" + number.to_string())
+    requests.push({ case_index, side, number, prefix, })
   }
   if requests.is_empty() {
     return
@@ -2635,14 +2616,14 @@ fn diff_run_batch(
   )
   for index in 0..<requests.length() {
     let request = requests[index]
-    let case_ = states[request.case_index].case_
-    let run = diff_run(
-      results[index],
-      case_,
-      output_dir,
-      request.side,
-      request.number,
-    )
+    let raw = results[index]
+    let run : DiffRun = {
+      label: request.side + " run " + request.number.to_string(),
+      code: raw.code,
+      out_path: request.prefix + ".stdout",
+      err_path: request.prefix + ".stderr",
+      error: raw.error,
+    }
     if request.side == "head" {
       states[request.case_index].head.push(run)
     } else {
@@ -2667,7 +2648,10 @@ fn diff_state_error(state : DiffState) -> String {
 }
 
 ///|
-fn diff_classify_state(state : DiffState, allow_stderr : Bool) -> DiffVerdict {
+fn diff_classify_state(
+  state : DiffState,
+  allow_stderr : Bool,
+) -> DiffVerdict raise {
   if diff_state_error(state) != "" {
     return { status: Failed, streams: [], base_index: 0, head_index: 0, }
   }
@@ -2718,15 +2702,8 @@ fn diff_compare_chunk(
   let verdicts : Array[DiffVerdict] = []
   for state in states {
     let verdict = diff_classify_state(state, allow_stderr)
-    let any_run_error = diff_state_error(state) != ""
-    if verdict.status != Identical && !any_run_error {
-      mkdir(diff_path(output_dir, state.case_.id))
-      for run in state.base {
-        diff_save_run(run)
-      }
-      for run in state.head {
-        diff_save_run(run)
-      }
+    if verdict.status == Identical {
+      remove_tree(diff_path(output_dir, state.case_.id))
     }
     diff_print(state, verdict)
     verdicts.push(verdict)
@@ -2874,7 +2851,8 @@ extern "js" fn diff_spawn_batch(payload : String) -> String =
   #|   const cp = process.getBuiltinModule("child_process");
   #|   const script = String.raw`
   #|     const { spawn } = process.getBuiltinModule("child_process");
-  #|     const jobs = JSON.parse(process.getBuiltinModule("fs").readFileSync(0, "utf8"));
+  #|     const fs = process.getBuiltinModule("fs");
+  #|     const jobs = JSON.parse(fs.readFileSync(0, "utf8"));
   #|     function run(job) {
   #|       return new Promise((resolve) => {
   #|         const inherited = { ...process.env };
@@ -2889,24 +2867,24 @@ extern "js" fn diff_spawn_batch(payload : String) -> String =
   #|         }
   #|         let child;
   #|         let error = "";
-  #|         const stdout = [];
-  #|         const stderr = [];
+  #|         const descriptors = [];
   #|         try {
+  #|           for (const suffix of [".stdout", ".stderr"]) {
+  #|             descriptors.push(fs.openSync(job.prefix + suffix, "wx", 0o600));
+  #|           }
   #|           child = spawn(job.bin, job.args, {
   #|             cwd: job.cwd || undefined, env: childEnv,
-  #|             stdio: ["ignore", "pipe", "pipe"],
+  #|             stdio: ["ignore", ...descriptors],
   #|           });
   #|         } catch (e) {
-  #|           resolve({ code: 255, stdout: "", stderr: "", error: e.message });
+  #|           resolve({ code: 255, error: e.message });
   #|           return;
+  #|         } finally {
+  #|           for (const fd of descriptors) fs.closeSync(fd);
   #|         }
-  #|         child.stdout.on("data", chunk => stdout.push(chunk));
-  #|         child.stderr.on("data", chunk => stderr.push(chunk));
   #|         child.on("error", e => { error = e.message; });
   #|         child.on("close", code => resolve({
   #|           code: code === null ? 255 : code,
-  #|           stdout: Buffer.concat(stdout).toString("base64"),
-  #|           stderr: Buffer.concat(stderr).toString("base64"),
   #|           error,
   #|         }));
   #|       });
@@ -2924,13 +2902,6 @@ extern "js" fn diff_spawn_batch(payload : String) -> String =
   #|   if (result.error) return JSON.stringify({ error: result.error.message });
   #|   if (result.status !== 0) return JSON.stringify({ error: result.stderr || "batch runner failed" });
   #|   return result.stdout || "[]";
-  #| }
-
-///|
-extern "js" fn diff_write_raw(path : String, encoded : String) -> Unit =
-  #| (path, encoded) => {
-  #|   const fs = process.getBuiltinModule("fs");
-  #|   fs.writeFileSync(path, Buffer.from(encoded, "base64"), { mode: 0o600 });
   #| }
 
 ///|
@@ -3521,26 +3492,35 @@ test "failed commands propagate their stderr" {
 
 ///|
 fn diff_test_run(
+  root : String,
   label : String,
   code : Int32,
   stdout : String,
   stderr : String,
-) -> DiffRun {
-  { label, code, stdout, stderr, out_path: "", err_path: "", error: "", }
+) -> DiffRun raise {
+  let out_path = diff_path(root, label + ".stdout")
+  let err_path = diff_path(root, label + ".stderr")
+  write_text(out_path, stdout)
+  write_text(err_path, stderr)
+  { label, code, out_path, err_path, error: "", }
 }
 
 ///|
 test "diff-refs: classification accepts matching reports" {
-  let a = diff_test_run("base", 0, "report", "")
-  let b = diff_test_run("head", 0, "report", "")
+  let root = temp_dir("diff-test.")
+  defer remove_tree(root)
+  let a = diff_test_run(root, "base", 0, "report", "")
+  let b = diff_test_run(root, "head", 0, "report", "")
   assert_eq(diff_classify([a, a], [b, b], false).status, Identical)
 }
 
 ///|
 test "diff-refs: classification detects an unstable reference" {
-  let a = diff_test_run("base-1", 0, "first", "")
-  let b = diff_test_run("base-2", 0, "second", "")
-  let h = diff_test_run("head", 0, "second", "")
+  let root = temp_dir("diff-test.")
+  defer remove_tree(root)
+  let a = diff_test_run(root, "base-1", 0, "first", "")
+  let b = diff_test_run(root, "base-2", 0, "second", "")
+  let h = diff_test_run(root, "head", 0, "second", "")
   let verdict = diff_classify([a, b], [h, h], false)
   assert_eq(verdict.status, Unstable)
   assert_eq(verdict.base_index, 0)
@@ -3550,8 +3530,10 @@ test "diff-refs: classification detects an unstable reference" {
 
 ///|
 test "diff-refs: classification detects output changes" {
-  let a = diff_test_run("base", 0, "one", "")
-  let b = diff_test_run("head", 0, "two", "")
+  let root = temp_dir("diff-test.")
+  defer remove_tree(root)
+  let a = diff_test_run(root, "base", 0, "one", "")
+  let b = diff_test_run(root, "head", 0, "two", "")
   let verdict = diff_classify([a, a], [b, b], false)
   assert_eq(verdict.status, Different)
   assert_eq(verdict.streams, ["stdout"])
@@ -3559,16 +3541,20 @@ test "diff-refs: classification detects output changes" {
 
 ///|
 test "diff-refs: classification can ignore stderr" {
-  let a = diff_test_run("base", 0, "same", "")
-  let b = diff_test_run("head", 0, "same", "noise")
+  let root = temp_dir("diff-test.")
+  defer remove_tree(root)
+  let a = diff_test_run(root, "base", 0, "same", "")
+  let b = diff_test_run(root, "head", 0, "same", "noise")
   assert_eq(diff_classify([a, a], [b, b], true).status, Identical)
   assert_eq(diff_classify([a, a], [b, b], false).streams, ["stderr"])
 }
 
 ///|
 test "diff-refs: classification reports matching command failures" {
-  let a = diff_test_run("base", 3, "", "failed")
-  let b = diff_test_run("head", 3, "", "failed")
+  let root = temp_dir("diff-test.")
+  defer remove_tree(root)
+  let a = diff_test_run(root, "base", 3, "", "failed")
+  let b = diff_test_run(root, "head", 3, "", "failed")
   let verdict = diff_classify([a, a], [b, b], false)
   assert_eq(verdict.status, Failed)
   assert_eq(verdict.streams, ["exit"])
@@ -3699,4 +3685,26 @@ test "diff-refs: report all stale fixture fields and stores" {
     ] {
     assert_true(errors.contains(field))
   }
+}
+
+///|
+test "diff-refs: batch children capture both streams directly to files" {
+  let root = temp_dir("diff-capture.")
+  defer remove_tree(root)
+  let script =
+    #|const fs = require("node:fs");
+    #|if (![1, 2].every(fd => fs.fstatSync(fd).isFile())) process.exit(1);
+    #|fs.writeSync(1, "output");
+    #|fs.writeSync(2, "warning");
+  let state : DiffState = {
+    case_: { id: "report", args: ["-e", script], json: false, },
+    base: [],
+    head: [],
+  }
+  diff_run_batch([state], [0], "base", 1, "node", "node", [], false, root, root)
+  let capture = state.base[0]
+  assert_eq(capture.error, "")
+  assert_eq(capture.code, 0)
+  assert_eq(read_text(capture.out_path), "output")
+  assert_eq(read_text(capture.err_path), "warning")
 }
