@@ -165,9 +165,28 @@ where
 
 /// A catalogue selected by an online report, with the callback that
 /// validates a response before the HTTP cache may publish it.
+///
+/// ```compile_fail,E0616
+/// use ccusage_core::pricing::FetchCatalogue;
+/// fn replace<'a>(mut fetch: FetchCatalogue<'a>, other: &'a mut dyn FnMut(&str) -> bool) {
+///     fetch.load = other;
+/// }
+/// ```
 pub struct FetchCatalogue<'a> {
-    pub request: &'a CatalogueRequest,
-    pub load: &'a mut dyn FnMut(&str) -> bool,
+    request: &'a CatalogueRequest,
+    load: &'a mut dyn FnMut(&str) -> bool,
+}
+
+impl FetchCatalogue<'_> {
+    /// The catalogue selected for this refresh.
+    pub const fn request(&self) -> &CatalogueRequest {
+        self.request
+    }
+
+    /// Offer a response to the original loader. Only accepted bodies may be cached.
+    pub fn load(&mut self, body: &str) -> bool {
+        (self.load)(body)
+    }
 }
 
 impl Effect for FetchCatalogue<'_> {
