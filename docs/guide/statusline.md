@@ -113,7 +113,7 @@ If you need the latest pricing data from LiteLLM API, you can explicitly enable 
 {
 	"statusLine": {
 		"type": "command",
-		"command": "bun x ccusage statusline --no-offline", // Fetches latest pricing from API
+		"command": "bun x --bun ccusage statusline --no-offline", // Fetches latest pricing from API
 		"padding": 0
 	}
 }
@@ -127,7 +127,7 @@ You can enhance the burn rate display with visual indicators:
 {
 	"statusLine": {
 		"type": "command",
-		"command": "bun x ccusage statusline --visual-burn-rate emoji", // Add emoji indicators
+		"command": "bun x --bun ccusage statusline --visual-burn-rate emoji", // Add emoji indicators
 		"padding": 0
 	}
 }
@@ -143,7 +143,7 @@ You can control how session costs are calculated and displayed:
 {
 	"statusLine": {
 		"type": "command",
-		"command": "bun x ccusage statusline --cost-source both", // Show both CC and ccusage costs
+		"command": "bun x --bun ccusage statusline --cost-source both", // Show both CC and ccusage costs
 		"padding": 0
 	}
 }
@@ -232,16 +232,16 @@ The `--cost-source` option controls how session costs are calculated and display
 
 ```bash
 # Default auto mode
-bun x ccusage statusline
+bun x --bun ccusage statusline
 
 # Always use ccusage calculation
-bun x ccusage statusline --cost-source ccusage
+bun x --bun ccusage statusline --cost-source ccusage
 
 # Always use Claude Code cost
-bun x ccusage statusline --cost-source cc
+bun x --bun ccusage statusline --cost-source cc
 
 # Show both costs for comparison
-bun x ccusage statusline --cost-source both
+bun x --bun ccusage statusline --cost-source both
 ```
 
 **Settings.json configuration:**
@@ -250,7 +250,7 @@ bun x ccusage statusline --cost-source both
 {
 	"statusLine": {
 		"type": "command",
-		"command": "bun x ccusage statusline --cost-source both",
+		"command": "bun x --bun ccusage statusline --cost-source both",
 		"padding": 0
 	}
 }
@@ -289,7 +289,7 @@ You can customize the context usage color thresholds using command-line options 
 **Command-line usage:**
 
 ```bash
-bun x ccusage statusline --context-low-threshold 60 --context-medium-threshold 90
+bun x --bun ccusage statusline --context-low-threshold 60 --context-medium-threshold 90
 ```
 
 **Configuration file usage:**
@@ -305,7 +305,7 @@ With these settings:
 
 ```json
 {
-	"command": "bun x ccusage statusline --context-low-threshold 60 --context-medium-threshold 90",
+	"command": "bun x --bun ccusage statusline --context-low-threshold 60 --context-medium-threshold 90",
 	"timeout": 5000
 }
 ```
@@ -316,7 +316,7 @@ You can enhance the burn rate display with visual status indicators using the `-
 
 ```bash
 # Add to your settings.json command
-bun x ccusage statusline --visual-burn-rate emoji
+bun x --bun ccusage statusline --visual-burn-rate emoji
 ```
 
 **Available options:**
