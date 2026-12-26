@@ -880,6 +880,63 @@ fn an_older_copy_does_not_make_a_resumed_parent_ambiguous() {
 }
 
 #[test]
+fn restoring_an_ancestor_reconsiders_its_ambiguous_parent_id() {
+    let fixture = Fixture::new();
+    let p = fixture.write_file(
+        "store/work/p.jsonl",
+        session_line("p", "2099-01-11T06:00:00Z", None),
+    );
+    fixture.write_file(
+        "store/other/f.jsonl",
+        session_line("f", "2099-01-11T12:00:00Z", Some(&p)),
+    );
+    let call = linked_usage_line("one", None, "2099-01-11T08:00:01Z", 100);
+    let b = [
+        omp_session_line("b", "2099-01-11T07:00:00Z", None),
+        call.clone(),
+    ]
+    .join("\n");
+    let original = fixture.write_file("store/work/p/b.jsonl", &b);
+    let copy = fixture.write_file("store/other/f/b.jsonl", &b);
+    let a = fixture.write_file(
+        "store/work/a.jsonl",
+        [
+            omp_session_line("a", "2099-01-11T09:00:00Z", Some("b")),
+            call.clone(),
+        ]
+        .join("\n"),
+    );
+    let x = [
+        session_line("x", "2099-01-11T10:00:00Z", Some(&a)),
+        call,
+        linked_usage_line("two", Some("one"), "2099-01-11T11:00:01Z", 300),
+    ]
+    .join("\n");
+    let x_original = fixture.write_file("store/work/p/x.jsonl", &x);
+    let x_copy = fixture.write_file("store/other/f/x.jsonl", &x);
+    for file in [&copy, &a, &x_original] {
+        ccusage_test_support::set_modified(
+            file,
+            ccusage_test_support::instant("2026-01-01T12:00:00Z"),
+        );
+    }
+    for file in [&original, &x_copy] {
+        ccusage_test_support::set_modified(
+            file,
+            ccusage_test_support::instant("2099-01-11T12:00:00Z"),
+        );
+    }
+    for single_thread in [true, false] {
+        let shared = since_january_tenth(single_thread);
+        let entries = load_store(&shared, vec![fixture.path("store")]);
+        assert_eq!(
+            projects_sessions_and_inputs(&entries),
+            [("work", "b", 100), ("work", "x", 300)]
+        );
+    }
+}
+
+#[test]
 fn nested_artifact_cycles_cannot_erase_both_projects() {
     let fixture = Fixture::new();
     write_owner(&fixture, "second/b", "b", 6, None);

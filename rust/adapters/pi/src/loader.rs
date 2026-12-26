@@ -252,7 +252,7 @@ impl PiReplayPlan {
                     (!data.entries.is_empty()).then_some(reference.to_str()?)
                 })
                 .collect::<HashSet<_>>();
-            load_pruned_replays(
+            let restored = load_pruned_replays(
                 &artifacts,
                 &parent_by_child,
                 &needed_ids,
@@ -299,7 +299,8 @@ impl PiReplayPlan {
                 }
                 false
             });
-            if ambiguous.len() == before {
+            // NOTE(2026-12-26, #2635): Restoring an ancestor can expose another ambiguous parent after we collect the needed IDs. Recompute them before concluding that no more copies can be resolved.
+            if !restored && ambiguous.len() == before {
                 break (forks, artifacts);
             }
         };
@@ -456,14 +457,17 @@ fn load_pruned_replays(
     needed_ids: &HashSet<&str>,
     loaded: &mut [Option<parser::PiSessionData>],
     mut read_pruned: impl FnMut(usize) -> Option<parser::PiSessionData>,
-) {
+) -> bool {
+    let mut restored = false;
     let mut restore = |index: usize, slot: &mut Option<parser::PiSessionData>| {
-        if let Some(data) = read_pruned(index)
-            && slot
-                .as_ref()
-                .is_some_and(|previous| previous.header == data.header)
+        if let Some(previous) = slot.as_mut()
+            && previous.entries.is_empty()
+            && let Some(data) = read_pruned(index)
+            && previous.header == data.header
+            && !data.entries.is_empty()
         {
-            *slot = Some(data);
+            *previous = data;
+            restored = true;
         }
     };
     // NOTE(2026-12-26, #2635): A fresh copy can expose calls from a restored original with an old file time. A restored /tan transcript also needs its session parent to exclude the calls it inherited.
@@ -499,6 +503,7 @@ fn load_pruned_replays(
             index = parent.parent_index;
         }
     }
+    restored
 }
 
 fn has_valid_lineage(
