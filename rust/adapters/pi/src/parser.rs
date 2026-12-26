@@ -663,8 +663,11 @@ fn read_session_file_data_with_context(
                 None => leading = false,
             }
         }
-        if header.is_some()
-            && let Ok(link) = line.decode::<PiEntryLink>()
+        let link = header
+            .as_ref()
+            .and_then(|_| line.decode::<PiEntryLink>().ok());
+        let unchecked = header.is_some() && link.is_none();
+        if let Some(link) = link
             && !matches!(link.r#type.as_deref(), Some("session" | "title"))
         {
             if link.r#type.as_deref() == Some("custom")
@@ -684,6 +687,10 @@ fn read_session_file_data_with_context(
             links.push(link);
         }
         if !line.selected(Some(&prefilter)) {
+            // NOTE(2026-12-26, #2635): A partial write can end before either usage marker appears. Successful link decoding already checked the syntax of ordinary journal lines.
+            if unchecked && line.selected(None) && line.decode::<serde::de::IgnoredAny>().is_err() {
+                usage_complete = false;
+            }
             return;
         }
         let Some(mut record) =

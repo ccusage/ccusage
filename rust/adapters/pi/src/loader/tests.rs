@@ -917,6 +917,8 @@ fn rejected_usage_after_a_matched_prefix_keeps_the_parent_id_ambiguous() {
             "\"role\":\"assistant\",\"role\":\"user\"",
         ),
         line[..line.len() - 1].to_owned(),
+        r#"{"type":"message","id":"extra","parentId":"old","message":{"role":"assi"#.to_owned(),
+        "{\"type\":\"message\",\n".to_owned(),
     ] {
         assert_ne!(line, rejected);
         assert_ambiguous_suffix(&rejected);
@@ -931,6 +933,9 @@ fn non_usage_records_matching_the_prefilter_do_not_hide_a_complete_copy() {
         r#"{"type":"message","id":"extra","parentId":"old","message":{"role":"user","model":"assistant","model":"usage"}}"#,
         r#"{"type":"custom","id":"extra","parentId":"old","message":"usage"}"#,
         r#"{"type":"custom","id":"extra","parentId":"old","message":"assistant","message":"usage"}"#,
+        r#"{"type":"custom","purpose":"one","purpose":"two"}"#,
+        r#"{"type":"model_usage","id":"extra","parentId":"old"}"#,
+        " \t\r\n ",
     ] {
         assert_resumed_parent(
             &old,
