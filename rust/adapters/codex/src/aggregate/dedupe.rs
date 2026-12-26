@@ -151,18 +151,22 @@ impl CodexLineage {
         if self.parents.is_empty() {
             return vec![0; sessions.len()];
         }
-        let participants = sessions
+        let mut participants = FxHashSet::default();
+        let parents = sessions
             .iter()
-            .chain(related)
-            .filter_map(|session| self.threads.get(session))
-            .collect::<FxHashSet<_>>();
-        let parent = |session: &StringId| {
-            self.threads
-                .get(session)
-                .and_then(|thread| self.parents.get(thread))
-        };
+            .map(|session| {
+                let thread = self.threads.get(session)?;
+                participants.insert(thread);
+                self.parents.get(thread)
+            })
+            .collect::<Vec<_>>();
+        participants.extend(
+            related
+                .iter()
+                .filter_map(|session| self.threads.get(session)),
+        );
         let depths = fold_parents(
-            sessions.iter().filter_map(parent),
+            parents.iter().copied().flatten(),
             |thread| self.parents.get(thread),
             |thread, depth| depth.unwrap_or(0) + usize::from(participants.contains(thread)),
             |cycle| {
@@ -172,9 +176,9 @@ impl CodexLineage {
                     .count()
             },
         );
-        sessions
-            .iter()
-            .map(|session| parent(session).map_or(0, |thread| depths[thread]))
+        parents
+            .into_iter()
+            .map(|parent| parent.map_or(0, |thread| depths[thread]))
             .collect()
     }
 
@@ -183,6 +187,16 @@ impl CodexLineage {
         attributions: Vec<CodexAttribution>,
         related: &[StringId],
     ) -> Vec<CodexAttribution> {
+        if self.parents.is_empty() {
+            return attributions
+                .into_iter()
+                .reduce(|mut first, next| {
+                    first.merge(next);
+                    first
+                })
+                .into_iter()
+                .collect();
+        }
         let sessions = attributions
             .iter()
             .map(|attribution| attribution.session)
@@ -203,11 +217,32 @@ impl CodexLineage {
 }
 
 #[derive(Default)]
+struct SessionCopies {
+    // NOTE(2026-12-26): Settlement visits sessions in discovery order. Only the recording phase needs the index.
+    attributions: Vec<CodexAttribution>,
+    positions: FxHashMap<StringId, usize>,
+}
+
+impl SessionCopies {
+    fn record(&mut self, attribution: CodexAttribution) {
+        match self.positions.entry(attribution.session) {
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                self.attributions[*slot.get()].merge(attribution);
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(self.attributions.len());
+                self.attributions.push(attribution);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
 struct CodexDedupeMap {
     usage: FxHashMap<CodexUsageKey, CodexAttribution>,
     responses: FxHashMap<CompactString, CodexResponseUsage>,
     recorded: FxHashMap<CodexUsageKey, SmallVec<[CodexRecordedUsage; 1]>>,
-    other_sessions: FxHashMap<CodexUsageKey, Vec<CodexAttribution>>,
+    other_sessions: FxHashMap<CodexUsageKey, SessionCopies>,
 }
 
 impl CodexDedupeMap {
@@ -219,15 +254,10 @@ impl CodexDedupeMap {
         if existing.session == attribution.session {
             existing.merge(attribution);
         } else {
-            let sessions = self.other_sessions.entry(key).or_default();
-            if let Some(session) = sessions
-                .iter_mut()
-                .find(|session| session.session == attribution.session)
-            {
-                session.merge(attribution);
-            } else {
-                sessions.push(attribution);
-            }
+            self.other_sessions
+                .entry(key)
+                .or_default()
+                .record(attribution);
         }
     }
 
@@ -250,7 +280,10 @@ impl CodexDedupeMap {
             let mut recordless = Vec::new();
             let mut stand_in = signature;
             while let Some(item) = usage.get(&stand_in) {
-                let sessions = other_sessions.get(&stand_in).into_iter().flatten();
+                let sessions = other_sessions
+                    .get(&stand_in)
+                    .into_iter()
+                    .flat_map(|copies| &copies.attributions);
                 for attribution in std::iter::once(item).chain(sessions) {
                     recordless.push((
                         stand_in.occurrence,
@@ -327,7 +360,8 @@ impl CodexDedupeMap {
                     {
                         report_copy(&attribution);
                     }
-                    if let Some(sessions) = other_sessions.get_mut(&stand_in) {
+                    if let Some(copies) = other_sessions.get_mut(&stand_in) {
+                        let sessions = &mut copies.attributions;
                         sessions.retain(|attribution| {
                             let paired = copy(attribution);
                             if paired {
@@ -344,8 +378,12 @@ impl CodexDedupeMap {
             pairing_sessions.insert(signature, sessions);
         }
         let mut recordless_matches = Vec::new();
-        for (key, sessions) in other_sessions {
-            let matches = usage.remove(&key).into_iter().chain(sessions).collect();
+        for (key, copies) in other_sessions {
+            let matches = usage
+                .remove(&key)
+                .into_iter()
+                .chain(copies.attributions)
+                .collect();
             // NOTE(2026-11-20, #2366): Settlement measures fork depth against every session that matched the signature during pairing. Paired copies are already removed, so their threads would otherwise drop out and change a fork's depth.
             let related = pairing_sessions
                 .get(&CodexUsageKey {
