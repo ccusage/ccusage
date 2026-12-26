@@ -13,7 +13,10 @@ use crate::{
 };
 
 mod delivery;
-use ccusage_effects::pipe::{self, Pipe};
+use ccusage_effects::{
+    Step,
+    pipe::{self, Close, Pipe, Wait},
+};
 use delivery::Destination;
 
 /// Keeps the requested filter and cost visibility together until emission.
@@ -168,21 +171,23 @@ struct Jq<'a> {
 impl Pipe for Jq<'_> {
     type Error = crate::CliError;
 
-    fn write_and_close(&mut self, _: pipe::Permit<Self>) -> Result<()> {
-        let stdin = self
+    fn write_and_close(step: Step<'_, Self, Close>) -> Result<()> {
+        let (jq, Close) = step.into_parts();
+        let stdin = jq
             .child
             .stdin
             .take()
             .ok_or_else(|| cli_error("jq stdin is unavailable"))?;
         let mut stdin = BufWriter::new(stdin);
-        serde_json::to_writer(&mut stdin, self.value)?;
+        serde_json::to_writer(&mut stdin, jq.value)?;
         stdin.write_all(b"\n")?;
         stdin.flush()?;
         Ok(())
     }
 
-    fn wait(&mut self, _: pipe::Permit<Self>) -> Result<()> {
-        let status = self.child.wait()?;
+    fn wait(step: Step<'_, Self, Wait>) -> Result<()> {
+        let (jq, Wait) = step.into_parts();
+        let status = jq.child.wait()?;
         if !status.success() {
             return Err(cli_error("jq failed"));
         }
