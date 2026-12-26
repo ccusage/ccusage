@@ -69,6 +69,12 @@ fork depth cannot discard a request needed to explain the largest
 rollout. If the same signature exceeds `u32::MAX` occurrences in one
 file, the report fails before reusing an ordinal.
 
+For each signature, [fork depth](src/aggregate/dedupe.rs) counts the
+distinct ancestors that participated in the match. A previously paired
+copy still counts. Unrelated intermediate threads contribute no depth.
+The walk starts at the parent and stops at the first repeated thread,
+so even a malformed cycle contributes each participating thread once.
+
 Fixtures check how the parser matches response IDs, advances cumulative
 usage and assigns events to fork depths. These steps determine the
 inputs to the pairing rule.

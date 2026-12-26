@@ -40,6 +40,14 @@ when both collections are empty. Fixtures test early termination by the
 visitor, filesystem identity resolution, duplicate suppression and directory
 entry order.
 
+## Parent chains
+
+[Parent traversal](src/lineage.rs) resolves each reachable node once per
+call. An adapter supplies the parent relation, how to inherit a result
+and how to resolve a cycle. Only the repeated suffix is a cycle. Its
+descendants inherit the shared result. Recompute after changing the
+relation or the set of records that count towards a result.
+
 ## SQLite readers
 
 The shared reader opens an existing database read-only and enables
