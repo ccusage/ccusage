@@ -217,32 +217,12 @@ impl CodexLineage {
 }
 
 #[derive(Default)]
-struct SessionCopies {
-    // NOTE(2026-12-26): Settlement visits sessions in discovery order. Only the recording phase needs the index.
-    attributions: Vec<CodexAttribution>,
-    positions: FxHashMap<StringId, usize>,
-}
-
-impl SessionCopies {
-    fn record(&mut self, attribution: CodexAttribution) {
-        match self.positions.entry(attribution.session) {
-            std::collections::hash_map::Entry::Occupied(slot) => {
-                self.attributions[*slot.get()].merge(attribution);
-            }
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(self.attributions.len());
-                self.attributions.push(attribution);
-            }
-        }
-    }
-}
-
-#[derive(Default)]
 struct CodexDedupeMap {
     usage: FxHashMap<CodexUsageKey, CodexAttribution>,
     responses: FxHashMap<CompactString, CodexResponseUsage>,
     recorded: FxHashMap<CodexUsageKey, SmallVec<[CodexRecordedUsage; 1]>>,
-    other_sessions: FxHashMap<CodexUsageKey, SessionCopies>,
+    other_sessions: FxHashMap<CodexUsageKey, Vec<CodexAttribution>>,
+    copy_indexes: FxHashMap<CodexUsageKey, FxHashMap<StringId, usize>>,
 }
 
 impl CodexDedupeMap {
@@ -253,11 +233,29 @@ impl CodexDedupeMap {
         };
         if existing.session == attribution.session {
             existing.merge(attribution);
+            return;
+        }
+        let sessions = self.other_sessions.entry(key).or_default();
+        // NOTE(2026-12-26): Mirrors usually add one copy. Bound the linear scan without allocating a separate table for every mirrored event.
+        let position = if sessions.len() < 8 {
+            sessions
+                .iter()
+                .position(|item| item.session == attribution.session)
+                .unwrap_or(sessions.len())
         } else {
-            self.other_sessions
-                .entry(key)
-                .or_default()
-                .record(attribution);
+            let index = self.copy_indexes.entry(key).or_insert_with(|| {
+                sessions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| (item.session, i))
+                    .collect()
+            });
+            *index.entry(attribution.session).or_insert(sessions.len())
+        };
+        if let Some(copy) = sessions.get_mut(position) {
+            copy.merge(attribution);
+        } else {
+            sessions.push(attribution);
         }
     }
 
@@ -270,7 +268,9 @@ impl CodexDedupeMap {
             responses,
             mut recorded,
             mut other_sessions,
+            copy_indexes,
         } = self;
+        drop(copy_indexes);
         let mut pairing_sessions = FxHashMap::<CodexUsageKey, Vec<StringId>>::default();
         // NOTE(2026-11-20, #2366): A recordless occurrence can only be a copy of a named request at the same fork depth. A fork's own request that shares a signature with an ancestor's recorded request is a separate request.
         for (&signature, requests) in &mut recorded {
@@ -280,10 +280,7 @@ impl CodexDedupeMap {
             let mut recordless = Vec::new();
             let mut stand_in = signature;
             while let Some(item) = usage.get(&stand_in) {
-                let sessions = other_sessions
-                    .get(&stand_in)
-                    .into_iter()
-                    .flat_map(|copies| &copies.attributions);
+                let sessions = other_sessions.get(&stand_in).into_iter().flatten();
                 for attribution in std::iter::once(item).chain(sessions) {
                     recordless.push((
                         stand_in.occurrence,
@@ -360,8 +357,7 @@ impl CodexDedupeMap {
                     {
                         report_copy(&attribution);
                     }
-                    if let Some(copies) = other_sessions.get_mut(&stand_in) {
-                        let sessions = &mut copies.attributions;
+                    if let Some(sessions) = other_sessions.get_mut(&stand_in) {
                         sessions.retain(|attribution| {
                             let paired = copy(attribution);
                             if paired {
@@ -378,12 +374,8 @@ impl CodexDedupeMap {
             pairing_sessions.insert(signature, sessions);
         }
         let mut recordless_matches = Vec::new();
-        for (key, copies) in other_sessions {
-            let matches = usage
-                .remove(&key)
-                .into_iter()
-                .chain(copies.attributions)
-                .collect();
+        for (key, sessions) in other_sessions {
+            let matches = usage.remove(&key).into_iter().chain(sessions).collect();
             // NOTE(2026-11-20, #2366): Settlement measures fork depth against every session that matched the signature during pairing. Paired copies are already removed, so their threads would otherwise drop out and change a fork's depth.
             let related = pairing_sessions
                 .get(&CodexUsageKey {

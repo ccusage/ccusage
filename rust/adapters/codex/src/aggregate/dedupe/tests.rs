@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn repeated_copies_at_one_depth_keep_the_first_file_and_all_tiers() {
     let mut ids = StringInterner::default();
-    let [root, a, b] = ["root", "a", "b"].map(|s| ids.intern(s, || ()).unwrap());
+    let root = ids.intern("root", || ()).unwrap();
     let key = CodexUsageKey {
         timestamp: crate::TimestampMs::UNIX_EPOCH,
         model: ids.intern("model", || ()).unwrap(),
@@ -14,45 +14,64 @@ fn repeated_copies_at_one_depth_keep_the_first_file_and_all_tiers() {
         },
         occurrence: 0,
     };
-    let mut lineage = CodexLineage::default();
-    for (id, name) in [(root, "root"), (a, "a"), (b, "b")] {
-        lineage.threads.insert(id, name.into());
+    for linked in [false, true] {
+        for width in [2, 8, 9, 512] {
+            let mut lineage = CodexLineage::default();
+            lineage.threads.insert(root, "root".into());
+            let mut shard = CodexDedupeMap::default();
+            let mut add = |session, file_index: u32, tier| {
+                shard.record_legacy(
+                    key,
+                    CodexAttribution {
+                        session,
+                        file_index,
+                        service_tier: Some(tier),
+                        reported_tier: Some(tier),
+                        rollout_count: file_index,
+                        configured_tiers: Some(tier).into(),
+                        is_fallback: false,
+                        last_activity: file_index.to_string().into(),
+                    },
+                );
+            };
+            add(root, width + 2, CodexServiceTier::Standard);
+            for i in 0..width {
+                let name = format!("child-{i}");
+                let id = ids.intern(&name, || ()).unwrap();
+                lineage.threads.insert(id, CompactString::new(&name));
+                if linked {
+                    lineage.add_parent(&name, "root");
+                }
+                add(id, i + 2, CodexServiceTier::Fast);
+            }
+            let first = ids.intern("child-0", || ()).unwrap();
+            add(first, 1, CodexServiceTier::Flex);
+            assert_eq!(
+                shard.other_sessions[&key].len(),
+                usize::try_from(width).unwrap()
+            );
+            let mut requests = shard.into_usage(&lineage);
+            if linked {
+                assert_eq!(requests.next().unwrap().1.session, root);
+            }
+            let (_, merged) = requests.next().unwrap();
+            assert!(requests.next().is_none());
+            assert_eq!(merged.session, first);
+            assert_eq!(merged.file_index, 1);
+            assert_eq!(merged.last_activity, "1");
+            assert_eq!(
+                merged.rollout_count,
+                if linked { width + 1 } else { width + 2 }
+            );
+            let tier = if linked {
+                CodexServiceTier::Fast
+            } else {
+                CodexServiceTier::Standard
+            };
+            assert_eq!(merged.recorded_tier(), Some(tier));
+            assert!(merged.configured_tiers.is_mixed());
+        }
     }
-    lineage.add_parent("a", "root");
-    lineage.add_parent("b", "root");
-    let mut shard = CodexDedupeMap::default();
-    for (session, file_index, tier) in [
-        (root, 4u32, CodexServiceTier::Standard),
-        (a, 3, CodexServiceTier::Fast),
-        (b, 2, CodexServiceTier::Flex),
-        (a, 1, CodexServiceTier::Flex),
-    ] {
-        shard.record_legacy(
-            key,
-            CodexAttribution {
-                session,
-                file_index,
-                service_tier: Some(tier),
-                reported_tier: Some(tier),
-                rollout_count: file_index,
-                configured_tiers: Some(tier).into(),
-                is_fallback: false,
-                last_activity: file_index.to_string().into(),
-            },
-        );
-    }
-    assert_eq!(shard.other_sessions[&key].attributions.len(), 2);
-    let mut requests = shard.into_usage(&lineage);
-    let (_, parent) = requests.next().unwrap();
-    let (_, child) = requests.next().unwrap();
-    assert!(requests.next().is_none());
-    assert_eq!(parent.session, root);
-    assert_eq!(child.session, a);
-    assert_eq!(child.file_index, 1);
-    assert_eq!(child.last_activity, "1");
-    assert_eq!(child.rollout_count, 3);
-    assert_eq!(child.recorded_tier(), Some(CodexServiceTier::Fast));
-    assert!(child.configured_tiers.is_mixed());
 }
 
 #[test]
