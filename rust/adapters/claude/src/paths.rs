@@ -20,7 +20,8 @@ use crate::{
     usage_wire::Text,
 };
 use ccusage_adapter_common::{
-    plan_reads, read_discovered_paths, visit_usage_files as visit_usage_files_in,
+    plan_reads, read_discovered_paths, read_discovered_paths_with_limit,
+    visit_usage_files as visit_usage_files_in,
 };
 use ccusage_core::{PruneBefore, profiler::CountedRead};
 
@@ -146,6 +147,23 @@ pub(super) fn read_usage_files_since<T: Send>(
     )
 }
 
+pub(super) fn read_statusline_files<T: Send>(
+    roots: &[PathBuf],
+    diagnostics: &Diagnostics,
+    today: &SharedArgs,
+    now: TimestampMs,
+    read: impl Fn(&PathBuf) -> T + Sync,
+) -> SinceFiles<T> {
+    read_files_since_at(
+        ProbeSite::for_statusline(today.single_thread),
+        today.single_thread,
+        prune_threshold(today, now),
+        roots,
+        |visit| visit_usage_files_in(roots, visit, diagnostics),
+        read,
+    )
+}
+
 fn prune_threshold(shared: &SharedArgs, now: TimestampMs) -> Option<PruneBefore> {
     ReportWindow::from_shared(shared).prune_before(now)
 }
@@ -208,9 +226,18 @@ fn read_remaining_since<T: Send>(
 enum ProbeSite {
     Walker,
     Readers,
+    BeforeRead,
 }
 
 impl ProbeSite {
+    const fn for_statusline(single_thread: bool) -> Self {
+        if cfg!(target_os = "linux") && !single_thread {
+            Self::BeforeRead
+        } else {
+            Self::for_run(single_thread)
+        }
+    }
+
     // NOTE(2026-12-26, #2646): A Windows real-time scanner can delay each first open. Probing on the walker serializes those waits across all readers.
     const fn for_run(single_thread: bool) -> Self {
         if cfg!(windows) && !single_thread {
@@ -256,8 +283,28 @@ fn read_files_since_at<T: Send>(
         ProbeSite::Walker => {
             probe_beside_walk(single_thread, threshold, projects_roots, discover, &read)
         }
-        ProbeSite::Readers => {
-            probe_in_readers(single_thread, threshold, projects_roots, discover, &read)
+        ProbeSite::Readers => probe_in_readers(
+            single_thread,
+            usize::MAX,
+            threshold,
+            projects_roots,
+            discover,
+            &read,
+        ),
+        ProbeSite::BeforeRead => {
+            // NOTE(2026-12-26): Probing on every core raises CPU time on large Linux histories. Sharing the same limit with parsing slows down sessions where most files are recent.
+            let (files, discovered) = probe_in_readers(
+                single_thread,
+                4,
+                threshold,
+                projects_roots,
+                discover,
+                &|_| (),
+            );
+            let mut files = files.into_iter().map(|(path, ())| path);
+            let kept =
+                read_discovered_paths(single_thread, |visit| files.by_ref().for_each(visit), &read);
+            (kept, discovered)
         }
     };
     if kept.len() == discovered.len() {
@@ -323,6 +370,7 @@ type Discovered = (PathBuf, Option<i64>, Option<Option<String>>);
 
 fn probe_in_readers<T: Send>(
     single_thread: bool,
+    limit: usize,
     threshold: PruneBefore,
     projects_roots: &[PathBuf],
     discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
@@ -331,7 +379,7 @@ fn probe_in_readers<T: Send>(
     thread_local! {
         static PROBE: std::cell::RefCell<Option<StaleProbe>> = const { std::cell::RefCell::new(None) };
     }
-    let probed = read_discovered_paths(single_thread, discover, |file| {
+    let probed = read_discovered_paths_with_limit(single_thread, limit, discover, |file| {
         let (bound, recorded_session) = PROBE.with_borrow_mut(|probe| {
             let probe = probe.get_or_insert_with(|| StaleProbe::new(threshold));
             probe.threshold = threshold;
