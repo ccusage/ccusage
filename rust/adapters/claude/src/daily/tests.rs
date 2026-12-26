@@ -283,7 +283,7 @@ fn out_of_range_iteration_counters_keep_the_parent_usage() {
         .iter()
         .map(|entry| entry.usage.input_tokens)
         .collect::<Vec<_>>();
-    assert_eq!(input_tokens, [10, 20, 0]);
+    assert_eq!(input_tokens, [10, 20, 3, 0]);
     assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 2);
 }
 
@@ -402,6 +402,80 @@ fn out_of_range_advisor_duplicate_keeps_valid_siblings_direct_and_progress() {
             [10, 8]
         );
         assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
+    }
+}
+
+#[test]
+fn malformed_message_fields_preserve_advisors_unless_usage_was_copied() {
+    for (parent, fields, advisors) in [
+        (0, r#""model":1e400"#, 1),
+        (0, r#""model":1e400,"input_tokens":0"#, 1),
+        (0, r#""model":1e400,"input_tokens":4"#, 0),
+        (0, r#""input_tokens":1e400"#, 0),
+        (0, r#""input_tokens":1e400,"input_tokens":0"#, 1),
+        (7, r#""input_tokens":1e400"#, 1),
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":{parent},"output_tokens":0,"iterations":[{{"type":"message",{fields}}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert_eq!(result.malformed, 1, "{line}");
+            assert_eq!(result.usages.len(), advisors, "{line}");
+        }
+    }
+}
+
+#[test]
+fn duplicate_message_fields_do_not_hide_other_signs_of_compaction() {
+    for fields in [
+        r#""input_tokens":0,"input_tokens":0,"output_tokens":4"#,
+        r#""output_tokens":4,"input_tokens":1e400,"input_tokens":0"#,
+        r#""output_tokens":4,"cache_creation":null,"cache_creation":null"#,
+        r#""input_tokens":0,"input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":3}"#,
+        r#""model":"a","model":"b","cache_read_input_tokens":2"#,
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"iterations":[{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}},{{"type":"message",{fields}}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert!(result.usages.is_empty(), "{line}");
+        }
+    }
+}
+
+#[test]
+fn out_of_range_advisor_cache_fields_do_not_discard_the_parent_or_siblings() {
+    for split in [
+        r#"{"ephemeral_1h_input_tokens":1e400}"#,
+        r#"{"ephemeral_5m_input_tokens":1e400}"#,
+        r#"{"ephemeral_1h_input_tokens":3,"ephemeral_1h_input_tokens":1e400}"#,
+        "1e400",
+    ] {
+        let record = format!(
+            r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":7,"output_tokens":0,"iterations":[{{"type":"advisor_message","model":"bad","input_tokens":5,"output_tokens":2,"cache_creation":{split}}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":1}}]}}}}}}"#
+        );
+        for line in [
+            record.clone(),
+            format!(r#"{{"data":{{"message":{record}}}}}"#),
+        ] {
+            let text = JsonText::new(line.as_bytes());
+            let (entry, lookup) = super::parse_usage_line(&text).unwrap();
+            assert_eq!(entry.message.usage.usage.input_tokens, 7);
+            let result = lookup.usages(line.as_bytes()).unwrap();
+            assert_eq!(result.malformed, 1, "{line}");
+            assert_eq!(result.usages.len(), 1, "{line}");
+            assert_eq!(result.usages[0].model, "good");
+        }
     }
 }
 

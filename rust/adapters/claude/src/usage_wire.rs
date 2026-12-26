@@ -261,6 +261,24 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_message_metadata_does_not_discard_complete_cache_splits() {
+        for extra in [
+            r#""model":"first","mo\u0064el":"last""#,
+            r#""model":"last","model":null"#,
+            r#""input_tokens":4,"input_tokens":8"#,
+        ] {
+            let line = format!(
+                r#"{{"input_tokens":1,"output_tokens":2,"iterations":[{{"type":"message",{extra},"cache_creation":{{"ephemeral_1h_input_tokens":5}}}},{{"type":"message","cache_creation":{{"ephemeral_5m_input_tokens":3}}}}]}}"#
+            );
+            let usage = serde_json::from_str::<IteratedTokenUsage>(&line)
+                .unwrap()
+                .usage;
+            assert_eq!(usage.cache_creation_token_count(), 8, "{extra}");
+            assert_eq!(usage.cache_creation.unwrap().one_hour_tokens(), 5);
+        }
+    }
+
+    #[test]
     fn duplicate_iteration_fields_invalidate_the_whole_split_in_either_order() {
         for fields in [
             r#""type":"message","cache_creation":null,"cache_creation":{"ephemeral_1h_input_tokens":5}"#,

@@ -4,8 +4,12 @@ use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
+use serde_json::value::RawValue;
 
 use super::WireCacheCreation;
+
+mod field;
+use field::Field;
 
 #[derive(Default)]
 pub(super) struct Iterations {
@@ -23,10 +27,6 @@ pub(super) struct Lenient<T>(pub(super) T);
 
 trait LenientValue: Default {
     fn from_str(_value: &str) -> Self {
-        Self::default()
-    }
-
-    fn from_u64(_value: u64) -> Self {
         Self::default()
     }
 
@@ -66,8 +66,8 @@ impl<'de, T: LenientValue> Visitor<'de> for LenientVisitor<T> {
         Ok(T::default())
     }
 
-    fn visit_u64<E>(self, value: u64) -> Result<T, E> {
-        Ok(T::from_u64(value))
+    fn visit_u64<E>(self, _value: u64) -> Result<T, E> {
+        Ok(T::default())
     }
 
     fn visit_f64<E>(self, _value: f64) -> Result<T, E> {
@@ -120,7 +120,7 @@ impl LenientValue for Iterations {
                 continue;
             }
             has_message = true;
-            match iteration.cache_creation.filter(|_| !iteration.repeated) {
+            match iteration.split() {
                 Some(split) => {
                     overflows |= add_saturating(
                         &mut total.ephemeral_5m_input_tokens,
@@ -152,18 +152,18 @@ fn add_saturating(total: &mut u64, tokens: u64) -> bool {
     overflows
 }
 
-// NOTE(2026-12-24, #2795): The first pass needs only the cache split and the advisor marker. Skip allocating field values there while using the same duplicate checks for both passes.
+// NOTE(2026-12-26, #2795): A repeated key invalidates just that field. A different counter can still identify a compaction copy, and message metadata cannot invalidate a complete cache split.
 #[derive(Default)]
 struct Iteration<V = IgnoredAny> {
     message: bool,
     advisor: bool,
-    repeated: bool,
-    cache_creation: Option<WireCacheCreation>,
-    model: Option<V>,
-    input: Option<V>,
-    output: Option<V>,
-    created: Option<V>,
-    read: Option<V>,
+    kind: Field<()>,
+    cache_creation: Field<Option<WireCacheCreation>>,
+    model: Field<V>,
+    input: Field<V>,
+    output: Field<V>,
+    created: Field<V>,
+    read: Field<V>,
 }
 
 #[derive(Deserialize)]
@@ -183,14 +183,15 @@ enum IterationKey {
 impl<V: Default + DeserializeOwned> LenientValue for Iteration<V> {
     fn from_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<Self, A::Error> {
         let mut iteration = Self::default();
-        let mut saw_type = false;
-        let mut saw_split = false;
         while let Some(key) = map.next_key::<IterationKey>()? {
             let slot = match key {
                 IterationKey::Type => {
-                    iteration.repeated |= saw_type;
-                    saw_type = true;
-                    match map.next_value::<Lenient<IterationKind>>()?.0 {
+                    iteration.kind.record(());
+                    let raw = map.next_value::<&RawValue>()?;
+                    match serde_json::from_str::<Lenient<IterationKind>>(raw.get())
+                        .unwrap_or_default()
+                        .0
+                    {
                         IterationKind::Message => iteration.message = true,
                         IterationKind::AdvisorMessage => iteration.advisor = true,
                         IterationKind::Other => {}
@@ -198,9 +199,13 @@ impl<V: Default + DeserializeOwned> LenientValue for Iteration<V> {
                     continue;
                 }
                 IterationKey::CacheCreation => {
-                    iteration.repeated |= saw_split;
-                    saw_split = true;
-                    iteration.cache_creation = map.next_value::<Lenient<CacheCreationSplit>>()?.0.0;
+                    let raw = map.next_value::<&RawValue>()?;
+                    let split = if raw.get().starts_with('{') {
+                        serde_json::from_str::<WireCacheCreation>(raw.get()).ok()
+                    } else {
+                        None
+                    };
+                    iteration.cache_creation.record(split);
                     continue;
                 }
                 IterationKey::Model => &mut iteration.model,
@@ -213,7 +218,7 @@ impl<V: Default + DeserializeOwned> LenientValue for Iteration<V> {
                     continue;
                 }
             };
-            iteration.repeated |= slot.replace(map.next_value()?).is_some();
+            slot.record(map.next_value()?);
         }
         Ok(iteration)
     }
@@ -237,12 +242,34 @@ impl LenientValue for IterationKind {
     }
 }
 
-#[derive(Default)]
-struct CacheCreationSplit(Option<WireCacheCreation>);
+impl<V> Iteration<V> {
+    fn split(&self) -> Option<WireCacheCreation> {
+        let Field::Unique(split) = self.cache_creation else {
+            return None;
+        };
+        split.filter(|_| !self.kind.repeated())
+    }
+
+    fn counters(&self) -> [&Field<V>; 4] {
+        [&self.input, &self.output, &self.created, &self.read]
+    }
+
+    fn message_has_usage(&self, nonzero: impl Fn(&V) -> bool) -> bool {
+        self.message
+            && !self.kind.repeated()
+            && (self
+                .counters()
+                .into_iter()
+                .any(|field| matches!(field, Field::Unique(v) if nonzero(v)))
+                || self.split().is_some_and(|split| {
+                    split.ephemeral_5m_input_tokens > 0 || split.ephemeral_1h_input_tokens > 0
+                }))
+    }
+}
 
 pub(crate) enum IterationRole {
     Advisor(String),
-    MalformedAdvisor,
+    Malformed { message_has_usage: bool },
     MessageWithUsage,
     Other,
 }
@@ -251,90 +278,39 @@ impl IterationRole {
     pub(crate) fn decode(raw: &str) -> serde_json::Result<Self> {
         let Lenient(it) = match serde_json::from_str::<Lenient<Iteration<serde_json::Value>>>(raw) {
             Ok(iteration) => iteration,
-            Err(error) => {
-                // NOTE(2026-12-26, #2795): A counter such as 1e400 can be skipped but cannot become a JSON number. The first pass can still identify the malformed advisor without losing its siblings.
-                let Lenient(marker) = serde_json::from_str::<Lenient<Iteration>>(raw)?;
-                return if marker.advisor {
-                    Ok(Self::MalformedAdvisor)
-                } else {
-                    Err(error)
-                };
+            Err(_) => {
+                // NOTE(2026-12-26, #2795): A number such as 1e400 cannot become a JSON value. Only a positive message counter can indicate a compaction copy, even if the invalid number was in the model field.
+                let Lenient(marker) =
+                    serde_json::from_str::<Lenient<Iteration<Box<RawValue>>>>(raw)?;
+                return Ok(Self::Malformed {
+                    message_has_usage: marker.message_has_usage(|value| {
+                        let raw = value.get();
+                        raw.parse::<u64>().is_ok_and(|n| n > 0)
+                            || raw.parse::<f64>().is_ok_and(|n| n == f64::INFINITY)
+                    }),
+                });
             }
         };
-        if it.repeated {
-            return Ok(if it.advisor {
-                Self::MalformedAdvisor
-            } else {
-                Self::Other
+        if it.advisor
+            && (it.kind.repeated()
+                || it.cache_creation.repeated()
+                || it.model.repeated()
+                || it.counters().into_iter().any(Field::repeated))
+        {
+            return Ok(Self::Malformed {
+                message_has_usage: false,
             });
+        }
+        if it.message_has_usage(|value| value.as_u64().is_some_and(|n| n > 0)) {
+            return Ok(Self::MessageWithUsage);
         }
         // NOTE(2026-09-16, Claude Code 2.1.268, #1719): Claude Code 2.1.266 onward can write a null model on Fable 5.1 main-model iterations. Require a model only for advisor usage.
         if it.advisor
-            && let Some(serde_json::Value::String(model)) = it.model
+            && let Field::Unique(serde_json::Value::String(model)) = it.model
             && !model.is_empty()
         {
             return Ok(Self::Advisor(model));
         }
-        if it.message
-            && ([it.input, it.output, it.created, it.read]
-                .iter()
-                .flatten()
-                .any(|v| v.as_u64().is_some_and(|n| n > 0))
-                || it.cache_creation.is_some_and(|s| {
-                    s.ephemeral_5m_input_tokens > 0 || s.ephemeral_1h_input_tokens > 0
-                }))
-        {
-            return Ok(Self::MessageWithUsage);
-        }
         Ok(Self::Other)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(field_identifier)]
-enum CacheCreationKey {
-    #[serde(rename = "ephemeral_5m_input_tokens")]
-    FiveMinutes,
-    #[serde(rename = "ephemeral_1h_input_tokens")]
-    OneHour,
-    #[serde(other)]
-    Other,
-}
-
-impl LenientValue for CacheCreationSplit {
-    fn from_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<Self, A::Error> {
-        let mut five_minutes = None;
-        let mut one_hour = None;
-        let mut valid = true;
-        while let Some(key) = map.next_key::<CacheCreationKey>()? {
-            let field = match key {
-                CacheCreationKey::FiveMinutes => &mut five_minutes,
-                CacheCreationKey::OneHour => &mut one_hour,
-                CacheCreationKey::Other => {
-                    map.next_value::<IgnoredAny>()?;
-                    continue;
-                }
-            };
-            let Some(tokens) = map.next_value::<Lenient<TokenCount>>()?.0.0 else {
-                valid = false;
-                continue;
-            };
-            if field.replace(tokens).is_some() {
-                valid = false;
-            }
-        }
-        Ok(Self(valid.then_some(WireCacheCreation {
-            ephemeral_5m_input_tokens: five_minutes.unwrap_or_default(),
-            ephemeral_1h_input_tokens: one_hour.unwrap_or_default(),
-        })))
-    }
-}
-
-#[derive(Default)]
-struct TokenCount(Option<u64>);
-
-impl LenientValue for TokenCount {
-    fn from_u64(value: u64) -> Self {
-        Self(Some(value))
     }
 }

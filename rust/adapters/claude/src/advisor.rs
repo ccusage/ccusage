@@ -92,7 +92,8 @@ fn advisor_usages_from_envelope(
                 compaction_copy |= matches!(parent, ParentUsage::Zeroed);
                 continue;
             }
-            IterationRole::MalformedAdvisor => {
+            IterationRole::Malformed { message_has_usage } => {
+                compaction_copy |= message_has_usage && matches!(parent, ParentUsage::Zeroed);
                 advisors.malformed += 1;
                 continue;
             }

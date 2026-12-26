@@ -87,6 +87,11 @@ share cannot exceed the declared total, and the five-minute share accounts
 for the rest. Fixture tests cover which fields supply those counts and what
 happens when the total is absent.
 
+Verus also checks [how each iteration field is recorded](usage_wire/iterations/field.rs).
+The first occurrence stores its value. Every later occurrence leaves the field
+marked as repeated, even if the values agree. Tests cover escaped keys, independent
+counters and malformed advisors in both direct and progress records.
+
 All reports parse direct assistant records first, then AgentProgress records under
 `data.message.message`. Duplicate selection prefers main-thread usage, then the
 larger token total, then the speed tier (Fast, Standard, unspecified, in that order)
