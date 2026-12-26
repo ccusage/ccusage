@@ -62,11 +62,14 @@ impl Writer {
         extension: &str,
         acquire: fn(&File) -> io::Result<()>,
     ) -> io::Result<Self> {
-        let sidecar = path.with_extension(extension);
-        if sidecar == path {
+        if path.file_name().is_none()
+            || path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let lock = open_for_lock(&sidecar)?;
+        let lock = open_for_lock(&path.with_extension(extension))?;
         acquire(&lock)?;
         Ok(Self {
             path: path.to_owned(),
@@ -215,8 +218,18 @@ mod tests {
     #[test]
     fn the_lock_file_cannot_be_its_own_replacement_target() {
         let fixture = Fixture::new();
-        assert!(Writer::try_cache(&fixture.path("entry.writer")).is_err());
-        assert!(Writer::try_acquire(&fixture.path("state.lock")).is_err());
+        for target in ["entry.writer", "entry.WRITER", "entry.Writer"] {
+            assert!(
+                matches!(Writer::try_cache(&fixture.path(target)), Err(error) if error.kind() == std::io::ErrorKind::InvalidInput)
+            );
+        }
+        for target in ["state.lock", "state.LOCK", "state.Lock"] {
+            assert!(
+                matches!(Writer::try_acquire(&fixture.path(target)), Err(error) if error.kind() == std::io::ErrorKind::InvalidInput)
+            );
+        }
+        assert!(!fixture.path("state.lock").exists());
+        assert!(!fixture.path("entry.writer").exists());
     }
 
     #[test]
