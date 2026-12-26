@@ -3,7 +3,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 #[verus_verify]
-pub(crate) enum Phase {
+pub enum Phase {
     Open,
     Written,
     Published,
@@ -11,7 +11,7 @@ pub(crate) enum Phase {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) trait Staging {
+pub trait Staging {
     type Error;
 
     #[cfg(verus_keep_ghost)]
@@ -56,7 +56,7 @@ pub(crate) trait Staging {
         result.is_err() ==> final(stage).visible() == old(stage).visible(),
         result.is_err() ==> final(stage).phase() == Phase::CleanupAttempted,
 ))]
-pub(crate) fn commit<S: Staging>(stage: &mut S, bytes: &[u8]) -> Result<(), S::Error> {
+pub fn commit<S: Staging>(stage: &mut S, bytes: &[u8]) -> Result<(), S::Error> {
     let result = match stage.write(bytes) {
         Ok(()) => stage.publish(),
         Err(error) => Err(error),
