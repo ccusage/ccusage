@@ -85,15 +85,15 @@ runCommand "verify-rust"
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::merge
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::resolve
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} merge_laws
-    verify ${../rust/crates/ccusage-core/src/bounded/protocol.rs} read
+    verify ${../rust/crates/ccusage-effects/src/bounded.rs} read
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::scan
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::compact
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::append
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} route
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} emit
-    verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} deliver
+    verify ${../rust/crates/ccusage-effects/src/pipe.rs} deliver
     verify ${../rust/crates/ccusage-core/src/pricing/access.rs} ModelsDev::request
-    verify ${../rust/crates/ccusage-core/src/publication/protocol.rs} commit
+    verify ${../rust/crates/ccusage-effects/src/publication.rs} commit
     verify ${../rust/crates/ccusage/src/http/policy.rs} valid_tag 2
     verify ${../rust/crates/ccusage/src/http/policy.rs} response
     verify ${../rust/crates/ccusage/src/http/policy.rs} cache_change

@@ -13,7 +13,8 @@ use crate::{
 };
 
 mod delivery;
-use delivery::{Destination, Pipe};
+use ccusage_effects::pipe::{self, Pipe};
+use delivery::Destination;
 
 /// Keeps the requested filter and cost visibility together until emission.
 pub struct JsonOutput<'a> {
@@ -155,7 +156,7 @@ impl delivery::Report for ReportJson {
             .stdout(std::process::Stdio::inherit())
             .spawn()
             .map_err(|error| cli_error(format!("failed to run jq: {error}")))?;
-        delivery::deliver(&mut Jq { child, value: self })
+        pipe::deliver(&mut Jq { child, value: self })
     }
 }
 

@@ -5,8 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-mod protocol;
-use protocol::{Staging, commit};
+use ccusage_effects::publication::{Staging, commit};
 
 /// Publishes complete bytes with a same-directory rename. The caller owns any
 /// serialization between writers and decides how to handle a failed publication.

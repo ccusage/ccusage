@@ -1,8 +1,10 @@
+#[cfg(not(verus_keep_ghost))]
+use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) trait Source {
+pub trait Source {
     type Error;
 
     #[cfg(verus_keep_ghost)]
@@ -38,11 +40,7 @@ pub(crate) trait Source {
             Err(_) => final(bytes)@.len() == 0,
         },
 ))]
-pub(crate) fn read<S: Source>(
-    source: &mut S,
-    limit: u64,
-    bytes: &mut Vec<u8>,
-) -> Result<bool, S::Error> {
+pub fn read<S: Source>(source: &mut S, limit: u64, bytes: &mut Vec<u8>) -> Result<bool, S::Error> {
     bytes.clear();
     let Some(cap) = limit.checked_add(1) else {
         return Ok(false);
