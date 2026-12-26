@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="219" height="20" role="img" aria-label="Active environments (30d): 87,045">
+  <title>87,045 active environments in the 30 days ending 2026-12-25 UTC</title>
+  <clipPath id="badge"><rect width="219" height="20" rx="3"/></clipPath>
+  <linearGradient id="shine" x2="0" y2="100%">
+    <stop stop-color="#fff" stop-opacity=".12"/>
+    <stop offset="1" stop-opacity=".08"/>
+  </linearGradient>
+  <g clip-path="url(#badge)">
+    <rect width="163" height="20" fill="#555"/>
+    <rect x="163" width="56" height="20" fill="#a65d0b"/>
+    <rect width="219" height="20" fill="url(#shine)"/>
+  </g>
+  <g fill="#fff" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11" text-anchor="middle" text-rendering="geometricPrecision">
+    <text x="81.5" y="14" textLength="147" lengthAdjust="spacingAndGlyphs">active environments (30d)</text>
+    <text x="191" y="14">87,045</text>
+  </g>
+</svg>
