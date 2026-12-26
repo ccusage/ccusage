@@ -5,7 +5,10 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
 	build: { assetsInlineLimit: 0, minify: true },
 	define: { 'import.meta.vitest': 'undefined' },
-	plugins: [voidPlugin(), voidSvelte()],
+	plugins: [
+		voidPlugin(),
+		voidSvelte({ svelte: { compilerOptions: { experimental: { async: true } } } }),
+	],
 	test: {
 		globals: true,
 		include: [],

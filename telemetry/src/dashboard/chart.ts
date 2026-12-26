@@ -1,20 +1,16 @@
-import { barY, defineChart, lineY, stack } from '@tanstack/charts';
+import { barY, defineChart, lineY, mountChart, stack } from '@tanstack/charts';
 import { scaleBand } from '@tanstack/charts/scales/band';
 import { scaleLinear } from '@tanstack/charts/scales/linear';
 import { scaleUtc } from '@tanstack/charts/scales/time';
 import { tooltip } from '@tanstack/charts/tooltip';
 
+import type { visibleDays } from './activity.ts';
+import type { DownloadDay } from './downloads.ts';
 import { DAY_MS, dateFormat, numberFormat, utcDay } from './format.ts';
 import { seriesColorVariable, type ShareView } from './share.ts';
 
-export type ActivityDay = {
-	date: string;
-	dailyActiveUsers: number;
-	weeklyActiveUsers: number;
-	monthlyActiveUsers: number;
-};
-export type ActivityPoint = { date: Date; value: number; label: string };
-export type ChartColors = {
+type ActivityPoint = { date: Date; value: number; label: string };
+type ChartColors = {
 	daily: string;
 	weekly: string;
 	monthly: string;
@@ -29,7 +25,7 @@ const series = [
 	{ key: 'monthlyActiveUsers', label: 'Monthly', color: 'monthly' },
 ] as const;
 
-export function readChartColors(root: HTMLElement): ChartColors {
+function readChartColors(root: HTMLElement): ChartColors {
 	const styles = getComputedStyle(root);
 	const color = (name: string) => styles.getPropertyValue(name).trim();
 	return {
@@ -42,25 +38,7 @@ export function readChartColors(root: HTMLElement): ChartColors {
 	};
 }
 
-export function visibleDays(
-	days: readonly ActivityDay[],
-	windowDays: number,
-	now: number,
-): { start: Date; end: Date; rows: ActivityDay[] } {
-	const latest = days.at(-1);
-	const end = new Date(latest ? utcDay(latest.date) : Math.floor(now / DAY_MS) * DAY_MS - DAY_MS);
-	const start = new Date(end.getTime() - (windowDays - 1) * DAY_MS);
-	const rows = days.filter((row) => {
-		const day = utcDay(row.date);
-		return day >= start.getTime() && day <= end.getTime();
-	});
-	return { start, end, rows };
-}
-
-export function createChartDefinition(
-	visible: ReturnType<typeof visibleDays>,
-	colors: ChartColors,
-) {
+function createChartDefinition(visible: ReturnType<typeof visibleDays>, colors: ChartColors) {
 	const { start, end, rows } = visible;
 	const maximum = Math.max(1, ...rows.flatMap((row) => series.map(({ key }) => row[key])));
 	const marks = series.flatMap(({ key, label, color }) => {
@@ -124,18 +102,14 @@ export function createChartDefinition(
 	});
 }
 
-export function readSeriesColors(root: HTMLElement, keys: readonly string[]): Map<string, string> {
+function readSeriesColors(root: HTMLElement, keys: readonly string[]): Map<string, string> {
 	const styles = getComputedStyle(root);
 	return new Map(
 		keys.map((key) => [key, styles.getPropertyValue(seriesColorVariable(keys, key)).trim()]),
 	);
 }
 
-export function createShareDefinition(
-	view: ShareView,
-	colors: ChartColors,
-	series: Map<string, string>,
-) {
+function createShareDefinition(view: ShareView, colors: ChartColors, series: Map<string, string>) {
 	const percent = new Intl.NumberFormat('en-GB', { style: 'percent', maximumFractionDigits: 1 });
 	const tickEvery = Math.max(1, Math.ceil(view.dates.length / 5));
 	return defineChart({
@@ -185,12 +159,9 @@ export function createShareDefinition(
 	});
 }
 
-export type DownloadPoint = { date: Date; value: number };
+type DownloadPoint = { date: Date; value: number };
 
-export function createDownloadsDefinition(
-	days: readonly { date: string; downloads: number }[],
-	colors: ChartColors,
-) {
+function createDownloadsDefinition(days: readonly DownloadDay[], colors: ChartColors) {
 	const points = days.map(({ date, downloads }) => ({
 		date: new Date(utcDay(date)),
 		value: downloads,
@@ -240,5 +211,43 @@ export function createDownloadsDefinition(
 			format: (point) =>
 				`${dateFormat.format(point.xValue)} · ${numberFormat.format(point.yValue)} downloads`,
 		},
+	});
+}
+
+export type ChartProps = { label: string } & (
+	| { activity: ReturnType<typeof visibleDays> }
+	| { downloads: readonly DownloadDay[] }
+	| { shares: ShareView }
+);
+
+export function mount(element: HTMLDivElement, props: ChartProps) {
+	const root = document.documentElement;
+	const colors = readChartColors(root);
+	const options = {
+		initialWidth: Math.max('shares' in props ? 280 : 320, element.clientWidth),
+		ariaLabel: props.label,
+	};
+	if ('activity' in props) {
+		return mountChart<ActivityPoint, Date, number>(element, {
+			...options,
+			definition: createChartDefinition(props.activity, colors),
+			height: 300,
+		});
+	}
+	if ('downloads' in props) {
+		return mountChart<DownloadPoint, Date, number>(element, {
+			...options,
+			definition: createDownloadsDefinition(props.downloads, colors),
+			height: 260,
+		});
+	}
+	return mountChart(element, {
+		...options,
+		definition: createShareDefinition(
+			props.shares,
+			colors,
+			readSeriesColors(root, props.shares.keys),
+		),
+		height: 200,
 	});
 }

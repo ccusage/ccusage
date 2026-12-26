@@ -1,49 +1,12 @@
 <script lang="ts">
-	import { mountChart } from '@tanstack/charts';
-
-	import {
-		createShareDefinition,
-		readChartColors,
-		readSeriesColors,
-	} from '../dashboard/chart.ts';
 	import { numberFormat, utcDay, dateFormat } from '../dashboard/format.ts';
 	import { seriesColorVariable, type ShareView } from '../dashboard/share.ts';
+	import Chart from './Chart.svelte';
 
 	let { view, label }: { view: ShareView; label: string } = $props();
 
-	let themeVersion = $state(0);
-	let chartElement: HTMLDivElement;
 	const percent = new Intl.NumberFormat('en-GB', { style: 'percent', maximumFractionDigits: 1 });
 	const daysWithData = $derived([...new Set(view.rows.map((row) => row.date))].toReversed());
-
-	$effect(() => {
-		const bump = () => themeVersion++;
-		const observer = new MutationObserver(bump);
-		observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-		const media = matchMedia('(prefers-color-scheme: dark)');
-		media.addEventListener('change', bump);
-		return () => {
-			observer.disconnect();
-			media.removeEventListener('change', bump);
-		};
-	});
-
-	$effect(() => {
-		void themeVersion;
-		if (view.rows.length === 0) return;
-		const root = document.documentElement;
-		const chart = mountChart(chartElement, {
-			definition: createShareDefinition(
-				view,
-				readChartColors(root),
-				readSeriesColors(root, view.keys),
-			),
-			height: 200,
-			initialWidth: Math.max(280, chartElement.clientWidth),
-			ariaLabel: label,
-		});
-		return () => chart.destroy();
-	});
 </script>
 
 {#if view.rows.length > 0}
@@ -56,7 +19,9 @@
 			</li>
 		{/each}
 	</ul>
-	<div bind:this={chartElement} class="chart" role="img" aria-label={label}></div>
+	<div class="chart">
+		<Chart {label} shares={view} />
+	</div>
 	<details>
 		<summary>View daily shares as a table</summary>
 		<div class="table-scroll">
