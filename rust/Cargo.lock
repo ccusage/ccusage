@@ -458,6 +458,7 @@ name = "ccusage-cli"
 version = "0.0.0"
 dependencies = [
  "ccusage-environment",
+ "ccusage-test-support",
  "jiff",
  "schemars",
  "serde",

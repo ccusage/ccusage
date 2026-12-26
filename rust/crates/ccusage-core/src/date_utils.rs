@@ -288,6 +288,24 @@ mod tests {
     }
 
     #[test]
+    fn implicit_and_explicit_local_reports_use_the_same_process_zone() {
+        use ccusage_cli::environment::Environment;
+
+        for tz in ["", "UTC"] {
+            Environment::with_var("TZ", tz).run(|| {
+                let local = "local".parse().unwrap();
+                for selection in [Some(&local), None] {
+                    assert_eq!(
+                        resolve_tz(selection).iana_name(),
+                        Some("UTC"),
+                        "TZ={tz:?}, selection={selection:?}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
     fn resolves_bounds_to_local_midnight() {
         let utc = resolve_tz(Some(&ccusage_cli::ReportTimezone::UTC));
         let (start, end) = date_range_bounds_ms(

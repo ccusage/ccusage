@@ -6,7 +6,7 @@ use std::{
 
 use ccusage_core::{
     Context, Diagnostics, MILLIS_PER_MINUTE, ReportWindow, Result, TimestampMs,
-    cli::{CostSource, SharedArgs, StatuslineArgs, VisualBurnRate},
+    cli::{CostSource, ReportTimezone, SharedArgs, StatuslineArgs, VisualBurnRate},
     cli_error, format_currency, sum_costs,
 };
 use serde::Deserialize;
@@ -28,7 +28,7 @@ use block::{find_active_block, windowed_costs};
 use cache::CacheAccess;
 use context::{calculate_context_tokens_from_transcript, format_statusline_context};
 
-pub fn run_statusline(args: StatuslineArgs) -> Result<()> {
+pub fn run_statusline(mut args: StatuslineArgs) -> Result<()> {
     let mut stdin = String::new();
     io::stdin().read_to_string(&mut stdin)?;
     if stdin.trim().is_empty() {
@@ -37,6 +37,7 @@ pub fn run_statusline(args: StatuslineArgs) -> Result<()> {
 
     let hook: StatuslineHook =
         serde_json::from_str(stdin.trim()).context("Invalid input format")?;
+    args.timezone.get_or_insert_with(ReportTimezone::local);
     let shared = statusline_shared(&args);
     let diagnostics = Diagnostics::new("claude");
     let now = shared.clock.now().into();
