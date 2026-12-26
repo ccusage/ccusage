@@ -47,7 +47,7 @@ impl Scan<'_> {
             BlockView::Window,
         );
         builder.record(&path, root, &meta.unwrap(), &rows);
-        builder.publish(&self.update.archive_path()).unwrap();
+        index::publish(&self.update.archive_path(), &builder.finish().unwrap()).unwrap();
     }
 
     fn replay(&self) -> Option<Vec<BlockEntry>> {
@@ -381,5 +381,114 @@ fn a_new_transcript_is_read_at_the_next_refresh() {
         assert_eq!(scan.compare().today, "$4.00");
         fs::remove_file(scan.fixture.path("projects/p/other.jsonl")).unwrap();
         assert_eq!(scan.compare().today, "$2.00");
+    });
+}
+
+#[test]
+fn the_first_pass_drops_only_history_that_cannot_influence_a_total() {
+    for session in ["live", "recorded"] {
+        scan(session, |scan| {
+            let before = ReportWindow::from_shared(&scan.today)
+                .bounds_ms()
+                .0
+                .unwrap();
+            let mut builder = Builder::new(before).unwrap();
+            builder.accept_files_before(i64::MAX);
+            let context = UsageLoadContext::new(&scan.shared);
+            let root = scan.fixture.path("projects");
+            let mut batches = vec![];
+            for name in ["archive", "live"] {
+                let file = scan.fixture.path(format!("projects/p/{name}.jsonl"));
+                let (rows, meta) = read_block_file(
+                    &file,
+                    Some(&root),
+                    context.window().timezone(),
+                    context.table(),
+                    &Diagnostics::new("claude"),
+                    BlockView::Session(session),
+                );
+                let archived = builder.record(&file, Some(&root), &meta.unwrap(), &rows);
+                batches.push((file, Batch::new(rows, archived)));
+            }
+            assert!(matches!(batches[0].1, Batch::Archived(_)));
+            assert!(matches!(batches[1].1, Batch::Live(_)));
+            let original = fs::read(scan.update.archive_path()).unwrap();
+            narrow(
+                &builder,
+                &mut batches,
+                Scope::Session(session),
+                scan.now,
+                &scan.update.archive_path(),
+            );
+            if session == "live" {
+                assert_eq!(batches.len(), 1);
+                assert!(matches!(batches[0].1, Batch::Live(_)));
+            } else {
+                assert_eq!(batches.len(), 2);
+                assert_eq!(fs::read(scan.update.archive_path()).unwrap(), original);
+            }
+            let entries = dedupe_files(into_files(batches)).0;
+            assert_eq!(
+                calculate_session_cost(&entries),
+                if session == "live" { 2.0 } else { 1.0 }
+            );
+        });
+    }
+}
+
+#[test]
+fn a_partial_window_does_not_replace_a_complete_index() {
+    scan("live", |scan| {
+        let old = scan.fixture.path("projects/p/archive.jsonl");
+        ccusage_test_support::set_modified(&old, instant("2026-01-01T01:00:00Z"));
+        let path = scan.update.archive_path();
+        let initial = fs::read(&path).unwrap();
+        let before = ReportWindow::from_shared(&scan.today)
+            .bounds_ms()
+            .0
+            .unwrap();
+        let diagnostics = Diagnostics::new("claude");
+        for include_gap in [true, false] {
+            let mut builder = Builder::new(before).unwrap();
+            builder.accept_files_before(i64::MAX);
+            let capture = Capture {
+                builder,
+                diagnostics: &diagnostics,
+                update: &scan.update,
+                scope: Scope::Window(ReportWindow::from_shared(&scan.today).prune_before(scan.now)),
+                now: scan.now,
+            };
+            if include_gap {
+                let prior = LIVE
+                    .replace("02-03T08", "02-02T22")
+                    .replace("fresh", "earlier")
+                    .replace("last", "prior");
+                scan.fixture
+                    .write_file("projects/p/live.jsonl", format!("{prior}\n{LIVE}"));
+            } else {
+                scan.fixture.write_file("projects/p/live.jsonl", LIVE);
+            }
+            let render = |observation: Option<&dyn Observation>| {
+                block::windowed_costs(
+                    &scan.args,
+                    &scan.shared,
+                    &scan.today,
+                    scan.now,
+                    &diagnostics,
+                    observation,
+                )
+                .unwrap()
+            };
+            let (full_day, full_block) = render(None);
+            let (day, block) = render(Some(&capture));
+            assert_eq!(day, full_day);
+            assert_eq!(day, 2.0);
+            assert_eq!(block.as_ref().unwrap().cost_usd, 2.0);
+            assert_eq!(
+                block.map(super::super::history::Block::from),
+                full_block.map(super::super::history::Block::from)
+            );
+            assert_eq!(fs::read(&path).unwrap() == initial, include_gap);
+        }
     });
 }

@@ -22,7 +22,37 @@ use crate::{
 
 const STATUSLINE_BLOCK_LOOKBACK_DAYS: [i64; 3] = [1, 7, 30];
 
-type Observation<'a> = dyn Fn(&Path, Option<&Path>, &Metadata, &[BlockEntry]) + Sync + 'a;
+pub(super) trait Observation: Sync {
+    fn record(
+        &self,
+        file: &Path,
+        root: Option<&Path>,
+        meta: &Metadata,
+        rows: &[BlockEntry],
+    ) -> bool;
+    fn complete(&self, files: &mut Vec<(PathBuf, Batch)>);
+}
+
+pub(super) enum Batch {
+    Live(Vec<BlockEntry>),
+    Archived(Vec<BlockEntry>),
+}
+
+impl Batch {
+    pub(super) fn new(rows: Vec<BlockEntry>, archived: bool) -> Self {
+        if archived {
+            Self::Archived(rows)
+        } else {
+            Self::Live(rows)
+        }
+    }
+
+    fn rows(&self) -> &[BlockEntry] {
+        match self {
+            Self::Live(rows) | Self::Archived(rows) => rows,
+        }
+    }
+}
 
 pub(super) fn windowed_costs(
     args: &StatuslineArgs,
@@ -30,7 +60,7 @@ pub(super) fn windowed_costs(
     today: &SharedArgs,
     now: TimestampMs,
     diagnostics: &Diagnostics,
-    observe: Option<&Observation<'_>>,
+    observe: Option<&dyn Observation>,
 ) -> Result<(f64, Option<SessionBlock>)> {
     let paths = claude_paths()?;
     let roots = projects_roots(&paths);
@@ -45,15 +75,15 @@ pub(super) fn windowed_costs(
             diagnostics,
             BlockView::Window,
         );
-        if let (Some(observe), Some(metadata)) = (observe, metadata) {
-            observe(file, root, &metadata, &rows);
-        }
-        rows
+        let archived = observe
+            .zip(metadata.as_ref())
+            .is_some_and(|(index, meta)| index.record(file, root, meta, &rows));
+        Batch::new(rows, archived)
     };
     let initial = read_usage_files_since(&paths, None, diagnostics, today, now, read);
     let mut files = initial.kept;
     let mut remaining = initial.pruned;
-    let mut entries = deduplicated(&mut files);
+    let mut entries = deduplicated(&mut files, observe.filter(|_| remaining.is_empty()));
     let window = ReportWindow::from_shared(today);
     let today_cost = day_cost(&entries, &window);
     let session_ms = ccusage_core::cli::SessionLength::DEFAULT.as_millis();
@@ -69,7 +99,7 @@ pub(super) fn windowed_costs(
         );
         if !next.is_empty() {
             files.extend(next);
-            entries = deduplicated(&mut files);
+            entries = deduplicated(&mut files, observe.filter(|_| remaining.is_empty()));
         }
         let mut ordered = entries
             .iter()
@@ -99,17 +129,23 @@ pub(super) fn windowed_costs(
             None,
             read,
         ));
-        entries = deduplicated(&mut files);
+        entries = deduplicated(&mut files, observe.filter(|_| remaining.is_empty()));
     }
     entries.sort_by_key(|entry| entry.key.timestamp);
     Ok((today_cost, active_session_block(&entries, now)))
 }
 
 // NOTE(2026-12-25): A wider window can admit an earlier copy of a request. Replay files in their original order before filtering by date so the winner stays the same as a fresh scan.
-fn deduplicated(files: &mut [(PathBuf, Vec<BlockEntry>)]) -> Vec<&BlockEntry> {
+fn deduplicated<'a>(
+    files: &'a mut Vec<(PathBuf, Batch)>,
+    complete: Option<&dyn Observation>,
+) -> Vec<&'a BlockEntry> {
+    if let Some(index) = complete {
+        index.complete(files);
+    }
     files.sort_by(|(left, _), (right, _)| usage_file_order(left, right));
-    let count = files.iter().map(|(_, records)| records.len()).sum();
-    dedupe_ordered(files.iter().map(|(_, records)| records), count).0
+    let count = files.iter().map(|(_, records)| records.rows().len()).sum();
+    dedupe_ordered(files.iter().map(|(_, records)| records.rows()), count).0
 }
 
 pub(super) fn day_cost(entries: &[&BlockEntry], window: &ReportWindow) -> f64 {

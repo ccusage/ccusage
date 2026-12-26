@@ -1,4 +1,8 @@
-use ccusage_adapter_common::{Split, map_parallel, source::UsageLoadContext};
+use std::path::{Path, PathBuf};
+
+use ccusage_adapter_common::{
+    Split, map_parallel, read_discovered_paths, source::UsageLoadContext,
+};
 use ccusage_core::{
     Diagnostics, PruneBefore, ReportWindow, TimestampMs,
     cli::{SessionLength, SharedArgs, StatuslineArgs},
@@ -8,13 +12,16 @@ use ccusage_core::{
 use crate::{
     daily::{BlockEntry, BlockView, read_block_file},
     dedupe::{DedupEntry, dedupe_files},
-    load::load_entries_with_mode,
     paths::{
         claude_paths, containing_projects_root, modified_millis, projects_roots, visit_usage_files,
     },
 };
 
-use super::{Usage, block, cache::CacheUpdate};
+use super::{
+    Usage,
+    block::{self, Batch, Observation},
+    cache::CacheUpdate,
+};
 use index::{Archive, Builder};
 
 mod index;
@@ -45,13 +52,7 @@ enum Read {
 }
 
 impl Archive<'_> {
-    fn replay(
-        &self,
-        update: &CacheUpdate<'_>,
-        scope: Scope<'_>,
-        shared: &SharedArgs,
-        now: TimestampMs,
-    ) -> Option<Vec<BlockEntry>> {
+    fn bound(&self, scope: Scope<'_>, now: TimestampMs) -> Option<i64> {
         let end = policy::archive_end(
             self.latest,
             self.day,
@@ -63,6 +64,26 @@ impl Archive<'_> {
         {
             return None;
         }
+        Some(end)
+    }
+
+    fn disjoint(&self, rows: &[BlockEntry], end: i64, now: TimestampMs) -> bool {
+        !rows.iter().any(|entry| {
+            entry.key.timestamp > now
+                || (entry.key.timestamp.as_millis() > self.latest
+                    && entry.key.timestamp.floor_to_hour().as_millis() <= end)
+                || entry.message_id().is_some_and(|id| self.might_contain(id))
+        })
+    }
+
+    fn replay(
+        &self,
+        update: &CacheUpdate<'_>,
+        scope: Scope<'_>,
+        shared: &SharedArgs,
+        now: TimestampMs,
+    ) -> Option<Vec<BlockEntry>> {
+        let end = self.bound(scope, now)?;
         let diagnostics = Diagnostics::new("claude");
         let dirs = claude_paths().ok()?;
         let roots = projects_roots(&dirs);
@@ -105,14 +126,7 @@ impl Archive<'_> {
             );
             let metadata = metadata?;
             // NOTE(2026-12-26): The windowed report fixes today's total before widening the block search. A backdated file may only join a later pass, so leave that decision to the ordinary reader.
-            if !scope.admitted(&metadata)
-                || rows.iter().any(|entry| {
-                    entry.key.timestamp > now
-                        || (entry.key.timestamp.as_millis() > self.latest
-                            && entry.key.timestamp.floor_to_hour().as_millis() <= end)
-                        || entry.message_id().is_some_and(|id| self.might_contain(id))
-                })
-            {
+            if !scope.admitted(&metadata) || !self.disjoint(&rows, end, now) {
                 return None;
             }
             Some(rows)
@@ -161,49 +175,113 @@ pub(super) fn refresh(
             }
         });
     }
-    let builder = Builder::new(before)?;
-    let usage = match scope {
+    let capture = Capture {
+        builder: Builder::new(before)?,
+        diagnostics,
+        update,
+        scope,
+        now,
+    };
+    match scope {
         Scope::Session(session) => {
-            let loaded = load_entries_with_mode(
-                shared,
-                None,
-                false,
-                diagnostics,
-                shared.mode,
-                |file, root, tz, pricing, diagnostics| {
+            let dirs = claude_paths().ok()?;
+            let roots = projects_roots(&dirs);
+            let context = UsageLoadContext::new(shared);
+            let mut files = read_discovered_paths(
+                shared.single_thread,
+                |visit| visit_usage_files(&dirs, None, visit, diagnostics),
+                |file| {
+                    let root = containing_projects_root(file, &roots);
                     let (rows, metadata) = read_block_file(
                         file,
                         root,
-                        tz,
-                        pricing,
+                        context.window().timezone(),
+                        context.table(),
                         diagnostics,
                         BlockView::Session(session),
                     );
-                    if let Some(meta) = metadata {
-                        builder.record(file, root, &meta, &rows);
-                    }
-                    rows
+                    let archived =
+                        metadata.is_some_and(|meta| capture.record(file, root, &meta, &rows));
+                    Batch::new(rows, archived)
                 },
-            )
-            .ok()?;
-            Usage::Session(loaded.entries)
+            );
+            capture.complete(&mut files);
+            Some(Usage::Session(dedupe_files(into_files(files)).0))
         }
-        Scope::Window(_) => Usage::Window(
-            block::windowed_costs(
-                args,
-                shared,
-                today,
-                now,
-                diagnostics,
-                Some(&|file, root, meta, rows| builder.record(file, root, meta, rows)),
-            )
-            .ok()?,
-        ),
-    };
-    if diagnostics.is_empty() {
-        let _ = builder.publish(&path);
+        Scope::Window(_) => {
+            block::windowed_costs(args, shared, today, now, diagnostics, Some(&capture))
+                .ok()
+                .map(Usage::Window)
+        }
     }
-    Some(usage)
+}
+
+struct Capture<'a> {
+    builder: Builder,
+    diagnostics: &'a Diagnostics,
+    update: &'a CacheUpdate<'a>,
+    scope: Scope<'a>,
+    now: TimestampMs,
+}
+
+impl Observation for Capture<'_> {
+    fn record(
+        &self,
+        file: &Path,
+        root: Option<&Path>,
+        meta: &std::fs::Metadata,
+        rows: &[BlockEntry],
+    ) -> bool {
+        !self.update.tracks(file, meta) && self.builder.record(file, root, meta, rows)
+    }
+
+    fn complete(&self, files: &mut Vec<(PathBuf, Batch)>) {
+        if self.diagnostics.is_empty() {
+            narrow(
+                &self.builder,
+                files,
+                self.scope,
+                self.now,
+                &self.update.archive_path(),
+            );
+        }
+    }
+}
+
+fn into_files(batches: Vec<(PathBuf, Batch)>) -> Vec<(PathBuf, Vec<BlockEntry>)> {
+    batches
+        .into_iter()
+        .map(|(file, batch)| {
+            let (Batch::Live(rows) | Batch::Archived(rows)) = batch;
+            (file, rows)
+        })
+        .collect()
+}
+
+fn narrow(
+    builder: &Builder,
+    batches: &mut Vec<(PathBuf, Batch)>,
+    scope: Scope<'_>,
+    now: TimestampMs,
+    path: &Path,
+) {
+    let Some(bytes) = builder.finish() else {
+        return;
+    };
+    let Some(archive) = Archive::decode(&bytes) else {
+        return;
+    };
+    let Some(end) = archive.bound(scope, now) else {
+        return;
+    };
+    if batches
+        .iter()
+        .any(|(_, batch)| matches!(batch, Batch::Live(rows) if !archive.disjoint(rows, end, now)))
+    {
+        return;
+    }
+    batches.retain(|(_, batch)| matches!(batch, Batch::Live(_)));
+    let _ = index::publish(path, &bytes);
 }
 
 #[cfg(test)]
