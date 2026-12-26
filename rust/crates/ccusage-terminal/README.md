@@ -5,14 +5,17 @@ re-exports.
 
 ## Checking table width budgets
 
-Verus checks the width budget helpers in [budget.rs](src/table/budget.rs) via
-`nix build --no-link .#verify-rust`. `expansion_limit` proves date compaction
-caps only the primary column while preserving natural width limits for other
-columns such as `Models`. `required_width` checks saturating border-and-column
-width accounting, and `distribute_spare_width` proves round-robin spare
-allocation never shrinks any column, never exceeds any column's limit, and
-allocates `min(spare, total_headroom)` cells exactly without overflowing the
-terminal width.
+Verus checks the entire [budget.rs](src/table/budget.rs) module (all 13
+obligations, including helper lemmas and recursive specification termination)
+via `nix build --no-link .#verify-rust`. `expansion_limit` proves date
+compaction caps only the first primary column at `first_column_min` while
+preserving `natural_width` for other columns such as `Models`. `required_width`
+checks saturating border-and-column width accounting. `distribute_spare_width`
+proves that no column shrinks, columns starting at or below their limit stay at
+or below it, columns already above their limit stay unchanged, and total width
+grows by exactly `min(spare, total_headroom)`. Terminal fit still depends on
+the caller's spare calculation and stacked fallback, and round-robin fairness
+is not part of the proof.
 
 ## Build layer
 

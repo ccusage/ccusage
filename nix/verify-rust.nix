@@ -57,6 +57,20 @@ runCommand "verify-rust"
         end
       ' result.json
     }
+    verify_module() {
+      local file="$1"
+      local expected="$2"
+      shift 2
+      ./rust_verify --sysroot ${rust} --edition=2024 --crate-type=lib --crate-name ccusage \
+        --verify-root --output-json "$file" > result.json
+      jq -er --argjson expected "$expected" --argjson targets "$(printf '%s\n' "$@" | jq -R '"ccusage::" + .' | jq -s '.')" '
+        if (."verification-results" | .verified == $expected and .errors == 0 and ."encountered-error" == false and ."encountered-vir-error" == false)
+           and (."func-details" as $d | $targets | all(. as $t | $d | has($t)))
+        then "Verified \($targets | join(", ")) (\($expected) obligations)"
+        else error("Expected \($expected) obligations for \($targets | join(", "))")
+        end
+      ' result.json
+    }
     verify ${../rust/adapters/claude/src/blocks/projection/counts.rs} classify_limit
     verify ${../rust/adapters/claude/src/blocks/projection/counts.rs} project_tokens
     verify ${../rust/adapters/claude/src/blocks/window.rs} block_window
@@ -121,8 +135,6 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} claim
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} valid_id 2
     verify ${../rust/adapters/codex/src/parser/cache/limits.rs} fits_count
-    verify ${../rust/crates/ccusage-terminal/src/table/budget.rs} expansion_limit
-    verify ${../rust/crates/ccusage-terminal/src/table/budget.rs} required_width 2
-    verify ${../rust/crates/ccusage-terminal/src/table/budget.rs} distribute_spare_width 3
+    verify_module ${../rust/crates/ccusage-terminal/src/table/budget.rs} 13 expansion_limit required_width distribute_spare_width
     touch "$out"
   ''
