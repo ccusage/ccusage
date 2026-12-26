@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{io, path::Path};
 
 use crate::{CodexServiceTier, cli::CodexSpeed};
 
@@ -18,9 +18,8 @@ pub(crate) fn resolve_codex_speed(requested: CodexSpeed) -> CodexSpeedPolicy {
 }
 
 pub(super) fn configured_tier(home: &Path) -> Option<CodexServiceTier> {
-    fs::read_to_string(home.join("config.toml"))
-        .ok()
-        .and_then(|content| codex_config_service_tier(&content))
+    let file = ccusage_core::state_file::open_config(&home.join("config.toml")).ok()?;
+    codex_config_service_tier(&io::read_to_string(file).ok()?)
 }
 
 fn codex_config_service_tier(content: &str) -> Option<CodexServiceTier> {
@@ -162,6 +161,28 @@ mod tests {
     #[test]
     fn invalid_config_does_not_select_a_tier() {
         assert_eq!(codex_config_service_tier("service_tier = \"flex"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tier_lookup_follows_regular_links_and_skips_pipes() {
+        use std::os::unix::fs::symlink;
+
+        ccusage_test_support::without_fifo_peer(|| {
+            let fixture = fs_fixture!({
+                "settings.toml": "service_tier = 'fast'",
+            });
+            let target = fixture.path("settings.toml");
+            symlink(&target, fixture.path("config.toml")).unwrap();
+            assert_eq!(
+                super::configured_tier(fixture.root()),
+                Some(CodexServiceTier::Fast)
+            );
+
+            std::fs::remove_file(&target).unwrap();
+            ccusage_test_support::make_fifo(&target);
+            assert_eq!(super::configured_tier(fixture.root()), None);
+        });
     }
 
     #[test]
