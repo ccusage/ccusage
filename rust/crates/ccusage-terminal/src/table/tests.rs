@@ -1216,3 +1216,70 @@ fn preserves_ansi_continuation_after_truncation_in_a_narrow_table() {
         .expect("rendered row should include the Input cell");
     assert!(!later_input_cell.contains("\x1b[32m"), "{rendered:?}");
 }
+
+#[test]
+fn breakdown_rows_in_models_column_are_not_clipped_by_date_compaction() {
+    let mut table = SimpleTable::new(
+        vec![
+            "Month",
+            "Models",
+            "Input",
+            "Output",
+            "Cache Create",
+            "Cache Read",
+            "Total Tokens",
+            "Cost (USD)",
+        ],
+        vec![
+            ColumnKind::Primary,
+            ColumnKind::Models,
+            ColumnKind::Numeric,
+            ColumnKind::Numeric,
+            ColumnKind::Numeric,
+            ColumnKind::Numeric,
+            ColumnKind::Numeric,
+            ColumnKind::Numeric,
+        ],
+        TerminalStyle {
+            no_color: true,
+            ..TerminalStyle::default()
+        },
+    )
+    .with_terminal_width(120)
+    .with_date_compaction(true);
+    table.push(vec![
+        "2026-12".to_string(),
+        "- gemini-4-hydrogen\n- kimi-k2-thinking".to_string(),
+        "11,861".to_string(),
+        "2,929".to_string(),
+        "1,520".to_string(),
+        "55,000".to_string(),
+        "71,310".to_string(),
+        "$0.05".to_string(),
+    ]);
+    table.push(vec![
+        String::new(),
+        "  └─ gemini-4-hydrogen".to_string(),
+        "7,350".to_string(),
+        "1,930".to_string(),
+        "620".to_string(),
+        "38,000".to_string(),
+        "47,900".to_string(),
+        "$0.04".to_string(),
+    ]);
+    table.push(vec![
+        String::new(),
+        "  └─ kimi-k2-thinking".to_string(),
+        "4,511".to_string(),
+        "999".to_string(),
+        "900".to_string(),
+        "17,000".to_string(),
+        "23,410".to_string(),
+        "$0.01".to_string(),
+    ]);
+
+    let rendered = table.render_lines().join("\n");
+    assert!(rendered.contains("└─ gemini-4-hydrogen"), "{rendered}");
+    assert!(rendered.contains("└─ kimi-k2-thinking"), "{rendered}");
+    assert!(!rendered.contains('…'), "{rendered}");
+}

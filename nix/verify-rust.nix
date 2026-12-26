@@ -121,5 +121,8 @@ runCommand "verify-rust"
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} claim
     verify ${../rust/crates/ccusage/src/telemetry/policy.rs} valid_id 2
     verify ${../rust/adapters/codex/src/parser/cache/limits.rs} fits_count
+    verify ${../rust/crates/ccusage-terminal/src/table/budget.rs} expansion_limit
+    verify ${../rust/crates/ccusage-terminal/src/table/budget.rs} required_width 2
+    verify ${../rust/crates/ccusage-terminal/src/table/budget.rs} distribute_spare_width 3
     touch "$out"
   ''
