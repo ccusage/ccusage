@@ -47,11 +47,15 @@ fn only_explicit_unbounded_daily_reports_open_the_daily_cache() {
 
 #[cfg(unix)]
 #[test]
-fn unified_daily_uses_the_same_opt_in_and_preserves_output() {
+fn unified_periods_reuse_the_same_opt_in_days_and_preserve_output() {
     let fixture = Fixture::new();
-    fixture.write_file("projects/a/one.jsonl",r#"{"timestamp":"2026-03-28T09:00:00Z","message":{"usage":{"input_tokens":2,"output_tokens":5}},"costUSD":1.25}"#);
-    let args = ["daily", "--offline", "--json"];
-    let run = |name: &str, enabled: bool| {
+    let one = usage_line("2026-03-28T09:00:00Z", "s", "m", "r", 1.25);
+    let two = usage_line("2026-04-01T09:00:00Z", "s", "n", "q", 2.50);
+    fixture.write_file(
+        "projects/a/one.jsonl",
+        [one.as_str(), &one, &two].join("\n"),
+    );
+    let run = |period: &str, name: &str, enabled: bool| {
         let mut command = claude_command(&fixture);
         command.env("CCUSAGE_TEST_NOW", "2099-05-20T12:00:00Z");
         command.env("CCUSAGE_TEST_CACHE_SECONDS", "4102444800");
@@ -61,25 +65,37 @@ fn unified_daily_uses_the_same_opt_in_and_preserves_output() {
         if cfg!(feature = "profiling") {
             command.env("CCUSAGE_PROFILE", fixture.path(name));
         }
-        run_command(command, &args, None)
+        run_command(
+            command,
+            &[period, "--offline", "--json", "--timezone", "UTC"],
+            None,
+        )
     };
-    let reference = run("baseline.json", false);
     let cache = fixture.path("tmp/ccusage-semaphore/claude-days.bin");
+    let reference = run("daily", "baseline.json", false);
     assert!(!cache.exists());
-    assert_eq!(run("cold.json", true), reference);
+    assert_eq!(run("daily", "cold.json", true), reference);
     let saved = std::fs::read(&cache).unwrap();
-    assert_eq!(run("warm.json", true), reference);
-    assert_eq!(std::fs::read(&cache).unwrap(), saved);
+    for period in ["daily", "weekly", "monthly"] {
+        let direct = run(period, "direct.json", false);
+        let replay = run(period, "warm.json", true);
+        assert_eq!(replay, direct, "{period}");
+        let report: serde_json::Value = serde_json::from_str(&replay).unwrap();
+        assert_eq!(report["totals"]["totalTokens"], 24, "{report}");
+        assert_eq!(report["totals"]["totalCost"], 3.75, "{report}");
+        assert_eq!(std::fs::read(&cache).unwrap(), saved);
 
-    #[cfg(feature = "profiling")]
-    {
-        let reads_transcript = |name: &str| {
-            std::fs::read_to_string(fixture.path(name))
-                .unwrap()
-                .contains("claude.read_file")
-        };
-        assert!(reads_transcript("cold.json"));
-        assert!(!reads_transcript("warm.json"));
+        #[cfg(feature = "profiling")]
+        {
+            let reads_transcript = |name: &str| {
+                std::fs::read_to_string(fixture.path(name))
+                    .unwrap()
+                    .contains("claude.read_file")
+            };
+            assert!(reads_transcript("cold.json"));
+            assert!(reads_transcript("direct.json"), "{period}");
+            assert!(!reads_transcript("warm.json"), "{period}");
+        }
     }
 }
 
