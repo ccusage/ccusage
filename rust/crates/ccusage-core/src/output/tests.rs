@@ -1,7 +1,9 @@
 use serde_json::json;
 
 use super::{
-    table::{empty_usage_table_message, format_last_activity_date, usage_table_columns},
+    table::{
+        breakdown_rows, empty_usage_table_message, format_last_activity_date, usage_table_columns,
+    },
     warnings::missing_pricing_warnings_for_models,
     *,
 };
@@ -78,6 +80,28 @@ fn focused_table_includes_cache_creation_by_default() {
 
     assert!(headers.contains(&"Cache Create"));
     assert_eq!(headers.len(), columns.len());
+}
+
+#[test]
+fn breakdown_rows_place_model_labels_in_models_column() {
+    let row = summary_with_breakdowns(vec![
+        breakdown("gemini-4-hydrogen", false),
+        breakdown("kimi-k2-thinking", false),
+    ]);
+    let shared = SharedArgs {
+        breakdown: true,
+        color: crate::cli::ColorChoice::Never,
+        ..SharedArgs::default()
+    };
+
+    for compact in [false, true] {
+        let rows = breakdown_rows(&row, compact, true, false, &shared);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0][0].is_empty());
+        assert!(rows[1][0].is_empty());
+        assert_eq!(rows[0][1], "  └─ gemini-4-hydrogen");
+        assert_eq!(rows[1][1], "  └─ kimi-k2-thinking");
+    }
 }
 
 #[test]

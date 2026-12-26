@@ -243,15 +243,34 @@ fn push_breakdown_rows(
     include_last_activity: bool,
     shared: &SharedArgs,
 ) {
+    for values in breakdown_rows(
+        row,
+        compact,
+        show_cache_creation,
+        include_last_activity,
+        shared,
+    ) {
+        table.push(values);
+    }
+}
+
+pub(super) fn breakdown_rows(
+    row: &UsageSummary,
+    compact: bool,
+    show_cache_creation: bool,
+    include_last_activity: bool,
+    shared: &SharedArgs,
+) -> Vec<Vec<String>> {
+    let mut rows = Vec::with_capacity(row.model_breakdowns.len());
     for breakdown in &row.model_breakdowns {
         let total = breakdown.total_tokens();
         let mut values = vec![
+            String::new(),
             color(
                 shared,
                 format_breakdown_model_label(&breakdown.model_name),
                 Color::Grey,
             ),
-            String::new(),
             color(shared, format_number(breakdown.input_tokens), Color::Grey),
             color(shared, format_number(breakdown.output_tokens), Color::Grey),
         ];
@@ -281,8 +300,9 @@ fn push_breakdown_rows(
         if include_last_activity {
             values.push(String::new());
         }
-        table.push(values);
+        rows.push(values);
     }
+    rows
 }
 
 pub(super) fn format_last_activity_date(value: &str, timezone: &JiffTimeZone) -> String {
