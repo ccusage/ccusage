@@ -245,13 +245,7 @@ impl PiReplayPlan {
                 .collect::<Vec<_>>();
             let artifacts =
                 artifact_replays(&forks, &normalized_files, &files_by_path, loaded, valid);
-            let needed_ids = ambiguous
-                .iter()
-                .filter_map(|(child, _, reference)| {
-                    let data = loaded[*child].as_ref()?;
-                    data.has_replay_history().then_some(reference.to_str()?)
-                })
-                .collect::<HashSet<_>>();
+            let needed_ids = needed_parent_ids(&ambiguous, &normalized_files, loaded);
             let restored = load_pruned_replays(
                 &artifacts,
                 &parent_by_child,
@@ -449,6 +443,44 @@ fn order_artifact_replays(
         }
     }
     ordered
+}
+
+fn needed_parent_ids<'a>(
+    ambiguous: &'a [(usize, crate::TimestampMs, PathBuf)],
+    files: &[PathBuf],
+    loaded: &[Option<parser::PiSessionData>],
+) -> HashSet<&'a str> {
+    let mut needed = HashSet::new();
+    let mut directories = HashMap::new();
+    for (child, _, reference) in ambiguous {
+        let Some(id) = reference.to_str() else {
+            continue;
+        };
+        if loaded[*child]
+            .as_ref()
+            .is_some_and(parser::PiSessionData::has_replay_history)
+        {
+            needed.insert(id);
+        } else {
+            directories.insert(files[*child].with_extension(""), id);
+        }
+    }
+    // NOTE(2026-12-26, #2635): A fork's own transcript can be stale while its artifact directory contains recent calls. Those copies also need the owner's parent resolved.
+    if !directories.is_empty() {
+        for (file, data) in files.iter().zip(loaded) {
+            if data
+                .as_ref()
+                .is_some_and(parser::PiSessionData::has_replay_history)
+            {
+                needed.extend(
+                    file.ancestors()
+                        .skip(1)
+                        .filter_map(|dir| directories.get(dir).copied()),
+                );
+            }
+        }
+    }
+    needed
 }
 
 fn load_pruned_replays(

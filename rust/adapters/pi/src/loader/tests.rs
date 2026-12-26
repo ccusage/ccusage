@@ -977,6 +977,61 @@ fn a_pruned_original_keeps_zero_token_replay_signatures_when_omp_fills_the_cost(
 }
 
 #[test]
+fn a_pruned_fork_owner_can_identify_a_live_nested_copy() {
+    let fixture = Fixture::new();
+    let p = fixture.write_file(
+        "store/work/p.jsonl",
+        session_line("p", "2099-01-11T06:00:00Z", None),
+    );
+    fixture.write_file(
+        "store/other/f.jsonl",
+        session_line("f", "2099-01-11T12:00:00Z", Some(&p)),
+    );
+    let b = [
+        omp_session_line("b", "2099-01-11T07:00:00Z", None),
+        linked_usage_line("old", None, "2099-01-11T08:00:00Z", 50),
+    ]
+    .join("\n");
+    let original = fixture.write_file("store/work/p/b.jsonl", &b);
+    let copy = fixture.write_file("store/other/f/b.jsonl", &b);
+    let owner = fixture.write_file(
+        "store/third/a.jsonl",
+        [
+            omp_session_line("a", "2099-01-11T11:00:00Z", Some("b")),
+            linked_usage_line("old", None, "2099-01-11T08:00:00Z", 50),
+        ]
+        .join("\n"),
+    );
+    let task = [
+        omp_session_line("task", "2099-01-11T08:30:00Z", None),
+        linked_usage_line("one", None, "2099-01-11T09:00:00Z", 100),
+    ]
+    .join("\n");
+    let fresh = ccusage_test_support::instant("2099-01-11T15:00:00Z");
+    let stale = ccusage_test_support::instant("2026-01-01T00:00:00Z");
+    ccusage_test_support::set_modified(&original, fresh);
+    for dir in ["work/p/b", "third/a"] {
+        let nested = fixture.write_file(format!("store/{dir}/sub/task.jsonl"), &task);
+        ccusage_test_support::set_modified(&nested, fresh);
+    }
+    for single_thread in [true, false] {
+        let shared = since_january_tenth(single_thread);
+        for owner_time in [fresh, stale] {
+            ccusage_test_support::set_modified(&owner, owner_time);
+            for copy_time in [fresh, stale] {
+                ccusage_test_support::set_modified(&copy, copy_time);
+                let entries = load_store(&shared, vec![fixture.path("store")]);
+                assert_eq!(
+                    projects_sessions_and_inputs(&entries),
+                    [("work", "b", 50), ("work", "task", 100)],
+                    "{owner_time:?}, {copy_time:?}, single_thread={single_thread}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn restoring_an_ancestor_reconsiders_its_ambiguous_parent_id() {
     let fixture = Fixture::new();
     let p = fixture.write_file(

@@ -120,6 +120,8 @@ for newer forks. If a live artifact names a matching original in a pruned
 file, the loader reads that original and its session parents to verify the
 copied prefix and avoid counting inherited calls again. A live fork can
 also need an older copy to establish which file owns its parent's ID.
+This applies when only a nested transcript is live and the fork itself
+was pruned.
 
 pi-subagents writes derived debug transcripts under `subagent-artifacts/`
 directories inside the sessions tree. Those transcripts duplicate calls already
