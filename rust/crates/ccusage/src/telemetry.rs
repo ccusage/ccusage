@@ -1,7 +1,5 @@
 use std::{
-    env, fs,
-    fs::File,
-    io,
+    env, io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -9,6 +7,8 @@ use std::{
 use ccusage_cli::{
     AgentCommand, AgentReportKind, ClaudeReport, Command, TelemetryAction, environment::Environment,
 };
+use ccusage_core::state_file::{Replace, Writer as StateLock};
+use ccusage_effects::Handler;
 use ccusage_telemetry::{Ping, PingEvent};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -84,10 +84,10 @@ fn reserve_ping(
     eligible: Eligible,
     command: Option<&Command>,
     debug: bool,
-    save: impl FnOnce(&Path, &State) -> io::Result<()>,
+    save: impl FnOnce(&StateLock, &State) -> io::Result<()>,
 ) -> Option<(Permit, sender::Request)> {
     let lock = StateLock::try_acquire(path).ok()?;
-    let mut state = load_state(path).ok()?;
+    let mut state = load_state(lock.path()).ok()?;
     // NOTE(2026-11-25): Statusline output is consumed by Claude Code and redrawn every few seconds, so a notice there is never read. Statusline sends without one; the statusline and telemetry guides disclose it instead.
     let can_notify = !is_statusline(command);
     // NOTE(2026-11-22): The first eligible invocation only shows the notice. This lets users opt out before a ping.
@@ -99,7 +99,7 @@ fn reserve_ping(
             return None;
         }
         Plan::Notice => {
-            save(path, &state).ok()?;
+            save(&lock, &state).ok()?;
             drop(lock);
             print_notice();
             return None;
@@ -115,7 +115,7 @@ fn reserve_ping(
         command_name(command),
     )?;
     state.pending_day = state.last_sent_day;
-    save(path, &state).ok()?;
+    save(&lock, &state).ok()?;
     Some((permit, request))
 }
 
@@ -131,14 +131,14 @@ pub(crate) fn run(action: TelemetryAction) -> Result<()> {
 }
 
 fn update_setting(path: &Path, action: TelemetryAction) -> Result<(State, Option<&'static str>)> {
-    let _lock = StateLock::acquire(path)?;
-    let mut state = load_state(path)?;
+    let lock = StateLock::acquire(path)?;
+    let mut state = load_state(lock.path())?;
     let notice = match action {
         TelemetryAction::Status => None,
         TelemetryAction::Enable => {
             state.enabled = Some(true);
             state.notified_at.get_or_insert_with(unix_seconds);
-            save_state(path, &state)?;
+            save_state(&lock, &state)?;
             Some("Telemetry enabled.")
         }
         TelemetryAction::Disable => {
@@ -146,7 +146,7 @@ fn update_setting(path: &Path, action: TelemetryAction) -> Result<(State, Option
             state.anonymous_id = None;
             state.last_sent_day = None;
             state.pending_day = None;
-            save_state(path, &state)?;
+            save_state(&lock, &state)?;
             Some("Telemetry disabled.")
         }
     };
@@ -336,44 +336,8 @@ fn load_state(path: &Path) -> io::Result<State> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-struct StateLock(File);
-
-impl StateLock {
-    fn acquire(path: &Path) -> io::Result<Self> {
-        Self::open(path, File::lock)
-    }
-
-    fn try_acquire(path: &Path) -> io::Result<Self> {
-        Self::open(path, |file| match file.try_lock() {
-            Ok(()) => Ok(()),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                Err(io::Error::from(io::ErrorKind::WouldBlock))
-            }
-            Err(std::fs::TryLockError::Error(error)) => Err(error),
-        })
-    }
-
-    fn open(path: &Path, lock: fn(&File) -> io::Result<()>) -> io::Result<Self> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let lock_path = path.with_extension("lock");
-        let file = ccusage_core::state_file::open_for_lock(&lock_path)?;
-        lock(&file)?;
-        Ok(Self(file))
-    }
-}
-
-impl Drop for StateLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
-fn save_state(path: &Path, state: &State) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+fn save_state(lock: &StateLock, state: &State) -> io::Result<()> {
+    let path = lock.path();
     let bytes = serde_json::to_vec_pretty(state)?;
     if bytes.len() as u64 > MAX_STATE_BYTES {
         return Err(io::Error::new(
@@ -394,7 +358,7 @@ fn save_state(path: &Path, state: &State) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    ccusage_core::write_atomically(path, &bytes)
+    lock.handle(Replace(&bytes))
 }
 
 fn new_anonymous_id() -> Option<String> {
@@ -411,7 +375,7 @@ fn unix_seconds() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, fs};
 
     use ccusage_test_support::fs_fixture;
     use serde_json::json;
@@ -578,11 +542,11 @@ mod tests {
             anonymous_id: Some("a".repeat(32)),
             ..State::default()
         };
-        save_state(&path, &initial).unwrap();
+        save_state(&StateLock::acquire(&path).unwrap(), &initial).unwrap();
         let held = StateLock::acquire(&path).unwrap();
         assert!(reserve_ping(&path, ELIGIBLE, None, false, save_state).is_none());
         drop(held);
-        let disk_full = |_: &Path, _: &State| Err(io::ErrorKind::StorageFull.into());
+        let disk_full = |_: &StateLock, _: &State| Err(io::ErrorKind::StorageFull.into());
         assert!(reserve_ping(&path, ELIGIBLE, None, false, disk_full).is_none());
         assert_eq!(load_state(&path).unwrap(), initial);
 
@@ -687,7 +651,7 @@ mod tests {
             pending_day: None,
         };
 
-        save_state(&path, &state).unwrap();
+        save_state(&StateLock::acquire(&path).unwrap(), &state).unwrap();
 
         assert_eq!(load_state(&path).unwrap(), state);
         assert_eq!(
@@ -714,7 +678,7 @@ mod tests {
             anonymous_id: Some("a".repeat(MAX_STATE_BYTES as usize)),
             ..State::default()
         };
-        assert!(save_state(&path, &oversized).is_err());
+        assert!(save_state(&StateLock::acquire(&path).unwrap(), &oversized).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
         content.push(' ');
         fs::write(&path, content).unwrap();

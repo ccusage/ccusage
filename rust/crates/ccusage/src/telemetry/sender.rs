@@ -114,11 +114,11 @@ fn claim_ping(
     eligible: Eligible,
     request: Request,
     now: impl FnOnce() -> u64,
-    save: impl FnOnce(&Path, &State) -> io::Result<()>,
+    save: impl FnOnce(&StateLock, &State) -> io::Result<()>,
 ) -> Option<ApprovedPing> {
     // NOTE(2026-12-25): The foreground command has already reserved this day. A detached sender that skips a busy lock would lose the only claim.
-    let _lock = StateLock::acquire(path).ok()?;
-    let mut state = load_state(path).ok()?;
+    let lock = StateLock::acquire(path).ok()?;
+    let mut state = load_state(lock.path()).ok()?;
     let claim = policy::claim(
         eligible,
         state.enabled,
@@ -128,7 +128,7 @@ fn claim_ping(
         state.last_sent_day,
         &mut state.pending_day,
     )?;
-    save(path, &state).ok()?;
+    save(&lock, &state).ok()?;
     Some(ApprovedPing {
         _claim: claim,
         payload: payload(&request.id, request.command),
@@ -279,7 +279,7 @@ mod tests {
     fn detached_senders_share_one_claim_even_under_contention() {
         let fixture = Fixture::new();
         let path = fixture.path("state.json");
-        save_state(&path, &reserved()).unwrap();
+        save_state(&StateLock::acquire(&path).unwrap(), &reserved()).unwrap();
         let held = StateLock::acquire(&path).unwrap();
         let ready = std::sync::Barrier::new(5);
         let sent = std::thread::scope(|scope| {
@@ -307,7 +307,7 @@ mod tests {
     fn a_saved_claim_can_only_be_used_once() {
         let fixture = Fixture::new();
         let path = fixture.path("state.json");
-        save_state(&path, &reserved()).unwrap();
+        save_state(&StateLock::acquire(&path).unwrap(), &reserved()).unwrap();
         assert!(
             claim_ping(
                 &path,
@@ -378,7 +378,7 @@ mod tests {
             (reserved(), NOW - 1),
             (reserved(), NOW + 86_400),
         ] {
-            save_state(&path, &state).unwrap();
+            save_state(&StateLock::acquire(&path).unwrap(), &state).unwrap();
             assert!(
                 claim_ping(
                     &path,

@@ -1,4 +1,10 @@
-use std::{fs::File, io, path::Path};
+use std::{
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+};
+
+use ccusage_effects::{Effect, Handler};
 
 /// User-managed settings may point to a regular file in a dotfiles directory.
 pub fn open_config(path: &Path) -> io::Result<File> {
@@ -10,11 +16,111 @@ pub fn open_for_read(path: &Path) -> io::Result<File> {
     open(path, Access::Cache)
 }
 
-pub fn open_for_lock(path: &Path) -> io::Result<File> {
+/// A replacement carries no destination. Only a held writer can supply it.
+///
+/// ```compile_fail,E0599
+/// use ccusage_core::state_file::Replace;
+/// use ccusage_effects::Handler;
+/// fn publish(file: &std::fs::File) { let _ = file.handle(Replace(b"new")); }
+/// ```
+pub struct Replace<'a>(pub &'a [u8]);
+
+impl Effect for Replace<'_> {
+    type Output = io::Result<()>;
+}
+
+/// Holds the sidecar lock for a single publication path.
+#[must_use = "dropping the writer releases the file lock"]
+pub struct Writer {
+    path: PathBuf,
+    lock: File,
+}
+
+impl Writer {
+    pub fn acquire(path: &Path) -> io::Result<Self> {
+        Self::settings(path, File::lock)
+    }
+
+    pub fn try_acquire(path: &Path) -> io::Result<Self> {
+        Self::settings(path, |file| Ok(file.try_lock()?))
+    }
+
+    fn settings(path: &Path, acquire: fn(&File) -> io::Result<()>) -> io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        Self::open(path, "lock", acquire)
+    }
+
+    /// Cache directories are created and checked by the caller.
+    pub fn try_cache(path: &Path) -> io::Result<Self> {
+        Self::open(path, "writer", |file| Ok(file.try_lock()?))
+    }
+
+    fn open(
+        path: &Path,
+        extension: &str,
+        acquire: fn(&File) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let sidecar = path.with_extension(extension);
+        if sidecar == path {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let lock = open_for_lock(&sidecar)?;
+        acquire(&lock)?;
+        Ok(Self {
+            path: path.to_owned(),
+            lock,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn try_lock_current(&self) -> io::Result<LockedReader> {
+        let file = open_existing_for_lock(&self.path)?;
+        // NOTE(2026-12-25, #2839): An exclusive Windows lock stops readers from reusing the last output during a render. A shared lock still excludes legacy writers.
+        #[cfg(windows)]
+        file.try_lock_shared()?;
+        #[cfg(not(windows))]
+        file.try_lock()?;
+        Ok(LockedReader(file))
+    }
+}
+
+impl Handler<Replace<'_>> for Writer {
+    fn handle(&self, Replace(bytes): Replace<'_>) -> io::Result<()> {
+        crate::write_atomically(&self.path, bytes)
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
+}
+
+/// Excludes writers on the current file while the sidecar protects its replacement.
+pub struct LockedReader(File);
+
+impl io::Read for LockedReader {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        io::Read::read(&mut self.0, bytes)
+    }
+}
+
+impl Drop for LockedReader {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn open_for_lock(path: &Path) -> io::Result<File> {
     open(path, Access::Lock)
 }
 
-pub fn open_existing_for_lock(path: &Path) -> io::Result<File> {
+fn open_existing_for_lock(path: &Path) -> io::Result<File> {
     open(path, Access::ExistingLock)
 }
 
@@ -84,8 +190,34 @@ fn open(path: &Path, access: Access) -> io::Result<File> {
 
 #[cfg(test)]
 mod tests {
-    use super::{open_config, open_existing_for_lock, open_for_lock, open_for_read};
+    use super::{
+        Replace, Writer, open_config, open_existing_for_lock, open_for_lock, open_for_read,
+    };
+    use ccusage_effects::Handler;
     use ccusage_test_support::Fixture;
+
+    #[test]
+    fn the_writer_holds_its_target_across_replacements() {
+        let fixture = Fixture::new();
+        let path = fixture.write_file("state.json", "old");
+        let writer = Writer::acquire(&path).unwrap();
+        for bytes in [b"first".as_slice(), b"next"] {
+            writer.handle(Replace(bytes)).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert!(
+                matches!(Writer::try_acquire(&path), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+            );
+        }
+        drop(writer);
+        assert!(Writer::try_acquire(&path).is_ok());
+    }
+
+    #[test]
+    fn the_lock_file_cannot_be_its_own_replacement_target() {
+        let fixture = Fixture::new();
+        assert!(Writer::try_cache(&fixture.path("entry.writer")).is_err());
+        assert!(Writer::try_acquire(&fixture.path("state.lock")).is_err());
+    }
 
     #[test]
     fn regular_files_remain_readable_and_locks_remain_creatable() {
