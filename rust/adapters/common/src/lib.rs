@@ -5,7 +5,10 @@ mod lineage;
 mod parallel;
 mod walk;
 
-pub use discovery::{DiscoverFiles, DiscoveredFile, read_discovered_files, read_discovered_paths};
+pub use discovery::{
+    DiscoverFiles, DiscoveredFile, read_discovered_files, read_discovered_paths,
+    read_discovered_paths_with_limit,
+};
 pub use lineage::fold_parents;
 pub use parallel::{ReadSlot, ReadWorkers, Split, map_parallel, plan_reads, worker_count};
 pub use walk::{

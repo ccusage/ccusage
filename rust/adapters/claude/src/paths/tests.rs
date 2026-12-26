@@ -33,12 +33,11 @@ fn split_files_before_since(files: Vec<PathBuf>, shared: &SharedArgs, now: Times
         }
     };
     let split = split_at(super::ProbeSite::Walker);
-    let from_readers = split_at(super::ProbeSite::Readers);
-    assert_eq!(from_readers.kept, split.kept, "readers kept other files");
-    assert_eq!(
-        from_readers.pruned, split.pruned,
-        "readers pruned other files"
-    );
+    for site in [super::ProbeSite::Readers, super::ProbeSite::BeforeRead] {
+        let parallel = split_at(site);
+        assert_eq!(parallel.kept, split.kept);
+        assert_eq!(parallel.pruned, split.pruned);
+    }
     split
 }
 
@@ -48,6 +47,16 @@ fn shared_since(since: Option<&str>) -> SharedArgs {
         timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
         ..SharedArgs::default()
     }
+}
+
+#[test]
+fn the_statusline_only_splits_probing_from_parsing_on_parallel_linux_scans() {
+    use super::ProbeSite;
+    assert!(matches!(ProbeSite::for_statusline(true), ProbeSite::Walker));
+    assert_eq!(
+        matches!(ProbeSite::for_statusline(false), ProbeSite::BeforeRead),
+        cfg!(target_os = "linux"),
+    );
 }
 
 #[test]
@@ -1150,38 +1159,27 @@ fn parallel_probes_split_a_large_scan_like_the_serial_walk() {
         TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
     )
     .unwrap();
-    let sorted = |mut files: Vec<PathBuf>| {
-        files.sort();
-        files
+    let split = |site, single_thread| {
+        let mut result = super::read_files_since_at(
+            site,
+            single_thread,
+            Some(threshold),
+            &roots,
+            |visit| files.iter().cloned().for_each(visit),
+            |file| file.clone(),
+        );
+        result.kept.sort();
+        result.pruned.sort();
+        result
     };
-
-    let parallel = super::read_files_since_at(
-        super::ProbeSite::Readers,
-        false,
-        Some(threshold),
-        &roots,
-        |visit| files.iter().cloned().for_each(visit),
-        |file| file.clone(),
-    );
-    let serial = super::read_files_since(
-        true,
-        Some(threshold),
-        &roots,
-        |visit| files.iter().cloned().for_each(visit),
-        |file| file.clone(),
-    );
-
-    assert!(parallel.kept.iter().all(|(file, read)| file == read));
-    let kept = sorted(parallel.kept.into_iter().map(|(file, _)| file).collect());
-    assert_eq!(kept.len(), files.len() / 2 + 1);
-    assert_eq!(
-        kept,
-        sorted(serial.kept.into_iter().map(|(file, _)| file).collect())
-    );
-    assert_eq!(
-        sorted(super::paths_only(parallel.pruned)),
-        sorted(super::paths_only(serial.pruned))
-    );
+    let serial = split(super::ProbeSite::Walker, true);
+    assert_eq!(serial.kept.len(), files.len() / 2 + 1);
+    assert!(serial.kept.iter().all(|(file, read)| file == read));
+    for site in [super::ProbeSite::Readers, super::ProbeSite::BeforeRead] {
+        let parallel = split(site, false);
+        assert_eq!(parallel.kept, serial.kept);
+        assert_eq!(parallel.pruned, serial.pruned);
+    }
 }
 
 #[test]

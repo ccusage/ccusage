@@ -15,7 +15,7 @@ use crate::{
     daily::{BlockEntry, BlockView, read_block_file},
     dedupe::dedupe_ordered,
     paths::{
-        claude_paths, containing_projects_root, projects_roots, read_usage_files_since,
+        claude_paths, containing_projects_root, projects_roots, read_statusline_files,
         usage_file_order, widen,
     },
 };
@@ -80,7 +80,7 @@ pub(super) fn windowed_costs(
             .is_some_and(|(index, meta)| index.record(file, root, meta, &rows));
         Batch::new(rows, archived)
     };
-    let initial = read_usage_files_since(&paths, None, diagnostics, today, now, read);
+    let initial = read_statusline_files(&roots, diagnostics, today, now, read);
     let mut files = initial.kept;
     let mut remaining = initial.pruned;
     let mut entries = deduplicated(&mut files, observe.filter(|_| remaining.is_empty()));

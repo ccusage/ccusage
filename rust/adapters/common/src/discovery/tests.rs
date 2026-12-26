@@ -33,6 +33,36 @@ fn reads_every_discovered_file_once() {
 }
 
 #[test]
+fn bounded_discovery_reads_each_path_once_and_respects_serial_mode() {
+    use std::{collections::HashSet, thread};
+    let files = (0..1200)
+        .map(|i| PathBuf::from(format!("{i:04}")))
+        .collect::<Vec<_>>();
+    let caller = thread::current().id();
+    for (serial, limit) in [(true, 2), (false, 0), (false, 1), (false, 2)] {
+        let results = super::read_discovered_paths_with_limit(
+            serial,
+            limit,
+            |visit| files.iter().cloned().for_each(visit),
+            |_| thread::current().id(),
+        );
+        let readers = results.iter().map(|(_, id)| *id).collect::<HashSet<_>>();
+        if serial || limit == 0 {
+            assert_eq!(readers, HashSet::from([caller]));
+        } else {
+            assert!(!readers.contains(&caller));
+            assert!(readers.len() <= limit);
+        }
+        let mut seen = results
+            .into_iter()
+            .map(|(file, _)| file)
+            .collect::<Vec<_>>();
+        seen.sort();
+        assert_eq!(seen, files);
+    }
+}
+
+#[test]
 fn serial_discovery_runs_both_readers_on_the_calling_thread() {
     let caller = std::thread::current().id();
     let paths = super::read_discovered_paths(
