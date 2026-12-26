@@ -200,9 +200,11 @@ The statusline command:
 
 With `--cache`, ccusage can reuse the totals it calculated from local logs. Each invocation still reads the current Claude Code hook for the model, effort, reported cost and context usage. It also updates the time left in the active block. The [cost source](#cost-source-options) determines which session cost you see.
 
-A change to the tracked transcript, data roots, local day, pricing overrides or required cost calculation can invalidate the history before the refresh interval ends. Changes in other sessions can take until the next refresh to appear. Use `--no-cache` to recalculate from disk.
+A change to the tracked transcript, data roots, local day, pricing overrides or required cost calculation can invalidate the history before the refresh interval ends. Changes in other sessions can take until the next refresh to appear. Use `--no-cache` to bypass both caches.
 
-On Unix, ccusage also keeps an index of older transcripts for up to five minutes. It checks file metadata on every refresh, rereads the active transcript and recalculates costs. The index stores no prices or message text. If your filesystem can change a file without updating its identity, size or timestamps, use `--no-cache` to pick up those changes immediately.
+On Unix, ccusage also keeps an index of older transcripts for up to five minutes. It checks file metadata on every refresh, rereads the active transcript and recalculates costs. The index stores no prices or message text. A rewrite that preserves a file’s identity, size and timestamps can escape detection while the index is in use.
+
+When Claude Code supplies the session cost, ccusage can skip older files based on their modification time and the timestamps near the end of each file. This applies even with `--no-cache`. If you insert recent entries into the middle of an old transcript, update its modification time so the next scan includes it.
 
 ### Beta Notice
 

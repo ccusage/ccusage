@@ -140,15 +140,18 @@ A file qualifies only after a complete read, at least a minute after its
 last change. All its usage must precede both local midnight and the start of
 the last five hours. Every refresh checks the path, project root, device, inode,
 length, modification time and change time again. On a filesystem that
-preserves all these fields across a rewrite, the change can remain hidden
-until the index expires and the next refresh runs. A possible overlap with
-the session, a message or the active block requires the ordinary scan.
+preserves all these fields across a rewrite, the index can reuse the old
+file identity until it expires. A possible overlap with the session, a
+message or the active block requires the ordinary scan.
 An unreadable or damaged index is a cache miss.
 
 When the hook supplies the session cost, the CLI calculates today's cost
 before widening the block search. Only files read in full can enter the
 index, so warming it never forces a wider scan. Any remaining file that
 might be pruned from that first window triggers the ordinary search.
+The ordinary search also prunes by modification time and timestamps
+near the end of a file, even with `--no-cache`. A recent entry inserted
+before an old tail can be missed if the modification time stays old.
 
 Verus checks the [time bound](src/commands/statusline/archive/policy.rs)
 on the latest possible end of an archived block and the index age check.
