@@ -1,9 +1,7 @@
 <script lang="ts">
-	import { mountChart } from '@tanstack/charts';
-
-	import { createDownloadsDefinition, type DownloadPoint, readChartColors } from '../dashboard/chart.ts';
 	import type { DownloadDay } from '../dashboard/downloads.ts';
 	import { numberFormat } from '../dashboard/format.ts';
+	import Chart from './Chart.svelte';
 
 	const CHART_LABEL = 'Daily npm downloads of the ccusage package. Exact values are in the table below.';
 
@@ -11,34 +9,8 @@
 
 	const periods = [30, 90, 365] as const;
 	let period = $state<(typeof periods)[number]>(90);
-	let themeVersion = $state(0);
-	let chartElement: HTMLDivElement;
 
 	const visible = $derived(days.slice(-period));
-
-	$effect(() => {
-		const bump = () => themeVersion++;
-		const observer = new MutationObserver(bump);
-		observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-		const media = matchMedia('(prefers-color-scheme: dark)');
-		media.addEventListener('change', bump);
-		return () => {
-			observer.disconnect();
-			media.removeEventListener('change', bump);
-		};
-	});
-
-	$effect(() => {
-		void themeVersion;
-		if (visible.length === 0) return;
-		const chart = mountChart<DownloadPoint, Date, number>(chartElement, {
-			definition: createDownloadsDefinition(visible, readChartColors(document.documentElement)),
-			height: 260,
-			initialWidth: Math.max(320, chartElement.clientWidth),
-			ariaLabel: CHART_LABEL,
-		});
-		return () => chart.destroy();
-	});
 </script>
 
 <section class="panel" aria-labelledby="npm-downloads-title">
@@ -55,7 +27,9 @@
 	{#if visible.length === 0}
 		<p class="empty">npm download counts will appear after the next daily update.</p>
 	{:else}
-		<div bind:this={chartElement} class="chart" role="img" aria-label={CHART_LABEL}></div>
+		<div class="chart">
+			<Chart label={CHART_LABEL} downloads={visible} />
+		</div>
 		<details>
 			<summary>View npm downloads as a table</summary>
 			<div class="table-scroll">

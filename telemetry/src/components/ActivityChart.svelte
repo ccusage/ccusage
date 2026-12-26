@@ -1,14 +1,7 @@
 <script lang="ts">
-	import { mountChart } from '@tanstack/charts';
-
-	import {
-		type ActivityDay,
-		type ActivityPoint,
-		createChartDefinition,
-		readChartColors,
-		visibleDays,
-	} from '../dashboard/chart.ts';
+	import { type ActivityDay, visibleDays } from '../dashboard/activity.ts';
 	import { numberFormat } from '../dashboard/format.ts';
+	import Chart from './Chart.svelte';
 
 	const CHART_LABEL =
 		'Daily, weekly and monthly active environments. Exact values are in the data table below.';
@@ -21,34 +14,8 @@
 
 	const periods = [30, 90] as const;
 	let period = $state<(typeof periods)[number]>(30);
-	let themeVersion = $state(0);
-	let chartElement: HTMLDivElement;
 
 	const visible = $derived(visibleDays(days, period, now));
-
-	$effect(() => {
-		const root = document.documentElement;
-		const bump = () => themeVersion++;
-		const observer = new MutationObserver(bump);
-		observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
-		const media = matchMedia('(prefers-color-scheme: dark)');
-		media.addEventListener('change', bump);
-		return () => {
-			observer.disconnect();
-			media.removeEventListener('change', bump);
-		};
-	});
-
-	$effect(() => {
-		void themeVersion;
-		const chart = mountChart<ActivityPoint, Date, number>(chartElement, {
-			definition: createChartDefinition(visible, readChartColors(document.documentElement)),
-			height: 300,
-			initialWidth: Math.max(320, chartElement.clientWidth),
-			ariaLabel: CHART_LABEL,
-		});
-		return () => chart.destroy();
-	});
 </script>
 
 <section class="panel" aria-labelledby="activity-title">
@@ -63,7 +30,9 @@
 		</div>
 	</div>
 	<div class="legend"><span>Daily</span><span>Weekly</span><span>Monthly</span></div>
-	<div bind:this={chartElement} class="chart" role="img" aria-label={CHART_LABEL}></div>
+	<div class="chart">
+		<Chart label={CHART_LABEL} activity={visible} />
+	</div>
 	{#if unavailable}
 		<p class="empty">Statistics are temporarily unavailable.</p>
 	{:else if visible.rows.length === 0}
