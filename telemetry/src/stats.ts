@@ -181,6 +181,7 @@ if (import.meta.vitest) {
 			{ date: '2026-02-29' },
 			{ generatedAt: '2026-11-24' },
 			{ generatedAt: '2026-11-24T00:00:00' },
+			{ generatedAt: '2026-11-24T00:15Z' },
 			{ generatedAt: '2026-11-24T24:00:00Z' },
 			{ dailyActiveUsers: '3' },
 			{ dailyActiveUsers: -1 },

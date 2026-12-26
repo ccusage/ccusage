@@ -20,7 +20,7 @@ const platformRowSchema = type({
 }).onUndeclaredKey('delete');
 const versionRowSchema = type({ version: 'string', users: usersSchema }).onUndeclaredKey('delete');
 const commandRowSchema = type({ command: 'string', users: usersSchema }).onUndeclaredKey('delete');
-const countRowsSchema = type([{ users: usersSchema, maxSampleInterval: usersSchema }]);
+const countRowsSchema = type([{ users: usersSchema, maxSampleInterval: usersSchema.or('null') }]);
 const samplingRowSchema = type({ maxSampleInterval: usersSchema }).onUndeclaredKey('delete');
 const publicDaySchema = type({
 	date: calendarDate,
@@ -219,7 +219,7 @@ async function distinctUsers(
 		params: { start, end },
 	});
 	const [row] = countRowsSchema.assert(result.data);
-	return { users: row.users, samplingObserved: row.maxSampleInterval > 1 };
+	return { users: row.users, samplingObserved: (row.maxSampleInterval ?? 0) > 1 };
 }
 
 async function breakdown<Row>(
@@ -304,6 +304,26 @@ if (import.meta.vitest) {
 	});
 
 	describe('writeDailyRollup', () => {
+		it('publishes an empty window when there is no maximum sample interval', async () => {
+			const put = vi.fn(async () => {});
+			const rollup = await writeDailyRollup(
+				{
+					ANALYTICS: {
+						query: async ({ query }) => ({
+							data: query.includes('GROUP BY') ? [] : [{ users: '0', maxSampleInterval: null }],
+						}),
+					},
+					ROLLUPS: { get: async () => new Map(), put },
+				},
+				'2026-10-21',
+				new Date('2026-10-22T00:15:00Z'),
+			);
+
+			expect(rollup.dailyActiveUsers).toBe(0);
+			expect(rollup.samplingObserved).toBe(false);
+			expect(put).toHaveBeenCalledWith(PUBLIC_STATS_KEY, expect.any(String));
+		});
+
 		it('archives the daily rollup and publishes a sanitized 90-day snapshot from archives', async () => {
 			const values = new Map(
 				[...archives].filter(
