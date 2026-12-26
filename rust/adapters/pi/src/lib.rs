@@ -1,7 +1,7 @@
 use ccusage_adapter_common::source::{EntryDescriptor, EntrySource, LoadContext};
 use ccusage_core::{
     LoadedEntry, Result, TimestampMs, TokenUsageRaw, cli, cli::AgentCommandArgs, date_at, fast,
-    model_aliases, parse_ts_timestamp, stored_cost_for_mode, total_usage_tokens,
+    model_aliases, parse_ts_timestamp, stored_cost_for_mode,
 };
 
 mod loader;

@@ -24,8 +24,13 @@ use crate::{
 use ccusage_adapter_common::{json, jsonl, units::UnitError};
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 
+mod omp_fill;
 mod replay;
 
+use omp_fill::{
+    OmpTokenCounts, RecordedTotalTokens, omp_fills_total, replay_effective_total,
+    replay_total_tokens, reported_total_tokens,
+};
 use replay::{copied_by_entry_id, copied_by_position, entry_links, replay_billed_cost_bits};
 
 #[derive(Debug, Deserialize)]
@@ -269,7 +274,7 @@ impl<'de> serde::de::Visitor<'de> for MapKeyVisitor {
 
 #[derive(Debug)]
 enum PiUsageField {
-    Object(PiUsage),
+    Object(Box<PiUsage>),
     Malformed,
 }
 
@@ -290,7 +295,7 @@ impl<'de> serde::de::Visitor<'de> for PiUsageFieldVisitor {
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         PiUsage::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-            .map(PiUsageField::Object)
+            .map(|usage| PiUsageField::Object(Box::new(usage)))
     }
 
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
@@ -319,47 +324,222 @@ impl<'de> serde::de::Visitor<'de> for PiUsageFieldVisitor {
     }
 }
 
+#[derive(Debug, Default)]
+enum JsNumericField {
+    #[default]
+    Missing,
+    Null,
+    Uint(u64),
+    Float(f64),
+    Bool(bool),
+    NonNumeric,
+}
+
+impl JsNumericField {
+    fn is_defined(&self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+
+    fn as_u64_or_zero(&self) -> u64 {
+        match *self {
+            Self::Uint(v) => v,
+            Self::Missing | Self::Null | Self::Float(_) | Self::Bool(_) | Self::NonNumeric => 0,
+        }
+    }
+
+    fn as_js_number(&self) -> Option<f64> {
+        match *self {
+            Self::Missing | Self::Null => Some(0.0),
+            Self::Uint(v) => Some(v as f64),
+            Self::Float(v) => Some(v),
+            Self::Bool(b) => Some(if b { 1.0 } else { 0.0 }),
+            Self::NonNumeric => None,
+        }
+    }
+
+    fn is_exact_u64_or_null(&self) -> bool {
+        matches!(self, Self::Missing | Self::Null | Self::Uint(_))
+    }
+}
+
+fn js_numeric_field<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<JsNumericField, D::Error> {
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        None => JsNumericField::Null,
+        Some(Value::Number(number)) => {
+            if let Some(u) = number.as_u64() {
+                JsNumericField::Uint(u)
+            } else if let Some(f) = number.as_f64() {
+                JsNumericField::Float(f)
+            } else {
+                JsNumericField::NonNumeric
+            }
+        }
+        Some(Value::Bool(b)) => JsNumericField::Bool(b),
+        Some(_) => JsNumericField::NonNumeric,
+    })
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct PiUsage {
-    #[serde(default, deserialize_with = "jsonl::lenient_u64")]
-    input: u64,
-    #[serde(default, deserialize_with = "jsonl::lenient_u64")]
-    output: u64,
-    #[serde(rename = "cacheRead", default, deserialize_with = "jsonl::lenient_u64")]
-    cache_read: u64,
-    #[serde(
-        rename = "cacheWrite",
-        default,
-        deserialize_with = "jsonl::lenient_u64"
-    )]
-    cache_write: u64,
+    #[serde(default, deserialize_with = "js_numeric_field")]
+    input: JsNumericField,
+    #[serde(default, deserialize_with = "js_numeric_field")]
+    output: JsNumericField,
+    #[serde(rename = "cacheRead", default, deserialize_with = "js_numeric_field")]
+    cache_read: JsNumericField,
+    #[serde(rename = "cacheWrite", default, deserialize_with = "js_numeric_field")]
+    cache_write: JsNumericField,
     #[serde(
         rename = "totalTokens",
         default,
-        deserialize_with = "jsonl::lenient_u64"
+        deserialize_with = "recorded_total_tokens"
     )]
-    total_tokens: u64,
+    total_tokens: RecordedTotalTokens,
     #[serde(default, deserialize_with = "cost_object")]
     cost: Option<PiCost>,
+    #[serde(default, deserialize_with = "jsonl::lenient_object")]
+    orchestration: Option<PiOrchestrationUsage>,
+}
+
+impl PiUsage {
+    fn is_complete_for_omp(&self) -> bool {
+        self.input.is_defined()
+            && self.output.is_defined()
+            && self.cache_read.is_defined()
+            && self.cache_write.is_defined()
+            && self.total_tokens != RecordedTotalTokens::Missing
+            && self.cost.as_ref().is_some_and(PiCost::is_complete_for_omp)
+    }
+
+    fn omp_token_counts(&self) -> OmpTokenCounts {
+        let orchestration = self.orchestration.as_ref();
+        OmpTokenCounts {
+            input: self.input.as_u64_or_zero(),
+            output: self.output.as_u64_or_zero(),
+            cache_read: self.cache_read.as_u64_or_zero(),
+            cache_write: self.cache_write.as_u64_or_zero(),
+            orchestration_input: orchestration.map_or(0, |o| o.input.as_u64_or_zero()),
+            orchestration_cache_read: orchestration.map_or(0, |o| o.cache_read.as_u64_or_zero()),
+            orchestration_output: orchestration.map_or(0, |o| o.output.as_u64_or_zero()),
+        }
+    }
+
+    fn all_sum_components_are_exact_u64(&self) -> bool {
+        let orchestration = self.orchestration.as_ref();
+        self.input.is_exact_u64_or_null()
+            && self.output.is_exact_u64_or_null()
+            && self.cache_read.is_exact_u64_or_null()
+            && self.cache_write.is_exact_u64_or_null()
+            && orchestration.is_none_or(|o| {
+                o.input.is_exact_u64_or_null()
+                    && o.cache_read.is_exact_u64_or_null()
+                    && o.output.is_exact_u64_or_null()
+            })
+    }
+
+    fn js_filled_total_tokens(&self) -> u64 {
+        let orchestration = self.orchestration.as_ref();
+        let terms = [
+            self.input.as_js_number(),
+            self.output.as_js_number(),
+            self.cache_read.as_js_number(),
+            self.cache_write.as_js_number(),
+            orchestration.map_or(Some(0.0), |o| o.input.as_js_number()),
+            orchestration.map_or(Some(0.0), |o| o.cache_read.as_js_number()),
+            orchestration.map_or(Some(0.0), |o| o.output.as_js_number()),
+        ];
+        let mut sum = 0.0_f64;
+        for term in terms {
+            let Some(value) = term else {
+                return 0;
+            };
+            sum += value;
+        }
+        if !sum.is_finite()
+            || sum < 0.0
+            || sum.fract() != 0.0
+            || sum >= 18_446_744_073_709_551_616.0
+        {
+            return 0;
+        }
+        sum as u64
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PiOrchestrationUsage {
+    #[serde(default, deserialize_with = "js_numeric_field")]
+    input: JsNumericField,
+    #[serde(default, deserialize_with = "js_numeric_field")]
+    output: JsNumericField,
+    #[serde(rename = "cacheRead", default, deserialize_with = "js_numeric_field")]
+    cache_read: JsNumericField,
+}
+
+fn recorded_total_tokens<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RecordedTotalTokens, D::Error> {
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        None => RecordedTotalTokens::Null,
+        Some(value) => value
+            .as_u64()
+            .map_or(RecordedTotalTokens::Invalid, RecordedTotalTokens::Value),
+    })
+}
+
+#[derive(Debug, Default)]
+enum PiCostField {
+    #[default]
+    Missing,
+    Null,
+    Invalid,
+    Value(f64),
+}
+
+impl PiCostField {
+    fn is_defined(&self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+
+    fn is_present_non_null(&self) -> bool {
+        matches!(self, Self::Invalid | Self::Value(_))
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match *self {
+            Self::Value(v) => Some(v),
+            Self::Missing | Self::Null | Self::Invalid => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct PiCost {
-    #[serde(default, deserialize_with = "cost_total")]
-    total: Option<Option<f64>>,
-    #[serde(default, deserialize_with = "cost_number")]
-    input: Option<f64>,
-    #[serde(default, deserialize_with = "cost_number")]
-    output: Option<f64>,
-    #[serde(rename = "cacheRead", default, deserialize_with = "cost_number")]
-    cache_read: Option<f64>,
-    #[serde(rename = "cacheWrite", default, deserialize_with = "cost_number")]
-    cache_write: Option<f64>,
+    #[serde(default, deserialize_with = "cost_field")]
+    total: PiCostField,
+    #[serde(default, deserialize_with = "cost_field")]
+    input: PiCostField,
+    #[serde(default, deserialize_with = "cost_field")]
+    output: PiCostField,
+    #[serde(rename = "cacheRead", default, deserialize_with = "cost_field")]
+    cache_read: PiCostField,
+    #[serde(rename = "cacheWrite", default, deserialize_with = "cost_field")]
+    cache_write: PiCostField,
 }
 
 impl PiCost {
     fn total(&self) -> Option<f64> {
-        self.total.flatten()
+        self.total.as_f64()
+    }
+
+    fn is_complete_for_omp(&self) -> bool {
+        self.input.is_defined()
+            && self.output.is_defined()
+            && self.cache_read.is_defined()
+            && self.cache_write.is_defined()
+            && self.total.is_defined()
     }
 }
 
@@ -412,16 +592,14 @@ impl<'de> serde::de::Visitor<'de> for PiCostVisitor {
     }
 }
 
-fn cost_total<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<f64>>, D::Error> {
-    Option::<&RawValue>::deserialize(deserializer)?
-        .map(json_number)
-        .transpose()
-}
-
-fn cost_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
-    Ok(cost_total(deserializer)?.flatten())
+fn cost_field<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<PiCostField, D::Error> {
+    match Option::<&RawValue>::deserialize(deserializer)? {
+        None => Ok(PiCostField::Null),
+        Some(raw) => Ok(match json_number(raw)? {
+            Some(value) => PiCostField::Value(value),
+            None => PiCostField::Invalid,
+        }),
+    }
 }
 
 // NOTE(2026-12-14, omp 19.4.1, #2728): serde_json's default float parser reads some decimals one ULP off, such as the 0.00019500000000000002 omp writes for 0.000125 + 0.00007000000000000001, and fork matching compares that total with the sum of the parsed components bit for bit. std parses correctly rounded, as JSON.parse does; serde_json's `float_roundtrip` would too, but adds 231 KB to the binary.
@@ -433,18 +611,26 @@ fn json_number<E: serde::de::Error>(raw: &RawValue) -> Result<Option<f64>, E> {
 }
 
 // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` fills a missing or null cost `total` of an assistant message with the JavaScript sum `input + output + cacheRead + cacheWrite` (missing ones as 0) when it loads a session, and its forks are written from that loaded history. Only fork matching reads the filled total, so a copy still matches its original while reports keep the recorded total.
-fn omp_filled_cost_total(cost: Option<&PiCost>) -> Option<f64> {
+fn omp_filled_cost_total(cost: Option<&PiCost>, complete_for_omp: bool) -> Option<f64> {
+    if complete_for_omp {
+        return cost.and_then(PiCost::total);
+    }
     let Some(cost) = cost else {
         return Some(0.0);
     };
-    if cost.total.is_some() {
+    if cost.total.is_present_non_null() {
         return cost.total();
     }
     Some(
-        [cost.input, cost.output, cost.cache_read, cost.cache_write]
-            .into_iter()
-            .flatten()
-            .sum(),
+        [
+            cost.input.as_f64(),
+            cost.output.as_f64(),
+            cost.cache_read.as_f64(),
+            cost.cache_write.as_f64(),
+        ]
+        .into_iter()
+        .flatten()
+        .sum(),
     )
 }
 
@@ -718,7 +904,7 @@ fn read_session_file_data_with_context(
             UsageKey::Absent => Ok(None),
         };
         let usage_value = match usage_value {
-            Ok(Some(PiUsageField::Object(usage))) => usage,
+            Ok(Some(PiUsageField::Object(usage))) => *usage,
             Ok(Some(PiUsageField::Malformed)) => {
                 reject_usage("pi usage is not an object");
                 return;
@@ -732,11 +918,13 @@ fn read_session_file_data_with_context(
             Ok(None) => return,
         };
         let raw_model = call.model;
-        let input = usage_value.input;
-        let output = usage_value.output;
-        let cache_read = usage_value.cache_read;
-        let cache_create = usage_value.cache_write;
-        let total = usage_value.total_tokens;
+        let input = usage_value.input.as_u64_or_zero();
+        let output = usage_value.output.as_u64_or_zero();
+        let cache_read = usage_value.cache_read.as_u64_or_zero();
+        let cache_create = usage_value.cache_write.as_u64_or_zero();
+        let counts = usage_value.omp_token_counts();
+        let complete_for_omp = usage_value.is_complete_for_omp();
+        let total = reported_total_tokens(usage_value.total_tokens);
         let usage = TokenUsageRaw {
             input_tokens: input,
             output_tokens: output,
@@ -798,9 +986,44 @@ fn read_session_file_data_with_context(
         let estimated_pricing = priced.estimated;
         let extra_total_tokens = additional.report_remainder;
         if header.is_some() {
+            let (replay_total, effective_total_tokens) = if omp_fills_total(
+                usage_value.total_tokens,
+                call.omp_fills_usage,
+                complete_for_omp,
+            ) && !usage_value
+                .all_sum_components_are_exact_u64()
+            {
+                let js_total = usage_value.js_filled_total_tokens();
+                (
+                    js_total,
+                    replay_effective_total(
+                        RecordedTotalTokens::Value(js_total),
+                        counts,
+                        false,
+                        true,
+                    ),
+                )
+            } else {
+                (
+                    replay_total_tokens(
+                        usage_value.total_tokens,
+                        counts,
+                        call.omp_fills_usage,
+                        complete_for_omp,
+                    ),
+                    replay_effective_total(
+                        usage_value.total_tokens,
+                        counts,
+                        call.omp_fills_usage,
+                        complete_for_omp,
+                    ),
+                )
+            };
+            let replay_additional =
+                ccusage_core::AdditionalTokens::from_total(usage, 0, replay_total);
             let replay_cost = match call
                 .omp_fills_usage
-                .then(|| omp_filled_cost_total(usage_value.cost.as_ref()))
+                .then(|| omp_filled_cost_total(usage_value.cost.as_ref(), complete_for_omp))
             {
                 Some(filled) if filled != display_cost => {
                     price(source_cost_for_mode(filled, mode, has_override)).cost
@@ -812,11 +1035,10 @@ fn read_session_file_data_with_context(
                     timestamp,
                     model: raw_model.map(str::to_owned),
                     input_tokens: usage.input_tokens,
-                    output_tokens: additional.replay_counts(usage.output_tokens).0,
+                    output_tokens: replay_additional.replay_counts(usage.output_tokens).0,
                     cache_creation_input_tokens: usage.cache_creation_input_tokens,
                     cache_read_input_tokens: usage.cache_read_input_tokens,
-                    effective_total_tokens: crate::total_usage_tokens(usage)
-                        .saturating_add(extra_total_tokens),
+                    effective_total_tokens,
                     billed_cost_bits: replay_billed_cost_bits(mode, replay_cost),
                     carrier,
                 },

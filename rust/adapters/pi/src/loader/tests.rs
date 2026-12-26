@@ -3302,6 +3302,385 @@ fn skips_an_omp_fork_copy_whose_missing_cost_total_omp_filled() {
     assert!((total_cost - 0.47).abs() < 1e-9, "total_cost={total_cost}");
 }
 
+#[test]
+fn skips_an_omp_fork_copy_whose_missing_total_tokens_omp_filled_with_orchestration() {
+    for (label, parent_total, omit_cache_write, output, fork_total, expected_total) in [
+        ("missing", None, false, 10_u64, 154_u64, 330_u64),
+        (
+            "incomplete_null",
+            Some(serde_json::Value::Null),
+            true,
+            10,
+            154,
+            330,
+        ),
+        ("zero_output", None, false, 0, 144, 320),
+    ] {
+        let fixture = Fixture::new();
+        let store = fixture.create_dir_all("store");
+        let assistant_line = |total_tokens: Option<serde_json::Value>, drop_cache_write: bool| {
+            let mut usage = json!({
+                "input": 100,
+                "output": output,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "orchestration": {"input": 40, "output": 4, "cacheRead": 0},
+                "cost": {"input": 0.001, "output": 0.001, "cacheRead": 0, "cacheWrite": 0, "total": 0.002},
+            });
+            if drop_cache_write {
+                usage.as_object_mut().unwrap().remove("cacheWrite");
+            }
+            if let Some(total_tokens) = total_tokens {
+                usage["totalTokens"] = total_tokens;
+            }
+            [
+                omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+                json!({
+                    "type": "message",
+                    "id": "a1",
+                    "parentId": "u1",
+                    "timestamp": "2026-01-01T10:00:05.000Z",
+                    "message": {"role": "assistant", "model": "gpt-5", "usage": usage},
+                })
+                .to_string(),
+            ]
+        };
+        fixture.write_file(
+            "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+            [
+                omp_title_line(),
+                omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            ]
+            .into_iter()
+            .chain(assistant_line(parent_total, omit_cache_write))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        );
+        fixture.write_file(
+            "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+            [
+                omp_title_line(),
+                omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+            ]
+            .into_iter()
+            .chain(assistant_line(Some(json!(fork_total)), false))
+            .chain([
+                omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+                json!({
+                    "type": "message",
+                    "id": "b1",
+                    "parentId": "u2",
+                    "timestamp": "2026-01-01T11:00:05.000Z",
+                    "message": {
+                        "role": "assistant",
+                        "model": "gpt-5",
+                        "usage": {
+                            "input": 200,
+                            "output": 20,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "totalTokens": 220,
+                            "cost": {"input": 0.002, "output": 0.002, "cacheRead": 0, "cacheWrite": 0, "total": 0.004},
+                        },
+                    },
+                })
+                .to_string(),
+            ])
+            .collect::<Vec<_>>()
+            .join("\n"),
+        );
+
+        let entries = load_store(
+            &SharedArgs {
+                offline: true,
+                ..SharedArgs::default()
+            },
+            vec![store],
+        );
+        assert_eq!(
+            sessions_and_inputs(&entries),
+            [("fork", 200), ("parent", 100)],
+            "case={label}"
+        );
+        let total_tokens = entries
+            .iter()
+            .map(|entry| {
+                ccusage_core::total_usage_tokens(entry.usage)
+                    .saturating_add(entry.extra_total_tokens)
+            })
+            .sum::<u64>();
+        assert_eq!(total_tokens, expected_total, "case={label}");
+    }
+}
+
+#[test]
+fn complete_null_total_tokens_stays_unfilled_including_discarded_turn_replacement() {
+    let fixture = Fixture::new();
+    let store = fixture.create_dir_all("store");
+    let usage = json!({
+        "input": 100,
+        "output": 10,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": null,
+        "orchestration": {"input": 40, "output": 4, "cacheRead": 0},
+        "cost": {"input": 0.001, "output": 0.001, "cacheRead": 0, "cacheWrite": 0, "total": 0.002},
+    });
+    fixture.write_file(
+        "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            json!({
+                "type": "model_usage",
+                "id": "m1",
+                "parentId": "u1",
+                "timestamp": "2026-01-01T10:00:05.000Z",
+                "purpose": "discarded-turn",
+                "model": "gpt-5",
+                "usage": usage,
+            })
+            .to_string(),
+            json!({
+                "type": "branch_summary",
+                "id": "bs1",
+                "parentId": "u1",
+                "timestamp": "2026-01-01T10:00:06.000Z",
+                "details": {"kind": "discarded-entry-branch", "discardedEntryId": "a1"},
+            })
+            .to_string(),
+        ]
+        .join("\n"),
+    );
+    fixture.write_file(
+        "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+        [
+            omp_title_line(),
+            omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+            omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+            json!({
+                "type": "message",
+                "id": "a1",
+                "parentId": "u1",
+                "timestamp": "2026-01-01T10:00:05.000Z",
+                "message": {"role": "assistant", "model": "gpt-5", "usage": usage},
+            })
+            .to_string(),
+            omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+            json!({
+                "type": "message",
+                "id": "b1",
+                "parentId": "u2",
+                "timestamp": "2026-01-01T11:00:05.000Z",
+                "message": {
+                    "role": "assistant",
+                    "model": "gpt-5",
+                    "usage": {
+                        "input": 200,
+                        "output": 20,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 220,
+                        "cost": {"input": 0.002, "output": 0.002, "cacheRead": 0, "cacheWrite": 0, "total": 0.004},
+                    },
+                },
+            })
+            .to_string(),
+        ]
+        .join("\n"),
+    );
+
+    let entries = load_store(
+        &SharedArgs {
+            offline: true,
+            ..SharedArgs::default()
+        },
+        vec![store],
+    );
+    assert_eq!(
+        sessions_and_inputs(&entries),
+        [("fork", 200), ("parent", 100)]
+    );
+}
+
+#[test]
+fn skips_omp_fork_copies_with_mixed_valid_invalid_negative_and_fractional_orchestration() {
+    for (label, orchestration, fork_total) in [
+        (
+            "string_output",
+            json!({"input": 40, "output": "bad", "cacheRead": 0}),
+            json!("150bad"),
+        ),
+        (
+            "negative_output",
+            json!({"input": 40, "output": -10, "cacheRead": 0}),
+            json!(140),
+        ),
+        (
+            "fractional_output",
+            json!({"input": 40, "output": 1.5, "cacheRead": 0}),
+            json!(151.5),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let store = fixture.create_dir_all("store");
+        let assistant_line = |total_tokens: Option<serde_json::Value>| {
+            let mut usage = json!({
+                "input": 100,
+                "output": 10,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "orchestration": orchestration,
+                "cost": {"input": 0.001, "output": 0.001, "cacheRead": 0, "cacheWrite": 0, "total": 0.002},
+            });
+            if let Some(total_tokens) = total_tokens {
+                usage["totalTokens"] = total_tokens;
+            }
+            [
+                omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+                json!({
+                    "type": "message",
+                    "id": "a1",
+                    "parentId": "u1",
+                    "timestamp": "2026-01-01T10:00:05.000Z",
+                    "message": {"role": "assistant", "model": "gpt-5", "usage": usage},
+                })
+                .to_string(),
+            ]
+        };
+        fixture.write_file(
+            "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+            [
+                omp_title_line(),
+                omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            ]
+            .into_iter()
+            .chain(assistant_line(None))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        );
+        fixture.write_file(
+            "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+            [
+                omp_title_line(),
+                omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+            ]
+            .into_iter()
+            .chain(assistant_line(Some(fork_total)))
+            .chain([
+                omp_user_line("u2", Some("a1"), "2026-01-01T11:00:01.000Z"),
+                json!({
+                    "type": "message",
+                    "id": "b1",
+                    "parentId": "u2",
+                    "timestamp": "2026-01-01T11:00:05.000Z",
+                    "message": {
+                        "role": "assistant",
+                        "model": "gpt-5",
+                        "usage": {
+                            "input": 200,
+                            "output": 20,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "totalTokens": 220,
+                            "cost": {"input": 0.002, "output": 0.002, "cacheRead": 0, "cacheWrite": 0, "total": 0.004},
+                        },
+                    },
+                })
+                .to_string(),
+            ])
+            .collect::<Vec<_>>()
+            .join("\n"),
+        );
+
+        let entries = load_store(
+            &SharedArgs {
+                offline: true,
+                ..SharedArgs::default()
+            },
+            vec![store],
+        );
+        assert_eq!(
+            sessions_and_inputs(&entries),
+            [("fork", 200), ("parent", 100)],
+            "case={label}"
+        );
+    }
+}
+
+#[test]
+fn explicit_zero_or_invalid_total_tokens_does_not_fill_orchestration_tokens() {
+    for (label, parent_total) in [
+        ("zero", json!(0)),
+        ("invalid", json!("bad")),
+        ("complete_null", serde_json::Value::Null),
+    ] {
+        let fixture = Fixture::new();
+        let store = fixture.create_dir_all("store");
+        let assistant_line = |total_tokens: serde_json::Value| {
+            [
+                omp_user_line("u1", None, "2026-01-01T10:00:01.000Z"),
+                json!({
+                    "type": "message",
+                    "id": "a1",
+                    "parentId": "u1",
+                    "timestamp": "2026-01-01T10:00:05.000Z",
+                    "message": {
+                        "role": "assistant",
+                        "model": "gpt-5",
+                        "usage": {
+                            "input": 100,
+                            "output": 10,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "totalTokens": total_tokens,
+                            "orchestration": {"input": 40, "output": 4, "cacheRead": 0},
+                            "cost": {"input": 0.001, "output": 0.001, "cacheRead": 0, "cacheWrite": 0, "total": 0.002},
+                        },
+                    },
+                })
+                .to_string(),
+            ]
+        };
+        fixture.write_file(
+            "store/--work--/2026-01-01T10-00-00-000Z_parent.jsonl",
+            [
+                omp_title_line(),
+                omp_session_line("parent", "2026-01-01T10:00:00.000Z", None),
+            ]
+            .into_iter()
+            .chain(assistant_line(parent_total))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        );
+        fixture.write_file(
+            "store/--work--/2026-01-01T11-00-00-000Z_fork.jsonl",
+            [
+                omp_title_line(),
+                omp_session_line("fork", "2026-01-01T11:00:00.000Z", Some("parent")),
+            ]
+            .into_iter()
+            .chain(assistant_line(json!(154)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        );
+
+        let entries = load_store(
+            &SharedArgs {
+                offline: true,
+                ..SharedArgs::default()
+            },
+            vec![store],
+        );
+        assert_eq!(
+            sessions_and_inputs(&entries),
+            [("fork", 100), ("parent", 100)],
+            "case={label}"
+        );
+    }
+}
+
 fn assistant_line_with_cost_text(
     id: &str,
     parent_id: &str,
