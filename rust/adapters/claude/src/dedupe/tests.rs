@@ -169,12 +169,15 @@ fn fresh_slots_preserve_replay_order_across_repeated_keys_and_aliases() {
     assert_eq!(routes[1025], (1024, None));
 }
 
-#[test]
-fn repeated_blocks_keep_the_winner_and_its_later_copies() {
-    let block = |session, request: &str, input_tokens, sidechain| Entry {
+fn block(session: &str, request: &str, input_tokens: u64, sidechain: bool) -> Entry {
+    Entry {
         request: Request::Id(request.into()),
         ..entry(session, sidechain, input_tokens)
-    };
+    }
+}
+
+#[test]
+fn repeated_blocks_keep_the_winner_and_its_later_copies() {
     let batches = [
         vec![
             block("a", "first", 1, false),
@@ -191,6 +194,22 @@ fn repeated_blocks_keep_the_winner_and_its_later_copies() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].usage.input_tokens, 50);
     assert_eq!(rows[1].usage.input_tokens, 10);
+    assert_eq!(copies, [(0, Arc::from("b"))]);
+}
+
+#[test]
+fn a_parent_reclaims_a_folded_sidechain_before_a_copy_in_another_session() {
+    let sidechain = [block("a", "child", 10, true), block("a", "child", 50, true)];
+    let main = [
+        block("a", "parent", 20, false),
+        block("b", "parent", 15, false),
+    ];
+
+    let (rows, copies) = super::dedupe_ordered([sidechain, main], 4);
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].request_id(), Some("parent"));
+    assert_eq!(rows[0].usage.input_tokens, 20);
     assert_eq!(copies, [(0, Arc::from("b"))]);
 }
 
@@ -236,5 +255,10 @@ fn a_message_hash_collision_promotes_both_ids_without_combining_them() {
 
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].usage.input_tokens, 12);
+    assert_eq!(rows[1].usage.input_tokens, 36);
+
+    push_deduped_entry(entry("a", false, 48), &mut indexes, &mut rows);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].usage.input_tokens, 48);
     assert_eq!(rows[1].usage.input_tokens, 36);
 }
