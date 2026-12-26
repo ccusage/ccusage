@@ -22,13 +22,13 @@ impl ReportTimezone {
     };
 
     pub fn system_zone() -> TimeZone {
-        TimeZone::system()
+        crate::zoneinfo::local().unwrap_or_else(TimeZone::system)
     }
 
     pub fn local() -> Self {
         Self {
             name: Cow::Borrowed("local"),
-            zone: crate::zoneinfo::local().unwrap_or_else(Self::system_zone),
+            zone: Self::system_zone(),
         }
     }
 
