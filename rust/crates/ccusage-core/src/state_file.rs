@@ -1,5 +1,5 @@
 use std::{
-    fs::File,
+    fs::{File, Metadata},
     io,
     path::{Path, PathBuf},
 };
@@ -8,7 +8,24 @@ use ccusage_effects::{Effect, Handler};
 
 /// User-managed settings may point to a regular file in a dotfiles directory.
 pub fn open_config(path: &Path) -> io::Result<File> {
-    open(path, Access::Config)
+    open(path, Access::Input)
+}
+
+/// Opening and inspection are separate so only a failed open can select
+/// another encoding. No bytes are exposed before the handle is checked.
+pub struct LogFile(File);
+
+impl LogFile {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        crate::profiler::count("io.open", 1);
+        open_handle(path, &Access::Input).map(Self)
+    }
+
+    pub fn inspect(self) -> io::Result<(File, Metadata)> {
+        let metadata = crate::profiler::file_metadata(&self.0)?;
+        require_regular(&metadata)?;
+        Ok((self.0, metadata))
+    }
 }
 
 /// Cache files and locks must not follow a final symlink.
@@ -128,13 +145,13 @@ fn open_existing_for_lock(path: &Path) -> io::Result<File> {
 }
 
 enum Access {
-    Config,
+    Input,
     Cache,
     Lock,
     ExistingLock,
 }
 
-fn open(path: &Path, access: Access) -> io::Result<File> {
+fn open_handle(path: &Path, access: &Access) -> io::Result<File> {
     let mut options = File::options();
     options.read(true);
     if matches!(access, Access::Lock | Access::ExistingLock) {
@@ -150,30 +167,34 @@ fn open(path: &Path, access: Access) -> io::Result<File> {
 
         // NOTE(2026-12-25): A FIFO may block before a read limit can apply. Validate the opened handle so a path swap cannot bypass the check.
         let mut flags = OFlags::NONBLOCK | OFlags::NOCTTY;
-        if !matches!(access, Access::Config) {
+        if !matches!(access, Access::Input) {
             flags |= OFlags::NOFOLLOW;
         }
         options.custom_flags(flags.bits().cast_signed()).mode(0o600);
     }
     #[cfg(windows)]
-    if !matches!(access, Access::Config) {
+    if !matches!(access, Access::Input) {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     #[cfg(not(any(unix, windows)))]
-    if !matches!(access, Access::Config) {
+    if !matches!(access, Access::Input) {
         match path.symlink_metadata() {
             Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidInput.into()),
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
     }
-    let file = options.open(path)?;
+    options.open(path)
+}
+
+fn open(path: &Path, access: Access) -> io::Result<File> {
+    let file = open_handle(path, &access)?;
     let metadata = file.metadata()?;
     #[cfg(windows)]
-    if !matches!(access, Access::Config) {
+    if !matches!(access, Access::Input) {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -181,8 +202,13 @@ fn open(path: &Path, access: Access) -> io::Result<File> {
             return Err(io::ErrorKind::InvalidInput.into());
         }
     }
+    require_regular(&metadata)?;
+    Ok(file)
+}
+
+fn require_regular(metadata: &Metadata) -> io::Result<()> {
     if metadata.is_file() {
-        Ok(file)
+        Ok(())
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,

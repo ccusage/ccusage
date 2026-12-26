@@ -189,8 +189,7 @@ pub fn read_filtered_json<T: DeserializeOwned>(
 }
 
 fn read_document(path: &Path) -> io::Result<(Vec<u8>, FileStamp)> {
-    let mut file = ccusage_core::profiler::open_file(path)?;
-    let metadata = ccusage_core::profiler::file_metadata(&file)?;
+    let (mut file, metadata) = ccusage_core::state_file::LogFile::open(path)?.inspect()?;
     let opened = FileStamp::of(&metadata);
     let mut content = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
     // NOTE(2026-12-04, #2643): `read_to_end` leaves the bytes it read before an error in `content`. Counting before the error propagates keeps those bytes in the profile.

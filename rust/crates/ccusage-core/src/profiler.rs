@@ -50,12 +50,6 @@ pub fn is_recording() -> bool {
 }
 
 #[inline]
-pub fn open_file(path: &Path) -> io::Result<File> {
-    count("io.open", 1);
-    File::open(path)
-}
-
-#[inline]
 pub fn metadata(path: &Path) -> io::Result<Metadata> {
     count("io.metadata.path", 1);
     fs::metadata(path)
