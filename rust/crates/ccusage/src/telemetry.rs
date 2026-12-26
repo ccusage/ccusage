@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 
 mod policy;
+mod reservation;
 mod sender;
-use policy::{Eligible, Permit, Plan};
+use policy::{Eligible, Plan};
 pub(crate) use sender::{ApprovedPing, run_sender};
 
 pub(crate) const ENDPOINT: Option<&str> = option_env!("CCUSAGE_TELEMETRY_ENDPOINT");
@@ -75,48 +76,7 @@ fn send_daily_ping(command: Option<&Command>) -> Option<()> {
     )?;
     let path = state_path()?;
     let debug = truthy(env_var("CCUSAGE_TELEMETRY_DEBUG").as_deref());
-    let (permit, request) = reserve_ping(&path, eligible, command, debug, save_state)?;
-    sender::spawn(permit, request).ok()
-}
-
-fn reserve_ping(
-    path: &Path,
-    eligible: Eligible,
-    command: Option<&Command>,
-    debug: bool,
-    save: impl FnOnce(&StateLock, &State) -> io::Result<()>,
-) -> Option<(Permit, sender::Request)> {
-    let lock = StateLock::try_acquire(path).ok()?;
-    let mut state = load_state(lock.path()).ok()?;
-    // NOTE(2026-11-25): Statusline output is consumed by Claude Code and redrawn every few seconds, so a notice there is never read. Statusline sends without one; the statusline and telemetry guides disclose it instead.
-    let can_notify = !is_statusline(command);
-    // NOTE(2026-11-22): The first eligible invocation only shows the notice. This lets users opt out before a ping.
-    let permit = match state.plan(eligible, unix_seconds(), can_notify, debug) {
-        Plan::Skip => return None,
-        Plan::Preview => {
-            drop(lock);
-            print_debug_payload(&state, command);
-            return None;
-        }
-        Plan::Notice => {
-            save(&lock, &state).ok()?;
-            drop(lock);
-            print_notice();
-            return None;
-        }
-        Plan::Send(permit) => permit,
-    };
-    if state.anonymous_id.is_none() {
-        state.anonymous_id = Some(new_anonymous_id()?);
-    }
-    let request = sender::Request::new(
-        state.last_sent_day?,
-        state.anonymous_id.as_deref()?,
-        command_name(command),
-    )?;
-    state.pending_day = state.last_sent_day;
-    save(&lock, &state).ok()?;
-    Some((permit, request))
+    reservation::launch_if_reserved(&path, eligible, command, debug, &sender::Launcher).ok()
 }
 
 pub(crate) fn run(action: TelemetryAction) -> Result<()> {
@@ -534,36 +494,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sender_requires_a_persisted_reservation_under_the_lock() {
-        let fixture = fs_fixture!({});
-        let path = fixture.path("telemetry.json");
-        let initial = State {
-            notified_at: Some(1),
-            anonymous_id: Some("a".repeat(32)),
-            ..State::default()
-        };
-        save_state(&StateLock::acquire(&path).unwrap(), &initial).unwrap();
-        let held = StateLock::acquire(&path).unwrap();
-        assert!(reserve_ping(&path, ELIGIBLE, None, false, save_state).is_none());
-        drop(held);
-        let disk_full = |_: &StateLock, _: &State| Err(io::ErrorKind::StorageFull.into());
-        assert!(reserve_ping(&path, ELIGIBLE, None, false, disk_full).is_none());
-        assert_eq!(load_state(&path).unwrap(), initial);
-
-        let (_, request) = reserve_ping(&path, ELIGIBLE, None, false, save_state).unwrap();
-        let _lock = StateLock::try_acquire(&path).unwrap();
-        let saved = load_state(&path).unwrap();
-        assert!(saved.last_sent_day.is_some());
-        assert_eq!(saved.pending_day, saved.last_sent_day);
-        assert_eq!(
-            serde_json::to_value(request).unwrap(),
-            json!({
-                "id": "a".repeat(32), "day": saved.last_sent_day, "command": "daily"
-            })
-        );
-    }
-
-    #[test]
     fn payload_carries_only_the_documented_fields() {
         let body = serde_json::to_value(payload("abc", command_name(None))).unwrap();
 
@@ -719,7 +649,10 @@ mod tests {
         let content = r#"{"enabled":true,"notifiedAt":1}"#;
         fs::write(&target, content).unwrap();
         symlink(&target, &settings).unwrap();
-        assert!(reserve_ping(&settings, ELIGIBLE, None, false, save_state).is_none());
+        reservation::launch_if_reserved(&settings, ELIGIBLE, None, false, &|_| {
+            panic!("unwritable settings must suppress the sender")
+        })
+        .unwrap();
         assert!(settings.is_symlink());
         let error = update_setting(&settings, TelemetryAction::Disable).unwrap_err();
         assert!(error.to_string().contains("telemetry.json"));
