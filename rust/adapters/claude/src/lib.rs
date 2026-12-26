@@ -7,6 +7,7 @@ use ccusage_core::{
 
 mod advisor;
 mod blocks;
+mod cache;
 mod commands;
 mod daily;
 mod dedupe;

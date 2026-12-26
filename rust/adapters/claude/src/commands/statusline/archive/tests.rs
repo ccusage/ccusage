@@ -57,7 +57,7 @@ impl Scan<'_> {
             &Diagnostics::new("claude"),
             BlockView::Window,
         );
-        builder.record(&path, root, &meta.unwrap(), &rows)
+        builder.record_block(&path, root, &meta.unwrap(), &rows)
     }
 
     fn replay(&self) -> Option<Vec<BlockEntry>> {
@@ -329,7 +329,7 @@ fn a_revalidated_index_keeps_its_deadline_but_the_new_totals_get_their_own() {
             assert!(index::read(&path, before, at).is_none());
         }
         assert!(index::read(&path, before - 1, observed).is_none());
-        let start = super::super::cache::now_millis();
+        let start = crate::cache::now_millis();
         scan.update
             .complete("rendered".to_owned(), None, &Diagnostics::new("claude"));
         let entry = fs::read(scan.fixture.path("tmp/session.lock")).unwrap();
@@ -462,7 +462,7 @@ fn first_pass(scan: &Scan<'_>, names: &[&str]) -> Vec<(PathBuf, Batch)> {
             &Diagnostics::new("claude"),
             BlockView::Session(session),
         );
-        let archived = builder.record(&file, Some(&root), &meta.unwrap(), &rows);
+        let archived = builder.record_block(&file, Some(&root), &meta.unwrap(), &rows);
         batches.push((file, Batch::new(rows, archived)));
     }
     narrow(
@@ -655,7 +655,7 @@ fn a_late_evening_transcript_stays_live_across_midnight() {
                 BlockView::Window,
             );
             assert_eq!(
-                builder.record(&file, Some(&root), &metadata.unwrap(), &rows),
+                builder.record_block(&file, Some(&root), &metadata.unwrap(), &rows),
                 expected
             );
         }

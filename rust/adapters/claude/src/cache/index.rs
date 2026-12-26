@@ -22,7 +22,7 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 
-use crate::{daily::BlockEntry, dedupe::DedupEntry, paths::extract_session_parts};
+use crate::{dedupe::DedupEntry, paths::extract_session_parts};
 
 const MAX_BYTES: usize = 8 << 20;
 const MAGIC: &[u8; 8] = b"CCUARC02";
@@ -67,15 +67,15 @@ fn tag(salt: &Salt, id: &str) -> Tag {
     tag
 }
 
-pub(super) struct Archive<'a> {
+pub(crate) struct Archive<'a> {
     salt: Salt,
-    pub(super) latest: i64,
-    pub(super) day: i64,
+    pub(crate) latest: i64,
+    pub(crate) day: i64,
     files: &'a [FileId],
     ids: &'a [Tag],
 }
 
-pub(super) fn read(path: &Path, day: i64, now: u64) -> Option<Vec<u8>> {
+pub(crate) fn read(path: &Path, day: i64, now: u64) -> Option<Vec<u8>> {
     let mut file = open_for_read(path).ok()?;
     let mut header = [0u8; HEADER];
     file.read_exact(&mut header).ok()?;
@@ -98,7 +98,7 @@ fn checksum(bytes: &[u8]) -> Option<Digest> {
 }
 
 impl<'a> Archive<'a> {
-    pub(super) fn decode(bytes: &'a [u8]) -> Option<Self> {
+    pub(crate) fn decode(bytes: &'a [u8]) -> Option<Self> {
         if bytes.len() > MAX_BYTES || bytes.len() < HEADER + CHECKSUM {
             return None;
         }
@@ -125,11 +125,16 @@ impl<'a> Archive<'a> {
         })
     }
 
-    pub(super) fn might_contain(&self, id: &str) -> bool {
+    pub(crate) fn might_contain(&self, id: &str) -> bool {
         self.ids.binary_search(&tag(&self.salt, id)).is_ok()
     }
 
-    pub(super) fn unchanged(&self, path: &Path, root: Option<&Path>, metadata: &Metadata) -> bool {
+    pub(crate) fn shares_message(&self, rows: &[impl DedupEntry]) -> bool {
+        rows.iter()
+            .any(|row| row.message_id().is_some_and(|id| self.might_contain(id)))
+    }
+
+    pub(crate) fn unchanged(&self, path: &Path, root: Option<&Path>, metadata: &Metadata) -> bool {
         self.files
             .binary_search(&file_id(&self.salt, path, root, metadata))
             .is_ok()
@@ -161,7 +166,7 @@ impl Entries {
         out.extend_from_slice(salt);
         out.extend_from_slice(&self.latest.to_le_bytes());
         out.extend_from_slice(&day.to_le_bytes());
-        out.extend_from_slice(&super::super::cache::now_millis().to_le_bytes());
+        out.extend_from_slice(&super::now_millis().to_le_bytes());
         out.extend_from_slice(&n.to_le_bytes());
         out.extend_from_slice(self.files.as_flattened());
         out.extend_from_slice(self.ids.as_flattened());
@@ -170,7 +175,7 @@ impl Entries {
     }
 }
 
-pub(super) struct Builder {
+pub(crate) struct Builder {
     salt: Salt,
     day: i64,
     before: i64,
@@ -180,12 +185,12 @@ pub(super) struct Builder {
 }
 
 impl Builder {
-    pub(super) fn new(day: i64, now: TimestampMs) -> Option<Self> {
+    pub(crate) fn new(day: i64, now: TimestampMs) -> Option<Self> {
         let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
         Self::at(day, now, i64::try_from(seconds).ok()?)
     }
 
-    pub(super) fn at(day: i64, now: TimestampMs, wall_seconds: i64) -> Option<Self> {
+    pub(crate) fn at(day: i64, now: TimestampMs, wall_seconds: i64) -> Option<Self> {
         let mut salt = Salt::default();
         SystemRandom::new().fill(&mut salt).ok()?;
         // NOTE(2026-12-26): Some filesystems round change times to whole seconds. A second edit in the same tick could preserve every checked field.
@@ -208,12 +213,13 @@ impl Builder {
         })
     }
 
-    pub(super) fn record(
+    pub(crate) fn record<E: DedupEntry>(
         &self,
         path: &Path,
         root: Option<&Path>,
         metadata: &Metadata,
-        rows: &[BlockEntry],
+        rows: &[E],
+        exclude: impl Fn(&E) -> bool,
     ) -> bool {
         if self.full.load(Ordering::Relaxed)
             || metadata.ctime() >= self.stable_before
@@ -223,7 +229,7 @@ impl Builder {
         }
         let latest = rows
             .iter()
-            .map(|row| row.key.timestamp.as_millis())
+            .map(|row| row.timestamp().as_millis())
             .max()
             .unwrap_or(i64::MIN);
         if latest >= self.before {
@@ -244,7 +250,7 @@ impl Builder {
         let mut previous = session.as_str();
         // NOTE(2026-12-26): Every cross-file merge needs a matching message ID. Include discarded and advisor rows before deduplication, plus both ways of identifying a session.
         for entry in rows {
-            if entry.details.in_session || ids.len() + 2 > MAX_BYTES / size_of::<Tag>() {
+            if exclude(entry) || ids.len() + 2 > MAX_BYTES / size_of::<Tag>() {
                 return false;
             }
             let recorded = entry.session_id();
@@ -277,12 +283,12 @@ impl Builder {
         }
     }
 
-    pub(super) fn finish(&self) -> Option<Vec<u8>> {
+    pub(crate) fn finish(&self) -> Option<Vec<u8>> {
         self.data.lock().ok()?.take()?.encode(&self.salt, self.day)
     }
 }
 
-pub(super) fn publish(path: &Path, bytes: &[u8]) -> Option<()> {
+pub(crate) fn publish(path: &Path, bytes: &[u8]) -> Option<()> {
     let writer = Writer::try_cache(path).ok()?;
     writer.handle(Replace(bytes)).ok()
 }

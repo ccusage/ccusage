@@ -12,7 +12,7 @@ use ccusage_core::{
 use crate::{
     blocks::starts_fresh_block,
     daily::{BlockEntry, BlockView, read_block_file},
-    dedupe::{DedupEntry, dedupe_files},
+    dedupe::dedupe_files,
     paths::{
         claude_paths, containing_projects_root, modified_millis, projects_roots, visit_usage_files,
     },
@@ -23,10 +23,22 @@ use super::{
     block::{self, Batch, Observation},
     cache::CacheUpdate,
 };
-use index::{Archive, Builder};
+use crate::cache::{
+    index::{self, Archive, Builder},
+    policy,
+};
 
-mod index;
-mod policy;
+impl Builder {
+    fn record_block(
+        &self,
+        file: &Path,
+        root: Option<&Path>,
+        meta: &std::fs::Metadata,
+        rows: &[BlockEntry],
+    ) -> bool {
+        self.record(file, root, meta, rows, |entry| entry.details.in_session)
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Scope<'a> {
@@ -66,11 +78,6 @@ impl Archive<'_> {
             return None;
         }
         Some(end)
-    }
-
-    fn shares_message(&self, rows: &[BlockEntry]) -> bool {
-        rows.iter()
-            .any(|row| row.message_id().is_some_and(|id| self.might_contain(id)))
     }
 
     fn separate_blocks<'a>(
@@ -189,7 +196,7 @@ pub(super) fn refresh(
         Some(id) => Scope::Session(id),
         None => Scope::Window(window.prune_before(now)),
     };
-    if let Some(bytes) = index::read(&path, before, super::cache::now_millis())
+    if let Some(bytes) = index::read(&path, before, crate::cache::now_millis())
         && let Some(archive) = Archive::decode(&bytes)
         && let Some(rows) = archive.replay(update, scope, shared, now)
     {
@@ -261,7 +268,7 @@ impl Observation for Capture<'_> {
         meta: &std::fs::Metadata,
         rows: &[BlockEntry],
     ) -> bool {
-        !self.update.tracks(file, meta) && self.builder.record(file, root, meta, rows)
+        !self.update.tracks(file, meta) && self.builder.record_block(file, root, meta, rows)
     }
 
     fn complete(&self, files: &mut Vec<(PathBuf, Batch)>) {

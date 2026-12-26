@@ -61,15 +61,6 @@ impl History {
     }
 }
 
-pub(super) fn roots() -> Option<Vec<Vec<u8>>> {
-    ccusage_core::cli::home::claude_config_dirs()
-        .into_dirs()
-        .into_iter()
-        .map(|dir| std::path::absolute(dir).map(|path| path.into_os_string().into_encoded_bytes()))
-        .collect::<std::io::Result<Vec<_>>>()
-        .ok()
-}
-
 pub(super) fn key(
     hook: &StatuslineHook,
     args: &StatuslineArgs,
@@ -82,7 +73,7 @@ pub(super) fn key(
         .then_some(hook.model.id.as_deref());
     let input = serde_json::to_vec(&(
         &hook.session_id,
-        roots()?,
+        crate::cache::roots()?,
         ReportWindow::from_shared(today).bounds_ms(),
         args.offline,
         args.mode,

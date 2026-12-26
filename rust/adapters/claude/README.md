@@ -159,7 +159,7 @@ The ordinary search also prunes by modification time and timestamps
 near the end of a file, even with `--no-cache`. A recent entry inserted
 before an old tail can be missed if the modification time stays old.
 
-Verus checks the [time bound](src/commands/statusline/archive/policy.rs)
+Verus checks the [time bound](src/cache/policy.rs)
 on the latest possible end of an archived block and the index age check.
 [Tests](src/commands/statusline/archive/tests.rs)
 compare the resulting session, day and block totals with a full scan and

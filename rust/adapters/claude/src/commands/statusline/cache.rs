@@ -1,7 +1,6 @@
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use ccusage_adapter_common::units::decode_json;
@@ -11,6 +10,7 @@ use ccusage_effects::Handler;
 use serde::{Deserialize, Serialize};
 
 use super::{History, StatuslineArgs, StatuslineHook};
+use crate::cache::{directory, now_millis};
 pub(super) use decision::CacheCheck;
 use decision::{CacheDecision, decide};
 
@@ -211,63 +211,6 @@ fn read_cache_file(file: &mut impl io::Read) -> io::Result<Option<StatuslineCach
     Ok(bytes.and_then(|data| decode_json::<StatuslineCache>(&data).ok()))
 }
 
-fn ensure_directory(parent: &Path) -> io::Result<fs::Metadata> {
-    let meta = match fs::symlink_metadata(parent) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            if let Err(error) = builder.create(parent)
-                && error.kind() != io::ErrorKind::AlreadyExists
-            {
-                return Err(error);
-            }
-            fs::symlink_metadata(parent)?
-        }
-        result => result?,
-    };
-    if !meta.is_dir() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    Ok(meta)
-}
-
-fn cache_directory() -> io::Result<PathBuf> {
-    let parent = env::temp_dir().join("ccusage-semaphore");
-    #[cfg(not(unix))]
-    ensure_directory(&parent)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let meta = ensure_directory(&parent)?;
-        let owner = rustix::process::geteuid().as_raw();
-        if meta.uid() != owner || meta.mode() & 0o022 != 0 {
-            // NOTE(2026-12-25): Old entries and open writer handles survive a permission change. A fresh directory isolates the upgraded cache.
-            let private = parent.with_file_name(format!("ccusage-semaphore-{owner}"));
-            let checked = ensure_directory(&private)?;
-            if checked.uid() != owner || checked.mode() & 0o077 != 0 {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            return Ok(private);
-        }
-        if meta.mode() & 0o077 != 0 {
-            let directory = fs::File::open(&parent)?;
-            let opened = directory.metadata()?;
-            if !opened.is_dir()
-                || opened.uid() != owner
-                || (opened.dev(), opened.ino()) != (meta.dev(), meta.ino())
-            {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            directory.set_permissions(fs::Permissions::from_mode(opened.mode() & 0o700))?;
-        }
-    }
-    Ok(parent)
-}
-
 pub(super) fn access<'a>(
     hook: &'a StatuslineHook,
     args: &StatuslineArgs,
@@ -285,7 +228,7 @@ pub(super) fn access<'a>(
     if session::windows_device(&hook.session_id) {
         return CacheAccess::Render(None);
     }
-    let dir = match cache_directory() {
+    let dir = match directory() {
         Ok(dir) => dir,
         Err(error) => {
             cache_error(
@@ -377,7 +320,7 @@ impl<'a> CacheUpdate<'a> {
 
     #[cfg(unix)]
     pub(super) fn archive_path(&self) -> Option<PathBuf> {
-        let roots = serde_json::to_vec(&super::history::roots()?).ok()?;
+        let roots = serde_json::to_vec(&crate::cache::roots()?).ok()?;
         let digest = ring::digest::digest(&ring::digest::SHA256, &roots);
         let scope = u128::from_le_bytes(digest.as_ref()[..16].try_into().ok()?);
         Some(
@@ -426,14 +369,6 @@ fn transcript_mtime(metadata: &fs::Metadata) -> Option<(i64, u32)> {
     let millis = nanos.div_euclid(1_000_000).try_into().ok()?;
     let subms_nanos = nanos.rem_euclid(1_000_000).try_into().ok()?;
     Some((millis, subms_nanos))
-}
-
-pub(super) fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(u128::from(u64::MAX)) as u64
 }
 
 fn format_cache_date(millis: u64) -> String {
