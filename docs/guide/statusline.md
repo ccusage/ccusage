@@ -69,7 +69,7 @@ Add this to your `~/.claude/settings.json` or `~/.config/claude/settings.json`:
 {
 	"statusLine": {
 		"type": "command",
-		"command": "bun x ccusage statusline",
+		"command": "bun x --bun ccusage statusline",
 		"padding": 0
 	}
 }
@@ -100,6 +100,8 @@ Add this to your `~/.claude/settings.json` or `~/.config/claude/settings.json`:
 ::: tip claude x option
 The `claude x` option requires the native version of Claude Code (not the npm version). If you installed Claude Code via npm, use the `bun x` or `npx` options instead.
 :::
+
+Claude Code starts the command on each refresh. Place [`--bun`](https://bun.com/docs/pm/bunx) before `ccusage` to run the launcher in Bun and avoid starting Node.js each time. The native binary still reads the hook data from stdin.
 
 By default, statusline uses **offline mode** with cached pricing data for optimal performance.
 

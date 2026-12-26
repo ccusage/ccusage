@@ -99,7 +99,7 @@ pnpx ccusage
 bunx -p https://pkg.pr.new/ccusage@<pr-number-or-commit-sha> ccusage --offline
 ```
 
-> [bunx](https://bun.com/docs/pm/bunx) caches the downloaded package, so repeated runs are faster after the first launch.
+> [bunx](https://bun.com/docs/pm/bunx) caches the downloaded package. For frequent runs, try `bunx --bun ccusage daily` to start the native CLI without launching Node.js.
 
 ## Usage
 
