@@ -184,7 +184,8 @@ pub(super) fn price_droid(
         stored_cost: None,
         timestamp: entry.pricing_timestamp,
     };
-    let priced = price_entry_for_provider(entry_pricing, Some(entry.provider.as_str()), pricing);
+    let recorded_provider = entry.provider_locked.then_some(entry.provider.as_str());
+    let priced = price_entry_for_provider(entry_pricing, recorded_provider, pricing);
     (
         priced.cost,
         priced
@@ -630,6 +631,78 @@ mod pricing_identity_tests {
             let (cost, missing, _) = price_droid(&entry, PriceTable::Calculate(&pricing));
             assert!((cost - expected).abs() < 1e-12, "{name}: {cost}");
             assert_eq!(missing, None, "{name}");
+        }
+    }
+
+    fn assert_openai_rates(
+        settings: &serde_json::Value,
+        pricing: &ccusage_core::PricingMap,
+        expected: [f64; 2],
+    ) {
+        for (field, rate) in ["inputTokens", "outputTokens"].into_iter().zip(expected) {
+            let mut settings = settings.clone();
+            settings["tokenUsage"] = serde_json::json!({field: 1_000});
+            let fixture = ccusage_test_support::fs_fixture!({
+                "s.settings.json": settings.to_string()
+            });
+            let entry = load_settings_file(&fixture.path("s.settings.json"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(entry.provider, "openai");
+            let (cost, missing, _) = price_droid(&entry, PriceTable::Calculate(pricing));
+            assert!(
+                (cost - rate / 1_000.0).abs() < 1e-12,
+                "{settings}: {cost} != {rate} / 1000"
+            );
+            assert_eq!(missing, None);
+        }
+    }
+
+    #[test]
+    fn an_inferred_provider_keeps_the_bedrock_rate_of_a_bedrock_id() {
+        ccusage_test_support::install_pricing_snapshots();
+        let mut pricing = ccusage_core::PricingMap::default();
+        pricing.load_json(
+            r#"{
+                "gpt-5.6-sol": {
+                    "litellm_provider": "openai",
+                    "input_cost_per_token": 0.000005,
+                    "output_cost_per_token": 0.00003
+                },
+                "us.openai.gpt-5.6-sol": {
+                    "litellm_provider": "bedrock_converse",
+                    "input_cost_per_token": 0.0000055,
+                    "output_cost_per_token": 0.000033
+                }
+            }"#,
+        );
+        assert_openai_rates(
+            &serde_json::json!({
+                "model": "us.openai.gpt-5.6-sol",
+                "providerLockTimestamp": "2026-12-17T10:00:00Z"
+            }),
+            &pricing,
+            [5.5, 33.0],
+        );
+    }
+
+    #[test]
+    fn an_openai_lock_bills_the_price_of_its_day() {
+        ccusage_test_support::install_pricing_snapshots();
+        let pricing = ccusage_core::PricingMap::load_embedded();
+        for (timestamp, expected) in [
+            ("2026-07-29T23:59:59.999Z", [1.0, 6.0]),
+            ("2026-07-30T00:00:00Z", [0.2, 1.2]),
+        ] {
+            assert_openai_rates(
+                &serde_json::json!({
+                    "model": "gpt-5.6-luna",
+                    "providerLock": "openai",
+                    "providerLockTimestamp": timestamp
+                }),
+                &pricing,
+                expected,
+            );
         }
     }
 

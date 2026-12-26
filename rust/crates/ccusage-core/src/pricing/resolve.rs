@@ -6,7 +6,8 @@ use super::{
     CachedHit, Candidate, HitKind, Lookup, Name, NameCache, Pass, Pricing, PricingMap, PricingRows,
     PricingSchedule, RequestCache, RequestHit, Row, RowMatch, Scope, host_listing,
     host_of_model_id, is_host_segment, keys::normalized_key_bytes, last_segment, names_pricing_key,
-    normalized_pricing_key, pricing_key_matches, same_host_spelling, schedule_for, unlabeled_model,
+    normalized_pricing_key, pricing_alias, pricing_key_matches, same_host_spelling, schedule_for,
+    unlabeled_model,
 };
 
 #[derive(Clone, Copy)]
@@ -156,10 +157,15 @@ impl PricingHandle {
             Some(vendor) => [reported, matched]
                 .into_iter()
                 .find_map(|name| {
-                    let resolved = crate::model_aliases::resolve_model_name(name);
-                    [resolved.as_ref(), name]
+                    let alias = configured_alias(name);
+                    [alias.as_deref(), Some(name)]
                         .into_iter()
-                        .find_map(|name| schedule_for(last_segment(name)))
+                        .flatten()
+                        .map(|name| last_segment(unlabeled_model(name)))
+                        .find_map(|segment| {
+                            schedule_for(segment)
+                                .or_else(|| pricing_alias(segment).and_then(schedule_for))
+                        })
                 })
                 .or(row
                     .schedule

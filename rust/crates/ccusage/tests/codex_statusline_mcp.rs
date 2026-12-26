@@ -330,14 +330,14 @@ fn native_resource_refreshes_cached_cost_after_the_configured_tier_changes() {
     let mut process = McpProcess::start(&fixture, &[]);
     assert_eq!(
         process.read_resource_line(1, THREAD_UUID),
-        "Codex | Est. $0.04 session / $0.00 today | 10,000 tokens"
+        "Codex | Est. $0.05 session / $0.00 today | 10,000 tokens"
     );
 
     fixture.write_file("codex/config.toml", "service_tier = 'fast'");
     process.read_resource_line_until(
         2,
         THREAD_UUID,
-        "Codex | Est. $0.08 session / $0.00 today | 10,000 tokens",
+        "Codex | Est. $0.10 session / $0.00 today | 10,000 tokens",
     );
     process.finish();
 }
