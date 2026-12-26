@@ -196,6 +196,12 @@ The statusline command:
 - Can be configured to use online mode with `--no-offline` for latest pricing data
 - Sends the anonymous daily [telemetry](/guide/telemetry) ping at most once per UTC day without printing a notice, from a detached background process so the statusline never waits for it. Opt out with `ccusage telemetry disable`, `CCUSAGE_TELEMETRY_DISABLED=1`, or an explicit `--offline`
 
+#### Cached history
+
+With `--cache`, ccusage can reuse the totals it calculated from local logs. Each invocation still reads the current Claude Code hook for the model, effort, reported cost and context usage. It also updates the time left in the active block. The [cost source](#cost-source-options) determines which session cost you see.
+
+A change to the tracked transcript, data roots, local day, pricing overrides or required cost calculation can invalidate the history before the refresh interval ends. Changes in other sessions can take until the next refresh to appear. Use `--no-cache` to recalculate from disk.
+
 ### Beta Notice
 
 ⚠️ This feature is currently in **beta**. More customization options and features are coming soon:
