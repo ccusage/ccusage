@@ -40,7 +40,7 @@ def language [file: string]: nothing -> string {
         'nu' => 'nu'
         'toml' => 'toml'
         'yaml' | 'yml' => 'yaml'
-        'mbt' => 'moonbit'
+        'mbtx' => 'moonbit'
         'jsonc' => 'json'
         $ext if $ext in $shell_extensions => 'bash'
         $ext if $ext in $script_extensions => 'script'

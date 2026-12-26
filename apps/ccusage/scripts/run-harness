@@ -1,11 +1,11 @@
 #!/usr/bin/env nix
 #! nix shell --inputs-from ../../.. github:moonbit-community/moonbit-overlay/8051e7c533c37c3d7742885cbca01a3ecffff4d2 nixpkgs#nodejs nixpkgs#bash nixpkgs#coreutils nixpkgs#time nixpkgs#hyperfine nixpkgs#git nixpkgs#jq nixpkgs#diffutils --command bash
 set -eu
-project="$(dirname "$0")/moonbit"
+script="$(dirname "$0")/benchmark.mbtx"
 tool="${0##*/}"
 if [[ "$tool" == run-harness ]]; then
-  moon -C "$project" fmt --check
-  moon -C "$project" check --deny-warn
-  exec moon -C "$project" test "$@"
+  moon fmt --check "$script"
+  moon check --target js --deny-warn "$script"
+  exec moon test --target js "$script" "$@"
 fi
-exec moon run "$project/main.mbt" -- "$tool" "$@"
+exec moon run --target js "$script" -- "$tool" "$@"
