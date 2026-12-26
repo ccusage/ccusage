@@ -10,7 +10,7 @@ mod paths;
 #[cfg(test)]
 mod report;
 
-pub use paths::{named_store_paths, paths as default_paths};
+pub use paths::{TranscriptId, named_store_paths, paths as default_paths};
 
 pub struct Pi;
 
@@ -35,33 +35,51 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
     SOURCE.run_focused(args)
 }
 
-/// A `pi.stores` entry: a pi-format store the unified report lists as its own
-/// agent, under the store's name.
-pub struct NamedStore {
-    name: &'static str,
-    paths: Vec<std::path::PathBuf>,
+pub struct Store {
+    descriptor: EntryDescriptor,
+    files: loader::store::StoreFiles,
+    diagnostics: ccusage_core::Diagnostics,
 }
 
-impl NamedStore {
-    /// `paths` are the store's session directories, as
-    /// [`named_store_paths`] resolves them.
-    pub fn new(name: &'static str, paths: Vec<std::path::PathBuf>) -> Self {
-        Self { name, paths }
+impl Store {
+    pub fn primary(paths: Vec<std::path::PathBuf>) -> Self {
+        Self::discover(SOURCE.descriptor(), paths)
     }
-}
 
-impl EntrySource for NamedStore {
-    fn descriptor(&self) -> EntryDescriptor {
-        EntryDescriptor {
-            session: ccusage_adapter_common::source::SessionShape::WithActivity,
-            unified_project_path: true,
-            session_scope: ccusage_adapter_common::source::SessionScope::Project,
-            ..EntryDescriptor::standard(self.name, self.name)
+    pub fn named(name: &'static str, paths: Vec<std::path::PathBuf>) -> Self {
+        Self::discover(
+            EntryDescriptor {
+                id: name,
+                label: name,
+                ..SOURCE.descriptor()
+            },
+            paths,
+        )
+    }
+
+    fn discover(descriptor: EntryDescriptor, paths: Vec<std::path::PathBuf>) -> Self {
+        let diagnostics = ccusage_core::Diagnostics::new(descriptor.id);
+        let files = loader::store::StoreFiles::discover(paths, &diagnostics);
+        Self {
+            descriptor,
+            files,
+            diagnostics,
         }
     }
 
+    pub fn transcript_ids(&self) -> impl Iterator<Item = &TranscriptId> {
+        self.files.identities.keys()
+    }
+}
+
+impl EntrySource for Store {
+    fn descriptor(&self) -> EntryDescriptor {
+        self.descriptor
+    }
+
     fn load_entries(&self, cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
-        loader::load_named_store_entries(cx, &self.paths, self.name)
+        cx.diagnostics.merge(&self.diagnostics);
+        loader::load_store_entries(cx, &self.files, self.descriptor.id)
     }
 }
 

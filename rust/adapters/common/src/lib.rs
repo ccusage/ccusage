@@ -8,8 +8,9 @@ pub use discovery::{DiscoverFiles, DiscoveredFile, read_discovered_files, read_d
 pub use parallel::{ReadWorkers, Split, map_parallel, plan_reads, worker_count};
 pub use walk::{
     DirectoryMatch, FileCandidate, any_file_matching, collect_files_by_root,
-    collect_files_in_roots, collect_files_with_extension, collect_layout_files, dir_entries,
-    visit_file_candidates, visit_files_matching, visit_usage_files,
+    collect_files_in_roots, collect_files_with_extension, collect_files_with_links,
+    collect_layout_files, dir_entries, visit_file_candidates, visit_files_matching,
+    visit_usage_files,
 };
 
 pub mod billing;

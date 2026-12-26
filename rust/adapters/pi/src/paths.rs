@@ -6,15 +6,28 @@ use crate::Result;
 
 const PI_AGENT_DIR_ENV: &str = "PI_AGENT_DIR";
 
+fn configured(raw: &str) -> Option<Vec<PathBuf>> {
+    let home = crate::cli::home::home_dir();
+    crate::cli::home::parse_paths(raw.as_ref(), Some(','), home.as_deref())
+}
+
+fn directories(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .into_iter()
+        .filter(|path| seen.insert(path.clone()) && path.is_dir())
+        .collect()
+}
+
 pub fn paths(sessions_path: Option<&str>, agent_dir: Option<&str>) -> Result<Vec<PathBuf>> {
-    let stores = sessions_path.and_then(roots::from_list);
-    let agents = agent_dir.and_then(roots::from_list);
+    let stores = sessions_path.and_then(configured);
+    let agents = agent_dir.and_then(configured);
     if stores.is_some() || agents.is_some() {
         let agent_stores = agents
             .into_iter()
             .flatten()
             .map(|agent| agent.join("sessions"));
-        return Ok(roots::directories(
+        return Ok(directories(
             stores.into_iter().flatten().chain(agent_stores),
         ));
     }
@@ -28,11 +41,40 @@ pub fn paths(sessions_path: Option<&str>, agent_dir: Option<&str>) -> Result<Vec
                     .collect()
             })
         });
-    Ok(roots::directories(candidates))
+    Ok(directories(candidates))
 }
 
 pub fn named_store_paths(raw: &str) -> Result<Vec<PathBuf>> {
-    Ok(roots::from_list(raw).unwrap_or_default())
+    Ok(directories(configured(raw).unwrap_or_default()))
+}
+
+#[derive(Eq, Hash, PartialEq)]
+pub enum TranscriptId {
+    #[cfg(unix)]
+    File(u64, u64),
+    #[cfg(windows)]
+    File(file_id::FileId),
+    Path(PathBuf),
+}
+
+pub(super) fn transcript(file: &std::path::Path) -> TranscriptId {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(stat) = ccusage_core::profiler::metadata(file)
+            && stat.ino() != 0
+        {
+            return TranscriptId::File(stat.dev(), stat.ino());
+        }
+    }
+    #[cfg(windows)]
+    {
+        ccusage_core::profiler::count("io.open", 1);
+        if let Ok(id) = file_id::get_high_res_file_id(file) {
+            return TranscriptId::File(id);
+        }
+    }
+    TranscriptId::Path(ccusage_core::cli::home::path_identity(file))
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use ccusage_adapter_common::{
     source::{LoadKind, SourceOptions, UsageSource},
 };
 
-use super::{RunSource, RunSourceKind, pi_stores::resolve_named_pi_store_paths};
+use super::{RunSource, RunSourceKind, pi_stores::resolve_pi_stores};
 use crate::{
     PricingMap, Result,
     adapter::{claude, opencode, pi},
@@ -18,6 +18,9 @@ pub(super) fn run_sources<'a>(
     shared: &'a SharedArgs,
     sources: &'a BTreeMap<String, SourceArgs>,
 ) -> Result<Vec<RunSource<'a>>> {
+    let default_pi = SourceOptions::from_source(sources.get("pi"));
+    let mut pi_stores =
+        resolve_pi_stores(&shared.pi_stores, default_pi, shared.single_thread)?.into_iter();
     let mut run_sources = SOURCES
         .iter()
         .map(|source| {
@@ -25,6 +28,11 @@ pub(super) fn run_sources<'a>(
             let kind = match source.id() {
                 id if id == claude::SOURCE.id() => RunSourceKind::Claude,
                 id if id == opencode::SOURCE.id() => RunSourceKind::OpenCode,
+                id if id == pi::SOURCE.id() => pi_stores
+                    .next()
+                    .map_or(RunSourceKind::BuiltIn(*source), |store| {
+                        RunSourceKind::PiStore(Box::new(store))
+                    }),
                 _ => RunSourceKind::BuiltIn(*source),
             };
             RunSource {
@@ -34,11 +42,9 @@ pub(super) fn run_sources<'a>(
             }
         })
         .collect::<Vec<_>>();
-    let default_pi = SourceOptions::from_source(sources.get("pi"));
-    for store in resolve_named_pi_store_paths(&shared.pi_stores, default_pi)? {
-        let name = Box::leak(store.name.into_boxed_str());
+    for store in pi_stores {
         run_sources.push(RunSource {
-            source: RunSourceKind::Named(pi::NamedStore::new(name, store.paths)),
+            source: RunSourceKind::PiStore(Box::new(store)),
             shared,
             options: SourceOptions::default(),
         });
@@ -84,7 +90,7 @@ pub(super) fn load_specs<'a>(
                 }),
                 None => Box::new(move || opencode::SOURCE.load_rows(&request)),
             },
-            RunSourceKind::BuiltIn(_) | RunSourceKind::Named(_) => {
+            RunSourceKind::BuiltIn(_) | RunSourceKind::PiStore(_) => {
                 Box::new(move || source.source().load_rows(&request))
             }
         };

@@ -1,13 +1,16 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
-use ccusage_adapter_common::{
-    collect_files_with_extension, source::LoadContext, units::read_typed_units,
-};
+use ccusage_adapter_common::{source::LoadContext, units::read_typed_units};
 
 use crate::{LoadedEntry, Result};
+
+mod parent;
+pub(crate) mod store;
+use parent::ParentMatch;
+use store::{ReplayPaths, StoreFiles};
 
 use super::{
     parser::{self, ParentSession},
@@ -15,31 +18,20 @@ use super::{
 };
 
 pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
-    load_entries_for_context(
-        cx,
-        &paths::paths(cx.options.pi_path, cx.options.pi_agent_dir)?,
-        "pi",
-    )
+    let roots = paths::paths(cx.options.pi_path, cx.options.pi_agent_dir)?;
+    let store = StoreFiles::discover(roots, cx.diagnostics);
+    load_store_entries(cx, &store, "pi")
 }
 
-pub(crate) fn load_named_store_entries(
+pub(crate) fn load_store_entries(
     cx: &LoadContext<'_>,
-    store_paths: &[PathBuf],
-    store_name: &str,
-) -> Result<Vec<LoadedEntry>> {
-    load_entries_for_context(cx, store_paths, store_name)
-}
-
-fn load_entries_for_context(
-    cx: &LoadContext<'_>,
-    paths: &[PathBuf],
+    store: &StoreFiles,
     store_name: &str,
 ) -> Result<Vec<LoadedEntry>> {
     let pricing = cx.pricing.table(cx.shared.mode);
     let shared = cx.shared;
     let stale = cx.stale_files();
-    let mut discovered_files = Vec::new();
-    let mut loaded_files = Vec::new();
+    let mut loaded_files = Vec::with_capacity(store.files.len());
     let mut header_only = HashMap::new();
     let read = |file: &Path, root: &Path| {
         parser::read_session_file_data_for_store_with_diagnostics(
@@ -52,19 +44,20 @@ fn load_entries_for_context(
             cx.diagnostics,
         )
     };
-    for path in paths {
-        let mut files = Vec::new();
-        collect_files_with_extension(path, "jsonl", &mut files, cx.diagnostics);
-        // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
-        files.retain(|file| !is_subagent_artifact_transcript(file));
-        let loaded = read_typed_units(&files, shared.single_thread, cx.diagnostics, |file| {
-            // NOTE(2026-12-26, #2635): A stale session's header keeps the lineage of live descendants intact. Defer its records until a live artifact needs them to verify a copy.
-            if stale(file) {
-                return parser::read_session_header(file, cx.diagnostics).map(|data| (data, true));
-            }
-            read(file, path).map(|data| (data, false))
-        });
-        discovered_files.extend(files);
+    for (path, range) in &store.roots {
+        let loaded = read_typed_units(
+            &store.files[range.clone()],
+            shared.single_thread,
+            cx.diagnostics,
+            |file| {
+                // NOTE(2026-12-26, #2635): A stale session's header keeps the lineage of live descendants intact. Defer its records until a live artifact needs them to verify a copy.
+                if stale(file) {
+                    return parser::read_session_header(file, cx.diagnostics)
+                        .map(|data| (data, true));
+                }
+                read(file, path).map(|data| (data, false))
+            },
+        );
         for data in loaded {
             loaded_files.push(data.map(|(data, pruned)| {
                 if pruned {
@@ -75,9 +68,9 @@ fn load_entries_for_context(
         }
     }
 
-    let replay_plan = PiReplayPlan::new(&discovered_files, &mut loaded_files, |index| {
+    let replay_plan = PiReplayPlan::new(store, &mut loaded_files, |index| {
         let root = header_only.remove(&index)?;
-        let file = &discovered_files[index];
+        let file = &store.files[index];
         read(file, root)
             .map_err(|error| error.record(file, cx.diagnostics))
             .ok()
@@ -154,7 +147,7 @@ fn select_distinct_calls(calls: &mut [JournalCall]) {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct ParentReplay {
     parent_index: usize,
     fork_timestamp: crate::TimestampMs,
@@ -166,7 +159,7 @@ struct PiReplayPlan {
 
 impl PiReplayPlan {
     fn new(
-        files: &[PathBuf],
+        store: &StoreFiles,
         loaded: &mut [Option<parser::PiSessionData>],
         mut read_pruned: impl FnMut(usize) -> Option<parser::PiSessionData>,
     ) -> Self {
@@ -179,15 +172,8 @@ impl PiReplayPlan {
                 skip_by_file: HashMap::new(),
             };
         }
-        let normalized_files = files
-            .iter()
-            .map(|file| normalize_path(file))
-            .collect::<Vec<_>>();
-        let mut files_by_path = HashMap::new();
-        for (index, file) in normalized_files.iter().enumerate() {
-            files_by_path.entry(file.clone()).or_insert(index);
-        }
-        let files_by_session_id = index_session_ids(loaded, files_by_path.values().copied());
+        let paths = ReplayPaths::new(store);
+        let files_by_session_id = index_session_ids(loaded, paths.by_path.values().copied());
         let mut ambiguous = Vec::new();
         let mut invalid_lineage = HashSet::new();
         for (index, data) in loaded.iter().enumerate() {
@@ -211,18 +197,20 @@ impl PiReplayPlan {
             let Some(fork_timestamp) = header.timestamp else {
                 continue;
             };
-            let Some(parent_index) =
-                resolve_parent_index(parent_ref, &files[child_index], &files_by_path)
-                    .or_else(|| resolve_session_id(parent_ref, &files_by_session_id))
-            else {
-                // NOTE(2026-12-05, #2634): An unresolvable parent only costs this child its own replay suppression. Marking the child invalid would also stop its descendants from suppressing the copies they replay from it, which needs only the child's records.
-                if parent_ref
-                    .to_str()
-                    .is_some_and(|id| files_by_session_id.get(id) == Some(&None))
-                {
-                    ambiguous.push((child_index, fork_timestamp, parent_ref.clone()));
+            // NOTE(2026-12-05, #2634): An unresolvable parent only costs this child its own replay suppression. Its descendants can still recognize records inherited from this child.
+            let parent_index = match paths.resolve_parent(parent_ref, paths.names(child_index)) {
+                ParentMatch::Unique(index) => index,
+                ParentMatch::Ambiguous => continue,
+                ParentMatch::Missing => {
+                    match resolve_session_id(parent_ref, &files_by_session_id) {
+                        ParentMatch::Unique(index) => index,
+                        ParentMatch::Ambiguous => {
+                            ambiguous.push((child_index, fork_timestamp, parent_ref.clone()));
+                            continue;
+                        }
+                        ParentMatch::Missing => continue,
+                    }
                 }
-                continue;
             };
             if parent_index == child_index {
                 invalid_lineage.insert(child_index);
@@ -245,13 +233,11 @@ impl PiReplayPlan {
                 .iter()
                 .filter_map(|(&child, &replay)| valid(child).then_some((child, replay)))
                 .collect::<Vec<_>>();
-            let artifacts =
-                artifact_replays(&forks, &normalized_files, &files_by_path, loaded, valid);
+            let artifacts = artifact_replays(&forks, &paths, loaded, valid);
             if artifacts.is_empty() && inferred.is_empty() {
                 break (forks, artifacts);
             }
-            let needed_ids =
-                needed_parent_ids(&ambiguous, &parent_by_child, &normalized_files, loaded);
+            let needed_ids = needed_parent_ids(&ambiguous, &parent_by_child, &paths, loaded);
             let restored = load_pruned_replays(
                 &artifacts,
                 &parent_by_child,
@@ -276,7 +262,8 @@ impl PiReplayPlan {
                 .collect::<HashSet<_>>();
             let originals = index_session_ids(
                 loaded,
-                files_by_path
+                paths
+                    .by_path
                     .values()
                     .copied()
                     .filter(|i| !copies.contains(i)),
@@ -285,7 +272,7 @@ impl PiReplayPlan {
             let previous = inferred.len();
             inferred.retain(|child, reference| {
                 if resolve_session_id(reference, &originals)
-                    == Some(parent_by_child[child].parent_index)
+                    == ParentMatch::Unique(parent_by_child[child].parent_index)
                 {
                     return true;
                 }
@@ -297,7 +284,8 @@ impl PiReplayPlan {
             }
             let before = ambiguous.len();
             ambiguous.retain(|&(child, fork_timestamp, ref reference)| {
-                let Some(parent_index) = resolve_session_id(reference, &originals) else {
+                let ParentMatch::Unique(parent_index) = resolve_session_id(reference, &originals)
+                else {
                     return true;
                 };
                 inferred.insert(child, reference.clone());
@@ -359,7 +347,7 @@ impl PiReplayPlan {
 fn index_session_ids(
     loaded: &[Option<parser::PiSessionData>],
     files: impl Iterator<Item = usize>,
-) -> HashMap<&str, Option<usize>> {
+) -> HashMap<&str, ParentMatch> {
     let mut ids = HashMap::new();
     for index in files {
         if let Some(id) = loaded[index]
@@ -367,9 +355,8 @@ fn index_session_ids(
             .and_then(|data| data.header.as_ref())
             .and_then(|header| header.session_id.as_deref())
         {
-            ids.entry(id)
-                .and_modify(|candidate| *candidate = None)
-                .or_insert(Some(index));
+            let found = ids.entry(id).or_insert(ParentMatch::Missing);
+            *found = found.include(index);
         }
     }
     ids
@@ -377,8 +364,7 @@ fn index_session_ids(
 
 fn artifact_replays(
     forks: &[(usize, ParentReplay)],
-    files: &[PathBuf],
-    files_by_path: &HashMap<PathBuf, usize>,
+    paths: &ReplayPaths<'_>,
     loaded: &[Option<parser::PiSessionData>],
     valid: impl Fn(usize) -> bool,
 ) -> Vec<(usize, ParentReplay)> {
@@ -387,32 +373,14 @@ fn artifact_replays(
     }
     let mut artifacts = HashMap::<usize, Vec<ParentReplay>>::new();
     // NOTE(2026-12-26, omp 19.4.1, #2635): A fork copies its owner's whole artifact directory. A matching session ID alone does not establish that two projects share a transcript.
-    let directories = forks
-        .iter()
-        .map(|&(child, fork)| (files[child].with_extension(""), fork))
-        .collect::<HashMap<_, _>>();
     let header = |index: usize| loaded[index].as_ref()?.header.as_ref();
-    for (copy, file) in files.iter().enumerate() {
-        let Some(session) = header(copy).filter(|header| {
-            header
-                .session_id
-                .as_deref()
-                .is_some_and(|id| !id.is_empty())
-        }) else {
-            continue;
-        };
-        for dir in file.ancestors().skip(1) {
-            let Some(fork) = directories.get(dir) else {
-                continue;
-            };
-            let Ok(relative) = file.strip_prefix(dir) else {
-                continue;
-            };
-            let original = files[fork.parent_index].with_extension("").join(relative);
-            let Some(&index) = files_by_path.get(&original) else {
-                continue;
-            };
-            if index != copy
+    for &(child, fork) in forks {
+        paths.visit_pairs(child, fork.parent_index, |copy, index| {
+            if let Some(session) = header(copy)
+                && session
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty())
                 && header(index) == Some(session)
                 && session
                     .timestamp
@@ -420,14 +388,18 @@ fn artifact_replays(
                 && valid(index)
                 && valid(copy)
             {
-                artifacts.entry(copy).or_default().push(ParentReplay {
+                let origins = artifacts.entry(copy).or_default();
+                let edge = ParentReplay {
                     parent_index: index,
                     fork_timestamp: fork.fork_timestamp,
-                });
+                };
+                if !origins.contains(&edge) {
+                    origins.push(edge);
+                }
             }
-        }
+        });
     }
-    order_artifact_replays(files.len(), forks, artifacts)
+    order_artifact_replays(loaded.len(), forks, artifacts)
 }
 
 fn order_artifact_replays(
@@ -477,7 +449,7 @@ fn order_artifact_replays(
 fn needed_parent_ids<'a>(
     ambiguous: &'a [(usize, crate::TimestampMs, PathBuf)],
     parent_by_child: &HashMap<usize, ParentReplay>,
-    files: &[PathBuf],
+    paths: &ReplayPaths<'_>,
     loaded: &[Option<parser::PiSessionData>],
 ) -> HashSet<&'a str> {
     let mut needed = HashSet::new();
@@ -488,11 +460,13 @@ fn needed_parent_ids<'a>(
         .iter()
         .filter_map(|(child, _, reference)| Some((*child, reference.to_str()?)))
         .collect::<HashMap<_, _>>();
-    let directories = references
-        .keys()
-        .chain(parent_by_child.keys())
-        .map(|&index| (files[index].with_extension(""), index))
-        .collect::<HashMap<_, _>>();
+    let mut directories = HashMap::<PathBuf, Vec<usize>>::new();
+    for &index in references.keys().chain(parent_by_child.keys()) {
+        for dir in paths.artifact_dirs(index) {
+            directories.entry(dir).or_default().push(index);
+        }
+    }
+    let mut seen_dirs = HashSet::new();
     let mut candidates = references
         .values()
         .map(|&id| (id, Vec::new()))
@@ -510,7 +484,7 @@ fn needed_parent_ids<'a>(
         }
     }
     // NOTE(2026-12-26, #2635): A live fork can depend on a stale copy whose enclosing fork also names an ambiguous parent. Follow those header dependencies before deciding which old transcripts need reading.
-    let mut visited = vec![false; files.len()];
+    let mut visited = vec![false; loaded.len()];
     while let Some(index) = pending.pop() {
         if std::mem::replace(&mut visited[index], true) {
             continue;
@@ -524,12 +498,9 @@ fn needed_parent_ids<'a>(
             needed.insert(id);
             pending.extend(matches);
         }
-        pending.extend(
-            files[index]
-                .ancestors()
-                .skip(1)
-                .filter_map(|dir| directories.get(dir).copied()),
-        );
+        paths.visit_owners(index, &directories, &mut seen_dirs, |owner| {
+            pending.push(owner)
+        });
     }
     needed
 }
@@ -605,61 +576,23 @@ fn lineage_conflict(
     invalid_lineage.contains(&current).then_some(current)
 }
 
-fn resolve_parent_index(
-    parent_path: &Path,
-    child_path: &Path,
-    files_by_path: &HashMap<PathBuf, usize>,
-) -> Option<usize> {
-    let normalized_parent = normalize_path(parent_path);
-    if let Some(parent_index) = files_by_path.get(&normalized_parent).copied() {
-        return Some(parent_index);
-    }
-    if parent_path.is_relative()
-        && let Some(parent) = child_path.parent()
-    {
-        return files_by_path
-            .get(&normalize_path(&parent.join(parent_path)))
-            .copied();
-    }
-    None
-}
-
 fn resolve_session_id(
     parent_ref: &Path,
-    files_by_session_id: &HashMap<&str, Option<usize>>,
-) -> Option<usize> {
+    files_by_session_id: &HashMap<&str, ParentMatch>,
+) -> ParentMatch {
     if parent_ref.is_absolute() || parent_ref.components().count() != 1 {
-        return None;
+        return ParentMatch::Missing;
     }
-    files_by_session_id
-        .get(parent_ref.to_str()?)
+    parent_ref
+        .to_str()
+        .and_then(|id| files_by_session_id.get(id))
         .copied()
-        .flatten()
+        .unwrap_or_default()
 }
 
 fn is_subagent_artifact_transcript(path: &Path) -> bool {
     path.components()
         .any(|component| component.as_os_str().to_string_lossy() == "subagent-artifacts")
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    let mut normalized = if path.is_absolute() {
-        PathBuf::new()
-    } else {
-        std::env::current_dir().unwrap_or_default()
-    };
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::Normal(part) => normalized.push(part),
-            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(component.as_os_str()),
-        }
-    }
-    normalized
 }
 
 #[cfg(test)]
