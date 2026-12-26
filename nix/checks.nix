@@ -135,9 +135,6 @@ in
     in
     {
       checks = {
-        clj-kondo = mkRepoCheck "clj-kondo-check" [ pkgs.clj-kondo pkgs.fd ] ''
-          fd --hidden --exclude .git --type file --extension clj --extension cljc --extension bb --exec-batch clj-kondo --lint
-        '';
         ccusage-package = config.packages.ccusage;
         ccusage-tests = config.packages.ccusage-tests;
         clippy-config = mkRepoCheck "clippy-config-check" [ pkgs.nushell ] ''
@@ -152,6 +149,10 @@ in
             ''
               nu --no-config-file scripts/check-workspace-dependency-inheritance.nu rust
             '';
+        performance-scripts = mkRepoCheck "performance-script-check" [ pkgs.ruff ] ''
+          ruff check --select E4,E7,E9,F,I apps/ccusage/scripts/{harness,run-harness}
+          ruff format --check apps/ccusage/scripts/{harness,run-harness}
+        '';
         comments = mkRepoCheck "comment-check" [ pkgs.nushell pkgs.ast-grep pkgs.just ] ''
           nu --no-config-file scripts/comments/check.nu --source-tree
         '';

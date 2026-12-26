@@ -47,7 +47,6 @@
             zizmor
             config.packages.oxlint
             just
-            clj-kondo
             config.repo-hooks.runner
             gitleaks
             renovate

@@ -797,7 +797,7 @@ fn all_agents_unified() {
 }
 
 #[test]
-#[ignore = "writes into CCUSAGE_GOLDEN_FIXTURE_DIR; run by diff-refs.bb"]
+#[ignore = "writes into CCUSAGE_GOLDEN_FIXTURE_DIR; run by diff-refs"]
 fn export_golden_fixture() {
     let dir = Environment::current()
         .var_os("CCUSAGE_GOLDEN_FIXTURE_DIR")

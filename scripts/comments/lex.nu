@@ -2,13 +2,13 @@ const quote_patterns = {
     nu: "r#+'|'|\"|`|#|[^r'\"`#\\\\]+|\\\\.|."
     toml: "'''|\"\"\"|'|\"|#|[^'\"#\\\\]+|\\\\.|."
     just: "'''|\"\"\"|'|\"|`|#|[^'\"`#\\\\]+|\\\\.|."
-    clojure: '"|;|[^";\\]+|\\.|.'
+    python: "'''|\"\"\"|'|\"|#|[^'\"#\\\\]+|\\\\.|."
     config: '#|[^#]+'
 }
 
 export def lexical-comments [lines: list<string>, language: string]: nothing -> list<record> {
     let pattern = '(?<token>' + ($quote_patterns | get $language) + ')'
-    let marker = if $language == 'clojure' { ';' } else { '#' }
+    let marker = '#'
     mut quote = ''
     mut comments = []
     for row in ($lines | enumerate) {

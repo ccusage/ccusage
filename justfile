@@ -79,12 +79,12 @@ generate-benchmark-fixtures root:
 # Build git refs (or take binary paths) and compare their report performance; `--real` adds local logs
 [positional-arguments]
 bench-history *args:
-    apps/ccusage/scripts/bench-history.bb "$@"
+    apps/ccusage/scripts/bench-history "$@"
 
 # Build two git refs (or take binary paths) and prove they print the same reports over the golden seeds; `--real` reads local logs
 [positional-arguments]
 diff-refs *args:
-    apps/ccusage/scripts/diff-refs.bb "$@"
+    apps/ccusage/scripts/diff-refs "$@"
 
 # Format the whole tree (Nix, Rust, JS/TS, workflows, typos) via treefmt
 fmt:

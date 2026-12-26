@@ -39,8 +39,6 @@ rust/src/lib.rs:26: rust-doc-scope: #[doc = "Internal attribute documentation."]
 rust/src/lib.rs:33: rust-doc-scope: /// Unreachable public item.
 rust/src/lib.rs:36: rust-doc-scope: #[doc = "Unreachable public attribute documentation."]
 rust/src/module.rs:1: rust-doc-scope: //! Module only.
-script.bb:3: note-format: ; Untracked provenance.
-script.bb:3: trailing-comment: ; Untracked provenance.
 script.js:5: trailing-comment: // NOTE(2026-11-19): The wire means foo. Preserve it.
 script.js:6: note-format: /** Ordinary prose. */
 script.jsx:1: note-format: /* HACK */
@@ -52,6 +50,8 @@ script.nu:8: work-marker: # XXX
 script.nu:13: note-format: # outside
 script.nu:13: trailing-comment: # outside
 script.nu:14: note-format: # Not help.
+script.py:3: note-format: # Untracked provenance.
+script.py:3: trailing-comment: # Untracked provenance.
 script.sh:9: note-format: # HACK
 script.sh:9: trailing-comment: # HACK
 script.sh:9: work-marker: # HACK

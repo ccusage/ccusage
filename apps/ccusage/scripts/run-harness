@@ -1,0 +1,20 @@
+#!/usr/bin/env nix
+#! nix shell --inputs-from ../../.. nixpkgs#python3 nixpkgs#bash nixpkgs#coreutils nixpkgs#diffutils nixpkgs#git nixpkgs#jq nixpkgs#time nixpkgs#hyperfine --command python3 -B
+import sys
+from pathlib import Path
+
+from harness.main import main
+
+tool = Path(sys.argv[0]).name
+if tool == "run-harness":
+    import unittest
+
+    unittest.main(
+        module=None,
+        argv=[
+            tool,
+            *(sys.argv[1:] or ["harness.test_performance", "harness.test_diff"]),
+        ],
+    )
+else:
+    sys.exit(main([tool, *sys.argv[1:]]))
