@@ -391,27 +391,26 @@ mod tests {
     #[test]
     fn invalid_document_does_not_report_an_earlier_missing_timestamp() {
         let fixture = ccusage_test_support::Fixture::new();
-        let path = fixture.write_file(
-            "ui_messages.json",
-            r#"[
-                {"type":"say","say":"api_req_started","modelInfo":{"modelId":"example"},
-                 "text":"{\"tokensIn\":1,\"tokensOut\":1}"}, null
-            ] false"#,
-        );
-        let file = SourceFile {
-            path,
-            ..source(SourceKind::CliTask)
-        };
-        let diagnostics = Diagnostics::new("cline");
-        let result = read_file(
-            &file,
-            CostMode::Display,
-            PriceTable::Display,
-            &jiff::tz::TimeZone::UTC,
-            &diagnostics,
-        );
-        assert!(result.is_err());
-        assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), 0);
+        let document = r#"[
+            {"type":"say","say":"api_req_started","modelInfo":{"modelId":"example"},
+             "text":"{\"tokensIn\":1,\"tokensOut\":1,\"cacheReads\":0,\"cacheWrites\":0}"}, null
+        ]"#;
+        for (suffix, expected) in [("", 1), (" false", 0)] {
+            let file = SourceFile {
+                path: fixture.write_file("ui_messages.json", format!("{document}{suffix}")),
+                ..source(SourceKind::CliTask)
+            };
+            let diagnostics = Diagnostics::new("cline");
+            let result = read_file(
+                &file,
+                CostMode::Display,
+                PriceTable::Display,
+                &jiff::tz::TimeZone::UTC,
+                &diagnostics,
+            );
+            assert_eq!(result.is_ok(), suffix.is_empty());
+            assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), expected);
+        }
     }
 
     #[test]

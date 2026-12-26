@@ -472,13 +472,14 @@ mod chat_tests {
     #[test]
     fn invalid_tail_does_not_publish_row_diagnostics() {
         let fixture = ccusage_test_support::Fixture::new();
-        let path = fixture.write_file(
-            "chats/no-date/messages.json",
-            r#"[{"role":"assistant","credits":1}, {"text":"\uDC00"}]"#,
-        );
-        let diagnostics = Diagnostics::new("codebuff");
-        assert!(load_chat_file(&path, &diagnostics).is_err());
-        assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), 0);
+        let prefix = r#"[{"role":"assistant","credits":1},"#;
+        for (tail, expected) in [(r#"{"text":"ok"}]"#, 1), (r#"{"text":"\uDC00"}]"#, 0)] {
+            let path = fixture.write_file("chats/no-date/messages.json", format!("{prefix}{tail}"));
+            let diagnostics = Diagnostics::new("codebuff");
+            let result = load_chat_file(&path, &diagnostics);
+            assert_eq!(result.is_ok(), expected == 1);
+            assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), expected);
+        }
     }
 }
 
