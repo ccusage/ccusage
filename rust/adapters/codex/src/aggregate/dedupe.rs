@@ -1,4 +1,4 @@
-use ccusage_adapter_common::{Split, map_parallel};
+use ccusage_adapter_common::{Split, fold_parents, map_parallel};
 use ccusage_core::PricingMap;
 use std::{
     collections::BTreeMap,
@@ -13,7 +13,7 @@ use smallvec::SmallVec;
 use crate::{
     CodexGroup, CodexServiceTier, CodexTokenUsageEvent, Result,
     cli::{AgentReportKind, SharedArgs, WeekDay},
-    fast::FxHashMap,
+    fast::{FxHashMap, FxHashSet},
     merge_codex_service_tiers,
     types::ConfiguredTiers,
 };
@@ -35,6 +35,8 @@ struct CodexUsageKey {
 const _: () = assert!(size_of::<CodexUsageKey>() == 64);
 
 mod occurrences;
+#[cfg(test)]
+mod tests;
 use occurrences::{CodexFileOccurrences, paired_copies, record_occurrence};
 
 pub(super) struct CodexEventProvenance {
@@ -144,34 +146,35 @@ impl CodexLineage {
             .or_insert_with(|| CompactString::new(parent));
     }
 
-    fn ancestors(&self, session: StringId) -> Vec<&CompactString> {
-        let mut ancestors = Vec::new();
-        let mut thread = self.threads.get(&session);
-        while let Some(parent) = thread.and_then(|thread| self.parents.get(thread)) {
-            if ancestors.contains(&parent) {
-                break;
-            }
-            ancestors.push(parent);
-            thread = Some(parent);
-        }
-        ancestors
-    }
-
     // NOTE(2026-11-20, #2208): A fork and its ancestors each send their own requests after the fork, while unrelated sessions with the same recordless usage hold copies of one request. Matches at the same fork depth never descend from one another, so each depth counts once.
     fn fork_depths(&self, sessions: &[StringId], related: &[StringId]) -> Vec<usize> {
-        let threads = sessions
+        if self.parents.is_empty() {
+            return vec![0; sessions.len()];
+        }
+        let participants = sessions
             .iter()
             .chain(related)
             .filter_map(|session| self.threads.get(session))
-            .collect::<Vec<_>>();
+            .collect::<FxHashSet<_>>();
+        let parent = |session: &StringId| {
+            self.threads
+                .get(session)
+                .and_then(|thread| self.parents.get(thread))
+        };
+        let depths = fold_parents(
+            sessions.iter().filter_map(parent),
+            |thread| self.parents.get(thread),
+            |thread, depth| depth.unwrap_or(0) + usize::from(participants.contains(thread)),
+            |cycle| {
+                cycle
+                    .iter()
+                    .filter(|thread| participants.contains(**thread))
+                    .count()
+            },
+        );
         sessions
             .iter()
-            .map(|session| {
-                self.ancestors(*session)
-                    .into_iter()
-                    .filter(|ancestor| threads.contains(ancestor))
-                    .count()
-            })
+            .map(|session| parent(session).map_or(0, |thread| depths[thread]))
             .collect()
     }
 
@@ -185,15 +188,17 @@ impl CodexLineage {
             .map(|attribution| attribution.session)
             .collect::<Vec<_>>();
         let depths = self.fork_depths(&sessions, related);
-        let mut requests = Vec::<(usize, CodexAttribution)>::new();
+        let mut requests = Vec::<CodexAttribution>::new();
+        let mut by_depth = FxHashMap::<usize, usize>::default();
         for (depth, attribution) in depths.into_iter().zip(attributions) {
-            if let Some((_, request)) = requests.iter_mut().find(|(level, _)| *level == depth) {
-                request.merge(attribution);
+            if let Some(&index) = by_depth.get(&depth) {
+                requests[index].merge(attribution);
             } else {
-                requests.push((depth, attribution));
+                by_depth.insert(depth, requests.len());
+                requests.push(attribution);
             }
         }
-        requests.into_iter().map(|(_, request)| request).collect()
+        requests
     }
 }
 
