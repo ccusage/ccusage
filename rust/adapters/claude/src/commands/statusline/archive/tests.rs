@@ -460,6 +460,22 @@ fn resuming_a_session_keeps_its_charges_without_rescanning_unrelated_history() {
 }
 
 #[test]
+fn a_subagent_with_no_usage_cannot_veto_an_index_for_its_parent() {
+    scan("live", |scan| {
+        let path = "projects/p/live/subagents/agent-empty.jsonl";
+        scan.fixture.write_file(path, r#"{"type":"summary"}"#);
+        let files = first_pass(&scan, &["archive", "live", "live/subagents/agent-empty"]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(calculate_session_cost(&scan.replay().unwrap()), 2.0);
+
+        let charge = OLD.replace("archived-id", "added").replace("shared", "new");
+        scan.fixture.write_file(path, charge);
+        assert_eq!(calculate_session_cost(&scan.replay().unwrap()), 3.0);
+        scan.compare();
+    });
+}
+
+#[test]
 fn duplicate_requests_keep_the_first_scan_and_previous_index_intact() {
     scan("live", |scan| {
         let path = scan.update.archive_path().unwrap();

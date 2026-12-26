@@ -238,7 +238,9 @@ impl Builder {
         }
         let mut ids = Vec::with_capacity(rows.len() + 1);
         let (session, _) = extract_session_parts(path, root);
-        ids.push(tag(&self.salt, &session));
+        if !rows.is_empty() {
+            ids.push(tag(&self.salt, &session));
+        }
         let mut previous = session.as_str();
         // NOTE(2026-12-26): Every cross-file merge needs a matching message ID. Include discarded and advisor rows before deduplication, plus both ways of identifying a session.
         for entry in rows {
