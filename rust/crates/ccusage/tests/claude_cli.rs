@@ -772,6 +772,51 @@ fn a_different_claude_root_cannot_reuse_another_projects_history() {
 }
 
 #[test]
+fn statusline_cache_follows_the_report_day_when_the_process_zone_changes() {
+    let fixture = Fixture::new();
+    let transcript = fixture.write_file(
+        "projects/p/s.jsonl",
+        [
+            usage_line("2026-09-11T23:30:00Z", "s", "a", "req-a", 1.0),
+            usage_line("2026-09-12T01:00:00Z", "s", "b", "req-b", 2.0),
+            usage_line("2026-09-12T11:59:00Z", "s", "c", "req-c", 4.0),
+        ]
+        .join("\n"),
+    );
+    let hook = statusline_hook("s", &transcript);
+    for (tz, flag, total) in [
+        ("UTC", None, "$6.00 today"),
+        ("Europe/London", None, "$7.00 today"),
+        ("America/Los_Angeles", Some("local"), "$4.00 today"),
+        ("America/Los_Angeles", Some("UTC"), "$6.00 today"),
+        ("UTC", Some("Europe/London"), "$7.00 today"),
+        ("EST5EDT,M3.2.0/2,M11.1.0/2", None, "$4.00 today"),
+        ("", None, "$6.00 today"),
+    ] {
+        for _ in 0..2 {
+            let mut command = claude_command_at_now(&fixture);
+            command
+                .env("TZ", tz)
+                .env("TMP", fixture.path("tmp"))
+                .env("TEMP", fixture.path("tmp"))
+                .args([
+                    "claude",
+                    "statusline",
+                    "--offline",
+                    "--cache",
+                    "--refresh-interval",
+                    "600",
+                ]);
+            if let Some(zone) = flag {
+                command.args(["--timezone", zone]);
+            }
+            let rendered = run_command(command, &[], Some(&hook));
+            assert!(rendered.contains(total), "{tz} {flag:?} {rendered}");
+        }
+    }
+}
+
+#[test]
 fn statusline_refreshes_history_after_an_append_with_the_same_modification_time() {
     let fixture = Fixture::new();
     let event = |id: &str| {

@@ -1,0 +1,85 @@
+use crate::environment::Environment;
+use jiff::tz::TimeZone;
+
+pub(crate) fn local() -> Option<TimeZone> {
+    if let Some(tz) = Environment::current().var_os("TZ") {
+        return match tz.to_str()? {
+            "" | "UTC" => Some(TimeZone::UTC),
+            name => location(name),
+        };
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let target = std::fs::read_link("/etc/localtime").ok()?;
+        location(target.to_str()?.rsplit_once("zoneinfo/")?.1)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+// NOTE(2026-12-26): Jiff 1.1.1 indexes zoneinfo on first lookup. Reading one TZif file avoids a directory walk on every statusline cache hit.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn location(name: &str) -> Option<TimeZone> {
+    if !is_location(name) || Environment::current().var_os("TZDIR").is_some() {
+        return None;
+    }
+    let path = std::path::Path::new("/usr/share/zoneinfo").join(name);
+    let bytes = std::fs::read(path).ok()?;
+    TimeZone::tzif(name, &bytes).ok()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn location(_: &str) -> Option<TimeZone> {
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_location(name: &str) -> bool {
+    let Some((area, location)) = name.split_once('/') else {
+        return false;
+    };
+    !area.is_empty()
+        && area.bytes().all(|b| b.is_ascii_alphabetic())
+        && !matches!(area, "posix" | "right")
+        && !name.contains("zoneinfo/")
+        && name != "Etc/Unknown"
+        && location.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))
+        })
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_zone_locations_can_select_a_file() {
+        for name in [
+            "Europe/London",
+            "America/Argentina/Buenos_Aires",
+            "Etc/GMT+5",
+        ] {
+            assert!(is_location(name), "{name}");
+        }
+        for name in [
+            "",
+            "Europe/",
+            "/etc/localtime",
+            "Europe//London",
+            "America/../UTC",
+            "posix/Europe/London",
+            "right/UTC",
+            "zoneinfo/Europe/London",
+            "Etc/Unknown",
+            ":Europe/London",
+            "EST5EDT,M3.2.0/2,M11.1.0/2",
+        ] {
+            assert!(!is_location(name), "{name}");
+        }
+    }
+}

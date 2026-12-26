@@ -25,6 +25,13 @@ impl ReportTimezone {
         TimeZone::system()
     }
 
+    pub fn local() -> Self {
+        Self {
+            name: Cow::Borrowed("local"),
+            zone: crate::zoneinfo::local().unwrap_or_else(Self::system_zone),
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -40,13 +47,13 @@ impl std::str::FromStr for ReportTimezone {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "UTC" => Ok(Self::UTC),
-            "local" => Ok(Self {
-                name: Cow::Borrowed("local"),
-                zone: Self::system_zone(),
-            }),
+            "local" => Ok(Self::local()),
             name => Ok(Self {
                 name: Cow::Owned(name.to_owned()),
-                zone: TimeZone::get(name)?,
+                zone: match crate::zoneinfo::location(name) {
+                    Some(zone) => zone,
+                    None => TimeZone::get(name)?,
+                },
             }),
         }
     }
