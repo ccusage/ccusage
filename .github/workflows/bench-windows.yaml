@@ -120,7 +120,7 @@ jobs:
             try {
               & $query
             } catch {
-              $unavailable = 0x800106BA, 0x8004100E, 0x80041010
+              $unavailable = 0x800106BA, 0x80070422, 0x8004100E, 0x80041010
               if ($_.Exception.NativeErrorCode -in 'InvalidNamespace', 'InvalidClass', 'NotSupported' -or
                   $_.Exception.HResult -in $unavailable -or
                   ($_.FullyQualifiedErrorId -match '\b0x([0-9a-f]{8})\b' -and [Convert]::ToInt32($Matches[1], 16) -in $unavailable)) {
