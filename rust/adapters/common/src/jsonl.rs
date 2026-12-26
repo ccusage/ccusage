@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cell::RefCell,
-    fs::File,
+    fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
     ops::ControlFlow,
     path::Path,
@@ -145,7 +145,7 @@ fn open<'a>(
     path: &'a Path,
     policy: ReadPolicy,
     diagnostics: Option<&Diagnostics>,
-) -> Result<(Input<File>, Opened<'a>), UnitError> {
+) -> Result<(Input<File>, Opened<'a>, Metadata), UnitError> {
     let failed = |failed_path: &Path, error: io::Error| {
         if let (Some(detail), Some(diagnostics)) = (policy.open_failure, diagnostics) {
             UnitError::new(SkipKind::Unreadable, detail).record(failed_path, diagnostics);
@@ -190,6 +190,7 @@ fn open<'a>(
             path: opened,
             stamp,
         },
+        metadata,
     ))
 }
 
@@ -235,8 +236,19 @@ pub fn read<B>(
     policy: ReadPolicy,
     visit: impl FnMut(Line<'_>, &Path, Option<&Diagnostics>) -> ControlFlow<B>,
 ) -> Result<Option<B>, UnitError> {
-    let input = open(path, policy, diagnostics)?;
-    read_from(input, path, diagnostics, policy, visit).map(|(found, _)| found)
+    read_with_metadata(path, diagnostics, policy, visit).map(|(found, _)| found)
+}
+
+fn read_with_metadata<B>(
+    path: &Path,
+    diagnostics: Option<&Diagnostics>,
+    policy: ReadPolicy,
+    visit: impl FnMut(Line<'_>, &Path, Option<&Diagnostics>) -> ControlFlow<B>,
+) -> Result<(Option<B>, Option<Metadata>), UnitError> {
+    let (input, opened, metadata) = open(path, policy, diagnostics)?;
+    let original = matches!(opened.path, Cow::Borrowed(_));
+    let (found, complete) = read_from((input, opened), path, diagnostics, policy, visit)?;
+    Ok((found, (complete && original).then_some(metadata)))
 }
 
 /// The flag indicates clean EOF. Visitor diagnostics are independent of reader completion.
@@ -690,6 +702,71 @@ mod tests {
         lenient_i64, lenient_object, lenient_u64, lenient_vec, non_empty_string, read,
     };
     use ccusage_core::fast::LinePrefilter;
+
+    #[test]
+    fn observed_metadata_belongs_to_the_opened_file() {
+        let fixture = Fixture::new();
+        let path = fixture.path("session.jsonl");
+        std::fs::write(&path, b"1\n").unwrap();
+        let (found, opened) =
+            super::read_with_metadata(&path, None, ReadPolicy::PLAIN, |line, _, _| {
+                assert_eq!(line.decode::<u32>().unwrap(), 1);
+                std::fs::rename(&path, fixture.path("old.jsonl")).unwrap();
+                std::fs::write(&path, b"222\n").unwrap();
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap();
+        assert!(found.is_none());
+        assert_eq!(opened.unwrap().len(), 2);
+        assert_eq!(path.metadata().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn stopped_or_interrupted_readers_have_no_complete_file_metadata() {
+        let fixture = Fixture::new();
+        let path = fixture.path("first.jsonl");
+        std::fs::write(&path, b"1\n").unwrap();
+        let (found, opened) =
+            super::read_with_metadata(&path, None, ReadPolicy::PLAIN, |line, _, _| {
+                ControlFlow::Break(line.number())
+            })
+            .unwrap();
+        assert_eq!(found, Some(1));
+        assert!(opened.is_none());
+
+        let path = torn_zstd_session(&fixture, MTIMES[0]);
+        let mut lines = Vec::new();
+        let (_, opened) = super::read_with_metadata(&path, None, TORN_ZSTD, |line, _, _| {
+            lines.push(line.number());
+            ControlFlow::<()>::Continue(())
+        })
+        .unwrap();
+        assert_eq!(lines, [1]);
+        assert!(opened.is_none());
+    }
+
+    #[test]
+    fn a_migration_sibling_cannot_identify_the_original_file() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.path("session.jsonl"), b"1\n").unwrap();
+        let policy = ReadPolicy {
+            source: super::ReadSource::MigratingJsonl,
+            ..ReadPolicy::PLAIN
+        };
+        let mut lines = Vec::new();
+        let (_, opened) = super::read_with_metadata(
+            &fixture.path("session.jsonl.zst"),
+            None,
+            policy,
+            |line, _, _| {
+                lines.push(line.number());
+                ControlFlow::<()>::Continue(())
+            },
+        )
+        .unwrap();
+        assert_eq!(lines, [1]);
+        assert!(opened.is_none());
+    }
 
     #[cfg(unix)]
     #[test]
