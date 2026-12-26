@@ -646,12 +646,21 @@ fn duplicate_message_fields_do_not_suppress_independent_advisors() {
 }
 
 #[test]
-fn duplicate_advisor_identity_is_malformed_in_either_order() {
-    for fields in [
-        r#""type":"advisor_message","type":"other","model":"m""#,
-        r#""type":"other","type":"advisor_message","model":"m""#,
-        r#""type":"advisor_message","model":null,"mo\u0064el":"m""#,
-        r#""type":"advisor_message","model":"m","model":null"#,
+fn invalid_advisor_identity_preserves_valid_siblings() {
+    for (fields, malformed) in [
+        (r#""type":"advisor_message","type":"other","model":"m""#, 1),
+        (r#""type":"other","type":"advisor_message","model":"m""#, 1),
+        (
+            r#""type":"advisor_message","model":null,"mo\u0064el":"m""#,
+            1,
+        ),
+        (r#""type":"advisor_message","model":"m","model":null"#, 1),
+        (r#""type":"advisor_message","model":{}"#, 1),
+        (r#""model":1,"type":"advisor_message""#, 1),
+        (r#""type":"advisor_message","model":false"#, 1),
+        (r#""type":"advisor_message","model":["m"]"#, 1),
+        (r#""type":"advisor_message","model":null"#, 0),
+        (r#""type":"message","model":{}"#, 0),
     ] {
         let record = format!(
             r#"{{"timestamp":"2026-01-02T10:00:00Z","message":{{"usage":{{"input_tokens":10,"output_tokens":1,"iterations":[{{{fields},"input_tokens":77,"output_tokens":55}},{{"type":"advisor_message","model":"good","input_tokens":8,"output_tokens":9}}]}}}}}}"#
@@ -662,7 +671,7 @@ fn duplicate_advisor_identity_is_malformed_in_either_order() {
         ] {
             let (_, lookup) = super::parse_usage_line(&JsonText::new(line.as_bytes())).unwrap();
             let result = lookup.usages(line.as_bytes()).unwrap();
-            assert_eq!(result.malformed, 1, "{line}");
+            assert_eq!(result.malformed, malformed, "{line}");
             assert_eq!(result.usages.len(), 1);
             assert_eq!(result.usages[0].model, "good");
         }

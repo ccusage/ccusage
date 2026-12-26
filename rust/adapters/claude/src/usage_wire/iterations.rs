@@ -443,10 +443,12 @@ impl IterationRole {
         // NOTE(2026-09-16, Claude Code 2.1.268, #1719): Claude Code 2.1.266 onward can write a null model on Fable 5.1 main-model iterations. Require a model only for advisor usage.
         if it.advisor
             && let Field::Unique(raw) = it.model
-            && let Ok(model) = String::deserialize(raw)
-            && !model.is_empty()
         {
-            return Ok(Self::Advisor(model));
+            return Ok(match Option::<String>::deserialize(raw) {
+                Ok(Some(model)) if !model.is_empty() => Self::Advisor(model),
+                Ok(_) => Self::Other,
+                Err(_) => Self::Malformed { message_has_usage },
+            });
         }
         Ok(Self::Other)
     }
