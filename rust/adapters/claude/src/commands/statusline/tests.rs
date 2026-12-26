@@ -8,7 +8,9 @@ use ccusage_core::cli::{Command, PricingOverride};
 use ccusage_test_support::{Environment, fs_fixture};
 
 use super::block::{BlockAnchor, statusline_block_anchor, statusline_block_shared};
-use super::cache::{StatuslineCache, cached_statusline_output, process_is_alive};
+use super::cache::{
+    CacheCheck::Interval, StatuslineCache, cached_statusline_output, process_is_alive,
+};
 use super::context::statusline_context_color;
 use super::*;
 
@@ -440,7 +442,7 @@ fn reuses_statusline_cache_while_fresh_and_transcript_unchanged() {
     };
 
     assert_eq!(
-        cached_statusline_output(&cache, Some((123, 0)), 10_500, 1),
+        cached_statusline_output(&cache, Some((123, 0)), 10_500, Interval(1)),
         Some("cached status")
     );
 }
@@ -461,13 +463,13 @@ fn invalidates_statusline_cache_when_transcript_changes() {
     };
 
     assert_eq!(
-        cached_statusline_output(&cache, Some((456, 0)), 10_500, 1),
+        cached_statusline_output(&cache, Some((456, 0)), 10_500, Interval(1)),
         None
     );
 }
 
 #[test]
-fn returns_stale_statusline_cache_while_live_process_is_updating() {
+fn a_live_updater_can_reuse_expired_output_only_for_an_unchanged_transcript() {
     let cache = StatuslineCache {
         history: None,
         date: "2026-01-01T00:00:00.000Z".to_string(),
@@ -482,8 +484,12 @@ fn returns_stale_statusline_cache_while_live_process_is_updating() {
     };
 
     assert_eq!(
-        cached_statusline_output(&cache, Some((456, 0)), 20_000, 1),
+        cached_statusline_output(&cache, Some((123, 0)), 20_000, Interval(1)),
         Some("stale status")
+    );
+    assert_eq!(
+        cached_statusline_output(&cache, Some((456, 0)), 20_000, Interval(1)),
+        None
     );
 }
 

@@ -807,8 +807,22 @@ fn statusline_refreshes_history_after_an_append_with_the_same_modification_time(
     assert!(first.contains("$0.25 today"), "{first}");
     fixture.write_file(file, format!("{}\n{}\n", event("one"), event("two")));
     set_modified(&transcript, instant(NOW));
+    let cache = fixture.path("tmp/ccusage-semaphore/session-now.lock");
+    let previous = std::fs::read(&cache).unwrap();
+    let writer = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(cache.with_extension("writer"))
+        .unwrap();
+    writer.try_lock().unwrap();
+    let concurrent = render();
+    writer.unlock().unwrap();
+    assert!(concurrent.contains("$0.50 today"), "{concurrent}");
+    assert_eq!(std::fs::read(&cache).unwrap(), previous);
+
     let next = render();
     assert!(next.contains("$0.50 today"), "{next}");
+    assert_ne!(std::fs::read(&cache).unwrap(), previous);
 }
 
 #[test]

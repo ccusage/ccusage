@@ -55,9 +55,11 @@ and displayed percentages still use floating point.
 Run `nix build --no-link .#verify-rust` from the repository root to verify
 when [`decide`](src/commands/statusline/cache/decision.rs) returns `Reuse`,
 `Refresh` or `CheckOwner(pid)`. The proof covers exact expiry and a clock
-moving backwards. Only stale, non-empty output with an update in progress
-and a recorded PID can trigger `CheckOwner`. This Rust `const fn` cannot
-read the clock or probe a process itself.
+moving backwards. A busy writer waives only the age limit. A changed
+timestamp or missing output always requires a refresh. Only expired,
+non-empty output with an unchanged timestamp, an update in progress and
+a recorded PID can trigger `CheckOwner`. The caller checks the path and
+file identity, reads the clock and probes the process.
 
 [Adapter tests](src/commands/statusline/tests.rs) cover the caller's process
 checks. On `CheckOwner`, a live updater permits reuse of compatible history.
@@ -66,10 +68,13 @@ With `--no-cache`, the command skips the cache file but can still read the
 transcript to render the statusline.
 
 The cache stores the session and daily costs, active block and any context
-read from the transcript. Each invocation renders the current hook's model,
-effort and cost, and calculates the remaining block time again. It prefers
-the hook's `context_window` and falls back to the transcript context when
-the hook omits it.
+read from the transcript. Each invocation renders the current hook's model
+and effort and recalculates the remaining block time. The session cost
+comes from the hook (`--cost-source cc`), the local report (`ccusage`) or
+both (`both`). The default (`auto`) prefers the hook's cost when present.
+The CLI prefers the hook's `context_window` and falls back to the
+transcript context when the hook omits it.
+
 A change to the session, data roots, local day, cost mode, offline setting,
 pricing overrides or required history invalidates the entry. A block expires
 at its end time. Older entries without history refresh once.

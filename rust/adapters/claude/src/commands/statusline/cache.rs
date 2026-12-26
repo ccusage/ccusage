@@ -10,6 +10,7 @@ use ccusage_core::{Diagnostics, TimestampMs, format_rfc3339_millis, write_atomic
 use serde::{Deserialize, Serialize};
 
 use super::{History, StatuslineArgs, StatuslineHook};
+pub(super) use decision::CacheCheck;
 use decision::{CacheDecision, decide};
 
 mod decision;
@@ -100,13 +101,13 @@ pub(super) fn cached_statusline_output(
     cache: &StatuslineCache,
     current_mtime: Option<(i64, u32)>,
     now: u64,
-    refresh_interval: u64,
+    check: CacheCheck,
 ) -> Option<&str> {
     match decide(
         !cache.last_output.is_empty(),
         cache.last_update_time,
         now,
-        refresh_interval,
+        check,
         (cache.transcript_mtime, cache.transcript_mtime_subms_nanos) != current_mtime.unzip(),
         cache.is_updating,
         cache.pid,
@@ -144,21 +145,21 @@ struct CacheFile<'a> {
 }
 
 impl<'a> CacheFile<'a> {
-    fn cached_output(&self, refresh_interval: u64) -> Option<&str> {
+    fn cached_output(&self, check: CacheCheck) -> Option<&str> {
         let previous = self.previous.as_ref()?;
         if previous.transcript_path != self.hook.transcript_path || previous.version != self.version
         {
             return None;
         }
-        cached_statusline_output(
-            previous,
-            self.transcript_mtime,
-            now_millis(),
-            refresh_interval,
-        )
+        cached_statusline_output(previous, self.transcript_mtime, now_millis(), check)
     }
 
-    fn begin_update(self, diagnostics: &Diagnostics) -> CacheAccess<'a> {
+    fn take_history(&mut self, check: CacheCheck) -> Option<Box<History>> {
+        self.cached_output(check)?;
+        self.previous.as_mut()?.history.take()
+    }
+
+    fn begin_update(mut self, diagnostics: &Diagnostics) -> CacheAccess<'a> {
         match self.lock_if_unchanged() {
             Ok(Some(locks)) => CacheAccess::Render(Some(CacheUpdate {
                 path: self.path,
@@ -168,17 +169,9 @@ impl<'a> CacheFile<'a> {
                 locks,
             })),
             Ok(None) => CacheAccess::Render(None),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => match self.previous {
-                Some(previous)
-                    if previous.transcript_path == self.hook.transcript_path
-                        && !previous.last_output.is_empty() =>
-                {
-                    previous
-                        .history
-                        .map_or(CacheAccess::Render(None), CacheAccess::Reuse)
-                }
-                _ => CacheAccess::Render(None),
-            },
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => self
+                .take_history(CacheCheck::WriterBusy)
+                .map_or(CacheAccess::Render(None), CacheAccess::Reuse),
             Err(error) => {
                 cache_error(diagnostics, &self.path, error);
                 CacheAccess::Render(None)
@@ -332,11 +325,7 @@ pub(super) fn access<'a>(
         .and_then(|entry| entry.history.as_deref())
         .is_some_and(|history| history.reusable(&key, now));
     if compatible
-        && cache.cached_output(args.refresh_interval).is_some()
-        && let Some(history) = cache
-            .previous
-            .as_mut()
-            .and_then(|entry| entry.history.take())
+        && let Some(history) = cache.take_history(CacheCheck::Interval(args.refresh_interval))
     {
         return CacheAccess::Reuse(history);
     }
@@ -435,6 +424,7 @@ fn format_cache_date(millis: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use CacheCheck::Interval;
     use ccusage_test_support::Fixture;
 
     fn hook() -> StatuslineHook {
@@ -473,7 +463,7 @@ mod tests {
         different.transcript_path = "other.jsonl".to_string();
         let mut foreign = read_cache(&path, &different);
         foreign.transcript_mtime = Some((20, 100));
-        assert!(foreign.cached_output(u64::MAX).is_none());
+        assert!(foreign.cached_output(Interval(u64::MAX)).is_none());
         let diagnostics = Diagnostics::new("claude");
         let CacheAccess::Render(Some(update)) = cache.begin_update(&diagnostics) else {
             panic!("first writer must acquire the update");
@@ -482,9 +472,24 @@ mod tests {
             foreign.begin_update(&diagnostics),
             CacheAccess::Render(None)
         ));
+        let mut same = read_cache(&path, &hook);
+        same.transcript_mtime = Some((20, 100));
         assert!(
-            matches!(read_cache(&path, &hook).begin_update(&diagnostics), CacheAccess::Reuse(history) if history.today == "$1.00")
+            matches!(same.begin_update(&diagnostics), CacheAccess::Reuse(history) if history.today == "$1.00")
         );
+        let newer = read_cache(&path, &hook);
+        let mut replaced = read_cache(&path, &hook);
+        replaced.transcript_mtime = Some((20, 100));
+        replaced.version = Some(TranscriptVersion::from(&fs::metadata(&path).unwrap()));
+        let mut removed = read_cache(&path, &hook);
+        removed.transcript_mtime = None;
+        for changed in [newer, replaced, removed] {
+            assert!(changed.cached_output(Interval(u64::MAX)).is_none());
+            assert!(matches!(
+                changed.begin_update(&diagnostics),
+                CacheAccess::Render(None)
+            ));
+        }
         drop(update);
         assert_eq!(
             fs::read(&path).unwrap(),
@@ -492,7 +497,7 @@ mod tests {
         );
         let saved = super::read_cache_path(&path).unwrap().unwrap();
         assert_eq!(
-            cached_statusline_output(&saved, Some((20, 200)), 1001, 600),
+            cached_statusline_output(&saved, Some((20, 200)), 1001, Interval(600)),
             None
         );
     }
@@ -504,11 +509,17 @@ mod tests {
         )
         .unwrap();
         let mtime = Some((20, 0));
-        assert_eq!(cached_statusline_output(&old, mtime, 1001, 600), None);
-        assert_eq!(cached_statusline_output(&old, None, 1001, 600), None);
+        assert_eq!(
+            cached_statusline_output(&old, mtime, 1001, Interval(600)),
+            None
+        );
+        assert_eq!(
+            cached_statusline_output(&old, None, 1001, Interval(600)),
+            None
+        );
         let new = StatuslineCache::completed(&hook(), "new".to_string(), mtime, 1001);
         assert_eq!(
-            cached_statusline_output(&new, mtime, 1002, 600),
+            cached_statusline_output(&new, mtime, 1002, Interval(600)),
             Some("new")
         );
     }
@@ -555,7 +566,10 @@ mod tests {
                 panic!("uncontended refresh must acquire the writer lock");
             };
             update.complete(output.to_owned(), None, &diagnostics);
-            assert_eq!(read_cache(&path, &hook).cached_output(600), Some(output));
+            assert_eq!(
+                read_cache(&path, &hook).cached_output(Interval(600)),
+                Some(output)
+            );
         }
     }
 
@@ -577,7 +591,10 @@ mod tests {
             CacheAccess::Render(None)
         ));
         assert_eq!(fs::read_to_string(&path).unwrap(), saved);
-        assert_eq!(read_cache(&path, &hook).cached_output(600), Some("newer"));
+        assert_eq!(
+            read_cache(&path, &hook).cached_output(Interval(600)),
+            Some("newer")
+        );
     }
 
     fn oversized_cache(path: &Path, hook: &StatuslineHook) {
@@ -607,7 +624,7 @@ mod tests {
         update.complete("recovered".to_owned(), None, &diagnostics);
         assert!(fs::metadata(&path).unwrap().len() <= MAX_CACHE_BYTES as u64);
         assert_eq!(
-            read_cache(&path, &hook).cached_output(600),
+            read_cache(&path, &hook).cached_output(Interval(600)),
             Some("recovered")
         );
     }
@@ -632,7 +649,7 @@ mod tests {
         ));
         assert_eq!(fs::read(&path).unwrap(), saved);
         assert_eq!(
-            read_cache(&path, &hook).cached_output(600),
+            read_cache(&path, &hook).cached_output(Interval(600)),
             Some("recovered")
         );
     }
