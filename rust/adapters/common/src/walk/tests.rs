@@ -4,37 +4,44 @@ use super::collect_files_matching;
 
 #[cfg(unix)]
 #[test]
-fn link_policy_keeps_directory_routes_and_records_discarded_file_aliases() {
+fn ordinary_roots_take_precedence_over_directory_links_in_both_orders() {
     use std::os::unix::fs::symlink;
 
     let fixture = Fixture::new();
-    let primary = fixture.write_file("elsewhere/one.jsonl", "");
-    let debug = fixture.write_file("outside/two.jsonl", "");
-    let first = fixture.create_dir_all("first");
-    let second = fixture.create_dir_all("second");
-    let directory = second.join("project");
-    let ignored = second.join("debug");
-    symlink(primary.parent().unwrap(), &directory).unwrap();
-    symlink(debug.parent().unwrap(), &ignored).unwrap();
-    symlink(&primary, first.join("one.jsonl")).unwrap();
-    symlink(&debug, first.join("two.jsonl")).unwrap();
-
-    for roots in [[&first, &second], [&second, &first]] {
-        let mut routes = Vec::new();
-        let groups = super::collect_groups(
-            &roots.map(Clone::clone),
-            &|_, path| path.extension().is_some_and(|ext| ext == "jsonl"),
-            Some(super::LinkPolicy {
-                excluded: &|path| path.starts_with(&ignored),
-                record: &mut |link, target| routes.push((link.to_path_buf(), target.to_path_buf())),
-            }),
-            &ccusage_core::Diagnostics::new("test"),
-        );
-        let files = groups.into_iter().flatten().collect::<Vec<_>>();
-        assert_eq!(files, [directory.join("one.jsonl")]);
-        assert!(routes.contains(&(first.join("one.jsonl"), primary.canonicalize().unwrap())));
-        assert!(routes.iter().all(|(link, _)| link != &ignored));
+    let file = fixture.write_file("b/sessions/p/usage.jsonl", "");
+    let real = fixture.path("b/sessions");
+    let alias = fixture.create_dir_all("a").join("sessions");
+    symlink(&real, &alias).unwrap();
+    let collect = |dirs: &[std::path::PathBuf]| {
+        super::collect_files_in_roots(dirs, &|_, _| true, &ccusage_core::Diagnostics::new("test"))
+    };
+    let parent_alias = fixture.path("linked");
+    symlink(fixture.path("b"), &parent_alias).unwrap();
+    for route in [alias.clone(), parent_alias.join("sessions")] {
+        for dirs in [[route.clone(), real.clone()], [real.clone(), route]] {
+            assert_eq!(collect(&dirs), std::slice::from_ref(&file));
+        }
     }
+    let equally_linked = parent_alias.join("sessions");
+    for dirs in [[&alias, &equally_linked], [&equally_linked, &alias]] {
+        assert_eq!(
+            collect(&dirs.map(Clone::clone)),
+            [dirs[0].join("p/usage.jsonl")]
+        );
+    }
+    let nested = fixture.path("via");
+    symlink(fixture.path("a"), &nested).unwrap();
+    let twice_linked = nested.join("sessions");
+    for dirs in [[&twice_linked, &alias], [&alias, &twice_linked]] {
+        assert_eq!(
+            collect(&dirs.map(Clone::clone)),
+            [alias.join("p/usage.jsonl")]
+        );
+    }
+    assert_eq!(
+        collect(std::slice::from_ref(&alias)),
+        [alias.join("p/usage.jsonl")]
+    );
 }
 
 #[test]
@@ -81,28 +88,27 @@ fn directory_entries_and_recursive_collection_have_path_order() {
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn ordinary_traversal_roots_win_over_directory_links_in_both_orders() {
+fn skipping_the_first_layout_does_not_skip_later_roots() {
     let fixture = Fixture::new();
-    let file = fixture.write_file("b/sessions/p/usage.jsonl", "");
-    let real = fixture.path("b/sessions");
-    let alias = fixture.create_dir_all("a").join("sessions");
-    std::os::unix::fs::symlink(&real, &alias).unwrap();
-    let collect = |dirs: &[std::path::PathBuf]| {
-        super::collect_files_in_roots(dirs, &|_, _| true, &ccusage_core::Diagnostics::new("test"))
-    };
-    let parent_alias = fixture.path("linked");
-    std::os::unix::fs::symlink(fixture.path("b"), &parent_alias).unwrap();
-    for route in [alias.clone(), parent_alias.join("sessions")] {
-        for dirs in [[route.clone(), real.clone()], [real.clone(), route]] {
-            assert_eq!(collect(&dirs), std::slice::from_ref(&file));
-        }
-    }
-    assert_eq!(
-        collect(std::slice::from_ref(&alias)),
-        [alias.join("p/usage.jsonl")]
+    let roots = [
+        fixture.create_dir_all("first"),
+        fixture.create_dir_all("second"),
+    ];
+    let file = fixture.write_file("second/usage.jsonl", "");
+    let groups = super::collect_layout_files(
+        &roots,
+        &|index, _| {
+            if index == 0 {
+                super::DirectoryMatch::Skip
+            } else {
+                super::DirectoryMatch::ByDepth
+            }
+        },
+        &|_, _| true,
+        &ccusage_core::Diagnostics::new("test"),
     );
+    assert_eq!(groups, [Vec::new(), vec![file]]);
 }
 
 #[cfg(unix)]
@@ -361,4 +367,54 @@ fn discovery_reports_failed_roots_without_losing_healthy_roots() {
 
     assert_eq!(files, [healthy]);
     assert_eq!(diagnostics.skipped(SkipKind::Unreadable), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn deferred_links_yield_to_ordinary_entries_inside_each_linked_tree() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("root");
+    let real = fixture.write_file("root/b/ordinary.jsonl", "");
+    let subtree = fixture.create_dir_all("external");
+    fixture.write_file("external/z.jsonl", "");
+    symlink(
+        fixture.write_file("through-first.jsonl", ""),
+        subtree.join("a.jsonl"),
+    )
+    .unwrap();
+    symlink(&subtree, root.join("a")).unwrap();
+    symlink(fixture.write_file("last.jsonl", ""), root.join("c.jsonl")).unwrap();
+    symlink(&root, subtree.join("back")).unwrap();
+    let mut files = Vec::new();
+    let diagnostics = ccusage_core::Diagnostics::new("test");
+    super::collect_files_with_extension(&root, "jsonl", &mut files, &diagnostics);
+    assert_eq!(
+        files,
+        [
+            real,
+            root.join("a/z.jsonl"),
+            root.join("c.jsonl"),
+            root.join("a/a.jsonl")
+        ]
+    );
+}
+
+#[test]
+fn descending_into_the_first_child_preserves_every_ancestor_sibling() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.root().to_path_buf();
+    let mut expected = Vec::new();
+    for _ in 0..40 {
+        let path = directory.join("z.jsonl");
+        std::fs::write(&path, "").unwrap();
+        expected.push(path);
+        directory.push("a");
+        std::fs::create_dir(&directory).unwrap();
+    }
+    expected.reverse();
+    let mut files = Vec::new();
+    let diagnostics = ccusage_core::Diagnostics::new("test");
+    super::collect_files_with_extension(fixture.root(), "jsonl", &mut files, &diagnostics);
+    assert_eq!(files, expected);
 }

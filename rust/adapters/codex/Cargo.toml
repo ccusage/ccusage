@@ -16,6 +16,9 @@ serde_json.workspace = true
 smallvec.workspace = true
 toml.workspace = true
 
+[build-dependencies]
+toml.workspace = true
+
 [dev-dependencies]
 zstd.workspace = true
 ccusage-test-support.workspace = true

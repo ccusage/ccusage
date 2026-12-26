@@ -11,16 +11,56 @@ use smallvec::SmallVec;
 
 use super::paths::usage_file_order;
 
-pub(super) struct DedupeIndex {
+struct DedupeIndex {
     index: usize,
     session_alias: Option<Arc<str>>,
 }
 
-pub(super) type DedupeIndexVec = SmallVec<[DedupeIndex; 1]>;
+enum Bucket {
+    Single(usize),
+    Shared(Box<SmallVec<[DedupeIndex; 2]>>),
+}
+
+impl Bucket {
+    fn find_map<T>(&self, mut find: impl FnMut(usize, Option<&str>) -> Option<T>) -> Option<T> {
+        match self {
+            Self::Single(index) => find(*index, None),
+            Self::Shared(entries) => entries
+                .iter()
+                .find_map(|entry| find(entry.index, entry.session_alias.as_deref())),
+        }
+    }
+
+    fn insert(&mut self, index: usize, alias: Option<&str>) {
+        if self
+            .find_map(|slot, session| (slot == index && session == alias).then_some(()))
+            .is_some()
+        {
+            return;
+        }
+        self.push(DedupeIndex {
+            index,
+            session_alias: alias.map(Arc::from),
+        });
+    }
+
+    fn push(&mut self, next: DedupeIndex) {
+        match self {
+            Self::Single(first) => {
+                let previous = DedupeIndex {
+                    index: *first,
+                    session_alias: None,
+                };
+                *self = Self::Shared(Box::new(smallvec::smallvec![previous, next]));
+            }
+            Self::Shared(entries) => entries.push(next),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct DedupeIndexes {
-    buckets: FxHashMap<u64, DedupeIndexVec>,
+    buckets: FxHashMap<u64, Bucket>,
     merged: FxHashMap<usize, usize>,
     copies: Vec<(usize, Arc<str>)>,
 }
@@ -34,8 +74,36 @@ impl DedupeIndexes {
         }
     }
 
-    fn get(&self, hash: &u64) -> Option<&DedupeIndexVec> {
-        self.buckets.get(hash)
+    fn insert(&mut self, hash: u64, index: usize, alias: Option<&str>) {
+        self.buckets
+            .entry(hash)
+            .and_modify(|bucket| bucket.insert(index, alias))
+            .or_insert_with(|| match alias {
+                None => Bucket::Single(index),
+                Some(session) => Bucket::Shared(Box::new(smallvec::smallvec![DedupeIndex {
+                    index,
+                    session_alias: Some(Arc::from(session)),
+                }])),
+            });
+    }
+
+    // NOTE(2026-12-25): New slots are appended in order. Scanning a shared replay route for each one makes reused message IDs quadratic.
+    fn insert_new(&mut self, hash: u64, index: usize) {
+        self.buckets
+            .entry(hash)
+            .and_modify(|bucket| {
+                let last = match bucket {
+                    Bucket::Single(first) => Some(*first),
+                    Bucket::Shared(entries) => entries.last().map(|entry| entry.index),
+                };
+                if last != Some(index) {
+                    bucket.push(DedupeIndex {
+                        index,
+                        session_alias: None,
+                    });
+                }
+            })
+            .or_insert(Bucket::Single(index));
     }
 
     fn resolve(&self, mut index: usize) -> usize {
@@ -117,56 +185,23 @@ fn sidechain_entry_replay_dedupe_hash(message_id: &str, session_id: &str) -> u64
     hasher.finish()
 }
 
-fn push_deduped_index(deduped_indexes: &mut DedupeIndexes, hash: u64, index: usize) {
-    let indexes = deduped_indexes.buckets.entry(hash).or_default();
-    if !indexes
-        .iter()
-        .any(|dedupe_index| dedupe_index.index == index && dedupe_index.session_alias.is_none())
-    {
-        indexes.push(DedupeIndex {
-            index,
-            session_alias: None,
-        });
-    }
-}
-
-fn push_new_deduped_index(deduped_indexes: &mut DedupeIndexes, hash: u64, index: usize) {
-    deduped_indexes
-        .buckets
-        .entry(hash)
-        .or_default()
-        .push(DedupeIndex {
-            index,
-            session_alias: None,
-        });
-}
-
-fn push_deduped_session_alias(
-    deduped_indexes: &mut DedupeIndexes,
-    hash: u64,
-    index: usize,
-    session_id: &str,
-) {
-    let indexes = deduped_indexes.buckets.entry(hash).or_default();
-    if !indexes.iter().any(|dedupe_index| {
-        dedupe_index.index == index && dedupe_index.session_alias.as_deref() == Some(session_id)
-    }) {
-        indexes.push(DedupeIndex {
-            index,
-            session_alias: Some(Arc::from(session_id)),
-        });
-    }
-}
-
 pub(super) fn dedupe_files<E: DedupEntry>(
     mut files: Vec<(PathBuf, Vec<E>)>,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
+    let _span = ccusage_core::profiler::span("claude.dedupe");
     files.sort_by(|(left, _), (right, _)| usage_file_order(left, right));
     let entry_count = files.iter().map(|(_, entries)| entries.len()).sum();
+    dedupe_ordered(files.into_iter().map(|(_, rows)| rows), entry_count)
+}
+
+pub(super) fn dedupe_ordered<E: DedupEntry>(
+    batches: impl IntoIterator<Item = impl IntoIterator<Item = E>>,
+    entry_count: usize,
+) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     let mut deduped_indexes = DedupeIndexes::with_capacity(entry_count);
     let mut deduped = Vec::with_capacity(entry_count);
     let mut copies = Vec::new();
-    for (_, entries) in files {
+    for entries in batches {
         for entry in entries {
             if let Some((index, discarded)) =
                 push_deduped_entry(entry, &mut deduped_indexes, &mut deduped)
@@ -259,6 +294,33 @@ pub(super) trait DedupEntry {
     fn records_cost(&self) -> bool;
 }
 
+impl<E: DedupEntry> DedupEntry for &E {
+    fn timestamp(&self) -> TimestampMs {
+        E::timestamp(self)
+    }
+    fn session_id(&self) -> &str {
+        E::session_id(self)
+    }
+    fn owned_session_id(&self) -> Arc<str> {
+        E::owned_session_id(self)
+    }
+    fn message_id(&self) -> Option<&str> {
+        E::message_id(self)
+    }
+    fn request(&self) -> &Request {
+        E::request(self)
+    }
+    fn is_sidechain(&self) -> bool {
+        E::is_sidechain(self)
+    }
+    fn usage(&self) -> &TokenUsageRaw {
+        E::usage(self)
+    }
+    fn records_cost(&self) -> bool {
+        E::records_cost(self)
+    }
+}
+
 fn usage_token_total(entry: &impl DedupEntry) -> u64 {
     ccusage_core::total_usage_tokens(*entry.usage())
 }
@@ -278,8 +340,8 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
             entry.timestamp(),
         );
         let requestless_match = |hash: u64| {
-            deduped_indexes.get(&hash)?.iter().find_map(|dedupe_index| {
-                let index = deduped_indexes.resolve(dedupe_index.index);
+            deduped_indexes.buckets.get(&hash)?.find_map(|slot, _| {
+                let index = deduped_indexes.resolve(slot);
                 let existing = &deduped[index];
                 (existing.message_id() == Some(message_id)).then_some(index)
             })
@@ -294,13 +356,16 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
                 (exact, response) => exact.or(response),
             }
         } else {
-            deduped_indexes.get(&exact_hash).and_then(|indexes| {
-                indexes.iter().find_map(|dedupe_index| {
-                    let index = deduped_indexes.resolve(dedupe_index.index);
-                    let existing = &deduped[index];
-                    (existing.message_id() == Some(message_id)).then_some(index)
+            deduped_indexes
+                .buckets
+                .get(&exact_hash)
+                .and_then(|indexes| {
+                    indexes.find_map(|slot, _| {
+                        let index = deduped_indexes.resolve(slot);
+                        let existing = &deduped[index];
+                        (existing.message_id() == Some(message_id)).then_some(index)
+                    })
                 })
-            })
         };
         let replayed = |deduped_indexes: &DedupeIndexes, deduped: &[E]| {
             // NOTE(2026-05-25, #913): Claude Code /btw sidechains can replay parent usage with the same message ID and a new request ID. Match across request IDs to avoid overcounting (https://github.com/ccusage/ccusage/issues/913).
@@ -310,22 +375,22 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
             } else {
                 sidechain_entry_replay_dedupe_hash(message_id, entry.session_id())
             };
-            deduped_indexes.get(&route_hash).and_then(|indexes| {
-                indexes.iter().find_map(|dedupe_index| {
-                    let index = deduped_indexes.resolve(dedupe_index.index);
-                    let existing = &deduped[index];
-                    let indexed_session_id = dedupe_index
-                        .session_alias
-                        .as_deref()
-                        .unwrap_or(existing.session_id());
-                    (existing.message_id() == Some(message_id)
-                        && indexed_session_id == entry.session_id()
-                        && (candidate_is_sidechain
-                            || existing.is_sidechain()
-                            || absorbs_unclaimed_replay(&entry, existing)))
-                    .then_some(index)
+            deduped_indexes
+                .buckets
+                .get(&route_hash)
+                .and_then(|indexes| {
+                    indexes.find_map(|slot, alias| {
+                        let index = deduped_indexes.resolve(slot);
+                        let existing = &deduped[index];
+                        let indexed_session_id = alias.unwrap_or(existing.session_id());
+                        (existing.message_id() == Some(message_id)
+                            && indexed_session_id == entry.session_id()
+                            && (candidate_is_sidechain
+                                || existing.is_sidechain()
+                                || absorbs_unclaimed_replay(&entry, existing)))
+                        .then_some(index)
+                    })
                 })
-            })
         };
         let existing_index = match existing_index {
             // NOTE(2026-11-20, #2255): A record can match its slot through a copy in another session while a sidechain replay of it in its own session still survives in a slot of its own. A record that is not itself a replay absorbs that slot, as the replay route would have.
@@ -351,17 +416,17 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
                     sidechain_replay_dedupe_hash(message_id, session_id),
                     sidechain_entry_replay_dedupe_hash(message_id, session_id),
                 ] {
-                    push_deduped_session_alias(deduped_indexes, route_hash, index, session_id);
+                    deduped_indexes.insert(route_hash, index, Some(session_id));
                 }
             }
         }
         for hash in requestless_hashes.into_iter().flatten() {
-            push_deduped_index(deduped_indexes, hash, index);
+            deduped_indexes.insert(hash, index, None);
         }
         let discarded = if should_replace_deduped_entry(&entry, &deduped[index]) {
             let previous = std::mem::replace(&mut deduped[index], entry);
             if entry_exact_hash(&previous) != Some(hash) {
-                push_deduped_index(deduped_indexes, hash, index);
+                deduped_indexes.insert(hash, index, None);
             }
             let survivor = &deduped[index];
             let replay_route_changed = previous.session_id() != survivor.session_id()
@@ -369,16 +434,16 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
                 || previous.message_id() != survivor.message_id();
             if replay_route_changed && let Some(message_id) = survivor.message_id() {
                 let session_id = survivor.session_id();
-                push_deduped_index(
-                    deduped_indexes,
+                deduped_indexes.insert(
                     sidechain_replay_dedupe_hash(message_id, session_id),
                     index,
+                    None,
                 );
                 if survivor.is_sidechain() {
-                    push_deduped_index(
-                        deduped_indexes,
+                    deduped_indexes.insert(
                         sidechain_entry_replay_dedupe_hash(message_id, session_id),
                         index,
+                        None,
                     );
                 }
             }
@@ -392,21 +457,16 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
     let index = deduped.len();
     deduped.push(entry);
     if let Some((hash, None)) = dedupe_lookup {
-        push_new_deduped_index(deduped_indexes, hash, index);
+        deduped_indexes.insert_new(hash, index);
         if let Some(response_hash) = requestless_response_hash(&deduped[index]) {
-            push_new_deduped_index(deduped_indexes, response_hash, index);
+            deduped_indexes.insert_new(response_hash, index);
         }
         let survivor = &deduped[index];
         if let Some(message_id) = survivor.message_id() {
             let session_id = survivor.session_id();
-            push_new_deduped_index(
-                deduped_indexes,
-                sidechain_replay_dedupe_hash(message_id, session_id),
-                index,
-            );
+            deduped_indexes.insert_new(sidechain_replay_dedupe_hash(message_id, session_id), index);
             if survivor.is_sidechain() {
-                push_new_deduped_index(
-                    deduped_indexes,
+                deduped_indexes.insert_new(
                     sidechain_entry_replay_dedupe_hash(message_id, session_id),
                     index,
                 );

@@ -94,6 +94,45 @@ fn a_file_linked_from_another_root_is_counted_once_in_either_order() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_configured_kimi_store_owns_its_sessions_even_through_two_links() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let first = fixture.path("first");
+    let second = fixture.path("outer/inner");
+    fixture.write_file("first/config.json", r#"{"model":"first-model"}"#);
+    fixture.write_file("second/config.json", r#"{"model":"second-model"}"#);
+    fixture.write_file(
+        "second/sessions/group/s/wire.jsonl",
+        r#"{"timestamp":1767312000,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":100}}}}"#,
+    );
+    symlink(
+        fixture.path("second/sessions/group"),
+        fixture.create_dir_all("first/sessions").join("group"),
+    )
+    .unwrap();
+    symlink(fixture.create_dir_all("bridge"), fixture.path("outer")).unwrap();
+    symlink(fixture.path("second"), &second).unwrap();
+    let load = |roots: String| {
+        let output = support::hermetic_command(fixture.root())
+            .env("KIMI_DATA_DIR", roots)
+            .args(["kimi", "daily", "--json", "--offline"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["totals"]["inputTokens"], 100);
+        report
+    };
+    let original = load(second.display().to_string());
+    assert_ne!(load(first.display().to_string()), original);
+    for (a, b) in [(&first, &second), (&second, &first)] {
+        assert_eq!(load(format!("{},{}", a.display(), b.display())), original);
+    }
+}
+
 #[test]
 fn debug_reports_missing_home_once_for_every_default_root_reader() {
     let fixture = Fixture::new();

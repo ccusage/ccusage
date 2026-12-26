@@ -1,12 +1,11 @@
-use ccusage_adapter_common::chunk_file_indexes_by_size;
 use ccusage_core::{
     Color, ColumnKind, MILLIS_PER_DAY, Pricing, PricingMap, Result, SimpleTable, TimestampMs,
     attach_estimated_models, attach_unpriced_models, cli, cli_error, color, date_range_bounds_ms,
     fast, format_breakdown_model_label, format_currency, format_models_multiline, format_number,
-    format_rfc3339_millis, json_float, model_aliases, parse_ts_timestamp, pricing, print_box_title,
-    print_estimated_pricing_notes_for_models, print_json_or_jq,
+    format_rfc3339_millis, input, json_float, json_output, model_aliases, parse_ts_timestamp,
+    pricing, print_box_title, print_estimated_pricing_notes_for_models,
     print_missing_pricing_warnings_for_models, resolve_tz, sanitize_terminal_text, sum_costs,
-    terminal_style, terminal_width, wants_json,
+    terminal_style, terminal_width,
 };
 
 mod aggregate;
@@ -60,7 +59,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
     let speed = resolve_codex_speed(args.options.codex_speed);
     if let Some(requested_id) = args.session_id {
         let session_id = resolve_session_id(&groups, &requested_id)?.to_string();
-        if wants_json(&shared) {
+        if let Some(json) = json_output(&shared) {
             let output = session_detail_json(
                 &session_id,
                 &groups[&session_id],
@@ -68,11 +67,11 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
                 speed,
                 shared.mode,
             );
-            return print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost);
+            return json.print(output);
         }
         groups.retain(|id, _| id == &session_id);
     }
-    if wants_json(&shared) {
+    if let Some(json) = json_output(&shared) {
         let output = report_from_groups(
             &groups,
             args.kind,
@@ -81,7 +80,7 @@ pub fn run(args: AgentCommandArgs) -> Result<()> {
             shared.mode,
             shared.order,
         );
-        return print_json_or_jq(output, shared.jq.as_deref(), shared.no_cost);
+        return json.print(output);
     }
     print_table_from_groups(&groups, args.kind, pricing, speed, &shared)
 }

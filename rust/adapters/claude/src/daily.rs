@@ -20,11 +20,13 @@ mod accumulate;
 mod read;
 mod record;
 mod response_chain;
+pub(crate) mod session;
 
 use accumulate::summarize_daily_entries;
 use read::read_daily_usage_file_with_diagnostics;
 pub(super) use read::{
-    ClaimEntry, find_mirror_sessions, has_usage, read_claim_entries, read_usage_file,
+    BlockEntry, BlockView, ClaimEntry, find_mirror_sessions, has_usage, read_block_file,
+    read_claim_entries, read_usage_file, usage_reaches,
 };
 pub(super) use record::parse_usage_line;
 use record::{ClaudeEntry, RecordedCost};
@@ -182,12 +184,20 @@ impl ParsedUsage<'_> {
     }
 
     fn into_daily(self, models: &mut DisplayModels) -> ClaudeEntry {
+        self.into_report(models, std::convert::identity)
+    }
+
+    fn into_report<P>(
+        self,
+        models: &mut DisplayModels,
+        project: impl FnOnce(Arc<str>) -> P,
+    ) -> ClaudeEntry<P> {
         ClaudeEntry {
             model: models.intern(self.raw_model.as_deref(), &self.usage),
             key: self.key,
             is_sidechain: self.is_sidechain,
             date: self.date,
-            project: self.project,
+            project: project(self.project),
             usage: self.usage,
             cost: self.cost,
             missing_pricing: self.missing_pricing_model.is_some(),

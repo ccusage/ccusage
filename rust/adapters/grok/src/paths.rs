@@ -1,9 +1,9 @@
-use std::path::PathBuf;
+use std::{ops::ControlFlow, path::PathBuf};
 
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
 use crate::Result;
-use ccusage_adapter_common::collect_files_with_extension;
+use ccusage_adapter_common::visit_files_matching;
 use ccusage_core::Diagnostics;
 
 pub(crate) const GROK_HOME_ENV: &str = "GROK_HOME";
@@ -22,15 +22,15 @@ fn resolve_root() -> Option<PathBuf> {
 pub(super) fn discover_session_files(diagnostics: &Diagnostics) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     if let Some(root) = resolve_root() {
-        let sessions = root.join("sessions");
-        if sessions.is_dir() {
-            let mut updates = Vec::new();
-            collect_files_with_extension(&sessions, "jsonl", &mut updates, diagnostics);
-            updates.retain(|path| {
-                path.file_name().and_then(|name| name.to_str()) == Some("updates.jsonl")
-            });
-            files.extend(updates);
-        }
+        let _ = visit_files_matching(
+            &root.join("sessions"),
+            &|path| path.file_name().is_some_and(|name| name == "updates.jsonl"),
+            &mut |path| {
+                files.push(path);
+                ControlFlow::Continue(())
+            },
+            diagnostics,
+        );
     }
     files.sort();
     Ok(files)
@@ -134,6 +134,20 @@ mod tests {
             assert_eq!(files.len(), 1);
             assert!(files[0].to_string_lossy().contains("session-a"));
         })
+    }
+
+    #[test]
+    fn missing_sessions_are_quiet_but_a_file_in_their_place_is_unreadable() {
+        let fixture = fs_fixture!({});
+        Environment::with_var(GROK_HOME_ENV, fixture.root()).run(|| {
+            let diagnostics = Diagnostics::new("grok");
+            assert!(discover_session_files(&diagnostics).unwrap().is_empty());
+            assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::Unreadable), 0);
+
+            fixture.write_file("sessions", "not a directory");
+            assert!(discover_session_files(&diagnostics).unwrap().is_empty());
+            assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::Unreadable), 1);
+        });
     }
 
     #[test]

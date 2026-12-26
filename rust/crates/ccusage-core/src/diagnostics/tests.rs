@@ -12,6 +12,22 @@ fn invalid_timestamp(unit: &str, line: u32) -> Skip {
 }
 
 #[test]
+fn emptiness_includes_notes_skips_and_stale_inputs() {
+    let diagnostics = Diagnostics::new("test");
+    assert!(diagnostics.is_empty());
+    diagnostics.debug_note(Path::new("session.jsonl"), "incomplete");
+    assert!(!diagnostics.is_empty());
+
+    let skips = diagnostics.isolated();
+    skips.record(invalid_timestamp("session.jsonl", 1));
+    assert!(!skips.is_empty());
+
+    let stale = diagnostics.isolated();
+    stale.skip_stale();
+    assert!(!stale.is_empty());
+}
+
+#[test]
 fn stable_database_row_ids_survive_changed_scan_ordinals() {
     let diagnostics = Diagnostics::new("opencode").for_table("message");
     for (id, ordinal) in [("row-a", 1), ("row-a", 7), ("row-b", 1)] {

@@ -90,7 +90,7 @@ fn load_with_cutoffs(
             fork_copies,
             &context,
             &mut collector,
-            4,
+            ccusage_adapter_common::plan_reads(shared.single_thread, 4, Some(4)).unwrap(),
             open,
         ),
         None => load_rows_in_order(

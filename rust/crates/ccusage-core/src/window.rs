@@ -1,7 +1,7 @@
 use jiff::tz::TimeZone as JiffTimeZone;
 
 use crate::{
-    TimestampMs,
+    PruneBefore, TimestampMs,
     cli::{DateBound, IsoDate, SharedArgs},
     date_at, date_range_bounds_ms, resolve_tz,
 };
@@ -61,6 +61,12 @@ impl ReportWindow {
     pub fn bounds_ms(&self) -> (Option<i64>, Option<i64>) {
         date_range_bounds_ms(self.since, self.until, &self.timezone)
     }
+
+    /// Allows stale log probes only after the report starts, with a day of clock skew.
+    pub fn prune_before(&self, now: TimestampMs) -> Option<PruneBefore> {
+        let (since, _) = date_range_bounds_ms(self.since, None, &self.timezone);
+        crate::date_utils::pruning_cutoff(since, now.as_millis())
+    }
 }
 
 #[cfg(test)]
@@ -115,5 +121,74 @@ mod tests {
         assert!(!window(Some("20260102"), None, Some("UTC")).contains_timestamp(timestamp));
         assert!(window(Some("20260102"), None, Some("Asia/Tokyo")).contains_timestamp(timestamp));
         assert!(ReportWindow::unbounded().contains_timestamp(timestamp));
+    }
+
+    #[test]
+    fn pruning_needs_a_started_window_and_keeps_a_full_day_of_margin() {
+        let window_start = crate::parse_ts_timestamp("2026-03-29T23:00:00Z").unwrap();
+        for report in [
+            ReportWindow::unbounded(),
+            window(None, Some("20260401"), Some("UTC")),
+        ] {
+            assert!(report.prune_before(window_start).is_none());
+        }
+        let report = window(Some("20260330"), None, Some("Europe/London"));
+        assert!(
+            report
+                .prune_before(window_start.checked_sub_millis(1).unwrap())
+                .is_none()
+        );
+        let cutoff = report.prune_before(window_start).unwrap();
+        let margin = crate::parse_ts_timestamp("2026-03-28T23:00:00Z")
+            .unwrap()
+            .as_millis();
+        assert!(cutoff.is_stale(margin - 1));
+        assert!(!cutoff.is_stale(margin));
+        assert!(!cutoff.is_stale(window_start.as_millis()));
+    }
+
+    #[test]
+    fn local_days_and_millisecond_filters_agree_at_both_edges() {
+        for (zone, day, start, end) in [
+            (
+                "Europe/London",
+                "20260329",
+                "2026-03-29T00:00:00Z",
+                "2026-03-29T23:00:00Z",
+            ),
+            (
+                "Europe/London",
+                "20261025",
+                "2026-10-24T23:00:00Z",
+                "2026-10-26T00:00:00Z",
+            ),
+            (
+                "Asia/Kathmandu",
+                "20260102",
+                "2026-01-01T18:15:00Z",
+                "2026-01-02T18:15:00Z",
+            ),
+        ] {
+            let report = window(Some(day), Some(day), Some(zone));
+            let start = crate::parse_ts_timestamp(start).unwrap().as_millis();
+            let end = crate::parse_ts_timestamp(end).unwrap().as_millis();
+            assert_eq!(
+                report.bounds_ms(),
+                (Some(start), Some(end)),
+                "{day} in {zone}"
+            );
+            for (ms, inside) in [
+                (start - 1, false),
+                (start, true),
+                (end - 1, true),
+                (end, false),
+            ] {
+                assert_eq!(
+                    report.contains_timestamp(TimestampMs::from_millis(ms)),
+                    inside,
+                    "{ms} in {zone}"
+                );
+            }
+        }
     }
 }

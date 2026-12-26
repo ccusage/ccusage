@@ -16,6 +16,12 @@ projects/{project}/{sessionId}.jsonl
 
 `projects/` is scanned recursively, so both nested session directories and legacy flat JSONL files can be loaded.
 
+When projects link to the same transcript, discovery assigns it to the original
+project before applying `--project`. This keeps each project's share consistent
+with the unfiltered report. Only the selected transcripts are opened, but a
+directory that cannot be scanned can still produce a diagnostic for another
+project.
+
 Sidechain entries:
 
 - Claude Code may write `isSidechain: true` entries for isolated sidechain
@@ -80,6 +86,12 @@ response never reports zero top-level counters beside `message` iterations that
 report usage, so such a record also adds no advisor entries, though its malformed
 advisor iterations are still diagnosed; while the original transcript remains, its
 advisor entries are counted once.
+
+Run `nix build --no-link .#verify-rust` from the repository root to check
+[the split](usage_wire/cache_split.rs) for every pair of counts. The one-hour
+share cannot exceed the declared total, and the five-minute share accounts
+for the rest. Fixture tests cover which fields supply those counts and what
+happens when the total is absent.
 
 All reports parse direct assistant records first, then AgentProgress records under
 `data.message.message`. Duplicate selection prefers main-thread usage, then the

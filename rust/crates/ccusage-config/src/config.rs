@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
+use std::{cell::RefCell, collections::BTreeMap, io, path::PathBuf};
 
 use ccusage_cli::{ContextThresholds, NamedPiStore};
 
@@ -27,6 +27,15 @@ pub struct ConfigContext {
 
 impl ConfigContext {
     pub fn from_args(args: &[String]) -> Self {
+        Self::from_args_in(args, std::env::current_dir)
+    }
+
+    #[cfg(any(test, feature = "test-environment"))]
+    pub fn from_args_in_project(args: &[String], project: &std::path::Path) -> Self {
+        Self::from_args_in(args, || Ok(project.to_owned()))
+    }
+
+    fn from_args_in(args: &[String], current_dir: impl FnOnce() -> io::Result<PathBuf>) -> Self {
         let command = detect_config_command(args);
         if args
             .iter()
@@ -42,7 +51,7 @@ impl ConfigContext {
             return Self::empty(command);
         }
         let explicit_path = scan_config_path(args);
-        let (file, error, warnings) = load_config_value(explicit_path.as_deref());
+        let (file, error, warnings) = load_config_value(explicit_path.as_deref(), current_dir);
         let mut context = Self::empty(command);
         context.error = error;
         context.warnings = RefCell::new(warnings);

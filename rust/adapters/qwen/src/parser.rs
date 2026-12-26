@@ -119,7 +119,8 @@ fn parse_line(
     // NOTE(2026-11-21, #2168): Qwen Code's cost-ledger.ts treats total minus prompt as output including thinking when both counts are valid. Use that definition for records without a candidate count; a total alone cannot distinguish prompt and output.
     let prompt_tokens = usage.prompt_token_count.unwrap_or_default();
     let total_tokens = usage.total_token_count;
-    let cache_read_tokens = usage.cached_content_token_count.min(prompt_tokens);
+    let split =
+        ccusage_core::input::split_input(prompt_tokens, usage.cached_content_token_count, 0);
     let output_tokens = match usage.candidates_token_count {
         Some(candidates) if total_tokens > prompt_tokens => {
             candidates.min(total_tokens - prompt_tokens)
@@ -129,10 +130,10 @@ fn parse_line(
         None => 0,
     };
     let raw_usage = TokenUsageRaw {
-        input_tokens: prompt_tokens - cache_read_tokens,
+        input_tokens: split.ordinary,
         output_tokens,
         cache_creation_input_tokens: 0,
-        cache_read_input_tokens: cache_read_tokens,
+        cache_read_input_tokens: split.read,
         speed: None,
         cache_creation: None,
     };

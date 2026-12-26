@@ -649,7 +649,7 @@ fn overrides_retain_the_models_dev_exact_only_boundary() {
         r#"{"sample-premium": {"exactOnly": true, "cost": {"input": 3000000, "output": 4000000}}}"#,
     );
     let mut pricing = layered(&primary, Some(&embedded));
-    pricing.enable_models_dev_fallback = false;
+    pricing.models_dev_source = None;
     let model = "sample-premium".to_string();
     let override_value = ccusage_cli::PricingOverride {
         input_cost_per_token: Some(5.0),

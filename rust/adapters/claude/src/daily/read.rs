@@ -3,7 +3,7 @@ use ccusage_adapter_common::{
     json::JsonText,
     jsonl::{self, Interruption, ReadPolicy},
 };
-use ccusage_core::{Diagnostics, SkipKind};
+use ccusage_core::{Diagnostics, PruneBefore, SkipKind};
 use std::{
     ops::ControlFlow,
     path::Path,
@@ -48,6 +48,19 @@ pub(crate) fn has_usage(path: &Path, projects_root: Option<&Path>) -> bool {
         }
     })
     .is_ok_and(|found| found.is_some())
+}
+
+pub(crate) fn usage_reaches(
+    line: &[u8],
+    threshold: PruneBefore,
+    path_session: &dyn Fn() -> String,
+) -> Option<bool> {
+    let json = JsonText::new(line);
+    let entry = admit(&json).ok()?;
+    Some(
+        !threshold.is_stale(entry.timestamp.as_millis())
+            && !entry.record.is_fork_copy(&path_session()),
+    )
 }
 
 pub(super) enum Refusal {
@@ -164,6 +177,7 @@ pub(crate) fn read_usage_file<E>(
     diagnostics: &Diagnostics,
     mut build: impl FnMut(ParsedUsage<'_>, &[u8]) -> E,
 ) -> Vec<E> {
+    let _span = ccusage_core::profiler::span("claude.read_file");
     let project: Arc<str> = Arc::from(extract_project(path, projects_root));
     let mut file_pricing = FilePricing {
         table: pricing,
@@ -238,11 +252,79 @@ pub(crate) fn read_usage_file<E>(
     )
 }
 
-pub(crate) struct ClaimEntry {
-    key: DedupKey,
-    usage: TokenUsageRaw,
+pub(crate) struct UsageRecord<T> {
+    pub(crate) key: DedupKey,
+    pub(crate) usage: TokenUsageRaw,
     is_sidechain: bool,
     records_cost: bool,
+    pub(crate) details: T,
+}
+
+pub(crate) type ClaimEntry = UsageRecord<()>;
+
+pub(crate) struct BlockDetails {
+    pub(crate) cost: f64,
+    pub(crate) model: Option<Arc<str>>,
+    pub(crate) usage_limit_reset_time: Option<TimestampMs>,
+    pub(crate) date: crate::cli::IsoDate,
+    pub(crate) in_session: bool,
+}
+
+pub(crate) type BlockEntry = UsageRecord<BlockDetails>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum BlockView<'a> {
+    Report,
+    Session(&'a str),
+    Window,
+}
+
+pub(crate) fn read_block_file(
+    path: &Path,
+    projects_root: Option<&Path>,
+    tz: &JiffTimeZone,
+    pricing: PriceTable<'_>,
+    diagnostics: &Diagnostics,
+    view: BlockView<'_>,
+) -> Vec<BlockEntry> {
+    let hook_session = match view {
+        BlockView::Session(id) => Some(id),
+        BlockView::Window | BlockView::Report => None,
+    };
+    let path_matches =
+        hook_session.is_some_and(|id| crate::extract_session_parts(path, projects_root).0 == id);
+    let mut models = DisplayModels::default();
+    read_usage_file(
+        path,
+        projects_root,
+        tz,
+        pricing,
+        diagnostics,
+        |parsed, line| {
+            let details = BlockDetails {
+                cost: parsed.cost,
+                model: if matches!(view, BlockView::Report) {
+                    models.intern(parsed.raw_model.as_deref(), &parsed.usage)
+                } else {
+                    None
+                },
+                usage_limit_reset_time: crate::load::usage_limit_reset_time_from_line_bytes(
+                    line,
+                    parsed.is_api_error_message,
+                ),
+                date: parsed.date,
+                in_session: path_matches
+                    || hook_session.is_some_and(|id| parsed.key.session_id.as_ref() == id),
+            };
+            UsageRecord {
+                key: parsed.key,
+                usage: parsed.usage,
+                is_sidechain: parsed.is_sidechain,
+                records_cost: parsed.cost_usd.is_some(),
+                details,
+            }
+        },
+    )
 }
 
 impl ClaimEntry {
@@ -257,11 +339,12 @@ impl ClaimEntry {
             usage: *entry.usage(),
             is_sidechain: entry.is_sidechain(),
             records_cost: entry.records_cost(),
+            details: (),
         }
     }
 }
 
-impl DedupEntry for ClaimEntry {
+impl<T> DedupEntry for UsageRecord<T> {
     fn timestamp(&self) -> TimestampMs {
         self.key.timestamp
     }
@@ -315,6 +398,7 @@ pub(crate) fn read_claim_entries(
                 usage: record.message.usage.usage,
                 is_sidechain,
                 records_cost: record.cost_usd.is_some(),
+                details: (),
             });
             for (index, advisor) in advisors.usages.into_iter().enumerate() {
                 entries.push(ClaimEntry {
@@ -322,6 +406,7 @@ pub(crate) fn read_claim_entries(
                     usage: advisor.usage,
                     is_sidechain,
                     records_cost: false,
+                    details: (),
                 });
             }
         },

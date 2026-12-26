@@ -5,16 +5,17 @@ mod parallel;
 mod walk;
 
 pub use discovery::{DiscoverFiles, DiscoveredFile, read_discovered_files, read_discovered_paths};
-pub use parallel::{Split, chunk_file_indexes_by_size, map_parallel, worker_count};
+pub use parallel::{ReadWorkers, Split, map_parallel, plan_reads, worker_count};
 pub use walk::{
-    DirectoryMatch, any_file_matching, collect_files_by_root, collect_files_in_roots,
-    collect_files_with_extension, collect_layout_files, dir_entries, visit_file_candidates,
-    visit_files_matching, visit_usage_files,
+    DirectoryMatch, FileCandidate, any_file_matching, collect_files_by_root,
+    collect_files_in_roots, collect_files_with_extension, collect_layout_files, dir_entries,
+    visit_file_candidates, visit_files_matching, visit_usage_files,
 };
 
 pub mod billing;
 pub mod claims;
 pub mod dedupe;
+pub mod file_cache;
 pub mod json;
 pub mod jsonl;
 pub(crate) mod pipeline;

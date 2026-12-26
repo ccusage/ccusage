@@ -149,28 +149,14 @@ fn accumulate_codex_usage_into_model_usage(
     let is_long_context = event.input_tokens > model.long_context_threshold;
     let usage = CodexUsageBucket::from_usage(event, is_long_context);
     let (tier, configured_copy_tiers) = attribution.pricing_tiers();
-    model_usage.add_usage(usage, tier);
+    model_usage.add_usage(
+        usage,
+        tier,
+        configured_copy_tiers,
+        model.time_dependent.then_some(timestamp),
+    );
     model_usage
         .recorded_tier_usage
         .add(attribution.recorded_tier(), usage);
-    if let Some(tiers) = configured_copy_tiers {
-        *model_usage.configured_copy_usage.entry(tiers).or_default() += usage;
-    }
-    if model.time_dependent {
-        let timestamped_usage = model_usage
-            .timestamped_usage
-            .entry(timestamp.as_millis())
-            .or_default();
-        timestamped_usage.usage += usage;
-        if let Some(tier) = tier {
-            timestamped_usage.tier_usage[tier] += usage;
-        }
-        if let Some(tiers) = configured_copy_tiers {
-            *timestamped_usage
-                .configured_copy_usage
-                .entry(tiers)
-                .or_default() += usage;
-        }
-    }
     model_usage.is_fallback |= attribution.is_fallback;
 }

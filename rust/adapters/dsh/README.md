@@ -17,6 +17,9 @@ skipped. A request found in more than one root is counted once.
 
 DeepSeek Harness keeps earlier log generations beside the newest one after a session migrates,
 so the adapter reads only the highest `v<N>` generation in each session directory.
+Linking an older generation into another configured root cannot bring it back
+into the report. A link under an older name elsewhere also cannot hide a file
+that won in its own directory.
 `session.jsonl` is generation zero. Compressed logs are appended one zstd frame per write batch,
 so a torn final frame keeps the records before it. When the log does not change during the read,
 the torn tail is reported as skipped input; a log that is still being written is only noted at

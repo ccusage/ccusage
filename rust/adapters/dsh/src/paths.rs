@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ops::ControlFlow,
     path::{Path, PathBuf},
 };
@@ -31,43 +31,63 @@ pub(super) fn discover_session_files(diagnostics: &Diagnostics) -> Result<Vec<Pa
         order: usize,
         file: PathBuf,
         identity: PathBuf,
+        owned: bool,
     }
     let sessions = roots()
         .into_iter()
         .map(|dir| dir.join(DSH_SESSIONS_DIR_NAME))
         .collect::<Vec<_>>();
     let mut newest = BTreeMap::<(usize, PathBuf), Generation>::new();
+    let mut superseded = BTreeSet::new();
     let mut order = 0;
     let _ = visit_file_candidates(
         &sessions,
         &|_, path| session_generation(path).is_some(),
-        &mut |index, file, identity| {
+        &mut |entry| {
+            let file = entry.path;
             let (Some(number), Some(dir)) = (session_generation(&file), file.parent()) else {
                 return ControlFlow::Continue(());
             };
             order += 1;
-            let key = (index, dir.to_path_buf());
+            let owned = !entry.is_symlink;
+            let key = (entry.root, dir.to_path_buf());
+            let candidate = Generation {
+                number,
+                order,
+                file,
+                identity: entry.identity,
+                owned,
+            };
             if newest
                 .get(&key)
                 .is_none_or(|previous| previous.number < number)
             {
-                newest.insert(
-                    key,
-                    Generation {
-                        number,
-                        order,
-                        file,
-                        identity,
-                    },
-                );
+                if let Some(previous) = newest.insert(key, candidate)
+                    && previous.owned
+                {
+                    superseded.insert(previous.identity);
+                }
+            } else if owned {
+                superseded.insert(candidate.identity);
             }
             ControlFlow::Continue(())
         },
         diagnostics,
     );
+    let owned_winners = newest
+        .values()
+        .filter(|log| log.owned)
+        .map(|log| log.identity.clone())
+        .collect::<BTreeSet<_>>();
+    let superseded = superseded
+        .into_iter()
+        .filter(|identity| !owned_winners.contains(identity))
+        .collect::<BTreeSet<_>>();
     // NOTE(2026-12-24, #2786): The newest generation can link to another root. Deduplicating before selection would revive the older file.
     let files = dedupe_preferred(
-        newest.into_values(),
+        newest
+            .into_values()
+            .filter(|log| !superseded.contains(&log.identity)),
         |log| log.identity.clone(),
         |next, old| next.order < old.order,
     );
@@ -157,6 +177,72 @@ mod tests {
             Environment::with_var(DSH_HOME_ENV, &roots).run(|| {
                 let files = discover_session_files(&Diagnostics::new("dsh")).unwrap();
                 assert_eq!(files.as_slice(), std::slice::from_ref(&target));
+            });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_alias_does_not_revive_a_generation_superseded_in_its_session_directory() {
+        let fixture = fs_fixture!({
+            "first/sessions/p/a/session.v3.jsonl": "",
+            "first/sessions/p/a/session.v4.jsonl": "",
+        });
+        fixture.create_dir_all("second/sessions/p/b");
+        std::os::unix::fs::symlink(
+            fixture.path("first/sessions/p/a/session.v3.jsonl"),
+            fixture.path("second/sessions/p/b/session.v3.jsonl"),
+        )
+        .unwrap();
+        let target = fixture.path("first/sessions/p/a/session.v4.jsonl");
+        for (a, b) in [("first", "second"), ("second", "first")] {
+            let roots = format!(
+                "{},{}",
+                fixture.path(a).display(),
+                fixture.path(b).display()
+            );
+            Environment::with_var(DSH_HOME_ENV, &roots).run(|| {
+                let files = discover_session_files(&Diagnostics::new("dsh")).unwrap();
+                assert_eq!(files.as_slice(), std::slice::from_ref(&target));
+            });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_owned_newest_generation_survives_a_lower_generation_alias_elsewhere() {
+        let fixture = fs_fixture!({
+            "sessions/p/a/session.v4.jsonl": "",
+            "sessions/p/b/session.v4.jsonl": "",
+        });
+        let owned = fixture.path("sessions/p/a/session.v4.jsonl");
+        let other = fixture.path("sessions/p/b/session.v4.jsonl");
+        std::os::unix::fs::symlink(&owned, fixture.path("sessions/p/b/session.v3.jsonl")).unwrap();
+        Environment::with_var(DSH_HOME_ENV, fixture.root()).run(|| {
+            assert_eq!(
+                discover_session_files(&Diagnostics::new("dsh")).unwrap(),
+                vec![owned, other]
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_owned_newest_generation_survives_a_lower_generation_alias_in_another_root() {
+        let fixture = fs_fixture!({ "first/sessions/p/a/session.v4.jsonl": "" });
+        fixture.create_dir_all("second/sessions/p/b");
+        let owned = fixture.path("first/sessions/p/a/session.v4.jsonl");
+        std::os::unix::fs::symlink(&owned, fixture.path("second/sessions/p/b/session.v3.jsonl"))
+            .unwrap();
+        for (a, b) in [("first", "second"), ("second", "first")] {
+            let roots = format!(
+                "{},{}",
+                fixture.path(a).display(),
+                fixture.path(b).display()
+            );
+            Environment::with_var(DSH_HOME_ENV, &roots).run(|| {
+                let files = discover_session_files(&Diagnostics::new("dsh")).unwrap();
+                assert_eq!(files.as_slice(), std::slice::from_ref(&owned));
             });
         }
     }
