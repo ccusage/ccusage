@@ -62,7 +62,7 @@ mod tests {
     use super::*;
     fn try_parse_with(args: Vec<OsString>, config: &ConfigContext) -> Result<Command, String> {
         let mut command = ccusage_cli_parser::parse_from_with_config(args, config)?;
-        super::super::resolve_report_clock(&mut command, ccusage_cli::ReportClock::System)?;
+        super::super::resolve_report_time(&mut command, ccusage_cli::ReportClock::System)?;
         Ok(command)
     }
 
@@ -143,6 +143,47 @@ mod tests {
 
     fn unified(args: &[&str]) -> AgentCommandArgs {
         unified_with_config(args, CONFIG)
+    }
+
+    #[test]
+    fn the_long_running_statusline_can_resolve_local_time_on_each_request() {
+        let args = ["ccusage", "codex", "statusline", "--mcp"].map(OsString::from);
+        let mut command =
+            ccusage_cli_parser::parse_from_with_config(args, &ccusage_cli::NoConfig).unwrap();
+        super::super::resolve_report_time(&mut command, ccusage_cli::ReportClock::System).unwrap();
+        assert!(command.shared().unwrap().timezone.is_none());
+    }
+
+    #[test]
+    fn an_unconfigured_source_keeps_local_time_when_the_parent_uses_utc() {
+        let mut shared = ccusage_cli::SharedArgs::with_defaults();
+        super::super::set_report_time(
+            &mut shared,
+            ccusage_cli::ReportClock::System,
+            Some(&ccusage_cli::ReportTimezone::UTC),
+        );
+        assert_eq!(shared.timezone.unwrap().name(), "local");
+    }
+
+    #[test]
+    fn resolves_the_local_day_before_splitting_the_report_across_sources() {
+        let report = unified_with_config(
+            &["daily"],
+            r#"{"codex":{"defaults":{"timezone":"Asia/Tokyo"}}}"#,
+        );
+        assert_eq!(report.shared.timezone.as_ref().unwrap().name(), "local");
+        for (agent, source) in &report.sources {
+            let expected = if agent == "codex" {
+                "Asia/Tokyo"
+            } else {
+                "local"
+            };
+            assert_eq!(
+                source.shared.timezone.as_ref().unwrap().name(),
+                expected,
+                "{agent}"
+            );
+        }
     }
 
     #[test]

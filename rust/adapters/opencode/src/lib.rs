@@ -1,4 +1,4 @@
-use ccusage_adapter_common::{collect_files_with_extension, filter_loaded_entries_by_date};
+use ccusage_adapter_common::filter_loaded_entries_by_date;
 use ccusage_core::{
     LoadedEntry, Result, TimestampMs, TokenUsageRaw, UsageSummary, cli, cost, date_at,
     date_range_bounds_ms, debug_log, json_output, pricing, progress, sort_report_rows,

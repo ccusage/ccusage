@@ -448,7 +448,7 @@ fn omp_filled_cost_total(cost: Option<&PiCost>) -> Option<f64> {
     )
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PiSessionHeader {
     pub(crate) session_id: Option<String>,
     pub(crate) parent_session: ParentSession,
@@ -524,17 +524,27 @@ impl std::ops::Deref for PiLoadedEntry {
 pub(crate) struct PiSessionData {
     pub(crate) header: Option<PiSessionHeader>,
     usage: Vec<PiUsageRecord>,
+    usage_complete: bool,
     inherited_usage: usize,
     entry_links: PiEntryLinks,
     pub(crate) entries: Vec<PiLoadedEntry>,
 }
 
+pub(crate) struct ReplayPrefix {
+    pub(crate) reported: usize,
+    pub(crate) complete: bool,
+}
+
 impl PiSessionData {
+    pub(crate) fn has_replay_history(&self) -> bool {
+        !self.usage.is_empty()
+    }
+
     pub(crate) fn matching_replay_prefix(
         &self,
         child: &Self,
         fork_timestamp: crate::TimestampMs,
-    ) -> Option<usize> {
+    ) -> Option<ReplayPrefix> {
         let copied = match (&self.entry_links, &child.entry_links) {
             (PiEntryLinks::Invalid, _) | (_, PiEntryLinks::Invalid) => return None,
             // NOTE(2026-12-14, pi 1.8.0, #2728): pi `createBranchedSession` copies the path to any entry into a fork and keeps the copied entry IDs. Matching by ID finds those copies however the parent branched afterwards, and never takes a new child entry for an uncopied parent entry that has the same usage.
@@ -556,12 +566,15 @@ impl PiSessionData {
             &self.usage,
             fork_timestamp,
         );
-        Some(
-            child.usage[..copied]
+        Some(ReplayPrefix {
+            reported: child.usage[..copied]
                 .iter()
                 .filter(|usage| usage.reported)
                 .count(),
-        )
+            complete: child.usage_complete
+                && child.has_replay_history()
+                && copied == child.usage.len(),
+        })
     }
 }
 
@@ -605,6 +618,7 @@ pub(crate) fn read_session_header(
     Ok(PiSessionData {
         header: header.flatten(),
         usage: Vec::new(),
+        usage_complete: false,
         inherited_usage: 0,
         entry_links: PiEntryLinks::Absent,
         entries: Vec::new(),
@@ -635,6 +649,7 @@ fn read_session_file_data_with_context(
     let prefilter = LinePrefilter::any(&[br#""usage""#, br#""assistant""#]);
     let mut entries = Vec::new();
     let mut usage_records = Vec::new();
+    let mut usage_complete = true;
 
     jsonl::read_file(path, diagnostics, |line, diagnostics| {
         // NOTE(2026-12-03, #2629): omp writes a fixed-width title line before the session header, so the header is not line 0. Skip leading title lines to find it, and keep the title slot out of the entry links.
@@ -648,8 +663,11 @@ fn read_session_file_data_with_context(
                 None => leading = false,
             }
         }
-        if header.is_some()
-            && let Ok(link) = line.decode::<PiEntryLink>()
+        let link = header
+            .as_ref()
+            .and_then(|_| line.decode::<PiEntryLink>().ok());
+        let unchecked = header.is_some() && link.is_none();
+        if let Some(link) = link
             && !matches!(link.r#type.as_deref(), Some("session" | "title"))
         {
             if link.r#type.as_deref() == Some("custom")
@@ -669,11 +687,16 @@ fn read_session_file_data_with_context(
             links.push(link);
         }
         if !line.selected(Some(&prefilter)) {
+            // NOTE(2026-12-26, #2635): A partial write can end before either usage marker appears. Successful link decoding already checked the syntax of ordinary journal lines.
+            if unchecked && line.selected(None) && line.decode::<serde::de::IgnoredAny>().is_err() {
+                usage_complete = false;
+            }
             return;
         }
         let Some(mut record) =
             line.record::<PiRecord<'_>>(path, diagnostics, Some(is_pi_usage_envelope))
         else {
+            usage_complete = usage_complete && rejected_non_usage(line);
             return;
         };
         let number = line.number();
@@ -681,16 +704,15 @@ fn read_session_file_data_with_context(
         let Some(call) = pi_call_usage(&record) else {
             return;
         };
+        let mut reject_usage = |detail: &'static str| {
+            usage_complete = false;
+            diagnostics.record(Skip::record(path, number, SkipKind::InvalidData, detail));
+        };
         let carrier = call.carrier;
         let usage_value = match call.usage {
             UsageKey::Once(raw) => serde_json::from_str::<PiUsageField>(raw.get()).map(Some),
             UsageKey::Repeated => {
-                diagnostics.record(Skip::record(
-                    path,
-                    number,
-                    SkipKind::InvalidData,
-                    "pi usage appears more than once",
-                ));
+                reject_usage("pi usage appears more than once");
                 return;
             }
             UsageKey::Absent => Ok(None),
@@ -698,21 +720,11 @@ fn read_session_file_data_with_context(
         let usage_value = match usage_value {
             Ok(Some(PiUsageField::Object(usage))) => usage,
             Ok(Some(PiUsageField::Malformed)) => {
-                diagnostics.record(Skip::record(
-                    path,
-                    number,
-                    SkipKind::InvalidData,
-                    "pi usage is not an object",
-                ));
+                reject_usage("pi usage is not an object");
                 return;
             }
             Err(_) => {
-                diagnostics.record(Skip::record(
-                    path,
-                    number,
-                    SkipKind::InvalidData,
-                    "pi usage fields do not decode",
-                ));
+                reject_usage("pi usage fields do not decode");
                 return;
             }
             // NOTE(2026-12-14, omp 19.4.1, #2728): omp `normalizeAssistantUsage` also gives an assistant message without `usage` zero usage when it loads a session, so a fork copies it as a zero-token record. Reading the original as the same zero record keeps the copied history aligned.
@@ -737,12 +749,7 @@ fn read_session_file_data_with_context(
         let Some(counted_tokens) =
             ccusage_core::checked_total_usage_tokens(usage, additional.report_remainder)
         else {
-            diagnostics.record(Skip::record(
-                path,
-                number,
-                SkipKind::InvalidData,
-                "Pi token counts exceed the u64 range",
-            ));
+            reject_usage("Pi token counts exceed the u64 range");
             return;
         };
         let parsed_timestamp = timestamp_text
@@ -777,6 +784,7 @@ fn read_session_file_data_with_context(
         let cost = priced.cost;
         let reported = counted_tokens > 0 || cost > 0.0;
         let Some((timestamp_text, timestamp)) = timestamp_text.zip(parsed_timestamp) else {
+            usage_complete = false;
             if reported {
                 diagnostics.record(Skip::record(
                     path,
@@ -881,6 +889,7 @@ fn read_session_file_data_with_context(
         header,
         entry_links: entry_links(links),
         usage: usage_records,
+        usage_complete,
         inherited_usage,
         entries,
     })
@@ -971,6 +980,37 @@ fn pi_call_usage<'a>(record: &'a PiRecord<'a>) -> Option<PiCall<'a>> {
             usage: record.usage,
             omp_fills_usage: false,
         })
+    }
+}
+
+#[cold]
+fn rejected_non_usage(line: jsonl::Line<'_>) -> bool {
+    #[derive(Deserialize)]
+    struct Kind {
+        #[serde(default, deserialize_with = "jsonl::non_empty_string")]
+        r#type: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Envelope {
+        message: Role,
+    }
+
+    #[derive(Deserialize)]
+    struct Role {
+        role: String,
+    }
+
+    // NOTE(2026-12-26, #2635): The prefilter also selects custom records containing the string "assistant". Only a unique type and, for messages, a unique role can rule out usage after decoding fails.
+    let Ok(kind) = line.decode::<Kind>() else {
+        return false;
+    };
+    let kind = kind.r#type.as_deref();
+    match kind {
+        None | Some("message") => line
+            .decode::<Envelope>()
+            .is_ok_and(|row| usage_carrier(kind, Some(row.message.role.trim())).is_none()),
+        Some(_) => usage_carrier(kind, None).is_none(),
     }
 }
 

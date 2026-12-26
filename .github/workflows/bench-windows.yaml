@@ -1,0 +1,264 @@
+name: Windows benchmark
+
+on:
+  push:
+    branches: ['perf/**']
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Baseline ref (defaults to the merge base with main; pass the branch itself for an A/A run)
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: bench-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bench:
+    # NOTE(2026-12-04): Blacksmith Windows images ship without Defender, and Get-MpPreference fails there. The Defender suite runs on GitHub-hosted runners.
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [warm, defender]
+        runner: [blacksmith-32vcpu-windows-2025, windows-2025]
+        exclude:
+          - suite: defender
+            runner: blacksmith-32vcpu-windows-2025
+          # NOTE(2026-12-04): Blacksmith runners only serve the ccusage organization. Forks drop that row instead of repeating the warm suite on GitHub-hosted runners.
+          - runner: ${{ github.repository == 'ccusage/ccusage' && 'none' || 'blacksmith-32vcpu-windows-2025' }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - name: Build baseline and candidate binaries
+        env:
+          BASE_REF: ${{ inputs.base }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_REF" ]; then
+            base="$(git merge-base HEAD origin/main)"
+          else
+            base="$(git rev-parse --verify --quiet --end-of-options "$BASE_REF^{commit}" || git rev-parse --verify --end-of-options "origin/$BASE_REF^{commit}")"
+          fi
+          echo "Baseline: $(git rev-parse --short "$base")  Candidate: $(git rev-parse --short HEAD)"
+          candidate="$(pwd -P)"
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          # NOTE(2026-12-04): rustup reads rust-toolchain.toml from the working directory, not from --manifest-path. Each tree builds with its own pin so a toolchain bump shows up in the comparison.
+          # NOTE(2026-12-25): The candidate checkout is older than the baseline build's outputs, so a shared target directory let cargo treat it as fresh and copy the baseline binary again. Each tree builds into its own target directory.
+          build() {
+            channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$1/rust-toolchain.toml")"
+            (
+              cd "$1"
+              rustup toolchain install "$channel" --profile minimal --no-self-update
+              RUSTUP_TOOLCHAIN="$channel" CARGO_TARGET_DIR="$RUNNER_TEMP/target-$2" cargo build \
+                --manifest-path rust/Cargo.toml --release --locked --bin ccusage --features fetch-litellm-pricing
+            )
+            cp "$RUNNER_TEMP/target-$2/release/ccusage.exe" "$RUNNER_TEMP/$2.exe"
+          }
+          build "$RUNNER_TEMP/base" base
+          build "$candidate" candidate
+          mkdir -p "$RUNNER_TEMP/bench"
+      - name: Generate fixtures
+        run: |
+          node apps/ccusage/scripts/generate-large-fixture.ts \
+            --output-dir "$RUNNER_TEMP/mixed" --codex-output-dir "$RUNNER_TEMP/mixed-codex" \
+            --size-mib 256 --codex-size-mib 256
+          node apps/ccusage/scripts/generate-large-fixture.ts \
+            --output-dir "$RUNNER_TEMP/many-files" --claude-shape many-small-files --size-mib 64
+          mkdir -p "$RUNNER_TEMP/empty-codex"
+          echo "many-files: $(find "$RUNNER_TEMP/many-files" -type f | wc -l) files, large transcripts: $(find "$RUNNER_TEMP/mixed" -type f | wc -l) files"
+          echo "processors: $NUMBER_OF_PROCESSORS"
+      - name: Warm runs (real-time scanning as the runner ships)
+        if: matrix.suite == 'warm'
+        shell: pwsh
+        run: |
+          & .github/scripts/large-last-lines-fixture.ps1 -OutDir "$env:RUNNER_TEMP\large-last-lines" -Files 514
+          "| scenario | processors | phase | metric | base | candidate | change |`n|---|---|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
+          $bench = '.github/scripts/windows-bench.ps1'
+          $common = @{ Base = "$env:RUNNER_TEMP\base.exe"; Candidate = "$env:RUNNER_TEMP\candidate.exe"; OutDir = "$env:RUNNER_TEMP\bench" }
+          & $bench @common -Name mixed-daily -Arguments 'daily', '--json', '--offline' -ClaudeDir "$env:RUNNER_TEMP\mixed" -CodexDir "$env:RUNNER_TEMP\mixed-codex" -Runs 20
+          & $bench @common -Name many-files-daily -Arguments 'claude', 'daily', '--json', '--offline' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
+          & $bench @common -Name many-files-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
+          & $bench @common -Name many-files-since-single-thread -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22', '--single-thread' -ClaudeDir "$env:RUNNER_TEMP\many-files" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20 -SameOutputAs many-files-since
+          & $bench @common -Name large-transcripts-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\mixed" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
+          & $bench @common -Name large-last-lines-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir "$env:RUNNER_TEMP\large-last-lines" -CodexDir "$env:RUNNER_TEMP\empty-codex" -Runs 20
+      - name: Fresh-copy runs under Defender real-time scanning
+        if: matrix.suite == 'defender'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Skip-DefenderBenchmark([string] $message) {
+            Write-Output "::notice title=Windows Defender fresh-copy benchmark::$message"
+            [pscustomobject]@{
+              skipped = $message
+              status = $status | Select-Object AMProductVersion, AMEngineVersion, AntivirusSignatureVersion, RealTimeProtectionEnabled, OnAccessProtectionEnabled, IoavProtectionEnabled, BehaviorMonitorEnabled
+            } | ConvertTo-Json -Depth 4 | Tee-Object (Join-Path $env:RUNNER_TEMP 'bench\defender.json')
+            "Skipped Defender fresh-copy measurements: $message" | Add-Content $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          foreach ($command in 'Get-MpComputerStatus', 'Get-MpPreference', 'Remove-MpPreference', 'Set-MpPreference') {
+            if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
+              Skip-DefenderBenchmark "$command is unavailable on this runner."
+            }
+          }
+          function Read-DefenderSetting([scriptblock] $query) {
+            try {
+              & $query
+            } catch {
+              $unavailable = 0x800106BA, 0x80070422, 0x8004100E, 0x80041010
+              if ($_.Exception.NativeErrorCode -in 'InvalidNamespace', 'InvalidClass', 'NotSupported' -or
+                  $_.Exception.HResult -in $unavailable -or
+                  ($_.FullyQualifiedErrorId -match '\b0x([0-9a-f]{8})\b' -and [Convert]::ToInt32($Matches[1], 16) -in $unavailable)) {
+                Skip-DefenderBenchmark 'The Defender service or its management provider is unavailable.'
+              }
+              throw
+            }
+          }
+          $status = Read-DefenderSetting { Get-MpComputerStatus }
+          if ($status.RealTimeProtectionEnabled -ne $false -or $status.OnAccessProtectionEnabled -ne $false) {
+            Skip-DefenderBenchmark 'First-scan samples require a runner with protection inactive during setup.'
+          }
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+          $runs = 6
+          $labels = @('base', 'candidate')
+          $scenarioNames = @(
+            'defender-many-files-daily'
+            'defender-many-files-since'
+            'defender-many-files-since-single-thread'
+            'defender-large-transcripts-since'
+          )
+          $stage = Join-Path $temp ("bench-defender-" + [guid]::NewGuid().ToString('N'))
+          $relevantPaths = @(
+            $stage
+            (Join-Path $temp 'bench')
+            (Join-Path $temp 'bench-home')
+            (Join-Path $temp 'mixed')
+            (Join-Path $temp 'many-files')
+            (Join-Path $temp 'empty-codex')
+            (Join-Path $temp 'base.exe')
+            (Join-Path $temp 'candidate.exe')
+          )
+          foreach ($scenario in $scenarioNames) {
+            foreach ($label in $labels) {
+              for ($i = 0; $i -lt $runs; $i++) {
+                foreach ($phase in 'fresh-copy', 'rerun') {
+                  $relevantPaths += Join-Path $temp "$scenario-$label-$i-$phase.json"
+                }
+              }
+            }
+          }
+          $processSamples = @('base.exe', 'candidate.exe', (Join-Path $temp 'base.exe'), (Join-Path $temp 'candidate.exe'))
+          $relevantExtensions = @('jsonl', 'json', 'exe')
+          function ConvertTo-BenchPathPattern([string] $exclusion) {
+            $path = [Environment]::ExpandEnvironmentVariables($exclusion).Trim().Replace('/', '\').TrimEnd('\')
+            return [regex]::Escape($path).Replace('\*', '[^\\]*').Replace('\?', '[^\\]')
+          }
+          function Test-BenchExclusionPath([string] $exclusion) {
+            $pattern = ConvertTo-BenchPathPattern $exclusion
+            $match = [regex]::new("^$pattern(?:\\|$)", [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            foreach ($candidate in $relevantPaths) {
+              if ($match.IsMatch($candidate)) { return $true }
+            }
+            return $false
+          }
+          function Test-BenchExclusionProcess([string] $exclusion) {
+            $pattern = ConvertTo-BenchPathPattern $exclusion
+            foreach ($sample in $processSamples) {
+              if ($sample.Replace('/', '\') -match "^$pattern$") { return $true }
+            }
+            return $false
+          }
+          function Test-BenchExclusionExtension([string] $exclusion) {
+            $extension = $exclusion.Trim().TrimStart('.')
+            if ($extension.StartsWith('*.')) { $extension = $extension.Substring(2) }
+            foreach ($sample in $relevantExtensions) {
+              if ($sample -like $extension) { return $true }
+            }
+            return $false
+          }
+          function Get-CoveringExclusions {
+            $preference = Read-DefenderSetting { Get-MpPreference }
+            [pscustomobject]@{
+              paths = @($preference.ExclusionPath | Where-Object { $_ -and (Test-BenchExclusionPath $_) })
+              processes = @($preference.ExclusionProcess | Where-Object { $_ -and (Test-BenchExclusionProcess $_) })
+              extensions = @($preference.ExclusionExtension | Where-Object { $_ -and (Test-BenchExclusionExtension $_) })
+            }
+          }
+          function Copy-BenchFixture([string] $name, [string] $source) {
+            $root = Join-Path $stage $name
+            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            foreach ($label in $labels) {
+              for ($i = 0; $i -lt $runs; $i++) {
+                $copy = Join-Path $root "$label-$i"
+                Copy-Item -LiteralPath $source -Destination $copy -Recurse
+                Get-ChildItem -Recurse -File $copy | ForEach-Object { $_.CreationTime = $_.LastWriteTime }
+              }
+            }
+          }
+          try {
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+            Copy-BenchFixture 'defender-many-files-daily' (Join-Path $temp 'many-files')
+            Copy-BenchFixture 'defender-many-files-since' (Join-Path $temp 'many-files')
+            Copy-BenchFixture 'defender-many-files-since-single-thread' (Join-Path $temp 'many-files')
+            Copy-BenchFixture 'defender-large-transcripts-since' (Join-Path $temp 'mixed')
+            $status = Read-DefenderSetting { Get-MpComputerStatus }
+            if ($status.RealTimeProtectionEnabled -ne $false -or $status.OnAccessProtectionEnabled -ne $false) {
+              Skip-DefenderBenchmark 'Protection changed during fixture staging.'
+            }
+            $relevantPaths += [IO.Directory]::GetFileSystemEntries($stage, '*', [IO.SearchOption]::AllDirectories)
+            $relevantPaths = @($relevantPaths | ForEach-Object { $_.Replace('/', '\') })
+            $removed = Get-CoveringExclusions
+            if (@($removed.paths + $removed.processes + $removed.extensions | Where-Object { $_ -match '[*?\[]' }).Count) {
+              Skip-DefenderBenchmark 'A wildcard exclusion covers the benchmark.'
+            }
+            if ($removed.paths) { Remove-MpPreference -ExclusionPath $removed.paths }
+            if ($removed.processes) { Remove-MpPreference -ExclusionProcess $removed.processes }
+            if ($removed.extensions) { Remove-MpPreference -ExclusionExtension $removed.extensions }
+            Set-MpPreference -DisableRealtimeMonitoring $false
+            Start-Sleep -Seconds 5
+            $left = Get-CoveringExclusions
+            $status = Read-DefenderSetting { Get-MpComputerStatus }
+            $defender = [pscustomobject]@{
+              removed_exclusions = $removed
+              exclusions_covering_bench = $left
+              status = $status | Select-Object AMProductVersion, AMEngineVersion, AntivirusSignatureVersion, RealTimeProtectionEnabled, OnAccessProtectionEnabled, IoavProtectionEnabled, BehaviorMonitorEnabled
+            }
+            $defender | ConvertTo-Json -Depth 4 | Tee-Object (Join-Path $env:RUNNER_TEMP 'bench\defender.json')
+            if (-not ($status.RealTimeProtectionEnabled -and $status.OnAccessProtectionEnabled)) {
+              Skip-DefenderBenchmark 'Defender real-time and on-access protection did not both become active.'
+            }
+            if ($left.paths -or $left.processes -or $left.extensions) {
+              Skip-DefenderBenchmark 'A Defender exclusion still covers the benchmark.'
+            }
+            "| scenario | processors | phase | metric | base | candidate | change |`n|---|---|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
+            $bench = '.github/scripts/windows-bench.ps1'
+            $common = @{ Base = (Join-Path $temp 'base.exe'); Candidate = (Join-Path $temp 'candidate.exe'); OutDir = (Join-Path $temp 'bench'); CodexDir = (Join-Path $temp 'empty-codex'); Runs = $runs; FreshCopy = $true }
+            & $bench @common -Name defender-many-files-daily -Arguments 'claude', 'daily', '--json', '--offline' -ClaudeDir (Join-Path $temp 'many-files') -StagedDir (Join-Path $stage 'defender-many-files-daily')
+            & $bench @common -Name defender-many-files-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir (Join-Path $temp 'many-files') -StagedDir (Join-Path $stage 'defender-many-files-since')
+            & $bench @common -Name defender-many-files-since-single-thread -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22', '--single-thread' -ClaudeDir (Join-Path $temp 'many-files') -StagedDir (Join-Path $stage 'defender-many-files-since-single-thread') -SameOutputAs defender-many-files-since
+            & $bench @common -Name defender-large-transcripts-since -Arguments 'claude', 'daily', '--json', '--offline', '--since', '2026-09-22' -ClaudeDir (Join-Path $temp 'mixed') -StagedDir (Join-Path $stage 'defender-large-transcripts-since')
+          } finally {
+            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-bench-${{ matrix.suite }}-${{ matrix.runner }}
+          path: ${{ runner.temp }}/bench
+          if-no-files-found: warn
+          retention-days: 7

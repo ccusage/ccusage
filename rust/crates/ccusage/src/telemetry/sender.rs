@@ -7,6 +7,7 @@ use std::{
 };
 
 use ccusage_cli::{AGENTS, AgentReportKind};
+use ccusage_effects::{Effect, Handler};
 use ccusage_telemetry::Ping;
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +63,10 @@ pub(crate) struct ApprovedPing {
     payload: Ping,
 }
 
+impl Effect for ApprovedPing {
+    type Output = io::Result<()>;
+}
+
 impl ApprovedPing {
     pub(crate) fn into_payload(self) -> Ping {
         self.payload
@@ -84,7 +89,7 @@ fn route(
     )
 }
 
-pub(crate) fn run_sender() -> bool {
+pub(crate) fn run_sender(sender: &impl Handler<ApprovedPing>) -> bool {
     match route(
         env_var,
         || env::args_os().skip(1).eq([OsStr::new(SENDER_FLAG)]),
@@ -97,7 +102,7 @@ pub(crate) fn run_sender() -> bool {
                 && let Some(path) = state_path()
                 && let Some(ping) = claim_ping(&path, eligible, request, unix_seconds, save_state)
             {
-                let _ = crate::http::post_ping(ping);
+                let _ = sender.handle(ping);
             }
             true
         }

@@ -26,9 +26,27 @@ rule:
           - kind: attribute_item
           - kind: line_comment
           - kind: block_comment
-    has:
-      kind: visibility_modifier
-      regex: '^pub$'
+    any:
+      - has:
+          kind: visibility_modifier
+          regex: '^pub$'
+      - all:
+          - any:
+              - kind: associated_type
+              - kind: const_item
+              - kind: function_item
+              - kind: function_signature_item
+          - inside:
+              kind: declaration_list
+              inside:
+                kind: trait_item
+                not:
+                  inside:
+                    kind: block
+                    stopBy: end
+                has:
+                  kind: visibility_modifier
+                  regex: '^pub$'
   not:
     inside:
       kind: mod_item

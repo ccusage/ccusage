@@ -1,6 +1,6 @@
 use crate::{TimestampMs, cli::SharedArgs};
 use ccusage_core::MILLIS_PER_DAY;
-use ccusage_test_support::{fs_fixture, instant, read_fixture_dir, set_modified};
+use ccusage_test_support::{Fixture, fs_fixture, instant, read_fixture_dir, set_modified};
 use std::path::{Path, PathBuf};
 
 struct Split {
@@ -17,18 +17,29 @@ fn split_files_before_since(files: Vec<PathBuf>, shared: &SharedArgs, now: Times
         .iter()
         .filter_map(|file| super::fixture_projects_root(file))
         .collect::<Vec<_>>();
-    let split = super::read_files_since(
-        shared.single_thread,
-        super::prune_threshold(shared, now),
-        &roots,
-        |visit| files.iter().cloned().for_each(visit),
-        |file| file.clone(),
+    let split_at = |site| {
+        let split = super::read_files_since_at(
+            site,
+            shared.single_thread,
+            super::prune_threshold(shared, now),
+            &roots,
+            |visit| files.iter().cloned().for_each(visit),
+            |file| file.clone(),
+        );
+        assert!(split.kept.iter().all(|(file, read)| file == read));
+        Split {
+            kept: in_input_order(split.kept.into_iter().map(|(file, _)| file).collect()),
+            pruned: in_input_order(super::paths_only(split.pruned)),
+        }
+    };
+    let split = split_at(super::ProbeSite::Walker);
+    let from_readers = split_at(super::ProbeSite::Readers);
+    assert_eq!(from_readers.kept, split.kept, "readers kept other files");
+    assert_eq!(
+        from_readers.pruned, split.pruned,
+        "readers pruned other files"
     );
-    assert!(split.kept.iter().all(|(file, read)| file == read));
-    Split {
-        kept: in_input_order(split.kept.into_iter().map(|(file, _)| file).collect()),
-        pruned: in_input_order(split.pruned),
-    }
+    split
 }
 
 fn shared_since(since: Option<&str>) -> SharedArgs {
@@ -37,6 +48,24 @@ fn shared_since(since: Option<&str>) -> SharedArgs {
         timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
         ..SharedArgs::default()
     }
+}
+
+#[test]
+fn runs_stale_probes_from_readers_only_for_parallel_windows_scans() {
+    assert!(matches!(
+        super::ProbeSite::for_run(true),
+        super::ProbeSite::Walker
+    ));
+    #[cfg(windows)]
+    assert!(matches!(
+        super::ProbeSite::for_run(false),
+        super::ProbeSite::Readers
+    ));
+    #[cfg(not(windows))]
+    assert!(matches!(
+        super::ProbeSite::for_run(false),
+        super::ProbeSite::Walker
+    ));
 }
 
 fn file_names(files: &[PathBuf]) -> Vec<String> {
@@ -59,6 +88,29 @@ fn fixture_files(root: &Path) -> Vec<PathBuf> {
         set_modified(file, instant(written));
     }
     vec![fresh, margin, old]
+}
+
+#[cfg(unix)]
+#[test]
+fn project_filters_do_not_reassign_an_ordinary_transcript_to_an_alias() {
+    let fixture = fs_fixture!({
+        "projects/original/s.jsonl": "{}",
+    });
+    std::os::unix::fs::symlink(
+        fixture.path("projects/original"),
+        fixture.path("projects/alias"),
+    )
+    .unwrap();
+    let scan = |project| {
+        super::usage_files(
+            &[fixture.root().to_path_buf()],
+            project,
+            &crate::Diagnostics::new("claude"),
+        )
+    };
+    assert_eq!(scan(None), [fixture.path("projects/original/s.jsonl")]);
+    assert_eq!(scan(Some("original")), scan(None));
+    assert!(scan(Some("alias")).is_empty());
 }
 
 #[cfg(unix)]
@@ -665,7 +717,7 @@ fn keeps_the_probe_buffer_bounded_on_a_large_undated_file() {
     set_modified(&undated, instant("2026-09-01T12:00:00Z"));
     let mut probe = stale_probe();
 
-    let (live, _) = probe.file(&undated);
+    let (live, _) = probe.file(&undated, &[]);
 
     assert!(!live);
     let limit = usize::try_from(super::PROBE_READ_LIMIT).unwrap();
@@ -674,6 +726,84 @@ fn keeps_the_probe_buffer_bounded_on_a_large_undated_file() {
         "{}",
         probe.tail.capacity()
     );
+}
+
+#[test]
+fn a_reader_probe_drops_buffers_grown_by_a_large_undated_file() {
+    let trailer = format!(r#"{{"type":"progress","text":"{}"}}"#, "x".repeat(1000));
+    let with_trailer = |line: String| {
+        let mut lines = vec![line; 6000];
+        lines.extend(std::iter::repeat_n(trailer.clone(), 520));
+        lines.join("\n")
+    };
+    let fixture = fs_fixture!({
+        "projects/p/undated.jsonl": records_then_undated("2026-09-01T12:00:00Z", 8 * 1024 * 1024),
+        "projects/p/escaped.jsonl": with_trailer(r#"{"\u0074imestamp":"2026-09-01T12:00:00Z"}"#.to_string()),
+        "projects/p/older.jsonl": with_trailer(record_at("2026-09-01T12:00:00Z")),
+        "projects/p/small.jsonl": record_at("2026-09-01T12:00:00Z"),
+    });
+    let undated = fixture.path("projects/p/undated.jsonl");
+    let escaped = fixture.path("projects/p/escaped.jsonl");
+    let older = fixture.path("projects/p/older.jsonl");
+    let small = fixture.path("projects/p/small.jsonl");
+    for file in [&undated, &escaped, &older, &small] {
+        set_modified(file, instant("2026-09-01T12:00:00Z"));
+    }
+    let line_bytes =
+        |lines: &Vec<(usize, usize)>| lines.capacity() * std::mem::size_of::<(usize, usize)>();
+    let mut probe = stale_probe();
+
+    probe.file(&undated, &[]);
+    assert!(probe.tail.capacity() > super::RETAINED_PROBE_BYTES);
+    probe.release_grown_buffers();
+    assert!(probe.tail.capacity() <= super::RETAINED_PROBE_BYTES);
+
+    probe.file(&escaped, &[]);
+    assert!(line_bytes(&probe.escaped_lines) > super::RETAINED_PROBE_BYTES);
+    probe.release_grown_buffers();
+    assert!(line_bytes(&probe.escaped_lines) <= super::RETAINED_PROBE_BYTES);
+
+    probe.file(&older, &[]);
+    assert!(line_bytes(&probe.older_lines) > super::RETAINED_PROBE_BYTES);
+    probe.release_grown_buffers();
+    assert!(line_bytes(&probe.older_lines) <= super::RETAINED_PROBE_BYTES);
+    assert!(probe.tail.capacity() <= super::RETAINED_PROBE_BYTES);
+
+    let mut small_probe = stale_probe();
+    small_probe.file(&small, &[]);
+    let small_capacity = small_probe.tail.capacity();
+    small_probe.release_grown_buffers();
+    assert_ne!(small_capacity, 0, "a small tail keeps its buffer");
+    assert_eq!(small_probe.tail.capacity(), small_capacity);
+}
+
+#[test]
+fn reused_reader_probe_picks_up_a_later_threshold() {
+    let fixture = fs_fixture!({
+        "projects/p/restored.jsonl": record_at("2026-09-10T12:00:00Z"),
+    });
+    let file = fixture.path("projects/p/restored.jsonl");
+    set_modified(&file, instant("2026-08-25T12:00:00Z"));
+    let roots = [fixture.path("projects")];
+    let now = TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis());
+    let split = |since| {
+        super::read_files_since_at(
+            super::ProbeSite::Readers,
+            true,
+            super::prune_threshold(&shared_since(Some(since)), now),
+            &roots,
+            |visit| visit(file.clone()),
+            |file| file.clone(),
+        )
+    };
+
+    let pruned = split("20260920");
+    assert_eq!(
+        super::paths_only(pruned.pruned),
+        std::slice::from_ref(&file)
+    );
+    let kept = split("20260902");
+    assert_eq!(kept.kept, [(file.clone(), file)]);
 }
 
 #[test]
@@ -691,7 +821,7 @@ fn revives_a_stale_transcript_whose_recorded_session_follows_a_head_longer_than_
     set_modified(&live, instant("2026-09-21T12:00:00Z"));
     set_modified(&agent, instant("2026-09-01T12:00:00Z"));
     let mut probe = stale_probe();
-    assert_eq!(probe.file(&agent), (false, None));
+    assert_eq!(probe.file(&agent, &[]), (false, None));
 
     let split = split_files_before_since(
         vec![live.clone(), agent.clone()],
@@ -724,20 +854,202 @@ fn reads_no_stale_session_group_for_a_transcript_whose_tail_has_no_timestamps() 
     for stale in &files[1..] {
         set_modified(stale, instant("2026-09-01T12:00:00Z"));
     }
-    let parsed = std::sync::Mutex::new(Vec::new());
+    for site in [super::ProbeSite::Walker, super::ProbeSite::Readers] {
+        let parsed = std::sync::Mutex::new(Vec::new());
 
-    super::read_files_since(
-        false,
-        super::prune_threshold(
-            &shared_since(Some("20260920")),
-            TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
-        ),
-        &[fixture.path("projects")],
-        |visit| files.iter().cloned().for_each(visit),
-        |file| parsed.lock().unwrap().push(file.clone()),
+        super::read_files_since_at(
+            site,
+            false,
+            super::prune_threshold(
+                &shared_since(Some("20260920")),
+                TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
+            ),
+            &[fixture.path("projects")],
+            |visit| files.iter().cloned().for_each(visit),
+            |file| parsed.lock().unwrap().push(file.clone()),
+        );
+
+        assert_eq!(parsed.into_inner().unwrap(), [files[0].clone()]);
+    }
+}
+
+#[test]
+fn readers_split_many_mixed_transcripts_like_the_walker() {
+    let fixture = Fixture::new();
+    let (live, old) = ("2026-09-21T12:00:00Z", "2026-09-01T12:00:00Z");
+    let mut files = Vec::new();
+    let mut expected_kept = Vec::new();
+    for session in 0..80 {
+        let (parent_contents, parent_written, keep_session) = match session % 4 {
+            0 => (record_at(live), live, true),
+            1 => (record_at(live), old, true),
+            2 => (record_at(old), old, false),
+            _ => ("not json".to_string(), old, false),
+        };
+        let parent = fixture.write_file(format!("projects/p/s{session}.jsonl"), parent_contents);
+        let agent = fixture.write_file(
+            format!("projects/p/s{session}/subagents/agent-a.jsonl"),
+            record_at(old),
+        );
+        let missing = fixture.path(format!("projects/p/missing-{session}.jsonl"));
+        set_modified(&parent, instant(parent_written));
+        set_modified(&agent, instant(old));
+        if keep_session {
+            expected_kept.extend([parent.clone(), agent.clone()]);
+        }
+        expected_kept.push(missing.clone());
+        files.extend([parent, agent, missing]);
+    }
+
+    let split = split_files_before_since(
+        files,
+        &shared_since(Some("20260920")),
+        TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
     );
 
-    assert_eq!(parsed.into_inner().unwrap(), [files[0].clone()]);
+    assert_eq!(split.kept, expected_kept);
+}
+
+#[test]
+fn keeps_restored_progress_usage_by_its_inner_time() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let old = record_at("2026-09-01T12:00:00Z");
+    let recent = r#"{"timestamp":"2026-09-21T12:00:00Z","message":{"id":"m","usage":{"input_tokens":1,"output_tokens":2}}}"#;
+    let wrapped = format!(
+        r#"{{"sessionId":"p","timestamp":"2026-09-01T12:00:00Z","data":{{"message":{recent}}}}}"#
+    );
+    for (name, line) in [
+        ("outer-older", wrapped.clone()),
+        (
+            "escaped",
+            wrapped
+                .replace("data", r"d\u0061ta")
+                .replace("usage", r"us\u0061ge")
+                .replace("timestamp", r"\u0074imestamp"),
+        ),
+        (
+            "no-outer-time",
+            format!(r#"{{"data":{{"message":{recent}}}}}"#),
+        ),
+    ] {
+        let path = fixture.path(format!("projects/p/{name}.jsonl"));
+        std::fs::write(&path, format!("{old}\n{line}\n")).unwrap();
+        let split = stale_since_split(vec![path.clone()]);
+        assert_eq!(split.kept, [path], "{name}");
+    }
+    let path = fixture.write_file(
+        "projects/p/unrelated.jsonl",
+        format!(r#"{{"timestamp":"2026-09-01T12:00:00Z","snapshot":{recent}}}"#),
+    );
+    assert_eq!(stale_since_split(vec![path.clone()]).pruned, [path]);
+}
+
+#[test]
+fn a_stale_inner_message_cannot_hide_earlier_usage_by_key_order() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let path = fixture.path("projects/p/progress.jsonl");
+    let usage = record_at("2026-09-21T12:00:00Z");
+    let trailer = trailer_without_timestamps();
+    let timestamp = r#""timestamp":"2026-09-21T12:00:00Z""#;
+    let data = r#""data":{"message":{"timestamp":"2026-09-01T12:00:00Z","message":{"id":"old","usage":{"input_tokens":1,"output_tokens":2}}}}"#;
+    for fields in [format!("{timestamp},{data}"), format!("{data},{timestamp}")] {
+        std::fs::write(&path, format!("{usage}\n{trailer}\n{{{fields}}}\n")).unwrap();
+        let split = stale_since_split(vec![path.clone()]);
+        assert_eq!(split.kept, std::slice::from_ref(&path), "{fields}");
+    }
+}
+
+#[test]
+fn keeps_whole_records_at_the_start_of_the_first_and_expanded_reads() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let old = record_at("2026-09-01T12:00:00Z");
+    let recent = record_at("2026-09-21T12:00:00Z");
+    let first = super::TAIL_PROBE_BYTES as usize + 1;
+    for total in [first, first * 3] {
+        for newline in ["\n", "\r\n"] {
+            let mut tail = format!("{recent}{newline}{old}{newline}");
+            tail.push_str(&" ".repeat(total - tail.len()));
+            let file = fixture.path("projects/p/boundary.jsonl");
+            std::fs::write(&file, format!("{old}{newline}{tail}")).unwrap();
+            let split = stale_since_split(vec![file.clone()]);
+            assert_eq!(split.kept, [file], "tail={total}, delimiter={newline:?}");
+        }
+    }
+}
+
+#[test]
+fn a_recent_progress_copy_does_not_revive_an_old_fork() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let path = fixture.path("projects/p/child.jsonl");
+    let now = TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis());
+    let threshold = super::prune_threshold(&shared_since(Some("20260920")), now).unwrap();
+    let wider = super::prune_threshold(&shared_since(Some("20260918")), now).unwrap();
+    let inner = r#"{"timestamp":"2026-09-21T12:00:00Z","message":{"id":"m","usage":{"input_tokens":1,"output_tokens":2}}}"#;
+    for (session, effective_id) in [(r#""sessionId":"explicit","#, "explicit"), ("", "child")] {
+        for parent in ["other", effective_id] {
+            let line = format!(
+                r#"{{{session}"forkedFrom":{{"sessionId":"{parent}"}},"timestamp":"2026-09-01T12:00:00Z","data":{{"message":{inner}}}}}"#
+            );
+            std::fs::write(&path, line).unwrap();
+            set_modified(&path, instant("2026-09-01T12:00:00Z"));
+            for site in [super::ProbeSite::Walker, super::ProbeSite::Readers] {
+                let split = super::read_files_since_at(
+                    site,
+                    true,
+                    Some(threshold),
+                    &[fixture.path("projects")],
+                    |visit| visit(path.clone()),
+                    |_| (),
+                );
+                assert_eq!(!split.kept.is_empty(), parent == effective_id, "{session}");
+                if parent != effective_id {
+                    assert_eq!(split.pruned.len(), 1);
+                    assert!(wider.is_stale(split.pruned[0].1), "{session}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_partial_first_record_is_judged_but_earlier_whole_records_are_not() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let old = record_at("2026-09-01T12:00:00Z");
+    let recent = record_at("2026-09-21T12:00:00Z");
+    let size = super::TAIL_PROBE_BYTES as usize + 1;
+    let path = fixture.path("projects/p/transcript.jsonl");
+    for ending in ["\n", "\r\n"] {
+        for cut in [0, 1, recent.len() / 2, recent.len() - 1] {
+            let mut suffix = format!("{recent}{ending}{old}{ending}");
+            suffix.push_str(&" ".repeat(size + cut - suffix.len()));
+            std::fs::write(&path, format!("{old}{ending}{suffix}")).unwrap();
+            let split = stale_since_split(vec![path.clone()]);
+            assert_eq!(
+                split.kept,
+                std::slice::from_ref(&path),
+                "{cut} bytes, {ending:?}"
+            );
+        }
+        let older = format!("{old}{ending}");
+        let outside = format!("{recent}{ending}{older}{}", " ".repeat(size - older.len()));
+        std::fs::write(&path, outside).unwrap();
+        let split = stale_since_split(vec![path.clone()]);
+        assert_eq!(split.pruned, std::slice::from_ref(&path));
+    }
+}
+
+#[test]
+fn a_line_above_the_probe_limit_is_unjudged_even_if_its_start_is_in_the_next_read() {
+    let fixture = fs_fixture!({ "projects/p/.keep": "" });
+    let old = record_at("2026-09-01T12:00:00Z");
+    let limit = super::PROBE_READ_LIMIT as usize;
+    let path = fixture.path("projects/p/oversized.jsonl");
+    for (length, keep) in [(limit, false), (limit + 1, true)] {
+        let line = format!("{old}{}", " ".repeat(length - old.len()));
+        std::fs::write(&path, format!("{old}\n{line}")).unwrap();
+        let split = stale_since_split(vec![path.clone()]);
+        assert_eq!(!split.kept.is_empty(), keep, "line has {length} bytes");
+    }
 }
 
 #[test]
@@ -764,11 +1076,7 @@ fn reads_a_file_from_its_first_byte_as_whole_lines() {
     let in_window = format!("{}\n", record_at("2026-09-21T12:00:00Z"));
     let old_line =
         |text: &str| format!(r#"{{"timestamp":"2026-09-01T12:00:00Z","text":"{text}"}}"#) + "\n";
-    for (len, kept) in [
-        (16 * 1024, true),
-        (16 * 1024 + 1, true),
-        (16 * 1024 + 2, false),
-    ] {
+    for len in [16 * 1024, 16 * 1024 + 1, 16 * 1024 + 2] {
         let padding = len - in_window.len() - old_line("").len();
         let content = in_window.clone() + &old_line(&"x".repeat(padding));
         assert_eq!(content.len(), len);
@@ -777,7 +1085,7 @@ fn reads_a_file_from_its_first_byte_as_whole_lines() {
 
         let split = stale_since_split(vec![file.clone()]);
 
-        assert_eq!(split.kept.is_empty(), !kept, "{len} bytes");
+        assert_eq!(split.kept, [file], "{len} bytes");
     }
 }
 
@@ -812,6 +1120,164 @@ fn walk_beside_hands_over_every_path_once_in_walk_order() {
                 consumed, walked,
                 "count {count}, single_thread {single_thread}"
             );
+        }
+    }
+}
+
+#[test]
+fn parallel_probes_split_a_large_scan_like_the_serial_walk() {
+    let fixture = Fixture::new();
+    let mut files = Vec::new();
+    for session in 0..514 / 2 {
+        let parent = format!("projects/p/s{session}.jsonl");
+        let agent = format!("projects/p/s{session}/subagents/agent-{session}.jsonl");
+        let parent_written = if session % 2 == 0 {
+            "2026-09-21T12:00:00Z"
+        } else {
+            "2026-09-01T12:00:00Z"
+        };
+        for (file, written) in [(parent, parent_written), (agent, "2026-09-01T12:00:00Z")] {
+            fixture.write_file(&file, record_at("2026-09-01T12:00:00Z"));
+            let file = fixture.root().join(file);
+            set_modified(&file, instant(written));
+            files.push(file);
+        }
+    }
+    assert_eq!(files.len(), 514);
+    let roots = [fixture.root().join("projects")];
+    let threshold = super::prune_threshold(
+        &shared_since(Some("20260920")),
+        TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
+    )
+    .unwrap();
+    let sorted = |mut files: Vec<PathBuf>| {
+        files.sort();
+        files
+    };
+
+    let parallel = super::read_files_since_at(
+        super::ProbeSite::Readers,
+        false,
+        Some(threshold),
+        &roots,
+        |visit| files.iter().cloned().for_each(visit),
+        |file| file.clone(),
+    );
+    let serial = super::read_files_since(
+        true,
+        Some(threshold),
+        &roots,
+        |visit| files.iter().cloned().for_each(visit),
+        |file| file.clone(),
+    );
+
+    assert!(parallel.kept.iter().all(|(file, read)| file == read));
+    let kept = sorted(parallel.kept.into_iter().map(|(file, _)| file).collect());
+    assert_eq!(kept.len(), files.len() / 2 + 1);
+    assert_eq!(
+        kept,
+        sorted(serial.kept.into_iter().map(|(file, _)| file).collect())
+    );
+    assert_eq!(
+        sorted(super::paths_only(parallel.pruned)),
+        sorted(super::paths_only(serial.pruned))
+    );
+}
+
+#[test]
+fn widening_only_skips_probes_while_the_mtime_and_all_possible_records_are_stale() {
+    let fixture = fs_fixture!({
+        "projects/p/archived.jsonl": record_at("2026-09-01T12:00:00Z"),
+        "projects/p/restored.jsonl": format!("{}\n{}\n",
+            record_at("2026-09-16T00:00:00Z"),
+            record_at("2026-09-01T12:00:00Z")
+        ),
+        "projects/p/escaped.jsonl": r#"{"\u0074imestamp":"2026-09-16T00:00:00Z"}"#,
+        "projects/p/progress.jsonl": r#"{"timestamp":"2026-09-01T12:00:00Z","data":{"message":{"\u0074imestamp":"2026-09-16T00:00:00Z","message":{"id":"m","usage":{"input_tokens":1,"output_tokens":2}}}}}"#,
+        "projects/p/nested.jsonl": r#"{"timestamp":"2026-09-01T12:00:00Z","entry":{"timestamp":"2026-09-16T00:00:00Z"}}"#,
+    });
+    let now = TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis());
+    let since = |day| super::prune_threshold(&shared_since(Some(day)), now).unwrap();
+    let wider = since("20260917");
+    for (name, mtime, revive) in [
+        ("archived", "2026-09-16T00:00:00Z", true),
+        ("restored", "2026-09-01T12:00:00Z", true),
+        ("escaped", "2026-09-01T12:00:00Z", true),
+        ("progress", "2026-09-01T12:00:00Z", true),
+        ("nested", "2026-09-01T12:00:00Z", false),
+    ] {
+        let path = fixture.path(format!("projects/p/{name}.jsonl"));
+        set_modified(&path, instant(mtime));
+        for site in [super::ProbeSite::Walker, super::ProbeSite::Readers] {
+            let split = super::read_files_since_at(
+                site,
+                true,
+                Some(since("20260920")),
+                &[],
+                |visit| visit(path.clone()),
+                |_| (),
+            );
+            assert_eq!(split.pruned.len(), 1);
+            assert!(since("20260918").is_stale(split.pruned[0].1));
+            assert!(!wider.is_stale(split.pruned[0].1));
+            let mut pending = split.pruned;
+            set_modified(&path, instant("2026-09-24T00:00:00Z"));
+            let skipped = super::widen(&mut pending, &[], true, Some(since("20260918")), |_| ());
+            assert!(skipped.is_empty(), "{name}");
+            assert_eq!(pending.len(), 1, "{name}");
+            set_modified(&path, instant(mtime));
+            let next = super::widen(&mut pending, &[], true, Some(wider), |_| ());
+            assert_eq!(!next.is_empty(), revive, "{name}");
+        }
+    }
+}
+
+#[test]
+fn widening_reconsiders_only_whole_sessions_within_reach() {
+    let fixture = fs_fixture!({
+        "projects/p/live.jsonl": record_at("2026-09-21T12:00:00Z"),
+        "projects/p/parent.jsonl": record_at("2026-09-01T12:00:00Z"),
+        "projects/p/parent/subagents/agent-x.jsonl": record_at("2026-09-16T12:00:00Z"),
+        "projects/p/archive.jsonl": record_at("2026-09-02T12:00:00Z"),
+    });
+    let paths = ["live", "parent", "parent/subagents/agent-x", "archive"]
+        .map(|name| fixture.path(format!("projects/p/{name}.jsonl")));
+    for path in &paths {
+        set_modified(path, instant("2026-09-01T12:00:00Z"));
+    }
+    let roots = [fixture.path("projects")];
+    let now = TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis());
+    let since = |day| super::prune_threshold(&shared_since(Some(day)), now);
+    for site in [super::ProbeSite::Walker, super::ProbeSite::Readers] {
+        for (files, live) in [(&paths[..], 1), (&paths[1..], 0)] {
+            let split = super::read_files_since_at(
+                site,
+                true,
+                since("20260920"),
+                &roots,
+                |visit| files.iter().cloned().for_each(visit),
+                |_| (),
+            );
+            assert_eq!(split.kept.len(), live);
+            let mut pending = split.pruned;
+            assert_eq!(pending.len(), 3);
+            assert!(super::widen(&mut pending, &roots, true, since("20260918"), |_| ()).is_empty());
+            let mut revived: Vec<_> =
+                super::widen(&mut pending, &roots, true, since("20260917"), |_| ())
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .collect();
+            let mut expected = paths[1..3].to_vec();
+            expected.sort();
+            revived.sort();
+            assert_eq!(revived, expected);
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].0, paths[3]);
+            assert_eq!(
+                super::widen(&mut pending, &roots, true, None, |_| ()).len(),
+                1
+            );
+            assert!(pending.is_empty());
         }
     }
 }

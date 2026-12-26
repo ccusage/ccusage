@@ -28473,6 +28473,17 @@
 		},
 		"provider": "chutes"
 	},
+	"moonshotai/Kimi-K3.1-Pro-TEE": {
+		"cost": {
+			"cache_read": 0.2,
+			"input": 2,
+			"output": 10
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "chutes"
+	},
 	"moonshotai/Kimi-K3.1-Pro:peft:262144": {
 		"cost": {
 			"cache_read": 0.8,
@@ -36425,7 +36436,7 @@
 			"output": 0.175
 		},
 		"limit": {
-			"context": 262144
+			"context": 1048576
 		},
 		"provider": "kilo"
 	},
@@ -39667,6 +39678,17 @@
 		},
 		"provider": "siliconflow"
 	},
+	"tencent/Hy4.1-Flash-TEE": {
+		"cost": {
+			"cache_read": 0.015,
+			"input": 0.15,
+			"output": 0.6
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "chutes"
+	},
 	"tencent/deepseek-v4-pro": {
 		"cost": {
 			"cache_read": 0.022,
@@ -39937,6 +39959,17 @@
 			"context": 1048576
 		},
 		"provider": "crossmodel"
+	},
+	"tencent/hy4.1-flash:tee": {
+		"cost": {
+			"cache_read": 0.015,
+			"input": 0.15,
+			"output": 0.6
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "kilo"
 	},
 	"tencent/kimi-k2.6": {
 		"cost": {

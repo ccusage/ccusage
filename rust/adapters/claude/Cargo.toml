@@ -9,6 +9,7 @@ ccusage-adapter-common.workspace = true
 ccusage-core.workspace = true
 jiff.workspace = true
 memchr.workspace = true
+ring.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

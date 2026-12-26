@@ -50,6 +50,19 @@ pub(crate) fn has_usage(path: &Path, projects_root: Option<&Path>) -> bool {
     .is_ok_and(|found| found.is_some())
 }
 
+pub(crate) fn usage_reaches(
+    line: &[u8],
+    reaches: impl FnOnce(i64) -> bool,
+    path_session: &dyn Fn() -> String,
+) -> Option<bool> {
+    let json = JsonText::new(line);
+    let entry = admit(&json).ok()?;
+    if entry.record.is_fork_copy(&path_session()) {
+        return Some(false);
+    }
+    Some(reaches(entry.timestamp.as_millis()))
+}
+
 pub(super) enum Refusal {
     NotUsage,
     Rejected(Rejection),

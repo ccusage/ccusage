@@ -2732,6 +2732,33 @@ fn a_re_export_inherits_its_trace_model_from_another_file() {
 }
 
 #[test]
+fn a_duplicate_span_keeps_the_earliest_exports_own_ids_for_receipt_matching() {
+    for (attribute, receipt_key) in [
+        ("github.copilot.service_request_id", "serviceRequestId"),
+        ("gen_ai.response.id", "apiCallId"),
+    ] {
+        let early = otel_call_with("span", "2026-01-02T09:00:00.000Z", (attribute, "original"));
+        let late = otel_call_with("span", "2026-01-02T09:01:00.000Z", (attribute, "other"));
+        for (first, second) in [(&late, &early), (&early, &late)] {
+            let fixture = fs_fixture!({
+                "home/.copilot/otel/a.jsonl": first.clone(),
+                "home/.copilot/otel/b.jsonl": second.clone(),
+                "home/.copilot/session-state/session-1/events.jsonl": usage_record(
+                    "record",
+                    "2026-01-02T09:02:00.000Z",
+                    json!({ (receipt_key): "original" }),
+                ),
+            });
+            assert_eq!(
+                usage_rows(&load_copilot_home(&fixture, &utc_args())),
+                [("2026-01-02T09:02:00.000Z".to_string(), 100)],
+                "{attribute}, first={first}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_kept_span_copy_takes_the_request_ids_of_a_later_copy() {
     let unattributed = otel_call("span-1", "2026-01-02T09:00:00.000Z");
     let attributed = otel_call_with(
@@ -2790,6 +2817,452 @@ fn keeps_distinct_service_requests_of_one_response_in_one_file_or_several() {
     ];
     assert_eq!(joined, both);
     assert_eq!(split, both);
+}
+
+#[test]
+fn an_anonymous_copy_cannot_merge_distinct_service_requests() {
+    let span = |id: &str, time: &str, service: Option<&str>| {
+        let mut call: serde_json::Value = serde_json::from_str(&otel_call_with(
+            id,
+            time,
+            ("gen_ai.response.id", "turn-response"),
+        ))
+        .unwrap();
+        if let Some(service) = service {
+            call["attributes"]["github.copilot.service_request_id"] = json!(service);
+        }
+        call.to_string()
+    };
+    let anonymous = span("copy", "2026-01-02T08:59:00.000Z", None);
+    let first = span("original-a", "2026-01-02T09:00:00.000Z", Some("a"));
+    let second = span("original-b", "2026-01-02T09:01:00.000Z", Some("b"));
+    for order in [[&first, &second], [&second, &first]] {
+        for position in 0..=2 {
+            let mut lines = order.map(Clone::clone).to_vec();
+            lines.insert(position, anonymous.clone());
+            for mut rows in joined_and_split_otel_rows(&lines) {
+                rows.sort_unstable();
+                assert_eq!(
+                    rows,
+                    [
+                        ("2026-01-02T09:00:00.000Z".to_string(), 1),
+                        ("2026-01-02T09:01:00.000Z".to_string(), 1),
+                    ]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_ambiguous_copy_cannot_turn_unknown_output_into_billable_output() {
+    let partial = |span: &str, time: u64, service: &str| {
+        let mut record: serde_json::Value =
+            serde_json::from_str(&chat_span(("trace", span), time, "turn", 100)).unwrap();
+        let attributes = record["attributes"].as_object_mut().unwrap();
+        attributes.insert("github.copilot.service_request_id".into(), json!(service));
+        attributes.insert("gen_ai.usage.total_tokens".into(), json!(110));
+        attributes.remove("gen_ai.usage.output_tokens");
+        record.to_string()
+    };
+    let fixture = fs_fixture!({
+        "spans.jsonl": [
+            chat_span(("trace", "anonymous"), 1_775_934_200, "turn", 100),
+            partial("later", 1_775_934_300, "a"),
+            partial("other", 1_775_934_400, "b"),
+            partial("earlier", 1_775_934_250, "a"),
+        ].join("\n"),
+    });
+    let entries =
+        parse_otel_file(&fixture.path("spans.jsonl"), &Diagnostics::new("copilot")).unwrap();
+    let mut keys = dedup_keys(&entries);
+    keys.sort_unstable();
+    assert_eq!(keys, ["trace:earlier", "trace:other"]);
+    for entry in entries {
+        assert_eq!(entry.output_tokens, 0);
+        assert_eq!(entry.extra_total_tokens, 10);
+    }
+}
+
+#[test]
+fn an_earlier_export_inherits_the_only_request_id_for_receipt_matching() {
+    let response = ("gen_ai.response.id", "shared");
+    let anonymous = otel_call_with("copy", "2026-01-02T09:00:00.000Z", response);
+    let mut original: serde_json::Value = serde_json::from_str(&otel_call_with(
+        "original",
+        "2026-01-02T09:01:00.000Z",
+        response,
+    ))
+    .unwrap();
+    original["attributes"]["github.copilot.service_request_id"] = json!("a");
+    let fixture = fs_fixture!({
+        "home/.copilot/session-state/session-1/events.jsonl": usage_record(
+            "record-a",
+            "2026-01-02T09:02:00.000Z",
+            json!({"serviceRequestId": "a"}),
+        ),
+        "home/.copilot/otel/a.jsonl": anonymous,
+        "home/.copilot/otel/b.jsonl": original.to_string(),
+    });
+
+    assert_eq!(
+        usage_rows(&load_copilot_home(&fixture, &utc_args())),
+        [("2026-01-02T09:02:00.000Z".to_string(), 100)]
+    );
+}
+
+#[test]
+fn a_response_fallback_does_not_block_the_only_known_request() {
+    let response = ("gen_ai.response.id", "shared");
+    let mut anonymous: serde_json::Value = serde_json::from_str(&otel_call_with(
+        "copy",
+        "2026-01-02T09:00:00.000Z",
+        response,
+    ))
+    .unwrap();
+    anonymous["traceId"] = json!("other-trace");
+    anonymous["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("gen_ai.conversation.id");
+    let mut named: serde_json::Value = serde_json::from_str(&otel_call_with(
+        "named",
+        "2026-01-02T09:01:00.000Z",
+        response,
+    ))
+    .unwrap();
+    named["attributes"]["github.copilot.service_request_id"] = json!("request");
+    let mut interaction = named.clone();
+    interaction["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("gen_ai.conversation.id");
+    interaction["attributes"]["github.copilot.interaction_id"] = json!("turn");
+    let mut other = anonymous.clone();
+    other["attributes"]["github.copilot.interaction_id"] = json!("earlier-turn");
+    for (anonymous, named) in [
+        (&anonymous, &named),
+        (&anonymous, &interaction),
+        (&other, &interaction),
+        (&other, &named),
+    ] {
+        for copies in [[anonymous, named], [named, anonymous]] {
+            let fixture = fs_fixture!({
+                "home/.copilot/session-state/session-1/events.jsonl": usage_record(
+                    "receipt", "2026-01-02T09:02:00.000Z", json!({"serviceRequestId": "request"}),
+                ),
+                "home/.copilot/otel/a.jsonl": copies[0].to_string(),
+                "home/.copilot/otel/b.jsonl": copies[1].to_string(),
+            });
+            assert_eq!(
+                usage_rows(&load_copilot_home(&fixture, &utc_args())),
+                [("2026-01-02T09:02:00.000Z".to_string(), 100)]
+            );
+        }
+    }
+}
+
+fn chat_copy(span: &str, time: &str, session: &str, request: Option<&str>) -> serde_json::Value {
+    let mut call: serde_json::Value = serde_json::from_str(&otel_call_with(
+        span,
+        time,
+        ("gen_ai.response.id", "shared"),
+    ))
+    .unwrap();
+    call["attributes"]["gen_ai.conversation.id"] = json!(session);
+    if let Some(request) = request {
+        call["attributes"]["github.copilot.service_request_id"] = json!(request);
+    }
+    call
+}
+
+#[test]
+fn a_recovered_session_also_owns_the_fallback_message_id() {
+    let mut copy = chat_copy("copy", "2026-01-02T09:00:00Z", "absent", None);
+    copy.as_object_mut().unwrap().remove("traceId");
+    copy.as_object_mut().unwrap().remove("spanId");
+    copy["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("gen_ai.conversation.id");
+    let named = chat_copy(
+        "named",
+        "2026-01-02T09:01:00Z",
+        "session-1",
+        Some("request"),
+    );
+    let fixture = fs_fixture!({
+        "home/.copilot/otel/a.jsonl": copy.to_string(),
+        "home/.copilot/otel/b.jsonl": named.to_string(),
+    });
+    let entries = load_copilot_home(&fixture, &utc_args());
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!(&*entry.session_id, "session-1");
+    let expected = format!("span:session-1:{}:0", entry.timestamp.as_millis());
+    assert_eq!(entry.message_id.as_deref(), Some(expected.as_str()));
+}
+
+#[test]
+fn a_service_only_receipt_can_replace_a_copy_from_another_session() {
+    let copy = chat_copy("copy", "2026-01-02T09:00:00Z", "session-a", None);
+    let named = chat_copy(
+        "named",
+        "2026-01-02T09:01:00Z",
+        "session-b",
+        Some("request"),
+    );
+    for order in [[&copy, &named], [&named, &copy]] {
+        let fixture = fs_fixture!({
+            "home/.copilot/session-state/session-b/events.jsonl": usage_record(
+                "record-b", "2026-01-02T09:02:00Z", json!({"serviceRequestId": "request"}),
+            ),
+            "home/.copilot/otel/a.jsonl": order[0].to_string(),
+            "home/.copilot/otel/b.jsonl": order[1].to_string(),
+        });
+        assert_eq!(
+            usage_rows(&load_copilot_home(&fixture, &utc_args())),
+            [("2026-01-02T09:02:00.000Z".to_string(), 100)]
+        );
+    }
+}
+
+#[test]
+fn a_response_only_receipt_cannot_take_a_separately_receipted_copy() {
+    let mut copy = chat_copy("copy-b", "2026-01-02T09:00:01Z", "session-a", None);
+    let mut named = chat_copy("b", "2026-01-02T09:00:04Z", "session-b", Some("b"));
+    for span in [&mut copy, &mut named] {
+        span["attributes"]["gen_ai.usage.input_tokens"] = json!(2);
+    }
+    let response = usage_record(
+        "record-a",
+        "2026-01-02T09:00:02Z",
+        json!({"apiCallId": "shared"}),
+    );
+    for request in [None, Some("a")] {
+        let a = chat_copy("a", "2026-01-02T09:00:00Z", "session-a", request);
+        for b_time in ["2026-01-02T09:00:01.000Z", "2026-01-02T09:00:03.000Z"] {
+            let receipt_b = usage_record("record-b", b_time, json!({"serviceRequestId":"b"}));
+            let a_time = "2026-01-02T09:00:02.000Z";
+            for order in [[&a, &copy, &named], [&named, &copy, &a]] {
+                let fixture = fs_fixture!({
+                    "home/.copilot/session-state/session-a/events.jsonl": response.clone(),
+                    "home/.copilot/session-state/session-b/events.jsonl": receipt_b.clone(),
+                    "home/.copilot/otel/otel.jsonl": order.map(ToString::to_string).join("\n"),
+                });
+                assert_eq!(
+                    usage_rows(&load_copilot_home(&fixture, &utc_args())),
+                    [
+                        (b_time.min(a_time).to_string(), 100),
+                        (b_time.max(a_time).to_string(), 100),
+                    ]
+                );
+            }
+        }
+    }
+    let fixture = fs_fixture!({
+        "home/.copilot/session-state/session-a/events.jsonl": response,
+        "home/.copilot/otel/otel.jsonl": [copy.to_string(), named.to_string()].join("\n"),
+    });
+    assert_eq!(
+        usage_rows(&load_copilot_home(&fixture, &utc_args())),
+        [("2026-01-02T09:00:02.000Z".to_string(), 100)]
+    );
+}
+
+#[test]
+fn a_conflicting_receipt_cannot_remove_an_unreceipted_named_call() {
+    let copy = chat_copy("copy", "2026-01-02T09:00:00Z", "session-a", None);
+    let named = chat_copy("named", "2026-01-02T09:01:00Z", "session-b", Some("y"));
+    for order in [[&copy, &named], [&named, &copy]] {
+        let fixture = fs_fixture!({
+            "home/.copilot/session-state/session-a/events.jsonl": usage_record(
+                "record-x", "2026-01-02T09:02:00Z",
+                json!({"serviceRequestId": "x", "apiCallId": "shared"}),
+            ),
+            "home/.copilot/otel/a.jsonl": order[0].to_string(),
+            "home/.copilot/otel/b.jsonl": order[1].to_string(),
+        });
+        assert_eq!(
+            usage_rows(&load_copilot_home(&fixture, &utc_args())),
+            [
+                ("2026-01-02T09:00:00.000Z".to_string(), 1),
+                ("2026-01-02T09:02:00.000Z".to_string(), 100),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_shared_response_cannot_hide_a_better_request_match_among_copies() {
+    let mut x = chat_copy("copy-x", "2026-01-02T09:10:00Z", "session-a", None);
+    let mut named_x = chat_copy("x", "2026-01-02T09:11:00Z", "session-c", Some("x"));
+    x["attributes"]["gen_ai.usage.input_tokens"] = json!(2);
+    named_x["attributes"]["gen_ai.usage.input_tokens"] = json!(2);
+    let y = chat_copy("copy-y", "2026-01-02T09:00:00Z", "session-a", None);
+    let named_y = chat_copy("y", "2026-01-02T09:01:00Z", "session-b", Some("y"));
+    for order in [[&x, &named_x, &y, &named_y], [&named_y, &y, &named_x, &x]] {
+        let fixture = fs_fixture!({
+            "home/.copilot/session-state/session-a/events.jsonl": usage_record(
+                "record-x", "2026-01-02T09:02:00Z",
+                json!({"serviceRequestId": "x", "apiCallId": "shared"}),
+            ),
+            "home/.copilot/session-state/session-b/events.jsonl": usage_record(
+                "record-y", "2026-01-02T09:03:00Z", json!({"serviceRequestId": "y"}),
+            ),
+            "home/.copilot/otel/otel.jsonl": order.map(ToString::to_string).join("\n"),
+        });
+        assert_eq!(
+            usage_rows(&load_copilot_home(&fixture, &utc_args())),
+            [
+                ("2026-01-02T09:02:00.000Z".to_string(), 100),
+                ("2026-01-02T09:03:00.000Z".to_string(), 100),
+            ]
+        );
+    }
+}
+
+fn assert_local_credit_coverage(lines: &[String]) {
+    let receipt = usage_record(
+        "record",
+        "2026-01-02T09:03:00Z",
+        json!({
+            "serviceRequestId": "request",
+            "accounting": {"sourceSessionId": "session-a", "sequence": 1},
+            "copilotUsage": {"totalNanoAiu": 10 * NANO_AIU_PER_CREDIT},
+        }),
+    );
+    let mut snapshot: serde_json::Value =
+        serde_json::from_str(&checkpoint("credit", "2026-01-02T10:00:00Z", 30)).unwrap();
+    snapshot["data"]["usageAccountingWatermarks"] = json!({"session-a": 1});
+    let fixture = fs_fixture!({
+        "home/.copilot/session-state/session-a/events.jsonl": [receipt, snapshot.to_string()].join("\n"),
+        "home/.copilot/otel/otel.jsonl": lines.join("\n"),
+    });
+    assert_eq!(
+        credit_rows(&load_copilot_home(&fixture, &utc_args())),
+        [
+            ("2026-01-02".to_string(), "test-model".to_string(), 100, 10),
+            ("2026-01-02".to_string(), "unknown".to_string(), 0, 20),
+        ]
+    );
+}
+
+#[test]
+fn a_fallback_label_does_not_contradict_the_only_known_session() {
+    for local_request in [None, Some("request")] {
+        for (local_time, weak_time) in [
+            ("2026-01-02T09:00:00Z", "2026-01-02T09:01:00Z"),
+            ("2026-01-02T09:01:00Z", "2026-01-02T09:00:00Z"),
+        ] {
+            let local = chat_copy("local", local_time, "session-a", local_request);
+            let mut weak = chat_copy("weak", weak_time, "unused", Some("request"));
+            weak["traceId"] = json!("other-trace");
+            weak["attributes"]
+                .as_object_mut()
+                .unwrap()
+                .remove("gen_ai.conversation.id");
+            weak["attributes"]["github.copilot.interaction_id"] = json!("turn");
+            for order in [[&local, &weak], [&weak, &local]] {
+                let lines = order.map(ToString::to_string);
+                let fixture = fs_fixture!({
+                    "home/.copilot/otel/otel.jsonl": lines.join("\n"),
+                });
+                let entries = load_copilot_home(&fixture, &utc_args());
+                assert_eq!(entries.len(), 1);
+                assert_eq!(&*entries[0].session_id, "session-a");
+                assert_local_credit_coverage(&lines);
+            }
+        }
+    }
+}
+
+#[test]
+fn confirming_credit_coverage_does_not_consume_a_receipt() {
+    let copy = chat_copy("copy", "2026-01-02T09:00:00Z", "session-a", None);
+    let y = chat_copy("y", "2026-01-02T09:01:00Z", "session-b", Some("y"));
+    let mut other = chat_copy("other", "2026-01-02T09:02:00Z", "session-c", None);
+    other["attributes"]["gen_ai.usage.input_tokens"] = json!(2);
+    let a_time = "2026-01-02T09:03:00.000Z";
+    for b_time in ["2026-01-02T09:02:00.000Z", "2026-01-02T09:04:00.000Z"] {
+        let fixture = fs_fixture!({
+            "home/.copilot/session-state/session-a/events.jsonl": usage_record(
+                "record-x", a_time, json!({"serviceRequestId": "x", "apiCallId": "shared", "inputTokens": 2}),
+            ),
+            "home/.copilot/session-state/session-b/events.jsonl": usage_record(
+                "record-y", b_time, json!({"serviceRequestId": "y", "apiCallId": "shared", "inputTokens": 1}),
+            ),
+            "home/.copilot/otel/otel.jsonl": [&copy, &y, &other].map(ToString::to_string).join("\n"),
+        });
+        let mut expected = [(a_time.to_string(), 2), (b_time.to_string(), 1)];
+        expected.sort();
+        assert_eq!(
+            usage_rows(&load_copilot_home(&fixture, &utc_args())),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_fallback_label_requires_agreement_across_all_exports() {
+    let mut weak = chat_copy("weak", "2026-01-02T09:00:00Z", "unused", Some("request"));
+    weak["traceId"] = json!("other-trace");
+    weak["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("gen_ai.conversation.id");
+    weak["attributes"]["github.copilot.interaction_id"] = json!("turn");
+    let a = chat_copy("a", "2026-01-02T09:01:00Z", "session-a", Some("request"));
+    for span in ["a", "b"] {
+        for (session, expected) in [("session-a", "session-a"), ("session-b", "turn")] {
+            let b = chat_copy(span, "2026-01-02T09:02:00Z", session, Some("request"));
+            for order in [[&weak, &a, &b], [&b, &a, &weak]] {
+                let fixture = fs_fixture!({
+                    "home/.copilot/otel/otel.jsonl": order.map(ToString::to_string).join("\n"),
+                });
+                let entries = load_copilot_home(&fixture, &utc_args());
+                assert_eq!(entries.len(), 1);
+                assert_eq!(&*entries[0].session_id, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_local_named_copy_supplies_evidence_even_if_a_foreign_one_was_earlier() {
+    let anonymous = chat_copy("copy", "2026-01-02T09:00:00Z", "session-a", None);
+    let foreign = chat_copy(
+        "foreign",
+        "2026-01-02T09:01:00Z",
+        "session-b",
+        Some("request"),
+    );
+    for span in ["local", "foreign"] {
+        let local = chat_copy(span, "2026-01-02T09:02:00Z", "session-a", Some("request"));
+        for order in [[&local, &foreign], [&foreign, &local]] {
+            for position in 0..=2 {
+                let mut lines = order.map(ToString::to_string).to_vec();
+                lines.insert(position, anonymous.to_string());
+                assert_local_credit_coverage(&lines);
+            }
+        }
+    }
+}
+
+#[test]
+fn tied_re_exports_keep_the_named_calls_session_in_both_orders() {
+    let time = "2026-01-02T09:00:00Z";
+    let named = chat_copy("named", time, "session-b", Some("request"));
+    let anonymous = chat_copy("copy", time, "session-a", None);
+    for order in [[&named, &anonymous], [&anonymous, &named]] {
+        let fixture = fs_fixture!({
+            "home/.copilot/otel/a.jsonl": order[0].to_string(),
+            "home/.copilot/otel/b.jsonl": order[1].to_string(),
+        });
+        let entries = load_copilot_home(&fixture, &utc_args());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(&*entries[0].session_id, "session-b");
+    }
 }
 
 #[test]
@@ -2937,6 +3410,123 @@ fn matches_service_request_ids_before_shared_response_ids() {
             ("2026-01-02T09:20:00.000Z".to_string(), 100),
         ]
     );
+}
+
+#[test]
+fn a_shared_response_cannot_match_a_receipt_to_a_different_service_request() {
+    let mut other: serde_json::Value = serde_json::from_str(&otel_call_with(
+        "span-b",
+        "2026-01-02T09:10:00.000Z",
+        ("gen_ai.response.id", "shared"),
+    ))
+    .unwrap();
+    other["attributes"]["github.copilot.service_request_id"] = json!("b");
+    let fixture = fs_fixture!({
+        "home/.copilot/session-state/session-1/events.jsonl": usage_record(
+            "record-a",
+            "2026-01-02T09:11:00.000Z",
+            json!({"apiCallId": "shared", "serviceRequestId": "a"}),
+        ),
+        "home/.copilot/otel/otel.jsonl": other.to_string(),
+    });
+
+    assert_eq!(
+        usage_rows(&load_copilot_home(&fixture, &utc_args())),
+        [
+            ("2026-01-02T09:10:00.000Z".to_string(), 1),
+            ("2026-01-02T09:11:00.000Z".to_string(), 100),
+        ]
+    );
+}
+
+#[test]
+fn keeps_a_watermarked_residual_when_a_turn_has_an_anonymous_call() {
+    let call = |span_id: &str, timestamp: &str, session: &str, service: Option<&str>| {
+        let mut span: serde_json::Value = serde_json::from_str(&otel_call_with(
+            span_id,
+            timestamp,
+            ("gen_ai.response.id", "turn-response"),
+        ))
+        .unwrap();
+        span["attributes"]["gen_ai.conversation.id"] = json!(session);
+        if let Some(service) = service {
+            span["attributes"]["github.copilot.service_request_id"] = json!(service);
+        }
+        span.to_string()
+    };
+    let checkpoint_with_watermark = |id: &str, timestamp: &str| {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&checkpoint(id, timestamp, 30)).unwrap();
+        value["data"]["usageAccountingWatermarks"] = json!({"session-a": 1});
+        value.to_string()
+    };
+    let a_time = "2026-01-02T09:06:00.000Z";
+    let receipt_a = usage_record(
+        "record-a",
+        a_time,
+        json!({
+            "apiCallId": "turn-response",
+            "serviceRequestId": "request-a",
+            "accounting": {"sourceSessionId": "session-a", "sequence": 1},
+            "copilotUsage": {"totalNanoAiu": 10 * NANO_AIU_PER_CREDIT},
+        }),
+    );
+    for (b_time, credits) in [
+        ("2026-01-02T09:05:00.000Z", [0, 10]),
+        ("2026-01-02T09:07:00.000Z", [10, 0]),
+    ] {
+        let receipt_b = usage_record(
+            "record-b",
+            b_time,
+            json!({
+                "apiCallId": "turn-response",
+                "serviceRequestId": "request-b",
+            }),
+        );
+        let fixture = fs_fixture!({
+            "home/.copilot/session-state/session-a/events.jsonl": [
+                receipt_a.clone(),
+                checkpoint_with_watermark("checkpoint-a-1", "2026-01-02T10:00:00.000Z"),
+                checkpoint_with_watermark("checkpoint-a-2", "2026-01-02T11:00:00.000Z"),
+            ]
+            .join("\n"),
+            "home/.copilot/session-state/session-b/events.jsonl": receipt_b,
+            "home/.copilot/otel/otel.jsonl": [
+                call("span-a", "2026-01-02T09:00:00.000Z", "session-a", None),
+                call("span-b", "2026-01-02T09:05:00.000Z", "session-b", Some("request-b")),
+            ]
+            .join("\n"),
+        });
+
+        let entries = load_copilot_home(&fixture, &utc_args());
+
+        assert_eq!(
+            credit_rows(&entries),
+            [
+                (
+                    "2026-01-02".to_string(),
+                    "test-model".to_string(),
+                    100,
+                    credits[0]
+                ),
+                (
+                    "2026-01-02".to_string(),
+                    "test-model".to_string(),
+                    100,
+                    credits[1]
+                ),
+                ("2026-01-02".to_string(), "unknown".to_string(), 0, 20),
+            ]
+        );
+        assert_eq!(
+            usage_rows(&entries),
+            [
+                (b_time.min(a_time).to_string(), 100),
+                (b_time.max(a_time).to_string(), 100),
+                ("2026-01-02T10:00:00.000Z".to_string(), 0),
+            ]
+        );
+    }
 }
 
 #[test]

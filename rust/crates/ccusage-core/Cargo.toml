@@ -11,6 +11,7 @@ test-environment = ["ccusage-cli/test-environment"]
 
 [dependencies]
 ccusage-cli.workspace = true
+ccusage-effects.workspace = true
 ccusage-terminal.workspace = true
 jiff.workspace = true
 memchr.workspace = true

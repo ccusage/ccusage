@@ -14,5 +14,8 @@ jiff.workspace = true
 schemars = { workspace = true, optional = true }
 serde.workspace = true
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+ccusage-test-support.workspace = true
+
 [lints]
 workspace = true

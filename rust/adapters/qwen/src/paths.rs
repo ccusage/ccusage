@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
 use crate::Result;
-use ccusage_adapter_common::collect_files_with_extension;
+use ccusage_adapter_common::{DirectoryMatch, collect_layout_files};
 use ccusage_core::Diagnostics;
 
 const QWEN_DATA_DIR_ENV: &str = "QWEN_DATA_DIR";
@@ -18,48 +18,49 @@ fn paths() -> Result<Vec<PathBuf>> {
 }
 
 pub(super) fn discover_chat_files(diagnostics: &Diagnostics) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for root in paths()? {
-        let projects = root.join("projects");
-        if !projects.is_dir() {
-            continue;
-        }
-        let mut root_files = Vec::new();
-        collect_files_with_extension(&projects, "jsonl", &mut root_files, diagnostics);
-        root_files.retain(|file| is_chat_file(&projects, file));
-        files.extend(root_files);
-    }
+    let projects = paths()?
+        .into_iter()
+        .map(|root| root.join("projects"))
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    let groups = collect_layout_files(
+        &projects,
+        &|_, dir| chat_directory(dir),
+        &|i, path| is_chat_file(&projects[i], path),
+        diagnostics,
+    );
+    let mut files = groups.into_iter().flatten().collect::<Vec<_>>();
     files.sort();
     Ok(files)
 }
 
-fn is_chat_file(projects: &Path, file: &Path) -> bool {
-    let Ok(relative) = file.strip_prefix(projects) else {
-        return false;
-    };
-    let parts = relative.components().collect::<Vec<_>>();
-    let [
-        Component::Normal(project),
-        Component::Normal(chats),
-        rest @ ..,
-    ] = parts.as_slice()
-    else {
-        return false;
-    };
-    if project.is_empty() || chats.to_str() != Some("chats") {
+fn chat_folder(relative: &Path) -> bool {
+    let mut names = relative.iter();
+    if names.next().is_none() || names.next().is_none_or(|name| name != "chats") {
         return false;
     }
-    let file = match rest {
-        [Component::Normal(file)] => file,
+    match names.next() {
+        None => true,
         // NOTE(2026-11-15, #2090): Qwen Code moves finished sessions into the flat chats/archive/ directory without rewriting them. Discover that directory to include archived usage.
-        [Component::Normal(archive), Component::Normal(file)]
-            if archive.to_str() == Some("archive") =>
-        {
-            file
-        }
-        _ => return false,
-    };
-    file.to_string_lossy().ends_with(".jsonl")
+        Some(name) => name == "archive" && names.next().is_none(),
+    }
+}
+
+fn chat_directory(relative: &Path) -> DirectoryMatch {
+    if relative.components().count() <= 1 || chat_folder(relative) {
+        DirectoryMatch::ByDepth
+    } else {
+        DirectoryMatch::Skip
+    }
+}
+
+fn is_chat_file(projects: &Path, file: &Path) -> bool {
+    file.extension().is_some_and(|ext| ext == "jsonl")
+        && file
+            .strip_prefix(projects)
+            .ok()
+            .and_then(Path::parent)
+            .is_some_and(chat_folder)
 }
 
 pub(super) fn project_from_file(file: &Path) -> Option<String> {
@@ -93,6 +94,22 @@ mod tests {
         cli::{AgentReportKind, CostMode, SharedArgs},
     };
 
+    #[cfg(unix)]
+    #[test]
+    fn an_unrelated_directory_does_not_hide_a_link_to_archived_chats() {
+        let fixture = Fixture::new();
+        fixture.write_file("projects/p/backup/chat.jsonl", "");
+        let archive = fixture.path("projects/p/chats/archive");
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(fixture.path("projects/p/backup"), &archive).unwrap();
+        Environment::with_var("QWEN_DATA_DIR", fixture.root()).run(|| {
+            assert_eq!(
+                discover_chat_files(&ccusage_core::Diagnostics::new("qwen")).unwrap(),
+                [archive.join("chat.jsonl")]
+            );
+        })
+    }
+
     #[test]
     fn discovers_direct_and_flat_archive_chats_only() {
         let fixture = Fixture::new();
@@ -104,6 +121,7 @@ mod tests {
             "",
         );
         fixture.write_file("qwen/projects/project-a/chats/other/ignored.jsonl", "");
+        fixture.write_file("qwen/projects/project-a/chats/.jsonl", "");
         Environment::with_var("QWEN_DATA_DIR", fixture.path("qwen")).run(|| {
             assert_eq!(
                 discover_chat_files(&ccusage_core::Diagnostics::new("qwen")).unwrap(),

@@ -16,6 +16,12 @@ projects/{project}/{sessionId}.jsonl
 
 `projects/` is scanned recursively, so both nested session directories and legacy flat JSONL files can be loaded.
 
+When projects link to the same transcript, discovery assigns it to the original
+project before applying `--project`. This keeps each project's share consistent
+with the unfiltered report. Only the selected transcripts are opened, but a
+directory that cannot be scanned can still produce a diagnostic for another
+project.
+
 Sidechain entries:
 
 - Claude Code may write `isSidechain: true` entries for isolated sidechain

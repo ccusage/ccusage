@@ -1,8 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
-use ccusage_adapter_common::collect_files_matching;
+use ccusage_adapter_common::collect_files_by_root;
 use ccusage_core::Diagnostics;
 
 const OPENCLAW_DIR_ENV: &str = "OPENCLAW_DIR";
@@ -21,20 +21,20 @@ pub(super) fn paths(custom_path: Option<&str>) -> Vec<PathBuf> {
     })
 }
 
-pub(super) fn collect_session_files(root: &Path, diagnostics: &Diagnostics) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    collect_files_matching(
-        root,
-        &|path| {
+pub(super) fn collect_session_files(roots: &[PathBuf], diagnostics: &Diagnostics) -> Vec<PathBuf> {
+    let mut groups = collect_files_by_root(
+        roots,
+        &|_, path| {
             path.file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(is_openclaw_session_file)
         },
-        &mut files,
         diagnostics,
     );
-    files.sort();
-    files
+    for files in &mut groups {
+        files.sort();
+    }
+    groups.into_iter().flatten().collect()
 }
 
 fn is_openclaw_session_file(name: &str) -> bool {
@@ -79,7 +79,7 @@ mod tests {
         let permission_denied = read_fixture_dir(&blocked).is_err();
 
         let diagnostics = Diagnostics::new("openclaw");
-        let files = collect_session_files(fixture.root(), &diagnostics);
+        let files = collect_session_files(&[fixture.root().to_path_buf()], &diagnostics);
 
         fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
 
@@ -111,7 +111,8 @@ mod tests {
         });
         symlink(external.path("external"), fixture.path("sessions/linked")).unwrap();
 
-        let files = collect_session_files(&fixture.path("sessions"), &Diagnostics::new("openclaw"));
+        let files =
+            collect_session_files(&[fixture.path("sessions")], &Diagnostics::new("openclaw"));
 
         assert_eq!(
             files,

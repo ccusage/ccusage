@@ -6,7 +6,8 @@ use std::{
 };
 
 use ccusage_cli::environment::Environment;
-use ccusage_core::pricing::CatalogueRequest;
+use ccusage_core::pricing::FetchCatalogue;
+use ccusage_effects::Handler;
 
 mod policy;
 mod tls;
@@ -18,33 +19,38 @@ const PRICING_FETCH_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const CACHE_ETAG_MAX_BYTES: u64 = 4096;
 const CACHE_FILE_MAX_BYTES: u64 = PRICING_FETCH_MAX_BYTES + CACHE_ETAG_MAX_BYTES + 1;
 
-pub(crate) fn fetch_json(
-    request: &CatalogueRequest,
-    load: &mut dyn FnMut(&str) -> bool,
-) -> io::Result<()> {
-    let cache_dir = default_cache_dir();
-    fetch_json_with_cache_dir(request.url(), cache_dir.as_deref(), load)
+pub(crate) struct Catalogues;
+
+impl Handler<FetchCatalogue<'_>> for Catalogues {
+    fn handle(&self, fetch: FetchCatalogue<'_>) -> io::Result<()> {
+        let cache_dir = default_cache_dir();
+        fetch_json_with_cache_dir(fetch.request.url(), cache_dir.as_deref(), fetch.load)
+    }
 }
 
-pub(crate) fn post_ping(ping: crate::telemetry::ApprovedPing) -> io::Result<()> {
-    let url = crate::telemetry::ENDPOINT.ok_or(io::ErrorKind::NotConnected)?;
-    let body = serde_json::to_vec(&ping.into_payload())?;
-    let status = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(3)))
-        .max_redirects(0)
-        .tls_config(tls::telemetry_config())
-        .build()
-        .new_agent()
-        .post(url)
-        .header("content-type", "application/json")
-        .send(body)
-        .map_err(|error| io::Error::other(error.to_string()))?
-        .status()
-        .as_u16();
-    if (200..300).contains(&status) {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("HTTP {status}")))
+pub(crate) struct Telemetry;
+
+impl Handler<crate::telemetry::ApprovedPing> for Telemetry {
+    fn handle(&self, ping: crate::telemetry::ApprovedPing) -> io::Result<()> {
+        let url = crate::telemetry::ENDPOINT.ok_or(io::ErrorKind::NotConnected)?;
+        let body = serde_json::to_vec(&ping.into_payload())?;
+        let status = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(3)))
+            .max_redirects(0)
+            .tls_config(tls::telemetry_config())
+            .build()
+            .new_agent()
+            .post(url)
+            .header("content-type", "application/json")
+            .send(body)
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .status()
+            .as_u16();
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("HTTP {status}")))
+        }
     }
 }
 

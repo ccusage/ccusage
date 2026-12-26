@@ -24,7 +24,113 @@ pub fn collect_files_with_extension(
     );
 }
 
-pub fn collect_files_matching(
+pub fn collect_files_by_root(
+    dirs: &[PathBuf],
+    matches: &dyn Fn(&Path, &Path) -> bool,
+    diagnostics: &Diagnostics,
+) -> Vec<Vec<PathBuf>> {
+    let mut groups = vec![Vec::new(); dirs.len()];
+    let _ = visit_roots(
+        dirs,
+        &|index, path| matches(&dirs[index], path),
+        &mut |index, path| {
+            groups[index].push(path);
+            ControlFlow::Continue(())
+        },
+        CANONICAL,
+        diagnostics,
+    );
+    groups
+}
+
+pub fn collect_files_in_roots(
+    dirs: &[PathBuf],
+    matches: &dyn Fn(&Path, &Path) -> bool,
+    diagnostics: &Diagnostics,
+) -> Vec<PathBuf> {
+    collect_files_by_root(dirs, matches, diagnostics)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// For a fixed layout, only equivalent directory views may share a traversal.
+pub enum DirectoryMatch {
+    Skip,
+    ByDepth,
+    ByName,
+}
+
+pub fn collect_layout_files(
+    dirs: &[PathBuf],
+    directory: &dyn Fn(usize, &Path) -> DirectoryMatch,
+    matches: &dyn Fn(usize, &Path) -> bool,
+    diagnostics: &Diagnostics,
+) -> Vec<Vec<PathBuf>> {
+    use std::cell::RefCell;
+
+    use ccusage_core::fast::FxHashMap;
+
+    let chains = RefCell::new(FxHashMap::default());
+    let view = |index: usize, path: &Path, identity: &Path| {
+        let relative = path.strip_prefix(&dirs[index]).ok()?;
+        let depth = relative.components().count();
+        let key = match directory(index, relative) {
+            DirectoryMatch::Skip => return None,
+            DirectoryMatch::ByDepth => identity.to_path_buf(),
+            DirectoryMatch::ByName => path.to_path_buf(),
+        };
+        // NOTE(2026-12-24, #2798): A child can point back to an ancestor on only one route. Share a walk only when both routes would reject the same back edges.
+        let mut ancestors = Vec::with_capacity(depth);
+        for parent in path.ancestors().skip(1).take(depth) {
+            let ancestor = if path == identity {
+                parent.to_path_buf()
+            } else {
+                path_identity(parent)
+            };
+            if ancestor == identity {
+                return None;
+            }
+            ancestors.push(ancestor);
+        }
+        let mut chains = chains.borrow_mut();
+        let next = chains.len();
+        let chain = *chains.entry(ancestors).or_insert(next);
+        Some((chain, key))
+    };
+    let mut files = vec![Vec::new(); dirs.len()];
+    let _ = visit_roots(
+        dirs,
+        matches,
+        &mut |i, path| {
+            files[i].push(path);
+            ControlFlow::Continue(())
+        },
+        &view,
+        diagnostics,
+    );
+    files
+}
+
+pub struct FileCandidate {
+    pub root: usize,
+    pub path: PathBuf,
+    pub identity: PathBuf,
+    pub is_symlink: bool,
+}
+
+/// Visit each matching path with its root index and canonical identity, ordinary
+/// paths first. Use this when selecting versions must precede deduplication.
+pub fn visit_file_candidates(
+    dirs: &[impl AsRef<Path>],
+    matches: &dyn Fn(usize, &Path) -> bool,
+    visit: &mut dyn FnMut(FileCandidate) -> ControlFlow<()>,
+    diagnostics: &Diagnostics,
+) -> ControlFlow<()> {
+    walk_candidates(dirs, matches, visit, CANONICAL, diagnostics)
+}
+
+fn collect_files_matching(
     dir: &Path,
     matches: &dyn Fn(&Path) -> bool,
     files: &mut Vec<PathBuf>,
@@ -41,14 +147,19 @@ pub fn collect_files_matching(
     );
 }
 
-pub fn visit_usage_files(dir: &Path, visit: &mut dyn FnMut(PathBuf), diagnostics: &Diagnostics) {
-    let _ = visit_files_matching(
-        dir,
-        &|path| path.extension().is_some_and(|ext| ext == "jsonl"),
-        &mut |path| {
+pub fn visit_usage_files(
+    dirs: &[PathBuf],
+    visit: &mut dyn FnMut(PathBuf),
+    diagnostics: &Diagnostics,
+) {
+    let _ = visit_roots(
+        dirs,
+        &|_, path| path.extension().is_some_and(|ext| ext == "jsonl"),
+        &mut |_, path| {
             visit(path);
             ControlFlow::Continue(())
         },
+        CANONICAL,
         diagnostics,
     );
 }
@@ -59,53 +170,129 @@ pub fn visit_files_matching(
     visit: &mut dyn FnMut(PathBuf) -> ControlFlow<()>,
     diagnostics: &Diagnostics,
 ) -> ControlFlow<()> {
+    visit_roots(
+        &[dir],
+        &|_, path| matches(path),
+        &mut |_, path| visit(path),
+        CANONICAL,
+        diagnostics,
+    )
+}
+
+type DirectoryView<'a> = dyn Fn(usize, &Path, &Path) -> Option<(usize, PathBuf)> + 'a;
+const CANONICAL: &DirectoryView<'_> = &|_, _, identity| Some((0, identity.to_path_buf()));
+
+fn visit_roots(
+    dirs: &[impl AsRef<Path>],
+    matches: &dyn Fn(usize, &Path) -> bool,
+    visit: &mut dyn FnMut(usize, PathBuf) -> ControlFlow<()>,
+    view: &DirectoryView<'_>,
+    diagnostics: &Diagnostics,
+) -> ControlFlow<()> {
+    let mut files = FxHashSet::default();
+    walk_candidates(
+        dirs,
+        matches,
+        &mut |file| {
+            if files.insert(file.identity) {
+                visit(file.root, file.path)?;
+            }
+            ControlFlow::Continue(())
+        },
+        view,
+        diagnostics,
+    )
+}
+
+fn walk_candidates(
+    dirs: &[impl AsRef<Path>],
+    matches: &dyn Fn(usize, &Path) -> bool,
+    visit: &mut dyn FnMut(FileCandidate) -> ControlFlow<()>,
+    view: &DirectoryView<'_>,
+    diagnostics: &Diagnostics,
+) -> ControlFlow<()> {
     let mut walk = FileWalk {
         matches,
+        view,
         visit,
         diagnostics,
-        seen: FxHashSet::default(),
+        directory_keys: FxHashSet::default(),
         directories: Vec::new(),
-        links_after_ordinary_tree: VecDeque::new(),
+        links: VecDeque::new(),
     };
-    walk.enter(dir, path_identity(dir));
-    while let Some(work) = take_next(&mut walk.directories, &mut walk.links_after_ordinary_tree) {
-        match work {
-            Work::Ordinary(directory) => walk.visit_directory(directory)?,
-            Work::Link(path) => walk.visit_symlink(path)?,
+    // NOTE(2026-12-24, #2786): An earlier root can link to a later root's log. Visit all ordinary paths first so the original name determines the session.
+    let roots: Vec<(usize, &Path)> = if let [dir] = dirs {
+        vec![(0, dir.as_ref())]
+    } else {
+        let mut roots: Vec<_> = dirs
+            .iter()
+            .enumerate()
+            .map(|(index, dir)| (index, dir.as_ref()))
+            .collect();
+        roots.sort_by_cached_key(|(_, path)| {
+            path.ancestors()
+                .filter(|ancestor| {
+                    ccusage_core::profiler::count("io.metadata.path", 1);
+                    ancestor.is_symlink()
+                })
+                .count()
+        });
+        roots
+    };
+    let mut roots = roots.into_iter();
+    loop {
+        while walk.directories.is_empty()
+            && let Some((index, dir)) = roots.next()
+        {
+            walk.enter(index, dir, path_identity(dir));
+        }
+        match take_next(&mut walk.directories, &mut walk.links) {
+            Some(Work::Ordinary(directory)) => walk.visit_directory(directory)?,
+            Some(Work::Link((index, path))) => walk.visit_symlink(index, path)?,
+            None => break,
         }
     }
     ControlFlow::Continue(())
 }
 
 struct Directory {
+    index: usize,
     identity: PathBuf,
     entries: std::vec::IntoIter<(PathBuf, fs::FileType)>,
 }
 
 struct FileWalk<'a> {
-    matches: &'a dyn Fn(&Path) -> bool,
-    visit: &'a mut dyn FnMut(PathBuf) -> ControlFlow<()>,
+    matches: &'a dyn Fn(usize, &Path) -> bool,
+    visit: &'a mut dyn FnMut(FileCandidate) -> ControlFlow<()>,
     diagnostics: &'a Diagnostics,
-    seen: FxHashSet<PathBuf>,
+    view: &'a DirectoryView<'a>,
+    directory_keys: FxHashSet<(usize, usize, PathBuf)>,
     directories: Vec<Directory>,
-    links_after_ordinary_tree: VecDeque<PathBuf>,
+    links: VecDeque<(usize, PathBuf)>,
 }
 
 impl FileWalk<'_> {
-    fn enter(&mut self, dir: &Path, identity: PathBuf) {
-        if self.seen.insert(identity.clone()) {
-            self.directories.push(Directory {
-                identity,
-                entries: dir_entries(dir, self.diagnostics).into_iter(),
-            });
+    fn enter(&mut self, index: usize, dir: &Path, identity: PathBuf) {
+        // NOTE(2026-12-24, #2786): A nested directory can match a different root-relative layout. Break cycles per root and deduplicate accepted files across all roots.
+        let Some((level, key)) = (self.view)(index, dir, &identity) else {
+            return;
+        };
+        if !self.directory_keys.insert((index, level, key)) {
+            return;
         }
+        self.directories.push(Directory {
+            index,
+            identity,
+            entries: dir_entries(dir, self.diagnostics).into_iter(),
+        });
     }
 
     fn visit_directory(&mut self, mut directory: Directory) -> ControlFlow<()> {
+        let index = directory.index;
         while let Some((path, file_type)) = directory.entries.next() {
             if file_type.is_symlink() {
-                self.links_after_ordinary_tree.push_back(path);
-            } else if self.is_candidate(&path, file_type)
+                self.links.push_back((index, path));
+            } else if self.is_candidate(index, &path, file_type)
                 && let Some(name) = path.file_name()
             {
                 let identity = directory.identity.join(name);
@@ -113,16 +300,21 @@ impl FileWalk<'_> {
                     if directory.entries.len() > 0 {
                         self.directories.push(directory);
                     }
-                    self.enter(&path, identity);
+                    self.enter(index, &path, identity);
                     break;
                 }
-                self.visit_file(path, identity)?;
+                (self.visit)(FileCandidate {
+                    root: index,
+                    path,
+                    identity,
+                    is_symlink: false,
+                })?;
             }
         }
         ControlFlow::Continue(())
     }
 
-    fn visit_symlink(&mut self, path: PathBuf) -> ControlFlow<()> {
+    fn visit_symlink(&mut self, index: usize, path: PathBuf) -> ControlFlow<()> {
         let Ok(metadata) = ccusage_core::profiler::metadata(&path) else {
             self.diagnostics.record(Skip::unit(
                 &path,
@@ -132,7 +324,7 @@ impl FileWalk<'_> {
             return ControlFlow::Continue(());
         };
         let file_type = metadata.file_type();
-        if !self.is_candidate(&path, file_type) {
+        if !self.is_candidate(index, &path, file_type) {
             return ControlFlow::Continue(());
         }
 
@@ -146,23 +338,20 @@ impl FileWalk<'_> {
             return ControlFlow::Continue(());
         }
         if file_type.is_dir() {
-            self.enter(&path, identity);
+            self.enter(index, &path, identity);
             ControlFlow::Continue(())
         } else {
-            self.visit_file(path, identity)
+            (self.visit)(FileCandidate {
+                root: index,
+                path,
+                identity,
+                is_symlink: true,
+            })
         }
     }
 
-    fn is_candidate(&self, path: &Path, file_type: fs::FileType) -> bool {
-        file_type.is_dir() || (file_type.is_file() && (self.matches)(path))
-    }
-
-    fn visit_file(&mut self, path: PathBuf, identity: PathBuf) -> ControlFlow<()> {
-        if self.seen.insert(identity) {
-            (self.visit)(path)
-        } else {
-            ControlFlow::Continue(())
-        }
+    fn is_candidate(&self, index: usize, path: &Path, file_type: fs::FileType) -> bool {
+        file_type.is_dir() || (file_type.is_file() && (self.matches)(index, path))
     }
 }
 

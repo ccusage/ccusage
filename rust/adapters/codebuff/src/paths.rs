@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use ccusage_adapter_common::roots::{self, RootsEnv};
 
 use crate::Result;
-use ccusage_adapter_common::collect_files_with_extension;
+use ccusage_adapter_common::collect_files_in_roots;
 use ccusage_core::Diagnostics;
 
 pub(super) const CODEBUFF_DATA_DIR_ENV: &str = "CODEBUFF_DATA_DIR";
@@ -11,17 +11,14 @@ pub(super) const CODEBUFF_DATA_DIR_ENV: &str = "CODEBUFF_DATA_DIR";
 const CHANNELS: &[&str] = &["manicode", "manicode-dev", "manicode-staging"];
 
 pub(super) fn discover_chat_files(diagnostics: &Diagnostics) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for root in codebuff_project_roots()? {
-        collect_files_with_extension(&root, "json", &mut files, diagnostics);
-    }
-    Ok(files
-        .into_iter()
-        .filter(|path| {
+    Ok(collect_files_in_roots(
+        &codebuff_project_roots()?,
+        &|_, path| {
             path.file_name()
                 .is_some_and(|name| name == "chat-messages.json")
-        })
-        .collect())
+        },
+        diagnostics,
+    ))
 }
 
 fn codebuff_project_roots() -> Result<Vec<PathBuf>> {

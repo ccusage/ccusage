@@ -1169,7 +1169,9 @@ fn flash_35_efforts_use_the_listed_variant_or_the_configured_base_price() {
 #[test]
 fn prices_pro_agent_routing_name_as_the_mapped_pro_model_online() {
     ccusage_test_support::install_pricing_snapshots();
-    ccusage_core::pricing::set_json_fetcher(|request, load| {
+    use ccusage_core::pricing::{FetchCatalogue, set_json_fetcher};
+
+    set_json_fetcher(&|FetchCatalogue { request, load }: FetchCatalogue<'_>| {
         let url = request.url();
         let live = if url.ends_with("/model_prices_and_context_window.json") {
             r#"{

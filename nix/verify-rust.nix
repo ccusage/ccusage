@@ -64,6 +64,10 @@ runCommand "verify-rust"
     verify ${../rust/adapters/claude/src/commands/statusline/cache/decision.rs} decide
     verify ${../rust/adapters/claude/src/commands/statusline/cache/session.rs} session_name 2
     verify ${../rust/adapters/claude/src/commands/statusline/context/percentage.rs} rounded_percent
+    verify ${../rust/adapters/claude/src/paths/probe.rs} probe_window
+    verify ${../rust/adapters/claude/src/paths/probe.rs} combined_bound
+    verify ${../rust/adapters/claude/src/paths/probe.rs} ProbeWindow::extend
+    verify ${../rust/adapters/claude/src/paths/probe.rs} ProbeWindow::preceding_end
     verify ${../rust/adapters/claude/src/usage_wire/cache_split.rs} split_cache_creation
     verify ${../rust/adapters/claude/src/usage_wire/iterations/field.rs} Field::record
     verify ${../rust/adapters/codex/src/aggregate/dedupe/occurrences.rs} record_occurrence
@@ -79,18 +83,21 @@ runCommand "verify-rust"
     verify ${../rust/adapters/copilot/src/loader/balance.rs} claim_gap
     verify ${../rust/adapters/copilot/src/loader/balance.rs} count_requests
     verify ${../rust/adapters/copilot/src/loader/balance.rs} unexplained_credits
+    verify ${../rust/adapters/copilot/src/parser/otel/export.rs} Export::merge
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::merge
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} SessionHint::resolve
     verify ${../rust/adapters/copilot/src/parser/otel/session.rs} merge_laws
-    verify ${../rust/crates/ccusage-core/src/bounded/protocol.rs} read
+    verify ${../rust/crates/ccusage-effects/src/bounded.rs} read
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::scan
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::compact
     verify ${../rust/crates/ccusage-core/src/fast/line_reader/cursor.rs} Cursor::append
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} route
     verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} emit
-    verify ${../rust/crates/ccusage-core/src/output/json/delivery.rs} deliver
+    verify ${../rust/crates/ccusage-effects/src/pipe.rs} deliver_once
+    verify ${../rust/crates/ccusage-effects/src/pipe.rs} deliver
     verify ${../rust/crates/ccusage-core/src/pricing/access.rs} ModelsDev::request
-    verify ${../rust/crates/ccusage-core/src/publication/protocol.rs} commit
+    verify ${../rust/crates/ccusage-effects/src/publication.rs} publish_once
+    verify ${../rust/crates/ccusage-effects/src/publication.rs} commit
     verify ${../rust/crates/ccusage/src/http/policy.rs} valid_tag 2
     verify ${../rust/crates/ccusage/src/http/policy.rs} response
     verify ${../rust/crates/ccusage/src/http/policy.rs} cache_change

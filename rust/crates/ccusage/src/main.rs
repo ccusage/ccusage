@@ -27,11 +27,11 @@ fn install_embedded_snapshots() {
 }
 
 fn main() -> Result<ExitCode> {
-    if telemetry::run_sender() {
+    if telemetry::run_sender(&http::Telemetry) {
         return Ok(ExitCode::SUCCESS);
     }
     install_embedded_snapshots();
-    pricing::set_json_fetcher(http::fetch_json);
+    pricing::set_json_fetcher(&http::Catalogues);
     let command = match cli::parse() {
         Ok(Some(command)) => command,
         Ok(None) => return Ok(ExitCode::SUCCESS),

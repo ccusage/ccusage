@@ -808,6 +808,53 @@ fn a_base_only_override_bills_no_scheduled_tier_on_either_side_of_its_date() {
     }
 }
 
+fn gpt_5_6_request_cost(pricing: &PricingMap, model: &str, usage: [u64; 3], instant: &str) -> f64 {
+    let [input_tokens, cache_read_input_tokens, output_tokens] = usage;
+    crate::cost::price_entry(
+        crate::cost::EntryPricing {
+            granularity: crate::cost::UsageGranularity::Request,
+            usage: crate::TokenUsageRaw {
+                input_tokens,
+                cache_read_input_tokens,
+                output_tokens,
+                ..Default::default()
+            },
+            reasoning_tokens: 0,
+            reported_model: Some(model),
+            candidates: &[(model, MatchKind::Fuzzy)],
+            stored_cost: None,
+            timestamp: Some(super::timestamp(instant)),
+        },
+        crate::cost::PriceTable::Calculate(pricing),
+    )
+    .cost
+}
+
+#[test]
+fn a_gpt_5_6_request_turns_long_after_272k_tokens_at_the_price_of_its_day() {
+    crate::test_support::install_pricing_snapshots();
+    let pricing = PricingMap::load_embedded();
+    for (instant, input, output) in [
+        ("2026-07-29T00:00:00Z", 1e-6, 6e-6),
+        ("2026-07-30T00:00:00Z", 0.2e-6, 1.2e-6),
+    ] {
+        for (uncached, input_x, output_x) in [(172_000, 1.0, 1.0), (172_001, 2.0, 1.5)] {
+            let cost = gpt_5_6_request_cost(
+                &pricing,
+                "gpt-5.6-luna",
+                [uncached, 100_000, 1_000],
+                instant,
+            );
+            let expected =
+                (uncached as f64 + 100_000.0 * 0.1) * input * input_x + 1_000.0 * output * output_x;
+            assert!(
+                (cost - expected).abs() < 1e-12,
+                "{instant} {uncached}: {cost} != {expected}"
+            );
+        }
+    }
+}
+
 #[test]
 fn anthropic_billed_claude_4_6_usage_keeps_the_premium_before_ga() {
     use super::BillingRoute;

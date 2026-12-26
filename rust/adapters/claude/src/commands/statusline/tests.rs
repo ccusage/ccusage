@@ -8,7 +8,9 @@ use ccusage_core::cli::{Command, PricingOverride};
 use ccusage_test_support::{Environment, fs_fixture};
 
 use super::block::{BlockAnchor, statusline_block_anchor, statusline_block_shared};
-use super::cache::{StatuslineCache, cached_statusline_output, process_is_alive};
+use super::cache::{
+    CacheCheck::Interval, StatuslineCache, cached_statusline_output, process_is_alive,
+};
 use super::context::statusline_context_color;
 use super::*;
 
@@ -143,7 +145,18 @@ fn statusline_invocation_passes_config_pricing_overrides_to_cost_loading() {
             }),
             effort: None,
         };
-        let output = render_statusline(&hook, &args, &shared, &Diagnostics::new("claude"));
+        let now = shared.clock.now().into();
+        let today = statusline_today_shared(&args, &shared, now);
+        let history = load_history(
+            &hook,
+            &args,
+            &today,
+            &shared,
+            &Diagnostics::new("claude"),
+            now,
+            None,
+        );
+        let output = render_statusline(&hook, &args, &shared, &history, now);
         assert!(output.contains("💰 $0.40 session"), "{output}");
     })
 }
@@ -416,10 +429,12 @@ fn anchors_statusline_blocks_after_the_latest_long_pause() {
 #[test]
 fn reuses_statusline_cache_while_fresh_and_transcript_unchanged() {
     let cache = StatuslineCache {
+        history: None,
         date: "2026-01-01T00:00:00.000Z".to_string(),
         last_output: "cached status".to_string(),
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
+        version: None,
         transcript_mtime: Some(123),
         transcript_mtime_subms_nanos: Some(0),
         is_updating: false,
@@ -427,7 +442,7 @@ fn reuses_statusline_cache_while_fresh_and_transcript_unchanged() {
     };
 
     assert_eq!(
-        cached_statusline_output(&cache, Some((123, 0)), 10_500, 1),
+        cached_statusline_output(&cache, Some((123, 0)), 10_500, Interval(1)),
         Some("cached status")
     );
 }
@@ -435,10 +450,12 @@ fn reuses_statusline_cache_while_fresh_and_transcript_unchanged() {
 #[test]
 fn invalidates_statusline_cache_when_transcript_changes() {
     let cache = StatuslineCache {
+        history: None,
         date: "2026-01-01T00:00:00.000Z".to_string(),
         last_output: "cached status".to_string(),
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
+        version: None,
         transcript_mtime: Some(123),
         transcript_mtime_subms_nanos: Some(0),
         is_updating: false,
@@ -446,18 +463,20 @@ fn invalidates_statusline_cache_when_transcript_changes() {
     };
 
     assert_eq!(
-        cached_statusline_output(&cache, Some((456, 0)), 10_500, 1),
+        cached_statusline_output(&cache, Some((456, 0)), 10_500, Interval(1)),
         None
     );
 }
 
 #[test]
-fn returns_stale_statusline_cache_while_live_process_is_updating() {
+fn a_live_updater_can_reuse_expired_output_only_for_an_unchanged_transcript() {
     let cache = StatuslineCache {
+        history: None,
         date: "2026-01-01T00:00:00.000Z".to_string(),
         last_output: "stale status".to_string(),
         last_update_time: 10_000,
         transcript_path: "/tmp/transcript.jsonl".to_string(),
+        version: None,
         transcript_mtime: Some(123),
         transcript_mtime_subms_nanos: Some(0),
         is_updating: true,
@@ -465,8 +484,12 @@ fn returns_stale_statusline_cache_while_live_process_is_updating() {
     };
 
     assert_eq!(
-        cached_statusline_output(&cache, Some((456, 0)), 20_000, 1),
+        cached_statusline_output(&cache, Some((123, 0)), 20_000, Interval(1)),
         Some("stale status")
+    );
+    assert_eq!(
+        cached_statusline_output(&cache, Some((456, 0)), 20_000, Interval(1)),
+        None
     );
 }
 
@@ -542,4 +565,29 @@ fn parses_statusline_hook_with_and_without_effort() {
         Some("xhigh")
     );
     assert!(without_effort.effort.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn history_keys_distinguish_non_utf8_config_homes() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let hook: StatuslineHook = serde_json::from_str(
+        r#"{"session_id":"session","transcript_path":"/log","model":{"display_name":"Model","id":"model"}}"#,
+    ).unwrap();
+    let args = StatuslineArgs::default();
+    let shared = statusline_shared(&args);
+    let today = statusline_today_shared(&args, &shared, shared.clock.now().into());
+    let key = |last| {
+        Environment::with_vars([
+            ("HOME", Some(OsString::from("/home/test"))),
+            ("CLAUDE_CONFIG_DIR", None),
+            (
+                "XDG_CONFIG_HOME",
+                Some(OsString::from_vec(vec![b'/', last])),
+            ),
+        ])
+        .run(|| history::key(&hook, &args, &today).unwrap())
+    };
+    assert_ne!(key(0xfe), key(0xff));
 }

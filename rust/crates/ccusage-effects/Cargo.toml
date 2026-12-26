@@ -1,0 +1,13 @@
+[package]
+name = "ccusage-effects"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Typed requests and verified I/O protocols for synchronous Rust code"
+
+[features]
+default = ["alloc"]
+alloc = []
+
+[lints]
+workspace = true
