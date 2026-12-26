@@ -818,6 +818,49 @@ fn statusline_cache_follows_the_report_day_when_the_process_zone_changes() {
     }
 }
 
+fn cached_statusline_now(fixture: &Fixture, transcript: &std::path::Path) -> String {
+    let mut command = claude_command_at_now(fixture);
+    command
+        .env("TMP", fixture.path("tmp"))
+        .env("TEMP", fixture.path("tmp"));
+    run_command(
+        command,
+        &[
+            "claude",
+            "statusline",
+            "--offline",
+            "--cache",
+            "--refresh-interval",
+            "600",
+            "--timezone",
+            "UTC",
+        ],
+        Some(&statusline_hook("session-now", transcript)),
+    )
+}
+
+fn assert_history_refresh(fixture: &Fixture, transcript: &std::path::Path, expected: &str) {
+    let cache = fixture.path("tmp/ccusage-semaphore/session-now.lock");
+    let previous = std::fs::read(&cache).unwrap();
+    let writer = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(cache.with_extension("writer"))
+        .unwrap();
+    writer.try_lock().unwrap();
+    let concurrent = cached_statusline_now(fixture, transcript);
+    writer.unlock().unwrap();
+    assert!(concurrent.contains(expected), "{concurrent}");
+    assert_eq!(std::fs::read(&cache).unwrap(), previous);
+
+    let next = cached_statusline_now(fixture, transcript);
+    assert!(next.contains(expected), "{next}");
+    assert_ne!(std::fs::read(&cache).unwrap(), previous);
+    let replaced = std::fs::read(&cache).unwrap();
+    assert_eq!(cached_statusline_now(fixture, transcript), next);
+    assert_eq!(std::fs::read(&cache).unwrap(), replaced);
+}
+
 #[test]
 fn statusline_refreshes_history_after_an_append_with_the_same_modification_time() {
     let fixture = Fixture::new();
@@ -829,47 +872,35 @@ fn statusline_refreshes_history_after_an_append_with_the_same_modification_time(
     };
     let file = "projects/p/session-now.jsonl";
     let transcript = fixture.write_file(file, event("one"));
-    let render = || {
-        let mut command = claude_command_at_now(&fixture);
-        command
-            .env("TMP", fixture.path("tmp"))
-            .env("TEMP", fixture.path("tmp"));
-        run_command(
-            command,
-            &[
-                "claude",
-                "statusline",
-                "--offline",
-                "--cache",
-                "--refresh-interval",
-                "600",
-                "--timezone",
-                "UTC",
-            ],
-            Some(&statusline_hook("session-now", &transcript)),
-        )
-    };
     set_modified(&transcript, instant(NOW));
-    let first = render();
+    let first = cached_statusline_now(&fixture, &transcript);
     assert!(first.contains("$0.25 today"), "{first}");
     fixture.write_file(file, format!("{}\n{}\n", event("one"), event("two")));
     set_modified(&transcript, instant(NOW));
-    let cache = fixture.path("tmp/ccusage-semaphore/session-now.lock");
-    let previous = std::fs::read(&cache).unwrap();
-    let writer = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .open(cache.with_extension("writer"))
-        .unwrap();
-    writer.try_lock().unwrap();
-    let concurrent = render();
-    writer.unlock().unwrap();
-    assert!(concurrent.contains("$0.50 today"), "{concurrent}");
-    assert_eq!(std::fs::read(&cache).unwrap(), previous);
+    assert_history_refresh(&fixture, &transcript, "$0.50 today");
+}
 
-    let next = render();
-    assert!(next.contains("$0.50 today"), "{next}");
-    assert_ne!(std::fs::read(&cache).unwrap(), previous);
+#[test]
+fn statusline_refreshes_other_sessions_after_clock_rollback() {
+    let fixture = Fixture::new();
+    let transcript = fixture.write_file(
+        "projects/p/session-now.jsonl",
+        usage_line(NOW, "session-now", "one", "first", 0.25),
+    );
+    let first = cached_statusline_now(&fixture, &transcript);
+    assert!(first.contains("$0.25 today"), "{first}");
+    fixture.write_file(
+        "projects/p/other.jsonl",
+        usage_line(NOW, "other", "two", "second", 0.75),
+    );
+    assert_eq!(cached_statusline_now(&fixture, &transcript), first);
+
+    let path = fixture.path("tmp/ccusage-semaphore/session-now.lock");
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    entry["lastUpdateTime"] = (entry["lastUpdateTime"].as_u64().unwrap() + 3_600_000).into();
+    std::fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+    assert_history_refresh(&fixture, &transcript, "$1.00 today");
 }
 
 #[test]

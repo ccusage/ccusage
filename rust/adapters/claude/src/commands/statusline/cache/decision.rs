@@ -27,11 +27,11 @@ verus! {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(action =>
     ensures
-        (!has_output || changed) ==> action == CacheDecision::Refresh,
+        (!has_output || changed || now < last_update) ==> action == CacheDecision::Refresh,
         action == CacheDecision::Reuse <==>
-            (has_output && !changed && permits_age(last_update, now, check)),
+            (has_output && !changed && last_update <= now && permits_age(last_update, now, check)),
         forall |id: u32| action == CacheDecision::CheckOwner(id) <==>
-            (has_output && !changed && !permits_age(last_update, now, check)
+            (has_output && !changed && last_update <= now && !permits_age(last_update, now, check)
                 && updating && pid == Some(id)),
 ))]
 pub(crate) const fn decide(
@@ -43,13 +43,13 @@ pub(crate) const fn decide(
     updating: bool,
     pid: Option<u32>,
 ) -> CacheDecision {
-    if !has_output || changed {
+    if !has_output || changed || now < last_update {
         return CacheDecision::Refresh;
     }
     let CacheCheck::Interval(seconds) = check else {
         return CacheDecision::Reuse;
     };
-    if now.saturating_sub(last_update) < seconds.saturating_mul(1000) {
+    if now - last_update < seconds.saturating_mul(1000) {
         return CacheDecision::Reuse;
     }
     match (updating, pid) {
@@ -64,7 +64,7 @@ mod tests {
     use CacheCheck::{Interval, WriterBusy};
 
     #[test]
-    fn a_busy_writer_only_waives_the_age_limit() {
+    fn a_busy_writer_only_waives_the_upper_age_limit() {
         assert!(matches!(
             decide(true, 0, u64::MAX, WriterBusy, false, false, None),
             CacheDecision::Reuse
@@ -75,6 +75,20 @@ mod tests {
         ] {
             assert!(matches!(action, CacheDecision::Refresh));
         }
+    }
+
+    #[test]
+    fn a_future_entry_cannot_be_reused_by_an_updater_or_reader() {
+        for check in [Interval(0), Interval(30), Interval(u64::MAX), WriterBusy] {
+            assert!(matches!(
+                decide(true, 10, 9, check, false, true, Some(41)),
+                CacheDecision::Refresh
+            ));
+        }
+        assert!(matches!(
+            decide(true, 10, 10, Interval(1), false, false, None),
+            CacheDecision::Reuse
+        ));
     }
 
     #[test]

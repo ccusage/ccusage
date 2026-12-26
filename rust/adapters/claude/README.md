@@ -63,11 +63,12 @@ and displayed percentages still use floating point.
 Run `nix build --no-link .#verify-rust` from the repository root to verify
 when [`decide`](src/commands/statusline/cache/decision.rs) returns `Reuse`,
 `Refresh` or `CheckOwner(pid)`. The proof covers exact expiry and a clock
-moving backwards. A busy writer waives only the age limit. A changed
-timestamp or missing output always requires a refresh. Only expired,
-non-empty output with an unchanged timestamp, an update in progress and
-a recorded PID can trigger `CheckOwner`. The caller checks the path and
-file identity, reads the clock and probes the process.
+moving backwards. A busy writer waives only the upper age limit. A cache
+entry dated in the future, a changed transcript or missing output always
+requires a refresh. Only expired, non-empty output with an unchanged
+transcript, an update in progress and a recorded PID can trigger
+`CheckOwner`. The caller checks the path and file identity, reads the clock
+and probes the process.
 
 [Adapter tests](src/commands/statusline/tests.rs) cover the caller's process
 checks. On `CheckOwner`, a live updater permits reuse of compatible history.
