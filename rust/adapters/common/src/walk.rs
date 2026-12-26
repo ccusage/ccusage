@@ -18,13 +18,20 @@ pub fn collect_files_with_links(
     excluded: &dyn Fn(&Path) -> bool,
     record: &mut dyn FnMut(&Path, &Path),
     diagnostics: &Diagnostics,
-) -> Vec<Vec<PathBuf>> {
-    collect_groups(
+) -> Vec<(usize, PathBuf)> {
+    let mut files = Vec::new();
+    let _ = visit_roots(
         dirs,
-        matches,
+        &|index, path| matches(&dirs[index], path),
+        &mut |index, path| {
+            files.push((index, path));
+            ControlFlow::Continue(())
+        },
+        CANONICAL,
         Some(LinkPolicy { excluded, record }),
         diagnostics,
-    )
+    );
+    files
 }
 
 pub fn collect_files_with_extension(
@@ -89,27 +96,6 @@ pub fn visit_files_matching(
 struct LinkPolicy<'a> {
     excluded: &'a dyn Fn(&Path) -> bool,
     record: &'a mut dyn FnMut(&Path, &Path),
-}
-
-fn collect_groups(
-    dirs: &[PathBuf],
-    matches: &dyn Fn(&Path, &Path) -> bool,
-    links: Option<LinkPolicy<'_>>,
-    diagnostics: &Diagnostics,
-) -> Vec<Vec<PathBuf>> {
-    let mut groups = vec![Vec::new(); dirs.len()];
-    let _ = visit_roots(
-        dirs,
-        &|index, path| matches(&dirs[index], path),
-        &mut |index, path| {
-            groups[index].push(path);
-            ControlFlow::Continue(())
-        },
-        CANONICAL,
-        links,
-        diagnostics,
-    );
-    groups
 }
 
 type DirectoryView<'a> = dyn Fn(usize, &Path, &Path) -> Option<(usize, PathBuf)> + 'a;
@@ -182,7 +168,7 @@ fn walk_candidates(
     let mut roots = roots.into_iter();
     let mut aliases = Vec::new();
     loop {
-        if walk.directories.is_empty()
+        while walk.directories.is_empty()
             && let Some((index, dir)) = roots.next()
         {
             walk.visit_root(index, dir)?;

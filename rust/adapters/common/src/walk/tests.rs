@@ -21,17 +21,15 @@ fn link_policy_keeps_directory_routes_and_records_discarded_file_aliases() {
 
     for roots in [[&first, &second], [&second, &first]] {
         let mut routes = Vec::new();
-        let groups = super::collect_groups(
+        let files = super::collect_files_with_links(
             &roots.map(Clone::clone),
             &|_, path| path.extension().is_some_and(|ext| ext == "jsonl"),
-            Some(super::LinkPolicy {
-                excluded: &|path| path.starts_with(&ignored),
-                record: &mut |link, target| routes.push((link.to_path_buf(), target.to_path_buf())),
-            }),
+            &|path| path.starts_with(&ignored),
+            &mut |link, target| routes.push((link.to_path_buf(), target.to_path_buf())),
             &ccusage_core::Diagnostics::new("test"),
         );
-        let files = groups.into_iter().flatten().collect::<Vec<_>>();
-        assert_eq!(files, [directory.join("one.jsonl")]);
+        let owner = usize::from(roots[0] != &second);
+        assert_eq!(files, [(owner, directory.join("one.jsonl"))]);
         assert!(routes.contains(&(first.join("one.jsonl"), primary.canonicalize().unwrap())));
         assert!(routes.iter().all(|(link, _)| link != &ignored));
     }
@@ -48,14 +46,15 @@ fn ordinary_roots_take_precedence_over_directory_links_in_both_orders() {
     let alias = fixture.create_dir_all("a").join("sessions");
     symlink(&real, &alias).unwrap();
     let collect = |dirs: &[std::path::PathBuf]| {
-        super::collect_groups(
+        super::collect_files_with_links(
             dirs,
             &|_, _| true,
-            None,
+            &|_| false,
+            &mut |_, _| {},
             &ccusage_core::Diagnostics::new("test"),
         )
         .into_iter()
-        .flatten()
+        .map(|(_, path)| path)
         .collect::<Vec<_>>()
     };
     let parent_alias = fixture.path("linked");

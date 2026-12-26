@@ -9,7 +9,7 @@ use super::{ParentMatch, is_subagent_artifact_transcript, paths};
 
 pub(crate) struct StoreFiles {
     pub(super) files: Vec<PathBuf>,
-    pub(crate) identities: crate::fast::FxHashMap<paths::TranscriptId, usize>,
+    pub(crate) identities: crate::fast::FxHashMap<paths::TranscriptId, (usize, usize)>,
     pub(super) roots: Vec<(PathBuf, Range<usize>)>,
     routes: HashMap<PathBuf, PathBuf>,
 }
@@ -21,7 +21,7 @@ impl StoreFiles {
         let mut ranges = Vec::with_capacity(roots.len());
         let mut routes = HashMap::new();
         // NOTE(2026-09-15, #1714): pi-subagents writes debug transcripts under `subagent-artifacts/` that copy calls without their session header or entry IDs. Skip that directory and retain the primary `run-*/` child sessions.
-        let groups = ccusage_adapter_common::collect_files_with_links(
+        let candidates = ccusage_adapter_common::collect_files_with_links(
             &roots,
             &|_, file| file.extension().is_some_and(|ext| ext == "jsonl"),
             &is_subagent_artifact_transcript,
@@ -46,23 +46,26 @@ impl StoreFiles {
             },
             diagnostics,
         );
-        for (root, group) in roots.into_iter().zip(groups) {
-            let start = files.len();
-            for path in group {
-                match identities.entry(paths::transcript(&path)) {
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert(files.len());
-                        files.push(path);
-                    }
-                    std::collections::hash_map::Entry::Occupied(owner) => {
-                        let retained = &files[*owner.get()];
-                        routes.insert(
-                            crate::cli::home::path_identity(&path),
-                            crate::cli::home::path_identity(retained),
-                        );
-                    }
+        // NOTE(2026-12-26, #2800): Grouping by configured root can put an alias ahead of its original. Assign hard links in discovery order before batching reads by root.
+        let mut groups = vec![Vec::new(); roots.len()];
+        for (index, path) in candidates {
+            match identities.entry(paths::transcript(&path)) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert((index, groups[index].len()));
+                    groups[index].push(path);
+                }
+                std::collections::hash_map::Entry::Occupied(owner) => {
+                    let &(root, position) = owner.get();
+                    routes.insert(
+                        crate::cli::home::path_identity(&path),
+                        crate::cli::home::path_identity(&groups[root][position]),
+                    );
                 }
             }
+        }
+        for (root, group) in roots.into_iter().zip(groups) {
+            let start = files.len();
+            files.extend(group);
             ranges.push((root, start..files.len()));
         }
         Self {
@@ -179,29 +182,23 @@ impl<'a> ReplayPaths<'a> {
                 }
             }
         }
-        let mut pending = children
-            .filter_map(|child| Some((self.store.replay_path(child.as_ref().parent()?), 0)))
-            .collect::<Vec<_>>();
-        // NOTE(2026-12-26, #2800): Two links to the same directory can have different parents. Follow each parent step through those names without using a cycle as an extra level.
-        let mut ancestors = Vec::new();
-        while let Some((dir, depth)) = pending.pop() {
-            ancestors.truncate(depth);
-            if ancestors.contains(&dir) {
-                continue;
-            }
-            if depth == levels || dir.parent().is_none() {
-                if let Some(index) = self.lookup(&dir.join(&suffix)) {
-                    found = found.include(index);
-                    if found == ParentMatch::Ambiguous {
-                        break;
+        let dirs = children.filter_map(|child| {
+            let dir = self.store.replay_path(child.as_ref().parent()?);
+            Some((dir, levels))
+        });
+        walk_routes(
+            dirs,
+            |(dir, _), (previous, _)| dir == previous,
+            |(dir, remaining), next| {
+                if *remaining == 0 || dir.parent().is_none() {
+                    if let Some(index) = self.lookup(&dir.join(&suffix)) {
+                        found = found.include(index);
                     }
+                } else if found != ParentMatch::Ambiguous {
+                    next.extend(self.parents(dir).map(|parent| (parent, remaining - 1)));
                 }
-                continue;
-            }
-            let parents = self.parents(&dir).collect::<HashSet<_>>();
-            pending.extend(parents.into_iter().map(|parent| (parent, depth + 1)));
-            ancestors.push(dir);
-        }
+            },
+        );
         found
     }
 
@@ -219,40 +216,35 @@ impl<'a> ReplayPaths<'a> {
         parent: usize,
         mut visit: impl FnMut(usize, usize),
     ) {
-        let mut pending = Vec::new();
-        for dir in self.artifact_dirs(child) {
-            for original in self.artifact_dirs(parent) {
-                pending.push((dir.clone(), original, 0));
-            }
-        }
-        pending.sort_unstable();
-        let mut seen = HashSet::new();
-        let mut ancestors = Vec::<(PathBuf, PathBuf)>::new();
-        while let Some((copy, original, depth)) = pending.pop() {
-            ancestors.truncate(depth);
-            if copy == original
-                || ancestors
-                    .iter()
-                    .any(|(left, right)| *left == copy || *right == original)
-                || !seen.insert((copy.clone(), original.clone()))
-            {
-                continue;
-            }
-            let (Some(left), Some(right)) = (self.entries.get(&copy), self.entries.get(&original))
-            else {
-                continue;
-            };
-            for name in left.intersection(right) {
-                let a = self.store.replay_path(&copy.join(name));
-                let b = self.store.replay_path(&original.join(name));
-                match (self.by_path.get(&a), self.by_path.get(&b)) {
-                    (Some(&i), Some(&j)) if i != j => visit(i, j),
-                    (None, None) => pending.push((a, b, depth + 1)),
-                    _ => {}
+        let pairs = self.artifact_dirs(child).flat_map(|dir| {
+            self.artifact_dirs(parent)
+                .map(move |original| (dir.clone(), original))
+        });
+        walk_routes(
+            pairs,
+            |(copy, original), (left, right)| copy == left || original == right,
+            |(copy, original), next| {
+                if copy == original {
+                    return;
                 }
-            }
-            ancestors.push((copy, original));
-        }
+                let (Some(left), Some(right)) =
+                    (self.entries.get(copy), self.entries.get(original))
+                else {
+                    return;
+                };
+                for name in left.intersection(right) {
+                    let a = self.store.replay_path(&copy.join(name));
+                    let b = self.store.replay_path(&original.join(name));
+                    match (self.by_path.get(&a), self.by_path.get(&b)) {
+                        (Some(&i), Some(&j)) if i != j => visit(i, j),
+                        (None, None) => {
+                            next.insert((a, b));
+                        }
+                        _ => {}
+                    }
+                }
+            },
+        );
     }
 
     pub(super) fn visit_owners(
@@ -274,6 +266,33 @@ impl<'a> ReplayPaths<'a> {
             }
             pending.extend(self.parents(&dir));
         }
+    }
+}
+
+fn walk_routes<T: Clone + Ord + std::hash::Hash>(
+    roots: impl Iterator<Item = T>,
+    repeats: impl Fn(&T, &T) -> bool,
+    mut expand: impl FnMut(&T, &mut BTreeSet<T>),
+) {
+    let mut pending = roots.map(|root| (root, 0)).collect::<Vec<_>>();
+    let mut seen = HashSet::new();
+    let mut ancestors = Vec::new();
+    while let Some((route, depth)) = pending.pop() {
+        ancestors.truncate(depth);
+        if let Some(index) = ancestors.iter().rposition(|prev| repeats(&route, prev)) {
+            // NOTE(2026-12-26, #2800): Only this route's ancestors block the back edge. Revisit the incomplete part of the walk if a different route enters it outside the cycle.
+            for incomplete in &ancestors[index + 1..] {
+                seen.remove(incomplete);
+            }
+            continue;
+        }
+        if !seen.insert(route.clone()) {
+            continue;
+        }
+        let mut next = BTreeSet::new();
+        expand(&route, &mut next);
+        pending.extend(next.into_iter().map(|child| (child, depth + 1)));
+        ancestors.push(route);
     }
 }
 

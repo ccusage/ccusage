@@ -846,6 +846,36 @@ fn retained_hard_link_names_do_not_hide_an_artifact_owner() {
 
 #[cfg(unix)]
 #[test]
+fn a_shorter_route_to_a_pair_can_allow_a_back_edge_on_one_side() {
+    use std::os::unix::fs::symlink;
+
+    for (via, direct) in [("z", "a"), ("a", "z")] {
+        for (cyclic, ordinary) in [("work/p", "other/f"), ("other/f", "work/p")] {
+            let fixture = Fixture::new();
+            write_owner(&fixture, "work/p", "p", 6, None);
+            write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+            write_task(&fixture, &format!("{cyclic}/{via}"), &[100]);
+            write_task(&fixture, &format!("{ordinary}/{direct}/back"), &[100]);
+            for owner in [cyclic, ordinary] {
+                let first = fixture.create_dir_all(format!("store/{owner}/{via}"));
+                let second = fixture.create_dir_all(format!("store/{owner}/{direct}"));
+                symlink(&second, first.join("k")).unwrap();
+                if owner == cyclic {
+                    symlink(&first, second.join("back")).unwrap();
+                }
+            }
+            let entries = load_store(&SharedArgs::default(), vec![fixture.path("store")]);
+            let total = entries
+                .iter()
+                .map(|entry| entry.usage.input_tokens)
+                .sum::<u64>();
+            assert_eq!(total, 100, "{cyclic} via {via}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_directory_cycle_cannot_create_a_matching_artifact_path() {
     for (cyclic, ordinary) in [("work/p", "other/f"), ("other/f", "work/p")] {
         let fixture = Fixture::new();
@@ -2945,6 +2975,30 @@ fn replay_resolves_nested_directory_aliases_under_an_unvisited_spelling() {
 
 #[cfg(unix)]
 #[test]
+fn hard_links_keep_the_ordinary_roots_project_in_both_orders() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root = fixture.create_dir_all("ordinary");
+    let file = fixture.write_file(
+        "ordinary/original/session.jsonl",
+        usage_line("2026-01-01T10:00:00Z", 100, 10, 0, 0),
+    );
+    let alias = fixture
+        .create_dir_all("external/alias")
+        .join("session.jsonl");
+    std::fs::hard_link(&file, &alias).unwrap();
+    let linked = fixture.path("linked");
+    symlink(fixture.path("external"), &linked).unwrap();
+    for roots in [[&linked, &root], [&root, &linked]] {
+        let entries = load_store(&SharedArgs::default(), roots.map(Clone::clone).into());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(&*entries[0].project, "original");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn hard_linked_parents_keep_one_owner_and_all_replay_paths() {
     use std::os::unix::fs::symlink;
 
@@ -3056,7 +3110,18 @@ fn a_linked_store_root_cannot_expose_a_debug_directory() {
         let shared = SharedArgs::default();
         let root = alias.join(suffix);
         assert!(load_default(&shared, root.clone(), None).is_empty());
-        assert!(load_store(&shared, vec![root]).is_empty());
+        assert!(load_store(&shared, vec![root.clone()]).is_empty());
+        fixture.write_file(
+            "primary/usage.jsonl",
+            usage_line("2026-01-02T11:00:00.000Z", 100, 1, 0, 0),
+        );
+        let primary = fixture.path("primary-link");
+        std::os::unix::fs::symlink(fixture.path("primary"), &primary).unwrap();
+        for dirs in [[&root, &primary], [&primary, &root]] {
+            let entries = load_store(&shared, dirs.map(Clone::clone).into());
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].usage.input_tokens, 100);
+        }
     }
 }
 
