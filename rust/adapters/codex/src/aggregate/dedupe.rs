@@ -383,6 +383,7 @@ const SHARDS_PER_BATCH: usize = 8;
 
 pub(super) struct CodexDedupe<'a> {
     pricing: Option<&'a PricingMap>,
+    window: Option<ccusage_core::ReportWindow>,
     shards: Vec<Mutex<CodexDedupeMap>>,
     models: Mutex<CodexModels>,
     sessions: Mutex<StringInterner<CompactString>>,
@@ -404,6 +405,7 @@ impl<'a> CodexDedupe<'a> {
     pub(super) fn with_shards(count: usize, pricing: Option<&'a PricingMap>) -> Self {
         Self {
             pricing,
+            window: None,
             shards: (0..count.max(1))
                 .map(|_| Mutex::new(CodexDedupeMap::default()))
                 .collect(),
@@ -411,6 +413,13 @@ impl<'a> CodexDedupe<'a> {
             sessions: Mutex::new(StringInterner::default()),
             lineage: Mutex::new(CodexLineage::default()),
         }
+    }
+
+    pub(super) fn for_report(mut self, shared: &SharedArgs) -> Self {
+        if super::has_date_bounds(shared) {
+            self.window = Some(ccusage_core::ReportWindow::from_shared(shared));
+        }
+        self
     }
 
     fn shard(&self, key: &impl Hash) -> Result<&Mutex<CodexDedupeMap>> {
@@ -433,6 +442,15 @@ impl<'a> CodexDedupe<'a> {
             provenance.session = Some(session);
             session
         };
+        // NOTE(2026-12-26): A response can have copies on different dates. All other keys include the timestamp. Preserve session lineage even for skipped rows.
+        if event.response_id.is_none()
+            && self
+                .window
+                .as_ref()
+                .is_some_and(|window| !window.contains_timestamp(event.timestamp))
+        {
+            return Ok(());
+        }
         let mut key = CodexUsageKey {
             timestamp: event.timestamp,
             model: self.intern_model(provenance, &event.model)?,
