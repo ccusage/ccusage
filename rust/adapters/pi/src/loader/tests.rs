@@ -794,6 +794,40 @@ fn a_nested_artifact_can_replay_more_than_the_nearest_fork_copied() {
 }
 
 #[test]
+fn copied_artifacts_only_disambiguate_their_own_parent_id() {
+    let fixture = Fixture::new();
+    write_owner(&fixture, "work/p", "p", 6, None);
+    write_owner(&fixture, "other/f", "f", 12, Some("work/p"));
+    let inherited = linked_usage_line("one", None, "2026-01-01T08:00:01Z", 100);
+    let parent = [
+        omp_session_line("b", "2026-01-01T07:00:00Z", None),
+        inherited.clone(),
+    ]
+    .join("\n");
+    let child = [
+        omp_session_line("a", "2026-01-01T09:00:00Z", Some("b")),
+        inherited,
+        linked_usage_line("two", Some("one"), "2026-01-01T10:00:01Z", 200),
+    ]
+    .join("\n");
+    for root in ["work/p", "other/f"] {
+        fixture.write_file(format!("store/{root}/b.jsonl"), &parent);
+        fixture.write_file(format!("store/{root}/a.jsonl"), &child);
+    }
+    assert_tasks(&fixture, &[("work", "a", 200), ("work", "b", 100)]);
+    fixture.write_file("store/third/b.jsonl", &parent);
+    assert_tasks(
+        &fixture,
+        &[
+            ("third", "b", 100),
+            ("work", "a", 100),
+            ("work", "a", 200),
+            ("work", "b", 100),
+        ],
+    );
+}
+
+#[test]
 fn nested_artifact_cycles_cannot_erase_both_projects() {
     let fixture = Fixture::new();
     write_owner(&fixture, "second/b", "b", 6, None);

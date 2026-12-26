@@ -168,7 +168,7 @@ impl PiReplayPlan {
     fn new(
         files: &[PathBuf],
         loaded: &mut [Option<parser::PiSessionData>],
-        read_pruned: impl FnMut(usize) -> Option<parser::PiSessionData>,
+        mut read_pruned: impl FnMut(usize) -> Option<parser::PiSessionData>,
     ) -> Self {
         if !loaded.iter().flatten().any(|data| {
             data.header
@@ -187,27 +187,8 @@ impl PiReplayPlan {
         for (index, file) in normalized_files.iter().enumerate() {
             files_by_path.entry(file.clone()).or_insert(index);
         }
-        // NOTE(2026-12-03, #2629): omp names a fork's parent by session ID rather than file path. Index headers by ID and keep only IDs that identify a single file.
-        let mut files_by_session_id = HashMap::new();
-        for (index, data) in loaded.iter().enumerate() {
-            let Some(session_id) = data
-                .as_ref()
-                .and_then(|data| data.header.as_ref())
-                .and_then(|header| header.session_id.as_deref())
-            else {
-                continue;
-            };
-            let file_index = files_by_path[&normalized_files[index]];
-            files_by_session_id
-                .entry(session_id)
-                .and_modify(|parent_index| {
-                    if *parent_index != Some(file_index) {
-                        *parent_index = None;
-                    }
-                })
-                .or_insert(Some(file_index));
-        }
-
+        let files_by_session_id = index_session_ids(loaded, files_by_path.values().copied());
+        let mut ambiguous = Vec::new();
         let mut invalid_lineage = HashSet::new();
         for (index, data) in loaded.iter().enumerate() {
             let Some(header) = data.as_ref().and_then(|data| data.header.as_ref()) else {
@@ -235,6 +216,12 @@ impl PiReplayPlan {
                     .or_else(|| resolve_session_id(parent_ref, &files_by_session_id))
             else {
                 // NOTE(2026-12-05, #2634): An unresolvable parent only costs this child its own replay suppression. Marking the child invalid would also stop its descendants from suppressing the copies they replay from it, which needs only the child's records.
+                if parent_ref
+                    .to_str()
+                    .is_some_and(|id| files_by_session_id.get(id) == Some(&None))
+                {
+                    ambiguous.push((child_index, fork_timestamp, parent_ref.clone()));
+                }
                 continue;
             };
             if parent_index == child_index {
@@ -250,13 +237,59 @@ impl PiReplayPlan {
             );
         }
 
-        let valid = |index| has_valid_lineage(index, &parent_by_child, &invalid_lineage);
-        let forks = parent_by_child
-            .iter()
-            .filter_map(|(&child, &replay)| valid(child).then_some((child, replay)))
-            .collect::<Vec<_>>();
-        let artifacts = artifact_replays(&forks, &normalized_files, &files_by_path, loaded, valid);
-        load_pruned_originals(&artifacts, &parent_by_child, loaded, read_pruned);
+        let (forks, artifacts) = loop {
+            let valid = |index| has_valid_lineage(index, &parent_by_child, &invalid_lineage);
+            let forks = parent_by_child
+                .iter()
+                .filter_map(|(&child, &replay)| valid(child).then_some((child, replay)))
+                .collect::<Vec<_>>();
+            let artifacts =
+                artifact_replays(&forks, &normalized_files, &files_by_path, loaded, valid);
+            load_pruned_originals(&artifacts, &parent_by_child, loaded, &mut read_pruned);
+            if ambiguous.is_empty() || artifacts.is_empty() {
+                break (forks, artifacts);
+            }
+            // NOTE(2026-12-26, #2635): A copied directory repeats nested parent IDs. Only a verified full replay can stop a file from making its ID ambiguous. Resolving one owner can expose copies another level down.
+            let copies = artifacts
+                .iter()
+                .filter_map(|&(copy, replay)| {
+                    let child = loaded[copy].as_ref()?;
+                    let parent = loaded[replay.parent_index].as_ref()?;
+                    (!child.entries.is_empty()
+                        && parent.matching_replay_prefix(child, replay.fork_timestamp)
+                            == Some(child.entries.len()))
+                    .then_some(copy)
+                })
+                .collect::<HashSet<_>>();
+            let originals = index_session_ids(
+                loaded,
+                files_by_path
+                    .values()
+                    .copied()
+                    .filter(|i| !copies.contains(i)),
+            );
+            let before = ambiguous.len();
+            ambiguous.retain(|&(child, fork_timestamp, ref reference)| {
+                let Some(parent_index) = resolve_session_id(reference, &originals) else {
+                    return true;
+                };
+                if child == parent_index {
+                    invalid_lineage.insert(child);
+                } else {
+                    parent_by_child.insert(
+                        child,
+                        ParentReplay {
+                            parent_index,
+                            fork_timestamp,
+                        },
+                    );
+                }
+                false
+            });
+            if ambiguous.len() == before {
+                break (forks, artifacts);
+            }
+        };
 
         let mut skip_by_file = HashMap::<usize, usize>::new();
         for (child_index, replay) in forks.into_iter().chain(artifacts) {
@@ -284,6 +317,25 @@ impl PiReplayPlan {
     fn skip_prefix(&self, file_index: usize) -> usize {
         self.skip_by_file.get(&file_index).copied().unwrap_or(0)
     }
+}
+
+fn index_session_ids(
+    loaded: &[Option<parser::PiSessionData>],
+    files: impl Iterator<Item = usize>,
+) -> HashMap<&str, Option<usize>> {
+    let mut ids = HashMap::new();
+    for index in files {
+        if let Some(id) = loaded[index]
+            .as_ref()
+            .and_then(|data| data.header.as_ref())
+            .and_then(|header| header.session_id.as_deref())
+        {
+            ids.entry(id)
+                .and_modify(|candidate| *candidate = None)
+                .or_insert(Some(index));
+        }
+    }
+    ids
 }
 
 fn artifact_replays(
