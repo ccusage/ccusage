@@ -17,6 +17,8 @@ use crate::{
     load::read_block_entries,
 };
 
+#[cfg(unix)]
+mod archive;
 mod block;
 mod cache;
 mod context;
@@ -48,8 +50,17 @@ pub fn run_statusline(mut args: StatuslineArgs) -> Result<()> {
         .flatten();
     let (history, update) = match cache::access(&hook, &args, &diagnostics, key, now) {
         CacheAccess::Reuse(history) => (history, None),
-        CacheAccess::Render(update) => {
-            let history = load_history(&hook, &args, &today, &shared, &diagnostics, now, key);
+        CacheAccess::Render(mut update) => {
+            let mut history = load_history(
+                &hook,
+                &args,
+                &today,
+                &shared,
+                &diagnostics,
+                now,
+                update.as_mut(),
+            );
+            history.key = key;
             (Box::new(history), update)
         }
     };
@@ -98,10 +109,28 @@ fn load_history(
     shared: &SharedArgs,
     diagnostics: &Diagnostics,
     now: TimestampMs,
-    key: Option<[u8; 32]>,
+    update: Option<&mut cache::CacheUpdate<'_>>,
 ) -> History {
+    #[cfg(not(unix))]
+    let _ = update;
     let history = history::needs_session(hook, args)
         .then(|| {
+            #[cfg(unix)]
+            if !args.debug
+                && args.refresh_interval != 0
+                && let Some(update) = update
+                && let Some(entries) = archive::session(
+                    update,
+                    args.refresh_interval,
+                    &hook.session_id,
+                    shared,
+                    today,
+                    now,
+                    diagnostics,
+                )
+            {
+                return Some(entries);
+            }
             read_block_entries(
                 shared,
                 None,
@@ -143,7 +172,7 @@ fn load_history(
     };
 
     History {
-        key,
+        key: None,
         session: ccusage_cost,
         today: format_currency(today_cost),
         block: active_block.map(Into::into),

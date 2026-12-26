@@ -175,8 +175,19 @@ pub(crate) fn read_usage_file<E>(
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
     diagnostics: &Diagnostics,
-    mut build: impl FnMut(ParsedUsage<'_>, &[u8]) -> E,
+    build: impl FnMut(ParsedUsage<'_>, &[u8]) -> E,
 ) -> Vec<E> {
+    read_usage_batch(path, projects_root, tz, pricing, diagnostics, build).0
+}
+
+fn read_usage_batch<E>(
+    path: &Path,
+    projects_root: Option<&Path>,
+    tz: &JiffTimeZone,
+    pricing: PriceTable<'_>,
+    diagnostics: &Diagnostics,
+    mut build: impl FnMut(ParsedUsage<'_>, &[u8]) -> E,
+) -> (Vec<E>, Option<std::fs::Metadata>) {
     let _span = ccusage_core::profiler::span("claude.read_file");
     let project: Arc<str> = Arc::from(extract_project(path, projects_root));
     let mut file_pricing = FilePricing {
@@ -286,7 +297,7 @@ pub(crate) fn read_block_file(
     pricing: PriceTable<'_>,
     diagnostics: &Diagnostics,
     view: BlockView<'_>,
-) -> Vec<BlockEntry> {
+) -> (Vec<BlockEntry>, Option<std::fs::Metadata>) {
     let hook_session = match view {
         BlockView::Session(id) => Some(id),
         BlockView::Window | BlockView::Report => None,
@@ -294,7 +305,7 @@ pub(crate) fn read_block_file(
     let path_matches =
         hook_session.is_some_and(|id| crate::extract_session_parts(path, projects_root).0 == id);
     let mut models = DisplayModels::default();
-    read_usage_file(
+    read_usage_batch(
         path,
         projects_root,
         tz,
@@ -411,6 +422,7 @@ pub(crate) fn read_claim_entries(
             }
         },
     )
+    .0
 }
 
 pub(crate) fn find_mirror_sessions(
@@ -455,13 +467,13 @@ fn read_dedup_records<E>(
     projects_root: Option<&Path>,
     diagnostics: &Diagnostics,
     mut build: impl FnMut(DedupKey, Admitted<'_>, &[u8], &mut Vec<E>),
-) -> Vec<E> {
+) -> (Vec<E>, Option<std::fs::Metadata>) {
     let (path_session_id, _) = crate::paths::extract_session_parts(path, projects_root);
     let path_session_id: Arc<str> = Arc::from(path_session_id);
     let mut recorded_session_id = Arc::clone(&path_session_id);
     let mut entries = Vec::new();
     let mut response_chains = ResponseChains::new(&path_session_id);
-    let _ = jsonl::read(path, Some(diagnostics), READ_POLICY, |current, _, _| {
+    let read = jsonl::read_with_metadata(path, Some(diagnostics), READ_POLICY, |current, _, _| {
         let line = current.bytes();
         let Admitted {
             record: mut data,
@@ -546,5 +558,5 @@ fn read_dedup_records<E>(
         );
         ControlFlow::<()>::Continue(())
     });
-    entries
+    (entries, read.ok().and_then(|(_, meta)| meta))
 }

@@ -287,7 +287,7 @@ pub(crate) fn read_block_entries(
                 diagnostics,
                 shared.mode,
                 |path, root, tz, pricing, diagnostics| {
-                    daily::read_block_file(path, root, tz, pricing, diagnostics, view)
+                    daily::read_block_file(path, root, tz, pricing, diagnostics, view).0
                 },
             )
         })?

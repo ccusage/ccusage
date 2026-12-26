@@ -118,6 +118,32 @@ Renaming a complete sibling file keeps the previous entry intact if a
 refresh is interrupted. Older versions can still race during upgrades. If the
 cache cannot be written, `--debug` reports the failure and rendering continues.
 
+### Refreshing a changed transcript
+
+On Unix, a cached statusline that calculates the session cost locally can
+skip unrelated historical transcripts on a refresh. The first scan still
+reads the history. Later refreshes still discover files, check opened file
+metadata and read the active transcript, including its earlier turns.
+
+One private, checksummed index of at most 8 MiB in the statusline cache
+directory holds timestamps, a random salt and digests of file identities
+and deduplication keys. It stores no paths, message text, raw IDs or prices.
+A match on a short key can only trigger a full scan. An index expires with
+the original refresh interval or a change of local day. Replaying it does
+not restart the interval. Use `--no-cache` to bypass all cache files.
+`--debug` and a zero refresh interval bypass the index.
+
+A file qualifies only after a complete read, with matching path, project
+root, device, inode, length, modification time and change time. This relies
+on the filesystem reporting changes to these metadata fields. A possible
+overlap with the session, a message or the active block requires the
+ordinary scan. An unreadable or damaged index is a cache miss.
+
+Verus checks the [time bound](src/commands/statusline/archive/policy.rs)
+on the latest possible end of an archived block. [Tests](src/commands/statusline/archive/tests.rs)
+compare the resulting session, day and block totals with a full scan and
+exercise file replacement, duplicate requests and cache expiry.
+
 ## Build layer
 
 Built in the `adapters` Crane artifact layer.

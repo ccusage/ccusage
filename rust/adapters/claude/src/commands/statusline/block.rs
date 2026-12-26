@@ -38,6 +38,7 @@ pub(super) fn windowed_costs(
             diagnostics,
             BlockView::Window,
         )
+        .0
     };
     let initial = read_usage_files_since(&paths, None, diagnostics, today, now, read);
     let mut files = initial.kept;
