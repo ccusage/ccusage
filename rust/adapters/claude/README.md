@@ -125,9 +125,10 @@ On Unix, a cached statusline can skip unrelated historical transcripts
 when the active transcript changes. The first scan follows the usual
 session or time window rules. Later refreshes still discover files, check
 metadata on open handles and read the active transcript, including its
-earlier turns. When calculating a session cost from logs, the CLI also
-keeps older files that match the session by path or recorded ID in the
-scan. Resuming a session can still reuse the index for unrelated files.
+earlier turns. If the index might contain the resumed session's path ID
+or recorded ID, the CLI scans the full history to calculate the session
+cost. It keeps those matching files out of the rebuilt index, so later
+refreshes can skip unrelated history.
 
 Each set of Claude roots has a private, checksummed index of at most 8 MiB.
 It holds timestamps, a random salt and digests of file identities and
@@ -145,6 +146,9 @@ length, modification time and change time again. On a filesystem that
 preserves all these fields across a rewrite, the index can reuse the old
 file identity until it expires. A possible overlap with the session, a
 message or the active block requires the ordinary scan.
+An earlier turn can share an expired block with an archived file when
+there is a gap of more than five hours before the first possible start of
+the active block. The check includes turns from every live transcript.
 An unreadable or damaged index is a cache miss.
 
 When the hook supplies the session cost, the CLI calculates today's cost

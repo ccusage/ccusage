@@ -10,6 +10,7 @@ use ccusage_core::{
 };
 
 use crate::{
+    blocks::starts_fresh_block,
     daily::{BlockEntry, BlockView, read_block_file},
     dedupe::{DedupEntry, dedupe_files},
     paths::{
@@ -67,13 +68,39 @@ impl Archive<'_> {
         Some(end)
     }
 
-    fn disjoint(&self, rows: &[BlockEntry], end: i64, now: TimestampMs) -> bool {
-        !rows.iter().any(|entry| {
-            entry.key.timestamp > now
-                || (entry.key.timestamp.as_millis() > self.latest
-                    && entry.key.timestamp.floor_to_hour().as_millis() <= end)
-                || entry.message_id().is_some_and(|id| self.might_contain(id))
-        })
+    fn shares_message(&self, rows: &[BlockEntry]) -> bool {
+        rows.iter()
+            .any(|row| row.message_id().is_some_and(|id| self.might_contain(id)))
+    }
+
+    fn separate_blocks<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a BlockEntry>,
+        end: i64,
+        now: TimestampMs,
+    ) -> bool {
+        let duration = SessionLength::DEFAULT.as_millis();
+        let mut past_archive = true;
+        let mut last_expired = TimestampMs::from_millis(self.latest);
+        let mut first_recent = now;
+        for row in rows {
+            let at = row.key.timestamp;
+            if at > now {
+                return false;
+            }
+            if at.as_millis() <= self.latest {
+                continue;
+            }
+            let hour = at.floor_to_hour();
+            past_archive &= hour.as_millis() > end;
+            if now.duration_since(at) > duration {
+                last_expired = last_expired.max(at);
+            } else {
+                first_recent = first_recent.min(hour);
+            }
+        }
+        // NOTE(2026-12-26, #2920): A turn in another file can bridge a gap in the resumed session. Only a gap across all live files isolates the active block.
+        past_archive || starts_fresh_block(last_expired, first_recent, duration)
     }
 
     fn replay(
@@ -126,7 +153,7 @@ impl Archive<'_> {
             );
             let metadata = metadata?;
             // NOTE(2026-12-26): The windowed report fixes today's total before widening the block search. A backdated file may only join a later pass, so leave that decision to the ordinary reader.
-            if !scope.admitted(&metadata) || !self.disjoint(&rows, end, now) {
+            if !scope.admitted(&metadata) || self.shares_message(&rows) {
                 return None;
             }
             Some(rows)
@@ -139,6 +166,9 @@ impl Archive<'_> {
             .zip(batches)
             .map(|(file, batch)| Some((file, batch?)))
             .collect::<Option<Vec<_>>>()?;
+        if !self.separate_blocks(loaded.iter().flat_map(|(_, rows)| rows), end, now) {
+            return None;
+        }
         Some(dedupe_files(loaded).0)
     }
 }
@@ -267,9 +297,12 @@ fn narrow(
     let Some(end) = archive.bound(scope, now) else {
         return;
     };
-    if batches
-        .iter()
-        .any(|(_, batch)| matches!(batch, Batch::Live(rows) if !archive.disjoint(rows, end, now)))
+    let live = batches.iter().filter_map(|(_, batch)| match batch {
+        Batch::Live(rows) => Some(rows),
+        Batch::Archived(_) => None,
+    });
+    if live.clone().any(|rows| archive.shares_message(rows))
+        || !archive.separate_blocks(live.flatten(), end, now)
     {
         return;
     }
