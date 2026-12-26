@@ -1,4 +1,8 @@
-use std::path::PathBuf;
+use std::{
+    cmp::Reverse,
+    fs::Metadata,
+    path::{Path, PathBuf},
+};
 
 use ccusage_adapter_common::{Split, map_parallel};
 use ccusage_core::{
@@ -169,21 +173,16 @@ impl Cache {
                     context.table(),
                     diagnostics,
                 );
-                let closed = metadata.is_some_and(|meta| {
-                    builder.record(file, root, &meta, &entries, |row| {
-                        row.date >= self.today || row.key.timestamp.as_millis() < 0
-                    })
-                });
-                (entries, closed)
+                Batch { entries, metadata }
             },
         );
         let candidate = diagnostics
             .is_empty()
-            .then(|| closed_days(&builder, &batches, self.today))
+            .then(|| closed_days(&builder, &batches, self.today, &roots, shared.single_thread))
             .flatten();
         let files = batches
             .into_iter()
-            .map(|(path, (rows, _))| (path, rows))
+            .map(|(path, batch)| (path, batch.entries))
             .collect();
         let daily = finish_daily_files(shared, files, || false);
         let rows = daily.summaries(false, None);
@@ -211,22 +210,84 @@ fn independent(archive: &Archive<'_>, last: IsoDate, today: IsoDate, rows: &[Cla
         && !archive.shares_message(rows)
 }
 
+struct Batch {
+    entries: Vec<ClaudeEntry>,
+    metadata: Option<Metadata>,
+}
+
+struct Span<'a> {
+    start: IsoDate,
+    end: IsoDate,
+    path: &'a Path,
+    metadata: &'a Metadata,
+    rows: &'a [ClaudeEntry],
+}
+
 fn closed_days(
     builder: &Builder,
-    batches: &[(PathBuf, (Vec<ClaudeEntry>, bool))],
+    batches: &[(PathBuf, Batch)],
     today: IsoDate,
+    roots: &[PathBuf],
+    single_thread: bool,
 ) -> Option<(Vec<u8>, IsoDate)> {
+    let mut first_live = today;
+    let mut spans = Vec::with_capacity(batches.len());
+    for (path, batch) in batches {
+        let metadata = batch.metadata.as_ref()?;
+        let Some(row) = batch.entries.first() else {
+            continue;
+        };
+        let mut start = row.date;
+        let mut end = row.date;
+        let mut latest = i64::MIN;
+        for row in &batch.entries {
+            let stamp = row.key.timestamp.as_millis();
+            if stamp < 0 || row.date > today {
+                return None;
+            }
+            start = start.min(row.date);
+            end = end.max(row.date);
+            latest = latest.max(stamp);
+        }
+        if !builder.stable(metadata, latest) {
+            first_live = first_live.min(start);
+        }
+        spans.push(Span {
+            start,
+            end,
+            path,
+            metadata,
+            rows: &batch.entries,
+        });
+    }
+
+    // NOTE(2026-12-26): A transcript crossing midnight keeps both days live. Walk backwards so that every earlier overlap extends the same interval.
+    spans.sort_unstable_by_key(|file| Reverse(file.end));
+    let mut live = 0;
+    for file in &spans {
+        if file.end < first_live {
+            break;
+        }
+        first_live = first_live.min(file.start);
+        live += 1;
+    }
+    let (live, closed) = spans.split_at(live);
+    let last = closed.first()?.end;
+    let recorded = map_parallel(closed, single_thread, Split::ByCount, |file| {
+        builder.record(
+            file.path,
+            containing_projects_root(file.path, roots),
+            file.metadata,
+            file.rows,
+            |_| false,
+        )
+    });
+    if recorded.contains(&false) {
+        return None;
+    }
     let bytes = builder.finish()?;
     let archive = Archive::decode(&bytes)?;
-    let last = batches
-        .iter()
-        .filter(|(_, (_, closed))| *closed)
-        .flat_map(|(_, (rows, _))| rows.iter().map(|row| row.date))
-        .max()?;
-    if batches
-        .iter()
-        .any(|(_, (rows, closed))| !closed && !independent(&archive, last, today, rows))
-    {
+    if live.iter().any(|file| archive.shares_message(file.rows)) {
         return None;
     }
     Some((bytes, last))

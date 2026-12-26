@@ -273,3 +273,59 @@ fn a_late_mirror_request_recovers_sessions_and_costs_from_one_current_scan() {
         assert_eq!(claimed.summaries[0].total_cost, 4.0);
     });
 }
+
+#[test]
+fn a_live_transcript_keeps_every_overlapping_day_live_but_not_the_entire_history() {
+    setup(|fixture, shared, _| {
+        let at = |day: u8, id: &str| {
+            ACTIVE
+                .replace("03-29", &format!("03-{day}"))
+                .replace("today", id)
+                .replace("\"new\"", &format!("\"req-{id}\""))
+        };
+        fixture.write_file("projects/secret-project/earliest.jsonl", at(25, "early"));
+        fixture.write_file("projects/secret-project/thursday.jsonl", at(26, "thursday"));
+        fixture.write_file(
+            "projects/secret-project/first.jsonl",
+            format!("{}\n{}", at(27, "end"), at(26, "start")),
+        );
+        fixture.write_file(
+            "projects/secret-project/bridge.jsonl",
+            format!("{}\n{}", at(27, "late"), at(28, "mid")),
+        );
+        fixture.write_file(
+            "projects/secret-project/live.jsonl",
+            format!("{ACTIVE}\n{}", at(28, "yesterday")),
+        );
+
+        let context = UsageLoadContext::new(shared);
+        let cache = Cache::new(shared, &context, fixture.path("overlap.bin")).unwrap();
+        let builder = Builder::at(cache.day, shared.clock.now().into(), i64::MAX).unwrap();
+        let rows = cache
+            .capture(shared, &context, &Diagnostics::new("claude"), builder)
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 5);
+        let bytes = fs::read(&cache.path).unwrap();
+        let (archive, closed) = wire::decode(&cache.key, &bytes).unwrap();
+        assert_eq!(archive.file_count(), 1);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].date.as_deref(), Some("2026-03-25"));
+
+        fixture.write_file(
+            "projects/secret-project/thursday.jsonl",
+            at(26, "thursday").replace("0.5", "1.5"),
+        );
+        let fresh =
+            super::super::load_daily_entries(shared, None, &Diagnostics::new("claude")).unwrap();
+        let hit = replay(shared, &cache).unwrap();
+        assert_eq!(hit[1].total_cost, 2.0);
+        assert_eq!(
+            serde_json::to_vec(&hit).unwrap(),
+            serde_json::to_vec(&fresh.summaries(false, None)).unwrap()
+        );
+
+        fixture.write_file("projects/secret-project/thursday.jsonl", at(26, "early"));
+        assert!(replay(shared, &cache).is_none());
+    });
+}

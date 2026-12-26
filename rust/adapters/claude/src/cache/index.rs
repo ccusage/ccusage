@@ -226,6 +226,10 @@ impl Builder {
         })
     }
 
+    pub(crate) fn stable(&self, metadata: &Metadata, latest: i64) -> bool {
+        metadata.ctime() < self.stable_before && latest < self.before
+    }
+
     pub(crate) fn record<E: DedupEntry>(
         &self,
         path: &Path,
@@ -234,10 +238,7 @@ impl Builder {
         rows: &[E],
         exclude: impl Fn(&E) -> bool,
     ) -> bool {
-        if self.full.load(Ordering::Relaxed)
-            || metadata.ctime() >= self.stable_before
-            || rows.len() > MAX_BYTES / size_of::<Tag>()
-        {
+        if self.full.load(Ordering::Relaxed) || rows.len() > MAX_BYTES / size_of::<Tag>() {
             return false;
         }
         let latest = rows
@@ -245,7 +246,7 @@ impl Builder {
             .map(|row| row.timestamp().as_millis())
             .max()
             .unwrap_or(i64::MIN);
-        if latest >= self.before {
+        if !self.stable(metadata, latest) {
             return false;
         }
         let file = file_id(&self.salt, path, root, metadata);
