@@ -41,7 +41,9 @@ entry. If that response supplies an ETag, it must match the stored tag
 under [weak comparison](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3.2).
 
 Verus checks [the tag grammar, response selection and cache decisions](src/http/policy.rs).
-A 200 can replace the cache only after the loader accepts the body. A
+A 200 can replace the cache only after the loader accepts the body.
+The publication request borrows that body and its ETag together. A
+download with no usable ETag leaves the existing entry intact. A
 conflicting 304 validator or a rejected cached body triggers removal of the
 entry. If removal fails, the client makes one unconditional request. A
 further 304 fails without passing the stale body to the loader. Local
