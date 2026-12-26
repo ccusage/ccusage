@@ -102,10 +102,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $status = Get-MpComputerStatus
-          if ($status.RealTimeProtectionEnabled -or $status.OnAccessProtectionEnabled) {
-            $message = 'Protection was active during setup, so no first-scan samples are available.'
-            Write-Host $message
+          function Skip-DefenderBenchmark([string] $message) {
             Write-Output "::notice title=Windows Defender fresh-copy benchmark::$message"
             [pscustomobject]@{
               skipped = $message
@@ -113,6 +110,15 @@ jobs:
             } | ConvertTo-Json -Depth 4 | Tee-Object (Join-Path $env:RUNNER_TEMP 'bench\defender.json')
             "Skipped Defender fresh-copy measurements: $message" | Add-Content $env:GITHUB_STEP_SUMMARY
             exit 0
+          }
+          foreach ($command in 'Get-MpComputerStatus', 'Get-MpPreference', 'Remove-MpPreference', 'Set-MpPreference') {
+            if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
+              Skip-DefenderBenchmark "$command is unavailable on this runner."
+            }
+          }
+          $status = Get-MpComputerStatus
+          if ($status.RealTimeProtectionEnabled -ne $false -or $status.OnAccessProtectionEnabled -ne $false) {
+            Skip-DefenderBenchmark 'First-scan samples require a runner with protection inactive during setup.'
           }
           $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
           $runs = 6
@@ -145,34 +151,12 @@ jobs:
           }
           $processSamples = @('base.exe', 'candidate.exe', (Join-Path $temp 'base.exe'), (Join-Path $temp 'candidate.exe'))
           $relevantExtensions = @('jsonl', 'json', 'exe')
-          function Get-NormalBenchPath([string] $path) {
-            $expanded = ([Environment]::ExpandEnvironmentVariables($path)).Trim() -replace '/', '\'
-            if ($expanded -match '[*?\[]') { return $expanded }
-            try { $full = [IO.Path]::GetFullPath($expanded) } catch { $full = $expanded }
-            $full.TrimEnd('\')
-          }
-          function Test-BenchPathOverlap([string] $left, [string] $right) {
-            $left = $left.TrimEnd('\')
-            $right = $right.TrimEnd('\')
-            $left.Equals($right, [StringComparison]::OrdinalIgnoreCase) -or
-              $left.StartsWith("$right\", [StringComparison]::OrdinalIgnoreCase) -or
-              $right.StartsWith("$left\", [StringComparison]::OrdinalIgnoreCase)
-          }
-          function Test-BenchExclusionPath([string] $exclusion, [string[]] $paths) {
-            $normalized = Get-NormalBenchPath $exclusion
-            if ($normalized -match '[*?\[]') {
-              $wildcard = [regex]::Match($normalized, '[*?\[]')
-              $prefix = $normalized.Substring(0, $wildcard.Index).TrimEnd('\')
-              if (-not $prefix) { return $true }
-              foreach ($path in $paths) {
-                $path = $path.TrimEnd('\')
-                if ($path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or
-                    $prefix.StartsWith("$path\", [StringComparison]::OrdinalIgnoreCase)) { return $true }
-              }
-              return $false
-            }
-            foreach ($path in $paths) {
-              if (Test-BenchPathOverlap $normalized $path) { return $true }
+          function Test-BenchExclusionPath([string] $exclusion) {
+            $path = [Environment]::ExpandEnvironmentVariables($exclusion).Trim().Replace('/', '\').TrimEnd('\')
+            $pattern = [regex]::Escape($path).Replace('\*', '.*').Replace('\?', '[^\\]')
+            $match = [regex]::new("^$pattern(?:\\|$)", [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            foreach ($candidate in $relevantPaths) {
+              if ($match.IsMatch($candidate)) { return $true }
             }
             return $false
           }
@@ -194,7 +178,7 @@ jobs:
           function Get-CoveringExclusions {
             $preference = Get-MpPreference
             [pscustomobject]@{
-              paths = @($preference.ExclusionPath | Where-Object { $_ -and (Test-BenchExclusionPath $_ $relevantPaths) })
+              paths = @($preference.ExclusionPath | Where-Object { $_ -and (Test-BenchExclusionPath $_) })
               processes = @($preference.ExclusionProcess | Where-Object { $_ -and (Test-BenchExclusionProcess $_) })
               extensions = @($preference.ExclusionExtension | Where-Object { $_ -and (Test-BenchExclusionExtension $_) })
             }
@@ -217,12 +201,14 @@ jobs:
             Copy-BenchFixture 'defender-many-files-since-single-thread' (Join-Path $temp 'many-files')
             Copy-BenchFixture 'defender-large-transcripts-since' (Join-Path $temp 'mixed')
             $status = Get-MpComputerStatus
-            if ($status.RealTimeProtectionEnabled -or $status.OnAccessProtectionEnabled) {
-              throw 'Protection became active during fixture staging'
+            if ($status.RealTimeProtectionEnabled -ne $false -or $status.OnAccessProtectionEnabled -ne $false) {
+              Skip-DefenderBenchmark 'Protection changed during fixture staging.'
             }
+            $relevantPaths += [IO.Directory]::GetFileSystemEntries($stage, '*', [IO.SearchOption]::AllDirectories)
+            $relevantPaths = @($relevantPaths | ForEach-Object { $_.Replace('/', '\') })
             $removed = Get-CoveringExclusions
             if (@($removed.paths + $removed.processes + $removed.extensions | Where-Object { $_ -match '[*?\[]' }).Count) {
-              throw 'A wildcard exclusion may cover the benchmark'
+              Skip-DefenderBenchmark 'A wildcard exclusion covers the benchmark.'
             }
             if ($removed.paths) { Remove-MpPreference -ExclusionPath $removed.paths }
             if ($removed.processes) { Remove-MpPreference -ExclusionProcess $removed.processes }
@@ -237,9 +223,11 @@ jobs:
               status = $status | Select-Object AMProductVersion, AMEngineVersion, AntivirusSignatureVersion, RealTimeProtectionEnabled, OnAccessProtectionEnabled, IoavProtectionEnabled, BehaviorMonitorEnabled
             }
             $defender | ConvertTo-Json -Depth 4 | Tee-Object (Join-Path $env:RUNNER_TEMP 'bench\defender.json')
-            if (-not ($status.RealTimeProtectionEnabled -and $status.OnAccessProtectionEnabled)) { throw 'Defender real-time and on-access protection must both be on' }
+            if (-not ($status.RealTimeProtectionEnabled -and $status.OnAccessProtectionEnabled)) {
+              Skip-DefenderBenchmark 'Defender real-time and on-access protection did not both become active.'
+            }
             if ($left.paths -or $left.processes -or $left.extensions) {
-              throw 'A Defender exclusion still covers the benchmark'
+              Skip-DefenderBenchmark 'A Defender exclusion still covers the benchmark.'
             }
             "| scenario | processors | phase | metric | base | candidate | change |`n|---|---|---|---|---|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
             $bench = '.github/scripts/windows-bench.ps1'
