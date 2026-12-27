@@ -143,8 +143,7 @@ impl Recording {
     }
 }
 
-// A zstd probe can expand a whole frame before its first line. Keep a
-// bounded set of small forks until this report resolves their parents.
+// NOTE(2026-12-27): Probing a compressed fork can decompress its entire first frame. Retain small forks until their parents are known to avoid decoding them twice.
 #[derive(Default)]
 pub(crate) struct DeferredForks(Mutex<Batch>);
 
