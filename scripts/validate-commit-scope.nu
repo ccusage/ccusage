@@ -29,24 +29,34 @@ def "main pr" []: nothing -> nothing {
     }
 }
 
-def check-measurements [title: string, body: string]: nothing -> nothing {
-    let relative = $title =~ '(?i)\d[ \t]*(?:%|×|x\b)|\b(?:halve|double|triple)(?:s|d)?\b'
-    if not $relative and ($title =~ '(?i)\b(?:cap|limit|bound)\b.*\b(?:at|to)\s+\d') {
-        return
-    }
-    let absolute = $title =~ '(?i)\b(?:by|from|near|to|under)\s+\d'
+def has-comparison [body: string]: nothing -> bool {
     let unit = '[ \t]*(?:%|×|(?:x|ns|µs|μs|us|ms|s|secs?|seconds?|mins?|minutes?|h|hrs?|hours?|[kmgt]i?b)\b)'
     let reading = '(?i)\d' + $unit
     let readings = $body | parse --regex $reading | take 2 | length
+    if $readings == 2 {
+        return true
+    }
     let number = '\b\d+(?:[,.]\d+)*'
     let separator = '[ \t]*(?:\bto\b|→|->)[ \t]*'
-    let shared_unit = $readings == 1 and (
-        ($body =~ ('(?i)' + $number + $separator + $number + $unit))
+    let span = $number + $separator + $number
+    let counter = '(?i)\b(?:reads|writes|calls|syscalls|faults|allocations|requests|queries)\b[ \t]*(?:(?:fell|dropped|went)[ \t]+from|from|:)[ \t]*'
+    (
+        ($body =~ ($counter + $span))
+        or ($body =~ ('(?i)' + $span + $unit))
         or ($body =~ ($reading + $separator + $number))
     )
+}
+
+def check-measurements [title: string, body: string]: nothing -> nothing {
+    let relative = $title =~ '(?i)\d[ \t]*(?:%|×|x\b)|\b(?:(?:halve|double|triple)(?:s|d)?|half)\b'
+    let without_limits = $title | str replace --all --regex '(?i)\b(?:cap|limit|bound)\b[^\d]*?\b(?:at|to)\s+\d+' ''
+    let absolute = $without_limits =~ '(?i)\b(?:by|from|near|to|under)\s+\d'
+    if not $relative and not $absolute and $title != $without_limits {
+        return
+    }
     match [
         ($relative or $absolute)
-        ($readings == 2 or $shared_unit)
+        (has-comparison $body)
     ] {
         [false, true] => {
             print "::warning title=Check the performance title::If the measurements show a gain for this PR, name the metric, improvement and workload in its title before squash."
