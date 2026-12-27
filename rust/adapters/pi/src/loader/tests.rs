@@ -1077,6 +1077,30 @@ fn a_return_to_shared_directories_needs_a_route_around_each_conflict() {
 }
 
 #[test]
+fn a_shared_root_keeps_parent_order_when_a_longer_route_reaches_the_same_pair() {
+    let mut visits = Vec::new();
+    store::walk_routes(
+        [(0, 0), (1, 2)].into_iter(),
+        |(a, b), (x, y)| a == x || b == y,
+        |&pair, next| {
+            visits.push(pair);
+            match pair {
+                (1, 2) => next.extend([(0, 0)]),
+                (0, 0) => next.extend([(5, 2), (6, 6)]),
+                (6, 6) => next.extend([(3, 1)]),
+                (3, 1) => next.extend([(5, 2)]),
+                (5, 2) => next.extend([(2, 6), (3, 3)]),
+                _ => {}
+            }
+        },
+    );
+    assert_eq!(
+        visits,
+        [(1, 2), (0, 0), (6, 6), (3, 1), (5, 2), (2, 6), (3, 3)]
+    );
+}
+
+#[test]
 fn a_shared_junction_keeps_the_only_prefix_that_avoids_both_cycles() {
     let mut visited = std::collections::BTreeSet::new();
     store::walk_routes(
@@ -3173,6 +3197,7 @@ fn replay_resolves_nested_directory_aliases_under_an_unvisited_spelling() {
     );
     for reference in [
         "alias/next/parent.jsonl",
+        "unused/../alias/./next/parent.jsonl",
         "alias/back/alias/next/parent.jsonl",
     ] {
         fixture.write_file(
