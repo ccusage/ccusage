@@ -37,7 +37,7 @@ pub(crate) enum Completion {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FileStamp {
-    len: u64,
+    pub(crate) len: u64,
     modified: Option<SystemTime>,
 }
 

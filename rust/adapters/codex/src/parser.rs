@@ -22,6 +22,7 @@ use super::{
 };
 
 mod cache;
+pub(super) use cache::DeferredForks;
 mod exec;
 mod model;
 mod replay_filter;
@@ -153,6 +154,7 @@ pub(super) fn visit_codex_session_file_unless_fork(
     path: &Path,
     visit: impl FnMut(CodexTokenUsageEvent),
     reader: RolloutReader<'_>,
+    file: cache::ForkFile<'_>,
 ) -> Option<CodexSessionMetadata> {
     let mut metadata = CodexSessionMetadata::default();
     let mut history = None;
@@ -163,7 +165,11 @@ pub(super) fn visit_codex_session_file_unless_fork(
         &mut history,
         visit,
         reader,
-        Some((&mut metadata, true)),
+        Some(FirstLine {
+            metadata: &mut metadata,
+            stop_at_fork: true,
+            file,
+        }),
     );
     metadata.history = history.map(Box::new);
     opened.then_some(metadata)
@@ -175,6 +181,7 @@ pub(super) fn visit_codex_session_file_with_metadata(
     fork_replay: Option<CodexForkReplay<'_>>,
     visit: impl FnMut(CodexTokenUsageEvent),
     reader: RolloutReader<'_>,
+    file: cache::ForkFile<'_>,
 ) -> Option<CodexSessionMetadata> {
     let mut metadata = CodexSessionMetadata::default();
     let opened = visit_codex_session_file_inner(
@@ -184,9 +191,19 @@ pub(super) fn visit_codex_session_file_with_metadata(
         &mut None,
         visit,
         reader,
-        Some((&mut metadata, false)),
+        Some(FirstLine {
+            metadata: &mut metadata,
+            stop_at_fork: false,
+            file,
+        }),
     );
     opened.then_some(metadata)
+}
+
+struct FirstLine<'a> {
+    metadata: &'a mut CodexSessionMetadata,
+    stop_at_fork: bool,
+    file: cache::ForkFile<'a>,
 }
 
 fn visit_codex_session_file_inner(
@@ -196,13 +213,24 @@ fn visit_codex_session_file_inner(
     history: &mut Option<ParentUsage>,
     mut emit: impl FnMut(CodexTokenUsageEvent),
     reader: RolloutReader<'_>,
-    mut first_line: Option<(&mut CodexSessionMetadata, bool)>,
+    mut first_line: Option<FirstLine<'_>>,
 ) -> bool {
     let session_id = codex_session_id(sessions_dir, path);
     let mut replay = CodexReplayFilter::new(fork_replay);
-    let mut writer = match cache::Lookup::open(reader.cache, path) {
+    let deferred = first_line
+        .as_ref()
+        .filter(|first| !first.stop_at_fork)
+        .and_then(|first| first.file.take(path));
+    let mut writer = match deferred
+        .map(cache::Lookup::Hit)
+        .unwrap_or_else(|| cache::Lookup::open(reader.cache, path))
+    {
         cache::Lookup::Hit(rollout) => {
-            if let Some((metadata, stop_at_fork)) = first_line.as_mut()
+            if let Some(FirstLine {
+                metadata,
+                stop_at_fork,
+                ..
+            }) = first_line.as_mut()
                 && (*stop_at_fork || rollout.matches_replay(fork_replay))
             {
                 let missing = rollout.replay(
@@ -224,7 +252,13 @@ fn visit_codex_session_file_inner(
         }
         cache::Lookup::Direct => None,
     };
-    let isolated = writer.as_ref().map(|_| reader.diagnostics.isolated());
+    let capture = first_line.as_ref().is_some_and(|first| {
+        cfg!(unix)
+            && first.stop_at_fork
+            && reader.cache.is_none()
+            && jsonl::jsonl_encoding(path) == Some(jsonl::Encoding::Zstd)
+    });
+    let isolated = (writer.is_some() || capture).then(|| reader.diagnostics.isolated());
     let diagnostics = isolated.as_ref().unwrap_or(reader.diagnostics);
     let mut state = CodexSessionUsageState::default();
     let required = history.is_some();
@@ -235,8 +269,11 @@ fn visit_codex_session_file_inner(
     let mut missing_parent = None;
     let mut seen_session_meta = false;
 
+    let mut pending = None;
+    let mut opened = None;
     let result = read_rollout(
         writer.as_mut().map(|w| &mut w.source),
+        &mut opened,
         path,
         Some(diagnostics),
         rollout_policy(READ_BUFFER_SIZE, true),
@@ -244,20 +281,36 @@ fn visit_codex_session_file_inner(
             let line = current.raw;
             let mut has_metadata = false;
             if current.index == 0
-                && let Some((metadata, stop_at_fork)) = first_line.as_mut()
+                && let Some(FirstLine {
+                    metadata,
+                    stop_at_fork,
+                    file,
+                }) = first_line.as_mut()
             {
                 **metadata = session_metadata_from_line(path, line);
                 has_metadata = metadata.is_session_meta;
                 if *stop_at_fork {
                     if metadata.is_fork() {
-                        return ControlFlow::Break(());
-                    }
-                    if metadata.session_id().is_some() {
+                        if !capture || current.unterminated() || opened_path != path {
+                            return ControlFlow::Break(());
+                        }
+                        let Some(reservation) = file.reserve(current.source_bytes()) else {
+                            return ControlFlow::Break(());
+                        };
+                        pending = Some(reservation);
+                        replay.deferred = true;
+                        replay.recording = Some(cache::Recording::for_fork());
+                    } else if metadata.session_id().is_some() {
                         *history = Some(ParentUsage::default());
                         state.compaction_usage.recorded_usage_timestamps =
                             Some(FxHashMap::default());
                     }
                 }
+            }
+            if let Some(reservation) = &mut pending
+                && !reservation.scan(line.len())
+            {
+                return ControlFlow::Break(());
             }
             if has_metadata
                 || (!seen_session_meta
@@ -343,6 +396,14 @@ fn visit_codex_session_file_inner(
                     &location,
                 );
             }
+            if replay.deferred
+                && replay
+                    .recording
+                    .as_ref()
+                    .is_none_or(cache::Recording::too_large)
+            {
+                return ControlFlow::Break(());
+            }
             if !required
                 && let Some(usage) = history.as_ref()
                 && let Some(timestamps) = &state.compaction_usage.recorded_usage_timestamps
@@ -355,6 +416,20 @@ fn visit_codex_session_file_inner(
             ControlFlow::Continue(())
         },
     );
+    if let Some(reservation) = pending {
+        if matches!(result, Ok((None, true)))
+            && diagnostics.is_empty()
+            && fallback_timestamp.is_none()
+            && let Some(recording) = replay.recording
+            && let Some(version) = opened
+                .as_ref()
+                .and_then(|m| crate::reader::RolloutVersion::from_metadata(m).ok())
+            && let Some(FirstLine { metadata, .. }) = first_line
+        {
+            reservation.save(version, metadata, recording);
+        }
+        return true;
+    }
     if let Some(local) = &isolated {
         reader.diagnostics.merge(local);
     }
@@ -374,7 +449,7 @@ fn visit_codex_session_file_inner(
         && diagnostics.is_empty()
         && let Some(writer) = writer
         && let Some(recording) = replay.recording.take()
-        && let Some((metadata, _)) = first_line
+        && let Some(FirstLine { metadata, .. }) = first_line
         && cache::matches_replay(
             metadata.is_fork(),
             metadata.session_id(),
@@ -390,6 +465,7 @@ fn visit_codex_session_file_inner(
 
 fn read_rollout(
     input: Option<&mut Source>,
+    opened: &mut Option<std::fs::Metadata>,
     path: &Path,
     diagnostics: Option<&Diagnostics>,
     policy: jsonl::ReadPolicy,
@@ -397,7 +473,12 @@ fn read_rollout(
 ) -> Result<(Option<()>, bool), ccusage_adapter_common::UnitError> {
     match input {
         Some(source) => jsonl::read_opened(source, path, diagnostics, policy, visit),
-        None => jsonl::read(path, diagnostics, policy, visit).map(|value| (value, false)),
+        None => {
+            jsonl::read_with_metadata(path, diagnostics, policy, visit).map(|(value, stamp)| {
+                *opened = stamp;
+                (value, opened.is_some())
+            })
+        }
     }
 }
 

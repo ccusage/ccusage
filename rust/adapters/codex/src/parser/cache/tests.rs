@@ -101,6 +101,193 @@ fn only_matching_fork_markers_can_be_replayed() {
 }
 
 #[cfg(unix)]
+mod deferred {
+    use std::{fs, path::Path};
+
+    use ccusage_core::{Diagnostics, SkipKind};
+    use ccusage_test_support::Fixture;
+    use serde_json::json;
+
+    use super::super::{CodexForkReplay, DeferredForks, REPORT_BYTES};
+    use crate::{
+        parser::{
+            RolloutReader, visit_codex_session_file_unless_fork,
+            visit_codex_session_file_with_metadata,
+        },
+        test_support::token_count_line,
+    };
+
+    fn write_child(path: &Path, input: u64, more: &str) {
+        let count = |second, tokens| {
+            token_count_line(
+                &format!("2026-09-01T00:00:{second:02}Z"),
+                "gpt-5",
+                json!({"input_tokens":tokens, "total_tokens":tokens}),
+            )
+        };
+        let mut events = [
+            r#"{"type":"session_meta","payload":{"id":"child","forked_from_id":"parent"}}"#
+                .to_owned(),
+            count(1, 13),
+            r#"{"type":"token_usage_record","payload":{"thread_id":"parent"}}"#.to_owned(),
+            count(2, 7),
+            r#"{"type":"token_usage_record","payload":{"thread_id":"child"}}"#.to_owned(),
+            count(3, input),
+        ]
+        .join("\n");
+        events.push('\n');
+        events.push_str(more);
+        fs::write(
+            path,
+            zstd::stream::encode_all(events.as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn discover(path: &Path, forks: &DeferredForks, diagnostics: &Diagnostics) {
+        let meta = visit_codex_session_file_unless_fork(
+            path.parent().unwrap(),
+            path,
+            |_| panic!("a fork emitted usage before parent selection"),
+            RolloutReader {
+                diagnostics,
+                cache: None,
+            },
+            forks.file(7),
+        )
+        .unwrap();
+        assert!(meta.is_fork());
+        assert!(diagnostics.is_empty());
+    }
+
+    fn resolve(path: &Path, forks: &DeferredForks, diagnostics: &Diagnostics) -> Vec<u64> {
+        let mut tokens = Vec::new();
+        let fork = CodexForkReplay {
+            parent_usage: &[],
+            missing_parent: Some("parent"),
+            child_id: Some("child"),
+            ends_at_usage_record: false,
+        };
+        visit_codex_session_file_with_metadata(
+            path.parent().unwrap(),
+            path,
+            Some(fork),
+            |event| {
+                assert_eq!(event.session_id, "child");
+                tokens.push(event.input_tokens);
+            },
+            RolloutReader {
+                diagnostics,
+                cache: None,
+            },
+            forks.file(7),
+        )
+        .unwrap();
+        tokens
+    }
+
+    #[test]
+    fn fork_recording_rejects_an_oversized_marker_before_copying_it() {
+        use super::super::{CodexOwnershipMarker, FORK_BYTES, Recording};
+
+        let oversized = "x".repeat(FORK_BYTES);
+        let mut recording = Recording::for_fork();
+        recording.marker(CodexOwnershipMarker::UsageRecord, Some(&oversized));
+        assert!(recording.too_large());
+        assert_eq!(recording.records.capacity(), 0);
+
+        let mut persistent = Recording::default();
+        persistent.marker(CodexOwnershipMarker::UsageRecord, Some(&oversized));
+        assert_eq!(persistent.records.len(), 1);
+    }
+
+    #[test]
+    fn concurrent_reservations_are_bounded_and_cancelled_on_drop() {
+        use super::super::FORK_BYTES;
+
+        let forks = DeferredForks::default();
+        let pending: Vec<_> = (0..REPORT_BYTES / FORK_BYTES)
+            .map(|i| forks.file(i).reserve(42).unwrap())
+            .collect();
+        assert!(forks.file(20).reserve(42).is_none());
+        drop(pending);
+        assert_eq!(forks.lock().bytes, 0);
+        assert!(forks.file(20).reserve(42).is_some());
+    }
+
+    #[test]
+    fn highly_compressible_forks_fall_back_without_losing_later_events() {
+        let fixture = Fixture::new();
+        let path = fixture.path("child.jsonl.zst");
+        let mut extra = format!("{{\"padding\":\"{}\"}}\n", "a".repeat(8 << 20));
+        extra.push_str(&token_count_line(
+            "2026-09-01T00:00:04Z",
+            "gpt-5",
+            json!({"input_tokens":29, "total_tokens":29}),
+        ));
+        write_child(&path, 17, &extra);
+        let forks = DeferredForks::default();
+        let diagnostics = Diagnostics::new("codex");
+        discover(&path, &forks, &diagnostics);
+        assert!(forks.lock().files.is_empty());
+        assert_eq!(forks.lock().bytes, 0);
+        assert_eq!(resolve(&path, &forks, &diagnostics), [13, 17, 29]);
+        assert_eq!(diagnostics.skipped(SkipKind::MissingForkParent), 1);
+    }
+
+    #[test]
+    fn discovery_defers_markers_and_missing_parent_warnings_until_replay() {
+        let fixture = Fixture::new();
+        let path = fixture.path("child.jsonl.zst");
+        write_child(&path, 17, "");
+        let forks = DeferredForks::default();
+        let diagnostics = Diagnostics::new("codex");
+        discover(&path, &forks, &diagnostics);
+        assert_eq!(forks.lock().files.len(), 1);
+        assert_eq!(resolve(&path, &forks, &diagnostics), [13, 17]);
+        assert_eq!(diagnostics.skipped(SkipKind::MissingForkParent), 1);
+        assert!(forks.lock().files.is_empty());
+    }
+
+    #[test]
+    fn discovery_does_not_publish_partial_events_or_repeat_diagnostics() {
+        let fixture = Fixture::new();
+        let path = fixture.path("child.jsonl.zst");
+        let marker = "{\"type\":\"token_usage_record\",\"payload\":{\"thread_id\":\"child\"}}\n";
+        let bad = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"usage\":\n";
+        for (extra, invalid) in [(bad.to_owned(), 1), (marker.repeat(16_384), 0)] {
+            write_child(&path, 17, &extra);
+            let forks = DeferredForks::default();
+            let diagnostics = Diagnostics::new("codex");
+            discover(&path, &forks, &diagnostics);
+            assert!(forks.lock().files.is_empty());
+            assert_eq!(resolve(&path, &forks, &diagnostics), [13, 17]);
+            assert_eq!(diagnostics.skipped(SkipKind::InvalidData), invalid);
+            assert_eq!(diagnostics.skipped(SkipKind::MissingForkParent), 1);
+        }
+    }
+
+    #[test]
+    fn changed_or_unretained_forks_are_read_from_source() {
+        let fixture = Fixture::new();
+        let path = fixture.path("child.jsonl.zst");
+        for full in [false, true] {
+            write_child(&path, 17, "");
+            let forks = DeferredForks::default();
+            let diagnostics = Diagnostics::new("codex");
+            if full {
+                forks.lock().bytes = REPORT_BYTES;
+            }
+            discover(&path, &forks, &diagnostics);
+            assert_eq!(forks.lock().files.is_empty(), full);
+            write_child(&path, 31_337, "{}\n");
+            assert_eq!(resolve(&path, &forks, &diagnostics), [13, 31_337]);
+            assert_eq!(diagnostics.skipped(SkipKind::MissingForkParent), 1);
+        }
+    }
+}
+
+#[cfg(unix)]
 mod persisted {
     use std::{fs, path::Path};
 

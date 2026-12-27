@@ -552,6 +552,7 @@ mod tests {
                     diagnostics: &Diagnostics::new("codex"),
                     cache: None,
                 },
+                crate::parser::DeferredForks::default().file(0),
             )
             .unwrap();
             assert_eq!(metadata.history.is_some(), retained);
