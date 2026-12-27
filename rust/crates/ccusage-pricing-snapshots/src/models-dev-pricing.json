@@ -2108,6 +2108,17 @@
 		},
 		"provider": "nano-gpt"
 	},
+	"TEE/qwen3-30b-a3b-instruct-2507": {
+		"cost": {
+			"cache_read": 0.05,
+			"input": 0.1,
+			"output": 0.32
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "nano-gpt"
+	},
 	"TEE/qwen3-coder-next": {
 		"cost": {
 			"cache_read": 0.0495,
@@ -14359,17 +14370,6 @@
 		},
 		"provider": "nano-gpt"
 	},
-	"deepseek/deepseek-v4.1-flash-abliterated": {
-		"cost": {
-			"cache_read": 0.033,
-			"input": 0.22,
-			"output": 0.836
-		},
-		"limit": {
-			"context": 262144
-		},
-		"provider": "nano-gpt"
-	},
 	"deepseek/deepseek-v4.1-flash-fast": {
 		"cost": {
 			"cache_read": 0.016,
@@ -15920,17 +15920,6 @@
 		},
 		"provider": "llmgateway-providers"
 	},
-	"flexai/glm-5.2": {
-		"cost": {
-			"cache_read": 0.10185,
-			"input": 0.679,
-			"output": 2.134
-		},
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "llmgateway-providers"
-	},
 	"flexai/glm-5.3-flash": {
 		"cost": {
 			"cache_read": 0.010864,
@@ -15961,6 +15950,17 @@
 		},
 		"limit": {
 			"context": 131072
+		},
+		"provider": "llmgateway-providers"
+	},
+	"flexai/inkling-2-mini": {
+		"cost": {
+			"cache_read": 0.010864,
+			"input": 0.07275,
+			"output": 0.291
+		},
+		"limit": {
+			"context": 1048576
 		},
 		"provider": "llmgateway-providers"
 	},
@@ -17678,6 +17678,18 @@
 			"context": 1048576
 		},
 		"provider": "byteplus"
+	},
+	"glm-5-4-abliterated": {
+		"cost": {
+			"cache_read": 0.2139,
+			"input": 1.56,
+			"output": 4.67
+		},
+		"exactOnly": true,
+		"limit": {
+			"context": 1000000
+		},
+		"provider": "kenari"
 	},
 	"glm-5-turbo": {
 		"cost": {
@@ -19686,7 +19698,7 @@
 			"output": 30
 		},
 		"limit": {
-			"context": 1000000
+			"context": 1048576
 		},
 		"provider": "kilo"
 	},
@@ -24795,9 +24807,9 @@
 	},
 	"kimi-k3-1-pro-abliterated": {
 		"cost": {
-			"cache_read": 0.1667,
-			"input": 1.67,
-			"output": 5.56
+			"cache_read": 0.2333,
+			"input": 2.33,
+			"output": 7.78
 		},
 		"exactOnly": true,
 		"limit": {
@@ -45490,7 +45502,7 @@
 		},
 		"exactOnly": true,
 		"limit": {
-			"context": 1000000
+			"context": 1048576
 		},
 		"provider": "kilo"
 	},
