@@ -4,11 +4,13 @@ use ccusage_core::{TimestampMs, TokenUsageRaw};
 
 use super::{DedupEntry, DedupeIndexes, Request, merge_slots, push_deduped_entry};
 
+#[derive(Clone)]
 struct Entry {
     message: Option<&'static str>,
     timestamp: i64,
     session: Arc<str>,
     sidechain: bool,
+    priced: bool,
     request: Request,
     usage: TokenUsageRaw,
 }
@@ -42,8 +44,12 @@ impl DedupEntry for Entry {
         &self.usage
     }
 
+    fn model(&self) -> Option<&str> {
+        Some("sonnet")
+    }
+
     fn records_cost(&self) -> bool {
-        false
+        self.priced
     }
 }
 
@@ -53,6 +59,7 @@ fn entry(session: &str, sidechain: bool, input_tokens: u64) -> Entry {
         timestamp: 0,
         session: Arc::from(session),
         sidechain,
+        priced: false,
         request: Request::Missing(None),
         usage: TokenUsageRaw {
             input_tokens,
@@ -176,6 +183,622 @@ fn block(session: &str, request: &str, input_tokens: u64, sidechain: bool) -> En
     }
 }
 
+fn streamed(request: &str, output_tokens: u64, sidechain: bool) -> Entry {
+    let mut row = block("a", request, 100, sidechain);
+    row.usage.output_tokens = output_tokens;
+    row
+}
+
+fn requestless(output: u64, side: bool) -> Entry {
+    Entry {
+        request: Request::Missing(None),
+        ..streamed("unused", output, side)
+    }
+}
+
+fn in_every_order(rows: &mut [Entry], check: impl Fn(&[&Entry])) {
+    fn permute(rows: &mut [Entry], next: usize, check: &impl Fn(&[&Entry])) {
+        if next == rows.len() {
+            let (owned, _) = super::dedupe_ordered([rows.to_vec()], rows.len());
+            let (borrowed, _) = super::dedupe_borrowed(std::iter::once(&*rows), rows.len());
+            check(&owned.iter().collect::<Vec<_>>());
+            check(&borrowed);
+            return;
+        }
+        for index in next..rows.len() {
+            rows.swap(next, index);
+            permute(rows, next + 1, check);
+            rows.swap(next, index);
+        }
+    }
+    permute(rows, 0, &check);
+}
+
+#[test]
+fn a_requestless_survivor_cannot_join_two_explicit_requests() {
+    let mut batch = [
+        streamed("r2", 1, false),
+        requestless(1, true),
+        requestless(2, false),
+        streamed("r1", 1, false),
+        streamed("r1", 41, true),
+    ];
+    let (original_order, _) = super::dedupe_ordered([batch.clone()], batch.len());
+    assert_eq!(
+        original_order
+            .iter()
+            .map(|r| r.usage.output_tokens)
+            .collect::<Vec<_>>(),
+        [2, 41]
+    );
+    in_every_order(&mut batch, |rows| {
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.usage.input_tokens == 100));
+        assert!(
+            rows.iter()
+                .any(|row| row.request_id() == Some("r1") && row.usage.output_tokens == 41)
+        );
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row.usage.output_tokens, 1 | 2))
+        );
+    });
+}
+
+#[test]
+fn a_completion_finds_its_parent_after_a_rewrite_wins_the_slot() {
+    for replay in [requestless(1, true), streamed("r", 1, true)] {
+        let mut batch = [
+            replay,
+            requestless(2, false),
+            streamed("r", 1, false),
+            streamed("r", 41, true),
+        ];
+        in_every_order(&mut batch, |rows| {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].request_id(), Some("r"));
+            assert_eq!(rows[0].usage.output_tokens, 41);
+        });
+    }
+}
+
+#[test]
+fn a_completion_matches_rewrites_at_each_parent_time_and_its_own() {
+    let parent = streamed("r", 1, false);
+    let finished = Entry {
+        timestamp: 5,
+        ..streamed("r", 41, true)
+    };
+    let copy = Entry {
+        timestamp: 2,
+        session: Arc::from("b"),
+        ..parent.clone()
+    };
+    let rewrite = requestless(1, false);
+    let other = Entry {
+        timestamp: 2,
+        session: Arc::from("b"),
+        ..rewrite.clone()
+    };
+    let last = Entry {
+        timestamp: 5,
+        ..rewrite.clone()
+    };
+    in_every_order(
+        &mut [parent, copy, rewrite, other, last, finished],
+        |rows| {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].request_id(), Some("r"));
+            assert_eq!(rows[0].usage.output_tokens, 41);
+        },
+    );
+}
+
+#[test]
+fn a_priced_rewrite_cannot_join_two_completed_requests() {
+    let mut rows = [
+        streamed("a", 1, false),
+        streamed("b", 1, false),
+        Entry {
+            priced: true,
+            ..requestless(1, false)
+        },
+        streamed("a", 41, true),
+        streamed("b", 51, true),
+    ];
+    in_every_order(&mut rows, |rows| {
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.iter().filter(|r| r.priced).count(), 1);
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r.usage.output_tokens, 41 | 51))
+        );
+    });
+}
+
+#[test]
+fn a_priced_rewrite_stays_priced_across_multiple_parent_timestamps() {
+    let first = streamed("r", 2, false);
+    let later = Entry {
+        timestamp: 1,
+        ..first.clone()
+    };
+    let priced = Entry {
+        priced: true,
+        ..requestless(1, false)
+    };
+    let other = Entry {
+        timestamp: 1,
+        ..requestless(3, false)
+    };
+    let finished = Entry {
+        timestamp: 2,
+        ..streamed("r", 41, true)
+    };
+    in_every_order(&mut [first, later, priced, other, finished], |rows| {
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].records_cost());
+    });
+}
+
+#[test]
+fn a_rewrite_connecting_two_responses_cannot_merge_their_explicit_parents() {
+    let rewrite = |t, response, side| Entry {
+        timestamp: t,
+        request: Request::Missing(std::num::NonZeroU64::new(response)),
+        ..requestless(2, side)
+    };
+    let second = Entry {
+        timestamp: 1,
+        ..streamed("r2", 1, false)
+    };
+    let (rows, _) = super::dedupe_ordered(
+        [[
+            rewrite(0, 11, true),
+            rewrite(0, 11, false),
+            streamed("r1", 1, false),
+            second,
+            rewrite(1, 12, false),
+            rewrite(1, 11, false),
+        ]],
+        6,
+    );
+    assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn priced_rewrites_only_override_token_rank_for_a_matching_completion() {
+    let priced = Entry {
+        priced: true,
+        ..requestless(1, false)
+    };
+    let later = requestless(5, false);
+    let other = Entry {
+        session: Arc::from("b"),
+        ..streamed("r", 1, false)
+    };
+    let completed = Entry {
+        session: Arc::from("b"),
+        ..streamed("r", 41, true)
+    };
+    in_every_order(&mut [priced, later, other, completed], |rows| {
+        assert_eq!(rows.len(), 2);
+        let separate = rows.iter().find(|row| row.session_id() == "a").unwrap();
+        assert_eq!(separate.usage.output_tokens, 5);
+    });
+}
+
+#[test]
+fn a_completion_does_not_change_the_price_choice_for_an_unrelated_prompt() {
+    let mut priced = Entry {
+        priced: true,
+        ..requestless(1, false)
+    };
+    priced.usage.input_tokens = 117;
+    let mut larger = requestless(5, false);
+    larger.usage.input_tokens = 117;
+    in_every_order(
+        &mut [
+            priced,
+            larger,
+            streamed("r", 1, false),
+            streamed("r", 41, true),
+        ],
+        |rows| {
+            assert_eq!(rows.len(), 2);
+            let separate = rows.iter().find(|row| row.request_id().is_none()).unwrap();
+            assert_eq!(separate.usage.output_tokens, 5);
+        },
+    );
+}
+
+#[test]
+fn two_parents_stay_distinct_when_a_rewrite_wins_before_the_first_parent_arrives() {
+    let rows = [
+        requestless(1, true),
+        requestless(2, false),
+        streamed("r2", 1, false),
+        streamed("r1", 1, false),
+    ];
+    let (deduped, _) = super::dedupe_ordered([rows], 4);
+    assert_eq!(deduped.len(), 2);
+}
+
+#[test]
+fn a_completion_links_its_requestless_rewrite_to_its_parent_in_every_order() {
+    for time in [0, 5] {
+        let complete = Entry {
+            timestamp: time,
+            ..streamed("r", 41, true)
+        };
+        in_every_order(
+            &mut [complete, requestless(1, false), streamed("r", 1, false)],
+            |rows| {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].request_id(), Some("r"));
+                assert_eq!(rows[0].usage.input_tokens, 100);
+                assert_eq!(rows[0].usage.output_tokens, 41);
+            },
+        );
+    }
+}
+
+#[test]
+fn a_completion_does_not_join_a_different_requestless_response() {
+    let parent = streamed("r", 1, false);
+    let complete = streamed("r", 41, true);
+    let mut rewrite = streamed("r", 1, false);
+    rewrite.request = Request::Missing(None);
+    let mut later = rewrite.clone();
+    later.timestamp += 1;
+    let mut another_session = rewrite.clone();
+    another_session.session = Arc::from("b");
+    let mut different_input = rewrite;
+    different_input.usage.input_tokens += 1;
+    for separate in [later, another_session, different_input] {
+        let (rows, _) = super::dedupe_ordered([[&complete, &separate, &parent]], 3);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].request_id(), None);
+        assert_eq!(rows[1].usage.output_tokens, 41);
+    }
+}
+
+#[test]
+fn a_completion_keeps_the_price_recorded_on_a_requestless_rewrite() {
+    for priced in [false, true] {
+        let parent = streamed("r", 2, false);
+        let rewrite = Entry {
+            priced: true,
+            ..requestless(1, false)
+        };
+        let complete = Entry {
+            priced,
+            ..streamed("r", 41, true)
+        };
+        let check = |rows: &[&Entry]| {
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].records_cost());
+            assert_eq!(rows[0].usage.output_tokens, if priced { 41 } else { 1 });
+        };
+        in_every_order(
+            &mut [parent.clone(), rewrite.clone(), complete.clone()],
+            check,
+        );
+        in_every_order(
+            &mut [parent, rewrite, complete, requestless(1, true)],
+            check,
+        );
+    }
+}
+
+#[test]
+fn completions_keep_original_positions_across_batches_and_unrelated_rows() {
+    let other = |output, side| Entry {
+        message: Some("second"),
+        ..streamed("b", output, side)
+    };
+    let first = [
+        Entry {
+            message: None,
+            ..streamed("unrelated", 5, true)
+        },
+        streamed("a", 41, true),
+        other(1, false),
+    ];
+    let second = [
+        Entry {
+            message: Some("third"),
+            ..streamed("c", 12, false)
+        },
+        other(37, true),
+        streamed("a", 1, false),
+    ];
+    let (window, _) = super::dedupe_borrowed([first.as_slice(), second.as_slice()].into_iter(), 6);
+    let counts = |row: &Entry| (row.message, row.usage.output_tokens);
+    let expected = [
+        (None, 5),
+        (Some("second"), 37),
+        (Some("third"), 12),
+        (Some("msg"), 41),
+    ];
+    assert_eq!(window.into_iter().map(counts).collect::<Vec<_>>(), expected);
+    let (rows, _) = super::dedupe_ordered([first, second], 6);
+    assert_eq!(rows.iter().map(counts).collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn an_explicit_request_survives_a_requestless_parent_and_a_copy() {
+    let side = streamed("original", 1, true);
+    let parent = entry("a", false, 100);
+    let copy = block("b", "original", 100, false);
+    let (rows, _) = super::dedupe_ordered([[side, parent, copy]], 3);
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn completing_an_equal_parent_copy_does_not_depend_on_session_order() {
+    let parent = streamed("original", 1, false);
+    let mut copy = streamed("original", 1, false);
+    copy.session = Arc::from("b");
+    let complete = streamed("original", 41, true);
+    for order in [
+        [&copy, &parent, &complete],
+        [&copy, &complete, &parent],
+        [&parent, &copy, &complete],
+        [&parent, &complete, &copy],
+        [&complete, &copy, &parent],
+        [&complete, &parent, &copy],
+    ] {
+        let (rows, copies) = super::dedupe_ordered([order], 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+        let sessions = crate::load::main_thread_sessions(&rows, &copies);
+        assert!(sessions.contains("a") && sessions.contains("b"));
+    }
+}
+
+#[test]
+fn two_sessions_with_matching_parents_keep_the_fullest_confirmed_copy() {
+    let parent = streamed("original", 1, false);
+    let short = streamed("original", 10, true);
+    let mut copy = streamed("original", 1, false);
+    copy.session = Arc::from("b");
+    let mut final_copy = streamed("original", 41, true);
+    final_copy.session = Arc::from("b");
+    for order in [
+        [&parent, &short, &copy, &final_copy],
+        [&final_copy, &copy, &short, &parent],
+        [&short, &final_copy, &copy, &parent],
+    ] {
+        let (rows, copies) = super::dedupe_ordered([order], 4);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+        let sessions = crate::load::main_thread_sessions(&rows, &copies);
+        assert!(sessions.contains("a") && sessions.contains("b"));
+    }
+}
+
+#[test]
+fn a_later_parent_copy_rules_out_a_stale_completion_in_another_session() {
+    let mut parent = streamed("original", 1, false);
+    parent.timestamp = 10;
+    let mut valid = streamed("original", 41, true);
+    valid.timestamp = 11;
+    let mut copy = streamed("original", 1, false);
+    copy.session = Arc::from("b");
+    copy.timestamp = 4;
+    let mut stale = streamed("original", 50, true);
+    stale.session = Arc::from("b");
+    stale.timestamp = 5;
+
+    for [a, b] in [[&parent, &copy], [&copy, &parent]] {
+        for order in [[a, b, &stale], [&stale, b, a]] {
+            let (rows, _) = super::dedupe_ordered([order], 3);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].usage.output_tokens, 1);
+        }
+        for order in [[a, b, &stale, &valid], [&valid, &stale, b, a]] {
+            let (rows, copies) = super::dedupe_ordered([order], 4);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].timestamp, 11);
+            assert_eq!(rows[0].usage.output_tokens, 41);
+            let sessions = crate::load::main_thread_sessions(&rows, &copies);
+            assert!(sessions.contains("a") && sessions.contains("b"));
+        }
+    }
+}
+
+#[test]
+fn a_completed_request_competes_as_a_whole_when_another_parent_has_different_input() {
+    let parent = streamed("original", 1, false);
+    let complete = streamed("original", 41, true);
+    for (input, expected) in [(105, (100, 41)), (200, (200, 1))] {
+        let mut copy = streamed("original", 1, false);
+        copy.session = Arc::from("b");
+        copy.usage.input_tokens = input;
+        for order in [
+            [&copy, &parent, &complete],
+            [&copy, &complete, &parent],
+            [&parent, &copy, &complete],
+            [&parent, &complete, &copy],
+            [&complete, &copy, &parent],
+            [&complete, &parent, &copy],
+        ] {
+            let (rows, copies) = super::dedupe_ordered([order], 3);
+            assert_eq!(rows.len(), 1);
+            let usage = rows[0].usage();
+            assert_eq!((usage.input_tokens, usage.output_tokens), expected);
+            let (window, _) = super::dedupe_borrowed(std::iter::once(order.as_slice()), 3);
+            assert_eq!(window.len(), 1);
+            assert!(std::ptr::eq(*window[0], rows[0]));
+            let sessions = crate::load::main_thread_sessions(&rows, &copies);
+            assert!(sessions.contains("a") && sessions.contains("b"));
+        }
+    }
+}
+
+#[test]
+fn a_competing_parent_keeps_its_recorded_price_and_rules_out_older_updates() {
+    let parent = streamed("original", 1, false);
+    let mut copy = streamed("original", 1, false);
+    copy.session = Arc::from("b");
+    copy.usage.input_tokens = 105;
+    copy.timestamp = 4;
+    copy.priced = true;
+    for (time, priced, expected) in [(3, true, 1), (5, false, 1), (5, true, 41)] {
+        let mut update = streamed("original", 41, true);
+        update.timestamp = time;
+        update.priced = priced;
+        for order in [[&parent, &copy, &update], [&update, &copy, &parent]] {
+            let (rows, _) = super::dedupe_ordered([order], 3);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].usage.output_tokens, expected);
+            assert!(rows[0].records_cost());
+        }
+    }
+}
+
+#[test]
+fn an_unrelated_prompt_cannot_mask_the_completion() {
+    let parent = streamed("original", 1, false);
+    let complete = streamed("original", 41, true);
+    let mut unrelated = streamed("original", 500, true);
+    unrelated.usage.input_tokens = 200;
+    for order in [
+        [&unrelated, &complete, &parent],
+        [&complete, &unrelated, &parent],
+        [&parent, &unrelated, &complete],
+        [&parent, &complete, &unrelated],
+    ] {
+        let (rows, _) = super::dedupe_ordered([order], 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+    }
+}
+
+#[test]
+fn an_older_larger_snapshot_cannot_hide_a_later_completion() {
+    let mut parent = streamed("original", 1, false);
+    parent.timestamp = 4;
+    let mut final_row = streamed("original", 41, true);
+    final_row.timestamp = 5;
+    let stale = streamed("original", 888, true);
+    for order in [[&parent, &final_row, &stale], [&stale, &final_row, &parent]] {
+        let (rows, _) = super::dedupe_ordered([order], 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+    }
+}
+
+#[test]
+fn omitted_and_standard_speed_have_the_same_price() {
+    let parent = streamed("original", 1, false);
+    let mut final_row = streamed("original", 41, true);
+    final_row.usage.speed = Some(ccusage_core::Speed::Standard);
+    for order in [[&parent, &final_row], [&final_row, &parent]] {
+        let (rows, _) = super::dedupe_ordered([order], 2);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+    }
+}
+
+#[test]
+fn stale_or_differently_priced_copies_cannot_displace_the_parent() {
+    let mut parent = streamed("original", 1, false);
+    parent.timestamp = 4;
+    let mut update = streamed("original", 41, true);
+    for case in 0..3 {
+        match case {
+            0 => update.timestamp = 3,
+            1 => {
+                update.timestamp = 5;
+                parent.usage.speed = Some(ccusage_core::Speed::Fast);
+            }
+            _ => {
+                parent.usage.speed = None;
+                update.usage.speed = Some(ccusage_core::Speed::Fast);
+            }
+        }
+        for order in [[&parent, &update], [&update, &parent]] {
+            let (rows, _) = super::dedupe_ordered([order], 2);
+            assert_eq!(rows[0].usage.output_tokens, 1);
+        }
+    }
+}
+
+#[test]
+fn a_different_request_cannot_hide_or_inflate_a_completed_response() {
+    let partial = streamed("original", 1, false);
+    let complete = streamed("original", 41, true);
+    let replay = streamed("replay", 500, true);
+    for order in [
+        [&partial, &complete, &replay],
+        [&partial, &replay, &complete],
+        [&replay, &partial, &complete],
+        [&replay, &complete, &partial],
+        [&complete, &replay, &partial],
+        [&complete, &partial, &replay],
+    ] {
+        let (rows, copies) = super::dedupe_ordered([order], 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+        assert_eq!(copies, [(0, Arc::from("a"))]);
+    }
+}
+
+#[test]
+fn a_replayed_request_still_counts_when_its_own_parent_arrives() {
+    let partial = streamed("original", 1, false);
+    let complete = streamed("original", 41, true);
+    let other = streamed("other", 20, false);
+    for order in [
+        [&partial, &complete, &other],
+        [&partial, &other, &complete],
+        [&other, &partial, &complete],
+        [&other, &complete, &partial],
+        [&complete, &other, &partial],
+        [&complete, &partial, &other],
+    ] {
+        let (rows, _) = super::dedupe_ordered([order], 3);
+        let mut output = rows
+            .iter()
+            .map(|row| row.usage.output_tokens)
+            .collect::<Vec<_>>();
+        output.sort_unstable();
+        assert_eq!(output, [20, 41]);
+    }
+}
+
+#[test]
+fn only_the_same_prompt_can_extend_main_thread_usage() {
+    let mut parent = streamed("original", 1, false);
+    parent.usage.cache_creation_input_tokens = 20;
+    let update = || {
+        let mut row = streamed("original", 41, true);
+        row.usage.cache_creation_input_tokens = 20;
+        row
+    };
+    let mut read = update();
+    read.usage.cache_read_input_tokens = 1;
+    let mut write = update();
+    write.usage.cache_creation_input_tokens = 10;
+    let mut long = update();
+    long.usage.cache_creation = Some(ccusage_core::CacheCreationRaw::from_splits(0, 20));
+    let mut input = update();
+    input.usage.input_tokens = 99;
+    let mut session = update();
+    session.session = Arc::from("b");
+    for other in [read, write, long, input, session] {
+        for order in [[&parent, &other], [&other, &parent]] {
+            let (rows, copies) = super::dedupe_ordered([order], 2);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].usage.output_tokens, 1);
+            assert!(!rows[0].sidechain);
+            assert!(copies.is_empty());
+        }
+    }
+}
+
 #[test]
 fn repeated_blocks_keep_the_winner_and_its_later_copies() {
     let batches = [
@@ -238,20 +861,16 @@ fn identical_requestless_blocks_keep_their_response_and_timestamp_routes() {
 
 #[test]
 fn a_message_hash_collision_promotes_both_ids_without_combining_them() {
-    use std::hash::BuildHasher;
-
-    let mut messages = super::FxHashMap::default();
+    let mut slot = super::Message::Single(0);
     let mut indexes = DedupeIndexes::default();
     let mut rows = vec![entry("a", false, 12)];
-    let hash = messages.hasher().hash_one("another");
-    messages.insert(hash, super::Message::Single(0));
     let other = |tokens| Entry {
         message: Some("another"),
         ..entry("a", false, tokens)
     };
 
-    super::push_message(other(24), &mut messages, &mut indexes, &mut rows);
-    super::push_message(other(36), &mut messages, &mut indexes, &mut rows);
+    super::push_message(other(24), &mut slot, &mut indexes, &mut rows);
+    super::push_message(other(36), &mut slot, &mut indexes, &mut rows);
 
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].usage.input_tokens, 12);

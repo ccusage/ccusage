@@ -88,6 +88,10 @@ impl<P> DedupEntry for ClaudeEntry<P> {
         &self.usage
     }
 
+    fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     fn records_cost(&self) -> bool {
         !matches!(self.recorded_cost, RecordedCost::Absent)
     }

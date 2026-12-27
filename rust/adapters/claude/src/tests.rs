@@ -128,6 +128,86 @@ fn all_report_loaders_drop_timestamp_different_sidechain_replays() {
 }
 
 #[test]
+fn all_report_loaders_count_the_full_response_mirrored_in_agent_progress() {
+    let progress = r#"{"sessionId":"session-a","data":{"type":"agent_progress","message":{"timestamp":"2026-01-02T10:00:00Z","requestId":"req-a","message":{"id":"msg-a","model":"claude-sonnet-4-20250514","stop_reason":null,"usage":{"input_tokens":100,"output_tokens":1}}}}}"#;
+    let complete = r#"{"timestamp":"2026-01-02T10:00:02Z","sessionId":"session-a","isSidechain":true,"requestId":"req-a","message":{"id":"msg-a","model":"claude-sonnet-4-20250514","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":41}}}"#;
+    for lines in [[progress, complete], [complete, progress]] {
+        let fixture = fs_fixture!({
+            "projects/project-a/session-a.jsonl": lines.join("\n"),
+        });
+        Environment::with_vars([(
+            "CLAUDE_CONFIG_DIR",
+            Some(fixture.root().as_os_str().to_os_string()),
+        )])
+        .run(|| {
+            let shared = SharedArgs {
+                mode: CostMode::Display,
+                single_thread: true,
+                timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+                ..Default::default()
+            };
+            let loaded = load_deduped_entries(&shared, None).unwrap();
+            assert_eq!(loaded.entries.len(), 1);
+            assert_eq!(loaded.entries[0].usage.output_tokens, 41);
+            assert!(loaded.main_thread_sessions().contains("session-a"));
+            let daily = super::load_daily_summaries(&shared, None, false).unwrap();
+            assert_eq!(daily.len(), 1);
+            assert_eq!(daily[0].input_tokens, 100);
+            assert_eq!(daily[0].output_tokens, 41);
+        })
+    }
+}
+
+#[test]
+fn progress_updates_preserve_the_parent_model_and_recorded_cost() {
+    let parent = r#"{"timestamp":"2026-01-02T10:00:00Z","requestId":"req-a","message":{"id":"msg-a","model":"sonnet","usage":{"input_tokens":100,"output_tokens":1}}}"#;
+    let update = r#"{"timestamp":"2026-01-02T10:00:02Z","isSidechain":true,"requestId":"req-a","message":{"id":"msg-a","model":"sonnet","usage":{"input_tokens":100,"output_tokens":41}}}"#;
+    let cost = |line: &str, value: &str| line.replacen('{', &format!(r#"{{"costUSD":{value},"#), 1);
+    for (first, second, output, expected_cost) in [
+        (cost(parent, "0.5"), update.to_string(), 1, 0.5),
+        (parent.to_owned(), update.replace("sonnet", "haiku"), 1, 0.0),
+        (
+            parent.replace("sonnet", "<synthetic>"),
+            update.replace("sonnet", "<synthetic>"),
+            1,
+            0.0,
+        ),
+        (
+            parent.to_owned(),
+            update.replace(r#""model":"sonnet","#, ""),
+            1,
+            0.0,
+        ),
+        (cost(parent, "0.5"), cost(update, "1.0"), 41, 1.0),
+    ] {
+        for lines in [[&*first, &*second], [&*second, &*first]] {
+            let fixture = fs_fixture!({
+                "projects/project-a/session-a.jsonl": lines.join("\n"),
+            });
+            Environment::with_vars([(
+                "CLAUDE_CONFIG_DIR",
+                Some(fixture.root().as_os_str().to_os_string()),
+            )])
+            .run(|| {
+                let shared = SharedArgs {
+                    mode: CostMode::Display,
+                    single_thread: true,
+                    timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+                    ..Default::default()
+                };
+                let loaded = load_deduped_entries(&shared, None).unwrap();
+                assert_eq!(loaded.entries.len(), 1);
+                assert_eq!(loaded.entries[0].usage.output_tokens, output);
+                let daily = super::load_daily_summaries(&shared, None, false).unwrap();
+                assert_eq!(daily.len(), 1);
+                assert_eq!(daily[0].output_tokens, output);
+                assert!((daily[0].total_cost - expected_cost).abs() < 1e-12);
+            })
+        }
+    }
+}
+
+#[test]
 fn all_report_loaders_count_agent_progress_usage() {
     let fixture = fs_fixture!({
         "projects/project-a/session-a.jsonl": r#"{"sessionId":"session-a","data":{"message":{"timestamp":"2026-01-02T10:00:00Z","requestId":"req-progress","message":{"id":"msg-progress","model":"claude-sonnet-4-20250514","usage":{"input_tokens":7,"output_tokens":2}}}}}"#,

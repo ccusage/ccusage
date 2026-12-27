@@ -139,7 +139,7 @@ fn create_block(window: Window, entries: &[&BlockEntry]) -> SessionBlock {
     for entry in entries {
         token_counts.add_usage(entry.usage);
         cost += entry.details.cost;
-        if let Some(model) = entry.details.model.as_deref()
+        if let Some(model) = entry.model.as_deref()
             && previous_model != Some(model)
         {
             previous_model = Some(model);

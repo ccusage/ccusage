@@ -268,6 +268,8 @@ pub(crate) struct UsageRecord<T> {
     pub(crate) usage: TokenUsageRaw,
     is_sidechain: bool,
     records_cost: bool,
+    pub(crate) in_session: bool,
+    pub(crate) model: Option<Arc<str>>,
     pub(crate) details: T,
 }
 
@@ -275,10 +277,8 @@ pub(crate) type ClaimEntry = UsageRecord<()>;
 
 pub(crate) struct BlockDetails {
     pub(crate) cost: f64,
-    pub(crate) model: Option<Arc<str>>,
     pub(crate) usage_limit_reset_time: Option<TimestampMs>,
     pub(crate) date: crate::cli::IsoDate,
-    pub(crate) in_session: bool,
 }
 
 pub(crate) type BlockEntry = UsageRecord<BlockDetails>;
@@ -314,24 +314,20 @@ pub(crate) fn read_block_file(
         |parsed, line| {
             let details = BlockDetails {
                 cost: parsed.cost,
-                model: if matches!(view, BlockView::Report) {
-                    models.intern(parsed.raw_model.as_deref(), &parsed.usage)
-                } else {
-                    None
-                },
                 usage_limit_reset_time: crate::load::usage_limit_reset_time_from_line_bytes(
                     line,
                     parsed.is_api_error_message,
                 ),
                 date: parsed.date,
-                in_session: path_matches
-                    || hook_session.is_some_and(|id| parsed.key.session_id.as_ref() == id),
             };
             UsageRecord {
+                in_session: path_matches
+                    || hook_session.is_some_and(|id| parsed.key.session_id.as_ref() == id),
                 key: parsed.key,
                 usage: parsed.usage,
                 is_sidechain: parsed.is_sidechain,
                 records_cost: parsed.cost_usd.is_some(),
+                model: models.intern(parsed.raw_model.as_deref(), &parsed.usage),
                 details,
             }
         },
@@ -350,6 +346,8 @@ impl ClaimEntry {
             usage: *entry.usage(),
             is_sidechain: entry.is_sidechain(),
             records_cost: entry.records_cost(),
+            model: entry.model().map(Arc::from),
+            in_session: false,
             details: (),
         }
     }
@@ -384,8 +382,20 @@ impl<T> DedupEntry for UsageRecord<T> {
         &self.usage
     }
 
+    fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     fn records_cost(&self) -> bool {
         self.records_cost
+    }
+
+    fn in_hook_session(&self) -> bool {
+        self.in_session
+    }
+
+    fn include_hook_session(&mut self) {
+        self.in_session = true;
     }
 }
 
@@ -394,6 +404,7 @@ pub(crate) fn read_claim_entries(
     projects_root: Option<&Path>,
     diagnostics: &Diagnostics,
 ) -> Vec<ClaimEntry> {
+    let mut models = DisplayModels::default();
     read_dedup_records(
         path,
         projects_root,
@@ -409,6 +420,8 @@ pub(crate) fn read_claim_entries(
                 usage: record.message.usage.usage,
                 is_sidechain,
                 records_cost: record.cost_usd.is_some(),
+                model: models.intern(record.message.model.as_deref(), &record.message.usage.usage),
+                in_session: false,
                 details: (),
             });
             for (index, advisor) in advisors.usages.into_iter().enumerate() {
@@ -417,6 +430,8 @@ pub(crate) fn read_claim_entries(
                     usage: advisor.usage,
                     is_sidechain,
                     records_cost: false,
+                    model: models.intern(Some(&advisor.model), &advisor.usage),
+                    in_session: false,
                     details: (),
                 });
             }

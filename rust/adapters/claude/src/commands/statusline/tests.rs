@@ -15,6 +15,68 @@ use super::context::statusline_context_color;
 use super::*;
 
 #[test]
+fn a_finished_subagent_keeps_the_hook_session_of_its_parent_transcript() {
+    let fixture = fs_fixture!({
+        "projects/p/hook.jsonl": r#"{"timestamp":"2026-02-01T01:00:00Z","sessionId":"nested","requestId":"r1","costUSD":1,"message":{"id":"m1","model":"sonnet","usage":{"input_tokens":100,"output_tokens":1}}}"#,
+        "projects/p/competing.jsonl": r#"{"timestamp":"2026-02-01T01:00:00Z","sessionId":"nested","requestId":"r1","costUSD":1,"message":{"id":"m1","model":"sonnet","usage":{"input_tokens":105,"output_tokens":1}}}"#,
+        "projects/p/other.jsonl": r#"{"timestamp":"2026-02-01T01:00:01Z","sessionId":"nested","isSidechain":true,"requestId":"r1","costUSD":2,"message":{"id":"m1","model":"sonnet","usage":{"input_tokens":100,"output_tokens":41}}}"#,
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let shared = SharedArgs {
+            mode: ccusage_core::cli::CostMode::Display,
+            offline: true,
+            ..SharedArgs::default()
+        };
+        for (session, expected) in [
+            ("hook", 2.0),
+            ("competing", 2.0),
+            ("nested", 2.0),
+            ("other", 2.0),
+            ("unrelated", 0.0),
+        ] {
+            let entries = read_block_entries(
+                &shared,
+                None,
+                BlockView::Session(session),
+                &Diagnostics::new("claude"),
+            )
+            .unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].usage.output_tokens, 41);
+            assert_eq!(calculate_session_cost(&entries), expected, "{session}");
+        }
+    });
+}
+
+#[test]
+fn a_shorter_priced_rewrite_keeps_the_hook_session_and_recorded_amount() {
+    let fixture = fs_fixture!({
+        "projects/p/hook.jsonl": r#"{"timestamp":"2026-02-01T01:00:00Z","sessionId":"nested","requestId":"r1","message":{"id":"m1","model":"sonnet","usage":{"input_tokens":100,"output_tokens":2}}}"#,
+        "projects/p/priced.jsonl": r#"{"timestamp":"2026-02-01T01:00:00Z","sessionId":"nested","costUSD":2,"message":{"id":"m1","model":"sonnet","usage":{"input_tokens":100,"output_tokens":1}}}"#,
+        "projects/p/finished.jsonl": r#"{"timestamp":"2026-02-01T01:00:01Z","sessionId":"nested","isSidechain":true,"requestId":"r1","message":{"id":"m1","model":"sonnet","usage":{"input_tokens":100,"output_tokens":41}}}"#,
+    });
+    Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+        let shared = SharedArgs {
+            mode: ccusage_core::cli::CostMode::Display,
+            offline: true,
+            ..SharedArgs::default()
+        };
+        for session in ["hook", "nested", "priced"] {
+            let entries = read_block_entries(
+                &shared,
+                None,
+                BlockView::Session(session),
+                &Diagnostics::new("claude"),
+            )
+            .unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].usage.output_tokens, 1);
+            assert_eq!(calculate_session_cost(&entries), 2.0, "{session}");
+        }
+    });
+}
+
+#[test]
 fn session_cost_recognizes_both_path_and_recorded_ids_after_deduplication() {
     let fixture = fs_fixture!({
         "projects/p/hook.jsonl": [

@@ -13,7 +13,7 @@ use ccusage_core::{
 use crate::{
     blocks::{SessionBlock, active_session_block, chronological, starts_fresh_block},
     daily::{BlockEntry, BlockView, read_block_file},
-    dedupe::dedupe_ordered,
+    dedupe::dedupe_borrowed,
     paths::{
         claude_paths, containing_projects_root, projects_roots, read_statusline_files,
         usage_file_order, widen,
@@ -145,7 +145,7 @@ fn deduplicated<'a>(
     }
     files.sort_by(|(left, _), (right, _)| usage_file_order(left, right));
     let count = files.iter().map(|(_, records)| records.rows().len()).sum();
-    dedupe_ordered(files.iter().map(|(_, records)| records.rows()), count).0
+    dedupe_borrowed(files.iter().map(|(_, records)| records.rows()), count).0
 }
 
 pub(super) fn day_cost(entries: &[&BlockEntry], window: &ReportWindow) -> f64 {
