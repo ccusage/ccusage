@@ -118,14 +118,15 @@ pub(super) fn read_daily_usage_file_with_diagnostics(
     diagnostics: &Diagnostics,
 ) -> Vec<ClaudeEntry> {
     let mut models = DisplayModels::default();
-    read_usage_file(
+    read_usage_batch(
         path,
         projects_root,
         tz,
         pricing,
         diagnostics,
-        |parsed, _| parsed.into_daily(&mut models),
+        |entries, parsed, _| parsed.into_daily(&mut models).append_to(entries),
     )
+    .0
 }
 
 struct FilePricing<'a> {
@@ -175,9 +176,19 @@ pub(crate) fn read_usage_file<E>(
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
     diagnostics: &Diagnostics,
-    build: impl FnMut(ParsedUsage<'_>, &[u8]) -> E,
+    mut build: impl FnMut(ParsedUsage<'_>, &[u8]) -> E,
 ) -> Vec<E> {
-    read_usage_batch(path, projects_root, tz, pricing, diagnostics, build).0
+    read_usage_batch(
+        path,
+        projects_root,
+        tz,
+        pricing,
+        diagnostics,
+        |entries, parsed, line| {
+            entries.push(build(parsed, line));
+        },
+    )
+    .0
 }
 
 fn read_usage_batch<E>(
@@ -186,7 +197,7 @@ fn read_usage_batch<E>(
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
     diagnostics: &Diagnostics,
-    mut build: impl FnMut(ParsedUsage<'_>, &[u8]) -> E,
+    mut emit: impl FnMut(&mut Vec<E>, ParsedUsage<'_>, &[u8]),
 ) -> (Vec<E>, Option<std::fs::Metadata>) {
     let _span = ccusage_core::profiler::span("claude.read_file");
     let project: Arc<str> = Arc::from(extract_project(path, projects_root));
@@ -257,8 +268,10 @@ fn read_usage_batch<E>(
                     }
                 })
                 .collect::<Vec<_>>();
-            entries.push(build(parent, line));
-            entries.extend(advisors.into_iter().map(|advisor| build(advisor, line)));
+            emit(entries, parent, line);
+            for advisor in advisors {
+                emit(entries, advisor, line);
+            }
         },
     )
 }
@@ -311,7 +324,7 @@ pub(crate) fn read_block_file(
         tz,
         pricing,
         diagnostics,
-        |parsed, line| {
+        |entries, parsed, line| {
             let details = BlockDetails {
                 cost: parsed.cost,
                 usage_limit_reset_time: crate::load::usage_limit_reset_time_from_line_bytes(
@@ -320,7 +333,7 @@ pub(crate) fn read_block_file(
                 ),
                 date: parsed.date,
             };
-            UsageRecord {
+            entries.push(UsageRecord {
                 in_session: path_matches
                     || hook_session.is_some_and(|id| parsed.key.session_id.as_ref() == id),
                 key: parsed.key,
@@ -329,7 +342,7 @@ pub(crate) fn read_block_file(
                 records_cost: parsed.cost_usd.is_some(),
                 model: models.intern(parsed.raw_model.as_deref(), &parsed.usage),
                 details,
-            }
+            });
         },
     )
 }

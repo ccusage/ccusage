@@ -1626,6 +1626,7 @@ struct DailyEntryFixture {
 
 fn daily_loaded_entry(fixture: DailyEntryFixture) -> ClaudeEntry {
     ClaudeEntry {
+        repeats: 0,
         key: super::DedupKey {
             timestamp: TimestampMs::from_millis(1_774_000_000_000),
             session_id: Arc::from("session-a"),
@@ -1716,4 +1717,80 @@ fn since_detection_ignores_pruned_fork_copy_only_transcripts() {
             assert_eq!(daily.detected, detected, "{lines:?}");
         })
     }
+}
+
+#[test]
+fn packs_only_identical_parent_blocks_with_both_ids() {
+    let original = serde_json::json!({
+        "timestamp": "2026-05-22T02:34:40.000Z",
+        "sessionId": "session-a",
+        "requestId": "req-a",
+        "message": {"id":"msg-a", "model":"claude-sonnet-4-20250514", "usage":{"input_tokens":10, "output_tokens":1}},
+    });
+    let count = |first: &serde_json::Value, last: &serde_json::Value| {
+        let lines = format!("{first}\n{last}\n");
+        let fixture = fs_fixture!({ "projects/project-a/session-a.jsonl": lines, });
+        read_daily_usage_file(
+            &fixture.path("projects/project-a/session-a.jsonl"),
+            &JiffTimeZone::UTC,
+            CostMode::Display,
+            None,
+        )
+        .len()
+    };
+    assert_eq!(count(&original, &original), 1);
+    for (key, value) in [
+        ("/message/usage/output_tokens", serde_json::json!(41)),
+        ("/timestamp", serde_json::json!("2026-05-22T02:34:42.000Z")),
+        ("/requestId", serde_json::json!("req-b")),
+        ("/sessionId", serde_json::json!("session-b")),
+        ("/message/id", serde_json::json!("msg-b")),
+        ("/message/model", serde_json::json!("another")),
+    ] {
+        let mut changed = original.clone();
+        *changed.pointer_mut(key).unwrap() = value;
+        assert_eq!(count(&original, &changed), 2, "{key}");
+    }
+    let mut priced = original.clone();
+    priced["costUSD"] = serde_json::json!(1.25);
+    assert_eq!(count(&original, &priced), 2);
+    let mut side = original.clone();
+    side["isSidechain"] = serde_json::json!(true);
+    assert_eq!(count(&side, &side), 2);
+    for field in ["requestId", "message.id"] {
+        let mut without = original.clone();
+        if field == "message.id" {
+            without["message"].as_object_mut().unwrap().remove("id");
+        } else {
+            without.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(count(&without, &without), 2);
+        let mut empty = original.clone();
+        *empty
+            .pointer_mut(if field == "message.id" {
+                "/message/id"
+            } else {
+                "/requestId"
+            })
+            .unwrap() = serde_json::json!("");
+        assert_eq!(count(&empty, &empty), 0, "invalid {field}");
+    }
+}
+
+#[test]
+fn packed_blocks_preserve_the_count_across_a_full_run() {
+    let line = r#"{"timestamp":"2026-05-22T02:34:40.000Z","sessionId":"session-a","requestId":"req-a","message":{"id":"msg-a","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":1}}}"#;
+    let lines = format!("{line}\n").repeat(514);
+    let fixture = fs_fixture!({ "projects/project-a/session-a.jsonl": lines, });
+    let rows = read_daily_usage_file(
+        &fixture.path("projects/project-a/session-a.jsonl"),
+        &JiffTimeZone::UTC,
+        CostMode::Display,
+        None,
+    );
+    assert_eq!(
+        rows.iter().map(|r| r.repeats).collect::<Vec<_>>(),
+        [255, 255, 1]
+    );
+    assert_eq!(crate::dedupe::logical_rows(&rows).count(), 514);
 }

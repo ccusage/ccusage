@@ -10,7 +10,7 @@ use ccusage_core::{Diagnostics, ReportWindow, Result, cli::SharedArgs};
 use crate::{
     MainThreadSessions, claude_paths, containing_projects_root,
     daily::{ClaimEntry, find_mirror_sessions, has_usage, read_claim_entries},
-    dedupe::{DedupEntry, dedupe_files},
+    dedupe::{DedupEntry, dedupe_files, logical_rows},
     main_thread_sessions,
     paths::{extract_project, is_project_path_segment, select_usage_files},
     projects_roots, read_usage_files_since, retain_copied_entries, visit_usage_files,
@@ -52,7 +52,7 @@ pub(super) fn read_claiming_files<E: DedupEntry + Send>(
                 let entries = read_report(file, root);
                 let claims = claim_paths
                     .contains(file)
-                    .then(|| entries.iter().map(ClaimEntry::from_entry).collect());
+                    .then(|| logical_rows(&entries).map(ClaimEntry::from_entry).collect());
                 (Some(entries), claims)
             } else {
                 (None, Some(read_claim_entries(file, root, diagnostics)))

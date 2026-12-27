@@ -270,8 +270,15 @@ pub(super) fn dedupe_borrowed<'a, E: DedupEntry + 'a>(
     batches: impl Iterator<Item = &'a [E]> + Clone,
     entry_count: usize,
 ) -> (Vec<&'a E>, Vec<(usize, Arc<str>)>) {
-    let index = MessageIndex::new(batches.clone().flatten(), entry_count);
-    dedupe_rows(batches, index)
+    let rows = batches.flat_map(logical_rows);
+    let index = MessageIndex::new(rows.clone(), entry_count);
+    dedupe_rows([rows], index)
+}
+
+pub(super) fn logical_rows<E: DedupEntry>(entries: &[E]) -> impl Iterator<Item = &E> + Clone {
+    entries
+        .iter()
+        .flat_map(|row| std::iter::repeat_n(row, row.occurrences()))
 }
 
 fn dedupe_rows<E: DedupEntry>(
@@ -400,7 +407,7 @@ impl Request {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct DedupKey {
     pub(super) timestamp: TimestampMs,
     pub(super) session_id: Arc<str>,
@@ -435,6 +442,9 @@ pub(super) trait DedupEntry {
     fn usage(&self) -> &TokenUsageRaw;
     fn model(&self) -> Option<&str>;
     fn records_cost(&self) -> bool;
+    fn occurrences(&self) -> usize {
+        1
+    }
     fn in_hook_session(&self) -> bool {
         false
     }

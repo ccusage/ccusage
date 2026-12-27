@@ -7,7 +7,7 @@ use crate::{
     accounting::{add_optional_count, report_token_total},
 };
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TokenUsageRaw {
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -41,7 +41,7 @@ impl TokenUsageRaw {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheCreationRaw {
     pub(crate) ephemeral_5m_input_tokens: u64,
     pub(crate) ephemeral_1h_input_tokens: u64,
@@ -60,7 +60,7 @@ impl CacheCreationRaw {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Speed {
     Standard,
     Fast,
