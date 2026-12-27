@@ -30,7 +30,9 @@ def "main pr" []: nothing -> nothing {
 }
 
 def has-comparison [body: string]: nothing -> bool {
-    let unit = '[ \t]*(?:%|×|(?:x|ns|µs|μs|us|ms|s|secs?|seconds?|mins?|minutes?|h|hrs?|hours?|[kmgt]i?b)\b)'
+    let count = '(?:reads|writes|calls|syscalls|faults|allocations|requests|queries)'
+    let rate = '(?:' + $count + '|req|ops|rows|tokens)/(?:s|sec|min|h)'
+    let unit = '[ \t]*(?:%|×|(?:x|ns|µs|μs|us|ms|s|secs?|seconds?|mins?|minutes?|h|hrs?|hours?|[kmgt]i?b|' + $rate + '|' + $count + ')\b)'
     let reading = '(?i)\d' + $unit
     let readings = $body | parse --regex $reading | take 2 | length
     if $readings == 2 {
@@ -39,7 +41,7 @@ def has-comparison [body: string]: nothing -> bool {
     let number = '\b\d+(?:[,.]\d+)*'
     let separator = '[ \t]*(?:\bto\b|→|->)[ \t]*'
     let span = $number + $separator + $number
-    let counter = '(?i)\b(?:reads|writes|calls|syscalls|faults|allocations|requests|queries)\b[ \t]*(?:(?:fell|dropped|went)[ \t]+from|from|:)[ \t]*'
+    let counter = '(?i)\b' + $count + '\b[ \t]*(?:(?:fell|dropped|went)[ \t]+from|from|:)[ \t]*'
     (
         ($body =~ ($counter + $span))
         or ($body =~ ('(?i)' + $span + $unit))
@@ -48,11 +50,17 @@ def has-comparison [body: string]: nothing -> bool {
 }
 
 def check-measurements [title: string, body: string]: nothing -> nothing {
-    let relative = $title =~ '(?i)\d[ \t]*(?:%|×|x\b)|\b(?:(?:halve|double|triple)(?:s|d)?|half)\b'
-    let clauses = $title | str replace --all --regex '(?i)\b(?:and|then|while|but)\b' ';'
-    let without_limits = $clauses | str replace --all --regex '(?i)\b(?:cap|limit|bound)\b[^,;]*?\b(?:at|to)\s+\d+' ''
-    let absolute = $without_limits =~ '(?i)\b(?:by|from|near|to|under)\s+\d'
-    if not $relative and not $absolute and $clauses != $without_limits {
+    let action = '(cap|limit|bound|cut|reduce|lower|raise|increase|drop|save|speed|improve|halve|double|triple)'
+    let clauses = $title
+    | str replace --all --regex ('(?i)\b(?:and|then|while|but)\s+' + $action + '\b') ': $1'
+    let claims = $clauses
+    | str replace --all --regex '(?i)[:,;]\s*(?:cap|limit|bound)\b[^,:;]*?\b(?:at|to)\s+\d+' ''
+    let relative = (
+        ($claims =~ '(?i)\d[ \t]*(?:%|×|x\b)|\b(?:halve[sd]?|half|twice (?:as|the))\b')
+        or ($claims =~ '(?i)(?:[:,;]|\bto)\s+(?:double|triple)\b|\b(?:double|triple)[sd]\b')
+    )
+    let absolute = ($title =~ '(?i)\b(?:by|from|near|under)\s+\d') or ($claims =~ '(?i)\bto\s+\d')
+    if not $relative and not $absolute and $clauses != $claims {
         return
     }
     match [
