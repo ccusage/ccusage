@@ -1,5 +1,6 @@
 use std::{
-    hash::{Hash, Hasher},
+    collections::hash_map::Entry,
+    hash::{BuildHasher, Hash, Hasher},
     num::NonZeroU64,
     path::PathBuf,
     sync::Arc,
@@ -66,14 +67,6 @@ pub(super) struct DedupeIndexes {
 }
 
 impl DedupeIndexes {
-    fn with_capacity(capacity: usize) -> Self {
-        Self {
-            buckets: FxHashMap::with_capacity_and_hasher(capacity, Default::default()),
-            merged: FxHashMap::default(),
-            copies: Vec::new(),
-        }
-    }
-
     fn insert(&mut self, hash: u64, index: usize, alias: Option<&str>) {
         self.buckets
             .entry(hash)
@@ -198,13 +191,14 @@ pub(super) fn dedupe_ordered<E: DedupEntry>(
     batches: impl IntoIterator<Item = impl IntoIterator<Item = E>>,
     entry_count: usize,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
-    let mut deduped_indexes = DedupeIndexes::with_capacity(entry_count);
+    let mut deduped_indexes = DedupeIndexes::default();
+    let mut messages = FxHashMap::with_capacity_and_hasher(entry_count, Default::default());
     let mut deduped = Vec::with_capacity(entry_count);
     let mut copies = Vec::new();
     for entries in batches {
         for entry in entries {
             if let Some((index, discarded)) =
-                push_deduped_entry(entry, &mut deduped_indexes, &mut deduped)
+                push_message(entry, &mut messages, &mut deduped_indexes, &mut deduped)
                 && discarded.session_id() != deduped[index].session_id()
                 && !discarded.is_sidechain()
             {
@@ -323,6 +317,52 @@ impl<E: DedupEntry> DedupEntry for &E {
 
 fn usage_token_total(entry: &impl DedupEntry) -> u64 {
     ccusage_core::total_usage_tokens(*entry.usage())
+}
+
+enum Message {
+    Single(usize),
+    Indexed,
+}
+
+fn push_message<E: DedupEntry>(
+    entry: E,
+    messages: &mut FxHashMap<u64, Message>,
+    indexes: &mut DedupeIndexes,
+    rows: &mut Vec<E>,
+) -> Option<(usize, E)> {
+    let Some(id) = entry.message_id() else {
+        rows.push(entry);
+        return None;
+    };
+
+    let hash = messages.hasher().hash_one(id);
+    let slot = match messages.entry(hash) {
+        Entry::Vacant(slot) => {
+            slot.insert(Message::Single(rows.len()));
+            rows.push(entry);
+            return None;
+        }
+        Entry::Occupied(slot) => slot.into_mut(),
+    };
+    if let Message::Single(index) = *slot {
+        let first = &rows[index];
+        if first.message_id() == Some(id)
+            && first.request() == entry.request()
+            && (entry.request_id().is_some() || first.timestamp() == entry.timestamp())
+            && first.is_sidechain() == entry.is_sidechain()
+            && first.session_id() == entry.session_id()
+        {
+            if should_replace_deduped_entry(&entry, first) {
+                rows[index] = entry;
+            }
+            return None;
+        }
+        if let Some(key) = entry_exact_hash(first) {
+            index_entry(indexes, first, key, index);
+        }
+        *slot = Message::Indexed;
+    }
+    push_deduped_entry(entry, indexes, rows)
 }
 
 pub(super) fn push_deduped_entry<E: DedupEntry>(
@@ -457,23 +497,31 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
     let index = deduped.len();
     deduped.push(entry);
     if let Some((hash, None)) = dedupe_lookup {
-        deduped_indexes.insert_new(hash, index);
-        if let Some(response_hash) = requestless_response_hash(&deduped[index]) {
-            deduped_indexes.insert_new(response_hash, index);
-        }
-        let survivor = &deduped[index];
-        if let Some(message_id) = survivor.message_id() {
-            let session_id = survivor.session_id();
-            deduped_indexes.insert_new(sidechain_replay_dedupe_hash(message_id, session_id), index);
-            if survivor.is_sidechain() {
-                deduped_indexes.insert_new(
-                    sidechain_entry_replay_dedupe_hash(message_id, session_id),
-                    index,
-                );
-            }
-        }
+        index_entry(deduped_indexes, &deduped[index], hash, index);
     }
     None
+}
+
+fn index_entry<E: DedupEntry>(
+    deduped_indexes: &mut DedupeIndexes,
+    entry: &E,
+    hash: u64,
+    index: usize,
+) {
+    deduped_indexes.insert_new(hash, index);
+    if let Some(response_hash) = requestless_response_hash(entry) {
+        deduped_indexes.insert_new(response_hash, index);
+    }
+    if let Some(message_id) = entry.message_id() {
+        let session_id = entry.session_id();
+        deduped_indexes.insert_new(sidechain_replay_dedupe_hash(message_id, session_id), index);
+        if entry.is_sidechain() {
+            deduped_indexes.insert_new(
+                sidechain_entry_replay_dedupe_hash(message_id, session_id),
+                index,
+            );
+        }
+    }
 }
 
 // NOTE(2026-11-20, #2255): A slot can hold records at several timestamps, of several transcript responses and of several sessions, for example blocks of one response, a same-timestamp rewrite, or a sidechain replay absorbed by a request-bearing parent that a copy in another session later replaced. Each requestless record stays findable by its own timestamp and response key, whose hashes already name its message and session, so a match is checked against the bucket rather than the survivor, and an explicit request ID likewise stays findable once a requestless record wins its slot. A record matching two slots by those keys connects them, so the slots merge.
