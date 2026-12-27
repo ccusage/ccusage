@@ -125,13 +125,92 @@ struct CodexResponseUsage {
     attribution: CodexAttribution,
 }
 
+#[derive(PartialEq, Eq)]
+enum RecordedKey {
+    Inline {
+        timestamp: crate::TimestampMs,
+        model: StringId,
+        input: u32,
+        read: u32,
+        written: u32,
+        output: u32,
+        reasoning: u32,
+        total: u32,
+    },
+    Full(Box<CodexUsageKey>),
+}
+
+impl RecordedKey {
+    fn new(key: CodexUsageKey) -> Self {
+        let usage = key.usage;
+        match (
+            key.occurrence,
+            u32::try_from(usage.input_tokens),
+            u32::try_from(usage.cached_input_tokens),
+            u32::try_from(usage.cache_creation_tokens),
+            u32::try_from(usage.output_tokens),
+            u32::try_from(usage.reasoning_output_tokens),
+            u32::try_from(usage.total_tokens),
+        ) {
+            (0, Ok(input), Ok(read), Ok(written), Ok(output), Ok(reasoning), Ok(total)) => {
+                Self::Inline {
+                    timestamp: key.timestamp,
+                    model: key.model,
+                    input,
+                    read,
+                    written,
+                    output,
+                    reasoning,
+                    total,
+                }
+            }
+            _ => Self::Full(Box::new(key)),
+        }
+    }
+
+    fn signature(&self) -> CodexUsageKey {
+        match *self {
+            Self::Inline {
+                timestamp,
+                model,
+                input,
+                read,
+                written,
+                output,
+                reasoning,
+                total,
+            } => CodexUsageKey {
+                timestamp,
+                model,
+                usage: crate::CodexRawUsage {
+                    input_tokens: u64::from(input),
+                    cached_input_tokens: u64::from(read),
+                    cache_creation_tokens: u64::from(written),
+                    output_tokens: u64::from(output),
+                    reasoning_output_tokens: u64::from(reasoning),
+                    total_tokens: u64::from(total),
+                },
+                occurrence: 0,
+            },
+            Self::Full(ref values) => **values,
+        }
+    }
+}
+
+// NOTE(2026-12-27): Shards drain in hash order. Keep the original signature's hash so pricing batches split at the same overflows.
+impl Hash for RecordedKey {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.signature().hash(h)
+    }
+}
+
 struct CodexRecordedUsage {
     id: Arc<str>,
     attribution: CodexAttribution,
 }
 
 const _: () = assert!(size_of::<CodexAttribution>() == 40);
-const _: () = assert!(size_of::<(CodexUsageKey, SmallVec<[CodexRecordedUsage; 1]>)>() == 128);
+const _: () = assert!(size_of::<(RecordedKey, SmallVec<[CodexRecordedUsage; 1]>)>() == 104);
 
 #[derive(Default)]
 struct CodexLineage {
@@ -220,7 +299,7 @@ impl CodexLineage {
 struct CodexDedupeMap {
     usage: FxHashMap<CodexUsageKey, CodexAttribution>,
     responses: FxHashMap<CompactString, CodexResponseUsage>,
-    recorded: FxHashMap<CodexUsageKey, SmallVec<[CodexRecordedUsage; 1]>>,
+    recorded: FxHashMap<RecordedKey, SmallVec<[CodexRecordedUsage; 1]>>,
     other_sessions: FxHashMap<CodexUsageKey, Vec<CodexAttribution>>,
     copy_indexes: FxHashMap<CodexUsageKey, FxHashMap<StringId, usize>>,
 }
@@ -273,10 +352,11 @@ impl CodexDedupeMap {
         drop(copy_indexes);
         let mut pairing_sessions = FxHashMap::<CodexUsageKey, Vec<StringId>>::default();
         // NOTE(2026-11-20, #2366): A recordless occurrence can only be a copy of a named request at the same fork depth. A fork's own request that shares a signature with an ancestor's recorded request is a separate request.
-        for (&signature, requests) in &mut recorded {
+        for (packed, requests) in &mut recorded {
             if usage.is_empty() {
                 break;
             }
+            let signature = packed.signature();
             let mut recordless = Vec::new();
             let mut stand_in = signature;
             while let Some(item) = usage.get(&stand_in) {
@@ -390,7 +470,8 @@ impl CodexDedupeMap {
                     .map(|attribution| (key, attribution)),
             );
         }
-        let named = recorded.into_iter().flat_map(|(signature, requests)| {
+        let named = recorded.into_iter().flat_map(|(packed, requests)| {
+            let signature = packed.signature();
             requests
                 .into_iter()
                 .map(move |request| (signature, request.attribution))
@@ -524,7 +605,7 @@ impl<'a> CodexDedupe<'a> {
                 .lock()
                 .map_err(|_| crate::cli_error("codex dedupe poisoned"))?;
             if let Some(id) = &event.record_response_id {
-                let requests = shard.recorded.entry(key).or_default();
+                let requests = shard.recorded.entry(RecordedKey::new(key)).or_default();
                 if let Some(request) = requests.iter_mut().find(|request| request.id == *id) {
                     request.attribution.merge(attribution);
                 } else {
