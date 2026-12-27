@@ -13,7 +13,6 @@ use super::{
     main_thread_sessions,
     mirror_claims::read_claiming_files,
     paths::{claude_paths, projects_roots, read_usage_files_since, visit_usage_files},
-    read_discovered_paths,
 };
 
 mod accumulate;
@@ -59,7 +58,7 @@ impl DailyEntries<'_> {
 pub(super) fn load_daily_entries<'a>(
     storage: &'a mut DailyFiles,
     shared: &SharedArgs,
-    project_filter: Option<&str>,
+    options: ccusage_adapter_common::source::SourceOptions<'_>,
     diagnostics: &Diagnostics,
 ) -> Result<DailyEntries<'a>> {
     let paths = claude_paths()?;
@@ -75,6 +74,7 @@ pub(super) fn load_daily_entries<'a>(
             diagnostics,
         )
     };
+    let project_filter = options.claude_project;
     let loaded_files = if shared.since.is_some() {
         let since_files = read_usage_files_since(
             &paths,
@@ -87,8 +87,9 @@ pub(super) fn load_daily_entries<'a>(
         pruned = crate::paths::paths_only(since_files.pruned);
         since_files.kept
     } else {
-        read_discovered_paths(
+        ccusage_adapter_common::read_shared_paths(
             shared.single_thread,
+            options.read_overlap,
             |visit| visit_usage_files(&paths, project_filter, visit, diagnostics),
             read,
         )

@@ -1,4 +1,4 @@
-use ccusage_adapter_common::{read_discovered_paths, source::UsageLoadContext};
+use ccusage_adapter_common::source::UsageLoadContext;
 use ccusage_core::{
     Diagnostics, ModelBreakdown, ReportWindow, Result, Speed, TimestampMs, TokenCounts,
     TokenUsageRaw, UsageSummary, cli, cli_error, cost, date_at, fast, model_aliases,

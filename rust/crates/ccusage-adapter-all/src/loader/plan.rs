@@ -1,14 +1,14 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use ccusage_adapter_common::{
-    claims,
+    ReadOverlap, claims,
     source::{LoadKind, SourceOptions, UsageSource},
 };
 
 use super::{RunSource, RunSourceKind, pi_stores::resolve_pi_stores};
 use crate::{
     PricingMap, Result,
-    adapter::{claude, opencode, pi},
+    adapter::{claude, codex, opencode, pi},
     cli::{AgentReportKind, SharedArgs, SourceArgs},
     sources::SOURCES,
     types::{AgentLoadSpec, AgentRows, LoadedAgentRows},
@@ -52,10 +52,25 @@ pub(super) fn run_sources<'a>(
     Ok(run_sources)
 }
 
+pub(super) fn shared_readers(sources: &[RunSource<'_>]) -> Option<[&'static str; 2]> {
+    let pair = [claude::SOURCE.id(), codex::SOURCE.id()];
+    pair.iter()
+        .all(|&id| {
+            sources.iter().any(|s| {
+                s.source().id() == id
+                    && !s.shared.single_thread
+                    && s.shared.since.is_none()
+                    && s.shared.until.is_none()
+            })
+        })
+        .then_some(pair)
+}
+
 pub(super) fn load_specs<'a>(
     load_kind: LoadKind,
     sources: &'a [RunSource<'a>],
     pricing: &'a BTreeMap<&'static str, Arc<PricingMap>>,
+    overlap: &'a ReadOverlap,
 ) -> Vec<AgentLoadSpec<'a>> {
     let (mut claims_tx, mut claims_rx) = if linked_sources(sources).is_some() {
         let (sender, receiver) = claims::channel();
@@ -64,9 +79,13 @@ pub(super) fn load_specs<'a>(
         (None, None)
     };
     let mut specs = Vec::with_capacity(sources.len());
+    let share = shared_readers(sources);
     for (index, source) in sources.iter().enumerate() {
         let id = source.source().id();
-        let request = source.request(load_kind, pricing.get(id).map(Arc::as_ref));
+        let mut request = source.request(load_kind, pricing.get(id).map(Arc::as_ref));
+        if share.is_some_and(|ids| ids.contains(&id)) {
+            request.options.read_overlap = Some(overlap);
+        }
         let load: Box<dyn FnOnce() -> Result<AgentRows> + Send + '_> = match &source.source {
             RunSourceKind::Claude => match claims_tx.take() {
                 Some(sender) => Box::new(move || {

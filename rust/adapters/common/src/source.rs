@@ -176,6 +176,7 @@ pub struct SourceOptions<'a> {
     pub pi_agent_dir: Option<&'a str>,
     pub open_claw_path: Option<&'a str>,
     pub codex_speed: CodexSpeed,
+    pub read_overlap: Option<&'a crate::ReadOverlap>,
 }
 
 impl<'a> SourceOptions<'a> {
@@ -186,6 +187,7 @@ impl<'a> SourceOptions<'a> {
             pi_agent_dir: args.options.pi_agent_dir.as_deref(),
             open_claw_path: args.options.open_claw_path.as_deref(),
             codex_speed: args.options.codex_speed,
+            read_overlap: None,
         }
     }
 
@@ -196,6 +198,7 @@ impl<'a> SourceOptions<'a> {
             pi_agent_dir: source.options.pi_agent_dir.as_deref(),
             open_claw_path: source.options.open_claw_path.as_deref(),
             codex_speed: source.options.codex_speed,
+            read_overlap: None,
         })
     }
 }

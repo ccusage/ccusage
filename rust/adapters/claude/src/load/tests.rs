@@ -57,7 +57,7 @@ fn bounded_loaders_filter_after_dedupe_and_keep_full_history_available() {
         assert_eq!(load_entries(&shared, None).unwrap().len(), 3);
         let loaded = crate::load_daily_summaries_with_detection_progress(
             &shared,
-            None,
+            ccusage_adapter_common::source::SourceOptions::default(),
             None,
             ccusage_adapter_common::source::ProgressOwner::Caller,
             &crate::Diagnostics::new("claude"),
@@ -89,7 +89,7 @@ fn bounded_daily_detection_survives_an_empty_report_window() {
         };
         let loaded = crate::load_daily_summaries_with_detection_progress(
             &shared,
-            None,
+            ccusage_adapter_common::source::SourceOptions::default(),
             None,
             ccusage_adapter_common::source::ProgressOwner::Caller,
             &crate::Diagnostics::new("claude"),
@@ -354,7 +354,7 @@ fn counts_records_with_malformed_fork_metadata() {
             );
             let daily = crate::load_daily_summaries_with_detection_progress(
                 &shared,
-                None,
+                ccusage_adapter_common::source::SourceOptions::default(),
                 None,
                 ccusage_adapter_common::source::ProgressOwner::Caller,
                 &diagnostics,
@@ -610,7 +610,7 @@ fn malformed_wrapped_advisors_keep_parent_and_valid_siblings() {
         let daily_diagnostics = crate::Diagnostics::new("claude");
         let daily = crate::load_daily_summaries_with_detection_progress(
             &shared,
-            None,
+            ccusage_adapter_common::source::SourceOptions::default(),
             None,
             ccusage_adapter_common::source::ProgressOwner::Caller,
             &daily_diagnostics,

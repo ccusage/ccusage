@@ -14,7 +14,7 @@ use jiff::tz::TimeZone as JiffTimeZone;
 fn load_daily(shared: &SharedArgs, diagnostics: &Diagnostics) -> crate::load::ReportSummaries {
     crate::load_daily_summaries_with_detection_progress(
         shared,
-        None,
+        ccusage_adapter_common::source::SourceOptions::default(),
         None,
         ccusage_adapter_common::source::ProgressOwner::Caller,
         diagnostics,

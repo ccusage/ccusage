@@ -6,8 +6,8 @@ mod parallel;
 mod walk;
 
 pub use discovery::{
-    DiscoverFiles, DiscoveredFile, read_discovered_files, read_discovered_paths,
-    read_discovered_paths_with_limit,
+    DiscoverFiles, DiscoveredFile, GroupedRead, ReadOverlap, read_discovered_files,
+    read_discovered_paths, read_discovered_paths_with_limit, read_shared_paths,
 };
 pub use lineage::fold_parents;
 pub use parallel::{ReadSlot, ReadWorkers, Split, map_parallel, plan_reads, worker_count};
