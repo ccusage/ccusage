@@ -30,6 +30,24 @@ plus a delimiter byte. For a valid line boundary, the next window ends where
 the inspected records begin and a non-empty window makes progress. Tests
 cover the file reads, newline search and usage decisions.
 
+During a date-filtered report, WSL2 can probe transcripts on the existing
+reader threads. The Linux adapter consults the mount table only when
+`WSL_DISTRO_NAME` is non-empty. It identifies Windows drives by the 9p
+`aname=drvfs` option and matches the device of each projects directory.
+Custom mount points and symlinks therefore work without assuming a path
+under `/mnt`. A missing, unreadable or oversized mount table leaves the
+choice unchanged.
+
+Verus checks the [reader decision](src/paths/drvfs/policy.rs) for any
+number of roots. The scan must have a cutoff, allow parallelism and
+have at least one root. Every root must have a known Windows drive
+device. A symlink or nested mount below a projects directory inherits
+the scan policy of its root. This lets the walker stream paths without
+an extra metadata lookup per transcript. The existing reader slots bound
+concurrency. Tests cover mount parsing, pruning and the revival of linked
+sessions. Statusline scans and later passes over previously discovered
+files keep their own policies.
+
 Within a single statusline invocation, widening the time range can bring
 an older transcript back into scope. Keep the latest possible timestamp
 for each linked session, including file modification times. A session

@@ -200,6 +200,29 @@ fn lists_a_parent_transcript_before_its_subagent_transcripts() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn probing_a_linked_project_keeps_the_same_transcripts_on_readers() {
+    let fixture = fs_fixture!({
+        "projects/.keep": "",
+        "outside/.keep": "",
+    });
+    std::os::unix::fs::symlink(fixture.path("outside"), fixture.path("projects/p")).unwrap();
+    fixture_files(fixture.root());
+    let files = super::usage_files(
+        &[fixture.root().to_path_buf()],
+        None,
+        &crate::Diagnostics::new("claude"),
+    );
+    let split = split_files_before_since(
+        files,
+        &shared_since(Some("20260920")),
+        TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
+    );
+    assert_eq!(file_names(&split.kept), ["fresh.jsonl", "margin.jsonl"]);
+    assert_eq!(file_names(&split.pruned), ["old.jsonl"]);
+}
+
 #[test]
 fn prunes_files_last_written_before_the_since_margin() {
     let fixture = fs_fixture!({
