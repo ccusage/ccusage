@@ -1,10 +1,10 @@
 ---
-title: 'How ccusage 19 brought five coding agents into one report'
+title: 'What’s new in ccusage 19.0.0'
 description: 'In May 2026, the same daily command began answering a different question. How we combined five sources, avoided double counting and made Claude Code reports faster in TypeScript.'
 date: 2026-12-27
 ---
 
-# How ccusage 19 brought five coding agents into one report
+# What’s new in ccusage 19.0.0 {#how-ccusage-19-brought-five-coding-agents-into-one-report}
 
 _27 December 2026 · ccusage_
 
@@ -14,7 +14,7 @@ On 17 May 2026, [ccusage 19](https://github.com/ccusage/ccusage/releases/tag/v19
 
 ## One command, two questions
 
-That default was convenient for anyone using several tools. It also meant a script could start reporting a higher total overnight. To keep answering “what did I spend on Claude Code?”, you had to name Claude explicitly.
+That default was convenient for anyone using several tools. It also meant a script could start reporting a higher total overnight. To see just what you spent on Claude Code, you had to name Claude explicitly.
 
 | What to report                         | Command in v19                       |
 | -------------------------------------- | ------------------------------------ |

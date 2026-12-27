@@ -1,11 +1,11 @@
 ---
-title: 'ccusage reports take 61% less time and 63% less peak memory on Linux'
+title: 'What’s new in ccusage 20.1.0'
 description: 'Nine reports ran about 2.5 times as fast on Linux after the Rust refactor. See the timings, memory use and pricing changes in ccusage v20.1.0.'
 date: 2026-11-22
 image: /blog/rust-refactor-og.png
 ---
 
-# ccusage reports take 61% less time and 63% less peak memory on Linux
+# What’s new in ccusage 20.1.0 {#ccusage-reports-take-61-less-time-and-63-less-peak-memory-on-linux}
 
 _22 November 2026 · ryoppippi_
 

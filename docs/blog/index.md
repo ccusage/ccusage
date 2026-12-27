@@ -5,25 +5,25 @@ description: News, releases, and deep dives from the ccusage project.
 
 # Blog
 
-## [I rewrote ccusage in Blood and kept Rust](/blog/after-20-1-4)
+## [What’s new in ccusage 20.1.5](/blog/after-20-1-4) {#i-rewrote-ccusage-in-blood-and-kept-rust}
 
 _27 December 2026 · Engineering_
 
-How two estimates for the same request exposed a pricing bug, why I gave up a 20× speed-up and what changed for ten reports after v20.1.4. Explore the measurements and run the comparison yourself.
+We rewrote ccusage in Blood and kept Rust. Here’s how we caught a pricing bug, why we gave up a 20× speed-up and how ten reports compare with v20.1.4. Explore the measurements and run the comparison yourself.
 
-## [How ccusage 20 put a Rust binary behind an npm command](/blog/ccusage-20)
+## [What’s new in ccusage 20.0.0](/blog/ccusage-20) {#how-ccusage-20-put-a-rust-binary-behind-an-npm-command}
 
 _27 December 2026 · Looking back at May_
 
 What it took to keep `bunx ccusage` working through the move to Rust and ship six native packages.
 
-## [How ccusage 19 brought five coding agents into one report](/blog/ccusage-19)
+## [What’s new in ccusage 19.0.0](/blog/ccusage-19) {#how-ccusage-19-brought-five-coding-agents-into-one-report}
 
 _27 December 2026 · Looking back at May_
 
 How the last TypeScript release brought five agents together and kept a conversation that appeared in two places from doubling the bill.
 
-## [ccusage reports take 61% less time and 63% less peak memory on Linux](/blog/rust-refactor)
+## [What’s new in ccusage 20.1.0](/blog/rust-refactor) {#ccusage-reports-take-61-less-time-and-63-less-peak-memory-on-linux}
 
 _22 November 2026 · Engineering_
 

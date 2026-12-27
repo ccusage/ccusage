@@ -1,10 +1,10 @@
 ---
-title: 'How ccusage 20 put a Rust binary behind an npm command'
+title: 'What’s new in ccusage 20.0.0'
 description: 'The first native release kept bunx ccusage working, shipped six platform packages and expanded from five agents to fifteen. A look back at May 2026.'
 date: 2026-12-27
 ---
 
-# How ccusage 20 put a Rust binary behind an npm command
+# What’s new in ccusage 20.0.0 {#how-ccusage-20-put-a-rust-binary-behind-an-npm-command}
 
 _27 December 2026 · ccusage_
 
