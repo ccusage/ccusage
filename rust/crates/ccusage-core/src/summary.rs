@@ -298,7 +298,7 @@ pub fn sort_report_rows<T>(
             directed(cost(a).total_cmp(&cost(b))).then_with(|| key(a).cmp(key(b)))
         });
     } else {
-        rows.sort_by(|a, b| directed(key(a).cmp(key(b))));
+        crate::sort::stable_by(rows, |a, b| directed(key(a).cmp(key(b))));
     }
 }
 
