@@ -17,7 +17,7 @@ catalogs:
     '@ark/aot': 3.0.11
     '@cloudflare/workers-types': ^5.20261217.1
     '@tanstack/charts': ^1.6.1
-    '@void/svelte': 1.19.1
+    '@void/svelte': 1.20.0
     arktype: 3.0.11
     hono: ^5.0.5
     svelte: ^5.63.0
