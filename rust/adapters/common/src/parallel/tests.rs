@@ -73,7 +73,14 @@ fn only_whole_documents_share_the_resident_input_budget() {
     ] {
         files[31] = other;
         assert_eq!(width(&files, 32), 32);
+        files.swap(0, 31);
+        assert_eq!(width(&files, 32), 32);
+        files.swap(0, 31);
     }
+    let mut uneven = vec![fixture.write_file("base.json", "x".repeat(1_973_790)); 32];
+    uneven[31] = fixture.write_file("tail.json", "x".repeat(1_973_794));
+    assert_eq!(width(&uneven, 18), 17);
+
     let dense = fixture.write_file("short.json", "x".repeat(512 * 1024 + 1));
     assert_eq!(width(&vec![dense; 32], 32), 32);
 }
@@ -83,26 +90,25 @@ fn document_workers_keep_a_floor_without_exceeding_the_file_plan() {
     use super::readers::document_workers;
     const MIB: u64 = 1024 * 1024;
     for limit in [0, 1, 4, 8, 12, 16, 32, usize::MAX] {
-        for mean in [
-            0,
-            1,
-            MIB / 2,
-            MIB,
-            MIB + 1,
-            2 * MIB,
-            3 * MIB,
-            4 * MIB,
-            u64::MAX,
-        ] {
-            let workers = document_workers(limit, mean);
-            assert!(workers <= limit);
-            assert!(workers >= limit.min(8));
-            let bytes = |n: usize| n as u128 * u128::from(mean);
-            if workers < limit {
-                assert!(bytes(workers) >= 32 * u128::from(MIB));
-            }
-            if workers > 8 {
-                assert!(bytes(workers - 1) < 32 * u128::from(MIB));
+        for files in [0, 1, 17, 32, usize::MAX] {
+            for total in [
+                0,
+                1,
+                MIB / 2,
+                MIB,
+                32 * MIB,
+                63_161_283,
+                63_161_284,
+                u64::MAX,
+            ] {
+                let workers = document_workers(limit, files, total);
+                if total == 0 || files == 0 {
+                    assert_eq!(workers, limit);
+                    continue;
+                }
+                let budget = 32 * u128::from(MIB) * files as u128;
+                let target = budget.div_ceil(u128::from(total));
+                assert_eq!(workers as u128, target.max(8).min(limit as u128));
             }
         }
     }

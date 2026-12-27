@@ -64,8 +64,8 @@ fn chunk_indexes_by_size<I>(
     }
     let count = plain_bytes.map_or(chunk_count, |bytes| {
         let count = readers::file_workers(chunk_count, sizes.len(), bytes);
-        if documents && !sizes.is_empty() {
-            readers::document_workers(count, bytes / sizes.len() as u64)
+        if documents {
+            readers::document_workers(count, sizes.len(), bytes)
         } else {
             count
         }

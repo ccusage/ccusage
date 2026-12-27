@@ -114,17 +114,18 @@ pub(crate) const fn file_workers(limit: usize, files: usize, bytes: u64) -> usiz
         n <= limit,
         limit <= 8 ==> n == limit,
         limit > 8 ==> n >= 8,
-        mean_bytes == 0 ==> n == limit,
-        mean_bytes > 0 && n > 8 ==> (n - 1) * mean_bytes < 33_554_432,
-        n < limit ==> n * mean_bytes >= 33_554_432,
+        (files == 0 || bytes == 0) ==> n == limit,
+        files > 0 && bytes > 0 && n > 8 ==> (n - 1) * bytes < 33_554_432 * files,
+        n < limit ==> n * bytes >= 33_554_432 * files,
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::nonlinear)]
-pub(crate) const fn document_workers(limit: usize, mean_bytes: u64) -> usize {
-    if limit <= 8 || mean_bytes == 0 {
+pub(crate) const fn document_workers(limit: usize, files: usize, bytes: u64) -> usize {
+    if limit <= 8 || files == 0 || bytes == 0 {
         return limit;
     }
-    let readers = 1 + (32 * 1024 * 1024 - 1) / mean_bytes;
-    if readers >= limit as u64 {
+    let budget = 32 * 1024 * 1024 * files as u128;
+    let readers = 1 + (budget - 1) / bytes as u128;
+    if readers >= limit as u128 {
         limit
     } else if readers < 8 {
         8
