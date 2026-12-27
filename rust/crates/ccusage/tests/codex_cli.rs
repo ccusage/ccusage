@@ -1592,3 +1592,26 @@ fn json_reports_split_model_tokens_by_recorded_service_tier() {
         );
     }
 }
+
+#[test]
+fn spaced_headless_usage_is_charged_in_each_report() {
+    let fixture = Fixture::new();
+    let row = r#"{"type":"turn.completed","timestamp":"2026-08-17T01:30:00Z","model":"gpt-5","usage":{"input_tokens":100,"output_tokens":17}}"#;
+    for separator in [":", " :", "\t:", "  : "] {
+        let line = row.replace("\":", &format!("\"{separator}"));
+        fixture.write_file("codex/sessions/headless.jsonl", line);
+        for args in [
+            &["codex", "daily", "--json"][..],
+            &["codex", "session", "--json"],
+            &["daily", "--json"],
+        ] {
+            let result: Value = serde_json::from_str(&run_cli(&fixture, args)).unwrap();
+            let totals = &result["totals"];
+            assert_eq!(totals["inputTokens"], 100, "{args:?} {separator:?}");
+            assert_eq!(totals["outputTokens"], 17);
+            assert_eq!(totals["totalTokens"], 117);
+            let usd = totals.get("costUSD").unwrap_or(&totals["totalCost"]);
+            assert!((usd.as_f64().unwrap() - 0.000295).abs() < 1e-12);
+        }
+    }
+}

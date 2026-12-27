@@ -346,17 +346,17 @@ fn recognizes_spaced_compaction_types_with_compact_nested_types() {
 }
 
 #[test]
-fn headless_usage_field_search_matches_the_previous_implementation() {
-    let markers: [&[u8]; 3] = [
-        br#""usage":"#,
-        br#""input_tokens":"#,
-        br#""prompt_tokens":"#,
-    ];
+fn headless_usage_field_search_matches_a_key_first_scan() {
+    let markers: [&[u8]; 3] = [br#""usage""#, br#""input_tokens""#, br#""prompt_tokens""#];
     let fragments: &[&[u8]] = &[
         br#""usage":"#,
         br#""input_tokens":"#,
         br#""prompt_tokens":"#,
         br#""usage" :"#,
+        br#""usage"usage":"#,
+        b"\"input_tokens\"\t\r\n :",
+        b"\"prompt_tokens\"\t:",
+        b"\"usage\"\x0b:",
         br#""cached_input_tokens":"#,
         br#""my_usage":"#,
         br#""usage_details":"#,
@@ -371,7 +371,6 @@ fn headless_usage_field_search_matches_the_previous_implementation() {
         b"\\\\",
         b" ",
     ];
-    let finders = markers.map(Finder::new);
     let mut state = 0xbb67_ae85_84ca_a73b_u64;
     let mut next = |bound: usize| {
         state ^= state << 13;
@@ -385,7 +384,16 @@ fn headless_usage_field_search_matches_the_previous_implementation() {
             .collect::<Vec<_>>();
         assert_eq!(
             has_headless_usage_field(&line),
-            finders.iter().any(|finder| finder.find(&line).is_some()),
+            markers.iter().any(|key| {
+                line.windows(key.len()).enumerate().any(|(start, window)| {
+                    window == *key
+                        && line[start + key.len()..]
+                            .iter()
+                            .copied()
+                            .find(|c| !matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
+                            == Some(b':')
+                })
+            }),
             "{}",
             String::from_utf8_lossy(&line)
         );
@@ -396,6 +404,9 @@ fn headless_usage_field_search_matches_the_previous_implementation() {
 fn recognizes_headless_usage_fields_only_as_whole_keys() {
     for line in [
         br#"{"type":"turn.completed","usage":{"input_tokens":1}}"#.as_slice(),
+        br#"{"usage" :{"input_tokens" :1}}"#.as_slice(),
+        b"{\"input_tokens\"\t:1}".as_slice(),
+        b"{\"prompt_tokens\" \r\n:1}".as_slice(),
         br#"{"stats":{"input_tokens":1}}"#.as_slice(),
         br#"{"x":1,"prompt_tokens":2}"#.as_slice(),
         br#"{"type":"turn.completed","us\u0061ge":{"input_tokens":1}}"#.as_slice(),
@@ -403,9 +414,10 @@ fn recognizes_headless_usage_fields_only_as_whole_keys() {
         assert_matches!(codex_line_usage_kind(line), Some(CodexLineKind::Headless));
     }
     for line in [
-        br#"{"usage" :{"input_tokens" :1}}"#.as_slice(),
         br#"{"text":"\"usage\":1","cached_input_tokens":1}"#.as_slice(),
         br#"{"my_usage":1,"prompt_tokens_details":{}}"#.as_slice(),
+        b"{\"usage\"\x0b:1}".as_slice(),
+        br#"{"name":"usage", "value":1}"#.as_slice(),
     ] {
         assert_matches!(codex_line_usage_kind(line), None);
     }
