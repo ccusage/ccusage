@@ -5,7 +5,7 @@ use ccusage_core::{
 };
 use std::path::Path;
 
-use ccusage_adapter_common::units::{ArrayRoot, UnitError, read_selected_array};
+use ccusage_adapter_common::units::{ArrayRoot, DocumentReader, UnitError};
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 use serde_json::Value;
 
@@ -43,10 +43,11 @@ struct CodebuffContext {
 }
 
 pub(super) fn load_chat_file(
+    reader: &mut DocumentReader,
     path: &Path,
     diagnostics: &Diagnostics,
 ) -> std::result::Result<Vec<CodebuffEntry>, UnitError> {
-    let messages = read_selected_array(path, ArrayRoot::Required, |row| {
+    let messages = reader.read_selected_array(path, ArrayRoot::Required, |row| {
         row.as_object().is_some_and(is_assistant_message)
     })?;
     let context = derive_context(path);
@@ -463,7 +464,7 @@ mod chat_tests {
             {"variant":"agent","credits":1}
         ]"#);
         let diagnostics = Diagnostics::new("codebuff");
-        let entries = load_chat_file(&path, &diagnostics).unwrap();
+        let entries = load_chat_file(&mut DocumentReader::default(), &path, &diagnostics).unwrap();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].dedup_key.ends_with(":2:0:0:0:0:0"));
         assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), 1);
@@ -476,7 +477,7 @@ mod chat_tests {
         for (tail, expected) in [(r#"{"text":"ok"}]"#, 1), (r#"{"text":"\uDC00"}]"#, 0)] {
             let path = fixture.write_file("chats/no-date/messages.json", format!("{prefix}{tail}"));
             let diagnostics = Diagnostics::new("codebuff");
-            let result = load_chat_file(&path, &diagnostics);
+            let result = load_chat_file(&mut DocumentReader::default(), &path, &diagnostics);
             assert_eq!(result.is_ok(), expected == 1);
             assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), expected);
         }

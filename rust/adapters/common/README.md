@@ -28,6 +28,12 @@ sizes, decoded values and concurrent sources can increase peak memory.
 A batch that also contains line-oriented logs keeps the file budget
 above.
 
+Amp, Cline, Codebuff and Gemini reuse JSON input storage within a
+single chunk or serial scan. Each reader clears its buffer after a
+document, including a failed read, and releases allocations over 4 MiB.
+The buffer belongs to the scan and expires with it. Gemini JSONL
+files still use the line reader.
+
 Each thread started through a plan consumes a separate `ReadSlot`.
 Neither the plan nor its slots can be copied. Verus checks the initial
 worker count, the file and document budgets, the cap for grouped files

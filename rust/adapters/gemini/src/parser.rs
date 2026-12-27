@@ -6,7 +6,10 @@ use ccusage_core::{
 };
 use std::{collections::HashMap, fmt, path::Path, sync::Arc};
 
-use ccusage_adapter_common::{jsonl, units::UnitError};
+use ccusage_adapter_common::{
+    jsonl,
+    units::{DocumentReader, UnitError},
+};
 use jiff::tz::TimeZone as JiffTimeZone;
 use serde::{
     Deserialize,
@@ -219,13 +222,12 @@ impl GeminiUsage {
 }
 
 pub(super) fn parse_json_file(
+    reader: &mut DocumentReader,
     path: &Path,
     diagnostics: &ccusage_core::Diagnostics,
 ) -> std::result::Result<Vec<GeminiUsageEvent>, UnitError> {
     let fallback_timestamp = ccusage_adapter_common::timestamps::file_mtime(path);
-    let GeminiDocument(Some(record)) =
-        ccusage_adapter_common::units::read_json::<GeminiDocument>(path)?
-    else {
+    let GeminiDocument(Some(record)) = reader.read_json::<GeminiDocument>(path)? else {
         return Ok(Vec::new());
     };
     let session_id = record.session_id().unwrap_or_else(|| {
@@ -694,7 +696,7 @@ mod tests {
             .set_modified(modified)
             .unwrap();
         let diagnostics = Diagnostics::new("gemini");
-        let events = parse_json_file(&path, &diagnostics).unwrap();
+        let events = parse_json_file(&mut DocumentReader::default(), &path, &diagnostics).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].timestamp.as_millis(), 1_767_312_000_000);
         assert_eq!(
@@ -747,7 +749,7 @@ mod tests {
             &[fixture.path("chat.json")],
             true,
             &diagnostics,
-            |path| parse_json_file(path, &diagnostics),
+            |path| parse_json_file(&mut DocumentReader::default(), path, &diagnostics),
         );
 
         assert!(loaded[0].is_none());
@@ -773,7 +775,7 @@ mod tests {
 
         let loaded =
             ccusage_adapter_common::units::read_units(&files, true, &diagnostics, |path| {
-                parse_json_file(path, &diagnostics)
+                parse_json_file(&mut DocumentReader::default(), path, &diagnostics)
             });
 
         assert!(
