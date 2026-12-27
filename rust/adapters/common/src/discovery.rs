@@ -5,7 +5,11 @@ use std::{
     thread,
 };
 
-use crate::{ReadWorkers, parallel::grouped_workers, plan_reads};
+use crate::{
+    ReadWorkers,
+    parallel::{grouped_workers, wake_path_reader},
+    plan_reads,
+};
 
 const PLAIN_PATH_BACKLOG: usize = 1024;
 
@@ -123,11 +127,7 @@ fn read_discovered_in_parallel(
     consume: &ConsumeFiles<'_>,
 ) {
     let workers = readers.count();
-    let capacity = match workload {
-        ReadWorkload::PlainPaths(_) => PLAIN_PATH_BACKLOG,
-        ReadWorkload::GroupedFiles => workers,
-    };
-    let queue = &WorkQueue::new(capacity, workers);
+    let queue = &WorkQueue::new(workload, workers);
     thread::scope(|scope| {
         let _producer = QueueLifetime {
             queue,
@@ -143,12 +143,13 @@ fn read_discovered_in_parallel(
                     consume(&mut std::iter::from_fn(|| queue.pop()));
                 });
             }
-            queue.push(file);
+            queue.push(file, workers - readers.count());
         });
     });
 }
 
 struct WorkQueue {
+    workload: ReadWorkload,
     capacity: usize,
     state: Mutex<QueueState>,
     readable: Condvar,
@@ -162,8 +163,13 @@ struct QueueState {
 }
 
 impl WorkQueue {
-    fn new(capacity: usize, workers: usize) -> Self {
+    fn new(workload: ReadWorkload, workers: usize) -> Self {
+        let capacity = match workload {
+            ReadWorkload::PlainPaths(_) => PLAIN_PATH_BACKLOG,
+            ReadWorkload::GroupedFiles => workers,
+        };
         Self {
+            workload,
             capacity,
             state: Mutex::new(QueueState {
                 pending: VecDeque::with_capacity(workers.min(capacity)),
@@ -175,7 +181,7 @@ impl WorkQueue {
         }
     }
 
-    fn push(&self, file: DiscoveredFile) {
+    fn push(&self, file: DiscoveredFile, spawned: usize) {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self
             .writable
@@ -185,7 +191,12 @@ impl WorkQueue {
             .unwrap_or_else(PoisonError::into_inner);
         if !state.closed {
             state.pending.push_back(file);
-            let wake_reader = state.waiting_readers != 0;
+            let wake_reader = match self.workload {
+                ReadWorkload::PlainPaths(_) => {
+                    wake_path_reader(spawned, state.waiting_readers, state.pending.len())
+                }
+                ReadWorkload::GroupedFiles => state.waiting_readers != 0,
+            };
             drop(state);
             if wake_reader {
                 self.readable.notify_one();

@@ -7,8 +7,8 @@ use std::{
 use ccusage_core::parallel::spawn_scoped_worker;
 
 mod readers;
-pub(crate) use readers::grouped_workers;
 pub use readers::{ReadSlot, ReadWorkers, plan_reads};
+pub(crate) use readers::{grouped_workers, wake_path_reader};
 
 impl ReadWorkers {
     /// Skips workload inspection and the CPU query for a serial scan.

@@ -103,6 +103,7 @@ runCommand "verify-rust"
     verify ${../rust/adapters/common/src/parallel/readers.rs} file_workers
     verify ${../rust/adapters/common/src/parallel/readers.rs} document_workers
     verify ${../rust/adapters/common/src/parallel/readers.rs} grouped_workers
+    verify ${../rust/adapters/common/src/parallel/readers.rs} wake_path_reader
     verify ${../rust/adapters/common/src/sqlite/session.rs} open
     verify ${../rust/adapters/common/src/sqlite/session.rs} count
     verify_module ${../rust/crates/ccusage-alloc-counter/src/stats.rs} 6 Stats::record
