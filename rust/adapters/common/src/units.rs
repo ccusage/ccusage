@@ -7,6 +7,7 @@ use std::{
 
 use ccusage_core::{CliError, Diagnostics, Skip, SkipKind};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::{Split, map_parallel};
 
@@ -171,6 +172,27 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, UnitError> {
     decode_document(path, &content, opened)
 }
 
+pub enum ArrayRoot {
+    Required,
+    OtherValuesAreEmpty,
+}
+
+pub fn read_selected_array(
+    path: &Path,
+    root: ArrayRoot,
+    keep: fn(&Value) -> bool,
+) -> Result<Vec<(usize, Value)>, UnitError> {
+    let (content, opened) = read_document(path)?;
+    if matches!(root, ArrayRoot::OtherValuesAreEmpty)
+        && !content.trim_ascii_start().starts_with(b"[")
+    {
+        return decode_document::<Value>(path, &content, opened).map(|_| Vec::new());
+    }
+    let result = crate::json::JsonText::new(&content)
+        .parse_with(|text| ccusage_json_array::select(text, keep));
+    document_result(path, &content, opened, result)
+}
+
 pub fn read_utf8_json<T: DeserializeOwned>(path: &Path) -> Result<T, UnitError> {
     let (content, opened) = read_document(path)?;
     std::str::from_utf8(&content)
@@ -204,7 +226,17 @@ fn decode_document<T: DeserializeOwned>(
     content: &[u8],
     opened: FileStamp,
 ) -> Result<T, UnitError> {
-    decode_json(content).map_err(|mut error| {
+    document_result(path, content, opened, crate::json::parse(content))
+}
+
+fn document_result<T>(
+    path: &Path,
+    content: &[u8],
+    opened: FileStamp,
+    result: serde_json::Result<T>,
+) -> Result<T, UnitError> {
+    result.map_err(|error| {
+        let mut error = json_error(content, error);
         if let Fault::Incomplete(completion) = &mut error.fault {
             *completion = opened.completion(path);
         }
@@ -214,36 +246,36 @@ fn decode_document<T: DeserializeOwned>(
 
 // NOTE(2026-11-16): Whole-document sources such as Cline can rewrite a JSON file in place. A read can therefore see an empty or truncated document while the writer is active.
 pub fn decode_json<T: DeserializeOwned>(content: &[u8]) -> Result<T, UnitError> {
+    crate::json::parse(content).map_err(|error| json_error(content, error))
+}
+
+fn json_error(content: &[u8], error: serde_json::Error) -> UnitError {
     use serde_json::error::Category;
 
-    crate::json::parse(content).map_err(|error| {
-        let (fault, category) = match error.classify() {
-            Category::Eof if content.iter().all(u8::is_ascii_whitespace) => {
-                (Fault::Unwritten, "EOF")
-            }
-            Category::Eof => {
-                return UnitError::incomplete(
-                    Completion::Unknown,
-                    format!(
-                        "JSON document is truncated at line {}, column {}",
-                        error.line(),
-                        error.column()
-                    ),
-                );
-            }
-            Category::Io => (Fault::Skip(SkipKind::Unreadable), "I/O"),
-            Category::Syntax => (Fault::Skip(SkipKind::InvalidData), "syntax"),
-            Category::Data => (Fault::Skip(SkipKind::InvalidData), "data"),
-        };
-        UnitError {
-            fault,
-            detail: format!(
-                "JSON {category} error at line {}, column {}",
-                error.line(),
-                error.column()
-            ),
+    let (fault, category) = match error.classify() {
+        Category::Eof if content.iter().all(u8::is_ascii_whitespace) => (Fault::Unwritten, "EOF"),
+        Category::Eof => {
+            return UnitError::incomplete(
+                Completion::Unknown,
+                format!(
+                    "JSON document is truncated at line {}, column {}",
+                    error.line(),
+                    error.column()
+                ),
+            );
         }
-    })
+        Category::Io => (Fault::Skip(SkipKind::Unreadable), "I/O"),
+        Category::Syntax => (Fault::Skip(SkipKind::InvalidData), "syntax"),
+        Category::Data => (Fault::Skip(SkipKind::InvalidData), "data"),
+    };
+    UnitError {
+        fault,
+        detail: format!(
+            "JSON {category} error at line {}, column {}",
+            error.line(),
+            error.column()
+        ),
+    }
 }
 
 /// Returns one slot per input, in input order. A failed unit records a diagnostic and leaves an empty slot.
@@ -334,6 +366,47 @@ pub(crate) mod tests {
     use ccusage_test_support::{Fixture, instant, set_modified};
 
     use super::{Fault, SqliteStage, UnitError, decode_json, read_units, read_units_flat};
+
+    #[test]
+    fn selection_keeps_the_document_error_even_when_all_rows_are_discarded() {
+        use super::{ArrayRoot, read_json, read_selected_array};
+        let fixture = Fixture::new();
+        for (i, doc) in [
+            b"".as_slice(),
+            br#"[{"role":"assistant"}, {"text":"\uDC00"}]"#,
+            b"[1,{\"text\":\"\xff\"}]",
+            b"[\xff]",
+            b"[1] \xff",
+            b"\xff[]",
+            b"[{\"a\":\"\xff\",\"a\":0}]",
+            b"[{\"\xff\":\"text\"}]",
+            b"{\"x\":\"\xff\"}",
+            b"[1,\n2",
+            b"[1] false",
+            b"{\"key\":true}",
+            br#""not an array""#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = fixture.path(format!("{i}.json"));
+            std::fs::write(&path, doc).unwrap();
+            let expected = read_json::<Vec<serde_json::Value>>(&path).unwrap_err();
+            let actual = read_selected_array(&path, ArrayRoot::Required, |_| false).unwrap_err();
+            assert_eq!(
+                (actual.kind(), actual.detail),
+                (expected.kind(), expected.detail)
+            );
+            let optional = read_selected_array(&path, ArrayRoot::OtherValuesAreEmpty, |_| false);
+            match read_json::<serde_json::Value>(&path) {
+                Ok(_) => assert!(optional.unwrap().is_empty()),
+                Err(error) => {
+                    let actual = optional.unwrap_err();
+                    assert_eq!((actual.kind(), actual.detail), (error.kind(), error.detail));
+                }
+            }
+        }
+    }
 
     #[test]
     fn typed_units_keep_metadata_order_and_failed_slots() {

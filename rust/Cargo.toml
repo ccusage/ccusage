@@ -36,6 +36,7 @@ ccusage-config = { path = "crates/ccusage-config" }
 ccusage-core = { path = "crates/ccusage-core" }
 ccusage-effects = { path = "crates/ccusage-effects" }
 ccusage-environment = { path = "crates/ccusage-environment" }
+ccusage-json-array = { path = "crates/ccusage-json-array" }
 ccusage-pricing-snapshots = { path = "crates/ccusage-pricing-snapshots" }
 ccusage-telemetry = { path = "crates/ccusage-telemetry" }
 ccusage-terminal = { path = "crates/ccusage-terminal" }

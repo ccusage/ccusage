@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ccusage_adapter_common::{
     UnitError,
     billing::{host_provider, price_entry_for_provider},
-    units::read_json,
+    units::{ArrayRoot, read_json, read_selected_array},
 };
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 use serde_json::Value;
@@ -26,41 +26,39 @@ pub(super) fn read_file(
     timezone: &jiff::tz::TimeZone,
     diagnostics: &Diagnostics,
 ) -> std::result::Result<Vec<LoadedEntry>, UnitError> {
-    let root = read_json::<Value>(&source.path)?;
     Ok(match source.kind {
         SourceKind::Extension | SourceKind::CliTask => {
-            parse_extension_messages(&root, source, mode, pricing, timezone, diagnostics)
+            let messages = read_selected_array(
+                &source.path,
+                ArrayRoot::OtherValuesAreEmpty,
+                completed_request,
+            )?;
+            parse_extension_messages(messages, source, mode, pricing, timezone, diagnostics)
         }
-        SourceKind::Cli => parse_cli_messages(&root, source, mode, pricing, timezone, diagnostics),
+        SourceKind::Cli => {
+            let root = read_json::<Value>(&source.path)?;
+            parse_cli_messages(&root, source, mode, pricing, timezone, diagnostics)
+        }
     })
 }
 
+fn completed_request(message: &Value) -> bool {
+    string_field(message, "type") == Some("say")
+        && string_field(message, "say") == Some("api_req_started")
+        && message.get("partial").and_then(Value::as_bool) != Some(true)
+}
+
 fn parse_extension_messages(
-    root: &Value,
+    messages: Vec<(usize, Value)>,
     source: &SourceFile,
     mode: CostMode,
     pricing: PriceTable<'_>,
     timezone: &jiff::tz::TimeZone,
     diagnostics: &Diagnostics,
 ) -> Vec<LoadedEntry> {
-    let Some(messages) = root.as_array() else {
-        return Vec::new();
-    };
     let mut entries = Vec::new();
 
-    for (ordinal, message) in messages.iter().enumerate() {
-        if string_field(message, "type") != Some("say") {
-            continue;
-        }
-        let Some(say) = string_field(message, "say") else {
-            continue;
-        };
-        if say != "api_req_started" {
-            continue;
-        }
-        if message.get("partial").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
+    for (ordinal, message) in messages {
         let Some(text) = message.get("text").and_then(Value::as_str) else {
             continue;
         };
@@ -90,8 +88,8 @@ fn parse_extension_messages(
         };
         let request_id = string_field_from(metrics, "requestId")
             .or_else(|| string_field_from(metrics, "id"))
-            .or_else(|| string_field(message, "requestId"))
-            .or_else(|| string_field(message, "id"))
+            .or_else(|| string_field(&message, "requestId"))
+            .or_else(|| string_field(&message, "id"))
             .map(str::to_string);
         entries.push(loaded_entry(
             source,
@@ -391,15 +389,48 @@ mod tests {
     }
 
     #[test]
+    fn invalid_document_does_not_report_an_earlier_missing_timestamp() {
+        let fixture = ccusage_test_support::Fixture::new();
+        let document = r#"[
+            {"type":"say","say":"api_req_started","modelInfo":{"modelId":"example"},
+             "text":"{\"tokensIn\":1,\"tokensOut\":1,\"cacheReads\":0,\"cacheWrites\":0}"}, null
+        ]"#;
+        for (suffix, expected) in [("", 1), (" false", 0)] {
+            let file = SourceFile {
+                path: fixture.write_file("ui_messages.json", format!("{document}{suffix}")),
+                ..source(SourceKind::CliTask)
+            };
+            let diagnostics = Diagnostics::new("cline");
+            let result = read_file(
+                &file,
+                CostMode::Display,
+                PriceTable::Display,
+                &jiff::tz::TimeZone::UTC,
+                &diagnostics,
+            );
+            assert_eq!(result.is_ok(), suffix.is_empty());
+            assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), expected);
+        }
+    }
+
+    #[test]
     fn parses_completed_extension_requests_and_skips_partial_or_malformed_records() {
         ccusage_test_support::install_pricing_snapshots();
         let root = json!([
             {
                 "ts": 1790000000000_i64,
-                "type": "say",
-                "say": "api_req_started",
+                "type": " say ",
+                "say": " api_req_started ",
                 "modelInfo": {"modelId": "claude-sonnet-4-20250514", "providerId": "anthropic", "mode": "act"},
                 "text": r#"{"tokensIn":100,"tokensOut":25,"cacheReads":10,"cacheWrites":20,"cost":0.002}"#
+            },
+            {
+                "ts": 1790000000500_i64,
+                "type": "say",
+                "say": "api_req_started",
+                "partial": true,
+                "modelInfo": {"modelId": "claude-sonnet-4-20250514"},
+                "text": r#"{"tokensIn":777,"tokensOut":222}"#
             },
             {
                 "ts": 1790000001000_i64,
@@ -422,14 +453,19 @@ mod tests {
         ]);
         let pricing = ccusage_core::PricingMap::load_embedded();
 
-        let entries = parse_extension_messages(
-            &root,
-            &source(SourceKind::Extension),
+        let fixture = ccusage_test_support::Fixture::new();
+        let file = SourceFile {
+            path: fixture.write_file("ui_messages.json", root.to_string()),
+            ..source(SourceKind::Extension)
+        };
+        let entries = read_file(
+            &file,
             CostMode::Auto,
             PriceTable::Auto(&pricing),
             &jiff::tz::TimeZone::UTC,
             &Diagnostics::new("cline"),
-        );
+        )
+        .unwrap();
 
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].usage.input_tokens, 100);
@@ -466,14 +502,15 @@ mod tests {
             "text": r#"{"tokensIn":10,"tokensOut":5,"cacheReads":0,"cacheWrites":0}"#
         }]);
 
-        let entries = parse_extension_messages(
-            &root,
+        fixture.write_file("tasks/task-a/ui_messages.json", root.to_string());
+        let entries = read_file(
             &source,
             CostMode::Auto,
             PriceTable::Auto(&ccusage_core::PricingMap::load_embedded()),
             &jiff::tz::TimeZone::UTC,
             &Diagnostics::new("cline"),
-        );
+        )
+        .unwrap();
 
         assert!(entries.is_empty());
     }
@@ -562,14 +599,19 @@ mod tests {
             }
         ]);
 
-        let entries = parse_extension_messages(
-            &root,
-            &source(SourceKind::Extension),
+        let fixture = ccusage_test_support::Fixture::new();
+        let file = SourceFile {
+            path: fixture.write_file("ui_messages.json", root.to_string()),
+            ..source(SourceKind::Extension)
+        };
+        let entries = read_file(
+            &file,
             CostMode::Auto,
             PriceTable::Auto(&ccusage_core::PricingMap::load_embedded()),
             &jiff::tz::TimeZone::UTC,
             &Diagnostics::new("cline"),
-        );
+        )
+        .unwrap();
 
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].model.as_deref(), Some("vendor/custom-model"));
@@ -644,14 +686,19 @@ mod tests {
             }
         ]);
 
-        let entries = parse_extension_messages(
-            &root,
-            &source(SourceKind::Extension),
+        let fixture = ccusage_test_support::Fixture::new();
+        let file = SourceFile {
+            path: fixture.write_file("ui_messages.json", root.to_string()),
+            ..source(SourceKind::Extension)
+        };
+        let entries = read_file(
+            &file,
             CostMode::Auto,
             PriceTable::Auto(&ccusage_core::PricingMap::load_embedded()),
             &jiff::tz::TimeZone::UTC,
             &Diagnostics::new("cline"),
-        );
+        )
+        .unwrap();
 
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].timestamp, crate::TimestampMs::UNIX_EPOCH);
@@ -970,14 +1017,15 @@ mod tests {
             "text": r#"{"tokensIn":10,"tokensOut":5,"cacheReads":0,"cacheWrites":0}"#
         }]);
 
-        let entries = parse_extension_messages(
-            &root,
+        fixture.write_file("tasks/task-a/ui_messages.json", root.to_string());
+        let entries = read_file(
             &source,
             CostMode::Auto,
             PriceTable::Auto(&ccusage_core::PricingMap::load_embedded()),
             &jiff::tz::TimeZone::UTC,
             &Diagnostics::new("cline"),
-        );
+        )
+        .unwrap();
 
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].usage.input_tokens, 10);
@@ -990,14 +1038,19 @@ mod tests {
         let root = json!({"other": []});
         let pricing = ccusage_core::PricingMap::load_embedded();
 
-        let entries = parse_extension_messages(
-            &root,
-            &source(SourceKind::Extension),
+        let fixture = ccusage_test_support::Fixture::new();
+        let file = SourceFile {
+            path: fixture.write_file("ui_messages.json", root.to_string()),
+            ..source(SourceKind::Extension)
+        };
+        let entries = read_file(
+            &file,
             CostMode::Auto,
             PriceTable::Auto(&pricing),
             &jiff::tz::TimeZone::UTC,
             &Diagnostics::new("cline"),
-        );
+        )
+        .unwrap();
 
         assert!(entries.is_empty());
         assert!(serde_json::from_str::<Value>("not json").is_err());
