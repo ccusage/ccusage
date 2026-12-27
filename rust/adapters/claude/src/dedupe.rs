@@ -1,5 +1,4 @@
 use std::{
-    collections::hash_map::Entry,
     hash::{BuildHasher, Hash, Hasher},
     num::NonZeroU64,
     path::PathBuf,
@@ -102,12 +101,7 @@ impl DedupeIndexes {
             .or_insert(Bucket::Single(index));
     }
 
-    fn request_slot<E: DedupEntry>(
-        &self,
-        messages: &FxHashMap<u64, Message>,
-        update: &E,
-        rows: &[E],
-    ) -> Option<usize> {
+    fn request_slot<E: DedupEntry>(&self, slot: &Message, update: &E, rows: &[E]) -> Option<usize> {
         let message = update.message_id()?;
         let request = update.request_id()?;
         let matching = |slot| {
@@ -116,13 +110,29 @@ impl DedupeIndexes {
             (row.message_id() == Some(message) && row.request_id() == Some(request))
                 .then_some(index)
         };
-        match messages.get(&messages.hasher().hash_one(message))? {
+        match slot {
+            Message::Pending => None,
             Message::Single(slot) => matching(*slot),
             Message::Indexed => self
                 .buckets
                 .get(&entry_exact_hash(update)?)?
                 .find_map(|slot, _| matching(slot)),
         }
+    }
+
+    fn requestless_rewrite<E: DedupEntry>(&self, update: &E, rows: &[E]) -> Option<usize> {
+        let message = update.message_id()?;
+        let request = update.request_id()?;
+        let key = usage_dedupe_hash(message, None, update.session_id(), update.timestamp());
+        self.buckets.get(&key)?.find_map(|slot, _| {
+            let index = self.resolve(slot);
+            let row = &rows[index];
+            (row.request_id().is_none()
+                && row.session_id() == update.session_id()
+                && row.timestamp() == update.timestamp()
+                && prompt_for(row, request) == prompt(update))
+            .then_some(index)
+        })
     }
 
     fn resolve(&self, mut index: usize) -> usize {
@@ -218,54 +228,79 @@ fn dedupe_ordered<E: DedupEntry, B: AsRef<[E]> + IntoIterator<Item = E>>(
     entry_count: usize,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     let batches: Vec<_> = batches.into_iter().collect();
-    let updates = completed_responses(batches.iter().flat_map(|batch| batch.as_ref()));
-    dedupe_rows(batches.into_iter().flatten(), entry_count, updates)
+    let index = MessageIndex::new(batches.iter().flat_map(|batch| batch.as_ref()), entry_count);
+    dedupe_rows(batches, index)
 }
 
 pub(super) fn dedupe_borrowed<'a, E: DedupEntry + 'a>(
     batches: impl Iterator<Item = &'a [E]> + Clone,
     entry_count: usize,
 ) -> (Vec<&'a E>, Vec<(usize, Arc<str>)>) {
-    let rows = batches.flatten();
-    let updates = completed_responses(rows.clone());
-    dedupe_rows(rows, entry_count, updates)
+    let index = MessageIndex::new(batches.clone().flatten(), entry_count);
+    dedupe_rows(batches, index)
 }
 
 fn dedupe_rows<E: DedupEntry>(
-    rows: impl Iterator<Item = E>,
-    entry_count: usize,
-    completions: Vec<Completion>,
+    batches: impl IntoIterator<Item = impl IntoIterator<Item = E>>,
+    index: MessageIndex,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
+    let MessageIndex {
+        mut messages,
+        by_row,
+        completions,
+    } = index;
     let mut deduped_indexes = DedupeIndexes::default();
-    let mut messages = FxHashMap::with_capacity_and_hasher(entry_count, Default::default());
-    let mut deduped = Vec::with_capacity(entry_count);
+    let mut deduped = Vec::with_capacity(by_row.len());
     let mut copies = Vec::new();
     let mut updates = Vec::with_capacity(completions.len());
-    let mut positions = completions.into_iter().peekable();
-    for (position, entry) in rows.enumerate() {
-        if let Some(completion) = positions.next_if(|c| c.position == position) {
-            let mut update = entry;
-            if completion.in_hook_session {
-                update.include_hook_session();
+    let mut completions = completions.into_iter().peekable();
+    let mut position = 0;
+    for batch in batches {
+        for entry in batch {
+            let slot = by_row[position];
+            let completion = completions.next_if(|c| c.position == position);
+            position += 1;
+            if let Some(completion) = completion {
+                let mut update = entry;
+                if completion.in_hook_session {
+                    update.include_hook_session();
+                }
+                updates.push((slot, update));
+                continue;
             }
-            updates.push(update);
-            continue;
-        }
-        if let Some((index, discarded)) =
-            push_message(entry, &mut messages, &mut deduped_indexes, &mut deduped)
-            && !discarded.is_sidechain()
-            && discarded.session_id() != deduped[index].session_id()
-        {
-            copies.push((index, discarded.owned_session_id()));
+            if let Some((index, discarded)) = push_message(
+                entry,
+                &mut messages[slot],
+                &mut deduped_indexes,
+                &mut deduped,
+            ) && !discarded.is_sidechain()
+                && discarded.session_id() != deduped[index].session_id()
+            {
+                copies.push((index, discarded.owned_session_id()));
+            }
         }
     }
-    for update in updates {
-        let Some(index) = deduped_indexes.request_slot(&messages, &update, &deduped) else {
-            push_message(update, &mut messages, &mut deduped_indexes, &mut deduped);
+    for (slot, mut update) in updates {
+        let Some(index) = deduped_indexes.request_slot(&messages[slot], &update, &deduped) else {
+            push_message(
+                update,
+                &mut messages[slot],
+                &mut deduped_indexes,
+                &mut deduped,
+            );
             continue;
         };
+        // NOTE(2026-12-27, #2946): Withholding the completion also withheld the link from its same-timestamp rewrite to the explicit request.
+        if let Some(rewrite) = deduped_indexes.requestless_rewrite(&update, &deduped) {
+            if deduped[rewrite].in_hook_session() {
+                update.include_hook_session();
+            }
+            merge_slots(&mut deduped_indexes, &mut deduped, index, rewrite);
+        }
         let current = &deduped[index];
-        if prompt(current) == prompt(&update) || reports_more_usage(&update, current) {
+        if (!current.records_cost() || update.records_cost())
+            && (prompt(current) == prompt(&update) || reports_more_usage(&update, current))
+        {
             if !current.is_sidechain() {
                 copies.push((index, current.owned_session_id()));
             }
@@ -393,14 +428,71 @@ fn usage_token_total(entry: &impl DedupEntry) -> u64 {
     ccusage_core::total_usage_tokens(*entry.usage())
 }
 
+struct MessageIndex {
+    messages: Vec<Message>,
+    by_row: Vec<usize>,
+    completions: Vec<Completion>,
+}
+
+impl MessageIndex {
+    fn new<'a, E: DedupEntry + 'a>(
+        rows: impl Iterator<Item = &'a E> + Clone,
+        entry_count: usize,
+    ) -> Self {
+        let mut ids = FxHashMap::with_capacity_and_hasher(entry_count, Default::default());
+        let mut origins = Vec::with_capacity(entry_count);
+        let mut by_row = Vec::with_capacity(entry_count);
+        for row in rows.clone() {
+            let next = origins.len();
+            let slot = match row.message_id() {
+                Some(id) => {
+                    let hash = ids.hasher().hash_one(id);
+                    *ids.entry(hash).or_insert(next)
+                }
+                None => next,
+            };
+            if slot == next {
+                origins.push(Origins::default());
+            }
+            if row.is_sidechain() {
+                origins[slot].side = true;
+            } else {
+                origins[slot].parent = true;
+            }
+            by_row.push(slot);
+        }
+        drop(ids);
+        // NOTE(2026-12-27, #2946): Only messages seen in both streams can have a completion. Keep every copy in those groups until the price and timestamp checks finish.
+        let candidates = rows.enumerate().filter(|(position, _)| {
+            let origin = &origins[by_row[*position]];
+            origin.parent && origin.side
+        });
+        let completions = completed_responses(candidates);
+        let messages = vec![Message::Pending; origins.len()];
+        Self {
+            messages,
+            by_row,
+            completions,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Origins {
+    parent: bool,
+    side: bool,
+}
+
+#[derive(Clone)]
 enum Message {
+    Pending,
     Single(usize),
     Indexed,
 }
 
 fn push_message<E: DedupEntry>(
     entry: E,
-    messages: &mut FxHashMap<u64, Message>,
+    slot: &mut Message,
     indexes: &mut DedupeIndexes,
     rows: &mut Vec<E>,
 ) -> Option<(usize, E)> {
@@ -409,15 +501,11 @@ fn push_message<E: DedupEntry>(
         return None;
     };
 
-    let hash = messages.hasher().hash_one(id);
-    let slot = match messages.entry(hash) {
-        Entry::Vacant(slot) => {
-            slot.insert(Message::Single(rows.len()));
-            rows.push(entry);
-            return None;
-        }
-        Entry::Occupied(slot) => slot.into_mut(),
-    };
+    if let Message::Pending = *slot {
+        *slot = Message::Single(rows.len());
+        rows.push(entry);
+        return None;
+    }
     if let Message::Single(index) = *slot {
         let first = &rows[index];
         if first.message_id() == Some(id)
@@ -657,10 +745,17 @@ struct Prompt<'a> {
 }
 
 fn prompt(row: &impl DedupEntry) -> Option<Prompt<'_>> {
+    prompt_for(row, row.request_id()?)
+}
+
+fn prompt_for<'a>(row: &'a impl DedupEntry, request: &'a str) -> Option<Prompt<'a>> {
+    if request.is_empty() {
+        return None;
+    }
     let usage = row.usage();
     Some(Prompt {
         message: row.message_id().filter(|id| !id.is_empty())?,
-        request: row.request_id().filter(|id| !id.is_empty())?,
+        request,
         model: row.model().filter(|model| !model.is_empty())?,
         fast: matches!(usage.speed, Some(Speed::Fast)),
         input: usage.input_tokens,
@@ -684,20 +779,19 @@ fn completion_rank(row: &impl DedupEntry) -> (u64, bool, TimestampMs) {
 struct ParentRequest {
     latest: Option<TimestampMs>,
     priced: bool,
+    in_hook_session: bool,
 }
 
 #[derive(Default)]
 struct ParentCopies<'a> {
     sessions: FxHashSet<&'a str>,
     output: u64,
-    in_hook_session: bool,
 }
 
 impl<'a> ParentCopies<'a> {
     fn include(&mut self, row: &'a impl DedupEntry) {
         self.sessions.insert(row.session_id());
         self.output = self.output.max(row.usage().output_tokens);
-        self.in_hook_session |= row.in_hook_session();
     }
 
     fn accepts(&self, update: &impl DedupEntry, request: &ParentRequest) -> bool {
@@ -717,10 +811,10 @@ struct Completion {
 
 // NOTE(2026-12-27, #2946): Equal parent copies keep the first slot. Check all their timestamps before a later copy disappears.
 fn completed_responses<'a, E: DedupEntry + 'a>(
-    rows: impl Iterator<Item = &'a E> + Clone,
+    rows: impl Iterator<Item = (usize, &'a E)> + Clone,
 ) -> Vec<Completion> {
     let mut sides = FxHashMap::default();
-    for (position, row) in rows.clone().enumerate() {
+    for (position, row) in rows.clone() {
         if row.is_sidechain()
             && row.usage().output_tokens > 0
             && let Some(key) = prompt(row)
@@ -739,7 +833,7 @@ fn completed_responses<'a, E: DedupEntry + 'a>(
         .keys()
         .map(|key| ((key.message, key.request), ParentRequest::default()))
         .collect();
-    for row in rows {
+    for (_, row) in rows {
         if row.is_sidechain() {
             continue;
         }
@@ -751,6 +845,7 @@ fn completed_responses<'a, E: DedupEntry + 'a>(
         };
         request.latest = request.latest.max(Some(row.timestamp()));
         request.priced |= row.records_cost();
+        request.in_hook_session |= row.in_hook_session();
         if let Some(key) = prompt(row)
             && let Some((_, parents)) = sides.get_mut(&key)
         {
@@ -767,7 +862,7 @@ fn completed_responses<'a, E: DedupEntry + 'a>(
         {
             positions.push(Completion {
                 position,
-                in_hook_session: parents.in_hook_session,
+                in_hook_session: request.in_hook_session,
             });
         }
     }

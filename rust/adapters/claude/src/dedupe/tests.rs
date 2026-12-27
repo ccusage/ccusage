@@ -4,6 +4,7 @@ use ccusage_core::{TimestampMs, TokenUsageRaw};
 
 use super::{DedupEntry, DedupeIndexes, Request, merge_slots, push_deduped_entry};
 
+#[derive(Clone)]
 struct Entry {
     message: Option<&'static str>,
     timestamp: i64,
@@ -186,6 +187,99 @@ fn streamed(request: &str, output_tokens: u64, sidechain: bool) -> Entry {
     let mut row = block("a", request, 100, sidechain);
     row.usage.output_tokens = output_tokens;
     row
+}
+
+#[test]
+fn a_completion_links_its_requestless_rewrite_to_its_parent_in_every_order() {
+    let complete = streamed("r", 41, true);
+    let mut rewrite = streamed("r", 1, false);
+    rewrite.request = Request::Missing(None);
+    let parent = streamed("r", 1, false);
+    for order in [
+        [&complete, &rewrite, &parent],
+        [&complete, &parent, &rewrite],
+        [&rewrite, &complete, &parent],
+        [&rewrite, &parent, &complete],
+        [&parent, &complete, &rewrite],
+        [&parent, &rewrite, &complete],
+    ] {
+        let batch = order.map(Clone::clone);
+        let (borrowed, _) = super::dedupe_borrowed(std::iter::once(batch.as_slice()), 3);
+        let (owned, _) = super::dedupe_ordered([batch.clone()], 3);
+        for rows in [owned.iter().collect::<Vec<_>>(), borrowed] {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].request_id(), Some("r"));
+            assert_eq!(rows[0].usage.input_tokens, 100);
+            assert_eq!(rows[0].usage.output_tokens, 41);
+        }
+    }
+}
+
+#[test]
+fn a_completion_does_not_join_a_different_requestless_response() {
+    let parent = streamed("r", 1, false);
+    let complete = streamed("r", 41, true);
+    let mut rewrite = streamed("r", 1, false);
+    rewrite.request = Request::Missing(None);
+    let mut later = rewrite.clone();
+    later.timestamp += 1;
+    let mut another_session = rewrite.clone();
+    another_session.session = Arc::from("b");
+    let mut different_input = rewrite;
+    different_input.usage.input_tokens += 1;
+    for separate in [later, another_session, different_input] {
+        let (rows, _) = super::dedupe_ordered([[&complete, &separate, &parent]], 3);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].request_id(), None);
+        assert_eq!(rows[1].usage.output_tokens, 41);
+    }
+}
+
+#[test]
+fn a_completion_keeps_the_price_recorded_on_a_requestless_rewrite() {
+    let parent = streamed("r", 1, false);
+    let complete = streamed("r", 41, true);
+    let mut rewrite = streamed("r", 1, false);
+    rewrite.request = Request::Missing(None);
+    rewrite.priced = true;
+    let (rows, _) = super::dedupe_ordered([[complete, rewrite, parent]], 3);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].records_cost());
+}
+
+#[test]
+fn completions_keep_original_positions_across_batches_and_unrelated_rows() {
+    let other = |output, side| Entry {
+        message: Some("second"),
+        ..streamed("b", output, side)
+    };
+    let first = [
+        Entry {
+            message: None,
+            ..streamed("unrelated", 5, true)
+        },
+        streamed("a", 41, true),
+        other(1, false),
+    ];
+    let second = [
+        Entry {
+            message: Some("third"),
+            ..streamed("c", 12, false)
+        },
+        other(37, true),
+        streamed("a", 1, false),
+    ];
+    let (window, _) = super::dedupe_borrowed([first.as_slice(), second.as_slice()].into_iter(), 6);
+    let counts = |row: &Entry| (row.message, row.usage.output_tokens);
+    let expected = [
+        (None, 5),
+        (Some("second"), 37),
+        (Some("third"), 12),
+        (Some("msg"), 41),
+    ];
+    assert_eq!(window.into_iter().map(counts).collect::<Vec<_>>(), expected);
+    let (rows, _) = super::dedupe_ordered([first, second], 6);
+    assert_eq!(rows.iter().map(counts).collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -523,20 +617,16 @@ fn identical_requestless_blocks_keep_their_response_and_timestamp_routes() {
 
 #[test]
 fn a_message_hash_collision_promotes_both_ids_without_combining_them() {
-    use std::hash::BuildHasher;
-
-    let mut messages = super::FxHashMap::default();
+    let mut slot = super::Message::Single(0);
     let mut indexes = DedupeIndexes::default();
     let mut rows = vec![entry("a", false, 12)];
-    let hash = messages.hasher().hash_one("another");
-    messages.insert(hash, super::Message::Single(0));
     let other = |tokens| Entry {
         message: Some("another"),
         ..entry("a", false, tokens)
     };
 
-    super::push_message(other(24), &mut messages, &mut indexes, &mut rows);
-    super::push_message(other(36), &mut messages, &mut indexes, &mut rows);
+    super::push_message(other(24), &mut slot, &mut indexes, &mut rows);
+    super::push_message(other(36), &mut slot, &mut indexes, &mut rows);
 
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].usage.input_tokens, 12);
