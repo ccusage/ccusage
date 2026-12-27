@@ -23,16 +23,12 @@ fn map_state_belongs_to_one_chunk_or_serial_scan() {
     let fixture = Fixture::new();
     let caller = std::thread::current().id();
     let file = fixture.write_file("small.json", "1");
-    let parallel = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
-    if !parallel {
-        eprintln!("No second CPU available, checking serial state only");
-    }
-    for count in [1, 16, 80] {
+    for count in [0, 1, 16, 80] {
         let files = vec![file.clone(); count];
-        for serial in [true, false] {
+        for (serial, available) in [(true, 4), (false, 1), (false, 2), (false, 8)] {
             let rows = super::map_parallel_with(
                 &files,
-                serial,
+                super::plan_reads(serial, available, Some(count)),
                 Split::BySize(PathBuf::as_path),
                 |seen: &mut usize, _| {
                     *seen += 1;
@@ -45,10 +41,10 @@ fn map_state_belongs_to_one_chunk_or_serial_scan() {
                 *next += 1;
                 assert_eq!(seen, *next);
             }
-            if count > 16 && !serial && parallel {
-                assert!(counts.len() > 1);
+            if count == 80 && !serial && available > 1 {
+                assert_eq!(counts.len(), available.min(5));
                 assert!(!counts.contains_key(&caller));
-            } else {
+            } else if count > 0 {
                 assert_eq!(counts.get(&caller), Some(&count));
             }
             assert_eq!(counts.values().sum::<usize>(), count);
@@ -207,14 +203,15 @@ fn balances_file_chunks_by_size() {
         .collect::<Vec<_>>();
     assert_eq!(chunk_sizes, vec![512 * 1024 + 1; 2]);
 
-    if worker_count(false, files.len()) > 1 {
-        let caller = std::thread::current().id();
-        let threads = map_parallel(&files, false, Split::BySize(PathBuf::as_path), |_| {
-            std::thread::current().id()
-        });
-        assert!(threads.iter().all(|id| *id != caller));
-        assert_ne!(threads[0], threads[3]);
-    }
+    let caller = std::thread::current().id();
+    let threads = super::map_parallel_with(
+        &files,
+        super::plan_reads(false, 2, Some(files.len())),
+        Split::BySize(PathBuf::as_path),
+        |_: &mut (), _| std::thread::current().id(),
+    );
+    assert!(threads.iter().all(|id| *id != caller));
+    assert_ne!(threads[0], threads[3]);
 }
 
 #[test]
@@ -255,6 +252,10 @@ fn handles_empty_input() {
     let empty: Vec<std::path::PathBuf> = Vec::new();
 
     assert!(map_parallel(&empty, false, Split::BySize(PathBuf::as_path), |_| 0_u8).is_empty());
+    let plan = super::plan_reads(false, 2, None);
+    assert!(
+        super::map_parallel_with(&empty, plan, Split::ByCount, |_: &mut (), _| 0_u8).is_empty()
+    );
 }
 
 #[test]

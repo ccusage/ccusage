@@ -123,12 +123,13 @@ where
     T: Send,
     F: Fn(&I) -> T + Sync,
 {
-    map_parallel_with(items, single_thread, split, |_: &mut (), item| map(item))
+    let readers = ReadWorkers::for_items(single_thread, || items.len());
+    map_parallel_with(items, readers, split, |_: &mut (), item| map(item))
 }
 
 pub(crate) fn map_parallel_with<I, T, S>(
     items: &[I],
-    single_thread: bool,
+    readers: Option<ReadWorkers>,
     split: Split<I>,
     map: impl Fn(&mut S, &I) -> T + Sync,
 ) -> Vec<T>
@@ -141,7 +142,7 @@ where
         let mut state = S::default();
         items.iter().map(|item| map(&mut state, item)).collect()
     };
-    let Some(readers) = ReadWorkers::for_items(single_thread, || items.len()) else {
+    let Some(readers) = readers.filter(|_| !items.is_empty()) else {
         return serial();
     };
     let workers = readers.count();

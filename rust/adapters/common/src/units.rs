@@ -9,7 +9,7 @@ use ccusage_core::{CliError, Diagnostics, Skip, SkipKind};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::{Split, parallel::map_parallel_with};
+use crate::{ReadWorkers, Split, parallel::map_parallel_with};
 
 const SQLITE_ERROR: isize = 1;
 const SQLITE_CORRUPT: isize = 11;
@@ -378,7 +378,7 @@ where
 {
     map_parallel_with(
         units,
-        single_thread,
+        ReadWorkers::for_items(single_thread, || units.len()),
         Split::BySize(U::as_ref),
         |state, unit| match read(state, unit) {
             Ok(value) => Some(value),
