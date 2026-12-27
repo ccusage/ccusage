@@ -15,7 +15,8 @@
 		"cf": "catalog:docs",
 		"vitepress": "catalog:docs",
 		"vitepress-plugin-group-icons": "catalog:docs",
-		"vitepress-plugin-llms": "catalog:docs"
+		"vitepress-plugin-llms": "catalog:docs",
+		"vue": "catalog:docs"
 	},
 	"engines": {
 		"node": ">=26.15.1"
