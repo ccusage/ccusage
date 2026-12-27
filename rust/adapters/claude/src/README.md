@@ -44,6 +44,11 @@ Sidechain entries:
   sessions for matching conversations mirrored in OpenCode. A statusline
   session can also match the parent transcript by filename even if the
   completed response lives in a different file.
+- A copy without a request ID can match the timestamp and session of the
+  completion or of any matching parent record. Its prompt must match too.
+  Keep the entire priced row if an unpriced completion would discard a charge.
+  A rewrite can win its slot without carrying the request ID. The slot still
+  belongs to that request and cannot join two distinct parent requests.
 - For a different request ID, keep the parent entry and drop the sidechain
   replay. Distinct sidechain responses with their own message IDs still count.
 - Sidechain replay matching is scoped to the effective session ID and does not

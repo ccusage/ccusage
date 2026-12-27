@@ -2975,7 +2975,8 @@ fn claude_prices_the_finished_subagent_response_once_across_transcripts() {
     let fixture = Fixture::new();
     fixture.write_file(
         "projects/project-a/session-a.jsonl",
-        r#"{"type":"progress","sessionId":"session-a","data":{"type":"agent_progress","message":{"timestamp":"2026-09-15T12:00:00Z","requestId":"req-a","message":{"id":"msg-a","model":"claude-sonnet-4-20250514","stop_reason":null,"usage":{"input_tokens":100,"output_tokens":1}}}}}"#,
+        r#"{"type":"progress","sessionId":"session-a","data":{"type":"agent_progress","message":{"timestamp":"2026-09-15T12:00:00Z","requestId":"req-a","message":{"id":"msg-a","model":"claude-sonnet-4-20250514","stop_reason":null,"usage":{"input_tokens":100,"output_tokens":1}}}}}
+{"timestamp":"2026-09-15T12:00:00Z","sessionId":"session-a","message":{"id":"msg-a","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":1}}}"#,
     );
     fixture.write_file(
         "projects/project-a/session-a/subagents/agent-a.jsonl",
