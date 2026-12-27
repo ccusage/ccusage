@@ -2,19 +2,18 @@ use std::borrow::Cow;
 
 use ccusage_adapter_common::{
     claims::{ClaudeCounted, NativeSessions},
-    rows::{summarize_entry_sessions, summary_rows},
+    rows::summary_rows,
     source::{LoadKind, LoadRequest, LoadedRows, UsageSource},
 };
 use ccusage_core::{Diagnostics, ReportWindow, Result, cli::SharedArgs};
 
 use crate::{
-    MainThreadSessions, UsageLoadContext,
+    MainThreadSessions,
     daily::load_claiming_daily_entries,
-    dedupe::dedupe_files,
-    load::{DedupedEntries, read_usage_file_with_diagnostics},
+    daily::session::load_session_summaries,
+    load::ReportSummaries,
     load_daily_summaries_with_detection_progress,
-    mirror_claims::{find_unbounded_sessions, read_claiming_files, scan_windowed_sessions},
-    retain_copied_entries,
+    mirror_claims::{find_unbounded_sessions, scan_windowed_sessions},
 };
 
 pub struct Claude;
@@ -81,118 +80,44 @@ impl Claude {
             matches!(load_shared, Cow::Owned(_)).then(|| ReportWindow::from_shared(shared));
         let project_filter = request.options.claude_project;
         let diagnostics = Diagnostics::new("claude");
-        if request.kind == LoadKind::Session {
-            let (mut deduped, mut sessions) = request.progress.run(
-                ccusage_core::progress::UsageLoadAgent("Claude"),
-                shared.json,
-                || {
-                    if let Some(project) = joint_project {
-                        let context = UsageLoadContext::new(&load_shared);
-                        let loaded = read_claiming_files(
-                            &load_shared,
-                            project,
-                            &diagnostics,
-                            |file, root| {
-                                read_usage_file_with_diagnostics(
-                                    file,
-                                    root,
-                                    context.window().timezone(),
-                                    context.table(),
-                                    &diagnostics,
-                                )
-                            },
-                        )?;
-                        let (mut entries, mut copies) = dedupe_files(loaded.report);
-                        let detected = !entries.is_empty() || loaded.pruned_usage;
-                        retain_copied_entries(
-                            &mut entries,
-                            &mut copies,
-                            context.window(),
-                            |entry| entry.date,
-                        );
-                        Ok((
-                            DedupedEntries {
-                                entries,
-                                copies,
-                                detected,
-                            },
-                            loaded.sessions,
-                        ))
-                    } else {
-                        crate::load_windowed_entries(
-                            &load_shared,
-                            project_filter,
-                            &diagnostics,
-                            shared.mode,
-                        )
-                        .map(|rows| (rows, MainThreadSessions::new()))
-                    }
-                },
-            )?;
-            let detected = deduped.detected;
-            if requested() {
-                sessions.extend(deduped.main_thread_sessions());
-            }
-            if let Some(window) = report_window.as_ref() {
-                crate::retain_copied_entries(
-                    &mut deduped.entries,
-                    &mut deduped.copies,
-                    window,
-                    |entry| entry.date,
-                );
-            }
-            let entries = deduped
-                .entries
-                .into_iter()
-                .map(|entry| entry.entry)
-                .collect::<Vec<_>>();
-            let summaries = summarize_entry_sessions(&entries)?;
-            return Ok((
-                LoadedRows {
-                    rows: summary_rows("claude", summaries, false),
-                    detected,
-                    diagnostics,
-                },
-                sessions,
-            ));
-        }
-        if let Some(project) = joint_project {
+        let loaded = if request.kind == LoadKind::Session {
+            load_session_summaries(
+                request,
+                &load_shared,
+                joint_project,
+                &diagnostics,
+                requested,
+            )?
+        } else if let Some(project) = joint_project {
             let mut files = crate::daily::DailyFiles::default();
-            let (loaded, mut sessions) = request.progress.run(
+            let (entries, mut sessions) = request.progress.run(
                 ccusage_core::progress::UsageLoadAgent("Claude"),
                 shared.json,
                 || load_claiming_daily_entries(&mut files, &load_shared, project, &diagnostics),
             )?;
-            sessions.extend(loaded.sessions());
-            return Ok((
-                LoadedRows {
-                    rows: summary_rows(
-                        "claude",
-                        loaded.summaries(false, report_window.as_ref()),
-                        false,
-                    ),
-                    detected: loaded.detected,
-                    diagnostics,
-                },
+            sessions.extend(entries.sessions());
+            ReportSummaries {
+                summaries: entries.summaries(false, report_window.as_ref()),
+                detected: entries.detected,
                 sessions,
-            ));
-        }
-        let loaded = load_daily_summaries_with_detection_progress(
-            &load_shared,
-            project_filter,
-            report_window.as_ref(),
-            request.progress,
-            &diagnostics,
-            requested,
-        )?;
-        let sessions = loaded.sessions;
+            }
+        } else {
+            load_daily_summaries_with_detection_progress(
+                &load_shared,
+                project_filter,
+                report_window.as_ref(),
+                request.progress,
+                &diagnostics,
+                requested,
+            )?
+        };
         Ok((
             LoadedRows {
                 rows: summary_rows("claude", loaded.summaries, false),
                 detected: loaded.detected,
                 diagnostics,
             },
-            sessions,
+            loaded.sessions,
         ))
     }
 }
@@ -346,6 +271,71 @@ mod diagnostic_tests {
                 assert_eq!(kept.is_empty(), is_counted, "{session} {timestamp}");
             }
             assert!(diagnostics.warnings(&shared).is_empty());
+        })
+    }
+
+    #[test]
+    fn session_reports_group_by_path_and_keep_claims_outside_the_visible_rows() {
+        let fixture = Fixture::new();
+        let record = |day: u8, id: &str, session: &str, input: u64| {
+            serde_json::json!({
+                "timestamp": format!("2026-01-{day:02}T03:00:00Z"),
+                "sessionId": session,
+                "requestId": id,
+                "message": {"id": id, "model": "one", "usage": {"input_tokens": input, "output_tokens": 1}}
+            }).to_string()
+        };
+        let main = record(2, "first", "native", 10);
+        fixture.write_file(
+            "projects/p/z.jsonl",
+            [
+                main.clone(),
+                main,
+                record(2, "second", "resumed", 20),
+                record(3, "next", "next-day", 90),
+            ]
+            .join("\n"),
+        );
+        fixture.write_file("projects/p/a.jsonl", record(2, "other", "another", 3));
+        fixture.write_file("projects/q/z.jsonl", record(2, "q", "outside", 50));
+        fixture.write_file("projects/q/zzz.jsonl", record(2, "first", "copied", 10));
+        Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root()).run(|| {
+            let shared = SharedArgs {
+                mode: CostMode::Display,
+                timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+                until: Some("20260102".parse().unwrap()),
+                ..Default::default()
+            };
+            for project in [None, Some("p")] {
+                let request = LoadRequest {
+                    kind: LoadKind::Session,
+                    shared: &shared,
+                    options: SourceOptions {
+                        claude_project: project,
+                        ..Default::default()
+                    },
+                    pricing: None,
+                    progress: ProgressOwner::Caller,
+                };
+                let (loaded, claimed) = SOURCE.load(&request, true, project, || true).unwrap();
+                assert!(loaded.detected);
+                let rows = loaded
+                    .rows
+                    .iter()
+                    .map(|row| (row.period.as_str(), row.input_tokens, row.output_tokens))
+                    .collect::<Vec<_>>();
+                let mut expected = vec![("a", 3, 1), ("z", 30, 2)];
+                if project.is_none() {
+                    expected.push(("z", 50, 1));
+                }
+                assert_eq!(rows, expected);
+                for id in [
+                    "native", "resumed", "another", "next-day", "outside", "copied",
+                ] {
+                    assert!(claimed.contains(id), "{id}");
+                }
+                assert!(!claimed.contains("z"));
+            }
         })
     }
 
