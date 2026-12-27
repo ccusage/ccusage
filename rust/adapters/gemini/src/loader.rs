@@ -1,4 +1,4 @@
-use ccusage_adapter_common::{source::LoadContext, units::read_typed_units_flat};
+use ccusage_adapter_common::{source::LoadContext, units::read_documents};
 
 use crate::{LoadedEntry, Result};
 
@@ -10,13 +10,13 @@ use super::{
 pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let files = discover_log_files(cx.diagnostics)?;
     let pricing = cx.pricing.table(cx.shared.mode);
-    let mut events = read_typed_units_flat(
+    let mut events = read_documents(
         &files,
         cx.shared.single_thread,
         cx.diagnostics,
-        |file| match file.extension().and_then(|extension| extension.to_str()) {
+        |reader, file| match file.extension().and_then(|extension| extension.to_str()) {
             Some("jsonl") => parse_jsonl_file(file, cx.diagnostics),
-            _ => parse_json_file(file, cx.diagnostics),
+            _ => parse_json_file(reader, file, cx.diagnostics),
         },
     );
     events.sort_by_key(|event| event.timestamp);

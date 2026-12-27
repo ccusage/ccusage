@@ -1,6 +1,4 @@
-use ccusage_adapter_common::{
-    collect_files_in_roots, source::LoadContext, units::read_typed_units_flat,
-};
+use ccusage_adapter_common::{collect_files_in_roots, source::LoadContext, units::read_documents};
 
 use crate::{LoadedEntry, Result};
 
@@ -17,10 +15,14 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
         &|_, file| file.extension().is_some_and(|ext| ext == "json"),
         cx.diagnostics,
     );
-    let mut entries =
-        read_typed_units_flat(&files, cx.shared.single_thread, cx.diagnostics, |file| {
-            parser::read_thread(file, cx.window.timezone(), pricing, cx.diagnostics)
-        });
+    let mut entries = read_documents(
+        &files,
+        cx.shared.single_thread,
+        cx.diagnostics,
+        |reader, file| {
+            parser::read_thread(reader, file, cx.window.timezone(), pricing, cx.diagnostics)
+        },
+    );
     LoadedEntry::sort_by_timestamp(&mut entries);
     Ok(entries)
 }

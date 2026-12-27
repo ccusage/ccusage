@@ -123,8 +123,26 @@ where
     T: Send,
     F: Fn(&I) -> T + Sync,
 {
+    map_parallel_with(items, single_thread, split, |_: &mut (), item| map(item))
+}
+
+pub(crate) fn map_parallel_with<I, T, S>(
+    items: &[I],
+    single_thread: bool,
+    split: Split<I>,
+    map: impl Fn(&mut S, &I) -> T + Sync,
+) -> Vec<T>
+where
+    I: Sync,
+    T: Send,
+    S: Default,
+{
+    let serial = || {
+        let mut state = S::default();
+        items.iter().map(|item| map(&mut state, item)).collect()
+    };
     let Some(readers) = ReadWorkers::for_items(single_thread, || items.len()) else {
-        return items.iter().map(map).collect();
+        return serial();
     };
     let workers = readers.count();
     let chunks = match split {
@@ -132,13 +150,14 @@ where
         Split::ByCount => chunk_by_count(items.len(), workers),
     };
     if chunks.len() == 1 {
-        return items.iter().map(map).collect();
+        return serial();
     }
     let results = Mutex::new(Vec::with_capacity(items.len()));
     run_chunks(readers, chunks, &|chunk| {
+        let mut state = S::default();
         let done = chunk
             .into_iter()
-            .map(|index| (index, map(&items[index])))
+            .map(|index| (index, map(&mut state, &items[index])))
             .collect::<Vec<_>>();
         results
             .lock()

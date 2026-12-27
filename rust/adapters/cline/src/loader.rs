@@ -1,5 +1,5 @@
 use crate::{LoadedEntry, Result};
-use ccusage_adapter_common::{source::LoadContext, units::read_typed_units_flat};
+use ccusage_adapter_common::{source::LoadContext, units::read_documents};
 
 use super::paths::discover_files;
 
@@ -8,10 +8,21 @@ pub(crate) fn load_entries_for_context(cx: &LoadContext<'_>) -> Result<Vec<Loade
     let pricing = cx.pricing.table(cx.shared.mode);
     let sources = discover_files(cx.diagnostics)?;
     let timezone = cx.window.timezone();
-    let mut entries =
-        read_typed_units_flat(&sources, shared.single_thread, cx.diagnostics, |source| {
-            super::parser::read_file(source, shared.mode, pricing, timezone, cx.diagnostics)
-        });
+    let mut entries = read_documents(
+        &sources,
+        shared.single_thread,
+        cx.diagnostics,
+        |reader, source| {
+            super::parser::read_file(
+                reader,
+                source,
+                shared.mode,
+                pricing,
+                timezone,
+                cx.diagnostics,
+            )
+        },
+    );
     entries.sort_by(|left, right| {
         left.timestamp
             .cmp(&right.timestamp)

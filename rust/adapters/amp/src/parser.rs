@@ -11,7 +11,7 @@ use std::{
 
 use ccusage_adapter_common::{
     jsonl,
-    units::{UnitError, read_json},
+    units::{DocumentReader, UnitError},
 };
 use jiff::tz::TimeZone as JiffTimeZone;
 use serde::Deserialize;
@@ -216,12 +216,13 @@ impl ThreadUnit<'_> {
 }
 
 pub(crate) fn read_thread(
+    reader: &mut DocumentReader,
     path: &Path,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
     diagnostics: &Diagnostics,
 ) -> std::result::Result<Vec<LoadedEntry>, UnitError> {
-    let thread = read_json(path)?;
+    let thread = reader.read_json(path)?;
     parse_thread(thread, &ThreadUnit { path, diagnostics }, tz, pricing)
 }
 
@@ -627,6 +628,7 @@ mod tests {
             &diagnostics,
             |file| {
                 read_thread(
+                    &mut DocumentReader::default(),
                     file,
                     &jiff::tz::TimeZone::UTC,
                     ccusage_core::cost::PriceTable::for_map(
@@ -649,6 +651,7 @@ mod tests {
         });
 
         let entries = read_thread(
+            &mut DocumentReader::default(),
             &fixture.path("threads/thread.json"),
             &ccusage_core::resolve_tz(Some(&ccusage_core::cli::ReportTimezone::UTC)),
             ccusage_core::cost::PriceTable::Display,
@@ -680,6 +683,7 @@ mod tests {
         let file = fixture.path("thread.json");
 
         let entries = read_thread(
+            &mut DocumentReader::default(),
             &file,
             &jiff::tz::TimeZone::UTC,
             ccusage_core::cost::PriceTable::Calculate(&pricing),
@@ -723,6 +727,7 @@ mod tests {
         let file = fixture.path("thread.json");
 
         let entries = read_thread(
+            &mut DocumentReader::default(),
             &file,
             &jiff::tz::TimeZone::UTC,
             ccusage_core::cost::PriceTable::for_map(
@@ -770,6 +775,7 @@ mod tests {
         let file = fixture.path("thread.json");
 
         let entries = read_thread(
+            &mut DocumentReader::default(),
             &file,
             &jiff::tz::TimeZone::UTC,
             ccusage_core::cost::PriceTable::for_map(
@@ -805,6 +811,7 @@ mod tests {
         let file = fixture.path("thread.json");
 
         let entries = read_thread(
+            &mut DocumentReader::default(),
             &file,
             &jiff::tz::TimeZone::UTC,
             ccusage_core::cost::PriceTable::for_map(
@@ -837,6 +844,7 @@ mod tests {
         let file = fixture.path("thread.json");
 
         let entries = read_thread(
+            &mut DocumentReader::default(),
             &file,
             &jiff::tz::TimeZone::UTC,
             ccusage_core::cost::PriceTable::Calculate(&pricing),
@@ -901,6 +909,7 @@ mod tests {
         let file = fixture.path("thread.json");
 
         let entries = read_thread(
+            &mut DocumentReader::default(),
             &file,
             &jiff::tz::TimeZone::UTC,
             ccusage_core::cost::PriceTable::for_map(
@@ -957,6 +966,7 @@ mod tests {
         let file = fixture.path("thread.json");
 
         let entries = read_thread(
+            &mut DocumentReader::default(),
             &file,
             &jiff::tz::TimeZone::UTC,
             ccusage_core::cost::PriceTable::for_map(
@@ -985,6 +995,7 @@ mod pricing_identity_tests {
         ccusage_test_support::install_pricing_snapshots();
         let pricing = ccusage_core::PricingMap::load_embedded();
         let rows = read_thread(
+            &mut DocumentReader::default(),
             &fixture.path("thread.json"),
             &JiffTimeZone::UTC,
             ccusage_core::cost::PriceTable::Calculate(&pricing),

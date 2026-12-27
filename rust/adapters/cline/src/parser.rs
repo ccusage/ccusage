@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ccusage_adapter_common::{
     UnitError,
     billing::{host_provider, price_entry_for_provider},
-    units::{ArrayRoot, read_json, read_selected_array},
+    units::{ArrayRoot, DocumentReader},
 };
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 use serde_json::Value;
@@ -20,6 +20,7 @@ use crate::{
 use super::paths::{SourceFile, SourceKind};
 
 pub(super) fn read_file(
+    reader: &mut DocumentReader,
     source: &SourceFile,
     mode: CostMode,
     pricing: PriceTable<'_>,
@@ -28,7 +29,7 @@ pub(super) fn read_file(
 ) -> std::result::Result<Vec<LoadedEntry>, UnitError> {
     Ok(match source.kind {
         SourceKind::Extension | SourceKind::CliTask => {
-            let messages = read_selected_array(
+            let messages = reader.read_selected_array(
                 &source.path,
                 ArrayRoot::OtherValuesAreEmpty,
                 completed_request,
@@ -36,7 +37,7 @@ pub(super) fn read_file(
             parse_extension_messages(messages, source, mode, pricing, timezone, diagnostics)
         }
         SourceKind::Cli => {
-            let root = read_json::<Value>(&source.path)?;
+            let root = reader.read_json::<Value>(&source.path)?;
             parse_cli_messages(&root, source, mode, pricing, timezone, diagnostics)
         }
     })
@@ -402,6 +403,7 @@ mod tests {
             };
             let diagnostics = Diagnostics::new("cline");
             let result = read_file(
+                &mut DocumentReader::default(),
                 &file,
                 CostMode::Display,
                 PriceTable::Display,
@@ -459,6 +461,7 @@ mod tests {
             ..source(SourceKind::Extension)
         };
         let entries = read_file(
+            &mut DocumentReader::default(),
             &file,
             CostMode::Auto,
             PriceTable::Auto(&pricing),
@@ -504,6 +507,7 @@ mod tests {
 
         fixture.write_file("tasks/task-a/ui_messages.json", root.to_string());
         let entries = read_file(
+            &mut DocumentReader::default(),
             &source,
             CostMode::Auto,
             PriceTable::Auto(&ccusage_core::PricingMap::load_embedded()),
@@ -605,6 +609,7 @@ mod tests {
             ..source(SourceKind::Extension)
         };
         let entries = read_file(
+            &mut DocumentReader::default(),
             &file,
             CostMode::Auto,
             PriceTable::Auto(&ccusage_core::PricingMap::load_embedded()),
@@ -692,6 +697,7 @@ mod tests {
             ..source(SourceKind::Extension)
         };
         let entries = read_file(
+            &mut DocumentReader::default(),
             &file,
             CostMode::Auto,
             PriceTable::Auto(&ccusage_core::PricingMap::load_embedded()),
@@ -1019,6 +1025,7 @@ mod tests {
 
         fixture.write_file("tasks/task-a/ui_messages.json", root.to_string());
         let entries = read_file(
+            &mut DocumentReader::default(),
             &source,
             CostMode::Auto,
             PriceTable::Auto(&ccusage_core::PricingMap::load_embedded()),
@@ -1044,6 +1051,7 @@ mod tests {
             ..source(SourceKind::Extension)
         };
         let entries = read_file(
+            &mut DocumentReader::default(),
             &file,
             CostMode::Auto,
             PriceTable::Auto(&pricing),

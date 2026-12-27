@@ -19,6 +19,37 @@ fn excess_chunks_run_inline_without_losing_work() {
 }
 
 #[test]
+fn map_state_belongs_to_one_chunk_or_serial_scan() {
+    let fixture = Fixture::new();
+    let caller = std::thread::current().id();
+    let file = fixture.write_file("small.json", "1");
+    for count in [1, 16, 80] {
+        let files = vec![file.clone(); count];
+        for serial in [true, false] {
+            let rows = super::map_parallel_with(
+                &files,
+                serial,
+                Split::BySize(PathBuf::as_path),
+                |seen: &mut usize, _| {
+                    *seen += 1;
+                    (std::thread::current().id(), *seen)
+                },
+            );
+            let mut counts = std::collections::HashMap::new();
+            for (id, seen) in rows {
+                if serial || count <= 16 {
+                    assert_eq!(id, caller);
+                }
+                let next = counts.entry(id).or_insert(0);
+                *next += 1;
+                assert_eq!(seen, *next);
+            }
+            assert_eq!(counts.values().sum::<usize>(), count);
+        }
+    }
+}
+
+#[test]
 fn small_file_batches_run_on_the_caller() {
     let fixture = Fixture::new();
     let files = (0..16)

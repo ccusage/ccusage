@@ -8,7 +8,7 @@ use super::{
     paths::discover_chat_files,
 };
 use ccusage_adapter_common::{
-    dedupe::dedupe_last_wins, source::LoadContext, units::read_units_flat,
+    dedupe::dedupe_last_wins, source::LoadContext, units::read_documents,
 };
 
 use crate::{LoadedEntry, Result, date_at};
@@ -18,9 +18,12 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     let tz = cx.window.timezone();
     let mut files = discover_chat_files(cx.diagnostics)?;
     files.sort();
-    let loaded = read_units_flat(&files, cx.shared.single_thread, cx.diagnostics, |path| {
-        load_chat_file(path, cx.diagnostics)
-    });
+    let loaded = read_documents(
+        &files,
+        cx.shared.single_thread,
+        cx.diagnostics,
+        |reader, path| load_chat_file(reader, path, cx.diagnostics),
+    );
     let mut entries = dedupe_last_wins(loaded, |entry| entry.dedup_key.clone());
     entries.sort_by(|left, right| {
         (left.timestamp, &left.dedup_key).cmp(&(right.timestamp, &right.dedup_key))
@@ -61,6 +64,8 @@ fn to_loaded_entry(
 
 #[cfg(test)]
 mod tests {
+    use ccusage_adapter_common::units::DocumentReader;
+
     #[test]
     fn uniform_cost_modes_do_not_calculate_in_display() {
         ccusage_test_support::install_pricing_snapshots();
@@ -202,7 +207,7 @@ mod tests {
             ))
             .unwrap();
         let diagnostics = Diagnostics::new("codebuff");
-        let entries = load_chat_file(&path, &diagnostics).unwrap();
+        let entries = load_chat_file(&mut DocumentReader::default(), &path, &diagnostics).unwrap();
         assert!(entries.is_empty());
         assert_eq!(diagnostics.skipped(SkipKind::InvalidTimestamp), 1);
     }
@@ -413,6 +418,7 @@ mod tests {
             ]"#,
         });
         let mut entries = super::super::parser::load_chat_file(
+            &mut DocumentReader::default(),
             &fixture.path("projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json"),
             &Diagnostics::new("codebuff"),
         )
