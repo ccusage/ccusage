@@ -1,7 +1,7 @@
 use ccusage_adapter_common::{
-    dir_entries, read_units_flat,
+    dir_entries,
     source::UsageLoadContext,
-    units::{UnitError, read_filtered_json},
+    units::{DocumentReader, UnitError, read_documents},
 };
 use ccusage_core::cost::PriceTable;
 use ccusage_core::{Diagnostics, SkipKind};
@@ -61,8 +61,8 @@ pub(super) fn load_directories(
                 .is_none_or(|stem| !collector.has_claimed(stem))
         });
 
-        let loaded = read_units_flat(&files, shared.single_thread, diagnostics, |file| {
-            read_message_file(file, tz, shared.mode, context.table(), window)
+        let loaded = read_documents(&files, shared.single_thread, diagnostics, |reader, file| {
+            read_message_file(reader, file, tz, shared.mode, context.table(), window)
         });
         for entry in loaded {
             collector.push_message((entry, None));
@@ -100,14 +100,15 @@ fn is_channel_db_name(name: &str) -> bool {
 }
 
 fn read_message_file(
+    reader: &mut DocumentReader,
     path: &Path,
     tz: &JiffTimeZone,
     mode: CostMode,
     pricing: PriceTable<'_>,
     window: DateWindow,
 ) -> std::result::Result<Option<LoadedEntry>, UnitError> {
-    let value =
-        read_filtered_json::<OpenCodeMessage>(path, |content| window.admits_payload(content))?;
+    let value = reader
+        .read_filtered_json::<OpenCodeMessage>(path, |content| window.admits_payload(content))?;
     let Some(value) = value else {
         return Ok(None);
     };

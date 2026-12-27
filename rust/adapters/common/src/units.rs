@@ -191,6 +191,18 @@ impl DocumentReader {
         })
     }
 
+    pub fn read_filtered_json<T: DeserializeOwned>(
+        &mut self,
+        path: &Path,
+        accept: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<Option<T>, UnitError> {
+        self.decode(path, |content, opened| {
+            accept(content)
+                .then(|| decode_document(path, content, opened))
+                .transpose()
+        })
+    }
+
     pub fn read_selected_array(
         &mut self,
         path: &Path,
@@ -231,17 +243,6 @@ pub fn read_utf8_json<T: DeserializeOwned>(path: &Path) -> Result<T, UnitError> 
         std::str::from_utf8(content)
             .map_err(|_| UnitError::new(SkipKind::InvalidData, "JSON document is not UTF-8"))?;
         decode_document(path, content, opened)
-    })
-}
-
-pub fn read_filtered_json<T: DeserializeOwned>(
-    path: &Path,
-    accept: impl FnOnce(&[u8]) -> bool,
-) -> Result<Option<T>, UnitError> {
-    DocumentReader::default().decode(path, |content, opened| {
-        accept(content)
-            .then(|| decode_document(path, content, opened))
-            .transpose()
     })
 }
 
@@ -466,6 +467,35 @@ pub(crate) mod tests {
             assert_eq!(rows, [(0, serde_json::json!(3))]);
             assert_eq!(reader.content.capacity(), capacity);
         }
+    }
+
+    #[test]
+    fn filtered_documents_share_storage_across_skips_and_errors() {
+        let fixture = Fixture::new();
+        let invalid = fixture.write_file("old.json", "!".repeat(32768));
+        let current = fixture.write_file("current.json", "42");
+        let mut reader = super::DocumentReader::default();
+
+        let skipped = reader
+            .read_filtered_json::<u32>(&invalid, |_| false)
+            .unwrap();
+        assert_eq!(skipped, None);
+        let capacity = reader.content.capacity();
+        assert!(capacity >= 32768);
+        assert!(reader.content.is_empty());
+
+        let error = reader
+            .read_filtered_json::<u32>(&invalid, |_| true)
+            .unwrap_err();
+        assert_eq!(error.fault, Fault::Skip(SkipKind::InvalidData));
+        assert!(reader.content.is_empty());
+
+        let value = reader
+            .read_filtered_json::<u32>(&current, |bytes| bytes == b"42")
+            .unwrap();
+        assert_eq!(value, Some(42));
+        assert_eq!(reader.content.capacity(), capacity);
+        assert!(reader.content.is_empty());
     }
 
     #[test]
@@ -773,11 +803,14 @@ pub(crate) mod tests {
             let diagnostics = Diagnostics::new("test");
 
             let loaded = read_units(std::slice::from_ref(&cut), true, &diagnostics, |path| {
-                super::read_filtered_json::<serde_json::Value>(path, |_| {
-                    fs::write(path, r#"{"usage":{"input":1}}"#).unwrap();
-                    set_modified(path, instant(modified));
-                    true
-                })
+                super::DocumentReader::default().read_filtered_json::<serde_json::Value>(
+                    path,
+                    |_| {
+                        fs::write(path, r#"{"usage":{"input":1}}"#).unwrap();
+                        set_modified(path, instant(modified));
+                        true
+                    },
+                )
             });
 
             assert_eq!(loaded, [None], "{modified}");
