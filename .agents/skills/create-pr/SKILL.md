@@ -16,7 +16,7 @@ independent work into separate PRs; stack only work that depends on another PR.
    Otherwise create a `feature/`, `fix/`, or `chore/` branch when on `main`.
 2. Leave out unrelated changes, temporary files, secrets, and debug edits, then
    commit with the `commit` skill.
-3. Draft a title for each PR using the [title check](#title-check).
+3. Draft a title for each PR.
 4. Start the body with the attribution note from the `leaving-pr-comments`
    skill, worded `🤖 **<model> opened this on behalf of <user>**`; its
    exclusion of PR descriptions does not apply here. Omit it only when the
@@ -26,7 +26,8 @@ independent work into separate PRs; stack only work that depends on another PR.
    bodies with `--body-file -`.
 5. For a visible change, attach real screenshots or short videos with
    `gh pr create --attach` (see `gh pr create --help`); never invent media.
-6. Publish:
+6. Run the [title check](#title-check) against each completed PR body.
+7. Publish:
    - Ordinary PR: `git push -u origin <branch>` and `gh pr create --base <target-branch>`
      using the requested target, or the repository default when unspecified.
      Open it ready for review, not as a draft, so review bots run. If GraphQL is
@@ -34,14 +35,16 @@ independent work into separate PRs; stack only work that depends on another PR.
    - Stacked PRs (when asked, or the branch is already stacked): use the
      `gh-stack` skill, verifying parent-child ancestry, and report every PR URL
      from bottom to top.
-7. Check each published title, then report the PR URLs. Review checks and
+8. Check each published title, then report the PR URLs. Review checks and
    feedback before calling the change ready. Use `babysit-pr` for monitoring.
 
 ## Title check
 
-Apply the [title and evidence rules](../../../CONTRIBUTING.md#commit-and-pr-titles)
-to each PR against its own base. Treat commit subjects and generated titles as
-drafts. Check each claim against the diff and the evidence in that PR's body.
+Treat commit subjects and generated titles as drafts. Apply the
+[title and evidence rules](../../../CONTRIBUTING.md#commit-and-pr-titles)
+to each claim against the diff and the evidence in that PR's body.
+For a stacked PR, compare the layer with its immediate parent. Attribute
+measurements against the start of the stack to the whole stack.
 
 Read the live titles after publication and again before merge or queue entry.
 Correct and re-read any mismatch. Preserve the verified title in the squash

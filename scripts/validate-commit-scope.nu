@@ -35,9 +35,15 @@ def check-measurements [title: string, body: string]: nothing -> nothing {
         return
     }
     let absolute = $title =~ '(?i)\b(?:by|from|near|to|under)\s+\d'
-    let reading = '(?i)\d[ \t]*(?:%|×|(?:x|ns|µs|μs|us|ms|s|seconds?|[kmgt]i?b)\b)'
+    let unit = '[ \t]*(?:%|×|(?:x|ns|µs|μs|us|ms|s|secs?|seconds?|mins?|minutes?|h|hrs?|hours?|[kmgt]i?b)\b)'
+    let reading = '(?i)\d' + $unit
     let readings = $body | parse --regex $reading | take 2 | length
-    let shared_unit = $readings == 1 and ($body =~ '(?i)\d[ \t]*(?:to|→|->)[ \t]*\d')
+    let number = '\b\d+(?:[,.]\d+)*'
+    let separator = '[ \t]*(?:\bto\b|→|->)[ \t]*'
+    let shared_unit = $readings == 1 and (
+        ($body =~ ('(?i)' + $number + $separator + $number + $unit))
+        or ($body =~ ($reading + $separator + $number))
+    )
     match [
         ($relative or $absolute)
         ($readings == 2 or $shared_unit)
