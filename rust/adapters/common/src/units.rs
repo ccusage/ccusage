@@ -481,6 +481,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn document_storage_lives_for_one_scan() {
+        let fixture = Fixture::new();
+        let files = [
+            fixture.write_file("first.json", "1"),
+            fixture.write_file("second.json", "2"),
+        ];
+        let diagnostics = Diagnostics::new("test");
+        for _ in 0..2 {
+            let rows = super::read_documents(&files, true, &diagnostics, |reader, path| {
+                let reused = reader.content.capacity() > 0;
+                let value = reader.read_json::<u32>(path)?;
+                Ok([(value, reused)])
+            });
+            assert_eq!(rows, [(1, false), (2, true)]);
+        }
+    }
+
+    #[test]
     fn document_batches_preserve_file_order_and_isolate_failures() {
         let fixture = Fixture::new();
         let files = (0..80_u32)
