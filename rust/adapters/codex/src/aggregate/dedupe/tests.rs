@@ -1,3 +1,5 @@
+use std::hash::BuildHasher;
+
 use super::*;
 
 #[test]
@@ -147,4 +149,125 @@ fn a_paired_ancestor_counts_once_even_with_a_second_rollout() {
     lineage.add_parent("unselected", "root");
     assert_eq!(lineage.fork_depths(&[leaf], &[]), [0]);
     assert_eq!(lineage.fork_depths(&[leaf], &[root, copy]), [1]);
+}
+
+#[test]
+fn recorded_signatures_preserve_every_counter_and_the_original_hash() {
+    let model = StringInterner::default().intern("model", || ()).unwrap();
+    let max = u64::from(u32::MAX);
+    let edge = crate::CodexRawUsage {
+        input_tokens: max,
+        cached_input_tokens: max,
+        cache_creation_tokens: max,
+        output_tokens: max,
+        reasoning_output_tokens: max,
+        total_tokens: max,
+    };
+    let wide = max + 1;
+    let cases = [
+        crate::CodexRawUsage::default(),
+        crate::CodexRawUsage {
+            input_tokens: 23,
+            output_tokens: 7,
+            total_tokens: 31,
+            ..Default::default()
+        },
+        edge,
+        crate::CodexRawUsage {
+            input_tokens: wide,
+            ..edge
+        },
+        crate::CodexRawUsage {
+            cached_input_tokens: wide,
+            ..edge
+        },
+        crate::CodexRawUsage {
+            cache_creation_tokens: wide,
+            ..edge
+        },
+        crate::CodexRawUsage {
+            output_tokens: wide,
+            ..edge
+        },
+        crate::CodexRawUsage {
+            reasoning_output_tokens: wide,
+            ..edge
+        },
+        crate::CodexRawUsage {
+            total_tokens: wide,
+            ..edge
+        },
+        crate::CodexRawUsage {
+            input_tokens: u64::MAX,
+            output_tokens: 1,
+            total_tokens: u64::MAX,
+            ..edge
+        },
+    ];
+    let mut stored = FxHashSet::default();
+    for (i, usage) in cases.into_iter().enumerate() {
+        for occurrence in [0, u32::MAX] {
+            let original = CodexUsageKey {
+                timestamp: crate::TimestampMs::UNIX_EPOCH,
+                model,
+                usage,
+                occurrence,
+            };
+            let key = RecordedKey::new(original);
+            assert_eq!(key.signature(), original);
+            assert_eq!(
+                matches!(key, RecordedKey::Inline { .. }),
+                i < 3 && occurrence == 0
+            );
+            assert_eq!(
+                stored.hasher().hash_one(original),
+                stored.hasher().hash_one(&key)
+            );
+            assert!(stored.insert(key));
+            assert!(stored.contains(&RecordedKey::new(original)));
+        }
+    }
+}
+
+#[test]
+fn distinct_recorded_totals_survive_deduplication_and_pair_with_legacy_copies() {
+    let seen = CodexDedupe::with_shards(1, None);
+    let mut event = CodexTokenUsageEvent {
+        session_id: "parent".into(),
+        response_id: None,
+        record_response_id: None,
+        timestamp: crate::TimestampMs::UNIX_EPOCH,
+        last_activity: "1970-01-01T00:00:00Z".into(),
+        model: "model".into(),
+        input_tokens: 23,
+        cached_input_tokens: 3,
+        cache_creation_tokens: 2,
+        output_tokens: 7,
+        reasoning_output_tokens: 1,
+        total_tokens: 30,
+        is_fallback_model: false,
+        service_tier: None,
+    };
+    let totals = [30, 31, u64::from(u32::MAX) + 31];
+    for (file, id) in [(0, Some("request")), (1, None), (2, Some("request"))] {
+        let mut provenance = CodexEventProvenance::new(file, None);
+        event.record_response_id = id.map(Arc::from);
+        for total in totals {
+            event.total_tokens = total;
+            seen.record(&event, &mut provenance).unwrap();
+        }
+    }
+    let shard = seen
+        .shards
+        .into_iter()
+        .next()
+        .unwrap()
+        .into_inner()
+        .unwrap();
+    let mut kept = shard
+        .into_usage(&CodexLineage::default())
+        .map(|(key, _)| key.usage.total_tokens)
+        .collect::<Vec<_>>();
+    kept.sort_unstable();
+    assert_eq!(kept, totals);
 }
