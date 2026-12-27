@@ -69,7 +69,7 @@ Add this to your `~/.claude/settings.json` or `~/.config/claude/settings.json`:
 {
 	"statusLine": {
 		"type": "command",
-		"command": "bun x ccusage statusline",
+		"command": "bun x --bun ccusage statusline",
 		"padding": 0
 	}
 }
@@ -101,6 +101,10 @@ Add this to your `~/.claude/settings.json` or `~/.config/claude/settings.json`:
 The `claude x` option requires the native version of Claude Code (not the npm version). If you installed Claude Code via npm, use the `bun x` or `npx` options instead.
 :::
 
+Claude Code starts the command on each refresh. Place [`--bun`](https://bun.com/docs/pm/bunx) before `ccusage` to run the launcher in Bun and avoid starting Node.js each time. The native binary still reads the hook data from stdin.
+
+Bun can reuse a local or cached copy of `ccusage`. To [choose the version](./installation.md#direct-execution-npx-bunx) for your hook, use `ccusage@latest` for the registry’s `latest` tag or pin an exact version.
+
 By default, statusline uses **offline mode** with cached pricing data for optimal performance.
 
 #### Online Mode (Optional)
@@ -111,7 +115,7 @@ If you need the latest pricing data from LiteLLM API, you can explicitly enable 
 {
 	"statusLine": {
 		"type": "command",
-		"command": "bun x ccusage statusline --no-offline", // Fetches latest pricing from API
+		"command": "bun x --bun ccusage statusline --no-offline", // Fetches latest pricing from API
 		"padding": 0
 	}
 }
@@ -125,7 +129,7 @@ You can enhance the burn rate display with visual indicators:
 {
 	"statusLine": {
 		"type": "command",
-		"command": "bun x ccusage statusline --visual-burn-rate emoji", // Add emoji indicators
+		"command": "bun x --bun ccusage statusline --visual-burn-rate emoji", // Add emoji indicators
 		"padding": 0
 	}
 }
@@ -141,7 +145,7 @@ You can control how session costs are calculated and displayed:
 {
 	"statusLine": {
 		"type": "command",
-		"command": "bun x ccusage statusline --cost-source both", // Show both CC and ccusage costs
+		"command": "bun x --bun ccusage statusline --cost-source both", // Show both CC and ccusage costs
 		"padding": 0
 	}
 }
@@ -230,16 +234,16 @@ The `--cost-source` option controls how session costs are calculated and display
 
 ```bash
 # Default auto mode
-bun x ccusage statusline
+bun x --bun ccusage statusline
 
 # Always use ccusage calculation
-bun x ccusage statusline --cost-source ccusage
+bun x --bun ccusage statusline --cost-source ccusage
 
 # Always use Claude Code cost
-bun x ccusage statusline --cost-source cc
+bun x --bun ccusage statusline --cost-source cc
 
 # Show both costs for comparison
-bun x ccusage statusline --cost-source both
+bun x --bun ccusage statusline --cost-source both
 ```
 
 **Settings.json configuration:**
@@ -248,7 +252,7 @@ bun x ccusage statusline --cost-source both
 {
 	"statusLine": {
 		"type": "command",
-		"command": "bun x ccusage statusline --cost-source both",
+		"command": "bun x --bun ccusage statusline --cost-source both",
 		"padding": 0
 	}
 }
@@ -287,7 +291,7 @@ You can customize the context usage color thresholds using command-line options 
 **Command-line usage:**
 
 ```bash
-bun x ccusage statusline --context-low-threshold 60 --context-medium-threshold 90
+bun x --bun ccusage statusline --context-low-threshold 60 --context-medium-threshold 90
 ```
 
 **Configuration file usage:**
@@ -303,7 +307,7 @@ With these settings:
 
 ```json
 {
-	"command": "bun x ccusage statusline --context-low-threshold 60 --context-medium-threshold 90",
+	"command": "bun x --bun ccusage statusline --context-low-threshold 60 --context-medium-threshold 90",
 	"timeout": 5000
 }
 ```
@@ -314,7 +318,7 @@ You can enhance the burn rate display with visual status indicators using the `-
 
 ```bash
 # Add to your settings.json command
-bun x ccusage statusline --visual-burn-rate emoji
+bun x --bun ccusage statusline --visual-burn-rate emoji
 ```
 
 **Available options:**
