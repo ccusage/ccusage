@@ -984,6 +984,171 @@ fn a_sidechain_without_a_link_to_the_parent_is_a_separate_charge() {
 }
 
 #[test]
+fn repeated_parents_keep_both_charges_beside_a_parent_without_a_request_id() {
+    let row = |session: &str, timestamp, row: Entry| Entry {
+        session: Arc::from(session),
+        timestamp,
+        ..row
+    };
+    for input_tokens in [100, 107] {
+        let mut unnamed = row("a", 4, requestless(43, false));
+        unnamed.usage.input_tokens = input_tokens;
+        let named = row("b", 0, streamed("1", 5, false));
+        let replays = [
+            row("a", 2, streamed("2", 0, true)),
+            row("b", 0, streamed("2", 5, true)),
+        ];
+        for last in [
+            row("b", 2, streamed("1", 5, true)),
+            row("c", 2, streamed("2", 0, true)),
+        ] {
+            for priced in [false, true] {
+                for copies in 1..=2 {
+                    let mut rows = replays.to_vec();
+                    rows.push(last.clone());
+                    for parent in [&unnamed, &named] {
+                        rows.extend(std::iter::repeat_n(
+                            Entry {
+                                priced,
+                                ..parent.clone()
+                            },
+                            copies,
+                        ));
+                    }
+                    in_every_order(&mut rows, |kept| {
+                        let mut charges = kept
+                            .iter()
+                            .map(|row| (row.usage.input_tokens, row.usage.output_tokens))
+                            .collect::<Vec<_>>();
+                        charges.sort_unstable();
+                        let mut expected = [(100, 5), (input_tokens, 43)];
+                        expected.sort_unstable();
+                        assert_eq!(charges, expected);
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn at(session: &str, request: &str, sidechain: bool, input_tokens: u64, timestamp: i64) -> Entry {
+    Entry {
+        timestamp,
+        request: if request.is_empty() {
+            Request::Missing(None)
+        } else {
+            Request::Id(request.into())
+        },
+        ..entry(session, sidechain, input_tokens)
+    }
+}
+
+fn charges(rows: &[Entry]) -> Vec<u64> {
+    let (kept, _) = super::dedupe_ordered([rows.to_vec()], rows.len());
+    let mut inputs = kept
+        .iter()
+        .map(|row| row.usage.input_tokens)
+        .collect::<Vec<_>>();
+    inputs.sort_unstable();
+    inputs
+}
+
+#[test]
+fn a_parent_takes_one_record_without_a_request_id_however_often_it_repeats() {
+    let earlier = [
+        at("a", "r1", true, 10, 10),
+        at("a", "", false, 100, 10),
+        at("c", "r2", true, 20, 20),
+        at("a", "r2", true, 20, 20),
+        at("a", "", false, 200, 20),
+        at("c", "", false, 7, 99),
+    ];
+    let here = at("a", "p1", false, 300, 30);
+    let copy = at("b", "p1", false, 300, 30);
+    for later in [
+        vec![&here, &copy],
+        vec![&copy, &here],
+        vec![&copy, &here, &here],
+        vec![&here, &copy, &here],
+        vec![&here, &here, &copy, &copy, &here],
+    ] {
+        let rows = earlier.iter().chain(later).cloned().collect::<Vec<_>>();
+        assert_eq!(charges(&rows), [7, 200, 300]);
+    }
+}
+
+#[test]
+fn a_record_reached_through_the_request_id_uses_up_the_parents_only_claim() {
+    let first = [at("a", "p1", true, 10, 10), at("a", "", false, 100, 10)];
+    let here = at("a", "p1", false, 300, 30);
+    let rest = [
+        at("c", "r2", true, 20, 20),
+        at("a", "r2", true, 20, 20),
+        at("a", "", false, 200, 20),
+        at("c", "", false, 7, 99),
+        at("b", "p1", false, 301, 30),
+    ];
+    for (before, after) in [(1, 0), (1, 1), (0, 1), (0, 2)] {
+        let mut rows = first.to_vec();
+        rows.extend(std::iter::repeat_n(here.clone(), before));
+        rows.extend_from_slice(&rest);
+        rows.extend(std::iter::repeat_n(here.clone(), after));
+        assert_eq!(
+            charges(&rows),
+            [7, 200, 301],
+            "{before} before, {after} after"
+        );
+    }
+}
+
+#[test]
+fn a_parent_leaves_records_without_a_request_id_in_other_sessions() {
+    let rows = [
+        at("c", "r2", true, 20, 4),
+        at("a", "r2", true, 21, 4),
+        at("c", "", false, 43, 4),
+        at("a", "", false, 44, 4),
+        at("a", "p1", false, 50, 30),
+    ];
+    assert_eq!(charges(&rows), [43, 44, 50]);
+}
+
+#[test]
+fn one_parent_line_claims_every_replay_in_its_session() {
+    let mut indexes = DedupeIndexes::default();
+    let mut kept = Vec::new();
+    for row in [
+        block("a", "first", 10, true),
+        block("b", "second", 20, true),
+        block("a", "second", 20, true),
+        block("a", "parent", 100, false),
+    ] {
+        push_deduped_entry(row, &mut indexes, &mut kept);
+    }
+    let survivors = (0..kept.len())
+        .map(|slot| indexes.resolve(slot))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(survivors.len(), 1);
+}
+
+#[test]
+fn a_session_with_a_missing_request_id_only_passes_links_on() {
+    let rows = [
+        block("a", "parent", 100, false),
+        block("a", "side", 100, true),
+        requestless(7, false),
+        block("b", "side", 100, true),
+        block("b", "other", 100, true),
+    ];
+    let replays = |rows: &[Entry]| super::MessageIndex::new(rows.iter(), rows.len()).replays;
+    assert_eq!(replays(&rows), [3, 4]);
+
+    let mut unnamed = rows.to_vec();
+    unnamed.push(block("c", "", 100, true));
+    assert!(replays(&unnamed).is_empty());
+}
+
+#[test]
 fn mixed_request_ids_keep_the_timestamp_and_response_checks() {
     let rows = [
         streamed("parent", 7, false),
