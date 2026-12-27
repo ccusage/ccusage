@@ -23,6 +23,10 @@ fn map_state_belongs_to_one_chunk_or_serial_scan() {
     let fixture = Fixture::new();
     let caller = std::thread::current().id();
     let file = fixture.write_file("small.json", "1");
+    let parallel = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+    if !parallel {
+        eprintln!("No second CPU available, checking serial state only");
+    }
     for count in [1, 16, 80] {
         let files = vec![file.clone(); count];
         for serial in [true, false] {
@@ -37,12 +41,15 @@ fn map_state_belongs_to_one_chunk_or_serial_scan() {
             );
             let mut counts = std::collections::HashMap::new();
             for (id, seen) in rows {
-                if serial || count <= 16 {
-                    assert_eq!(id, caller);
-                }
                 let next = counts.entry(id).or_insert(0);
                 *next += 1;
                 assert_eq!(seen, *next);
+            }
+            if count > 16 && !serial && parallel {
+                assert!(counts.len() > 1);
+                assert!(!counts.contains_key(&caller));
+            } else {
+                assert_eq!(counts.get(&caller), Some(&count));
             }
             assert_eq!(counts.values().sum::<usize>(), count);
         }
