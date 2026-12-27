@@ -24,7 +24,7 @@ pub use source::SOURCE;
 use advisor::AdvisorUsages;
 use load::{
     MainThreadSessions, load_daily_summaries, load_daily_summaries_with_detection_progress,
-    load_entries_since, load_windowed_entries, main_thread_sessions, retain_copied_entries,
+    load_entries_since, main_thread_sessions, retain_copied_entries,
 };
 use usage_wire::{GuardedUsage, IteratedTokenUsage, Nullable, Rejection, non_null, nullable};
 
@@ -34,7 +34,7 @@ pub(crate) use paths::{
 };
 
 #[cfg(test)]
-use load::ClaudeEntry;
+use load::{ClaudeEntry, load_windowed_entries};
 
 #[cfg(test)]
 mod tests;

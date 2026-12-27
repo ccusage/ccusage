@@ -95,7 +95,7 @@ impl std::ops::Deref for ClaudeEntry {
     }
 }
 
-impl DedupedEntries {
+impl<E: dedupe::DedupEntry> DedupedEntries<E> {
     pub(super) fn main_thread_sessions(&self) -> MainThreadSessions {
         main_thread_sessions(&self.entries, &self.copies)
     }
@@ -154,7 +154,7 @@ pub(super) fn main_thread_sessions(
         .collect()
 }
 
-pub(crate) struct DailySummaries {
+pub(crate) struct ReportSummaries {
     pub(super) summaries: Vec<UsageSummary>,
     pub(super) detected: bool,
     pub(super) sessions: MainThreadSessions,
@@ -167,12 +167,12 @@ pub(crate) fn load_daily_summaries_with_detection_progress(
     owner: ProgressOwner,
     diagnostics: &Diagnostics,
     requested: impl FnOnce() -> bool,
-) -> Result<DailySummaries> {
+) -> Result<ReportSummaries> {
     let mut files = daily::DailyFiles::default();
     let daily = owner.run(progress::UsageLoadAgent("Claude"), shared.json, || {
         daily::load_daily_entries(&mut files, shared, project_filter, diagnostics)
     })?;
-    Ok(DailySummaries {
+    Ok(ReportSummaries {
         summaries: daily.summaries(false, report_window),
         detected: daily.detected,
         sessions: if requested() {

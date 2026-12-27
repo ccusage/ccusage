@@ -100,14 +100,6 @@ pub fn summary_rows(
         .collect()
 }
 
-pub fn summarize_entry_sessions(entries: &[LoadedEntry]) -> Result<Vec<UsageSummary>> {
-    session_groups(entries, crate::source::SessionScope::Project)
-        .into_values()
-        .map(|(_, group)| group.into_summary())
-        .collect::<Result<Vec<_>>>()
-        .map(nonempty_summaries)
-}
-
 pub fn summarize_source_sessions_in_order(entries: &[LoadedEntry]) -> Result<Vec<UsageSummary>> {
     let mut groups = session_groups(entries, crate::source::SessionScope::Source)
         .into_values()

@@ -10,7 +10,13 @@ use super::{
     ClaudeEntry, DisplayModels, accumulate::DailyAccumulator, match_report_files,
     read::read_usage_batch,
 };
-use crate::{extract_session_parts, load::load_entries_with_mode};
+use crate::{
+    MainThreadSessions, UsageLoadContext, extract_session_parts,
+    load::{DedupedEntries, ReportSummaries, load_entries_with_mode},
+    mirror_claims::read_claiming_files,
+    retain_copied_entries,
+};
+use ccusage_adapter_common::source::LoadRequest;
 
 #[derive(PartialEq)]
 struct SessionProject {
@@ -85,20 +91,94 @@ pub(crate) fn load_session_rows(
     let mut batches = Vec::new();
     let entries =
         progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
-            load_entries_with_mode(
-                shared,
-                project,
-                true,
-                &diagnostics,
-                shared.mode,
-                read_session_file,
-                |files| match_report_files(&mut batches, files),
-            )
-        })?
-        .entries;
+            read_sessions(&mut batches, shared, project, &diagnostics)
+        })?;
     diagnostics.emit(shared.debug);
+    Ok(summarize_sessions(
+        entries.entries,
+        &ReportWindow::from_shared(shared),
+    ))
+}
 
-    let window = ReportWindow::from_shared(shared);
+fn read_sessions<'a>(
+    batches: &'a mut Vec<Vec<SessionEntry>>,
+    shared: &SharedArgs,
+    project: Option<&str>,
+    diagnostics: &Diagnostics,
+) -> Result<DedupedEntries<&'a SessionEntry>> {
+    load_entries_with_mode(
+        shared,
+        project,
+        true,
+        diagnostics,
+        shared.mode,
+        read_session_file,
+        |files| match_report_files(batches, files),
+    )
+}
+
+pub(crate) fn load_session_summaries(
+    request: &LoadRequest<'_>,
+    shared: &SharedArgs,
+    joint_project: Option<&str>,
+    diagnostics: &Diagnostics,
+    requested: impl FnOnce() -> bool,
+) -> Result<ReportSummaries> {
+    let mut batches = Vec::new();
+    let mut sessions = MainThreadSessions::new();
+    let mut loaded =
+        request
+            .progress
+            .run(progress::UsageLoadAgent("Claude"), shared.json, || {
+                let Some(project) = joint_project else {
+                    return read_sessions(
+                        &mut batches,
+                        shared,
+                        request.options.claude_project,
+                        diagnostics,
+                    );
+                };
+                let context = UsageLoadContext::new(shared);
+                let files = read_claiming_files(shared, project, diagnostics, |path, root| {
+                    read_session_file(
+                        path,
+                        root,
+                        context.window().timezone(),
+                        context.table(),
+                        diagnostics,
+                    )
+                })?;
+                sessions = files.sessions;
+                let (entries, copies) = match_report_files(&mut batches, files.report);
+                let detected = !entries.is_empty() || files.pruned_usage;
+                Ok(DedupedEntries {
+                    entries,
+                    copies,
+                    detected,
+                })
+            })?;
+    if requested() {
+        retain_copied_entries(
+            &mut loaded.entries,
+            &mut loaded.copies,
+            &ReportWindow::from_shared(shared),
+            |entry| entry.date,
+        );
+        sessions.extend(loaded.main_thread_sessions());
+    }
+    let mut summaries =
+        summarize_sessions(loaded.entries, &ReportWindow::from_shared(request.shared));
+    summaries.sort_unstable_by(|a, b| {
+        (&a.project_path, &a.session_id).cmp(&(&b.project_path, &b.session_id))
+    });
+    Ok(ReportSummaries {
+        summaries,
+        detected: loaded.detected,
+        sessions,
+    })
+}
+
+fn summarize_sessions(entries: Vec<&SessionEntry>, window: &ReportWindow) -> Vec<UsageSummary> {
     let mut groups = Vec::new();
     let mut indexes = FxHashMap::default();
     for entry in entries {
@@ -127,7 +207,7 @@ pub(crate) fn load_session_rows(
         }
         group.usage.add_entry(entry);
     }
-    Ok(groups.into_iter().map(SessionGroup::into_summary).collect())
+    groups.into_iter().map(SessionGroup::into_summary).collect()
 }
 
 #[cfg(test)]
@@ -139,21 +219,25 @@ mod tests {
 
     #[test]
     fn packing_stops_at_a_version_change_in_the_same_session() {
-        let record = |version: &str, id: &str| {
-            serde_json::json!({
+        let record = |version: Option<&str>, id: &str| {
+            let mut row = serde_json::json!({
                 "timestamp": "2026-08-14T03:00:00Z",
                 "sessionId": "recorded",
                 "requestId": id,
-                "version": version,
                 "message": {"id": id, "model": "one", "usage": {"input_tokens": 10, "output_tokens": 1}}
-            }).to_string()
+            });
+            if let Some(version) = version {
+                row["version"] = version.into();
+            }
+            row.to_string()
         };
         let fixture = fs_fixture!({
             "projects/test/chat.jsonl": [
-                record("1.0.0", "m"),
-                record("1.0.0", "m"),
-                record("2.0.0", "m"),
-                record("2.0.0", "n"),
+                record(Some("1.0.0"), "m"),
+                record(Some("1.0.0"), "m"),
+                record(None, "m"),
+                record(Some("2.0.0"), "m"),
+                record(Some("2.0.0"), "n"),
             ].join("\n"),
         });
         let shared = SharedArgs {
@@ -168,10 +252,11 @@ mod tests {
             context.table(),
             &Diagnostics::new("claude"),
         );
-        assert_eq!(records.len(), 3);
+        assert_eq!(records.len(), 4);
         assert_eq!(records[0].repeats, 1);
         assert_eq!(records[0].project.version.as_deref(), Some("1.0.0"));
-        assert_eq!(records[1].project.version.as_deref(), Some("2.0.0"));
+        assert_eq!(records[1].project.version, None);
+        assert_eq!(records[2].project.version.as_deref(), Some("2.0.0"));
 
         let rows = Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root())
             .run(|| load_session_rows(&shared, None).unwrap());
