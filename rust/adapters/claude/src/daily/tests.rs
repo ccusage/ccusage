@@ -840,6 +840,29 @@ fn null_contract_rejections_claude_code_writes_stay_quiet() {
 }
 
 #[test]
+fn daily_keeps_both_session_claims_when_a_later_file_supplies_the_winner() {
+    let fixture = fs_fixture!({
+        "projects/demo/a.jsonl": r#"{"timestamp":"2026-05-22T02:34:40Z","sessionId":"a","requestId":"r","message":{"id":"m","usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        "projects/demo/b.jsonl": r#"{"timestamp":"2026-05-22T02:34:40Z","sessionId":"b","requestId":"r","message":{"id":"m","usage":{"input_tokens":10,"output_tokens":37}}}"#,
+    });
+    Environment::with_vars([(
+        "CLAUDE_CONFIG_DIR",
+        Some(fixture.root().as_os_str().to_os_string()),
+    )])
+    .run(|| {
+        let shared = SharedArgs {
+            mode: CostMode::Display,
+            ..SharedArgs::default()
+        };
+        let daily = load_daily(&shared, &Diagnostics::new("claude"));
+        assert_eq!(daily.summaries.len(), 1);
+        assert_eq!(daily.summaries[0].input_tokens, 10);
+        assert_eq!(daily.summaries[0].output_tokens, 37);
+        assert_eq!(daily.sessions, [Arc::from("a"), Arc::from("b")].into());
+    });
+}
+
+#[test]
 fn collects_sessions_of_counted_main_thread_usage_only() {
     let fixture = fs_fixture!({
         "projects/project-a/session-a.jsonl": r#"{"timestamp":"2026-01-02T10:00:00.000Z","sessionId":"session-a","requestId":"req-a","message":{"id":"msg-a","model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":1}}}"#,
@@ -1574,12 +1597,10 @@ fn daily_summaries_keep_label_order_for_extended_years() {
             entry.date = ccusage_core::cli::IsoDate::from_ymd(y, m, d).unwrap();
             entry
         })
-        .collect();
+        .collect::<Vec<_>>();
     let daily = super::DailyEntries {
-        deduped: super::DedupedDailyEntries {
-            entries,
-            copies: Vec::new(),
-        },
+        entries: entries.iter().collect(),
+        copies: Vec::new(),
         detected: true,
     };
     for group_by_project in [false, true] {

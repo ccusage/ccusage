@@ -243,13 +243,18 @@ fn sidechain_entry_replay_dedupe_hash(message_id: &str, session_id: &str) -> u64
     hasher.finish()
 }
 
+pub(super) fn ordered_batches<E>(mut files: Vec<(PathBuf, Vec<E>)>) -> Vec<Vec<E>> {
+    files.sort_by(|(left, _), (right, _)| usage_file_order(left, right));
+    files.into_iter().map(|(_, rows)| rows).collect()
+}
+
 pub(super) fn dedupe_files<E: DedupEntry>(
-    mut files: Vec<(PathBuf, Vec<E>)>,
+    files: Vec<(PathBuf, Vec<E>)>,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     let _span = ccusage_core::profiler::span("claude.dedupe");
-    files.sort_by(|(left, _), (right, _)| usage_file_order(left, right));
-    let entry_count = files.iter().map(|(_, entries)| entries.len()).sum();
-    dedupe_ordered(files.into_iter().map(|(_, rows)| rows), entry_count)
+    let batches = ordered_batches(files);
+    let entry_count = batches.iter().map(Vec::len).sum();
+    dedupe_ordered(batches, entry_count)
 }
 
 fn dedupe_ordered<E: DedupEntry, B: AsRef<[E]> + IntoIterator<Item = E>>(

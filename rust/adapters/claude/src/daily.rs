@@ -9,7 +9,7 @@ use crate::{
 
 use super::{
     MainThreadSessions, UsageLoadContext, containing_projects_root,
-    dedupe::{DedupKey, dedupe_files},
+    dedupe::{DedupKey, dedupe_borrowed, ordered_batches},
     main_thread_sessions,
     mirror_claims::read_claiming_files,
     paths::{claude_paths, projects_roots, read_usage_files_since, visit_usage_files},
@@ -31,30 +31,37 @@ pub(super) use read::{
 pub(super) use record::parse_usage_line;
 use record::{ClaudeEntry, RecordedCost};
 
-pub(super) struct DailyEntries {
-    deduped: DedupedDailyEntries,
+#[derive(Default)]
+pub(super) struct DailyFiles {
+    batches: Vec<Vec<ClaudeEntry>>,
+}
+
+pub(super) struct DailyEntries<'a> {
+    entries: Vec<&'a ClaudeEntry>,
+    copies: Vec<(usize, Arc<str>)>,
     pub(super) detected: bool,
 }
 
-impl DailyEntries {
+impl DailyEntries<'_> {
     pub(super) fn summaries(
         &self,
         group_by_project: bool,
         window: Option<&ccusage_core::ReportWindow>,
     ) -> Vec<UsageSummary> {
-        summarize_daily_entries(&self.deduped.entries, group_by_project, window)
+        summarize_daily_entries(&self.entries, group_by_project, window)
     }
 
     pub(super) fn sessions(&self) -> MainThreadSessions {
-        sessions(&self.deduped)
+        main_thread_sessions(&self.entries, &self.copies)
     }
 }
 
-pub(super) fn load_daily_entries(
+pub(super) fn load_daily_entries<'a>(
+    storage: &'a mut DailyFiles,
     shared: &SharedArgs,
     project_filter: Option<&str>,
     diagnostics: &Diagnostics,
-) -> Result<DailyEntries> {
+) -> Result<DailyEntries<'a>> {
     let paths = claude_paths()?;
     let context = UsageLoadContext::new(shared);
     let projects_roots = projects_roots(&paths);
@@ -86,18 +93,19 @@ pub(super) fn load_daily_entries(
             read,
         )
     };
-    Ok(finish_daily_files(shared, loaded_files, || {
+    Ok(finish_daily_files(storage, shared, loaded_files, || {
         pruned
             .iter()
             .any(|file| has_usage(file, containing_projects_root(file, &projects_roots)))
     }))
 }
 
-pub(super) fn load_claiming_daily_entries(
+pub(super) fn load_claiming_daily_entries<'a>(
+    storage: &'a mut DailyFiles,
     shared: &SharedArgs,
     project: &str,
     diagnostics: &Diagnostics,
-) -> Result<(DailyEntries, MainThreadSessions)> {
+) -> Result<(DailyEntries<'a>, MainThreadSessions)> {
     let context = UsageLoadContext::new(shared);
     let loaded = read_claiming_files(shared, project, diagnostics, |file, root| {
         read_daily_usage_file_with_diagnostics(
@@ -109,44 +117,35 @@ pub(super) fn load_claiming_daily_entries(
         )
     })?;
     Ok((
-        finish_daily_files(shared, loaded.report, || loaded.pruned_usage),
+        finish_daily_files(storage, shared, loaded.report, || loaded.pruned_usage),
         loaded.sessions,
     ))
 }
 
-fn finish_daily_files(
+fn finish_daily_files<'a>(
+    storage: &'a mut DailyFiles,
     shared: &SharedArgs,
     files: Vec<(PathBuf, Vec<ClaudeEntry>)>,
     pruned_usage: impl FnOnce() -> bool,
-) -> DailyEntries {
-    let deduped = (!files.is_empty()).then(|| {
-        let (entries, copies) = dedupe_files(files);
-        DedupedDailyEntries { entries, copies }
-    });
-    let mut deduped = deduped.unwrap_or(DedupedDailyEntries {
-        entries: Vec::new(),
-        copies: Vec::new(),
-    });
-    let detected = !deduped.entries.is_empty() || pruned_usage();
-    deduped.retain_entries_in(&ccusage_core::ReportWindow::from_shared(shared));
-    DailyEntries { deduped, detected }
-}
-
-pub(super) struct DedupedDailyEntries {
-    entries: Vec<ClaudeEntry>,
-    copies: Vec<(usize, Arc<str>)>,
-}
-
-impl DedupedDailyEntries {
-    fn retain_entries_in(&mut self, window: &ccusage_core::ReportWindow) {
-        super::retain_copied_entries(&mut self.entries, &mut self.copies, window, |entry| {
-            entry.date
-        });
+) -> DailyEntries<'a> {
+    let (mut entries, mut copies) = {
+        let _span = ccusage_core::profiler::span("claude.dedupe");
+        storage.batches = ordered_batches(files);
+        let count = storage.batches.iter().map(Vec::len).sum();
+        dedupe_borrowed(storage.batches.iter().map(Vec::as_slice), count)
+    };
+    let detected = !entries.is_empty() || pruned_usage();
+    super::retain_copied_entries(
+        &mut entries,
+        &mut copies,
+        &ccusage_core::ReportWindow::from_shared(shared),
+        |entry| entry.date,
+    );
+    DailyEntries {
+        entries,
+        copies,
+        detected,
     }
-}
-
-fn sessions(deduped: &DedupedDailyEntries) -> MainThreadSessions {
-    main_thread_sessions(&deduped.entries, &deduped.copies)
 }
 
 pub(super) struct ParsedUsage<'a> {
