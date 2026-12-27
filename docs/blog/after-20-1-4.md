@@ -221,27 +221,27 @@ The [fixture generator](https://github.com/ccusage/ccusage/blob/c20dc43dda1d7c59
 To run the chart comparison on Linux with Nix flakes, Git and Python 3.11 or later, save <a href="/blog/compare-reports.py" download>the runner</a> as `compare-reports.py` in an empty working directory. Allow room for the builds and tens of gigabytes of generated data. The runner executes a second copy of the CLI from a temporary directory. If your system blocks that, set `TMPDIR` to an executable filesystem first.
 
 ```sh
-git clone https://github.com/ccusage/ccusage.git repo
-git -C repo checkout --detach c20dc43dda1d7c5960bf136436c526b95ebba35b
-nix build --out-link release 'github:ccusage/ccusage/39959630d9cf960e2fe421be378d3c25aa000fe8#ccusage-static-telemetry'
-nix build --out-link current './repo#ccusage-static-telemetry'
-fixtures="$PWD/fixtures"
-(cd repo && nix develop --command just generate-benchmark-fixtures "$fixtures")
-python3 -I compare-reports.py "$fixtures" "$PWD/release/bin/ccusage" "$PWD/current/bin/ccusage" > local.csv
+git clone https://github.com/ccusage/ccusage.git repo &&
+  git -C repo checkout --detach c20dc43dda1d7c5960bf136436c526b95ebba35b &&
+  nix build --out-link release 'github:ccusage/ccusage/39959630d9cf960e2fe421be378d3c25aa000fe8#ccusage-static-telemetry' &&
+  nix build --out-link current './repo#ccusage-static-telemetry' &&
+  fixtures="$PWD/fixtures" &&
+  (cd repo && nix develop --command just generate-benchmark-fixtures "$fixtures") &&
+  python3 -I compare-reports.py "$fixtures" "$PWD/release/bin/ccusage" "$PWD/current/bin/ccusage" > local.csv
 ```
 
 Every run starts a fresh process, directly, with `--offline --json`, UTC and an isolated home directory. Each build gets two warm-ups per command. I run all six possible orders of the three executables twice. Timing starts immediately before launching the CLI and ends when it exits. CPU time adds up work across threads. Peak memory is the maximum resident set size for that process. The bars show medians of 12 runs, with a common scale starting at zero for each metric.
 
 I caught a mistake in my first version of the runner. OpenCode had exactly the same peak memory reading every time. The Python process had just parsed a much larger report and its own memory use was showing up in the child's high-water mark. The published runner reads the JSON in a separate process, checks the measurement floor with `true` and rejects a comparison if the output bytes differ. I reran the entire set.
 
-For the smaller Codex run, download <a href="/blog/codex-input.py" download>the generator</a> and <a href="/blog/compare-codex.py" download>the timing script</a> into the same directory. The script compiles the small C launcher with `cc`. These commands fetch the published Linux x64 package once and generate another 214 MB of data. Neither step is timed.
+For the smaller Codex run, download <a href="/blog/codex-input.py" download>the generator</a> and <a href="/blog/compare-codex.py" download>the timing script</a> into the same directory. The script compiles the small C launcher with `cc`. These commands fetch the published Linux x64 package once and generate another 214 MB of data. Neither step is timed. The commands stop before extraction if the downloaded archive has the wrong checksum.
 
 ```sh
-python3 -I codex-input.py codex-control
-curl -fLo linux.tgz https://registry.npmjs.org/@ccusage/ccusage-linux-x64/-/ccusage-linux-x64-20.1.4.tgz
-echo 'f6aa7217f847b0c3649f6d472ce10cb021ef4d5f28beb78aeeca25000cb31c96  linux.tgz' | sha256sum -c -
-tar -xzf linux.tgz package/bin/ccusage
-python3 -I compare-codex.py codex-control package/bin/ccusage release/bin/ccusage current/bin/ccusage > codex-local.csv
+python3 -I codex-input.py codex-control &&
+  curl -fLo linux.tgz https://registry.npmjs.org/@ccusage/ccusage-linux-x64/-/ccusage-linux-x64-20.1.4.tgz &&
+  echo 'f6aa7217f847b0c3649f6d472ce10cb021ef4d5f28beb78aeeca25000cb31c96  linux.tgz' | sha256sum -c - &&
+  tar -xzf linux.tgz package/bin/ccusage &&
+  python3 -I compare-codex.py codex-control package/bin/ccusage release/bin/ccusage current/bin/ccusage > codex-local.csv
 ```
 
 The script checks the total before accepting a timing. Cached input and reasoning output are already in that count. Adding them again would inflate the total.
@@ -262,7 +262,14 @@ I alternated which build went first, with two warm-ups and 12 measured pairs per
 
 I wanted one last number before publishing this. How long would the report take once it counted all 41 tokens?
 
-I went back to the second Linux machine after [#2946](https://github.com/ccusage/ccusage/pull/2946) landed. I kept the v20.1.4 binary and the generated files, built [`9ab770a32`](https://github.com/ccusage/ccusage/commit/9ab770a328c905ee45a2c14197eaebc530b53e4e) with the same Nix target and repeated the ten commands with a fresh control copy. To repeat this run, use that commit for the `current` build in the instructions above and keep the fixture generator at `c20dc43dd`.
+I went back to the second Linux machine after [#2946](https://github.com/ccusage/ccusage/pull/2946) landed. I kept the v20.1.4 binary and the generated files, built [`9ab770a32`](https://github.com/ccusage/ccusage/commit/9ab770a328c905ee45a2c14197eaebc530b53e4e) with the same Nix target and repeated the ten commands with a fresh control copy.
+
+To repeat it, start in the directory where you [ran the original comparison](#how-to-repeat-the-linux-run). Leave `repo` at `c20dc43dd`. The first run already created `fixtures` and `release`. Build the corrected version separately so you can compare both sets of results.
+
+```sh
+nix build --out-link corrected 'github:ccusage/ccusage/9ab770a328c905ee45a2c14197eaebc530b53e4e#ccusage-static-telemetry' &&
+  python3 -I compare-reports.py "$PWD/fixtures" "$PWD/release/bin/ccusage" "$PWD/corrected/bin/ccusage" > corrected.csv
+```
 
 The combined report went from **1,339 to 1,091 ms** (18.5% less time) and from **935 to 761 MiB** (18.6% less peak memory). The control took 1,107 ms. The new build beat v20.1.4 in all twelve rounds. The executable grew from 7,467,944 to 8,784,008 bytes on this machine. All [360 measurements](/blog/release-integration.csv) have matching output hashes for each command. As before, I checked the completed responses separately.
 

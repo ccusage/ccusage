@@ -16,17 +16,12 @@ On 17 May 2026, [ccusage 19](https://github.com/ccusage/ccusage/releases/tag/v19
 
 That default was convenient for anyone using several tools. It also meant a script could start reporting a higher total overnight. To keep answering “what did I spend on Claude Code?”, you had to name Claude explicitly.
 
-```bash
-# All detected agents
-ccusage daily
-
-# The scope of the old daily report
-ccusage claude daily
-
-# Options specific to one agent
-ccusage claude daily --breakdown
-ccusage codex monthly --speed fast
-```
+| What to report                         | Command in v19                       |
+| -------------------------------------- | ------------------------------------ |
+| Daily usage across all detected agents | `ccusage daily`                      |
+| Daily usage for Claude Code alone      | `ccusage claude daily`               |
+| Claude Code's daily usage by model     | `ccusage claude daily --breakdown`   |
+| Monthly Codex costs at the fast rate   | `ccusage codex monthly --speed fast` |
 
 The [combined reports](https://github.com/ccusage/ccusage/pull/1000) shared a small set of options, including date ranges, time zones, offline pricing and JSON output. A project filter meant something specific to Claude Code, so it belonged under `ccusage claude`. The existing `ccusage blocks` and `ccusage statusline` shortcuts still worked.
 
