@@ -19,8 +19,9 @@ mod links;
 
 pub(super) use links::{parse_block_links, parse_line_links};
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(super) struct ClaudeEntry<P = Arc<str>> {
+    pub(super) repeats: u8,
     pub(super) key: DedupKey,
     pub(super) is_sidechain: bool,
     pub(super) date: IsoDate,
@@ -35,7 +36,26 @@ pub(super) struct ClaudeEntry<P = Arc<str>> {
 
 const _: () = assert!(size_of::<ClaudeEntry>() == 192);
 
-#[derive(Clone, Copy, Debug)]
+impl<P: PartialEq> ClaudeEntry<P> {
+    pub(super) fn append_to(mut self, entries: &mut Vec<Self>) {
+        if let Some(last) = entries.last_mut()
+            && last.repeats < u8::MAX
+            && !self.is_sidechain
+            && self.key.request.id().is_some()
+            && self.key.message_id.is_some()
+        {
+            self.repeats = last.repeats;
+            if *last == self {
+                last.repeats += 1;
+                return;
+            }
+            self.repeats = 0;
+        }
+        entries.push(self);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum RecordedCost {
     Absent,
     Unbilled,
@@ -60,6 +80,10 @@ impl RecordedCost {
 }
 
 impl<P> DedupEntry for ClaudeEntry<P> {
+    fn occurrences(&self) -> usize {
+        usize::from(self.repeats) + 1
+    }
+
     fn timestamp(&self) -> TimestampMs {
         self.key.timestamp
     }

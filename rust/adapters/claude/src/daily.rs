@@ -192,6 +192,7 @@ impl ParsedUsage<'_> {
         project: impl FnOnce(Arc<str>) -> P,
     ) -> ClaudeEntry<P> {
         ClaudeEntry {
+            repeats: 0,
             model: models.intern(self.raw_model.as_deref(), &self.usage),
             key: self.key,
             is_sidechain: self.is_sidechain,
