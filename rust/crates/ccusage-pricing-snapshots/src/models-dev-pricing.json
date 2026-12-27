@@ -1179,6 +1179,17 @@
 		},
 		"provider": "crusoe"
 	},
+	"Qwen/Qwen3-30B-A3B-Instruct-2507-TEE": {
+		"cost": {
+			"cache_read": 0.05,
+			"input": 0.1,
+			"output": 0.32
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "chutes"
+	},
 	"Qwen/Qwen3-Coder-480B-A35B-Instruct": {
 		"cost": {
 			"cache_read": 0.1,
@@ -1221,6 +1232,17 @@
 			"context": 262144
 		},
 		"provider": "huggingface"
+	},
+	"Qwen/Qwen3-Coder-Next-TEE": {
+		"cost": {
+			"cache_read": 0.0495,
+			"input": 0.11,
+			"output": 0.8
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "chutes"
 	},
 	"Qwen/Qwen3-Embedding-0.6B": {
 		"cost": {
@@ -1305,6 +1327,17 @@
 			"context": 131072
 		},
 		"provider": "doubleword"
+	},
+	"Qwen/Qwen3-VL-30B-A3B-Instruct-TEE": {
+		"cost": {
+			"cache_read": 0.085,
+			"input": 0.17,
+			"output": 0.65
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "chutes"
 	},
 	"Qwen/Qwen3-VL-30B-A3B-Thinking": {
 		"cost": {
@@ -12455,6 +12488,17 @@
 		},
 		"provider": "meganova"
 	},
+	"deepseek-ai/DeepSeek-V3.2-TEE": {
+		"cost": {
+			"cache_read": 0.13,
+			"input": 0.26,
+			"output": 0.42
+		},
+		"limit": {
+			"context": 163840
+		},
+		"provider": "chutes"
+	},
 	"deepseek-ai/DeepSeek-V4-Flash": {
 		"cost": {
 			"cache_read": 0.018,
@@ -12628,9 +12672,9 @@
 	},
 	"deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE": {
 		"cost": {
-			"cache_read": 0.077,
-			"input": 0.55,
-			"output": 1.4
+			"cache_read": 0.002,
+			"input": 0.2,
+			"output": 1.05
 		},
 		"limit": {
 			"context": 1048576
@@ -25015,6 +25059,17 @@
 		},
 		"provider": "alibaba-cn"
 	},
+	"kimi/kimi-k3.2-flash": {
+		"cost": {
+			"cache_read": 0.006,
+			"input": 0.3,
+			"output": 1.2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "orcarouter"
+	},
 	"kolibri-1": {
 		"cost": {
 			"cache_read": 0.08,
@@ -26057,6 +26112,17 @@
 			"context": 10000000
 		},
 		"provider": "amazon-bedrock"
+	},
+	"meta/Muse-Glimmer-1.5-30B-TEE": {
+		"cost": {
+			"cache_read": 0.039,
+			"input": 0.3,
+			"output": 1.2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "chutes"
 	},
 	"meta/llama-3.1-70b": {
 		"cost": {
@@ -27901,6 +27967,17 @@
 			"context": 128000
 		},
 		"provider": "io-net"
+	},
+	"mistralai/Mistral-Nemo-Instruct-2407-TEE": {
+		"cost": {
+			"cache_read": 0.015,
+			"input": 0.03,
+			"output": 0.03
+		},
+		"limit": {
+			"context": 131072
+		},
+		"provider": "chutes"
 	},
 	"mistralai/Mistral-Small-3.2-24B-Instruct-2506": {
 		"cost": {
@@ -33593,6 +33670,17 @@
 			"context": 32768
 		},
 		"provider": "thinkingmachines"
+	},
+	"openai/gpt-oss-120b-TEE": {
+		"cost": {
+			"cache_read": 0.0315,
+			"input": 0.09,
+			"output": 0.36
+		},
+		"limit": {
+			"context": 131072
+		},
+		"provider": "chutes"
 	},
 	"openai/gpt-oss-120b-Ultra": {
 		"cost": {
