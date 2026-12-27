@@ -968,6 +968,37 @@ fn sidechain_copies_link_sessions_without_joining_parent_requests() {
 }
 
 #[test]
+fn a_sidechain_without_a_link_to_the_parent_is_a_separate_charge() {
+    let mut rows = [
+        block("a", "p", 100, false),
+        block("a", "s", 100, true),
+        block("b", "s", 100, true),
+        block("c", "u", 300, true),
+    ];
+    in_every_order(&mut rows, |kept| {
+        assert_eq!(kept.len(), 2);
+        let side = kept.iter().find(|row| row.is_sidechain()).unwrap();
+        assert_eq!(side.request_id(), Some("u"));
+        assert_eq!(side.usage.input_tokens, 300);
+    });
+}
+
+#[test]
+fn mixed_request_ids_keep_the_timestamp_and_response_checks() {
+    let rows = [
+        streamed("parent", 7, false),
+        streamed("side", 7, true),
+        block("b", "side", 100, true),
+        Entry {
+            session: Arc::from("b"),
+            ..requestless(7, true)
+        },
+    ];
+    let index = super::MessageIndex::new(rows.iter(), rows.len());
+    assert!(index.replays.is_empty());
+}
+
+#[test]
 fn a_completed_response_still_wins_over_its_replays() {
     let mut rows = [
         Entry {
