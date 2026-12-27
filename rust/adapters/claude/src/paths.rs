@@ -143,7 +143,12 @@ pub(super) fn read_usage_files_since<T: Send>(
     let roots = projects_roots(paths);
     let threshold = prune_threshold(shared, now);
     #[cfg(target_os = "linux")]
-    let site = drvfs::report_site(shared.single_thread, threshold.is_some(), &roots);
+    let site = drvfs::report_site(
+        shared.single_thread,
+        threshold,
+        &roots,
+        Path::new("/proc/self/mountinfo"),
+    );
     #[cfg(not(target_os = "linux"))]
     let site = ProbeSite::for_run(shared.single_thread);
     read_files_since_at(

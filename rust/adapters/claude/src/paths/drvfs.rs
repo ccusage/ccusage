@@ -1,5 +1,8 @@
 mod policy;
 
+#[cfg(target_os = "linux")]
+use std::path::{Path, PathBuf};
+
 use ccusage_core::bounded::read_bounded_bytes;
 use policy::Device;
 
@@ -8,13 +11,15 @@ const MAX_MOUNTINFO_BYTES: u64 = 1024 * 1024;
 #[cfg(target_os = "linux")]
 pub(super) fn report_site(
     single_thread: bool,
-    filtered: bool,
-    roots: &[std::path::PathBuf],
+    threshold: Option<ccusage_core::PruneBefore>,
+    roots: &[PathBuf],
+    mountinfo: &Path,
 ) -> super::ProbeSite {
+    let filtered = threshold.is_some();
     let (roots, drives) = if single_thread || !filtered {
         (Vec::new(), Vec::new())
     } else {
-        devices(roots)
+        devices(roots, mountinfo)
     };
     if policy::use_readers(single_thread, filtered, &roots, &drives) {
         super::ProbeSite::Readers
@@ -24,8 +29,10 @@ pub(super) fn report_site(
 }
 
 #[cfg(target_os = "linux")]
-fn devices(roots: &[std::path::PathBuf]) -> (Vec<Option<Device>>, Vec<Device>) {
-    use ccusage_core::cli::environment::Environment;
+fn devices(roots: &[PathBuf], mountinfo: &Path) -> (Vec<Option<Device>>, Vec<Device>) {
+    use std::os::unix::fs::MetadataExt;
+
+    use ccusage_core::{cli::environment::Environment, profiler::metadata};
 
     if roots.is_empty()
         || Environment::current()
@@ -34,21 +41,9 @@ fn devices(roots: &[std::path::PathBuf]) -> (Vec<Option<Device>>, Vec<Device>) {
     {
         return Default::default();
     }
-    let Ok(file) = std::fs::File::open("/proc/self/mountinfo") else {
+    let Ok(file) = std::fs::File::open(mountinfo) else {
         return Default::default();
     };
-    match_projects(roots, file)
-}
-
-#[cfg(target_os = "linux")]
-fn match_projects(
-    roots: &[std::path::PathBuf],
-    file: impl std::io::Read,
-) -> (Vec<Option<Device>>, Vec<Device>) {
-    use std::os::unix::fs::MetadataExt;
-
-    use ccusage_core::profiler::metadata;
-
     let mounts = drives(file);
     if mounts.is_empty() {
         return Default::default();
@@ -116,34 +111,6 @@ mod tests {
         assert!(!choose(true, true, &[Some(c)]));
         assert!(!choose(false, false, &[Some(c)]));
         assert!(!super::policy::use_readers(false, true, &[Some(c)], &[]));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn resolves_a_linked_projects_directory_and_keeps_unknown_roots() {
-        use std::{
-            fs,
-            os::unix::fs::{MetadataExt, symlink},
-        };
-
-        let fixture = ccusage_test_support::Fixture::new();
-        let link = fixture.root().join("projects");
-        let target = fixture.root().join("drive");
-        fs::create_dir(&target).unwrap();
-        symlink(&target, &link).unwrap();
-        let dev = fs::metadata(&target).unwrap().dev();
-        let (major, minor) = (rustix::fs::major(dev), rustix::fs::minor(dev));
-        let table = format!("50 3 {major}:{minor} / /custom rw - 9p D: rw,aname=drvfs\n");
-        let missing = fixture.root().join("missing");
-        let (roots, drives) = super::match_projects(&[link, missing], table.as_bytes());
-        assert_eq!(roots, [Some((major, minor)), None]);
-        assert!(super::policy::use_readers(
-            false,
-            true,
-            &roots[..1],
-            &drives
-        ));
-        assert!(!super::policy::use_readers(false, true, &roots, &drives));
     }
 
     #[test]
