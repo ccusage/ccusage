@@ -16,6 +16,12 @@ Read the nearest `AGENTS.md` before editing:
 - `rust/adapters/AGENTS.md` - adapter crates
 - `docs/AGENTS.md` - VitePress documentation site
 
+## Pull requests
+
+Use the [repository title check](.agents/skills/create-pr/SKILL.md#title-check)
+after publishing and before merging or queuing every PR, including each layer
+of a stack.
+
 ## Credit
 
 When a change reuses someone else's commit, branch, fork, or PR, including one

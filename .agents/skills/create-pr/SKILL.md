@@ -1,6 +1,6 @@
 ---
 name: create-pr
-description: Branches, commits, pushes, and opens a pull request or a stack of PRs. Use before opening any PR, whether the user asks for one or the task calls for it.
+description: Branches, commits, pushes, and opens a pull request or a stack of PRs. Use when opening PRs and to check titles before merging or queuing.
 ---
 
 # Create PR
@@ -16,11 +16,7 @@ independent work into separate PRs; stack only work that depends on another PR.
    Otherwise create a `feature/`, `fix/`, or `chore/` branch when on `main`.
 2. Leave out unrelated changes, temporary files, secrets, and debug edits, then
    commit with the `commit` skill.
-3. Title: follow the repository's convention (check recent merged PRs; default
-   to a Conventional Commit type). State why the change matters, not the
-   mechanism:
-   - ❌ `perf(server): negotiate permessage-deflate on the websocket`
-   - ✅ `perf(server): cut websocket frame size by 70%+ with gzipping`
+3. Draft a title for each PR.
 4. Start the body with the attribution note from the `leaving-pr-comments`
    skill, worded `🤖 **<model> opened this on behalf of <user>**`; its
    exclusion of PR descriptions does not apply here. Omit it only when the
@@ -30,7 +26,8 @@ independent work into separate PRs; stack only work that depends on another PR.
    bodies with `--body-file -`.
 5. For a visible change, attach real screenshots or short videos with
    `gh pr create --attach` (see `gh pr create --help`); never invent media.
-6. Publish:
+6. Run the [title check](#title-check) against each completed PR body.
+7. Publish:
    - Ordinary PR: `git push -u origin <branch>` and `gh pr create --base <target-branch>`
      using the requested target, or the repository default when unspecified.
      Open it ready for review, not as a draft, so review bots run. If GraphQL is
@@ -38,5 +35,17 @@ independent work into separate PRs; stack only work that depends on another PR.
    - Stacked PRs (when asked, or the branch is already stacked): use the
      `gh-stack` skill, verifying parent-child ancestry, and report every PR URL
      from bottom to top.
-7. Report the PR URL. Don't call it ready until checks and review feedback have
-   been looked at; to watch them, use the `babysit-pr` skill.
+8. Check each published title, then report the PR URLs. Review checks and
+   feedback before calling the change ready. Use `babysit-pr` for monitoring.
+
+## Title check
+
+Treat commit subjects and generated titles as drafts. Apply the
+[title and evidence rules](../../../CONTRIBUTING.md#commit-and-pr-titles)
+to each claim against the diff and the evidence in that PR's body.
+For a stacked PR, compare the layer with its immediate parent. Attribute
+measurements against the start of the stack to the whole stack.
+
+Read the live titles after publication and again before merge or queue entry.
+Correct and re-read any mismatch. Preserve the verified title in the squash
+subject.

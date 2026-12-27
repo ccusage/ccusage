@@ -22,7 +22,62 @@ def "main pr" []: nothing -> nothing {
     | from json
     | flatten
     | get filename
-    validate "PR title" ($pull_request.title | str trim) $paths
+    let title = $pull_request.title | str trim
+    validate "PR title" $title $paths
+    if (parse-subject $title).type? == "perf" {
+        check-measurements $title ($pull_request.body? | default "")
+    }
+}
+
+def has-comparison [body: string]: nothing -> bool {
+    let count = '(?:reads|writes|calls|syscalls|faults|allocations|requests|queries)'
+    let rate = '(?:' + $count + '|req|ops|rows|tokens)/(?:s|sec|min|h)'
+    let metric = '(?:' + $rate + '|' + $count + ')'
+    let unit = '[ \t]*(?:%|×|(?:x|ns|µs|μs|us|ms|s|secs?|seconds?|mins?|minutes?|h|hrs?|hours?|[kmgt]i?b|' + $metric + ')\b)'
+    let reading = '(?i)\d' + $unit
+    let readings = $body | parse --regex $reading | take 2 | length
+    if $readings == 2 {
+        return true
+    }
+    let number = '\b\d+(?:[,.]\d+)*'
+    let separator = '[ \t]*(?:\bto\b|→|->)[ \t]*'
+    let span = $number + $separator + $number
+    let counter = '(?i)\b' + $metric + '\b[ \t]*(?:(?:fell|dropped|went)[ \t]+from|from|:)[ \t]*'
+    (
+        ($body =~ ($counter + $span))
+        or ($body =~ ('(?i)' + $span + $unit))
+        or ($body =~ ($reading + $separator + $number))
+    )
+}
+
+def check-measurements [title: string, body: string]: nothing -> nothing {
+    let clauses = $title
+    | str replace --all --regex '(?i)\b(?:then|while|but)\b|\band\b(?!\s+\S+\s+(?:at|to)\s+\d)' ';'
+    let claims = $clauses
+    | str replace --all --regex '(?i)(?:[:,;]|\bto)\s+(?:cap|limit|bound)\b[^,:;]*?\b(?:at|to)\s+\d+' ''
+    let relative = (
+        ($claims =~ '(?i)\d[ \t]*(?:%|×|x\b)|\b(?:halve[sd]?|half|twice (?:as|the))\b')
+        or ($claims =~ '(?i)(?:[:,;]|\bto)\s+(?:(?:[a-z]+ly|almost)\s+)?(?:double|triple)\b|\b(?:double|triple)[sd]\b')
+    )
+    let absolute = (
+        ($claims =~ '(?i)\b(?:by|from|near|to|under)\s+\d')
+        or ($title =~ '(?i)\band\s+(?:cut|reduce|shrink|lower|drop|raise|increase)\s+to\s+\d')
+        or ($title =~ '(?i)\bfrom\s+\d[\d,.]*\s*(?:\w+|%)?\s+to\s+\d')
+    )
+    if not $relative and not $absolute and $clauses != $claims {
+        return
+    }
+    match [
+        ($relative or $absolute)
+        (has-comparison $body)
+    ] {
+        [false, true] => {
+            print "::warning title=Check the performance title::If the measurements show a gain for this PR, name the metric, improvement and workload in its title before squash."
+        }
+        [true, false] => {
+            print "::warning title=Check the performance evidence::Include the before and after measurements, workload and reproduction steps for the title's claim in the PR body."
+        }
+    }
 }
 
 export def validate [what: string, line: string, paths: list<string>]: nothing -> nothing {

@@ -67,8 +67,20 @@ Commits and PR titles follow [Conventional Commits](https://www.conventionalcomm
 belongs to one agent, the scope is that agent's directory name under `rust/adapters/` — `fix(kimi): ...`,
 `feat(codex): ...` — rather than a label invented for the occasion.
 
-A `commit-msg` hook checks this against your staged files, and CI checks the PR title, since a squash merge
-turns that title into the commit that lands on `main`.
+Lead with what improves for the reader. A `perf` title should identify the metric, the measured
+change and the workload it applies to. For example, [#2909](https://github.com/ccusage/ccusage/pull/2909)
+sped up `codex daily` by 399× on a chain of 512 forked threads with matching usage. Its ordinary
+large fixture showed no such gain.
+
+Make that result reproducible in the PR body. Identify the two revisions, command, input shape,
+build and machine, give before and after values with units and the run count, and explain how
+you checked the output. Include relevant trade-offs and control cases. Attribute a comparison
+against the base of a stack to the whole stack. If you have no measurements for a particular
+layer, describe a concrete effect you can demonstrate for that layer.
+
+The `commit-msg` hook checks the scope against the staged files. CI checks the title's format
+and scope and flags possible gaps between a `perf` title and its evidence. Review the published
+title against the evidence before squash, since it becomes the commit subject on `main`.
 
 The dev shell sets up the Git hooks as config-based hooks, which need Git 2.54 or later. Older Git skips
 them without a warning, so commit with the dev shell's Git or another Git 2.54+.
