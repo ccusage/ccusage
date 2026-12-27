@@ -1221,6 +1221,37 @@ fn sidechain_line(
 }
 
 #[test]
+fn a_copied_sidechain_adds_no_charge_in_another_session() {
+    let fixture = Fixture::new();
+    let time = "2026-09-11T12:00:00Z";
+    let parent = usage_line(time, "a", "m", "primary", 1.5);
+    let lines = [
+        sidechain_line(time, "a", "m", "primary", 1.5),
+        sidechain_line(time, "b", "m", "replay", 3.5),
+        sidechain_line(time, "a", "m", "replay", 3.5),
+        parent,
+    ];
+    fixture.write_file("projects/project-a/session-a.jsonl", lines.join("\n"));
+
+    for report in ["daily", "session"] {
+        for (mode, cost) in [("auto", 1.5), ("display", 1.5), ("calculate", 0.00006)] {
+            let output = claude_command(&fixture)
+                .args(["claude", report, "--json", "--offline", "--mode", mode])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let totals = &json["totals"];
+            assert_eq!(totals["totalTokens"], 12, "{report} {mode} {totals}");
+            assert!(
+                (totals["totalCost"].as_f64().unwrap() - cost).abs() < 1e-12,
+                "{report} {mode} {totals}"
+            );
+        }
+    }
+}
+
+#[test]
 fn bounded_reports_keep_restored_progress_entries() {
     let fixture = Fixture::new();
     let old = "2026-09-01T12:00:00Z";

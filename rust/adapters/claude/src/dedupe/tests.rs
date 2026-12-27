@@ -215,6 +215,40 @@ fn in_every_order(rows: &mut [Entry], check: impl Fn(&[&Entry])) {
 }
 
 #[test]
+fn a_parent_absorbs_every_replay_of_its_own_message_once() {
+    let parent = Entry {
+        timestamp: 2,
+        ..streamed("first", 41, false)
+    };
+    let replay = [
+        Entry {
+            timestamp: 2,
+            ..streamed("first", 41, true)
+        },
+        Entry {
+            timestamp: 2,
+            session: Arc::from("b"),
+            priced: true,
+            ..streamed("second", 1, true)
+        },
+        Entry {
+            timestamp: 4,
+            priced: true,
+            ..streamed("second", 0, true)
+        },
+    ];
+    for count in [1, 2] {
+        let mut rows = replay.to_vec();
+        rows.extend(std::iter::repeat_n(parent.clone(), count));
+        in_every_order(&mut rows, |kept| {
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].usage, parent.usage);
+            assert!(!kept[0].is_sidechain());
+        });
+    }
+}
+
+#[test]
 fn a_requestless_survivor_cannot_join_two_explicit_requests() {
     let mut batch = [
         streamed("r2", 1, false),
@@ -880,4 +914,76 @@ fn a_message_hash_collision_promotes_both_ids_without_combining_them() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].usage.input_tokens, 48);
     assert_eq!(rows[1].usage.input_tokens, 36);
+}
+
+#[test]
+fn sidechain_copies_link_sessions_without_joining_parent_requests() {
+    let parent = streamed("p", 7, false);
+    let side = |session: &str, request: &str| Entry {
+        session: Arc::from(session),
+        ..streamed(request, 7, true)
+    };
+    let a = side("a", "s");
+    let b = side("b", "s");
+    for mut batch in [
+        vec![parent.clone(), a.clone(), b.clone(), side("b", "t")],
+        vec![parent.clone(), side("b", "p"), b.clone()],
+        vec![
+            parent.clone(),
+            block("a", "s", 200, true),
+            block("b", "s", 200, true),
+        ],
+    ] {
+        in_every_order(&mut batch, |rows| {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].usage, parent.usage);
+            assert!(!rows[0].is_sidechain());
+        });
+    }
+
+    let other = Entry {
+        sidechain: false,
+        ..b.clone()
+    };
+    for mut batch in [
+        vec![parent.clone(), b.clone()],
+        vec![
+            parent.clone(),
+            a.clone(),
+            b.clone(),
+            streamed("q", 7, false),
+        ],
+        vec![parent.clone(), a, b.clone(), other.clone()],
+        vec![parent, side("b", "p"), b, other],
+    ] {
+        let batch_parents = batch.iter().filter(|row| !row.is_sidechain()).count();
+        in_every_order(&mut batch, |rows| {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(
+                rows.iter().filter(|r| !r.is_sidechain()).count(),
+                batch_parents
+            );
+        });
+    }
+}
+
+#[test]
+fn a_completed_response_still_wins_over_its_replays() {
+    let mut rows = [
+        Entry {
+            timestamp: 1,
+            ..streamed("first", 1, false)
+        },
+        Entry {
+            timestamp: 2,
+            ..streamed("first", 41, true)
+        },
+        block("a", "second", 100, true),
+        block("b", "second", 100, true),
+    ];
+    in_every_order(&mut rows, |kept| {
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].request_id(), Some("first"));
+        assert_eq!(kept[0].usage.output_tokens, 41);
+    });
 }

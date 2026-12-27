@@ -293,6 +293,7 @@ fn dedupe_rows<E: DedupEntry>(
         mut messages,
         by_row,
         completions,
+        replays,
     } = index;
     let mut deduped_indexes = DedupeIndexes {
         completion_rewrites: completions
@@ -305,8 +306,10 @@ fn dedupe_rows<E: DedupEntry>(
     let mut copies = Vec::new();
     let mut updates = Vec::with_capacity(completions.len());
     let mut completions = completions.into_iter().peekable();
+    let mut replays = replays.into_iter().peekable();
     for (position, entry) in rows {
         let slot = by_row[position];
+        let replayed = replays.next_if_eq(&position).is_some();
         let completion = completions.next_if(|c| c.position == position);
         if let Some(completion) = completion {
             let mut update = entry;
@@ -314,6 +317,9 @@ fn dedupe_rows<E: DedupEntry>(
                 update.include_hook_session();
             }
             updates.push((slot, update, completion.rewrites));
+            continue;
+        }
+        if replayed {
             continue;
         }
         if let Some((index, discarded)) = push_message(
@@ -492,6 +498,7 @@ struct MessageIndex {
     messages: Vec<Message>,
     by_row: Vec<usize>,
     completions: Vec<Completion>,
+    replays: Vec<usize>,
 }
 
 impl MessageIndex {
@@ -515,7 +522,7 @@ impl MessageIndex {
                 origins.push(Origins::default());
             }
             if row.is_sidechain() {
-                origins[slot].side = true;
+                origins[slot].sides = origins[slot].sides.saturating_add(1);
             } else {
                 origins[slot].parent = true;
             }
@@ -525,22 +532,91 @@ impl MessageIndex {
         // NOTE(2026-12-27, #2946): Only messages seen in both streams can have a completion. Keep every copy in those groups until the price and timestamp checks finish.
         let candidates = rows.enumerate().filter(|(position, _)| {
             let origin = &origins[by_row[*position]];
-            origin.parent && origin.side
+            origin.parent && origin.sides != 0
         });
+        let replays = if origins
+            .iter()
+            .any(|origin| origin.parent && origin.sides > 1)
+        {
+            let mut shared = candidates
+                .clone()
+                .filter(|(position, _)| origins[by_row[*position]].sides > 1)
+                .map(|(position, row)| (position, row as &dyn DedupEntry));
+            copied_replays(&mut shared)
+        } else {
+            Vec::new()
+        };
         let completions = completed_responses(candidates);
         let messages = vec![Message::Pending; origins.len()];
         Self {
             messages,
             by_row,
             completions,
+            replays,
         }
     }
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Route<'a> {
+    Session(&'a str),
+    Request(&'a str),
+}
+
+// NOTE(2026-12-27, #913): A /btw replay can change request IDs in its own session, then keep its new ID across sessions (#1765). Resolve both links before a parent replaces the replay.
+fn copied_replays(rows: &mut dyn Iterator<Item = (usize, &dyn DedupEntry)>) -> Vec<usize> {
+    let mut groups: FxHashMap<_, Vec<_>> = FxHashMap::default();
+    for (position, row) in rows {
+        if let Some(message) = row.message_id().filter(|id| !id.is_empty()) {
+            groups.entry(message).or_default().push((position, row));
+        }
+    }
+    let mut copies = Vec::new();
+    'message: for group in groups.values() {
+        let Some((_, first)) = group.first() else {
+            continue;
+        };
+        if group
+            .iter()
+            .all(|(_, row)| row.session_id() == first.session_id())
+        {
+            continue;
+        }
+        let mut pending = Vec::new();
+        let mut routes: FxHashMap<_, Vec<_>> = FxHashMap::default();
+        for &(position, row) in group {
+            let Some(id) = row.request_id().filter(|id| !id.is_empty()) else {
+                continue 'message;
+            };
+            let request = Route::Request(id);
+            let session = Route::Session(row.session_id());
+            if row.is_sidechain() {
+                routes.entry(session).or_default().push((position, request));
+                routes.entry(request).or_default().push((position, session));
+            } else {
+                pending.extend([session, request]);
+            }
+        }
+        while let Some(route) = pending.pop() {
+            let Some(neighbors) = routes.remove(&route) else {
+                continue;
+            };
+            for (position, next) in neighbors {
+                if matches!(route, Route::Session(_)) {
+                    copies.push(position);
+                }
+                pending.push(next);
+            }
+        }
+    }
+    copies.sort_unstable();
+    copies
 }
 
 #[derive(Default)]
 struct Origins {
     parent: bool,
-    side: bool,
+    sides: u8,
 }
 
 #[derive(Clone)]
