@@ -43,11 +43,14 @@ to get per-span time, allocation counts and bytes, and file I/O counters as JSON
 
 ```sh
 direnv exec . cargo build --manifest-path rust/Cargo.toml --release -p ccusage --features profiling
-CCUSAGE_PROFILE=profile.json rust/target/release/ccusage claude daily --offline --single-thread
+CCUSAGE_PROFILE=profile.json rust/target/release/ccusage claude daily --offline
 ```
 
-Allocation counts are process-wide, so pass `--single-thread` when attributing
-them to spans. A standard build ignores `CCUSAGE_PROFILE`. A profiling build
+Spans and profiler overhead count allocations on their own thread. The report
+total sums instrumented threads, including overhead. Nested spans overlap, so
+adding their allocations can double count work.
+
+A standard build ignores `CCUSAGE_PROFILE`. A profiling build
 pays allocator counting even when the variable is unset, so never use it as a
 timing baseline.
 

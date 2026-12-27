@@ -2,19 +2,19 @@
 
 use std::{alloc::System, hint::black_box};
 
+use ccusage_alloc_counter::CountingAlloc;
 use ccusage_core::profiler::{AllocationSource, AllocationTotals, count, finish, span, start};
 use ccusage_test_support::Fixture;
 use serde_json::Value;
-use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: CountingAlloc<System> = CountingAlloc::new(System);
 
 fn allocations() -> AllocationTotals {
-    let stats = INSTRUMENTED_SYSTEM.stats();
+    let stats = ccusage_alloc_counter::thread_snapshot();
     AllocationTotals {
-        calls: (stats.allocations + stats.reallocations) as u64,
-        bytes: stats.bytes_allocated as u64,
+        calls: stats.allocations.saturating_add(stats.reallocations),
+        bytes: stats.bytes_allocated,
     }
 }
 
@@ -65,6 +65,14 @@ fn profiler_bookkeeping_allocations_land_in_no_span() {
         .as_u64()
         .unwrap();
     assert!(overhead > 0, "the counter and span maps never grew");
+    assert_eq!(report["allocations"]["calls"], overhead + 1);
+    assert_eq!(
+        report["allocations"]["bytes"],
+        report["profiler_overhead"]["allocations"]["bytes"]
+            .as_u64()
+            .unwrap()
+            + 4096
+    );
     assert_eq!(span_named(&report, "inner")["self_allocations"]["calls"], 1);
     assert_eq!(
         span_named(&report, "inner")["self_allocations"]["bytes"],

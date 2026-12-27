@@ -1,6 +1,6 @@
 //! Lines of a zstd-compressed file, decoded block by block straight into the buffer they are
-//! sliced from through libzstd's buffer-less API (`ZSTD_decompressContinue`). This is the only
-//! crate allowed `unsafe`; `direct` holds all of it.
+//! sliced from through libzstd's buffer-less API (`ZSTD_decompressContinue`). The `direct` module
+//! holds all the `unsafe` code in this crate.
 //!
 //! Between calls libzstd keeps raw pointers to two segments: the one written since the last
 //! discontinuity (its prefix) and the one before it (its external dictionary). The ring follows

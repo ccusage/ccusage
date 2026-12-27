@@ -16,6 +16,8 @@ use std::{
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde_json::{Value, json};
 
+use super::AllocationTotals;
+
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static SESSION: OnceLock<Session> = OnceLock::new();
 
@@ -23,29 +25,16 @@ thread_local! {
     static LOCAL: RefCell<Local> = const { RefCell::new(Local::new()) };
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AllocationTotals {
-    pub calls: u64,
-    pub bytes: u64,
-}
-
-impl AllocationTotals {
-    const fn since(self, earlier: Self) -> Self {
-        Self {
-            calls: self.calls.saturating_sub(earlier.calls),
-            bytes: self.bytes.saturating_sub(earlier.bytes),
-        }
-    }
-}
-
 impl AddAssign for AllocationTotals {
     fn add_assign(&mut self, other: Self) {
-        self.calls = self.calls.saturating_add(other.calls);
-        self.bytes = self.bytes.saturating_add(other.bytes);
+        *self = self.plus(other);
     }
 }
 
-/// The process allocator's running totals, read at every span boundary.
+/// Reads the calling thread's allocator totals since the thread started.
+///
+/// The profiler reads it at every span boundary, so spans and profiler
+/// overhead count only the work of the thread that recorded them.
 #[derive(Clone, Copy)]
 pub struct AllocationSource {
     pub allocator: &'static str,
@@ -56,9 +45,8 @@ struct Session {
     report: PathBuf,
     allocations: Option<AllocationSource>,
     started: Instant,
-    start_allocations: AllocationTotals,
     threads: AtomicUsize,
-    merged: Mutex<Store>,
+    merged: Mutex<Merged>,
 }
 
 impl Session {
@@ -73,13 +61,12 @@ impl Session {
             allocations: self.allocations(),
         }
     }
+}
 
-    fn merge(&self, store: Store) {
-        self.merged
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .merge(store);
-    }
+#[derive(Default)]
+struct Merged {
+    store: Store,
+    allocations: AllocationTotals,
 }
 
 #[derive(Clone, Copy)]
@@ -192,6 +179,7 @@ struct Local {
     next_frame: u64,
     checkpoint: Option<Mark>,
     overhead: Cost,
+    reported_allocations: AllocationTotals,
 }
 
 impl Local {
@@ -203,6 +191,7 @@ impl Local {
             next_frame: 0,
             checkpoint: None,
             overhead: Cost::ZERO,
+            reported_allocations: AllocationTotals { calls: 0, bytes: 0 },
         }
     }
 
@@ -225,12 +214,34 @@ impl Local {
         self.store.overhead += overhead;
         self.overhead += overhead;
     }
+
+    fn flush(&mut self, session: &Session) {
+        if self.checkpoint.take().is_none() {
+            return;
+        }
+        let begin = session.mark();
+        let mut merged = session
+            .merged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        merged.store.merge(mem::take(&mut self.store));
+        let end = session.mark();
+        let allocations = merged.allocations.record_flush(
+            &mut self.reported_allocations,
+            begin.allocations,
+            end.allocations,
+        );
+        merged.store.overhead += Cost {
+            time: end.time.saturating_duration_since(begin.time),
+            allocations,
+        };
+    }
 }
 
 impl Drop for Local {
     fn drop(&mut self) {
         if let Some(session) = SESSION.get() {
-            session.merge(mem::take(&mut self.store));
+            self.flush(session);
         }
     }
 }
@@ -245,12 +256,13 @@ pub fn start(report: PathBuf, allocations: Option<AllocationSource>) {
         report,
         allocations,
         started: Instant::now(),
-        start_allocations: allocations
-            .map_or_else(AllocationTotals::default, |source| (source.read)()),
         threads: AtomicUsize::new(0),
-        merged: Mutex::new(Store::new()),
+        merged: Mutex::new(Merged::default()),
     };
+    let started = session.allocations();
     if SESSION.set(session).is_ok() {
+        // NOTE(2026-12-05): The starting thread reports allocations from its total at start, while workers report from zero. Allocator counters are per thread and begin when the thread does, so only the starting thread has work from before the session.
+        LOCAL.with_borrow_mut(|local| local.reported_allocations = started);
         ENABLED.store(true, Ordering::Relaxed);
     }
 }
@@ -355,17 +367,9 @@ pub(super) fn count(name: &'static str, value: u64) {
 
 // NOTE(2026-12-04): Workers merge their thread-local store when their closure returns or unwinds, not in a TLS destructor. `thread::scope` stops waiting once each closure returns, which can be before TLS destructors run, so a destructor-only merge could miss the report.
 pub(super) fn flush_thread() {
-    let Some(session) = SESSION.get() else {
-        return;
-    };
-    let begin = session.mark();
-    let store = LOCAL.with_borrow_mut(|local| mem::take(&mut local.store));
-    let mut merged = session
-        .merged
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    merged.merge(store);
-    merged.overhead += session.mark().since(begin);
+    if let Some(session) = SESSION.get() {
+        LOCAL.with_borrow_mut(|local| local.flush(session));
+    }
 }
 
 pub fn finish() {
@@ -389,11 +393,11 @@ pub fn finish() {
 
 fn report(session: &Session) -> Value {
     let threads = session.threads.load(Ordering::Relaxed);
-    let allocations = session.allocations().since(session.start_allocations);
-    let store = session
+    let merged = session
         .merged
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    let store = &merged.store;
     let mut spans = store.spans.iter().collect::<Vec<_>>();
     spans.sort_unstable_by(|left, right| {
         right
@@ -408,12 +412,8 @@ fn report(session: &Session) -> Value {
         "wall_ms": millis(session.started.elapsed()),
         "instrumented_threads": threads,
         "allocator": session.allocations.map(|source| source.allocator),
-        "allocation_attribution": if threads <= 1 {
-            "single instrumented thread: span and profiler_overhead allocations are process-wide deltas and may include uninstrumented background threads"
-        } else {
-            "multiple instrumented threads: span and profiler_overhead allocations are process-wide deltas and include other threads; rerun with --single-thread"
-        },
-        "allocations": session.allocations.map(|_| allocation_json(allocations)),
+        "allocation_attribution": "per thread: spans and profiler_overhead count only the allocator calls of the thread that recorded them, and allocations sums the instrumented threads",
+        "allocations": session.allocations.map(|_| allocation_json(merged.allocations)),
         "time_attribution": "total_ms, self_ms, and profiler_overhead.time_ms are summed across instrumented threads and can exceed wall_ms in parallel runs; total_ms is inclusive, so nested spans overlap even on one thread; max_ms is the longest single span",
         "profiler_overhead": {
             "time_ms": millis(store.overhead.time),

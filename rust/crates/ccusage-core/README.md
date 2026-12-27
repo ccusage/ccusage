@@ -7,6 +7,19 @@ models.dev can list one model in several catalogs. Maintain
 [`models-dev-catalog-rules.json`](../ccusage-pricing-snapshots/src/models-dev-catalog-rules.json) for the author, reseller, tier, and billing-unit
 facts missing from the live response.
 
+## Profiling
+
+With `profiling`, each thread records its own spans and counters. The report
+includes threads that recorded at least one event. The starting thread counts
+from session start and workers count from thread start through the merge of
+their local metrics. Serializing the report happens after the last sample.
+
+Verus checks the [flush arithmetic](src/profiler/allocations.rs) for calls and
+bytes. For nondecreasing samples, each flush adds the unreported work plus
+the merge overhead, saturating at the counter limit. Splitting a flush into
+two preserves the total. Runtime tests cover the allocator, thread isolation
+and the order in which workers flush and exit.
+
 ## Pricing and I/O
 
 The [access decision](src/pricing/access.rs) grants a refresh only for

@@ -86,3 +86,15 @@ fn declare_local_trait() {
         fn local();
     }
 }
+
+struct Marker;
+
+// SAFETY: Marker holds no data.
+unsafe impl Send for Marker {}
+
+// SAFETY: A safe impl takes no safety comment.
+impl Default for Marker {
+    fn default() -> Self {
+        Self
+    }
+}

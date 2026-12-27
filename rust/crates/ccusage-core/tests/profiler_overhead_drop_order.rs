@@ -2,19 +2,19 @@
 
 use std::alloc::System;
 
+use ccusage_alloc_counter::CountingAlloc;
 use ccusage_core::profiler::{AllocationSource, AllocationTotals, count, finish, span, start};
 use ccusage_test_support::Fixture;
 use serde_json::Value;
-use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: CountingAlloc<System> = CountingAlloc::new(System);
 
 fn allocations() -> AllocationTotals {
-    let stats = INSTRUMENTED_SYSTEM.stats();
+    let stats = ccusage_alloc_counter::thread_snapshot();
     AllocationTotals {
-        calls: (stats.allocations + stats.reallocations) as u64,
-        bytes: stats.bytes_allocated as u64,
+        calls: stats.allocations.saturating_add(stats.reallocations),
+        bytes: stats.bytes_allocated,
     }
 }
 
@@ -51,6 +51,10 @@ fn bookkeeping_under_a_still_open_inner_span_stays_out_of_the_closed_outer_span(
         .as_u64()
         .unwrap();
     assert!(overhead > 0, "the counter map never grew");
+    assert_eq!(
+        report["allocations"],
+        report["profiler_overhead"]["allocations"]
+    );
     for name in ["outer", "inner"] {
         let span = span_named(&report, name);
         assert_eq!(span["allocations"]["calls"], 0, "{name}: {span}");

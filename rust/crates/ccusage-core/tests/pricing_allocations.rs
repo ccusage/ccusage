@@ -1,12 +1,12 @@
 use std::alloc::System;
 use std::hint::black_box;
 
+use ccusage_alloc_counter::{CountingAlloc, thread_snapshot};
 use ccusage_core::PricingMap;
 use ccusage_core::pricing::MatchKind;
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[global_allocator]
-static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+static ALLOCATOR: CountingAlloc<System> = CountingAlloc::new(System);
 
 #[test]
 fn repeated_pricing_neither_allocates_nor_reallocates() {
@@ -56,14 +56,14 @@ fn repeated_pricing_neither_allocates_nor_reallocates() {
         };
         requests.iter().for_each(lookup);
 
-        let region = Region::new(ALLOCATOR);
+        let before = thread_snapshot();
         for request in requests.iter().cycle().take(9_980) {
             lookup(black_box(request));
         }
-        let stats = region.change();
+        let after = thread_snapshot();
         assert_eq!(
-            (stats.allocations, stats.reallocations),
-            (0, 0),
+            (after.allocations, after.reallocations),
+            (before.allocations, before.reallocations),
             "multiple candidates: {multiple_candidates}"
         );
     }
@@ -89,12 +89,17 @@ fn host_pass_does_not_allocate_to_compare_prefixes() {
         );
     };
     resolve(None, MatchKind::Fuzzy);
-    let region = Region::new(ALLOCATOR);
+    let start = thread_snapshot();
     resolve(Some("fuzzy"), MatchKind::Fuzzy);
-    let without_host = region.change();
-    let region = Region::new(ALLOCATOR);
+    let between = thread_snapshot();
     resolve(Some("exact"), MatchKind::Exact);
-    let with_host = region.change();
-    assert_eq!(with_host.allocations, without_host.allocations);
-    assert_eq!(with_host.reallocations, without_host.reallocations);
+    let end = thread_snapshot();
+    assert_eq!(
+        end.allocations - between.allocations,
+        between.allocations - start.allocations
+    );
+    assert_eq!(
+        end.reallocations - between.reallocations,
+        between.reallocations - start.reallocations
+    );
 }
