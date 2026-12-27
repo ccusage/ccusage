@@ -51,8 +51,13 @@ Sidechain entries:
   belongs to that request and cannot join two distinct parent requests.
 - For a different request ID, keep the parent entry and drop the sidechain
   replay. Distinct sidechain responses with their own message IDs still count.
-- Sidechain replay matching is scoped to the effective session ID and does not
-  require matching timestamps for any report.
+- A sidechain replay in the same effective session can match a parent even
+  when their timestamps differ. If a message spans sessions, has a parent
+  and at least two sidechain rows, and every row has a non-empty request ID,
+  follow copies across sessions too. Starting at each parent, follow
+  sidechain rows that share an effective session ID or a request ID with
+  the parent or a copy already found. This does not merge distinct parent
+  requests. A missing request ID disables this extra search for that message.
 - This behavior fixes the overcounting reported in
   [#913](https://github.com/ccusage/ccusage/issues/913).
 - When `requestId` is missing, all reports deduplicate by message ID, effective
