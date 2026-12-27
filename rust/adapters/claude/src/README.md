@@ -30,9 +30,15 @@ Sidechain entries:
   [side questions documentation](https://code.claude.com/docs/en/interactive-mode#side-questions-with-btw).
 - These files can replay parent conversation messages with the same message ID
   but a different request ID, including the parent cache-read usage.
-- ccusage keeps the parent entry and drops the replayed sidechain copy when at
-  least one duplicate carries `isSidechain: true`. Distinct sidechain responses
-  with their own message IDs are still counted.
+- A progress record in the parent transcript can contain just the first output
+  token of a subagent's response. When the message, request and effective
+  session IDs agree, check that the model, speed, input and cache counts
+  (including the one-hour split) match. The subagent record must contain more
+  output than every matching parent copy and be at least as recent as the
+  latest one. If any copy records a price, the update must carry one too.
+  Keep the parent sessions for matching conversations mirrored in OpenCode.
+- For a different request ID, keep the parent entry and drop the sidechain
+  replay. Distinct sidechain responses with their own message IDs still count.
 - Sidechain replay matching is scoped to the effective session ID and does not
   require matching timestamps for any report.
 - This behavior fixes the overcounting reported in

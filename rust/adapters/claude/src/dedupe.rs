@@ -6,7 +6,10 @@ use std::{
     sync::Arc,
 };
 
-use ccusage_core::{Speed, TimestampMs, TokenUsageRaw, fast::FxHashMap};
+use ccusage_core::{
+    Speed, TimestampMs, TokenUsageRaw,
+    fast::{FxHashMap, FxHashSet},
+};
 use rustc_hash::FxHasher;
 use smallvec::SmallVec;
 
@@ -99,6 +102,32 @@ impl DedupeIndexes {
             .or_insert(Bucket::Single(index));
     }
 
+    fn parent_for<E: DedupEntry>(
+        &self,
+        messages: &FxHashMap<u64, Message>,
+        update: &E,
+        rows: &[E],
+    ) -> Option<usize> {
+        let key = prompt(update)?;
+        let parent = |slot| {
+            let index = self.resolve(slot);
+            let row = &rows[index];
+            (!row.is_sidechain()
+                && prompt(row).as_ref() == Some(&key)
+                && update.timestamp() >= row.timestamp()
+                && (!row.records_cost() || update.records_cost())
+                && update.usage().output_tokens > row.usage().output_tokens)
+                .then_some(index)
+        };
+        match messages.get(&messages.hasher().hash_one(key.message))? {
+            Message::Single(slot) => parent(*slot),
+            Message::Indexed => self
+                .buckets
+                .get(&entry_exact_hash(update)?)?
+                .find_map(|slot, _| parent(slot)),
+        }
+    }
+
     fn resolve(&self, mut index: usize) -> usize {
         while let Some(&survivor) = self.merged.get(&index) {
             index = survivor;
@@ -187,23 +216,52 @@ pub(super) fn dedupe_files<E: DedupEntry>(
     dedupe_ordered(files.into_iter().map(|(_, rows)| rows), entry_count)
 }
 
-pub(super) fn dedupe_ordered<E: DedupEntry>(
-    batches: impl IntoIterator<Item = impl IntoIterator<Item = E>>,
+pub(super) fn dedupe_ordered<E: DedupEntry, B: AsRef<[E]> + IntoIterator<Item = E>>(
+    batches: impl IntoIterator<Item = B>,
     entry_count: usize,
+) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
+    let batches: Vec<_> = batches.into_iter().collect();
+    let updates = completed_responses(batches.iter().flat_map(|batch| batch.as_ref()));
+    dedupe_rows(batches.into_iter().flatten(), entry_count, updates)
+}
+
+pub(super) fn dedupe_borrowed<'a, E: DedupEntry + 'a>(
+    batches: impl Iterator<Item = &'a [E]> + Clone,
+    entry_count: usize,
+) -> (Vec<&'a E>, Vec<(usize, Arc<str>)>) {
+    let rows = batches.flatten();
+    let updates = completed_responses(rows.clone());
+    dedupe_rows(rows, entry_count, updates)
+}
+
+fn dedupe_rows<E: DedupEntry>(
+    rows: impl Iterator<Item = E>,
+    entry_count: usize,
+    completions: Vec<usize>,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     let mut deduped_indexes = DedupeIndexes::default();
     let mut messages = FxHashMap::with_capacity_and_hasher(entry_count, Default::default());
     let mut deduped = Vec::with_capacity(entry_count);
     let mut copies = Vec::new();
-    for entries in batches {
-        for entry in entries {
-            if let Some((index, discarded)) =
-                push_message(entry, &mut messages, &mut deduped_indexes, &mut deduped)
-                && discarded.session_id() != deduped[index].session_id()
-                && !discarded.is_sidechain()
-            {
-                copies.push((index, discarded.owned_session_id()));
-            }
+    let mut updates = Vec::with_capacity(completions.len());
+    let mut positions = completions.into_iter().peekable();
+    for (position, entry) in rows.enumerate() {
+        if positions.next_if_eq(&position).is_some() {
+            updates.push(entry);
+            continue;
+        }
+        if let Some((index, discarded)) =
+            push_message(entry, &mut messages, &mut deduped_indexes, &mut deduped)
+            && !discarded.is_sidechain()
+            && discarded.session_id() != deduped[index].session_id()
+        {
+            copies.push((index, discarded.owned_session_id()));
+        }
+    }
+    for update in updates {
+        if let Some(index) = deduped_indexes.parent_for(&messages, &update, &deduped) {
+            copies.push((index, deduped[index].owned_session_id()));
+            deduped[index] = update;
         }
     }
     if deduped_indexes.merged.is_empty() {
@@ -285,6 +343,7 @@ pub(super) trait DedupEntry {
     }
     fn is_sidechain(&self) -> bool;
     fn usage(&self) -> &TokenUsageRaw;
+    fn model(&self) -> Option<&str>;
     fn records_cost(&self) -> bool;
 }
 
@@ -309,6 +368,9 @@ impl<E: DedupEntry> DedupEntry for &E {
     }
     fn usage(&self) -> &TokenUsageRaw {
         E::usage(self)
+    }
+    fn model(&self) -> Option<&str> {
+        E::model(self)
     }
     fn records_cost(&self) -> bool {
         E::records_cost(self)
@@ -403,7 +465,10 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
                     indexes.find_map(|slot, _| {
                         let index = deduped_indexes.resolve(slot);
                         let existing = &deduped[index];
-                        (existing.message_id() == Some(message_id)).then_some(index)
+                        (existing.message_id() == Some(message_id)
+                            && (existing.request_id().is_none()
+                                || existing.request_id() == request_id))
+                            .then_some(index)
                     })
                 })
         };
@@ -565,6 +630,107 @@ fn entry_exact_hash(entry: &impl DedupEntry) -> Option<u64> {
             entry.timestamp(),
         )
     })
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Prompt<'a> {
+    message: &'a str,
+    request: &'a str,
+    model: &'a str,
+    fast: bool,
+    input: u64,
+    cache_reads: u64,
+    cache_writes: u64,
+    long_writes: u64,
+}
+
+fn prompt(row: &impl DedupEntry) -> Option<Prompt<'_>> {
+    let usage = row.usage();
+    Some(Prompt {
+        message: row.message_id().filter(|id| !id.is_empty())?,
+        request: row.request_id().filter(|id| !id.is_empty())?,
+        model: row.model().filter(|model| !model.is_empty())?,
+        fast: matches!(usage.speed, Some(Speed::Fast)),
+        input: usage.input_tokens,
+        cache_reads: usage.cache_read_input_tokens,
+        cache_writes: usage.cache_creation_token_count(),
+        long_writes: usage
+            .cache_creation
+            .map_or(0, |split| split.one_hour_tokens()),
+    })
+}
+
+fn completion_rank(row: &impl DedupEntry) -> (u64, bool, TimestampMs) {
+    (
+        row.usage().output_tokens,
+        row.records_cost(),
+        row.timestamp(),
+    )
+}
+
+#[derive(Default)]
+struct ParentCopies<'a> {
+    sessions: FxHashSet<&'a str>,
+    latest: Option<TimestampMs>,
+    output: u64,
+    priced: bool,
+}
+
+impl<'a> ParentCopies<'a> {
+    fn include(&mut self, row: &'a impl DedupEntry) {
+        self.sessions.insert(row.session_id());
+        self.latest = self.latest.max(Some(row.timestamp()));
+        self.output = self.output.max(row.usage().output_tokens);
+        self.priced |= row.records_cost();
+    }
+
+    fn accepts(&self, update: &impl DedupEntry) -> bool {
+        self.sessions.contains(update.session_id())
+            && self.latest.is_some_and(|time| update.timestamp() >= time)
+            && update.usage().output_tokens > self.output
+            && (!self.priced || update.records_cost())
+    }
+}
+
+// NOTE(2026-12-27): Equal parent copies keep the first slot. Check all their timestamps before a later copy disappears.
+fn completed_responses<'a, E: DedupEntry + 'a>(
+    rows: impl Iterator<Item = &'a E> + Clone,
+) -> Vec<usize> {
+    let mut sides = FxHashMap::default();
+    for (position, row) in rows.clone().enumerate() {
+        if row.is_sidechain()
+            && row.usage().output_tokens > 0
+            && let Some(key) = prompt(row)
+        {
+            let (candidates, _) = sides
+                .entry(key)
+                .or_insert_with(|| (SmallVec::<[(usize, &E); 1]>::new(), ParentCopies::default()));
+            candidates.push((position, row));
+        }
+    }
+    if sides.is_empty() {
+        return Vec::new();
+    }
+    for row in rows {
+        if !row.is_sidechain()
+            && let Some(key) = prompt(row)
+            && let Some((_, parents)) = sides.get_mut(&key)
+        {
+            parents.include(row);
+        }
+    }
+    let mut positions = Vec::new();
+    for (candidates, parents) in sides.into_values() {
+        if let Some((position, _)) = candidates
+            .into_iter()
+            .filter(|(_, update)| parents.accepts(*update))
+            .max_by_key(|(_, update)| completion_rank(*update))
+        {
+            positions.push(position);
+        }
+    }
+    positions.sort_unstable();
+    positions
 }
 
 fn should_replace_deduped_entry<E: DedupEntry>(candidate: &E, existing: &E) -> bool {

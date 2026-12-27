@@ -2981,6 +2981,36 @@ fn calculated_report(fixture: &Fixture, report: &str) -> (serde_json::Value, Str
 const SUMMARY_REPORTS: [&str; 4] = ["daily", "weekly", "monthly", "session"];
 
 #[test]
+fn claude_prices_the_finished_subagent_response_once_across_transcripts() {
+    let fixture = Fixture::new();
+    fixture.write_file(
+        "projects/project-a/session-a.jsonl",
+        r#"{"type":"progress","sessionId":"session-a","data":{"type":"agent_progress","message":{"timestamp":"2026-09-15T12:00:00Z","requestId":"req-a","message":{"id":"msg-a","model":"claude-sonnet-4-20250514","stop_reason":null,"usage":{"input_tokens":100,"output_tokens":1}}}}}"#,
+    );
+    fixture.write_file(
+        "projects/project-a/session-a/subagents/agent-a.jsonl",
+        r#"{"timestamp":"2026-09-15T12:00:02Z","sessionId":"session-a","isSidechain":true,"requestId":"req-a","message":{"id":"msg-a","model":"claude-sonnet-4-20250514","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":41}}}"#,
+    );
+    let expected = (100.0 * 3.0 + 41.0 * 15.0) / 1_000_000.0;
+    for report in SUMMARY_REPORTS {
+        let (json, _) = calculated_report(&fixture, report);
+        let totals = &json["totals"];
+        assert_eq!(totals["inputTokens"], 100, "{report}: {json}");
+        assert_eq!(totals["outputTokens"], 41, "{report}: {json}");
+        assert!(
+            (totals["totalCost"].as_f64().unwrap() - expected).abs() < 1e-12,
+            "{report}: {json}"
+        );
+    }
+    let (json, _) = calculated_report(&fixture, "blocks");
+    let blocks = json["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0]["entries"], 1);
+    assert_eq!(blocks[0]["tokenCounts"]["outputTokens"], 41);
+    assert!((blocks[0]["costUSD"].as_f64().unwrap() - expected).abs() < 1e-12);
+}
+
+#[test]
 fn message_iterations_overflowing_without_a_total_are_refused_in_every_report() {
     let fixture = Fixture::new();
     fixture.write_file(

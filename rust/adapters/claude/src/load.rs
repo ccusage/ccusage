@@ -144,14 +144,9 @@ pub(super) fn main_thread_sessions(
 ) -> MainThreadSessions {
     entries
         .iter()
-        .map(|entry| (entry.session_id(), entry.is_sidechain()))
-        .chain(
-            copies
-                .iter()
-                .map(|(index, session)| (session.as_ref(), entries[*index].is_sidechain())),
-        )
-        .filter(|(_, is_sidechain)| !is_sidechain)
-        .map(|(session_id, _)| session_id)
+        .filter(|entry| !entry.is_sidechain())
+        .map(|entry| entry.session_id())
+        .chain(copies.iter().map(|(_, session)| session.as_ref()))
         .collect::<HashSet<_>>()
         .into_iter()
         .map(Arc::from)
@@ -444,6 +439,10 @@ impl dedupe::DedupEntry for ClaudeEntry {
 
     fn usage(&self) -> &TokenUsageRaw {
         &self.usage
+    }
+
+    fn model(&self) -> Option<&str> {
+        self.entry.model.as_deref()
     }
 
     fn records_cost(&self) -> bool {

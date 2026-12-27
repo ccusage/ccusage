@@ -42,6 +42,10 @@ impl DedupEntry for Entry {
         &self.usage
     }
 
+    fn model(&self) -> Option<&str> {
+        Some("sonnet")
+    }
+
     fn records_cost(&self) -> bool {
         false
     }
@@ -173,6 +177,235 @@ fn block(session: &str, request: &str, input_tokens: u64, sidechain: bool) -> En
     Entry {
         request: Request::Id(request.into()),
         ..entry(session, sidechain, input_tokens)
+    }
+}
+
+fn streamed(request: &str, output_tokens: u64, sidechain: bool) -> Entry {
+    let mut row = block("a", request, 100, sidechain);
+    row.usage.output_tokens = output_tokens;
+    row
+}
+
+#[test]
+fn an_explicit_request_survives_a_requestless_parent_and_a_copy() {
+    let side = streamed("original", 1, true);
+    let parent = entry("a", false, 100);
+    let copy = block("b", "original", 100, false);
+    let (rows, _) = super::dedupe_ordered([[side, parent, copy]], 3);
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn completing_an_equal_parent_copy_does_not_depend_on_session_order() {
+    let parent = streamed("original", 1, false);
+    let mut copy = streamed("original", 1, false);
+    copy.session = Arc::from("b");
+    let complete = streamed("original", 41, true);
+    for order in [
+        [&copy, &parent, &complete],
+        [&copy, &complete, &parent],
+        [&parent, &copy, &complete],
+        [&parent, &complete, &copy],
+        [&complete, &copy, &parent],
+        [&complete, &parent, &copy],
+    ] {
+        let (rows, copies) = super::dedupe_ordered([order], 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+        let sessions = crate::load::main_thread_sessions(&rows, &copies);
+        assert!(sessions.contains("a") && sessions.contains("b"));
+    }
+}
+
+#[test]
+fn two_sessions_with_matching_parents_keep_the_fullest_confirmed_copy() {
+    let parent = streamed("original", 1, false);
+    let short = streamed("original", 10, true);
+    let mut copy = streamed("original", 1, false);
+    copy.session = Arc::from("b");
+    let mut final_copy = streamed("original", 41, true);
+    final_copy.session = Arc::from("b");
+    for order in [
+        [&parent, &short, &copy, &final_copy],
+        [&final_copy, &copy, &short, &parent],
+        [&short, &final_copy, &copy, &parent],
+    ] {
+        let (rows, copies) = super::dedupe_ordered([order], 4);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+        let sessions = crate::load::main_thread_sessions(&rows, &copies);
+        assert!(sessions.contains("a") && sessions.contains("b"));
+    }
+}
+
+#[test]
+fn a_later_parent_copy_rules_out_a_stale_completion_in_another_session() {
+    let mut parent = streamed("original", 1, false);
+    parent.timestamp = 10;
+    let mut valid = streamed("original", 41, true);
+    valid.timestamp = 11;
+    let mut copy = streamed("original", 1, false);
+    copy.session = Arc::from("b");
+    copy.timestamp = 4;
+    let mut stale = streamed("original", 50, true);
+    stale.session = Arc::from("b");
+    stale.timestamp = 5;
+
+    for [a, b] in [[&parent, &copy], [&copy, &parent]] {
+        for order in [[a, b, &stale], [&stale, b, a]] {
+            let (rows, _) = super::dedupe_ordered([order], 3);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].usage.output_tokens, 1);
+        }
+        for order in [[a, b, &stale, &valid], [&valid, &stale, b, a]] {
+            let (rows, copies) = super::dedupe_ordered([order], 4);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].timestamp, 11);
+            assert_eq!(rows[0].usage.output_tokens, 41);
+            let sessions = crate::load::main_thread_sessions(&rows, &copies);
+            assert!(sessions.contains("a") && sessions.contains("b"));
+        }
+    }
+}
+
+#[test]
+fn an_unrelated_prompt_cannot_mask_the_completion() {
+    let parent = streamed("original", 1, false);
+    let complete = streamed("original", 41, true);
+    let mut unrelated = streamed("original", 500, true);
+    unrelated.usage.input_tokens = 200;
+    for order in [
+        [&unrelated, &complete, &parent],
+        [&complete, &unrelated, &parent],
+        [&parent, &unrelated, &complete],
+        [&parent, &complete, &unrelated],
+    ] {
+        let (rows, _) = super::dedupe_ordered([order], 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+    }
+}
+
+#[test]
+fn an_older_larger_snapshot_cannot_hide_a_later_completion() {
+    let mut parent = streamed("original", 1, false);
+    parent.timestamp = 4;
+    let mut final_row = streamed("original", 41, true);
+    final_row.timestamp = 5;
+    let stale = streamed("original", 888, true);
+    for order in [[&parent, &final_row, &stale], [&stale, &final_row, &parent]] {
+        let (rows, _) = super::dedupe_ordered([order], 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+    }
+}
+
+#[test]
+fn omitted_and_standard_speed_have_the_same_price() {
+    let parent = streamed("original", 1, false);
+    let mut final_row = streamed("original", 41, true);
+    final_row.usage.speed = Some(ccusage_core::Speed::Standard);
+    for order in [[&parent, &final_row], [&final_row, &parent]] {
+        let (rows, _) = super::dedupe_ordered([order], 2);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+    }
+}
+
+#[test]
+fn stale_or_differently_priced_copies_cannot_displace_the_parent() {
+    let mut parent = streamed("original", 1, false);
+    parent.timestamp = 4;
+    let mut update = streamed("original", 41, true);
+    for case in 0..3 {
+        match case {
+            0 => update.timestamp = 3,
+            1 => {
+                update.timestamp = 5;
+                parent.usage.speed = Some(ccusage_core::Speed::Fast);
+            }
+            _ => {
+                parent.usage.speed = None;
+                update.usage.speed = Some(ccusage_core::Speed::Fast);
+            }
+        }
+        for order in [[&parent, &update], [&update, &parent]] {
+            let (rows, _) = super::dedupe_ordered([order], 2);
+            assert_eq!(rows[0].usage.output_tokens, 1);
+        }
+    }
+}
+
+#[test]
+fn a_different_request_cannot_hide_or_inflate_a_completed_response() {
+    let partial = streamed("original", 1, false);
+    let complete = streamed("original", 41, true);
+    let replay = streamed("replay", 500, true);
+    for order in [
+        [&partial, &complete, &replay],
+        [&partial, &replay, &complete],
+        [&replay, &partial, &complete],
+        [&replay, &complete, &partial],
+        [&complete, &replay, &partial],
+        [&complete, &partial, &replay],
+    ] {
+        let (rows, copies) = super::dedupe_ordered([order], 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.output_tokens, 41);
+        assert_eq!(copies, [(0, Arc::from("a"))]);
+    }
+}
+
+#[test]
+fn a_replayed_request_still_counts_when_its_own_parent_arrives() {
+    let partial = streamed("original", 1, false);
+    let complete = streamed("original", 41, true);
+    let other = streamed("other", 20, false);
+    for order in [
+        [&partial, &complete, &other],
+        [&partial, &other, &complete],
+        [&other, &partial, &complete],
+        [&other, &complete, &partial],
+        [&complete, &other, &partial],
+        [&complete, &partial, &other],
+    ] {
+        let (rows, _) = super::dedupe_ordered([order], 3);
+        let mut output = rows
+            .iter()
+            .map(|row| row.usage.output_tokens)
+            .collect::<Vec<_>>();
+        output.sort_unstable();
+        assert_eq!(output, [20, 41]);
+    }
+}
+
+#[test]
+fn only_the_same_prompt_can_extend_main_thread_usage() {
+    let mut parent = streamed("original", 1, false);
+    parent.usage.cache_creation_input_tokens = 20;
+    let update = || {
+        let mut row = streamed("original", 41, true);
+        row.usage.cache_creation_input_tokens = 20;
+        row
+    };
+    let mut read = update();
+    read.usage.cache_read_input_tokens = 1;
+    let mut write = update();
+    write.usage.cache_creation_input_tokens = 10;
+    let mut long = update();
+    long.usage.cache_creation = Some(ccusage_core::CacheCreationRaw::from_splits(0, 20));
+    let mut input = update();
+    input.usage.input_tokens = 99;
+    let mut session = update();
+    session.session = Arc::from("b");
+    for other in [read, write, long, input, session] {
+        for order in [[&parent, &other], [&other, &parent]] {
+            let (rows, copies) = super::dedupe_ordered([order], 2);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].usage.output_tokens, 1);
+            assert!(!rows[0].sidechain);
+            assert!(copies.is_empty());
+        }
     }
 }
 
