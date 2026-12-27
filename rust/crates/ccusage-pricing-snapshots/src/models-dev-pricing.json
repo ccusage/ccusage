@@ -5217,18 +5217,6 @@
 		},
 		"provider": "aimlapi"
 	},
-	"anthropic/claude-opus-4.8-fast": {
-		"cost": {
-			"cache_read": 1,
-			"cache_write": 12.5,
-			"input": 10,
-			"output": 50
-		},
-		"limit": {
-			"context": 1000000
-		},
-		"provider": "vercel"
-	},
 	"anthropic/claude-opus-4.8:thinking": {
 		"cost": {
 			"cache_read": 0.5,
@@ -11075,17 +11063,6 @@
 		},
 		"provider": "vercel"
 	},
-	"coralbricks/deepseek-v4.1-flash-abliterated": {
-		"cost": {
-			"cache_read": 0.029,
-			"input": 0.29,
-			"output": 0.99
-		},
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "nano-gpt"
-	},
 	"cortecs/Llama-3.3-70B-Instruct-FP8-Dynamic": {
 		"cost": {
 			"input": 0.53,
@@ -13899,6 +13876,17 @@
 		},
 		"limit": {
 			"context": 163842
+		},
+		"provider": "kilo"
+	},
+	"deepseek/deepseek-v3.2:tee": {
+		"cost": {
+			"cache_read": 0.13,
+			"input": 0.26,
+			"output": 0.42
+		},
+		"limit": {
+			"context": 163840
 		},
 		"provider": "kilo"
 	},
@@ -17010,6 +16998,17 @@
 			"context": 131072
 		},
 		"provider": "llmtr"
+	},
+	"gemma-4-12b-it": {
+		"cost": {
+			"cache_read": 0.025,
+			"input": 0.05,
+			"output": 0.25
+		},
+		"limit": {
+			"context": 32768
+		},
+		"provider": "nano-gpt"
 	},
 	"gemma-4-26b": {
 		"cost": {
@@ -28686,17 +28685,6 @@
 		},
 		"provider": "kilo"
 	},
-	"moonshotai/kimi-k3:tee": {
-		"cost": {
-			"cache_read": 0.17411,
-			"input": 2.3,
-			"output": 12
-		},
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "kilo"
-	},
 	"moonshotai/kimi-latest": {
 		"cost": {
 			"cache_read": 0.14,
@@ -29318,6 +29306,16 @@
 			"context": 262144
 		},
 		"provider": "openrouter"
+	},
+	"nace-ai/drex-max-v2.5": {
+		"cost": {
+			"input": 0.035,
+			"output": 0
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "vercel"
 	},
 	"nanogpt/coding-router": {
 		"cost": {
@@ -33626,6 +33624,17 @@
 			"context": 131072
 		},
 		"provider": "thinkingmachines"
+	},
+	"openai/gpt-oss-120b:tee": {
+		"cost": {
+			"cache_read": 0.0315,
+			"input": 0.09,
+			"output": 0.36
+		},
+		"limit": {
+			"context": 131072
+		},
+		"provider": "kilo"
 	},
 	"openai/gpt-oss-20b": {
 		"cost": {
@@ -45577,18 +45586,6 @@
 			"cache_write": 3.75,
 			"input": 3,
 			"output": 15
-		},
-		"exactOnly": true,
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "kilo"
-	},
-	"~moonshotai/kimi-latest:tee": {
-		"cost": {
-			"cache_read": 0.17411,
-			"input": 2.3,
-			"output": 12
 		},
 		"exactOnly": true,
 		"limit": {
