@@ -122,18 +122,23 @@ pub(super) fn load_claiming_daily_entries<'a>(
     ))
 }
 
+fn match_report_files<P>(
+    batches: &mut Vec<Vec<ClaudeEntry<P>>>,
+    files: Vec<(PathBuf, Vec<ClaudeEntry<P>>)>,
+) -> crate::load::ResolvedRows<&ClaudeEntry<P>> {
+    let _span = ccusage_core::profiler::span("claude.dedupe");
+    *batches = ordered_batches(files);
+    let count = batches.iter().map(Vec::len).sum();
+    dedupe_borrowed(batches.iter().map(Vec::as_slice), count)
+}
+
 fn finish_daily_files<'a>(
     storage: &'a mut DailyFiles,
     shared: &SharedArgs,
     files: Vec<(PathBuf, Vec<ClaudeEntry>)>,
     pruned_usage: impl FnOnce() -> bool,
 ) -> DailyEntries<'a> {
-    let (mut entries, mut copies) = {
-        let _span = ccusage_core::profiler::span("claude.dedupe");
-        storage.batches = ordered_batches(files);
-        let count = storage.batches.iter().map(Vec::len).sum();
-        dedupe_borrowed(storage.batches.iter().map(Vec::as_slice), count)
-    };
+    let (mut entries, mut copies) = match_report_files(&mut storage.batches, files);
     let detected = !entries.is_empty() || pruned_usage();
     super::retain_copied_entries(
         &mut entries,
