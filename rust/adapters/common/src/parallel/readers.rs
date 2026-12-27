@@ -153,9 +153,27 @@ pub(crate) const fn grouped_workers(available: usize) -> usize {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(wake =>
+    ensures
+        wake == (waiting > 0 && pending > 0 &&
+            (waiting >= spawned || pending > 4 * (spawned - waiting))),
+))]
+pub(crate) const fn wake_path_reader(spawned: usize, waiting: usize, pending: usize) -> bool {
+    waiting != 0 && pending != 0 && (waiting >= spawned || (pending - 1) / 4 >= spawned - waiting)
+}
+
 #[cfg(test)]
 mod tests {
     use super::plan_reads;
+
+    #[test]
+    fn path_readers_wake_for_an_idle_pool_and_a_growing_backlog() {
+        assert!(!super::wake_path_reader(8, 0, 100));
+        assert!(super::wake_path_reader(8, 8, 1));
+        assert!(!super::wake_path_reader(8, 7, 1));
+        assert!(!super::wake_path_reader(8, 6, 8));
+        assert!(super::wake_path_reader(8, 6, 9));
+    }
 
     #[test]
     fn dropping_a_slot_does_not_replenish_the_plan() {
