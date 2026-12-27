@@ -121,6 +121,12 @@ fn only_whole_documents_share_the_resident_input_budget() {
 
     let dense = fixture.write_file("short.json", "x".repeat(512 * 1024 + 1));
     assert_eq!(width(&vec![dense; 32], 32), 32);
+
+    let mut mixed = vec![fixture.write_file("tiny.json", "{}"); 32];
+    mixed[31] = fixture.write_file("tiny.jsonl", "{}\n");
+    assert_eq!(width(&mixed, 32), 2);
+    mixed.swap(0, 31);
+    assert_eq!(width(&mixed, 32), 2);
 }
 
 #[test]
