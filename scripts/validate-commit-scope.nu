@@ -49,9 +49,10 @@ def has-comparison [body: string]: nothing -> bool {
 
 def check-measurements [title: string, body: string]: nothing -> nothing {
     let relative = $title =~ '(?i)\d[ \t]*(?:%|×|x\b)|\b(?:(?:halve|double|triple)(?:s|d)?|half)\b'
-    let without_limits = $title | str replace --all --regex '(?i)\b(?:cap|limit|bound)\b[^\d]*?\b(?:at|to)\s+\d+' ''
+    let clauses = $title | str replace --all --regex '(?i)\b(?:and|then|while|but)\b' ';'
+    let without_limits = $clauses | str replace --all --regex '(?i)\b(?:cap|limit|bound)\b[^,;]*?\b(?:at|to)\s+\d+' ''
     let absolute = $without_limits =~ '(?i)\b(?:by|from|near|to|under)\s+\d'
-    if not $relative and not $absolute and $title != $without_limits {
+    if not $relative and not $absolute and $clauses != $without_limits {
         return
     }
     match [
