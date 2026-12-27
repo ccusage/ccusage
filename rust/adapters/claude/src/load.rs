@@ -128,9 +128,10 @@ pub(crate) fn load_daily_summaries(
     group_by_project: bool,
 ) -> Result<Vec<UsageSummary>> {
     let diagnostics = Diagnostics::new("claude");
+    let mut files = daily::DailyFiles::default();
     let daily =
         progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
-            daily::load_daily_entries(shared, project_filter, &diagnostics)
+            daily::load_daily_entries(&mut files, shared, project_filter, &diagnostics)
         })?;
     diagnostics.emit(shared.debug);
     Ok(daily.summaries(group_by_project, None))
@@ -167,8 +168,10 @@ pub(crate) fn load_daily_summaries_with_detection_progress(
     diagnostics: &Diagnostics,
     requested: impl FnOnce() -> bool,
 ) -> Result<DailySummaries> {
-    let load = || daily::load_daily_entries(shared, project_filter, diagnostics);
-    let daily = owner.run(progress::UsageLoadAgent("Claude"), shared.json, load)?;
+    let mut files = daily::DailyFiles::default();
+    let daily = owner.run(progress::UsageLoadAgent("Claude"), shared.json, || {
+        daily::load_daily_entries(&mut files, shared, project_filter, diagnostics)
+    })?;
     Ok(DailySummaries {
         summaries: daily.summaries(false, report_window),
         detected: daily.detected,

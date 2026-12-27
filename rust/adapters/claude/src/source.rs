@@ -157,10 +157,11 @@ impl Claude {
             ));
         }
         if let Some(project) = joint_project {
+            let mut files = crate::daily::DailyFiles::default();
             let (loaded, mut sessions) = request.progress.run(
                 ccusage_core::progress::UsageLoadAgent("Claude"),
                 shared.json,
-                || load_claiming_daily_entries(&load_shared, project, &diagnostics),
+                || load_claiming_daily_entries(&mut files, &load_shared, project, &diagnostics),
             )?;
             sessions.extend(loaded.sessions());
             return Ok((

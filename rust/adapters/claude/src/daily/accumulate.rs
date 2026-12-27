@@ -5,7 +5,7 @@ use crate::{ModelBreakdown, TokenCounts, UsageSummary, cli::DayLabel, fast::FxHa
 use super::ClaudeEntry;
 
 pub(super) fn summarize_daily_entries(
-    deduped: &[ClaudeEntry],
+    deduped: &[&ClaudeEntry],
     group_by_project: bool,
     window: Option<&ccusage_core::ReportWindow>,
 ) -> Vec<UsageSummary> {
