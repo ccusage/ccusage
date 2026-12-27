@@ -682,8 +682,8 @@ fn the_scanner_and_a_full_parse_place_generated_blocks_in_the_same_responses() {
                 }
             })
             .collect::<Vec<_>>();
-        let path = fixture.path("projects/project-a/session-a.jsonl");
-        let (deduped, _) = crate::dedupe::dedupe_files(vec![(path, entries)]);
+        let (deduped, _) =
+            crate::dedupe::dedupe_borrowed(std::iter::once(entries.as_slice()), entries.len());
         assert_eq!(
             deduped.len(),
             deduped_groups(&groups),
