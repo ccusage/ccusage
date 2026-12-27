@@ -88,7 +88,7 @@ jobs:
         id: judge
         if: steps.access.outcome == 'success' && (steps.access.outputs.skip != 'true' || inputs.force_implementation == true)
         continue-on-error: true
-        uses: pullfrog/pullfrog@30ac3f980c130ed799291f5db9041bfa883ed41b # v0.1.200
+        uses: pullfrog/pullfrog@228a4e81b335bd78d3eb83e03230a1b5dd31ba7e # v0.1.201
         with:
           prompt: ${{ steps.request.outputs.prompt }}
           timeout: 15m
@@ -205,7 +205,7 @@ jobs:
       - name: Ask Pullfrog to implement the issue
         id: pullfrog
         if: steps.implementation_guard.outputs.skip != 'true'
-        uses: pullfrog/pullfrog@30ac3f980c130ed799291f5db9041bfa883ed41b # v0.1.200
+        uses: pullfrog/pullfrog@228a4e81b335bd78d3eb83e03230a1b5dd31ba7e # v0.1.201
         with:
           prompt: ${{ needs.apply.outputs.prompt }}
           timeout: 1h
