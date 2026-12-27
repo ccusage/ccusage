@@ -1,5 +1,7 @@
 // NOTE(2026-12-04): The span and counter design comes from the vize profiler, MIT licensed; see profiler/LICENSE-vize. Keep that notice with this code.
 #[cfg(feature = "profiling")]
+mod allocations;
+#[cfg(feature = "profiling")]
 mod enabled;
 
 use std::{
@@ -9,7 +11,9 @@ use std::{
 };
 
 #[cfg(feature = "profiling")]
-pub use enabled::{AllocationSource, AllocationTotals, finish, start};
+pub use allocations::AllocationTotals;
+#[cfg(feature = "profiling")]
+pub use enabled::{AllocationSource, finish, start};
 
 // NOTE(2026-12-07): Span, span, and count are defined once here with feature-gated bodies instead of once per feature module. Hawk checks the all-features build plus a featureless build for build scripts only, so a separate featureless copy would show no callers there and be reported as dead.
 #[must_use = "a span measures only while its guard is alive"]

@@ -50,6 +50,7 @@ rust/src/lib.rs:66: rust-doc-scope: #[doc = "Restricted type."]
 rust/src/lib.rs:72: rust-doc-scope: /// Private module method.
 rust/src/lib.rs:79: rust-doc-scope: /// Private implementation.
 rust/src/lib.rs:85: rust-doc-scope: /// Visible only inside the function.
+rust/src/lib.rs:95: safety-placement: // SAFETY: A safe impl takes no safety comment.
 rust/src/module.rs:1: rust-doc-scope: //! Module only.
 script.js:5: trailing-comment: // NOTE(2026-11-19): The wire means foo. Preserve it.
 script.js:6: note-format: /** Ordinary prose. */
