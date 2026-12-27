@@ -1638,6 +1638,7 @@ fn assert_parent_usage_reused(compressed: bool, bounded: bool, selected: bool) {
         RolloutSources {
             sources: &[&source],
             selection_pool: selected.then_some(&pool),
+            overlap: None,
         },
         &SharedArgs {
             single_thread: true,

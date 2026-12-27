@@ -6,8 +6,8 @@ use std::{
 };
 
 use ccusage_adapter_common::{
-    read_discovered_paths,
-    source::{ProgressOwner, UsageLoadContext},
+    read_shared_paths,
+    source::{ProgressOwner, SourceOptions, UsageLoadContext},
 };
 use ccusage_core::{
     Diagnostics, LoadedEntry, Result, TimestampMs, TokenUsageRaw, UsageSummary,
@@ -131,7 +131,12 @@ pub(crate) fn load_daily_summaries(
     let mut files = daily::DailyFiles::default();
     let daily =
         progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
-            daily::load_daily_entries(&mut files, shared, project_filter, &diagnostics)
+            daily::load_daily_entries(
+                &mut files,
+                shared,
+                project_options(project_filter),
+                &diagnostics,
+            )
         })?;
     diagnostics.emit(shared.debug);
     Ok(daily.summaries(group_by_project, None))
@@ -162,7 +167,7 @@ pub(crate) struct ReportSummaries {
 
 pub(crate) fn load_daily_summaries_with_detection_progress(
     shared: &SharedArgs,
-    project_filter: Option<&str>,
+    options: SourceOptions<'_>,
     report_window: Option<&crate::ReportWindow>,
     owner: ProgressOwner,
     diagnostics: &Diagnostics,
@@ -170,7 +175,7 @@ pub(crate) fn load_daily_summaries_with_detection_progress(
 ) -> Result<ReportSummaries> {
     let mut files = daily::DailyFiles::default();
     let daily = owner.run(progress::UsageLoadAgent("Claude"), shared.json, || {
-        daily::load_daily_entries(&mut files, shared, project_filter, diagnostics)
+        daily::load_daily_entries(&mut files, shared, options, diagnostics)
     })?;
     Ok(ReportSummaries {
         summaries: daily.summaries(false, report_window),
@@ -191,7 +196,7 @@ pub(super) fn load_windowed_entries(
 ) -> Result<DedupedEntries> {
     let mut loaded = load_entries_with_mode(
         shared,
-        project_filter,
+        project_options(project_filter),
         true,
         diagnostics,
         mode,
@@ -248,7 +253,7 @@ fn load_entries_inner(
 ) -> Result<DedupedEntries> {
     load_entries_with_mode(
         shared,
-        project_filter,
+        project_options(project_filter),
         skip_files_before_since,
         diagnostics,
         shared.mode,
@@ -282,7 +287,7 @@ pub(crate) fn read_block_entries(
         progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
             load_entries_with_mode(
                 shared,
-                project_filter,
+                project_options(project_filter),
                 false,
                 diagnostics,
                 shared.mode,
@@ -298,9 +303,16 @@ pub(crate) fn read_block_entries(
 
 pub(super) type ResolvedRows<T> = (Vec<T>, Vec<(usize, Arc<str>)>);
 
+pub(super) fn project_options(project: Option<&str>) -> SourceOptions<'_> {
+    SourceOptions {
+        claude_project: project,
+        ..SourceOptions::default()
+    }
+}
+
 pub(super) fn load_entries_with_mode<E: dedupe::DedupEntry + Send, T>(
     shared: &SharedArgs,
-    project_filter: Option<&str>,
+    options: SourceOptions<'_>,
     skip_files_before_since: bool,
     diagnostics: &Diagnostics,
     mode: CostMode,
@@ -338,6 +350,7 @@ pub(super) fn load_entries_with_mode<E: dedupe::DedupEntry + Send, T>(
         )
     };
     let mut pruned = Vec::new();
+    let project_filter = options.claude_project;
     let loaded_files = if skip_files_before_since && shared.since.is_some() {
         let split = read_usage_files_since(
             &paths,
@@ -364,8 +377,9 @@ pub(super) fn load_entries_with_mode<E: dedupe::DedupEntry + Send, T>(
         );
         split.kept
     } else {
-        let loaded_files = read_discovered_paths(
+        let loaded_files = read_shared_paths(
             shared.single_thread,
+            options.read_overlap,
             |visit| visit_usage_files(&paths, project_filter, visit, diagnostics),
             read,
         );

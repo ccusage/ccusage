@@ -106,9 +106,44 @@ fn sources_start_loading_in_registry_order() {
     let shared = SharedArgs::default();
     let sources = run_sources(&shared, &NO_SOURCES).unwrap();
     let pricing = BTreeMap::new();
-    let specs = load_specs(LoadKind::Day, &sources, &pricing);
+    let overlap = ccusage_adapter_common::ReadOverlap::default();
+    let specs = load_specs(LoadKind::Day, &sources, &pricing, &overlap);
     let agents = specs.iter().map(|spec| spec.agent).collect::<Vec<_>>();
     assert_eq!(agents, BUILT_IN_AGENT_NAMES);
+}
+
+#[test]
+fn shared_readers_require_two_unbounded_parallel_sources() {
+    let defaults = SharedArgs::default();
+    let mut sources = run_sources(&defaults, &NO_SOURCES).unwrap();
+    let pair = super::plan::shared_readers(&sources).unwrap();
+    assert_eq!(pair, ["claude", "codex"]);
+    for id in pair {
+        for override_args in [
+            SharedArgs {
+                single_thread: true,
+                ..SharedArgs::default()
+            },
+            SharedArgs {
+                since: Some("20260703".parse().unwrap()),
+                ..SharedArgs::default()
+            },
+            SharedArgs {
+                until: Some("20260704".parse().unwrap()),
+                ..SharedArgs::default()
+            },
+        ] {
+            let mut filtered = run_sources(&defaults, &NO_SOURCES).unwrap();
+            filtered
+                .iter_mut()
+                .find(|s| s.source().id() == id)
+                .unwrap()
+                .shared = &override_args;
+            assert_eq!(super::plan::shared_readers(&filtered), None);
+        }
+    }
+    sources.retain(|s| s.source().id() != "codex");
+    assert_eq!(super::plan::shared_readers(&sources), None);
 }
 
 #[test]

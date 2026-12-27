@@ -1,5 +1,5 @@
 use ccusage_adapter_common::{
-    DiscoverFiles, DiscoveredFile, file_cache::FileCache, read_discovered_files,
+    DiscoverFiles, DiscoveredFile, GroupedRead, file_cache::FileCache, read_discovered_files,
 };
 use ccusage_core::{Diagnostics, PricingMap};
 use std::{
@@ -28,6 +28,7 @@ use dedupe::{CodexDedupe, CodexEventProvenance};
 struct RolloutSources<'a> {
     sources: &'a [&'a paths::CodexUsageSource],
     selection_pool: Option<&'a [paths::CodexUsageFileGroup]>,
+    overlap: Option<GroupedRead<'a>>,
 }
 
 pub(super) fn load_groups_with_diagnostics(
@@ -46,6 +47,7 @@ pub(super) fn load_groups_with_diagnostics(
             diagnostics,
             cache: None,
         },
+        None,
     )
 }
 
@@ -57,6 +59,26 @@ pub(super) fn load_groups_from_sources_with_diagnostics(
     pricing: Option<&PricingMap>,
     diagnostics: &Diagnostics,
 ) -> Result<(BTreeMap<String, CodexGroup>, bool)> {
+    load_groups_with_overlap(
+        sources,
+        shared,
+        kind,
+        start_of_week,
+        pricing,
+        diagnostics,
+        None,
+    )
+}
+
+pub(super) fn load_groups_with_overlap(
+    sources: &[paths::CodexUsageSource],
+    shared: &SharedArgs,
+    kind: AgentReportKind,
+    start_of_week: WeekDay,
+    pricing: Option<&PricingMap>,
+    diagnostics: &Diagnostics,
+    overlap: Option<GroupedRead<'_>>,
+) -> Result<(BTreeMap<String, CodexGroup>, bool)> {
     load_sources(
         sources,
         shared,
@@ -67,6 +89,7 @@ pub(super) fn load_groups_from_sources_with_diagnostics(
             diagnostics,
             cache: FileCache::from_env().as_ref(),
         },
+        overlap,
     )
 }
 
@@ -77,6 +100,7 @@ fn load_sources(
     start_of_week: WeekDay,
     pricing: Option<&PricingMap>,
     reader: parser::RolloutReader<'_>,
+    overlap: Option<GroupedRead<'_>>,
 ) -> Result<(BTreeMap<String, CodexGroup>, bool)> {
     let source_refs = sources.iter().collect::<Vec<_>>();
     let mut discover = |emit: &mut dyn FnMut(usize, PathBuf)| {
@@ -86,6 +110,7 @@ fn load_sources(
         RolloutSources {
             sources: &source_refs,
             selection_pool: None,
+            overlap,
         },
         shared,
         kind,
@@ -153,6 +178,7 @@ pub(super) fn load_groups_from_file_selection(
         RolloutSources {
             sources: &sources,
             selection_pool: (filtered || has_date_bounds(shared)).then_some(file_groups),
+            overlap: None,
         },
         shared,
         kind,
@@ -177,6 +203,7 @@ fn aggregate_discovered(
     RolloutSources {
         sources,
         selection_pool,
+        overlap,
     }: RolloutSources<'_>,
     shared: &SharedArgs,
     kind: AgentReportKind,
@@ -193,7 +220,7 @@ fn aggregate_discovered(
     };
     let histories = Mutex::new(replay::ReplayHistories::default());
     let deferred = parser::DeferredForks::default();
-    let mut loaded = read_discovered_files(shared.single_thread, discover, |file| {
+    let mut loaded = read_discovered_files(shared.single_thread, overlap, discover, |file| {
         let source = sources[file.group];
         eligibility
             .is_none_or(|filter| filter.contains_file(source.dir(), &file.path))

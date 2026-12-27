@@ -76,7 +76,11 @@ fn load_base_rows<R>(
     let loaded = if shared.single_thread {
         load_serial(load_kind, sources, pricing, &mut progress)?
     } else {
-        load_agent_rows_parallel(load_specs(load_kind, sources, pricing), &mut progress)?
+        let overlap = ccusage_adapter_common::ReadOverlap::default();
+        load_agent_rows_parallel(
+            load_specs(load_kind, sources, pricing, &overlap),
+            &mut progress,
+        )?
     };
     let mut detected_agents = Vec::new();
     let mut rows = Vec::new();

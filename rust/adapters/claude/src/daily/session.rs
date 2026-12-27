@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     MainThreadSessions, UsageLoadContext, extract_session_parts,
-    load::{DedupedEntries, ReportSummaries, load_entries_with_mode},
+    load::{DedupedEntries, ReportSummaries, load_entries_with_mode, project_options},
     mirror_claims::read_claiming_files,
     retain_copied_entries,
 };
@@ -91,7 +91,7 @@ pub(crate) fn load_session_rows(
     let mut batches = Vec::new();
     let entries =
         progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
-            read_sessions(&mut batches, shared, project, &diagnostics)
+            read_sessions(&mut batches, shared, project_options(project), &diagnostics)
         })?;
     diagnostics.emit(shared.debug);
     Ok(summarize_sessions(
@@ -103,12 +103,12 @@ pub(crate) fn load_session_rows(
 fn read_sessions<'a>(
     batches: &'a mut Vec<Vec<SessionEntry>>,
     shared: &SharedArgs,
-    project: Option<&str>,
+    options: ccusage_adapter_common::source::SourceOptions<'_>,
     diagnostics: &Diagnostics,
 ) -> Result<DedupedEntries<&'a SessionEntry>> {
     load_entries_with_mode(
         shared,
-        project,
+        options,
         true,
         diagnostics,
         shared.mode,
@@ -131,12 +131,7 @@ pub(crate) fn load_session_summaries(
             .progress
             .run(progress::UsageLoadAgent("Claude"), shared.json, || {
                 let Some(project) = joint_project else {
-                    return read_sessions(
-                        &mut batches,
-                        shared,
-                        request.options.claude_project,
-                        diagnostics,
-                    );
+                    return read_sessions(&mut batches, shared, request.options, diagnostics);
                 };
                 let context = UsageLoadContext::new(shared);
                 let files = read_claiming_files(shared, project, diagnostics, |path, root| {

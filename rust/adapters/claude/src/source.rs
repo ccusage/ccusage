@@ -78,7 +78,6 @@ impl Claude {
         };
         let report_window =
             matches!(load_shared, Cow::Owned(_)).then(|| ReportWindow::from_shared(shared));
-        let project_filter = request.options.claude_project;
         let diagnostics = Diagnostics::new("claude");
         let loaded = if request.kind == LoadKind::Session {
             load_session_summaries(
@@ -104,7 +103,7 @@ impl Claude {
         } else {
             load_daily_summaries_with_detection_progress(
                 &load_shared,
-                project_filter,
+                request.options,
                 report_window.as_ref(),
                 request.progress,
                 &diagnostics,
