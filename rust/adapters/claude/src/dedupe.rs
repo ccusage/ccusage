@@ -980,7 +980,7 @@ impl DedupeIndexes {
             return existing_is_sidechain;
         }
 
-        // NOTE(2026-12-27, #2946): An unpriced completion must not hide the recorded charge of a shorter rewrite, even if that rewrite meets another copy before the completion arrives.
+        // NOTE(2026-12-27, #2946): A shorter copy can be the only row with a price. Keep it through earlier merges so an unpriced completion cannot erase the charge.
         if !candidate_is_sidechain
             && !self.completion_rewrites.is_empty()
             && candidate.records_cost() != existing.records_cost()
