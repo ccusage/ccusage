@@ -6,11 +6,40 @@ use ccusage_core::SkipKind;
 use std::{
     io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 pub(super) const READ_BUFFER_SIZE: usize = 128 * 1024;
 // NOTE(2026-11-16, #2102): Codex embeds `base_instructions` in the first `session_meta` line. A 64 KiB probe fits the observed first lines of up to 49.4 KB without growing.
 pub(super) const PROBE_BUFFER_SIZE: usize = 64 * 1024;
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct RolloutVersion {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
+}
+impl RolloutVersion {
+    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(Self {
+            len: metadata.len(),
+            modified: metadata.modified()?,
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino()),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            #[cfg(not(unix))]
+            created: metadata.created().ok(),
+        })
+    }
+}
 
 pub(super) fn is_rollout_file(path: &Path) -> bool {
     jsonl_encoding(path).is_some()

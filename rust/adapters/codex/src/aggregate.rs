@@ -192,13 +192,15 @@ fn aggregate_discovered(
         None => paths::CodexFileEligibility::from_shared(shared),
     };
     let histories = Mutex::new(replay::ReplayHistories::default());
+    let deferred = parser::DeferredForks::default();
     let mut loaded = read_discovered_files(shared.single_thread, discover, |file| {
         let source = sources[file.group];
         eligibility
             .is_none_or(|filter| filter.contains_file(source.dir(), &file.path))
             .then(|| -> Result<_> {
-                let mut metadata =
-                    fold_rollout(&seen, None, source, &file.path, file.index, reader)?;
+                let mut metadata = fold_rollout(
+                    &seen, None, source, &file.path, file.index, reader, &deferred,
+                )?;
                 if let Some(meta) = &mut metadata {
                     histories
                         .lock()
@@ -289,6 +291,7 @@ fn aggregate_discovered(
                     &file.path,
                     file.index,
                     reader,
+                    &deferred,
                 )
                 .map(|_| ())
             },
@@ -326,6 +329,7 @@ fn fold_rollout(
     path: &Path,
     index: usize,
     reader: parser::RolloutReader<'_>,
+    deferred: &parser::DeferredForks,
 ) -> Result<Option<CodexSessionMetadata>> {
     let mut provenance = CodexEventProvenance::new(index, source.configured_tier);
     let mut result = Ok(());
@@ -346,9 +350,16 @@ fn fold_rollout(
             replay.fork_replay(path),
             &mut visit,
             reader,
+            deferred.file(index),
         )
     } else {
-        parser::visit_codex_session_file_unless_fork(source.dir(), path, &mut visit, reader)
+        parser::visit_codex_session_file_unless_fork(
+            source.dir(),
+            path,
+            &mut visit,
+            reader,
+            deferred.file(index),
+        )
     };
     result?;
     if let Some(metadata) = &metadata {

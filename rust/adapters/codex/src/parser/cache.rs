@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 
 use ccusage_adapter_common::{
     file_cache::{Entry, FileCache, MAX_PAYLOAD, Source, open_source},
@@ -9,6 +12,8 @@ use super::{
     CodexForkReplay, CodexOwnershipMarker, CodexRawUsage, CodexReplayFilter, CodexReplayResolution,
     CodexServiceTier, CodexSessionMetadata, CodexTokenUsageEvent, ParentUsage, TimestampMs,
 };
+
+use crate::reader::RolloutVersion;
 
 mod limits;
 mod wire;
@@ -78,19 +83,36 @@ enum Record {
     },
 }
 
-#[derive(Default)]
 pub(super) struct Recording {
     records: Vec<Record>,
     bytes: usize,
+    limit: usize,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Self {
+            records: Vec::new(),
+            bytes: 0,
+            limit: MAX_PAYLOAD,
+        }
+    }
 }
 
 impl Recording {
+    pub(super) fn for_fork() -> Self {
+        Self {
+            limit: FORK_BYTES,
+            ..Self::default()
+        }
+    }
+
     fn reserve(&mut self, strings: usize) -> bool {
         self.bytes = self
             .bytes
             .saturating_add(size_of::<Record>())
             .saturating_add(strings);
-        self.bytes <= MAX_PAYLOAD
+        self.bytes <= self.limit
     }
 
     pub(super) fn marker(&mut self, marker: CodexOwnershipMarker, thread: Option<&str>) {
@@ -121,6 +143,117 @@ impl Recording {
     }
 }
 
+// A zstd probe can expand a whole frame before its first line. Keep a
+// bounded set of small forks until this report resolves their parents.
+#[derive(Default)]
+pub(crate) struct DeferredForks(Mutex<Batch>);
+
+#[derive(Default)]
+struct Batch {
+    bytes: usize,
+    files: super::FxHashMap<usize, (RolloutVersion, Box<Rollout>)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ForkFile<'a> {
+    index: usize,
+    batch: &'a DeferredForks,
+}
+
+impl DeferredForks {
+    pub(crate) fn file(&self, index: usize) -> ForkFile<'_> {
+        ForkFile { index, batch: self }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Batch> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+const REPORT_BYTES: usize = 16 << 20;
+const FORK_BYTES: usize = 1 << 20;
+const ARCHIVE_BYTES: u64 = 2 << 20;
+
+const MAX_SCAN: usize = 8 << 20;
+
+pub(super) struct Reservation<'a> {
+    file: ForkFile<'a>,
+    remaining: usize,
+    refund: usize,
+}
+
+impl<'a> ForkFile<'a> {
+    pub(super) fn reserve(self, archive_bytes: u64) -> Option<Reservation<'a>> {
+        if archive_bytes > ARCHIVE_BYTES {
+            return None;
+        }
+        let mut batch = self.batch.lock();
+        if batch.bytes > REPORT_BYTES - FORK_BYTES {
+            return None;
+        }
+        batch.bytes += FORK_BYTES;
+        Some(Reservation {
+            file: self,
+            remaining: MAX_SCAN,
+            refund: FORK_BYTES,
+        })
+    }
+
+    pub(super) fn take(self, path: &Path) -> Option<Box<Rollout>> {
+        let (version, rollout) = self.batch.lock().files.remove(&self.index)?;
+        let current = ccusage_core::profiler::metadata(path).ok()?;
+        (RolloutVersion::from_metadata(&current).ok()? == version).then_some(rollout)
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.file.batch.lock().bytes -= self.refund;
+    }
+}
+
+impl Reservation<'_> {
+    pub(super) fn scan(&mut self, bytes: usize) -> bool {
+        let Some(remaining) = self.remaining.checked_sub(bytes) else {
+            return false;
+        };
+        self.remaining = remaining;
+        true
+    }
+
+    pub(super) fn save(
+        mut self,
+        version: RolloutVersion,
+        metadata: &CodexSessionMetadata,
+        recording: Recording,
+    ) {
+        let bytes = recording.footprint()
+            + size_of::<(RolloutVersion, Rollout)>()
+            + metadata.session_id.as_ref().map_or(0, String::len)
+            + metadata.parent_id.as_ref().map_or(0, String::len)
+            + metadata.lineage_parent_id.as_ref().map_or(0, String::len);
+        if bytes > FORK_BYTES {
+            return;
+        }
+        self.refund -= bytes;
+        self.file.batch.lock().files.insert(
+            self.file.index,
+            (version, Box::new(recording.finish(metadata, None))),
+        );
+    }
+}
+
+impl Recording {
+    fn footprint(&self) -> usize {
+        self.bytes
+            .saturating_add((self.records.capacity() - self.records.len()) * size_of::<Record>())
+    }
+
+    pub(super) fn too_large(&self) -> bool {
+        self.footprint() > self.limit
+    }
+}
+
 impl Writer<'_> {
     pub(super) fn store(
         &self,
@@ -131,7 +264,18 @@ impl Writer<'_> {
         if recording.bytes > MAX_PAYLOAD {
             return;
         }
-        let rollout = Rollout {
+        let rollout = recording.finish(metadata, history);
+        if rollout.valid()
+            && let Some(payload) = rollout.encode()
+        {
+            self.entry.store(&self.source, &payload);
+        }
+    }
+}
+
+impl Recording {
+    fn finish(self, metadata: &CodexSessionMetadata, history: Option<&ParentUsage>) -> Rollout {
+        Rollout {
             is_session_meta: metadata.is_session_meta,
             session_id: metadata.session_id.clone(),
             parent_id: metadata.parent_id.clone(),
@@ -143,12 +287,7 @@ impl Writer<'_> {
                 .flat_map(|h| &h.compactions)
                 .map(|(id, timestamp)| (id.clone(), timestamp.as_millis()))
                 .collect(),
-            records: recording.records,
-        };
-        if rollout.valid()
-            && let Some(payload) = rollout.encode()
-        {
-            self.entry.store(&self.source, &payload);
+            records: self.records,
         }
     }
 }

@@ -1,7 +1,6 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 use ccusage_adapter_common::units::UnitError;
@@ -22,33 +21,16 @@ pub(super) struct Fingerprint {
 struct RolloutStamp {
     path: PathBuf,
     tier: Option<CodexServiceTier>,
-    len: u64,
-    modified: SystemTime,
-    #[cfg(unix)]
-    identity: (u64, u64),
-    #[cfg(unix)]
-    changed: (i64, i64),
-    #[cfg(not(unix))]
-    created: Option<SystemTime>,
+    version: crate::reader::RolloutVersion,
 }
 
 impl RolloutStamp {
     fn read(path: &Path, tier: Option<CodexServiceTier>) -> io::Result<Self> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt as _;
-
         let metadata = ccusage_core::profiler::metadata(path)?;
         Ok(Self {
             path: path.to_owned(),
             tier,
-            len: metadata.len(),
-            modified: metadata.modified()?,
-            #[cfg(unix)]
-            identity: (metadata.dev(), metadata.ino()),
-            #[cfg(unix)]
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-            #[cfg(not(unix))]
-            created: metadata.created().ok(),
+            version: crate::reader::RolloutVersion::from_metadata(&metadata)?,
         })
     }
 }

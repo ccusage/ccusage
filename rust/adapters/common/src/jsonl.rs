@@ -513,6 +513,11 @@ impl<'a> Line<'a> {
         self.json
     }
 
+    /// File length at open, before decompression.
+    pub fn source_bytes(self) -> u64 {
+        self.opened.stamp.len
+    }
+
     pub fn unterminated(self) -> bool {
         !self.raw.ends_with(b"\n")
     }
