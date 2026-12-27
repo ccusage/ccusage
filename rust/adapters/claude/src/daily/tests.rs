@@ -1246,7 +1246,8 @@ fn requestless_daily_content_blocks_collapse_only_along_their_transcript_chain()
         let path = fixture.path("projects/project-a/session-a/chat.jsonl");
         let loaded =
             read_daily_usage_file(&path, &jiff::tz::TimeZone::UTC, CostMode::Display, None);
-        let (deduped, _) = crate::dedupe::dedupe_files(vec![(path, loaded)]);
+        let (deduped, _) =
+            crate::dedupe::dedupe_borrowed(std::iter::once(loaded.as_slice()), loaded.len());
 
         if deduped.len() != responses {
             failures.push(format!(
@@ -1778,19 +1779,47 @@ fn packs_only_identical_parent_blocks_with_both_ids() {
 }
 
 #[test]
-fn packed_blocks_preserve_the_count_across_a_full_run() {
+fn packed_blocks_preserve_session_claims_and_the_following_completion() {
     let line = r#"{"timestamp":"2026-05-22T02:34:40.000Z","sessionId":"session-a","requestId":"req-a","message":{"id":"msg-a","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":1}}}"#;
+    let original = line.replace("session-a", "original");
+    let mut completed: serde_json::Value = serde_json::from_str(line).unwrap();
+    completed["isSidechain"] = true.into();
+    completed["message"]["usage"]["output_tokens"] = 41.into();
     let lines = format!("{line}\n").repeat(514);
-    let fixture = fs_fixture!({ "projects/project-a/session-a.jsonl": lines, });
-    let rows = read_daily_usage_file(
-        &fixture.path("projects/project-a/session-a.jsonl"),
-        &JiffTimeZone::UTC,
-        CostMode::Display,
-        None,
-    );
+    let fixture = fs_fixture!({
+        "projects/project-a/original.jsonl": original,
+        "projects/project-a/session-a.jsonl": lines,
+        "projects/project-a/complete.jsonl": completed.to_string(),
+    });
+    let load = |name: &str| {
+        read_daily_usage_file(
+            &fixture.path(format!("projects/project-a/{name}.jsonl")),
+            &JiffTimeZone::UTC,
+            CostMode::Display,
+            None,
+        )
+    };
+    let rows = load("session-a");
     assert_eq!(
         rows.iter().map(|r| r.repeats).collect::<Vec<_>>(),
         [255, 255, 1]
     );
-    assert_eq!(crate::dedupe::logical_rows(&rows).count(), 514);
+    let borrowed = rows.iter().collect::<Vec<_>>();
+    assert_eq!(crate::dedupe::logical_rows(&borrowed).count(), 514);
+
+    let batches = [load("original"), rows, load("complete")];
+    let (winners, copies) = crate::dedupe::dedupe_borrowed(
+        batches.iter().map(Vec::as_slice),
+        batches.iter().map(Vec::len).sum(),
+    );
+    assert_eq!(winners.len(), 1);
+    assert_eq!(winners[0].usage.output_tokens, 41);
+    assert_eq!(&*winners[0].key.session_id, "session-a");
+    assert_eq!(copies.len(), 515);
+    assert!(
+        copies[..514]
+            .iter()
+            .all(|(slot, id)| *slot == 0 && &**id == "session-a")
+    );
+    assert_eq!(copies[514], (0, Arc::from("original")));
 }

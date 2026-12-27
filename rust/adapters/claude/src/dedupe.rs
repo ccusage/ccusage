@@ -263,16 +263,20 @@ fn dedupe_ordered<E: DedupEntry, B: AsRef<[E]> + IntoIterator<Item = E>>(
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     let batches: Vec<_> = batches.into_iter().collect();
     let index = MessageIndex::new(batches.iter().flat_map(|batch| batch.as_ref()), entry_count);
-    dedupe_rows(batches, index)
+    dedupe_rows(batches.into_iter().flatten().enumerate(), index)
 }
 
 pub(super) fn dedupe_borrowed<'a, E: DedupEntry + 'a>(
     batches: impl Iterator<Item = &'a [E]> + Clone,
     entry_count: usize,
 ) -> (Vec<&'a E>, Vec<(usize, Arc<str>)>) {
-    let rows = batches.flat_map(logical_rows);
+    let rows = batches.flatten();
     let index = MessageIndex::new(rows.clone(), entry_count);
-    dedupe_rows([rows], index)
+    // NOTE(2026-12-27, #2956): Only identical parents share a position. Each sidechain completion needs its own position so it can be consumed exactly once.
+    let occurrences = rows
+        .enumerate()
+        .flat_map(|(position, row)| std::iter::repeat_n((position, row), row.occurrences()));
+    dedupe_rows(occurrences, index)
 }
 
 pub(super) fn logical_rows<E: DedupEntry>(entries: &[E]) -> impl Iterator<Item = &E> + Clone {
@@ -282,7 +286,7 @@ pub(super) fn logical_rows<E: DedupEntry>(entries: &[E]) -> impl Iterator<Item =
 }
 
 fn dedupe_rows<E: DedupEntry>(
-    batches: impl IntoIterator<Item = impl IntoIterator<Item = E>>,
+    rows: impl Iterator<Item = (usize, E)>,
     index: MessageIndex,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     let MessageIndex {
@@ -301,30 +305,26 @@ fn dedupe_rows<E: DedupEntry>(
     let mut copies = Vec::new();
     let mut updates = Vec::with_capacity(completions.len());
     let mut completions = completions.into_iter().peekable();
-    let mut position = 0;
-    for batch in batches {
-        for entry in batch {
-            let slot = by_row[position];
-            let completion = completions.next_if(|c| c.position == position);
-            position += 1;
-            if let Some(completion) = completion {
-                let mut update = entry;
-                if completion.in_hook_session {
-                    update.include_hook_session();
-                }
-                updates.push((slot, update, completion.rewrites));
-                continue;
+    for (position, entry) in rows {
+        let slot = by_row[position];
+        let completion = completions.next_if(|c| c.position == position);
+        if let Some(completion) = completion {
+            let mut update = entry;
+            if completion.in_hook_session {
+                update.include_hook_session();
             }
-            if let Some((index, discarded)) = push_message(
-                entry,
-                &mut messages[slot],
-                &mut deduped_indexes,
-                &mut deduped,
-            ) && !discarded.is_sidechain()
-                && discarded.session_id() != deduped[index].session_id()
-            {
-                copies.push((index, discarded.owned_session_id()));
-            }
+            updates.push((slot, update, completion.rewrites));
+            continue;
+        }
+        if let Some((index, discarded)) = push_message(
+            entry,
+            &mut messages[slot],
+            &mut deduped_indexes,
+            &mut deduped,
+        ) && !discarded.is_sidechain()
+            && discarded.session_id() != deduped[index].session_id()
+        {
+            copies.push((index, discarded.owned_session_id()));
         }
     }
     for (slot, mut update, rewrites) in updates {
@@ -478,6 +478,9 @@ impl<E: DedupEntry> DedupEntry for &E {
     }
     fn records_cost(&self) -> bool {
         E::records_cost(self)
+    }
+    fn occurrences(&self) -> usize {
+        E::occurrences(self)
     }
 }
 
