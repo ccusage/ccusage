@@ -290,7 +290,7 @@ fn dedupe_rows<E: DedupEntry>(
             );
             continue;
         };
-        // NOTE(2026-12-27, #2946): Withholding the completion also withheld the link from its same-timestamp rewrite to the explicit request.
+        // NOTE(2026-12-27, #2946): A deferred completion skips replay indexing. Reconnect its same-timestamp rewrite so the parent is billed once.
         if let Some(rewrite) = deduped_indexes.requestless_rewrite(&update, &deduped) {
             if deduped[rewrite].in_hook_session() {
                 update.include_hook_session();
