@@ -12,6 +12,7 @@ pub(crate) struct StoreFiles {
     pub(crate) identities: crate::fast::FxHashMap<paths::TranscriptId, (usize, usize)>,
     pub(super) roots: Vec<(PathBuf, Range<usize>)>,
     routes: HashMap<PathBuf, PathBuf>,
+    first_link_depth: usize,
 }
 
 impl StoreFiles {
@@ -72,6 +73,11 @@ impl StoreFiles {
             files,
             identities,
             roots: ranges,
+            first_link_depth: routes
+                .keys()
+                .map(|path| path.components().count())
+                .min()
+                .unwrap_or(0),
             routes,
         }
     }
@@ -82,14 +88,26 @@ impl StoreFiles {
         if self.routes.is_empty() {
             return path;
         }
-        let mut resolved = PathBuf::new();
-        for component in path.components() {
+        let mut resolved = PathBuf::with_capacity(path.as_os_str().len());
+        let mut mapped_last_component = false;
+        for (index, component) in path.components().enumerate() {
             resolved.push(component);
-            if let Some(target) = self.routes.get(&resolved) {
-                resolved.clone_from(target);
+            if index + 1 < self.first_link_depth {
+                continue;
             }
+            mapped_last_component = match self.routes.get(&resolved) {
+                Some(target) => {
+                    resolved.clone_from(target);
+                    true
+                }
+                None => false,
+            };
         }
-        self.routes.get(&resolved).cloned().unwrap_or(resolved)
+        // NOTE(2026-12-27, #2800): A symlink can land on a hard link. Follow its recorded owner before matching the fork to a transcript.
+        if mapped_last_component && let Some(target) = self.routes.get(&resolved) {
+            return target.clone();
+        }
+        resolved
     }
 }
 
@@ -310,6 +328,13 @@ pub(super) fn walk_routes<T: Clone + Ord + std::hash::Hash>(
     }
 }
 
+#[derive(Clone, Default)]
+struct Incoming {
+    root: bool,
+    seen: bool,
+    parents: Vec<usize>,
+}
+
 fn alternate_prefix<T: Clone + Ord + std::hash::Hash>(
     target: &T,
     roots: &BTreeSet<T>,
@@ -317,38 +342,71 @@ fn alternate_prefix<T: Clone + Ord + std::hash::Hash>(
     repeats: &impl Fn(&T, &T) -> bool,
 ) -> Option<Vec<T>> {
     // NOTE(2026-12-26, #2800): Every prefix must avoid the destination on both sides. A shared directory that fails this test can rule out an entire tree of otherwise distinct paths.
-    let mut parents = HashMap::<&T, Vec<&T>>::new();
-    let mut seen = HashSet::new();
-    let mut pending = roots.iter().collect::<Vec<_>>();
-    while let Some(node) = pending.pop() {
-        if !seen.insert(node) || repeats(node, target) {
+    let mut routes = roots.iter().collect::<Vec<_>>();
+    let mut ids = routes
+        .iter()
+        .enumerate()
+        .map(|(id, &route)| (route, id))
+        .collect::<HashMap<_, _>>();
+    let mut graph = vec![
+        Incoming {
+            root: true,
+            ..Incoming::default()
+        };
+        roots.len()
+    ];
+    let mut pending = (0..roots.len()).collect::<Vec<_>>();
+    while let Some(id) = pending.pop() {
+        if graph[id].seen {
+            continue;
+        }
+        graph[id].seen = true;
+        let node = routes[id];
+        if repeats(node, target) {
             continue;
         }
         if let Some(children) = expanded.get(node) {
             for child in children {
-                parents.entry(child).or_default().push(node);
-                pending.push(child);
+                let child_id = *ids.entry(child).or_insert_with(|| {
+                    let next = routes.len();
+                    routes.push(child);
+                    graph.push(Incoming::default());
+                    next
+                });
+                graph[child_id].parents.push(id);
+                pending.push(child_id);
             }
         }
     }
 
+    let prefix = find_prefix(&graph, *ids.get(target)?, &|a, b| {
+        repeats(routes[a], routes[b])
+    })?;
+    Some(prefix.into_iter().map(|id| routes[id].clone()).collect())
+}
+
+fn find_prefix(
+    graph: &[Incoming],
+    target: usize,
+    repeats: &dyn Fn(usize, usize) -> bool,
+) -> Option<Vec<usize>> {
     let mut pending = vec![(target, 0)];
     // NOTE(2026-12-26, #2800): A failed prefix stays impossible while all the ancestors that blocked it are still present. Keep only the latest failure per directory instead of storing every combination of ancestors.
-    struct Step<'a, T> {
-        dir: &'a T,
-        blockers: HashSet<&'a T>,
+    struct Step {
+        dir: usize,
+        blockers: HashSet<usize>,
     }
 
-    let mut path = Vec::<Step<'_, T>>::new();
-    let mut failed = HashMap::<&T, HashSet<&T>>::new();
+    let mut path = Vec::<Step>::new();
+    let mut failed = vec![None; graph.len()];
     while let Some((node, depth)) = pending.pop() {
         while path.len() > depth {
             let Step { dir, mut blockers } = path.pop()?;
-            blockers.remove(dir);
+            blockers.remove(&dir);
             if let Some(parent) = path.last_mut() {
                 parent.blockers.extend(blockers.iter().copied());
             }
-            failed.insert(dir, blockers);
+            failed[dir] = Some(blockers);
         }
         if let Some(prior) = path
             .iter()
@@ -358,7 +416,7 @@ fn alternate_prefix<T: Clone + Ord + std::hash::Hash>(
             path.last_mut()?.blockers.insert(prior);
             continue;
         }
-        if let Some(blockers) = failed.get(node)
+        if let Some(blockers) = &failed[node]
             && blockers
                 .iter()
                 .all(|dir| path.iter().any(|step| step.dir == *dir))
@@ -370,27 +428,27 @@ fn alternate_prefix<T: Clone + Ord + std::hash::Hash>(
             dir: node,
             blockers: HashSet::new(),
         });
-        if roots.contains(node) {
+        if graph[node].root {
             return Some(
                 path.into_iter()
                     .skip(1)
                     .rev()
-                    .map(|step| step.dir.clone())
+                    .map(|step| step.dir)
                     .collect(),
             );
         }
-        let Some(previous) = parents.get(node) else {
+        let previous = &graph[node].parents;
+        if previous.is_empty() {
             continue;
-        };
-        if let Some(prior) = failed.get(node) {
+        }
+        if let Some(prior) = &failed[node] {
             // NOTE(2026-12-26, #2800): A branch can hide an unavoidable return to the junction itself. Check that first, then keep only blockers shared by both routes so unrelated branch choices drop out.
-            let blocked = |suffix| {
-                prefix_blockers(roots, &parents, previous.clone(), suffix, &failed, repeats)
-            };
+            let blocked =
+                |suffix| prefix_blockers(graph, previous.clone(), suffix, &failed, repeats);
             let shared = path
                 .iter()
                 .map(|step| step.dir)
-                .filter(|&dir| dir == node || prior.contains(dir))
+                .filter(|&dir| dir == node || prior.contains(&dir))
                 .collect::<Vec<_>>();
             let blockers = blocked(std::slice::from_ref(&node)).or_else(|| {
                 if shared.len() == 1 {
@@ -409,30 +467,29 @@ fn alternate_prefix<T: Clone + Ord + std::hash::Hash>(
 }
 
 // NOTE(2026-12-26, #2800): An apparent way around a blocked entrance can itself contain a cycle. A previous failure rules it out only while all the directories needed for that failure are still present.
-fn prefix_blockers<'a, T: Ord + std::hash::Hash>(
-    roots: &BTreeSet<T>,
-    parents: &HashMap<&'a T, Vec<&'a T>>,
-    mut pending: Vec<&'a T>,
-    shared: &[&'a T],
-    failed: &HashMap<&'a T, HashSet<&'a T>>,
-    repeats: &impl Fn(&T, &T) -> bool,
-) -> Option<HashSet<&'a T>> {
+fn prefix_blockers(
+    graph: &[Incoming],
+    mut pending: Vec<usize>,
+    shared: &[usize],
+    failed: &[Option<HashSet<usize>>],
+    repeats: &dyn Fn(usize, usize) -> bool,
+) -> Option<HashSet<usize>> {
     let mut seen = HashSet::new();
     let mut blockers = HashSet::new();
     while let Some(dir) = pending.pop() {
         if !seen.insert(dir) {
             continue;
         }
-        if let Some(prior) = failed.get(dir)
+        if let Some(prior) = &failed[dir]
             && prior.iter().all(|blocker| shared.contains(blocker))
         {
             blockers.extend(prior.iter().copied());
         } else if let Some(&prior) = shared.iter().find(|&&ancestor| repeats(dir, ancestor)) {
             blockers.insert(prior);
-        } else if roots.contains(dir) {
+        } else if graph[dir].root {
             return None;
-        } else if let Some(previous) = parents.get(dir) {
-            pending.extend(previous);
+        } else {
+            pending.extend(&graph[dir].parents);
         }
     }
     Some(blockers)
@@ -440,7 +497,7 @@ fn prefix_blockers<'a, T: Ord + std::hash::Hash>(
 
 fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = if path.is_absolute() {
-        PathBuf::new()
+        PathBuf::with_capacity(path.as_os_str().len())
     } else {
         std::env::current_dir().unwrap_or_default()
     };
