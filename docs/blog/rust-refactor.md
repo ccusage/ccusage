@@ -17,7 +17,7 @@ Across [175 pull requests](https://github.com/ccusage/ccusage/compare/e1665aed1.
 
 ## The numbers
 
-We compared release builds of [the pre-refactor code](https://github.com/ccusage/ccusage/commit/e1665aed1) and [the final revision](https://github.com/ccusage/ccusage/commit/7213900fe) on generated fixtures. The table gives the geometric mean of the after/before ratios across nine commands. On Linux, 0.39× the elapsed time means the reports ran about 2.5 times as fast. Peak memory fell to 0.37× its former level, a 63% reduction.
+For the [timing, memory and binary size comparisons](https://github.com/ccusage/ccusage/pull/2521), we built two revisions with the release settings. Our starting point, [`e1665aed1`](https://github.com/ccusage/ccusage/commit/e1665aed1e5f799a20c5611b062b98a33fede56f), was already 52 commits past v20.0.51. We ran that build and [`7213900fe`](https://github.com/ccusage/ccusage/commit/7213900fe141e2c8dfdbc191da46389d80f72e01) on generated fixtures. We used the published npm package separately to check the output. The table gives the geometric mean of the after/before ratios across nine commands. On Linux, 0.39× the elapsed time means the reports ran about 2.5 times as fast. Peak memory fell to 0.37× its former level, a 63% reduction.
 
 |                      | Wall time | CPU time | Peak memory |
 | -------------------- | --------: | -------: | ----------: |
@@ -28,7 +28,7 @@ A separate run on local copies of a maintainer’s logs used [an earlier build](
 
 ### Measured times on benchmark machines
 
-Ratios hide how long you actually wait, so here are the measured times. The input is the generated benchmark dataset from our CI, consisting of 10.3 GiB of Claude Code logs, 14.2 GiB of Codex logs (4.5 GiB compressed on disk), and a 256 MiB OpenCode database. The `ccusage daily` row reads the Claude, Codex, and Grok data together. Wall time is the mean of 15 runs after 3 warm-ups, measured with hyperfine. The OpenCode rows use the shell's `time` over 15 interleaved runs after 3 warm-ups instead, because [the timer affected those multi-threaded runs](https://github.com/ccusage/ccusage/pull/2461). Peak memory is the median of 5 runs (15 for OpenCode).
+Ratios hide how long you actually wait, so here are the measured times. The input is the generated benchmark dataset from our CI, including 10.3 GiB of Claude Code logs, 14.2 GiB of Codex logs (4.5 GiB compressed on disk), Grok logs and a 256 MiB OpenCode database. The combined `ccusage daily` command reads every source it detects. In [this run’s environment](https://github.com/ccusage/ccusage/blob/7213900fe141e2c8dfdbc191da46389d80f72e01/apps/ccusage/scripts/compare_pr_performance/system.clj#L64-L74) it saw Claude, Codex and Grok. We supplied the OpenCode database separately for the two OpenCode commands. Wall time is the mean of 15 runs after 3 warm-ups, measured with hyperfine. The OpenCode rows use the shell's `time` over 15 interleaved runs after 3 warm-ups instead, because [the timer affected those multi-threaded runs](https://github.com/ccusage/ccusage/pull/2461). Peak memory is the median of 5 runs (15 for OpenCode).
 
 **Linux x64, 32 vCPU**
 
@@ -73,12 +73,12 @@ The gains came from a series of small, measured changes.
 
 Building for speed made the binaries larger. The gzip-compressed Linux x64 binary grew by 0.90 MB and the macOS arm64 binary by 0.91 MB. We rounded the differences after subtracting the original byte counts. Most of that comes from the extra profiling step and the move to `opt-level = 3`. We measured each change on its own and kept only those that justified their extra size. Building SQLite for speed would have added another 0.3 MB for at most 3% on one command, so we left it out.
 
-| Binary            |  Before |   After |   Change |
-| ----------------- | ------: | ------: | -------: |
-| Linux x64         | 5.32 MB | 7.16 MB |   +34.5% |
-| Linux x64, gzip   | 2.68 MB | 3.57 MB | +0.90 MB |
-| macOS arm64       | 3.88 MB | 5.71 MB |     +47% |
-| macOS arm64, gzip | 2.27 MB | 3.18 MB | +0.91 MB |
+| Binary            | `e1665aed1` | `7213900fe` |   Change |
+| ----------------- | ----------: | ----------: | -------: |
+| Linux x64         |     5.32 MB |     7.16 MB |   +34.5% |
+| Linux x64, gzip   |     2.68 MB |     3.57 MB | +0.90 MB |
+| macOS arm64       |     3.88 MB |     5.71 MB |     +47% |
+| macOS arm64, gzip |     2.27 MB |     3.18 MB | +0.91 MB |
 
 ## More accurate costs
 

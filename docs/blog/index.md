@@ -25,6 +25,6 @@ How the last TypeScript release brought five agents together and kept a conversa
 
 ## [ccusage reports take 61% less time and 63% less peak memory on Linux](/blog/rust-refactor)
 
-_22 November 2026_
+_22 November 2026 · Engineering_
 
 How we made nine reports run about 2.5 times as fast on Linux, what the extra speed cost in download size and why some prices changed in v20.1.0.

@@ -62,7 +62,7 @@ function change(report: Report) {
 				type="button"
 				class="report"
 				:aria-pressed="report.command === selected"
-				:aria-label="`${report.command}, ${metric.name}, ${value(report.release)} to ${value(report.current)} ${metric.unit}, ${change(report)}`"
+				:aria-label="`${report.command}, ${metric.name}, ${value(report.release)} to ${value(report.current)} ${metric.unit}, ${change(report)}, identical copy ${value(report.copy)} ${metric.unit}`"
 				@focus="selected = report.command"
 				@mouseenter="selected = report.command"
 				@click="selected = report.command"
@@ -75,7 +75,7 @@ function change(report: Report) {
 				<span class="delta">{{ change(report) }}</span>
 			</button>
 		</div>
-		<div v-if="active" class="detail" aria-live="polite" aria-atomic="true">
+		<div v-if="active" class="detail">
 			<strong>{{ active.command }}</strong>
 			<span>{{ value(active.release) }} → {{ value(active.current) }} {{ metric.unit }}</span>
 			<small>Identical copy of the new build · {{ value(active.copy) }} {{ metric.unit }}</small>

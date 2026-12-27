@@ -19,12 +19,12 @@ import time
 SCRIPT = Path(__file__).resolve()
 
 
-def measure(binary, command, env, work):
+def measure(binary, command, env, work, control_path):
     # NOTE(2026-12-27): Decoding a large report here inflated the next child's peak RSS on Linux. Parse in a separate process.
     with tempfile.TemporaryFile(dir=work) as output:
         actions = [(os.POSIX_SPAWN_DUP2, output.fileno(), 1)]
         argv = [str(binary), *command.split(), "--offline", "--json"]
-        control = os.posix_spawn("/usr/bin/true", ["true"], env)
+        control = os.posix_spawn(control_path, ["true"], env)
         _, status, floor = os.wait4(control, 0)
         if status:
             raise RuntimeError("RSS control failed")
@@ -61,6 +61,9 @@ def count_tokens():
 
 
 def compare(fixtures, release, current, work):
+    control_path = shutil.which("true")
+    if not control_path:
+        raise SystemExit("The RSS control needs the true executable on PATH")
     copy = work / "control"
     shutil.copy2(current, copy)
     binaries = {"release": release, "current": current, "copy": copy}
@@ -94,7 +97,7 @@ def compare(fixtures, release, current, work):
             }
         for i in range(-2, 12):
             for variant in order[i % len(order)]:
-                row = measure(binaries[variant], command, envs[variant], work)
+                row = measure(binaries[variant], command, envs[variant], work, control_path)
                 if i >= 0:
                     samples.append({"round": i, "build": variant, **row})
         results[command] = samples
@@ -120,6 +123,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--count"]:
         print(count_tokens())
         sys.exit(0)
+    if len(sys.argv) != 4:
+        raise SystemExit("Usage: python3 compare-reports.py FIXTURES RELEASE CURRENT")
     if not sys.platform.startswith("linux"):
         raise SystemExit("This script records Linux wait4 peak RSS in KiB")
     fixtures, release, current = (Path(p).resolve(strict=True) for p in sys.argv[1:])

@@ -22,7 +22,7 @@ This is what changed in the week between [v20.1.4](https://github.com/ccusage/cc
 
 ## What changed when I ran it
 
-On a 32-vCPU Linux machine with about 16 GB of generated history, the combined `ccusage daily` report took **21% less time**, from 1.20 seconds to 0.95 seconds. Its peak memory fell from **969 MiB to 732 MiB**. The part I liked best was getting a month-by-month Claude report in about the time it takes to get a daily one. The monthly report went from 712 to 394 ms. The daily one went from 457 to 393 ms.
+On a 32-vCPU Linux machine with about 16 GB of generated history on disk, the combined `ccusage daily` report took **21% less time**, from 1.20 seconds to 0.95 seconds. Its peak memory fell from **969 MiB to 732 MiB**. The part I liked best was getting a month-by-month Claude report in about the time it takes to get a daily one. The monthly report went from 712 to 394 ms. The Claude daily report went from 457 to 393 ms.
 
 <ReportComparison />
 
@@ -32,7 +32,7 @@ Pick a metric, then select one of the ten commands to see all three results. The
 
 ### A daily Claude report on two Macs
 
-I also wanted to know what would happen if I opened a terminal and ran `ccusage claude daily --offline --json` on my own history. On each Mac I used a local copy of about 19,500 files, 20.36 GiB in all. I copied them out of iCloud before I started the clock.
+I also wanted to know what would happen if I opened a terminal and ran `ccusage claude daily --offline --json` on my own history. On each Mac I used a local copy of about 19,500 files, 20.35 GiB in all. I copied them out of iCloud before I started the clock.
 
 | Machine                                 | Elapsed time | CPU time | Peak resident memory |
 | --------------------------------------- | -----------: | -------: | -------------------: |
@@ -41,7 +41,7 @@ I also wanted to know what would happen if I opened a terminal and ran `ccusage 
 
 Each percentage compares the two medians on **one** machine. On both, the newer build finished first in all 12 pairs. The striking difference on the M3 Pro was how much less memory it used. Saving almost a quarter of the memory translated into very little extra speed.
 
-I wondered how much of the time I was waiting for the SSD. To check, I took the parser out of the experiment and had 11 workers do nothing but read the files, starting with the largest. I tried progressively larger subsets, priming each once and reading it four more times. Through 16 GiB, the M3 Pro could read the lot again with almost no physical disk reads. At 20.36 GiB, the system read the equivalent of **83–98% of the input** from disk on each pass. Reading a byte now took about five times as long on average.
+I wondered how much of the time I was waiting for the SSD. To check, I took the parser out of the experiment and had 11 workers do nothing but read the files, starting with the largest. I tried progressively larger subsets, priming each once and reading it four more times. Up to 16 GiB, the M3 Pro could read the lot again with almost no physical disk reads. At 20.35 GiB, the system read the equivalent of **83–98% of the input** from disk on each pass. Reading a byte now took about five times as long on average.
 
 On the M5 Max even the full set stayed warm. During the actual Rust runs, the M3 Pro read roughly the input size from disk each time, while the M5 Max hardly touched the disk. Those counters cover the whole machine. They give me a good reason to care about what fits in the filesystem cache. They can't tell me the SSD's maximum bandwidth, or exactly where the next person's Mac will hit that cliff.
 
@@ -51,15 +51,15 @@ For this comparison I checked the daily token counts first. The two builds agree
 
 I wanted a fair race. The [Blood branch](https://github.com/ccusage/ccusage/pull/2786) replaced the CLI, all 20 adapters, configuration, pricing, statuslines and packaging. It even had its own JSON parser. There was no point in writing a fast parser that only knew about the lines I happened to use in a benchmark.
 
-On a large combined report on Linux, Rust finished first **48 times out of 48**, with medians of 1.23 seconds for Rust and 1.63 seconds for Blood. On the M5 Max, Blood initially looked about 77 ms faster. So I added a second copy of the Rust binary to the race and shuffled the order. In 96 rounds Blood won 47. Its median paired difference was 0.09%. The two identical copies of Rust differed by 0.51%.
+On a large combined report on Linux, Rust finished first **48 times out of 48**, with medians of 1.23 seconds for Rust and 1.63 seconds for Blood. On the M5 Max, Blood initially looked about 77 ms faster. So I added a second copy of the Rust binary to the race and shuffled the order. Blood finished ahead of the original Rust build in 47 of 96 rounds. The median difference between the two was 0.09% per pair. The two identical copies of Rust differed by 0.51%.
 
-Blood did win some of the smaller races and the single-threaded large report, which took 12.37 seconds against 13.79 for Rust once we fixed the flag. I closed the PR. By then I had a very effective way of finding bugs in Rust. I could feed both implementations a small history, find the first field they disagreed about and reduce the file until I could work out the answer by hand.
+Blood did win some of the smaller races and the single-threaded large report, which took 12.37 seconds against 13.79 for Rust once we fixed `--single-thread`. I closed the PR. By then I had a very effective way of finding bugs in Rust. I could feed both implementations a small history, find the first field they disagreed about and reduce the file until I could work out the answer by hand.
 
 ### How much does a million tokens cost?
 
 The $9.00 and $7.50 above came from [two spellings of a model in Antigravity](https://github.com/ccusage/ccusage/pull/2802). Once I'd narrowed it down, I could get **both answers out of Rust**. All I had to change was the model name.
 
-The logged ID `gemini-3-flash-agent` maps to `gemini-3.5-flash-high`. If there's no rate for that particular effort level, [our guide](https://github.com/ccusage/ccusage/blob/7bbf43df7f8ae4a140cc703b26b40ec89c7f068f/docs/guide/antigravity/index.md#what-gets-calculated) says to use the base rate. Rust could make a fuzzy match against a different catalogue before it had even tried the exact base name.
+For `gemini-3.5-flash`, ccusage found an exact match in its pinned price list. A million output tokens came to **$9.00**. The other spelling, `gemini-3-flash-agent`, maps to `gemini-3.5-flash-high`. If there's no rate for that particular effort level, [our guide](https://github.com/ccusage/ccusage/blob/7bbf43df7f8ae4a140cc703b26b40ec89c7f068f/docs/guide/antigravity/index.md#what-gets-calculated) says to use the base rate. So **$9.00 was the right estimate for both names**. The old lookup found a [fuzzy match at $7.50 in a different catalogue](https://github.com/ccusage/ccusage/blob/7bbf43df7f8ae4a140cc703b26b40ec89c7f068f/rust/crates/ccusage-pricing-snapshots/src/models-dev-pricing.json#L16392-L16402) before it even tried the exact base name.
 
 A million output tokens made the difference obvious. The actual regression test was tiny. It had 940 fresh input tokens, 120 output tokens and 2,000 cache reads. Using the [pinned prices](https://github.com/BerriAI/litellm/blob/e41435e4cf422916020900f0dfde0a840b3cf8b3/model_prices_and_context_window.json#L41547-L41617) per million, the arithmetic was
 
@@ -122,19 +122,33 @@ How many output tokens should the report show? **41.** The first token is alread
 
 There was a good reason to trust a parent transcript. A [side conversation can replay a parent's history](https://github.com/ccusage/ccusage/issues/913) with a _different_ request ID, sometimes including a very large cache read. Picking the bigger record in every case would bring that bug straight back. I also found that the first parent record might be a copy from another session. If I threw the second copy away too soon, I lost the link to the subagent that had finished the work.
 
-[The fix](https://github.com/ccusage/ccusage/pull/2946) checks for that link before combining copies. It requires the same session, message, request, model, rate class and prompt counts, right down to the split between five-minute and one-hour cache writes. The longer response must be at least as recent as the newest matching parent. If any of those copies includes a price, the subagent record must have one too. At $3 per million input tokens and $15 per million output tokens, the whole response in the example costs **$0.000915**. [The regression test](https://github.com/ccusage/ccusage/blob/d9fd1a2aad9c4a91445f163494ca1632f2bddc9c/rust/crates/ccusage/tests/claude_cli.rs#L2983-L3011) puts those two records in different files and checks the bill in five reports.
+[The fix](https://github.com/ccusage/ccusage/pull/2946) checks for that link before combining copies. It requires the same session, message, request, model, rate class and prompt counts, right down to the split between five-minute and one-hour cache writes. A copy in another transcript can have different input counts for the very same request. I check the timestamp and the presence of a price across all the parent copies. The longer response has to be at least as recent as the newest one. If any parent recorded a price, the subagent record must have one too. I keep one complete record. Taking the largest input and the largest output separately could give me a bill for a request that never happened. At $3 per million input tokens and $15 per million output tokens, the whole response in the example costs **$0.000915**. [The regression test](https://github.com/ccusage/ccusage/blob/0ef605ade314cad2ca8cef6bf9abd64a4dbd7654/rust/crates/ccusage/tests/claude_cli.rs#L2973-L3005) puts those two records in different files and checks the bill in five reports.
 
 For an independent check, I went back to the transcripts and looked for a stop reason on the subagent response where the parent had none. I counted those responses again by day. The independent tally changed the output count on 24 days. With the fix, input, output, cache reads and cache writes agreed for every day, both with the usual worker pool and with a single thread.
 
-I kept the benchmark pinned to the commit I actually timed. This is a useful reminder of what the checksums in the download mean. Two identical reports can both be wrong.
+I found this after I’d timed the two builds. Neither one includes the fix. That gave me a useful reminder about checksums. Two identical reports can both be wrong.
+
+The first fix had a nasty surprise of its own. I ran it over the large generated history on the second Linux machine. `claude daily` went from 455 to 586 ms. Counting the extra tokens couldn't explain that. **There weren't any.** The generator gives each replay a fresh request ID.
+
+A timer around the new code told me where I'd spent 114 ms. I’d built an index of 134,046 possible matches and thrown all of them away. I already had to look up every message ID to remove duplicates. I could use that lookup to remember whether I'd seen a message in the parent transcript, a subagent file or both. Only the last group needed the more expensive checks.
+
+I also went back to processing one batch of parsed records at a time during deduplication. The file readers still ran in parallel. I ran the comparison again. This time `claude daily` took 457 ms before the fix and 453 ms after it. A second copy of the new binary took 452 ms. I'd call that a tie. Peak memory fell from 485 to 454 MiB. Two other Claude commands still took longer. `session` went from 569 to 590 ms and `blocks` from 492 to 521 ms. They both used about 6% less memory. The static Linux executable grew by another 132,672 bytes.
+
+These are separate runs of the same [ten commands](#how-to-repeat-the-linux-run) on the same machine. In the [first attempt](/blog/completion-first.csv) and the [revised version](/blog/completion-runs.csv), `release` in the CSV means [the build before the fix](https://github.com/ccusage/ccusage/commit/9e08721a6e03471617365d03422cbfe1ce4b106a). `current` is [the first version I timed](https://github.com/ccusage/ccusage/commit/0ef605ade314cad2ca8cef6bf9abd64a4dbd7654) or [the revision with the shared lookup](https://github.com/ccusage/ccusage/commit/96ee813f4386646d4478b4afa3874577a0d712f9), respectively. All 720 outputs matched the corresponding reports in the chart.
+
+That still left me with a benchmark where my new code hardly ever had to do its job. I made two more histories, each with 65,536 parent records and as many subagent records. In the first, one in sixteen subagent records completed its parent’s response. The other fifteen replayed a message with a different request ID. In the second, every response had a completion. I knew what to expect without running ccusage. In the first case, count one token per request, then add 40 more for each of the 4,096 completions. That’s **229,376 output tokens**. In the second, it’s 65,536 × 41, or **2,686,976**.
+
+The old build reported 65,536 in both cases. All five reports got both answers and both prices right after the fix, with one worker and with the usual pool. Matching all those records costs time. On the second history the old build took 27 ms for `claude daily` and the corrected one took 61 ms. Those are medians from 12 runs each on the second Linux machine. I ran the three builds in all six orders twice with `--offline --mode calculate --json` after checking the corrected build. I'd happily pay those 34 ms to recover the other 2.6 million tokens.
+
+You can try the <a href="/blog/check-completions.py" download>standalone check</a> with `python3 -I check-completions.py /path/to/ccusage`. It makes both histories in temporary directories and checks the token counts and costs. A build from before [#2946](https://github.com/ccusage/ccusage/pull/2946) should fail this check.
 
 ## The 20× speed-up I threw away
 
-At one point `claude daily` took about 540 ms on the Linux test machine. I wanted 54. I stripped out the JSON parser and the accounting and just read the files. That took **272 ms**. I was going to have to find a way to leave most files alone.
+I wanted to see if I could make `claude daily` ten times as fast. I ran a separate experiment on Linux with an earlier build. It took about 540 ms to scan the history, so my target was 54 ms. The figures here and in the statusline experiment below compare each change with its own starting point. I stripped out the JSON parser and the accounting and just read the files. That took **272 ms**. I was going to have to find a way to leave most files alone.
 
 I tried [saving completed days for five minutes](https://github.com/ccusage/ccusage/pull/2925). If an old file changed, a price changed, or a message might also appear in a live file, ccusage could fall back to a fresh scan. I made the cache opt-in.
 
-With 10,723 generated Claude files the median went from **542.36 ms to 26.02 ms** on a hit. Twelve pairs, identical JSON. Even adding a new turn each time worked beautifully. Those were early prototype measurements, before two more checks for model aliases and future dates.
+On the 10,723 generated Claude files, the median fell from **542.36 ms without the cache to 26.02 ms on a hit**. The JSON matched in all twelve pairs. Even adding a new turn each time worked beautifully. Those were early prototype measurements, before two more checks for model aliases and future dates.
 
 Then I pointed it at my own history. One malformed record was enough to keep the cache from being written at all.
 
@@ -156,11 +170,11 @@ A statusline can often establish that last month's work is irrelevant. A report 
 
 ## One Codex report got 399 times faster. Another got slower
 
-I can give ccusage a particularly awkward job by forking a conversation, forking the fork and carrying on until I've got a chain of 512 threads. Give each one a copy of the same 32 usage events without explicit record IDs. To work out what to charge, ccusage has to trace the copies back through their parents.
+I can give ccusage a particularly awkward job by forking a conversation, forking the fork and carrying on until I've got a chain of 512 linked conversations. Give each one a copy of the same 32 usage events without explicit record IDs. To work out what to charge, ccusage has to trace the copies back through their parents.
 
-It used to walk that chain from scratch for every thread, searching a growing list for cycles at every step. [Remembering the answer for each ancestor and usage signature](https://github.com/ccusage/ccusage/pull/2909) cut that from 3,522 ms to 8.83 ms. That's where the **399×** comes from. Give the copies distinct timestamps and that same change took 8.16 ms to 8.62 ms. On the ordinary large fixture it went from 934 ms to 942 ms. All three comparisons isolate that one PR.
+It used to walk that chain from scratch for every conversation, searching a growing list for cycles at every step. [Remembering the answer for each ancestor and usage signature](https://github.com/ccusage/ccusage/pull/2909) cut that from 3,522 ms to 8.83 ms. That's where the **399×** comes from. With distinct timestamps on the copies, the gain disappeared. The median rose from 8.16 to 8.62 ms. On the ordinary large fixture it rose from 934 to 942 ms. All three comparisons isolate that one PR.
 
-The improvement on the large Codex reports at the top of this post came from a week's worth of changes. Among them, we [reuse information collected while looking for parent threads](https://github.com/ccusage/ccusage/pull/2774) and [share the work of pricing the results](https://github.com/ccusage/ccusage/pull/2881). For a given set of rows, one worker adds up an entire reporting period in the same order as the serial calculation.
+The improvement on the large Codex reports at the top of this post came from a week's worth of changes. Among them, we [reuse information collected while looking for parent threads](https://github.com/ccusage/ccusage/pull/2774) and [build batches for pricing in parallel](https://github.com/ccusage/ccusage/pull/2881). For a given set of rows, one worker adds up an entire reporting period in the same order as the serial calculation.
 
 I tried a smaller control too. I generated 64 uncompressed JSONL files with 256 turns each, no forks and 12 KiB of repetitive tool output per turn. I traced the reads separately. Both versions read all 213,814,149 bytes and returned the same 171,040,372 tokens and price. With 24 runs per build, the median for `codex daily` rose from **8.52 ms to 9.82 ms**. The identical copy took 9.71 ms. Peak memory went from 14 MiB to 19.75 MiB. With `--single-thread` the times were much closer, 45.13 and 45.78 ms.
 
@@ -174,7 +188,7 @@ The [Copilot reader](https://github.com/ccusage/ccusage/pull/2868) kept every de
 
 On one generated file with 96,000 records, that took peak memory from 276 MiB to 57 MiB. These are measurements from the individual PR. The same principle helped with full JSON documents in other readers, where each reader can have both the file and its decoded messages in memory. On many-core machines, [starting fewer readers](https://github.com/ccusage/ccusage/pull/2937) sometimes made the whole job finish sooner.
 
-The biggest improvement by percentage in the chart was OpenCode. For its [SQLite database](https://github.com/ccusage/ccusage/pull/2774), readers can reuse prepared statements, work through bounded ranges of rows and hand them back in order. The [buffer reuse work](https://github.com/ccusage/ccusage/pull/2940) for older OpenCode installations applies to individual JSON files. It can't explain the SQLite result.
+The largest percentage drop in elapsed time was for `opencode daily`. It took 64% less time. For its [SQLite database](https://github.com/ccusage/ccusage/pull/2774), readers can reuse prepared statements, work through bounded ranges of rows and hand them back in order. The [buffer reuse work](https://github.com/ccusage/ccusage/pull/2940) for older OpenCode installations applies to individual JSON files. It can't explain the SQLite result.
 
 ## How to repeat the Linux run
 
@@ -182,9 +196,9 @@ I ran this on a Blacksmith x86-64 VM with 32 AMD EPYC vCPUs, about 124 GiB of RA
 
 The executable grew from 7,471,784 to 8,586,120 bytes. Compressed with `gzip -9n`, it went from 3,722,128 to 4,265,642 bytes. That's an extra 544 kB to download if you compress just the binary that way.
 
-The [fixture generator](https://github.com/ccusage/ccusage/blob/c20dc43dda1d7c5960bf136436c526b95ebba35b/justfile#L66-L78) produced 10,723 Claude files (11.10 GB), 7,312 Codex files (4.82 GB), 706 Grok files (99 MB) and an OpenCode database (305 MB). The unqualified `daily` command reads all four sources. Each of the other commands reads a single source.
+The [fixture generator](https://github.com/ccusage/ccusage/blob/c20dc43dda1d7c5960bf136436c526b95ebba35b/justfile#L66-L78) produced 10,723 Claude files (11.10 GB), 7,312 Codex files (4.82 GB on disk, about 15.3 GB before compression), 706 Grok files (99 MB) and an OpenCode database (305 MB). The unqualified `daily` command reads all four sources. Each of the other commands reads a single source.
 
-To run the chart comparison on Linux with Nix flakes, Git and Python 3.11 or later, save <a href="/blog/compare-reports.py" download>the runner</a> as `compare-reports.py` in an empty working directory. Allow room for the builds and tens of gigabytes of generated data.
+To run the chart comparison on Linux with Nix flakes, Git and Python 3.11 or later, save <a href="/blog/compare-reports.py" download>the runner</a> as `compare-reports.py` in an empty working directory. Allow room for the builds and tens of gigabytes of generated data. The runner executes a second copy of the CLI from a temporary directory. If your system blocks that, set `TMPDIR` to an executable filesystem first.
 
 ```sh
 git clone https://github.com/ccusage/ccusage.git repo
@@ -200,23 +214,23 @@ Every run starts a fresh process, directly, with `--offline --json`, UTC and an 
 
 I caught a mistake in my first version of the runner. OpenCode had exactly the same peak memory reading every time. The Python process had just parsed a much larger report and its own memory use was showing up in the child's high-water mark. The published runner reads the JSON in a separate process, checks the measurement floor with `true` and rejects a comparison if the output bytes differ. I reran the entire set.
 
-For the smaller Codex control, save the second script as `codex-input.py` and run these commands from the same directory. Use a new output directory. This generates another 214 MB of data.
+For the smaller Codex run, download <a href="/blog/codex-input.py" download>the generator</a> and <a href="/blog/compare-codex.py" download>the timing script</a> into the same directory. The script compiles the small C launcher with `cc`. These commands fetch the published Linux x64 package once and generate another 214 MB of data. Neither step is timed.
 
 ```sh
 python3 -I codex-input.py codex-control
-mkdir -m 700 codex-control/home
-for binary in release/bin/ccusage current/bin/ccusage; do
-  for mode in '' '--single-thread'; do
-    env -i HOME="$PWD/codex-control/home" PATH=/usr/bin:/bin TZ=UTC DO_NOT_TRACK=1 \
-      CCUSAGE_TELEMETRY_DISABLED=1 CODEX_HOME="$PWD/codex-control" \
-      "$binary" codex daily --offline --json $mode
-  done
-done
+curl -fLo linux.tgz https://registry.npmjs.org/@ccusage/ccusage-linux-x64/-/ccusage-linux-x64-20.1.4.tgz
+echo 'f6aa7217f847b0c3649f6d472ce10cb021ef4d5f28beb78aeeca25000cb31c96  linux.tgz' | sha256sum -c -
+tar -xzf linux.tgz package/bin/ccusage
+python3 -I compare-codex.py codex-control package/bin/ccusage release/bin/ccusage current/bin/ccusage > codex-local.csv
 ```
 
-Those four invocations let you compare the reports without timing them. The count includes cached input and reasoning output. Adding those again would inflate the total.
+The script checks the total before accepting a timing. Cached input and reasoning output are already in that count. Adding them again would inflate the total.
 
-To repeat the timing order, use the `round` and `position` columns in [the Codex CSV](/blog/codex-runs.csv) for each thread setting. I started with all permutations of `npm`, `release`, `current` and `copy` in that order and shuffled them with Python 3.12's `random.Random(1227)`. I ran the orders for rounds 22 and 23 once as warm-ups before measuring rounds 0 to 23.
+For each thread setting, I took all 24 permutations of `npm`, `release`, `current` and `copy` in that order and shuffled them with Python 3.12's `random.Random(1227)`. I ran the orders for rounds 22 and 23 once as warm-ups before measuring rounds 0 to 23. You can check the order in the `round` and `position` columns of [the Codex CSV](/blog/codex-runs.csv).
+
+### What happened on a second machine
+
+I ran the two scripts again on another 32-vCPU Linux VM. The combined `daily` report fell from 1,331 to 1,103 ms, a 17% saving. The smaller Codex report went the other way again, from 8.60 to 9.57 ms. All 552 reports matched the corresponding output from the first machine byte for byte. I kept the [second set of ten reports](/blog/report-repeat.csv) and the [small Codex run](/blog/codex-repeat.csv) separate so you can see how much the timings moved.
 
 ### Notes on the Mac runs
 
