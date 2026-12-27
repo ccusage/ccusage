@@ -35,7 +35,7 @@ impl ReadOverlap {
     }
 
     fn holds_back(&self, workers: usize, spawned: usize) -> bool {
-        // NOTE(2026-12-27): Smaller pools lost more from idle cores than they gained from reduced contention.
+        // NOTE(2026-12-27): Smaller pools left cores idle in mixed reports. Keep both pools unrestricted there.
         workers >= Self::MIN_CORES
             && spawned >= workers - grouped_workers(workers)
             && !self.released.load(Ordering::Relaxed)
