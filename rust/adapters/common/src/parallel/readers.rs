@@ -108,6 +108,31 @@ pub(crate) const fn file_workers(limit: usize, files: usize, bytes: u64) -> usiz
     }
 }
 
+// NOTE(2026-12-26): Each JSON reader holds a complete document alongside the decoded rows. Aim for 32 MiB of input across readers while keeping eight readers for CPU-intensive parsing.
+#[cfg_attr(verus_keep_ghost, verus_spec(n =>
+    ensures
+        n <= limit,
+        limit <= 8 ==> n == limit,
+        limit > 8 ==> n >= 8,
+        mean_bytes == 0 ==> n == limit,
+        mean_bytes > 0 && n > 8 ==> (n - 1) * mean_bytes < 33_554_432,
+        n < limit ==> n * mean_bytes >= 33_554_432,
+))]
+#[cfg_attr(verus_keep_ghost, verifier::nonlinear)]
+pub(crate) const fn document_workers(limit: usize, mean_bytes: u64) -> usize {
+    if limit <= 8 || mean_bytes == 0 {
+        return limit;
+    }
+    let readers = 1 + (32 * 1024 * 1024 - 1) / mean_bytes;
+    if readers >= limit as u64 {
+        limit
+    } else if readers < 8 {
+        8
+    } else {
+        readers as usize
+    }
+}
+
 // NOTE(2026-11-21, #2476): Codex parsing gets faster with every core on 2-, 4- and 12-core machines, but on a 32-vCPU box it stops at about 22 parsers, and 32 parsers only add 23-29% CPU. Above 16 cores use 16 parsers, or two thirds of the cores once that is more (25 cores and up), until the contention past that point is understood.
 #[cfg_attr(verus_keep_ghost, verus_spec(workers =>
     ensures

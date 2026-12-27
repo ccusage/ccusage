@@ -55,6 +55,60 @@ fn size_limits_only_apply_when_all_the_input_bytes_are_known() {
 }
 
 #[test]
+fn only_whole_documents_share_the_resident_input_budget() {
+    let fixture = Fixture::new();
+    let large = fixture.write_file("messages.json", "x".repeat(2 * 1024 * 1024));
+    let mut files = vec![large; 32];
+    let width =
+        |paths: &[PathBuf], limit| chunk_indexes_by_size(paths, PathBuf::as_path, limit).len();
+
+    assert_eq!(width(&files, 32), 16);
+    assert_eq!(width(&files, 8), 8);
+    files[31] = fixture.write_file("small.json", "x");
+    assert_eq!(width(&files, 32), 17);
+    for other in [
+        fixture.write_file("events.jsonl", "{}"),
+        fixture.path("missing.json"),
+        fixture.write_file("archive.jsonl.zst", "x"),
+    ] {
+        files[31] = other;
+        assert_eq!(width(&files, 32), 32);
+    }
+    let dense = fixture.write_file("short.json", "x".repeat(512 * 1024 + 1));
+    assert_eq!(width(&vec![dense; 32], 32), 32);
+}
+
+#[test]
+fn document_workers_keep_a_floor_without_exceeding_the_file_plan() {
+    use super::readers::document_workers;
+    const MIB: u64 = 1024 * 1024;
+    for limit in [0, 1, 4, 8, 12, 16, 32, usize::MAX] {
+        for mean in [
+            0,
+            1,
+            MIB / 2,
+            MIB,
+            MIB + 1,
+            2 * MIB,
+            3 * MIB,
+            4 * MIB,
+            u64::MAX,
+        ] {
+            let workers = document_workers(limit, mean);
+            assert!(workers <= limit);
+            assert!(workers >= limit.min(8));
+            let bytes = |n: usize| n as u128 * u128::from(mean);
+            if workers < limit {
+                assert!(bytes(workers) >= 32 * u128::from(MIB));
+            }
+            if workers > 8 {
+                assert!(bytes(workers - 1) < 32 * u128::from(MIB));
+            }
+        }
+    }
+}
+
+#[test]
 fn file_batches_respect_the_volume_and_the_reader_limit() {
     use super::readers::file_workers;
     const BATCH: u64 = 512 * 1024;

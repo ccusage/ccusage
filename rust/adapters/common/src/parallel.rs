@@ -47,11 +47,13 @@ fn chunk_indexes_by_size<I>(
 ) -> Vec<Vec<usize>> {
     let mut sizes = Vec::with_capacity(items.len());
     let mut plain_bytes = Some(0_u64);
+    let mut documents = true;
     for item in items {
         let path = path(item);
         let len = ccusage_core::profiler::metadata(path).ok().map(|m| m.len());
         plain_bytes = plain_bytes.and_then(|bytes| {
             let ext = path.extension()?;
+            documents &= ext == "json";
             if ext == "json" || ext == "jsonl" {
                 Some(bytes.saturating_add(len?))
             } else {
@@ -61,7 +63,12 @@ fn chunk_indexes_by_size<I>(
         sizes.push(len.unwrap_or(1));
     }
     let count = plain_bytes.map_or(chunk_count, |bytes| {
-        readers::file_workers(chunk_count, sizes.len(), bytes)
+        let count = readers::file_workers(chunk_count, sizes.len(), bytes);
+        if documents && !sizes.is_empty() {
+            readers::document_workers(count, bytes / sizes.len() as u64)
+        } else {
+            count
+        }
     });
     if count <= 1 {
         return vec![(0..items.len()).collect()];
