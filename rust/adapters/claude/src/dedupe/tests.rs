@@ -9,6 +9,7 @@ struct Entry {
     timestamp: i64,
     session: Arc<str>,
     sidechain: bool,
+    priced: bool,
     request: Request,
     usage: TokenUsageRaw,
 }
@@ -47,7 +48,7 @@ impl DedupEntry for Entry {
     }
 
     fn records_cost(&self) -> bool {
-        false
+        self.priced
     }
 }
 
@@ -57,6 +58,7 @@ fn entry(session: &str, sidechain: bool, input_tokens: u64) -> Entry {
         timestamp: 0,
         session: Arc::from(session),
         sidechain,
+        priced: false,
         request: Request::Missing(None),
         usage: TokenUsageRaw {
             input_tokens,
@@ -264,6 +266,56 @@ fn a_later_parent_copy_rules_out_a_stale_completion_in_another_session() {
             assert_eq!(rows[0].usage.output_tokens, 41);
             let sessions = crate::load::main_thread_sessions(&rows, &copies);
             assert!(sessions.contains("a") && sessions.contains("b"));
+        }
+    }
+}
+
+#[test]
+fn a_completed_request_competes_as_a_whole_when_another_parent_has_different_input() {
+    let parent = streamed("original", 1, false);
+    let complete = streamed("original", 41, true);
+    for (input, expected) in [(105, (100, 41)), (200, (200, 1))] {
+        let mut copy = streamed("original", 1, false);
+        copy.session = Arc::from("b");
+        copy.usage.input_tokens = input;
+        for order in [
+            [&copy, &parent, &complete],
+            [&copy, &complete, &parent],
+            [&parent, &copy, &complete],
+            [&parent, &complete, &copy],
+            [&complete, &copy, &parent],
+            [&complete, &parent, &copy],
+        ] {
+            let (rows, copies) = super::dedupe_ordered([order], 3);
+            assert_eq!(rows.len(), 1);
+            let usage = rows[0].usage();
+            assert_eq!((usage.input_tokens, usage.output_tokens), expected);
+            let (window, _) = super::dedupe_borrowed(std::iter::once(order.as_slice()), 3);
+            assert_eq!(window.len(), 1);
+            assert!(std::ptr::eq(*window[0], rows[0]));
+            let sessions = crate::load::main_thread_sessions(&rows, &copies);
+            assert!(sessions.contains("a") && sessions.contains("b"));
+        }
+    }
+}
+
+#[test]
+fn a_competing_parent_keeps_its_recorded_price_and_rules_out_older_updates() {
+    let parent = streamed("original", 1, false);
+    let mut copy = streamed("original", 1, false);
+    copy.session = Arc::from("b");
+    copy.usage.input_tokens = 105;
+    copy.timestamp = 4;
+    copy.priced = true;
+    for (time, priced, expected) in [(3, true, 1), (5, false, 1), (5, true, 41)] {
+        let mut update = streamed("original", 41, true);
+        update.timestamp = time;
+        update.priced = priced;
+        for order in [[&parent, &copy, &update], [&update, &copy, &parent]] {
+            let (rows, _) = super::dedupe_ordered([order], 3);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].usage.output_tokens, expected);
+            assert!(rows[0].records_cost());
         }
     }
 }

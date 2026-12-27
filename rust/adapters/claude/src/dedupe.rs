@@ -102,29 +102,26 @@ impl DedupeIndexes {
             .or_insert(Bucket::Single(index));
     }
 
-    fn parent_for<E: DedupEntry>(
+    fn request_slot<E: DedupEntry>(
         &self,
         messages: &FxHashMap<u64, Message>,
         update: &E,
         rows: &[E],
     ) -> Option<usize> {
-        let key = prompt(update)?;
-        let parent = |slot| {
+        let message = update.message_id()?;
+        let request = update.request_id()?;
+        let matching = |slot| {
             let index = self.resolve(slot);
             let row = &rows[index];
-            (!row.is_sidechain()
-                && prompt(row).as_ref() == Some(&key)
-                && update.timestamp() >= row.timestamp()
-                && (!row.records_cost() || update.records_cost())
-                && update.usage().output_tokens > row.usage().output_tokens)
+            (row.message_id() == Some(message) && row.request_id() == Some(request))
                 .then_some(index)
         };
-        match messages.get(&messages.hasher().hash_one(key.message))? {
-            Message::Single(slot) => parent(*slot),
+        match messages.get(&messages.hasher().hash_one(message))? {
+            Message::Single(slot) => matching(*slot),
             Message::Indexed => self
                 .buckets
                 .get(&entry_exact_hash(update)?)?
-                .find_map(|slot, _| parent(slot)),
+                .find_map(|slot, _| matching(slot)),
         }
     }
 
@@ -216,7 +213,7 @@ pub(super) fn dedupe_files<E: DedupEntry>(
     dedupe_ordered(files.into_iter().map(|(_, rows)| rows), entry_count)
 }
 
-pub(super) fn dedupe_ordered<E: DedupEntry, B: AsRef<[E]> + IntoIterator<Item = E>>(
+fn dedupe_ordered<E: DedupEntry, B: AsRef<[E]> + IntoIterator<Item = E>>(
     batches: impl IntoIterator<Item = B>,
     entry_count: usize,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
@@ -237,7 +234,7 @@ pub(super) fn dedupe_borrowed<'a, E: DedupEntry + 'a>(
 fn dedupe_rows<E: DedupEntry>(
     rows: impl Iterator<Item = E>,
     entry_count: usize,
-    completions: Vec<usize>,
+    completions: Vec<Completion>,
 ) -> (Vec<E>, Vec<(usize, Arc<str>)>) {
     let mut deduped_indexes = DedupeIndexes::default();
     let mut messages = FxHashMap::with_capacity_and_hasher(entry_count, Default::default());
@@ -246,8 +243,12 @@ fn dedupe_rows<E: DedupEntry>(
     let mut updates = Vec::with_capacity(completions.len());
     let mut positions = completions.into_iter().peekable();
     for (position, entry) in rows.enumerate() {
-        if positions.next_if_eq(&position).is_some() {
-            updates.push(entry);
+        if let Some(completion) = positions.next_if(|c| c.position == position) {
+            let mut update = entry;
+            if completion.in_hook_session {
+                update.include_hook_session();
+            }
+            updates.push(update);
             continue;
         }
         if let Some((index, discarded)) =
@@ -259,8 +260,15 @@ fn dedupe_rows<E: DedupEntry>(
         }
     }
     for update in updates {
-        if let Some(index) = deduped_indexes.parent_for(&messages, &update, &deduped) {
-            copies.push((index, deduped[index].owned_session_id()));
+        let Some(index) = deduped_indexes.request_slot(&messages, &update, &deduped) else {
+            push_message(update, &mut messages, &mut deduped_indexes, &mut deduped);
+            continue;
+        };
+        let current = &deduped[index];
+        if prompt(current) == prompt(&update) || reports_more_usage(&update, current) {
+            if !current.is_sidechain() {
+                copies.push((index, current.owned_session_id()));
+            }
             deduped[index] = update;
         }
     }
@@ -345,6 +353,10 @@ pub(super) trait DedupEntry {
     fn usage(&self) -> &TokenUsageRaw;
     fn model(&self) -> Option<&str>;
     fn records_cost(&self) -> bool;
+    fn in_hook_session(&self) -> bool {
+        false
+    }
+    fn include_hook_session(&mut self) {}
 }
 
 impl<E: DedupEntry> DedupEntry for &E {
@@ -669,33 +681,44 @@ fn completion_rank(row: &impl DedupEntry) -> (u64, bool, TimestampMs) {
 }
 
 #[derive(Default)]
+struct ParentRequest {
+    latest: Option<TimestampMs>,
+    priced: bool,
+}
+
+#[derive(Default)]
 struct ParentCopies<'a> {
     sessions: FxHashSet<&'a str>,
-    latest: Option<TimestampMs>,
     output: u64,
-    priced: bool,
+    in_hook_session: bool,
 }
 
 impl<'a> ParentCopies<'a> {
     fn include(&mut self, row: &'a impl DedupEntry) {
         self.sessions.insert(row.session_id());
-        self.latest = self.latest.max(Some(row.timestamp()));
         self.output = self.output.max(row.usage().output_tokens);
-        self.priced |= row.records_cost();
+        self.in_hook_session |= row.in_hook_session();
     }
 
-    fn accepts(&self, update: &impl DedupEntry) -> bool {
+    fn accepts(&self, update: &impl DedupEntry, request: &ParentRequest) -> bool {
         self.sessions.contains(update.session_id())
-            && self.latest.is_some_and(|time| update.timestamp() >= time)
+            && request
+                .latest
+                .is_some_and(|time| update.timestamp() >= time)
             && update.usage().output_tokens > self.output
-            && (!self.priced || update.records_cost())
+            && (!request.priced || update.records_cost())
     }
 }
 
-// NOTE(2026-12-27): Equal parent copies keep the first slot. Check all their timestamps before a later copy disappears.
+struct Completion {
+    position: usize,
+    in_hook_session: bool,
+}
+
+// NOTE(2026-12-27, #2946): Equal parent copies keep the first slot. Check all their timestamps before a later copy disappears.
 fn completed_responses<'a, E: DedupEntry + 'a>(
     rows: impl Iterator<Item = &'a E> + Clone,
-) -> Vec<usize> {
+) -> Vec<Completion> {
     let mut sides = FxHashMap::default();
     for (position, row) in rows.clone().enumerate() {
         if row.is_sidechain()
@@ -711,25 +734,44 @@ fn completed_responses<'a, E: DedupEntry + 'a>(
     if sides.is_empty() {
         return Vec::new();
     }
+    // NOTE(2026-12-27, #2946): A copy with different input counts can still win the request slot. Protect its timestamp and recorded price too.
+    let mut requests: FxHashMap<_, _> = sides
+        .keys()
+        .map(|key| ((key.message, key.request), ParentRequest::default()))
+        .collect();
     for row in rows {
-        if !row.is_sidechain()
-            && let Some(key) = prompt(row)
+        if row.is_sidechain() {
+            continue;
+        }
+        let Some(ids) = row.message_id().zip(row.request_id()) else {
+            continue;
+        };
+        let Some(request) = requests.get_mut(&ids) else {
+            continue;
+        };
+        request.latest = request.latest.max(Some(row.timestamp()));
+        request.priced |= row.records_cost();
+        if let Some(key) = prompt(row)
             && let Some((_, parents)) = sides.get_mut(&key)
         {
             parents.include(row);
         }
     }
     let mut positions = Vec::new();
-    for (candidates, parents) in sides.into_values() {
+    for (key, (candidates, parents)) in sides {
+        let request = &requests[&(key.message, key.request)];
         if let Some((position, _)) = candidates
             .into_iter()
-            .filter(|(_, update)| parents.accepts(*update))
+            .filter(|(_, update)| parents.accepts(*update, request))
             .max_by_key(|(_, update)| completion_rank(*update))
         {
-            positions.push(position);
+            positions.push(Completion {
+                position,
+                in_hook_session: parents.in_hook_session,
+            });
         }
     }
-    positions.sort_unstable();
+    positions.sort_unstable_by_key(|completion| completion.position);
     positions
 }
 
@@ -740,6 +782,10 @@ fn should_replace_deduped_entry<E: DedupEntry>(candidate: &E, existing: &E) -> b
         return existing_is_sidechain;
     }
 
+    reports_more_usage(candidate, existing)
+}
+
+fn reports_more_usage<E: DedupEntry>(candidate: &E, existing: &E) -> bool {
     let candidate_total = usage_token_total(candidate);
     let existing_total = usage_token_total(existing);
     if candidate_total != existing_total {

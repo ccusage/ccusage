@@ -34,9 +34,16 @@ Sidechain entries:
   token of a subagent's response. When the message, request and effective
   session IDs agree, check that the model, speed, input and cache counts
   (including the one-hour split) match. The subagent record must contain more
-  output than every matching parent copy and be at least as recent as the
-  latest one. If any copy records a price, the update must carry one too.
-  Keep the parent sessions for matching conversations mirrored in OpenCode.
+  output than every matching parent copy. Check the timestamp and price across
+  all parent copies with that message and request ID, even when the prompt
+  counts differ. The update must be at least as recent as the latest copy.
+  If any copy records a price, the update must carry one too.
+  If another parent copy has different counts for the same message and
+  request, compare the complete rows using the usual token and detail rules.
+  Never combine one copy's input with another's output. Keep the parent
+  sessions for matching conversations mirrored in OpenCode. A statusline
+  session can also match the parent transcript by filename even if the
+  completed response lives in a different file.
 - For a different request ID, keep the parent entry and drop the sidechain
   replay. Distinct sidechain responses with their own message IDs still count.
 - Sidechain replay matching is scoped to the effective session ID and does not

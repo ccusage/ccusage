@@ -294,7 +294,7 @@ fn calculate_session_cost(entries: &[BlockEntry]) -> f64 {
     sum_costs(
         entries
             .iter()
-            .filter(|entry| entry.details.in_session)
+            .filter(|entry| entry.in_session)
             .map(|entry| entry.details.cost),
     )
 }

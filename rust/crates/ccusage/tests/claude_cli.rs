@@ -2842,21 +2842,7 @@ fn agent_sdk_fork_copies_render_every_report_table() {
     );
     fixture.write_file("projects/p/session-parent.jsonl", AGENT_SDK_PARENT_LINE);
     for report in ["daily", "weekly", "monthly", "session", "blocks"] {
-        let mut command = claude_command(&fixture);
-        command.env("COLUMNS", "200");
-        let table = run_command(
-            command,
-            &[
-                "claude",
-                report,
-                "--offline",
-                "--mode",
-                "calculate",
-                "--timezone",
-                "UTC",
-            ],
-            None,
-        );
+        let table = calculated_table(&fixture, report);
         insta::assert_snapshot!(format!("agent_sdk_fork_copies_{report}_table"), table);
     }
 }
@@ -2930,21 +2916,7 @@ fn compaction_copies_render_every_report_table() {
             fixture.write_file(path, contents);
         }
         for report in ["daily", "weekly", "monthly", "session", "blocks"] {
-            let mut command = claude_command(&fixture);
-            command.env("COLUMNS", "200");
-            let table = run_command(
-                command,
-                &[
-                    "claude",
-                    report,
-                    "--offline",
-                    "--mode",
-                    "calculate",
-                    "--timezone",
-                    "UTC",
-                ],
-                None,
-            );
+            let table = calculated_table(&fixture, report);
             insta::assert_snapshot!(format!("compaction_copies_{case}_{report}_table"), table);
         }
     }
@@ -2955,6 +2927,24 @@ const COUNTED_BESIDE_OVERFLOW: &str = r#"{"timestamp":"2026-09-15T12:00:00.000Z"
 const ITERATIONS_OVERFLOW_WITHOUT_TOTAL: &str = r#"{"timestamp":"2026-09-15T12:01:00.000Z","sessionId":"session-a","requestId":"req-overflow","message":{"id":"msg-overflow","model":"claude-sonnet-4-20250514","usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":18446744073709551615,"ephemeral_1h_input_tokens":0}},{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":0}}]}}}"#;
 
 const ITERATIONS_OVERFLOW_BELOW_TOTAL: &str = r#"{"timestamp":"2026-09-15T12:00:00.000Z","sessionId":"session-a","requestId":"req-total","message":{"id":"msg-total","model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":2,"cache_creation_input_tokens":100,"iterations":[{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":18446744073709551615,"ephemeral_1h_input_tokens":30}},{"type":"message","cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":0}}]}}}"#;
+
+fn calculated_table(fixture: &Fixture, report: &str) -> String {
+    let mut command = claude_command(fixture);
+    command.env("COLUMNS", "200");
+    run_command(
+        command,
+        &[
+            "claude",
+            report,
+            "--offline",
+            "--mode",
+            "calculate",
+            "--timezone",
+            "UTC",
+        ],
+        None,
+    )
+}
 
 fn calculated_report(fixture: &Fixture, report: &str) -> (serde_json::Value, String) {
     let output = run_ccusage_output(
@@ -3008,6 +2998,10 @@ fn claude_prices_the_finished_subagent_response_once_across_transcripts() {
     assert_eq!(blocks[0]["entries"], 1);
     assert_eq!(blocks[0]["tokenCounts"]["outputTokens"], 41);
     assert!((blocks[0]["costUSD"].as_f64().unwrap() - expected).abs() < 1e-12);
+    for report in SUMMARY_REPORTS.into_iter().chain(["blocks"]) {
+        let table = calculated_table(&fixture, report);
+        insta::assert_snapshot!(format!("completed_subagent_{report}_table"), table);
+    }
 }
 
 #[test]
@@ -3108,21 +3102,7 @@ fn message_iteration_overflows_render_every_report_table() {
         let fixture = Fixture::new();
         fixture.write_file("projects/project-a/session-a.jsonl", contents);
         for report in ["daily", "weekly", "monthly", "session", "blocks"] {
-            let mut command = claude_command(&fixture);
-            command.env("COLUMNS", "200");
-            let table = run_command(
-                command,
-                &[
-                    "claude",
-                    report,
-                    "--offline",
-                    "--mode",
-                    "calculate",
-                    "--timezone",
-                    "UTC",
-                ],
-                None,
-            );
+            let table = calculated_table(&fixture, report);
             insta::assert_snapshot!(
                 format!("message_iteration_overflow_{case}_{report}_table"),
                 table
