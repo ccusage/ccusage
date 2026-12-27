@@ -57,10 +57,11 @@ def check-measurements [title: string, body: string]: nothing -> nothing {
     | str replace --all --regex '(?i)(?:[:,;]|\bto)\s+(?:cap|limit|bound)\b[^,:;]*?\b(?:at|to)\s+\d+' ''
     let relative = (
         ($claims =~ '(?i)\d[ \t]*(?:%|×|x\b)|\b(?:halve[sd]?|half|twice (?:as|the))\b')
-        or ($claims =~ '(?i)(?:[:,;]|\bto)\s+(?:double|triple)\b|\b(?:double|triple)[sd]\b')
+        or ($claims =~ '(?i)(?:[:,;]|\bto)\s+(?:(?:[a-z]+ly|almost)\s+)?(?:double|triple)\b|\b(?:double|triple)[sd]\b')
     )
     let absolute = (
         ($claims =~ '(?i)\b(?:by|from|near|to|under)\s+\d')
+        or ($title =~ '(?i)\band\s+(?:cut|reduce|shrink|lower|drop|raise|increase)\s+to\s+\d')
         or ($title =~ '(?i)\bfrom\s+\d[\d,.]*\s*(?:\w+|%)?\s+to\s+\d')
     )
     if not $relative and not $absolute and $clauses != $claims {
