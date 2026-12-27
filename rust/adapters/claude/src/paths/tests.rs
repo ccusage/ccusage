@@ -200,6 +200,67 @@ fn lists_a_parent_transcript_before_its_subagent_transcripts() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn reports_select_readers_only_for_matching_windows_drive_roots() {
+    use super::{ProbeSite, drvfs::report_site};
+    use ccusage_test_support::Environment;
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    let fixture = fs_fixture!({ "drive/session.jsonl": "{}" });
+    let projects = fixture.path("projects");
+    let target = fixture.path("drive");
+    symlink(&target, &projects).unwrap();
+    let device = target.metadata().unwrap().dev();
+    let (major, minor) = (rustix::fs::major(device), rustix::fs::minor(device));
+    let table = |minor| format!("50 3 {major}:{minor} / /custom rw - 9p D: rw,aname=drvfs\n");
+    let mountinfo = fixture.write_file("mountinfo", table(minor));
+    let roots = [projects, fixture.path("missing")];
+    let known = &roots[..1];
+    let cutoff = super::prune_threshold(
+        &shared_since(Some("20260920")),
+        TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
+    );
+    let select =
+        |serial, threshold, roots: &[PathBuf]| report_site(serial, threshold, roots, &mountinfo);
+
+    Environment::with_var("WSL_DISTRO_NAME", "").run(|| {
+        assert!(matches!(select(false, cutoff, known), ProbeSite::Walker));
+    });
+    Environment::with_var("WSL_DISTRO_NAME", "fixture").run(|| {
+        assert!(matches!(select(false, cutoff, known), ProbeSite::Readers));
+        assert!(matches!(select(true, cutoff, known), ProbeSite::Walker));
+        assert!(matches!(select(false, None, known), ProbeSite::Walker));
+        assert!(matches!(select(false, cutoff, &roots), ProbeSite::Walker));
+
+        fixture.write_file("mountinfo", table(minor + 1));
+        assert!(matches!(select(false, cutoff, known), ProbeSite::Walker));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn probing_a_linked_project_keeps_the_same_transcripts_on_readers() {
+    let fixture = fs_fixture!({
+        "projects/.keep": "",
+        "outside/.keep": "",
+    });
+    std::os::unix::fs::symlink(fixture.path("outside"), fixture.path("projects/p")).unwrap();
+    fixture_files(fixture.root());
+    let files = super::usage_files(
+        &[fixture.root().to_path_buf()],
+        None,
+        &crate::Diagnostics::new("claude"),
+    );
+    let split = split_files_before_since(
+        files,
+        &shared_since(Some("20260920")),
+        TimestampMs::from_millis(instant("2026-09-24T00:00:00Z").millis()),
+    );
+    assert_eq!(file_names(&split.kept), ["fresh.jsonl", "margin.jsonl"]);
+    assert_eq!(file_names(&split.pruned), ["old.jsonl"]);
+}
+
 #[test]
 fn prunes_files_last_written_before_the_since_margin() {
     let fixture = fs_fixture!({

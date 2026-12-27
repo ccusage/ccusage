@@ -25,6 +25,8 @@ use ccusage_adapter_common::{
 };
 use ccusage_core::{PruneBefore, profiler::CountedRead};
 
+#[cfg(any(target_os = "linux", test))]
+mod drvfs;
 mod probe;
 use probe::{ProbeWindow, combined_bound, probe_window};
 
@@ -138,10 +140,22 @@ pub(super) fn read_usage_files_since<T: Send>(
     now: TimestampMs,
     read: impl Fn(&PathBuf) -> T + Sync,
 ) -> SinceFiles<T> {
-    read_files_since(
+    let roots = projects_roots(paths);
+    let threshold = prune_threshold(shared, now);
+    #[cfg(target_os = "linux")]
+    let site = drvfs::report_site(
         shared.single_thread,
-        prune_threshold(shared, now),
-        &projects_roots(paths),
+        threshold,
+        &roots,
+        Path::new("/proc/self/mountinfo"),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let site = ProbeSite::for_run(shared.single_thread);
+    read_files_since_at(
+        site,
+        shared.single_thread,
+        threshold,
+        &roots,
         |visit| visit_usage_files(paths, project_filter, visit, diagnostics),
         read,
     )
@@ -213,7 +227,8 @@ fn read_remaining_since<T: Send>(
     read: impl Fn(&PathBuf) -> T + Sync,
 ) -> SinceFiles<T> {
     let mut files = remaining.into_iter();
-    read_files_since(
+    read_files_since_at(
+        ProbeSite::for_run(single_thread),
         single_thread,
         threshold,
         roots,
@@ -246,23 +261,6 @@ impl ProbeSite {
             Self::Walker
         }
     }
-}
-
-fn read_files_since<T: Send>(
-    single_thread: bool,
-    threshold: Option<PruneBefore>,
-    projects_roots: &[PathBuf],
-    discover: impl FnMut(&mut dyn FnMut(PathBuf)) + Send,
-    read: impl Fn(&PathBuf) -> T + Sync,
-) -> SinceFiles<T> {
-    read_files_since_at(
-        ProbeSite::for_run(single_thread),
-        single_thread,
-        threshold,
-        projects_roots,
-        discover,
-        read,
-    )
 }
 
 fn read_files_since_at<T: Send>(
