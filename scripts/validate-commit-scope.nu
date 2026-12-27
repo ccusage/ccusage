@@ -22,7 +22,32 @@ def "main pr" []: nothing -> nothing {
     | from json
     | flatten
     | get filename
-    validate "PR title" ($pull_request.title | str trim) $paths
+    let title = $pull_request.title | str trim
+    validate "PR title" $title $paths
+    if (parse-subject $title).type? == "perf" {
+        check-measurements $title ($pull_request.body? | default "")
+    }
+}
+
+def check-measurements [title: string, body: string]: nothing -> nothing {
+    let change = '(?i)\d[ \t]*(?:%|×|x\b)|\b(?:halve|double|triple)\b|\b(?:by|from|near|to|under)\s+\d'
+    if $title =~ '(?i)\b(?:cap|limit|bound)\b.*\b(?:at|to)\s+\d' {
+        return
+    }
+    let reading = '(?i)\d[ \t]*(?:%|×|(?:x|ns|µs|μs|us|ms|s|seconds?|[kmgt]i?b)\b)'
+    let readings = $body | parse --regex $reading | take 2 | length
+    let pair = $readings == 2 or ($body =~ '(?i)\d[ \t]*(?:to|→|->)[ \t]*\d')
+    match [
+        ($title =~ $change)
+        $pair
+    ] {
+        [false, true] => {
+            print "::warning title=Check the performance title::If the measurements show a gain for this PR, name the metric, improvement and workload in its title before squash."
+        }
+        [true, false] => {
+            print "::warning title=Check the performance evidence::Include the before and after measurements, workload and reproduction steps for the title's claim in the PR body."
+        }
+    }
 }
 
 export def validate [what: string, line: string, paths: list<string>]: nothing -> nothing {

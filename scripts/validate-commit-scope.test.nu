@@ -79,17 +79,46 @@ def main []: nothing -> nothing {
             TITLE_EXEMPT_LABELS: "autorelease: pending\ndependencies\n"
             TEST_PR_FILES: '[[{"filename":"rust/adapters/codex/src/lib.rs"}]]'
         } {
+            let chain = '512 linked threads took 3,522.25 ms before and 8.83 ms after.'
+            let rss = 'Peak RSS fell from 100 MiB to 60 MiB.'
+            let lower_rss = 'perf(codex): cut peak RSS by 40% for long sessions'
+            let measurements = [
+                [title body warning];
+                ['perf(codex): resolve shared fork ancestors once per usage signature' $chain title]
+                ['perf(codex): speed up daily 399× on 512 linked threads with matching usage' $chain null]
+                ['perf(codex): reuse buffers across 16 readers' $rss title]
+                ['perf(codex): reuse buffers on 4 GiB inputs' $rss title]
+                ['perf(codex): halve refresh time on Linux' 'From 0.66 ms to 0.31 ms.' null]
+                ['perf(codex): cap pending refreshes at 16' $chain null]
+                ['perf(codex): skip reads for empty sessions' null null]
+                ['perf(codex): reduce reads' "100 ms → 60 ms\n::error::sentinel" title]
+                [$lower_rss $rss null]
+                [$lower_rss 'Peak RSS fell from 100 to 60 MiB.' null]
+                [$lower_rss 'Measured on the 4 GiB benchmark.' evidence]
+                [$lower_rss 'The results double as a smoke test.' evidence]
+                [$lower_rss null evidence]
+                ['fix(codex): reject reports over 2 MiB' $rss null]
+            ]
+
             [
+                ...$measurements
+                {title: 'perf(coding): cut time by 50%', labels: [{name: dependencies}], valid: true}
                 {title: 'feat(codex): totals', labels: [], valid: true}
                 {title: 'feat(coding): totals', labels: [], valid: false}
                 {title: 'feat(coding): totals', labels: [{name: dependencies}], valid: true}
                 {title: 'feat(coding): totals', labels: [{name: 'autorelease: pending'}], valid: true}
             ]
             | each {|case|
-                {pull_request: {number: 7, title: $case.title, labels: $case.labels}}
+                {pull_request: {number: 7, title: $case.title, body: $case.body?, labels: ($case.labels? | default [])}}
                 | to json | save --force $event
                 let result = nu ($env.FILE_PWD | path join validate-commit-scope.nu) pr | complete
-                assert equal ($result.exit_code == 0) $case.valid $result.stderr
+                assert equal ($result.exit_code == 0) ($case.valid? | default true) $result.stderr
+                assert not ($result.stdout | str contains 'sentinel')
+                if $case.warning? == null {
+                    assert not ($result.stdout | str contains "::warning") $case.title
+                } else {
+                    assert ($result.stdout | str contains $"::warning title=Check the performance ($case.warning)::") $case.title
+                }
             }
             | ignore
         }
