@@ -196,6 +196,7 @@ pub(super) fn load_windowed_entries(
         diagnostics,
         mode,
         read_usage_file_with_diagnostics,
+        dedupe::dedupe_files,
     )?;
     retain_copied_entries(
         &mut loaded.entries,
@@ -252,6 +253,7 @@ fn load_entries_inner(
         diagnostics,
         shared.mode,
         read_usage_file_with_diagnostics,
+        dedupe::dedupe_files,
     )
 }
 
@@ -287,13 +289,16 @@ pub(crate) fn read_block_entries(
                 |path, root, tz, pricing, diagnostics| {
                     daily::read_block_file(path, root, tz, pricing, diagnostics, view).0
                 },
+                dedupe::dedupe_files,
             )
         })?
         .entries;
     Ok(entries)
 }
 
-pub(super) fn load_entries_with_mode<E: dedupe::DedupEntry + Send>(
+pub(super) type ResolvedRows<T> = (Vec<T>, Vec<(usize, Arc<str>)>);
+
+pub(super) fn load_entries_with_mode<E: dedupe::DedupEntry + Send, T>(
     shared: &SharedArgs,
     project_filter: Option<&str>,
     skip_files_before_since: bool,
@@ -307,7 +312,8 @@ pub(super) fn load_entries_with_mode<E: dedupe::DedupEntry + Send>(
         &Diagnostics,
     ) -> Vec<E>
     + Sync,
-) -> Result<DedupedEntries<E>> {
+    resolve: impl FnOnce(Vec<(PathBuf, Vec<E>)>) -> ResolvedRows<T>,
+) -> Result<DedupedEntries<T>> {
     let paths = claude_paths()?;
     debug_log(
         shared,
@@ -377,18 +383,21 @@ pub(super) fn load_entries_with_mode<E: dedupe::DedupEntry + Send>(
             ..DedupedEntries::default()
         });
     }
-    let loaded_entry_count = loaded_files
-        .iter()
-        .map(|(_, entries)| entries.len())
-        .sum::<usize>();
-    debug_log(
-        shared,
-        format!(
-            "Loaded {loaded_entry_count} usage entries from {} JSONL files",
-            loaded_files.len()
-        ),
-    );
-    let (entries, copies) = dedupe::dedupe_files(loaded_files);
+    if shared.debug {
+        let loaded_entry_count = loaded_files
+            .iter()
+            .flat_map(|(_, entries)| entries)
+            .map(dedupe::DedupEntry::occurrences)
+            .sum::<usize>();
+        debug_log(
+            shared,
+            format!(
+                "Loaded {loaded_entry_count} usage entries from {} JSONL files",
+                loaded_files.len()
+            ),
+        );
+    }
+    let (entries, copies) = resolve(loaded_files);
     debug_log(
         shared,
         format!("Kept {} usage entries after deduplication", entries.len()),

@@ -191,7 +191,7 @@ pub(crate) fn read_usage_file<E>(
     .0
 }
 
-fn read_usage_batch<E>(
+pub(super) fn read_usage_batch<E>(
     path: &Path,
     projects_root: Option<&Path>,
     tz: &JiffTimeZone,

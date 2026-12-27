@@ -6,9 +6,13 @@ use ccusage_core::{
 };
 use jiff::tz::TimeZone;
 
-use super::{ClaudeEntry, DisplayModels, accumulate::DailyAccumulator, read_usage_file};
+use super::{
+    ClaudeEntry, DisplayModels, accumulate::DailyAccumulator, match_report_files,
+    read::read_usage_batch,
+};
 use crate::{extract_session_parts, load::load_entries_with_mode};
 
+#[derive(PartialEq)]
 struct SessionProject {
     path: Arc<str>,
     session: Arc<str>,
@@ -31,13 +35,13 @@ fn read_session_file(
         version: None,
     });
     let mut models = DisplayModels::default();
-    read_usage_file(
+    read_usage_batch(
         path,
         projects_root,
         tz,
         pricing,
         diagnostics,
-        |parsed, _| {
+        |entries, parsed, _| {
             if metadata.version.as_deref() != parsed.version.as_deref() {
                 metadata = Arc::new(SessionProject {
                     path: Arc::clone(&metadata.path),
@@ -45,9 +49,12 @@ fn read_session_file(
                     version: parsed.version.as_deref().map(Box::from),
                 });
             }
-            parsed.into_report(&mut models, |_| Arc::clone(&metadata))
+            parsed
+                .into_report(&mut models, |_| Arc::clone(&metadata))
+                .append_to(entries);
         },
     )
+    .0
 }
 
 struct SessionGroup<'a> {
@@ -75,6 +82,7 @@ pub(crate) fn load_session_rows(
     project: Option<&str>,
 ) -> Result<Vec<UsageSummary>> {
     let diagnostics = Diagnostics::new("claude");
+    let mut batches = Vec::new();
     let entries =
         progress::track_usage_load(progress::UsageLoadAgent("Claude"), shared.json, || {
             load_entries_with_mode(
@@ -84,6 +92,7 @@ pub(crate) fn load_session_rows(
                 &diagnostics,
                 shared.mode,
                 read_session_file,
+                |files| match_report_files(&mut batches, files),
             )
         })?
         .entries;
@@ -92,7 +101,7 @@ pub(crate) fn load_session_rows(
     let window = ReportWindow::from_shared(shared);
     let mut groups = Vec::new();
     let mut indexes = FxHashMap::default();
-    for entry in &entries {
+    for entry in entries {
         if !window.contains_entry_date(entry.date) {
             continue;
         }
@@ -127,6 +136,54 @@ mod tests {
     use ccusage_test_support::{Environment, fs_fixture};
 
     use super::*;
+
+    #[test]
+    fn packing_stops_at_a_version_change_in_the_same_session() {
+        let record = |version: &str, id: &str| {
+            serde_json::json!({
+                "timestamp": "2026-08-14T03:00:00Z",
+                "sessionId": "recorded",
+                "requestId": id,
+                "version": version,
+                "message": {"id": id, "model": "one", "usage": {"input_tokens": 10, "output_tokens": 1}}
+            }).to_string()
+        };
+        let fixture = fs_fixture!({
+            "projects/test/chat.jsonl": [
+                record("1.0.0", "m"),
+                record("1.0.0", "m"),
+                record("2.0.0", "m"),
+                record("2.0.0", "n"),
+            ].join("\n"),
+        });
+        let shared = SharedArgs {
+            mode: CostMode::Display,
+            ..SharedArgs::default()
+        };
+        let context = crate::UsageLoadContext::new(&shared);
+        let records = read_session_file(
+            &fixture.path("projects/test/chat.jsonl"),
+            Some(&fixture.path("projects")),
+            &TimeZone::UTC,
+            context.table(),
+            &Diagnostics::new("claude"),
+        );
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].repeats, 1);
+        assert_eq!(records[0].project.version.as_deref(), Some("1.0.0"));
+        assert_eq!(records[1].project.version.as_deref(), Some("2.0.0"));
+
+        let rows = Environment::with_var("CLAUDE_CONFIG_DIR", fixture.root())
+            .run(|| load_session_rows(&shared, None).unwrap());
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.session_id.as_deref(), Some("chat"));
+        assert_eq!((row.input_tokens, row.output_tokens), (20, 2));
+        assert_eq!(
+            row.versions.as_ref().unwrap().as_slice(),
+            ["1.0.0", "2.0.0"]
+        );
+    }
 
     #[test]
     fn sessions_exclude_versions_and_activity_outside_the_report_window() {
