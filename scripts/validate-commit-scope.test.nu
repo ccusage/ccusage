@@ -89,7 +89,10 @@ def main []: nothing -> nothing {
                 ['perf(codex): reuse buffers across 16 readers' $rss title]
                 ['perf(codex): reuse buffers on 4 GiB inputs' $rss title]
                 ['perf(codex): halve refresh time on Linux' 'From 0.66 ms to 0.31 ms.' null]
-                ['perf(codex): cap pending refreshes at 16' $chain null]
+                ['perf(codex): cap pending refreshes at 16' 'Time stayed flat at 21 ms and 21 ms.' null]
+                ['perf(codex): limit pending refreshes to 16' null null]
+                ['perf(codex): cap the queue at 16 and cut latency by 20%' null evidence]
+                ['perf(codex): reuse buffers' 'See lines 10 to 20.' null]
                 ['perf(codex): skip reads for empty sessions' null null]
                 ['perf(codex): reduce reads' "100 ms → 60 ms\n::error::sentinel" title]
                 [$lower_rss $rss null]
@@ -102,6 +105,7 @@ def main []: nothing -> nothing {
 
             [
                 ...$measurements
+                {title: 'Merge branch main', labels: [], valid: true}
                 {title: 'perf(coding): cut time by 50%', labels: [{name: dependencies}], valid: true}
                 {title: 'feat(codex): totals', labels: [], valid: true}
                 {title: 'feat(coding): totals', labels: [], valid: false}
@@ -114,6 +118,7 @@ def main []: nothing -> nothing {
                 let result = nu ($env.FILE_PWD | path join validate-commit-scope.nu) pr | complete
                 assert equal ($result.exit_code == 0) ($case.valid? | default true) $result.stderr
                 assert not ($result.stdout | str contains 'sentinel')
+                assert not ($result.stderr | str contains 'sentinel')
                 if $case.warning? == null {
                     assert not ($result.stdout | str contains "::warning") $case.title
                 } else {

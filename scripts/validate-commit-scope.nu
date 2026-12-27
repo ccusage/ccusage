@@ -30,16 +30,17 @@ def "main pr" []: nothing -> nothing {
 }
 
 def check-measurements [title: string, body: string]: nothing -> nothing {
-    let change = '(?i)\d[ \t]*(?:%|×|x\b)|\b(?:halve|double|triple)\b|\b(?:by|from|near|to|under)\s+\d'
-    if $title =~ '(?i)\b(?:cap|limit|bound)\b.*\b(?:at|to)\s+\d' {
+    let relative = $title =~ '(?i)\d[ \t]*(?:%|×|x\b)|\b(?:halve|double|triple)(?:s|d)?\b'
+    if not $relative and ($title =~ '(?i)\b(?:cap|limit|bound)\b.*\b(?:at|to)\s+\d') {
         return
     }
+    let absolute = $title =~ '(?i)\b(?:by|from|near|to|under)\s+\d'
     let reading = '(?i)\d[ \t]*(?:%|×|(?:x|ns|µs|μs|us|ms|s|seconds?|[kmgt]i?b)\b)'
     let readings = $body | parse --regex $reading | take 2 | length
-    let pair = $readings == 2 or ($body =~ '(?i)\d[ \t]*(?:to|→|->)[ \t]*\d')
+    let shared_unit = $readings == 1 and ($body =~ '(?i)\d[ \t]*(?:to|→|->)[ \t]*\d')
     match [
-        ($title =~ $change)
-        $pair
+        ($relative or $absolute)
+        ($readings == 2 or $shared_unit)
     ] {
         [false, true] => {
             print "::warning title=Check the performance title::If the measurements show a gain for this PR, name the metric, improvement and workload in its title before squash."

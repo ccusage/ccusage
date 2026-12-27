@@ -75,8 +75,8 @@ large fixture showed no such gain.
 Make that result reproducible in the PR body. Identify the two revisions, command, input shape,
 build and machine, give before and after values with units and the run count, and explain how
 you checked the output. Include relevant trade-offs and control cases. Attribute a comparison
-against the base of a stack to the whole stack. If you have no timing data, describe a concrete
-effect you can demonstrate.
+against the base of a stack to the whole stack. If you have no measurements for a particular
+layer, describe a concrete effect you can demonstrate for that layer.
 
 The `commit-msg` hook checks the scope against the staged files. CI checks the title's format
 and scope and flags possible gaps between a `perf` title and its evidence. Review the published
