@@ -28,9 +28,10 @@ sizes, decoded values and concurrent sources can increase peak memory.
 A batch that also contains line-oriented logs keeps the file budget
 above.
 
-Amp, Cline, Codebuff and Gemini reuse JSON input storage within a
-single chunk or serial scan. Each reader clears its buffer after a
-document, including a failed read, and releases allocations over 4 MiB.
+Amp, Cline, Codebuff, Gemini and legacy OpenCode message files reuse
+JSON input storage within a single chunk or serial scan. Each reader
+clears its buffer after each document, including skipped documents and
+failed reads, and releases allocations over 4 MiB.
 The buffer belongs to the scan and expires with it. Gemini JSONL
 files still use the line reader.
 
