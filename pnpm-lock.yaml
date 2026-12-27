@@ -179,6 +179,9 @@ catalogs:
     vitepress-plugin-llms:
       specifier: ^1.15.0
       version: 1.15.0
+    vue:
+      specifier: 3.5.46
+      version: 3.5.46
   telemetry:
     '@ark/aot':
       specifier: 3.0.11
@@ -270,6 +273,9 @@ importers:
       vitepress-plugin-llms:
         specifier: catalog:docs
         version: 1.15.0(supports-color@10.2.2)
+      vue:
+        specifier: catalog:docs
+        version: 3.5.46
 
   packages/ccusage-darwin-arm64: {}
 

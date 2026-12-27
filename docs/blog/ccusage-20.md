@@ -14,7 +14,9 @@ In May we shipped two major releases three days apart. [Version 19](/blog/ccusag
 bunx ccusage daily
 ```
 
-That command still worked. Bun launched a small JavaScript file, which found a native executable and passed it the arguments. Rust read the logs, calculated the prices and printed the table.
+That command still worked. With v20 installed, Bun launched a small JavaScript file, which found a native executable and passed it the arguments. Rust read the logs, calculated the prices and printed the table.
+
+If you try that command today, Bun can [reuse a local or cached copy](/guide/installation). Run `bunx ccusage@20.0.0 daily` to try the version we shipped in May, or `bunx ccusage@latest daily` to request the registry’s latest release.
 
 ## Getting the same answer twice
 
@@ -22,7 +24,7 @@ The [Rust rewrite](https://github.com/ccusage/ccusage/pull/977) was already unde
 
 A parser can count the right number of rows and still send you the wrong bill. For example, a Claude response might first appear with a partial token count and then again with the final count. [Version 19 already preferred the more complete record](https://github.com/ccusage/ccusage/blob/v19.0.3/apps/ccusage/src/adapter/claude/data-loader.ts#L1629). Splitting the files between workers meant the Rust implementation had to get the answer right whichever worker finished first.
 
-Rust let us divide files among workers by size and search the input for individual bytes with `memchr`. Distributing by file count alone could leave one worker reading a huge transcript long after its neighbors finished.
+Rust let us divide files among workers by size and search the input for individual bytes with `memchr`. Distributing by file count alone could leave one worker reading a huge transcript long after the others had finished.
 
 ### Two benchmarks from the rewrite
 

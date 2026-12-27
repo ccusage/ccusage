@@ -26,6 +26,8 @@ On a 32-vCPU Linux machine with about 16 GB of generated history on disk, the co
 
 <ReportComparison />
 
+These numbers predate the Claude billing fix. I [ran the comparison again after it landed](#how-much-of-the-speed-up-survived-the-fix).
+
 Pick a metric, then select one of the ten commands to see all three results. The third executable is a byte-for-byte copy of the second. I want to know how much faster a program can look simply by racing itself.
 
 <a href="/blog/report-comparison.png" download>Save the elapsed time chart</a> · [Download all 360 measurements](/blog/report-runs.csv) · <a href="/blog/compare-reports.py" download>Download the runner</a> · [Reproduce the comparison](#how-to-repeat-the-linux-run)
@@ -148,6 +150,8 @@ The last version took about 6% longer and used about 6% less memory than its bas
 
 Were those extra 26 ms in `claude daily` repeatable? I ran the original, shared lookup and reviewed builds in all six orders twice. With the usual pool of workers, the reviewed build took longer than the original in all twelve rounds. With `--single-thread`, it took 3.10 seconds against 3.11 seconds. That put a limit on what I could conclude from a single-threaded profile.
 
+I [repeated that check](/blog/completion-workers.csv) with the same three builds, labeled `base`, `grouped` and `reviewed` in the file. Compared with the original, the reviewed build took 27 ms longer with the usual pool and less than 1 ms longer with one worker. Each build had two warm-ups for each setting, followed by all six orders twice.
+
 Each row links to all [ten commands](#how-to-repeat-the-linux-run) on the second Linux machine. In these three CSVs, `release` means [the build before the fix](https://github.com/ccusage/ccusage/commit/9e08721a6e03471617365d03422cbfe1ce4b106a). The three `current` builds were [`0ef605ade`](https://github.com/ccusage/ccusage/commit/0ef605ade314cad2ca8cef6bf9abd64a4dbd7654), [`96ee813f4`](https://github.com/ccusage/ccusage/commit/96ee813f4386646d4478b4afa3874577a0d712f9) and [`b75b46e31`](https://github.com/ccusage/ccusage/commit/b75b46e3181c3543b5ea2ad31444e6a27f9f240d), in that order. All 1,080 outputs matched the corresponding reports in the chart.
 
 That still left me with a benchmark where my new code hardly ever had to do its job. I made two more histories, each with 65,536 parent records and as many subagent records. In the first, one in sixteen subagent records completed its parent’s response. The other fifteen replayed a message with a different request ID. In the second, every response had a completion. I knew what to expect without running ccusage. In the first case, count one token per request, then add 40 more for each of the 4,096 completions. That’s **229,376 output tokens**. In the second, it’s 65,536 × 41, or **2,686,976**.
@@ -254,6 +258,16 @@ Both Macs ran macOS 27.2.1 on mains power. I used the published arm64 executable
 
 I alternated which build went first, with two warm-ups and 12 measured pairs per machine. Each run started a fresh process in UTC and used the same offline command and local files on that Mac. The M5 Max reported nominal thermal conditions during the comparison. The Mac figures are ratios only. The public downloads contain only measurements on generated Linux data.
 
-The biggest surprise for me was how often the interesting part started after I had two numbers that should have been the same. That was worth the detour through Blood.
+### How much of the speed-up survived the fix?
+
+I wanted one last number before publishing this. How long would the report take once it counted all 41 tokens?
+
+I went back to the second Linux machine after [#2946](https://github.com/ccusage/ccusage/pull/2946) landed. I kept the v20.1.4 binary and the generated files, built [`9ab770a32`](https://github.com/ccusage/ccusage/commit/9ab770a328c905ee45a2c14197eaebc530b53e4e) with the same Nix target and repeated the ten commands with a fresh control copy. To repeat this run, use that commit for the `current` build in the instructions above and keep the fixture generator at `c20dc43dd`.
+
+The combined report went from **1,339 to 1,091 ms** (18.5% less time) and from **935 to 761 MiB** (18.6% less peak memory). The control took 1,107 ms. The new build beat v20.1.4 in all twelve rounds. The executable grew from 7,467,944 to 8,784,008 bytes on this machine. All [360 measurements](/blog/release-integration.csv) have matching output hashes for each command. As before, I checked the completed responses separately.
+
+On the M5 Max I ran v20.1.4, `c20dc43dd` and [the new arm64 build](https://github.com/ccusage/ccusage/actions/runs/52075618126) on the same local history. I gave each build two warm-ups and ran all six orders twice. Compared with v20.1.4, the corrected Claude daily report took **15.4% less time** and **23.6% less peak memory**. It used 0.4% more CPU time. The Mac stayed at its normal thermal level.
+
+This time I wanted the answers to differ. The output count changed on 24 days. With one worker and with the usual pool, all four daily counts matched the independent tally I made from the completed responses. That was the result I needed.
 
 If you see a different result, I'd love to know which command you ran, how many files you have and roughly how big they are. That's enough to start [an issue](https://github.com/ccusage/ccusage/issues). Please keep the transcripts private.

@@ -17,7 +17,11 @@ Across [175 pull requests](https://github.com/ccusage/ccusage/compare/e1665aed1.
 
 ## The numbers
 
-For the [timing, memory and binary size comparisons](https://github.com/ccusage/ccusage/pull/2521), we built two revisions with the release settings. Our starting point, [`e1665aed1`](https://github.com/ccusage/ccusage/commit/e1665aed1e5f799a20c5611b062b98a33fede56f), was already 52 commits past v20.0.51. We ran that build and [`7213900fe`](https://github.com/ccusage/ccusage/commit/7213900fe141e2c8dfdbc191da46389d80f72e01) on generated fixtures. We used the published npm package separately to check the output. The table gives the geometric mean of the after/before ratios across nine commands. On Linux, 0.39× the elapsed time means the reports ran about 2.5 times as fast. Peak memory fell to 0.37× its former level, a 63% reduction.
+For the [timing, memory and binary size comparisons](https://github.com/ccusage/ccusage/pull/2521), we built two revisions with the release settings. Our starting point, [`e1665aed1`](https://github.com/ccusage/ccusage/commit/e1665aed1e5f799a20c5611b062b98a33fede56f), was already 52 commits past v20.0.51. We ran that build and [`7213900fe`](https://github.com/ccusage/ccusage/commit/7213900fe141e2c8dfdbc191da46389d80f72e01) on generated fixtures. We used the published npm package separately to check the output.
+
+**A note from December.** Two versions can agree on the wrong answer. We later found that both builds in our [December comparison](/blog/after-20-1-4#the-bug-i-found-while-writing-this-post) counted one output token for a Claude subagent response that actually contained 41. The <a href="/blog/check-completions.py" download>separate completion check</a> generates the records and works out the expected bill from the input. The November checks measured agreement with the published package.
+
+The table gives the geometric mean of the after/before ratios across nine commands. On Linux, 0.39× the elapsed time means the reports ran about 2.5 times as fast. Peak memory fell to 0.37× its former level, a 63% reduction.
 
 |                      | Wall time | CPU time | Peak memory |
 | -------------------- | --------: | -------: | ----------: |
