@@ -4,7 +4,7 @@ use serde_json::json;
 fn cache_round_trip_preserves_every_usage_field_and_both_response_kinds() {
     use super::{
         CodexRawUsage, CodexReplayFilter, CodexServiceTier, CodexSessionMetadata,
-        CodexTokenUsageEvent, Recording, Rollout,
+        CodexTokenUsageEvent, ParentUsage, Recording, Rollout,
     };
 
     let activity = "2026-09-01T00:00:10.123+01:00";
@@ -70,7 +70,7 @@ fn cache_round_trip_preserves_every_usage_field_and_both_response_kinds() {
     let missing = decoded.replay(
         "session",
         &mut metadata,
-        true,
+        Some(ParentUsage::default()),
         &mut history,
         &mut CodexReplayFilter::new(None),
         &mut |event| actual.push(event),
@@ -354,7 +354,7 @@ mod persisted {
             assert_eq!(child_tokens(&dir, true), 17);
             let cache = FileCache::from_env().unwrap();
             for path in [&child, &parent_path] {
-                assert!(matches!(Lookup::open(Some(&cache), path), Lookup::Hit(_)));
+                assert!(matches!(Lookup::open(Some(&cache), path), Lookup::Hit(..)));
             }
             let payload = cache
                 .entry(&parent_path, SCHEMA)
@@ -367,6 +367,82 @@ mod persisted {
             assert_eq!(child_tokens(&dir, true), 30);
             fs::remove_file(parent_path).unwrap();
             assert_eq!(child_tokens(&dir, false), 30);
+        });
+    }
+
+    #[test]
+    fn warm_large_parent_survives_eviction_of_ordinary_rollouts() {
+        use crate::{
+            parser::{DeferredForks, RolloutReader, visit_codex_session_file_unless_fork},
+            replay::{CodexSessionMetadata, ParentUsage, ReplayHistories},
+        };
+        use std::io::Write;
+
+        let fixture = Fixture::new();
+        let dir = fixture.create_dir_all("sessions");
+        let parent = write_archive(
+            &dir,
+            "parent",
+            &[
+                r#"{"type":"session_meta","payload":{"id":"parent"}}"#,
+                &count(2, 13),
+            ]
+            .join("\n"),
+        );
+        let mut archive = fs::OpenOptions::new().append(true).open(&parent).unwrap();
+        let padding = 16_u32 << 20;
+        archive.write_all(&0x184D_2A5F_u32.to_le_bytes()).unwrap();
+        archive.write_all(&padding.to_le_bytes()).unwrap();
+        archive
+            .set_len(archive.metadata().unwrap().len() + u64::from(padding))
+            .unwrap();
+        drop(archive);
+        let index = fixture.create_dir_all("index").canonicalize().unwrap();
+        Environment::with_var("CCUSAGE_INDEX_DIR", index).run(|| {
+            let cache = FileCache::from_env().unwrap();
+            let diagnostics = ccusage_core::Diagnostics::new("codex");
+            let load = || {
+                visit_codex_session_file_unless_fork(
+                    &dir,
+                    &parent,
+                    |_| {},
+                    RolloutReader {
+                        diagnostics: &diagnostics,
+                        cache: Some(&cache),
+                    },
+                    DeferredForks::default().file(0),
+                )
+                .unwrap()
+            };
+            let cold = load();
+            assert!(matches!(
+                Lookup::open(Some(&cache), &parent),
+                Lookup::Hit(..)
+            ));
+            for mut meta in [cold, load()] {
+                let mut histories = ReplayHistories::default();
+                histories.observe(0, &mut meta);
+                let mut other = ParentUsage::default();
+                other
+                    .compactions
+                    .insert("x".repeat(4 << 20), crate::TimestampMs::UNIX_EPOCH);
+                histories.observe(
+                    1,
+                    &mut CodexSessionMetadata {
+                        session_id: Some("other".into()),
+                        history: Some(Box::new(other)),
+                        ..Default::default()
+                    },
+                );
+                histories.observe(
+                    2,
+                    &mut CodexSessionMetadata {
+                        parent_id: Some("parent".into()),
+                        ..Default::default()
+                    },
+                );
+                assert!(histories.finish().contains_key(&0));
+            }
         });
     }
 
@@ -403,7 +479,7 @@ mod persisted {
             let cache = FileCache::from_env().unwrap();
             assert!(matches!(
                 Lookup::open(Some(&cache), &parent),
-                Lookup::Hit(_)
+                Lookup::Hit(..)
             ));
             assert!(matches!(Lookup::open(Some(&cache), &plain), Lookup::Direct));
             assert_eq!(load(), 17);
@@ -430,7 +506,7 @@ mod persisted {
             assert_eq!(groups["exec"].input_tokens, 12);
             let cache = FileCache::from_env().unwrap();
             for path in [&torn_path, &headless] {
-                assert!(!matches!(Lookup::open(Some(&cache), path), Lookup::Hit(_)));
+                assert!(!matches!(Lookup::open(Some(&cache), path), Lookup::Hit(..)));
             }
         });
     }

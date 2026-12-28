@@ -22,7 +22,7 @@ const SCHEMA: &[u8] = b"codex-rollout-v2";
 
 pub(super) enum Lookup<'a> {
     Direct,
-    Hit(Box<Rollout>),
+    Hit(Box<Rollout>, u64),
     Miss(Box<Writer<'a>>),
 }
 
@@ -49,7 +49,7 @@ impl<'a> Lookup<'a> {
             && let Some(rollout) = Rollout::decode(&hit)
             && rollout.valid()
         {
-            return Self::Hit(Box::new(rollout));
+            return Self::Hit(Box::new(rollout), source.opened_bytes());
         }
         if source.rewind().is_err() {
             return Self::Direct;
@@ -198,10 +198,11 @@ impl<'a> ForkFile<'a> {
         })
     }
 
-    pub(super) fn take(self, path: &Path) -> Option<Box<Rollout>> {
+    pub(super) fn take(self, path: &Path) -> Option<Lookup<'a>> {
         let (version, rollout) = self.batch.lock().files.remove(&self.index)?;
         let current = ccusage_core::profiler::metadata(path).ok()?;
-        (RolloutVersion::from_metadata(&current).ok()? == version).then_some(rollout)
+        (RolloutVersion::from_metadata(&current).ok()? == version)
+            .then_some(Lookup::Hit(rollout, current.len()))
     }
 }
 
@@ -360,7 +361,7 @@ impl Rollout {
         self,
         session_id: &str,
         metadata: &mut CodexSessionMetadata,
-        stop_at_fork: bool,
+        candidate: Option<ParentUsage>,
         history: &mut Option<ParentUsage>,
         filter: &mut CodexReplayFilter<'a>,
         emit: &mut impl FnMut(CodexTokenUsageEvent),
@@ -374,12 +375,11 @@ impl Rollout {
             spawned: self.spawned,
             history: None,
         };
-        if stop_at_fork {
+        if let Some(mut parent) = candidate {
             if metadata.is_fork() {
                 return None;
             }
             if metadata.session_id().is_some() {
-                let mut parent = ParentUsage::default();
                 parent.compactions.extend(
                     self.compactions
                         .into_iter()

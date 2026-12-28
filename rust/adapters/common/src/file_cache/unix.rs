@@ -261,6 +261,7 @@ pub fn open_source(path: &Path) -> Option<Source> {
     rustix::fs::fcntl_setfl(&file, OFlags::empty()).ok()?;
     Some(Source {
         file,
+        opened_bytes: actual.len(),
         digest: Some(SourceDigest::new()),
     })
 }
