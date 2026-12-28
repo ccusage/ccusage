@@ -193,8 +193,8 @@ catalogs:
       specifier: ^1.6.1
       version: 1.6.1
     '@void/svelte':
-      specifier: 1.20.0
-      version: 1.20.0
+      specifier: 1.20.1
+      version: 1.20.1
     arktype:
       specifier: 3.0.11
       version: 3.0.11
@@ -305,7 +305,7 @@ importers:
         version: 26.6.12
       '@void/svelte':
         specifier: catalog:telemetry
-        version: 1.20.0(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.19.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))
+        version: 1.20.1(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.19.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))
       arktype:
         specifier: catalog:telemetry
         version: 3.0.11
@@ -1888,12 +1888,12 @@ packages:
   '@void/platform@1.19.1':
     resolution: {integrity: sha512-b0T3nI1ZNDUfG+Snrfex+U1z2l5crOg3gpREEUZ8r3gEAOoW5kBFicboh+L7zyQEPDXQp/zK7sPkhtZmg6+hhA==}
 
-  '@void/svelte@1.20.0':
-    resolution: {integrity: sha512-BQZEIK1Zsj6z5ziHWLyGBkCkGGqCNgHUqOyxu0XvwUSCTMzz6MFVXjvR4brKsR9hmQhKGq1QPB4+N36TpY7SIQ==}
+  '@void/svelte@1.20.1':
+    resolution: {integrity: sha512-dyP8rvdbFgvFlVxB1YabkVaUieWay6mqo+7MKFBLhDBylvkvbDMzngLWiwnpyOj5WAlthiUFA5WtzxTwDTm1hw==}
     peerDependencies:
       svelte: ^5.0.0
       vite: ^8.0.0
-      void: 1.20.0
+      void: 1.20.1
 
   '@vue/compiler-core@3.5.48':
     resolution: {integrity: sha512-CmXQCSb3UJMwFzkKU1fHj6q/Ab36BsNwfSmeHF1L1DRNVGwkzOhVoIFtNb3oro0E24OoZWKp2mAe/LYi3wPFjg==}
@@ -4563,7 +4563,7 @@ snapshots:
       '@void/deploy-core': 1.19.1
       pathslash: 0.1.0
 
-  '@void/svelte@1.20.0(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.19.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))':
+  '@void/svelte@1.20.1(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.19.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))':
     dependencies:
       '@sveltejs/vite-plugin-svelte': 7.3.2(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       svelte: 5.63.0
