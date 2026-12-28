@@ -37,9 +37,9 @@ pub(super) struct CodebuffEntry {
     pub(super) dedup_key: String,
 }
 
-struct CodebuffContext {
+pub(super) struct CodebuffContext {
     chat_id: String,
-    session_id: String,
+    pub(super) session_id: String,
 }
 
 pub(super) fn load_chat_file(
@@ -115,7 +115,7 @@ pub(super) fn load_chat_file(
     Ok(entries)
 }
 
-fn derive_context(path: &Path) -> CodebuffContext {
+pub(super) fn derive_context(path: &Path) -> CodebuffContext {
     let chat_id = path
         .parent()
         .and_then(Path::file_name)
