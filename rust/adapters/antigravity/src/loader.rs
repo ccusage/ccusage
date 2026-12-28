@@ -1,13 +1,12 @@
 use std::collections::HashMap;
 
-use ccusage_adapter_common::{source::LoadContext, units::read_typed_units};
+use ccusage_adapter_common::{source::LoadContext, sqlite::read_databases};
 
 use crate::{LoadedEntry, Result};
 
 use super::{
     parser::{
-        AntigravityUsageEvent, ParsedDatabase, event_to_loaded, merge_usage_event,
-        parse_sqlite_file,
+        AntigravityUsageEvent, ParsedDatabase, event_to_loaded, merge_usage_event, parse_database,
     },
     paths::conversation_db_paths,
 };
@@ -15,11 +14,11 @@ use super::{
 pub(crate) fn load_entries_for_context(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let pricing = cx.pricing.table(cx.shared.mode);
     let databases = conversation_db_paths(cx.diagnostics, cx.shared.debug)?;
-    let parsed = read_typed_units(
+    let parsed = read_databases(
         &databases,
         cx.shared.single_thread,
         cx.diagnostics,
-        |database_path| parse_sqlite_file(database_path, cx.diagnostics),
+        |connection, path, diagnostics| parse_database(connection, path, diagnostics),
     );
     let mut events = Vec::new();
     for (database_path, parsed) in databases.iter().zip(parsed) {

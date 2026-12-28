@@ -3,7 +3,7 @@ use std::{path::Path, sync::LazyLock};
 use ccusage_core::Diagnostics;
 use sqlite::{Connection, OpenFlags, State, Statement, Type};
 
-use crate::{SqliteStage, UnitError, units::read_typed_units_flat};
+use crate::{SqliteStage, UnitError, units::read_typed_units_with};
 
 // NOTE(2026-11-22, SQLite 3.49.1, #2519): Racing first opens crash on arm64 because lazy sqlite3_initialize() can read a null xMutexInit, so initialize once before any worker opens a connection. SQLite fixed this on trunk after 3.54.1 (check-in 37b83ad2f5); drop this once the bundled copy has it. The empty name opens a private temporary database that never touches the disk, because this build omits ":memory:".
 static SQLITE_UTF8_ONLY: LazyLock<bool> = LazyLock::new(|| {
@@ -22,17 +22,58 @@ pub fn open_read_only(path: &Path) -> Result<Connection, UnitError> {
     session::open(path)
 }
 
-/// Passes `read` a consistent snapshot. Runs it a second time if the database changed during the first, so `read` must not record anything itself.
-// NOTE(2026-12-28, #2954): Opening a WAL database normally creates `-wal` and `-shm` files beside it, and SQLite sets them up under one process-wide lock. Skip both while nobody is writing. Windows can report a stale modification time while a writer holds the file open, so it always opens normally.
-pub fn read_database<T>(
-    path: &Path,
-    read: impl Fn(&Connection) -> Result<T, UnitError>,
-) -> Result<T, UnitError> {
+struct Unit<'a, U> {
+    unit: &'a U,
     #[cfg(unix)]
-    if let Some(value) = settled::read_unchanged(path, &read) {
-        return Ok(value);
+    idle: Option<settled::Database>,
+}
+
+impl<U: AsRef<Path>> AsRef<Path> for Unit<'_, U> {
+    fn as_ref(&self) -> &Path {
+        self.unit.as_ref()
     }
-    read(&open_read_only(path)?)
+}
+
+/// Returns one slot per database, in input order. A failed database records a diagnostic and leaves an empty slot.
+///
+/// `read` sees a consistent snapshot. It runs again if the database changed during the first read, so it must record skips only in the diagnostics it receives.
+// NOTE(2026-12-28, #2954): Opening a WAL database normally creates `-wal` and `-shm` files beside it, and SQLite sets them up under one process-wide lock. Skip both while nobody is writing. Windows can report a stale modification time while a writer holds the file open, so it always opens normally.
+pub fn read_databases<U, T, R>(
+    units: &[U],
+    single_thread: bool,
+    diagnostics: &Diagnostics,
+    read: R,
+) -> Vec<Option<T>>
+where
+    U: AsRef<Path> + Sync,
+    T: Send,
+    R: Fn(&Connection, &U, &Diagnostics) -> Result<T, UnitError> + Sync,
+{
+    // NOTE(2026-12-28, #2954): Closing any handle to a file drops all POSIX locks this process holds on it. Inspect every database before the first connection opens, because two units can name the same file.
+    #[cfg(unix)]
+    let units = crate::map_parallel(units, single_thread, crate::Split::ByCount, |unit| {
+        settled::Database::find(unit.as_ref())
+    })
+    .into_iter()
+    .zip(units)
+    .map(|(idle, unit)| Unit { unit, idle })
+    .collect::<Vec<_>>();
+    #[cfg(not(unix))]
+    let units = units.iter().map(|unit| Unit { unit }).collect::<Vec<_>>();
+
+    let readers = crate::worker_count(single_thread, units.len());
+    let readers = crate::plan_reads(single_thread, readers, Some(units.len()));
+    read_typed_units_with(&units, readers, diagnostics, |unit| {
+        #[cfg(unix)]
+        if let Some(idle) = &unit.idle {
+            let skipped = diagnostics.isolated();
+            if let Some(value) = idle.read(|connection| read(connection, unit.unit, &skipped)) {
+                diagnostics.merge(&skipped);
+                return Ok(value);
+            }
+        }
+        read(&open_read_only(unit.as_ref())?, unit.unit, diagnostics)
+    })
 }
 
 fn setup_error(error: sqlite::Error) -> UnitError {
@@ -108,35 +149,34 @@ where
     P: for<'a> Fn(&'a Connection, &U) -> Result<(Statement<'a>, S), UnitError> + Sync,
     R: Fn(&mut S, &Statement<'_>, &U, u32, &Diagnostics) -> Result<Option<T>, UnitError> + Sync,
 {
-    read_typed_units_flat(units, single_thread, diagnostics, |unit| {
-        let (records, skipped) = read_database(unit.as_ref(), |connection| {
-            let skipped = diagnostics.isolated();
-            let (mut statement, mut state) = prepare(connection, unit)?;
-            let mut records = Vec::new();
-            let mut row_number = 0_u32;
-            loop {
-                match statement.next() {
-                    Ok(State::Row) => {
-                        row_number = row_number.saturating_add(1);
-                        match read(&mut state, &statement, unit, row_number, &skipped) {
-                            Ok(Some(record)) => records.push(record),
-                            Ok(None) => {}
-                            Err(error) => error.record_row(unit.as_ref(), row_number, &skipped),
-                        }
-                    }
-                    Ok(State::Done) => break,
-                    Err(error) => {
-                        UnitError::sqlite(SqliteStage::Rows, error.code)
-                            .record(unit.as_ref(), &skipped);
-                        break;
+    let read_rows = |connection: &Connection, unit: &U, diagnostics: &Diagnostics| {
+        let (mut statement, mut state) = prepare(connection, unit)?;
+        let mut records = Vec::new();
+        let mut row_number = 0_u32;
+        loop {
+            match statement.next() {
+                Ok(State::Row) => {
+                    row_number = row_number.saturating_add(1);
+                    match read(&mut state, &statement, unit, row_number, diagnostics) {
+                        Ok(Some(record)) => records.push(record),
+                        Ok(None) => {}
+                        Err(error) => error.record_row(unit.as_ref(), row_number, diagnostics),
                     }
                 }
+                Ok(State::Done) => return Ok(records),
+                Err(error) => {
+                    UnitError::sqlite(SqliteStage::Rows, error.code)
+                        .record(unit.as_ref(), diagnostics);
+                    return Ok(records);
+                }
             }
-            Ok((records, skipped))
-        })?;
-        diagnostics.merge(&skipped);
-        Ok::<_, UnitError>(records)
-    })
+        }
+    };
+    read_databases(units, single_thread, diagnostics, read_rows)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -420,15 +460,30 @@ mod tests {
     #[cfg(unix)]
     mod settled {
         use std::{
-            cell::Cell,
             path::{Path, PathBuf},
+            sync::{
+                Mutex,
+                atomic::{AtomicUsize, Ordering},
+            },
             time::{Duration, SystemTime},
         };
 
         use ccusage_test_support::Fixture;
 
-        use super::super::{read_database, read_i64};
+        use super::super::{read_databases, read_i64};
         use crate::{SqliteStage, UnitError};
+
+        fn read_database<T: Send>(
+            path: &Path,
+            read: impl Fn(&sqlite::Connection) -> Result<T, UnitError> + Sync,
+        ) -> Option<T> {
+            let diagnostics = ccusage_core::Diagnostics::new("test");
+            read_databases(&[path], true, &diagnostics, |connection, _, _| {
+                read(connection)
+            })
+            .pop()
+            .unwrap()
+        }
 
         fn age(path: &Path) {
             std::fs::File::options()
@@ -502,23 +557,26 @@ mod tests {
             for checkpoint in ["", "PRAGMA wal_checkpoint(TRUNCATE)"] {
                 let fixture = Fixture::new();
                 let path = wal_database(&fixture, "racing.db");
-                let writer = Cell::new(None);
-                let reads = Cell::new(0);
+                let writer = Mutex::new(None);
+                let reads = AtomicUsize::new(0);
 
                 let total = read_database(&path, |connection| {
-                    reads.set(reads.get() + 1);
                     let total = sum(connection)?;
-                    if reads.get() == 1 {
+                    if reads.fetch_add(1, Ordering::Relaxed) == 0 {
                         let other = sqlite::open(&path).unwrap();
                         other.execute("INSERT INTO records VALUES (10)").unwrap();
                         other.execute(checkpoint).unwrap();
-                        writer.set(Some(other));
+                        *writer.lock().unwrap() = Some(other);
                     }
                     Ok(total)
                 })
                 .unwrap();
 
-                assert_eq!((total, reads.get()), (11, 2), "{checkpoint:?}");
+                assert_eq!(
+                    (total, reads.load(Ordering::Relaxed)),
+                    (11, 2),
+                    "{checkpoint:?}"
+                );
             }
         }
 
@@ -539,34 +597,33 @@ mod tests {
                 .unwrap()
                 .set_modified(modified)
                 .unwrap();
-            let reads = Cell::new(0);
+            let reads = AtomicUsize::new(0);
 
             let total = read_database(&path, |connection| {
-                reads.set(reads.get() + 1);
                 let total = sum(connection)?;
-                if reads.get() == 1 {
+                if reads.fetch_add(1, Ordering::Relaxed) == 0 {
                     std::fs::rename(&other, &path).unwrap();
                 }
                 Ok(total)
             })
             .unwrap();
 
-            assert_eq!((total, reads.get()), (2, 2));
+            assert_eq!((total, reads.load(Ordering::Relaxed)), (2, 2));
         }
 
         #[test]
         fn a_failed_read_is_reported_by_the_normal_connection() {
             let fixture = Fixture::new();
             let path = wal_database(&fixture, "failing.db");
-            let reads = Cell::new(0);
+            let reads = AtomicUsize::new(0);
 
             let result = read_database(&path, |_| -> Result<(), _> {
-                reads.set(reads.get() + 1);
+                reads.fetch_add(1, Ordering::Relaxed);
                 Err(UnitError::unsupported_schema())
             });
 
-            assert!(result.is_err());
-            assert_eq!(reads.get(), 2);
+            assert!(result.is_none());
+            assert_eq!(reads.load(Ordering::Relaxed), 2);
         }
 
         #[test]
@@ -597,7 +654,6 @@ mod tests {
         #[test]
         fn a_discarded_read_leaves_no_diagnostics() {
             use ccusage_core::{Diagnostics, Skip, SkipKind};
-            use std::sync::atomic::{AtomicUsize, Ordering};
             let fixture = Fixture::new();
             let path = wal_database(&fixture, "discarded.db");
             let diagnostics = Diagnostics::new("test");
@@ -647,15 +703,15 @@ mod tests {
                 if aged {
                     age(&path);
                 }
-                let reads = Cell::new(0);
+                let reads = AtomicUsize::new(0);
 
                 let result = read_database(&path, |_| -> Result<(), _> {
-                    reads.set(reads.get() + 1);
+                    reads.fetch_add(1, Ordering::Relaxed);
                     Err(UnitError::unsupported_schema())
                 });
 
-                assert!(result.is_err());
-                assert_eq!(reads.get(), 1, "{mode}");
+                assert!(result.is_none());
+                assert_eq!(reads.load(Ordering::Relaxed), 1, "{mode}");
             }
         }
 
@@ -667,7 +723,10 @@ mod tests {
             let path = fixture.path("").join(OsStr::from_bytes(b"calf\xe9.db"));
             std::fs::rename(wal_database(&fixture, "plain.db"), &path).unwrap();
 
-            assert_eq!(super::super::settled::read_unchanged(&path, sum), Some(1));
+            assert_eq!(
+                super::super::settled::Database::find(&path).and_then(|idle| idle.read(sum)),
+                Some(1)
+            );
         }
     }
 

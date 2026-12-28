@@ -15,7 +15,7 @@ use model::{
     is_resolved_model, model_from_id, model_resolution, normalize_antigravity_model,
     price_antigravity,
 };
-pub(super) use sqlite::parse_sqlite_file;
+pub(super) use sqlite::parse_database;
 
 const DEFAULT_MODEL: &str = "gemini-internal-model";
 

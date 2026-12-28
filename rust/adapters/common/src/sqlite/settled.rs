@@ -74,13 +74,13 @@ impl Version {
     }
 }
 
-struct Database {
+pub(super) struct Database {
     path: PathBuf,
     version: Version,
 }
 
 impl Database {
-    fn find(path: &Path) -> Option<Self> {
+    pub(super) fn find(path: &Path) -> Option<Self> {
         // NOTE(2026-12-28, #2954): SQLite resolves links before it names the `-wal` file. Look beside the file it would open.
         let path = path.canonicalize().ok()?;
         let (mut file, metadata) = ccusage_core::state_file::LogFile::open(&path)
@@ -100,6 +100,15 @@ impl Database {
         database.has_empty_wal().then_some(database)
     }
 
+    pub(super) fn read<T>(&self, read: impl Fn(&Connection) -> Result<T, UnitError>) -> Option<T> {
+        if !self.is_unchanged() {
+            return None;
+        }
+        let Immutable(connection) = session::open(self.path.as_path()).ok()?;
+        let value = read(&connection).ok()?;
+        self.is_unchanged().then_some(value)
+    }
+
     fn has_empty_wal(&self) -> bool {
         let mut wal = OsString::from(&self.path);
         wal.push("-wal");
@@ -114,14 +123,4 @@ impl Database {
             && ccusage_core::profiler::metadata(&self.path)
                 .is_ok_and(|metadata| Version::of(&metadata) == self.version)
     }
-}
-
-pub(super) fn read_unchanged<T>(
-    path: &Path,
-    read: impl Fn(&Connection) -> Result<T, UnitError>,
-) -> Option<T> {
-    let database = Database::find(path)?;
-    let Immutable(connection) = session::open(database.path.as_path()).ok()?;
-    let value = read(&connection).ok()?;
-    database.is_unchanged().then_some(value)
 }

@@ -1296,9 +1296,15 @@ fn returns_empty_report_when_only_zero_byte_databases_exist() {
     let fixture = Fixture::new();
     let database = fixture.write_file("conversations/empty.db", "");
 
+    let parsed = read_databases(
+        &[&database],
+        true,
+        &Diagnostics::new("antigravity"),
+        |connection, path, diagnostics| parse_database(connection, path, diagnostics),
+    );
     assert!(matches!(
-        parse_sqlite_file(&database, &Diagnostics::new("antigravity")).unwrap(),
-        ParsedDatabase::EmptySnapshot
+        parsed.as_slice(),
+        [Some(ParsedDatabase::EmptySnapshot)]
     ));
 
     let entries = load_from_fixture(&fixture, true);

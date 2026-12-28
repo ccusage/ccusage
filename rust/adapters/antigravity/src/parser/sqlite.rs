@@ -25,22 +25,16 @@ fn undecoded(detail: &'static str) -> impl FnOnce(&'static str) -> UnitError {
     move |_| UnitError::new(SkipKind::InvalidData, detail)
 }
 
-enum Snapshot {
-    Empty,
-    NoGenerationTable,
-    Usage {
-        trajectory_timestamp: Option<TimestampMs>,
-        generations: Vec<(i64, GeneratorMetadata)>,
-        steps: Vec<(i64, StepMetadata)>,
-    },
-}
-
-fn read_snapshot(connection: &sqlite::Connection) -> DatabaseResult<Snapshot> {
+pub(crate) fn parse_database(
+    connection: &sqlite::Connection,
+    path: &Path,
+    diagnostics: &Diagnostics,
+) -> DatabaseResult<ParsedDatabase> {
     connection
         .execute("BEGIN DEFERRED TRANSACTION")
         .map_err(sqlite_failure)?;
     if database_snapshot_is_empty(connection)? {
-        return Ok(Snapshot::Empty);
+        return Ok(ParsedDatabase::EmptySnapshot);
     }
     // NOTE(2026-08-31, #1677): Antigravity stores GeneratorMetadata in gen_metadata and can also store CortexStepMetadata in steps. The optional trajectory_metadata_blob supplies a fallback timestamp for undated usage.
     if !table_exists(connection, "gen_metadata")? {
@@ -49,34 +43,16 @@ fn read_snapshot(connection: &sqlite::Connection) -> DatabaseResult<Snapshot> {
         {
             return Err(UnitError::unsupported_schema());
         }
-        return Ok(Snapshot::NoGenerationTable);
+        return Ok(ParsedDatabase::NoGenerationTable);
     }
-    Ok(Snapshot::Usage {
-        trajectory_timestamp: read_trajectory_timestamp(connection)?,
-        generations: read_generation_rows(connection)?,
-        steps: read_step_rows(connection)?,
-    })
-}
-
-pub(crate) fn parse_sqlite_file(
-    path: &Path,
-    diagnostics: &Diagnostics,
-) -> DatabaseResult<ParsedDatabase> {
-    let snapshot = ccusage_adapter_common::sqlite::read_database(path, read_snapshot)?;
-    let (trajectory_timestamp, generation_rows, step_rows) = match snapshot {
-        Snapshot::Empty => return Ok(ParsedDatabase::EmptySnapshot),
-        Snapshot::NoGenerationTable => return Ok(ParsedDatabase::NoGenerationTable),
-        Snapshot::Usage {
-            trajectory_timestamp,
-            generations,
-            steps,
-        } => (trajectory_timestamp, generations, steps),
-    };
     let session_id = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("unknown")
         .to_string();
+    let trajectory_timestamp = read_trajectory_timestamp(connection)?;
+    let generation_rows = read_generation_rows(connection)?;
+    let step_rows = read_step_rows(connection)?;
     let generation_model = generation_rows
         .iter()
         .rev()
