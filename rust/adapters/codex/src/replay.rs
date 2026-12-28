@@ -50,9 +50,10 @@ impl ParentUsage {
         &self,
         timestamps: &FxHashMap<String, TimestampMs>,
         id_bytes: usize,
+        budget: usize,
     ) -> bool {
         self.event_bytes() + id_bytes + timestamps.capacity() * size_of::<(String, TimestampMs)>()
-            > HISTORY_BYTES
+            > budget
     }
 
     fn bytes(&self) -> usize {
@@ -87,10 +88,19 @@ impl ParentUsage {
     }
 }
 
-// NOTE(2026-12-21): A child may be discovered after its parent. This limit applies both to the queue and to each worker's unconfirmed candidate.
+// NOTE(2026-12-21): A child may be discovered after its parent. This limit applies both to the walk-order queue and to each worker's unconfirmed candidate from that order.
 const HISTORY_BYTES: usize = 4 << 20;
-// NOTE(2026-12-28): Large rollouts are read before their place in the walk, so their forks can be far behind them. Sharing the walk-order budget would evict these parents and read the largest files twice.
+// NOTE(2026-12-28): Large rollouts are read before their place in the walk, so their forks can be far behind them. Sharing the walk-order budget would evict these parents and read them twice.
 const LARGE_HISTORY_BYTES: usize = 16 << 20;
+
+// NOTE(2026-12-28): A 1.6 GB rollout needs 11 MiB of history while it is parsed, mostly for its response ids. Under the walk-order limit it is dropped and its forks read the whole file again.
+pub(super) const fn history_limit(large: bool) -> usize {
+    if large {
+        LARGE_HISTORY_BYTES
+    } else {
+        HISTORY_BYTES
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ReplayHistories {
@@ -579,7 +589,9 @@ mod tests {
                 r#"{{"timestamp":"2026-01-02T00:00:00Z","type":"token_usage_record","payload":{{"response_id":"{id}{suffix}","usage":{{"input_tokens":1}}}}}}"#
             )
         };
-        for (second, retained) in [('a', true), ('b', false)] {
+        for (second, large, retained) in
+            [('a', false, true), ('b', false, false), ('b', true, true)]
+        {
             let fixture = fs_fixture!({
                 "session.jsonl": [
                     r#"{"type":"session_meta","payload":{"id":"parent"}}"#.to_owned(),
@@ -596,6 +608,7 @@ mod tests {
                     cache: None,
                 },
                 crate::parser::DeferredForks::default().file(0),
+                history_limit(large),
             )
             .unwrap();
             assert_eq!(metadata.history.is_some(), retained);

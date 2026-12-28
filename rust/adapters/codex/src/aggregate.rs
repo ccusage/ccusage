@@ -225,9 +225,7 @@ fn aggregate_discovered(
         eligibility
             .is_none_or(|filter| filter.contains_file(source.dir(), &file.path))
             .then(|| -> Result<_> {
-                let mut metadata = fold_rollout(
-                    &seen, None, source, &file.path, file.index, reader, &deferred,
-                )?;
+                let mut metadata = fold_rollout(&seen, None, source, file, reader, &deferred)?;
                 if let Some(meta) = &mut metadata {
                     histories
                         .lock()
@@ -315,8 +313,7 @@ fn aggregate_discovered(
                     &seen,
                     Some(&replay),
                     sources[file.group],
-                    &file.path,
-                    file.index,
+                    file,
                     reader,
                     &deferred,
                 )
@@ -353,11 +350,16 @@ fn fold_rollout(
     seen: &CodexDedupe<'_>,
     replay: Option<&CodexReplayPlan>,
     source: &paths::CodexUsageSource,
-    path: &Path,
-    index: usize,
+    file: &DiscoveredFile,
     reader: parser::RolloutReader<'_>,
     deferred: &parser::DeferredForks,
 ) -> Result<Option<CodexSessionMetadata>> {
+    let DiscoveredFile {
+        ref path,
+        index,
+        large,
+        ..
+    } = *file;
     let mut provenance = CodexEventProvenance::new(index, source.configured_tier);
     let mut result = Ok(());
     let mut visit = |event: CodexTokenUsageEvent| {
@@ -386,6 +388,7 @@ fn fold_rollout(
             &mut visit,
             reader,
             deferred.file(index),
+            replay::history_limit(large),
         )
     };
     result?;

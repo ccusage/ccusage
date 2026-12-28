@@ -155,6 +155,7 @@ pub(super) fn visit_codex_session_file_unless_fork(
     visit: impl FnMut(CodexTokenUsageEvent),
     reader: RolloutReader<'_>,
     file: cache::ForkFile<'_>,
+    history_limit: usize,
 ) -> Option<CodexSessionMetadata> {
     let mut metadata = CodexSessionMetadata::default();
     let mut history = None;
@@ -169,6 +170,7 @@ pub(super) fn visit_codex_session_file_unless_fork(
             metadata: &mut metadata,
             stop_at_fork: true,
             file,
+            history_limit,
         }),
     );
     metadata.history = history.map(Box::new);
@@ -195,6 +197,7 @@ pub(super) fn visit_codex_session_file_with_metadata(
             metadata: &mut metadata,
             stop_at_fork: false,
             file,
+            history_limit: 0,
         }),
     );
     opened.then_some(metadata)
@@ -204,6 +207,7 @@ struct FirstLine<'a> {
     metadata: &'a mut CodexSessionMetadata,
     stop_at_fork: bool,
     file: cache::ForkFile<'a>,
+    history_limit: usize,
 }
 
 fn visit_codex_session_file_inner(
@@ -262,6 +266,7 @@ fn visit_codex_session_file_inner(
     let diagnostics = isolated.as_ref().unwrap_or(reader.diagnostics);
     let mut state = CodexSessionUsageState::default();
     let required = history.is_some();
+    let history_limit = first_line.as_ref().map_or(0, |first| first.history_limit);
     if required {
         state.compaction_usage.recorded_usage_timestamps = Some(FxHashMap::default());
     }
@@ -285,6 +290,7 @@ fn visit_codex_session_file_inner(
                     metadata,
                     stop_at_fork,
                     file,
+                    ..
                 }) = first_line.as_mut()
             {
                 **metadata = session_metadata_from_line(path, line);
@@ -407,7 +413,11 @@ fn visit_codex_session_file_inner(
             if !required
                 && let Some(usage) = history.as_ref()
                 && let Some(timestamps) = &state.compaction_usage.recorded_usage_timestamps
-                && usage.over_budget(timestamps, state.compaction_usage.recorded_usage_id_bytes)
+                && usage.over_budget(
+                    timestamps,
+                    state.compaction_usage.recorded_usage_id_bytes,
+                    history_limit,
+                )
             {
                 *history = None;
                 state.compaction_usage.recorded_usage_timestamps = None;

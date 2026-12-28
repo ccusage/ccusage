@@ -154,6 +154,7 @@ mod deferred {
                 cache: None,
             },
             forks.file(7),
+            crate::replay::history_limit(false),
         )
         .unwrap();
         assert!(meta.is_fork());
