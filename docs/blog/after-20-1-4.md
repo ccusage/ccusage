@@ -272,13 +272,13 @@ That **39%** figure comes from a simulation and depends on how many subagent cal
 
 `/btw` side questions replay the parent conversation in a sidechain, often with new request IDs ([#913](https://github.com/ccusage/ccusage/issues/913)), so ccusage matched copies by message ID and session alone. That holds only while one message ID belongs to one response. Once a gateway stamps one ID on every response, every subagent call in that session looks like a copy of a main-thread row and disappears. Matching row by row also meant missing lines could make totals depend on read order.
 
-[The fix](https://github.com/ccusage/ccusage/pull/2972) tightens the rule. A message ID counts as reused when its parent rows have different request IDs, or different input or cache counts while a parent lacks a request ID. Parents with neither a request ID nor any tokens are ignored. For reused IDs, a sidechain row is a copy only if its input and cache counts also match, or its timestamp matches when it has no input counts. Linked copies are grouped before anything is counted: any group tied to a parent is dropped, and otherwise its fullest row counts once. A parent without a request ID now joins a request only through a replay with the same session, timestamp and counts.
+[The fix](https://github.com/ccusage/ccusage/pull/2972) tightens the rule. A message ID counts as reused when its parent rows have different request IDs, or different input or cache counts while a parent lacks a request ID. Parents with neither a request ID nor any tokens are ignored. For reused IDs, sharing a session is no longer enough. A sidechain row with a different request ID is a copy only if its input and cache counts also match, or its timestamp when it has no input counts. Linked copies are grouped before anything is counted: any group tied to a parent is dropped, and otherwise its fullest row counts once. A parent without a request ID now joins a request only through a replay with the same session, timestamp and counts.
 
 Normal logs run at the same speed, while 131,072 synthetic rows reusing one ID without request IDs took 69.7 ms instead of 37.9 ms on 32 vCPUs because ccusage now compares and counts those subagent calls.
 
 Four limits remain:
 
-- If a gateway reuses message IDs and rewrites input or cache counts in copies, those copies are charged again.
+- If a gateway reuses message IDs and rewrites both the request ID and the input or cache counts in copies, those copies are charged again.
 - Two separate calls with the same reused ID, session and identical input and cache counts are counted once, such as starting an agent twice with the same prompt.
 - Reuse is detected from parent rows. If no parent rows with that ID remain, or only one response does, subagent calls can still be missed.
 - Copies with different recorded costs for the same token counts can still give an order-dependent cost.
