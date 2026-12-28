@@ -15,9 +15,6 @@ use crate::{
 };
 
 const PLAIN_PATH_BACKLOG: usize = 1024;
-const LARGE_FILE_COST: u64 = 128 << 20;
-// NOTE(2026-12-28): A Zstandard rollout takes about eight times as long per byte on disk as a plain one. It has to be decompressed and expands to several times that size.
-const ZSTD_COST_PER_BYTE: u64 = 8;
 
 /// A one-way hint scoped to two sources of a single report.
 /// Readers never wait for the other source.
@@ -56,17 +53,15 @@ impl Drop for GroupedRead<'_> {
 }
 
 #[derive(Clone, Copy)]
-enum ReadWorkload {
+enum ReadWorkload<'a> {
     PlainPaths(usize),
-    GroupedFiles,
+    GroupedFiles(&'a dyn Fn(usize, &Path) -> Option<u64>),
 }
 
 pub struct DiscoveredFile {
     pub group: usize,
     pub index: usize,
     pub path: PathBuf,
-    /// Whether a parallel read moved this file ahead of earlier discoveries because of its size. Serial reads keep discovery order and leave it unset.
-    pub large: bool,
 }
 
 pub type DiscoverFiles<'a> = dyn FnMut(&mut dyn FnMut(usize, PathBuf)) + 'a;
@@ -119,16 +114,18 @@ fn read_paths<T: Send>(
     )
 }
 
-/// Reads files as discovery yields them. A parallel read takes large files still waiting after discovery first, and its results have no ordering guarantee.
+/// Parallel readers take queued files with a cost estimate first, highest cost first.
+/// Serial reads keep discovery order without estimating costs.
 pub fn read_discovered_files<T: Send>(
     single_thread: bool,
     grouped: Option<GroupedRead<'_>>,
     discover: &mut DiscoverFiles<'_>,
+    cost: impl Fn(usize, &Path) -> Option<u64>,
     read: impl Fn(&DiscoveredFile) -> T + Sync,
 ) -> Vec<(DiscoveredFile, T)> {
     collect_discovered(
         single_thread,
-        ReadWorkload::GroupedFiles,
+        ReadWorkload::GroupedFiles(&cost),
         grouped.as_ref().map(|guard| guard.0),
         discover,
         |file| {
@@ -140,7 +137,7 @@ pub fn read_discovered_files<T: Send>(
 
 fn collect_discovered<T: Send>(
     single_thread: bool,
-    workload: ReadWorkload,
+    workload: ReadWorkload<'_>,
     overlap: Option<&ReadOverlap>,
     discover: &mut DiscoverFiles<'_>,
     read: impl Fn(DiscoveredFile) -> T + Sync,
@@ -153,7 +150,7 @@ fn collect_discovered<T: Send>(
     let overlap = overlap.filter(|_| available >= ReadOverlap::MIN_CORES);
     let count = match workload {
         ReadWorkload::PlainPaths(limit) => available.min(limit),
-        ReadWorkload::GroupedFiles => grouped_workers(available),
+        ReadWorkload::GroupedFiles(_) => grouped_workers(available),
     };
     let Some(readers) = plan_reads(single_thread, count, None) else {
         let mut results = Vec::new();
@@ -181,12 +178,7 @@ fn collect_discovered<T: Send>(
 fn index_discovered(discover: &mut DiscoverFiles<'_>, emit: &mut dyn FnMut(DiscoveredFile)) {
     let mut index = 0;
     discover(&mut |group, path| {
-        emit(DiscoveredFile {
-            group,
-            index,
-            path,
-            large: false,
-        });
+        emit(DiscoveredFile { group, index, path });
         index += 1;
     });
 }
@@ -196,7 +188,7 @@ type ConsumeFiles<'a> = dyn Fn(&mut dyn Iterator<Item = DiscoveredFile>) + Sync 
 #[inline(never)]
 fn read_discovered_in_parallel(
     mut readers: ReadWorkers,
-    workload: ReadWorkload,
+    workload: ReadWorkload<'_>,
     overlap: Option<&ReadOverlap>,
     discover: &mut DiscoverFiles<'_>,
     consume: &ConsumeFiles<'_>,
@@ -214,7 +206,7 @@ fn read_discovered_in_parallel(
                 ReadWorkload::PlainPaths(_) => {
                     overlap.holds_back(workers, workers - readers.count())
                 }
-                ReadWorkload::GroupedFiles => {
+                ReadWorkload::GroupedFiles(_) => {
                     // NOTE(2026-12-27): With plain files two full pools run faster. Sample one file per reader plus one queue before lifting the cap.
                     let sample = workers.saturating_mul(2);
                     if file.index < sample {
@@ -238,25 +230,14 @@ fn read_discovered_in_parallel(
             }
             queue.push(file, workers - readers.count());
         });
-        if matches!(workload, ReadWorkload::GroupedFiles) {
-            queue.promote_large(large_file_cost);
+        if let ReadWorkload::GroupedFiles(cost) = workload {
+            queue.promote_large(cost);
         }
     });
 }
 
-fn large_file_cost(path: &Path) -> Option<u64> {
-    let len = ccusage_core::profiler::metadata(path).ok()?.len();
-    let cost = if path.extension().is_some_and(|ext| ext == "zst") {
-        len.saturating_mul(ZSTD_COST_PER_BYTE)
-    } else {
-        len
-    };
-    (cost >= LARGE_FILE_COST).then_some(cost)
-}
-
 struct WorkQueue {
-    workload: ReadWorkload,
-    capacity: usize,
+    capacity: Option<usize>,
     state: Mutex<QueueState>,
     readable: Condvar,
     writable: Condvar,
@@ -270,18 +251,17 @@ struct QueueState {
 }
 
 impl WorkQueue {
-    fn new(workload: ReadWorkload, workers: usize) -> Self {
+    fn new(workload: ReadWorkload<'_>, workers: usize) -> Self {
         // NOTE(2026-12-28): Grouped discovery must run ahead of the readers. A large file found while discovery waits for them starts late and finishes alone.
         let capacity = match workload {
-            ReadWorkload::PlainPaths(_) => PLAIN_PATH_BACKLOG,
-            ReadWorkload::GroupedFiles => usize::MAX,
+            ReadWorkload::PlainPaths(_) => Some(PLAIN_PATH_BACKLOG),
+            ReadWorkload::GroupedFiles(_) => None,
         };
         Self {
-            workload,
             capacity,
             state: Mutex::new(QueueState {
                 large: VecDeque::new(),
-                pending: VecDeque::with_capacity(workers.min(capacity)),
+                pending: VecDeque::with_capacity(workers.min(PLAIN_PATH_BACKLOG)),
                 closed: false,
                 waiting_readers: 0,
             }),
@@ -295,16 +275,14 @@ impl WorkQueue {
         let mut state = self
             .writable
             .wait_while(state, |state| {
-                state.pending.len() == self.capacity && !state.closed
+                self.capacity == Some(state.pending.len()) && !state.closed
             })
             .unwrap_or_else(PoisonError::into_inner);
         if !state.closed {
             state.pending.push_back(file);
-            let wake_reader = match self.workload {
-                ReadWorkload::PlainPaths(_) => {
-                    wake_path_reader(spawned, state.waiting_readers, state.pending.len())
-                }
-                ReadWorkload::GroupedFiles => state.waiting_readers != 0,
+            let wake_reader = match self.capacity {
+                Some(_) => wake_path_reader(spawned, state.waiting_readers, state.pending.len()),
+                None => state.waiting_readers != 0,
             };
             drop(state);
             if wake_reader {
@@ -323,7 +301,7 @@ impl WorkQueue {
                 .unwrap_or_else(PoisonError::into_inner);
             state.waiting_readers -= 1;
         }
-        let wake_producer = state.pending.len() == self.capacity;
+        let wake_producer = self.capacity == Some(state.pending.len());
         let file = match state.large.pop_front() {
             Some((_, file)) => Some(file),
             None => state.pending.pop_front(),
@@ -336,32 +314,33 @@ impl WorkQueue {
     }
 
     // NOTE(2026-12-28, #2945): A size lookup can take tens of milliseconds on a network or WSL mount. Ask only about files still queued, outside the lock, so readers never wait for one.
-    fn promote_large(&self, cost: impl Fn(&Path) -> Option<u64>) {
+    fn promote_large(&self, cost: impl Fn(usize, &Path) -> Option<u64>) {
         let lock = || self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut below = usize::MAX;
+        let mut path = PathBuf::new();
         loop {
-            let (index, path) = {
+            let (index, group) = {
                 let state = lock();
                 let unseen = state.pending.partition_point(|file| file.index < below);
                 match unseen.checked_sub(1) {
                     Some(last) if !state.closed => {
                         let file = &state.pending[last];
-                        (file.index, file.path.clone())
+                        path.clone_from(&file.path);
+                        (file.index, file.group)
                     }
                     _ => return,
                 }
             };
             below = index;
-            let Some(cost) = cost(&path) else {
+            let Some(cost) = cost(group, &path) else {
                 continue;
             };
             let mut state = lock();
             if let Ok(position) = state
                 .pending
                 .binary_search_by_key(&index, |file| file.index)
-                && let Some(mut file) = state.pending.remove(position)
+                && let Some(file) = state.pending.remove(position)
             {
-                file.large = true;
                 let position = state.large.partition_point(|(queued, _)| *queued >= cost);
                 state.large.insert(position, (cost, file));
             }

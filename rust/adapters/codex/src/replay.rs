@@ -38,9 +38,25 @@ pub(super) struct ParentUsage {
     timestamps: Vec<TimestampMs>,
     usage: Vec<CodexRawUsage>,
     pub(super) compactions: FxHashMap<String, TimestampMs>,
+    large: bool,
 }
 
 impl ParentUsage {
+    pub(super) fn for_rollout(path: &Path, bytes: u64) -> Self {
+        Self {
+            large: super::reader::large_rollout_cost(path, bytes).is_some(),
+            ..Self::default()
+        }
+    }
+
+    fn budget(&self) -> usize {
+        if self.large {
+            LARGE_HISTORY_BYTES
+        } else {
+            HISTORY_BYTES
+        }
+    }
+
     fn event_bytes(&self) -> usize {
         self.timestamps.capacity() * size_of::<TimestampMs>()
             + self.usage.capacity() * size_of::<CodexRawUsage>()
@@ -50,10 +66,9 @@ impl ParentUsage {
         &self,
         timestamps: &FxHashMap<String, TimestampMs>,
         id_bytes: usize,
-        budget: usize,
     ) -> bool {
         self.event_bytes() + id_bytes + timestamps.capacity() * size_of::<(String, TimestampMs)>()
-            > budget
+            > self.budget()
     }
 
     fn bytes(&self) -> usize {
@@ -90,17 +105,8 @@ impl ParentUsage {
 
 // NOTE(2026-12-21): A child may be discovered after its parent. This limit applies both to the walk-order queue and to each worker's unconfirmed candidate from that order.
 const HISTORY_BYTES: usize = 4 << 20;
-// NOTE(2026-12-28): Large rollouts are read before their place in the walk, so their forks can be far behind them. Sharing the walk-order budget would evict these parents and read them twice.
+// NOTE(2026-12-28): A 1.6 GB parent used 11 MiB during parsing. Its fork can arrive long after the parent, so sharing the small-file budget would force a second scan.
 const LARGE_HISTORY_BYTES: usize = 16 << 20;
-
-// NOTE(2026-12-28): A 1.6 GB rollout needs 11 MiB of history while it is parsed, mostly for its response ids. Under the walk-order limit it is dropped and its forks read the whole file again.
-pub(super) const fn history_limit(large: bool) -> usize {
-    if large {
-        LARGE_HISTORY_BYTES
-    } else {
-        HISTORY_BYTES
-    }
-}
 
 #[derive(Default)]
 pub(super) struct ReplayHistories {
@@ -152,20 +158,16 @@ impl HistoryQueue {
 }
 
 impl ReplayHistories {
-    pub(super) fn observe(
-        &mut self,
-        index: usize,
-        large: bool,
-        metadata: &mut CodexSessionMetadata,
-    ) {
+    pub(super) fn observe(&mut self, index: usize, metadata: &mut CodexSessionMetadata) {
         if let Some(id) = &metadata.parent_id {
             self.parents.insert(id.clone());
         }
         if let (Some(id), Some(history)) = (&metadata.session_id, metadata.history.take()) {
-            let (queue, budget) = if large {
-                (&mut self.large, LARGE_HISTORY_BYTES)
+            let budget = history.budget();
+            let queue = if history.large {
+                &mut self.large
             } else {
-                (&mut self.recent, HISTORY_BYTES)
+                &mut self.recent
             };
             queue.push(index, id.clone(), history);
             queue.settle_to(budget, &self.parents, &mut self.retained);
@@ -589,29 +591,37 @@ mod tests {
                 r#"{{"timestamp":"2026-01-02T00:00:00Z","type":"token_usage_record","payload":{{"response_id":"{id}{suffix}","usage":{{"input_tokens":1}}}}}}"#
             )
         };
-        for (second, large, retained) in
-            [('a', false, true), ('b', false, false), ('b', true, true)]
-        {
+        for (second, padding, retained) in [('a', 0, true), ('b', 0, false), ('b', 128, true)] {
             let fixture = fs_fixture!({
                 "session.jsonl": [
                     r#"{"type":"session_meta","payload":{"id":"parent"}}"#.to_owned(),
                     usage('a'),
                     usage(second),
+                    String::new(),
                 ].join("\n"),
             });
+            let path = fixture.path("session.jsonl");
+            let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+            for mib in 5..=padding {
+                std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(mib << 20)).unwrap();
+                std::io::Write::write_all(&mut file, b"\n").unwrap();
+            }
             let metadata = visit_codex_session_file_unless_fork(
                 fixture.root(),
-                &fixture.root().join("session.jsonl"),
+                &path,
                 |_| {},
                 crate::parser::RolloutReader {
                     diagnostics: &Diagnostics::new("codex"),
                     cache: None,
                 },
                 crate::parser::DeferredForks::default().file(0),
-                history_limit(large),
             )
             .unwrap();
-            assert_eq!(metadata.history.is_some(), retained);
+            assert_eq!(
+                metadata.history.is_some(),
+                retained,
+                "{second} at {padding} MiB"
+            );
         }
     }
 
@@ -632,7 +642,7 @@ mod tests {
                 }),
                 ..CodexSessionMetadata::default()
             };
-            histories.observe(index, false, &mut metadata);
+            histories.observe(index, &mut metadata);
             assert!(histories.recent.bytes <= HISTORY_BYTES);
             assert!(metadata.history.is_none());
         };
@@ -657,6 +667,7 @@ mod tests {
                 parent_id: parent.map(str::to_string),
                 history: parent.is_none().then(|| {
                     Box::new(ParentUsage {
+                        large,
                         usage: Vec::with_capacity(
                             HISTORY_BYTES / size_of::<CodexRawUsage>() / 2 + 1,
                         ),
@@ -665,7 +676,7 @@ mod tests {
                 }),
                 ..CodexSessionMetadata::default()
             };
-            histories.observe(index, large, &mut metadata);
+            histories.observe(index, &mut metadata);
         };
         observe(9, true, "large", None);
         observe(0, false, "first", None);

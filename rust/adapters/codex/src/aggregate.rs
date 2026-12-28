@@ -220,7 +220,15 @@ fn aggregate_discovered(
     };
     let histories = Mutex::new(replay::ReplayHistories::default());
     let deferred = parser::DeferredForks::default();
-    let mut loaded = read_discovered_files(shared.single_thread, overlap, discover, |file| {
+    let cost = |group: usize, path: &Path| {
+        if eligibility
+            .is_some_and(|filter| filter.path_decision(sources[group].dir(), path) != Some(true))
+        {
+            return None;
+        }
+        super::reader::large_rollout_cost(path, ccusage_core::profiler::metadata(path).ok()?.len())
+    };
+    let mut loaded = read_discovered_files(shared.single_thread, overlap, discover, cost, |file| {
         let source = sources[file.group];
         eligibility
             .is_none_or(|filter| filter.contains_file(source.dir(), &file.path))
@@ -230,7 +238,7 @@ fn aggregate_discovered(
                     histories
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .observe(file.index, file.large, meta);
+                        .observe(file.index, meta);
                 }
                 Ok(metadata)
             })
@@ -359,12 +367,8 @@ fn fold_rollout(
     reader: parser::RolloutReader<'_>,
     deferred: &parser::DeferredForks,
 ) -> Result<Option<CodexSessionMetadata>> {
-    let DiscoveredFile {
-        ref path,
-        index,
-        large,
-        ..
-    } = *file;
+    let path = &file.path;
+    let index = file.index;
     let mut provenance = CodexEventProvenance::new(index, source.configured_tier);
     let mut result = Ok(());
     let mut visit = |event: CodexTokenUsageEvent| {
@@ -393,7 +397,6 @@ fn fold_rollout(
             &mut visit,
             reader,
             deferred.file(index),
-            replay::history_limit(large),
         )
     };
     result?;

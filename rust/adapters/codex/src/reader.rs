@@ -13,6 +13,16 @@ pub(super) const READ_BUFFER_SIZE: usize = 128 * 1024;
 // NOTE(2026-11-16, #2102): Codex embeds `base_instructions` in the first `session_meta` line. A 64 KiB probe fits the observed first lines of up to 49.4 KB without growing.
 pub(super) const PROBE_BUFFER_SIZE: usize = 64 * 1024;
 
+pub(super) fn large_rollout_cost(path: &Path, bytes: u64) -> Option<u64> {
+    // NOTE(2026-12-28): A compressed rollout takes about eight times as long per byte on disk. Scheduling by stored size alone leaves the largest decompressions until last.
+    let cost = if jsonl_encoding(path) == Some(Encoding::Zstd) {
+        bytes.saturating_mul(8)
+    } else {
+        bytes
+    };
+    (cost >= 128 << 20).then_some(cost)
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) struct RolloutVersion {
     len: u64,
@@ -92,6 +102,15 @@ fn reject_interruption(failure: ReadFailure) -> Interruption {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_rollouts_use_the_same_cost_threshold_for_scheduling_and_history() {
+        for (name, bytes) in [("a.jsonl", 128 << 20), ("a.jsonl.zst", 16 << 20)] {
+            let path = Path::new(name);
+            assert_eq!(large_rollout_cost(path, bytes - 1), None);
+            assert_eq!(large_rollout_cost(path, bytes), Some(128 << 20));
+        }
+    }
 
     #[test]
     fn recognizes_plain_and_compressed_rollouts_only() {
