@@ -541,6 +541,30 @@ mod tests {
         }
 
         #[test]
+        fn two_names_for_an_idle_database_leave_no_files_beside_either() {
+            let fixture = Fixture::new();
+            fixture.create_dir_all("data");
+            fixture.create_dir_all("links");
+            let path = wal_database(&fixture, "data/real.db");
+            let link = fixture.path("links/link.db");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            let diagnostics = ccusage_core::Diagnostics::new("test");
+
+            for single_thread in [true, false] {
+                let sums = read_databases(
+                    &[&path, &link],
+                    single_thread,
+                    &diagnostics,
+                    |connection, _, _| sum(connection),
+                );
+                assert_eq!(sums, [Some(1), Some(1)]);
+            }
+
+            assert_eq!(names(&fixture.path("data")), ["real.db"]);
+            assert_eq!(names(&fixture.path("links")), ["link.db"]);
+        }
+
+        #[test]
         fn reads_commits_that_are_still_in_the_wal() {
             let fixture = Fixture::new();
             let path = wal_database(&fixture, "pending.db");

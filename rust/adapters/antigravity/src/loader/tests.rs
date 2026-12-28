@@ -340,12 +340,15 @@ fn deduplicates_response_ids_across_databases() {
         Some(OsString::from(override_value)),
     )])
     .run(|| {
-        let entries = load_entries(&shared(true), &PricingMap::load_embedded()).unwrap();
+        for single_thread in [true, false] {
+            let entries =
+                load_entries(&shared(single_thread), &PricingMap::load_embedded()).unwrap();
 
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].message_id.as_deref(), Some("shared-response"));
-        assert_eq!(entries[0].usage.input_tokens, 200);
-        assert_eq!(entries[0].usage.output_tokens, 350);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].message_id.as_deref(), Some("shared-response"));
+            assert_eq!(entries[0].usage.input_tokens, 200);
+            assert_eq!(entries[0].usage.output_tokens, 350);
+        }
     })
 }
 
