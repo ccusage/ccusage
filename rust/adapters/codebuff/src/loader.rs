@@ -8,7 +8,7 @@ use super::{
     paths::discover_chat_files,
 };
 use ccusage_adapter_common::{
-    dedupe::dedupe_last_wins, source::LoadContext, units::read_documents,
+    billing::ModelPriceCache, dedupe::dedupe_last_wins, source::LoadContext, units::read_documents,
 };
 
 use crate::{LoadedEntry, Result, date_at};
@@ -25,30 +25,45 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
         &files,
         cx.shared.single_thread,
         cx.diagnostics,
-        |reader, path| load_chat_file(reader, path, cx.diagnostics),
+        |reader, path| {
+            let entries = load_chat_file(reader, path, cx.diagnostics)?;
+            let project = Arc::<str>::from("codebuff");
+            let project_path = Arc::<str>::from("Codebuff");
+            Ok(entries
+                .into_iter()
+                .map(|entry| {
+                    to_loaded_entry(
+                        &mut reader.prices,
+                        entry,
+                        (&project, &project_path),
+                        tz,
+                        pricing,
+                    )
+                })
+                .collect::<Vec<_>>())
+        },
     );
-    let mut entries = dedupe_last_wins(loaded, |entry| entry.dedup_key.clone());
+    let mut entries = dedupe_last_wins(loaded, |entry| entry.message_id.clone());
     entries.sort_by(|left, right| {
-        (left.timestamp, &left.dedup_key).cmp(&(right.timestamp, &right.dedup_key))
+        (left.timestamp, &left.message_id).cmp(&(right.timestamp, &right.message_id))
     });
-    Ok(entries
-        .into_iter()
-        .map(|entry| to_loaded_entry(entry, tz, pricing))
-        .collect())
+    Ok(entries)
 }
 
 fn to_loaded_entry(
+    prices: &mut ModelPriceCache,
     entry: CodebuffEntry,
+    (project, project_path): (&Arc<str>, &Arc<str>),
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> LoadedEntry {
-    let (cost, missing_pricing_model, estimated_pricing) = price_codebuff(&entry, pricing);
+    let (cost, missing_pricing_model, estimated_pricing) = price_codebuff(prices, &entry, pricing);
     LoadedEntry {
         date: date_at(entry.timestamp, tz),
         timestamp: entry.timestamp,
-        project: Arc::from("codebuff"),
-        session_id: Arc::from(entry.session_id.as_str()),
-        project_path: Arc::from("Codebuff"),
+        project: Arc::clone(project),
+        session_id: Arc::from(entry.session_id),
+        project_path: Arc::clone(project_path),
         cost,
         extra_total_tokens: entry.extra_total_tokens,
         credits: (entry.credits > 0.0).then_some(entry.credits),
@@ -58,7 +73,7 @@ fn to_loaded_entry(
         estimated_pricing,
         message_count: None,
         usage: entry.usage,
-        message_id: Some(entry.dedup_key.clone()),
+        message_id: Some(entry.dedup_key),
         version: None,
         recorded_cost: None,
         stored_cost: None,
@@ -420,6 +435,7 @@ mod tests {
                 {"role":"assistant","metadata":{"model":"sample","usage":{"totalTokens":789,"outputTokens":0}}}
             ]"#,
         });
+        let mut prices = ModelPriceCache::default();
         let mut entries = super::super::parser::load_chat_file(
             &mut DocumentReader::default(),
             &fixture.path("projects/p/chats/2026-01-02T03-04-05.000Z/chat-messages.json"),
@@ -427,7 +443,15 @@ mod tests {
         )
         .unwrap()
         .into_iter()
-        .map(|entry| to_loaded_entry(entry, &JiffTimeZone::UTC, PriceTable::Calculate(&pricing)));
+        .map(|entry| {
+            to_loaded_entry(
+                &mut prices,
+                entry,
+                (&Arc::from("codebuff"), &Arc::from("Codebuff")),
+                &JiffTimeZone::UTC,
+                PriceTable::Calculate(&pricing),
+            )
+        });
         let missing_output = entries.next().unwrap();
         assert_eq!(missing_output.usage.output_tokens, 0);
         assert_eq!(missing_output.extra_total_tokens, 789);

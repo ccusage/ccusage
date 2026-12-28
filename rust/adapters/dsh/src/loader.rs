@@ -1,13 +1,32 @@
 use std::ffi::OsStr;
 
-use ccusage_adapter_common::{dedupe::dedupe_preferred, read_units, source::LoadContext};
+use ccusage_adapter_common::{
+    billing::ModelPriceCache, dedupe::dedupe_preferred, flatten_and_sort_entries,
+    source::LoadContext, units::read_typed_units_state,
+};
 
 use crate::{LoadedEntry, Result};
 
 use super::{
-    parser::{DshUsageEntry, dsh_entry_key, dsh_entry_to_loaded, read_session_file},
+    parser::{DshSessionFile, dsh_record_key, dsh_record_preferred_over, read_session_file},
     paths::discover_session_files,
 };
+
+fn all_sessions_unique(loaded: &[Option<DshSessionFile>]) -> bool {
+    let mut sessions = ccusage_core::fast::FxHashSet::default();
+    for file in loaded.iter().flatten() {
+        if !file.entries.is_empty()
+            && (!file.strict_seq
+                || file
+                    .session_id
+                    .as_ref()
+                    .is_none_or(|id| !sessions.insert(id.as_ref())))
+        {
+            return false;
+        }
+    }
+    true
+}
 
 pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let mut files = discover_session_files(cx.diagnostics)?;
@@ -16,16 +35,33 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
         file.parent()?.file_name().map(OsStr::to_owned)
     });
     let pricing = cx.pricing.table(cx.shared.mode);
-    let loaded = read_units(&files, cx.shared.single_thread, cx.diagnostics, |file| {
-        read_session_file(file, cx.diagnostics)
-    });
+    let tz = cx.window.timezone();
+    let loaded = read_typed_units_state(
+        &files,
+        cx.shared.single_thread,
+        cx.diagnostics,
+        |prices: &mut ModelPriceCache, file| {
+            read_session_file(prices, file, tz, pricing, cx.diagnostics)
+        },
+    );
+    if all_sessions_unique(&loaded) {
+        let batches = loaded
+            .into_iter()
+            .flatten()
+            .map(|file| file.entries)
+            .collect();
+        return Ok(flatten_and_sort_entries(batches, cx.shared.single_thread));
+    }
     let mut entries = dedupe_preferred(
-        loaded.into_iter().flatten().flatten(),
-        dsh_entry_key,
-        DshUsageEntry::preferred_over,
+        loaded
+            .into_iter()
+            .flatten()
+            .flat_map(|file| file.entries.into_iter().zip(file.meta)),
+        dsh_record_key,
+        dsh_record_preferred_over,
     )
     .into_iter()
-    .map(|entry| dsh_entry_to_loaded(entry, cx.window.timezone(), pricing))
+    .map(|(entry, _)| entry)
     .collect::<Vec<_>>();
     LoadedEntry::sort_by_timestamp(&mut entries);
     Ok(entries)
@@ -290,5 +326,31 @@ mod tests {
 
             assert_eq!(entries.len(), 1);
         })
+    }
+
+    #[test]
+    fn dedupes_repeated_seq_within_a_single_session_file() {
+        ccusage_test_support::install_pricing_snapshots();
+        let mut pricing = PricingMap::default();
+        pricing.load_json(r#"{"sample":{"input_cost_per_token":1,"output_cost_per_token":2}}"#);
+        let fixture = fs_fixture!({
+            "sessions/p/sid-dup/session.v4.jsonl": concat!(
+                r#"{"type":"session","id":"sid-dup","createdAt":1785015039278}"#, "\n",
+                r#"{"type":"request/header","data":{"header":{"config":{"model":"sample"}}}}"#, "\n",
+                r#"{"type":"assistant/message","seq":5,"time":1785015045000,"data":{"usage":{"inputTokens":10,"outputTokens":1}}}"#, "\n",
+                r#"{"type":"assistant/message","seq":5,"time":1785015045001,"data":{"usage":{"inputTokens":10,"outputTokens":4}}}"#, "\n",
+            ),
+        });
+        Environment::with_var(DSH_HOME_ENV, fixture.root()).run(|| {
+            let entries = ccusage_adapter_common::testing::entries(
+                &crate::SOURCE,
+                &SharedArgs::default(),
+                Default::default(),
+                Some(&pricing),
+            )
+            .unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].cost, 18.0);
+        });
     }
 }

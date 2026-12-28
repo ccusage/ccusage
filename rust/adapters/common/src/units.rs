@@ -182,6 +182,7 @@ const RETAINED_INPUT_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 pub struct DocumentReader {
     content: Vec<u8>,
+    pub prices: crate::billing::ModelPriceCache,
 }
 
 impl DocumentReader {
@@ -347,6 +348,23 @@ where
     read_typed_units_with(units, readers, diagnostics, read)
 }
 
+pub fn read_typed_units_state<U, T, S, E, F>(
+    units: &[U],
+    single_thread: bool,
+    diagnostics: &Diagnostics,
+    read: F,
+) -> Vec<Option<T>>
+where
+    U: AsRef<Path> + Sync,
+    T: Send,
+    S: Default,
+    E: Into<UnitError>,
+    F: Fn(&mut S, &U) -> Result<T, E> + Sync,
+{
+    let readers = ReadWorkers::for_items(single_thread, || units.len());
+    read_batch(units, readers, diagnostics, read)
+}
+
 pub(crate) fn read_typed_units_with<U, T, E, F>(
     units: &[U],
     readers: Option<ReadWorkers>,
@@ -380,6 +398,23 @@ where
         .collect()
 }
 
+pub fn read_document_batches<U, T>(
+    units: &[U],
+    single_thread: bool,
+    diagnostics: &Diagnostics,
+    read: impl Fn(&mut DocumentReader, &U) -> Result<Vec<T>, UnitError> + Sync,
+) -> Vec<Vec<T>>
+where
+    U: AsRef<Path> + Sync,
+    T: Send,
+{
+    let readers = ReadWorkers::for_items(single_thread, || units.len());
+    read_batch(units, readers, diagnostics, read)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 fn read_batch<U, T, S, E>(
     units: &[U],
     readers: Option<ReadWorkers>,
@@ -406,26 +441,8 @@ where
     )
 }
 
-pub fn read_typed_units_flat<U, T, I, E, F>(
-    units: &[U],
-    single_thread: bool,
-    diagnostics: &Diagnostics,
-    read: F,
-) -> Vec<T>
-where
-    U: AsRef<Path> + Sync,
-    I: IntoIterator<Item = T> + Send,
-    E: Into<UnitError>,
-    F: Fn(&U) -> Result<I, E> + Sync,
-{
-    read_typed_units(units, single_thread, diagnostics, read)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .collect()
-}
-
-pub fn read_units_flat<T, I, E, F>(
+#[cfg(test)]
+fn read_units_flat<T, I, E, F>(
     files: &[PathBuf],
     single_thread: bool,
     diagnostics: &Diagnostics,

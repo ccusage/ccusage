@@ -1,17 +1,15 @@
-use std::{
-    collections::{HashMap, HashSet, hash_map::Entry},
-    hash::Hash,
-};
+use std::{collections::hash_map::Entry, hash::Hash};
+
+use ccusage_core::fast::{FxHashMap, FxHashSet};
 
 pub fn dedupe_first_wins<T, K: Eq + Hash>(
     records: impl IntoIterator<Item = T>,
     mut key: impl FnMut(&T) -> K,
 ) -> Vec<T> {
-    let mut seen = HashSet::new();
-    records
-        .into_iter()
-        .filter(|record| seen.insert(key(record)))
-        .collect()
+    let iter = records.into_iter();
+    let mut seen = FxHashSet::default();
+    seen.reserve(iter.size_hint().0);
+    iter.filter(|record| seen.insert(key(record))).collect()
 }
 
 pub fn dedupe_last_wins<T, K: Eq + Hash>(
@@ -29,9 +27,12 @@ pub fn dedupe_preferred<T, K: Eq + Hash>(
     mut key: impl FnMut(&T) -> K,
     mut prefer: impl FnMut(&T, &T) -> bool,
 ) -> Vec<T> {
-    let mut positions = HashMap::<K, usize>::new();
-    let mut kept = Vec::new();
-    for record in records {
+    let iter = records.into_iter();
+    let hint = iter.size_hint().0;
+    let mut positions = FxHashMap::<K, usize>::default();
+    positions.reserve(hint);
+    let mut kept = Vec::with_capacity(hint);
+    for record in iter {
         match positions.entry(key(&record)) {
             Entry::Vacant(position) => {
                 position.insert(kept.len());

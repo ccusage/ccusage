@@ -4,7 +4,7 @@ use std::{
     thread,
 };
 
-use ccusage_core::parallel::spawn_scoped_worker;
+use ccusage_core::{LoadedEntry, parallel::spawn_scoped_worker};
 
 mod readers;
 pub use readers::{ReadSlot, ReadWorkers, plan_reads};
@@ -195,6 +195,105 @@ fn run_chunks(
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         }
     });
+}
+
+fn merge_sorted_entries(chunks: Vec<Vec<LoadedEntry>>) -> Vec<LoadedEntry> {
+    let mut iters: Vec<_> = chunks
+        .into_iter()
+        .filter(|chunk| !chunk.is_empty())
+        .map(Vec::into_iter)
+        .collect();
+    if iters.len() <= 1 {
+        return iters.pop().map(Vec::from_iter).unwrap_or_default();
+    }
+    let mut out = Vec::with_capacity(iters.iter().map(ExactSizeIterator::len).sum());
+    let mut heads: Vec<i64> = iters
+        .iter()
+        .map(|iter| iter.as_slice()[0].timestamp.as_millis())
+        .collect();
+    while !iters.is_empty() {
+        let mut best_idx = 0;
+        let mut best_ts = heads[0];
+        for (idx, &ts) in heads.iter().enumerate().skip(1) {
+            if ts < best_ts {
+                best_ts = ts;
+                best_idx = idx;
+            }
+        }
+        if let Some(entry) = iters[best_idx].next() {
+            out.push(entry);
+        }
+        if let Some(next) = iters[best_idx].as_slice().first() {
+            heads[best_idx] = next.timestamp.as_millis();
+        } else {
+            iters.remove(best_idx);
+            heads.remove(best_idx);
+        }
+    }
+    out
+}
+
+fn sort_group(len: usize, group: Vec<Vec<LoadedEntry>>) -> Vec<LoadedEntry> {
+    let mut out = Vec::with_capacity(len);
+    for batch in group {
+        out.extend(batch);
+    }
+    if !out.is_sorted_by_key(|entry| entry.timestamp) {
+        LoadedEntry::sort_by_timestamp(&mut out);
+    }
+    out
+}
+
+/// Flattens per-file entry batches and stably sorts them by timestamp across up to eight workers.
+pub fn flatten_and_sort_entries(
+    batches: Vec<Vec<LoadedEntry>>,
+    single_thread: bool,
+) -> Vec<LoadedEntry> {
+    let total: usize = batches.iter().map(Vec::len).sum();
+    let Some(mut workers) = ReadWorkers::for_items(single_thread, || (total / 8192).min(8)) else {
+        return sort_group(total, batches);
+    };
+    let count = workers.count();
+    let target = total.div_ceil(count);
+    let mut groups = Vec::with_capacity(count);
+    let (mut cur, mut cur_len) = (Vec::new(), 0usize);
+    for batch in batches.into_iter().filter(|b| !b.is_empty()) {
+        if cur_len >= target && groups.len() + 1 < count {
+            groups.push((cur_len, std::mem::take(&mut cur)));
+            cur_len = 0;
+        }
+        cur_len += batch.len();
+        cur.push(batch);
+    }
+    if !cur.is_empty() {
+        groups.push((cur_len, cur));
+    }
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let first = groups.remove(0);
+    let runs = thread::scope(|scope| {
+        let handles: Vec<_> = groups
+            .into_iter()
+            .map(|(len, group)| {
+                workers
+                    .take_slot()
+                    .expect("worker slot")
+                    .spawn(scope, move || sort_group(len, group))
+            })
+            .collect();
+        let mut runs = Vec::with_capacity(handles.len() + 1);
+        runs.push(sort_group(first.0, first.1));
+        for handle in handles {
+            runs.push(
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        runs
+    });
+    merge_sorted_entries(runs)
 }
 
 #[cfg(test)]
