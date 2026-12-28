@@ -126,6 +126,8 @@ fn flags(tool : String) -> Array[(String, String, String)] {
     list.push(("small-fixture-dir", "DIR", "Small Claude fixture"))
     list.push(("opencode-fixture-dir", "DIR", "Large OpenCode database"))
     list.push(("opencode-forks-fixture-dir", "DIR", "OpenCode fork variants"))
+    list.push(("antigravity-fixture-dir", "DIR", "Large Antigravity databases"))
+    list.push(("dsh-fixture-dir", "DIR", "DeepSeek Harness session logs"))
   } else {
     list.push(("cache-dir", "DIR", "Build and fixture cache"))
     list.push(
@@ -346,6 +348,18 @@ fn compare_pr(opts : Options) -> Int32 raise {
         "a WAL-mode OpenCode database with long message payloads",
         ["opencode daily", "opencode daily --single-thread"],
       ),
+      (
+        "antigravity",
+        "large Antigravity databases",
+        "WAL-mode Antigravity conversation databases with large step payloads",
+        ["antigravity daily"],
+      ),
+      (
+        "dsh",
+        "dsh sessions",
+        "DeepSeek Harness session logs spread across thousands of files",
+        ["dsh daily"],
+      ),
     ] {
     let (key, label, description, commands) = fixture
     guard opts.values.get(key + "-fixture-dir") is Some(path) else { continue }
@@ -353,6 +367,10 @@ fn compare_pr(opts : Options) -> Int32 raise {
     shapes.push({ label, description, stats: Some(stats(dir)), })
     let vars = if key == "opencode" {
       opencode_env(dir, home)
+    } else if key == "antigravity" {
+      antigravity_env(dir, home)
+    } else if key == "dsh" {
+      dsh_env(dir, home)
     } else {
       fixture_env(dir, "", "", home)
     }
@@ -432,6 +450,16 @@ fn since_commands(times : Array[Double]) -> Array[String] raise {
 ///|
 fn opencode_env(dir : String, home : String) -> Array[String] {
   [..fixture_env("", "", "", home), "OPENCODE_DATA_DIR=\{dir}"]
+}
+
+///|
+fn antigravity_env(dir : String, home : String) -> Array[String] {
+  [..fixture_env("", "", "", home), "ANTIGRAVITY_DATA_DIR=\{dir}"]
+}
+
+///|
+fn dsh_env(dir : String, home : String) -> Array[String] {
+  [..fixture_env("", "", "", home), "DSH_HOME=\{dir}"]
 }
 
 ///|
@@ -3235,6 +3263,24 @@ test "fixture commands isolate the environment and preserve spaces" {
   assert_eq(argv[argv.length() - 5:].iter().collect(), [
     "/bin/a b", "claude", "daily", "--offline", "--json",
   ])
+}
+
+///|
+test "antigravity and dsh targeted environments point only their agent at the fixture" {
+  let antigravity = antigravity_env("agy", "tmp")
+  assert_true(antigravity.contains("HOME=tmp"))
+  assert_true(antigravity.contains("ANTIGRAVITY_DATA_DIR=agy"))
+  assert_true(!antigravity.contains("DSH_HOME=agy"))
+  let dsh = dsh_env("sessions", "tmp")
+  assert_true(dsh.contains("HOME=tmp"))
+  assert_true(dsh.contains("DSH_HOME=sessions"))
+  assert_true(!dsh.contains("ANTIGRAVITY_DATA_DIR=sessions"))
+  let opts = parse_options("compare-pr-performance", [
+    "--base-bin", "base", "--head-bin", "head", "--fixture-dir", "logs", "--codex-fixture-dir",
+    "codex", "--antigravity-fixture-dir", "agy", "--dsh-fixture-dir", "dsh",
+  ])
+  assert_eq(opt(opts, "antigravity-fixture-dir"), "agy")
+  assert_eq(opt(opts, "dsh-fixture-dir"), "dsh")
 }
 
 ///|

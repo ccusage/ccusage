@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -38,6 +39,30 @@ async function readJsonlFiles(root: string): Promise<{ path: string; rows: Row[]
 			};
 		}),
 	);
+}
+
+async function fileDigests(root: string): Promise<Map<string, string>> {
+	const names = (await readdir(root, { recursive: true })).sort();
+	const digests = new Map<string, string>();
+	for (const name of names) {
+		const file = path.join(root, name);
+		if (!(await stat(file)).isFile()) {
+			continue;
+		}
+		digests.set(
+			name,
+			createHash('sha256')
+				.update(await readFile(file))
+				.digest('hex'),
+		);
+	}
+	return digests;
+}
+
+function generatedTokens(stdout: string): number {
+	const matches = [...stdout.matchAll(/^Tokens: (\d+)$/gmu)];
+	assert.ok(matches.length > 0, stdout);
+	return matches.reduce((total, match) => total + Number(match[1]), 0);
 }
 
 void describe('generate-large-fixture', () => {
@@ -398,7 +423,213 @@ void describe('generate-large-fixture', () => {
 		}
 	});
 
-	for (const option of ['--codex-output-dir', '--opencode-forks-output-dir']) {
+	void it('writes Antigravity WAL databases with the parser schema, skewed sizes and seeded tokens', async (t) => {
+		const root = await mkdtemp(path.join(tmpdir(), 'ccusage-antigravity-test-'));
+		t.after(async () => rm(root, { recursive: true, force: true }));
+		const antigravityDir = path.join(root, 'antigravity');
+
+		const result = spawnSync(
+			process.execPath,
+			[
+				generator,
+				'--output-dir',
+				path.join(root, 'claude'),
+				'--size-mib',
+				'1',
+				'--antigravity-output-dir',
+				antigravityDir,
+				'--antigravity-size-mib',
+				'8',
+			],
+			{ encoding: 'utf8' },
+		);
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(generatedTokens(result.stdout), 2_297_472);
+
+		const conversations = path.join(antigravityDir, 'conversations');
+		const entries = await readdir(conversations);
+		const dbNames = entries.filter((name) => name.endsWith('.db')).sort();
+		assert.equal(dbNames.length, 4);
+		assert.equal(entries.length, dbNames.length, 'no WAL or SHM files remain');
+
+		const sizes: number[] = [];
+		let payloadBytes = 0;
+		let otherBytes = 0;
+		for (const name of dbNames) {
+			const dbPath = path.join(conversations, name);
+			sizes.push((await stat(dbPath)).size);
+			const db = new DatabaseSync(dbPath, { readOnly: true });
+			try {
+				assert.equal(db.prepare('PRAGMA page_size').get()?.page_size, 32_768);
+				assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
+				assert.deepEqual(
+					db
+						.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+						.all()
+						.map((row) => row.name),
+					['gen_metadata', 'steps', 'trajectory_metadata_blob'],
+				);
+				const columns = (table: string) =>
+					db
+						.prepare(`PRAGMA table_info('${table}')`)
+						.all()
+						.map((row) => row.name);
+				assert.deepEqual(columns('gen_metadata'), ['idx', 'data', 'size']);
+				assert.deepEqual(columns('steps'), [
+					'idx',
+					'step_type',
+					'status',
+					'has_subtrajectory',
+					'metadata',
+					'error_details',
+					'permissions',
+					'task_details',
+					'render_info',
+					'step_payload',
+					'step_format',
+				]);
+				assert.deepEqual(columns('trajectory_metadata_blob'), ['data']);
+
+				const stepCount = Number(db.prepare('SELECT count(*) AS n FROM steps').get()?.n);
+				const generationCount = Number(
+					db.prepare('SELECT count(*) AS n FROM gen_metadata').get()?.n,
+				);
+				assert.ok(stepCount >= 20, `Steps: ${stepCount}`);
+				assert.ok(generationCount >= 8, `Generations: ${generationCount}`);
+				assert.ok(db.prepare('SELECT count(*) AS n FROM trajectory_metadata_blob').get()?.n === 1);
+				payloadBytes += Number(
+					db.prepare('SELECT coalesce(sum(length(step_payload)), 0) AS n FROM steps').get()?.n,
+				);
+				otherBytes +=
+					Number(db.prepare('SELECT coalesce(sum(length(metadata)), 0) AS n FROM steps').get()?.n) +
+					Number(
+						db.prepare('SELECT coalesce(sum(length(data)), 0) AS n FROM gen_metadata').get()?.n,
+					) +
+					Number(
+						db
+							.prepare('SELECT coalesce(sum(length(data)), 0) AS n FROM trajectory_metadata_blob')
+							.get()?.n,
+					);
+			} finally {
+				db.close();
+			}
+		}
+		const totalSize = sizes.reduce((total, size) => total + size, 0);
+		assert.ok(totalSize > 7 * 1024 * 1024 && totalSize < 11 * 1024 * 1024, `${totalSize}`);
+		assert.ok(Math.max(...sizes) > Math.min(...sizes) * 10);
+		assert.ok(payloadBytes > otherBytes * 4, `${payloadBytes} vs ${otherBytes}`);
+	});
+
+	void it('writes dsh session logs in the expected layout with skewed sizes and seeded tokens', async (t) => {
+		const root = await mkdtemp(path.join(tmpdir(), 'ccusage-dsh-test-'));
+		t.after(async () => rm(root, { recursive: true, force: true }));
+		const dshDir = path.join(root, 'dsh');
+
+		const result = spawnSync(
+			process.execPath,
+			[
+				generator,
+				'--output-dir',
+				path.join(root, 'claude'),
+				'--size-mib',
+				'1',
+				'--dsh-output-dir',
+				dshDir,
+				'--dsh-size-mib',
+				'8',
+			],
+			{ encoding: 'utf8' },
+		);
+		assert.equal(result.status, 0, result.stderr);
+		const tokens = generatedTokens(result.stdout);
+		assert.equal(tokens, 66_496_207);
+
+		const relativeFiles = (await readdir(dshDir, { recursive: true })).filter((name) =>
+			name.endsWith('.jsonl'),
+		);
+		assert.equal(relativeFiles.length, 47);
+		const sizes: number[] = [];
+		let totalSize = 0;
+		let parsedTokens = 0;
+		for (const name of relativeFiles) {
+			const parts = name.split(path.sep);
+			assert.equal(parts[0], 'sessions');
+			assert.equal(parts.length, 4);
+			assert.equal(parts[3], 'session.v4.jsonl');
+			const filePath = path.join(dshDir, name);
+			const content = await readFile(filePath);
+			sizes.push(content.byteLength);
+			totalSize += content.byteLength;
+			const rows = content
+				.toString('utf8')
+				.trimEnd()
+				.split('\n')
+				.map((line): Row => JSON.parse(line));
+			assert.equal(rows[0]?.type, 'session');
+			assert.equal(rows[0]?.id, parts[2]);
+			assert.ok(rows.some((row) => row.type === 'request/header'));
+			const assistants = rows.filter((row) => row.type === 'assistant/message');
+			assert.ok(assistants.length > 0);
+			for (const row of assistants) {
+				assert.ok(isRow(row.data) && isRow(row.data.usage));
+				const usage = row.data.usage;
+				const total =
+					Number(usage.inputTokens) +
+					Number(usage.outputTokens) +
+					Number(usage.cacheReadTokens ?? 0) +
+					Number(usage.cacheWriteTokens ?? 0);
+				assert.equal(usage.totalTokens, total);
+				parsedTokens += total;
+			}
+		}
+		assert.equal(parsedTokens, tokens);
+		assert.ok(totalSize > 7 * 1024 * 1024 && totalSize < 9 * 1024 * 1024, `${totalSize}`);
+		assert.ok(Math.max(...sizes) > Math.min(...sizes) * 100);
+	});
+
+	void it('generates deterministic Antigravity and dsh fixtures for the same seed', async (t) => {
+		const root = await mkdtemp(path.join(tmpdir(), 'ccusage-seeded-test-'));
+		t.after(async () => rm(root, { recursive: true, force: true }));
+		const generate = (name: string) =>
+			spawnSync(
+				process.execPath,
+				[
+					generator,
+					'--output-dir',
+					path.join(root, name, 'claude'),
+					'--size-mib',
+					'1',
+					'--antigravity-output-dir',
+					path.join(root, name, 'antigravity'),
+					'--antigravity-size-mib',
+					'8',
+					'--dsh-output-dir',
+					path.join(root, name, 'dsh'),
+					'--dsh-size-mib',
+					'8',
+				],
+				{ encoding: 'utf8' },
+			);
+		const first = generate('first');
+		const second = generate('second');
+		assert.equal(first.status, 0, first.stderr);
+		assert.equal(second.status, 0, second.stderr);
+		assert.equal(generatedTokens(first.stdout), 2_297_472 + 66_496_207);
+		for (const fixture of ['antigravity', 'dsh']) {
+			assert.deepEqual(
+				await fileDigests(path.join(root, 'first', fixture)),
+				await fileDigests(path.join(root, 'second', fixture)),
+				fixture,
+			);
+		}
+	});
+
+	for (const option of [
+		'--codex-output-dir',
+		'--opencode-forks-output-dir',
+		'--antigravity-output-dir',
+		'--dsh-output-dir',
+	]) {
 		void it(`rejects a non-empty ${option} before writing the Claude fixture`, async (t) => {
 			const root = await mkdtemp(path.join(tmpdir(), 'ccusage-fixture-test-'));
 			t.after(async () => rm(root, { recursive: true, force: true }));

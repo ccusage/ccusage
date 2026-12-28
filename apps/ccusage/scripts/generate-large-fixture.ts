@@ -27,6 +27,17 @@ const CODEX_FORK_HISTORY_LINES = 120;
 const OPENCODE_DEFAULT_SIZE_MIB = 1024;
 const OPENCODE_SESSION_ROWS = 400;
 const OPENCODE_MAX_PAYLOAD_BYTES = 48 * 1024;
+const ANTIGRAVITY_PAGE_SIZE = 32768;
+const ANTIGRAVITY_STEP_BYTES = 100 * 1024;
+const ANTIGRAVITY_MIN_STEPS = 20;
+const ANTIGRAVITY_STEPS_PER_GENERATION = 2.5;
+const ANTIGRAVITY_OVERHEAD_BYTES = 4 * ANTIGRAVITY_PAGE_SIZE;
+const ANTIGRAVITY_ROW_OVERHEAD_BYTES = 512;
+const ANTIGRAVITY_GENERATION_OVERHEAD_BYTES = 5200;
+const ANTIGRAVITY_PAYLOAD_PAGE_SLACK = 0.95;
+const DSH_DEFAULT_SIZE_MIB = 512;
+const DSH_MAX_CONTENT_CHARS = 8192;
+const DSH_EVENT_CONTENT_CHARS = 4000;
 type Format = 'claude' | 'codex' | 'grok';
 type ClaudeShape = 'default' | 'many-small-files' | 'requestless-proxy';
 const CLAUDE_SHAPES = [
@@ -109,6 +120,45 @@ const CLAUDE_MANY_SMALL_FILES_PROFILE = {
 		{ percentile: 1, size: 400_000 },
 	],
 } as const satisfies SizeProfile;
+const ANTIGRAVITY_SIZE_PROFILE = {
+	files: 600,
+	totalBytes: 1_288_490_189,
+	quantiles: [
+		{ percentile: 0, size: 4 * 1024 },
+		{ percentile: 0.1, size: 32 * 1024 },
+		{ percentile: 0.25, size: 128 * 1024 },
+		{ percentile: 0.4, size: 512 * 1024 },
+		{ percentile: 0.5, size: 2 * MIB },
+		{ percentile: 0.75, size: 2.5 * MIB },
+		{ percentile: 0.9, size: 4 * MIB },
+		{ percentile: 0.95, size: 4.1 * MIB },
+		{ percentile: 0.98, size: 4.2 * MIB },
+		{ percentile: 0.99, size: 4.5 * MIB },
+		{ percentile: 0.995, size: 5 * MIB },
+		{ percentile: 0.998, size: 6 * MIB },
+		{ percentile: 0.9989, size: 7 * MIB },
+		{ percentile: 0.999, size: 260 * MIB },
+		{ percentile: 1, size: 300 * MIB },
+	],
+} as const satisfies SizeProfile;
+const DSH_SIZE_PROFILE = {
+	files: 3000,
+	totalBytes: DSH_DEFAULT_SIZE_MIB * MIB,
+	quantiles: [
+		{ percentile: 0, size: 1024 },
+		{ percentile: 0.1, size: 8192 },
+		{ percentile: 0.25, size: 24_576 },
+		{ percentile: 0.5, size: 65_536 },
+		{ percentile: 0.75, size: 196_608 },
+		{ percentile: 0.9, size: 524_288 },
+		{ percentile: 0.95, size: 786_432 },
+		{ percentile: 0.98, size: 1.2 * MIB },
+		{ percentile: 0.99, size: 1.5 * MIB },
+		{ percentile: 0.995, size: 2 * MIB },
+		{ percentile: 0.999, size: 6 * MIB },
+		{ percentile: 1, size: 12 * MIB },
+	],
+} as const satisfies SizeProfile;
 
 function sizeProfile(format: Format, claudeShape: ClaudeShape): SizeProfile {
 	return format === 'claude' && claudeShape === 'many-small-files'
@@ -123,6 +173,13 @@ const CLAUDE_MODELS = [
 	'claude-haiku-4-5-20251001',
 ] as const;
 const GROK_MODELS = ['grok-4.5-build', 'grok-4.5-build', 'grok-4.3-build'] as const;
+const ANTIGRAVITY_MODELS = ['gemini-3-pro', 'gemini-3.6-flash', 'gemini-2.5-flash'] as const;
+const DSH_MODELS = [
+	{ provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+	{ provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+	{ provider: 'deepseek-account', model: 'deepseek-flash' },
+	{ provider: 'anthropic', model: 'claude-sonnet-4-5' },
+] as const;
 const CODEX_MODELS = [
 	'gpt-5.2-codex',
 	'gpt-5.2-codex',
@@ -168,6 +225,7 @@ type FixtureResult = {
 	lineCount: number;
 	totalBytes: number;
 	diskBytes: number;
+	totalTokens?: number;
 };
 
 type CodexLayout = 'current' | 'legacy';
@@ -178,10 +236,14 @@ type Options = {
 	grokOutputDir?: string;
 	opencodeOutputDir?: string;
 	opencodeForksOutputDir?: string;
+	antigravityOutputDir?: string;
+	dshOutputDir?: string;
 	sizeMib: number;
 	codexSizeMib: number;
 	grokSizeMib: number;
 	opencodeSizeMib: number;
+	antigravitySizeMib: number;
+	dshSizeMib: number;
 	codexLayout: CodexLayout;
 	claudeShape: ClaudeShape;
 };
@@ -228,6 +290,10 @@ function parseArguments(args: readonly string[]): Options {
 				'--opencode-output-dir',
 				'--opencode-forks-output-dir',
 				'--opencode-size-mib',
+				'--antigravity-output-dir',
+				'--antigravity-size-mib',
+				'--dsh-output-dir',
+				'--dsh-size-mib',
 				'--codex-layout',
 				'--claude-shape',
 			].includes(flag)
@@ -272,6 +338,14 @@ function parseArguments(args: readonly string[]): Options {
 			values.get('--opencode-size-mib') ?? String(OPENCODE_DEFAULT_SIZE_MIB),
 			'--opencode-size-mib',
 		),
+		antigravityOutputDir: values.get('--antigravity-output-dir'),
+		antigravitySizeMib: parseSizeMib(
+			values.get('--antigravity-size-mib'),
+			'--antigravity-size-mib',
+			ANTIGRAVITY_SIZE_PROFILE,
+		),
+		dshOutputDir: values.get('--dsh-output-dir'),
+		dshSizeMib: parseSizeMib(values.get('--dsh-size-mib'), '--dsh-size-mib', DSH_SIZE_PROFILE),
 		codexLayout,
 		claudeShape,
 	};
@@ -1654,12 +1728,402 @@ async function generateOpenCodeForks(root: string): Promise<void> {
 	}
 }
 
+const ANTIGRAVITY_BYTE_POOL = (() => {
+	const random = new Random(41);
+	const pool = Buffer.allocUnsafe(MIB);
+	for (let index = 0; index < pool.length; index += 1) {
+		pool[index] = random.int(256);
+	}
+	return pool;
+})();
+
+const DSH_TEXT_POOL = buildTextPool(29, (random) => random.pick(CLAUDE_PLAIN_WORDS));
+
+function seededBytes(random: Random, length: number): Buffer {
+	if (length <= 0) {
+		return Buffer.alloc(0);
+	}
+	const output = Buffer.allocUnsafe(length);
+	const maxChunk = Math.min(length, Math.floor(ANTIGRAVITY_BYTE_POOL.length / 2));
+	let offset = 0;
+	while (offset < length) {
+		const chunk = Math.min(length - offset, maxChunk);
+		const start = random.int(ANTIGRAVITY_BYTE_POOL.length - chunk + 1);
+		ANTIGRAVITY_BYTE_POOL.copy(output, offset, start, start + chunk);
+		offset += chunk;
+	}
+	return output;
+}
+
+function encodeProtoVarint(value: number, output: number[]): void {
+	let remaining = value;
+	while (remaining >= 0x80) {
+		output.push((remaining & 0x7f) | 0x80);
+		remaining = Math.floor(remaining / 0x80);
+	}
+	output.push(remaining);
+}
+
+function protoVarint(field: number, value: number): Buffer {
+	const output: number[] = [];
+	encodeProtoVarint(field << 3, output);
+	encodeProtoVarint(value, output);
+	return Buffer.from(output);
+}
+
+function protoBytes(field: number, value: Uint8Array | string): Buffer {
+	const bytes = typeof value === 'string' ? Buffer.from(value, 'utf8') : Buffer.from(value);
+	const header: number[] = [];
+	encodeProtoVarint((field << 3) | 2, header);
+	encodeProtoVarint(bytes.length, header);
+	return Buffer.concat([Buffer.from(header), bytes]);
+}
+
+type AntigravityUsage = {
+	input: number;
+	output: number;
+	cacheCreation: number;
+	cacheRead: number;
+	responseId: string;
+};
+
+function antigravityUsageBlob(usage: AntigravityUsage): Buffer {
+	const parts = [protoVarint(2, usage.input), protoVarint(3, usage.output)];
+	if (usage.cacheCreation > 0) {
+		parts.push(protoVarint(4, usage.cacheCreation));
+	}
+	if (usage.cacheRead > 0) {
+		parts.push(protoVarint(5, usage.cacheRead));
+	}
+	parts.push(protoVarint(6, 24), protoBytes(11, usage.responseId));
+	return Buffer.concat(parts);
+}
+
+function antigravityTimestampBlob(seconds: number): Buffer {
+	return Buffer.concat([protoVarint(1, seconds), protoVarint(2, 0)]);
+}
+
+function antigravityStepMetadataBlob(timestampSeconds: number, usage: Buffer | undefined): Buffer {
+	const parts = [protoBytes(8, antigravityTimestampBlob(timestampSeconds))];
+	if (usage !== undefined) {
+		parts.push(protoBytes(9, usage));
+	}
+	return Buffer.concat(parts);
+}
+
+function antigravityGenerationMetadataBlob(
+	model: string,
+	timestampSeconds: number,
+	usage: Buffer,
+	stepIndex: number,
+	extra: Buffer,
+): Buffer {
+	const generationInfo = protoBytes(4, antigravityTimestampBlob(timestampSeconds));
+	const chatModel = Buffer.concat([
+		protoBytes(4, usage),
+		protoBytes(9, generationInfo),
+		protoBytes(19, model),
+	]);
+	return Buffer.concat([
+		protoBytes(1, chatModel),
+		protoVarint(2, stepIndex),
+		protoBytes(15, extra),
+	]);
+}
+
+function antigravityTrajectoryBlob(timestampSeconds: number): Buffer {
+	return protoBytes(2, antigravityTimestampBlob(timestampSeconds));
+}
+
+function antigravityStepPayloadLengths(random: Random, steps: number, budget: number): number[] {
+	if (budget <= 0) {
+		return Array.from({ length: steps }, () => 0);
+	}
+	const weights = Array.from({ length: steps }, () => 0.5 + random.next());
+	const totalWeight = weights.reduce((total, weight) => total + weight, 0);
+	const lengths = weights.map((weight) => Math.floor((budget * weight) / totalWeight));
+	const assigned = lengths.reduce((total, length) => total + length, 0);
+	lengths[steps - 1] = (lengths[steps - 1] ?? 0) + (budget - assigned);
+	return lengths;
+}
+
+async function generateAntigravityFixture(
+	outputDir: string,
+	sizeMib: number,
+): Promise<FixtureResult> {
+	const targets = createFileSizeTargets(ANTIGRAVITY_SIZE_PROFILE, sizeMib * MIB);
+	const conversationsDir = join(outputDir, 'conversations');
+	await mkdir(conversationsDir, { recursive: true });
+	let totalBytes = 0;
+	let diskBytes = 0;
+	let lineCount = 0;
+	let totalTokens = 0;
+	for (let dbIndex = 0; dbIndex < targets.length; dbIndex += 1) {
+		const targetSize = targets[shuffledIndex(dbIndex, targets.length)];
+		if (targetSize === undefined) {
+			throw new Error(`Missing Antigravity size target for index ${dbIndex}`);
+		}
+		const random = new Random(1_300_000 + dbIndex);
+		const sessionId = paddedNumber(dbIndex, 8);
+		const dbPath = join(conversationsDir, `${sessionId}.db`);
+		const startMs = FIXTURE_START_MS + (dbIndex % FIXTURE_DAYS) * DAY_MS + random.int(DAY_MS / 2);
+		let seconds = Math.floor(startMs / 1000);
+		const steps = Math.max(ANTIGRAVITY_MIN_STEPS, Math.round(targetSize / ANTIGRAVITY_STEP_BYTES));
+		const generations = Math.min(
+			steps,
+			Math.max(1, Math.round(steps / ANTIGRAVITY_STEPS_PER_GENERATION)),
+		);
+		const model = random.pick(ANTIGRAVITY_MODELS);
+		const stepSeconds: number[] = [];
+		for (let step = 0; step < steps; step += 1) {
+			if (step > 0) {
+				seconds += 30 + random.int(270);
+			}
+			stepSeconds.push(seconds);
+		}
+		const stepUsage = new Map<number, Buffer>();
+		const generationRows: { idx: number; data: Buffer }[] = [];
+		for (let generation = 0; generation < generations; generation += 1) {
+			const stepIndex = Math.floor((generation * steps) / generations);
+			const input = random.between(1, 9000);
+			const output = random.between(1, 2000);
+			const cacheCreation = random.chance(0.2) ? random.between(0, 10_000) : 0;
+			const cacheRead = random.between(0, 90_000);
+			const responseId = `resp-${sessionId}-${generation}`;
+			const usageBlob = antigravityUsageBlob({
+				input,
+				output,
+				cacheCreation,
+				cacheRead,
+				responseId,
+			});
+			totalTokens += input + output + cacheCreation + cacheRead;
+			stepUsage.set(stepIndex, usageBlob);
+			const extra = seededBytes(random, 5000);
+			const data = antigravityGenerationMetadataBlob(
+				model,
+				stepSeconds[stepIndex] ?? seconds,
+				usageBlob,
+				stepIndex,
+				extra,
+			);
+			generationRows.push({ idx: generation, data });
+		}
+		const payloadBudget = Math.max(
+			0,
+			Math.floor(
+				(targetSize -
+					ANTIGRAVITY_OVERHEAD_BYTES -
+					steps * ANTIGRAVITY_ROW_OVERHEAD_BYTES -
+					generations * ANTIGRAVITY_GENERATION_OVERHEAD_BYTES) *
+					ANTIGRAVITY_PAYLOAD_PAGE_SLACK,
+			),
+		);
+		const payloadLengths = antigravityStepPayloadLengths(random, steps, payloadBudget);
+		const db = new DatabaseSync(dbPath);
+		try {
+			db.exec(
+				`PRAGMA page_size = ${ANTIGRAVITY_PAGE_SIZE}; PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;`,
+			);
+			db.exec(`BEGIN;
+				CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER,
+					has_subtrajectory NUMERIC, metadata BLOB, error_details BLOB, permissions BLOB,
+					task_details BLOB, render_info BLOB, step_payload BLOB, step_format INTEGER);
+				CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL,
+					size INTEGER NOT NULL DEFAULT 0);
+				CREATE TABLE trajectory_metadata_blob (data BLOB);`);
+			const insertStep = db.prepare(
+				`INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata,
+					error_details, permissions, task_details, render_info, step_payload, step_format)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			);
+			for (let step = 0; step < steps; step += 1) {
+				const payload = seededBytes(random, payloadLengths[step] ?? 0);
+				const metadata = antigravityStepMetadataBlob(
+					stepSeconds[step] ?? seconds,
+					stepUsage.get(step),
+				);
+				insertStep.run(step, 1, 3, 0, metadata, null, null, null, null, payload, 1);
+				totalBytes += metadata.length + payload.length;
+				lineCount += 1;
+			}
+			const insertGeneration = db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)');
+			for (const row of generationRows) {
+				insertGeneration.run(row.idx, row.data);
+				totalBytes += row.data.length;
+				lineCount += 1;
+			}
+			const trajectory = antigravityTrajectoryBlob(Math.floor(startMs / 1000));
+			db.prepare('INSERT INTO trajectory_metadata_blob (data) VALUES (?)').run(trajectory);
+			totalBytes += trajectory.length;
+			lineCount += 1;
+			db.exec('COMMIT; PRAGMA wal_checkpoint(TRUNCATE);');
+		} finally {
+			db.close();
+		}
+		diskBytes += (await stat(dbPath)).size;
+		const mtime = new Date((stepSeconds[steps - 1] ?? seconds) * 1000);
+		await utimes(dbPath, mtime, mtime);
+	}
+	return { fileCount: targets.length, lineCount, totalBytes, diskBytes, totalTokens };
+}
+
+type DshUsage = {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	total: number;
+};
+
+function dshUsage(random: Random): DshUsage {
+	const input = random.between(1, 4000);
+	const output = random.between(1, 1200);
+	const cacheRead = random.between(0, 60_000);
+	const cacheWrite = random.chance(0.2) ? random.between(0, 16_000) : 0;
+	return { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite };
+}
+
+function dshAssistantLine(seq: number, time: number, usage: DshUsage, content: string): string {
+	return JSON.stringify({
+		type: 'assistant/message',
+		seq,
+		time,
+		data: {
+			turn: seq,
+			step: 1,
+			message: { role: 'assistant', content: [{ type: 'text', text: content }] },
+			usage: {
+				inputTokens: usage.input,
+				outputTokens: usage.output,
+				cacheReadTokens: usage.cacheRead,
+				cacheWriteTokens: usage.cacheWrite,
+				totalTokens: usage.total,
+			},
+		},
+		surfaceOp: 'append',
+	});
+}
+
+function dshContent(random: Random, length: number): string {
+	return length <= 0 ? '' : text(random, length, DSH_TEXT_POOL);
+}
+
+async function generateDshFixture(outputDir: string, sizeMib: number): Promise<FixtureResult> {
+	const targets = createFileSizeTargets(DSH_SIZE_PROFILE, sizeMib * MIB);
+	await mkdir(join(outputDir, 'sessions'), { recursive: true });
+	let totalBytes = 0;
+	let lineCount = 0;
+	let totalTokens = 0;
+	for (let fileIndex = 0; fileIndex < targets.length; fileIndex += 1) {
+		const targetSize = targets[shuffledIndex(fileIndex, targets.length)];
+		if (targetSize === undefined) {
+			throw new Error(`Missing dsh size target for index ${fileIndex}`);
+		}
+		const random = new Random(2_100_000 + fileIndex);
+		const startMs = FIXTURE_START_MS + (fileIndex % FIXTURE_DAYS) * DAY_MS + random.int(DAY_MS / 2);
+		const projectNumber = paddedNumber(fileIndex % 24, 2);
+		const project = `--tmp-ccusage-fixture-dsh-project-${projectNumber}--`;
+		const cwd = `/tmp/ccusage-fixture/dsh-project-${projectNumber}`;
+		const sessionId = random.uuid();
+		const route = random.pick(DSH_MODELS);
+		const filePath = join(outputDir, 'sessions', project, sessionId, 'session.v4.jsonl');
+		const lines: string[] = [
+			JSON.stringify({
+				type: 'session',
+				version: 4,
+				id: sessionId,
+				createdAt: startMs,
+				cwd,
+				isSeeded: false,
+			}),
+		];
+		let timeMs = startMs + 100;
+		lines.push(
+			JSON.stringify({
+				type: 'request/header',
+				seq: 1,
+				time: timeMs,
+				data: {
+					header: {
+						config: {
+							provider: route.provider,
+							model: route.model,
+							maxTokens: 256_000,
+							reasoningEffort: 'high',
+						},
+						tools: [],
+					},
+					reason: 'initial',
+				},
+			}),
+		);
+		let bytes = lines.reduce((total, line) => total + Buffer.byteLength(line) + 1, 0);
+		let seq = 2;
+		let assistantCount = 0;
+		let lastTimeMs = timeMs;
+		while (true) {
+			const remaining = targetSize - bytes;
+			if (assistantCount > 0 && remaining <= 0) {
+				break;
+			}
+			const nextTimeMs = timeMs + 250 + random.int(5000);
+			const usage = dshUsage(random);
+			const overhead = Buffer.byteLength(dshAssistantLine(seq, nextTimeMs, usage, '')) + 1;
+			if (assistantCount > 0 && remaining < overhead) {
+				break;
+			}
+			const available = remaining - overhead;
+			const preferred = Math.max(64, around(random, DSH_EVENT_CONTENT_CHARS));
+			let contentLength: number;
+			if (available <= 0) {
+				contentLength = 0;
+			} else if (available <= DSH_MAX_CONTENT_CHARS) {
+				contentLength = available;
+			} else {
+				contentLength = Math.min(preferred, DSH_MAX_CONTENT_CHARS);
+			}
+			const line = dshAssistantLine(seq, nextTimeMs, usage, dshContent(random, contentLength));
+			lines.push(line);
+			bytes += Buffer.byteLength(line) + 1;
+			totalTokens += usage.total;
+			assistantCount += 1;
+			seq += 1;
+			timeMs = nextTimeMs;
+			lastTimeMs = nextTimeMs;
+		}
+		if (bytes < targetSize) {
+			const pad = targetSize - bytes;
+			const last = lines.length - 1;
+			lines[last] = `${lines[last] ?? ''}${' '.repeat(pad)}`;
+			bytes += pad;
+		}
+		const data = Buffer.from(lines.map((line) => `${line}\n`).join(''));
+		await mkdir(dirname(filePath), { recursive: true });
+		await writeFile(filePath, data);
+		const mtime = new Date(lastTimeMs);
+		await utimes(filePath, mtime, mtime);
+		lineCount += lines.length;
+		totalBytes += bytes;
+	}
+	return {
+		fileCount: targets.length,
+		lineCount,
+		totalBytes,
+		diskBytes: totalBytes,
+		totalTokens,
+	};
+}
+
 function printResult(name: string, outputDir: string, result: FixtureResult): void {
 	console.log(`Generated ${name} fixture ${outputDir}`);
 	console.log(`Files: ${result.fileCount}`);
 	console.log(`Rows: ${result.lineCount}`);
 	console.log(`Size on disk: ${formatBytes(result.diskBytes)}`);
 	console.log(`Uncompressed: ${formatBytes(result.totalBytes)}`);
+	if (result.totalTokens !== undefined) {
+		console.log(`Tokens: ${result.totalTokens}`);
+	}
 }
 
 async function main(): Promise<void> {
@@ -1688,6 +2152,16 @@ async function main(): Promise<void> {
 			: resolve(options.opencodeForksOutputDir);
 	if (forks !== undefined) {
 		await createEmptyDirectory(forks, '--opencode-forks-output-dir');
+	}
+	const antigravityOutputDir =
+		options.antigravityOutputDir === undefined ? undefined : resolve(options.antigravityOutputDir);
+	if (antigravityOutputDir !== undefined) {
+		await createEmptyDirectory(antigravityOutputDir, '--antigravity-output-dir');
+	}
+	const dshOutputDir =
+		options.dshOutputDir === undefined ? undefined : resolve(options.dshOutputDir);
+	if (dshOutputDir !== undefined) {
+		await createEmptyDirectory(dshOutputDir, '--dsh-output-dir');
 	}
 
 	const claudeResult = await generateFixture(outputDir, options.sizeMib, 'claude', options);
@@ -1718,6 +2192,17 @@ async function main(): Promise<void> {
 	if (forks !== undefined) {
 		await generateOpenCodeForks(forks);
 		console.log(`Generated OpenCode fork fixtures in ${forks}`);
+	}
+	if (antigravityOutputDir !== undefined) {
+		const antigravityResult = await generateAntigravityFixture(
+			antigravityOutputDir,
+			options.antigravitySizeMib,
+		);
+		printResult('Antigravity', antigravityOutputDir, antigravityResult);
+	}
+	if (dshOutputDir !== undefined) {
+		const dshResult = await generateDshFixture(dshOutputDir, options.dshSizeMib);
+		printResult('dsh', dshOutputDir, dshResult);
 	}
 }
 
