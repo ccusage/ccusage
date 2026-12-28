@@ -92,6 +92,50 @@ When changing SQLite compile flags, rebuild `sqlite3-src` without cached
 native objects. A library built with `SQLITE_OMIT_FLAG_PRAGMAS` cannot
 confirm the setting and the reader will reject it.
 
+### Idle SQLite databases on Unix
+
+Verus checks the [decisions and writer model](src/sqlite/settled/decision.rs)
+for the lock-free `immutable=1` path. If the read passes, every page at
+every instant between the initial and final file observations belongs to
+one committed image. A later commit may still be in the WAL.
+
+The proof assumes the header identifies WAL mode throughout the interval.
+An initially absent or empty WAL implies a committed main file. A commit
+leaves the main file alone and the WAL non-empty, whether it appends to
+the WAL or overwrites a finished one from the start. While the WAL holds
+frames, the main file may have any contents and any size, which covers
+partial checkpoints, growth and `VACUUM`. Emptying or deleting the WAL
+requires a committed main file. Replacement installs a committed image
+with an empty WAL. Nothing else changes main-file contents.
+
+Once the initial mtime is at least five seconds old, a content change
+must invalidate the initial device, inode, length, mtime and ctime tuple.
+Once lost, that tuple must never reappear during the read. Merely changing
+it at each write would allow a change from A to B and back to A.
+The proof trusts the order and accuracy of the I/O observations and assumes
+the pages come from the observed file. It does not verify SQLite, the OS,
+network attribute caches or Windows.
+
+Consider two committed two-page images `00` and `11`. These examples show
+why the checks matter.
+
+- In rollback mode a paused writer can leave uncommitted `10` in the main
+  file with no WAL and unchanged metadata throughout the read.
+- With a non-empty WAL a paused checkpoint can leave the same `10` on disk.
+- Without the age threshold, a commit, checkpoint and truncation can fit
+  inside one timestamp tick. Reading the first page before and the second
+  after gives `01`, with equal versions and an empty WAL at both ends.
+- Without the final version comparison the same crossing works across
+  ticks. Comparing only size and times can also miss a replacement with
+  a different inode and matching size and times, invalidating the claim
+  that the path held one image throughout.
+
+One empty WAL observation anywhere between matching version samples
+suffices for this theorem. Removing just one repeated WAL check or the
+intermediate version comparison still leaves that proof intact. The reader
+keeps these checks to reject unsuitable candidates early and detect new
+WAL activity.
+
 ## Build layer
 
 Built in the `foundation` Crane layer. A change here recompiles every adapter.
