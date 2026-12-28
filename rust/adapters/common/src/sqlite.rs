@@ -20,7 +20,7 @@ pub fn open_read_only(path: &Path) -> Result<Connection, UnitError> {
     session::open(path, true)
 }
 
-// NOTE(2026-12-28, #2954): Callers that coordinate snapshots through PRAGMA data_version need SQLite's locking WAL bookkeeping instead of immutable=1.
+// NOTE(2026-12-28, #2954): Callers that coordinate snapshots through PRAGMA data_version need SQLite's locking WAL bookkeeping instead of immutable=1. They must use this opener so concurrent writes stay visible through data_version.
 pub fn open_read_only_locking(path: &Path) -> Result<Connection, UnitError> {
     session::open(path, false)
 }
