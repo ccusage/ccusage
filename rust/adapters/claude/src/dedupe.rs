@@ -25,13 +25,20 @@ enum Bucket {
 }
 
 impl Bucket {
-    fn find_map<T>(&self, mut find: impl FnMut(usize, Option<&str>) -> Option<T>) -> Option<T> {
-        match self {
-            Self::Single(index) => find(*index, None),
-            Self::Shared(entries) => entries
+    fn entries(&self) -> impl Iterator<Item = (usize, Option<&str>)> {
+        let (single, shared): (_, &[DedupeIndex]) = match self {
+            Self::Single(index) => (Some((*index, None)), &[]),
+            Self::Shared(entries) => (None, entries),
+        };
+        single.into_iter().chain(
+            shared
                 .iter()
-                .find_map(|entry| find(entry.index, entry.session_alias.as_deref())),
-        }
+                .map(|entry| (entry.index, entry.session_alias.as_deref())),
+        )
+    }
+
+    fn find_map<T>(&self, mut find: impl FnMut(usize, Option<&str>) -> Option<T>) -> Option<T> {
+        self.entries().find_map(|(slot, alias)| find(slot, alias))
     }
 
     fn insert(&mut self, index: usize, alias: Option<&str>) {
@@ -67,6 +74,7 @@ pub(super) struct DedupeIndexes {
     merged: FxHashMap<usize, usize>,
     rewrite_owners: FxHashMap<usize, Box<str>>,
     completion_rewrites: FxHashSet<RewriteKey>,
+    adopted_rows: FxHashSet<(u64, u64)>,
     copies: Vec<(usize, Arc<str>)>,
 }
 
@@ -582,11 +590,21 @@ fn copied_replays(rows: &mut dyn Iterator<Item = (usize, &dyn DedupEntry)>) -> V
         {
             continue;
         }
+        let requestless = || group.iter().filter(|(_, row)| row.request_id().is_none());
+        if requestless().next().is_some() && requestless().all(|(_, row)| row.is_sidechain()) {
+            continue;
+        }
+        // NOTE(2026-12-27, #913): A record without a request ID leaves the charges in its session ambiguous. Follow links through that session, but leave its sidechains to the timestamp and response checks.
+        let ambiguous = requestless()
+            .map(|(_, row)| row.session_id())
+            .collect::<FxHashSet<_>>();
         let mut pending = Vec::new();
         let mut routes: FxHashMap<_, Vec<_>> = FxHashMap::default();
         for &(position, row) in group {
-            let Some(id) = row.request_id().filter(|id| !id.is_empty()) else {
-                continue 'message;
+            let id = match row.request_id() {
+                None => continue,
+                Some("") => continue 'message,
+                Some(id) => id,
             };
             let request = Route::Request(id);
             let session = Route::Session(row.session_id());
@@ -602,7 +620,9 @@ fn copied_replays(rows: &mut dyn Iterator<Item = (usize, &dyn DedupEntry)>) -> V
                 continue;
             };
             for (position, next) in neighbors {
-                if matches!(route, Route::Session(_)) {
+                if let Route::Session(id) = route
+                    && !ambiguous.contains(id)
+                {
                     copies.push(position);
                 }
                 pending.push(next);
@@ -709,46 +729,15 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
                     })
                 })
         };
-        let replayed = |deduped_indexes: &DedupeIndexes, deduped: &[E]| {
-            // NOTE(2026-05-25, #913): Claude Code /btw sidechains can replay parent usage with the same message ID and a new request ID. Match across request IDs to avoid overcounting (https://github.com/ccusage/ccusage/issues/913).
-            let candidate_is_sidechain = entry.is_sidechain();
-            let route_hash = if candidate_is_sidechain {
-                sidechain_replay_dedupe_hash(message_id, entry.session_id())
-            } else {
-                sidechain_entry_replay_dedupe_hash(message_id, entry.session_id())
-            };
-            deduped_indexes
-                .buckets
-                .get(&route_hash)
-                .and_then(|indexes| {
-                    indexes.find_map(|slot, alias| {
-                        let index = deduped_indexes.resolve(slot);
-                        let existing = &deduped[index];
-                        let indexed_session_id = alias.unwrap_or(existing.session_id());
-                        (existing.message_id() == Some(message_id)
-                            && indexed_session_id == entry.session_id()
-                            && (candidate_is_sidechain
-                                || existing.is_sidechain()
-                                || (absorbs_unclaimed_replay(&entry, existing)
-                                    && deduped_indexes
-                                        .request_id(index, existing)
-                                        .is_none_or(|id| Some(id) == request_id))))
-                        .then_some(index)
-                    })
-                })
-        };
-        let existing_index = match existing_index {
-            // NOTE(2026-11-20, #2255): A record can match its slot through a copy in another session while a sidechain replay of it in its own session still survives in a slot of its own. A record that is not itself a replay absorbs that slot, as the replay route would have.
-            Some(index) if !entry.is_sidechain() => Some(
-                match replayed(deduped_indexes, deduped).filter(|&replay| replay != index) {
-                    Some(replay) => merge_slots(deduped_indexes, deduped, index, replay),
-                    None => index,
-                },
-            ),
-            Some(index) => Some(index),
-            None => replayed(deduped_indexes, deduped),
-        };
-        (exact_hash, existing_index)
+        let index = claim_replays(
+            &entry,
+            message_id,
+            exact_hash,
+            existing_index,
+            deduped_indexes,
+            deduped,
+        );
+        (exact_hash, index)
     });
 
     if let Some((hash, Some(index))) = dedupe_lookup {
@@ -808,6 +797,90 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
     None
 }
 
+// NOTE(2026-05-25, #913): Claude Code /btw sidechains can replay parent usage with the same message ID and a new request ID. Match across request IDs to avoid overcounting (https://github.com/ccusage/ccusage/issues/913).
+// NOTE(2026-12-27, #2255): A parent claims every surviving replay in its session at once, but only one record without a request ID. Claiming on every line would let a repeated parent absorb a different request's charge.
+fn claim_replays<E: DedupEntry>(
+    entry: &E,
+    message_id: &str,
+    exact_hash: u64,
+    matched: Option<usize>,
+    deduped_indexes: &mut DedupeIndexes,
+    deduped: &mut [E],
+) -> Option<usize> {
+    let session = entry.session_id();
+    if entry.is_sidechain() {
+        return matched.or_else(|| {
+            let route = sidechain_replay_dedupe_hash(message_id, session);
+            deduped_indexes
+                .buckets
+                .get(&route)?
+                .find_map(|slot, alias| {
+                    let index = deduped_indexes.resolve(slot);
+                    let existing = &deduped[index];
+                    (existing.message_id() == Some(message_id)
+                        && alias.unwrap_or(existing.session_id()) == session)
+                        .then_some(index)
+                })
+        });
+    }
+    if let Some(index) = matched
+        && entry.request_id().is_some()
+        && !deduped[index].is_sidechain()
+        && deduped[index].request_id().is_none()
+    {
+        let owner = sidechain_entry_replay_dedupe_hash(message_id, deduped[index].session_id());
+        deduped_indexes.adopted_rows.insert((exact_hash, owner));
+    }
+    let route = sidechain_entry_replay_dedupe_hash(message_id, session);
+    let Some(bucket) = deduped_indexes.buckets.get(&route) else {
+        return matched;
+    };
+    let mut may_adopt = matched.is_none_or(|index| {
+        deduped[index].is_sidechain() || deduped[index].session_id() != session
+    }) && !deduped_indexes.adopted_rows.contains(&(exact_hash, route));
+    let mut adopted = false;
+    let mut kept = matched;
+    let mut replays = SmallVec::<[usize; 2]>::new();
+    for (slot, alias) in bucket.entries() {
+        let index = deduped_indexes.resolve(slot);
+        let existing = &deduped[index];
+        let is_parent = !existing.is_sidechain();
+        if is_parent && !(may_adopt && absorbs_unclaimed_replay(entry, existing)) {
+            continue;
+        }
+        if kept == Some(index)
+            || existing.message_id() != Some(message_id)
+            || alias.unwrap_or(existing.session_id()) != session
+        {
+            continue;
+        }
+        if is_parent {
+            if deduped_indexes
+                .request_id(index, existing)
+                .is_some_and(|id| Some(id) != entry.request_id())
+            {
+                continue;
+            }
+            may_adopt = false;
+            adopted = true;
+        }
+        if kept.is_none() {
+            kept = Some(index);
+        } else {
+            replays.push(index);
+        }
+    }
+    if adopted {
+        deduped_indexes.adopted_rows.insert((exact_hash, route));
+    }
+    let kept = kept?;
+    for replay in replays {
+        let replay = deduped_indexes.resolve(replay);
+        merge_slots(deduped_indexes, deduped, kept, replay);
+    }
+    Some(kept)
+}
+
 fn index_entry<E: DedupEntry>(
     deduped_indexes: &mut DedupeIndexes,
     entry: &E,
@@ -840,7 +913,9 @@ fn requestless_hashes(entry: &impl DedupEntry) -> [Option<u64>; 2] {
 
 // NOTE(2026-11-20, #2255): A requestless record at a replay's timestamp can win the replay's slot before any parent absorbs the replay. The slot then still waits for its parent, so a request-bearing record may absorb it although the survivor is no longer a sidechain record.
 fn absorbs_unclaimed_replay(candidate: &impl DedupEntry, existing: &impl DedupEntry) -> bool {
-    candidate.request_id().is_some() && existing.request_id().is_none()
+    candidate.request_id().is_some()
+        && existing.request_id().is_none()
+        && candidate.session_id() == existing.session_id()
 }
 
 fn merge_slots<E: DedupEntry>(

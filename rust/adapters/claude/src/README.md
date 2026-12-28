@@ -52,12 +52,20 @@ Sidechain entries:
 - For a different request ID, keep the parent entry and drop the sidechain
   replay. Distinct sidechain responses with their own message IDs still count.
 - A sidechain replay in the same effective session can match a parent even
-  when their timestamps differ. If a message spans sessions, has a parent
-  and at least two sidechain rows, and every row has a non-empty request ID,
-  follow copies across sessions too. Starting at each parent, follow
-  sidechain rows that share an effective session ID or a request ID with
-  the parent or a copy already found. This does not merge distinct parent
-  requests. A missing request ID disables this extra search for that message.
+  when their timestamps differ. A parent claims every such replay in its
+  session at once. A record without a request ID can replace a replay before
+  the parent is read. The parent then absorbs that record, but at most one
+  per session however often its line repeats. This depends on reading the
+  replay, the record and the parent in that order. In any other order the
+  record stays a separate charge.
+- If a message spans sessions and has a parent and at least two sidechain
+  rows, follow copies across sessions too. Starting at each parent that has a
+  request ID, follow sidechain rows that share an effective session ID or a
+  request ID with the parent or a copy already found. This does not merge
+  distinct parent requests. In a session where any row lacks a request ID,
+  leave the sidechain rows to the timestamp and response checks below, but
+  still follow their links to other sessions. Skip the search if only
+  sidechain rows lack a request ID, or if any request ID is empty.
 - This behavior fixes the overcounting reported in
   [#913](https://github.com/ccusage/ccusage/issues/913).
 - When `requestId` is missing, all reports deduplicate by message ID, effective
