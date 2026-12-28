@@ -285,7 +285,7 @@ pub struct LoadedEntry {
 
 impl LoadedEntry {
     pub fn sort_by_timestamp(entries: &mut [Self]) {
-        entries.sort_by_key(|entry| entry.timestamp);
+        crate::sort::by_timestamp(entries, |entry| entry.timestamp);
     }
 }
 

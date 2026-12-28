@@ -119,7 +119,7 @@ impl EntryCollector {
                 entries.push(linked);
             }
         }
-        entries.sort_by_key(|(entry, _)| entry.timestamp);
+        ccusage_core::sort::by_timestamp(&mut entries, |(entry, _)| entry.timestamp);
         entries
     }
 }

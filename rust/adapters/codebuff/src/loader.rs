@@ -44,9 +44,11 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
         },
     );
     let mut entries = dedupe_last_wins(loaded, |entry| entry.message_id.clone());
-    entries.sort_by(|left, right| {
-        (left.timestamp, &left.message_id).cmp(&(right.timestamp, &right.message_id))
-    });
+    ccusage_core::sort::by_timestamp_then(
+        &mut entries,
+        |entry| entry.timestamp,
+        |left, right| left.message_id.cmp(&right.message_id),
+    );
     Ok(entries)
 }
 

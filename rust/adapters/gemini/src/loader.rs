@@ -41,7 +41,7 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
                 .collect())
         },
     );
-    Ok(flatten_and_sort_entries(batches, cx.shared.single_thread))
+    Ok(flatten_and_sort_entries(batches))
 }
 
 #[cfg(test)]
