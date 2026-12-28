@@ -1808,6 +1808,31 @@ fn parent_and_fork_requesting_at_the_same_instant() -> [String; 2] {
 }
 
 #[test]
+fn replayed_fork_keeps_its_thread_when_another_home_reuses_the_session_path() {
+    ccusage_test_support::install_pricing_snapshots();
+    let [parent, fork] = parent_and_fork_requesting_at_the_same_instant();
+    let unrelated = [
+        session_meta_line("2026-05-12T09:09:00Z", "other", None),
+        fork_token_count_line("2026-05-12T09:10:00Z", 5, 5),
+    ]
+    .join("\n");
+    let fixture = fs_fixture!({
+        "a/sessions/parent.jsonl": parent,
+        "a/sessions/shared.jsonl": fork,
+        "b/sessions/shared.jsonl": unrelated,
+    });
+    let sources = ["a", "b"].map(|home| {
+        let root = fixture.path(home);
+        CodexUsageSource::new(root.join("sessions"), root)
+    });
+    for single_thread in [true, false] {
+        for groups in load_both_paths(&sources, AgentReportKind::Daily, single_thread) {
+            assert_eq!(groups["2026-05-12"].input_tokens, 1_205, "{single_thread}");
+        }
+    }
+}
+
+#[test]
 fn counts_a_fork_and_its_parent_requesting_at_the_same_instant_twice() {
     ccusage_test_support::install_pricing_snapshots();
     let [parent, fork] = parent_and_fork_requesting_at_the_same_instant();

@@ -327,7 +327,7 @@ fn aggregate_discovered(
         let mut has_lineage = false;
         for (file, result) in loaded {
             match result? {
-                None => excluded.push((file.path, sources[file.group].dir())),
+                None => excluded.push(file),
                 Some(metadata) => {
                     has_lineage |= metadata
                         .as_ref()
@@ -336,6 +336,11 @@ fn aggregate_discovered(
             }
         }
         if has_lineage && !excluded.is_empty() {
+            excluded.sort_unstable_by_key(|file| file.index);
+            let excluded = excluded
+                .into_iter()
+                .map(|file| (file.path, sources[file.group].dir()))
+                .collect::<Vec<_>>();
             seen.record_lineage_edges(&replay::read_lineage_edges(
                 &excluded,
                 shared.single_thread,
@@ -393,7 +398,7 @@ fn fold_rollout(
     };
     result?;
     if let Some(metadata) = &metadata {
-        seen.record_lineage(&provenance, metadata)?;
+        seen.record_lineage(&provenance, metadata, replay.is_some())?;
     }
     Ok(metadata.filter(|_| replay.is_none()))
 }

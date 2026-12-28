@@ -1,6 +1,83 @@
 use std::hash::BuildHasher;
 
+use super::LineageOrder::Discovery;
 use super::*;
+
+#[test]
+fn copies_of_one_session_keep_the_last_discovered_thread() {
+    let mut ids = StringInterner::default();
+    let root = ids.intern("root", || ()).unwrap();
+    let copy = ids.intern("copy", || ()).unwrap();
+    for order in [[0, 1], [1, 0]] {
+        let mut lineage = CodexLineage::default();
+        lineage.add_thread(Discovery(0), root, "root");
+        lineage.add_parent(Discovery(1), "child", "root");
+        for index in order {
+            lineage.add_thread(
+                Discovery(index),
+                copy,
+                if index == 0 { "other" } else { "child" },
+            );
+        }
+        assert_eq!(lineage.fork_depths(&[root, copy], &[]), [0, 1]);
+    }
+}
+
+#[test]
+fn conflicting_parent_metadata_uses_the_first_rollout_in_discovery_order() {
+    let event = |session: &str| CodexTokenUsageEvent {
+        session_id: session.into(),
+        response_id: None,
+        record_response_id: None,
+        timestamp: crate::TimestampMs::UNIX_EPOCH,
+        last_activity: "1970-01-01T00:00:00Z".into(),
+        model: "model".into(),
+        input_tokens: 23,
+        cached_input_tokens: 0,
+        cache_creation_tokens: 0,
+        output_tokens: 7,
+        reasoning_output_tokens: 0,
+        total_tokens: 30,
+        is_fallback_model: false,
+        service_tier: None,
+    };
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let seen = CodexDedupe::with_shards(1, None);
+        for index in order {
+            let (session, thread, parent) = [
+                ("first", "root", None),
+                ("second", "child", Some("root")),
+                ("third", "child", Some("unrelated")),
+            ][index];
+            let mut provenance = CodexEventProvenance::new(index, None);
+            seen.record(&event(session), &mut provenance).unwrap();
+            seen.record_lineage(
+                &provenance,
+                &CodexSessionMetadata {
+                    session_id: Some(thread.into()),
+                    lineage_parent_id: parent.map(str::to_string),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        }
+        seen.record_lineage_edges(&[("child".into(), "excluded".into())])
+            .unwrap();
+        let groups = seen
+            .fold(
+                &SharedArgs::default(),
+                AgentReportKind::Session,
+                WeekDay::Monday,
+            )
+            .unwrap();
+        assert_eq!(
+            groups.values().map(|group| group.total_tokens).sum::<u64>(),
+            60,
+            "{order:?}"
+        );
+    }
+}
 
 #[test]
 fn repeated_copies_at_one_depth_keep_the_first_file_and_all_tiers() {
@@ -19,7 +96,7 @@ fn repeated_copies_at_one_depth_keep_the_first_file_and_all_tiers() {
     for linked in [false, true] {
         for width in [2, 8, 9, 512] {
             let mut lineage = CodexLineage::default();
-            lineage.threads.insert(root, "root".into());
+            lineage.add_thread(Discovery(0), root, "root");
             let mut shard = CodexDedupeMap::default();
             let mut add = |session, file_index: u32, tier| {
                 shard.record_legacy(
@@ -40,9 +117,9 @@ fn repeated_copies_at_one_depth_keep_the_first_file_and_all_tiers() {
             for i in 0..width {
                 let name = format!("child-{i}");
                 let id = ids.intern(&name, || ()).unwrap();
-                lineage.threads.insert(id, CompactString::new(&name));
+                lineage.add_thread(Discovery(0), id, &name);
                 if linked {
-                    lineage.add_parent(&name, "root");
+                    lineage.add_parent(Discovery(0), &name, "root");
                 }
                 add(id, i + 2, CodexServiceTier::Fast);
             }
@@ -88,13 +165,11 @@ fn depths_count_distinct_participating_ancestors_once() {
         let mut edges = graph;
         let parents = sessions.map(|session| {
             let node = session.index();
-            lineage
-                .threads
-                .insert(session, CompactString::new(names[node]));
+            lineage.add_thread(Discovery(0), session, names[node]);
             let next = edges % 5;
             edges /= 5;
             if next < names.len() {
-                lineage.add_parent(names[node], names[next]);
+                lineage.add_parent(Discovery(0), names[node], names[next]);
             }
             next
         });
@@ -142,11 +217,11 @@ fn a_paired_ancestor_counts_once_even_with_a_second_rollout() {
     let mut ids = StringInterner::default();
     let [root, copy, leaf] = ["a", "copy", "b"].map(|s| ids.intern(s, || ()).unwrap());
     let mut lineage = CodexLineage::default();
-    lineage.threads.insert(root, "root".into());
-    lineage.threads.insert(copy, "root".into());
-    lineage.threads.insert(leaf, "leaf".into());
-    lineage.add_parent("leaf", "unselected");
-    lineage.add_parent("unselected", "root");
+    lineage.add_thread(Discovery(0), root, "root");
+    lineage.add_thread(Discovery(0), copy, "root");
+    lineage.add_thread(Discovery(0), leaf, "leaf");
+    lineage.add_parent(Discovery(0), "leaf", "unselected");
+    lineage.add_parent(Discovery(0), "unselected", "root");
     assert_eq!(lineage.fork_depths(&[leaf], &[]), [0]);
     assert_eq!(lineage.fork_depths(&[leaf], &[root, copy]), [1]);
 }
