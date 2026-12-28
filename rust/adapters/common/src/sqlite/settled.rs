@@ -1,0 +1,108 @@
+use std::{
+    ffi::OsString,
+    io,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::{Duration, SystemTime},
+};
+
+use sqlite::{Connection, OpenFlags};
+
+use super::{SQLITE_UTF8_ONLY, session, setup_error};
+use crate::{UnitError, units::FileStamp};
+
+// NOTE(2026-12-28, #2954): A second write can leave the modification time as it was if it follows the first within one clock tick of the file system. Only trust the time once it is older than any tick.
+const SETTLED_AFTER: Duration = Duration::from_secs(5);
+
+struct Immutable(Connection);
+
+impl session::Reader for Immutable {
+    type Error = UnitError;
+    type Path = Path;
+
+    fn open_existing(path: &Path) -> Result<Self, UnitError> {
+        LazyLock::force(&SQLITE_UTF8_ONLY);
+        Connection::open_with_flags(
+            immutable_uri(path),
+            OpenFlags::new().with_read_only().with_uri(),
+        )
+        .map(Self)
+        .map_err(setup_error)
+    }
+
+    fn wait_for_locks(&mut self, millis: usize) -> Result<(), UnitError> {
+        self.0.wait_for_locks(millis)
+    }
+
+    fn restrict_to_queries(&mut self) -> Result<(), UnitError> {
+        self.0.restrict_to_queries()
+    }
+}
+
+fn immutable_uri(path: &Path) -> String {
+    use std::fmt::Write;
+    let mut uri = String::from("file:");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri.push_str("?immutable=1");
+    uri
+}
+
+struct Database {
+    path: PathBuf,
+    stamp: FileStamp,
+}
+
+impl Database {
+    fn find(path: &Path) -> Option<Self> {
+        // NOTE(2026-12-28, #2954): SQLite resolves links before it names the `-wal` file. Look beside the file it would open.
+        let path = path.canonicalize().ok()?;
+        let metadata = ccusage_core::profiler::metadata(&path).ok()?;
+        let age = SystemTime::now()
+            .duration_since(metadata.modified().ok()?)
+            .ok()?;
+        let database = Self {
+            path,
+            stamp: FileStamp::of(&metadata),
+        };
+        (metadata.is_file()
+            && metadata.len() > 0
+            && age >= SETTLED_AFTER
+            && database.has_no_pending_writes())
+        .then_some(database)
+    }
+
+    fn has_no_pending_writes(&self) -> bool {
+        ["-wal", "-journal"].into_iter().all(|suffix| {
+            let mut sidecar = OsString::from(&self.path);
+            sidecar.push(suffix);
+            match ccusage_core::profiler::metadata(Path::new(&sidecar)) {
+                Ok(metadata) => metadata.len() == 0,
+                Err(error) => error.kind() == io::ErrorKind::NotFound,
+            }
+        })
+    }
+
+    fn is_unchanged(&self) -> bool {
+        self.has_no_pending_writes()
+            && ccusage_core::profiler::metadata(&self.path)
+                .is_ok_and(|metadata| FileStamp::of(&metadata) == self.stamp)
+    }
+}
+
+/// Returns `None` unless the read succeeded and no process wrote to the database meanwhile.
+pub(super) fn read<T>(
+    path: &Path,
+    read: impl Fn(&Connection) -> Result<T, UnitError>,
+) -> Option<T> {
+    let database = Database::find(path)?;
+    let Immutable(connection) = session::open(database.path.as_path()).ok()?;
+    let value = read(&connection).ok()?;
+    database.is_unchanged().then_some(value)
+}

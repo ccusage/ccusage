@@ -15,9 +15,24 @@ static SQLITE_UTF8_ONLY: LazyLock<bool> = LazyLock::new(|| {
 });
 
 mod session;
+#[cfg(unix)]
+mod settled;
 
 pub fn open_read_only(path: &Path) -> Result<Connection, UnitError> {
     session::open(path)
+}
+
+/// Passes `read` a consistent snapshot. Runs it a second time if the database changed during the first.
+// NOTE(2026-12-28, #2954): Opening a WAL database normally creates `-wal` and `-shm` files beside it, and SQLite sets them up under one process-wide lock. Skip both while nobody is writing. Windows can report a stale modification time while a writer holds the file open, so it always opens normally.
+pub fn read_database<T>(
+    path: &Path,
+    read: impl Fn(&Connection) -> Result<T, UnitError>,
+) -> Result<T, UnitError> {
+    #[cfg(unix)]
+    if let Some(value) = settled::read(path, &read) {
+        return Ok(value);
+    }
+    read(&open_read_only(path)?)
 }
 
 fn setup_error(error: sqlite::Error) -> UnitError {
@@ -94,27 +109,34 @@ where
     R: Fn(&mut S, &Statement<'_>, &U, u32) -> Result<Option<T>, UnitError> + Sync,
 {
     read_typed_units_flat(units, single_thread, diagnostics, |unit| {
-        let connection = open_read_only(unit.as_ref())?;
-        let (mut statement, mut state) = prepare(&connection, unit)?;
-        let mut records = Vec::new();
-        let mut row_number = 0_u32;
-        loop {
-            match statement.next() {
-                Ok(State::Row) => {
-                    row_number = row_number.saturating_add(1);
-                    match read(&mut state, &statement, unit, row_number) {
-                        Ok(Some(record)) => records.push(record),
-                        Ok(None) => {}
-                        Err(error) => error.record_row(unit.as_ref(), row_number, diagnostics),
+        let (records, rejected, interruption) = read_database(unit.as_ref(), |connection| {
+            let (mut statement, mut state) = prepare(connection, unit)?;
+            let mut records = Vec::new();
+            let mut rejected = Vec::new();
+            let mut row_number = 0_u32;
+            loop {
+                match statement.next() {
+                    Ok(State::Row) => {
+                        row_number = row_number.saturating_add(1);
+                        match read(&mut state, &statement, unit, row_number) {
+                            Ok(Some(record)) => records.push(record),
+                            Ok(None) => {}
+                            Err(error) => rejected.push((row_number, error)),
+                        }
+                    }
+                    Ok(State::Done) => return Ok((records, rejected, None)),
+                    Err(error) => {
+                        let interruption = UnitError::sqlite(SqliteStage::Rows, error.code);
+                        return Ok((records, rejected, Some(interruption)));
                     }
                 }
-                Ok(State::Done) => break,
-                Err(error) => {
-                    UnitError::sqlite(SqliteStage::Rows, error.code)
-                        .record(unit.as_ref(), diagnostics);
-                    break;
-                }
             }
+        })?;
+        for (row_number, error) in rejected {
+            error.record_row(unit.as_ref(), row_number, diagnostics);
+        }
+        if let Some(error) = interruption {
+            error.record(unit.as_ref(), diagnostics);
         }
         Ok::<_, UnitError>(records)
     })
@@ -396,6 +418,152 @@ mod tests {
                 .warnings(&ccusage_core::cli::SharedArgs::default())
                 .is_empty()
         );
+    }
+
+    #[cfg(unix)]
+    mod settled {
+        use std::{
+            cell::Cell,
+            path::{Path, PathBuf},
+            time::{Duration, SystemTime},
+        };
+
+        use ccusage_test_support::Fixture;
+
+        use super::super::{read_database, read_i64};
+        use crate::{SqliteStage, UnitError};
+
+        fn age(path: &Path) {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(60))
+                .unwrap();
+        }
+
+        fn wal_database(fixture: &Fixture, name: &str) -> PathBuf {
+            let path = fixture.path(name);
+            sqlite::open(&path)
+                .unwrap()
+                .execute(
+                    "PRAGMA journal_mode = WAL; CREATE TABLE records (value INTEGER); INSERT INTO records VALUES (1)",
+                )
+                .unwrap();
+            age(&path);
+            path
+        }
+
+        fn sum(connection: &sqlite::Connection) -> Result<i64, UnitError> {
+            let failed = |error: sqlite::Error| UnitError::sqlite(SqliteStage::Setup, error.code);
+            let mut statement = connection
+                .prepare("SELECT SUM(value) FROM records")
+                .map_err(failed)?;
+            statement.next().map_err(failed)?;
+            Ok(read_i64(&statement, 0).unwrap_or(0))
+        }
+
+        fn names(directory: &Path) -> Vec<String> {
+            let mut names = std::fs::read_dir(directory)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        }
+
+        #[test]
+        fn leaves_no_files_beside_an_idle_wal_database() {
+            for name in ["plain.db", "a b%20#?&é.db"] {
+                let fixture = Fixture::new();
+                fixture.create_dir_all("data");
+                let path = wal_database(&fixture, &format!("data/{name}"));
+
+                assert_eq!(read_database(&path, sum).unwrap(), 1);
+
+                assert_eq!(names(&fixture.path("data")), [name]);
+            }
+        }
+
+        #[test]
+        fn reads_commits_that_are_still_in_the_wal() {
+            let fixture = Fixture::new();
+            let path = wal_database(&fixture, "pending.db");
+            let writer = sqlite::open(&path).unwrap();
+            writer.execute("INSERT INTO records VALUES (10)").unwrap();
+            age(&path);
+
+            assert_eq!(read_database(&path, sum).unwrap(), 11);
+
+            let link = fixture.path("link.db");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert_eq!(read_database(&link, sum).unwrap(), 11);
+        }
+
+        #[test]
+        fn reads_again_when_a_writer_appears_during_the_read() {
+            for checkpoint in ["", "PRAGMA wal_checkpoint(TRUNCATE)"] {
+                let fixture = Fixture::new();
+                let path = wal_database(&fixture, "racing.db");
+                let writer = Cell::new(None);
+                let reads = Cell::new(0);
+
+                let total = read_database(&path, |connection| {
+                    reads.set(reads.get() + 1);
+                    let total = sum(connection)?;
+                    if reads.get() == 1 {
+                        let other = sqlite::open(&path).unwrap();
+                        other.execute("INSERT INTO records VALUES (10)").unwrap();
+                        other.execute(checkpoint).unwrap();
+                        writer.set(Some(other));
+                    }
+                    Ok(total)
+                })
+                .unwrap();
+
+                assert_eq!((total, reads.get()), (11, 2), "{checkpoint:?}");
+            }
+        }
+
+        #[test]
+        fn a_failed_read_is_reported_by_the_normal_connection() {
+            let fixture = Fixture::new();
+            let path = wal_database(&fixture, "failing.db");
+            let reads = Cell::new(0);
+
+            let result = read_database(&path, |_| -> Result<(), _> {
+                reads.set(reads.get() + 1);
+                Err(UnitError::unsupported_schema())
+            });
+
+            assert!(result.is_err());
+            assert_eq!(reads.get(), 2);
+        }
+
+        #[test]
+        fn rejected_rows_of_an_idle_database_are_recorded_once() {
+            use ccusage_core::{Diagnostics, SkipKind};
+            let fixture = Fixture::new();
+            let path = wal_database(&fixture, "rows.db");
+            let diagnostics = Diagnostics::new("test");
+
+            let loaded = super::super::sqlite_units(
+                std::slice::from_ref(&path),
+                true,
+                &diagnostics,
+                |connection, _| {
+                    connection
+                        .prepare("SELECT value FROM records")
+                        .map_err(|error| UnitError::sqlite(SqliteStage::Setup, error.code))
+                },
+                |_, _, _| -> Result<Option<i64>, _> {
+                    Err(UnitError::new(SkipKind::InvalidData, "invalid record"))
+                },
+            );
+
+            assert!(loaded.is_empty());
+            assert_eq!(diagnostics.skipped(SkipKind::InvalidData), 1);
+        }
     }
 
     #[test]
