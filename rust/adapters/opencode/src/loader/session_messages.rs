@@ -1,6 +1,6 @@
 use ccusage_adapter_common::{
     ReadSlot, ReadWorkers, jsonl,
-    sqlite::{TextColumn, open_read_only, read_i64},
+    sqlite::{TextColumn, open_read_only_locking, read_i64},
     units::UnitError,
 };
 use ccusage_core::{Diagnostics, Skip, SkipKind};
@@ -85,7 +85,7 @@ pub(super) fn load_session_message_rows(
             context,
             collector,
             workers,
-            &|| open_read_only(context.db_path),
+            &|| open_read_only_locking(context.db_path),
         )
     });
     let Some((rows, entries)) = parallel.or_else(|| {

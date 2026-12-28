@@ -159,7 +159,7 @@ fn load_entries_from_database(
         diagnostics,
         ..
     } = context;
-    let connection = match ccusage_adapter_common::sqlite::open_read_only(db_path) {
+    let connection = match ccusage_adapter_common::sqlite::open_read_only_locking(db_path) {
         Ok(connection) => connection,
         Err(error) => {
             debug_log(

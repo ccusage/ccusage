@@ -22,7 +22,7 @@ pub(crate) trait Reader: Sized {
     #[cfg_attr(verus_keep_ghost, verus_spec(result =>
         ensures match result { Ok(db) => db.mode() == Mode::ReadOnly, Err(_) => true },
     ))]
-    fn open_existing(path: &Self::Path) -> Result<Self, Self::Error>;
+    fn open_existing(path: &Self::Path, immutable: bool) -> Result<Self, Self::Error>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(result =>
         requires old(self).mode() == Mode::ReadOnly, millis == 5_000,
@@ -40,8 +40,8 @@ pub(crate) trait Reader: Sized {
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures match result { Ok(db) => db.mode() == Mode::QueryOnly, Err(_) => true },
 ))]
-pub(crate) fn open<C: Reader>(path: &C::Path) -> Result<C, C::Error> {
-    let mut connection = C::open_existing(path)?;
+pub(crate) fn open<C: Reader>(path: &C::Path, immutable: bool) -> Result<C, C::Error> {
+    let mut connection = C::open_existing(path, immutable)?;
     connection.wait_for_locks(5_000)?;
     connection.restrict_to_queries()?;
     Ok(connection)

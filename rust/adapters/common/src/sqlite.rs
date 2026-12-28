@@ -17,19 +17,94 @@ static SQLITE_UTF8_ONLY: LazyLock<bool> = LazyLock::new(|| {
 mod session;
 
 pub fn open_read_only(path: &Path) -> Result<Connection, UnitError> {
-    session::open(path)
+    session::open(path, true)
+}
+
+// NOTE(2026-12-28, #2954): Callers that coordinate snapshots through PRAGMA data_version need SQLite's locking WAL bookkeeping instead of immutable=1.
+pub fn open_read_only_locking(path: &Path) -> Result<Connection, UnitError> {
+    session::open(path, false)
 }
 
 fn setup_error(error: sqlite::Error) -> UnitError {
     UnitError::sqlite(SqliteStage::Setup, error.code)
 }
 
+// NOTE(2026-12-28, #2954): A regular read-only open of a WAL-mode database still creates -wal and -shm files. `immutable=1` avoids them when the WAL has no pending transactions, while a non-empty WAL needs the regular opener to read uncheckpointed data.
+fn is_static_wal(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0; 20];
+    if file.read_exact(&mut header).is_err() || &header[..16] != b"SQLite format 3\0" {
+        return false;
+    }
+    if header[18] != 2 || header[19] != 2 {
+        return false;
+    }
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    match std::fs::metadata(wal) {
+        Ok(metadata) => metadata.len() == 0,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn percent_encode(bytes: &[u8], allow_colon: bool) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/')
+            || (allow_colon && byte == b':')
+        {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    encoded
+}
+
+#[cfg(unix)]
+fn immutable_uri(path: &Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let encoded = percent_encode(path.as_os_str().as_bytes(), false);
+    Some(format!("file:{encoded}?immutable=1"))
+}
+
+#[cfg(windows)]
+fn immutable_uri(path: &Path) -> Option<String> {
+    let normalized = path.to_str()?.replace('\\', "/");
+    let bytes = normalized.as_bytes();
+    let encoded = percent_encode(bytes, true);
+    let prefix = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        "file:///"
+    } else {
+        "file:"
+    };
+    Some(format!("{prefix}{encoded}?immutable=1"))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn immutable_uri(_: &Path) -> Option<String> {
+    None
+}
+
 impl session::Reader for Connection {
     type Error = UnitError;
     type Path = Path;
 
-    fn open_existing(path: &Path) -> Result<Self, UnitError> {
+    fn open_existing(path: &Path, immutable: bool) -> Result<Self, UnitError> {
         LazyLock::force(&SQLITE_UTF8_ONLY);
+        if immutable && is_static_wal(path) {
+            if let Some(uri) = immutable_uri(path) {
+                return Self::open_with_flags(uri, OpenFlags::new().with_read_only().with_uri())
+                    .map_err(setup_error);
+            }
+        }
         Self::open_with_flags(path, OpenFlags::new().with_read_only()).map_err(setup_error)
     }
 
@@ -396,6 +471,72 @@ mod tests {
                 .warnings(&ccusage_core::cli::SharedArgs::default())
                 .is_empty()
         );
+    }
+
+    fn directory_names(path: &std::path::Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    }
+
+    fn create_static_wal_database(path: &std::path::Path) {
+        let writer = sqlite::open(path).unwrap();
+        writer.execute("PRAGMA journal_mode = WAL").unwrap();
+        writer
+            .execute("CREATE TABLE records (value INTEGER); INSERT INTO records VALUES (7)")
+            .unwrap();
+    }
+
+    fn read_single_record(path: &std::path::Path) {
+        let connection = super::open_read_only(path).unwrap();
+        let mut statement = connection.prepare("SELECT value FROM records").unwrap();
+        assert_eq!(statement.next().unwrap(), sqlite::State::Row);
+        assert_eq!(statement.read::<i64, _>(0).unwrap(), 7);
+    }
+
+    #[test]
+    fn read_only_open_leaves_a_static_wal_database_directory_unchanged() {
+        let fixture = ccusage_test_support::Fixture::new();
+        fixture.create_dir_all("conversations");
+        let path = fixture.path("conversations/test.db");
+        create_static_wal_database(&path);
+        let before = directory_names(&fixture.path("conversations"));
+        assert_eq!(before, ["test.db"]);
+
+        read_single_record(&path);
+
+        assert_eq!(directory_names(&fixture.path("conversations")), before);
+    }
+
+    #[test]
+    fn read_only_open_escapes_static_wal_database_uri_characters() {
+        let fixture = ccusage_test_support::Fixture::new();
+        fixture.create_dir_all("data %# dir");
+        let path = fixture.path("data %# dir/weird %# name.db");
+        create_static_wal_database(&path);
+        let before = directory_names(&fixture.path("data %# dir"));
+
+        read_single_record(&path);
+
+        assert_eq!(directory_names(&fixture.path("data %# dir")), before);
+    }
+
+    #[test]
+    fn read_only_open_reads_pending_wal_transactions() {
+        let fixture = ccusage_test_support::Fixture::new();
+        let path = fixture.path("pending.db");
+        let writer = sqlite::open(&path).unwrap();
+        writer.execute("PRAGMA journal_mode = WAL").unwrap();
+        writer.execute("PRAGMA wal_autocheckpoint = 0").unwrap();
+        writer
+            .execute("CREATE TABLE records (value INTEGER); INSERT INTO records VALUES (7)")
+            .unwrap();
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        assert!(std::fs::metadata(wal).unwrap().len() > 0);
+
+        read_single_record(&path);
     }
 
     #[test]

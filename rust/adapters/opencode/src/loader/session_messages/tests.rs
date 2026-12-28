@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use ccusage_adapter_common::{sqlite::open_read_only, units::UnitError};
+use ccusage_adapter_common::{sqlite::open_read_only_locking as open_read_only, units::UnitError};
 use ccusage_core::{Diagnostics, cost::PriceTable};
 
 use super::{
