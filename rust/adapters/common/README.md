@@ -20,6 +20,12 @@ the batch includes other formats such as compressed logs or databases
 with a write-ahead log, keep the full reader budget. Use `Split::ByCount`
 for indirect reads such as Droid settings that lead to larger sidecars.
 
+Use `Split::Shared` when adjacent inputs have similar costs but the
+cost varies across the batch. For example, Codex probes the first line
+of each rollout to find parents. An old compressed rollout may require
+decoding a whole frame. Each free reader takes the next input, and the
+caller receives the results in input order.
+
 When a batch contains only `.json` documents with known sizes, the
 reader plan also divides 32 MiB by the mean file size and rounds up.
 This can reduce the number of readers to eight. Smaller plans keep

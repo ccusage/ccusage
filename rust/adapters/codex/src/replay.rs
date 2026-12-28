@@ -462,10 +462,11 @@ fn read_replay_files<'a>(
             read_codex_session_metadata(path, diagnostics),
         )
     };
+    // NOTE(2026-12-28): A first line can cost a whole zstd frame. Adjacent rollouts often share the same compression, so fixed batches leave readers idle.
     let probes = ccusage_adapter_common::map_parallel(
         files,
         single_thread,
-        ccusage_adapter_common::Split::ByCount,
+        ccusage_adapter_common::Split::Shared,
         read,
     );
     decode_probes(probes, failed_parent_ids)

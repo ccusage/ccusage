@@ -1,6 +1,9 @@
 use std::{
     path::Path,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
 };
 
@@ -115,6 +118,7 @@ pub fn worker_count(single_thread: bool, items: usize) -> usize {
 pub enum Split<I> {
     BySize(fn(&I) -> &Path),
     ByCount,
+    Shared,
 }
 
 pub fn map_parallel<I, T, F>(items: &[I], single_thread: bool, split: Split<I>, map: F) -> Vec<T>
@@ -147,19 +151,36 @@ where
     };
     let workers = readers.count();
     let chunks = match split {
-        Split::BySize(path) => chunk_indexes_by_size(items, path, workers),
-        Split::ByCount => chunk_by_count(items.len(), workers),
+        Split::BySize(path) => Some(chunk_indexes_by_size(items, path, workers)),
+        Split::ByCount => Some(chunk_by_count(items.len(), workers)),
+        Split::Shared => None,
     };
-    if chunks.len() == 1 {
+    let count = chunks.as_ref().map_or(workers.min(items.len()), Vec::len);
+    if count == 1 {
         return serial();
     }
     let results = Mutex::new(Vec::with_capacity(items.len()));
-    run_chunks(readers, chunks, &|chunk| {
+    let next = AtomicUsize::new(0);
+    run_workers(readers, count, &|worker| {
         let mut state = S::default();
-        let done = chunk
-            .into_iter()
-            .map(|index| (index, map(&mut state, &items[index])))
-            .collect::<Vec<_>>();
+        let mut apply = |index: usize| (index, map(&mut state, &items[index]));
+        let done = if let Some(chunks) = &chunks {
+            chunks[worker]
+                .iter()
+                .copied()
+                .map(apply)
+                .collect::<Vec<_>>()
+        } else {
+            let mut done = Vec::with_capacity(items.len().div_ceil(count));
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= items.len() {
+                    break;
+                }
+                done.push(apply(index));
+            }
+            done
+        };
         results
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -175,18 +196,14 @@ where
     results.into_iter().map(|(_, result)| result).collect()
 }
 
-fn run_chunks(
-    mut readers: ReadWorkers,
-    chunks: Vec<Vec<usize>>,
-    work: &(dyn Fn(Vec<usize>) + Sync),
-) {
+fn run_workers(mut readers: ReadWorkers, count: usize, work: &(dyn Fn(usize) + Sync)) {
     thread::scope(|scope| {
-        let mut workers = Vec::with_capacity(chunks.len());
-        for chunk in chunks {
+        let mut workers = Vec::with_capacity(count);
+        for worker in 0..count {
             if let Some(slot) = readers.take_slot() {
-                workers.push(slot.spawn(scope, move || work(chunk)));
+                workers.push(slot.spawn(scope, move || work(worker)));
             } else {
-                work(chunk);
+                work(worker);
             }
         }
         for worker in workers {
