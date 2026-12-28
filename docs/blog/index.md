@@ -9,7 +9,7 @@ description: News, releases, and deep dives from the ccusage project.
 
 _27 December 2026 · Engineering_
 
-We rewrote ccusage in Blood and kept Rust. Here’s how we caught a pricing bug, why we gave up a 20× speed-up and how ten reports compare with v20.1.4. Explore the measurements and run the comparison yourself.
+We rewrote ccusage in Blood and kept Rust. Here’s how we caught a pricing bug, why we gave up a 20× speed-up and how ten reports compare with v20.1.4. On 16 GB of generated logs on Linux, `ccusage daily` now takes 27% less time and uses 30% less peak memory. Explore the measurements and run the comparison yourself.
 
 ## [What’s new in ccusage 20.0.0](/blog/ccusage-20) {#how-ccusage-20-put-a-rust-binary-behind-an-npm-command}
 
