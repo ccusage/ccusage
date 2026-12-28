@@ -526,6 +526,38 @@ mod tests {
         }
 
         #[test]
+        fn reads_again_when_another_file_with_the_same_time_and_size_takes_the_place() {
+            let fixture = Fixture::new();
+            let path = wal_database(&fixture, "replaced.db");
+            let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+            let other = fixture.path("other.db");
+            std::fs::copy(&path, &other).unwrap();
+            sqlite::open(&other)
+                .unwrap()
+                .execute("UPDATE records SET value = 2")
+                .unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&other)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            let reads = Cell::new(0);
+
+            let total = read_database(&path, |connection| {
+                reads.set(reads.get() + 1);
+                let total = sum(connection)?;
+                if reads.get() == 1 {
+                    std::fs::rename(&other, &path).unwrap();
+                }
+                Ok(total)
+            })
+            .unwrap();
+
+            assert_eq!((total, reads.get()), (2, 2));
+        }
+
+        #[test]
         fn a_failed_read_is_reported_by_the_normal_connection() {
             let fixture = Fixture::new();
             let path = wal_database(&fixture, "failing.db");

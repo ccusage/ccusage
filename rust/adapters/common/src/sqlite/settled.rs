@@ -1,7 +1,8 @@
 use std::{
     ffi::OsString,
+    fs::Metadata,
     io,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::LazyLock,
     time::{Duration, SystemTime},
@@ -10,7 +11,7 @@ use std::{
 use sqlite::{Connection, OpenFlags};
 
 use super::{SQLITE_UTF8_ONLY, session, setup_error};
-use crate::{UnitError, units::FileStamp};
+use crate::UnitError;
 
 // NOTE(2026-12-28, #2954): A second write can leave the modification time as it was if it follows the first within one clock tick of the file system. Only trust the time once it is older than any tick.
 const SETTLED_AFTER: Duration = Duration::from_secs(5);
@@ -54,9 +55,28 @@ fn immutable_uri(path: &Path) -> String {
     uri
 }
 
+#[derive(PartialEq, Eq)]
+struct Version {
+    file: (u64, u64),
+    len: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Version {
+    fn of(metadata: &Metadata) -> Self {
+        Self {
+            file: (metadata.dev(), metadata.ino()),
+            len: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
 struct Database {
     path: PathBuf,
-    stamp: FileStamp,
+    version: Version,
 }
 
 impl Database {
@@ -69,7 +89,7 @@ impl Database {
             .ok()?;
         let database = Self {
             path,
-            stamp: FileStamp::of(&metadata),
+            version: Version::of(&metadata),
         };
         (metadata.is_file()
             && metadata.len() > 0
@@ -92,7 +112,7 @@ impl Database {
     fn is_unchanged(&self) -> bool {
         self.has_no_pending_writes()
             && ccusage_core::profiler::metadata(&self.path)
-                .is_ok_and(|metadata| FileStamp::of(&metadata) == self.stamp)
+                .is_ok_and(|metadata| Version::of(&metadata) == self.version)
     }
 }
 
