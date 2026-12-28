@@ -1,5 +1,4 @@
 use std::{
-    ffi::OsString,
     fs::Metadata,
     io::{self, Read},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -10,7 +9,7 @@ use std::{
 
 use sqlite::{Connection, OpenFlags};
 
-use super::{SQLITE_UTF8_ONLY, session, setup_error};
+use super::{SQLITE_UTF8_ONLY, session, setup_error, sidecar};
 use crate::UnitError;
 
 // NOTE(2026-12-28, #2954): A second write can leave the modification time as it was if it follows the first within one clock tick of the file system. Only trust the time once it is older than any tick.
@@ -110,9 +109,7 @@ impl Database {
     }
 
     fn has_empty_wal(&self) -> bool {
-        let mut wal = OsString::from(&self.path);
-        wal.push("-wal");
-        match ccusage_core::profiler::metadata(Path::new(&wal)) {
+        match ccusage_core::profiler::metadata(&sidecar(&self.path, "-wal")) {
             Ok(metadata) => metadata.len() == 0,
             Err(error) => error.kind() == io::ErrorKind::NotFound,
         }

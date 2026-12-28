@@ -1,7 +1,9 @@
 use ccusage_core::cost::PriceTable;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use ccusage_adapter_common::{SqliteStage, UnitError, dir_entries, jsonl, sqlite::read_i64};
+use ccusage_adapter_common::{
+    SqliteStage, UnitError, dir_entries, jsonl, sqlite::read_i64, stale::StaleLogs,
+};
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 use jiff::tz::TimeZone as JiffTimeZone;
 
@@ -9,7 +11,7 @@ use super::parser::{OpenClawLine, TranscriptReader, entry_to_loaded, timestamp_f
 use crate::{LoadedEntry, cli::CostMode};
 
 struct AgentDatabase {
-    path: std::path::PathBuf,
+    path: PathBuf,
 }
 
 impl AsRef<Path> for AgentDatabase {
@@ -68,14 +70,21 @@ fn file_type_without_following_symlinks(
 }
 
 pub(super) fn collect_sqlite_entries(
-    root: &Path,
+    roots: &[PathBuf],
+    stale: StaleLogs<'_>,
     tz: &JiffTimeZone,
     mode: CostMode,
     pricing: PriceTable<'_>,
     diagnostics: &Diagnostics,
 ) -> Vec<LoadedEntry> {
+    let mut databases = roots
+        .iter()
+        .flat_map(|root| collect_agent_databases(root, diagnostics))
+        .collect::<Vec<_>>();
+    // NOTE(2026-12-28): The first database wins an event ID, so skip them only all together.
+    stale.retain_database_groups(&mut databases, |_| ());
     let mut entries = Vec::new();
-    for database in collect_agent_databases(root, diagnostics) {
+    for database in databases {
         entries.extend(read_agent_database(
             &database,
             tz,

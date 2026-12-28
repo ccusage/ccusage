@@ -68,11 +68,13 @@ struct Layout {
 
 struct History {
     fixture: Fixture,
+    files: Vec<PathBuf>,
 }
 
 impl Layout {
     fn write_history(&self, logs: &[Log]) -> History {
         let fixture = Fixture::new();
+        let mut files = Vec::new();
         for (root, name) in self.roots.iter().enumerate() {
             let dir = fixture.create_dir_all(name);
             let logs = logs
@@ -84,9 +86,10 @@ impl Layout {
             }
             for (file, modified) in (self.write)(&dir, &logs) {
                 set_modified(&file, when(modified));
+                files.push(file);
             }
         }
-        History { fixture }
+        History { fixture, files }
     }
 
     fn read(&self, history: &History, shared: &SharedArgs) -> (Vec<String>, bool) {
@@ -122,6 +125,14 @@ fn june(skipping: bool) -> SharedArgs {
     shared("20990601", None, "UTC", skipping)
 }
 
+// NOTE(2026-12-28): No database counts as unchanged on Windows, where a writer can leave the modification time behind.
+fn can_skip(history: &History) -> bool {
+    !cfg!(windows)
+        || !history.files.iter().all(|file| {
+            std::fs::read(file).is_ok_and(|bytes| bytes.starts_with(b"SQLite format 3"))
+        })
+}
+
 fn a_stale_log_is_not_opened(layout: &Layout) {
     // NOTE(2026-12-28): No real log records a time after its last change. This one does, so that a report which opened it would show the record.
     let stale = log(0, 0, MAY_20, &[record(1, JUNE_5)]);
@@ -129,9 +140,12 @@ fn a_stale_log_is_not_opened(layout: &Layout) {
     let nothing = layout.write_history(&[]);
 
     let (reports, skipped) = layout.read(&history, &june(true));
-    assert!(skipped);
-    assert_eq!(reports, layout.read(&nothing, &june(true)).0);
-    assert_ne!(reports, layout.read(&history, &june(false)).0);
+    let skips = can_skip(&history);
+    let unread = layout.read(&nothing, &june(true)).0;
+    let read = layout.read(&history, &june(false)).0;
+    assert_eq!(skipped, skips);
+    assert_eq!(&reports, if skips { &unread } else { &read });
+    assert_ne!(read, unread);
 
     if layout.skips_alone {
         let fresh = log(1, 0, JUNE_6, &[record(2, JUNE_5)]);
@@ -295,7 +309,7 @@ fn a_history_reports_the_same_as_reading_everything(layout: &Layout) {
         .and_then(|count| count.to_str()?.parse().ok())
         .unwrap_or(40);
     let nothing = layout.write_history(&[]);
-    let (mut skipping, mut reporting) = (0, 0);
+    let (mut skippable, mut skipping, mut reporting) = (0, 0, 0);
     for seed in 0..histories {
         let mut random = Random(seed);
         let history = layout.write_history(&generate(layout, &mut random));
@@ -314,13 +328,64 @@ fn a_history_reports_the_same_as_reading_everything(layout: &Layout) {
             reports, everything,
             "seed {seed}: since {since}, until {until:?}, timezone {timezone}"
         );
+        skippable += u64::from(can_skip(&history));
         skipping += u64::from(skipped);
         reporting += u64::from(reports != layout.read(&nothing, &pruned).0);
     }
     assert!(
-        skipping > 0 && reporting > 0,
+        (skipping > 0 || skippable == 0) && reporting > 0,
         "the histories must exercise skipping ({skipping}) and usage ({reporting})"
     );
+}
+
+#[cfg(unix)]
+fn rows_only_in_the_wal_are_read(layout: &Layout) {
+    let history = layout.write_history(&[log(0, 0, MAY_20, &[record(1, MAY_10)])]);
+    let newer = layout.write_history(&[log(0, 0, JUNE_6, &[record(1, MAY_10), record(2, JUNE_5)])]);
+    let [database] = history.files.as_slice() else {
+        panic!("a database layout writes one file per root");
+    };
+    sqlite::open(database)
+        .unwrap()
+        .execute("PRAGMA journal_mode=WAL")
+        .unwrap();
+    let writer = sqlite::open(database).unwrap();
+    writer
+        .execute(format!(
+            "PRAGMA wal_autocheckpoint=0; ATTACH '{}' AS newer",
+            newer.files[0].display()
+        ))
+        .unwrap();
+    let mut tables = Vec::new();
+    writer
+        .iterate(
+            "SELECT name FROM newer.sqlite_master WHERE type = 'table'",
+            |row| {
+                tables.extend(row[0].1.map(str::to_owned));
+                true
+            },
+        )
+        .unwrap();
+    for table in tables {
+        writer
+            .execute(format!(
+                "BEGIN; DELETE FROM main.{table}; INSERT INTO main.{table} SELECT * FROM newer.{table}; COMMIT"
+            ))
+            .unwrap();
+    }
+    let mut wal = database.clone().into_os_string();
+    wal.push("-wal");
+    let wal = PathBuf::from(wal);
+    set_modified(database, when(MAY_20));
+    set_modified(&wal, when(JUNE_6));
+
+    let (reports, skipped) = layout.read(&history, &june(true));
+    assert!(!skipped);
+    assert_eq!(reports, layout.read(&newer, &june(true)).0);
+
+    set_modified(database, when(MAY_20));
+    set_modified(&wal, when(MAY_20));
+    assert!(layout.read(&history, &june(true)).1);
 }
 
 macro_rules! stale_log_tests {
@@ -347,10 +412,47 @@ macro_rules! stale_log_tests {
     };
 }
 
+macro_rules! stale_database_tests {
+    ($layout:expr) => {
+        stale_log_tests!($layout);
+
+        #[cfg(unix)]
+        #[test]
+        fn rows_only_in_the_wal_are_read() {
+            super::rows_only_in_the_wal_are_read(&$layout);
+        }
+    };
+}
+
 fn write_file(path: PathBuf, contents: &str, modified: u64) -> (PathBuf, u64) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, contents).unwrap();
     (path, modified)
+}
+
+fn database(path: PathBuf, schema: &str, logs: &[&Log]) -> (sqlite::Connection, PathBuf, u64) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let connection = sqlite::open(&path).unwrap();
+    connection.execute("PRAGMA synchronous=OFF").unwrap();
+    connection.execute(schema).unwrap();
+    let modified = logs.iter().map(|log| log.modified).max().unwrap_or(0);
+    (connection, path, modified)
+}
+
+fn insert(connection: &sqlite::Connection, statement: &str, values: &[sqlite::Value]) {
+    let mut statement = connection.prepare(statement).unwrap();
+    for (index, value) in values.iter().enumerate() {
+        statement.bind((index + 1, value)).unwrap();
+    }
+    statement.next().unwrap();
+}
+
+fn integer(value: u64) -> sqlite::Value {
+    sqlite::Value::Integer(i64::try_from(value).unwrap())
+}
+
+fn text(value: impl Into<String>) -> sqlite::Value {
+    sqlite::Value::String(value.into())
 }
 
 mod amp;
@@ -359,5 +461,10 @@ mod codebuff;
 mod droid;
 mod dsh;
 mod gemini;
+mod goose;
 mod grok;
+mod hermes;
+mod kilo;
+mod openclaw;
 mod opencode;
+mod zcode;

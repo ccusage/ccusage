@@ -1,0 +1,87 @@
+use super::*;
+
+fn event(record: &Record) -> serde_json::Value {
+    serde_json::json!({
+        "type": "message",
+        "message": {
+            "role": "assistant",
+            "model": "gpt-5.2",
+            "usage": {"input": record.input, "output": record.output},
+            "timestamp": when(record.at).millis(),
+        },
+    })
+}
+
+mod jsonl {
+    use super::*;
+
+    fn write(root: &Path, logs: &[&Log]) -> Vec<(PathBuf, u64)> {
+        logs.iter()
+            .map(|log| {
+                let lines = log
+                    .records
+                    .iter()
+                    .map(|record| event(record).to_string())
+                    .collect::<Vec<_>>();
+                write_file(
+                    root.join(format!("agents/main/sessions/session-{}.jsonl", log.group)),
+                    &lines.join("\n"),
+                    log.modified,
+                )
+            })
+            .collect()
+    }
+
+    stale_log_tests!(Layout {
+        env: "OPENCLAW_DIR",
+        roots: &["a", "b"],
+        diverges_across_groups: true,
+        skips_alone: true,
+        write,
+        reports: |shared| ccusage_adapter_common::parity::every_report(
+            &ccusage_adapter_openclaw::SOURCE,
+            shared
+        ),
+    });
+}
+
+mod database_store {
+    use super::*;
+
+    fn write(root: &Path, logs: &[&Log]) -> Vec<(PathBuf, u64)> {
+        let (connection, path, modified) = database(
+            root.join("agents/main/agent/openclaw-agent.sqlite"),
+            "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT, created_at INTEGER)",
+            logs,
+        );
+        for log in logs {
+            for record in &log.records {
+                let mut event = event(record);
+                event["id"] = format!("event-{}", record.id).into();
+                insert(
+                    &connection,
+                    "INSERT INTO transcript_events VALUES (?, ?, ?, ?)",
+                    &[
+                        text(format!("session-{}", log.group)),
+                        integer(record.id),
+                        text(event.to_string()),
+                        integer(u64::try_from(when(record.at).millis()).unwrap()),
+                    ],
+                );
+            }
+        }
+        vec![(path, modified)]
+    }
+
+    stale_database_tests!(Layout {
+        env: "OPENCLAW_DIR",
+        roots: &["a", "b"],
+        diverges_across_groups: true,
+        skips_alone: false,
+        write,
+        reports: |shared| ccusage_adapter_common::parity::every_report(
+            &ccusage_adapter_openclaw::SOURCE,
+            shared
+        ),
+    });
+}

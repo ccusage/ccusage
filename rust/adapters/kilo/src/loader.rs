@@ -15,10 +15,13 @@ use super::{
 };
 
 pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
-    let db_paths: Vec<PathBuf> = paths(cx.diagnostics, cx.shared.debug)
+    let mut db_paths: Vec<PathBuf> = paths(cx.diagnostics, cx.shared.debug)
         .iter()
         .filter_map(|path| db_path(path))
         .collect();
+    // NOTE(2026-12-28): The first database wins a message ID, so skip them only all together.
+    cx.stale_logs()
+        .retain_database_groups(&mut db_paths, |_| ());
     let pricing = cx.pricing.table(cx.shared.mode);
     let loaded = load_entries_from_databases(&db_paths, cx, pricing);
     let mut entries = dedupe_first_wins(loaded, |(id, _)| id.clone())

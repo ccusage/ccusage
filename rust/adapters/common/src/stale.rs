@@ -44,6 +44,16 @@ impl<'a> StaleLogs<'a> {
         self.retain_groups(files, key, changed_before);
     }
 
+    /// [`Self::retain_file_groups`] for SQLite databases.
+    #[cfg(feature = "sqlite")]
+    pub fn retain_database_groups<T: AsRef<Path>, K: Eq + Hash>(
+        &self,
+        databases: &mut Vec<T>,
+        key: impl Fn(&T) -> K,
+    ) {
+        self.retain_groups(databases, key, crate::sqlite::changed_before);
+    }
+
     fn retain_groups<T: AsRef<Path>, K: Eq + Hash>(
         &self,
         units: &mut Vec<T>,
