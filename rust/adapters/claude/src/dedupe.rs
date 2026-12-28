@@ -649,7 +649,7 @@ fn reused_messages<'a, E: DedupEntry + 'a>(
             continue;
         }
         let input = Input {
-            uncounted: None,
+            uncounted_at: None,
             ..input(row)
         };
         let known = parents.entry(slot).or_insert(ParentIds {
@@ -1241,7 +1241,7 @@ struct Input {
     tokens: u64,
     cache_reads: u64,
     cache_writes: u64,
-    uncounted: Option<(TimestampMs, u64)>,
+    uncounted_at: Option<TimestampMs>,
 }
 
 fn input(row: &(impl DedupEntry + ?Sized)) -> Input {
@@ -1249,13 +1249,13 @@ fn input(row: &(impl DedupEntry + ?Sized)) -> Input {
     let tokens = usage.input_tokens;
     let cache_reads = usage.cache_read_input_tokens;
     let cache_writes = usage.cache_creation_token_count();
-    // NOTE(2026-12-28): Without any input count, equal zeros would join every response, or tie two of them through an unfinished first line. Copies keep their timestamp, so compare that and the output.
+    // NOTE(2026-12-28): Without any input count, equal zeros would join every response, or tie two of them through an unfinished first line. Copies keep their timestamp, so compare that instead.
     let uncounted = tokens == 0 && cache_reads == 0 && cache_writes == 0;
     Input {
         tokens,
         cache_reads,
         cache_writes,
-        uncounted: uncounted.then(|| (row.timestamp(), usage.output_tokens)),
+        uncounted_at: uncounted.then(|| row.timestamp()),
     }
 }
 

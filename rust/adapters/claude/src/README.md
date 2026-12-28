@@ -60,17 +60,17 @@ Sidechain entries:
   input or cache counts differ and any of them has no request ID. Ignore
   parents with no request ID and no tokens. For a reused ID, the session only
   identifies a copy if the input and cache counts are equal too. If all of
-  those counts are zero, the timestamp and output must be equal instead.
+  those counts are zero, the timestamps must be equal instead.
 - Follow these links between sidechain rows before choosing survivors. Drop
   every copy linked to a parent. If no parent explains a linked group, count
   the row with the most tokens once. Break ties by the usual detail rules, then
-  by the earliest timestamp. Rows of one session that all have request IDs skip
+  by the earliest timestamp. Rows of one session whose ID is not reused skip
   this grouping, so equal copies there keep the first row read. Links never
   merge two parent requests, and copies with no link to each other stay
   separate.
 - A parent row without a request ID belongs to a request when a sidechain row
   has the same session, timestamp, input and cache counts, and that request's
-  parent has the same counts. That parent must share the sidechain row's
+  parent has the same counts (and timestamp, if all of them are zero). That parent must share the sidechain row's
   request ID or the session. Otherwise count the row separately, unless the
   timestamp and response rules below match it.
 - Skip the last two steps for a message with an empty request ID.

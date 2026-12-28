@@ -1250,7 +1250,7 @@ fn an_unfinished_line_does_not_tie_two_responses_of_a_reused_id() {
 }
 
 #[test]
-fn a_reused_message_id_without_input_counts_compares_the_output() {
+fn a_reused_message_id_without_input_counts_compares_the_timestamp() {
     let row = |request: &str, sidechain, output, timestamp| {
         let mut row = at("a", request, sidechain, 0, timestamp);
         row.usage.output_tokens = output;
@@ -1260,7 +1260,7 @@ fn a_reused_message_id_without_input_counts_compares_the_output() {
         row("p1", false, 5, 1),
         row("p2", false, 6, 2),
         row("s", true, 7, 3),
-        row("r", true, 6, 2),
+        row("r", true, 1, 2),
     ];
     in_every_order(&mut rows, |kept| {
         let mut outputs = kept
