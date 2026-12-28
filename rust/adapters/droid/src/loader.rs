@@ -28,7 +28,7 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     .flatten()
     .collect::<Vec<_>>();
     ccusage_core::sort::by_timestamp(&mut parsed, |entry| entry.timestamp);
-    Ok(dedupe_last_wins(parsed, |entry| entry.session_id.clone())
+    Ok(dedupe_last_wins(parsed, |entry| &entry.session_id)
         .into_iter()
         .rev()
         .map(|entry| to_loaded_entry(entry, tz, pricing))

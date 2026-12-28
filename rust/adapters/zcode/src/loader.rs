@@ -49,7 +49,7 @@ pub(crate) fn load_entries_for_context(cx: &LoadContext<'_>) -> Result<Vec<Loade
     cx.stale_logs()
         .retain_database_groups(&mut db_paths, |_| ());
     let loaded = load_entries_from_databases(&db_paths, tz, shared, pricing, cx.diagnostics);
-    let mut entries: Vec<_> = dedupe_first_wins(loaded, |(id, _)| id.clone())
+    let mut entries: Vec<_> = dedupe_first_wins(loaded, |(id, _)| id)
         .into_iter()
         .map(|(_, entry)| entry)
         .collect();
