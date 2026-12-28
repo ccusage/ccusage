@@ -316,6 +316,73 @@ fn counts_only_usage_records_linked_to_compaction_events() {
 }
 
 #[test]
+fn a_late_marker_uses_the_model_tier_and_time_of_the_first_record() {
+    let tier = |name| crate::test_support::service_tier_line("2026-09-01T00:00:00Z", name);
+    let fixture = fs_fixture!({
+        "session.jsonl": [
+            r#"{"type":"turn_context","payload":{"model":"gpt-5-mini"}}"#.to_owned(),
+            tier("fast"),
+            r#"{"timestamp":"2026-09-01T00:00:01Z","type":"token_usage_record","payload":{"response_id":"a","usage":{"input_tokens":50}}}"#.to_owned(),
+            r#"{"type":"turn_context","payload":{"model":"gpt-5"}}"#.to_owned(),
+            tier("flex"),
+            r#"{"timestamp":"2026-09-01T00:00:03Z","type":"token_usage_record","payload":{"response_id":"a","model":"gpt-5","usage":{"input_tokens":75}}}"#.to_owned(),
+            r#"{"type":"compacted","payload":{"compaction_response_id":"a"}}"#.to_owned(),
+        ].join("\n"),
+    });
+    let events = crate::test_support::rollout_events(fixture.root());
+    let [event] = events.as_slice() else {
+        panic!("expected exactly one compaction")
+    };
+    assert_eq!(event.input_tokens, 50);
+    assert_eq!(event.last_activity, "2026-09-01T00:00:01Z");
+    assert_eq!(event.model, "gpt-5-mini");
+    assert!(event.is_fallback_model);
+    assert_eq!(event.service_tier, Some(CodexServiceTier::Fast));
+}
+
+#[test]
+fn late_compaction_resolves_auto_review_on_the_request_date() {
+    let fixture = fs_fixture!({
+        "session.jsonl": [
+            r#"{"type":"turn_context","payload":{"model":"codex-auto-review"}}"#,
+            r#"{"timestamp":"2026-07-29T23:59:59Z","type":"token_usage_record","payload":{"response_id":"a","usage":{"input_tokens":50}}}"#,
+            r#"{"type":"turn_context","payload":{"model":"gpt-5"}}"#,
+            r#"{"timestamp":"2026-07-30T00:00:01Z","type":"compacted","payload":{"compaction_response_id":"a"}}"#,
+        ].join("\n"),
+    });
+    let events = crate::test_support::rollout_events(fixture.root());
+    let [event] = events.as_slice() else {
+        panic!("expected exactly one compaction")
+    };
+    assert_eq!(event.model, "gpt-5.4");
+    assert!(event.is_fallback_model);
+}
+
+#[test]
+fn parent_history_keeps_the_request_time_when_a_snapshot_precedes_the_marker() {
+    let fixture = fs_fixture!({
+        "session.jsonl": [
+            r#"{"type":"session_meta","payload":{"id":"parent"}}"#,
+            r#"{"timestamp":"2026-09-01T00:00:01Z","type":"token_usage_record","payload":{"response_id":"a","usage":{"input_tokens":100}}}"#,
+            r#"{"timestamp":"2026-09-01T00:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100}}}}"#,
+            r#"{"timestamp":"2026-09-01T00:00:03Z","type":"token_usage_record","payload":{"response_id":"b","usage":{"input_tokens":10}}}"#,
+            r#"{"type":"compacted","payload":{"compaction_response_id":"a"}}"#,
+            r#"{"type":"compacted","payload":{"compaction_response_id":"missing"}}"#,
+        ].join("\n"),
+    });
+    let history = read_parent_history(
+        fixture.root(),
+        &fixture.path("session.jsonl"),
+        &Diagnostics::new("codex"),
+    );
+    assert_eq!(history.compactions.len(), 1);
+    assert_eq!(
+        history.compactions.get("a").copied(),
+        parse_ts_timestamp("2026-09-01T00:00:01Z")
+    );
+}
+
+#[test]
 fn usage_record_models_do_not_replace_the_active_turn_model() {
     for marker in [
         r#"{"type":"compacted","payload":{"compaction_response_id":"response-1"}}"#,

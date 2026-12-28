@@ -4,7 +4,11 @@ use ccusage_adapter_common::{
     jsonl,
 };
 use ccusage_core::{Diagnostics, Skip, SkipKind, fast::LinePrefilter};
-use std::{ops::ControlFlow, path::Path, sync::LazyLock};
+use std::{
+    ops::ControlFlow,
+    path::Path,
+    sync::{Arc, LazyLock},
+};
 
 use memchr::memmem::Finder;
 use serde_json::Value;
@@ -63,17 +67,49 @@ enum CodexLineKind {
 #[derive(Default)]
 struct CodexCompactionUsageState {
     compacted_response_ids: FxHashSet<String>,
-    pending_usage: FxHashMap<String, CodexPendingUsage>,
-    emitted_response_ids: FxHashSet<String>,
-    latest_usage_response_id: Option<String>,
+    pending_usage: FxHashMap<Arc<str>, CodexPendingUsage>,
+    // NOTE(2026-12-28): A later compaction marker can refer to an already counted snapshot. Its children still need the original request time to identify the copy.
+    accounted: FxHashMap<Arc<str>, TimestampMs>,
+    latest_usage_response_id: Option<Arc<str>>,
     latest_record_awaits_snapshot: bool,
-    recorded_usage_timestamps: Option<FxHashMap<String, TimestampMs>>,
     recorded_usage_id_bytes: usize,
 }
 
 struct CodexPendingUsage {
-    event: CodexTokenUsageEvent,
+    timestamp: TimestampMs,
+    last_activity: String,
+    model: Option<String>,
+    is_fallback_model: bool,
+    service_tier: Option<CodexServiceTier>,
+    usage: CodexRawUsage,
     thread_token_usage: Option<CodexRawUsage>,
+}
+
+impl CodexPendingUsage {
+    fn into_event(mut self, session_id: &str, response_id: &str) -> CodexTokenUsageEvent {
+        let (model, is_fallback_model) = resolve_codex_usage_model(
+            None,
+            self.timestamp,
+            &mut self.model,
+            &mut self.is_fallback_model,
+        );
+        CodexTokenUsageEvent {
+            session_id: session_id.to_owned(),
+            response_id: Some(response_id.to_owned()),
+            record_response_id: None,
+            timestamp: self.timestamp,
+            last_activity: self.last_activity,
+            model,
+            input_tokens: self.usage.input_tokens,
+            cached_input_tokens: self.usage.cached_input_tokens,
+            cache_creation_tokens: self.usage.cache_creation_tokens,
+            output_tokens: self.usage.output_tokens,
+            reasoning_output_tokens: self.usage.reasoning_output_tokens,
+            total_tokens: self.usage.total_tokens,
+            is_fallback_model,
+            service_tier: self.service_tier,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -259,9 +295,6 @@ fn visit_codex_session_file_inner(
     let diagnostics = isolated.as_ref().unwrap_or(reader.diagnostics);
     let mut state = CodexSessionUsageState::default();
     let required = history.is_some();
-    if required {
-        state.compaction_usage.recorded_usage_timestamps = Some(FxHashMap::default());
-    }
     let mut fallback_timestamp = None;
     let mut missing_parent = None;
     let mut seen_session_meta = false;
@@ -302,8 +335,6 @@ fn visit_codex_session_file_inner(
                             opened_path,
                             current.source_bytes(),
                         ));
-                        state.compaction_usage.recorded_usage_timestamps =
-                            Some(FxHashMap::default());
                     }
                 }
             }
@@ -406,11 +437,13 @@ fn visit_codex_session_file_inner(
             }
             if !required
                 && let Some(usage) = history.as_ref()
-                && let Some(timestamps) = &state.compaction_usage.recorded_usage_timestamps
-                && usage.over_budget(timestamps, state.compaction_usage.recorded_usage_id_bytes)
+                && usage.over_budget(
+                    state.compaction_usage.accounted.capacity()
+                        + state.compaction_usage.pending_usage.capacity(),
+                    state.compaction_usage.recorded_usage_id_bytes,
+                )
             {
                 *history = None;
-                state.compaction_usage.recorded_usage_timestamps = None;
                 replay.recording = None;
             }
             ControlFlow::Continue(())
@@ -439,10 +472,11 @@ fn visit_codex_session_file_inner(
         Ok((None, complete)) => complete,
     };
 
-    if let Some(history) = history
-        && let Some(timestamps) = state.compaction_usage.recorded_usage_timestamps
-    {
-        history.finish(state.compaction_usage.compacted_response_ids, timestamps);
+    if let Some(history) = history {
+        history.finish(
+            state.compaction_usage.compacted_response_ids,
+            state.compaction_usage.accounted,
+        );
     }
     if complete
         && fallback_timestamp.is_none()
@@ -554,14 +588,12 @@ fn visit_codex_session_entry(
         else {
             return;
         };
-        let response_id = response_id.to_string();
         compaction_usage
             .compacted_response_ids
-            .insert(response_id.clone());
-        if let Some(pending) = compaction_usage.pending_usage.remove(&response_id)
-            && compaction_usage.emitted_response_ids.insert(response_id)
-        {
-            replay.visit(pending.event, visit);
+            .insert(response_id.to_owned());
+        if let Some((key, pending)) = compaction_usage.pending_usage.remove_entry(response_id) {
+            compaction_usage.accounted.insert(key, pending.timestamp);
+            replay.visit(pending.into_event(session_id, response_id), visit);
         }
         return;
     }
@@ -577,8 +609,7 @@ fn visit_codex_session_entry(
         else {
             return;
         };
-        let response_id = response_id.to_string();
-        if compaction_usage.emitted_response_ids.contains(&response_id) {
+        if compaction_usage.accounted.contains_key(response_id) {
             return;
         }
         let raw_usage = match payload.usage {
@@ -602,63 +633,35 @@ fn visit_codex_session_entry(
             return;
         }
 
-        if let Some(timestamps) = compaction_usage.recorded_usage_timestamps.as_mut() {
-            timestamps
-                .entry(response_id.clone())
-                .or_insert_with_key(|id| {
-                    compaction_usage.recorded_usage_id_bytes += id.capacity();
-                    timestamp
-                });
+        compaction_usage.latest_record_awaits_snapshot = true;
+        if let Some((id, _)) = compaction_usage.pending_usage.get_key_value(response_id) {
+            compaction_usage.latest_usage_response_id = Some(Arc::clone(id));
+            return;
         }
-
         let parsed_model = codex_model_from_payload(payload);
-        let model_was_inferred = parsed_model.is_none();
-        let mut request_model = current_model.clone();
-        let mut request_model_is_fallback = *current_model_is_fallback;
-        let (model, is_fallback_model) = resolve_codex_usage_model(
-            parsed_model,
-            timestamp,
-            &mut request_model,
-            &mut request_model_is_fallback,
-        );
-        let event = CodexTokenUsageEvent {
-            session_id: session_id.to_string(),
-            response_id: Some(response_id.clone()),
-            record_response_id: None,
+        let pending = CodexPendingUsage {
             timestamp,
             last_activity,
-            model,
-            input_tokens: raw_usage.input_tokens,
-            cached_input_tokens: raw_usage.cached_input_tokens,
-            cache_creation_tokens: raw_usage.cache_creation_tokens,
-            output_tokens: raw_usage.output_tokens,
-            reasoning_output_tokens: raw_usage.reasoning_output_tokens,
-            total_tokens: raw_usage.total_tokens,
-            is_fallback_model: is_fallback_model || model_was_inferred,
+            is_fallback_model: parsed_model.is_none(),
+            model: parsed_model.or_else(|| current_model.clone()),
             service_tier: *current_service_tier,
+            usage: raw_usage,
+            thread_token_usage: payload
+                .thread_token_usage
+                .decoded()
+                .map(normalize_codex_raw_usage),
         };
-
-        compaction_usage.latest_usage_response_id = Some(response_id.clone());
-        compaction_usage.latest_record_awaits_snapshot = true;
-
+        let id = Arc::<str>::from(response_id);
+        compaction_usage.recorded_usage_id_bytes += id.len();
+        compaction_usage.latest_usage_response_id = Some(Arc::clone(&id));
         if compaction_usage
             .compacted_response_ids
-            .contains(&response_id)
+            .contains(response_id)
         {
-            if compaction_usage.emitted_response_ids.insert(response_id) {
-                replay.visit(event, visit);
-            }
+            compaction_usage.accounted.insert(id, timestamp);
+            replay.visit(pending.into_event(session_id, response_id), visit);
         } else {
-            compaction_usage
-                .pending_usage
-                .entry(response_id)
-                .or_insert(CodexPendingUsage {
-                    event,
-                    thread_token_usage: payload
-                        .thread_token_usage
-                        .decoded()
-                        .map(normalize_codex_raw_usage),
-                });
+            compaction_usage.pending_usage.insert(id, pending);
         }
         return;
     }
@@ -730,17 +733,15 @@ fn visit_codex_session_entry(
             .pending_usage
             .get(response_id)
             .is_some_and(|pending| {
-                pending.event.raw_usage() == raw_usage
+                pending.usage == raw_usage
                     || pending.thread_token_usage.zip(total_usage).is_some_and(
                         |(recorded, total)| recorded == normalize_codex_raw_usage(total),
                     )
             })
+        && let Some((id, pending)) = compaction_usage.pending_usage.remove_entry(response_id)
     {
-        record_response_id = record_awaits_snapshot.then(|| response_id.as_str().into());
-        compaction_usage.pending_usage.remove(response_id);
-        compaction_usage
-            .emitted_response_ids
-            .insert(response_id.clone());
+        record_response_id = record_awaits_snapshot.then(|| Arc::clone(&id));
+        compaction_usage.accounted.insert(id, pending.timestamp);
     }
 
     let parsed_model =
