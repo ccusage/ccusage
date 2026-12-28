@@ -30,8 +30,9 @@ pub(crate) fn parse_database(
     path: &Path,
     diagnostics: &Diagnostics,
 ) -> DatabaseResult<ParsedDatabase> {
+    // NOTE(2026-12-28): Each reader scans metadata once. A negative cache size requests KiB regardless of the database page size.
     connection
-        .execute("BEGIN DEFERRED TRANSACTION")
+        .execute("BEGIN DEFERRED TRANSACTION; PRAGMA cache_size = -64")
         .map_err(sqlite_failure)?;
     if database_snapshot_is_empty(connection)? {
         return Ok(ParsedDatabase::EmptySnapshot);

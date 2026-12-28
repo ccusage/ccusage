@@ -11,6 +11,21 @@ use super::{DEFAULT_MODEL, EventContext, ModelUsage, append_usage_event, merge_u
 use ccusage_core::{TimestampMs, TokenUsageRaw, parse_ts_timestamp};
 
 #[test]
+fn a_conversation_scan_reduces_the_readers_page_cache() {
+    let fixture = ccusage_test_support::Fixture::new();
+    let path = fixture.path("conversation.db");
+    super::test_support::create_database(&path, &[], &[], &[]);
+    let db = ccusage_adapter_common::sqlite::open_read_only(&path).unwrap();
+    db.execute("PRAGMA cache_size = -2048").unwrap();
+    let diagnostics = ccusage_core::Diagnostics::new("antigravity");
+    super::parse_database(&db, &path, &diagnostics).unwrap();
+
+    let mut cache = db.prepare("PRAGMA cache_size").unwrap();
+    assert_eq!(cache.next().unwrap(), ::sqlite::State::Row);
+    assert_eq!(cache.read::<i64, _>(0).unwrap(), -64);
+}
+
+#[test]
 fn merge_prefers_resolved_then_placeholder_then_default_model() {
     let event = |model: Option<&str>| {
         let mut events = Vec::new();
