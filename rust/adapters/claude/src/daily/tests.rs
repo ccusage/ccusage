@@ -50,9 +50,12 @@ fn usage_prefilter_matches_the_original_marker_on_generated_lines() {
                 write!(key, "\\u{letter:04x}").unwrap();
             }
         }
-        for delimiter in [":{", ": {", " :{", ":\t{", ":null", ":"] {
+        for delimiter in [":{", ": {", " :{", ":\t{", " \r:\n {", ":null", ":"] {
             let fragment = format!(r#""{key}"{delimiter}"#);
             let lines = [
+                format!(r#"{{"usage":null,"message":{{{fragment}"#),
+                format!(r#"{{"message":{{{fragment}}},"usage":null}}"#),
+                format!(r#"{{"message":{{{fragment}}},"text":"usage"}}"#),
                 format!(r#"{{"message":{{{fragment}"#) + "}}}",
                 format!(r#"{{"decoy":{{{fragment}"#) + "}}}",
                 format!(

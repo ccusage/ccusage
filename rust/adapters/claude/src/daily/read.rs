@@ -11,6 +11,7 @@ use std::{
 };
 
 use jiff::tz::TimeZone as JiffTimeZone;
+use memchr::memmem::Finder;
 
 use crate::{
     IteratedTokenUsage, Rejection, TimestampMs, TokenUsageRaw,
@@ -77,9 +78,17 @@ pub(super) struct Admitted<'a> {
 }
 
 fn has_usage_marker(line: &[u8]) -> bool {
-    static USAGE_MARKER: LazyLock<LinePrefilter> =
-        LazyLock::new(|| LinePrefilter::all(&[br#""usage":{"#]));
-    USAGE_MARKER.matches(line)
+    const MARKER: &[u8] = br#""usage":{"#;
+    static KEY: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(br#""usage""#));
+    static ASCII_ESCAPE: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(br"\u00"));
+    static FALLBACK: LazyLock<LinePrefilter> = LazyLock::new(|| LinePrefilter::all(&[MARKER]));
+
+    // NOTE(2026-12-28): Tool output contains many opening braces. A usage key must appear literally or encode at least one ASCII letter as \u00XX.
+    match KEY.find(line) {
+        Some(start) if line[start..].starts_with(MARKER) => true,
+        None if ASCII_ESCAPE.find(line).is_none() => false,
+        _ => FALLBACK.matches(line),
+    }
 }
 
 pub(super) fn admit<'a>(json: &'a JsonText<'a>) -> std::result::Result<Admitted<'a>, Refusal> {
