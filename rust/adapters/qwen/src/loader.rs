@@ -1,5 +1,5 @@
 use ccusage_adapter_common::{
-    billing::ModelPriceCache, dedupe::dedupe_first_wins, source::LoadContext,
+    billing::ModelPriceCache, dedupe::first_occurrences, source::LoadContext,
     units::read_typed_units_state,
 };
 use ccusage_core::cli::AgentReportKind;
@@ -25,9 +25,17 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
             parser::read_chat_file(prices, file, cx.window.timezone(), pricing, cx.diagnostics)
         },
     );
-    let mut entries = dedupe_first_wins(loaded.into_iter().flatten().flatten(), parser::entry_id)
+    let count = loaded.iter().flatten().map(Vec::len).sum();
+    let keep = first_occurrences(
+        loaded.iter().flatten().flatten().map(parser::ReplayKey),
+        count,
+    );
+    let mut entries = loaded
         .into_iter()
-        .map(|entry| entry.entry)
+        .flatten()
+        .flatten()
+        .zip(keep)
+        .filter_map(|(entry, keep)| keep.then_some(entry.entry))
         .collect::<Vec<_>>();
     LoadedEntry::sort_by_timestamp(&mut entries);
     Ok(entries)

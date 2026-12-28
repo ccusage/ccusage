@@ -21,7 +21,7 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     cx.stale_logs()
         .retain_database_groups(&mut db_paths, |_| ());
     let loaded = load_state_db_entries(&db_paths, cx.shared.single_thread, cx.diagnostics);
-    let mut entries: Vec<_> = dedupe_first_wins(loaded, |entry| entry.session_id.clone())
+    let mut entries: Vec<_> = dedupe_first_wins(loaded, |entry| &entry.session_id)
         .into_iter()
         .map(|entry| to_loaded_entry(entry, tz, cx.shared.mode, pricing))
         .collect();

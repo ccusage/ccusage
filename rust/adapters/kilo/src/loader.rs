@@ -24,7 +24,7 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
         .retain_database_groups(&mut db_paths, |_| ());
     let pricing = cx.pricing.table(cx.shared.mode);
     let loaded = load_entries_from_databases(&db_paths, cx, pricing);
-    let mut entries = dedupe_first_wins(loaded, |(id, _)| id.clone())
+    let mut entries = dedupe_first_wins(loaded, |(id, _)| id)
         .into_iter()
         .map(|(_, entry)| entry)
         .collect::<Vec<_>>();

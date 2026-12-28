@@ -1,6 +1,7 @@
 use ccusage_core::cost::PriceTable;
 use ccusage_core::pricing::MatchKind;
 use std::{
+    hash::{Hash, Hasher},
     path::Path,
     sync::{Arc, OnceLock},
 };
@@ -91,7 +92,7 @@ pub(super) fn read_chat_file(
             prices,
             file,
             (&project, &project_path),
-            &record,
+            record,
             tz,
             pricing,
         ) {
@@ -120,7 +121,7 @@ fn parse_line(
     prices: &mut ModelPriceCache,
     file: &Path,
     (project, project_path): (&Arc<str>, &Arc<str>),
-    record: &QwenLine,
+    record: QwenLine,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> std::result::Result<Option<QwenEntry>, MissingTimestamp> {
@@ -176,9 +177,9 @@ fn parse_line(
         return Ok(None);
     }
 
-    let timestamp_text = record.timestamp.as_ref().ok_or(MissingTimestamp)?;
-    let timestamp = parse_ts_timestamp(timestamp_text).ok_or(MissingTimestamp)?;
-    let session_id = record.session_id.clone().unwrap_or_else(|| {
+    let timestamp_text = record.timestamp.ok_or(MissingTimestamp)?;
+    let timestamp = parse_ts_timestamp(&timestamp_text).ok_or(MissingTimestamp)?;
+    let session_id = record.session_id.unwrap_or_else(|| {
         let stem = file
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -187,7 +188,6 @@ fn parse_line(
     });
     let model = record
         .model
-        .clone()
         .unwrap_or_else(|| DEFAULT_QWEN_MODEL.to_string());
     let (cost, missing_pricing_model, estimated_pricing) = price_qwen(
         prices,
@@ -198,7 +198,7 @@ fn parse_line(
         pricing,
     );
     Ok(Some(QwenEntry {
-        source_timestamp: timestamp_text.clone(),
+        source_timestamp: timestamp_text,
         replay_counts,
         entry: LoadedEntry {
             usage: raw_usage,
@@ -257,18 +257,32 @@ fn qwen_model_candidates(model: &str) -> Vec<String> {
     ]
 }
 
-pub(super) fn entry_id(entry: &QwenEntry) -> String {
-    let usage = entry.usage;
-    serde_json::json!([
+pub(super) struct ReplayKey<'a>(pub(super) &'a QwenEntry);
+
+impl PartialEq for ReplayKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        entry_id(self.0) == entry_id(other.0)
+    }
+}
+
+impl Eq for ReplayKey<'_> {}
+
+impl Hash for ReplayKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        entry_id(self.0).hash(state);
+    }
+}
+
+fn entry_id(entry: &QwenEntry) -> (&str, &str, &str, u64, u64, u64, u64) {
+    (
         entry.session_id.as_ref(),
         entry.source_timestamp.as_str(),
         entry.model.as_deref().unwrap_or_default(),
-        usage.input_tokens,
+        entry.usage.input_tokens,
         entry.replay_counts.0,
-        usage.cache_read_input_tokens,
-        entry.replay_counts.1
-    ])
-    .to_string()
+        entry.usage.cache_read_input_tokens,
+        entry.replay_counts.1,
+    )
 }
 
 #[cfg(test)]
@@ -355,7 +369,7 @@ mod tests {
             &mut ModelPriceCache::default(),
             Path::new("/tmp/project/chat.jsonl"),
             (&Arc::from("qwen"), &Arc::from("unknown")),
-            &record,
+            record,
             &jiff::tz::TimeZone::UTC,
             PriceTable::Calculate(&pricing),
         )
@@ -429,7 +443,7 @@ mod tests {
             &mut ModelPriceCache::default(),
             Path::new("/tmp/project/chat.jsonl"),
             (&Arc::from("qwen"), &Arc::from("unknown")),
-            &record,
+            record,
             &jiff::tz::TimeZone::UTC,
             pricing,
         )
@@ -518,7 +532,7 @@ mod tests {
             &mut ModelPriceCache::default(),
             Path::new("/tmp/project/chat.jsonl"),
             (&Arc::from("qwen"), &Arc::from("unknown")),
-            &record,
+            record,
             &jiff::tz::TimeZone::UTC,
             PriceTable::Calculate(&pricing),
         )
@@ -558,6 +572,19 @@ mod tests {
     }
 
     #[test]
+    fn replay_keys_match_across_allocations_but_keep_distinct_source_timestamps() {
+        let usage = serde_json::json!({"promptTokenCount": 40, "candidatesTokenCount": 7});
+        let first = parse_usage(usage.clone());
+        let copy = parse_usage(usage.clone());
+        let mut same_instant = parse_usage(usage);
+        same_instant.source_timestamp = first.source_timestamp.replace('Z', "+00:00");
+        let mut keys = ccusage_core::fast::FxHashSet::default();
+        assert!(keys.insert(ReplayKey(&first)));
+        assert!(!keys.insert(ReplayKey(&copy)));
+        assert!(keys.insert(ReplayKey(&same_instant)));
+    }
+
+    #[test]
     fn entry_id_is_unambiguous_for_colon_fields() {
         let entry = QwenEntry {
             replay_counts: (2, 4),
@@ -593,7 +620,15 @@ mod tests {
 
         assert_eq!(
             entry_id(&entry),
-            r#"["session:1","2026-01-02T00:00:00.000Z","model:1",1,2,3,4]"#
+            (
+                "session:1",
+                "2026-01-02T00:00:00.000Z",
+                "model:1",
+                1,
+                2,
+                3,
+                4
+            )
         );
     }
 }
