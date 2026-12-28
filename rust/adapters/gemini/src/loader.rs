@@ -1,4 +1,6 @@
-use ccusage_adapter_common::{source::LoadContext, units::read_documents};
+use ccusage_adapter_common::{
+    flatten_and_sort_entries, source::LoadContext, units::read_document_batches,
+};
 
 use crate::{LoadedEntry, Result};
 
@@ -11,20 +13,23 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let mut files = discover_log_files(cx.diagnostics)?;
     cx.stale_logs().retain_files(&mut files);
     let pricing = cx.pricing.table(cx.shared.mode);
-    let mut events = read_documents(
+    let tz = cx.window.timezone();
+    let batches = read_document_batches(
         &files,
         cx.shared.single_thread,
         cx.diagnostics,
-        |reader, file| match file.extension().and_then(|extension| extension.to_str()) {
-            Some("jsonl") => parse_jsonl_file(file, cx.diagnostics),
-            _ => parse_json_file(reader, file, cx.diagnostics),
+        |reader, file| {
+            let events = match file.extension().and_then(|extension| extension.to_str()) {
+                Some("jsonl") => parse_jsonl_file(file, cx.diagnostics)?,
+                _ => parse_json_file(reader, file, cx.diagnostics)?,
+            };
+            Ok(events
+                .into_iter()
+                .map(|event| event_to_loaded(&mut reader.prices, event, tz, pricing))
+                .collect())
         },
     );
-    events.sort_by_key(|event| event.timestamp);
-    Ok(events
-        .into_iter()
-        .map(|event| event_to_loaded(event, cx.window.timezone(), pricing))
-        .collect())
+    Ok(flatten_and_sort_entries(batches, cx.shared.single_thread))
 }
 
 #[cfg(test)]

@@ -1,12 +1,9 @@
 use ccusage_core::cost::PriceTable;
-use ccusage_core::{
-    AdditionalTokens,
-    cost::{EntryPricing, UsageGranularity, price_entry},
-    pricing::MatchKind,
-};
+use ccusage_core::{AdditionalTokens, pricing::MatchKind};
 use std::{collections::HashMap, fmt, path::Path, sync::Arc};
 
 use ccusage_adapter_common::{
+    billing::ModelPriceCache,
     jsonl,
     units::{DocumentReader, UnitError},
 };
@@ -181,7 +178,7 @@ enum TokenRejection {
 
 #[derive(Debug, Clone)]
 pub(super) struct GeminiUsageEvent {
-    pub(super) timestamp: TimestampMs,
+    timestamp: TimestampMs,
 
     session_id: String,
     model: String,
@@ -605,6 +602,7 @@ fn normalize_session_input(tokens: GeminiTokens) -> (u64, u64) {
 }
 
 pub(super) fn event_to_loaded(
+    prices: &mut ModelPriceCache,
     event: GeminiUsageEvent,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
@@ -618,34 +616,28 @@ pub(super) fn event_to_loaded(
         cache_creation: None,
     };
     let extra_total_tokens = AdditionalTokens::from_total(usage, 0, event.total_tokens).total();
-    let names = model_candidates(&event.model);
-    let candidates: Vec<_> = names
-        .iter()
-        .map(|name| (name.as_str(), MatchKind::Fuzzy))
-        .collect();
-    let priced = price_entry(
-        EntryPricing {
-            granularity: UsageGranularity::Request,
-            usage,
-            reasoning_tokens: event.reasoning_tokens,
-            reported_model: Some(&event.model),
-            candidates: &candidates,
-            stored_cost: None,
-            timestamp: Some(event.timestamp),
-        },
+    let (cost, missing_pricing_model, estimated_pricing) = prices.price_request(
+        (&event.model, None, None),
+        usage,
+        event.reasoning_tokens,
+        Some(event.timestamp),
         pricing,
+        &mut |map| {
+            let names = model_candidates(&event.model);
+            let candidates: Vec<_> = names
+                .iter()
+                .map(|name| (name.as_str(), MatchKind::Fuzzy))
+                .collect();
+            map.resolve_handle(Some(&event.model), &candidates)
+                .map(|(_, handle)| handle)
+        },
     );
-    let cost = priced.cost;
-    let estimated_pricing = priced.estimated;
-    let missing_pricing_model = priced
-        .missing_pricing
-        .then(|| crate::model_aliases::resolve_model_name(&event.model).into_owned());
     LoadedEntry {
         date: date_at(event.timestamp, tz),
         timestamp: event.timestamp,
-        project: Arc::from("gemini"),
+        project: prices.intern("gemini"),
         session_id: Arc::from(event.session_id),
-        project_path: Arc::from("Gemini"),
+        project_path: prices.intern("Gemini"),
         cost,
         extra_total_tokens,
         credits: None,
@@ -843,6 +835,7 @@ mod tests {
         .unwrap();
 
         let entry = event_to_loaded(
+            &mut ModelPriceCache::default(),
             event.at("session", TimestampMs::UNIX_EPOCH),
             &JiffTimeZone::UTC,
             PriceTable::Calculate(&pricing),
@@ -870,6 +863,7 @@ mod tests {
             .unwrap();
 
             let entry = event_to_loaded(
+                &mut ModelPriceCache::default(),
                 event.at("session", TimestampMs::UNIX_EPOCH),
                 &JiffTimeZone::UTC,
                 PriceTable::Display,
