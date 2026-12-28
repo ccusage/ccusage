@@ -2220,9 +2220,9 @@
 	},
 	"XiaomiMiMo/MiMo-V2.6-Flash-RL": {
 		"cost": {
-			"cache_read": 0.0027,
-			"input": 0.126,
-			"output": 0.252
+			"cache_read": 0.0028,
+			"input": 0.14,
+			"output": 0.28
 		},
 		"limit": {
 			"context": 1048576
@@ -12613,17 +12613,6 @@
 			"context": 1048576
 		},
 		"provider": "baseten"
-	},
-	"deepseek-ai/DeepSeek-V4.1-Flash-1017-Uncensored": {
-		"cost": {
-			"cache_read": 0.01,
-			"input": 0.3,
-			"output": 1
-		},
-		"limit": {
-			"context": 1000000
-		},
-		"provider": "entrim"
 	},
 	"deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated": {
 		"cost": {
@@ -38575,17 +38564,6 @@
 			"context": 1000000
 		},
 		"provider": "kilo"
-	},
-	"scaledown/toolcall": {
-		"cost": {
-			"input": 0.05,
-			"output": 0
-		},
-		"exactOnly": true,
-		"limit": {
-			"context": 1000000
-		},
-		"provider": "nano-gpt"
 	},
 	"scaledown/toolcall-fast": {
 		"cost": {
