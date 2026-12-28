@@ -74,11 +74,15 @@ pub(super) struct DedupeIndexes {
     merged: FxHashMap<usize, usize>,
     rewrite_owners: FxHashMap<usize, Box<str>>,
     completion_rewrites: FxHashSet<RewriteKey>,
-    adopted_rows: FxHashSet<(u64, u64)>,
+    message_is_reused: bool,
     copies: Vec<(usize, Arc<str>)>,
 }
 
 impl DedupeIndexes {
+    fn replay_input(&self, row: &impl DedupEntry) -> Option<Input> {
+        self.message_is_reused.then(|| input(row))
+    }
+
     fn insert(&mut self, hash: u64, index: usize, alias: Option<&str>) {
         self.buckets
             .entry(hash)
@@ -182,20 +186,21 @@ impl DedupeIndexes {
 
 // NOTE(2026-03-09, #886): Claude Code bills fast-mode usage at a higher rate. Prefer the fast record when otherwise equal copies disagree on speed.
 fn reports_more_of_the_request<E: DedupEntry>(candidate: &E, existing: &E) -> bool {
-    let detail = |entry: &E| {
-        let usage = entry.usage();
-        let speed_rank = match usage.speed {
-            None => 0,
-            Some(Speed::Standard) => 1,
-            Some(Speed::Fast) => 2,
-        };
-        (
-            speed_rank,
-            usage.cache_creation.is_some(),
-            entry.records_cost(),
-        )
+    request_detail(candidate) > request_detail(existing)
+}
+
+fn request_detail(entry: &(impl DedupEntry + ?Sized)) -> (u8, bool, bool) {
+    let usage = entry.usage();
+    let speed_rank = match usage.speed {
+        None => 0,
+        Some(Speed::Standard) => 1,
+        Some(Speed::Fast) => 2,
     };
-    detail(candidate) > detail(existing)
+    (
+        speed_rank,
+        usage.cache_creation.is_some(),
+        entry.records_cost(),
+    )
 }
 
 // NOTE(2026-09-18, #1765): Claude Code can copy a response into multiple transcripts with the same message and request IDs. Match those IDs across sessions.
@@ -235,19 +240,25 @@ fn requestless_response_hash(entry: &impl DedupEntry) -> Option<u64> {
     ))
 }
 
-fn sidechain_replay_dedupe_hash(message_id: &str, session_id: &str) -> u64 {
+fn sidechain_replay_dedupe_hash(message_id: &str, session_id: &str, input: Option<Input>) -> u64 {
     let mut hasher = FxHasher::default();
     "sidechain-replay".hash(&mut hasher);
     message_id.hash(&mut hasher);
     session_id.hash(&mut hasher);
+    input.hash(&mut hasher);
     hasher.finish()
 }
 
-fn sidechain_entry_replay_dedupe_hash(message_id: &str, session_id: &str) -> u64 {
+fn sidechain_entry_replay_dedupe_hash(
+    message_id: &str,
+    session_id: &str,
+    input: Option<Input>,
+) -> u64 {
     let mut hasher = FxHasher::default();
     "sidechain-replay-entry".hash(&mut hasher);
     message_id.hash(&mut hasher);
     session_id.hash(&mut hasher);
+    input.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -302,6 +313,7 @@ fn dedupe_rows<E: DedupEntry>(
         by_row,
         completions,
         replays,
+        reused,
     } = index;
     let mut deduped_indexes = DedupeIndexes {
         completion_rewrites: completions
@@ -314,10 +326,17 @@ fn dedupe_rows<E: DedupEntry>(
     let mut copies = Vec::new();
     let mut updates = Vec::with_capacity(completions.len());
     let mut completions = completions.into_iter().peekable();
-    let mut replays = replays.into_iter().peekable();
-    for (position, entry) in rows {
+    let Replays {
+        copies: dropped,
+        in_hook_session,
+        rewrites,
+    } = replays;
+    let mut in_hook_session = in_hook_session.into_iter().peekable();
+    let mut dropped = dropped.into_iter().peekable();
+    for (position, mut entry) in rows {
         let slot = by_row[position];
-        let replayed = replays.next_if_eq(&position).is_some();
+        deduped_indexes.message_is_reused = reused.contains(&slot);
+        let replayed = dropped.next_if_eq(&position).is_some();
         let completion = completions.next_if(|c| c.position == position);
         if let Some(completion) = completion {
             let mut update = entry;
@@ -330,6 +349,9 @@ fn dedupe_rows<E: DedupEntry>(
         if replayed {
             continue;
         }
+        if in_hook_session.next_if_eq(&position).is_some() {
+            entry.include_hook_session();
+        }
         if let Some((index, discarded)) = push_message(
             entry,
             &mut messages[slot],
@@ -341,7 +363,27 @@ fn dedupe_rows<E: DedupEntry>(
             copies.push((index, discarded.owned_session_id()));
         }
     }
+    for rewrite in rewrites {
+        let slot = |hash| {
+            deduped_indexes
+                .buckets
+                .get(&hash)?
+                .find_map(|slot, _| Some(deduped_indexes.resolve(slot)))
+        };
+        if let Some((request, record)) = slot(rewrite.request).zip(slot(rewrite.record))
+            && deduped[request].message_id() == deduped[record].message_id()
+            && input(&deduped[request]) == input(&deduped[record])
+        {
+            let in_hook_session =
+                deduped[request].in_hook_session() || deduped[record].in_hook_session();
+            let kept = merge_slots(&mut deduped_indexes, &mut deduped, request, record);
+            if in_hook_session && deduped_indexes.resolve(record) == kept {
+                deduped[kept].include_hook_session();
+            }
+        }
+    }
     for (slot, mut update, rewrites) in updates {
+        deduped_indexes.message_is_reused = reused.contains(&slot);
         let Some(index) = deduped_indexes.request_slot(&messages[slot], &update, &deduped) else {
             push_message(
                 update,
@@ -371,6 +413,9 @@ fn dedupe_rows<E: DedupEntry>(
         {
             if !current.is_sidechain() {
                 copies.push((index, current.owned_session_id()));
+            }
+            if current.in_hook_session() {
+                update.include_hook_session();
             }
             deduped[index] = update;
         }
@@ -506,7 +551,8 @@ struct MessageIndex {
     messages: Vec<Message>,
     by_row: Vec<usize>,
     completions: Vec<Completion>,
-    replays: Vec<usize>,
+    replays: Replays,
+    reused: FxHashSet<usize>,
 }
 
 impl MessageIndex {
@@ -517,6 +563,7 @@ impl MessageIndex {
         let mut ids = FxHashMap::with_capacity_and_hasher(entry_count, Default::default());
         let mut origins = Vec::with_capacity(entry_count);
         let mut by_row = Vec::with_capacity(entry_count);
+        let mut sessions = SessionIds::default();
         for row in rows.clone() {
             let next = origins.len();
             let slot = match row.message_id() {
@@ -526,33 +573,47 @@ impl MessageIndex {
                 }
                 None => next,
             };
+            let session = sessions.id(row.session_id());
             if slot == next {
-                origins.push(Origins::default());
+                origins.push(Origins {
+                    session,
+                    ..Origins::default()
+                });
             }
+            let origin = &mut origins[slot];
+            origin.spans_sessions |= origin.session != session;
             if row.is_sidechain() {
-                origins[slot].sides = origins[slot].sides.saturating_add(1);
+                origin.sides = origin.sides.saturating_add(1);
             } else {
-                origins[slot].parent = true;
+                origin.parent = true;
+                origin.unnamed_parent |= row.request_id().is_none();
             }
             by_row.push(slot);
         }
         drop(ids);
         // NOTE(2026-12-27, #2946): Only messages seen in both streams can have a completion. Keep every copy in those groups until the price and timestamp checks finish.
-        let candidates = rows.enumerate().filter(|(position, _)| {
+        let candidates = rows.clone().enumerate().filter(|(position, _)| {
             let origin = &origins[by_row[*position]];
             origin.parent && origin.sides != 0
         });
-        let replays = if origins
-            .iter()
-            .any(|origin| origin.parent && origin.sides > 1)
-        {
-            let mut shared = candidates
+        let reused = reused_messages(
+            candidates
                 .clone()
-                .filter(|(position, _)| origins[by_row[*position]].sides > 1)
-                .map(|(position, row)| (position, row as &dyn DedupEntry));
-            copied_replays(&mut shared)
+                .map(|(position, row)| (by_row[position], row)),
+        );
+        let replays = if !reused.is_empty() || origins.iter().any(Origins::may_repeat_a_charge) {
+            let mut shared = rows.enumerate().filter_map(|(position, row)| {
+                let slot = by_row[position];
+                let reused = reused.contains(&slot);
+                (reused || origins[slot].may_repeat_a_charge()).then_some((
+                    position,
+                    row as &dyn DedupEntry,
+                    reused,
+                ))
+            });
+            resolve_replays(&mut shared)
         } else {
-            Vec::new()
+            Replays::default()
         };
         let completions = completed_responses(candidates);
         let messages = vec![Message::Pending; origins.len()];
@@ -561,82 +622,279 @@ impl MessageIndex {
             by_row,
             completions,
             replays,
+            reused,
         }
     }
+}
+
+struct ParentIds<'a> {
+    request: Option<&'a str>,
+    input: Input,
+    unnamed: bool,
+    inputs_differ: bool,
+}
+
+// NOTE(2026-12-28, #1635): A gateway can give every response the same message ID. Parents with two request IDs, or with different input counts that are not rewrites of one request, prove it. From then on the ID alone cannot show that a sidechain row repeats a parent.
+fn reused_messages<'a, E: DedupEntry + 'a>(
+    rows: impl Iterator<Item = (usize, &'a E)>,
+) -> FxHashSet<usize> {
+    let mut reused = FxHashSet::default();
+    let mut parents = FxHashMap::<usize, ParentIds<'_>>::default();
+    for (slot, row) in rows {
+        if row.is_sidechain() || reused.contains(&slot) {
+            continue;
+        }
+        let request = row.request_id();
+        if request.is_none() && usage_token_total(row) == 0 {
+            continue;
+        }
+        let input = Input {
+            uncounted_at: None,
+            ..input(row)
+        };
+        let known = parents.entry(slot).or_insert(ParentIds {
+            request,
+            input,
+            unnamed: false,
+            inputs_differ: false,
+        });
+        known.unnamed |= request.is_none();
+        known.inputs_differ |= known.input != input;
+        let other_request =
+            request.is_some() && known.request.is_some() && known.request != request;
+        known.request = known.request.or(request);
+        if other_request || known.inputs_differ && known.unnamed {
+            reused.insert(slot);
+        }
+    }
+    reused
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Route<'a> {
-    Session(&'a str),
+    Session(&'a str, Option<Input>),
     Request(&'a str),
 }
 
-// NOTE(2026-12-27, #913): A /btw replay can change request IDs in its own session, then keep its new ID across sessions (#1765). Resolve both links before a parent replaces the replay.
-fn copied_replays(rows: &mut dyn Iterator<Item = (usize, &dyn DedupEntry)>) -> Vec<usize> {
-    let mut groups: FxHashMap<_, Vec<_>> = FxHashMap::default();
-    for (position, row) in rows {
-        if let Some(message) = row.message_id().filter(|id| !id.is_empty()) {
-            groups.entry(message).or_default().push((position, row));
+type Routes<'a> = FxHashMap<Route<'a>, Vec<(usize, &'a dyn DedupEntry, Route<'a>)>>;
+
+fn linked_sides<'a>(
+    routes: &mut Routes<'a>,
+    pending: &mut Vec<Route<'a>>,
+) -> Vec<(usize, &'a dyn DedupEntry)> {
+    let mut found = Vec::new();
+    while let Some(route) = pending.pop() {
+        for (position, row, next) in routes.remove(&route).into_iter().flatten() {
+            if matches!(route, Route::Session(..)) {
+                found.push((position, row));
+            }
+            pending.push(next);
         }
     }
-    let mut copies = Vec::new();
-    'message: for group in groups.values() {
+    found
+}
+
+#[derive(Default)]
+struct Replays {
+    copies: Vec<usize>,
+    in_hook_session: Vec<usize>,
+    rewrites: Vec<Rewrite>,
+}
+
+struct Rewrite {
+    record: u64,
+    request: u64,
+}
+
+// NOTE(2026-12-27, #913): A /btw replay can change request IDs in its own session, then keep its new ID across sessions (#1765). Resolve both links before a parent replaces the replay.
+fn resolve_replays(rows: &mut dyn Iterator<Item = (usize, &dyn DedupEntry, bool)>) -> Replays {
+    let mut groups = FxHashMap::default();
+    for (position, row, reused) in rows {
+        if let Some(message) = row.message_id().filter(|id| !id.is_empty()) {
+            let group = groups.entry(message).or_insert((reused, Vec::new()));
+            group.1.push((position, row));
+        }
+    }
+    let mut resolved = Replays::default();
+    for (reused, group) in groups.values() {
+        resolved.add_message(group, *reused);
+    }
+    resolved.copies.sort_unstable();
+    resolved.in_hook_session.sort_unstable();
+    resolved
+}
+
+impl Replays {
+    fn add_message(&mut self, group: &[(usize, &dyn DedupEntry)], reused: bool) {
         let Some((_, first)) = group.first() else {
-            continue;
+            return;
         };
-        if group
+        let one_session = group
             .iter()
-            .all(|(_, row)| row.session_id() == first.session_id())
+            .all(|(_, row)| row.session_id() == first.session_id());
+        let unnamed = group
+            .iter()
+            .filter(|(_, row)| row.request_id().is_none() && !row.is_sidechain())
+            .map(|(_, row)| *row)
+            .collect::<Vec<_>>();
+        if one_session && unnamed.is_empty() && !reused
+            || group.iter().any(|(_, row)| row.request_id() == Some(""))
         {
-            continue;
+            return;
         }
-        let requestless = || group.iter().filter(|(_, row)| row.request_id().is_none());
-        if requestless().next().is_some() && requestless().all(|(_, row)| row.is_sidechain()) {
-            continue;
+        if !unnamed.is_empty() {
+            self.add_rewrites(group, &unnamed);
         }
-        // NOTE(2026-12-27, #913): A record without a request ID leaves the charges in its session ambiguous. Follow links through that session, but leave its sidechains to the timestamp and response checks.
-        let ambiguous = requestless()
-            .map(|(_, row)| row.session_id())
-            .collect::<FxHashSet<_>>();
+        if one_session && !reused {
+            return;
+        }
+        let mut routes = Routes::default();
         let mut pending = Vec::new();
-        let mut routes: FxHashMap<_, Vec<_>> = FxHashMap::default();
         for &(position, row) in group {
-            let id = match row.request_id() {
-                None => continue,
-                Some("") => continue 'message,
-                Some(id) => id,
+            let session = Route::Session(row.session_id(), reused.then(|| input(row)));
+            let Some(id) = row.request_id() else {
+                if row.is_sidechain() {
+                    let link = (position, row, session);
+                    routes.entry(session).or_default().push(link);
+                } else {
+                    pending.push(session);
+                }
+                continue;
             };
             let request = Route::Request(id);
-            let session = Route::Session(row.session_id());
             if row.is_sidechain() {
-                routes.entry(session).or_default().push((position, request));
-                routes.entry(request).or_default().push((position, session));
+                let link = |next| (position, row, next);
+                routes.entry(session).or_default().push(link(request));
+                routes.entry(request).or_default().push(link(session));
             } else {
                 pending.extend([session, request]);
             }
         }
-        while let Some(route) = pending.pop() {
-            let Some(neighbors) = routes.remove(&route) else {
+        let charged = linked_sides(&mut routes, &mut pending);
+        self.copies
+            .extend(charged.into_iter().map(|(position, _)| position));
+        for (_, side) in group {
+            pending.push(Route::Session(
+                side.session_id(),
+                reused.then(|| input(*side)),
+            ));
+            let found = linked_sides(&mut routes, &mut pending);
+            // NOTE(2026-12-28): No parent explains these copies, so they describe one charge. Keep the fullest one.
+            let kept = found
+                .iter()
+                .max_by_key(|(position, side)| {
+                    (
+                        ccusage_core::total_usage_tokens(*side.usage()),
+                        request_detail(*side),
+                        std::cmp::Reverse((
+                            side.timestamp(),
+                            side.session_id(),
+                            side.request_id(),
+                            input(*side),
+                            side.usage().output_tokens,
+                            *position,
+                        )),
+                    )
+                })
+                .map(|(position, _)| *position);
+            if let Some(kept) = kept
+                && found.iter().any(|(_, side)| side.in_hook_session())
+            {
+                self.in_hook_session.push(kept);
+            }
+            self.copies.extend(
+                found
+                    .into_iter()
+                    .map(|(position, _)| position)
+                    .filter(|position| Some(*position) != kept),
+            );
+        }
+    }
+
+    // NOTE(2026-12-28, #2255): A gateway can log a response again without its request ID. A replay with the same session and timestamp ties the record to a request, and equal input counts show that both describe one response.
+    fn add_rewrites(&mut self, group: &[(usize, &dyn DedupEntry)], unnamed: &[&dyn DedupEntry]) {
+        let mut replays: FxHashMap<_, SmallVec<[Option<&str>; 1]>> = FxHashMap::default();
+        let mut parents: FxHashMap<_, (_, &dyn DedupEntry)> = FxHashMap::default();
+        for &(_, row) in group {
+            if row.is_sidechain() {
+                replays
+                    .entry((row.session_id(), row.timestamp(), input(row)))
+                    .or_default()
+                    .push(row.request_id());
+            } else if let Some(id) = row.request_id() {
+                let rank = (completion_rank(row), id);
+                for route in [
+                    Route::Request(id),
+                    Route::Session(row.session_id(), Some(input(row))),
+                ] {
+                    let best = parents.entry((route, input(row))).or_insert((rank, row));
+                    if rank > best.0 {
+                        *best = (rank, row);
+                    }
+                }
+            }
+        }
+        let mut records = unnamed.to_vec();
+        records.sort_by_key(|row| (row.timestamp(), row.session_id(), input(*row)));
+        for row in records {
+            let key = input(row);
+            let Some(ids) = replays.remove(&(row.session_id(), row.timestamp(), key)) else {
                 continue;
             };
-            for (position, next) in neighbors {
-                if let Route::Session(id) = route
-                    && !ambiguous.contains(id)
-                {
-                    copies.push(position);
-                }
-                pending.push(next);
+            let owner = ids
+                .iter()
+                .flatten()
+                .filter_map(|id| parents.get(&(Route::Request(id), key)))
+                .max_by_key(|(rank, _)| *rank)
+                .or_else(|| {
+                    parents.get(&(Route::Session(row.session_id(), Some(input(row))), key))
+                });
+            if let Some((_, owner)) = owner
+                && let Some((record, request)) = entry_exact_hash(row).zip(entry_exact_hash(*owner))
+            {
+                self.rewrites.push(Rewrite { record, request });
             }
         }
     }
-    copies.sort_unstable();
-    copies
 }
 
 #[derive(Default)]
 struct Origins {
-    parent: bool,
+    session: u32,
     sides: u8,
+    parent: bool,
+    unnamed_parent: bool,
+    spans_sessions: bool,
+}
+
+const _: () = assert!(size_of::<Origins>() == 8);
+
+impl Origins {
+    // NOTE(2026-12-28): Rows of one session with request IDs already merge the same way in any order. Skip them, because grouping every streamed sidechain slows large reports.
+    fn may_repeat_a_charge(&self) -> bool {
+        self.sides != 0
+            && (self.unnamed_parent || self.spans_sessions && (self.parent || self.sides > 1))
+    }
+}
+
+#[derive(Default)]
+struct SessionIds<'a> {
+    last: Option<(&'a str, u32)>,
+    ids: FxHashMap<&'a str, u32>,
+}
+
+impl<'a> SessionIds<'a> {
+    fn id(&mut self, session: &'a str) -> u32 {
+        if let Some((last, id)) = self.last
+            && std::ptr::eq(last, session)
+        {
+            return id;
+        }
+        let next = u32::try_from(self.ids.len()).unwrap_or(u32::MAX);
+        let id = *self.ids.entry(session).or_insert(next);
+        self.last = Some((session, id));
+        id
+    }
 }
 
 #[derive(Clone)]
@@ -669,6 +927,7 @@ fn push_message<E: DedupEntry>(
             && (entry.request_id().is_some() || first.timestamp() == entry.timestamp())
             && first.is_sidechain() == entry.is_sidechain()
             && first.session_id() == entry.session_id()
+            && indexes.replay_input(first) == indexes.replay_input(&entry)
         {
             if indexes.should_replace(&entry, first) {
                 rows[index] = entry;
@@ -729,26 +988,31 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
                     })
                 })
         };
-        let index = claim_replays(
-            &entry,
-            message_id,
-            exact_hash,
-            existing_index,
-            deduped_indexes,
-            deduped,
-        );
+        let index = claim_replays(&entry, message_id, existing_index, deduped_indexes, deduped);
         (exact_hash, index)
     });
 
     if let Some((hash, Some(index))) = dedupe_lookup {
-        if deduped[index].session_id() != entry.session_id()
+        let existing = &deduped[index];
+        if (existing.session_id() != entry.session_id()
+            || deduped_indexes.replay_input(existing) != deduped_indexes.replay_input(&entry))
             && let Some(message_id) = entry.message_id()
         {
-            let existing_session_id = deduped[index].session_id();
-            for session_id in [entry.session_id(), existing_session_id] {
+            // NOTE(2026-12-28): In one session the slot already has a route for its own input. Adding it again for every row makes long histories quadratic.
+            let other = (existing.session_id() != entry.session_id()).then_some(existing);
+            for row in std::iter::once(&entry).chain(other) {
+                let session_id = row.session_id();
                 for route_hash in [
-                    sidechain_replay_dedupe_hash(message_id, session_id),
-                    sidechain_entry_replay_dedupe_hash(message_id, session_id),
+                    sidechain_replay_dedupe_hash(
+                        message_id,
+                        session_id,
+                        deduped_indexes.replay_input(row),
+                    ),
+                    sidechain_entry_replay_dedupe_hash(
+                        message_id,
+                        session_id,
+                        deduped_indexes.replay_input(row),
+                    ),
                 ] {
                     deduped_indexes.insert(route_hash, index, Some(session_id));
                 }
@@ -765,17 +1029,27 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
             let survivor = &deduped[index];
             let replay_route_changed = previous.session_id() != survivor.session_id()
                 || previous.is_sidechain() != survivor.is_sidechain()
-                || previous.message_id() != survivor.message_id();
+                || previous.message_id() != survivor.message_id()
+                || deduped_indexes.replay_input(&previous)
+                    != deduped_indexes.replay_input(survivor);
             if replay_route_changed && let Some(message_id) = survivor.message_id() {
                 let session_id = survivor.session_id();
                 deduped_indexes.insert(
-                    sidechain_replay_dedupe_hash(message_id, session_id),
+                    sidechain_replay_dedupe_hash(
+                        message_id,
+                        session_id,
+                        deduped_indexes.replay_input(survivor),
+                    ),
                     index,
                     None,
                 );
                 if survivor.is_sidechain() {
                     deduped_indexes.insert(
-                        sidechain_entry_replay_dedupe_hash(message_id, session_id),
+                        sidechain_entry_replay_dedupe_hash(
+                            message_id,
+                            session_id,
+                            deduped_indexes.replay_input(survivor),
+                        ),
                         index,
                         None,
                     );
@@ -798,11 +1072,10 @@ pub(super) fn push_deduped_entry<E: DedupEntry>(
 }
 
 // NOTE(2026-05-25, #913): Claude Code /btw sidechains can replay parent usage with the same message ID and a new request ID. Match across request IDs to avoid overcounting (https://github.com/ccusage/ccusage/issues/913).
-// NOTE(2026-12-27, #2255): A parent claims every surviving replay in its session at once, but only one record without a request ID. Claiming on every line would let a repeated parent absorb a different request's charge.
+// NOTE(2026-12-27, #2255): A parent claims every surviving replay in its session at once. Claiming one per line would leave the rest for a repeated parent.
 fn claim_replays<E: DedupEntry>(
     entry: &E,
     message_id: &str,
-    exact_hash: u64,
     matched: Option<usize>,
     deduped_indexes: &mut DedupeIndexes,
     deduped: &mut [E],
@@ -810,7 +1083,11 @@ fn claim_replays<E: DedupEntry>(
     let session = entry.session_id();
     if entry.is_sidechain() {
         return matched.or_else(|| {
-            let route = sidechain_replay_dedupe_hash(message_id, session);
+            let route = sidechain_replay_dedupe_hash(
+                message_id,
+                session,
+                deduped_indexes.replay_input(entry),
+            );
             deduped_indexes
                 .buckets
                 .get(&route)?
@@ -823,55 +1100,31 @@ fn claim_replays<E: DedupEntry>(
                 })
         });
     }
-    if let Some(index) = matched
-        && entry.request_id().is_some()
-        && !deduped[index].is_sidechain()
-        && deduped[index].request_id().is_none()
-    {
-        let owner = sidechain_entry_replay_dedupe_hash(message_id, deduped[index].session_id());
-        deduped_indexes.adopted_rows.insert((exact_hash, owner));
-    }
-    let route = sidechain_entry_replay_dedupe_hash(message_id, session);
+    let route = sidechain_entry_replay_dedupe_hash(
+        message_id,
+        session,
+        deduped_indexes.replay_input(entry),
+    );
     let Some(bucket) = deduped_indexes.buckets.get(&route) else {
         return matched;
     };
-    let mut may_adopt = matched.is_none_or(|index| {
-        deduped[index].is_sidechain() || deduped[index].session_id() != session
-    }) && !deduped_indexes.adopted_rows.contains(&(exact_hash, route));
-    let mut adopted = false;
     let mut kept = matched;
     let mut replays = SmallVec::<[usize; 2]>::new();
     for (slot, alias) in bucket.entries() {
         let index = deduped_indexes.resolve(slot);
         let existing = &deduped[index];
-        let is_parent = !existing.is_sidechain();
-        if is_parent && !(may_adopt && absorbs_unclaimed_replay(entry, existing)) {
-            continue;
-        }
-        if kept == Some(index)
+        if !existing.is_sidechain()
+            || kept == Some(index)
             || existing.message_id() != Some(message_id)
             || alias.unwrap_or(existing.session_id()) != session
         {
             continue;
-        }
-        if is_parent {
-            if deduped_indexes
-                .request_id(index, existing)
-                .is_some_and(|id| Some(id) != entry.request_id())
-            {
-                continue;
-            }
-            may_adopt = false;
-            adopted = true;
         }
         if kept.is_none() {
             kept = Some(index);
         } else {
             replays.push(index);
         }
-    }
-    if adopted {
-        deduped_indexes.adopted_rows.insert((exact_hash, route));
     }
     let kept = kept?;
     for replay in replays {
@@ -893,10 +1146,21 @@ fn index_entry<E: DedupEntry>(
     }
     if let Some(message_id) = entry.message_id() {
         let session_id = entry.session_id();
-        deduped_indexes.insert_new(sidechain_replay_dedupe_hash(message_id, session_id), index);
+        deduped_indexes.insert_new(
+            sidechain_replay_dedupe_hash(
+                message_id,
+                session_id,
+                deduped_indexes.replay_input(entry),
+            ),
+            index,
+        );
         if entry.is_sidechain() {
             deduped_indexes.insert_new(
-                sidechain_entry_replay_dedupe_hash(message_id, session_id),
+                sidechain_entry_replay_dedupe_hash(
+                    message_id,
+                    session_id,
+                    deduped_indexes.replay_input(entry),
+                ),
                 index,
             );
         }
@@ -909,13 +1173,6 @@ fn requestless_hashes(entry: &impl DedupEntry) -> [Option<u64>; 2] {
         return [None, None];
     }
     [entry_exact_hash(entry), requestless_response_hash(entry)]
-}
-
-// NOTE(2026-11-20, #2255): A requestless record at a replay's timestamp can win the replay's slot before any parent absorbs the replay. The slot then still waits for its parent, so a request-bearing record may absorb it although the survivor is no longer a sidechain record.
-fn absorbs_unclaimed_replay(candidate: &impl DedupEntry, existing: &impl DedupEntry) -> bool {
-    candidate.request_id().is_some()
-        && existing.request_id().is_none()
-        && candidate.session_id() == existing.session_id()
 }
 
 fn merge_slots<E: DedupEntry>(
@@ -952,7 +1209,7 @@ fn merge_slots<E: DedupEntry>(
     kept
 }
 
-fn entry_exact_hash(entry: &impl DedupEntry) -> Option<u64> {
+fn entry_exact_hash(entry: &(impl DedupEntry + ?Sized)) -> Option<u64> {
     entry.message_id().map(|message_id| {
         usage_dedupe_hash(
             message_id,
@@ -978,7 +1235,31 @@ fn requested_prompt(row: &impl DedupEntry) -> Option<(&str, Prompt<'_>)> {
     Some((row.request_id().filter(|id| !id.is_empty())?, prompt(row)?))
 }
 
-fn prompt(row: &impl DedupEntry) -> Option<Prompt<'_>> {
+// NOTE(2026-12-28, #1635): A gateway can give every response the same message ID. Only equal input counts show that a sidechain row repeats a parent instead of being its own request.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Input {
+    tokens: u64,
+    cache_reads: u64,
+    cache_writes: u64,
+    uncounted_at: Option<TimestampMs>,
+}
+
+fn input(row: &(impl DedupEntry + ?Sized)) -> Input {
+    let usage = row.usage();
+    let tokens = usage.input_tokens;
+    let cache_reads = usage.cache_read_input_tokens;
+    let cache_writes = usage.cache_creation_token_count();
+    // NOTE(2026-12-28): Without any input count, equal zeros would join every response, or tie two of them through an unfinished first line. Copies keep their timestamp, so compare that instead.
+    let uncounted = tokens == 0 && cache_reads == 0 && cache_writes == 0;
+    Input {
+        tokens,
+        cache_reads,
+        cache_writes,
+        uncounted_at: uncounted.then(|| row.timestamp()),
+    }
+}
+
+fn prompt(row: &(impl DedupEntry + ?Sized)) -> Option<Prompt<'_>> {
     let usage = row.usage();
     Some(Prompt {
         message: row.message_id().filter(|id| !id.is_empty())?,
@@ -993,7 +1274,7 @@ fn prompt(row: &impl DedupEntry) -> Option<Prompt<'_>> {
     })
 }
 
-fn completion_rank(row: &impl DedupEntry) -> (u64, bool, TimestampMs) {
+fn completion_rank(row: &(impl DedupEntry + ?Sized)) -> (u64, bool, TimestampMs) {
     (
         row.usage().output_tokens,
         row.records_cost(),

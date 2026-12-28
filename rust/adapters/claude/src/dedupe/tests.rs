@@ -13,6 +13,7 @@ struct Entry {
     priced: bool,
     request: Request,
     usage: TokenUsageRaw,
+    hook: bool,
 }
 
 impl DedupEntry for Entry {
@@ -51,6 +52,14 @@ impl DedupEntry for Entry {
     fn records_cost(&self) -> bool {
         self.priced
     }
+
+    fn in_hook_session(&self) -> bool {
+        self.hook
+    }
+
+    fn include_hook_session(&mut self) {
+        self.hook = true;
+    }
 }
 
 fn entry(session: &str, sidechain: bool, input_tokens: u64) -> Entry {
@@ -65,6 +74,7 @@ fn entry(session: &str, sidechain: bool, input_tokens: u64) -> Entry {
             input_tokens,
             ..TokenUsageRaw::default()
         },
+        hook: false,
     }
 }
 
@@ -263,7 +273,7 @@ fn a_requestless_survivor_cannot_join_two_explicit_requests() {
             .iter()
             .map(|r| r.usage.output_tokens)
             .collect::<Vec<_>>(),
-        [2, 41]
+        [1, 41]
     );
     in_every_order(&mut batch, |rows| {
         assert_eq!(rows.len(), 2);
@@ -843,7 +853,7 @@ fn repeated_blocks_keep_the_winner_and_its_later_copies() {
         ],
         vec![
             block("b", "first", 40, false),
-            block("b", "child", 60, true),
+            block("b", "child", 40, true),
             block("a", "second", 10, false),
         ],
     ];
@@ -1054,7 +1064,7 @@ fn charges(rows: &[Entry]) -> Vec<u64> {
 }
 
 #[test]
-fn a_parent_takes_one_record_without_a_request_id_however_often_it_repeats() {
+fn records_with_other_prompts_survive_every_parent_line() {
     let earlier = [
         at("a", "r1", true, 10, 10),
         at("a", "", false, 100, 10),
@@ -1073,12 +1083,12 @@ fn a_parent_takes_one_record_without_a_request_id_however_often_it_repeats() {
         vec![&here, &here, &copy, &copy, &here],
     ] {
         let rows = earlier.iter().chain(later).cloned().collect::<Vec<_>>();
-        assert_eq!(charges(&rows), [7, 200, 300]);
+        assert_eq!(charges(&rows), [7, 10, 20, 100, 200, 300]);
     }
 }
 
 #[test]
-fn a_record_reached_through_the_request_id_uses_up_the_parents_only_claim() {
+fn records_with_other_prompts_survive_a_parent_in_any_position() {
     let first = [at("a", "p1", true, 10, 10), at("a", "", false, 100, 10)];
     let here = at("a", "p1", false, 300, 30);
     let rest = [
@@ -1095,7 +1105,7 @@ fn a_record_reached_through_the_request_id_uses_up_the_parents_only_claim() {
         rows.extend(std::iter::repeat_n(here.clone(), after));
         assert_eq!(
             charges(&rows),
-            [7, 200, 301],
+            [7, 20, 100, 200, 301],
             "{before} before, {after} after"
         );
     }
@@ -1110,7 +1120,7 @@ fn a_parent_leaves_records_without_a_request_id_in_other_sessions() {
         at("a", "", false, 44, 4),
         at("a", "p1", false, 50, 30),
     ];
-    assert_eq!(charges(&rows), [43, 44, 50]);
+    assert_eq!(charges(&rows), [21, 43, 44, 50]);
 }
 
 #[test]
@@ -1131,8 +1141,240 @@ fn one_parent_line_claims_every_replay_in_its_session() {
     assert_eq!(survivors.len(), 1);
 }
 
+fn charges_in_every_order(rows: &[Entry]) -> Vec<u64> {
+    let expected = std::cell::RefCell::new(None);
+    in_every_order(&mut rows.to_vec(), |kept| {
+        let mut inputs = kept
+            .iter()
+            .map(|row| row.usage.input_tokens)
+            .collect::<Vec<_>>();
+        inputs.sort_unstable();
+        assert_eq!(
+            *expected.borrow_mut().get_or_insert_with(|| inputs.clone()),
+            inputs
+        );
+    });
+    expected.into_inner().unwrap()
+}
+
 #[test]
-fn a_session_with_a_missing_request_id_only_passes_links_on() {
+fn a_record_without_a_request_id_joins_only_a_parent_with_the_same_input() {
+    let replay = at("a", "r1", true, 100, 10);
+    let parent = at("a", "p1", false, 100, 30);
+    for (input, expected) in [(100, vec![100]), (107, vec![100, 107])] {
+        let record = at("a", "", false, input, 10);
+        assert_eq!(
+            charges_in_every_order(&[replay.clone(), record, parent.clone()]),
+            expected
+        );
+    }
+    let unlinked = at("a", "", false, 100, 11);
+    assert_eq!(
+        charges_in_every_order(&[replay, unlinked, parent]),
+        [100, 100]
+    );
+}
+
+#[test]
+fn a_reused_message_id_only_drops_copies_with_the_same_input() {
+    let subagent = at("a", "s", true, 9, 5);
+    let replay = at("a", "r", true, 200, 2);
+    let counters = |first: &str, second: &str| {
+        [
+            at("a", first, false, 100, 1),
+            at("a", second, false, 200, 2),
+            subagent.clone(),
+            replay.clone(),
+        ]
+    };
+    for (first, second) in [("p1", "p2"), ("", ""), ("p1", "")] {
+        assert_eq!(
+            charges_in_every_order(&counters(first, second)),
+            [9, 100, 200]
+        );
+    }
+}
+
+#[test]
+fn rewritten_parents_keep_every_input_as_evidence_for_copies() {
+    let rows = [
+        at("a", "p1", false, 100, 1),
+        at("a", "p1", false, 150, 2),
+        at("a", "p2", false, 999, 3),
+        at("a", "", true, 100, 4),
+    ];
+    assert_eq!(charges_in_every_order(&rows), [150, 999]);
+}
+
+#[test]
+fn different_outputs_alone_do_not_show_that_a_message_id_is_reused() {
+    let row = |request: &str, sidechain, output, timestamp| {
+        let mut row = at("a", request, sidechain, 0, timestamp);
+        row.usage.output_tokens = output;
+        row
+    };
+    let mut rows = [
+        row("", false, 5, 1),
+        row("p1", false, 10, 2),
+        row("r1", true, 7, 3),
+    ];
+    in_every_order(&mut rows, |kept| assert_eq!(kept.len(), 2));
+}
+
+#[test]
+fn an_unfinished_line_does_not_tie_two_responses_of_a_reused_id() {
+    let line = |request: &str, sidechain, input, output, timestamp| {
+        let mut row = at("a", request, sidechain, input, timestamp);
+        row.usage.output_tokens = output;
+        row
+    };
+    let mut rows = [
+        line("p1", false, 0, 1, 1),
+        line("p1", false, 100, 40, 2),
+        line("p2", false, 0, 1, 3),
+        line("p2", false, 200, 50, 4),
+        line("s1", true, 0, 1, 5),
+        line("s1", true, 900, 70, 6),
+    ];
+    assert_eq!(charges_in_every_order(&rows), [100, 200, 900]);
+
+    for row in &mut rows[..2] {
+        row.sidechain = true;
+        row.request = Request::Id("copy".into());
+    }
+    let mut copied = rows.to_vec();
+    copied.push(line("p1", false, 0, 1, 1));
+    copied.push(line("p1", false, 100, 40, 2));
+    let (kept, _) = super::dedupe_ordered([copied.clone()], copied.len());
+    assert_eq!(kept.len(), 3);
+}
+
+#[test]
+fn a_reused_message_id_without_input_counts_compares_the_timestamp() {
+    let row = |request: &str, sidechain, output, timestamp| {
+        let mut row = at("a", request, sidechain, 0, timestamp);
+        row.usage.output_tokens = output;
+        row
+    };
+    let mut rows = [
+        row("p1", false, 5, 1),
+        row("p2", false, 6, 2),
+        row("s", true, 7, 3),
+        row("r", true, 1, 2),
+    ];
+    in_every_order(&mut rows, |kept| {
+        let mut outputs = kept
+            .iter()
+            .map(|row| row.usage.output_tokens)
+            .collect::<Vec<_>>();
+        outputs.sort_unstable();
+        assert_eq!(outputs, [5, 6, 7]);
+    });
+}
+
+#[test]
+fn a_message_id_with_one_request_still_identifies_its_copies() {
+    let mut empty = at("a", "", false, 0, 9);
+    empty.usage = TokenUsageRaw::default();
+    let rows = [
+        at("a", "p", false, 100, 1),
+        at("a", "p", false, 90, 1),
+        empty,
+        at("a", "r", true, 50_000, 2),
+    ];
+    assert_eq!(charges_in_every_order(&rows), [0, 100]);
+}
+
+#[test]
+fn linked_copies_without_a_parent_count_once() {
+    let copies = [
+        at("a", "r2", true, 20, 2),
+        at("b", "r2", true, 20, 0),
+        at("b", "r1", true, 41, 2),
+    ];
+    assert_eq!(charges_in_every_order(&copies), [41]);
+
+    let mut unlinked = copies.to_vec();
+    unlinked.push(at("c", "u", true, 7, 0));
+    assert_eq!(charges_in_every_order(&unlinked), [7, 41]);
+
+    let mut counted = copies.to_vec();
+    counted.push(at("a", "", false, 30, 9));
+    assert_eq!(charges_in_every_order(&counted), [30]);
+}
+
+#[test]
+fn the_kept_copy_has_the_most_detailed_price_and_the_first_date() {
+    let plain = at("a", "r", true, 100, 1);
+    let mut fast = at("b", "r", true, 100, 2);
+    fast.usage.speed = Some(ccusage_core::Speed::Fast);
+    in_every_order(&mut [plain.clone(), fast], |kept| {
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].usage.speed, Some(ccusage_core::Speed::Fast));
+    });
+
+    let mut longer = at("a", "r", true, 90, 1);
+    longer.usage.output_tokens = 20;
+    let mut priced = at("b", "r", true, 100, 2);
+    priced.usage.output_tokens = 10;
+    priced.priced = true;
+    in_every_order(&mut [longer, priced], |kept| {
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].priced);
+    });
+
+    in_every_order(&mut [plain, at("b", "r", true, 100, 2)], |kept| {
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].timestamp, 1);
+    });
+}
+
+#[test]
+fn the_active_session_survives_dropped_copies_and_joined_records() {
+    let hooked = |row: Entry| Entry { hook: true, ..row };
+    for rows in [
+        vec![
+            at("a", "r", true, 100, 1),
+            hooked(at("b", "r", true, 90, 1)),
+        ],
+        vec![
+            hooked(at("a", "", false, 100, 10)),
+            at("a", "r1", true, 100, 10),
+            streamed("p1", 20, false),
+        ],
+    ] {
+        let (kept, _) = super::dedupe_ordered([rows.clone()], rows.len());
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].hook);
+    }
+}
+
+#[test]
+fn a_response_tied_to_two_requests_joins_the_one_with_its_input() {
+    let response = |input, timestamp| Entry {
+        request: Request::Missing(std::num::NonZeroU64::new(1)),
+        ..at("a", "", false, input, timestamp)
+    };
+    let mut rows = [
+        response(100, 10),
+        response(200, 20),
+        at("a", "r1", true, 100, 10),
+        at("a", "r2", true, 200, 20),
+        at("a", "p1", false, 100, 30),
+        at("a", "p2", false, 200, 40),
+    ];
+    in_every_order(&mut rows, |kept| {
+        let mut inputs = kept
+            .iter()
+            .map(|row| row.usage.input_tokens)
+            .collect::<Vec<_>>();
+        inputs.sort_unstable();
+        assert_eq!(inputs, [100, 200]);
+    });
+}
+
+#[test]
+fn replays_beside_a_record_without_a_request_id_count_with_the_parent() {
     let rows = [
         block("a", "parent", 100, false),
         block("a", "side", 100, true),
@@ -1141,15 +1383,15 @@ fn a_session_with_a_missing_request_id_only_passes_links_on() {
         block("b", "other", 100, true),
     ];
     let replays = |rows: &[Entry]| super::MessageIndex::new(rows.iter(), rows.len()).replays;
-    assert_eq!(replays(&rows), [3, 4]);
+    assert_eq!(replays(&rows).copies, [1, 3, 4]);
 
     let mut unnamed = rows.to_vec();
     unnamed.push(block("c", "", 100, true));
-    assert!(replays(&unnamed).is_empty());
+    assert!(replays(&unnamed).copies.is_empty());
 }
 
 #[test]
-fn mixed_request_ids_keep_the_timestamp_and_response_checks() {
+fn a_replay_without_a_request_id_follows_the_copies_in_its_session() {
     let rows = [
         streamed("parent", 7, false),
         streamed("side", 7, true),
@@ -1160,7 +1402,8 @@ fn mixed_request_ids_keep_the_timestamp_and_response_checks() {
         },
     ];
     let index = super::MessageIndex::new(rows.iter(), rows.len());
-    assert!(index.replays.is_empty());
+    assert_eq!(index.replays.copies, [1, 2, 3]);
+    assert_eq!(charges_in_every_order(&rows), [100]);
 }
 
 #[test]

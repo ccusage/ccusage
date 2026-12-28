@@ -247,6 +247,18 @@ fn transcript(rng: &mut Rng) -> Vec<String> {
             ));
             at
         });
+        if message_id == "gateway" && rng.chance(30) {
+            let at = t.timestamp();
+            let input = if rng.chance(50) { input } else { 777 };
+            let request = if rng.chance(50) {
+                format!(r#""requestId":"side_{response}","#)
+            } else {
+                String::new()
+            };
+            t.lines.push(format!(
+                r#"{{"type":"assistant","isSidechain":true,"timestamp":"{at}","sessionId":"session-a",{request}"message":{{"id":"{message_id}","usage":{{"input_tokens":{input},"output_tokens":1}}}}}}"#
+            ));
+        }
         for _ in 0..rng.below(3) + 1 {
             let timestamp = t.timestamp();
             stamps.push(timestamp.clone());
@@ -596,7 +608,7 @@ fn reference_keys(lines: &[String]) -> Vec<Option<NonZeroU64>> {
     keys
 }
 
-// NOTE(2026-11-20, #2255): A sidechain replay matches any record of its message and session only while it survives its slot, which a union of records cannot express. The generator gives a replayed response no requestless rewrites or unlinked records other than records at the replay's own timestamp, so this rule holds for every transcript it writes.
+// NOTE(2026-12-28, #2255): Copies never join two parents. A plain union would merge them, so count parents first and then the copies that no parent explains.
 struct Grouped {
     identity: u64,
     response: Option<NonZeroU64>,
@@ -605,6 +617,24 @@ struct Grouped {
     session: u64,
     message: u64,
     sidechain: bool,
+    input: [u64; 3],
+    total: u64,
+}
+
+fn reuses_message_id(entries: &[Grouped], message: u64) -> bool {
+    let parents = entries.iter().filter(|entry| {
+        entry.message == message && !entry.sidechain && !(entry.requestless && entry.total == 0)
+    });
+    let requests = parents
+        .clone()
+        .filter(|entry| !entry.requestless)
+        .map(|entry| entry.identity)
+        .collect::<std::collections::BTreeSet<_>>();
+    let inputs = parents
+        .clone()
+        .map(|entry| entry.input)
+        .collect::<std::collections::BTreeSet<_>>();
+    requests.len() > 1 || inputs.len() > 1 && parents.clone().any(|entry| entry.requestless)
 }
 
 fn deduped_groups(entries: &[Grouped]) -> usize {
@@ -617,26 +647,52 @@ fn deduped_groups(entries: &[Grouped]) -> usize {
         }
         at
     }
+    let copies = |left: &Grouped, right: &Grouped| {
+        left.message == right.message
+            && left.session == right.session
+            && (left.input == right.input || !reuses_message_id(entries, left.message))
+    };
+    let mut charged = vec![false; entries.len()];
     for (index, entry) in entries.iter().enumerate() {
-        for (other, earlier) in entries[..index].iter().enumerate() {
-            let replay = entry.message == earlier.message
-                && entry.session == earlier.session
-                && (entry.sidechain || earlier.sidechain);
+        for (other, earlier) in entries.iter().enumerate() {
             let same_record = entry.identity == earlier.identity
                 && entry.requestless == earlier.requestless
                 && (!entry.requestless
                     || (entry.session == earlier.session
                         && (entry.timestamp == earlier.timestamp
                             || (entry.response.is_some() && entry.response == earlier.response))));
-            let same = replay || same_record;
-            if same {
+            let tied = !entry.sidechain
+                && !earlier.sidechain
+                && entry.requestless
+                && !earlier.requestless
+                && entry.input == earlier.input
+                && copies(entry, earlier)
+                && entries.iter().any(|side| {
+                    side.sidechain
+                        && side.timestamp == entry.timestamp
+                        && side.input == entry.input
+                        && copies(side, entry)
+                });
+            let linked = same_record || copies(entry, earlier);
+            if entry.sidechain == earlier.sidechain
+                && if entry.sidechain {
+                    linked
+                } else {
+                    same_record || tied
+                }
+            {
                 let (a, b) = (root(&mut groups, index), root(&mut groups, other));
                 groups[a] = b;
             }
+            charged[index] |= entry.sidechain && !earlier.sidechain && linked;
         }
     }
+    let explained = (0..entries.len())
+        .filter(|&at| charged[at])
+        .map(|at| root(&mut groups, at))
+        .collect::<std::collections::BTreeSet<_>>();
     (0..entries.len())
-        .filter(|&at| root(&mut groups, at) == at)
+        .filter(|&at| root(&mut groups, at) == at && !explained.contains(&at))
         .count()
 }
 
@@ -679,6 +735,12 @@ fn the_scanner_and_a_full_parse_place_generated_blocks_in_the_same_responses() {
                     session: key(entry.session_id().as_bytes()),
                     message,
                     sidechain: entry.is_sidechain(),
+                    input: [
+                        entry.usage.input_tokens,
+                        entry.usage.cache_read_input_tokens,
+                        entry.usage.cache_creation_token_count(),
+                    ],
+                    total: ccusage_core::total_usage_tokens(entry.usage),
                 }
             })
             .collect::<Vec<_>>();
