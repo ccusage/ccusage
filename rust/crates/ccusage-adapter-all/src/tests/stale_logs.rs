@@ -395,7 +395,7 @@ fn rows_only_in_the_wal_are_read(layout: &Layout) {
     writer
         .execute(format!(
             "PRAGMA wal_autocheckpoint=0; ATTACH '{}' AS newer",
-            newer.files[0].display()
+            newer.files[0].to_str().unwrap().replace('\'', "''")
         ))
         .unwrap();
     let mut tables = Vec::new();

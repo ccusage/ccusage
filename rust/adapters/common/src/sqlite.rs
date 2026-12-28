@@ -95,13 +95,15 @@ pub(crate) fn changed_before(path: &Path, cutoff: PruneBefore) -> bool {
         return false;
     }
     let database = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    ["-wal", "-journal"].into_iter().all(|suffix| {
+    let sidecars_unchanged = ["-wal", "-journal"].into_iter().all(|suffix| {
         let sidecar = sidecar(&database, suffix);
         match std::fs::metadata(&sidecar) {
             Ok(metadata) => metadata.len() == 0 || timestamps::changed_before(&sidecar, cutoff),
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         }
-    })
+    });
+    // NOTE(2026-12-28): A checkpoint moves rows into the main file and then empties the `-wal` file. Look at the main file once more, or a checkpoint between the two looks would hide recent rows.
+    sidecars_unchanged && timestamps::changed_before(&database, cutoff)
 }
 
 fn setup_error(error: sqlite::Error) -> UnitError {
