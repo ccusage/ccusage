@@ -57,7 +57,7 @@ test: rust::test test-node
 test-node: && telemetry::test
     TZ=UTC node --test 'apps/ccusage/**/*.test.ts' 'nix/tools/**/*.test.ts'
 
-# Generate real-sized benchmark fixtures for PR performance comparisons; `--size-mib`, `--codex-size-mib`, `--grok-size-mib`, and `--opencode-size-mib` shrink each one
+# Generate real-sized benchmark fixtures for PR performance comparisons; `--size-mib`, `--codex-size-mib`, `--grok-size-mib`, `--opencode-size-mib`, `--antigravity-size-mib`, and `--dsh-size-mib` shrink each one
 [positional-arguments]
 generate-large-fixture output_dir codex_output_dir *args:
     output_dir="$1" codex_output_dir="$2"; shift 2; apps/ccusage/scripts/generate-large-fixture.ts --output-dir "$output_dir" --codex-output-dir "$codex_output_dir" "$@"
@@ -71,7 +71,8 @@ generate-benchmark-fixtures root:
     generator=apps/ccusage/scripts/generate-large-fixture.ts
     "$generator" --output-dir "$root/large" --codex-output-dir "$root/large-codex" \
         --grok-output-dir "$root/large-grok" --opencode-output-dir "$root/opencode" --opencode-size-mib 256 \
-        --opencode-forks-output-dir "$root/opencode-forks"
+        --opencode-forks-output-dir "$root/opencode-forks" \
+        --antigravity-output-dir "$root/antigravity" --dsh-output-dir "$root/dsh"
     "$generator" --output-dir "$root/many-files" --claude-shape many-small-files
     "$generator" --output-dir "$root/proxy" --claude-shape requestless-proxy --size-mib 1024
     "$generator" --output-dir "$root/small" --size-mib 4
