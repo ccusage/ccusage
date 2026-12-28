@@ -12215,6 +12215,17 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"deepinfra/hy4.1-flash": {
+		"cost": {
+			"cache_read": 0.003,
+			"input": 0.07,
+			"output": 0.281
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
 	"deepinfra/inkling-2-mini": {
 		"cost": {
 			"cache_read": 0.015,
@@ -17778,9 +17789,9 @@
 	},
 	"glm-5.2-caveman": {
 		"cost": {
-			"cache_read": 0.4486,
-			"input": 1.738325,
-			"output": 5.1589
+			"cache_read": 0.294112,
+			"input": 1.17645,
+			"output": 4.7058
 		},
 		"exactOnly": true,
 		"limit": {
@@ -17790,9 +17801,9 @@
 	},
 	"glm-5.2-caveman-lite": {
 		"cost": {
-			"cache_read": 0.4486,
-			"input": 1.738325,
-			"output": 5.1589
+			"cache_read": 0.294112,
+			"input": 1.17645,
+			"output": 4.7058
 		},
 		"exactOnly": true,
 		"limit": {
@@ -17802,9 +17813,9 @@
 	},
 	"glm-5.2-caveman-ultra": {
 		"cost": {
-			"cache_read": 0.4486,
-			"input": 1.738325,
-			"output": 5.1589
+			"cache_read": 0.294112,
+			"input": 1.17645,
+			"output": 4.7058
 		},
 		"exactOnly": true,
 		"limit": {
@@ -17838,9 +17849,9 @@
 	},
 	"glm-5.2-honey": {
 		"cost": {
-			"cache_read": 0.4486,
-			"input": 1.738325,
-			"output": 5.1589
+			"cache_read": 0.294112,
+			"input": 1.17645,
+			"output": 4.7058
 		},
 		"exactOnly": true,
 		"limit": {
@@ -17850,9 +17861,9 @@
 	},
 	"glm-5.2-honey-lite": {
 		"cost": {
-			"cache_read": 0.4486,
-			"input": 1.738325,
-			"output": 5.1589
+			"cache_read": 0.294112,
+			"input": 1.17645,
+			"output": 4.7058
 		},
 		"exactOnly": true,
 		"limit": {
@@ -17862,9 +17873,9 @@
 	},
 	"glm-5.2-honey-ultra": {
 		"cost": {
-			"cache_read": 0.4486,
-			"input": 1.738325,
-			"output": 5.1589
+			"cache_read": 0.294112,
+			"input": 1.17645,
+			"output": 4.7058
 		},
 		"exactOnly": true,
 		"limit": {
@@ -17874,9 +17885,9 @@
 	},
 	"glm-5.2-ponytail": {
 		"cost": {
-			"cache_read": 0.4486,
-			"input": 1.738325,
-			"output": 5.1589
+			"cache_read": 0.294112,
+			"input": 1.17645,
+			"output": 4.7058
 		},
 		"exactOnly": true,
 		"limit": {
@@ -17886,9 +17897,9 @@
 	},
 	"glm-5.2-ponytail-lite": {
 		"cost": {
-			"cache_read": 0.4486,
-			"input": 1.738325,
-			"output": 5.1589
+			"cache_read": 0.294112,
+			"input": 1.17645,
+			"output": 4.7058
 		},
 		"exactOnly": true,
 		"limit": {
@@ -17898,9 +17909,9 @@
 	},
 	"glm-5.2-ponytail-ultra": {
 		"cost": {
-			"cache_read": 0.4486,
-			"input": 1.738325,
-			"output": 5.1589
+			"cache_read": 0.294112,
+			"input": 1.17645,
+			"output": 4.7058
 		},
 		"exactOnly": true,
 		"limit": {
@@ -18069,9 +18080,9 @@
 	},
 	"glm-5.3-flash-tee": {
 		"cost": {
-			"cache_read": 0.02935191,
-			"input": 0.14675955,
-			"output": 0.4891985
+			"cache_read": 0.029355,
+			"input": 0.146775,
+			"output": 0.48925
 		},
 		"exactOnly": true,
 		"limit": {
@@ -19399,29 +19410,6 @@
 			"context": 1048576
 		},
 		"provider": "fastrouter"
-	},
-	"google/gemini-2.5-pro-preview": {
-		"cost": {
-			"cache_read": 0.125,
-			"cache_write": 0.375,
-			"input": 1.25,
-			"output": 10,
-			"tiers": [
-				{
-					"cache_read": 0.25,
-					"input": 2.5,
-					"output": 15,
-					"tier": {
-						"size": 200000,
-						"type": "context"
-					}
-				}
-			]
-		},
-		"limit": {
-			"context": 1048576
-		},
-		"provider": "openrouter"
 	},
 	"google/gemini-3-flash": {
 		"cost": {
@@ -28572,6 +28560,18 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"moonshot/kimi-k3.2-flash": {
+		"cost": {
+			"cache_read": 0.006,
+			"cache_write": 0.3,
+			"input": 0.3,
+			"output": 1.2
+		},
+		"limit": {
+			"context": 1048576
+		},
+		"provider": "llmgateway-providers"
+	},
 	"moonshotai.kimi-k2.5": {
 		"cost": {
 			"input": 0.6,
@@ -31076,9 +31076,9 @@
 	},
 	"obliteratus/kimi-k3.1-pro-obliterated": {
 		"cost": {
-			"cache_read": 0.1,
-			"input": 1,
-			"output": 5
+			"cache_read": 0.2,
+			"input": 2,
+			"output": 10
 		},
 		"limit": {
 			"context": 1000000
@@ -34494,7 +34494,7 @@
 		"limit": {
 			"context": 262144
 		},
-		"provider": "openrouter"
+		"provider": "vercel"
 	},
 	"perplexity/pplx-decider-flash-v1.3": {
 		"cost": {
@@ -45875,17 +45875,6 @@
 	"~perplexity/guardian-decider-latest": {
 		"cost": {
 			"input": 0.02,
-			"output": 0
-		},
-		"exactOnly": true,
-		"limit": {
-			"context": 262144
-		},
-		"provider": "openrouter"
-	},
-	"~perplexity/pplx-decider-flash-latest": {
-		"cost": {
-			"input": 0.01,
 			"output": 0
 		},
 		"exactOnly": true,
