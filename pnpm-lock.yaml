@@ -193,8 +193,8 @@ catalogs:
       specifier: ^1.6.1
       version: 1.6.1
     '@void/svelte':
-      specifier: 1.20.1
-      version: 1.20.1
+      specifier: 1.21.1
+      version: 1.21.1
     arktype:
       specifier: 3.0.11
       version: 3.0.11
@@ -211,8 +211,8 @@ catalogs:
       specifier: ^5.1.2
       version: 5.1.2
     void:
-      specifier: 1.19.1
-      version: 1.19.1
+      specifier: 1.21.1
+      version: 1.21.1
   types:
     '@types/node':
       specifier: ^26.6.12
@@ -305,7 +305,7 @@ importers:
         version: 26.6.12
       '@void/svelte':
         specifier: catalog:telemetry
-        version: 1.20.1(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.19.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))
+        version: 1.21.1(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))
       arktype:
         specifier: catalog:telemetry
         version: 3.0.11
@@ -323,7 +323,7 @@ importers:
         version: 5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       void:
         specifier: catalog:telemetry
-        version: 1.19.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7)
+        version: 1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7)
 
 packages:
 
@@ -1873,27 +1873,27 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@void/deploy-cloudflare@1.19.1':
-    resolution: {integrity: sha512-Kb8hHxEOxVEed5Slhvi+ADfqXiDdlyGavxrp1bnJFR2bI4a/an7oQdM0yBcz67zxmHFkHVpeC9yorSNI9WucaQ==}
+  '@void/deploy-cloudflare@1.21.1':
+    resolution: {integrity: sha512-6vNqDXy+qEY9mkzRDGgqrdbDcIut2vSVtHCMBZFbJecFwJ7A9ulGCAcBmcQ2cx3kXxOVdtPDb2ds3GnWRNX+nw==}
 
-  '@void/deploy-core@1.19.1':
-    resolution: {integrity: sha512-FFvPzh9leXciB9aIeLC/58FMbB4668XVGdzHumzYM0tvuqpm0J6aUHVmL6CE52oOl91qZx7sP7ZQOhHwJVxecA==}
+  '@void/deploy-core@1.21.1':
+    resolution: {integrity: sha512-sFCtNfw2lOX1GesdLeznp6owi6xUXQK9hLTLAJFMeZjXGJmvsQr7fZec4egoQpMIBiiRAaraf/2YHtuwOJ8q9g==}
 
-  '@void/edge@1.19.1':
-    resolution: {integrity: sha512-chz3cYMeUwbasgeznDSl2bGLmY6C3pakfzw9tu66vav9muqGWuOaXoxsD60zhyW17LWXA5pfc89wjmU6ng2G4A==}
+  '@void/edge@1.21.1':
+    resolution: {integrity: sha512-VfZG+40gwyOVg9EapCT8c2VEkNV+HQ5r6wtnnLwkpwrcAXHe2Kml6198/E2XJqNj67kxslVuN0kk2xBLKmmvyQ==}
 
-  '@void/isr@1.19.1':
-    resolution: {integrity: sha512-kJvQxfDSyKCL8vAnC8EY+ULT3A5qyB3dehfQWYXZXi3qe/gaoPfKcxq4fru/g/+2p6qJjKpRKCZ8MJthIVX9WQ==}
+  '@void/isr@1.21.1':
+    resolution: {integrity: sha512-lS2biKm8TeOm7TosikWNSSM73ngTA44emImbs3stt/NQORN9X1mFSeXBgRg3iAYKxQEqtdO3pCIMcCszhe8SXQ==}
 
-  '@void/platform@1.19.1':
-    resolution: {integrity: sha512-b0T3nI1ZNDUfG+Snrfex+U1z2l5crOg3gpREEUZ8r3gEAOoW5kBFicboh+L7zyQEPDXQp/zK7sPkhtZmg6+hhA==}
+  '@void/platform@1.21.1':
+    resolution: {integrity: sha512-deuHoDei2ArPSVXnWxX92rGPhzSiBzvjD3/fRH8mzYnlAeH2tMcbLsqOo4IB9hird5gdcrFGACpWDGHe1OyPnQ==}
 
-  '@void/svelte@1.20.1':
-    resolution: {integrity: sha512-dyP8rvdbFgvFlVxB1YabkVaUieWay6mqo+7MKFBLhDBylvkvbDMzngLWiwnpyOj5WAlthiUFA5WtzxTwDTm1hw==}
+  '@void/svelte@1.21.1':
+    resolution: {integrity: sha512-u7b0F0WHAkq+krSi3t7Emj272y/ztTj/LBJ7cVQzlCQb7pxvnJpMXB80gK2w0Z7nfLl+aCLWM4jdQ9IX+wa1hw==}
     peerDependencies:
       svelte: ^5.0.0
       vite: ^8.0.0
-      void: 1.20.1
+      void: 1.21.1
 
   '@vue/compiler-core@3.5.48':
     resolution: {integrity: sha512-CmXQCSb3UJMwFzkKU1fHj6q/Ab36BsNwfSmeHF1L1DRNVGwkzOhVoIFtNb3oro0E24OoZWKp2mAe/LYi3wPFjg==}
@@ -3392,8 +3392,8 @@ packages:
       jsdom:
         optional: true
 
-  void@1.19.1:
-    resolution: {integrity: sha512-m4XK/xMJmAymZtAg56zKNXYTtG0pxIOTfU4Aj3/8CZBM1YtUGisXSZazE9wp28uRnyz1GSWYggwOo5SiH7cBeg==}
+  void@1.21.1:
+    resolution: {integrity: sha512-hlVCB6OMaK91zcDZonAWMUTPxPEU/p+6nptjQpADU9HsdIH3NgGBjDBD7eMz3iiBrJAIHGqgVIfB/wnniG1RRg==}
     engines: {node: ^24.22.0 || >=26.12.0}
     hasBin: true
     peerDependencies:
@@ -4542,33 +4542,33 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@void/deploy-cloudflare@1.19.1':
+  '@void/deploy-cloudflare@1.21.1':
     dependencies:
-      '@void/deploy-core': 1.19.1
+      '@void/deploy-core': 1.21.1
       jsonc-parser: 3.3.1
 
-  '@void/deploy-core@1.19.1': {}
+  '@void/deploy-core@1.21.1': {}
 
-  '@void/edge@1.19.1':
+  '@void/edge@1.21.1':
     dependencies:
-      '@void/deploy-core': 1.19.1
+      '@void/deploy-core': 1.21.1
 
-  '@void/isr@1.19.1':
+  '@void/isr@1.21.1':
     dependencies:
       '@cloudflare/workers-types': 5.20261223.1
-      '@void/edge': 1.19.1
+      '@void/edge': 1.21.1
 
-  '@void/platform@1.19.1':
+  '@void/platform@1.21.1':
     dependencies:
-      '@void/deploy-core': 1.19.1
+      '@void/deploy-core': 1.21.1
       pathslash: 0.1.0
 
-  '@void/svelte@1.20.1(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.19.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))':
+  '@void/svelte@1.21.1(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(void@1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7))':
     dependencies:
       '@sveltejs/vite-plugin-svelte': 7.3.2(svelte@5.63.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       svelte: 5.63.0
       vite: 8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
-      void: 1.19.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7)
+      void: 1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7)
 
   '@vue/compiler-core@3.5.48':
     dependencies:
@@ -6088,7 +6088,7 @@ snapshots:
     transitivePeerDependencies:
       - msw
 
-  void@1.19.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7):
+  void@1.21.1(@types/node@26.6.12)(@types/react@19.3.4)(arktype@3.0.11)(hono@5.0.5)(kysely@0.29.9)(svelte@5.63.0)(valibot@1.5.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)(workerd@1.20261217.1)(zod@4.6.7):
     dependencies:
       '@cloudflare/build-output-utils': 1.0.5
       '@cloudflare/config': 1.3.1
@@ -6102,11 +6102,11 @@ snapshots:
       '@hono/bun': 1.0.3(hono@5.0.5)
       '@hono/deno': 1.0.6(hono@5.0.5)
       '@napi-rs/keyring': 2.1.3
-      '@void/deploy-cloudflare': 1.19.1
-      '@void/deploy-core': 1.19.1
-      '@void/edge': 1.19.1
-      '@void/isr': 1.19.1
-      '@void/platform': 1.19.1
+      '@void/deploy-cloudflare': 1.21.1
+      '@void/deploy-core': 1.21.1
+      '@void/edge': 1.21.1
+      '@void/isr': 1.21.1
+      '@void/platform': 1.21.1
       better-auth: 1.7.32(@types/react@19.3.4)(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261223.1)(better-sqlite3@13.2.0)(kysely@0.29.9)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1)(svelte@5.63.0)(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(vue@3.5.48)
       better-sqlite3: 13.2.0
       blake3-jit: 1.1.1
