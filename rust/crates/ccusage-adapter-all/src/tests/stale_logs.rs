@@ -29,6 +29,11 @@ struct Record {
     output: u64,
 }
 
+// NOTE(2026-12-28): Formats with a fallback write these records without their own time. It follows from the tokens, so identical copies agree.
+fn is_untimed(record: &Record) -> bool {
+    record.input % 7 == 0
+}
+
 fn record(id: u64, at: u64) -> Record {
     Record {
         id,
@@ -44,6 +49,8 @@ struct Log {
     root: usize,
     records: Vec<Record>,
     modified: u64,
+    // NOTE(2026-12-28): Every copy of a group records the same start, which some formats use to date a record.
+    started: u64,
 }
 
 fn log(group: usize, root: usize, modified: u64, records: &[Record]) -> Log {
@@ -52,6 +59,7 @@ fn log(group: usize, root: usize, modified: u64, records: &[Record]) -> Log {
         root,
         records: records.to_vec(),
         modified,
+        started: MAY_10,
     }
 }
 
@@ -207,6 +215,22 @@ fn copies_across_a_stale_and_a_fresh_log_count_as_before(layout: &Layout) {
     }
 }
 
+fn a_record_without_a_time_of_its_own_is_counted(layout: &Layout) {
+    let untimed = Record {
+        input: 105,
+        ..record(1, JUNE_5)
+    };
+    assert!(is_untimed(&untimed));
+    let history = layout.write_history(&[log(0, 0, JUNE_6, &[untimed])]);
+    let nothing = layout.write_history(&[]);
+    let since_may = shared("20990501", None, "UTC", true);
+
+    assert_ne!(
+        layout.read(&history, &since_may).0,
+        layout.read(&nothing, &since_may).0
+    );
+}
+
 struct Random(u64);
 
 impl Random {
@@ -285,9 +309,20 @@ fn generate(layout: &Layout, random: &mut Random) -> Vec<Log> {
         }
         logs[to].2.push(copy);
     }
-    logs.into_iter()
+    let mut logs = logs
+        .into_iter()
         .map(|(group, root, records)| dated(group, root, records, random))
-        .collect()
+        .collect::<Vec<_>>();
+    let mut starts = [u64::MAX; 5];
+    for log in &logs {
+        for record in &log.records {
+            starts[log.group] = starts[log.group].min(record.at);
+        }
+    }
+    for log in &mut logs {
+        log.started = starts[log.group];
+    }
+    logs
 }
 
 fn dated(group: usize, root: usize, records: Vec<Record>, random: &mut Random) -> Log {
@@ -301,6 +336,7 @@ fn dated(group: usize, root: usize, records: Vec<Record>, random: &mut Random) -
         root,
         records,
         modified,
+        started: 0,
     }
 }
 
@@ -398,22 +434,55 @@ macro_rules! stale_log_tests {
     ($layout:expr) => {
         #[test]
         fn a_stale_log_is_not_opened() {
-            super::a_stale_log_is_not_opened(&$layout);
+            crate::tests::stale_logs::a_stale_log_is_not_opened(&$layout);
         }
 
         #[test]
         fn a_fresh_log_with_old_records_is_read() {
-            super::a_fresh_log_with_old_records_is_read(&$layout);
+            crate::tests::stale_logs::a_fresh_log_with_old_records_is_read(&$layout);
         }
 
         #[test]
         fn copies_across_a_stale_and_a_fresh_log_count_as_before() {
-            super::copies_across_a_stale_and_a_fresh_log_count_as_before(&$layout);
+            crate::tests::stale_logs::copies_across_a_stale_and_a_fresh_log_count_as_before(
+                &$layout,
+            );
         }
 
         #[test]
         fn a_history_reports_the_same_as_reading_everything() {
-            super::a_history_reports_the_same_as_reading_everything(&$layout);
+            crate::tests::stale_logs::a_history_reports_the_same_as_reading_everything(&$layout);
+        }
+    };
+}
+
+macro_rules! fallback_time_test {
+    ($layout:expr) => {
+        #[test]
+        fn a_record_without_a_time_of_its_own_is_counted() {
+            crate::tests::stale_logs::a_record_without_a_time_of_its_own_is_counted(&$layout);
+        }
+    };
+}
+
+// NOTE(2026-12-28): A layout with two stores skips one and reads the other, so a stale history is not left wholly unread.
+macro_rules! mixed_store_tests {
+    ($layout:expr) => {
+        #[test]
+        fn a_fresh_log_with_old_records_is_read() {
+            crate::tests::stale_logs::a_fresh_log_with_old_records_is_read(&$layout);
+        }
+
+        #[test]
+        fn copies_across_a_stale_and_a_fresh_log_count_as_before() {
+            crate::tests::stale_logs::copies_across_a_stale_and_a_fresh_log_count_as_before(
+                &$layout,
+            );
+        }
+
+        #[test]
+        fn a_history_reports_the_same_as_reading_everything() {
+            crate::tests::stale_logs::a_history_reports_the_same_as_reading_everything(&$layout);
         }
     };
 }
@@ -425,7 +494,7 @@ macro_rules! stale_database_tests {
         #[cfg(unix)]
         #[test]
         fn rows_only_in_the_wal_are_read() {
-            super::rows_only_in_the_wal_are_read(&$layout);
+            crate::tests::stale_logs::rows_only_in_the_wal_are_read(&$layout);
         }
     };
 }

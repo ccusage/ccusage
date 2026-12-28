@@ -27,11 +27,6 @@ fn time(at: u64) -> Vec<u8> {
     number(1, u64::try_from(when(at).secs()).unwrap())
 }
 
-// NOTE(2026-12-28): Some records carry no time of their own. It follows from the tokens, so identical copies agree.
-fn is_untimed(record: &Record) -> bool {
-    record.input % 7 == 0
-}
-
 fn generation(record: &Record) -> Vec<u8> {
     let usage = [
         number(2, record.input),
@@ -108,6 +103,7 @@ const LAYOUT: Layout = Layout {
 };
 
 stale_database_tests!(LAYOUT);
+fallback_time_test!(LAYOUT);
 
 #[test]
 fn a_retry_under_another_name_stays_dated_by_the_stale_database() {

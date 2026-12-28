@@ -15,7 +15,7 @@ fn event(record: &Record) -> serde_json::Value {
 mod jsonl {
     use super::*;
 
-    fn write(root: &Path, logs: &[&Log]) -> Vec<(PathBuf, u64)> {
+    pub(super) fn write(root: &Path, logs: &[&Log]) -> Vec<(PathBuf, u64)> {
         logs.iter()
             .map(|log| {
                 let lines = log
@@ -48,7 +48,7 @@ mod jsonl {
 mod database_store {
     use super::*;
 
-    fn write(root: &Path, logs: &[&Log]) -> Vec<(PathBuf, u64)> {
+    pub(super) fn write(root: &Path, logs: &[&Log]) -> Vec<(PathBuf, u64)> {
         let (connection, path, modified) = database(
             root.join("agents/main/agent/openclaw-agent.sqlite"),
             "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT, created_at INTEGER)",
@@ -57,6 +57,13 @@ mod database_store {
         for log in logs {
             for record in &log.records {
                 let mut event = event(record);
+                // NOTE(2026-12-28): Without this time the row takes `created_at`.
+                if is_untimed(record) {
+                    event["message"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("timestamp");
+                }
                 event["id"] = format!("event-{}", record.id).into();
                 insert(
                     &connection,
@@ -73,15 +80,55 @@ mod database_store {
         vec![(path, modified)]
     }
 
-    stale_database_tests!(Layout {
+    const LAYOUT: Layout = Layout {
         env: "OPENCLAW_DIR",
         roots: &["a", "b"],
         diverges_across_groups: true,
         skips_alone: false,
         write,
-        reports: |shared| ccusage_adapter_common::parity::every_report(
-            &ccusage_adapter_openclaw::SOURCE,
-            shared
-        ),
-    });
+        reports: |shared| {
+            ccusage_adapter_common::parity::every_report(&ccusage_adapter_openclaw::SOURCE, shared)
+        },
+    };
+
+    stale_database_tests!(LAYOUT);
+    fallback_time_test!(LAYOUT);
+}
+
+// NOTE(2026-12-28): Both stores, as a migration leaves them, with some records in each and some in both.
+mod jsonl_beside_a_database {
+    use super::*;
+
+    fn write(root: &Path, logs: &[&Log]) -> Vec<(PathBuf, u64)> {
+        let only = |keep: fn(&Record) -> bool| {
+            logs.iter()
+                .map(|&log| Log {
+                    records: log.records.iter().copied().filter(keep).collect(),
+                    ..log.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        let lines = only(|record| record.input % 3 != 0);
+        let rows = only(|record| record.input % 3 != 2);
+        let mut files = super::jsonl::write(root, &lines.iter().collect::<Vec<_>>());
+        files.extend(super::database_store::write(
+            root,
+            &rows.iter().collect::<Vec<_>>(),
+        ));
+        files
+    }
+
+    const LAYOUT: Layout = Layout {
+        env: "OPENCLAW_DIR",
+        roots: &["a", "b"],
+        diverges_across_groups: true,
+        skips_alone: false,
+        write,
+        reports: |shared| {
+            ccusage_adapter_common::parity::every_report(&ccusage_adapter_openclaw::SOURCE, shared)
+        },
+    };
+
+    mixed_store_tests!(LAYOUT);
+    fallback_time_test!(LAYOUT);
 }
