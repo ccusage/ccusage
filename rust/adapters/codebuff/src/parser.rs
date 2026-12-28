@@ -1,11 +1,11 @@
 use ccusage_core::cost::PriceTable;
-use ccusage_core::{
-    cost::{EntryPricing, UsageGranularity, price_entry_on_route},
-    pricing::{BillingRoute, MatchKind},
-};
+use ccusage_core::pricing::{BillingRoute, MatchKind};
 use std::path::Path;
 
-use ccusage_adapter_common::units::{ArrayRoot, DocumentReader, UnitError};
+use ccusage_adapter_common::{
+    billing::ModelPriceCache,
+    units::{ArrayRoot, DocumentReader, UnitError},
+};
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 use serde_json::Value;
 
@@ -383,31 +383,26 @@ fn infer_provider(model: &str) -> &'static str {
 }
 
 pub(super) fn price_codebuff(
+    prices: &mut ModelPriceCache,
     entry: &CodebuffEntry,
     pricing: PriceTable<'_>,
 ) -> (f64, Option<String>, bool) {
-    let candidates = codebuff_model_candidates(entry);
-    let candidates: Vec<_> = candidates
-        .iter()
-        .map(|name| (name.as_str(), MatchKind::Fuzzy))
-        .collect();
-    let entry_pricing = EntryPricing {
-        granularity: UsageGranularity::Request,
-        usage: entry.usage,
-        reasoning_tokens: 0,
-        reported_model: Some(&entry.model),
-        candidates: &candidates,
-        stored_cost: None,
-        timestamp: Some(entry.timestamp),
-    };
     // NOTE(2026-11-20, #2332): Codebuff bills every request through its own service. Every vendor it records is therefore a third party and must not inherit DeepSeek's schedule.
-    let priced = price_entry_on_route(entry_pricing, BillingRoute::Foreign, pricing);
-    (
-        priced.cost,
-        priced
-            .missing_pricing
-            .then(|| ccusage_core::model_aliases::resolve_model_name(&entry.model).into_owned()),
-        priced.estimated,
+    prices.price_request(
+        (&entry.model, Some(entry.provider.as_str()), None),
+        entry.usage,
+        0,
+        Some(entry.timestamp),
+        pricing,
+        &mut |map| {
+            let candidates = codebuff_model_candidates(entry);
+            let candidates: Vec<_> = candidates
+                .iter()
+                .map(|name| (name.as_str(), MatchKind::Fuzzy))
+                .collect();
+            map.resolve_handle_on_route(Some(&entry.model), &candidates, BillingRoute::Foreign)
+                .map(|(_, handle)| handle)
+        },
     )
 }
 
@@ -528,7 +523,11 @@ mod pricing_identity_tests {
                 dedup_key: String::new(),
             };
 
-            let (cost, missing, _) = price_codebuff(&entry, PriceTable::Calculate(&pricing));
+            let (cost, missing, _) = price_codebuff(
+                &mut ModelPriceCache::default(),
+                &entry,
+                PriceTable::Calculate(&pricing),
+            );
             assert!((cost - expected).abs() < 1e-12, "{provider}: {cost}");
             assert_eq!(missing, None, "{provider}");
         }
