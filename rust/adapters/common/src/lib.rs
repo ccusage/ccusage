@@ -43,7 +43,7 @@ pub mod units;
 
 #[cfg(any(test, feature = "testing"))]
 pub use pipeline::parity;
-pub use units::{SqliteStage, UnitError, read_units, read_units_flat};
+pub use units::{SqliteStage, UnitError, read_units};
 
 pub fn filter_loaded_entries_by_date(entries: &mut Vec<LoadedEntry>, shared: &SharedArgs) {
     pipeline::retain_entries_in(entries, &ReportWindow::from_shared(shared));

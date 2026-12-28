@@ -441,26 +441,8 @@ where
     )
 }
 
-pub fn read_typed_units_flat<U, T, I, E, F>(
-    units: &[U],
-    single_thread: bool,
-    diagnostics: &Diagnostics,
-    read: F,
-) -> Vec<T>
-where
-    U: AsRef<Path> + Sync,
-    I: IntoIterator<Item = T> + Send,
-    E: Into<UnitError>,
-    F: Fn(&U) -> Result<I, E> + Sync,
-{
-    read_typed_units(units, single_thread, diagnostics, read)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .collect()
-}
-
-pub fn read_units_flat<T, I, E, F>(
+#[cfg(test)]
+fn read_units_flat<T, I, E, F>(
     files: &[PathBuf],
     single_thread: bool,
     diagnostics: &Diagnostics,
