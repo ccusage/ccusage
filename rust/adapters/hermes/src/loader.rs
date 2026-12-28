@@ -59,7 +59,7 @@ fn load_state_db_entries(
                 )
                 .map_err(|error| UnitError::sqlite(SqliteStage::Setup, error.code))
         },
-        |statement, _, _| {
+        |statement, _, _, _| {
             read_session_row(statement)
                 .map_err(|rejection| UnitError::new(rejection.kind(), rejection.detail()))
         },

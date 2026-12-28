@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     fs::Metadata,
-    io,
+    io::{self, Read},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -83,34 +83,34 @@ impl Database {
     fn find(path: &Path) -> Option<Self> {
         // NOTE(2026-12-28, #2954): SQLite resolves links before it names the `-wal` file. Look beside the file it would open.
         let path = path.canonicalize().ok()?;
-        let metadata = ccusage_core::profiler::metadata(&path).ok()?;
+        let (mut file, metadata) = ccusage_core::state_file::LogFile::open(&path)
+            .ok()?
+            .inspect()
+            .ok()?;
         let age = SystemTime::now()
             .duration_since(metadata.modified().ok()?)
             .ok()?;
-        let database = Self {
+        let mut header = [0; 20];
+        file.read_exact(&mut header).ok()?;
+        // NOTE(2026-12-28, https://sqlite.org/fileformat.html#file_format_version_numbers): Both version bytes are 2 in WAL mode. Only there do uncommitted pages stay out of the main file, so its size and times tell whether a reader can see a half-finished write.
+        let database = (header[18..] == [2, 2] && age >= SETTLED_AFTER).then(|| Self {
             path,
             version: Version::of(&metadata),
-        };
-        (metadata.is_file()
-            && metadata.len() > 0
-            && age >= SETTLED_AFTER
-            && database.has_no_pending_writes())
-        .then_some(database)
+        })?;
+        database.has_empty_wal().then_some(database)
     }
 
-    fn has_no_pending_writes(&self) -> bool {
-        ["-wal", "-journal"].into_iter().all(|suffix| {
-            let mut sidecar = OsString::from(&self.path);
-            sidecar.push(suffix);
-            match ccusage_core::profiler::metadata(Path::new(&sidecar)) {
-                Ok(metadata) => metadata.len() == 0,
-                Err(error) => error.kind() == io::ErrorKind::NotFound,
-            }
-        })
+    fn has_empty_wal(&self) -> bool {
+        let mut wal = OsString::from(&self.path);
+        wal.push("-wal");
+        match ccusage_core::profiler::metadata(Path::new(&wal)) {
+            Ok(metadata) => metadata.len() == 0,
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        }
     }
 
     fn is_unchanged(&self) -> bool {
-        self.has_no_pending_writes()
+        self.has_empty_wal()
             && ccusage_core::profiler::metadata(&self.path)
                 .is_ok_and(|metadata| Version::of(&metadata) == self.version)
     }

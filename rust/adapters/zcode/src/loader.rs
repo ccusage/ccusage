@@ -66,7 +66,7 @@ fn load_entries_from_databases(
         shared.single_thread,
         diagnostics,
         |connection, db_path| prepare_usage_query(connection, db_path, shared),
-        |statement, _, _| {
+        |statement, _, _, _| {
             row_to_entry(
                 read_usage_row(statement),
                 tz,

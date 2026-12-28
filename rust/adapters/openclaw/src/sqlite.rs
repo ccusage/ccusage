@@ -114,7 +114,7 @@ fn read_agent_database(
                 .map(|statement| (statement, None::<TranscriptReader>))
                 .map_err(|error| UnitError::sqlite(SqliteStage::Setup, error.code))
         },
-        |session, statement, database, row_number| {
+        |session, statement, database, row_number, diagnostics| {
             let session_id = statement.read::<String, _>(0).map_err(|_| {
                 UnitError::new(
                     SkipKind::InvalidData,
