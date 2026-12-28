@@ -4,7 +4,7 @@ use std::sync::Arc;
 use jiff::tz::TimeZone as JiffTimeZone;
 
 use super::{
-    parser::{CodebuffEntry, load_chat_file, price_codebuff},
+    parser::{CodebuffEntry, derive_context, load_chat_file, price_codebuff},
     paths::discover_chat_files,
 };
 use ccusage_adapter_common::{
@@ -18,6 +18,9 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     let tz = cx.window.timezone();
     let mut files = discover_chat_files(cx.diagnostics)?;
     files.sort();
+    // NOTE(2026-12-28): The later of two copies of a chat wins whatever its timestamps. Keep the copies together.
+    cx.stale_logs()
+        .retain_file_groups(&mut files, |file| derive_context(file).session_id);
     let loaded = read_documents(
         &files,
         cx.shared.single_thread,

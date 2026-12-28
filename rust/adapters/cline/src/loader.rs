@@ -6,7 +6,8 @@ use super::paths::discover_files;
 pub(crate) fn load_entries_for_context(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let shared = cx.shared;
     let pricing = cx.pricing.table(cx.shared.mode);
-    let sources = discover_files(cx.diagnostics)?;
+    let mut sources = discover_files(cx.diagnostics)?;
+    cx.stale_logs().retain_files(&mut sources);
     let timezone = cx.window.timezone();
     let mut entries = read_documents(
         &sources,

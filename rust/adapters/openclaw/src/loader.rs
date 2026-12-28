@@ -11,18 +11,17 @@ use super::{
 
 pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let pricing = cx.pricing.table(cx.shared.mode);
-    let mut sqlite_entries = Vec::new();
     let roots = paths(cx.options.open_claw_path);
-    for root in &roots {
-        sqlite_entries.extend(collect_sqlite_entries(
-            root,
-            cx.window.timezone(),
-            cx.shared.mode,
-            pricing,
-            cx.diagnostics,
-        ));
-    }
-    let files = collect_session_files(&roots, cx.diagnostics);
+    let sqlite_entries = collect_sqlite_entries(
+        &roots,
+        cx.stale_logs(),
+        cx.window.timezone(),
+        cx.shared.mode,
+        pricing,
+        cx.diagnostics,
+    );
+    let mut files = collect_session_files(&roots, cx.diagnostics);
+    cx.stale_logs().retain_files(&mut files);
     let loaded = read_typed_units(&files, cx.shared.single_thread, cx.diagnostics, |file| {
         parse_session_file(
             file,

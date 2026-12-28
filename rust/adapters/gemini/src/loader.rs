@@ -8,7 +8,8 @@ use super::{
 };
 
 pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
-    let files = discover_log_files(cx.diagnostics)?;
+    let mut files = discover_log_files(cx.diagnostics)?;
+    cx.stale_logs().retain_files(&mut files);
     let pricing = cx.pricing.table(cx.shared.mode);
     let mut events = read_documents(
         &files,

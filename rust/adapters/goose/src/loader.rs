@@ -28,7 +28,9 @@ WHERE model_config_json IS NOT NULL
 pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let pricing = cx.pricing.table(cx.shared.mode);
     let tz = cx.window.timezone();
-    let db_paths = goose_db_paths(cx.shared.debug)?;
+    let mut db_paths = goose_db_paths(cx.shared.debug)?;
+    cx.stale_logs()
+        .retain_database_groups(&mut db_paths, PathBuf::clone);
     let mut entries = load_entries_from_dbs(
         &db_paths,
         cx.shared.single_thread,

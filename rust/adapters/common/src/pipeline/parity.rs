@@ -29,6 +29,48 @@ impl Totals {
     }
 }
 
+/// Every focused and unified report of `source` as text, and whether loading
+/// them skipped a stale log.
+pub fn every_report<S: EntrySource>(source: &S, shared: &SharedArgs) -> (Vec<String>, bool) {
+    let mut reports = Vec::new();
+    for kind in AgentReportKind::ALL {
+        let rows = focused_rows(source, &command(kind, shared)).expect("load the focused report");
+        reports.push(source.report_json(&rows, kind).to_string());
+    }
+    let mut skipped = false;
+    for kind in [AgentReportKind::Daily, AgentReportKind::Session] {
+        let loaded = load_rows(
+            source,
+            &LoadRequest {
+                kind: crate::source::LoadKind::for_report(kind),
+                shared,
+                options: SourceOptions::default(),
+                pricing: None,
+                progress: ProgressOwner::Caller,
+            },
+        )
+        .expect("load the unified rows");
+        skipped |= loaded.diagnostics.skipped_stale();
+        reports.push(format!("{:?}", loaded.rows));
+    }
+    (reports, skipped)
+}
+
+fn command(kind: AgentReportKind, shared: &SharedArgs) -> AgentCommandArgs {
+    AgentCommandArgs {
+        options: Default::default(),
+        shared: shared.clone(),
+        kind,
+        session_id: None,
+        sections: None,
+        by_agent: false,
+
+        include_claude_agent: false,
+        start_of_week: WeekDay::Sunday,
+        sources: BTreeMap::new(),
+    }
+}
+
 /// Compares focused and unified totals for every supported report kind.
 /// The fixture must contain usage before date filtering.
 pub fn assert_focused_matches_unified<S: EntrySource>(
@@ -74,19 +116,7 @@ fn focused_totals<S: EntrySource>(
     kind: AgentReportKind,
     shared: &SharedArgs,
 ) -> Result<Totals, String> {
-    let args = AgentCommandArgs {
-        options: Default::default(),
-        shared: shared.clone(),
-        kind,
-        session_id: None,
-        sections: None,
-        by_agent: false,
-
-        include_claude_agent: false,
-        start_of_week: WeekDay::Sunday,
-        sources: BTreeMap::new(),
-    };
-    let rows = focused_rows(source, &args)
+    let rows = focused_rows(source, &command(kind, shared))
         .map_err(|error| format!("focused {kind:?} load failed: {error}"))?;
     let report = source.report_json(&rows, kind);
     let totals = &report["totals"];

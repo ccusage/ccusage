@@ -39,6 +39,7 @@ mod claude_agent;
 mod diagnostics;
 mod fixtures;
 mod json;
+mod stale_logs;
 
 pub(crate) static NO_SOURCES: BTreeMap<String, SourceArgs> = BTreeMap::new();
 

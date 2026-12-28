@@ -10,11 +10,12 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
         .into_iter()
         .map(|path| path.join("threads"))
         .collect::<Vec<_>>();
-    let files = collect_files_in_roots(
+    let mut files = collect_files_in_roots(
         &roots,
         &|_, file| file.extension().is_some_and(|ext| ext == "json"),
         cx.diagnostics,
     );
+    cx.stale_logs().retain_files(&mut files);
     let mut entries = read_documents(
         &files,
         cx.shared.single_thread,

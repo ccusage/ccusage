@@ -1,9 +1,12 @@
-use std::{path::Path, sync::LazyLock};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
-use ccusage_core::Diagnostics;
+use ccusage_core::{Diagnostics, PruneBefore};
 use sqlite::{Connection, OpenFlags, State, Statement, Type};
 
-use crate::{SqliteStage, UnitError, units::read_typed_units_with};
+use crate::{SqliteStage, UnitError, timestamps, units::read_typed_units_with};
 
 // NOTE(2026-11-22, SQLite 3.49.1, #2519): Racing first opens crash on arm64 because lazy sqlite3_initialize() can read a null xMutexInit, so initialize once before any worker opens a connection. SQLite fixed this on trunk after 3.54.1 (check-in 37b83ad2f5); drop this once the bundled copy has it. The empty name opens a private temporary database that never touches the disk, because this build omits ":memory:".
 static SQLITE_UTF8_ONLY: LazyLock<bool> = LazyLock::new(|| {
@@ -77,6 +80,30 @@ where
         }
         read(&open_read_only(unit.as_ref())?, unit.unit, diagnostics)
     })
+}
+
+// NOTE(2026-12-28): SQLite puts `-wal` and `-journal` beside the file a link points to. Resolve the path before calling this.
+fn sidecar(database: &Path, suffix: &str) -> PathBuf {
+    let mut sidecar = database.as_os_str().to_owned();
+    sidecar.push(suffix);
+    PathBuf::from(sidecar)
+}
+
+// NOTE(2026-12-28): Looks at paths only, because a skipped database is never opened. Committed rows can sit in `-wal`, and a rollback journal marks a write in progress. An empty one holds nothing, and a read-only open can create an empty `-wal`, which would make every database it read look changed. Windows can report a stale modification time while a writer holds a file open, so no database counts as unchanged there.
+pub(crate) fn changed_before(path: &Path, cutoff: PruneBefore) -> bool {
+    if cfg!(windows) || !timestamps::changed_before(path, cutoff) {
+        return false;
+    }
+    let database = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let sidecars_unchanged = ["-wal", "-journal"].into_iter().all(|suffix| {
+        let sidecar = sidecar(&database, suffix);
+        match std::fs::metadata(&sidecar) {
+            Ok(metadata) => metadata.len() == 0 || timestamps::changed_before(&sidecar, cutoff),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    });
+    // NOTE(2026-12-28): A checkpoint moves rows into the main file and then empties the `-wal` file. Look at the main file once more, or a checkpoint between the two looks would hide recent rows.
+    sidecars_unchanged && timestamps::changed_before(&database, cutoff)
 }
 
 fn setup_error(error: sqlite::Error) -> UnitError {
@@ -282,6 +309,51 @@ impl TextColumn {
 #[cfg(test)]
 mod tests {
     use super::{Number, read_count, read_f64, read_i64, read_number};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_database_is_unchanged_only_while_its_sidecars_hold_nothing_newer() {
+        use ccusage_core::{
+            ReportWindow, TimestampMs,
+            cli::{ReportTimezone, SharedArgs},
+        };
+        use ccusage_test_support::{instant, set_modified};
+
+        let cutoff = ReportWindow::from_shared(&SharedArgs {
+            since: Some("20990601".parse().unwrap()),
+            timezone: Some(ReportTimezone::UTC),
+            ..SharedArgs::default()
+        })
+        .prune_before(TimestampMs::from_millis(
+            instant("2099-07-01T00:00:00Z").millis(),
+        ))
+        .unwrap();
+        let (old, new) = ("2099-05-01T00:00:00Z", "2099-06-02T00:00:00Z");
+
+        for (sidecar, contents, modified, unchanged) in [
+            ("-wal", "frames", new, false),
+            ("-journal", "pages", new, false),
+            ("-wal", "frames", old, true),
+            ("-wal", "", new, true),
+            ("-shm", "index", new, true),
+        ] {
+            let fixture = ccusage_test_support::Fixture::new();
+            let database = fixture.write_file("store/usage.db", "main");
+            let beside = fixture.write_file(format!("store/usage.db{sidecar}"), contents);
+            let link = fixture.path("link.db");
+            std::os::unix::fs::symlink(&database, &link).unwrap();
+            set_modified(&database, instant(old));
+            set_modified(&beside, instant(modified));
+
+            for path in [&database, &link] {
+                assert_eq!(
+                    super::changed_before(path, cutoff),
+                    unchanged,
+                    "{sidecar} {contents:?} {modified} through {path:?}"
+                );
+            }
+        }
+    }
 
     fn table_probe(table: &str) -> Option<bool> {
         let fixture = ccusage_test_support::Fixture::new();

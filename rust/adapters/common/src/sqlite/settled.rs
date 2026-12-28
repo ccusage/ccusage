@@ -1,7 +1,6 @@
 mod decision;
 
 use std::{
-    ffi::OsString,
     fs::Metadata,
     io::{self, Read},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -13,7 +12,7 @@ use std::{
 use decision::Version;
 use sqlite::{Connection, OpenFlags};
 
-use super::{SQLITE_UTF8_ONLY, session, setup_error};
+use super::{SQLITE_UTF8_ONLY, session, setup_error, sidecar};
 use crate::UnitError;
 
 struct Immutable(Connection);
@@ -102,9 +101,7 @@ impl Database {
     }
 
     fn has_empty_wal(&self) -> bool {
-        let mut wal = OsString::from(&self.path);
-        wal.push("-wal");
-        match ccusage_core::profiler::metadata(Path::new(&wal)) {
+        match ccusage_core::profiler::metadata(&sidecar(&self.path, "-wal")) {
             Ok(metadata) => decision::empty(Some(metadata.len())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => decision::empty(None),
             Err(_) => false,
