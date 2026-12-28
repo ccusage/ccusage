@@ -2378,9 +2378,9 @@
 	},
 	"abliteration-abliterated-model-large-flash": {
 		"cost": {
-			"cache_read": 0.0625,
-			"input": 0.625,
-			"output": 1.25
+			"cache_read": 0.125,
+			"input": 1.25,
+			"output": 2.5
 		},
 		"exactOnly": true,
 		"limit": {
@@ -2390,9 +2390,9 @@
 	},
 	"abliteration-abliterated-model-large-flash-v2": {
 		"cost": {
-			"cache_read": 0.0625,
-			"input": 0.625,
-			"output": 1.25
+			"cache_read": 0.125,
+			"input": 1.25,
+			"output": 2.5
 		},
 		"limit": {
 			"context": 1000000
@@ -2401,9 +2401,9 @@
 	},
 	"abliteration-abliterated-model-large-v2": {
 		"cost": {
-			"cache_read": 0.15,
-			"input": 1.5,
-			"output": 2.5
+			"cache_read": 0.3,
+			"input": 3,
+			"output": 5
 		},
 		"limit": {
 			"context": 1000000
@@ -3327,9 +3327,9 @@
 	},
 	"aion-labs-aion-3-0": {
 		"cost": {
-			"cache_read": 0.46875,
-			"input": 1.875,
-			"output": 3.75
+			"cache_read": 0.9375,
+			"input": 3.75,
+			"output": 7.5
 		},
 		"limit": {
 			"context": 128000
@@ -3338,9 +3338,9 @@
 	},
 	"aion-labs-aion-3-0-mini": {
 		"cost": {
-			"cache_read": 0.1125,
-			"input": 0.4375,
-			"output": 0.875
+			"cache_read": 0.225,
+			"input": 0.875,
+			"output": 1.75
 		},
 		"limit": {
 			"context": 128000
@@ -3349,9 +3349,9 @@
 	},
 	"aion-labs-aion-3-5": {
 		"cost": {
-			"cache_read": 0.46875,
-			"input": 1.875,
-			"output": 3.75
+			"cache_read": 0.9375,
+			"input": 3.75,
+			"output": 7.5
 		},
 		"limit": {
 			"context": 262144
@@ -3360,9 +3360,9 @@
 	},
 	"aion-labs-aion-3-5-mini": {
 		"cost": {
-			"cache_read": 0.1125,
-			"input": 0.4375,
-			"output": 0.875
+			"cache_read": 0.225,
+			"input": 0.875,
+			"output": 1.75
 		},
 		"limit": {
 			"context": 262144
@@ -8669,9 +8669,9 @@
 	},
 	"canopywave/deepseek-v4.1-flash-1214": {
 		"cost": {
-			"cache_read": 0.006,
-			"input": 0.3,
-			"output": 1.2
+			"cache_read": 0.002,
+			"input": 0.09,
+			"output": 0.35
 		},
 		"limit": {
 			"context": 1000000
@@ -8680,9 +8680,9 @@
 	},
 	"canopywave/deepseek-v4.1-flash-latest": {
 		"cost": {
-			"cache_read": 0.006,
-			"input": 0.3,
-			"output": 1.2
+			"cache_read": 0.002,
+			"input": 0.09,
+			"output": 0.35
 		},
 		"limit": {
 			"context": 1000000
@@ -13010,9 +13010,9 @@
 	},
 	"deepseek-v4-1-flash-1214-unrestricted": {
 		"cost": {
-			"cache_read": 0.00375,
-			"input": 0.075,
-			"output": 0.3
+			"cache_read": 0.0075,
+			"input": 0.15,
+			"output": 0.6
 		},
 		"exactOnly": true,
 		"limit": {
@@ -13558,9 +13558,9 @@
 	},
 	"deepseek-v4.1-flash-latest": {
 		"cost": {
-			"cache_read": 0.0025,
-			"input": 0.1,
-			"output": 0.4
+			"cache_read": 0.002,
+			"input": 0.09,
+			"output": 0.35
 		},
 		"exactOnly": true,
 		"limit": {
@@ -14359,6 +14359,17 @@
 		},
 		"provider": "nano-gpt"
 	},
+	"deepseek/deepseek-v4.1-flash-abliterated-fast": {
+		"cost": {
+			"cache_read": 0.016,
+			"input": 0.136,
+			"output": 0.48
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "nano-gpt"
+	},
 	"deepseek/deepseek-v4.1-flash-fast": {
 		"cost": {
 			"cache_read": 0.016,
@@ -14999,8 +15010,8 @@
 	},
 	"dphn/Dolphin-Mistral-24B-Venice-Edition": {
 		"cost": {
-			"input": 0.1,
-			"output": 0.45
+			"input": 0.2,
+			"output": 0.9
 		},
 		"limit": {
 			"context": 128000
@@ -18036,9 +18047,9 @@
 	},
 	"glm-5.3-flash-tee": {
 		"cost": {
-			"cache_read": 0.02935191,
-			"input": 0.14675955,
-			"output": 0.4891985
+			"cache_read": 0.029355,
+			"input": 0.146775,
+			"output": 0.48925
 		},
 		"exactOnly": true,
 		"limit": {
@@ -31011,9 +31022,9 @@
 	},
 	"obliteratus-kimi-k3-1-pro": {
 		"cost": {
-			"cache_read": 0.1,
-			"input": 1,
-			"output": 5
+			"cache_read": 0.2,
+			"input": 2,
+			"output": 10
 		},
 		"limit": {
 			"context": 1000000
@@ -31044,9 +31055,9 @@
 	},
 	"olafangensan-glm-4.7-flash-heretic": {
 		"cost": {
-			"cache_read": 0.0175,
-			"input": 0.035,
-			"output": 0.2
+			"cache_read": 0.035,
+			"input": 0.07,
+			"output": 0.4
 		},
 		"limit": {
 			"context": 200000
@@ -35136,16 +35147,16 @@
 	},
 	"qwen-3-6-plus": {
 		"cost": {
-			"cache_read": 0.03125,
-			"cache_write": 0.39,
-			"input": 0.3125,
-			"output": 1.875,
+			"cache_read": 0.0625,
+			"cache_write": 0.78,
+			"input": 0.625,
+			"output": 3.75,
 			"tiers": [
 				{
-					"cache_read": 0.03125,
-					"cache_write": 0.39,
-					"input": 1.25,
-					"output": 3.75,
+					"cache_read": 0.0625,
+					"cache_write": 0.78,
+					"input": 2.5,
+					"output": 7.5,
 					"tier": {
 						"size": 256000,
 						"type": "context"
@@ -42047,8 +42058,8 @@
 	},
 	"venice-uncensored-1-2": {
 		"cost": {
-			"input": 0.1,
-			"output": 0.45
+			"input": 0.2,
+			"output": 0.9
 		},
 		"limit": {
 			"context": 128000
@@ -42057,8 +42068,8 @@
 	},
 	"venice-uncensored-role-play": {
 		"cost": {
-			"input": 0.25,
-			"output": 1
+			"input": 0.5,
+			"output": 2
 		},
 		"exactOnly": true,
 		"limit": {
