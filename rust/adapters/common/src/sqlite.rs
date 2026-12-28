@@ -29,7 +29,7 @@ pub fn read_database<T>(
     read: impl Fn(&Connection) -> Result<T, UnitError>,
 ) -> Result<T, UnitError> {
     #[cfg(unix)]
-    if let Some(value) = settled::read(path, &read) {
+    if let Some(value) = settled::read_unchanged(path, &read) {
         return Ok(value);
     }
     read(&open_read_only(path)?)
@@ -667,7 +667,7 @@ mod tests {
             let path = fixture.path("").join(OsStr::from_bytes(b"calf\xe9.db"));
             std::fs::rename(wal_database(&fixture, "plain.db"), &path).unwrap();
 
-            assert_eq!(super::super::settled::read(&path, sum), Some(1));
+            assert_eq!(super::super::settled::read_unchanged(&path, sum), Some(1));
         }
     }
 

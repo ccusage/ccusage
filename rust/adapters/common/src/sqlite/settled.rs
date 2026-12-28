@@ -92,7 +92,7 @@ impl Database {
             .ok()?;
         let mut header = [0; 20];
         file.read_exact(&mut header).ok()?;
-        // NOTE(2026-12-28, https://sqlite.org/fileformat.html#file_format_version_numbers): Both version bytes are 2 in WAL mode. Only there do uncommitted pages stay out of the main file, so its size and times tell whether a reader can see a half-finished write.
+        // NOTE(2026-12-28, #2954): Both file format version bytes are 2 in WAL mode. Only there do uncommitted pages stay out of the main file, so its size and times tell whether a reader can see a half-finished write.
         let database = (header[18..] == [2, 2] && age >= SETTLED_AFTER).then(|| Self {
             path,
             version: Version::of(&metadata),
@@ -116,8 +116,7 @@ impl Database {
     }
 }
 
-/// Returns `None` unless the read succeeded and no process wrote to the database meanwhile.
-pub(super) fn read<T>(
+pub(super) fn read_unchanged<T>(
     path: &Path,
     read: impl Fn(&Connection) -> Result<T, UnitError>,
 ) -> Option<T> {
