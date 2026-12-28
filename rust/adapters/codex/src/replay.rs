@@ -3,6 +3,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::ControlFlow,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use ccusage_core::{Diagnostics, Skip, SkipKind};
@@ -62,12 +63,8 @@ impl ParentUsage {
             + self.usage.capacity() * size_of::<CodexRawUsage>()
     }
 
-    pub(super) fn over_budget(
-        &self,
-        timestamps: &FxHashMap<String, TimestampMs>,
-        id_bytes: usize,
-    ) -> bool {
-        self.event_bytes() + id_bytes + timestamps.capacity() * size_of::<(String, TimestampMs)>()
+    pub(super) fn over_budget(&self, response_slots: usize, id_bytes: usize) -> bool {
+        self.event_bytes() + id_bytes + response_slots * size_of::<(String, TimestampMs)>()
             > self.budget()
     }
 
@@ -92,11 +89,11 @@ impl ParentUsage {
     pub(super) fn finish(
         &mut self,
         compacted: FxHashSet<String>,
-        recorded: FxHashMap<String, TimestampMs>,
+        recorded: FxHashMap<Arc<str>, TimestampMs>,
     ) {
         self.compact();
         for id in compacted {
-            if let Some(&timestamp) = recorded.get(&id) {
+            if let Some(&timestamp) = recorded.get(id.as_str()) {
                 self.compactions.insert(id, timestamp);
             }
         }
@@ -586,7 +583,7 @@ mod tests {
     #[test]
     fn discovery_charges_each_distinct_response_id_once() {
         use crate::parser::visit_codex_session_file_unless_fork;
-        let id = "x".repeat(HISTORY_BYTES / 2);
+        let id = "x".repeat(HISTORY_BYTES / 2 - size_of::<(String, TimestampMs)>() - 1);
         let usage = |suffix| {
             format!(
                 r#"{{"timestamp":"2026-01-02T00:00:00Z","type":"token_usage_record","payload":{{"response_id":"{id}{suffix}","usage":{{"input_tokens":1}}}}}}"#
