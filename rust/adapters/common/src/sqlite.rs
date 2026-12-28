@@ -22,6 +22,9 @@ pub fn open_read_only(path: &Path) -> Result<Connection, UnitError> {
     session::open(path)
 }
 
+// NOTE(2026-12-28): SQLite copies whole pages even for a few columns, so more readers only compete for memory bandwidth. On 1,800 databases (3.9 GB) with 32 vCPUs, 8 took 139 ms and 32 took 192 ms with five times the CPU time.
+const MAX_READERS: usize = 8;
+
 struct Unit<'a, U> {
     unit: &'a U,
     #[cfg(unix)]
@@ -61,7 +64,7 @@ where
     #[cfg(not(unix))]
     let units = units.iter().map(|unit| Unit { unit }).collect::<Vec<_>>();
 
-    let readers = crate::worker_count(single_thread, units.len());
+    let readers = crate::worker_count(single_thread, units.len()).min(MAX_READERS);
     let readers = crate::plan_reads(single_thread, readers, Some(units.len()));
     read_typed_units_with(&units, readers, diagnostics, |unit| {
         #[cfg(unix)]
