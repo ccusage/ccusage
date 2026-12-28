@@ -60,7 +60,8 @@ verus! {
         // NOTE(2026-12-28): A checkpoint copies pages one by one, can grow or shrink the file, and can stop halfway. Allow any contents while the WAL holds frames, so the proof depends on none of these details.
         ||| a == b
         ||| (b.main == a.main && !empty_spec(b.wal)
-            && exists|image: Image| b.commits == a.commits.push(image))
+            && (b.commits == a.commits
+                || exists|image: Image| b.commits == a.commits.push(image)))
         ||| (!empty_spec(a.wal) && !empty_spec(b.wal) && b.commits == a.commits)
         ||| (b.main == a.main && b.commits == a.commits && committed(a) && empty_spec(b.wal))
         ||| (b.commits == a.commits.push(b.main) && empty_spec(b.wal))

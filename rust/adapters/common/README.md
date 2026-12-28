@@ -100,9 +100,11 @@ every instant between the initial and final file observations belongs to
 one committed image. A later commit may still be in the WAL.
 
 The proof assumes the header identifies WAL mode throughout the interval.
-An initially absent or empty WAL implies a committed main file. A commit
-leaves the main file alone and the WAL non-empty, whether it appends to
-the WAL or overwrites a finished one from the start. While the WAL holds
+An initially absent or empty WAL implies a committed main file. A write to
+the WAL leaves the main file alone and the WAL non-empty. It may commit an
+image or not, since a large transaction can write pages there before it
+commits or rolls back, and it may append or overwrite a finished WAL from
+the start. While the WAL holds
 frames, the main file may have any contents and any size, which covers
 partial checkpoints, growth and `VACUUM`. Emptying or deleting the WAL
 requires a committed main file. Replacement installs a committed image
