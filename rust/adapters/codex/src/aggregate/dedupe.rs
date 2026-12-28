@@ -212,17 +212,43 @@ struct CodexRecordedUsage {
 const _: () = assert!(size_of::<CodexAttribution>() == 40);
 const _: () = assert!(size_of::<(RecordedKey, SmallVec<[CodexRecordedUsage; 1]>)>() == 104);
 
+// NOTE(2026-12-28): A serial scan sees the selected files, then missing ancestors, then fork events. Copies can disagree, so keep the first parent and last thread in that order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LineageOrder {
+    Discovery(u32),
+    Ancestors,
+    Replay(u32),
+}
+
 #[derive(Default)]
 struct CodexLineage {
-    threads: FxHashMap<StringId, CompactString>,
-    parents: FxHashMap<CompactString, CompactString>,
+    threads: FxHashMap<StringId, (LineageOrder, CompactString)>,
+    parents: FxHashMap<CompactString, (LineageOrder, CompactString)>,
 }
 
 impl CodexLineage {
-    fn add_parent(&mut self, thread: &str, parent: &str) {
-        self.parents
+    fn add_thread(&mut self, index: LineageOrder, session: StringId, thread: &str) {
+        let entry = self
+            .threads
+            .entry(session)
+            .or_insert_with(|| (index, CompactString::new(thread)));
+        if index > entry.0 {
+            *entry = (index, CompactString::new(thread));
+        }
+    }
+
+    fn add_parent(&mut self, index: LineageOrder, thread: &str, parent: &str) {
+        let entry = self
+            .parents
             .entry(CompactString::new(thread))
-            .or_insert_with(|| CompactString::new(parent));
+            .or_insert_with(|| (index, CompactString::new(parent)));
+        if index < entry.0 {
+            *entry = (index, CompactString::new(parent));
+        }
+    }
+
+    fn parent(&self, thread: &CompactString) -> Option<&CompactString> {
+        self.parents.get(thread).map(|(_, parent)| parent)
     }
 
     // NOTE(2026-11-20, #2208): A fork and its ancestors each send their own requests after the fork, while unrelated sessions with the same recordless usage hold copies of one request. Matches at the same fork depth never descend from one another, so each depth counts once.
@@ -234,19 +260,19 @@ impl CodexLineage {
         let parents = sessions
             .iter()
             .map(|session| {
-                let thread = self.threads.get(session)?;
+                let (_, thread) = self.threads.get(session)?;
                 participants.insert(thread);
-                self.parents.get(thread)
+                self.parent(thread)
             })
             .collect::<Vec<_>>();
         participants.extend(
             related
                 .iter()
-                .filter_map(|session| self.threads.get(session)),
+                .filter_map(|session| self.threads.get(session).map(|(_, thread)| thread)),
         );
         let depths = fold_parents(
             parents.iter().copied().flatten(),
-            |thread| self.parents.get(thread),
+            |thread| self.parent(thread),
             |thread, depth| depth.unwrap_or(0) + usize::from(participants.contains(thread)),
             |cycle| {
                 cycle
@@ -625,6 +651,7 @@ impl<'a> CodexDedupe<'a> {
         &self,
         provenance: &CodexEventProvenance,
         metadata: &CodexSessionMetadata,
+        replay: bool,
     ) -> Result<()> {
         let Some(thread) = metadata.session_id() else {
             return Ok(());
@@ -633,11 +660,16 @@ impl<'a> CodexDedupe<'a> {
             .lineage
             .lock()
             .map_err(|_| crate::cli_error("codex lineage poisoned"))?;
+        let order = if replay {
+            LineageOrder::Replay(provenance.file_index)
+        } else {
+            LineageOrder::Discovery(provenance.file_index)
+        };
         if let Some(session) = provenance.session {
-            lineage.threads.insert(session, CompactString::new(thread));
+            lineage.add_thread(order, session, thread);
         }
         if let Some(parent) = metadata.lineage_parent_id() {
-            lineage.add_parent(thread, parent);
+            lineage.add_parent(order, thread, parent);
         }
         Ok(())
     }
@@ -648,7 +680,7 @@ impl<'a> CodexDedupe<'a> {
             .lock()
             .map_err(|_| crate::cli_error("codex lineage poisoned"))?;
         for (thread, parent) in edges {
-            lineage.add_parent(thread, parent);
+            lineage.add_parent(LineageOrder::Ancestors, thread, parent);
         }
         Ok(())
     }

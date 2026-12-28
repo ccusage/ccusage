@@ -38,9 +38,25 @@ pub(super) struct ParentUsage {
     timestamps: Vec<TimestampMs>,
     usage: Vec<CodexRawUsage>,
     pub(super) compactions: FxHashMap<String, TimestampMs>,
+    large: bool,
 }
 
 impl ParentUsage {
+    pub(super) fn for_rollout(path: &Path, bytes: u64) -> Self {
+        Self {
+            large: super::reader::large_rollout_cost(path, bytes).is_some(),
+            ..Self::default()
+        }
+    }
+
+    fn budget(&self) -> usize {
+        if self.large {
+            LARGE_HISTORY_BYTES
+        } else {
+            HISTORY_BYTES
+        }
+    }
+
     fn event_bytes(&self) -> usize {
         self.timestamps.capacity() * size_of::<TimestampMs>()
             + self.usage.capacity() * size_of::<CodexRawUsage>()
@@ -52,7 +68,7 @@ impl ParentUsage {
         id_bytes: usize,
     ) -> bool {
         self.event_bytes() + id_bytes + timestamps.capacity() * size_of::<(String, TimestampMs)>()
-            > HISTORY_BYTES
+            > self.budget()
     }
 
     fn bytes(&self) -> usize {
@@ -87,15 +103,58 @@ impl ParentUsage {
     }
 }
 
-// NOTE(2026-12-21): A child may be discovered after its parent. This limit applies both to the queue and to each worker's unconfirmed candidate.
+// NOTE(2026-12-21): A child may be discovered after its parent. This limit applies both to the walk-order queue and to each worker's unconfirmed candidate from that order.
 const HISTORY_BYTES: usize = 4 << 20;
+// NOTE(2026-12-28): A 1.6 GB parent used 11 MiB during parsing. Its fork can arrive long after the parent, so sharing the small-file budget would force a second scan.
+const LARGE_HISTORY_BYTES: usize = 16 << 20;
 
 #[derive(Default)]
 pub(super) struct ReplayHistories {
     parents: FxHashSet<String>,
-    recent: VecDeque<(usize, String, Box<ParentUsage>)>,
-    bytes: usize,
+    recent: HistoryQueue,
+    large: HistoryQueue,
     retained: FxHashMap<usize, Box<ParentUsage>>,
+}
+
+#[derive(Default)]
+struct HistoryQueue {
+    entries: VecDeque<(usize, String, Box<ParentUsage>)>,
+    bytes: usize,
+}
+
+impl HistoryQueue {
+    fn entry_bytes(id: &str, history: &ParentUsage) -> usize {
+        size_of::<(usize, String, ParentUsage)>() + id.len() + history.bytes()
+    }
+
+    fn push(&mut self, index: usize, id: String, history: Box<ParentUsage>) {
+        self.bytes += Self::entry_bytes(&id, &history);
+        self.entries.push_back((index, id, history));
+    }
+
+    fn settle_oldest(
+        &mut self,
+        parents: &FxHashSet<String>,
+        retained: &mut FxHashMap<usize, Box<ParentUsage>>,
+    ) {
+        if let Some((index, id, history)) = self.entries.pop_front() {
+            self.bytes -= Self::entry_bytes(&id, &history);
+            if parents.contains(&id) {
+                retained.insert(index, history);
+            }
+        }
+    }
+
+    fn settle_to(
+        &mut self,
+        budget: usize,
+        parents: &FxHashSet<String>,
+        retained: &mut FxHashMap<usize, Box<ParentUsage>>,
+    ) {
+        while self.bytes > budget {
+            self.settle_oldest(parents, retained);
+        }
+    }
 }
 
 impl ReplayHistories {
@@ -104,26 +163,22 @@ impl ReplayHistories {
             self.parents.insert(id.clone());
         }
         if let (Some(id), Some(history)) = (&metadata.session_id, metadata.history.take()) {
-            self.bytes += size_of::<(usize, String, ParentUsage)>() + id.len() + history.bytes();
-            self.recent.push_back((index, id.clone(), history));
-            while self.bytes > HISTORY_BYTES {
-                self.settle_oldest();
-            }
-        }
-    }
-
-    fn settle_oldest(&mut self) {
-        if let Some((index, id, history)) = self.recent.pop_front() {
-            self.bytes -= size_of::<(usize, String, ParentUsage)>() + id.len() + history.bytes();
-            if self.parents.contains(&id) {
-                self.retained.insert(index, history);
-            }
+            let budget = history.budget();
+            let queue = if history.large {
+                &mut self.large
+            } else {
+                &mut self.recent
+            };
+            queue.push(index, id.clone(), history);
+            queue.settle_to(budget, &self.parents, &mut self.retained);
         }
     }
 
     pub(super) fn finish(mut self) -> FxHashMap<usize, Box<ParentUsage>> {
-        while !self.recent.is_empty() {
-            self.settle_oldest();
+        for queue in [&mut self.recent, &mut self.large] {
+            while !queue.entries.is_empty() {
+                queue.settle_oldest(&self.parents, &mut self.retained);
+            }
         }
         self.retained
     }
@@ -536,17 +591,24 @@ mod tests {
                 r#"{{"timestamp":"2026-01-02T00:00:00Z","type":"token_usage_record","payload":{{"response_id":"{id}{suffix}","usage":{{"input_tokens":1}}}}}}"#
             )
         };
-        for (second, retained) in [('a', true), ('b', false)] {
+        for (second, padding, retained) in [('a', 0, true), ('b', 0, false), ('b', 128, true)] {
             let fixture = fs_fixture!({
                 "session.jsonl": [
                     r#"{"type":"session_meta","payload":{"id":"parent"}}"#.to_owned(),
                     usage('a'),
                     usage(second),
+                    String::new(),
                 ].join("\n"),
             });
+            let path = fixture.path("session.jsonl");
+            let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+            for mib in 5..=padding {
+                std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(mib << 20)).unwrap();
+                std::io::Write::write_all(&mut file, b"\n").unwrap();
+            }
             let metadata = visit_codex_session_file_unless_fork(
                 fixture.root(),
-                &fixture.root().join("session.jsonl"),
+                &path,
                 |_| {},
                 crate::parser::RolloutReader {
                     diagnostics: &Diagnostics::new("codex"),
@@ -555,7 +617,11 @@ mod tests {
                 crate::parser::DeferredForks::default().file(0),
             )
             .unwrap();
-            assert_eq!(metadata.history.is_some(), retained);
+            assert_eq!(
+                metadata.history.is_some(),
+                retained,
+                "{second} at {padding} MiB"
+            );
         }
     }
 
@@ -577,7 +643,7 @@ mod tests {
                 ..CodexSessionMetadata::default()
             };
             histories.observe(index, &mut metadata);
-            assert!(histories.bytes <= HISTORY_BYTES);
+            assert!(histories.recent.bytes <= HISTORY_BYTES);
             assert!(metadata.history.is_none());
         };
         observe(0, "parent", None);
@@ -590,6 +656,37 @@ mod tests {
         assert_eq!(retained.len(), 2);
         assert!(retained.contains_key(&0));
         assert!(retained.contains_key(&3));
+    }
+
+    #[test]
+    fn a_large_parent_read_early_outlasts_the_walk_order_window() {
+        let mut histories = ReplayHistories::default();
+        let mut observe = |index: usize, large: bool, id: &str, parent: Option<&str>| {
+            let mut metadata = CodexSessionMetadata {
+                session_id: Some(id.to_string()),
+                parent_id: parent.map(str::to_string),
+                history: parent.is_none().then(|| {
+                    Box::new(ParentUsage {
+                        large,
+                        usage: Vec::with_capacity(
+                            HISTORY_BYTES / size_of::<CodexRawUsage>() / 2 + 1,
+                        ),
+                        ..ParentUsage::default()
+                    })
+                }),
+                ..CodexSessionMetadata::default()
+            };
+            histories.observe(index, &mut metadata);
+        };
+        observe(9, true, "large", None);
+        observe(0, false, "first", None);
+        observe(1, false, "second", None);
+        observe(2, false, "third", None);
+        observe(10, false, "child", Some("large"));
+
+        let retained = histories.finish();
+
+        assert_eq!(retained.keys().copied().collect::<Vec<_>>(), [9]);
     }
 
     #[test]

@@ -160,23 +160,25 @@ impl CodexFileEligibility {
         })
     }
 
-    pub(super) fn contains_file(self, dir: &Path, file: &Path) -> bool {
-        self.contains(
-            codex_file_date(dir, file),
-            file_mtime(file).map(|time| time.as_millis()),
-        )
+    pub(super) fn path_decision(self, dir: &Path, file: &Path) -> Option<bool> {
+        let start = codex_file_date(dir, file);
+        if let (Some(until), Some(day)) = (self.until_path_date, start)
+            && day > until
+        {
+            return Some(false);
+        }
+        // NOTE(2026-12-28): An older session can resume inside the window. Only its modification time can rule it out.
+        self.since_date
+            .is_none_or(|since| start.is_some_and(|day| day >= since))
+            .then_some(true)
     }
 
-    fn contains(self, start_date: Option<Date>, modified_millis: Option<i64>) -> bool {
-        self.until_path_date
-            .is_none_or(|until| start_date.is_none_or(|date| date <= until))
-            && self.since_date.is_none_or(|since| {
-                start_date.is_some_and(|date| date >= since)
-                    || modified_millis.is_none_or(|modified| {
-                        self.since_millis
-                            .is_none_or(|since_millis| modified >= since_millis)
-                    })
+    pub(super) fn contains_file(self, dir: &Path, file: &Path) -> bool {
+        self.path_decision(dir, file).unwrap_or_else(|| {
+            self.since_millis.is_none_or(|since| {
+                file_mtime(file).is_none_or(|modified| modified.as_millis() >= since)
             })
+        })
     }
 }
 
@@ -188,21 +190,24 @@ fn utc_path_date(millis: i64) -> Option<Date> {
 
 fn codex_file_date(sessions_dir: &Path, file: &Path) -> Option<Date> {
     let relative = file.strip_prefix(sessions_dir).ok()?;
-    let components = relative
+    let mut components = relative
         .components()
-        .filter_map(|component| component.as_os_str().to_str())
-        .collect::<Vec<_>>();
-    components.windows(3).find_map(|parts| {
-        let year = parse_date_part(parts[0], 4)?;
-        let month = parse_date_part(parts[1], 2)?;
-        let day = parse_date_part(parts[2], 2)?;
-        Date::new(
-            i16::try_from(year).ok()?,
-            i8::try_from(month).ok()?,
-            i8::try_from(day).ok()?,
-        )
-        .ok()
-    })
+        .filter_map(|component| component.as_os_str().to_str());
+    while let Some(part) = components.next() {
+        let mut rest = components.clone();
+        if let Some(year) = parse_date_part(part, 4)
+            && let Some(month) = parse_date_part(rest.next()?, 2)
+            && let Some(day) = parse_date_part(rest.next()?, 2)
+            && let Ok(date) = Date::new(
+                i16::try_from(year).ok()?,
+                i8::try_from(month).ok()?,
+                i8::try_from(day).ok()?,
+            )
+        {
+            return Some(date);
+        }
+    }
+    None
 }
 
 fn parse_date_part(value: &str, length: usize) -> Option<u16> {
@@ -478,6 +483,33 @@ mod tests {
             codex_usage_file_key(&source, &source.dir.join(&file_name)),
             (PathBuf::from("/codex"), file_name)
         );
+    }
+
+    #[test]
+    fn only_older_or_undated_rollouts_need_a_modification_time_for_since() {
+        let dir = Path::new("sessions");
+        let filter = CodexFileEligibility::from_shared(&SharedArgs {
+            since: Some("20260315".parse().unwrap()),
+            until: Some("20260315".parse().unwrap()),
+            timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+            ..SharedArgs::default()
+        })
+        .unwrap();
+        for (path, decision) in [
+            ("2026/03/14/resumed.jsonl", None),
+            ("old/2026/02/30/2026/03/14/resumed.jsonl", None),
+            ("2020/2026/03/15/nested.jsonl", Some(true)),
+            ("archived.jsonl.zst", None),
+            ("2026/03/15/current.jsonl", Some(true)),
+            ("2026/03/16/local.jsonl", Some(true)),
+            ("2026/03/17/later.jsonl", Some(false)),
+        ] {
+            assert_eq!(
+                filter.path_decision(dir, &dir.join(path)),
+                decision,
+                "{path}"
+            );
+        }
     }
 
     #[test]

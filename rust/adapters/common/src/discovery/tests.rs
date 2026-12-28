@@ -75,6 +75,7 @@ fn serial_discovery_runs_both_readers_on_the_calling_thread() {
         true,
         None,
         &mut |emit| emit(0, PathBuf::from("rollout.jsonl")),
+        |_, _| panic!("serial reads do not size files"),
         |_| std::thread::current().id(),
     );
     assert_eq!(files[0].1, caller);
@@ -95,6 +96,7 @@ fn reads_discovered_work_before_discovery_returns() {
                 7
             );
         },
+        |_, _| None,
         |file| {
             started.send(file.group).unwrap();
             file.group * 2
@@ -121,7 +123,13 @@ fn overlap_reserves_cores_only_during_the_other_scan() {
         assert!(!report.holds_back(workers, limit - 1));
         assert!(report.holds_back(workers, limit));
     }
-    let empty = super::read_discovered_files(false, Some(report.grouped()), &mut |_| {}, |_| ());
+    let empty = super::read_discovered_files(
+        false,
+        Some(report.grouped()),
+        &mut |_| {},
+        |_, _| None,
+        |_| (),
+    );
     assert!(empty.is_empty());
     assert!(!report.holds_back(32, 10));
     assert!(concurrent.holds_back(32, 10));
@@ -132,7 +140,7 @@ fn failed_setup_releases_the_other_pool_before_discovery() {
     let report = super::ReadOverlap::default();
     let load = |guard| -> std::io::Result<()> {
         let _: () = Err(std::io::Error::other("missing source"))?;
-        super::read_discovered_files(false, Some(guard), &mut |_| {}, |_| ());
+        super::read_discovered_files(false, Some(guard), &mut |_| {}, |_, _| None, |_| ());
         Ok(())
     };
     assert!(load(report.grouped()).is_err());
@@ -147,6 +155,7 @@ fn a_grouped_reader_panic_releases_the_other_pool() {
             false,
             Some(overlap.grouped()),
             &mut |visit| visit(0, PathBuf::from("rollout.jsonl.zst")),
+            |_, _| None,
             |_| panic!("reader failed"),
         )
     });
@@ -160,7 +169,7 @@ fn mostly_plain_rollouts_release_the_other_pool_during_discovery() {
         let overlap = super::ReadOverlap::default();
         super::read_discovered_in_parallel(
             super::plan_reads(false, 3, None).unwrap(),
-            super::ReadWorkload::GroupedFiles,
+            super::ReadWorkload::GroupedFiles(&|_, _| None),
             Some(&overlap),
             &mut |visit| {
                 for index in 0..7 {
@@ -178,4 +187,121 @@ fn mostly_plain_rollouts_release_the_other_pool_during_discovery() {
             },
         );
     }
+}
+
+fn queued(paths: impl IntoIterator<Item = PathBuf>) -> super::WorkQueue {
+    let queue = super::WorkQueue::new(super::ReadWorkload::GroupedFiles(&|_, _| None), 1);
+    for (index, path) in paths.into_iter().enumerate() {
+        let file = super::DiscoveredFile {
+            group: 0,
+            index,
+            path,
+        };
+        queue.push(file, 1);
+    }
+    queue
+}
+
+#[test]
+fn large_files_move_ahead_of_the_backlog_largest_first() {
+    let queue = queued(["a", "b", "c", "d", "e"].map(PathBuf::from));
+    queue.promote_large(|_, path| match path.to_str()? {
+        "b" => Some(200),
+        "d" => Some(256),
+        "e" => Some(300),
+        _ => None,
+    });
+    queue.close();
+
+    let order = std::iter::from_fn(|| queue.pop())
+        .map(|file| file.index)
+        .collect::<Vec<_>>();
+    assert_eq!(order, [4, 3, 1, 0, 2]);
+}
+
+#[test]
+fn readers_do_not_wait_for_a_slow_size_lookup() {
+    let queue = &queued(["a", "b", "c"].map(PathBuf::from));
+    let (asked, observed) = std::sync::mpsc::channel();
+    let (answer, answered) = std::sync::mpsc::channel::<()>();
+
+    std::thread::scope(|scope| {
+        ccusage_core::parallel::spawn_scoped_worker(scope, move || {
+            queue.promote_large(|_, _| {
+                asked.send(()).unwrap();
+                answered
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                Some(u64::MAX)
+            });
+        });
+        observed
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let order = (0..3)
+            .map(|_| queue.pop().unwrap())
+            .map(|file| file.index)
+            .collect::<Vec<_>>();
+        answer.send(()).unwrap();
+        assert_eq!(order, [0, 1, 2]);
+    });
+}
+
+#[test]
+fn a_closed_queue_asks_for_no_sizes() {
+    let queue = queued(["a", "b"].map(PathBuf::from));
+    queue.close();
+
+    queue.promote_large(|_, _| panic!("asked for a size"));
+}
+
+#[test]
+fn a_reader_panic_drops_the_backlog() {
+    let queue = &queued(["a", "b"].map(PathBuf::from));
+
+    let panicked = std::thread::scope(|scope| {
+        ccusage_core::parallel::spawn_scoped_worker(scope, || {
+            let _worker = super::QueueLifetime {
+                queue,
+                producer: false,
+            };
+            panic!("reader failed");
+        })
+        .join()
+    });
+
+    assert!(panicked.is_err());
+    assert!(queue.pop().is_none());
+}
+
+#[test]
+fn a_parallel_read_takes_a_large_file_ahead_of_earlier_small_ones() {
+    let (promoted, ready) = std::sync::mpsc::channel();
+    let ready = std::sync::Mutex::new(ready);
+    let cost = |group, path: &std::path::Path| {
+        if path.ends_with("large") {
+            assert_eq!(group, 7);
+            return Some(20);
+        }
+        promoted.send(()).unwrap();
+        None
+    };
+    super::read_discovered_in_parallel(
+        super::plan_reads(false, 1, None).unwrap(),
+        super::ReadWorkload::GroupedFiles(&cost),
+        None,
+        &mut |emit| {
+            emit(0, PathBuf::from("small"));
+            emit(7, PathBuf::from("large"));
+        },
+        &|files| {
+            ready
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            let order = files.map(|file| file.index).collect::<Vec<_>>();
+            assert_eq!(order, [1, 0]);
+        },
+    );
 }

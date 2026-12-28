@@ -220,14 +220,20 @@ fn aggregate_discovered(
     };
     let histories = Mutex::new(replay::ReplayHistories::default());
     let deferred = parser::DeferredForks::default();
-    let mut loaded = read_discovered_files(shared.single_thread, overlap, discover, |file| {
+    let cost = |group: usize, path: &Path| {
+        if eligibility
+            .is_some_and(|filter| filter.path_decision(sources[group].dir(), path) != Some(true))
+        {
+            return None;
+        }
+        super::reader::large_rollout_cost(path, ccusage_core::profiler::metadata(path).ok()?.len())
+    };
+    let mut loaded = read_discovered_files(shared.single_thread, overlap, discover, cost, |file| {
         let source = sources[file.group];
         eligibility
             .is_none_or(|filter| filter.contains_file(source.dir(), &file.path))
             .then(|| -> Result<_> {
-                let mut metadata = fold_rollout(
-                    &seen, None, source, &file.path, file.index, reader, &deferred,
-                )?;
+                let mut metadata = fold_rollout(&seen, None, source, file, reader, &deferred)?;
                 if let Some(meta) = &mut metadata {
                     histories
                         .lock()
@@ -315,8 +321,7 @@ fn aggregate_discovered(
                     &seen,
                     Some(&replay),
                     sources[file.group],
-                    &file.path,
-                    file.index,
+                    file,
                     reader,
                     &deferred,
                 )
@@ -330,7 +335,7 @@ fn aggregate_discovered(
         let mut has_lineage = false;
         for (file, result) in loaded {
             match result? {
-                None => excluded.push((file.path, sources[file.group].dir())),
+                None => excluded.push(file),
                 Some(metadata) => {
                     has_lineage |= metadata
                         .as_ref()
@@ -339,6 +344,11 @@ fn aggregate_discovered(
             }
         }
         if has_lineage && !excluded.is_empty() {
+            excluded.sort_unstable_by_key(|file| file.index);
+            let excluded = excluded
+                .into_iter()
+                .map(|file| (file.path, sources[file.group].dir()))
+                .collect::<Vec<_>>();
             seen.record_lineage_edges(&replay::read_lineage_edges(
                 &excluded,
                 shared.single_thread,
@@ -353,11 +363,12 @@ fn fold_rollout(
     seen: &CodexDedupe<'_>,
     replay: Option<&CodexReplayPlan>,
     source: &paths::CodexUsageSource,
-    path: &Path,
-    index: usize,
+    file: &DiscoveredFile,
     reader: parser::RolloutReader<'_>,
     deferred: &parser::DeferredForks,
 ) -> Result<Option<CodexSessionMetadata>> {
+    let path = &file.path;
+    let index = file.index;
     let mut provenance = CodexEventProvenance::new(index, source.configured_tier);
     let mut result = Ok(());
     let mut visit = |event: CodexTokenUsageEvent| {
@@ -390,7 +401,7 @@ fn fold_rollout(
     };
     result?;
     if let Some(metadata) = &metadata {
-        seen.record_lineage(&provenance, metadata)?;
+        seen.record_lineage(&provenance, metadata, replay.is_some())?;
     }
     Ok(metadata.filter(|_| replay.is_none()))
 }

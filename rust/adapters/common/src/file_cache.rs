@@ -14,11 +14,16 @@ pub const MAX_PAYLOAD: usize = 8 << 20;
 
 pub struct Source {
     file: File,
+    opened_bytes: u64,
     #[cfg(unix)]
     digest: Option<unix::SourceDigest>,
 }
 
 impl Source {
+    pub fn opened_bytes(&self) -> u64 {
+        self.opened_bytes
+    }
+
     pub fn rewind(&mut self) -> io::Result<()> {
         self.file.rewind()?;
         #[cfg(unix)]

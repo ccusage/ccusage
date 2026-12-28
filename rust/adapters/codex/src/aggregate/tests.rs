@@ -1808,6 +1808,31 @@ fn parent_and_fork_requesting_at_the_same_instant() -> [String; 2] {
 }
 
 #[test]
+fn replayed_fork_keeps_its_thread_when_another_home_reuses_the_session_path() {
+    ccusage_test_support::install_pricing_snapshots();
+    let [parent, fork] = parent_and_fork_requesting_at_the_same_instant();
+    let unrelated = [
+        session_meta_line("2026-05-12T09:09:00Z", "other", None),
+        fork_token_count_line("2026-05-12T09:10:00Z", 5, 5),
+    ]
+    .join("\n");
+    let fixture = fs_fixture!({
+        "a/sessions/parent.jsonl": parent,
+        "a/sessions/shared.jsonl": fork,
+        "b/sessions/shared.jsonl": unrelated,
+    });
+    let sources = ["a", "b"].map(|home| {
+        let root = fixture.path(home);
+        CodexUsageSource::new(root.join("sessions"), root)
+    });
+    for single_thread in [true, false] {
+        for groups in load_both_paths(&sources, AgentReportKind::Daily, single_thread) {
+            assert_eq!(groups["2026-05-12"].input_tokens, 1_205, "{single_thread}");
+        }
+    }
+}
+
+#[test]
 fn counts_a_fork_and_its_parent_requesting_at_the_same_instant_twice() {
     ccusage_test_support::install_pricing_snapshots();
     let [parent, fork] = parent_and_fork_requesting_at_the_same_instant();
@@ -3343,4 +3368,80 @@ fn an_earlier_file_can_own_a_response_outside_the_requested_window() {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups["2026-11-01"].input_tokens, 200);
     }
+}
+
+#[test]
+fn a_large_parent_and_its_fork_report_the_same_in_parallel_and_serially() {
+    ccusage_test_support::install_pricing_snapshots();
+    let event = |second: u32, input: u32| {
+        token_count_line(
+            &format!("2026-03-15T00:00:{second:02}.000Z"),
+            "gpt-5",
+            json!({"input_tokens": input, "output_tokens": 1, "total_tokens": input + 1}),
+        )
+    };
+    let session = |id: &str, parent: Option<&str>, second: u32| {
+        json!({
+            "timestamp": format!("2026-03-15T00:00:{second:02}.000Z"),
+            "type": "session_meta",
+            "payload": {"id": id, "forked_from_id": parent},
+        })
+        .to_string()
+    };
+    let parent = [
+        session("parent", None, 0),
+        event(1, 100),
+        event(2, 200),
+        String::new(),
+    ]
+    .join("\n");
+    let child = [
+        session("child", Some("parent"), 3),
+        event(1, 100),
+        event(2, 200),
+        event(4, 40),
+    ]
+    .join("\n");
+    let fixture = fs_fixture!({
+        "sessions/a-small.jsonl": [session("small", None, 0), event(5, 5)].join("\n"),
+        "sessions/b-parent.jsonl": &parent,
+        "sessions/c-child.jsonl": &child,
+    });
+    let mut large = std::fs::File::options()
+        .write(true)
+        .open(fixture.path("sessions/b-parent.jsonl"))
+        .unwrap();
+    for megabyte in 1..=200 {
+        std::io::Seek::seek(&mut large, std::io::SeekFrom::Start(megabyte << 20)).unwrap();
+        std::io::Write::write_all(&mut large, b"\n").unwrap();
+    }
+
+    let load = |single_thread| {
+        let shared = SharedArgs {
+            single_thread,
+            timezone: Some(ccusage_core::cli::ReportTimezone::UTC),
+            ..SharedArgs::default()
+        };
+        let groups = load_groups_from_directory(
+            &fixture.path("sessions"),
+            &shared,
+            AgentReportKind::Session,
+        )
+        .unwrap();
+        groups
+            .into_iter()
+            .map(|(session, group)| (session, group.input_tokens, group.total_tokens))
+            .collect::<Vec<_>>()
+    };
+
+    let serial = load(true);
+    assert_eq!(
+        serial,
+        [
+            ("a-small".to_string(), 5, 6),
+            ("b-parent".to_string(), 300, 302),
+            ("c-child".to_string(), 40, 41),
+        ]
+    );
+    assert_eq!(load(false), serial);
 }

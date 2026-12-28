@@ -221,11 +221,8 @@ fn visit_codex_session_file_inner(
         .as_ref()
         .filter(|first| !first.stop_at_fork)
         .and_then(|first| first.file.take(path));
-    let mut writer = match deferred
-        .map(cache::Lookup::Hit)
-        .unwrap_or_else(|| cache::Lookup::open(reader.cache, path))
-    {
-        cache::Lookup::Hit(rollout) => {
+    let mut writer = match deferred.unwrap_or_else(|| cache::Lookup::open(reader.cache, path)) {
+        cache::Lookup::Hit(rollout, bytes) => {
             if let Some(FirstLine {
                 metadata,
                 stop_at_fork,
@@ -236,7 +233,7 @@ fn visit_codex_session_file_inner(
                 let missing = rollout.replay(
                     &session_id,
                     metadata,
-                    *stop_at_fork,
+                    stop_at_fork.then(|| ParentUsage::for_rollout(path, bytes)),
                     history,
                     &mut replay,
                     &mut emit,
@@ -301,7 +298,10 @@ fn visit_codex_session_file_inner(
                         replay.deferred = true;
                         replay.recording = Some(cache::Recording::for_fork());
                     } else if metadata.session_id().is_some() {
-                        *history = Some(ParentUsage::default());
+                        *history = Some(ParentUsage::for_rollout(
+                            opened_path,
+                            current.source_bytes(),
+                        ));
                         state.compaction_usage.recorded_usage_timestamps =
                             Some(FxHashMap::default());
                     }
