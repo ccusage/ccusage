@@ -3064,6 +3064,17 @@
 		},
 		"provider": "fireworks-ai"
 	},
+	"accounts/fireworks/routers/glm-5p4-spot": {
+		"cost": {
+			"cache_read": 0.13,
+			"input": 0.7,
+			"output": 2.2
+		},
+		"limit": {
+			"context": 1048573
+		},
+		"provider": "fireworks-ai"
+	},
 	"accounts/fireworks/routers/glm-fast-latest": {
 		"cost": {
 			"cache_read": 0.39,
