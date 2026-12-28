@@ -52,7 +52,7 @@ Session rows are keyed by the session ID from the log header, such as `session-<
 
 ## Token and Cost Data
 
-ccusage counts the usage recorded on assistant messages, failed or aborted assistant attempts, and compaction summaries. When a message or attempt has no settled usage, ccusage uses the last usage its stream reported, as DeepSeek Harness itself does. Assistant messages and attempts are attributed to the provider and model of the most recent request; compaction summaries use the provider and model they name. Input, output, cache read, and cache write tokens are recorded separately by DeepSeek Harness, so input tokens do not include cache tokens.
+ccusage counts the usage recorded on assistant messages, failed or aborted assistant attempts, and compaction summaries. When a message or attempt has no settled usage, ccusage uses the last usage its stream reported, as DeepSeek Harness itself does. Assistant messages and attempts use the provider and model of the most recent request, except that a recorded responding model (`responseModel`) overrides the model for that message (for example when a router such as `auto` delegates to a concrete model) without changing later requests; compaction summaries use the provider and model they name. Input, output, cache read, and cache write tokens are recorded separately by DeepSeek Harness, so input tokens do not include cache tokens.
 
 A forked session starts with a copy of its parent's log. ccusage counts only the requests made after the fork point, so a parent and its forks are not counted twice. A fork whose log was cut off before the end of the copied history is skipped, because everything in it belongs to the parent.
 

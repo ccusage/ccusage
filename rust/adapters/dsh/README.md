@@ -67,8 +67,11 @@ When uncached input is recorded and output is absent, the exact full-call total 
 output after subtracting uncached input and both cache buckets.
 
 Assistant messages and attempts use the route from the most recent `request/header` or
-`request/context`; compaction summaries use the provider and model they name. A request without a
-model is reported as `unknown`, and a missing session ID falls back to the session directory name.
+`request/context`, except that a non-empty `data.message.source.replayState.response.responseModel`
+overrides the route model for that message (for example when a router such as `auto` answers with a
+concrete model) without changing the route for later requests; compaction summaries use the
+provider and model they name. A request without a model is reported as `unknown`, and a missing
+session ID falls back to the session directory name.
 
 DeepSeek Harness records no cost. `auto` and `calculate` price the tokens from the shared pricing
 map; `display` reports zero cost. First-party routes (`deepseek`, `deepseek-official`,
