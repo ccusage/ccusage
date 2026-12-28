@@ -173,7 +173,7 @@ fn copies_across_a_stale_and_a_fresh_log_count_as_before(layout: &Layout) {
     let original = record(1, MAY_10);
     let diverged = Record {
         at: JUNE_3,
-        input: 7,
+        input: 8,
         ..original
     };
     let elsewhere = if layout.diverges_across_groups {
@@ -224,17 +224,21 @@ impl Random {
 }
 
 fn generate(layout: &Layout, random: &mut Random) -> Vec<Log> {
-    // NOTE(2026-12-28): A database is stale only if every log in it is, so some roots hold nothing recent.
-    let span = [0, 1].map(|_| {
+    // NOTE(2026-12-28): A database is stale only if every log in it is, so some roots and some groups hold nothing recent.
+    let age = |random: &mut Random| {
         if random.chance(35) {
             40 * DAY
         } else {
             80 * DAY
         }
-    });
+    };
+    let roots = [age(random), age(random)];
     let mut next_id = 1;
     let mut logs: Vec<(usize, usize, Vec<Record>)> = Vec::new();
+    let mut spans = Vec::new();
     for group in 0..1 + random.below(5) as usize {
+        let group_age = age(random);
+        let span = roots.map(|root| root.min(group_age));
         let mut at = random.below(span[0]);
         let mut records = Vec::new();
         for _ in 0..1 + random.below(4) {
@@ -257,10 +261,12 @@ fn generate(layout: &Layout, random: &mut Random) -> Vec<Log> {
                 }
             }
             logs.push((group, 1, copy));
+            spans.push(span[1]);
         }
         logs.push((group, 0, records));
+        spans.push(span[0]);
     }
-    for _ in 0..random.below(3) {
+    for _ in 0..random.below(5) {
         let from = random.below(logs.len() as u64) as usize;
         let to = random.below(logs.len() as u64) as usize;
         if logs[from].0 == logs[to].0 {
@@ -269,7 +275,7 @@ fn generate(layout: &Layout, random: &mut Random) -> Vec<Log> {
         let mut copy = logs[from].2[random.below(logs[from].2.len() as u64) as usize];
         if layout.diverges_across_groups {
             if random.chance(50) {
-                copy.at = random.below(span[logs[to].1]);
+                copy.at = random.below(spans[to]);
                 copy.input = 1 + random.below(1_000);
             }
         } else if logs.iter().flat_map(|log| &log.2).any(|record| {
@@ -456,6 +462,7 @@ fn text(value: impl Into<String>) -> sqlite::Value {
 }
 
 mod amp;
+mod antigravity;
 mod cline;
 mod codebuff;
 mod droid;
