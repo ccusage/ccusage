@@ -1,19 +1,19 @@
+mod decision;
+
 use std::{
     fs::Metadata,
     io::{self, Read},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::LazyLock,
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
+use decision::Version;
 use sqlite::{Connection, OpenFlags};
 
 use super::{SQLITE_UTF8_ONLY, session, setup_error, sidecar};
 use crate::UnitError;
-
-// NOTE(2026-12-28, #2954): A second write can leave the modification time as it was if it follows the first within one clock tick of the file system. Only trust the time once it is older than any tick.
-const SETTLED_AFTER: Duration = Duration::from_secs(5);
 
 struct Immutable(Connection);
 
@@ -54,14 +54,6 @@ fn immutable_uri(path: &Path) -> String {
     uri
 }
 
-#[derive(PartialEq, Eq)]
-struct Version {
-    file: (u64, u64),
-    len: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
-
 impl Version {
     fn of(metadata: &Metadata) -> Self {
         Self {
@@ -92,7 +84,7 @@ impl Database {
         let mut header = [0; 20];
         file.read_exact(&mut header).ok()?;
         // NOTE(2026-12-28, #2954): Both file format version bytes are 2 in WAL mode. Only there do uncommitted pages stay out of the main file, so its size and times tell whether a reader can see a half-finished write.
-        let database = (header[18..] == [2, 2] && age >= SETTLED_AFTER).then(|| Self {
+        let database = decision::eligible(header[18..] == [2, 2], age.as_secs()).then(|| Self {
             path,
             version: Version::of(&metadata),
         })?;
@@ -110,14 +102,15 @@ impl Database {
 
     fn has_empty_wal(&self) -> bool {
         match ccusage_core::profiler::metadata(&sidecar(&self.path, "-wal")) {
-            Ok(metadata) => metadata.len() == 0,
-            Err(error) => error.kind() == io::ErrorKind::NotFound,
+            Ok(metadata) => decision::empty(Some(metadata.len())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => decision::empty(None),
+            Err(_) => false,
         }
     }
 
     fn is_unchanged(&self) -> bool {
         self.has_empty_wal()
             && ccusage_core::profiler::metadata(&self.path)
-                .is_ok_and(|metadata| Version::of(&metadata) == self.version)
+                .is_ok_and(|metadata| decision::same(&self.version, &Version::of(&metadata)))
     }
 }
