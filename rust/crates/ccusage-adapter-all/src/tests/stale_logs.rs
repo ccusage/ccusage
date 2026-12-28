@@ -359,4 +359,5 @@ mod codebuff;
 mod droid;
 mod dsh;
 mod gemini;
+mod grok;
 mod opencode;

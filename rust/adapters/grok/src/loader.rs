@@ -9,7 +9,9 @@ use super::{parser::GrokDedupeKey, paths::discover_session_files};
 pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let shared = cx.shared;
     let pricing = cx.pricing.table(cx.shared.mode);
-    let sessions = super::paths::discover_session_files(cx.diagnostics)?;
+    let mut sessions = super::paths::discover_session_files(cx.diagnostics)?;
+    // NOTE(2026-12-28): Any session file can hold an event's first copy, which wins, and nothing shows a copy keeps the original time. Skip them only all together.
+    cx.stale_logs().retain_file_groups(&mut sessions, |_| ());
     let loaded = read_typed_units(&sessions, shared.single_thread, cx.diagnostics, |updates| {
         super::parser::parse_session_files_with_diagnostics(
             updates,
