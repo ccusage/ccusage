@@ -4,7 +4,7 @@ use std::{
 };
 
 use serde::{Serialize, Serializer, ser::SerializeMap};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
     ModelBreakdown, Result, Totals, UsageSummary,
@@ -30,6 +30,14 @@ pub fn json_output(shared: &SharedArgs) -> Option<JsonOutput<'_>> {
         destination: delivery::route(shared.json, shared.jq.as_deref())?,
         no_cost: shared.no_cost,
     })
+}
+
+/// Moves both values into the report, which `json!` would deep-copy.
+pub fn report_with_totals(rows_key: &str, rows: Value, totals: Value) -> Value {
+    Value::Object(Map::from_iter([
+        (rows_key.to_string(), rows),
+        ("totals".to_string(), totals),
+    ]))
 }
 
 pub fn totals_json(rows: &[UsageSummary]) -> Value {

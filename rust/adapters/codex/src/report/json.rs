@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
     CodexGroup, CodexModelUsage, PricingMap,
@@ -47,7 +45,7 @@ pub(super) fn group_json(
         group.cached_input_tokens,
         group.cache_creation_tokens,
     );
-    let mut models = BTreeMap::new();
+    let mut models = Map::new();
     for (model, usage) in &group.models {
         let mut value = model_usage_json(usage);
         if mode != CostMode::Display && codex_model_missing_pricing(model, usage, pricing) {
@@ -67,8 +65,8 @@ pub(super) fn group_json(
         "reasoningOutputTokens": group.reasoning_output_tokens,
         "totalTokens": group.total_tokens,
         "costUSD": json_float(cost),
-        "models": models,
     });
+    row["models"] = Value::Object(models);
     if kind == AgentReportKind::Session {
         row["lastActivity"] = json!(group.last_activity);
         let separator = period.rfind('/');

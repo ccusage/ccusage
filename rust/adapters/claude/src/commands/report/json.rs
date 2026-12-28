@@ -63,7 +63,12 @@ pub(super) fn group_project_output(rows: &[UsageSummary]) -> Value {
             .or_default()
             .push(summary_json(row));
     }
-    json!(projects)
+    Value::Object(
+        projects
+            .into_iter()
+            .map(|(project, rows)| (project, Value::Array(rows)))
+            .collect(),
+    )
 }
 
 #[cfg(test)]

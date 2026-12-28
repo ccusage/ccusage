@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ccusage_core::{TierBreakdown, sort_report_rows};
-use serde_json::{Value, json};
+use ccusage_core::{TierBreakdown, report_with_totals, sort_report_rows};
+use serde_json::Value;
 
 use crate::{
     CodexGroup, CodexModelUsage, PricingMap, Result, SimpleTable, attach_estimated_models,
@@ -39,10 +39,7 @@ pub(super) fn report_from_groups(
         .map(|(period, group, cost)| group_json(period, group, kind, row_pricing, mode, cost))
         .collect::<Vec<_>>();
     let totals = totals_from_groups(groups, pricing, speed, mode);
-    json!({
-        rows_key(kind): rows,
-        "totals": totals,
-    })
+    report_with_totals(rows_key(kind), Value::Array(rows), totals)
 }
 
 pub(super) fn totals_from_groups(
