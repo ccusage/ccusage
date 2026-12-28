@@ -57,6 +57,8 @@ pub fn summarize_by_day(entries: &[LoadedEntry]) -> Result<Vec<UsageSummary>> {
     )
 }
 
+const INLINE_BREAKDOWN_LIMIT: usize = 8;
+
 #[derive(Default)]
 struct UsageAccumulator {
     counts: TokenCounts,
@@ -83,19 +85,9 @@ impl UsageAccumulator {
         self.message_count = add_optional_count(self.message_count, entry.message_count);
         if let Some(model) = &entry.model {
             let model = crate::model_aliases::resolve_model_name(model);
-            let index = if let Some(index) = self.breakdown_indexes.get(model.as_ref()) {
-                *index
-            } else {
-                let index = self.breakdowns.len();
-                let owned = model.into_owned();
-                self.breakdown_indexes.insert(owned.clone(), index);
-                self.models.push(owned.clone());
-                self.breakdowns.push(ModelBreakdown {
-                    model_name: owned,
-                    ..ModelBreakdown::default()
-                });
-                index
-            };
+            let index = self
+                .breakdown_index(model.as_ref())
+                .unwrap_or_else(|| self.insert_model(model.into_owned()));
             let breakdown = &mut self.breakdowns[index];
             breakdown.add_usage(&usage);
             breakdown.extra_total_tokens = breakdown
@@ -108,6 +100,37 @@ impl UsageAccumulator {
             breakdown.estimated_pricing |= entry.estimated_pricing;
             breakdown.add_stored_cost(entry.stored_cost);
         }
+    }
+
+    fn breakdown_index(&self, model: &str) -> Option<usize> {
+        if self.breakdown_indexes.is_empty() {
+            self.breakdowns
+                .iter()
+                .position(|breakdown| breakdown.model_name == model)
+        } else {
+            self.breakdown_indexes.get(model).copied()
+        }
+    }
+
+    fn insert_model(&mut self, owned: String) -> usize {
+        let index = self.breakdowns.len();
+        if !self.breakdown_indexes.is_empty() {
+            self.breakdown_indexes.insert(owned.clone(), index);
+        } else if index >= INLINE_BREAKDOWN_LIMIT {
+            self.breakdown_indexes
+                .reserve(self.breakdowns.len().saturating_add(1));
+            for (existing_index, breakdown) in self.breakdowns.iter().enumerate() {
+                self.breakdown_indexes
+                    .insert(breakdown.model_name.clone(), existing_index);
+            }
+            self.breakdown_indexes.insert(owned.clone(), index);
+        }
+        self.models.push(owned.clone());
+        self.breakdowns.push(ModelBreakdown {
+            model_name: owned,
+            ..ModelBreakdown::default()
+        });
+        index
     }
 
     fn into_summary(mut self) -> UsageSummary {

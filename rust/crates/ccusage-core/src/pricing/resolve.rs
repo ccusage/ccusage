@@ -228,24 +228,21 @@ impl PricingMap {
         })
     }
 
-    pub fn resolve_at<'a>(
+    pub fn resolve_handle<'a>(
         &self,
         reported_model: Option<&'a str>,
         candidates: &[(&'a str, MatchKind)],
-        timestamp: Option<TimestampMs>,
-    ) -> Option<(&'a str, Pricing)> {
+    ) -> Option<(&'a str, PricingHandle)> {
         let (model, found, hit) = self.resolve_row(reported_model, candidates, Lookup::Pricing)?;
-        let handle = PricingHandle::new(found.row, hit);
-        Some((model, handle.with_rates_at(timestamp, |rates| *rates)))
+        Some((model, PricingHandle::new(found.row, hit)))
     }
 
-    pub(crate) fn resolve_on_route_at<'a>(
+    pub fn resolve_handle_on_route<'a>(
         &self,
         reported_model: Option<&'a str>,
         candidates: &[(&'a str, MatchKind)],
         route: BillingRoute,
-        timestamp: Option<TimestampMs>,
-    ) -> Option<(&'a str, Pricing)> {
+    ) -> Option<(&'a str, PricingHandle)> {
         let lookup = match route {
             BillingRoute::Direct(_) => Lookup::DirectPricing,
             BillingRoute::Host(_) | BillingRoute::Foreign => Lookup::Pricing,
@@ -258,6 +255,27 @@ impl PricingMap {
             model,
             hit,
         );
+        Some((model, handle))
+    }
+
+    pub fn resolve_at<'a>(
+        &self,
+        reported_model: Option<&'a str>,
+        candidates: &[(&'a str, MatchKind)],
+        timestamp: Option<TimestampMs>,
+    ) -> Option<(&'a str, Pricing)> {
+        let (model, handle) = self.resolve_handle(reported_model, candidates)?;
+        Some((model, handle.with_rates_at(timestamp, |rates| *rates)))
+    }
+
+    pub(crate) fn resolve_on_route_at<'a>(
+        &self,
+        reported_model: Option<&'a str>,
+        candidates: &[(&'a str, MatchKind)],
+        route: BillingRoute,
+        timestamp: Option<TimestampMs>,
+    ) -> Option<(&'a str, Pricing)> {
+        let (model, handle) = self.resolve_handle_on_route(reported_model, candidates, route)?;
         Some((model, handle.with_rates_at(timestamp, |rates| *rates)))
     }
 
