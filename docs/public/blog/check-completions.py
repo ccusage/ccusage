@@ -68,11 +68,11 @@ def check_history(binary, directory, stride):
     expected_in = requests * 100
     expected_out = requests + len(range(0, requests, stride)) * 40
     expected_cost = (expected_in * 3 + expected_out * 15) / 1_000_000
-    check(binary, directory, requests, expected_in, expected_out, expected_cost)
+    check(binary, directory, requests, expected_in, {expected_out: expected_cost})
     print(f"1 in {stride} completed: {expected_in} input, {expected_out} output, ${expected_cost:.6f}")
 
 
-def check(binary, directory, requests, expected_in, expected_out, expected_cost, mode="calculate"):
+def check(binary, directory, requests, expected_in, cost_by_output, mode="calculate"):
     env = {
         "HOME": directory, "CLAUDE_CONFIG_DIR": directory, "TMPDIR": directory,
         "CCUSAGE_TELEMETRY_DISABLED": "1", "DO_NOT_TRACK": "1",
@@ -91,7 +91,8 @@ def check(binary, directory, requests, expected_in, expected_out, expected_cost,
                 counts = data["totals"]
                 cost = counts["totalCost"]
             tokens = counts["inputTokens"], counts["outputTokens"]
-            if tokens != (expected_in, expected_out) or not math.isclose(
+            expected_cost = cost_by_output.get(tokens[1], math.nan)
+            if tokens[0] != expected_in or not math.isclose(
                 cost, expected_cost, abs_tol=1e-6, rel_tol=0
             ):
                 raise ValueError(f"Unexpected totals for {args}: {tokens}, {cost}")
@@ -119,16 +120,17 @@ def check_rewrites(binary):
     parent = copy("r1")
     finished = copy("r1", 41, side=True)
     priced = copy(None, price=2)
+    # NOTE(2026-12-28, #2972): Two answers are right for "two requests". The two-token copy has no request ID, so it can belong to either request.
     cases = [
         ("two requests", [copy("r2"), copy(None, side=True), copy(None, 2), parent, finished],
-         (2, 200, 43, 0.001245)),
+         (2, 200, {42: 0.00123, 43: 0.001245})),
         ("later completion", [parent, copy(None), copy("r1", 41, 5, side=True)],
-         (1, 100, 41, 0.000915)),
-        ("recorded price", [copy("r1", 2), priced, finished], (1, 100, 1, 2, "display")),
+         (1, 100, {41: 0.000915})),
+        ("recorded price", [copy("r1", 2), priced, finished], (1, 100, {1: 2}, "display")),
         ("two parent times", [copy("r1", 2), copy("r1", 2, 1), priced, copy(None, 3, 1),
-                              copy("r1", 41, 2, side=True)], (1, 100, 1, 2, "display")),
+                              copy("r1", 41, 2, side=True)], (1, 100, {1: 2}, "display")),
         ("unrelated prompt", [copy(None, price=2, inputs=117), copy(None, 5, inputs=117),
-                              parent, finished], (2, 217, 46, 0.001341)),
+                              parent, finished], (2, 217, {46: 0.001341})),
     ]
     for name, rows, expected in cases:
         with tempfile.TemporaryDirectory() as directory:
