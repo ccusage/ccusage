@@ -356,5 +356,6 @@ fn write_file(path: PathBuf, contents: &str, modified: u64) -> (PathBuf, u64) {
 mod amp;
 mod cline;
 mod droid;
+mod dsh;
 mod gemini;
 mod opencode;

@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+
 use ccusage_adapter_common::{dedupe::dedupe_preferred, read_units, source::LoadContext};
 
 use crate::{LoadedEntry, Result};
@@ -8,7 +10,11 @@ use super::{
 };
 
 pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
-    let files = discover_session_files(cx.diagnostics)?;
+    let mut files = discover_session_files(cx.diagnostics)?;
+    // NOTE(2026-12-28): A session copied to another root can diverge, and one copy of a `seq` then decides whether another counts. DeepSeek Harness's layout names the directory after the session, so keep its copies together.
+    cx.stale_logs().retain_file_groups(&mut files, |file| {
+        file.parent()?.file_name().map(OsStr::to_owned)
+    });
     let pricing = cx.pricing.table(cx.shared.mode);
     let loaded = read_units(&files, cx.shared.single_thread, cx.diagnostics, |file| {
         read_session_file(file, cx.diagnostics)
