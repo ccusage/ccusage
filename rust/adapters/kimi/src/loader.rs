@@ -1,11 +1,12 @@
 use ccusage_adapter_common::{
-    dedupe::dedupe_preferred, source::LoadContext, units::read_typed_units_flat,
+    billing::ModelPriceCache, dedupe::dedupe_preferred, source::LoadContext,
+    units::read_typed_units_state,
 };
 
 use crate::{LoadedEntry, Result};
 
 use super::{
-    parser::{KimiUsageEntry, kimi_entry_to_loaded, read_wire_file},
+    parser::{kimi_entry_key, read_wire_file},
     paths::discover_wire_files,
 };
 
@@ -14,15 +15,20 @@ pub(crate) fn load_entries(cx: &LoadContext<'_>) -> Result<Vec<LoadedEntry>> {
     let stale = cx.stale_files();
     files.retain(|file| !stale(file.as_ref()));
     let pricing = cx.pricing.table(cx.shared.mode);
-    let loaded = read_typed_units_flat(&files, cx.shared.single_thread, cx.diagnostics, |file| {
-        read_wire_file(file, cx.diagnostics)
-    });
-    let mut entries = dedupe_preferred(loaded, KimiUsageEntry::dedupe_key, |entry, other| {
-        entry.billable_output_tokens() > other.billable_output_tokens()
-    })
-    .into_iter()
-    .map(|entry| kimi_entry_to_loaded(entry, cx.window.timezone(), pricing))
-    .collect::<Vec<_>>();
+    let tz = cx.window.timezone();
+    let loaded = read_typed_units_state(
+        &files,
+        cx.shared.single_thread,
+        cx.diagnostics,
+        |prices: &mut ModelPriceCache, file| {
+            read_wire_file(prices, file, tz, pricing, cx.diagnostics)
+        },
+    );
+    let mut entries = dedupe_preferred(
+        loaded.into_iter().flatten().flatten(),
+        kimi_entry_key,
+        |entry, other| entry.usage.output_tokens > other.usage.output_tokens,
+    );
     LoadedEntry::sort_by_timestamp(&mut entries);
     Ok(entries)
 }
@@ -240,11 +246,14 @@ mod tests {
         let diagnostics = Diagnostics::new("kimi");
 
         let entries = super::super::parser::read_wire_file(
+            &mut ccusage_adapter_common::billing::ModelPriceCache::default(),
             &crate::paths::WireFile::from_paths(
                 &fixture.path("sessions"),
                 vec![fixture.path("sessions/group/session-a/wire.jsonl")],
             )
             .remove(0),
+            &jiff::tz::TimeZone::UTC,
+            ccusage_core::cost::PriceTable::Display,
             &diagnostics,
         )
         .unwrap();

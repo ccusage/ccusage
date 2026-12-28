@@ -1,11 +1,11 @@
 use ccusage_core::cost::PriceTable;
-use ccusage_core::{
-    cost::{EntryPricing, UsageGranularity, price_entry},
-    pricing::MatchKind,
+use ccusage_core::pricing::MatchKind;
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
 };
-use std::{path::Path, sync::Arc};
 
-use ccusage_adapter_common::units::UnitError;
+use ccusage_adapter_common::{billing::ModelPriceCache, units::UnitError};
 use ccusage_core::{Diagnostics, Skip, SkipKind};
 use jiff::tz::TimeZone as JiffTimeZone;
 use serde::Deserialize;
@@ -99,8 +99,6 @@ struct KimiCodeUsage {
 #[derive(Debug, Clone)]
 pub(super) struct KimiUsageEntry {
     timestamp: TimestampMs,
-
-    session_id: String,
     model: String,
     logged_model: Option<String>,
     message_id: Option<String>,
@@ -114,19 +112,33 @@ pub(super) struct KimiUsageEntry {
 use super::paths::WireFile;
 
 pub(super) fn read_wire_file(
+    prices: &mut ModelPriceCache,
     file: &WireFile,
+    tz: &JiffTimeZone,
+    pricing: PriceTable<'_>,
     diagnostics: &Diagnostics,
-) -> std::result::Result<Vec<KimiUsageEntry>, UnitError> {
+) -> std::result::Result<Vec<LoadedEntry>, UnitError> {
     let path = file.as_ref();
-    let prefilter = LinePrefilter::any(&[br#""token_usage""#, br#""usage.record""#]);
+    static PREFILTER: OnceLock<LinePrefilter> = OnceLock::new();
+    let prefilter =
+        PREFILTER.get_or_init(|| LinePrefilter::any(&[br#""token_usage""#, br#""usage.record""#]));
+    let session_id = Arc::<str>::from(file.session_id.as_str());
     let mut entries = Vec::new();
     jsonl::read_records::<KimiWireLine>(
         path,
-        Some(&prefilter),
+        Some(prefilter),
         diagnostics,
         is_usage_envelope,
         |number, line, diagnostics| {
-            entries.extend(wire_line_to_entry(&line, file, number, diagnostics));
+            if let Some(entry) = wire_line_to_entry(&line, file, number, diagnostics) {
+                entries.push(kimi_entry_to_loaded(
+                    prices,
+                    entry,
+                    &session_id,
+                    tz,
+                    pricing,
+                ));
+            }
         },
     )?;
     Ok(entries)
@@ -222,8 +234,6 @@ fn entry_from_usage_record(
         .map(str::to_owned);
     Some(KimiUsageEntry {
         timestamp,
-
-        session_id: file.session_id.clone(),
         model,
         logged_model,
         message_id: None,
@@ -279,8 +289,6 @@ fn entry_from_status_update(
     )?;
     Some(KimiUsageEntry {
         timestamp,
-
-        session_id: file.session_id.clone(),
         model: file
             .config
             .model
@@ -326,39 +334,36 @@ fn timestamp_from_seconds(seconds: f64) -> Option<TimestampMs> {
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(super) struct KimiEntryKey {
-    session_id: String,
+    session_id: Arc<str>,
     message_id: Option<String>,
     timestamp: TimestampMs,
-    model: String,
+    model: Option<String>,
     tokens: [u64; 5],
 }
 
+pub(super) fn kimi_entry_key(entry: &LoadedEntry) -> KimiEntryKey {
+    let usage = entry.usage;
+    let (output_tokens, remainder) = ccusage_core::AdditionalTokens {
+        reasoning: 0,
+        report_remainder: entry.extra_total_tokens,
+    }
+    .replay_counts(usage.output_tokens);
+    KimiEntryKey {
+        session_id: Arc::clone(&entry.session_id),
+        message_id: entry.message_id.clone(),
+        timestamp: entry.timestamp,
+        model: entry.model.clone(),
+        tokens: [
+            usage.input_tokens,
+            output_tokens,
+            usage.cache_creation_input_tokens,
+            usage.cache_read_input_tokens,
+            remainder,
+        ],
+    }
+}
+
 impl KimiUsageEntry {
-    pub(super) fn billable_output_tokens(&self) -> u64 {
-        self.output_tokens
-    }
-
-    pub(super) fn dedupe_key(&self) -> KimiEntryKey {
-        let (output_tokens, remainder) = ccusage_core::AdditionalTokens {
-            reasoning: 0,
-            report_remainder: self.report_remainder,
-        }
-        .replay_counts(self.output_tokens);
-        KimiEntryKey {
-            session_id: self.session_id.clone(),
-            message_id: self.message_id.clone(),
-            timestamp: self.timestamp,
-            model: self.model.clone(),
-            tokens: [
-                self.input_tokens,
-                output_tokens,
-                self.cache_creation_tokens,
-                self.cache_read_tokens,
-                remainder,
-            ],
-        }
-    }
-
     fn usage(&self) -> TokenUsageRaw {
         TokenUsageRaw {
             input_tokens: self.input_tokens,
@@ -371,19 +376,22 @@ impl KimiUsageEntry {
     }
 }
 
-pub(super) fn kimi_entry_to_loaded(
+fn kimi_entry_to_loaded(
+    prices: &mut ModelPriceCache,
     entry: KimiUsageEntry,
+    session_id: &Arc<str>,
     tz: &JiffTimeZone,
     pricing: PriceTable<'_>,
 ) -> LoadedEntry {
     let usage = entry.usage();
-    let (cost, missing_pricing_model, estimated_pricing) = price_kimi_usage(&entry, pricing, usage);
+    let (cost, missing_pricing_model, estimated_pricing) =
+        price_kimi_usage(prices, &entry, pricing, usage);
     LoadedEntry {
         date: date_at(entry.timestamp, tz),
         timestamp: entry.timestamp,
-        project: Arc::from("kimi"),
-        session_id: Arc::from(entry.session_id),
-        project_path: Arc::from("Kimi"),
+        project: prices.intern("kimi"),
+        session_id: Arc::clone(session_id),
+        project_path: prices.intern("Kimi"),
         cost,
         extra_total_tokens: entry.report_remainder,
         credits: None,
@@ -393,7 +401,7 @@ pub(super) fn kimi_entry_to_loaded(
         missing_pricing_model,
         estimated_pricing,
         usage,
-        message_id: entry.message_id.clone(),
+        message_id: entry.message_id,
         version: None,
         recorded_cost: None,
         stored_cost: None,
@@ -401,33 +409,28 @@ pub(super) fn kimi_entry_to_loaded(
 }
 
 fn price_kimi_usage(
+    prices: &mut ModelPriceCache,
     entry: &KimiUsageEntry,
     pricing: PriceTable<'_>,
     usage: TokenUsageRaw,
 ) -> (f64, Option<String>, bool) {
-    let names = model_candidates(entry);
-    let candidates: Vec<_> = names
-        .iter()
-        .map(|(name, kind)| (name.as_str(), *kind))
-        .collect();
-    let priced = price_entry(
-        EntryPricing {
-            granularity: UsageGranularity::Request,
-            usage,
-            reasoning_tokens: 0,
-            reported_model: Some(&entry.model),
-            candidates: &candidates,
-            stored_cost: None,
-            timestamp: Some(entry.timestamp),
-        },
+    let variant =
+        (entry.model == DEFAULT_MODEL).then(|| kimi_for_coding_pricing_model(entry.timestamp));
+    prices.price_request(
+        (&entry.model, entry.logged_model.as_deref(), variant),
+        usage,
+        0,
+        Some(entry.timestamp),
         pricing,
-    );
-    (
-        priced.cost,
-        priced
-            .missing_pricing
-            .then(|| crate::model_aliases::resolve_model_name(&entry.model).into_owned()),
-        priced.estimated,
+        &mut |map| {
+            let names = model_candidates(entry);
+            let candidates: Vec<_> = names
+                .iter()
+                .map(|(name, kind)| (name.as_str(), *kind))
+                .collect();
+            map.resolve_handle(Some(&entry.model), &candidates)
+                .map(|(_, handle)| handle)
+        },
     )
 }
 
@@ -488,6 +491,17 @@ mod tests {
         assert_eq!(read_model_from_config(Some(fixture.root())), DEFAULT_MODEL);
     }
 
+    fn read_wire(file: &WireFile, diagnostics: &Diagnostics) -> Vec<LoadedEntry> {
+        read_wire_file(
+            &mut ModelPriceCache::default(),
+            file,
+            &JiffTimeZone::UTC,
+            PriceTable::Display,
+            diagnostics,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn shares_the_config_model_per_root_and_loads_it_only_for_legacy_usage() {
         let legacy = r#"{"timestamp":1770983427,"message":{"type":"StatusUpdate","payload":{"token_usage":{"input_other":10}}}}"#;
@@ -514,22 +528,22 @@ mod tests {
         ));
         let diagnostics = Diagnostics::new("kimi");
         assert_eq!(
-            read_wire_file(&files[0], &diagnostics).unwrap()[0].model,
-            "kimi-k2"
+            read_wire(&files[0], &diagnostics)[0].model.as_deref(),
+            Some("kimi-k2")
         );
         fixture.write_file("first/config.json", r#"{"model":"configured"}"#);
         assert_eq!(
-            read_wire_file(&files[1], &diagnostics).unwrap()[0].model,
-            "configured"
+            read_wire(&files[1], &diagnostics)[0].model.as_deref(),
+            Some("configured")
         );
         fixture.write_file("first/config.json", r#"{"model":"changed"}"#);
         assert_eq!(
-            read_wire_file(&files[2], &diagnostics).unwrap()[0].model,
-            "configured"
+            read_wire(&files[2], &diagnostics)[0].model.as_deref(),
+            Some("configured")
         );
         assert_eq!(
-            read_wire_file(&files[3], &diagnostics).unwrap()[0].model,
-            "other-root"
+            read_wire(&files[3], &diagnostics)[0].model.as_deref(),
+            Some("other-root")
         );
     }
 
@@ -543,15 +557,14 @@ mod tests {
             ),
         });
         let diagnostics = Diagnostics::new("kimi");
-        let events = read_wire_file(
+        let events = read_wire(
             &WireFile::from_paths(
                 &fixture.path("sessions"),
                 vec![fixture.path("sessions/group/session/wire.jsonl")],
             )
             .remove(0),
             &diagnostics,
-        )
-        .unwrap();
+        );
         assert!(events.is_empty());
         assert_eq!(
             diagnostics.skipped(ccusage_core::SkipKind::InvalidTimestamp),
@@ -569,17 +582,16 @@ mod tests {
             ),
         });
         let diagnostics = Diagnostics::new("kimi");
-        let events = read_wire_file(
+        let events = read_wire(
             &WireFile::from_paths(
                 &fixture.path("sessions"),
                 vec![fixture.path("sessions/group/session/wire.jsonl")],
             )
             .remove(0),
             &diagnostics,
-        )
-        .unwrap();
+        );
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].input_tokens, 10);
+        assert_eq!(events[0].usage.input_tokens, 10);
         assert_eq!(diagnostics.skipped(ccusage_core::SkipKind::InvalidData), 1);
     }
 
@@ -629,8 +641,13 @@ mod tests {
         )
         .unwrap();
 
-        let entry =
-            kimi_entry_to_loaded(entry, &JiffTimeZone::UTC, PriceTable::Calculate(&pricing));
+        let entry = kimi_entry_to_loaded(
+            &mut ModelPriceCache::default(),
+            entry,
+            &Arc::from("session-a"),
+            &JiffTimeZone::UTC,
+            PriceTable::Calculate(&pricing),
+        );
         assert_eq!(entry.usage.output_tokens, 0);
         assert_eq!(entry.extra_total_tokens, 432);
         assert_eq!(entry.cost, 0.0);
@@ -657,7 +674,9 @@ mod tests {
             }"#,
         );
         let loaded = kimi_entry_to_loaded(
+            &mut ModelPriceCache::default(),
             entry,
+            &Arc::from("session"),
             &jiff::tz::TimeZone::UTC,
             PriceTable::Calculate(&pricing),
         );
@@ -679,8 +698,6 @@ mod tests {
         };
         let before_cutoff = KimiUsageEntry {
             timestamp: TimestampMs::from_millis(1_776_698_890_071),
-
-            session_id: "session-a".to_string(),
             model: DEFAULT_MODEL.to_string(),
             logged_model: None,
             message_id: Some("msg-before".to_string()),
@@ -697,11 +714,25 @@ mod tests {
             ..before_cutoff.clone()
         };
 
-        let before_cost =
-            price_kimi_usage(&before_cutoff, PriceTable::Calculate(&pricing), usage).0;
-        let at_cost = price_kimi_usage(&at_cutoff, PriceTable::Calculate(&pricing), usage).0;
+        let mut prices = ModelPriceCache::default();
+        let before_cost = price_kimi_usage(
+            &mut prices,
+            &before_cutoff,
+            PriceTable::Calculate(&pricing),
+            usage,
+        )
+        .0;
+        let at_cost = price_kimi_usage(
+            &mut prices,
+            &at_cutoff,
+            PriceTable::Calculate(&pricing),
+            usage,
+        )
+        .0;
         let loaded = kimi_entry_to_loaded(
+            &mut prices,
             at_cutoff,
+            &Arc::from("session"),
             &jiff::tz::TimeZone::UTC,
             PriceTable::Calculate(&pricing),
         );
@@ -721,8 +752,6 @@ mod pricing_identity_tests {
     fn adapter_pricing_identity() {
         let entry = KimiUsageEntry {
             timestamp: ccusage_core::parse_ts_timestamp("2026-11-17T10:00:00Z").unwrap(),
-
-            session_id: "s".into(),
             model: "kimi-for-coding".into(),
             logged_model: None,
             message_id: None,
