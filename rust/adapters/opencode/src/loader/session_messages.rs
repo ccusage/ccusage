@@ -105,7 +105,7 @@ pub(super) fn load_session_message_rows(
 }
 
 const BYTES_PER_WORKER: u64 = 16 << 20;
-const MAX_WORKERS: usize = 6;
+const MAX_WORKERS: usize = 12;
 
 fn parallel_workers(context: &DatabaseLoadContext<'_>) -> Option<ReadWorkers> {
     ReadWorkers::for_items(context.shared.single_thread, || {
