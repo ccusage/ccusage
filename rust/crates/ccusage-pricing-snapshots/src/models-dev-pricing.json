@@ -12237,6 +12237,17 @@
 		},
 		"provider": "llmgateway-providers"
 	},
+	"deepinfra/ling-3.3-flash": {
+		"cost": {
+			"cache_read": 0.06,
+			"input": 0.3,
+			"output": 0.9
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "llmgateway-providers"
+	},
 	"deepinfra/mimo-v2.6-flash": {
 		"cost": {
 			"cache_read": 0.0028,
@@ -12662,7 +12673,7 @@
 		"cost": {
 			"cache_read": 0.003,
 			"cache_write": 0,
-			"input": 0.12,
+			"input": 0.1,
 			"output": 0.5
 		},
 		"limit": {
@@ -12716,9 +12727,9 @@
 	},
 	"deepseek-ai/DeepSeek-V4.1-Flash-1214-spot": {
 		"cost": {
-			"cache_read": 0.0012,
-			"input": 0.06,
-			"output": 0.24
+			"cache_read": 0.0015,
+			"input": 0.075,
+			"output": 0.3
 		},
 		"limit": {
 			"context": 1048576
@@ -14182,9 +14193,9 @@
 	},
 	"deepseek/deepseek-v4.1-flash-1017-abliterated": {
 		"cost": {
-			"cache_read": 0.00375,
-			"input": 0.1875,
-			"output": 0.75
+			"cache_read": 0.0075,
+			"input": 0.375,
+			"output": 1.5
 		},
 		"limit": {
 			"context": 1000000
@@ -14193,9 +14204,9 @@
 	},
 	"deepseek/deepseek-v4.1-flash-1017-abliterated:thinking": {
 		"cost": {
-			"cache_read": 0.00375,
-			"input": 0.1875,
-			"output": 0.75
+			"cache_read": 0.0075,
+			"input": 0.375,
+			"output": 1.5
 		},
 		"limit": {
 			"context": 1000000
@@ -15162,8 +15173,8 @@
 	"ergo": {
 		"cost": {
 			"cache_read": 0.031,
-			"input": 1.02,
-			"output": 3.06
+			"input": 1.021,
+			"output": 3.062
 		},
 		"exactOnly": true,
 		"limit": {
@@ -18047,9 +18058,9 @@
 	},
 	"glm-5.3-flash-tee": {
 		"cost": {
-			"cache_read": 0.029355,
-			"input": 0.146775,
-			"output": 0.48925
+			"cache_read": 0.02935191,
+			"input": 0.14675955,
+			"output": 0.4891985
 		},
 		"exactOnly": true,
 		"limit": {
@@ -19958,9 +19969,9 @@
 	},
 	"google/gemma-4-26b-a4b-it:thinking": {
 		"cost": {
-			"cache_read": 0.028125,
-			"input": 0.05625,
-			"output": 0.16875
+			"cache_read": 0.0375,
+			"input": 0.075,
+			"output": 0.225
 		},
 		"limit": {
 			"context": 262144
@@ -25191,6 +25202,17 @@
 			"context": 262144
 		},
 		"provider": "concentrate"
+	},
+	"ling-3.3-flash": {
+		"cost": {
+			"cache_read": 0.06,
+			"input": 0.3,
+			"output": 0.9
+		},
+		"limit": {
+			"context": 262144
+		},
+		"provider": "llmgateway"
 	},
 	"liquid/d1-ultra": {
 		"cost": {
