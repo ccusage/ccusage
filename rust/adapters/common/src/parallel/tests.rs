@@ -303,3 +303,37 @@ fn a_worker_panic_reaches_the_caller() {
         assert_ne!(*item, 7, "worker failed");
     });
 }
+
+#[test]
+fn flatten_and_sort_entries_is_stable_across_parallel_and_serial() {
+    use ccusage_core::TimestampMs;
+
+    let mut batches = Vec::new();
+    let mut id = 0_u64;
+    for batch_idx in 0..40_i64 {
+        let mut batch = Vec::new();
+        for item_idx in 0..500_i64 {
+            let mut entry = crate::test_source::entry("s", "2026-01-01T00:00:00Z", id);
+            entry.timestamp = TimestampMs::from_millis((batch_idx * 7 + item_idx * 13) % 97);
+            batch.push(entry);
+            id += 1;
+        }
+        batches.push(batch);
+    }
+    let mut expected: Vec<_> = batches.iter().flatten().cloned().collect();
+    ccusage_core::LoadedEntry::sort_by_timestamp(&mut expected);
+    let expected_ids: Vec<_> = expected
+        .iter()
+        .map(|entry| (entry.timestamp, entry.usage.input_tokens))
+        .collect();
+
+    for single_thread in [true, false] {
+        let sorted = super::flatten_and_sort_entries(batches.clone(), single_thread);
+        let actual_ids: Vec<_> = sorted
+            .iter()
+            .map(|entry| (entry.timestamp, entry.usage.input_tokens))
+            .collect();
+        assert_eq!(actual_ids, expected_ids, "single_thread={single_thread}");
+    }
+    assert!(super::flatten_and_sort_entries(Vec::new(), false).is_empty());
+}

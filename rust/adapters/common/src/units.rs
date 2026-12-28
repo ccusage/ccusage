@@ -182,6 +182,7 @@ const RETAINED_INPUT_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 pub struct DocumentReader {
     content: Vec<u8>,
+    pub prices: crate::billing::ModelPriceCache,
 }
 
 impl DocumentReader {
@@ -347,6 +348,23 @@ where
     read_typed_units_with(units, readers, diagnostics, read)
 }
 
+pub fn read_typed_units_state<U, T, S, E, F>(
+    units: &[U],
+    single_thread: bool,
+    diagnostics: &Diagnostics,
+    read: F,
+) -> Vec<Option<T>>
+where
+    U: AsRef<Path> + Sync,
+    T: Send,
+    S: Default,
+    E: Into<UnitError>,
+    F: Fn(&mut S, &U) -> Result<T, E> + Sync,
+{
+    let readers = ReadWorkers::for_items(single_thread, || units.len());
+    read_batch(units, readers, diagnostics, read)
+}
+
 pub(crate) fn read_typed_units_with<U, T, E, F>(
     units: &[U],
     readers: Option<ReadWorkers>,
@@ -376,6 +394,23 @@ where
     read_batch(units, readers, diagnostics, read)
         .into_iter()
         .flatten()
+        .flatten()
+        .collect()
+}
+
+pub fn read_document_batches<U, T>(
+    units: &[U],
+    single_thread: bool,
+    diagnostics: &Diagnostics,
+    read: impl Fn(&mut DocumentReader, &U) -> Result<Vec<T>, UnitError> + Sync,
+) -> Vec<Vec<T>>
+where
+    U: AsRef<Path> + Sync,
+    T: Send,
+{
+    let readers = ReadWorkers::for_items(single_thread, || units.len());
+    read_batch(units, readers, diagnostics, read)
+        .into_iter()
         .flatten()
         .collect()
 }

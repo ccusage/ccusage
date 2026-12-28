@@ -10,7 +10,9 @@ pub use discovery::{
     read_discovered_paths, read_discovered_paths_with_limit, read_shared_paths,
 };
 pub use lineage::fold_parents;
-pub use parallel::{ReadSlot, ReadWorkers, Split, map_parallel, plan_reads, worker_count};
+pub use parallel::{
+    ReadSlot, ReadWorkers, Split, flatten_and_sort_entries, map_parallel, plan_reads, worker_count,
+};
 pub use walk::{
     DirectoryMatch, FileCandidate, any_file_matching, collect_files_by_root,
     collect_files_in_roots, collect_files_with_extension, collect_files_with_links,
