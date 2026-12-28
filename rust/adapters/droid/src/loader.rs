@@ -27,7 +27,7 @@ pub(crate) fn load_entries_with_context(cx: &LoadContext<'_>) -> Result<Vec<Load
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    parsed.sort_by_key(|entry| entry.timestamp);
+    ccusage_core::sort::by_timestamp(&mut parsed, |entry| entry.timestamp);
     Ok(dedupe_last_wins(parsed, |entry| entry.session_id.clone())
         .into_iter()
         .rev()

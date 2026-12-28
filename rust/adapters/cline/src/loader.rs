@@ -24,11 +24,11 @@ pub(crate) fn load_entries_for_context(cx: &LoadContext<'_>) -> Result<Vec<Loade
             )
         },
     );
-    entries.sort_by(|left, right| {
-        left.timestamp
-            .cmp(&right.timestamp)
-            .then_with(|| left.session_id.cmp(&right.session_id))
-    });
+    ccusage_core::sort::by_timestamp_then(
+        &mut entries,
+        |entry| entry.timestamp,
+        |left, right| left.session_id.cmp(&right.session_id),
+    );
     Ok(entries)
 }
 

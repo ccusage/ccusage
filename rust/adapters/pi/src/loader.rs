@@ -90,12 +90,11 @@ pub(crate) fn load_store_entries(
                 })
         })
         .collect::<Vec<_>>();
-    records.sort_by(|left, right| {
-        left.entry
-            .timestamp
-            .cmp(&right.entry.timestamp)
-            .then_with(|| left.id().cmp(&right.id()))
-    });
+    ccusage_core::sort::by_timestamp_then(
+        &mut records,
+        |record| record.entry.timestamp,
+        |left, right| left.id().cmp(&right.id()),
+    );
     for calls in records
         .chunk_by_mut(|a, b| a.entry.timestamp == b.entry.timestamp && a.id().usage == b.id().usage)
     {

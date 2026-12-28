@@ -45,7 +45,7 @@ pub(crate) fn load_entries_for_context(cx: &LoadContext<'_>) -> Result<Vec<Loade
         }
     }
     let mut events = deduplicate_events(events);
-    events.sort_by_key(|event| event.timestamp);
+    ccusage_core::sort::by_timestamp(&mut events, |event| event.timestamp);
     Ok(events
         .into_iter()
         .map(|event| event_to_loaded(event, cx.window.timezone(), pricing))
