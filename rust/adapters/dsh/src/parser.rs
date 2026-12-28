@@ -20,6 +20,7 @@ use crate::{
 
 use super::paths::is_compressed;
 const UNKNOWN_MODEL: &str = "unknown";
+const MAX_RESPONSE_MODEL_LEN: usize = 256;
 
 #[derive(Debug, Deserialize)]
 struct HeaderLine {
@@ -35,7 +36,7 @@ struct HeaderLine {
     is_seeded: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct EventLine {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     r#type: Option<String>,
@@ -47,7 +48,7 @@ struct EventLine {
     data: Option<EventData>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 struct EventData {
     #[serde(default, deserialize_with = "jsonl::non_empty_string")]
     provider: Option<String>,
@@ -55,6 +56,8 @@ struct EventData {
     model: Option<String>,
     #[serde(default, deserialize_with = "jsonl::lenient_object")]
     header: Option<RequestHeader>,
+    #[serde(default)]
+    message: MessageResponseModel,
     #[serde(default, deserialize_with = "jsonl::lenient_object")]
     usage: Option<TokenUsage>,
     #[serde(default, deserialize_with = "jsonl::lenient_vec")]
@@ -64,6 +67,23 @@ struct EventData {
 }
 
 impl EventData {
+    // NOTE(2026-12-28, dsh 0.3.0-rc.4): DeepSeek Harness writes the concrete responding model at data.message.source.replayState.response.responseModel when a router such as `auto` delegates a request. Prefer it per message without overwriting the session route.
+    fn take_response_model(&mut self) -> Option<String> {
+        let model = self.message.0.take()?.0?.0?.0?.0?;
+        if model.len() > MAX_RESPONSE_MODEL_LEN || model.chars().any(char::is_control) {
+            return None;
+        }
+        let trimmed = model.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(if trimmed.len() == model.len() {
+            model
+        } else {
+            trimmed.to_owned()
+        })
+    }
+
     // NOTE(2026-11-16, #2112): DeepSeek Harness's meter falls back to the last streamed usage chunk when an assistant event lacks settled usage. That chunk can include usage from a failed or aborted stream.
     fn settled_usage(self) -> Option<TokenUsage> {
         self.usage.or_else(|| {
@@ -99,6 +119,37 @@ struct RequestHeader {
     #[serde(default, deserialize_with = "jsonl::lenient_object")]
     config: Option<Route>,
 }
+
+struct SourceField;
+impl jsonl::FieldName for SourceField {
+    const NAME: &'static str = "source";
+}
+
+struct ReplayStateField;
+impl jsonl::FieldName for ReplayStateField {
+    const NAME: &'static str = "replayState";
+}
+
+struct ResponseField;
+impl jsonl::FieldName for ResponseField {
+    const NAME: &'static str = "response";
+}
+
+struct ResponseModelField;
+impl jsonl::FieldName for ResponseModelField {
+    const NAME: &'static str = "responseModel";
+}
+
+type MessageResponseModel = jsonl::FirstField<
+    SourceField,
+    jsonl::FirstField<
+        ReplayStateField,
+        jsonl::FirstField<
+            ResponseField,
+            jsonl::FirstField<ResponseModelField, jsonl::LenientString>,
+        >,
+    >,
+>;
 
 #[derive(Debug, Default, Deserialize)]
 struct Route {
@@ -289,7 +340,7 @@ impl SessionFold {
             awaiting_seed_end,
             ..
         } = self;
-        let Some(data) = event.data else {
+        let Some(mut data) = event.data else {
             return;
         };
         let usage = match event.r#type.as_deref() {
@@ -312,9 +363,16 @@ impl SessionFold {
                 }
                 return;
             }
-            Some("assistant/message" | "assistant/attempt") => data
-                .settled_usage()
-                .map(|usage| (usage, route.provider.clone(), route.model.clone())),
+            Some("assistant/message" | "assistant/attempt") => {
+                let response_model = data.take_response_model();
+                data.settled_usage().map(|usage| {
+                    (
+                        usage,
+                        route.provider.clone(),
+                        response_model.or_else(|| route.model.clone()),
+                    )
+                })
+            }
             Some("compaction/summary") => {
                 data.usage.map(|usage| (usage, data.provider, data.model))
             }
@@ -615,6 +673,110 @@ mod tests {
         assert_eq!(entries[1].provider.as_deref(), Some("openrouter"));
         assert_eq!(entries[1].model, "anthropic/claude-sonnet-4.5");
         assert_eq!(entries[1].usage.cache_creation_input_tokens, 20);
+    }
+
+    #[test]
+    fn prefers_response_model_over_router_model_without_mutating_the_route() {
+        let entries = parse(&lines(&[
+            r#"{"type":"session","version":4,"id":"sid","createdAt":1}"#,
+            r#"{"type":"request/context","seq":1,"time":2,"data":{"provider":"boundless","model":"auto"}}"#,
+            r#"{"type":"assistant/message","seq":2,"time":3,"data":{"message":{"role":"assistant","source":{"kind":"model","provider":"boundless","model":"auto","replayState":{"response":{"provider":"boundless","model":"auto","responseModel":"deepseek/deepseek-v4.1-flash-1214"}}}},"usage":{"inputTokens":100,"outputTokens":20}}}"#,
+            r#"{"type":"assistant/message","seq":3,"time":4,"data":{"interrupted":true,"message":{"role":"assistant","source":{"replayState":{"response":{"responseModel":"  z-ai/glm-5.3  "}}}},"stream":[{"type":"chunk","chunk":{"type":"usage","usage":{"inputTokens":50,"outputTokens":10}}}]}}"#,
+            r#"{"type":"assistant/message","seq":4,"time":5,"data":{"message":{"role":"assistant","content":[]},"usage":{"inputTokens":30,"outputTokens":5}}}"#,
+        ]));
+
+        let resolved = entries
+            .iter()
+            .map(|entry| (entry.seq, entry.provider.as_deref(), entry.model.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            resolved,
+            [
+                (
+                    Some(2),
+                    Some("boundless"),
+                    "deepseek/deepseek-v4.1-flash-1214"
+                ),
+                (Some(3), Some("boundless"), "z-ai/glm-5.3"),
+                (Some(4), Some("boundless"), "auto"),
+            ]
+        );
+    }
+
+    #[test]
+    fn falls_back_to_route_model_when_response_model_is_blank_or_malformed() {
+        let oversized = "a".repeat(MAX_RESPONSE_MODEL_LEN + 1);
+        let oversized_line = format!(
+            r#"{{"type":"assistant/message","seq":11,"time":12,"data":{{"message":{{"source":{{"replayState":{{"response":{{"responseModel":"{oversized}"}}}}}}}},"usage":{{"inputTokens":10,"outputTokens":1}}}}}}"#
+        );
+        let padded_oversized = format!("{}x", " ".repeat(MAX_RESPONSE_MODEL_LEN));
+        let padded_oversized_line = format!(
+            r#"{{"type":"assistant/message","seq":13,"time":14,"data":{{"message":{{"source":{{"replayState":{{"response":{{"responseModel":"{padded_oversized}"}}}}}}}},"usage":{{"inputTokens":10,"outputTokens":1}}}}}}"#
+        );
+        let entries = parse(&lines(&[
+            r#"{"type":"session","version":4,"id":"sid","createdAt":1}"#,
+            r#"{"type":"request/context","seq":1,"time":2,"data":{"provider":"boundless","model":"auto"}}"#,
+            r#"{"type":"assistant/message","seq":2,"time":3,"data":{"message":{"source":{"replayState":{"response":{"responseModel":""}}}},"usage":{"inputTokens":10,"outputTokens":1}}}"#,
+            r#"{"type":"assistant/message","seq":3,"time":4,"data":{"message":{"source":{"replayState":{"response":{"responseModel":"   "}}}},"usage":{"inputTokens":10,"outputTokens":1}}}"#,
+            r#"{"type":"assistant/message","seq":4,"time":5,"data":{"message":{"source":{"replayState":{"response":{"responseModel":123}}}},"usage":{"inputTokens":10,"outputTokens":1}}}"#,
+            r#"{"type":"assistant/message","seq":5,"time":6,"data":{"message":{"source":{"replayState":{"response":"bad"}}},"usage":{"inputTokens":10,"outputTokens":1}}}"#,
+            r#"{"type":"assistant/message","seq":6,"time":7,"data":{"message":{"source":{"replayState":[]}},"usage":{"inputTokens":10,"outputTokens":1}}}"#,
+            r#"{"type":"assistant/message","seq":7,"time":8,"data":{"message":{"source":42},"usage":{"inputTokens":10,"outputTokens":1}}}"#,
+            r#"{"type":"assistant/message","seq":8,"time":9,"data":{"message":"bad","usage":{"inputTokens":10,"outputTokens":1}}}"#,
+            r#"{"type":"assistant/message","seq":9,"time":10,"data":{"message":{"source":{"replayState":{"response":{"responseModel":"bad\u001b[31mmodel"}}}},"usage":{"inputTokens":10,"outputTokens":1}}}"#,
+            r#"{"type":"assistant/message","seq":10,"time":11,"data":{"message":{"source":{"replayState":{"response":{"responseModel":"line1\nline2"}}}},"usage":{"inputTokens":10,"outputTokens":1}}}"#,
+            &oversized_line,
+            r#"{"type":"assistant/message","seq":12,"time":13,"data":{"message":{"source":{"replayState":{"response":{"responseModel":"deepseek/deepseek-v4.1-flash-1214\n"}}}},"usage":{"inputTokens":10,"outputTokens":1}}}"#,
+            &padded_oversized_line,
+        ]));
+
+        assert_eq!(entries.len(), 12);
+        assert!(entries.iter().all(|entry| entry.model == "auto"));
+    }
+
+    #[test]
+    fn uses_response_model_when_no_request_route_preceded_the_message() {
+        let entries = parse(&lines(&[
+            r#"{"type":"session","version":4,"id":"sid","createdAt":1}"#,
+            r#"{"type":"assistant/message","seq":1,"time":2,"data":{"message":{"source":{"replayState":{"response":{"responseModel":"deepseek/deepseek-v4.1-flash-1214"}}}},"usage":{"inputTokens":10,"outputTokens":2}}}"#,
+        ]));
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].provider, None);
+        assert_eq!(entries[0].model, "deepseek/deepseek-v4.1-flash-1214");
+    }
+
+    #[test]
+    fn prices_routed_message_by_response_model_instead_of_auto() {
+        ccusage_test_support::install_pricing_snapshots();
+        let mut pricing = ccusage_core::PricingMap::default();
+        pricing.load_json(
+            r#"{
+                "auto": {"input_cost_per_token": 0.85e-6, "output_cost_per_token": 1.55e-6},
+                "deepseek/deepseek-v4.1-flash-1214": {
+                    "litellm_provider": "deepseek",
+                    "input_cost_per_token": 0.12e-6,
+                    "output_cost_per_token": 0.48e-6
+                }
+            }"#,
+        );
+        let entries = parse(&lines(&[
+            r#"{"type":"session","version":4,"id":"sid","createdAt":1794880800000}"#,
+            r#"{"type":"request/context","seq":1,"time":1794880800000,"data":{"provider":"boundless","model":"auto"}}"#,
+            r#"{"type":"assistant/message","seq":2,"time":1794880800000,"data":{"message":{"source":{"replayState":{"response":{"responseModel":"deepseek/deepseek-v4.1-flash-1214"}}}},"usage":{"inputTokens":1000000,"outputTokens":1000000}}}"#,
+        ]));
+
+        let loaded = dsh_entry_to_loaded(
+            entries.into_iter().next().unwrap(),
+            &JiffTimeZone::UTC,
+            PriceTable::Calculate(&pricing),
+        );
+        assert_eq!(
+            loaded.model.as_deref(),
+            Some("deepseek/deepseek-v4.1-flash-1214")
+        );
+        assert!((loaded.cost - 0.60).abs() < 1e-12, "{}", loaded.cost);
+        assert_eq!(loaded.missing_pricing_model, None);
     }
 
     #[test]
